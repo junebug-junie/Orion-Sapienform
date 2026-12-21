@@ -1,23 +1,14 @@
 #!/usr/bin/env python3
 """Offline historical replay for Orion's Feeling primitives (Patch 0).
 
-Read-only: queries live Postgres strictly through ``orion_readonly`` (the same role Orion reads
-with, via ``scripts/orion_sql_read.py``'s connection rules) so Orion can reproduce every number.
-Writes nothing to Postgres, Redis, or the bus.
+Read-only: routes every Postgres query through ``scripts.orion_sql_read.check`` and
+``scripts.orion_sql_read.argv`` (strict ``orion_readonly`` role, ``BEGIN READ ONLY ... ROLLBACK``)
+so Orion can reproduce every number. Writes nothing to Postgres, Redis, or the bus.
 
 Replays stored ``physiology_state``, ``physiology_need_relief``, ``temporal_self_event``
-(``arousal_transition`` and ``faculty_status_changed``), ``grammar_acts``, and
+(``arousal_transition`` and non-keepalive ``faculty_status_changed``), ``grammar_acts``, and
 ``chat_history_log`` (``turn_change_appraisal``) over a trailing window (default 14 days),
 stepping at every stored ``physiology_state`` tick with needs.
-
-Checks all six acceptance criteria from docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md:
-1. Calm/rest share and neutral rest behavior
-2. Positive progress episodes (including high burden + dropping need)
-3. Setback episodes (missed consequential bets / rising needs)
-4. Mixed-state episodes (simultaneous positive & negative mass)
-5. Unknown / partial coverage honesty
-6. Daily ``feeling_news`` budget compliance (<= 8 events per local day)
-Plus a diagnostic comparison with ``include_learning=True`` (issue #4845).
 """
 
 from __future__ import annotations
@@ -27,8 +18,7 @@ import bisect
 import json
 import subprocess
 import sys
-from collections import Counter, defaultdict
-from dataclasses import dataclass
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -51,15 +41,24 @@ from orion.feeling import (  # noqa: E402
     feeling_news,
     reduce_feeling_frame,
 )
+from orion.feeling.baselines import utc  # noqa: E402
 from orion.feeling.evidence import (  # noqa: E402
     DEFAULT_CAPABILITY_WINDOW_SEC,
     DEFAULT_PREDICTIVE_WINDOW_SEC,
     DEFAULT_RELATIONAL_WINDOW_SEC,
 )
+from scripts import orion_sql_read  # noqa: E402
 
-CONTAINER = "orion-athena-sql-db"
-ROLE = "orion_readonly"
-DATABASE = "conjourney"
+READABLE_LANE_BIND_STATES: frozenset[str] = frozenset(
+    {"slack", "binding", "exogenous_bind", "stuck_at_ceiling"}
+)
+EXAMPLE_MIN_GAP_SEC = 3600.0
+
+
+def validate_days(days: int) -> int:
+    if isinstance(days, bool) or not isinstance(days, int) or days < 1 or days > 365:
+        raise ValueError("days must be an integer between 1 and 365")
+    return days
 
 
 def _ts(raw: Any) -> datetime:
@@ -68,21 +67,18 @@ def _ts(raw: Any) -> datetime:
         s += ":00"
     elif s.endswith("Z"):
         s = s[:-1] + "+00:00"
-    dt = datetime.fromisoformat(s)
-    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+    return utc(datetime.fromisoformat(s))
 
 
 def _query_json_rows(sql: str) -> list[dict[str, Any]]:
-    cmd = [
-        "docker", "exec", "-i", CONTAINER,
-        "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1",
-        "-U", ROLE, "-d", DATABASE, "-At",
-        "-c", "SET statement_timeout = '60s'",
-        "-c", "BEGIN READ ONLY",
-        "-c", sql,
-        "-c", "ROLLBACK",
-    ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=False)
+    checked = orion_sql_read.check(sql)
+    proc = subprocess.run(
+        orion_sql_read.argv(checked),
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
     if proc.returncode != 0:
         raise RuntimeError(f"orion_readonly query failed: {proc.stderr.strip()}")
     rows: list[dict[str, Any]] = []
@@ -94,6 +90,7 @@ def _query_json_rows(sql: str) -> list[dict[str, Any]]:
 
 
 def load_history(days: int) -> dict[str, Any]:
+    days = validate_days(days)
     lookback_pad = days + 1
     phys_sql = f"""
     SELECT json_build_object(
@@ -107,18 +104,40 @@ def load_history(days: int) -> dict[str, Any]:
       AND needs IS NOT NULL
     ORDER BY generated_at ASC
     """
+    # Include the latest arousal_transition strictly before the window so long-running states
+    # that started before the lookback pad are never dropped at the start of the replay.
     arousal_sql = f"""
+    WITH win AS (SELECT now() - interval '{lookback_pad} days' AS lo),
+    prior AS (
+      SELECT event_id, occurred_at, label, payload_json
+      FROM temporal_self_event, win
+      WHERE source_kind = 'arousal_transition'
+        AND occurred_at < win.lo
+      ORDER BY occurred_at DESC
+      LIMIT 1
+    ),
+    in_win AS (
+      SELECT event_id, occurred_at, label, payload_json
+      FROM temporal_self_event, win
+      WHERE source_kind = 'arousal_transition'
+        AND occurred_at >= win.lo
+    ),
+    combined AS (
+      SELECT * FROM prior
+      UNION ALL
+      SELECT * FROM in_win
+    )
     SELECT json_build_object(
       'event_id', event_id,
       'occurred_at', occurred_at,
       'label', label,
       'payload_json', payload_json
     )::text
-    FROM temporal_self_event
-    WHERE source_kind = 'arousal_transition'
-      AND occurred_at >= now() - interval '{lookback_pad + 2} days'
+    FROM combined
     ORDER BY occurred_at ASC
     """
+    # Exclude :at: keepalive rows (orion/self_monitor/host.py) so chronic unchanged statuses do
+    # not inject artificial 12-hour negative pulses.
     faculty_sql = f"""
     SELECT json_build_object(
       'event_id', event_id,
@@ -129,6 +148,8 @@ def load_history(days: int) -> dict[str, Any]:
     )::text
     FROM temporal_self_event
     WHERE source_kind = 'faculty_status_changed'
+      AND event_id NOT LIKE '%:at:%'
+      AND coalesce((payload_json->>'keepalive')::boolean, false) = false
       AND occurred_at >= now() - interval '{lookback_pad} days'
     ORDER BY occurred_at ASC
     """
@@ -196,11 +217,14 @@ def load_history(days: int) -> dict[str, Any]:
 
         binding: list[str] = []
         stuck: list[str] = []
+        readable_lanes = 0
         for c in row.get("constraints") or []:
             cname = str(c.get("constraint") or "")
             if not cname.startswith("lane:"):
                 continue
             bs = (c.get("price") or {}).get("bind_state")
+            if bs in READABLE_LANE_BIND_STATES:
+                readable_lanes += 1
             if bs == "binding":
                 binding.append(cname)
             elif bs == "stuck_at_ceiling":
@@ -211,6 +235,7 @@ def load_history(days: int) -> dict[str, Any]:
                 observed_at=t,
                 binding_lanes=tuple(sorted(binding)),
                 stuck_lanes=tuple(sorted(stuck)),
+                readable_lane_count=readable_lanes,
             )
         )
 
@@ -244,6 +269,7 @@ def load_history(days: int) -> dict[str, Any]:
                 faculty_id=str(p.get("faculty_id") or p.get("faculty") or row.get("subject_ref") or "unknown"),
                 from_status=p.get("from_status") or p.get("prev_status") or p.get("from"),
                 to_status=p.get("to_status") or p.get("new_status") or p.get("to") or row.get("label"),
+                keepalive=bool(p.get("keepalive", False)),
             )
         )
 
@@ -310,26 +336,55 @@ def _slice_window(items: list[Any], times: list[datetime], lo: datetime, hi: dat
     return items[i:j]
 
 
-def run_replay(data: dict[str, Any], *, days: int, tz: ZoneInfo, include_learning: bool) -> dict[str, Any]:
-    snapshots: list[NeedSnapshot] = data["snapshots"]
-    bodies: list[BodyConstraintsInput] = data["bodies"]
-    arousals: list[ArousalInput] = data["arousals"]
-    faculties: list[FacultyChangeInput] = data["faculties"]
-    acts: list[ActOutcomeInput] = data["acts"]
-    turns: list[TurnChangeInput] = data["turns"]
-    relief_rules: list[ReliefRuleInput] = data["relief_rules"]
+def _pick_distinct_episodes(
+    candidates: list[tuple[float, datetime, float, list[str]]],
+    *,
+    limit: int = 5,
+    min_gap_sec: float = EXAMPLE_MIN_GAP_SEC,
+) -> list[dict[str, Any]]:
+    chosen: list[tuple[float, datetime, float, list[str]]] = []
+    for cand in candidates:
+        if all(abs((cand[1] - prev[1]).total_seconds()) >= min_gap_sec for prev in chosen):
+            chosen.append(cand)
+            if len(chosen) >= limit:
+                break
+    return [
+        {"at": at.isoformat(), "valence": v, "activation": a, "labels": lbls}
+        for v, at, a, lbls in chosen
+    ]
 
-    if not snapshots:
+
+def run_replay(data: dict[str, Any], *, days: int, tz: ZoneInfo, include_learning: bool) -> dict[str, Any]:
+    days = validate_days(days)
+    raw_snaps: list[NeedSnapshot] = list(data.get("snapshots") or ())
+    raw_bodies: list[BodyConstraintsInput] = list(data.get("bodies") or ())
+    if not raw_snaps:
         return {"ticks": 0, "error": "no physiology_state rows with needs"}
 
-    end_ts = snapshots[-1].observed_at
+    # Sort all arrays by UTC timestamp before bisecting (safe even for unsorted test inputs or
+    # transition rows where reading.observed_at differs slightly from occurred_at).
+    if len(raw_bodies) == len(raw_snaps):
+        paired = sorted(zip(raw_snaps, raw_bodies), key=lambda p: utc(p[0].observed_at))
+        snapshots = [p[0] for p in paired]
+        bodies: list[Optional[BodyConstraintsInput]] = [p[1] for p in paired]
+    else:
+        snapshots = sorted(raw_snaps, key=lambda s: utc(s.observed_at))
+        bodies = [None] * len(snapshots)
+
+    arousals = sorted(list(data.get("arousals") or ()), key=lambda a: utc(a.observed_at))
+    faculties = sorted(list(data.get("faculties") or ()), key=lambda f: utc(f.occurred_at))
+    acts = sorted(list(data.get("acts") or ()), key=lambda a: utc(a.closed_at))
+    turns = sorted(list(data.get("turns") or ()), key=lambda t: utc(t.occurred_at))
+    relief_rules: list[ReliefRuleInput] = list(data.get("relief_rules") or ())
+
+    end_ts = utc(snapshots[-1].observed_at)
     start_ts = end_ts - timedelta(days=days)
 
-    snap_times = [s.observed_at for s in snapshots]
-    arousal_times = [a.observed_at for a in arousals]
-    act_times = [a.closed_at for a in acts]
-    turn_times = [t.occurred_at for t in turns]
-    fac_times = [f.occurred_at for f in faculties]
+    snap_times = [utc(s.observed_at) for s in snapshots]
+    arousal_times = [utc(a.observed_at) for a in arousals]
+    act_times = [utc(a.closed_at) for a in acts]
+    turn_times = [utc(t.occurred_at) for t in turns]
+    fac_times = [utc(f.occurred_at) for f in faculties]
 
     news_state = FeelingNewsState()
     status_counts: Counter[str] = Counter()
@@ -339,25 +394,23 @@ def run_replay(data: dict[str, Any], *, days: int, tz: ZoneInfo, include_learnin
     valences: list[float] = []
     activations: list[float] = []
 
-    top_positive: list[tuple[float, str, float, list[str]]] = []
-    top_negative: list[tuple[float, str, float, list[str]]] = []
-    sample_mixed: list[dict[str, Any]] = []
+    top_positive: list[tuple[float, datetime, float, list[str]]] = []
+    top_negative: list[tuple[float, datetime, float, list[str]]] = []
+    mixed_candidates: list[tuple[float, datetime, float, list[str], float, float]] = []
     progress_under_burden = 0
     ticks = 0
 
     for idx, snap in enumerate(snapshots):
-        now = snap.observed_at
+        now = utc(snap.observed_at)
         if now < start_ts:
             continue
         ticks += 1
 
-        # Need history for the trailing 4.5 hours (covers velocity + stagnation windows).
         hist_slice = _slice_window(snapshots, snap_times, now - timedelta(hours=4, minutes=30), now)
         act_slice = _slice_window(acts, act_times, now - timedelta(seconds=DEFAULT_PREDICTIVE_WINDOW_SEC), now)
         turn_slice = _slice_window(turns, turn_times, now - timedelta(seconds=DEFAULT_RELATIONAL_WINDOW_SEC), now)
         fac_slice = _slice_window(faculties, fac_times, now - timedelta(seconds=DEFAULT_CAPABILITY_WINDOW_SEC), now)
 
-        # Latest arousal transition at or before now (held across steady intervals, just like live regulation).
         ar_idx = bisect.bisect_right(arousal_times, now) - 1
         cur_arousal: Optional[ArousalInput] = None
         if ar_idx >= 0:
@@ -395,19 +448,12 @@ def run_replay(data: dict[str, Any], *, days: int, tz: ZoneInfo, include_learnin
             if (snap.deficits.get("horizon") or 0.0) >= 0.40 and r.valence >= 0.12:
                 progress_under_burden += 1
             if r.valence >= 0.25:
-                top_positive.append((r.valence, now.isoformat(), r.activation, [e.label for e in frame.evidence[:3]]))
+                top_positive.append((r.valence, now, r.activation, [e.label for e in frame.evidence[:3]]))
             if r.valence <= -0.25:
-                top_negative.append((r.valence, now.isoformat(), r.activation, [e.label for e in frame.evidence[:3]]))
-            if r.mixed and len(sample_mixed) < 5:
-                sample_mixed.append(
-                    {
-                        "at": now.isoformat(),
-                        "valence": r.valence,
-                        "activation": r.activation,
-                        "pos": r.positive_mass,
-                        "neg": r.negative_mass,
-                        "labels": [e.label for e in frame.evidence[:4]],
-                    }
+                top_negative.append((r.valence, now, r.activation, [e.label for e in frame.evidence[:3]]))
+            if r.mixed:
+                mixed_candidates.append(
+                    (min(r.positive_mass, r.negative_mass), now, r.activation, [e.label for e in frame.evidence[:4]], r.valence, r.positive_mass)
                 )
 
         news_state, tx = feeling_news(news_state, frame, tz)
@@ -431,6 +477,25 @@ def run_replay(data: dict[str, Any], *, days: int, tz: ZoneInfo, include_learnin
 
     top_positive.sort(key=lambda x: -x[0])
     top_negative.sort(key=lambda x: x[0])
+    mixed_candidates.sort(key=lambda x: -x[0])
+    distinct_mixed: list[dict[str, Any]] = []
+    chosen_mixed_times: list[datetime] = []
+    for _score, at, act, lbls, val, pos in mixed_candidates:
+        if all(abs((at - prev_t).total_seconds()) >= EXAMPLE_MIN_GAP_SEC for prev_t in chosen_mixed_times):
+            chosen_mixed_times.append(at)
+            distinct_mixed.append(
+                {
+                    "at": at.isoformat(),
+                    "valence": val,
+                    "activation": act,
+                    "pos": pos,
+                    "neg": round(pos - val, 4),
+                    "labels": lbls,
+                }
+            )
+            if len(distinct_mixed) >= 5:
+                break
+
     max_day_events = max(tx_by_day.values(), default=0)
 
     return {
@@ -452,15 +517,9 @@ def run_replay(data: dict[str, Any], *, days: int, tz: ZoneInfo, include_learnin
         "news_suppressed_by_gap": news_state.suppressed_by_gap,
         "news_suppressed_by_cap": news_state.suppressed_by_cap,
         "news_by_day": dict(sorted(tx_by_day.items())),
-        "top_positive_examples": [
-            {"at": at, "valence": v, "activation": a, "labels": lbls}
-            for v, at, a, lbls in top_positive[:5]
-        ],
-        "top_negative_examples": [
-            {"at": at, "valence": v, "activation": a, "labels": lbls}
-            for v, at, a, lbls in top_negative[:5]
-        ],
-        "mixed_examples": sample_mixed,
+        "top_positive_examples": _pick_distinct_episodes(top_positive),
+        "top_negative_examples": _pick_distinct_episodes(top_negative),
+        "mixed_examples": distinct_mixed,
     }
 
 
@@ -471,10 +530,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--json-out", type=Path, default=None, help="Optional path to write full JSON summary.")
     args = parser.parse_args(argv)
 
+    days = validate_days(args.days)
     tz = ZoneInfo(args.tz)
-    data = load_history(args.days)
-    default_res = run_replay(data, days=args.days, tz=tz, include_learning=False)
-    diag_res = run_replay(data, days=args.days, tz=tz, include_learning=True)
+    data = load_history(days)
+    default_res = run_replay(data, days=days, tz=tz, include_learning=False)
+    diag_res = run_replay(data, days=days, tz=tz, include_learning=True)
 
     payload = {
         "replay_default": default_res,
@@ -485,7 +545,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         args.json_out.parent.mkdir(parents=True, exist_ok=True)
         args.json_out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
-    print(f"=== Feeling Patch 0 Historical Replay ({args.days} days, orion_readonly) ===")
+    print(f"=== Feeling Patch 0 Historical Replay ({days} days, orion_readonly) ===")
     print(f"Window: {default_res.get('window_start')} -> {default_res.get('window_end')}")
     print(f"Inputs loaded: {payload['input_counts']}")
     print(f"Learned relief pairs in physiology_need_relief: {default_res.get('learned_relief_pairs')}")

@@ -7,22 +7,15 @@ smoothly in ``[0, 1]`` without blowing up or washing out a strong single signal.
 
 from __future__ import annotations
 
-from typing import Iterable, Sequence
+from typing import Sequence
 
+from orion.feeling.baselines import noisy_or
 from orion.schemas.feeling import (
     DomainAppraisalV1,
     FeelingAppraisalV1,
     FeelingEvidenceFamily,
     FeelingEvidenceItemV1,
 )
-
-
-def _noisy_or(values: Iterable[float]) -> float:
-    prod = 1.0
-    for v in values:
-        clamped = min(1.0, max(0.0, float(v)))
-        prod *= 1.0 - clamped
-    return round(min(1.0, max(0.0, 1.0 - prod)), 6)
 
 
 def appraise_domain(
@@ -70,22 +63,28 @@ def appraise_domain(
         confs.append(item.confidence)
         if item.direction == "positive":
             pos_vals.append(eff)
-            # Strong positive progress/relief still produces mild mobilization.
             if eff >= 0.25:
                 mob_vals.append(eff * 0.35)
         elif item.direction == "negative":
             neg_vals.append(eff)
-            # Negative setbacks/stagnation/repair also mobilize attention.
-            mob_vals.append(eff * 0.55)
+            # Items marked no_extra_mob (e.g. embodied_strain_constraint paired with embodied_strained)
+            # avoid double-counting mobilization from the same underlying event.
+            if not item.detail.get("no_extra_mob"):
+                mob_vals.append(eff * 0.55)
         elif item.direction == "mobilizing":
             mob_vals.append(eff)
 
-    positive = _noisy_or(pos_vals)
-    negative = _noisy_or(neg_vals)
-    mobilization = _noisy_or(mob_vals)
+    positive = round(noisy_or(pos_vals), 6)
+    negative = round(noisy_or(neg_vals), 6)
+    mobilization = round(noisy_or(mob_vals), 6)
     confidence = round(sum(confs) / len(confs), 6) if confs else 1.0
 
-    labels = sorted({item.label for item in items if item.magnitude > 0.0})
+    # Rank domain explanation labels by strongest effective weight first (not alphabetical).
+    ranked = sorted(
+        (it for it in items if it.magnitude > 0.0),
+        key=lambda it: (-(it.magnitude * it.confidence), it.label),
+    )
+    labels = list(dict.fromkeys(it.label for it in ranked))
     why = ",".join(labels[:4]) if labels else "at_rest"
 
     return DomainAppraisalV1(

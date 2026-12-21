@@ -18,9 +18,10 @@ Core contract:
 
 from __future__ import annotations
 
+import math
 from typing import Dict, List, Literal, Optional, Union
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 FEELING_FRAME_KIND = "feeling.frame.v1"
 FEELING_TRANSITION_KIND = "feeling.transition.v1"
@@ -53,7 +54,7 @@ ALWAYS_ON_FAMILIES: tuple[FeelingEvidenceFamily, ...] = (
     "embodied",
 )
 
-EvidenceDirection = Literal["positive", "negative", "mobilizing", "neutral", "unknown"]
+EvidenceDirection = Literal["positive", "negative", "mobilizing", "neutral"]
 AppraisalStatus = Literal["known", "no_recent_event", "unread"]
 CoreAffectStatus = Literal["known", "partial", "mixed", "unknown"]
 QuadrantRegion = Literal[
@@ -91,6 +92,14 @@ class FeelingEvidenceItemV1(BaseModel):
     label: str = Field(min_length=1)
     detail: Dict[str, DetailValue] = Field(default_factory=dict)
 
+    @field_validator("detail")
+    @classmethod
+    def _detail_floats_must_be_finite(cls, value: Dict[str, DetailValue]) -> Dict[str, DetailValue]:
+        for k, v in value.items():
+            if isinstance(v, float) and not math.isfinite(v):
+                raise ValueError(f"detail[{k!r}] must be finite, got {v!r}")
+        return value
+
     @property
     def evidence_ref(self) -> str:
         return f"{self.source_table}:{self.source_ref}"
@@ -100,7 +109,7 @@ class DomainAppraisalV1(BaseModel):
     """Appraisal summary for one evidence family.
 
     When ``status != "known"`` (``no_recent_event`` or ``unread``), all numeric intensities
-    must be 0.0 so absent or stale data can never inject spurious polarity or mobilization.
+    and ``item_count`` must be zero so absent or stale data can never inject spurious signal.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -117,8 +126,10 @@ class DomainAppraisalV1(BaseModel):
     @model_validator(mode="after")
     def _non_known_must_be_zero(self) -> "DomainAppraisalV1":
         if self.status != "known":
-            if any(v != 0.0 for v in (self.positive, self.negative, self.mobilization, self.confidence)):
-                raise ValueError("non-known domain appraisal must carry zero scores")
+            if self.item_count != 0 or any(
+                v != 0.0 for v in (self.positive, self.negative, self.mobilization, self.confidence)
+            ):
+                raise ValueError("non-known domain appraisal must carry zero scores and item_count=0")
         return self
 
 
@@ -133,6 +144,14 @@ class FeelingAppraisalV1(BaseModel):
     relational: DomainAppraisalV1
     embodied: DomainAppraisalV1
     capability: DomainAppraisalV1
+
+    @model_validator(mode="after")
+    def _slots_match_family_names(self) -> "FeelingAppraisalV1":
+        for fam in EVIDENCE_FAMILIES:
+            dom = getattr(self, fam)
+            if dom.family != fam:
+                raise ValueError(f"slot {fam!r} holds mismatched family {dom.family!r}")
+        return self
 
     def by_family(self) -> Dict[FeelingEvidenceFamily, DomainAppraisalV1]:
         return {
@@ -173,13 +192,19 @@ class CoreAffectReadoutV1(BaseModel):
                 raise ValueError("unknown core affect must have region='unknown'")
             if self.mixed:
                 raise ValueError("unknown core affect cannot be mixed")
+            if any(v != 0.0 for v in (self.positive_mass, self.negative_mass, self.confidence, self.coverage)):
+                raise ValueError("unknown core affect must have zero masses, confidence, and coverage")
         else:
             if self.valence is None or self.activation is None:
                 raise ValueError("non-unknown core affect must provide valence and activation")
-            if self.mixed and self.status != "mixed":
-                raise ValueError("mixed=True requires status='mixed'")
-            if self.status == "mixed" and not self.mixed:
-                raise ValueError("status='mixed' requires mixed=True")
+            if self.region == "unknown":
+                raise ValueError("non-unknown core affect cannot have region='unknown'")
+            if self.mixed != (self.status == "mixed"):
+                raise ValueError("mixed flag must match status == 'mixed'")
+            if self.mixed and self.region != "mixed":
+                raise ValueError("mixed core affect must have region='mixed'")
+            if not self.mixed and self.region == "mixed":
+                raise ValueError("non-mixed core affect cannot have region='mixed'")
         return self
 
 

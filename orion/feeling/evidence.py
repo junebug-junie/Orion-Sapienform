@@ -12,8 +12,11 @@ Explicit protections built into the extractors:
    appraisal so routine background completions cannot flood valence.
 4. Individual need deficits are used directly; the cubic-norm ``PhysiologyNeedsV1.drive`` is never
    counted alongside its six components (no double-counting).
-5. Physical strain (``arousal_level == "strained"``) primarily drives mobilization and only carries
-   a bounded constraint signal — never automatic deep unhappiness.
+5. When ``cabinet_hot`` is already active on a fresh ``arousal`` reading, ``heat`` worsening /
+   load is suppressed in ``homeostatic_velocity`` so the same thermal incident is not double-counted
+   across ``homeostatic_velocity`` and ``embodied`` (cooling / relief still registers).
+6. ``FacultyStatus`` matches ``orion/schemas/self_monitor.py`` exactly (``broken``, ``unreliable``,
+   ``miscalibrated``, ``reliable``, ``unknown``), and ``:at:`` keepalive rows are ignored.
 """
 
 from __future__ import annotations
@@ -21,7 +24,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Iterable, Mapping, Optional, Sequence, Tuple
+from typing import Mapping, Optional, Sequence, Tuple
 
 from orion.feeling.baselines import (
     DEFAULT_MAX_STALE_SEC,
@@ -29,6 +32,7 @@ from orion.feeling.baselines import (
     DEFAULT_STAGNATION_WINDOW_SEC,
     DEFAULT_VELOCITY_WINDOW_SEC,
     NeedSnapshot,
+    finite_opt,
     need_trajectory,
     utc,
 )
@@ -71,13 +75,14 @@ DEFAULT_RELIEF_WINDOW_SEC = 3600.0
 
 # Embodied arousal/body constraints.
 DEFAULT_AROUSAL_MAX_AGE_SEC = 360.0
-# Capability transitions (temporal_self_event source_kind='faculty_status_changed').
+VALID_AROUSAL_LEVELS: frozenset[str] = frozenset({"strained", "engaged", "idle"})
+
+# Capability transitions: exact FacultyStatus vocabulary from orion/schemas/self_monitor.py.
 DEFAULT_CAPABILITY_WINDOW_SEC = 2 * 3600.0
 DEFAULT_CAPABILITY_HALF_LIFE_SEC = 60 * 60.0
-
-BROKEN_FACULTY_STATUSES: frozenset[str] = frozenset({"broken", "down", "unhealthy", "failed", "offline"})
-DEGRADED_FACULTY_STATUSES: frozenset[str] = frozenset({"degraded", "unreliable", "stale", "partial"})
-HEALTHY_FACULTY_STATUSES: frozenset[str] = frozenset({"working", "healthy", "ok", "recovered", "up"})
+BROKEN_FACULTY_STATUSES: frozenset[str] = frozenset({"broken"})
+DEGRADED_FACULTY_STATUSES: frozenset[str] = frozenset({"unreliable", "miscalibrated"})
+HEALTHY_FACULTY_STATUSES: frozenset[str] = frozenset({"reliable"})
 
 
 @dataclass(frozen=True)
@@ -135,12 +140,18 @@ class ArousalInput:
 
 @dataclass(frozen=True)
 class BodyConstraintsInput:
-    """Latest physiology_state constraint bind-state summary (excluding exogenous and self_spent)."""
+    """Latest physiology_state lane constraint summary (excluding exogenous and self_spent).
+
+    ``readable_lane_count`` counts how many ``lane:*`` entries had a fresh, non-``no_reading``
+    bind state. When ``readable_lane_count == 0`` and both lane tuples are empty, the constraints
+    reading carries no usable lane evidence (unknown, never slack).
+    """
 
     tick_id: str
     observed_at: datetime
     binding_lanes: Tuple[str, ...] = ()
     stuck_lanes: Tuple[str, ...] = ()
+    readable_lane_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -152,6 +163,7 @@ class FacultyChangeInput:
     faculty_id: str
     from_status: Optional[str]
     to_status: Optional[str]
+    keepalive: bool = False
 
 
 def _clamp01(x: float) -> float:
@@ -166,11 +178,17 @@ def _decay(age_sec: float, half_life_sec: float) -> float:
     return math.exp(-math.log(2.0) * (age_sec / half_life_sec))
 
 
+def _stagnation_mag(current: float, stagnation_floor: float) -> float:
+    excess = _clamp01((current - stagnation_floor) / max(1e-6, 1.0 - stagnation_floor))
+    return _clamp01(STAGNATION_BASE_MAG + excess * (STAGNATION_MAX_MAG - STAGNATION_BASE_MAG))
+
+
 def extract_homeostatic_evidence(
     snapshots: Sequence[NeedSnapshot],
     now: datetime,
     *,
     include_learning: bool = False,
+    cabinet_hot_active: bool = False,
     velocity_window_sec: float = DEFAULT_VELOCITY_WINDOW_SEC,
     max_stale_sec: float = DEFAULT_MAX_STALE_SEC,
     stagnation_window_sec: float = DEFAULT_STAGNATION_WINDOW_SEC,
@@ -238,56 +256,67 @@ def extract_homeostatic_evidence(
                 )
             continue
 
+        # Independence rule: when embodied already carries fresh cabinet_hot, do not double-count
+        # heat worsening/stagnation/load here (cooling relief still registers positively).
+        heat_deduped = need == "heat" and cabinet_hot_active
+
         # Standard homeostatic needs: horizon, surprise, energy, heat (and learning if enabled).
-        if traj.baseline_available and abs(traj.delta) >= VELOCITY_DEADBAND:
+        if traj.baseline_available and traj.delta <= -VELOCITY_DEADBAND:
             mag = _clamp01(abs(traj.delta) / VELOCITY_FULL_SCALE)
-            if traj.delta < 0.0:
-                # Need dropped -> genuine relief / progress (higher weight when starting from heavier burden).
-                burden_boost = 0.75 + 0.25 * _clamp01(traj.baseline or traj.current)
-                items.append(
-                    FeelingEvidenceItemV1(
-                        evidence_id=f"homeostatic:relief:{need}:{traj.tick_id}",
-                        family="homeostatic_velocity",
-                        source_table="physiology_state",
-                        source_ref=traj.tick_id,
-                        occurred_at=traj.observed_at,
-                        direction="positive",
-                        magnitude=round(_clamp01(mag * burden_boost), 4),
-                        confidence=0.85,
-                        label=f"need_dropping:{need}",
-                        detail={
-                            "need": need,
-                            "current": traj.current,
-                            "baseline": traj.baseline,
-                            "delta": traj.delta,
-                        },
-                    )
+            start_level = traj.baseline if traj.baseline is not None else traj.current
+            burden_boost = 0.75 + 0.25 * _clamp01(start_level)
+            items.append(
+                FeelingEvidenceItemV1(
+                    evidence_id=f"homeostatic:relief:{need}:{traj.tick_id}",
+                    family="homeostatic_velocity",
+                    source_table="physiology_state",
+                    source_ref=traj.tick_id,
+                    occurred_at=traj.observed_at,
+                    direction="positive",
+                    magnitude=round(_clamp01(mag * burden_boost), 4),
+                    confidence=0.85,
+                    label=f"need_dropping:{need}",
+                    detail={
+                        "need": need,
+                        "current": traj.current,
+                        "baseline": traj.baseline,
+                        "delta": traj.delta,
+                    },
                 )
+            )
+        elif heat_deduped:
+            warnings.append("heat_deduped_against_cabinet_hot")
+        elif traj.baseline_available and traj.delta >= VELOCITY_DEADBAND:
+            rise_mag = _clamp01(traj.delta / VELOCITY_FULL_SCALE)
+            if traj.sustained_high:
+                # Monotonicity: worsening from a chronic high burden is never weaker than stagnation.
+                stag_mag = _stagnation_mag(traj.current, stagnation_floor)
+                mag = max(rise_mag, stag_mag)
+                label = f"need_rising_while_stagnating:{need}"
             else:
-                # Need rose -> increasing pressure / worsening deficit.
-                items.append(
-                    FeelingEvidenceItemV1(
-                        evidence_id=f"homeostatic:rise:{need}:{traj.tick_id}",
-                        family="homeostatic_velocity",
-                        source_table="physiology_state",
-                        source_ref=traj.tick_id,
-                        occurred_at=traj.observed_at,
-                        direction="negative",
-                        magnitude=round(mag, 4),
-                        confidence=0.85,
-                        label=f"need_rising:{need}",
-                        detail={
-                            "need": need,
-                            "current": traj.current,
-                            "baseline": traj.baseline,
-                            "delta": traj.delta,
-                        },
-                    )
+                mag = rise_mag
+                label = f"need_rising:{need}"
+            items.append(
+                FeelingEvidenceItemV1(
+                    evidence_id=f"homeostatic:rise:{need}:{traj.tick_id}",
+                    family="homeostatic_velocity",
+                    source_table="physiology_state",
+                    source_ref=traj.tick_id,
+                    occurred_at=traj.observed_at,
+                    direction="negative",
+                    magnitude=round(mag, 4),
+                    confidence=0.85,
+                    label=label,
+                    detail={
+                        "need": need,
+                        "current": traj.current,
+                        "baseline": traj.baseline,
+                        "delta": traj.delta,
+                    },
                 )
+            )
         elif traj.sustained_high:
-            # High burden held across stagnation window with no drop -> chronic stagnation.
-            excess = _clamp01((traj.current - stagnation_floor) / max(1e-6, 1.0 - stagnation_floor))
-            mag = STAGNATION_BASE_MAG + excess * (STAGNATION_MAX_MAG - STAGNATION_BASE_MAG)
+            mag = _stagnation_mag(traj.current, stagnation_floor)
             items.append(
                 FeelingEvidenceItemV1(
                     evidence_id=f"homeostatic:stagnation:{need}:{traj.tick_id}",
@@ -296,7 +325,7 @@ def extract_homeostatic_evidence(
                     source_ref=traj.tick_id,
                     occurred_at=traj.observed_at,
                     direction="negative",
-                    magnitude=round(_clamp01(mag), 4),
+                    magnitude=round(mag, 4),
                     confidence=0.75,
                     label=f"need_stagnating:{need}",
                     detail={
@@ -342,16 +371,26 @@ def extract_relief_evidence(
 ) -> tuple[list[FeelingEvidenceItemV1], bool]:
     """Extract evidence from learned ``physiology_need_relief`` pairs when a matching act closed.
 
-    Today ``physiology_need_relief`` has 0 learned pairs, so this returns ``([], False)`` cleanly
-    and marks the ``relief`` domain ``no_recent_event`` instead of inventing signal.
+    Deduplicates multiple historical batches to the newest ``computed_at`` per ``(family, need)``.
+    Today ``physiology_need_relief`` has 0 learned pairs, so this returns ``([], False)`` cleanly.
     """
     now_utc = utc(now)
     excluded = frozenset() if include_learning else DEFAULT_EXCLUDED_NEEDS
-    by_family: dict[str, list[ReliefRuleInput]] = {}
+    latest_rules: dict[tuple[str, str], ReliefRuleInput] = {}
     for rule in relief_rules:
         if rule.need in excluded or rule.need in NON_VALENCE_NEEDS:
             continue
-        if (rule.learned and rule.r > 0.0) or (rule.bh_pass and rule.r < 0.0):
+        key = (rule.family, rule.need)
+        prev = latest_rules.get(key)
+        if prev is None or utc(rule.computed_at) > utc(prev.computed_at):
+            latest_rules[key] = rule
+
+    by_family: dict[str, list[ReliefRuleInput]] = {}
+    for rule in latest_rules.values():
+        r_val = finite_opt(rule.r)
+        if r_val is None:
+            continue
+        if (rule.learned and r_val > 0.0) or (rule.bh_pass and r_val < 0.0):
             by_family.setdefault(rule.family, []).append(rule)
 
     if not by_family:
@@ -411,20 +450,19 @@ def extract_predictive_evidence(
             continue
         if act.outcome_source in IGNORED_OUTCOME_SOURCES:
             continue
-        if act.outcome_value is None or act.predicted is None:
-            continue
-        if not (math.isfinite(act.outcome_value) and math.isfinite(act.predicted)):
+        outcome_val = finite_opt(act.outcome_value)
+        pred_val = finite_opt(act.predicted)
+        if outcome_val is None or pred_val is None:
             continue
         closed_utc = utc(act.closed_at)
         age = (now_utc - closed_utc).total_seconds()
         if age < 0.0 or age > window_sec:
             continue
 
-        err = float(act.outcome_value) - float(act.predicted)
+        err = outcome_val - pred_val
         decay = _decay(age, half_life_sec)
         sig_weight = CONSEQUENTIAL_SIGNAL_WEIGHTS[act.signal_id]
         if abs(err) < PREDICTION_ERROR_DEADBAND:
-            # Met expectation closely -> neutral confirmation (no fake polarity).
             items.append(
                 FeelingEvidenceItemV1(
                     evidence_id=f"predictive:{act.act_id}",
@@ -434,21 +472,21 @@ def extract_predictive_evidence(
                     occurred_at=closed_utc,
                     direction="neutral",
                     magnitude=0.0,
-                    confidence=round(_clamp01(0.8 * decay), 4),
+                    confidence=round(_clamp01(0.85 * sig_weight), 4),
                     label=f"expectation_met:{act.signal_id}",
                     detail={
                         "actor": act.actor,
                         "signal_id": act.signal_id,
-                        "predicted": round(act.predicted, 4),
-                        "outcome_value": round(act.outcome_value, 4),
+                        "predicted": round(pred_val, 4),
+                        "outcome_value": round(outcome_val, 4),
                         "error": round(err, 4),
                     },
                 )
             )
             continue
 
-        # Surprisal boost when the act cleared ln(10) ~ 2.3026 nats.
-        surp_boost = 1.25 if (act.surprise_nats is not None and act.surprise_nats >= math.log(10.0)) else 1.0
+        surp = finite_opt(act.surprise_nats)
+        surp_boost = 1.25 if (surp is not None and surp >= math.log(10.0)) else 1.0
         mag = _clamp01(abs(err) * sig_weight * surp_boost * decay)
         if mag < 0.02:
             continue
@@ -468,10 +506,10 @@ def extract_predictive_evidence(
                 detail={
                     "actor": act.actor,
                     "signal_id": act.signal_id,
-                    "predicted": round(act.predicted, 4),
-                    "outcome_value": round(act.outcome_value, 4),
+                    "predicted": round(pred_val, 4),
+                    "outcome_value": round(outcome_val, 4),
                     "error": round(err, 4),
-                    "surprise_nats": None if act.surprise_nats is None else round(act.surprise_nats, 4),
+                    "surprise_nats": None if surp is None else round(surp, 4),
                 },
             )
         )
@@ -501,7 +539,9 @@ def extract_relational_evidence(
         if age < 0.0 or age > window_sec:
             continue
         decay = _decay(age, half_life_sec)
-        conf = _clamp01(turn.confidence if turn.confidence is not None else 0.7)
+        raw_conf = finite_opt(turn.confidence)
+        conf = _clamp01(raw_conf if raw_conf is not None else 0.7)
+        nov = finite_opt(turn.novelty_score)
         shift = turn.shift_kind.upper()
 
         if shift == "REPAIR":
@@ -518,7 +558,7 @@ def extract_relational_evidence(
                         magnitude=round(mag, 4),
                         confidence=round(conf, 4),
                         label="turn_shift:repair",
-                        detail={"shift_kind": shift, "novelty_score": turn.novelty_score},
+                        detail={"shift_kind": shift, "novelty_score": nov},
                     )
                 )
         elif shift == "STANCE":
@@ -535,7 +575,7 @@ def extract_relational_evidence(
                         magnitude=round(mag, 4),
                         confidence=round(conf, 4),
                         label="turn_shift:stance",
-                        detail={"shift_kind": shift, "novelty_score": turn.novelty_score},
+                        detail={"shift_kind": shift, "novelty_score": nov},
                     )
                 )
         elif shift == "TOPIC":
@@ -552,7 +592,7 @@ def extract_relational_evidence(
                         magnitude=round(mag, 4),
                         confidence=round(conf, 4),
                         label="turn_shift:topic",
-                        detail={"shift_kind": shift, "novelty_score": turn.novelty_score},
+                        detail={"shift_kind": shift, "novelty_score": nov},
                     )
                 )
         elif shift == "NONE":
@@ -567,7 +607,7 @@ def extract_relational_evidence(
                     magnitude=0.0,
                     confidence=round(conf, 4),
                     label="turn_shift:none",
-                    detail={"shift_kind": shift, "novelty_score": turn.novelty_score},
+                    detail={"shift_kind": shift, "novelty_score": nov},
                 )
             )
     return items
@@ -580,32 +620,37 @@ def extract_embodied_evidence(
     *,
     max_arousal_age_sec: float = DEFAULT_AROUSAL_MAX_AGE_SEC,
     max_body_age_sec: float = DEFAULT_MAX_STALE_SEC,
-) -> tuple[list[FeelingEvidenceItemV1], bool, list[str]]:
+) -> tuple[list[FeelingEvidenceItemV1], bool, bool, list[str]]:
     """Extract embodied mobilization and constraint evidence from operational arousal and lanes.
 
-    Returns ``(items, known, warnings)``. ``known`` is False when arousal is missing, stale,
-    future-stamped, or ``unknown`` AND no fresh body-constraint reading exists.
+    Returns ``(items, known, cabinet_hot_active, warnings)``. ``known`` is False when arousal is
+    missing/stale/future/unknown/invalid AND no fresh readable lane constraint exists.
     """
     now_utc = utc(now)
     items: list[FeelingEvidenceItemV1] = []
     warnings: list[str] = []
     arousal_known = False
     body_known = False
+    cabinet_hot_active = False
 
     if arousal is not None:
         obs_utc = utc(arousal.observed_at)
         age = (now_utc - obs_utc).total_seconds()
         if arousal.level == "unknown":
             warnings.append("arousal_unknown")
-        elif age < -60.0 or age > max_arousal_age_sec:
+        elif age < -60.0:
+            warnings.append("arousal_future")
+        elif age > max_arousal_age_sec:
             warnings.append("arousal_stale")
+        elif arousal.level not in VALID_AROUSAL_LEVELS:
+            warnings.append(f"arousal_invalid:{arousal.level}")
         else:
             arousal_known = True
+            cab_temp = finite_opt(arousal.cabinet_temp_c)
             if arousal.level == "strained":
-                # Physical/queue strain drives high mobilization + a bounded constraint signal
-                # (NOT deep negative valence on its own).
                 has_heat = "cabinet_hot" in arousal.reasons
                 has_gpu = "gpu_queue_sustained" in arousal.reasons
+                cabinet_hot_active = has_heat
                 mob = 0.85 if (has_heat and has_gpu) else 0.72
                 items.append(
                     FeelingEvidenceItemV1(
@@ -621,7 +666,7 @@ def extract_embodied_evidence(
                         detail={
                             "arousal_level": arousal.level,
                             "reasons": ",".join(arousal.reasons),
-                            "cabinet_temp_c": arousal.cabinet_temp_c,
+                            "cabinet_temp_c": cab_temp,
                             "gpu_queue_depth": arousal.gpu_queue_depth,
                         },
                     )
@@ -637,7 +682,7 @@ def extract_embodied_evidence(
                         magnitude=0.35 if (has_heat and has_gpu) else 0.25,
                         confidence=0.85,
                         label="embodied_strain_constraint",
-                        detail={"reasons": ",".join(arousal.reasons)},
+                        detail={"reasons": ",".join(arousal.reasons), "no_extra_mob": True},
                     )
                 )
             elif arousal.level == "engaged":
@@ -676,44 +721,66 @@ def extract_embodied_evidence(
     if body is not None:
         b_utc = utc(body.observed_at)
         b_age = (now_utc - b_utc).total_seconds()
-        if -60.0 <= b_age <= max_body_age_sec:
-            body_known = True
+        if b_age < -60.0:
+            warnings.append("body_constraints_future")
+        elif b_age > max_body_age_sec:
+            warnings.append("body_constraints_stale")
+        else:
             n_stuck = len(body.stuck_lanes)
             n_bind = len(body.binding_lanes)
-            if n_stuck > 0:
-                items.append(
-                    FeelingEvidenceItemV1(
-                        evidence_id=f"embodied:lanes_stuck:{body.tick_id}",
-                        family="embodied",
-                        source_table="physiology_state",
-                        source_ref=body.tick_id,
-                        occurred_at=b_utc,
-                        direction="mobilizing",
-                        magnitude=round(_clamp01(0.45 + 0.15 * (n_stuck - 1)), 4),
-                        confidence=0.85,
-                        label="lanes_stuck_at_ceiling",
-                        detail={"stuck_lanes": ",".join(body.stuck_lanes)},
+            has_readable_lanes = body.readable_lane_count > 0 or n_stuck > 0 or n_bind > 0
+            if not has_readable_lanes:
+                warnings.append("body_constraints_unreadable")
+            else:
+                body_known = True
+                if n_stuck > 0:
+                    items.append(
+                        FeelingEvidenceItemV1(
+                            evidence_id=f"embodied:lanes_stuck:{body.tick_id}",
+                            family="embodied",
+                            source_table="physiology_state",
+                            source_ref=body.tick_id,
+                            occurred_at=b_utc,
+                            direction="mobilizing",
+                            magnitude=round(_clamp01(0.45 + 0.15 * (n_stuck - 1)), 4),
+                            confidence=0.85,
+                            label="lanes_stuck_at_ceiling",
+                            detail={"stuck_lanes": ",".join(body.stuck_lanes)},
+                        )
                     )
-                )
-            elif n_bind > 0:
-                items.append(
-                    FeelingEvidenceItemV1(
-                        evidence_id=f"embodied:lanes_binding:{body.tick_id}",
-                        family="embodied",
-                        source_table="physiology_state",
-                        source_ref=body.tick_id,
-                        occurred_at=b_utc,
-                        direction="mobilizing",
-                        magnitude=round(_clamp01(0.22 + 0.08 * (n_bind - 1)), 4),
-                        confidence=0.80,
-                        label="lanes_binding",
-                        detail={"binding_lanes": ",".join(body.binding_lanes)},
+                elif n_bind > 0:
+                    items.append(
+                        FeelingEvidenceItemV1(
+                            evidence_id=f"embodied:lanes_binding:{body.tick_id}",
+                            family="embodied",
+                            source_table="physiology_state",
+                            source_ref=body.tick_id,
+                            occurred_at=b_utc,
+                            direction="mobilizing",
+                            magnitude=round(_clamp01(0.22 + 0.08 * (n_bind - 1)), 4),
+                            confidence=0.80,
+                            label="lanes_binding",
+                            detail={"binding_lanes": ",".join(body.binding_lanes)},
+                        )
                     )
-                )
-        else:
-            warnings.append("body_constraints_stale")
+                elif not arousal_known:
+                    # Arousal is missing/unknown, so slack lanes alone give partial, low-confidence rest.
+                    items.append(
+                        FeelingEvidenceItemV1(
+                            evidence_id=f"embodied:lanes_slack:{body.tick_id}",
+                            family="embodied",
+                            source_table="physiology_state",
+                            source_ref=body.tick_id,
+                            occurred_at=b_utc,
+                            direction="neutral",
+                            magnitude=0.0,
+                            confidence=0.45,
+                            label="lanes_slack_only",
+                            detail={"readable_lane_count": body.readable_lane_count},
+                        )
+                    )
 
-    return items, (arousal_known or body_known), warnings
+    return items, (arousal_known or body_known), cabinet_hot_active, warnings
 
 
 def extract_capability_evidence(
@@ -723,11 +790,16 @@ def extract_capability_evidence(
     window_sec: float = DEFAULT_CAPABILITY_WINDOW_SEC,
     half_life_sec: float = DEFAULT_CAPABILITY_HALF_LIFE_SEC,
 ) -> list[FeelingEvidenceItemV1]:
-    """Extract capability degradation / recovery evidence from ``faculty_status_changed`` rows."""
+    """Extract capability degradation / recovery evidence from real ``faculty_status_changed`` flips.
+
+    Keepalive rows (``keepalive=True`` or ``:at:`` event ids from ``orion/self_monitor/host.py``)
+    are ignored so unchanged chronic statuses do not inject artificial 12-hour pulses.
+    """
     now_utc = utc(now)
-    # Keep the latest transition per faculty inside the window so flapping does not multiply votes.
     latest_by_faculty: dict[str, FacultyChangeInput] = {}
     for ch in changes:
+        if ch.keepalive or ":at:" in ch.event_id:
+            continue
         ch_utc = utc(ch.occurred_at)
         age = (now_utc - ch_utc).total_seconds()
         if age < 0.0 or age > window_sec:
@@ -744,6 +816,8 @@ def extract_capability_evidence(
         decay = _decay(age, half_life_sec)
         to_st = (ch.to_status or "").strip().lower()
         from_st = (ch.from_status or "").strip().lower()
+        if to_st == from_st:
+            continue
 
         if to_st in BROKEN_FACULTY_STATUSES:
             mag = _clamp01(0.65 * decay)
@@ -775,7 +849,7 @@ def extract_capability_evidence(
                         direction="negative",
                         magnitude=round(mag, 4),
                         confidence=0.75,
-                        label=f"faculty_degraded:{faculty_id}",
+                        label=f"faculty_{to_st}:{faculty_id}",
                         detail={"faculty_id": faculty_id, "from": from_st, "to": to_st},
                     )
                 )
@@ -804,6 +878,7 @@ def extract_capability_evidence(
 __all__ = [
     "ActOutcomeInput",
     "ArousalInput",
+    "BROKEN_FACULTY_STATUSES",
     "BodyConstraintsInput",
     "CONSEQUENTIAL_SIGNAL_WEIGHTS",
     "DEFAULT_AROUSAL_MAX_AGE_SEC",
@@ -815,12 +890,15 @@ __all__ = [
     "DEFAULT_RELATIONAL_HALF_LIFE_SEC",
     "DEFAULT_RELATIONAL_WINDOW_SEC",
     "DEFAULT_RELIEF_WINDOW_SEC",
+    "DEGRADED_FACULTY_STATUSES",
     "FacultyChangeInput",
+    "HEALTHY_FACULTY_STATUSES",
     "IGNORED_OUTCOME_SOURCES",
     "NON_VALENCE_NEEDS",
     "PREDICTION_ERROR_DEADBAND",
     "ReliefRuleInput",
     "TurnChangeInput",
+    "VALID_AROUSAL_LEVELS",
     "VELOCITY_DEADBAND",
     "extract_capability_evidence",
     "extract_embodied_evidence",

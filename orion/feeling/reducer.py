@@ -24,6 +24,7 @@ from orion.feeling.baselines import (
     DEFAULT_STAGNATION_WINDOW_SEC,
     DEFAULT_VELOCITY_WINDOW_SEC,
     NeedSnapshot,
+    noisy_or,
     utc,
 )
 from orion.feeling.evidence import (
@@ -82,13 +83,6 @@ ACTIVATION_HIGH_BAND = 0.45
 MAX_EVIDENCE_ITEMS = 40
 
 
-def _noisy_or(terms: Sequence[float]) -> float:
-    prod = 1.0
-    for t in terms:
-        prod *= 1.0 - min(1.0, max(0.0, float(t)))
-    return min(1.0, max(0.0, 1.0 - prod))
-
-
 def classify_region(
     *,
     status: str,
@@ -143,13 +137,13 @@ def project_core_affect(appraisal: FeelingAppraisalV1) -> CoreAffectReadoutV1:
         if dom.mobilization > 0.0:
             act_terms.append(ACTIVATION_WEIGHTS[fam] * dom.mobilization)
 
-    positive_mass = round(_noisy_or(pos_terms), 4)
-    negative_mass = round(_noisy_or(neg_terms), 4)
+    positive_mass = round(noisy_or(pos_terms), 4)
+    negative_mass = round(noisy_or(neg_terms), 4)
     valence = round(max(-1.0, min(1.0, positive_mass - negative_mass)), 4)
 
     # Strong valence events also carry mild arousal even when physical strain is idle.
     intensity_lift = 0.20 * max(positive_mass, negative_mass)
-    activation = round(_noisy_or([*act_terms, intensity_lift]), 4)
+    activation = round(noisy_or([*act_terms, intensity_lift]), 4)
 
     mixed = positive_mass >= MIXED_MASS_THRESHOLD and negative_mass >= MIXED_MASS_THRESHOLD
     if mixed:
@@ -200,10 +194,19 @@ def reduce_feeling_frame(
     """Pure end-to-end Feeling reduction for one timestamp ``now``."""
     now_utc = utc(now)
 
+    # Extract embodied first so homeostatic_velocity knows whether cabinet_hot is already active.
+    emb_items, emb_known, cabinet_hot_active, emb_warnings = extract_embodied_evidence(
+        arousal,
+        body_constraints,
+        now_utc,
+        max_arousal_age_sec=max_arousal_age_sec,
+        max_body_age_sec=max_need_stale_sec,
+    )
     hom_items, hom_known, hom_warnings = extract_homeostatic_evidence(
         need_history,
         now_utc,
         include_learning=include_learning,
+        cabinet_hot_active=cabinet_hot_active,
         velocity_window_sec=velocity_window_sec,
         max_stale_sec=max_need_stale_sec,
         stagnation_window_sec=stagnation_window_sec,
@@ -225,13 +228,6 @@ def reduce_feeling_frame(
         turn_changes,
         now_utc,
         window_sec=relational_window_sec,
-    )
-    emb_items, emb_known, emb_warnings = extract_embodied_evidence(
-        arousal,
-        body_constraints,
-        now_utc,
-        max_arousal_age_sec=max_arousal_age_sec,
-        max_body_age_sec=max_need_stale_sec,
     )
     cap_items = extract_capability_evidence(
         faculty_changes,
@@ -260,7 +256,6 @@ def reduce_feeling_frame(
         *emb_items,
         *cap_items,
     ]
-    # Deterministic ordering: strongest effective weight first, then newest, then evidence_id.
     all_items.sort(
         key=lambda it: (-(it.magnitude * it.confidence), -it.occurred_at.timestamp(), it.evidence_id)
     )

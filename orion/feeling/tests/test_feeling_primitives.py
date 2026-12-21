@@ -22,6 +22,7 @@ from orion.feeling import (
     ReliefRuleInput,
     TurnChangeInput,
     feeling_news,
+    need_trajectory,
     reduce_feeling_frame,
     seed_feeling_news_state,
 )
@@ -30,11 +31,14 @@ from orion.schemas.feeling import (
     DomainAppraisalV1,
     FEELING_FRAME_KIND,
     FEELING_TRANSITION_KIND,
+    FeelingAppraisalV1,
+    FeelingEvidenceItemV1,
     FeelingFrameV1,
     FeelingTransitionV1,
     parse_feeling_frame,
 )
 from orion.schemas.registry import SCHEMA_REGISTRY, resolve
+from scripts.analysis import audit_arousal_readers, replay_feeling
 
 T0 = datetime(2026, 12, 20, 12, 0, 0, tzinfo=timezone.utc)
 TZ = ZoneInfo("America/New_York")
@@ -61,12 +65,13 @@ def _idle_arousal(now: datetime) -> ArousalInput:
     )
 
 
-def _slack_body(now: datetime) -> BodyConstraintsInput:
+def _slack_body(now: datetime, *, readable_lane_count: int = 8) -> BodyConstraintsInput:
     return BodyConstraintsInput(
         tick_id=f"physiology:{now.isoformat()}",
         observed_at=now - timedelta(seconds=30),
         binding_lanes=(),
         stuck_lanes=(),
+        readable_lane_count=readable_lane_count,
     )
 
 
@@ -80,18 +85,56 @@ def test_schema_registry_resolves_both_feeling_contracts():
     assert SCHEMA_REGISTRY["FeelingTransitionV1"].kind == FEELING_TRANSITION_KIND
 
 
-def test_schema_validators_enforce_unknown_and_non_known_invariants():
+def test_schema_validators_enforce_unknown_mixed_family_and_finite_invariants():
     with pytest.raises(ValidationError):
         DomainAppraisalV1(family="predictive", status="no_recent_event", positive=0.2)
+
+    with pytest.raises(ValidationError):
+        DomainAppraisalV1(family="predictive", status="no_recent_event", item_count=1)
 
     with pytest.raises(ValidationError):
         CoreAffectReadoutV1(valence=0.0, activation=0.0, status="unknown", region="unknown")
 
     with pytest.raises(ValidationError):
+        CoreAffectReadoutV1(valence=None, activation=None, positive_mass=0.2, status="unknown", region="unknown")
+
+    with pytest.raises(ValidationError):
         CoreAffectReadoutV1(valence=None, activation=None, status="known", region="neutral")
 
     with pytest.raises(ValidationError):
+        CoreAffectReadoutV1(valence=0.1, activation=0.3, status="known", region="unknown")
+
+    with pytest.raises(ValidationError):
         CoreAffectReadoutV1(valence=0.1, activation=0.3, mixed=True, status="known", region="mixed")
+
+    with pytest.raises(ValidationError):
+        CoreAffectReadoutV1(valence=0.1, activation=0.3, mixed=True, status="mixed", region="neutral")
+
+    with pytest.raises(ValidationError):
+        FeelingEvidenceItemV1(
+            evidence_id="bad:nan",
+            family="predictive",
+            source_table="grammar_acts",
+            source_ref="act-1",
+            occurred_at=T0,
+            direction="positive",
+            magnitude=0.5,
+            confidence=0.8,
+            label="test",
+            detail={"bad": float("nan")},
+        )
+
+    # Slot/family mismatch in FeelingAppraisalV1 must fail validation.
+    wrong = DomainAppraisalV1(family="capability", status="no_recent_event")
+    with pytest.raises(ValidationError):
+        FeelingAppraisalV1(
+            homeostatic_velocity=wrong,
+            relief=DomainAppraisalV1(family="relief", status="no_recent_event"),
+            predictive=DomainAppraisalV1(family="predictive", status="no_recent_event"),
+            relational=DomainAppraisalV1(family="relational", status="no_recent_event"),
+            embodied=DomainAppraisalV1(family="embodied", status="unread"),
+            capability=DomainAppraisalV1(family="capability", status="no_recent_event"),
+        )
 
 
 def test_parse_feeling_frame_handles_valid_and_malformed_inputs():
@@ -132,14 +175,21 @@ def test_calm_rest_returns_exact_zero_valence_and_activation():
     assert frame.appraisal.capability.status == "no_recent_event"
 
 
-def test_unknown_inputs_never_silently_become_zero():
+def test_unknown_inputs_and_unreadable_lanes_never_silently_become_zero():
     stale_arousal = ArousalInput(
         event_id="arousal:stale",
         observed_at=T0 - timedelta(hours=2),
         level="idle",
         since=T0 - timedelta(hours=3),
     )
-    frame = reduce_feeling_frame(T0, need_history=[], arousal=stale_arousal, body_constraints=None)
+    unreadable_body = BodyConstraintsInput(
+        tick_id="phys:unreadable",
+        observed_at=T0 - timedelta(seconds=10),
+        binding_lanes=(),
+        stuck_lanes=(),
+        readable_lane_count=0,
+    )
+    frame = reduce_feeling_frame(T0, need_history=[], arousal=stale_arousal, body_constraints=unreadable_body)
     assert frame.readout.status == "unknown"
     assert frame.readout.valence is None
     assert frame.readout.activation is None
@@ -147,10 +197,38 @@ def test_unknown_inputs_never_silently_become_zero():
     assert frame.readout.coverage == 0.0
     assert frame.readout.confidence == 0.0
     assert "arousal_stale" in frame.warnings
+    assert "body_constraints_unreadable" in frame.warnings
+
+    # Unrecognized arousal level must also read unknown, never at_rest.
+    bad_arousal = ArousalInput(event_id="ar:bad", observed_at=T0, level="bogus", since=T0)
+    f_bad = reduce_feeling_frame(T0, need_history=[], arousal=bad_arousal, body_constraints=None)
+    assert f_bad.readout.status == "unknown"
+    assert "arousal_invalid:bogus" in f_bad.warnings
+
+    # Future-stamped arousal / body emit explicit *_future warnings.
+    fut_arousal = ArousalInput(event_id="ar:fut", observed_at=T0 + timedelta(minutes=5), level="idle", since=T0)
+    fut_body = BodyConstraintsInput(tick_id="phys:fut", observed_at=T0 + timedelta(minutes=5), readable_lane_count=4)
+    f_fut = reduce_feeling_frame(T0, need_history=[], arousal=fut_arousal, body_constraints=fut_body)
+    assert f_fut.readout.status == "unknown"
+    assert "arousal_future" in f_fut.warnings
+    assert "body_constraints_future" in f_fut.warnings
+
+
+def test_slack_lanes_without_arousal_gives_partial_low_confidence_not_full_confidence():
+    frame = reduce_feeling_frame(T0, need_history=[], arousal=None, body_constraints=_slack_body(T0))
+    assert frame.readout.status == "partial"
+    assert frame.appraisal.embodied.confidence == pytest.approx(0.45)
+    assert frame.readout.confidence < 0.50
+
+
+def test_non_utc_aware_datetime_normalizes_tick_id_to_utc():
+    ny_time = datetime(2026, 12, 20, 7, 0, 0, tzinfo=TZ)  # == 12:00:00+00:00
+    f_ny = reduce_feeling_frame(ny_time, need_history=_calm_history(T0), arousal=_idle_arousal(T0))
+    f_utc = reduce_feeling_frame(T0, need_history=_calm_history(T0), arousal=_idle_arousal(T0))
+    assert f_ny.tick_id == f_utc.tick_id == "feeling:2026-12-20T12:00:00+00:00"
 
 
 def test_progress_under_heavy_burden_is_positive_and_mobilized():
-    # High horizon deficit dropping from 0.88 -> 0.45 over an hour, plus a kept promise.
     history = [
         NeedSnapshot("physiology:t-60", T0 - timedelta(minutes=60), {"horizon": 0.88, "surprise": 0.0, "connection": 0.0, "energy": 0.0, "heat": 0.0}),
         NeedSnapshot("physiology:t-30", T0 - timedelta(minutes=30), {"horizon": 0.65, "surprise": 0.0, "connection": 0.0, "energy": 0.0, "heat": 0.0}),
@@ -217,8 +295,48 @@ def test_unexpected_setback_and_rising_need_is_negative_with_provenance():
     assert "physiology_state:physiology:t-0" in frame.evidence_refs
 
 
+def test_real_faculty_statuses_recovery_miscalibrated_and_keepalive_filtering():
+    # Real FacultyStatus vocabulary from orion/schemas/self_monitor.py:
+    # broken, unreliable, miscalibrated, reliable, unknown.
+    recovered = [
+        FacultyChangeInput(
+            event_id="fac-rec-1",
+            occurred_at=T0 - timedelta(minutes=10),
+            faculty_id="act.dream.cycle.make",
+            from_status="broken",
+            to_status="reliable",
+        )
+    ]
+    f_rec = reduce_feeling_frame(T0, need_history=_calm_history(T0), arousal=_idle_arousal(T0), faculty_changes=recovered)
+    assert f_rec.appraisal.capability.status == "known"
+    assert f_rec.appraisal.capability.positive > 0.25
+    assert any(it.label == "faculty_recovered:act.dream.cycle.make" for it in f_rec.evidence)
+
+    miscal = [
+        FacultyChangeInput(
+            event_id="fac-miscal-1",
+            occurred_at=T0 - timedelta(minutes=10),
+            faculty_id="act.hub.outreach.say",
+            from_status="reliable",
+            to_status="miscalibrated",
+        ),
+        # Keepalive row (:at: and keepalive=True) MUST be ignored.
+        FacultyChangeInput(
+            event_id="fac-keepalive:at:2026-12-20T11:55:00Z",
+            occurred_at=T0 - timedelta(minutes=5),
+            faculty_id="act.vision.ask",
+            from_status="unreliable",
+            to_status="unreliable",
+            keepalive=True,
+        ),
+    ]
+    f_mis = reduce_feeling_frame(T0, need_history=_calm_history(T0), arousal=_idle_arousal(T0), faculty_changes=miscal)
+    assert f_mis.appraisal.capability.status == "known"
+    assert f_mis.appraisal.capability.negative > 0.15
+    assert [it.label for it in f_mis.evidence if it.family == "capability"] == ["faculty_miscalibrated:act.hub.outreach.say"]
+
+
 def test_mixed_state_is_preserved_explicitly_rather_than_averaging_to_neutral():
-    # Positive homeostatic drop + kept promise alongside broken faculty + missed reply + repair turn.
     history = [
         NeedSnapshot("physiology:t-60", T0 - timedelta(minutes=60), {"horizon": 0.85, "surprise": 0.0, "connection": 0.0, "energy": 0.0, "heat": 0.0}),
         NeedSnapshot("physiology:t-0", T0, {"horizon": 0.40, "surprise": 0.0, "connection": 0.0, "energy": 0.0, "heat": 0.0}),
@@ -249,7 +367,7 @@ def test_mixed_state_is_preserved_explicitly_rather_than_averaging_to_neutral():
             event_id="fac-1",
             occurred_at=T0 - timedelta(minutes=10),
             faculty_id="vision",
-            from_status="working",
+            from_status="reliable",
             to_status="broken",
         )
     ]
@@ -316,6 +434,44 @@ def test_boilerplate_artifact_produced_and_expired_acts_are_ignored():
     assert frame.readout.valence == 0.0
 
 
+def test_non_finite_floats_are_sanitized_cleanly():
+    acts = [
+        ActOutcomeInput(
+            act_id="act-inf",
+            actor="hub.promise",
+            signal_id="promise_kept",
+            closed_at=T0 - timedelta(minutes=5),
+            predicted=0.5,
+            outcome_value=0.0,
+            surprise_nats=float("inf"),
+        )
+    ]
+    turns = [
+        TurnChangeInput(
+            correlation_id="turn-nan",
+            occurred_at=T0 - timedelta(minutes=5),
+            shift_kind="STANCE",
+            novelty_score=float("nan"),
+            confidence=float("nan"),
+            status="ok",
+        )
+    ]
+    ar = ArousalInput(
+        event_id="ar:nan",
+        observed_at=T0,
+        level="strained",
+        since=T0,
+        reasons=("gpu_queue_sustained",),
+        cabinet_temp_c=float("nan"),
+    )
+    frame = reduce_feeling_frame(T0, need_history=_calm_history(T0), act_outcomes=acts, turn_changes=turns, arousal=ar)
+    # Serializes cleanly with zero NaN/inf leaks and no spurious inf surprise boost.
+    parsed = parse_feeling_frame(frame.model_dump_json())
+    assert parsed is not None
+    pred_it = next(it for it in parsed.evidence if it.family == "predictive")
+    assert pred_it.detail["surprise_nats"] is None
+
+
 def test_learning_need_excluded_by_default_and_selectable_for_diagnostic_replay():
     history = [
         NeedSnapshot("physiology:t-60", T0 - timedelta(minutes=60), {"horizon": 0.0, "surprise": 0.0, "connection": 0.0, "learning": 0.10, "energy": 0.0, "heat": 0.0}),
@@ -340,20 +496,57 @@ def test_learning_need_excluded_by_default_and_selectable_for_diagnostic_replay(
     assert diag_frame.readout.valence is not None and diag_frame.readout.valence < -0.30
 
 
-def test_chronic_stagnation_triggers_only_after_sustained_high_burden():
-    # Steady 0.80 over 4 hours with no drop triggers chronic stagnation.
-    stagnant = [
-        NeedSnapshot(f"physiology:s-{h}", T0 - timedelta(hours=h), {"horizon": 0.80, "surprise": 0.0, "connection": 0.0, "energy": 0.0, "heat": 0.0})
-        for h in (4, 3, 2, 1, 0)
+def test_chronic_stagnation_is_monotonic_when_worsening_and_rejects_telemetry_blackouts():
+    # 1. Steady 0.85 -> 0.899 (stagnating) vs 0.85 -> 0.900 (rising while stagnating):
+    # worsening MUST be at least as negative as staying flat (monotonicity regression test).
+    hist_flat = [
+        NeedSnapshot(f"s:{h}", T0 - timedelta(hours=h), {"horizon": 0.85, "surprise": 0.0, "connection": 0.0, "energy": 0.0, "heat": 0.0})
+        for h in (4, 3, 2, 1)
+    ] + [NeedSnapshot("s:0", T0, {"horizon": 0.899, "surprise": 0.0, "connection": 0.0, "energy": 0.0, "heat": 0.0})]
+    hist_worse = hist_flat[:-1] + [
+        NeedSnapshot("s:0w", T0, {"horizon": 0.900, "surprise": 0.0, "connection": 0.0, "energy": 0.0, "heat": 0.0})
     ]
-    frame = reduce_feeling_frame(
-        T0,
-        need_history=stagnant,
-        arousal=_idle_arousal(T0),
-        body_constraints=_slack_body(T0),
+    f_flat = reduce_feeling_frame(T0, need_history=hist_flat, arousal=_idle_arousal(T0))
+    f_worse = reduce_feeling_frame(T0, need_history=hist_worse, arousal=_idle_arousal(T0))
+    assert f_flat.readout.valence is not None and f_worse.readout.valence is not None
+    assert f_worse.readout.valence <= f_flat.readout.valence
+    assert any(it.label == "need_rising_while_stagnating:horizon" for it in f_worse.evidence)
+
+    # 2. A 3.8-hour telemetry blackout inside a 4-hour window must NOT trigger sustained_high.
+    blackout = [
+        NeedSnapshot("b:1", T0 - timedelta(hours=3, minutes=55), {"horizon": 0.85}),
+        NeedSnapshot("b:2", T0 - timedelta(hours=3, minutes=50), {"horizon": 0.85}),
+        NeedSnapshot("b:3", T0, {"horizon": 0.85}),
+    ]
+    traj = need_trajectory(blackout, "horizon", T0)
+    assert traj is not None and traj.sustained_high is False
+
+
+def test_heat_and_cabinet_hot_are_not_double_counted():
+    hist_hot = [
+        NeedSnapshot("h:60", T0 - timedelta(minutes=60), {"horizon": 0.0, "surprise": 0.0, "connection": 0.0, "energy": 0.0, "heat": 0.20}),
+        NeedSnapshot("h:0", T0, {"horizon": 0.0, "surprise": 0.0, "connection": 0.0, "energy": 0.0, "heat": 0.80}),
+    ]
+    ar_hot = ArousalInput(
+        event_id="ar:hot",
+        observed_at=T0 - timedelta(seconds=10),
+        level="strained",
+        since=T0 - timedelta(minutes=10),
+        reasons=("cabinet_hot",),
+        cabinet_temp_c=34.2,
     )
-    assert frame.readout.valence is not None and frame.readout.valence < -0.15
-    assert any(it.label == "need_stagnating:horizon" for it in frame.evidence)
+    frame = reduce_feeling_frame(T0, need_history=hist_hot, arousal=ar_hot, body_constraints=_slack_body(T0))
+    assert "heat_deduped_against_cabinet_hot" in frame.warnings
+    assert frame.appraisal.homeostatic_velocity.negative == 0.0
+    assert frame.appraisal.embodied.mobilization > 0.50
+
+    # Cooling relief still registers positively even while cabinet_hot was recently latched.
+    hist_cool = [
+        NeedSnapshot("c:60", T0 - timedelta(minutes=60), {"horizon": 0.0, "surprise": 0.0, "connection": 0.0, "energy": 0.0, "heat": 0.90}),
+        NeedSnapshot("c:0", T0, {"horizon": 0.0, "surprise": 0.0, "connection": 0.0, "energy": 0.0, "heat": 0.30}),
+    ]
+    f_cool = reduce_feeling_frame(T0, need_history=hist_cool, arousal=ar_hot, body_constraints=_slack_body(T0))
+    assert f_cool.appraisal.homeostatic_velocity.positive > 0.30
 
 
 def test_physical_strain_mobilizes_without_deep_unhappiness():
@@ -372,111 +565,136 @@ def test_physical_strain_mobilizes_without_deep_unhappiness():
         body_constraints=_slack_body(T0),
     )
     assert frame.readout.activation is not None and frame.readout.activation >= 0.50
-    # Modest constraint only — does not mark Orion deeply negative by itself.
     assert frame.readout.valence is not None and -0.15 < frame.readout.valence < 0.0
 
 
-def test_learned_relief_activates_only_when_pair_is_learned():
-    unlearned = [
-        ReliefRuleInput(
-            family="durable.intention",
-            need="horizon",
-            r=0.0,
-            learned=False,
-            bh_pass=False,
-            computed_at=T0 - timedelta(hours=2),
-            row_ref="durable.intention:horizon",
-        )
+def test_learned_relief_deduplicates_batches_and_activates_only_when_learned():
+    old_and_new = [
+        ReliefRuleInput("durable.intention", "horizon", r=0.30, learned=True, bh_pass=True, computed_at=T0 - timedelta(days=2), row_ref="old"),
+        ReliefRuleInput("durable.intention", "horizon", r=0.0, learned=False, bh_pass=False, computed_at=T0 - timedelta(hours=2), row_ref="new"),
     ]
     learned = [
-        ReliefRuleInput(
-            family="durable.intention",
-            need="horizon",
-            r=0.25,
-            learned=True,
-            bh_pass=True,
-            computed_at=T0 - timedelta(hours=2),
-            row_ref="durable.intention:horizon",
-        )
+        ReliefRuleInput("durable.intention", "horizon", r=0.25, learned=True, bh_pass=True, computed_at=T0 - timedelta(hours=2), row_ref="durable.intention:horizon")
     ]
     acts = [
-        ActOutcomeInput(
-            act_id="act-int-1",
-            actor="durable.intention",
-            signal_id="artifact_produced",
-            closed_at=T0 - timedelta(minutes=10),
-            predicted=0.8,
-            outcome_value=1.0,
-        )
+        ActOutcomeInput("act-int-1", "durable.intention", "artifact_produced", T0 - timedelta(minutes=10), 0.8, 1.0)
     ]
-    f0 = reduce_feeling_frame(T0, need_history=_calm_history(T0), relief_rules=unlearned, act_outcomes=acts, arousal=_idle_arousal(T0))
-    f1 = reduce_feeling_frame(T0, need_history=_calm_history(T0), relief_rules=learned, act_outcomes=acts, arousal=_idle_arousal(T0))
-    assert f0.appraisal.relief.status == "no_recent_event"
-    assert f1.appraisal.relief.status == "known"
-    assert f1.readout.positive_mass > 0.15
+    f_dedup = reduce_feeling_frame(T0, need_history=_calm_history(T0), relief_rules=old_and_new, act_outcomes=acts, arousal=_idle_arousal(T0))
+    f_learn = reduce_feeling_frame(T0, need_history=_calm_history(T0), relief_rules=learned, act_outcomes=acts, arousal=_idle_arousal(T0))
+    assert f_dedup.appraisal.relief.status == "no_recent_event"
+    assert f_learn.appraisal.relief.status == "known"
+    assert f_learn.readout.positive_mass > 0.15
 
 
 # --- Budgeted Feeling News & Restart Safety ------------------------------------------------------
+
+
+def _step_frame(at: datetime, *, horizon_prev: float, horizon_now: float, level: str = "idle") -> FeelingFrameV1:
+    hist = [
+        NeedSnapshot(f"physiology:p:{at.isoformat()}", at - timedelta(minutes=60), {"horizon": horizon_prev, "surprise": 0.0, "connection": 0.0, "energy": 0.0, "heat": 0.0}),
+        NeedSnapshot(f"physiology:c:{at.isoformat()}", at, {"horizon": horizon_now, "surprise": 0.0, "connection": 0.0, "energy": 0.0, "heat": 0.0}),
+    ]
+    ar = ArousalInput(event_id=f"ar:{at.isoformat()}", observed_at=at, level=level, since=at)
+    return reduce_feeling_frame(at, need_history=hist, arousal=ar)
 
 
 def test_feeling_news_enforces_gap_daily_cap_hysteresis_and_restart_seed():
     state = FeelingNewsState()
     emitted: list[FeelingTransitionV1] = []
 
-    def _frame(at: datetime, *, horizon_prev: float, horizon_now: float, level: str = "idle") -> FeelingFrameV1:
-        hist = [
-            NeedSnapshot(f"physiology:p:{at.isoformat()}", at - timedelta(minutes=60), {"horizon": horizon_prev, "surprise": 0.0, "connection": 0.0, "energy": 0.0, "heat": 0.0}),
-            NeedSnapshot(f"physiology:c:{at.isoformat()}", at, {"horizon": horizon_now, "surprise": 0.0, "connection": 0.0, "energy": 0.0, "heat": 0.0}),
-        ]
-        ar = ArousalInput(event_id=f"ar:{at.isoformat()}", observed_at=at, level=level, since=at)
-        return reduce_feeling_frame(at, need_history=hist, arousal=ar)
-
-    # 1. Onset on strong rising need.
-    state, tx1 = feeling_news(state, _frame(T0, horizon_prev=0.1, horizon_now=0.65), TZ)
+    state, tx1 = feeling_news(state, _step_frame(T0, horizon_prev=0.1, horizon_now=0.65), TZ)
     assert tx1 is not None and tx1.kind == "onset"
     emitted.append(tx1)
 
-    # 2. Same sustained state 10 min later produces NO duplicate onset.
-    state, tx_dup = feeling_news(state, _frame(T0 + timedelta(minutes=10), horizon_prev=0.1, horizon_now=0.65), TZ)
+    state, tx_dup = feeling_news(state, _step_frame(T0 + timedelta(minutes=10), horizon_prev=0.1, horizon_now=0.65), TZ)
     assert tx_dup is None
 
-    # 3. Unknown frame never clears episode or emits.
     unknown_f = reduce_feeling_frame(T0 + timedelta(minutes=20), need_history=[], arousal=None)
     state, tx_unk = feeling_news(state, unknown_f, TZ)
     assert tx_unk is None and state.in_episode is True
 
-    # 4. Relief after MIN_GAP emits 'relief'.
-    state, tx2 = feeling_news(state, _frame(T0 + MIN_GAP + timedelta(minutes=5), horizon_prev=0.80, horizon_now=0.20), TZ)
+    state, tx2 = feeling_news(state, _step_frame(T0 + MIN_GAP + timedelta(minutes=5), horizon_prev=0.80, horizon_now=0.20), TZ)
     assert tx2 is not None and tx2.kind == "relief"
     emitted.append(tx2)
 
-    # 5. Restart reconstruction via seed_feeling_news_state reproduces episode/budget state.
     rebuilt = seed_feeling_news_state(emitted, TZ)
     assert rebuilt.in_episode is True
     assert rebuilt.events_today == 2
     assert rebuilt.last_event_at == tx2.at
+    assert rebuilt.episode_min_valence == state.episode_min_valence
+    assert rebuilt.episode_peak_activation == state.episode_peak_activation
 
-    # 6. Recovery requires holding calm for 20 min (not immediate) and respects MIN_GAP.
     calm_start = tx2.at + MIN_GAP + timedelta(minutes=1)
-    rebuilt, tx_calm_early = feeling_news(rebuilt, _frame(calm_start, horizon_prev=0.0, horizon_now=0.0), TZ)
+    rebuilt, tx_calm_early = feeling_news(rebuilt, _step_frame(calm_start, horizon_prev=0.0, horizon_now=0.0), TZ)
     assert tx_calm_early is None and rebuilt.in_episode is True
-    rebuilt, tx_rec = feeling_news(rebuilt, _frame(calm_start + timedelta(minutes=21), horizon_prev=0.0, horizon_now=0.0), TZ)
+    rebuilt, tx_rec = feeling_news(rebuilt, _step_frame(calm_start + timedelta(minutes=21), horizon_prev=0.0, horizon_now=0.0), TZ)
     assert tx_rec is not None and tx_rec.kind == "recovered"
     assert rebuilt.in_episode is False
 
 
-def test_feeling_news_does_not_chatter_on_mixed_boundary_flicker():
+def test_positive_onset_fading_to_mild_positive_never_emits_escalation_or_shift():
+    # Regression test for C2: enters episode via REAL positive onset (not hand-built state).
     state = FeelingNewsState()
-    # Enter a salient episode first.
-    hist_start = [
-        NeedSnapshot("p:0", T0 - timedelta(minutes=60), {"horizon": 0.1, "surprise": 0.0, "connection": 0.0, "energy": 0.0, "heat": 0.0}),
-        NeedSnapshot("p:1", T0, {"horizon": 0.7, "surprise": 0.0, "connection": 0.0, "energy": 0.0, "heat": 0.0}),
-    ]
-    f0 = reduce_feeling_frame(T0, need_history=hist_start, arousal=_idle_arousal(T0))
+    f_pos = _step_frame(T0, horizon_prev=0.90, horizon_now=0.30, level="engaged")
+    assert f_pos.readout.valence is not None and f_pos.readout.valence > 0.45
+    state, tx0 = feeling_news(state, f_pos, TZ)
+    assert tx0 is not None and tx0.kind == "onset"
+
+    # Mild positive fade (still positive, still engaged so not calm) -> MUST NOT emit escalation or shift.
+    f_mild = _step_frame(T0 + timedelta(minutes=40), horizon_prev=0.30, horizon_now=0.18, level="engaged")
+    assert f_mild.readout.valence is not None and 0.05 < f_mild.readout.valence < 0.25
+    state, tx_fade = feeling_news(state, f_mild, TZ)
+    assert tx_fade is None
+
+    # Full polarity reversal to negative DOES emit valence_shift.
+    f_neg = _step_frame(T0 + timedelta(minutes=80), horizon_prev=0.10, horizon_now=0.65, level="engaged")
+    assert f_neg.readout.valence is not None and f_neg.readout.valence <= -0.25
+    state, tx_rev = feeling_news(state, f_neg, TZ)
+    assert tx_rev is not None and tx_rev.kind == "valence_shift"
+
+
+def test_gradual_negative_ramp_fires_escalation_no_boiling_frog():
+    # Regression test for C3: slow 2-min ramp from -0.35 down to -0.65 must fire escalation.
+    state = FeelingNewsState()
+    f0 = _step_frame(T0, horizon_prev=0.10, horizon_now=0.35)  # ~ -0.35
     state, tx0 = feeling_news(state, f0, TZ)
     assert tx0 is not None and tx0.kind == "onset"
 
-    # Flicker across mixed=True with opposing masses around 0.28 -> should announce at most ONCE per episode.
+    escalated = False
+    for step in range(1, 25):
+        at = T0 + timedelta(minutes=2 * step)
+        # Smoothly ramp rising horizon + add a missed promise once past MIN_GAP.
+        h_now = min(0.95, 0.35 + 0.015 * step)
+        acts = []
+        if step >= 16:
+            acts = [
+                ActOutcomeInput(
+                    act_id=f"miss:{step}",
+                    actor="hub.promise",
+                    signal_id="promise_kept",
+                    closed_at=at - timedelta(minutes=1),
+                    predicted=0.85,
+                    outcome_value=0.0,
+                )
+            ]
+        hist = [
+            NeedSnapshot(f"r0:{step}", at - timedelta(minutes=60), {"horizon": 0.10, "surprise": 0.0, "connection": 0.0, "energy": 0.0, "heat": 0.0}),
+            NeedSnapshot(f"r1:{step}", at, {"horizon": h_now, "surprise": 0.0, "connection": 0.0, "energy": 0.0, "heat": 0.0}),
+        ]
+        f = reduce_feeling_frame(at, need_history=hist, act_outcomes=acts, arousal=_idle_arousal(at))
+        state, tx = feeling_news(state, f, TZ)
+        if tx is not None and tx.kind == "escalation":
+            escalated = True
+            break
+    assert escalated is True
+
+
+def test_feeling_news_does_not_chatter_on_mixed_boundary_and_seeds_mid_episode():
+    state = FeelingNewsState()
+    f0 = _step_frame(T0, horizon_prev=0.1, horizon_now=0.7)
+    state, tx0 = feeling_news(state, f0, TZ)
+    assert tx0 is not None and tx0.kind == "onset"
+
     emitted_shifts = 0
     for step in range(1, 5):
         at = T0 + timedelta(minutes=35 * step)
@@ -485,15 +703,7 @@ def test_feeling_news_does_not_chatter_on_mixed_boundary_flicker():
             NeedSnapshot(f"m1:{step}", at, {"horizon": 0.40, "surprise": 0.0, "connection": 0.0, "energy": 0.0, "heat": 0.0}),
         ]
         act_miss = [
-            ActOutcomeInput(
-                act_id=f"miss:{step}",
-                actor="hub.promise",
-                signal_id="promise_kept",
-                closed_at=at - timedelta(minutes=2),
-                predicted=0.90,
-                outcome_value=0.0,
-                surprise_nats=2.4,
-            )
+            ActOutcomeInput(f"miss:{step}", "hub.promise", "promise_kept", at - timedelta(minutes=2), 0.90, 0.0, surprise_nats=2.4)
         ]
         fm = reduce_feeling_frame(at, need_history=hist_m, act_outcomes=act_miss, arousal=_idle_arousal(at))
         assert fm.readout.mixed is True
@@ -502,50 +712,38 @@ def test_feeling_news_does_not_chatter_on_mixed_boundary_flicker():
             emitted_shifts += 1
     assert emitted_shifts == 1
 
-
-def test_feeling_news_does_not_treat_decay_toward_neutral_as_valence_shift():
-    state = FeelingNewsState(
-        day=T0.astimezone(TZ).date(),
+    # Mid-episode seed starting with a positive relief (no prior onset in window) initializes min_valence to tx.valence.
+    mid_tx = FeelingTransitionV1(
+        transition_id="feeling_tx:relief:mid",
+        kind="relief",
+        at=T0,
+        valence=0.35,
+        activation=0.40,
+        mixed=False,
+        region="settled",
         events_today=1,
-        last_event_at=T0 - timedelta(hours=1),
-        in_episode=True,
-        episode_since=T0 - timedelta(hours=1),
-        announced_valence=0.55,
-        announced_activation=0.50,
-        last_valence=0.55,
-        last_activation=0.50,
+        causes=["need_dropping:horizon"],
+        evidence_refs=["physiology_state:t0"],
+        summary="feeling relief: valence=+0.35, activation=0.40",
     )
-    # Decaying from +0.55 down to +0.05 (still engaged, so not calm/recovered) is decay, not a shift.
-    engaged = ArousalInput(event_id="ar:eng", observed_at=T0, level="engaged", since=T0 - timedelta(minutes=20))
-    f_decay = reduce_feeling_frame(T0, need_history=_calm_history(T0), arousal=engaged)
-    assert f_decay.readout.valence == 0.0
-    state, tx_decay = feeling_news(state, f_decay, TZ)
-    assert tx_decay is None
-
-    # Reversing polarity to strongly negative DOES fire valence_shift.
-    hist_neg = [
-        NeedSnapshot("n0", T0 - timedelta(minutes=30), {"horizon": 0.1, "surprise": 0.0, "connection": 0.0, "energy": 0.0, "heat": 0.0}),
-        NeedSnapshot("n1", T0 + timedelta(minutes=5), {"horizon": 0.6, "surprise": 0.0, "connection": 0.0, "energy": 0.0, "heat": 0.0}),
-    ]
-    f_rev = reduce_feeling_frame(T0 + timedelta(minutes=5), need_history=hist_neg, arousal=engaged)
-    assert f_rev.readout.valence is not None and f_rev.readout.valence <= -0.25
-    state, tx_rev = feeling_news(state, f_rev, TZ)
-    assert tx_rev is not None and tx_rev.kind == "valence_shift"
+    seeded = seed_feeling_news_state([mid_tx], TZ)
+    assert seeded.episode_min_valence == 0.35
+    assert seeded.episode_peak_activation == 0.40
 
 
-def test_feeling_news_never_exceeds_daily_cap_and_reserves_news_slots():
+def test_feeling_news_respects_daily_cap_and_reserved_slots():
     state = FeelingNewsState(
         day=T0.astimezone(TZ).date(),
         events_today=MAX_EVENTS_PER_DAY - RESERVED_FOR_NEWS,
         last_event_at=T0 - timedelta(hours=1),
         in_episode=True,
         episode_since=T0 - timedelta(hours=5),
+        negative_since=T0 - timedelta(hours=5),
         announced_valence=-0.4,
         announced_activation=0.4,
         last_valence=-0.4,
         last_activation=0.4,
     )
-    # At cap - RESERVED_FOR_NEWS (6), a stagnation reminder is blocked, but an onset/valence_shift is allowed.
     hist_stag = [
         NeedSnapshot(f"p:{h}", T0 - timedelta(hours=h), {"horizon": 0.85, "surprise": 0.0, "connection": 0.0, "energy": 0.0, "heat": 0.0})
         for h in (4, 3, 2, 1, 0)
@@ -554,12 +752,47 @@ def test_feeling_news_never_exceeds_daily_cap_and_reserves_news_slots():
     state, tx_stag = feeling_news(state, f_stag, TZ)
     assert tx_stag is None
 
-    # A sharp positive relief swing CAN use a reserved slot.
-    hist_rel = [
-        NeedSnapshot("p:60", T0 - timedelta(minutes=60), {"horizon": 0.90, "surprise": 0.0, "connection": 0.0, "energy": 0.0, "heat": 0.0}),
-        NeedSnapshot("p:0", T0, {"horizon": 0.25, "surprise": 0.0, "connection": 0.0, "energy": 0.0, "heat": 0.0}),
-    ]
-    f_rel = reduce_feeling_frame(T0, need_history=hist_rel, arousal=_idle_arousal(T0))
+    f_rel = _step_frame(T0, horizon_prev=0.90, horizon_now=0.25)
     state, tx_rel = feeling_news(state, f_rel, TZ)
     assert tx_rel is not None and tx_rel.kind == "relief"
     assert state.events_today == MAX_EVENTS_PER_DAY - RESERVED_FOR_NEWS + 1
+
+
+# --- Analysis script helper tests (DB-free) ------------------------------------------------------
+
+
+def test_analysis_scripts_validate_days_and_sort_unsorted_replay_inputs():
+    with pytest.raises(ValueError):
+        replay_feeling.validate_days(0)
+    with pytest.raises(ValueError):
+        replay_feeling.validate_days(True)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        audit_arousal_readers.validate_days(-3)
+
+    # Unsorted synthetic inputs still replay cleanly and deterministically.
+    snaps = [
+        NeedSnapshot("p:2", T0, {"horizon": 0.0, "surprise": 0.0, "connection": 0.0, "energy": 0.0, "heat": 0.0}),
+        NeedSnapshot("p:1", T0 - timedelta(minutes=60), {"horizon": 0.0, "surprise": 0.0, "connection": 0.0, "energy": 0.0, "heat": 0.0}),
+    ]
+    bodies = [
+        _slack_body(T0),
+        _slack_body(T0 - timedelta(minutes=60)),
+    ]
+    res = replay_feeling.run_replay(
+        {
+            "snapshots": snaps,
+            "bodies": bodies,
+            "arousals": [_idle_arousal(T0 - timedelta(minutes=60))],
+            "faculties": [],
+            "acts": [],
+            "turns": [],
+            "relief_rules": [],
+        },
+        days=1,
+        tz=TZ,
+        include_learning=False,
+    )
+    assert res["ticks"] == 2
+    assert res["status_counts"] == {"known": 2}
+    assert res["valence"]["min"] == 0.0
+    assert res["activation"]["min"] == 0.0

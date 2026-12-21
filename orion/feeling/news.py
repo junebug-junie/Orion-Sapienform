@@ -7,12 +7,18 @@ Attention. Only meaningful state transitions emit ``FeelingTransitionV1`` events
 2. ``MAX_EVENTS_PER_DAY`` (8) per local day (``tz``), with ``RESERVED_FOR_NEWS`` (2) slots held
    for real shifts (``onset``, ``escalation``, ``valence_shift``, ``relief``) — ``stagnation``
    reminders and ``recovered`` notices cannot spend the last 2 slots.
-3. Hysteresis:
-   - Mid-episode shifts (``relief``, ``valence_shift``) are measured against the last ANNOUNCED
-     episode valence/activation (not the previous 2-minute tick), preventing chatter around a
-     threshold.
-   - Entering ``mixed`` triggers ``valence_shift`` only once per episode and only when both
-     opposing masses clear ``MIXED_NEWS_THRESHOLD`` (0.25, above the 0.20 readout flag).
+3. Hysteresis & restart parity:
+   - Mid-episode shifts (``relief``, ``valence_shift``) and escalations (``escalation``) are
+     anchored strictly to the last ANNOUNCED episode state (updated only when a transition emits,
+     never silently ratcheted on non-emitting ticks). This prevents both threshold chatter and
+     "boiling frog" silent drift, and keeps ``seed_feeling_news_state`` faithful across restarts.
+   - Negative escalation requires negative valence (``<= -0.20``) dropping at least
+     ``ESCALATION_NEGATIVE_JUMP`` below ``min(0.0, episode_min_valence)`` — positive decay toward
+     neutral never fires ``escalation``.
+   - Entering ``mixed`` triggers ``valence_shift`` at most once per episode, matching
+     ``FeelingTransitionV1.mixed`` for lossless restart seeding.
+   - ``stagnation`` requires continuous negative valence (``<= -0.20``) for at least
+     ``STAGNATION_REMINDER_INTERVAL`` (4 h), tracked via ``negative_since``.
    - Returning to calm requires holding calm for ``RECOVERY_HOLD`` (20 min).
 4. Unknown frames never emit transitions and never clear an open episode.
 """
@@ -39,13 +45,13 @@ STAGNATION_REMINDER_INTERVAL = timedelta(hours=4)
 # Salience thresholds for entering / holding a Feeling episode.
 SALIENT_ACTIVATION = 0.60
 SALIENT_VALENCE = 0.30
-MIXED_NEWS_THRESHOLD = 0.25
 CALM_ACTIVATION = 0.30
 CALM_VALENCE = 0.12
 
 # Change thresholds for mid-episode transitions (anchored to last announced episode state).
 ESCALATION_ACTIVATION_JUMP = 0.25
 ESCALATION_NEGATIVE_JUMP = 0.25
+NEGATIVE_ESCALATION_FLOOR = -0.20
 VALENCE_SHIFT_SWING = 0.40
 RELIEF_VALENCE_THRESHOLD = 0.20
 
@@ -63,15 +69,16 @@ class FeelingNewsState:
     last_event_at: Optional[datetime] = None
     in_episode: bool = False
     episode_since: Optional[datetime] = None
+    # Announced peak/trough across emitted transitions in this episode (restart-faithful).
     episode_peak_activation: float = 0.0
     episode_min_valence: float = 0.0
     episode_mixed_announced: bool = False
-    # Anchored to the last emitted transition (or onset) so slow drift / boundary flicker cannot chatter.
     announced_valence: Optional[float] = None
     announced_activation: Optional[float] = None
     last_valence: Optional[float] = None
     last_activation: Optional[float] = None
     calm_since: Optional[datetime] = None
+    negative_since: Optional[datetime] = None
     last_stagnation_at: Optional[datetime] = None
     # Diagnostic counters (not persisted; used by offline replay so caps never hide true rates).
     suppressed_by_gap: int = 0
@@ -86,8 +93,7 @@ def _is_salient(frame: FeelingFrameV1) -> bool:
     r = frame.readout
     if r.status == "unknown" or r.valence is None or r.activation is None:
         return False
-    strong_mixed = r.mixed and r.positive_mass >= MIXED_NEWS_THRESHOLD and r.negative_mass >= MIXED_NEWS_THRESHOLD
-    return strong_mixed or r.activation >= SALIENT_ACTIVATION or abs(r.valence) >= SALIENT_VALENCE
+    return r.mixed or r.activation >= SALIENT_ACTIVATION or abs(r.valence) >= SALIENT_VALENCE
 
 
 def _is_calm(frame: FeelingFrameV1) -> bool:
@@ -131,7 +137,7 @@ def feeling_news(
     today = local_day(now_utc, tz)
     state = prev or FeelingNewsState()
 
-    if state.day != today:
+    if state.day is None or today > state.day:
         state = replace(state, day=today, events_today=0)
 
     r = frame.readout
@@ -140,7 +146,7 @@ def feeling_news(
 
     salient = _is_salient(frame)
     calm = _is_calm(frame)
-    strong_mixed = r.mixed and r.positive_mass >= MIXED_NEWS_THRESHOLD and r.negative_mass >= MIXED_NEWS_THRESHOLD
+    neg_since = (state.negative_since or now_utc) if r.valence <= NEGATIVE_ESCALATION_FLOOR else None
     chosen: Optional[FeelingTransitionKind] = None
 
     if not state.in_episode:
@@ -157,26 +163,25 @@ def feeling_news(
             anchor_v = state.announced_valence if state.announced_valence is not None else 0.0
             delta_v = r.valence - anchor_v
 
+            act_escalated = (r.activation - state.episode_peak_activation) >= ESCALATION_ACTIVATION_JUMP
+            neg_ref = min(0.0, state.episode_min_valence)
+            neg_escalated = (
+                r.valence <= NEGATIVE_ESCALATION_FLOOR
+                and (neg_ref - r.valence) >= ESCALATION_NEGATIVE_JUMP
+            )
+
             if anchor_v <= -0.15 and r.valence >= RELIEF_VALENCE_THRESHOLD and delta_v >= VALENCE_SHIFT_SWING:
                 chosen = "relief"
             elif (
-                (
-                    # Genuine polarity reversal across neutral (not mere decay back toward 0.0).
-                    (anchor_v >= 0.15 and r.valence <= -0.20)
-                    or (anchor_v <= -0.15 and r.valence >= 0.20)
-                )
-                and abs(delta_v) >= VALENCE_SHIFT_SWING
-            ) or (strong_mixed and not state.episode_mixed_announced):
-                chosen = "valence_shift"
-            elif (
-                (r.activation - state.episode_peak_activation) >= ESCALATION_ACTIVATION_JUMP
-                or (state.episode_min_valence - r.valence) >= ESCALATION_NEGATIVE_JUMP
+                (anchor_v >= 0.15 and r.valence <= -0.20 and abs(delta_v) >= VALENCE_SHIFT_SWING)
+                or (r.mixed and not state.episode_mixed_announced)
             ):
+                chosen = "valence_shift"
+            elif act_escalated or neg_escalated:
                 chosen = "escalation"
             elif (
-                r.valence <= -0.20
-                and state.episode_since is not None
-                and (now_utc - state.episode_since) >= STAGNATION_REMINDER_INTERVAL
+                neg_since is not None
+                and (now_utc - neg_since) >= STAGNATION_REMINDER_INTERVAL
                 and (
                     state.last_stagnation_at is None
                     or (now_utc - state.last_stagnation_at) >= STAGNATION_REMINDER_INTERVAL
@@ -185,14 +190,15 @@ def feeling_news(
                 chosen = "stagnation"
 
     if chosen is None:
-        next_state = replace(state, last_valence=r.valence, last_activation=r.activation)
-        if state.in_episode:
-            next_state = replace(
-                next_state,
-                episode_peak_activation=max(state.episode_peak_activation, r.activation),
-                episode_min_valence=min(state.episode_min_valence, r.valence),
-            )
-        return next_state, None
+        return (
+            replace(
+                state,
+                last_valence=r.valence,
+                last_activation=r.activation,
+                negative_since=neg_since if state.in_episode else None,
+            ),
+            None,
+        )
 
     blocked = _budget_check(state, now_utc, chosen)
     if blocked is not None:
@@ -202,9 +208,9 @@ def feeling_news(
             suppressed_by_cap=state.suppressed_by_cap + (1 if blocked == "cap" else 0),
             last_valence=r.valence,
             last_activation=r.activation,
+            negative_since=neg_since if state.in_episode else None,
         )
         if chosen == "recovered":
-            # Recovery clears the episode cleanly even when budget suppresses the notice.
             return (
                 replace(
                     next_state,
@@ -216,15 +222,10 @@ def feeling_news(
                     announced_valence=None,
                     announced_activation=None,
                     calm_since=None,
+                    negative_since=None,
                     last_stagnation_at=None,
                 ),
                 None,
-            )
-        if state.in_episode:
-            next_state = replace(
-                next_state,
-                episode_peak_activation=max(state.episode_peak_activation, r.activation),
-                episode_min_valence=min(state.episode_min_valence, r.valence),
             )
         return next_state, None
 
@@ -259,6 +260,7 @@ def feeling_news(
             announced_valence=None,
             announced_activation=None,
             calm_since=None,
+            negative_since=None,
             last_stagnation_at=None,
             last_valence=r.valence,
             last_activation=r.activation,
@@ -272,10 +274,11 @@ def feeling_news(
             episode_since=now_utc,
             episode_peak_activation=r.activation,
             episode_min_valence=r.valence,
-            episode_mixed_announced=strong_mixed,
+            episode_mixed_announced=r.mixed,
             announced_valence=r.valence,
             announced_activation=r.activation,
             calm_since=None,
+            negative_since=neg_since,
             last_stagnation_at=None,
             last_valence=r.valence,
             last_activation=r.activation,
@@ -287,9 +290,10 @@ def feeling_news(
             last_event_at=now_utc,
             episode_peak_activation=max(state.episode_peak_activation, r.activation),
             episode_min_valence=min(state.episode_min_valence, r.valence),
-            episode_mixed_announced=state.episode_mixed_announced or strong_mixed,
+            episode_mixed_announced=state.episode_mixed_announced or r.mixed,
             announced_valence=r.valence,
             announced_activation=r.activation,
+            negative_since=neg_since,
             last_stagnation_at=now_utc if chosen == "stagnation" else state.last_stagnation_at,
             last_valence=r.valence,
             last_activation=r.activation,
@@ -311,6 +315,7 @@ def seed_feeling_news_state(
         events_today = (state.events_today + 1) if state.day == tx_day else 1
         val = tx.valence if tx.valence is not None else 0.0
         act = tx.activation if tx.activation is not None else 0.0
+        is_neg = tx.valence is not None and tx.valence <= NEGATIVE_ESCALATION_FLOOR
         if tx.kind == "recovered":
             state = FeelingNewsState(
                 day=tx_day,
@@ -325,6 +330,7 @@ def seed_feeling_news_state(
                 announced_activation=None,
                 last_valence=tx.valence,
                 last_activation=tx.activation,
+                negative_since=None,
             )
         elif tx.kind == "onset":
             state = FeelingNewsState(
@@ -340,21 +346,24 @@ def seed_feeling_news_state(
                 announced_activation=tx.activation,
                 last_valence=tx.valence,
                 last_activation=tx.activation,
+                negative_since=at_utc if is_neg else None,
             )
         else:
+            was_in_ep = state.in_episode
             state = FeelingNewsState(
                 day=tx_day,
                 events_today=events_today,
                 last_event_at=at_utc,
                 in_episode=True,
                 episode_since=state.episode_since or at_utc,
-                episode_peak_activation=max(state.episode_peak_activation, act),
-                episode_min_valence=min(state.episode_min_valence, val),
+                episode_peak_activation=max(state.episode_peak_activation, act) if was_in_ep else act,
+                episode_min_valence=min(state.episode_min_valence, val) if was_in_ep else val,
                 episode_mixed_announced=state.episode_mixed_announced or tx.mixed,
                 announced_valence=tx.valence,
                 announced_activation=tx.activation,
                 last_valence=tx.valence,
                 last_activation=tx.activation,
+                negative_since=(state.negative_since or at_utc) if is_neg else None,
                 last_stagnation_at=at_utc if tx.kind == "stagnation" else state.last_stagnation_at,
             )
     return state
@@ -369,7 +378,7 @@ __all__ = [
     "HIGH_PRIORITY_KINDS",
     "MAX_EVENTS_PER_DAY",
     "MIN_GAP",
-    "MIXED_NEWS_THRESHOLD",
+    "NEGATIVE_ESCALATION_FLOOR",
     "RECOVERY_HOLD",
     "RELIEF_VALENCE_THRESHOLD",
     "RESERVED_FOR_NEWS",

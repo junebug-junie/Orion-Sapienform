@@ -189,6 +189,11 @@ def _terminal(frames: List[Dict[str, Any]]) -> Dict[str, Any]:
     return [f for f in frames if f["type"] in ("final", "error")][-1]
 
 
+def _docker_header(cfg_dir: Path) -> Any:
+    data = json.loads((cfg_dir / "config.json").read_text(encoding="utf-8"))
+    return (data.get("HttpHeaders") or {}).get("X-Orion-Turn")
+
+
 def _pid(pool: wp.WarmPool, idx: int = 0):
     return getattr(pool._slots[idx].proc, "pid", None)
 
@@ -390,6 +395,8 @@ async def test_pool_stop_clears_a_lingering_slot_docker_header(env_setup, stub, 
 async def test_context_mode_background_recycles_slot_and_rotates_docker_config_dir(env_setup, stub, pool_cleanup):
     """Orion review round 2 Q2: detached context-mode background children trigger recycle and
     never share a docker_config_dir with the next generation."""
+    from orion.harness import turn_docker_config as tdc
+
     pool = await _start_pool(env_setup, stub)
     slot = pool._slots[0]
     gen1_pid = _pid(pool)
@@ -402,22 +409,45 @@ async def test_context_mode_background_recycles_slot_and_rotates_docker_config_d
     assert slot.docker_config_dir == gen1_dir
     assert pool.counters["respawn:recycle_background_shell"] == 0
 
-    # background=True recycles the process, removes gen1's docker_config_dir, and creates a new dir for gen2.
+    # background=True recycles the process and creates a new dir for gen2. The detached child survives
+    # the group kill, so gen1's dir keeps the id of the turn that started it (Orion round 3 Q4): its
+    # late docker calls name that turn instead of firing no_header_while_turn.
     bg = _terminal(await _turn(env_setup, stub, "CTXBG", "corr-ctx-bg"))
     assert bg["type"] == "final" and bg["metadata"]["fcc_spawn_mode"] == "warm"
     await _wait_idle(pool, 1)
     assert _pid(pool) != gen1_pid
     assert pool.counters["respawn:recycle_background_shell"] == 1
-    assert not gen1_dir.exists()
+    assert _docker_header(gen1_dir) == "corr-ctx-bg"
     assert slot.docker_config_dir != gen1_dir
+    assert _docker_header(slot.docker_config_dir) is None
 
-    # Next turn writes its header into gen2's dir, leaving gen1's path absent.
+    # Next turn writes its header into gen2's dir, leaving gen1's id alone.
     after = _terminal(await _turn(env_setup, stub, "DOCKERCFG", "corr-gen2"))
     assert after["metadata"]["fcc_spawn_mode"] == "warm"
     seen = json.loads(after["llm_response"].removeprefix("DOCKERCFG "))
     assert seen["x_orion_turn"] == "corr-gen2"
     assert Path(seen["docker_config"]) == slot.docker_config_dir
+    assert _docker_header(gen1_dir) == "corr-ctx-bg"
+
+    # The kept dir is swept at a later spawn once it is older than the TTL; the live dir never is.
+    old = time.time() - tdc.DOCKER_CONFIG_TTL_SEC - 60
+    os.utime(gen1_dir, (old, old))
+    pool._schedule_respawn(slot, reason="recycle_max_turns", graceful=True)
+    await _wait_idle(pool, 1)
     assert not gen1_dir.exists()
+
+
+def test_cleanup_stale_docker_configs_keeps_live_warm_dirs(tmp_path: Path):
+    from orion.harness import turn_docker_config as tdc
+
+    live, retired = tmp_path / "s0.g2.docker_config", tmp_path / "s0.g1.docker_config"
+    other = tmp_path / "s0.turn_env.sh"
+    other.write_text("")
+    for d in (live, retired):
+        tdc.write_turn_docker_config(d, "corr")
+        os.utime(d, (1, 1))
+    assert tdc.cleanup_stale_docker_configs(tmp_path, pattern="*.docker_config", keep={live}) == 1
+    assert live.is_dir() and not retired.exists() and other.exists()
 
 
 @pytest.mark.asyncio

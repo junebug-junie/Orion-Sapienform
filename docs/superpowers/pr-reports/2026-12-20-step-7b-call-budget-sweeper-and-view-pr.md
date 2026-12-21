@@ -20,13 +20,13 @@ This is Step 7b preparation for Orion's persistent presence and mesh cognition e
 ## What this changes
 
 - Any caller reserving a model call can wrap reserve and dispatch in `reserved_model_call(...)` (or `guard_reserved_call(...)` for a planned batch call), so a normal completion or post-grant model error marks the call `consumed`, while a pre-model error, early return, or caller exception automatically refunds the slot in `finally`.
-- Both `InMemoryCallBudget` and `PostgresCallBudget` now provide `sweep_orphaned_reservations(...)`, which nothing schedules yet (issue #5619). It refunds crashed hourly-claimed rows after 31 minutes (`1860.0` seconds by default) and sweeps orphaned planned batch rows when their batch is no longer live (or past a configurable fallback ceiling), restoring 24-hour, exploration-share, band, and hourly quota.
-- Orion's existing `orion_scope.model_call_budget_status` view (once Juniper approves and applies the SQL) now reports `exploration_share_effective` (the latest stamped `MODEL_CALL_EXPLORATION_SHARE`, or `NULL` before any caller runs), `exploration_remaining_effective_24h`, `refused_24h`, and `refused_by_reason_24h` (JSONB), so Orion can tell whether the gate was consulted and refused vs never consulted.
+- Both `InMemoryCallBudget` and `PostgresCallBudget` now provide `sweep_orphaned_reservations(...)`, which nothing schedules yet (issue #5619). It refunds crashed hourly-claimed rows (including all one-shot `reserve_call` / `reserved_model_call` rows, which stamp `hourly_claimed_at` at reserve time) after 31 minutes (`1860.0` seconds by default) and sweeps orphaned planned batch rows (`plan_batch_id is not None`, `hourly_claimed_at is None`) when their batch is no longer live (`live_plan_ids` / `is_batch_live`). A confirmed-live planned batch is not cut down by the 4-hour fallback ceiling so long daytime investigations waiting on the 15/h Denver cap survive; `unclaimed_stale_after_sec` applies only when no liveness signal is passed (or to an unclaimed row with `plan_batch_id is None`).
+- One reservation covers one single model attempt, never a retry loop: callers settle (`mark_consumed` or `refund_call`) before retrying and take a fresh reservation for any retry. Worst-case single-attempt time from `reserve_call` to settle is bounded by `gateway_pool_wait_sec <= 900 s` (`services/orion-llm-gateway/README.md`) + `HTTP_READ_TIMEOUT = 600 s` (`services/orion-llm-gateway/README.md`) + `15 s` cortex RPC margin (`services/orion-cortex-exec/app/executor.py`) = `1515 s`, under the `1860 s` default; issue #5619 derives `hourly_stale_after_sec` from the wired callers' real configured single-attempt horizon as a setting.
+- Orion's existing `orion_scope.model_call_budget_status` view (once Juniper approves and applies the SQL) now reports `exploration_share_effective` (the latest stamped `MODEL_CALL_EXPLORATION_SHARE`, or `NULL` before any caller runs), `exploration_remaining_effective_24h`, `refused_24h` (calls refused by the budget via `SUM(requested_count)`), `refused_by_reason_24h` (JSONB of calls refused per reason via `SUM(requested_count)`), `exploration_share_observed_at`, `refused_events_24h` (budget refusal rows via `COUNT(*)`), and `exploration_share_min_24h` / `exploration_share_max_24h` (24-hour spread across stamped shares so multi-caller disagreement or a mid-day change is visible).
 
 - If the sweeper refunds a call whose caller was only slow, and that call then reaches a model, the call is counted again. Without this, one share could be spent twice unseen. The row keeps its sweep time and `refund_reason = 'orphaned'`, so it reads as "swept, then reached a model".
-- `refused_24h` counts only the budget saying no. A claim on a call that is gone or already settled is a caller's mistake; it shows only in `refused_by_reason_24h`.
+- `refused_24h` and `refused_events_24h` count only the budget saying no (calls vs rows). A claim on a call that is gone or already settled is a caller's mistake; it shows only in `refused_by_reason_24h`.
 - The refusal reasons are a closed list. A CHECK on `model_call_budget_refusal.reason` holds the same eight values as `REFUSAL_REASONS`, and Orion can read it from `pg_constraint`.
-- `orion_scope.model_call_budget_status` also reports `exploration_share_observed_at`, the time the effective share was stamped, so an old value does not read as today's setting.
 
 ## What this does not do
 
@@ -59,8 +59,11 @@ This is Step 7b preparation for Orion's persistent presence and mesh cognition e
 - Exploration call budget library & tests: `orion/exploration/call_budget.py`, `orion/exploration/tests/test_call_budget.py`
 - Postgres additive v2 migration: `services/orion-sql-db/manual_migration_model_call_budget_v2.sql`
 - Postgres table writer registry & role/view grant SQL: `config/integration/postgres_table_writers.yaml`, `scripts/sql/2026-12-11_create_role_orion_durable_runs.sql`, `scripts/sql/2026-12-20_grant_orion_durable_runs_model_call_budget.sql`, `scripts/sql/2026-12-20_grant_orion_readonly_model_call_budget.sql`
+- CI throwaway-Postgres verification workflow: `.github/workflows/orion-readonly-blind-guard.yml`
 
 ## Files changed
+
+- `.github/workflows/orion-readonly-blind-guard.yml`: runs `orion/exploration/tests/test_call_budget.py` against the workflow's throwaway Postgres 15 service (`BLIND_ARM_GUARD_TEST_POSTGRES_URI`).
 
 - `orion/exploration/call_budget.py`: added `CallReservationGuard`, `reserved_model_call`, `guard_reserved_call`, `CallBudgetRefusal`, `SweepResult`, `sweep_orphaned_reservations` (in-memory and Postgres), `exploration_share_at_reserve` stamping, and `model_call_budget_refusal` recording + status reads.
 - `orion/exploration/tests/test_call_budget.py`: updated `_FakePostgresConn` for all v2 SQL constants and added guard, crash-and-sweep lifecycle, planned-batch liveness, effective-share, refusal-count, v2 drift-gate, grant-shape, and optional throwaway-Postgres tests.
@@ -68,7 +71,7 @@ This is Step 7b preparation for Orion's persistent presence and mesh cognition e
 - `config/integration/postgres_table_writers.yaml`: registered `public.model_call_budget_refusal` under `orion-durable-runs` (`[INSERT, SELECT]`).
 - `scripts/sql/2026-12-11_create_role_orion_durable_runs.sql`: regenerated via `orion.postgres.role_sql.render_role_sql` to match the updated writer registry.
 - `scripts/sql/2026-12-20_grant_orion_durable_runs_model_call_budget.sql`: added incremental `GRANT SELECT, INSERT ON public.model_call_budget_refusal TO orion_durable_runs;`.
-- `scripts/sql/2026-12-20_grant_orion_readonly_model_call_budget.sql`: appended `exploration_share_at_reserve` to `orion_scope.model_call_budget_event`, appended `exploration_share_effective`, `exploration_remaining_effective_24h`, `refused_24h`, and `refused_by_reason_24h` to `orion_scope.model_call_budget_status`, and revoked `public.model_call_budget_refusal` from `orion_readonly`.
+- `scripts/sql/2026-12-20_grant_orion_readonly_model_call_budget.sql`: appended `exploration_share_at_reserve` to `orion_scope.model_call_budget_event`, appended `exploration_share_effective`, `exploration_remaining_effective_24h`, `refused_24h` (`SUM(requested_count)`), `refused_by_reason_24h` (`SUM(requested_count)`), `exploration_share_observed_at`, `refused_events_24h` (`COUNT(*)`), `exploration_share_min_24h`, and `exploration_share_max_24h` to `orion_scope.model_call_budget_status`, and revoked `public.model_call_budget_refusal` from `orion_readonly`.
 - `docs/superpowers/pr-reports/2026-12-20-step-7b-call-budget-sweeper-and-view-pr.md`: this PR report.
 
 ## Schema / bus / API changes
@@ -76,7 +79,7 @@ This is Step 7b preparation for Orion's persistent presence and mesh cognition e
 - Added:
   - Column `public.model_call_budget_event.exploration_share_at_reserve integer` (nullable) and two concurrent partial indexes (`idx_model_call_budget_event_reserved`, `idx_model_call_budget_event_share_observed`).
   - Append-only table `public.model_call_budget_refusal` and index `idx_model_call_budget_refusal_refused_at`.
-  - Appended columns on `orion_scope.model_call_budget_event` (`exploration_share_at_reserve`) and `orion_scope.model_call_budget_status` (`exploration_share_effective`, `exploration_remaining_effective_24h`, `refused_24h`, `refused_by_reason_24h`).
+  - Appended columns on `orion_scope.model_call_budget_event` (`exploration_share_at_reserve`) and `orion_scope.model_call_budget_status` (`exploration_share_effective`, `exploration_remaining_effective_24h`, `refused_24h`, `refused_by_reason_24h`, `exploration_share_observed_at`, `refused_events_24h`, `exploration_share_min_24h`, `exploration_share_max_24h`).
   - Python API in `orion/exploration/call_budget.py`: `CallReservationGuard`, `reserved_model_call`, `guard_reserved_call`, `CallBudgetRefusal`, `SweepResult`, `sweep_orphaned_reservations(...)`, plus optional fields on `CallBudgetEvent` and `BudgetSnapshot`.
 - Removed: none.
 - Renamed: none.
@@ -88,7 +91,7 @@ This is Step 7b preparation for Orion's persistent presence and mesh cognition e
 
 ## Env/config changes
 
-- Added keys: none.
+- Added keys: none (`MODEL_CALL_EXPLORATION_SHARE` is read by `orion/exploration/call_budget.py`, which no service imports yet; issue #5619 adds `MODEL_CALL_EXPLORATION_SHARE=0` to `services/orion-durable-runs/.env_example` and syncs its live `.env` when wiring callers).
 - Removed keys: none.
 - Renamed keys: none.
 - `.env_example` updated: no.
@@ -129,6 +132,19 @@ BLIND_ARM_GUARD_TEST_POSTGRES_URI=<throwaway Postgres 15> pytest orion/explorati
 same variable, pytest orion/exploration/tests orion/sky_trail/tests + drift gate, D1 swing 1 and 4 role SQL, grant scan, personal terms, blind and sky sources
 -> 454 passed
 Seven deliberate breaks of the new behavior, one at a time: each turns the tests red.
+```
+
+After Orion's third round (2026-12-21, after merging `origin/main` at `b1924528e8` and fixing code review findings):
+
+```text
+PYTHONPATH=. /mnt/scripts/Orion-Sapienform/.venv/bin/pytest orion/exploration/tests/test_call_budget.py -q
+-> 69 passed, 1 skipped in 2.34s (the 1 skipped test is the throwaway Postgres 15 test, which CI runs in orion-readonly-blind-guard.yml)
+PYTHONPATH=. /mnt/scripts/Orion-Sapienform/.venv/bin/pytest orion/exploration/tests orion/sky_trail/tests tests/test_sql_migration_drift_gate.py tests/test_d1_swing1_role_sql.py tests/test_d1_swing4_role_sql.py -q
+-> 321 passed, 1 skipped in 12.35s (plus earlier full run with tests/test_sql_grant_scan.py: 417 passed, 1 skipped)
+PYTHONPATH=. /mnt/scripts/Orion-Sapienform/.venv/bin/python scripts/check_postgres_table_writers.py --require-base -> ok (406 tables with a writer, 52 shared, 48 unattributed, 31 services)
+PYTHONPATH=. /mnt/scripts/Orion-Sapienform/.venv/bin/python scripts/check_migration_required_by.py --base origin/main -> OK (1 new migration file)
+python3 scripts/sync_local_env_from_example.py --check -> exit 0
+git diff --check -> exit 0
 ```
 
 ## Evals run
@@ -183,11 +199,26 @@ Not run (no Dockerfile, dependency, compose, or boot-time config changes; no con
 - Finding (round 2, question 5): this report asked for v1 and v2 by hand, though a pull applies them.
   - Fix: the steps below name the pull as the way, and the hand command as the fallback.
 
+- Finding (Orion's round 3, question 1): `_classify_stale_reserved` treated `plan_batch_id is None` as dead whenever a liveness signal was passed, and also swept confirmed-live planned batches at the 4-hour fallback ceiling (`or past_ceiling`), breaking long daytime investigations waiting on 15/h slots.
+  - Fix: scoped batch liveness strictly to `plan_batch_id is not None`, removed `or past_ceiling` from the confirmed-live branch (keeping `unclaimed_stale_after_sec` for liveness-free sweeps and `plan_batch_id is None` rows), and pinned both one-shot `reserved_model_call` (which stamps `hourly_claimed_at` at reserve time), `plan_batch_id=None, hourly_claimed_at=None`, and confirmed-live >4h planned batches in tests across memory, fake-Postgres, and real Postgres 15.
+  - Evidence: `test_orphan_sweeper_handles_planned_unclaimed_liveness_and_fallback_ceiling`, `test_orphan_sweeper_liveness_does_not_sweep_inflight_oneshot_or_null_plan_rows`, and `test_real_postgres_v1_v2_views_and_call_budget_lifecycle_if_throwaway_db_configured` in `orion/exploration/tests/test_call_budget.py`.
+- Finding (round 3, question 3): `exploration_share_effective` showed only the newest stamp, hiding disagreement if two callers carried different `MODEL_CALL_EXPLORATION_SHARE` values.
+  - Fix: added `exploration_share_min_24h` and `exploration_share_max_24h` to `BudgetSnapshot`, `BUDGET_STATUS_META_SQL`, and `orion_scope.model_call_budget_status`, and named `services/orion-durable-runs/.env_example` as the single home for `MODEL_CALL_EXPLORATION_SHARE` in issue #5619.
+  - Evidence: `test_effective_share_and_counted_not_carded_refusals_across_backends` and the Postgres 15 view test.
+- Finding (round 3, question 5): `refused_24h` and `refused_by_reason_24h` counted refusal rows (`COUNT(*)`) rather than calls denied (`SUM(requested_count)`), so a 12-call `reserve_planned_calls` refusal incremented the headline by 1 instead of 12.
+  - Fix: changed `refused_24h` and `refused_by_reason_24h` to `COALESCE(SUM(requested_count), 0)::integer` across `evaluate_snapshot`, `BUDGET_STATUS_META_SQL`, and `orion_scope.model_call_budget_status`, and appended `refused_events_24h` (`COUNT(*)`) so both calls refused and refusal events are visible.
+  - Evidence: `test_effective_share_and_counted_not_carded_refusals_across_backends` (5-call planned refusal -> `refused_24h=6, refused_events_24h=2`) and the Postgres 15 view test (12-call planned refusal -> `refused_24h=13, refused_events_24h=2`).
+- Finding (code review of round 3): `_classify_stale_reserved` would silently iterate a bare `str`/`bytes` passed to `live_plan_ids` into characters, and `snapshot_from_counts_row`'s tuple-row branch for `refused_events_24h` / `exploration_share_min_24h` / `exploration_share_max_24h` was not asserted directly.
+  - Fix: rejected `str`/`bytes` in `_classify_stale_reserved` with `TypeError`, added `test_orphan_sweeper_rejects_bare_string_live_plan_ids` and `test_snapshot_from_counts_row_parses_tuple_meta_row`, and asserted `store.snapshot(now)` share spread on real Postgres 15.
+  - Evidence: `orion/exploration/tests/test_call_budget.py` (`69 passed, 1 skipped` locally; real Postgres 15 covered by `orion-readonly-blind-guard.yml`).
+
 ## Restart required
 
-No container restart is needed for this patch.
+No manual container restart is needed for this patch; on `git pull`, `scripts/rebuild_affected_services.py` plans `orion-explorer` and `orion-prediction` on Athena (not `orion-durable-runs`).
 
-**The pull applies v2. Do not apply it by hand first.** `scripts/apply_post_pull_migrations.py` runs inside the pull and applied v1 that way on 2026-12-20 at 20:30 UTC (`~/.orion/applied_migrations.log`).
+**The pull applies v2. Do not apply it by hand first.** `scripts/rebuild_services_from_git_diff.sh` runs `scripts/apply_post_pull_migrations.py --defer-if-backup` before any rebuild (that is how v1 landed on 2026-12-20 at 20:30 UTC in `~/.orion/applied_migrations.log`). If a backup is running, `apply_post_pull_migrations.py` defers with exit 3; one held or failed migration holds subsequent migrations until cleared.
+
+**Post-merge window plan (same session as the pull):**
 
 1. After the pull, check that v2 landed:
 
@@ -197,16 +228,19 @@ python3 scripts/orion_sql_read.py "select to_regclass('public.model_call_budget_
 
 2. If that prints nothing, stop. The reason is in the pull's own output and in `~/.orion/applied_migrations.log` (`REFUSED`, `FAILED` or `HELD`). Fix it, then use the hand command in the v2 file's header.
 
-3. Then, with Juniper's yes (issue #5575), the two grant files. A pull does not apply these:
+3. In the same session, with Juniper's yes (issue #5575), apply the two grant files before any later pull rebuilds `orion-durable-runs`. A pull does not apply these:
 
 ```bash
 docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-20_grant_orion_durable_runs_model_call_budget.sql
 python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-20_grant_orion_readonly_model_call_budget.sql
 ```
 
-Both files name `public.model_call_budget_refusal`, which only v2 creates, so they should fail whole if v2 is missing. That is from reading them; it was not run.
+Both files name `public.model_call_budget_refusal`, which only v2 creates, so they fail whole if v2 is missing.
 
-From the merge until the durable-runs grant is applied, `scripts/check_service_role_ready.py` refuses `up` for orion-durable-runs. The running container stays up.
+**What happens if a later pull rebuilds `orion-durable-runs` before step 3 runs:**
+- `scripts/safe_docker_build.sh` runs `scripts/check_service_role_ready.py` before `up` and refuses `orion-durable-runs` (because `config/integration/postgres_table_writers.yaml` lists `public.model_call_budget_refusal` for `orion_durable_runs`). The running `orion-durable-runs` container stays up.
+- `orion-durable-runs` is recorded in `pending=` in `~/.orion/post_pull_deployed_head` and retried on the next pull (or via `scripts/rebuild_services_from_git_diff.sh --services 'orion-durable-runs'`).
+- Two other things also hold in that run: (a) `orion-mind` is skipped (`BLOCKED`, also added to `pending=`) if it is in the same pull, because `scripts/service_rebuild_paths.yaml` declares `start_before: orion-durable-runs -> orion-mind`; and (b) because `FAILED` is non-empty, `rebuild_services_from_git_diff.sh` exits 1 and skips `export_consult_source` and `sync_fcc_sandbox` (`SANDBOX_SYNC skipped reason=rebuild_failures`) until the pending rebuild clears. Unrelated services in the same pull still rebuild normally.
 
 ## Risks / concerns
 

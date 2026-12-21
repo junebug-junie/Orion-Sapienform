@@ -14,12 +14,17 @@
 -- orion_scope.model_call_budget_status shows rolling 24h and 1h counts beside the spec limits
 -- (600/24h total, 120/24h max exploration share, bands 100/250/150/100, 15/h Denver daytime 06:00-19:00),
 -- plus exploration_share_effective (latest stamped MODEL_CALL_EXPLORATION_SHARE; NULL until a caller
--- has run), exploration_remaining_effective_24h, refused_24h, and refused_by_reason_24h (JSONB).
+-- has run), exploration_remaining_effective_24h, refused_24h (calls refused via SUM(requested_count)),
+-- refused_by_reason_24h (JSONB of calls refused per reason), exploration_share_observed_at,
+-- refused_events_24h (budget refusal rows via COUNT(*)), and exploration_share_min_24h /
+-- exploration_share_max_24h (24h spread across stamped shares so multi-caller disagreement or a
+-- mid-day setting change is visible).
 -- exploration_share_effective has no time window. exploration_share_observed_at says when it was stamped,
 -- so an old stamp does not read as today's setting. The stamp is the calling process's own setting.
--- refused_24h counts only the budget saying no. call_not_found and call_not_reserved are caller mistakes:
--- they stay in refused_by_reason_24h, so its sum can be larger than refused_24h.
--- call_swept (the sweeper took the slot back first) is the budget saying no, so refused_24h counts it.
+-- refused_24h and refused_events_24h count only the budget saying no (calls vs rows). call_not_found
+-- and call_not_reserved are caller mistakes: they stay in refused_by_reason_24h, so its sum can be
+-- larger than refused_24h. call_swept (the sweeper took the slot back first) is the budget saying no,
+-- so refused_24h and refused_events_24h both count it.
 -- New columns are appended at the end of both views so CREATE OR REPLACE VIEW stays idempotent.
 -- Not in scripts/check_orion_readonly_blind_live.py GRANT_FILES until this file is applied.
 -- Adding it before the apply makes the next deploy fail grant_missing.
@@ -129,7 +134,9 @@ CREATE OR REPLACE VIEW orion_scope.model_call_budget_status AS
     LIMIT 1
   ),
   refusal_counts AS (
-    SELECT COUNT(*)::integer AS refused_24h
+    SELECT
+      COALESCE(SUM(r.requested_count), 0)::integer AS refused_24h,
+      COUNT(*)::integer AS refused_events_24h
     FROM public.model_call_budget_refusal r
     WHERE r.refused_at > now() - interval '24 hours'
       AND r.refused_at <= now()
@@ -138,12 +145,29 @@ CREATE OR REPLACE VIEW orion_scope.model_call_budget_status AS
   refusal_by_reason AS (
     SELECT COALESCE(jsonb_object_agg(grouped.reason, grouped.cnt), '{}'::jsonb) AS refused_by_reason_24h
     FROM (
-      SELECT r.reason, COUNT(*)::integer AS cnt
+      SELECT r.reason, COALESCE(SUM(r.requested_count), 0)::integer AS cnt
       FROM public.model_call_budget_refusal r
       WHERE r.refused_at > now() - interval '24 hours'
         AND r.refused_at <= now()
       GROUP BY r.reason
     ) grouped
+  ),
+  share_spread_24h AS (
+    SELECT
+      MIN(s.share)::integer AS exploration_share_min_24h,
+      MAX(s.share)::integer AS exploration_share_max_24h
+    FROM (
+      SELECT e.exploration_share_at_reserve AS share
+      FROM public.model_call_budget_event e
+      WHERE e.exploration_share_at_reserve IS NOT NULL
+        AND e.reserved_at > now() - interval '24 hours'
+        AND e.reserved_at <= now()
+      UNION ALL
+      SELECT r.exploration_share_at_refusal AS share
+      FROM public.model_call_budget_refusal r
+      WHERE r.refused_at > now() - interval '24 hours'
+        AND r.refused_at <= now()
+    ) s
   )
   SELECT
     c.as_of,
@@ -183,10 +207,14 @@ CREATE OR REPLACE VIEW orion_scope.model_call_budget_status AS
     END AS exploration_remaining_effective_24h,
     rc.refused_24h,
     rbr.refused_by_reason_24h,
-    es.exploration_share_observed_at
+    es.exploration_share_observed_at,
+    rc.refused_events_24h,
+    ss.exploration_share_min_24h,
+    ss.exploration_share_max_24h
   FROM counts c
   CROSS JOIN refusal_counts rc
   CROSS JOIN refusal_by_reason rbr
+  CROSS JOIN share_spread_24h ss
   LEFT JOIN effective_share es ON TRUE;
 
 REVOKE ALL ON public.model_call_budget_event FROM orion_readonly;

@@ -27,11 +27,18 @@ Rules enforced here:
     ``guard_reserved_call(...)`` for an already-reserved planned call), whose ``finally`` path
     settles via ``mark_consumed`` if the call reached a model (classified by
     ``gateway_outcome_reached_model(...)`` or explicit confirmation), else ``refund_call``.
+  - One reservation covers one single model attempt, never a retry loop: callers must settle via
+    ``mark_consumed`` or ``refund_call`` before retrying and take a fresh reservation for any retry.
   - ``sweep_orphaned_reservations(...)`` refunds stale ``reserved`` rows with reason ``'orphaned'``
-    on both ``InMemoryCallBudget`` and ``PostgresCallBudget``: hourly-claimed rows after
-    ``hourly_stale_after_sec`` (default 1860s = 31 min: 900s seat wait + read + margins), and
-    planned unclaimed rows when their plan batch is no longer live (``live_plan_ids`` /
-    ``is_batch_live``) or past the fallback ``unclaimed_stale_after_sec`` ceiling.
+    on both ``InMemoryCallBudget`` and ``PostgresCallBudget``: hourly-claimed rows (including all
+    one-shot ``reserve_call`` / ``reserved_model_call`` rows, which stamp ``hourly_claimed_at`` at
+    reserve time) after ``hourly_stale_after_sec`` (default 1860s = 31 min: 900s seat wait + 600s
+    read timeout + margins for one single model attempt), and planned unclaimed rows
+    (``plan_batch_id is not None`` and ``hourly_claimed_at is None``) when their plan batch is no
+    longer live (``live_plan_ids`` / ``is_batch_live``). A confirmed-live planned batch is NOT
+    swept at the 4h fallback ceiling so long daytime investigations waiting on the 15/h Denver cap
+    survive; ``unclaimed_stale_after_sec`` applies only when no liveness signal is supplied (or to
+    an unclaimed row without a ``plan_batch_id``).
   - A swept row is a guess that the caller died. If that caller was only slow and its call reached a
     model, ``mark_consumed`` takes the row back from ``refunded/orphaned`` to ``consumed``, so the call
     is counted. If the freed slot was reused meanwhile, the count shows both calls and may pass a limit.
@@ -45,11 +52,16 @@ Rules enforced here:
     append-only row in ``model_call_budget_refusal`` with ``exploration_share_at_refusal``.
   - ``BudgetSnapshot`` and ``orion_scope.model_call_budget_status`` expose
     ``exploration_share_effective`` (latest stamped share; ``None``/``NULL`` before any caller
-    runs), ``refused_24h``, and ``refused_by_reason_24h`` without polluting active call counts.
+    runs), ``exploration_share_min_24h`` / ``exploration_share_max_24h`` (24h stamp spread, so
+    disagreement between callers or a mid-day change is visible), ``refused_24h`` (calls refused by
+    the budget via ``SUM(requested_count)``), ``refused_by_reason_24h`` (calls refused per reason
+    via ``SUM(requested_count)``), and ``refused_events_24h`` (budget refusal rows via ``COUNT(*)``)
+    without polluting active call counts.
   - ``REFUSAL_REASONS`` is the whole vocabulary of refusal reasons, and v2's CHECK holds the same list.
-    ``refused_24h`` leaves out ``CALLER_MISTAKE_REASONS`` (a claim on a call that is gone or already
-    settled); ``refused_by_reason_24h`` keeps them, so its sum can be larger. A claim on a call the
-    sweeper took back is ``call_swept`` and does count: the budget said no, not the caller.
+    ``refused_24h`` and ``refused_events_24h`` leave out ``CALLER_MISTAKE_REASONS`` (a claim on a call
+    that is gone or already settled); ``refused_by_reason_24h`` keeps them, so its sum can be larger. A
+    claim on a call the sweeper took back is ``call_swept`` and does count: the budget said no, not the
+    caller.
   - ``refund_reason`` on an event is a different field and stays free text: ``orphaned``,
     ``not_reached_model``, ``pre_model_no_response``, ``pre_model:<gateway error>``,
     ``caller_exception:<class>``, or a caller's own words.
@@ -90,7 +102,7 @@ ROLLING_HOUR_WINDOW = timedelta(hours=1)
 
 # Stale-reservation sweeper defaults (issue #5570):
 # - Hourly-claimed rows: 31 min = 900s seat wait + model read + margins.
-# - Planned unclaimed rows: 4h fallback ceiling when no liveness predicate marks the batch dead.
+# - Planned unclaimed rows: 4h fallback ceiling when no liveness signal is supplied (or plan_batch_id is None).
 DEFAULT_HOURLY_STALE_AFTER_SEC = 1860.0
 DEFAULT_UNCLAIMED_STALE_AFTER_SEC = 14400.0
 REASON_ORPHANED = "orphaned"
@@ -358,6 +370,9 @@ class BudgetSnapshot:
     exploration_share_effective: Optional[int] = None
     refused_24h: int = 0
     refused_by_reason_24h: Mapping[str, int] = field(default_factory=dict)
+    refused_events_24h: int = 0
+    exploration_share_min_24h: Optional[int] = None
+    exploration_share_max_24h: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -432,9 +447,12 @@ def evaluate_snapshot(
     latest_share_ts: Optional[datetime] = None
     latest_share_priority = 2
     latest_share_val: Optional[int] = None
+    share_min_24h: Optional[int] = None
+    share_max_24h: Optional[int] = None
 
     def _observe_share(ts: datetime, priority: int, share: int) -> None:
         nonlocal latest_share_ts, latest_share_priority, latest_share_val
+        nonlocal share_min_24h, share_max_24h
         if ts > utc_now:
             return
         if (
@@ -445,6 +463,9 @@ def evaluate_snapshot(
             latest_share_ts = ts
             latest_share_priority = priority
             latest_share_val = share
+        if day_cutoff < ts <= utc_now:
+            share_min_24h = share if share_min_24h is None else min(share_min_24h, share)
+            share_max_24h = share if share_max_24h is None else max(share_max_24h, share)
 
     for ev in events:
         reserved_utc = _require_aware_utc(ev.reserved_at, "reserved_at")
@@ -467,14 +488,16 @@ def evaluate_snapshot(
                 hourly_used += 1
 
     refused_24h = 0
+    refused_events_24h = 0
     refused_by_reason: dict[str, int] = {}
     for ref in refusals:
         refused_utc = _require_aware_utc(ref.refused_at, "refused_at")
         _observe_share(refused_utc, 1, ref.exploration_share_at_refusal)
         if day_cutoff < refused_utc <= utc_now:
             if ref.reason not in CALLER_MISTAKE_REASONS:
-                refused_24h += 1
-            refused_by_reason[ref.reason] = refused_by_reason.get(ref.reason, 0) + 1
+                refused_24h += ref.requested_count
+                refused_events_24h += 1
+            refused_by_reason[ref.reason] = refused_by_reason.get(ref.reason, 0) + ref.requested_count
 
     exploration_used = explorer_used + investigation_used
     daytime = is_denver_daytime(utc_now, config=cfg)
@@ -502,6 +525,9 @@ def evaluate_snapshot(
         exploration_share_effective=latest_share_val,
         refused_24h=refused_24h,
         refused_by_reason_24h=refused_by_reason,
+        refused_events_24h=refused_events_24h,
+        exploration_share_min_24h=share_min_24h,
+        exploration_share_max_24h=share_max_24h,
     )
 
 
@@ -551,14 +577,20 @@ def _classify_stale_reserved(
     """Partition candidate ``status='reserved'`` rows into ``(hourly_stale_ids, unclaimed_stale_ids)``.
 
     Rules (issue #5570):
-    - Hourly-claimed rows (``hourly_claimed_at is not None``): stale once
-      ``hourly_claimed_at <= now - hourly_stale_after_sec`` (default 1860s = 31 min).
-    - Planned unclaimed rows (``hourly_claimed_at is None``):
+    - Hourly-claimed rows (``hourly_claimed_at is not None`` — includes all one-shot ``reserve_call``
+      / ``reserved_model_call`` rows, which stamp ``hourly_claimed_at`` at reserve time, plus planned
+      rows that have claimed an hourly slot): stale once
+      ``hourly_claimed_at <= now - hourly_stale_after_sec`` (default 1860s = 31 min). Never swept by
+      plan-batch liveness.
+    - Planned unclaimed rows (``hourly_claimed_at is None`` and ``plan_batch_id is not None``):
       - When a liveness signal (``live_plan_ids`` and/or ``is_batch_live``) is supplied: stale
-        immediately if ``plan_batch_id`` is missing or reported not live, or once the fallback
-        ``unclaimed_stale_after_sec`` ceiling is reached.
-      - When no liveness signal is supplied: stale only once
-        ``reserved_at <= now - unclaimed_stale_after_sec`` (so active holds are not prematurely swept).
+        immediately if the plan batch is reported not live; if confirmed live, NOT swept by the
+        ``unclaimed_stale_after_sec`` fallback ceiling so long daytime investigations waiting on the
+        15/h Denver limit survive.
+      - When no liveness signal is supplied: stale once
+        ``reserved_at <= now - unclaimed_stale_after_sec`` (fallback ceiling).
+    - Non-batch unclaimed rows (``hourly_claimed_at is None`` and ``plan_batch_id is None``):
+      never swept by batch liveness; stale only once ``reserved_at <= now - unclaimed_stale_after_sec``.
     """
     utc_now = _require_aware_utc(now, "now")
     hourly_sec = _validate_positive_seconds(hourly_stale_after_sec, "hourly_stale_after_sec")
@@ -566,6 +598,8 @@ def _classify_stale_reserved(
     hourly_cutoff = utc_now - timedelta(seconds=hourly_sec)
     unclaimed_cutoff = utc_now - timedelta(seconds=unclaimed_sec)
 
+    if isinstance(live_plan_ids, (str, bytes)):
+        raise TypeError("live_plan_ids must be an iterable of batch IDs, not str/bytes")
     has_liveness = live_plan_ids is not None or is_batch_live is not None
     live_set = frozenset(live_plan_ids) if live_plan_ids is not None else None
     batch_live_cache: dict[str, bool] = {}
@@ -580,19 +614,17 @@ def _classify_stale_reserved(
                 hourly_stale.append(call_id)
             continue
 
-        past_ceiling = reserved_utc <= unclaimed_cutoff
-        if has_liveness:
-            batch_live = plan_batch_id is not None
-            if batch_live and live_set is not None:
+        if has_liveness and plan_batch_id is not None:
+            batch_live = True
+            if live_set is not None:
                 batch_live = plan_batch_id in live_set
             if batch_live and is_batch_live is not None:
-                assert plan_batch_id is not None
                 if plan_batch_id not in batch_live_cache:
                     batch_live_cache[plan_batch_id] = bool(is_batch_live(plan_batch_id))
                 batch_live = batch_live_cache[plan_batch_id]
-            if not batch_live or past_ceiling:
+            if not batch_live:
                 unclaimed_stale.append(call_id)
-        elif past_ceiling:
+        elif reserved_utc <= unclaimed_cutoff:
             unclaimed_stale.append(call_id)
 
     return tuple(hourly_stale), tuple(unclaimed_stale)
@@ -1278,7 +1310,9 @@ WITH effective_share AS (
     LIMIT 1
 ),
 refusal_counts AS (
-    SELECT COUNT(*)::integer AS refused_24h
+    SELECT
+        COALESCE(SUM(requested_count), 0)::integer AS refused_24h,
+        COUNT(*)::integer AS refused_events_24h
     FROM model_call_budget_refusal
     WHERE refused_at > %(day_cutoff)s AND refused_at <= %(now)s
       AND reason NOT IN ('call_not_found', 'call_not_reserved')
@@ -1286,18 +1320,37 @@ refusal_counts AS (
 refusal_by_reason AS (
     SELECT COALESCE(jsonb_object_agg(grouped.reason, grouped.cnt), '{}'::jsonb) AS refused_by_reason_24h
     FROM (
-        SELECT reason, COUNT(*)::integer AS cnt
+        SELECT reason, COALESCE(SUM(requested_count), 0)::integer AS cnt
         FROM model_call_budget_refusal
         WHERE refused_at > %(day_cutoff)s AND refused_at <= %(now)s
         GROUP BY reason
     ) grouped
+),
+share_spread_24h AS (
+    SELECT
+        MIN(s.share)::integer AS exploration_share_min_24h,
+        MAX(s.share)::integer AS exploration_share_max_24h
+    FROM (
+        SELECT exploration_share_at_reserve AS share
+        FROM model_call_budget_event
+        WHERE exploration_share_at_reserve IS NOT NULL
+          AND reserved_at > %(day_cutoff)s AND reserved_at <= %(now)s
+        UNION ALL
+        SELECT exploration_share_at_refusal AS share
+        FROM model_call_budget_refusal
+        WHERE refused_at > %(day_cutoff)s AND refused_at <= %(now)s
+    ) s
 )
 SELECT
     es.exploration_share_effective,
     rc.refused_24h,
-    rbr.refused_by_reason_24h
+    rbr.refused_by_reason_24h,
+    rc.refused_events_24h,
+    ss.exploration_share_min_24h,
+    ss.exploration_share_max_24h
 FROM refusal_counts rc
 CROSS JOIN refusal_by_reason rbr
+CROSS JOIN share_spread_24h ss
 LEFT JOIN effective_share es ON TRUE
 """
 
@@ -1458,6 +1511,9 @@ def snapshot_from_counts_row(
     exploration_share_effective: Optional[int] = None
     refused_24h = 0
     refused_by_reason_24h: dict[str, int] = {}
+    refused_events_24h = 0
+    exploration_share_min_24h: Optional[int] = None
+    exploration_share_max_24h: Optional[int] = None
     if meta_row is not None:
         raw_share = _row_value(meta_row, "exploration_share_effective", 0)
         exploration_share_effective = int(raw_share) if raw_share is not None else None
@@ -1465,6 +1521,16 @@ def snapshot_from_counts_row(
         refused_by_reason_24h = _normalize_refused_by_reason(
             _row_value(meta_row, "refused_by_reason_24h", 2)
         )
+        if isinstance(meta_row, Mapping):
+            refused_events_24h = int(meta_row.get("refused_events_24h") or 0)
+            raw_min = meta_row.get("exploration_share_min_24h")
+            raw_max = meta_row.get("exploration_share_max_24h")
+        else:
+            refused_events_24h = int(meta_row[3] or 0) if len(meta_row) > 3 else 0
+            raw_min = meta_row[4] if len(meta_row) > 4 else None
+            raw_max = meta_row[5] if len(meta_row) > 5 else None
+        exploration_share_min_24h = int(raw_min) if raw_min is not None else None
+        exploration_share_max_24h = int(raw_max) if raw_max is not None else None
 
     return BudgetSnapshot(
         as_of=utc_now,
@@ -1484,6 +1550,9 @@ def snapshot_from_counts_row(
         exploration_share_effective=exploration_share_effective,
         refused_24h=refused_24h,
         refused_by_reason_24h=refused_by_reason_24h,
+        refused_events_24h=refused_events_24h,
+        exploration_share_min_24h=exploration_share_min_24h,
+        exploration_share_max_24h=exploration_share_max_24h,
     )
 
 

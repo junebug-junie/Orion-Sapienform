@@ -59,6 +59,7 @@ from orion.exploration.call_budget import (
     is_counted_use,
     is_denver_daytime,
     reserved_model_call,
+    snapshot_from_counts_row,
 )
 
 REPO = Path(__file__).resolve().parents[3]
@@ -501,12 +502,19 @@ class _FakePostgresConn:
             now = p["now"]
             day_cutoff = p["day_cutoff"]
             observations: list[tuple[datetime, int, int]] = []
+            day_shares: list[int] = []
             for r in self.rows.values():
                 if r["exploration_share_at_reserve"] is not None and r["reserved_at"] <= now:
-                    observations.append((r["reserved_at"], 0, int(r["exploration_share_at_reserve"])))
+                    val = int(r["exploration_share_at_reserve"])
+                    observations.append((r["reserved_at"], 0, val))
+                    if day_cutoff < r["reserved_at"] <= now:
+                        day_shares.append(val)
             for rr in self.refusal_rows:
                 if rr["refused_at"] <= now:
-                    observations.append((rr["refused_at"], 1, int(rr["exploration_share_at_refusal"])))
+                    val = int(rr["exploration_share_at_refusal"])
+                    observations.append((rr["refused_at"], 1, val))
+                    if day_cutoff < rr["refused_at"] <= now:
+                        day_shares.append(val)
             effective_share = None
             if observations:
                 observations.sort(key=lambda item: (item[0], -item[1]), reverse=True)
@@ -516,12 +524,21 @@ class _FakePostgresConn:
             ]
             by_reason: dict[str, int] = {}
             for rr in day_refusals:
-                by_reason[rr["reason"]] = by_reason.get(rr["reason"], 0) + 1
+                by_reason[rr["reason"]] = by_reason.get(rr["reason"], 0) + int(rr["requested_count"])
             return _FakeCursor(
                 {
                     "exploration_share_effective": effective_share,
-                    "refused_24h": sum(1 for rr in day_refusals if rr["reason"] not in CALLER_MISTAKE_REASONS),
+                    "refused_24h": sum(
+                        int(rr["requested_count"])
+                        for rr in day_refusals
+                        if rr["reason"] not in CALLER_MISTAKE_REASONS
+                    ),
                     "refused_by_reason_24h": by_reason,
+                    "refused_events_24h": sum(
+                        1 for rr in day_refusals if rr["reason"] not in CALLER_MISTAKE_REASONS
+                    ),
+                    "exploration_share_min_24h": min(day_shares) if day_shares else None,
+                    "exploration_share_max_24h": max(day_shares) if day_shares else None,
                 }
             )
         if sql == INSERT_EVENT_SQL:
@@ -974,6 +991,7 @@ def test_orphan_sweeper_handles_planned_unclaimed_liveness_and_fallback_ceiling(
     assert store.snapshot(t_10m).exploration_used_24h == 3
 
     # 3. With is_batch_live predicate saying batch-live is still alive, active_batch stays intact
+    #    even PAST the 4h fallback ceiling (long daytime investigation waiting for 15/h slots),
     #    and the predicate is evaluated only once per plan_batch_id (not once per call row).
     predicate_calls: list[str] = []
 
@@ -982,19 +1000,94 @@ def test_orphan_sweeper_handles_planned_unclaimed_liveness_and_fallback_ceiling(
         return bid == "batch-live"
 
     still_live = store.sweep_orphaned_reservations(
-        t0 + timedelta(minutes=45),
+        t0 + timedelta(hours=6),
         is_batch_live=_check_live,
     )
     assert still_live.total_refunded == 0
     assert predicate_calls == ["batch-live"]
-    assert store.snapshot(t0 + timedelta(minutes=45)).exploration_used_24h == 3
+    assert store.snapshot(t0 + timedelta(hours=6)).exploration_used_24h == 3
 
-    # 4. Once unclaimed_stale_after_sec fallback ceiling expires, even without a liveness signal it is swept.
+    still_live_ids = store.sweep_orphaned_reservations(
+        t0 + timedelta(hours=6, minutes=5),
+        live_plan_ids={"batch-live"},
+    )
+    assert still_live_ids.total_refunded == 0
+    assert store.snapshot(t0 + timedelta(hours=6, minutes=5)).exploration_used_24h == 3
+
+    # 4. Once unclaimed_stale_after_sec fallback ceiling expires, a sweep WITHOUT a liveness signal sweeps it.
     at_ceiling = t0 + timedelta(seconds=DEFAULT_UNCLAIMED_STALE_AFTER_SEC)
     by_ceiling = store.sweep_orphaned_reservations(at_ceiling)
     assert by_ceiling.unclaimed_refunded == 3
     assert set(by_ceiling.refunded_call_ids) == set(active_batch.call_ids)
     assert store.snapshot(at_ceiling).exploration_used_24h == 0
+
+
+@pytest.mark.parametrize("backend", ["memory", "postgres"])
+def test_orphan_sweeper_liveness_does_not_sweep_inflight_oneshot_or_null_plan_rows(backend: str) -> None:
+    """Orion PR #5581 round 3 Q1: passing live_plan_ids/is_batch_live never kills one-shot or NULL-plan rows early."""
+    store, conn = _make_store(backend, CallBudgetConfig(exploration_share=120))
+    t0 = _denver(2026, 12, 20, 10, 0)
+
+    # One-shot reserved_model_call stamps hourly_claimed_at=t0 and plan_batch_id=None.
+    with reserved_model_call(store, "explorer", band=2, now=t0, caller_ref="exp-oneshot") as guard:
+        assert guard.allowed is True and guard.call_id is not None
+        # Even with empty live_plan_ids and an always-False predicate at t0 + 5 min, the one-shot call survives.
+        tick = store.sweep_orphaned_reservations(
+            t0 + timedelta(minutes=5),
+            live_plan_ids=set(),
+            is_batch_live=lambda _bid: False,
+        )
+        assert tick.total_refunded == 0
+        assert store.snapshot(t0 + timedelta(minutes=5)).exploration_used_24h == 1
+        guard.confirm_reached_model()
+    assert guard.outcome == "consumed"
+
+    # A hypothetical unclaimed row with plan_batch_id=None is also governed only by the 4h fallback ceiling,
+    # never immediately swept by batch liveness.
+    orphan_no_plan = "mc-null-plan-unclaimed"
+    if backend == "memory":
+        store._events[orphan_no_plan] = CallBudgetEvent(
+            call_id=orphan_no_plan,
+            use_kind="explorer",
+            band=2,
+            band_group="band_2",
+            status="reserved",
+            reserved_at=t0,
+            hourly_claimed_at=None,
+            plan_batch_id=None,
+            exploration_share_at_reserve=120,
+        )
+    else:
+        assert conn is not None
+        conn.rows[orphan_no_plan] = {
+            "call_id": orphan_no_plan,
+            "use_kind": "explorer",
+            "band": 2,
+            "band_group": "band_2",
+            "status": "reserved",
+            "reserved_at": t0,
+            "hourly_claimed_at": None,
+            "consumed_at": None,
+            "refunded_at": None,
+            "refund_reason": None,
+            "caller_ref": "null-plan",
+            "gpu_lease_id": None,
+            "plan_batch_id": None,
+            "exploration_share_at_reserve": 120,
+        }
+    early = store.sweep_orphaned_reservations(
+        t0 + timedelta(minutes=5),
+        live_plan_ids=set(),
+        is_batch_live=lambda _bid: False,
+    )
+    assert early.total_refunded == 0
+    late = store.sweep_orphaned_reservations(
+        t0 + timedelta(seconds=DEFAULT_UNCLAIMED_STALE_AFTER_SEC),
+        live_plan_ids=set(),
+        is_batch_live=lambda _bid: False,
+    )
+    assert late.refunded_call_ids == (orphan_no_plan,)
+    assert late.unclaimed_refunded == 1
 
 
 @pytest.mark.parametrize("bad_sec", [0, -1, -0.5, True, False, float("nan"), float("inf")])
@@ -1005,6 +1098,30 @@ def test_orphan_sweeper_rejects_invalid_stale_windows(bad_sec: Any) -> None:
         budget.sweep_orphaned_reservations(now, hourly_stale_after_sec=bad_sec)
     with pytest.raises(ValueError, match="unclaimed_stale_after_sec"):
         budget.sweep_orphaned_reservations(now, unclaimed_stale_after_sec=bad_sec)
+
+
+@pytest.mark.parametrize("bad_ids", ["batch-1", b"batch-1"])
+def test_orphan_sweeper_rejects_bare_string_live_plan_ids(bad_ids: Any) -> None:
+    budget = InMemoryCallBudget(CallBudgetConfig(exploration_share=120))
+    now = _denver(2026, 12, 20, 12, 0)
+    with pytest.raises(TypeError, match="live_plan_ids"):
+        budget.sweep_orphaned_reservations(now, live_plan_ids=bad_ids)
+
+
+def test_snapshot_from_counts_row_parses_tuple_meta_row() -> None:
+    now = _denver(2026, 12, 20, 12, 0)
+    snap = snapshot_from_counts_row(
+        (4, 1, 2, 1, 0, 2, 2, 0, 3),
+        now,
+        config=CallBudgetConfig(exploration_share=30),
+        meta_row=(30, 13, '{"exploration_share_zero": 13}', 2, 0, 30),
+    )
+    assert snap.exploration_share_effective == 30
+    assert snap.refused_24h == 13
+    assert snap.refused_events_24h == 2
+    assert dict(snap.refused_by_reason_24h) == {REASON_EXPLORATION_SHARE_ZERO: 13}
+    assert snap.exploration_share_min_24h == 0
+    assert snap.exploration_share_max_24h == 30
 
 
 # --- Step 7b (issue #5571): Effective exploration share & counted-not-carded refusals --------------------------------
@@ -1018,7 +1135,10 @@ def test_effective_share_and_counted_not_carded_refusals_across_backends(backend
     # Before any caller runs: exploration_share_effective is None and refusal counts are 0.
     empty = store.snapshot(t0)
     assert empty.exploration_share_effective is None
+    assert empty.exploration_share_min_24h is None
+    assert empty.exploration_share_max_24h is None
     assert empty.refused_24h == 0
+    assert empty.refused_events_24h == 0
     assert dict(empty.refused_by_reason_24h) == {}
 
     # Explorer refused under share=0 -> stamps exploration_share_effective=0, records counted-not-carded refusal,
@@ -1026,40 +1146,55 @@ def test_effective_share_and_counted_not_carded_refusals_across_backends(backend
     r1 = store.reserve_call("explorer", band=2, now=t0 + timedelta(seconds=1), caller_ref="exp-1")
     assert r1.allowed is False and r1.reason == REASON_EXPLORATION_SHARE_ZERO
     assert r1.snapshot.exploration_share_effective == 0
+    assert r1.snapshot.exploration_share_min_24h == 0
+    assert r1.snapshot.exploration_share_max_24h == 0
     assert r1.snapshot.refused_24h == 1
+    assert r1.snapshot.refused_events_24h == 1
     assert dict(r1.snapshot.refused_by_reason_24h) == {REASON_EXPLORATION_SHARE_ZERO: 1}
     assert r1.snapshot.total_used_24h == 0
 
-    # Planned investigation refused under share=0 -> increments refusal count without consuming quota.
+    # Planned investigation of 5 calls refused under share=0 -> adds 5 refused calls (+1 refusal event) without
+    # consuming active quota.
     r2 = store.reserve_planned_calls("investigation", band=3, count=5, now=t0 + timedelta(seconds=2), caller_ref="inv-1")
     assert r2.allowed is False and r2.reason == REASON_EXPLORATION_SHARE_ZERO
-    assert r2.snapshot.refused_24h == 2
-    assert dict(r2.snapshot.refused_by_reason_24h) == {REASON_EXPLORATION_SHARE_ZERO: 2}
+    assert r2.snapshot.refused_24h == 6
+    assert r2.snapshot.refused_events_24h == 2
+    assert dict(r2.snapshot.refused_by_reason_24h) == {REASON_EXPLORATION_SHARE_ZERO: 6}
     assert r2.snapshot.total_used_24h == 0
 
-    # Flip config to exploration_share=1: subsequent reservation stamps 1, 2nd explorer hits share exhausted.
+    # Flip config to exploration_share=1: subsequent reservation stamps 1, 24h spread shows 0..1 disagreement/change,
+    # and 2nd explorer hits share exhausted.
     store.config = CallBudgetConfig(exploration_share=1)
     ok = store.reserve_call("explorer", band=2, now=t0 + timedelta(seconds=10), caller_ref="exp-2")
     assert ok.allowed is True
     assert ok.snapshot.exploration_share_effective == 1
+    assert ok.snapshot.exploration_share_min_24h == 0
+    assert ok.snapshot.exploration_share_max_24h == 1
     assert ok.snapshot.total_used_24h == 1
-    assert ok.snapshot.refused_24h == 2
+    assert ok.snapshot.refused_24h == 6
+    assert ok.snapshot.refused_events_24h == 2
 
     r3 = store.reserve_call("explorer", band=2, now=t0 + timedelta(seconds=11), caller_ref="exp-3")
     assert r3.allowed is False and r3.reason == REASON_EXPLORATION_SHARE_EXHAUSTED
     assert r3.snapshot.exploration_share_effective == 1
-    assert r3.snapshot.refused_24h == 3
+    assert r3.snapshot.exploration_share_min_24h == 0
+    assert r3.snapshot.exploration_share_max_24h == 1
+    assert r3.snapshot.refused_24h == 7
+    assert r3.snapshot.refused_events_24h == 3
     assert dict(r3.snapshot.refused_by_reason_24h) == {
-        REASON_EXPLORATION_SHARE_ZERO: 2,
+        REASON_EXPLORATION_SHARE_ZERO: 6,
         REASON_EXPLORATION_SHARE_EXHAUSTED: 1,
     }
     assert r3.snapshot.total_used_24h == 1
 
-    # Rolling 24h expiry drops old refusals cleanly while keeping effective share visible.
+    # Rolling 24h expiry drops old refusals and 24h share spread cleanly while keeping effective share visible.
     after_24h = store.snapshot(t0 + timedelta(hours=24, minutes=1))
     assert after_24h.refused_24h == 0
+    assert after_24h.refused_events_24h == 0
     assert dict(after_24h.refused_by_reason_24h) == {}
     assert after_24h.exploration_share_effective == 1
+    assert after_24h.exploration_share_min_24h is None
+    assert after_24h.exploration_share_max_24h is None
 
     if backend == "postgres":
         assert conn is not None and len(conn.refusal_rows) == 3
@@ -1153,6 +1288,9 @@ def test_orion_readonly_view_and_durable_runs_grant_sql_shape() -> None:
         "refused_24h",
         "refused_by_reason_24h",
         "exploration_share_observed_at",
+        "refused_events_24h",
+        "exploration_share_min_24h",
+        "exploration_share_max_24h",
     ):
         assert expected_token in ro_sql
     # Never grant direct base-table SELECT to orion_readonly.
@@ -1201,22 +1339,31 @@ def test_real_postgres_v1_v2_views_and_call_budget_lifecycle_if_throwaway_db_con
                 for stmt in _stmts(ro_sql):
                     conn.execute(stmt)
 
-            # Empty view read as orion_readonly: 1 row, effective share NULL, refused_24h = 0.
+            # Empty view read as orion_readonly: 1 row, effective share/spread NULL, refused_24h = 0.
             with conn.transaction():
                 conn.execute("SET LOCAL ROLE orion_readonly")
                 row = conn.execute(
                     "SELECT exploration_share_effective, exploration_remaining_effective_24h, "
-                    "refused_24h, refused_by_reason_24h FROM orion_scope.model_call_budget_status"
+                    "refused_24h, refused_by_reason_24h, refused_events_24h, "
+                    "exploration_share_min_24h, exploration_share_max_24h "
+                    "FROM orion_scope.model_call_budget_status"
                 ).fetchone()
-                assert row == (None, None, 0, {})
+                assert row == (None, None, 0, {}, 0, None, None)
 
-            # Exercise PostgresCallBudget end-to-end (refusal, reserve, sweep).
+            # Exercise PostgresCallBudget end-to-end (single + planned-batch refusal, reserve, sweep).
             store = PostgresCallBudget(conn, CallBudgetConfig(exploration_share=0))
             now = datetime.now(timezone.utc)
             denied = store.reserve_call("explorer", band=2, now=now, caller_ref="pg-smoke")
             assert denied.allowed is False and denied.reason == REASON_EXPLORATION_SHARE_ZERO
             assert denied.snapshot.exploration_share_effective == 0
             assert denied.snapshot.refused_24h == 1
+            assert denied.snapshot.refused_events_24h == 1
+            denied_plan = store.reserve_planned_calls(
+                "investigation", band=3, count=12, now=now, caller_ref="pg-smoke-plan"
+            )
+            assert denied_plan.allowed is False and denied_plan.reason == REASON_EXPLORATION_SHARE_ZERO
+            assert denied_plan.snapshot.refused_24h == 13
+            assert denied_plan.snapshot.refused_events_24h == 2
 
             store.config = CallBudgetConfig(exploration_share=10)
             res = store.reserve_call("explorer", band=2, now=now - timedelta(minutes=35), caller_ref="pg-orphan")
@@ -1234,9 +1381,11 @@ def test_real_postgres_v1_v2_views_and_call_budget_lifecycle_if_throwaway_db_con
                 conn.execute("SET LOCAL ROLE orion_readonly")
                 row2 = conn.execute(
                     "SELECT exploration_share_effective, refused_24h, refused_by_reason_24h, refunded_24h, "
-                    "exploration_share_observed_at FROM orion_scope.model_call_budget_status"
+                    "exploration_share_observed_at, refused_events_24h, "
+                    "exploration_share_min_24h, exploration_share_max_24h "
+                    "FROM orion_scope.model_call_budget_status"
                 ).fetchone()
-                assert row2 == (0, 1, {REASON_EXPLORATION_SHARE_ZERO: 1}, 1, now)
+                assert row2 == (0, 13, {REASON_EXPLORATION_SHARE_ZERO: 13}, 1, now, 2, 0, 10)
                 with pytest.raises(psycopg.errors.InsufficientPrivilege):
                     with conn.transaction():
                         conn.execute("SELECT 1 FROM public.model_call_budget_event")
@@ -1246,18 +1395,27 @@ def test_real_postgres_v1_v2_views_and_call_budget_lifecycle_if_throwaway_db_con
 
             # The swept caller was only slow: its call is counted after all, on the real CHECK constraints.
             assert store.mark_consumed(res.call_id, now) is True
-            assert store.snapshot(now).exploration_used_24h == 1
+            snap_after = store.snapshot(now)
+            assert (
+                snap_after.exploration_used_24h,
+                snap_after.exploration_share_min_24h,
+                snap_after.exploration_share_max_24h,
+            ) == (1, 0, 10)
 
             # A caller mistake stays out of the headline, in the view and in the code.
             gone = store.claim_hourly_slot("no-such-call", now)
             assert gone.reason == REASON_CALL_NOT_FOUND
-            by_reason = {REASON_EXPLORATION_SHARE_ZERO: 1, REASON_CALL_NOT_FOUND: 1}
-            assert (gone.snapshot.refused_24h, dict(gone.snapshot.refused_by_reason_24h)) == (1, by_reason)
+            by_reason = {REASON_EXPLORATION_SHARE_ZERO: 13, REASON_CALL_NOT_FOUND: 1}
+            assert (gone.snapshot.refused_24h, gone.snapshot.refused_events_24h, dict(gone.snapshot.refused_by_reason_24h)) == (
+                13,
+                2,
+                by_reason,
+            )
             with conn.transaction():
                 conn.execute("SET LOCAL ROLE orion_readonly")
                 assert conn.execute(
-                    "SELECT refused_24h, refused_by_reason_24h FROM orion_scope.model_call_budget_status"
-                ).fetchone() == (1, by_reason)
+                    "SELECT refused_24h, refused_by_reason_24h, refused_events_24h FROM orion_scope.model_call_budget_status"
+                ).fetchone() == (13, by_reason, 2)
                 assert conn.execute(
                     "SELECT status, refund_reason, refunded_at FROM orion_scope.model_call_budget_event "
                     "WHERE call_id = %s",
@@ -1273,6 +1431,21 @@ def test_real_postgres_v1_v2_views_and_call_budget_lifecycle_if_throwaway_db_con
             lost = store.reserve_planned_calls("replicant", band=3, count=1, now=now)
             assert store.sweep_orphaned_reservations(now, live_plan_ids=[]).refunded_call_ids == lost.call_ids
             assert store.claim_hourly_slot(lost.call_ids[0], now).reason == REASON_CALL_SWEPT
+            # An in-flight one-shot call and a confirmed-live planned batch past 4h both survive a liveness sweep.
+            inflight = store.reserve_call("replicant", band=3, now=now, caller_ref="pg-inflight")
+            assert inflight.allowed is True and inflight.call_id is not None
+            long_plan = store.reserve_planned_calls(
+                "investigation", band=3, count=1, now=now - timedelta(hours=6), plan_batch_id="pg-live-batch"
+            )
+            assert long_plan.allowed is True
+            assert (
+                store.sweep_orphaned_reservations(
+                    now, live_plan_ids={"pg-live-batch"}
+                ).refunded_call_ids
+                == ()
+            )
+            assert store.mark_consumed(inflight.call_id, now) is True
+            assert store.refund_calls(long_plan.call_ids, now, reason="cleanup") == 1
             # A planned call that never claimed its hour is still counted in the hour it reached a model.
             planned = store.reserve_planned_calls("replicant", band=3, count=1, now=now)
             used = planned.snapshot.hourly_used_1h

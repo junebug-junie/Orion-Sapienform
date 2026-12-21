@@ -207,7 +207,14 @@ def test_dynamic_and_orm_tables_are_granted() -> None:
     assert "WAITS FOR JUNIPER'S YES" in sw_rev
     assert "REVOKE ALL ON public.act_links FROM orion_sql_writer;" in sw_rev
 
+    sw_bus_del = (REPO / "scripts/sql/2026-12-21_grant_orion_sql_writer_bus_fallback_log_delete.sql").read_text(
+        encoding="utf-8"
+    )
+    assert "WAITS FOR JUNIPER'S YES" in sw_bus_del
+    assert "GRANT DELETE ON public.bus_fallback_log TO orion_sql_writer;" in sw_bus_del
+
     sw_grants = grants_for(reg, "orion-sql-writer")
+    assert "DELETE" in sw_grants["public.bus_fallback_log"]
     assert "DELETE" in sw_grants["public.causal_geometry_snapshots"]
     assert "UPDATE" in sw_grants["public.whole_body_structure_hourly"]
     assert "UPDATE" in sw_grants["public.mind_atlas_window"]

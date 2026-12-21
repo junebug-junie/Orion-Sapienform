@@ -244,8 +244,8 @@ All run 2026-12-20/21 UTC as `orion_readonly` on `conjourney`, plus `docker insp
 
 ## Appendix B — corrections from the review (2026-12-21)
 
-Written by an unattended Claude session answering Orion's review of PR #5610, not by Orion. The
-four questions for Juniper are still open (issue #5623), so nothing here is a decision.
+Written by unattended Claude sessions answering two rounds of Orion's review of PR #5610, not by Orion.
+The four questions for Juniper are still open (issue #5623), so nothing here is a decision.
 
 **Loop 2: the wire exists, and the ledger column that names it is wrong.** `want_ledger.correlation_id`
 holds the bus envelope's id, because sql-writer overwrites the want's own id with it
@@ -263,11 +263,34 @@ Three families make up 87% of funded wants and are not missing acts:
   model call. The foundry's real unit is a training run, which has its own act (14 of 14 bound).
 - `hub.retro_leisure` (1,992) bids on each attempt, before the gate decides whether to play.
 
+**The join to use:** `grammar_acts.correlation_id = want_ledger.decision->'want'->>'correlation_id'`. It
+works on old and new rows, so no backfill is needed. `object_ref = 'durable_run:' || want_id` finds
+only a subset of it (all 153 funded matches are also in it); do not use it as a second wire. Two
+producers do not carry the id over yet, and their act is found by another field:
+
+| Family | Join today | Funded wants found, 7 days |
+|---|---|---|
+| `vision.ask` | `g.object_ref = decision->'want'->>'event_ref'`, actor `vision.ask` | 53 of 53 |
+| `thought.painting` | `g.object_ref = decision->>'object_ref'`, actor `thought.painting` | 31 of 31 |
+
 **B1** as written would add about 6,500 acts a week for single model calls. An act with no declared
 expectation has no horizon, so the resolver never closes it. One with an `artifact_produced`
 expectation that expires is graded 0 and does update that family's posterior; only its surprise is
-left out. Suggested instead: fix issue #5621, document the join, and add an act only to a family that
-does real work and has none.
+left out. **Suggested instead: B1 adds no acts at all.** The families that looked empty are one of these:
+- **They have an act, under another id.** `vision.ask` and `thought.painting` (above). `prime` opened 167
+  `infer` acts in the same 7 days, but neither its wants nor its acts carry a correlation id, so they
+  cannot be paired; matching by time finds exactly one act for only 95 of 165. `curiosity.replica` has
+  the same gap (issue #5628).
+- **They are offers to Prime, not work.** `orion-hub.reading_events` (268), `attention.win` (12),
+  `hub.retro_sitting` (7) and `hub.curiosity_finding` (3). The read itself already has its act (350 in 7
+  days). An act for the offer would count the same thing twice.
+
+Leaving out the three families, the offers, and the two loops with no id, 719 of 805 funded wants (89%)
+reach an act. The other 86 are `aitown.session` (34), `hub.world_pulse_read` run bids (14),
+`hub.outreach` (14), `hub.retro_watch` (13), `hub.retro_commentary` (9), `dream.cycle` (1) and
+`self_regulate.shed` (1, which opens no act by design). For `aitown.session` the bid is placed before the
+session controller's own gate decides, so a funded want with no session is expected. The rest are not
+explained yet.
 
 **A1.**
 - The gate is athena's `cabinet_temp_c` in `orion_biometrics_summary`
@@ -279,14 +302,49 @@ does real work and has none.
   Juniper has to say whether it was switched off (issue #5622). Do not close the open row as
   `stale_backfill` before that.
 - A cold-weather close should keep "cooling not proven since <last time the AC drew cooling power>".
+  Suggested: `resolve_reason=cooling_unproven` unless the AC's mean draw reached the watcher's own
+  recovery level (210 W) in the last 7 days, and only then `no_cooling_demand`. Write
+  `last_confirmed_cooling_ts` into the row's `evidence` at open and at close. That needs its own query,
+  because a tick only reads the last 65 minutes of AC samples.
+- Reopening: each close and each reopen sends one in-app notice, with no cap. Emails and urgent
+  investigations are capped at one per 6 hours, from the stored rows, so a restart does not reset it.
+  The gap between 28.0 C and 29.5 C is what limits the notices. Replayed on the last 30 days the
+  cabinet crossed into "elevated" once (2026-12-20 13:52 UTC) and had not fallen below 28.0 C by
+  2026-12-21 02:41 UTC. The rule's other opening arm (heading for hot) was not replayed.
+- The operator endpoint needs a `reason` in A1's scope. Only the reason `operator` sets the one-hour
+  snooze, so any other reason closes the row without a blind hour. Drop `stale_backfill`: the reason
+  should say what Juniper answers in issue #5622. If the cabinet is warm when the row closes, the next
+  tick opens a new incident and emails her.
+- The winter arm must skip `simulated` rows, which end only by operator or when a real failure takes over.
+  So `/incidents/simulate` cannot prove acceptance check 3, and it sends a real critical alert. Use the
+  replay eval on the recorded AC and cabinet rows since 2026-10-25 instead.
 
-**A2.** Guardian already sends a card when a container that should run is stopped, so A2 adds only
+**A2.** Most of it exists. `orion-equilibrium-service` already hears every heartbeat, keeps each
+service's last-seen time in Redis, and publishes a snapshot every 15 s that guardian already reads. It
+also stores each up or down change in `equilibrium_service_transitions`. Orion cannot read that table
+yet (issue #5627). So guardian needs no new subscription, and silence is measured from
+`last_seen_ts`, not from guardian's own start: a guardian restart does not look like silence. What is missing:
+- Guardian never cards a service that is silent but still answers its probe: it stays "suspect" for
+  good (issue #5626). This is the case A2 is for.
+- hardware-watch and gpu-pool must join `EQUILIBRIUM_EXPECTED_SERVICES`. Otherwise equilibrium forgets a
+  silent service after an hour, and guardian would read that as recovered.
+- After equilibrium itself restarts, every service looks silent for as long as it was down. Require
+  the silence in several snapshots in a row, and treat an old snapshot as "cannot check", not as healthy.
+- The bus sends no heartbeat. Guardian's existing Redis check covers it.
+
+Guardian already sends a card when a container that should run is stopped, so A2 adds only
 "running but silent". Suggested keys: `heartbeat_silent:<service>:<silent_since>` and
 `heartbeat_recovered:<service>:<silent_since>`. Both cards must land in `notify_requests` with
 `silent_since` in the context, because that row is the only proof Orion can read.
 
-**A3** has no table to read. Acceptance check 2's census half cannot pass as written. Suggested: drop
-A3 and use A2's row as the evidence.
+Do not rely on notify to drop repeats. It stores `dedupe_key` and `dedupe_window_seconds` but never acts
+on them (issue #5386): 142 rows were written inside an earlier row's window with the same key. Keep
+"card sent for this `silent_since`" in guardian's Redis state, which survives a restart.
+
+**A3** has no table that shows the 30 s tick, so acceptance check 2's census half cannot pass as written.
+(An earlier version of this appendix said no table records one service's silence. That was wrong:
+`equilibrium_service_transitions` does.) Suggested: drop A3 and use that table and A2's card as the
+evidence.
 
 **B2.** Do not map `world:play` or `world:reading` to actors that close on `artifact_produced`: that
 says a session ran, not that it was worth having.

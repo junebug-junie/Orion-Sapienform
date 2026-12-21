@@ -245,7 +245,7 @@
           }
           dragFrom = -1;
           dragging = false;
-          if (from < 0) return;
+          if (from < 0 || from === index) return;
           saveOpenMove(from, index);
         });
         row.appendChild(up);
@@ -266,7 +266,9 @@
     function openIndexOf(number) {
       const cards = (body && body.cards) || [];
       const byNumber = {};
-      cards.forEach(function (card) { byNumber[card.number] = card; });
+      cards.forEach(function (card) {
+        if (card && card.number != null) byNumber[card.number] = card;
+      });
       let openIndex = 0;
       const order = currentNumbers();
       for (let i = 0; i < order.length; i += 1) {

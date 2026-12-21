@@ -50,14 +50,15 @@ The live offer crash `prime_chore_offer_failed` / `ModuleNotFoundError: No modul
 
 - Shared chores now read: `orion/chores/now_read.py`
 - Hub chores board script: `services/orion-hub/static/js/chores.js`
-- Hub tests, README, and the chores design spec
+- Hub tests, `orion-mind` tests, Hub README, and the chores design spec
 
 ## Files changed
 
 - `orion/chores/now_read.py`: stdlib default HTTP client inside the existing try
 - `services/orion-hub/static/js/chores.js`: `reorderOpen`, `setData`, links not draggable
 - `services/orion-hub/tests/test_chore_now_read.py`: default read without `requests`
-- `services/orion-hub/tests/test_chore_routes.py`: Open drag and `reorderOpen` coverage
+- `services/orion-hub/tests/test_chore_routes.py`: Open drag, interleaved Up/Down arrow wiring, and `reorderOpen` coverage
+- `services/orion-mind/tests/test_prime_loop.py`: verify `_chore_offer` still seats the offer when durable-runs is down and `requests` is absent
 - `services/orion-hub/README.md`: Open-only drag and the new test
 - `docs/superpowers/specs/2026-12-18-orion-chores-design.md`: Open drag acceptance check
 - `docs/superpowers/pr-reports/2026-12-20-chore-now-read-and-drag.md`: this report
@@ -82,18 +83,11 @@ The live offer crash `prime_chore_offer_failed` / `ModuleNotFoundError: No modul
 ## Tests run
 
 ```text
-PYTHONPATH=<worktree>:<worktree>/services/orion-hub .venv/bin/python -m pytest -q -p no:cacheprovider services/orion-hub/tests/test_chore_now_read.py services/orion-hub/tests/test_chore_routes.py services/orion-hub/tests/test_chore_board.py services/orion-hub/tests/test_chore_turn.py orion/prime/tests/test_chore_adapter.py
--> 48 passed, 4 warnings in 3.03s
+PYTHONPATH=<worktree>:<worktree>/services/orion-hub .venv/bin/python -m pytest -q -p no:cacheprovider services/orion-hub/tests/test_chore_now_read.py services/orion-hub/tests/test_chore_routes.py services/orion-hub/tests/test_chore_board.py services/orion-hub/tests/test_chore_turn.py orion/prime/tests/test_chore_adapter.py tests/test_d1_swing4_role_sql.py
+-> 59 passed, 4 warnings (50 chore tests + 9 D1 swing-4 role SQL tests)
 
-PYTHONPATH=<worktree>:<worktree>/services/orion-hub .venv/bin/python -m pytest -q -p no:cacheprovider --durations=20 services/orion-hub/tests
--> 6366 passed, 301 skipped, 400 warnings in 303.49s
-(local venv has no pytest-timeout; CI installs it and passes --timeout=180 --timeout-method=thread)
-
-node --test $(find services/orion-hub/static/js -name '*.test.js' | sort)
--> 542 pass, 84 skip, 0 fail
-
-PYTHONPATH=. .venv/bin/python -m pytest tests/test_no_personal_terms.py -q -p no:cacheprovider
--> 7 passed in 30.61s
+cd services/orion-mind && PYTHONPATH=<worktree>:<worktree>/services/orion-mind .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_prime_loop.py
+-> 58 passed
 
 git diff --check -> exit 0
 python3 scripts/sync_local_env_from_example.py --check -> exit 0
@@ -123,10 +117,30 @@ Not run. No Dockerfile, dependency, compose, or boot-time config change. Live or
   - Fix: none needed.
   - Evidence: old `now_read.py` raised `ModuleNotFoundError` for `requests`; old `chores.js` saved order `[8, 10, 4]` after the Open drag the new test expects as `[4, 8, 10]`.
 
+- Finding (Should, round-1 code review): `_StdlibHttp` did not close `HTTPError` handles after reading, `test_chore_now_read.py` did not cover a non-200 plain-text response, `chores.js` fired a no-op `PUT` when dropping a card onto itself, `openIndexOf` lacked a null guard, and `read_chore_now` assumed 200 JSON was a mapping.
+  - Fix: Closed `exc` in a `finally` block and guarded `isinstance(now, Mapping)` in `orion/chores/now_read.py`; added `test_a_non_200_plain_text_now_response_returns_none` in `test_chore_now_read.py`; guarded `from === index` and `card && card.number != null` in `services/orion-hub/static/js/chores.js`; updated `## Tests run` and `## Architecture touched` in this report.
+  - Evidence: `59 passed` (chore + role-SQL suites) and `58 passed` (`services/orion-mind/tests/test_prime_loop.py`).
+
+## Orion review round 1 fixes (2026-12-21)
+
+- Q1: Added `test_open_up_and_down_arrows_preserve_interleaved_non_open_cards` in `services/orion-hub/tests/test_chore_routes.py` clicking Up then Down on Open card `4` with Working card `8` interleaved (`[10, 8, 4]` -> `[4, 8, 10]` -> `[10, 8, 4]`).
+- Q2: Documented the exact manual post-deploy checks below (none are automated today): `orion-mind` log check (`chore_now_read` / `prime_chore_offered` and zero `ModuleNotFoundError`), Postgres `orion_scope.temporal_self_event` check for `verdict='offered'` (and later `taken` + `review`/`blocked` under issue #5450), and Hub drag updating Redis `orion:chores:board:juniper`.
+- Q3: Confirmed a missed now read (durable-runs down -> `read_chore_now` returns `None`) is explicitly intended never to gate the offer; pinned this in `test_chore_offer_still_seats_when_durable_runs_now_read_fails` in `services/orion-mind/tests/test_prime_loop.py`.
+- CI: Merged `origin/main` (including PR #5602) so `Static repo gates` (`tests/test_d1_swing4_role_sql.py`) passes.
+
 ## Restart required
 
 ```text
 No restart in this pull request. After merge, Hub and orion-mind need the normal rebuild before the live offer and drag can be checked. That deploy waits on Juniper's yes.
+```
+
+Manual post-deploy live checks (all manual today; none automated):
+
+```bash
+docker logs --since 30m orion-mind 2>&1 | grep -E "prime_chore_offer_failed|ModuleNotFoundError|chore_now_|prime_chore_offered"
+python3 scripts/orion_sql_read.py "select event_id, verdict, payload_json->>'act_id', occurred_at from orion_scope.temporal_self_event where source_kind='chore' order by occurred_at"
+# After dragging an Open card on Hub's chores board:
+docker exec orion-athena-bus redis-cli GET orion:chores:board:juniper
 ```
 
 ## Risks / concerns
@@ -140,4 +154,4 @@ No restart in this pull request. After merge, Hub and orion-mind need the normal
 
 ## PR link
 
-(pending draft PR creation)
+PR #5603: https://github.com/junebug-junie/Orion-Sapienform/pull/5603

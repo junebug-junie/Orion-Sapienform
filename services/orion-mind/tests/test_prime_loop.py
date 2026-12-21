@@ -661,6 +661,44 @@ def test_the_chore_board_read_has_its_own_longer_timeout():
     assert injected.get_json_chore is injected.get_json
 
 
+def test_chore_offer_still_seats_when_durable_runs_now_read_fails(monkeypatch, caplog):
+    """Orion review on PR #5603 Q3: durable-runs being unreachable makes read_chore_now return
+    None, and a missed now read must never gate seating the daily chore offer."""
+    import sys
+
+    monkeypatch.setitem(sys.modules, "requests", None)
+    board = {
+        "cards": [{"number": 5539, "title": "Fix flaky gate", "column": "open"}],
+        "prime_order": [5539],
+        "my_order": [5539],
+        "orion_overrode": [],
+        "taken_today": False,
+        "offered_today": False,
+        "refused_today": False,
+    }
+    posted: list[tuple[str, dict]] = []
+
+    def post_json(url: str, body: dict):
+        posted.append((url, dict(body)))
+        return {"stored": True}
+
+    rt = runtime(
+        answer=MOVE,
+        extra_pages={"http://hub:8080/api/chores": board},
+        post_json=post_json,
+    )
+    rt.s = SimpleNamespace(**{**vars(rt.s), "PRIME_DURABLE_RUNS_URL": "http://127.0.0.1:1"})
+    with caplog.at_level("INFO"):
+        asyncio.run(rt._chore_offer(T0))
+    assert not any("prime_chore_offer_failed" in r.getMessage() for r in caplog.records)
+    assert any("chore_now_unavailable issue=5539" in r.getMessage() for r in caplog.records)
+    assert any(c.event_ref == "chore:5539" for c in rt.state.concerns)
+    assert any(
+        url == "http://hub:8080/api/chores/lived" and body.get("verb") == "offered" and body.get("issue") == 5539
+        for url, body in posted
+    )
+
+
 # --- reliability (2026-11-03): seat wait, no-model tries, the starved route ----------------------
 
 NO_SEAT = (None, "empty_llm_response", {"gateway_error": {"error": "gpu_pool_unavailable", "reason": "deadline",

@@ -80,7 +80,10 @@ class _StdlibHttp:
             with urllib.request.urlopen(request, timeout=timeout) as resp:
                 return _StdlibResponse(getattr(resp, "status", 200), resp.read())
         except urllib.error.HTTPError as exc:
-            body = exc.read() if exc.fp is not None else b""
+            try:
+                body = exc.read() if exc.fp is not None else b""
+            finally:
+                exc.close()
             return _StdlibResponse(int(exc.code), body)
 
 
@@ -101,6 +104,8 @@ def read_chore_now(base_url: str, *, issue: int, citing_ref: str, http: Any = No
             logger.info("chore_now_unavailable issue=%s status=%s", issue, resp.status_code)
             return None
         now = resp.json() or {}
+        if not isinstance(now, Mapping):
+            now = {}
     except Exception as exc:  # noqa: BLE001 -- a missed now does not block the offer
         logger.info("chore_now_unavailable issue=%s err=%s", issue, type(exc).__name__)
         return None

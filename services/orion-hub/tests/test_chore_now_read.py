@@ -69,3 +69,31 @@ def test_a_now_read_that_cannot_start_does_not_raise(monkeypatch):
     monkeypatch.setitem(sys.modules, "requests", None)
     got = read_chore_now("http://127.0.0.1:1", issue=1, citing_ref="prime_concern:test")
     assert got is None
+
+
+def test_a_non_200_plain_text_now_response_returns_none(monkeypatch):
+    """Code review: exercise _StdlibHttp's HTTPError branch on a 503 non-JSON body."""
+    monkeypatch.setitem(sys.modules, "requests", None)
+
+    class _UnavailableHandler(BaseHTTPRequestHandler):
+        def log_message(self, _format, *_args):
+            return
+
+        def do_GET(self):
+            body = b"service unavailable"
+            self.send_response(503)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _UnavailableHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        host, port = server.server_address
+        got = read_chore_now(f"http://{host}:{port}", issue=5539, citing_ref="prime_concern:test")
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert got is None

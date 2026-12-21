@@ -582,3 +582,107 @@ async function fetchImpl(_url, opts) {
     assert got["linkDraggable"] is False
     assert got["saved"]["actor"] == "juniper"
     assert got["saved"]["issue_numbers"] == [4, 8, 10]
+
+
+def test_open_up_and_down_arrows_preserve_interleaved_non_open_cards():
+    """Orion review on PR #5603 Q1: clicking Up/Down arrows on Open cards must route through
+    saveOpenMove/reorderOpen so interleaved non-Open cards keep their places in the saved order."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not available")
+    script = r"""
+const api = require(process.argv[1]);
+class El {
+  constructor(tag) {
+    this.tag = tag;
+    this.children = [];
+    this.parent = null;
+    this.listeners = {};
+    this.className = "";
+    this.hidden = false;
+    this.draggable = tag === "a";
+    this.dataset = {};
+    this.id = "";
+    this.type = "";
+    this.disabled = false;
+    this.href = "";
+    this._text = "";
+  }
+  set textContent(value) {
+    this._text = value == null ? "" : String(value);
+    this.children = [];
+  }
+  get textContent() { return this._text; }
+  appendChild(child) { child.parent = this; this.children.push(child); return child; }
+  addEventListener(name, fn) { (this.listeners[name] = this.listeners[name] || []).push(fn); }
+  setAttribute(key, value) { this[key] = value; }
+  focus() {}
+  click() {
+    (this.listeners.click || []).forEach((fn) => fn({ target: this, preventDefault() {}, stopPropagation() {} }));
+  }
+}
+function walk(node, out) {
+  out.push(node);
+  (node.children || []).forEach((child) => walk(child, out));
+  return out;
+}
+const ids = {};
+["choresStatus", "choresOpen", "choresModal", "choresPanel", "choresClose", "choresModalLead",
+ "choresModalNote", "choresMyOrder", "choresViewLabel", "choresColumns"].forEach((id) => {
+  const node = new El("div");
+  node.id = id;
+  ids[id] = node;
+});
+const doc = {
+  hidden: false,
+  getElementById(id) { return ids[id] || null; },
+  createElement(tag) { return new El(tag); },
+  addEventListener() {},
+};
+const board = {
+  cards: [
+    {number: 10, title: "First open", column: "open", url: "https://github.com/a/b/issues/10", labels: []},
+    {number: 8, title: "Already working", column: "working", url: "https://github.com/a/b/issues/8", labels: []},
+    {number: 4, title: "Second open", column: "open", url: "https://github.com/a/b/issues/4", labels: []},
+  ],
+  columns: [
+    {id: "open", title: "Open", detail: "Drag a card."},
+    {id: "working", title: "Working", detail: "The turn is running."},
+  ],
+  prime_order: [10, 8, 4], my_order: [10, 8, 4], orion_overrode: [],
+  not_running: "Prime is offered one open issue a day.", encouragement: "It is not required.",
+};
+const saves = [];
+async function fetchImpl(_url, opts) {
+  if (opts && opts.method === "PUT") {
+    saves.push(JSON.parse(opts.body));
+    return {ok: true, status: 200, json: async () => ({saved: true})};
+  }
+  return {ok: true, status: 200, json: async () => board};
+}
+(async () => {
+  const mounted = api.mount(doc, fetchImpl);
+  await new Promise((resolve) => setImmediate(resolve));
+  const upFour = walk(ids.choresColumns, []).find(
+    (n) => n.tag === "button" && n["aria-label"] === "Move issue 4 up" && !n.disabled
+  );
+  if (!upFour) throw new Error("missing enabled Up button for issue 4");
+  upFour.click();
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  const downFour = walk(ids.choresColumns, []).find(
+    (n) => n.tag === "button" && n["aria-label"] === "Move issue 4 down" && !n.disabled
+  );
+  if (!downFour) throw new Error("missing enabled Down button for issue 4 after moving up");
+  downFour.click();
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  mounted.stop();
+  process.stdout.write(JSON.stringify({saves: saves}));
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+    proc = subprocess.run([node, "-e", script, str(JS)], capture_output=True, text=True, timeout=30, check=False)
+    assert proc.returncode == 0, proc.stderr
+    got = json.loads(proc.stdout)
+    assert [s["actor"] for s in got["saves"]] == ["juniper", "juniper"]
+    assert [s["issue_numbers"] for s in got["saves"]] == [[4, 8, 10], [10, 8, 4]]

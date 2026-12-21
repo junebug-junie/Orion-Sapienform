@@ -188,10 +188,13 @@ Throwaway Postgres 16: services/orion-recall/tests/test_cards_scoring.py -> 13 p
 - Finding (Orion Round 1 Q4/Q7/Q8/Q9/Q10):
   - Fix: Upgraded `SubstrateFeltStateReader.hydrate()` per-lane and outer lived-answers catches from `DEBUG` to `WARNING` with explicit `42501`/`57014` classification and a `ctx["felt_state_read_failures"]` map; added `is_statement_timeout()` (`57014`) to `orion/postgres/dsn.py` and wired it across all 4 D1 readers, `felt_state_reader.py`, and `scripts/orion_sql_read.py`; dropped `__context__` from SQLSTATE traversal so unrelated implicit chains cannot mislabel failures; broadened `tests/test_no_live_pg_in_tests.py` to also catch `orion-athena-sql-db:5432/conjourney` and `*conftest.py`; added `recall-cards-pg` job to `.github/workflows/orion-hub-consult-pg.yml` so `test_cards_scoring.py` runs on throwaway Postgres in CI without skipping; ran full live `check_orion_readonly_blind_live.py --line` to completion (`ok`, exit 0) and live branch `--probe-reads` for `orion_cortex_exec` (`35/35`, exit 0) after applying the approved grant.
   - Evidence: Re-ran all affected unit tests (125 + 35 + 10 + 2 + 327 personality tests passed), throwaway Postgres 16 `test_cards_scoring.py` (13 passed), live `check_postgres_live_drift.py` (`ok`), and live `check_orion_readonly_blind_live.py --line` (`ok`, exit 0).
+- Finding (Orion Round 2 Q1/Q2/Q3/Q4):
+  - Fix: Updated `recall-cards-pg` in `.github/workflows/orion-hub-consult-pg.yml` to install `-r services/orion-recall/requirements.txt -r requirements-dev.txt "pytest-timeout>=2.3,<3"` (providing `requests` and all `app.main` imports, and matching the pip-cache gate's `cache: "off"` rule for `spacy`); wired `ctx["felt_state_read_failures"]` into `services/orion-cortex-exec/app/grounding_capsule.py::build_grounding_capsule()` `provenance` so Hub copies felt-lane failures into the durable `motor_boot` trace (omitted when empty); corrected Q3 live freshness query to `generated_at` (`substrate_active_node_pressure_projection` is live and fresh at `2026-12-21 08:18:42Z`, so all 6/6 tables are live and fresh); added post-redeploy `docker inspect` verification below for the 3 containers holding stale superuser env vars.
+  - Evidence: `scripts/check_ci_pip_cache.py --check` passed; `tests/test_ci_pip_cache_composite.py`, `orion/substrate/tests/test_felt_state_reader_no_superuser_fallback.py`, and `services/orion-cortex-exec/tests/test_grounding_capsule_self_definition_provenance.py` all passed.
 
 ## Restart required
 
-`scripts/sql/2026-12-21_grant_orion_cortex_exec_felt_state_tables.sql` is already applied live. After Juniper merges, rebuild and restart the services whose compose or reader code changed (one command per line, from clean primary `main` checkout):
+`scripts/sql/2026-12-21_grant_orion_cortex_exec_felt_state_tables.sql` is already applied live. Container recreations (`up -d --build`) ARE required after Juniper merges to clear the live superuser DSNs currently held in `orion-athena-hub-retro-gateway` (`SUBSTRATE_FELT_STATE_DATABASE_URL`), `orion-mind` (`RECALL_TRANSPORT_PG_DSN`), and `orion-athena-spark-concept-induction` (`CONCEPT_CHAT_PG_DSN`), and to pick up the updated image-baked Hub, cortex-exec, and D1 reader code (one command per line, from clean primary `main` checkout):
 
 ```bash
 ./scripts/safe_docker_build.sh orion-cortex-exec up -d --build
@@ -201,6 +204,7 @@ Throwaway Postgres 16: services/orion-recall/tests/test_cards_scoring.py -> 13 p
 ./scripts/safe_docker_build.sh orion-equilibrium-service up -d --build
 ./scripts/safe_docker_build.sh orion-state-service up -d --build
 ./scripts/safe_docker_build.sh orion-world-pulse up -d --build
+docker inspect --format '{{.Name}} {{range .Config.Env}}{{println .}}{{end}}' orion-athena-hub-retro-gateway orion-mind orion-athena-spark-concept-induction | grep -E 'postgresql://postgres:|postgres://postgres:' || echo "ZERO superuser DSNs"
 ```
 
 ## Risks / concerns

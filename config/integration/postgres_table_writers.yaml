@@ -1710,7 +1710,7 @@ services:
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/models/fallback_alert_state.py
     - name: public.bus_fallback_log
-      privileges: [INSERT, UPDATE, SELECT]
+      privileges: [INSERT, UPDATE, SELECT, DELETE]
       ref: services/orion-sql-writer/app/main.py
     - name: public.bus_tract
       privileges: [INSERT, SELECT, UPDATE, DELETE]

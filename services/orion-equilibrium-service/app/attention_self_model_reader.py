@@ -127,8 +127,11 @@ class AttentionSelfModelReader:
                 # a table another service exclusively owns.
                 cur.execute("SET default_transaction_read_only = on;")
             return conn
-        except Exception:
-            self._log_failure("attention_self_model_reader_connect_failed")
+        except Exception as exc:
+            if is_permission_denied(exc):
+                self._log_failure("attention_self_model_reader_permission_denied sqlstate=42501")
+            else:
+                self._log_failure("attention_self_model_reader_connect_failed")
             return None
 
     def _get_conn(self) -> Any:

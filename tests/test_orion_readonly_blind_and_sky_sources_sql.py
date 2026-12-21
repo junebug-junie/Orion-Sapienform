@@ -434,13 +434,30 @@ def test_dec_18_and_dec_20_grant_files_are_checked_forward(capsys):
 
 
 def test_zero_or_unset_statement_timeout_fails_blind_gate(capsys):
-    """Issue #5366: unset or zero statement_timeout on orion_readonly fails no_statement_timeout."""
+    """Issue #5366: unset, zero, sub-ms, or invalid statement_timeout on orion_readonly fails."""
     g = _gate()
     rel = _all_granted()
-    for bad in ((), ("statement_timeout=0",), ("statement_timeout=0ms",), ("statement_timeout=0s",)):
+    for bad in (
+        (),
+        ("statement_timeout=0",),
+        ("statement_timeout=0ms",),
+        ("statement_timeout=0s",),
+        ("statement_timeout=.0",),
+        ("statement_timeout=0.",),
+        ("statement_timeout=+0",),
+        ("statement_timeout=-0",),
+        ("statement_timeout=0e0",),
+        ("statement_timeout=0.4ms",),
+        ("statement_timeout=100us",),
+        ("statement_timeout=not-a-duration",),
+    ):
         read, run = _fake([], readable=sorted(rel), statement_timeout=bad)
-        assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 1
+        assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 1, bad
         assert "failed reason=no_statement_timeout" in capsys.readouterr().out
+    for good in (("statement_timeout=1ms",), ("statement_timeout=5min",), ("statement_timeout=1000",)):
+        read, run = _fake([], readable=sorted(rel), statement_timeout=good)
+        assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 0, good
+        assert capsys.readouterr().out.startswith("ok")
     assert "no_statement_timeout" not in g.LABEL_KINDS
 
 
@@ -470,7 +487,10 @@ def test_statement_timeout_sql_file_sets_5min_on_throwaway_postgres():
         conn.autocommit = True
         with conn.cursor() as cur:
             cur.execute("DO $$ BEGIN CREATE ROLE orion_readonly; EXCEPTION WHEN duplicate_object THEN NULL; END $$")
+            cur.execute("SELECT current_database()")
+            (dbname,) = cur.fetchone()
             cur.execute("ALTER ROLE orion_readonly RESET statement_timeout")
+            cur.execute(f'ALTER ROLE orion_readonly IN DATABASE "{dbname}" RESET statement_timeout')
             cur.execute(g.ROLE_TIMEOUT_SQL)
             assert cur.fetchall() == []
             for _ in range(2):
@@ -478,6 +498,11 @@ def test_statement_timeout_sql_file_sets_5min_on_throwaway_postgres():
                     cur.execute(stmt)
             cur.execute(g.ROLE_TIMEOUT_SQL)
             assert cur.fetchall() == [("statement_timeout=5min",)]
+            # Per-database override to 0 must win over cluster-wide 5min and fail the gate.
+            cur.execute(f'ALTER ROLE orion_readonly IN DATABASE "{dbname}" SET statement_timeout = 0')
+            cur.execute(g.ROLE_TIMEOUT_SQL)
+            assert cur.fetchall() == [("statement_timeout=0",)]
+            cur.execute(f'ALTER ROLE orion_readonly IN DATABASE "{dbname}" RESET statement_timeout')
     finally:
         conn.close()
 

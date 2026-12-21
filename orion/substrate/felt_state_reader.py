@@ -623,7 +623,7 @@ def _mark_hydrate_unavailable(ctx: dict, *, lanes: tuple[str, ...] | None, exc: 
     """Stamp explicit failure markers when reader construction itself fails (e.g. missing DSN, #5601)."""
     for lane in _LANES:
         if lane.stale_ctx_key and (lanes is None or lane.ctx_key in lanes):
-            ctx.setdefault(lane.stale_ctx_key, {"reader_off": True, "reason": reason})
+            ctx.setdefault(lane.stale_ctx_key, {"read_failed": True, "reason": reason})
     if (lanes is None or LIVED_ANSWERS_CTX_KEY in lanes) and ctx.get(LIVED_ANSWERS_CTX_KEY) is None:
         ctx[LIVED_ANSWERS_READ_FAILED_KEY] = True
         ctx[LIVED_ANSWERS_READ_ERROR_KEY] = type(exc).__name__
@@ -648,20 +648,23 @@ def _mark_hydrate_unavailable(ctx: dict, *, lanes: tuple[str, ...] | None, exc: 
 def hydrate_felt_state_ctx(ctx: dict, *, lanes: tuple[str, ...] | None = None) -> None:
     """Public entrypoint. Fail-open: never raises. `lanes` limits the pull to
     those ctx_keys (see `SubstrateFeltStateReader.hydrate`)."""
+    if not isinstance(ctx, dict):
+        return
     try:
-        if not isinstance(ctx, dict):
-            return
         reader = _get_reader()
-        reader.hydrate(ctx, lanes=lanes)
     except RuntimeError as exc:
         logger.warning("hydrate_felt_state_ctx unavailable: %s", exc)
-        if isinstance(ctx, dict):
-            _mark_hydrate_unavailable(ctx, lanes=lanes, exc=exc, reason="no_dsn")
+        _mark_hydrate_unavailable(ctx, lanes=lanes, exc=exc, reason="no_dsn")
         return
     except Exception as exc:
         logger.warning("hydrate_felt_state_ctx failed", exc_info=True)
-        if isinstance(ctx, dict):
-            _mark_hydrate_unavailable(ctx, lanes=lanes, exc=exc, reason="error")
+        _mark_hydrate_unavailable(ctx, lanes=lanes, exc=exc, reason="error")
+        return
+    try:
+        reader.hydrate(ctx, lanes=lanes)
+    except Exception as exc:
+        logger.warning("hydrate_felt_state_ctx failed", exc_info=True)
+        _mark_hydrate_unavailable(ctx, lanes=lanes, exc=exc, reason="error")
         return
 
 

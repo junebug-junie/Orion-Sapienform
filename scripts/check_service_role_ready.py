@@ -167,9 +167,12 @@ def open_service_connection(dsn: str):
         import psycopg2
     except ImportError:
         raise ConnectError("psycopg2 is not installed in this python; cannot probe service reads")
-    parsed = urlsplit(dsn)
-    host = parsed.hostname or "localhost"
-    port = parsed.port or 5432
+    try:
+        parsed = urlsplit(dsn)
+        host = parsed.hostname or "localhost"
+        port = parsed.port or 5432
+    except ValueError:
+        raise ConnectError("invalid DSN format") from None
     if host == "orion-athena-sql-db":
         host = os.environ.get("ORION_PG_HOST", "localhost")
         port = int(os.environ.get("ORION_PG_PORT", "55432"))
@@ -184,6 +187,7 @@ def open_service_connection(dsn: str):
             password=password,
             dbname=dbname,
             connect_timeout=5,
+            options="-c statement_timeout=5000",
         )
     except Exception as exc:
         pgcode = getattr(exc, "pgcode", None)
@@ -191,7 +195,11 @@ def open_service_connection(dsn: str):
         if pgcode in ("28P01", "28000") or "authentication failed" in first.lower():
             raise PermissionError(f"role {user} could not authenticate to {host}:{port}/{dbname} ({pgcode or 'auth'})")
         raise ConnectError(f"could not connect as {user} to {host}:{port}/{dbname}: {first}")
-    conn.set_session(readonly=True, autocommit=True)
+    try:
+        conn.set_session(readonly=True, autocommit=True)
+    except Exception:
+        conn.close()
+        raise
     return conn
 
 
@@ -203,7 +211,7 @@ def probe_service_reads(conn, reg: dict, service: str) -> tuple[list[str], int]:
     cur = conn.cursor()
     try:
         for table in select_tables:
-            schema, name = table.split(".", 1)
+            schema, name = table.split(".", 1) if "." in table else ("public", table)
             q_schema = '"' + schema.replace('"', '""') + '"'
             q_name = '"' + name.replace('"', '""') + '"'
             try:

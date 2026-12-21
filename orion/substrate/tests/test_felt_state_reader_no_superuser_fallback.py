@@ -53,7 +53,24 @@ def test_hydrate_felt_state_ctx_logs_warning_and_marks_lanes_when_dsn_missing(mo
     assert ctx[SELF_DEFINITION_CTX_KEY]["read_error"] == READ_ERROR_OTHER
     for lane in mod._LANES:
         if lane.stale_ctx_key:
-            assert ctx[lane.stale_ctx_key] == {"reader_off": True, "reason": "no_dsn"}
+            assert ctx[lane.stale_ctx_key] == {"read_failed": True, "reason": "no_dsn"}
+
+    from orion.personality.voice_mirror import voice_note_status
+
+    assert voice_note_status(ctx, enabled=True) == "read_failed"
+
+
+def test_hydrate_felt_state_ctx_runtime_error_in_hydrate_marks_error_not_no_dsn(monkeypatch) -> None:
+    class _BoomReader:
+        def hydrate(self, _ctx, *, lanes=None):
+            raise RuntimeError("hydrate boom")
+
+    monkeypatch.setattr(mod, "_READER", _BoomReader())
+    ctx: dict = {}
+    mod.hydrate_felt_state_ctx(ctx)
+    for lane in mod._LANES:
+        if lane.stale_ctx_key:
+            assert ctx[lane.stale_ctx_key] == {"read_failed": True, "reason": "error"}
 
 
 def test_hydrate_felt_state_ctx_when_disabled_does_not_require_dsn(monkeypatch) -> None:

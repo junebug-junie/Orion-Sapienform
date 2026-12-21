@@ -25,6 +25,8 @@ async def conn():
     dsn = os.environ.get("ORION_TEST_PG_URI", "").strip()
     if not dsn:
         pytest.skip("ORION_TEST_PG_URI not set")
+    if "55432" in dsn:
+        pytest.fail("refusing to run consult ticket SQL test against live port 55432")
     try:
         c = await asyncpg.connect(dsn, timeout=3)
     except Exception as exc:  # noqa: BLE001

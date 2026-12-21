@@ -14,7 +14,7 @@ REPO = Path(__file__).resolve().parents[1]
 
 # Matches any superuser URL pointing at the live host-mapped Postgres port (55432/conjourney).
 LIVE_SUPERUSER_DSN_RE = re.compile(
-    r"postgresql(?:\+\w+)?://postgres:[^@\s\"']*@[^/\s\"']*55432/conjourney"
+    r"postgres(?:ql)?(?:\+\w+)?://postgres:[^@\s\"']*@[^/\s\"']*55432/conjourney"
 )
 
 # Narrow allowlist: tests that only verify env-var stripping and never open a DB connection.
@@ -25,7 +25,7 @@ ALLOWLIST = frozenset({
 
 def test_no_test_file_hardcodes_live_postgres_superuser_dsn() -> None:
     listed = subprocess.run(
-        ["git", "ls-files", "*test_*.py"],
+        ["git", "ls-files", "*test_*.py", "*_test.py"],
         cwd=REPO,
         check=True,
         capture_output=True,

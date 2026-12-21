@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-BUS_DIR="services/orion-bus"
 NOTIFY_DIR="services/orion-notify"
 HUB_DIR="services/orion-hub"
 

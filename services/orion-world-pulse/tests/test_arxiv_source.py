@@ -272,6 +272,14 @@ def test_load_seen_arxiv_ids_separates_blank_dsn_42501_and_empty_result(monkeypa
     assert "world_pulse_arxiv_seen_ids_empty rows=0" in caplog.text
 
 
+def test_get_history_engine_treats_whitespace_dsn_as_blank(monkeypatch):
+    from app.settings import settings
+
+    monkeypatch.setattr(ax, "_history_engine", None)
+    monkeypatch.setattr(settings, "world_pulse_read_history_db_url", "   ")
+    assert ax._get_history_engine() is None
+
+
 def test_registry_dispatches_arxiv_api_source(monkeypatch):
     seen: list[str] = []
     monkeypatch.setattr(ax, "fetch", lambda source, timeout: seen.append(source.source_id) or [])

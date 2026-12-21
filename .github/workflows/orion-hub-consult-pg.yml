@@ -79,4 +79,4 @@ jobs:
           python -m pytest -q -rs -p no:cacheprovider --timeout=180 \
             tests/test_consult_belief_store_sql.py \
             tests/test_consult_ticket_store_sql.py | tee /tmp/consult_pg.out
-          if grep -q "SKIPPED" /tmp/consult_pg.out; then echo "Hub Consult Postgres test skipped" >&2; exit 1; fi
+          if grep -qi "skipped" /tmp/consult_pg.out; then echo "Hub Consult Postgres test skipped" >&2; exit 1; fi

@@ -135,13 +135,41 @@ SELECT c.table_schema || '.' || c.table_name || '.' || c.column_name
 """
 DEFAULT_ACL_SQL = ("SELECT count(*) FROM pg_default_acl WHERE defaclnamespace IN (0, 'public'::regnamespace) "
                    "AND defaclacl::text LIKE '%orion_readonly=%'")
-# Issue #5366: orion_readonly must carry a positive role-level statement_timeout so a runaway
-# read cannot hold snapshots or CPU indefinitely.
+# Issue #5366: orion_readonly must carry a positive statement_timeout (effective in the current
+# database, including per-database overrides over cluster-wide defaults) so a runaway read cannot
+# hold snapshots or CPU indefinitely.
 ROLE_TIMEOUT_SQL = (
-    "SELECT cfg FROM pg_roles r, unnest(coalesce(r.rolconfig, ARRAY[]::text[])) cfg "
-    "WHERE r.rolname = 'orion_readonly' AND cfg LIKE 'statement_timeout=%' LIMIT 1 -- #statement_timeout"
+    "SELECT cfg FROM pg_db_role_setting s, unnest(coalesce(s.setconfig, ARRAY[]::text[])) cfg "
+    "WHERE s.setrole = 'orion_readonly'::regrole "
+    "AND s.setdatabase IN (0, (SELECT oid FROM pg_database WHERE datname = current_database())) "
+    "AND starts_with(cfg, 'statement_timeout=') "
+    "ORDER BY s.setdatabase DESC LIMIT 1 -- #statement_timeout"
 )
-_ZERO_TIMEOUT_RE = re.compile(r"0+(?:\.0+)?\s*(?:us|ms|s|min|h|d)?", re.I)
+_TIMEOUT_UNIT_MS = {
+    "us": 1e-3,
+    "ms": 1.0,
+    "s": 1000.0,
+    "min": 60_000.0,
+    "h": 3_600_000.0,
+    "d": 86_400_000.0,
+}
+_TIMEOUT_VALUE_RE = re.compile(
+    r"^\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*(us|ms|s|min|h|d)?\s*$",
+    re.I,
+)
+
+
+def _parse_timeout_ms(raw: str) -> float | None:
+    """Parse a Postgres statement_timeout value into milliseconds, or None when invalid."""
+    m = _TIMEOUT_VALUE_RE.match(raw.strip().strip("'\""))
+    if not m:
+        return None
+    try:
+        num = float(m.group(1))
+    except ValueError:
+        return None
+    unit = (m.group(2) or "ms").lower()
+    return num * _TIMEOUT_UNIT_MS[unit]
 READABLE_SQL = ("SELECT n.nspname || '.' || c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
                 "WHERE n.nspname IN ('public', 'orion_scope') AND c.relkind IN ('r', 'v', 'm', 'p') "
                 "AND has_table_privilege('orion_readonly', c.oid, 'SELECT') ORDER BY 1")
@@ -783,12 +811,13 @@ def problems(read: Callable[[str], list[str]] = _psql, run_section: Callable[...
     out += [("unnamed_grant", f"orion_readonly can read {r}, but no grant file names it")
             for r in sorted(readable - named - PUBLIC_BY_EXTENSION)]
     timeout_rows = read(ROLE_TIMEOUT_SQL)
-    has_timeout = any(
-        row.startswith("statement_timeout=")
-        and bool(row.split("=", 1)[1].strip())
-        and not _ZERO_TIMEOUT_RE.fullmatch(row.split("=", 1)[1].strip())
-        for row in timeout_rows
-    )
+    has_timeout = False
+    for row in timeout_rows:
+        if row.startswith("statement_timeout="):
+            ms = _parse_timeout_ms(row.split("=", 1)[1])
+            if ms is not None and ms >= 1.0:
+                has_timeout = True
+                break
     if not has_timeout:
         got = timeout_rows[0] if timeout_rows else "unset"
         out.append(("no_statement_timeout",

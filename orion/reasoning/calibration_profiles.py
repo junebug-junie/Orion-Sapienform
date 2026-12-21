@@ -9,8 +9,6 @@ from typing import Protocol
 
 from sqlalchemy import create_engine, text
 
-logger = logging.getLogger(__name__)
-
 from orion.core.schemas.calibration_adoption import (
     CalibrationAdoptionRequestV1,
     CalibrationAdoptionResultV1,
@@ -20,6 +18,8 @@ from orion.core.schemas.calibration_adoption import (
     CalibrationRollbackRequestV1,
     CalibrationRollbackResultV1,
 )
+
+logger = logging.getLogger(__name__)
 
 _ALLOWED_OVERRIDE_PREFIXES = (
     "trigger.",

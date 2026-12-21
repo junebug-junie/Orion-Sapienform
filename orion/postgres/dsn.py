@@ -48,16 +48,17 @@ def with_application_name(dsn: str, application_name: str) -> str:
 
 
 def is_permission_denied(exc: BaseException) -> bool:
-    """True when a psycopg2 / asyncpg / SQLAlchemy exception carries Postgres SQLSTATE 42501."""
+    """True when a psycopg2 / asyncpg / SQLAlchemy exception chain carries Postgres SQLSTATE 42501."""
     seen: set[int] = set()
-    cur: BaseException | None = exc
-    while cur is not None and id(cur) not in seen:
+    stack: list[BaseException] = [exc]
+    while stack:
+        cur = stack.pop()
+        if id(cur) in seen:
+            continue
         seen.add(id(cur))
         if getattr(cur, "pgcode", None) == "42501" or getattr(cur, "sqlstate", None) == "42501":
             return True
-        orig = getattr(cur, "orig", None)
-        if isinstance(orig, BaseException) and id(orig) not in seen:
-            cur = orig
-            continue
-        cur = cur.__cause__ or cur.__context__
+        for nxt in (getattr(cur, "orig", None), cur.__cause__, cur.__context__):
+            if isinstance(nxt, BaseException) and id(nxt) not in seen:
+                stack.append(nxt)
     return False

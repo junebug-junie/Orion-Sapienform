@@ -7,6 +7,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 REPO = Path(__file__).resolve().parents[1]
@@ -255,3 +256,103 @@ def test_probe_reads_runs_select_as_service_role_and_names_42501_failures(tmp_pa
     assert run(service, tmp_path, connect=lambda: _Conn(), probe_reads=True, probe_connect=auth_fail) == 1
     out, err = capsys.readouterr()
     assert "28P01" in err and "supersecret" not in out + err
+
+
+def test_open_service_connection_guards_malformed_dsn_timeout_and_cleanup(monkeypatch) -> None:
+    """Review findings: malformed DSN must not leak password, sets statement_timeout, closes on set_session error."""
+    import types
+
+    from scripts.check_service_role_ready import ConnectError, open_service_connection
+
+    # 1. Malformed DSN with unencoded '#' in password must not echo password fragment in error text
+    with pytest.raises(ConnectError) as exc_info:
+        open_service_connection("postgresql://orion_probe:mysecret#123@orion-athena-sql-db:5432/conjourney")
+    assert "mysecret" not in str(exc_info.value)
+
+    # 2. Docker hostname rewrites to ORION_PG_HOST/PORT and sets statement_timeout=5000
+    captured: dict = {}
+
+    class _FakeConn:
+        def __init__(self, fail_session: bool = False) -> None:
+            self.fail_session = fail_session
+            self.closed = False
+            self.session_args: dict = {}
+
+        def set_session(self, **kwargs) -> None:
+            if self.fail_session:
+                raise RuntimeError("set_session boom")
+            self.session_args = kwargs
+
+        def close(self) -> None:
+            self.closed = True
+
+    monkeypatch.setenv("ORION_PG_HOST", "127.0.0.1")
+    monkeypatch.setenv("ORION_PG_PORT", "55432")
+    created: list[_FakeConn] = []
+
+    def fake_connect(**kwargs):
+        captured.clear()
+        captured.update(kwargs)
+        c = _FakeConn(fail_session=kwargs.get("dbname") == "fail_session")
+        created.append(c)
+        return c
+
+    monkeypatch.setitem(sys.modules, "psycopg2", types.SimpleNamespace(connect=fake_connect))
+    conn = open_service_connection("postgresql://orion_probe:pw@orion-athena-sql-db:5432/conjourney")
+    assert captured["host"] == "127.0.0.1"
+    assert captured["port"] == 55432
+    assert captured["options"] == "-c statement_timeout=5000"
+    assert conn.session_args == {"readonly": True, "autocommit": True}
+
+    # 3. set_session failure closes the opened connection
+    with pytest.raises(RuntimeError, match="set_session boom"):
+        open_service_connection("postgresql://orion_probe:pw@orion-athena-sql-db:5432/fail_session")
+    assert created[-1].closed is True
+
+    # 4. 28P01 auth failure raises PermissionError without leaking password
+    class _AuthErr(Exception):
+        pgcode = "28P01"
+
+    def auth_boom(**_kwargs):
+        raise _AuthErr("password authentication failed for user orion_probe")
+
+    monkeypatch.setitem(sys.modules, "psycopg2", types.SimpleNamespace(connect=auth_boom))
+    with pytest.raises(PermissionError, match="28P01"):
+        open_service_connection("postgresql://orion_probe:topsecret@localhost:5432/conjourney")
+
+
+def test_is_permission_denied_walks_orig_cause_context_and_cycles() -> None:
+    """Issue #5407: is_permission_denied inspects .orig, __cause__, and __context__ across branches."""
+    from orion.postgres.dsn import is_permission_denied
+
+    class _PgErr(Exception):
+        def __init__(self, msg: str, *, pgcode: str | None = None, sqlstate: str | None = None) -> None:
+            super().__init__(msg)
+            self.pgcode = pgcode
+            self.sqlstate = sqlstate
+
+    class _Wrapper(Exception):
+        def __init__(self, msg: str, *, orig: BaseException | None = None) -> None:
+            super().__init__(msg)
+            self.orig = orig
+
+    # Direct pgcode / sqlstate
+    assert is_permission_denied(_PgErr("denied", pgcode="42501"))
+    assert is_permission_denied(_PgErr("denied", sqlstate="42501"))
+    assert not is_permission_denied(_PgErr("other", pgcode="23505"))
+
+    # Alternate branch: .orig is non-42501 while __cause__ carries 42501
+    outer = _Wrapper("outer", orig=_PgErr("inner", pgcode="23505"))
+    outer.__cause__ = _PgErr("real denial", pgcode="42501")
+    assert is_permission_denied(outer)
+
+    # Alternate branch via __context__
+    outer2 = _Wrapper("outer2", orig=_PgErr("inner", pgcode="08006"))
+    outer2.__context__ = _PgErr("ctx denial", sqlstate="42501")
+    assert is_permission_denied(outer2)
+
+    # Cycle does not hang
+    cyc1 = _Wrapper("a")
+    cyc2 = _Wrapper("b", orig=cyc1)
+    cyc1.orig = cyc2
+    assert not is_permission_denied(cyc1)

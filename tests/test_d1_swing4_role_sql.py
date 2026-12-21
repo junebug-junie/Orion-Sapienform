@@ -194,6 +194,19 @@ def test_dynamic_and_orm_tables_are_granted() -> None:
         assert hub_grants[f"orion_scope.{view}"] == {"SELECT"}, view
         assert f"GRANT SELECT ON orion_scope.{view} TO orion_hub;" in hub_sql
 
+    hub_inc = (REPO / "scripts/sql/2026-12-20_grant_orion_hub_scoped_views_act_links_and_budget.sql").read_text(
+        encoding="utf-8"
+    )
+    assert "WAITS FOR JUNIPER'S YES" in hub_inc
+    assert "GRANT SELECT ON orion_scope.act_links TO orion_hub;" in hub_inc
+    assert "GRANT SELECT ON orion_scope.model_call_budget_event TO orion_hub;" in hub_inc
+    assert "GRANT SELECT ON orion_scope.model_call_budget_status TO orion_hub;" in hub_inc
+    # act_links moved to orion-durable-runs (PR #5583): sql-writer's live grant is revoked, not granted.
+    assert not (REPO / "scripts/sql/2026-12-20_grant_orion_sql_writer_act_links.sql").exists()
+    sw_rev = (REPO / "scripts/sql/2026-12-21_revoke_orion_sql_writer_act_links.sql").read_text(encoding="utf-8")
+    assert "WAITS FOR JUNIPER'S YES" in sw_rev
+    assert "REVOKE ALL ON public.act_links FROM orion_sql_writer;" in sw_rev
+
     sw_grants = grants_for(reg, "orion-sql-writer")
     assert "DELETE" in sw_grants["public.causal_geometry_snapshots"]
     assert "UPDATE" in sw_grants["public.whole_body_structure_hourly"]

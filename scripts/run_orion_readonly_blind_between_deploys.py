@@ -74,8 +74,12 @@ def main() -> int:
     ).stdout.strip() or "unknown"
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     LOG.parent.mkdir(parents=True, exist_ok=True)
+    line = format_log_line(ts, os.getpid(), head, rest)
     with open(LOG, "a", encoding="utf-8") as fh:
-        fh.write(format_log_line(ts, os.getpid(), head, rest))
+        fh.write(line)
+    # Also to stdout: the cron appends it to logs/orion-readonly-blind-gate.log in the checkout,
+    # the copy Orion's container can read (Orion's review of PR #5586, question 4; issue #4720).
+    sys.stdout.write(line)
     return 0
 
 

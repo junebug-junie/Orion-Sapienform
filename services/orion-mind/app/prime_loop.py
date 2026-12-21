@@ -1900,8 +1900,10 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         read_chore_now(
             str(getattr(self.s, "PRIME_DURABLE_RUNS_URL", "") or ""),
             issue=issue, citing_ref=f"prime_concern:{concern.concern_id}")
-        self.state, _seated = slots.seat_or_wait(self.state, concern, now)
-        logger.info("prime_chore_offered issue=%s concern=%s", issue, concern.concern_id)
+        self.state, seated = slots.seat_or_wait(self.state, concern, now)
+        # Offered means placed with Prime, in a slot or on the waiting list. seated=False: Prime sees it waiting and
+        # cannot take it on or refuse it until the contest (_run_contest, later this tick) gives it a slot.
+        logger.info("prime_chore_offered issue=%s concern=%s seated=%s", issue, concern.concern_id, seated)
         await self._remember_chore_lived("offered", issue, today)
 
     async def _remember_chore_lived(self, verb: str, issue: int, day: str) -> None:

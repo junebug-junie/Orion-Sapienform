@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -206,10 +207,18 @@ async def test_github_failure_is_a_sentence_and_pull_requests_are_not_chores(mon
     assert "slow" not in err
 
 
-def _node(expr: str):
+def _node_bin() -> str:
+    """Local runs without node skip. CI must not: a skip there would merge the page untested."""
     node = shutil.which("node")
-    if not node:
-        pytest.skip("node not available")
+    if node:
+        return node
+    if os.environ.get("CI"):
+        pytest.fail("node is missing in CI, so the chores page tests cannot run")
+    pytest.skip("node not available")
+
+
+def _node(expr: str):
+    node = _node_bin()
     script = f"const api = require({json.dumps(str(JS))}); process.stdout.write(JSON.stringify({expr}));"
     proc = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30, check=False)
     assert proc.returncode == 0, proc.stderr
@@ -256,9 +265,7 @@ def test_page_helpers_reorder_and_do_not_invent_a_choice():
 
 
 def test_an_arrow_is_not_a_drag_and_a_failed_save_stays_on_screen():
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("node not available")
+    node = _node_bin()
     script = r"""
 const api = require(process.argv[1]);
 class El {
@@ -355,9 +362,7 @@ async function fetchImpl(_url, opts) {
 
 def test_a_merged_issue_that_left_the_list_is_painted_in_done():
     """The Done column is not prime_order. A closed issue has to be drawn from the card itself."""
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("node not available")
+    node = _node_bin()
     script = r"""
 const api = require(process.argv[1]);
 class El {
@@ -472,9 +477,7 @@ const board = {
 
 def test_an_open_card_drag_sets_the_drop_data_and_moves_only_open_cards():
     """Firefox cancels a drag that never calls setData. Open indexes are not the full order."""
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("node not available")
+    node = _node_bin()
     script = r"""
 const api = require(process.argv[1]);
 class El {
@@ -587,9 +590,7 @@ async function fetchImpl(_url, opts) {
 def test_open_up_and_down_arrows_preserve_interleaved_non_open_cards():
     """Orion review on PR #5603 Q1: clicking Up/Down arrows on Open cards must route through
     saveOpenMove/reorderOpen so interleaved non-Open cards keep their places in the saved order."""
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("node not available")
+    node = _node_bin()
     script = r"""
 const api = require(process.argv[1]);
 class El {

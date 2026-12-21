@@ -63,6 +63,9 @@ The live offer crash `prime_chore_offer_failed` / `ModuleNotFoundError: No modul
 - `docs/superpowers/specs/2026-12-18-orion-chores-design.md`: Open drag acceptance check
 - `docs/superpowers/pr-reports/2026-12-20-chore-now-read-and-drag.md`: this report
 
+- `services/orion-mind/app/prime_loop.py`: the offer log line says `seated=`
+- `.github/workflows/orion-hub-full-suite.yml`: the job stops if node is missing
+
 ## Schema / bus / API changes
 
 - Added: none
@@ -128,6 +131,12 @@ Not run. No Dockerfile, dependency, compose, or boot-time config change. Live or
 - Q3: Confirmed a missed now read (durable-runs down -> `read_chore_now` returns `None`) is explicitly intended never to gate the offer; pinned this in `test_chore_offer_still_seats_when_durable_runs_now_read_fails` in `services/orion-mind/tests/test_prime_loop.py`.
 - CI: Merged `origin/main` (including PR #5602) so `Static repo gates` (`tests/test_d1_swing4_role_sql.py`) passes.
 
+## Orion review round 2 fixes (2026-12-21)
+
+- Q1: "Offered" means placed with Prime: in a slot, or on the waiting list when all 3 slots are full. That was already how the code counted an open chore (`chore_is_open` in `orion/chores/turn.py` reads both lists). The log now says which: `prime_chore_offered issue=N concern=ID seated=True|False`. The `offered` row alone does not prove Prime holds the chore. The live check below now has a separate step for that. New test: `test_a_chore_offered_with_every_slot_full_waits_and_the_log_says_it_is_not_seated`.
+- Q2: The Hub CI job runs `pytest -q`, which counts skips and does not name them, so the earlier green run did not show that the two page tests ran. `_node_bin()` in `test_chore_routes.py` now fails when `CI` is set and node is missing, for all 5 page tests in that file. `.github/workflows/orion-hub-full-suite.yml` runs `node --version` before the tests, so that job stops if node is ever missing.
+- Known limit, unchanged: a queued chore that never gets a slot uses up that day's offer. It leaves the list after 24 hours, or sooner if the list passes 10.
+
 ## Restart required
 
 ```text
@@ -137,7 +146,11 @@ No restart in this pull request. After merge, Hub and orion-mind need the normal
 Manual post-deploy live checks (all manual today; none automated):
 
 ```bash
-docker logs --since 30m orion-mind 2>&1 | grep -E "prime_chore_offer_failed|ModuleNotFoundError|chore_now_|prime_chore_offered"
+docker logs --since 30m orion-mind 2>&1 | grep -E "prime_chore_offer_failed|ModuleNotFoundError|chore_now_|prime_chore_offered|prime_concern_contest"
+# Offered is not held. Prime holds the chore when the offer line says seated=True, or a later
+# prime_concern_contest line names that concern id in seated=.
+# A seated concern also opens an act, unless the self-monitor gate refuses the bet:
+python3 scripts/orion_sql_read.py "select act_id, object_ref, opened_at, closed_at from grammar_acts where actor='prime' and verb='predict' and object_ref='prime_concern:<concern id from the log line>'"
 python3 scripts/orion_sql_read.py "select event_id, verdict, payload_json->>'act_id', occurred_at from orion_scope.temporal_self_event where source_kind='chore' order by occurred_at"
 # After dragging an Open card on Hub's chores board:
 docker exec orion-athena-bus redis-cli GET orion:chores:board:juniper

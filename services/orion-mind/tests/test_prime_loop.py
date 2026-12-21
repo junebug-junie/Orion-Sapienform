@@ -693,10 +693,43 @@ def test_chore_offer_still_seats_when_durable_runs_now_read_fails(monkeypatch, c
     assert not any("prime_chore_offer_failed" in r.getMessage() for r in caplog.records)
     assert any("chore_now_unavailable issue=5539" in r.getMessage() for r in caplog.records)
     assert any(c.event_ref == "chore:5539" for c in rt.state.concerns)
+    assert any("prime_chore_offered issue=5539" in r.getMessage() and r.getMessage().endswith("seated=True")
+               for r in caplog.records)
     assert any(
         url == "http://hub:8080/api/chores/lived" and body.get("verb") == "offered" and body.get("issue") == 5539
         for url, body in posted
     )
+
+
+def test_a_chore_offered_with_every_slot_full_waits_and_the_log_says_it_is_not_seated(caplog):
+    """Orion review on PR #5603 round 2 Q1: the offered log and row alone do not prove Prime holds the chore."""
+    from orion.prime.state import MAX_CONCERNS, PrimeConcernV1
+
+    board = {"cards": [{"number": 5539, "title": "Fix flaky gate", "column": "open"}], "prime_order": [5539]}
+    posted: list[dict] = []
+
+    def post_json(url: str, body: dict):
+        posted.append(dict(body))
+        return {"stored": True}
+
+    rt = runtime(answer=MOVE, extra_pages={"http://hub:8080/api/chores": board}, post_json=post_json)
+    held = [PrimeConcernV1(concern_id=f"{i:016x}", text=f"concern {i}", opened_at=T0, last_evidence_at=T0)
+            for i in range(MAX_CONCERNS)]
+    rt.state = rt.state.model_copy(update={"concerns": held})
+    with caplog.at_level("INFO"):
+        asyncio.run(rt._chore_offer(T0))
+    assert [c.concern_id for c in rt.state.concerns] == [c.concern_id for c in held]
+    assert [w.event_ref for w in rt.state.waiting] == ["chore:5539"]
+    offered = [r.getMessage() for r in caplog.records if "prime_chore_offered" in r.getMessage()]
+    assert offered == [f"prime_chore_offered issue=5539 concern={rt.state.waiting[0].concern_id} seated=False"]
+    assert [b["verb"] for b in posted] == ["offered"]
+    # A slot frees: the contest seats the same concern, and its log names it.
+    rt.state = rt.state.model_copy(update={"concerns": held[1:]})
+    with caplog.at_level("INFO"):
+        rep = rt._run_contest(T0)
+    chore = next(c for c in rt.state.concerns if c.event_ref == "chore:5539")
+    assert rep.seated == [chore.concern_id]
+    assert any(f"prime_concern_contest seated={chore.concern_id}" in r.getMessage() for r in caplog.records)
 
 
 # --- reliability (2026-11-03): seat wait, no-model tries, the starved route ----------------------

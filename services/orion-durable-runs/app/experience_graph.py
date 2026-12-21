@@ -23,6 +23,7 @@ from typing import Any, Callable, Iterable, Optional, Sequence
 
 from psycopg.types.json import Jsonb
 
+from orion.experience_graph.projection import DEFAULT_EXPERIENCE_GRAPH
 from orion.refs import canonical_ref
 from orion.schemas.working_context import ORIGIN_BACKFILL, ORIGIN_EARNED, ExperienceEdgeV1, HolderV1, WorkingContextV1
 from orion.temporal_self.now import CODE_CITED_ORGANS
@@ -36,6 +37,8 @@ from orion.working_context.strength import (
     make_periods,
     rank_things,
 )
+
+from app.experience_graph_falkor import sync_experience_graph_to_falkor
 
 logger = logging.getLogger("orion-durable-runs.experience_graph")
 
@@ -377,12 +380,21 @@ async def count_shuffled(conn: Any, now: datetime) -> int:
 class ExperienceGraphLoop:
     def __init__(self, pool: Any, redis_getter: Callable[[], Any], *, interval_sec: float = INTERVAL_SEC,
                  event_retention_days: int = 180, steers: bool = False,
+                 falkor_enabled: bool = False, falkor_uri: Optional[str] = None,
+                 falkor_graph_name: str = DEFAULT_EXPERIENCE_GRAPH,
+                 falkor_client_factory: Optional[Callable[[], Any]] = None,
                  now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> None:
         self.pool, self.redis_getter, self.interval_sec, self.now = pool, redis_getter, interval_sec, now
         self.event_retention_days, self.steers = event_retention_days, steers
+        self.falkor_enabled = bool(falkor_enabled)
+        self.falkor_uri = falkor_uri
+        self.falkor_graph_name = falkor_graph_name
+        self.falkor_client_factory = falkor_client_factory
         self.passes = 0
         self.last: dict[str, Any] = {}
         self.last_error: Optional[str] = None
+        self.last_falkor: Optional[dict[str, Any]] = None
+        self.last_falkor_error: Optional[str] = None
         # A read is shuffled only while the mark can be stored: an unmarked shuffle would spoil the replay in silence, and
         # a refused insert would fail every read of the now.
         self.can_mark_shuffles = False
@@ -467,6 +479,21 @@ SELECT coalesce(has_table_privilege(to_regclass('experience_shown_shuffle')::oid
         self.last = {"at": now.isoformat(), "links": links, "held": len(ctx.held), "things": ctx.things_total,
                      "warm": sum(1 for t in ctx.things if t.context > 0), "shuffle_marks": "open" if shuffled >= SHUFFLE_READS_WANTED else "hidden"}
         logger.info("experience_graph_pass %s", self.last)
+        if self.falkor_enabled:
+            try:
+                falkor_res = await sync_experience_graph_to_falkor(
+                    self.pool,
+                    now=now,
+                    enabled=True,
+                    falkor_uri=self.falkor_uri,
+                    graph_name=self.falkor_graph_name,
+                    client_factory=self.falkor_client_factory,
+                )
+                self.last_falkor = falkor_res.as_log_dict()
+                self.last_falkor_error = None
+            except Exception as exc:  # noqa: BLE001 -- Postgres stays source of record; FalkorDB errors never kill the loop
+                self.last_falkor_error = f"{type(exc).__name__}: {exc}"
+                logger.exception("experience_graph_falkor_sync_failed")
 
     async def run_forever(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
@@ -480,4 +507,5 @@ SELECT coalesce(has_table_privilege(to_regclass('experience_shown_shuffle')::oid
     def health(self) -> dict[str, Any]:
         return {"interval_sec": self.interval_sec, "passes": self.passes, "steers": self.steers,
                 "can_mark_shuffles": self.can_mark_shuffles, "last": self.last,
-                "last_error": self.last_error}
+                "last_error": self.last_error, "falkor_enabled": self.falkor_enabled,
+                "last_falkor": self.last_falkor, "last_falkor_error": self.last_falkor_error}

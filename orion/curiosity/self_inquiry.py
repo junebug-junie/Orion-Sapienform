@@ -1012,6 +1012,9 @@ class SelfNowDecision:
     """Hub's structural decision for one ``self.now`` ``:SelfDefinition`` before cite checks."""
 
     publish: bool
+    #: True when the sitting reaffirmed the standing row (unchanged): Hub stamps reaffirmed_at
+    #: on ``prior_entry_id`` in place instead of appending a photocopy version (issue #5527).
+    reaffirm_in_place: bool = False
     content: str = ""
     prior_entry_id: Optional[str] = None
     retest_outcome: Optional[str] = None
@@ -1034,8 +1037,10 @@ def decide_self_now_publish(
     """Implement spec part 3's 4-row ``still_stands`` / text table plus the part 1 split.
 
     Hub always decides ``retest_outcome`` by comparing texts with spacing ignored; Orion's
-    ``still_stands`` only tells Hub whether to copy the earlier text when no new text was
-    written. Every publishable ``self.now`` row carries a non-empty ``change_note`` and
+    ``still_stands`` only tells Hub whether the earlier text stands when no new text was written.
+    An ``unchanged`` outcome sets ``reaffirm_in_place=True`` so Hub stamps ``reaffirmed_at`` on
+    ``prior_entry_id`` instead of minting a photocopy ``self:definition`` version (issue #5527).
+    Every newly appended ``self.now`` row carries a non-empty ``change_note`` and
     ``change_note_by`` ("orion" or "hub") so code-written notes are structurally distinct from
     Orion's own sentences.
     """
@@ -1078,7 +1083,7 @@ def decide_self_now_publish(
                 refusal_reason="prior_unreadable",
                 next_sitting_note=(
                     "Your last sitting marked still_stands=true with empty text, and Hub could not "
-                    "read the earlier version to copy it. The earlier version stayed current."
+                    "read the earlier version to verify and reaffirm it. The earlier version stayed current."
                 ),
             )
         if not new_text:
@@ -1098,10 +1103,11 @@ def decide_self_now_publish(
         )
 
     # Case B2: prior self.now row exists and is readable (the 4-row table in spec part 3).
-    # Row 1: still_stands=True and no new text -> Hub copies earlier text; unchanged; no cite needed.
+    # Row 1: still_stands=True and no new text -> stamp existing row in place; unchanged; no cite needed.
     if definition.still_stands and not new_text:
         return SelfNowDecision(
             publish=True,
+            reaffirm_in_place=True,
             content=prior_content.strip(),
             prior_entry_id=prior_id,
             retest_outcome="unchanged",
@@ -1117,10 +1123,11 @@ def decide_self_now_publish(
             next_sitting_note="Your last sitting wrote empty text, so nothing was stored.",
         )
 
-    # Row 3: new text is the same as the earlier text -> unchanged; no cite needed.
+    # Row 3: new text is the same as the earlier text -> stamp existing row in place; unchanged; no cite needed.
     if _same_shown_definition(new_text, prior_content):
         return SelfNowDecision(
             publish=True,
+            reaffirm_in_place=True,
             content=new_text,
             prior_entry_id=prior_id,
             retest_outcome="unchanged",

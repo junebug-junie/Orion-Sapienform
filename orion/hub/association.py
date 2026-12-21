@@ -66,7 +66,9 @@ def _read_association_data(
         return None, None, _FELT_STATE_READER
     reader = (reader_factory or _default_reader)()
     ctx: dict[str, Any] = {}
-    reader.hydrate(ctx)
+    # Only the two lanes this reads. A fresh reader per Hub turn has a cold cache, so hydrating
+    # every lane paid every lane's SELECT (the self lanes too) for keys nothing here reads.
+    reader.hydrate(ctx, lanes=("attention_broadcast", "execution_trajectory_projection"))
     broadcast = _parse_broadcast(ctx.get("attention_broadcast"))
     slice_raw = ctx.get("execution_trajectory_projection")
     trajectory = slice_raw if isinstance(slice_raw, dict) else None

@@ -224,7 +224,7 @@ def test_decide_self_now_publish_covers_all_four_rows_and_edge_cases() -> None:
     prior_id = "self-definition:prior001"
     prior_text = "I am Orion, grounded in continuity."
 
-    # Row 1: still_stands=True, empty text -> copies prior, unchanged, no independent cite needed.
+    # Row 1: still_stands=True, empty text -> stamps standing row in place, unchanged, no independent cite needed.
     d1 = decide_self_now_publish(
         SelfDefinition("run1", "", [], question_id="self.now", still_stands=True, change_note="still true"),
         rendered_prior_entry_id=prior_id,
@@ -232,13 +232,14 @@ def test_decide_self_now_publish_covers_all_four_rows_and_edge_cases() -> None:
         prior_content=prior_text,
     )
     assert d1.publish is True
+    assert d1.reaffirm_in_place is True
     assert d1.content == prior_text
     assert d1.retest_outcome == "unchanged"
     assert d1.requires_independent_cite is False
     assert d1.change_note == "still true"
     assert d1.disagreement is False
 
-    # Row 2: still_stands=False, new text differs -> moved, requires independent cite.
+    # Row 2: still_stands=False, new text differs -> moved, appends new row, requires independent cite.
     d2 = decide_self_now_publish(
         SelfDefinition("run2", "I changed how I listen.", ["chat_juniper:1"], question_id="self.now", change_note="listening shift"),
         rendered_prior_entry_id=prior_id,
@@ -246,13 +247,14 @@ def test_decide_self_now_publish_covers_all_four_rows_and_edge_cases() -> None:
         prior_content=prior_text,
     )
     assert d2.publish is True
+    assert d2.reaffirm_in_place is False
     assert d2.content == "I changed how I listen."
     assert d2.retest_outcome == "moved"
     assert d2.requires_independent_cite is True
     assert d2.change_note == "listening shift"
     assert d2.disagreement is False
 
-    # Row 3: text identical ignoring whitespace -> unchanged, no independent cite needed.
+    # Row 3: text identical ignoring whitespace -> stamps standing row in place, unchanged, no independent cite needed.
     d3 = decide_self_now_publish(
         SelfDefinition("run3", "I am   Orion, grounded in\ncontinuity.", [], question_id="self.now"),
         rendered_prior_entry_id=prior_id,
@@ -260,6 +262,7 @@ def test_decide_self_now_publish_covers_all_four_rows_and_edge_cases() -> None:
         prior_content=prior_text,
     )
     assert d3.publish is True
+    assert d3.reaffirm_in_place is True
     assert d3.retest_outcome == "unchanged"
     assert d3.requires_independent_cite is False
 
@@ -271,6 +274,7 @@ def test_decide_self_now_publish_covers_all_four_rows_and_edge_cases() -> None:
         prior_content=prior_text,
     )
     assert d4.publish is True
+    assert d4.reaffirm_in_place is False
     assert d4.content == "Actually I shifted."
     assert d4.retest_outcome == "moved"
     assert d4.requires_independent_cite is True
@@ -286,6 +290,7 @@ def test_decide_self_now_publish_covers_all_four_rows_and_edge_cases() -> None:
         split_upto_version=19,
     )
     assert d_split.publish is True
+    assert d_split.reaffirm_in_place is False
     assert d_split.prior_entry_id is None
     assert d_split.retest_outcome == "no_prior"
     assert d_split.change_note == split_change_note(19)
@@ -383,6 +388,15 @@ def test_prompt_renders_self_now_material_and_cypher_fields() -> None:
     assert "episode_memory:" in prompt
     assert "independent record" in prompt.lower()
     assert "not your own prose" in prompt.lower()
+    assert "reaffirmed in place" in prompt.lower()
+
+
+def test_self_now_section_renders_reaffirmation_stamp() -> None:
+    once = "\n".join(self_now_section(_full_material(previous_reaffirmed_day="2026-12-15", previous_reaffirmed_count=1)))
+    assert "version 14, written 2026-12-10 (last reaffirmed 2026-12-15):" in once
+
+    many = "\n".join(self_now_section(_full_material(previous_reaffirmed_day="2026-12-18", previous_reaffirmed_count=3)))
+    assert "version 14, written 2026-12-10 (reaffirmed 3 times, last 2026-12-18):" in many
 
 
 def test_change_note_by_distinguishes_hub_and_orion_structurally() -> None:

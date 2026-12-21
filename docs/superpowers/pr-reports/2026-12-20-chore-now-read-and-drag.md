@@ -65,6 +65,7 @@ The live offer crash `prime_chore_offer_failed` / `ModuleNotFoundError: No modul
 
 - `services/orion-mind/app/prime_loop.py`: the offer log line says `seated=`
 - `.github/workflows/orion-hub-full-suite.yml`: the job stops if node is missing
+- `orion/self_state/tests/test_self_state_reader_pg.py`: three missing columns in the test table, to clear a failure already on main
 
 ## Schema / bus / API changes
 
@@ -98,6 +99,8 @@ python3 scripts/check_env_template_parity.py -> PASS
 ```
 
 Break-the-code checks from the earlier session: hiding the stdlib client restored `ModuleNotFoundError: import of requests halted`; removing `setData` failed the drag test with `assert '' == '4'`; leaving title links draggable failed with `assert True is False`.
+
+Round 2 (2026-12-21): `services/orion-mind/tests/test_prime_loop.py` 59 passed. `services/orion-hub/tests/test_chore_routes.py` with node on the path: 11 passed, 0 skipped. Without node and with `CI=true`: the 5 page tests fail, as intended.
 
 ## Evals run
 
@@ -135,7 +138,9 @@ Not run. No Dockerfile, dependency, compose, or boot-time config change. Live or
 
 - Q1: "Offered" means placed with Prime: in a slot, or on the waiting list when all 3 slots are full. That was already how the code counted an open chore (`chore_is_open` in `orion/chores/turn.py` reads both lists). The log now says which: `prime_chore_offered issue=N concern=ID seated=True|False`. The `offered` row alone does not prove Prime holds the chore. The live check below now has a separate step for that. New test: `test_a_chore_offered_with_every_slot_full_waits_and_the_log_says_it_is_not_seated`.
 - Q2: The Hub CI job runs `pytest -q`, which counts skips and does not name them, so the earlier green run did not show that the two page tests ran. `_node_bin()` in `test_chore_routes.py` now fails when `CI` is set and node is missing, for all 5 page tests in that file. `.github/workflows/orion-hub-full-suite.yml` runs `node --version` before the tests, so that job stops if node is ever missing.
-- Known limit, unchanged: a queued chore that never gets a slot uses up that day's offer. It leaves the list after 24 hours, or sooner if the list passes 10.
+- Known limit, not changed here: a queued chore leaves the list after 24 hours, or sooner if the list passes 10. One that waits past Denver midnight is recorded as `offered` again for the new day, so it can use up two days' offers. Filed as issue #5624.
+- CI: `current-self reader` was already red on main. PR #5585 added three columns to `self_concept_history`, and the hand-copied test table from PR #5577 lacked them. Added them to `orion/self_state/tests/test_self_state_reader_pg.py` (test only).
+- Code review of commit 26d6d72813: no code finding. It corrected the "known limit" sentence above.
 
 ## Restart required
 

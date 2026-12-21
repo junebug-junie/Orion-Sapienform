@@ -16,8 +16,9 @@ Stores typed links between acts in ``act_links`` (90+ day retention):
   * ``cites``: citing act -> cited act derived from ``experience_use``, accepting only real
     ``grammar_acts.act_id`` identifiers (``^act_[0-9a-f]{8,}$``).
 
-All SQL uses plain SQLAlchemy ``text()`` with caller-owned connection/transaction, matching
-``orion/grammar/act_ledger.py``.
+All write SQL is psycopg async, caller-owned connection/transaction, and schema-qualified to
+``public.act_links`` so a ``search_path`` of ``orion_scope, public`` can never aim a write at the
+blind-gated view. The only writer is ``services/orion-durable-runs/app/act_links_sync.py``.
 """
 
 from __future__ import annotations
@@ -29,7 +30,6 @@ from functools import lru_cache
 from typing import Any, Iterable, Literal, Mapping, Optional, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-from sqlalchemy import text
 
 from orion.integration.organs import load_organs
 from orion.temporal_self.now import CODE_CITED_ORGANS
@@ -167,38 +167,6 @@ class ActLinkV1(BaseModel):
             raise ValueError(f"act link cannot be a self-loop ({self.from_act_id!r})")
         return self
 
-
-_UPSERT_ACT_LINK_SQL = text(
-    """
-    INSERT INTO act_links (
-        from_act_id, to_act_id, kind, evidence_ref, written_by, observed_at
-    ) VALUES (
-        :from_act_id, :to_act_id, :kind, :evidence_ref, :written_by, :observed_at
-    )
-    ON CONFLICT (from_act_id, to_act_id, kind, evidence_ref) DO NOTHING
-    """
-)
-
-_QUERY_ACT_LINKS_SQL = text(
-    """
-    SELECT from_act_id, to_act_id, kind, evidence_ref, written_by, observed_at
-      FROM act_links
-     WHERE (:from_act_id IS NULL OR from_act_id = :from_act_id)
-       AND (:to_act_id IS NULL OR to_act_id = :to_act_id)
-       AND (:kind IS NULL OR kind = :kind)
-       AND (:since IS NULL OR observed_at >= :since)
-       AND (:until IS NULL OR observed_at <= :until)
-     ORDER BY observed_at DESC
-     LIMIT :limit
-    """
-)
-
-_PRUNE_ACT_LINKS_SQL = text(
-    """
-    DELETE FROM act_links
-     WHERE observed_at < :cutoff
-    """
-)
 
 # Psycopg async SQL equivalents (Postgres-only, schema-qualified to public.act_links so a
 # search_path change can never redirect the writer onto orion_scope.act_links).
@@ -349,7 +317,7 @@ def compute_blind_gate_drop_counts(
 
 
 async def async_upsert_act_links(conn: Any, links: Iterable[ActLinkV1]) -> int:
-    """Async psycopg companion to ``upsert_act_links``. Returns number of newly inserted rows."""
+    """Idempotently insert ``public.act_links`` rows. Returns number of newly inserted rows."""
     inserted = 0
     for link in links:
         cur = await conn.execute(
@@ -375,72 +343,12 @@ async def async_prune_act_links(
     now: Optional[datetime] = None,
     retention_days: int = ACT_LINKS_RETENTION_DAYS,
 ) -> int:
-    """Async psycopg companion to ``prune_act_links`` enforcing >= 90 day retention."""
+    """Delete ``public.act_links`` rows older than ``retention_days`` (>= 90 days). Returns rows deleted."""
     anchor = datetime.now(timezone.utc) if now is None else now
     cutoff = retention_cutoff(anchor, retention_days=retention_days)
     cur = await conn.execute(PRUNE_ACT_LINKS_PG_SQL, {"cutoff": cutoff})
     rc = getattr(cur, "rowcount", 0)
     return rc if isinstance(rc, int) and rc > 0 else 0
-
-
-def upsert_act_links(conn: Any, links: Iterable[ActLinkV1]) -> int:
-    """Idempotently insert ``act_links`` rows. Returns number of newly inserted rows."""
-    inserted = 0
-    for link in links:
-        res = conn.execute(
-            _UPSERT_ACT_LINK_SQL,
-            {
-                "from_act_id": link.from_act_id,
-                "to_act_id": link.to_act_id,
-                "kind": link.kind,
-                "evidence_ref": link.evidence_ref,
-                "written_by": link.written_by,
-                "observed_at": link.observed_at,
-            },
-        )
-        rc = getattr(res, "rowcount", 0)
-        if isinstance(rc, int) and rc > 0:
-            inserted += rc
-    return inserted
-
-
-def query_act_links(
-    conn: Any,
-    *,
-    from_act_id: Optional[str] = None,
-    to_act_id: Optional[str] = None,
-    kind: Optional[ActLinkKind] = None,
-    since: Optional[datetime] = None,
-    until: Optional[datetime] = None,
-    limit: int = 500,
-) -> list[ActLinkV1]:
-    """Read ``act_links`` rows matching the optional filters, newest first."""
-    if kind is not None and kind not in ACT_LINK_KINDS:
-        raise ValueError(f"invalid act link kind {kind!r}")
-    if limit <= 0:
-        raise ValueError("limit must be positive")
-    rows = conn.execute(
-        _QUERY_ACT_LINKS_SQL,
-        {
-            "from_act_id": from_act_id,
-            "to_act_id": to_act_id,
-            "kind": kind,
-            "since": _aware_utc(since) if since is not None else None,
-            "until": _aware_utc(until) if until is not None else None,
-            "limit": int(limit),
-        },
-    ).mappings().all()
-    return [
-        ActLinkV1(
-            from_act_id=r["from_act_id"],
-            to_act_id=r["to_act_id"],
-            kind=r["kind"],
-            evidence_ref=r["evidence_ref"],
-            written_by=r["written_by"],
-            observed_at=r["observed_at"],
-        )
-        for r in rows
-    ]
 
 
 def retention_cutoff(now: datetime, *, retention_days: int = ACT_LINKS_RETENTION_DAYS) -> datetime:
@@ -450,20 +358,6 @@ def retention_cutoff(now: datetime, *, retention_days: int = ACT_LINKS_RETENTION
             f"act_links retention must be >= {ACT_LINKS_RETENTION_DAYS} days (got {retention_days})"
         )
     return _aware_utc(now) - timedelta(days=int(retention_days))
-
-
-def prune_act_links(
-    conn: Any,
-    *,
-    now: Optional[datetime] = None,
-    retention_days: int = ACT_LINKS_RETENTION_DAYS,
-) -> int:
-    """Delete ``act_links`` rows older than ``retention_days`` (>= 90 days). Returns rows deleted."""
-    anchor = datetime.now(timezone.utc) if now is None else now
-    cutoff = retention_cutoff(anchor, retention_days=retention_days)
-    res = conn.execute(_PRUNE_ACT_LINKS_SQL, {"cutoff": cutoff})
-    rc = getattr(res, "rowcount", 0)
-    return rc if isinstance(rc, int) and rc > 0 else 0
 
 
 def _extract_act_id(ref: Any, event_to_act_id: Optional[Mapping[str, str]] = None) -> Optional[str]:
@@ -774,8 +668,5 @@ __all__ = [
     "derive_cites_links",
     "find_taken_up_act_ids",
     "is_valid_act_id",
-    "prune_act_links",
-    "query_act_links",
     "retention_cutoff",
-    "upsert_act_links",
 ]

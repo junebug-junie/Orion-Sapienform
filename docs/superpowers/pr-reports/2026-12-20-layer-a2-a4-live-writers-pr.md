@@ -162,20 +162,32 @@ Live container build/deploy was NOT run from this worktree per repo deploy rules
   - Acceptance made exact on issue #5567 (log line, /health fields, `orion_scope.act_links` count and parity with `view_visible_count`, about 107 rows on deploy day then about 1.2 a day). Cross-organ target on issue #5590.
   - Live check: `orion_scope.act_links` depends on `orion_scope.grammar_acts` (pg_depend on the view's rewrite rule), not `public.grammar_acts`. A view binds its tables when it is created, so a caller's search_path does not change which table it reads. `pg_get_viewdef` prints the name unqualified only because it resolves the same way in Orion's search_path.
 
+- Orion review round 3 (keep-up run):
+  - Removed the unqualified SQLAlchemy `upsert_act_links` / `query_act_links` / `prune_act_links` and their SQL from `orion/grammar/act_links.py`. They had no production caller. The only write SQL left is the `public.`-qualified psycopg pair, and a test fails if an unqualified `act_links` write comes back.
+  - Replaced `scripts/sql/2026-12-20_grant_orion_sql_writer_act_links.sql` with `scripts/sql/2026-12-21_revoke_orion_sql_writer_act_links.sql`, and moved the test pin.
+  - The first pass on an empty table now backfills `ACT_LINKS_RETENTION_DAYS` days, not the 90-day library floor. Test: `test_first_pass_on_empty_table_backfills_the_configured_retention_window`.
+  - After merging origin/main (PR #5602 landed), the d1-swing4 report and the Hub grant file are main's, not this PR's diff.
+
 ## Apply order
 
-1. Grant: `scripts/sql/2026-12-20_grant_orion_durable_runs_act_links.sql` (waits for Juniper's yes). Live before it: `has_table_privilege('orion_durable_runs','public.act_links', INSERT/SELECT/UPDATE/DELETE)` = `f|f|f|f`.
-2. Deploy `orion-durable-runs`. Before step 1, `scripts/check_service_role_ready.py --service orion-durable-runs` (run by `safe_docker_build.sh ... up`) refuses the deploy, because the registry lists `public.act_links` for this service. The running container stays up.
-3. Nothing scheduled runs between merge and her yes. The only automatic path is the primary checkout's post-merge rebuild hook (`.orion/post-merge-rebuild-enabled` is present). It calls `rebuild_services_from_git_diff.sh`, which refuses inside a Claude session without `ORION_DEPLOY_ASK`. In a human shell, a pull of main would try to rebuild `orion-durable-runs`, and the role check would refuse it until the grant is applied. So apply the grant before pulling main on the primary checkout, or that service keeps the old image.
+One list for all D1 grants this head needs (tracked on issue #5609, needs Juniper). None is a live no-op on 2026-12-21. Apply each with `docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < <file>`:
+
+1. `scripts/sql/2026-12-20_grant_orion_hub_scoped_views_act_links_and_budget.sql`. Already on main from PR #5602, not new here. Until it runs, `check_service_role_ready.py --service orion-hub` refuses every Hub `up`, with or without this PR.
+2. `scripts/sql/2026-12-20_grant_orion_durable_runs_act_links.sql`. Live before: `orion_durable_runs` SELECT/INSERT/DELETE on `public.act_links` = `f|f|f`. Until it runs, the role check refuses the `orion-durable-runs` deploy; the running container stays up.
+3. `scripts/sql/2026-12-21_revoke_orion_sql_writer_act_links.sql`. Live before: `orion_sql_writer` SELECT/INSERT/DELETE = `t|t|t`. The registry no longer lists sql-writer for `act_links`, and no sql-writer code touches it. This does not block any `up` (the role check only looks for missing grants), but the live drift check reports it as an extra grant.
+4. Deploy `orion-durable-runs` from the clean primary main checkout.
+
+Live drift (`/mnt/scripts/Orion-Sapienform/.venv/bin/python scripts/check_postgres_live_drift.py`, 2026-12-21 00:21Z) at this head: FAIL, with 7 missing grants (steps 1 and 2) and 4 extra grants (step 3). That check is an operator command, not a CI gate, so it is expected-red until Juniper says yes. It is not a merge blocker.
+
+Nothing scheduled runs between merge and her yes. The only automatic path is the primary checkout's post-merge rebuild hook (`.orion/post-merge-rebuild-enabled` is present). It calls `rebuild_services_from_git_diff.sh`, which refuses inside a Claude session without `ORION_DEPLOY_ASK`. In a human shell, a pull of main would try to rebuild `orion-durable-runs`, and the role check would refuse it until step 2 runs. So apply the grants before pulling main on the primary checkout, or that service keeps the old image.
 
 ## Restart required
 
-After this PR merges to `main`, Juniper applies the incremental grant (WAITS FOR JUNIPER'S YES) and rebuilds/deploys `orion-durable-runs` from the clean primary `main` checkout:
+After this PR merges to `main`, Juniper applies the grants in "Apply order" (WAITS FOR JUNIPER'S YES, issue #5609) and rebuilds/deploys `orion-durable-runs` from the clean primary `main` checkout:
 
 ```bash
-# 1. Grant orion_durable_runs read/write/prune on public.act_links (idempotent)
-docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 \
-  < scripts/sql/2026-12-20_grant_orion_durable_runs_act_links.sql
+# 1. Grants, in order (each idempotent)
+for f in scripts/sql/2026-12-20_grant_orion_hub_scoped_views_act_links_and_budget.sql scripts/sql/2026-12-20_grant_orion_durable_runs_act_links.sql scripts/sql/2026-12-21_revoke_orion_sql_writer_act_links.sql; do docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < "$f"; done
 
 # 2. Rebuild and restart orion-durable-runs from clean primary main checkout
 scripts/safe_docker_build.sh orion-durable-runs up -d --build

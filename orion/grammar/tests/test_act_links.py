@@ -4,13 +4,16 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+
+import re
 
 import pytest
 from pydantic import ValidationError
 
 from orion.grammar.act_links import (
     ACT_LINKS_RETENTION_DAYS,
+    PRUNE_ACT_LINKS_PG_SQL,
+    UPSERT_ACT_LINK_PG_SQL,
     ActLinkV1,
     actor_to_organ,
     build_ref_to_act_id_map,
@@ -19,45 +22,13 @@ from orion.grammar.act_links import (
     derive_cites_links,
     find_taken_up_act_ids,
     is_valid_act_id,
-    prune_act_links,
-    query_act_links,
     retention_cutoff,
-    upsert_act_links,
 )
 from orion.integration.organs import load_organs
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 MIGRATION_PATH = REPO_ROOT / "services" / "orion-sql-db" / "manual_migration_act_links_v1.sql"
 GRANT_PATH = REPO_ROOT / "scripts" / "sql" / "2026-12-20_grant_orion_readonly_act_links.sql"
-
-
-class _FakeMappings:
-    def __init__(self, rows: list[dict[str, Any]]) -> None:
-        self._rows = rows
-
-    def all(self) -> list[dict[str, Any]]:
-        return list(self._rows)
-
-
-class _FakeResult:
-    def __init__(self, *, rowcount: int = 1, rows: list[dict[str, Any]] | None = None) -> None:
-        self.rowcount = rowcount
-        self._rows = rows or []
-
-    def mappings(self) -> _FakeMappings:
-        return _FakeMappings(self._rows)
-
-
-class _FakeConn:
-    def __init__(self, results: list[_FakeResult] | None = None) -> None:
-        self.calls: list[tuple[str, dict[str, Any]]] = []
-        self._results = list(results or [])
-
-    def execute(self, stmt: Any, params: dict[str, Any] | None = None) -> _FakeResult:
-        self.calls.append((str(stmt), dict(params or {})))
-        if self._results:
-            return self._results.pop(0)
-        return _FakeResult(rowcount=1)
 
 
 def test_actor_to_organ_maps_every_live_actor_against_organs_yaml():
@@ -413,55 +384,24 @@ def test_derive_cites_links_validates_real_act_id_shape_and_filters_code_cites()
     ]
 
 
-def test_sql_upsert_query_and_90_day_retention_helpers():
+def test_write_sql_is_public_qualified_and_90_day_retention_floor():
+    # The only act_links writer SQL is the psycopg pair, aimed at public.act_links by name, so a
+    # search_path of orion_scope, public can never redirect a write onto the blind-gated view.
+    for stmt in (UPSERT_ACT_LINK_PG_SQL, PRUNE_ACT_LINKS_PG_SQL):
+        assert re.search(r"\b(INTO|FROM)\s+public\.act_links\b", stmt), stmt
+        assert not re.search(r"\b(INTO|FROM)\s+act_links\b", stmt), stmt
+    assert "ON CONFLICT (from_act_id, to_act_id, kind, evidence_ref) DO NOTHING" in UPSERT_ACT_LINK_PG_SQL
+
     now = datetime(2026, 12, 20, 8, 0, tzinfo=timezone.utc)
-    link = ActLinkV1(
-        from_act_id="act_0000000000000001",
-        to_act_id="act_0000000000000002",
-        kind="caused_candidate",
-        evidence_ref="candidate:ev-1",
-        written_by="test",
-        observed_at=now,
-    )
-
-    conn = _FakeConn(
-        results=[
-            _FakeResult(rowcount=1),
-            _FakeResult(rowcount=0),  # duplicate ON CONFLICT DO NOTHING
-            _FakeResult(
-                rows=[
-                    {
-                        "from_act_id": "act_0000000000000001",
-                        "to_act_id": "act_0000000000000002",
-                        "kind": "caused_candidate",
-                        "evidence_ref": "candidate:ev-1",
-                        "written_by": "test",
-                        "observed_at": now,
-                    }
-                ]
-            ),
-            _FakeResult(rowcount=4),
-        ]
-    )
-
-    assert upsert_act_links(conn, [link, link]) == 1
-    assert "ON CONFLICT (from_act_id, to_act_id, kind, evidence_ref) DO NOTHING" in conn.calls[0][0]
-
-    got = query_act_links(conn, from_act_id="act_0000000000000001", kind="caused_candidate", limit=50)
-    assert got == [link]
-    assert conn.calls[2][1]["from_act_id"] == "act_0000000000000001"
-    assert conn.calls[2][1]["kind"] == "caused_candidate"
-
-    deleted = prune_act_links(conn, now=now, retention_days=ACT_LINKS_RETENTION_DAYS)
-    assert deleted == 4
-    assert conn.calls[3][1]["cutoff"] == now - timedelta(days=90)
-
-    # Enforces >= 90 day retention floor
+    assert retention_cutoff(now, retention_days=ACT_LINKS_RETENTION_DAYS) == now - timedelta(days=90)
     assert retention_cutoff(now, retention_days=120) == now - timedelta(days=120)
     with pytest.raises(ValueError, match=">= 90"):
         retention_cutoff(now, retention_days=30)
-    with pytest.raises(ValueError, match=">= 90"):
-        prune_act_links(conn, now=now, retention_days=89)
+
+
+def test_library_has_no_unqualified_act_links_sql():
+    src = (REPO_ROOT / "orion" / "grammar" / "act_links.py").read_text(encoding="utf-8")
+    assert not re.search(r"\b(INSERT INTO|DELETE FROM|UPDATE)\s+act_links\b", src)
 
 
 def test_migration_and_readonly_grant_sql_contract_shape():

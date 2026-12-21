@@ -498,3 +498,21 @@ def test_drop_count_read_failure_does_not_roll_back_committed_act_links_writes()
     assert asyncio.run(loop.tick()) is not None
     assert loop.health()["status"] == "partial"
     assert loop.health()["last"]["skipped_reason"] == "drop_count_read_failed"
+
+
+def test_first_pass_on_empty_table_backfills_the_configured_retention_window():
+    # A raised ACT_LINKS_RETENTION_DAYS must widen the first backfill too, not stop at the 90-day floor.
+    now = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+    for retention_days in (90, 180):
+        db = _FakeActLinksDB()
+        seen: list[datetime] = []
+        real_execute = db.execute
+
+        def spy(sql: str, params: dict[str, Any], _real=real_execute, _seen=seen) -> Any:
+            if "FROM public.grammar_acts" in sql and "LEFT JOIN" not in sql and "ANY(" not in sql:
+                _seen.append(params["lo"])
+            return _real(sql, params)
+
+        db.execute = spy  # type: ignore[method-assign]
+        asyncio.run(run_act_links_sync_once(db, now=now, retention_days=retention_days))
+        assert seen == [now - timedelta(days=retention_days)]

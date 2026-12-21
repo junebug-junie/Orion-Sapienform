@@ -32,7 +32,6 @@ logger = logging.getLogger("orion-durable-runs.act_links_sync")
 INTERVAL_SEC = 900.0
 PRUNE_INTERVAL = timedelta(hours=24)
 LOOKBACK = timedelta(days=4)
-INITIAL_LOOKBACK = timedelta(days=ACT_LINKS_RETENTION_DAYS)
 REF_BUFFER = timedelta(days=7)
 STATEMENT_TIMEOUT_MS = 20_000
 
@@ -139,7 +138,9 @@ async def run_act_links_sync_once(
         await conn.execute(f"SET LOCAL statement_timeout = {STATEMENT_TIMEOUT_MS}")
         has_rows_result = await _fetch_rows(conn, _HAS_ACT_LINKS_SQL)
         has_rows = bool(has_rows_result and has_rows_result[0].get("has_rows"))
-        lookback = LOOKBACK if has_rows else INITIAL_LOOKBACK
+        # First pass on an empty table backfills the whole retention window, so a raised
+        # ACT_LINKS_RETENTION_DAYS backfills as far back as the pruner keeps.
+        lookback = LOOKBACK if has_rows else timedelta(days=int(retention_days))
         lo = instant - lookback
         ref_lo = lo - REF_BUFFER
 

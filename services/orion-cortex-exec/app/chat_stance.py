@@ -888,10 +888,6 @@ from orion.substrate.relational.adapters.self_definition_ctx import (  # noqa: E
 
 strip_self_definition_lines = _strip_self_definition_lines
 
-# Equal to orion/curiosity/self_inquiry.py SELF_DEFINITION_TEXT_CAP: the budget
-# Orion is told to write to, and the one the fit hop shortens to. A smaller cap
-# here would cut an answer Orion already fitted (was 900 until 2026-11-03).
-_SELF_DEFINITION_CHAT_CAP = 1200
 LIVED_ANSWERS_CTX_KEY = "orion_lived_answers"
 # Equal to orion/substrate/felt_state_reader.py LIVED_ANSWERS_READ_FAILED_KEY.
 LIVED_ANSWERS_READ_FAILED_KEY = "orion_lived_answers_read_failed"
@@ -927,9 +923,18 @@ def with_self_definition(lines: list[str], own: str | None) -> list[str]:
 def _self_definition_line(beliefs: UnifiedRelationalBeliefSetV1 | None, ctx: Dict[str, Any]) -> str | None:
     """The one line Orion's own definition contributes, or None.
 
+    Uses the shared self reader's formatter (orion/self_state/reader.py): never
+    cuts stored text, marks old text as old, and preserves the 3-step failure
+    order (fresh -> last-good marked -> "my self record could not be read").
     Prefers the `self_definition` snapshot from the belief set; falls back to
-    the raw felt-state ctx payload so a degraded unification layer does not
-    silently drop Orion's own words from the kernel."""
+    the raw felt-state ctx payload so a degraded unification layer or a
+    `read_failed` status never silently drops the line."""
+    from orion.self_state.reader import (
+        SELF_DEFINITION_CONCEPT_ID,
+        format_definition_line,
+        self_record_from_ctx_payload,
+    )
+
     meta: dict[str, Any] | None = None
     if beliefs is not None:
         orion_slice = beliefs.anchors.get("orion")
@@ -944,38 +949,29 @@ def _self_definition_line(beliefs: UnifiedRelationalBeliefSetV1 | None, ctx: Dic
             meta = dict(raw)
     if not meta:
         return None
-    content = str(meta.get("content") or "").strip().replace("\n", " ")
-    if not content:
-        return None
-    try:
-        version = int(meta.get("version") or 1)
-    except (TypeError, ValueError):
-        version = 1
-    evidence_n = len(meta.get("evidence_refs") or [])
-    stamp = str(meta.get("created_at") or "")[:10]
-    content = fit_to_budget(content, _SELF_DEFINITION_CHAT_CAP)
-    return (
-        f"{SELF_DEFINITION_MARKER}, written during my own self-inquiry "
-        f"(v{version}{', ' + stamp if stamp else ''}, {evidence_n} evidence refs): {content}"
-    )
+    record = self_record_from_ctx_payload(SELF_DEFINITION_CONCEPT_ID, meta)
+    return format_definition_line(record, marker=SELF_DEFINITION_MARKER)
 
 
 def apply_self_definition_to_ctx(ctx: Dict[str, Any]) -> bool:
     """Put Orion's own definition at the head of `ctx["orion_identity_summary"]`
-    WITHOUT the belief layer. True if a line was prepended.
+    WITHOUT the belief layer, and hydrate the chat showing note + self:body
+    pointer through the one shared reader. True if a definition line was prepended.
 
     Called from `_inject_identity_context` on every exit, so every path --
     including `chat_quick`, which never builds stance inputs -- carries the
-    same first line. Pulls ONLY the self-definition lane (the quick lane is
-    promised to stay fast), and not at all when the key is already on ctx.
+    same first line. Pulls ONLY the shared self-state keys not already on ctx.
     The felt-state reader is fail-open by contract; so is this.
     """
     if not isinstance(ctx, dict):
         return False
-    if ctx.get(SELF_DEFINITION_CTX_KEY) is None:
+    from orion.self_state.reader import CURRENT_SELF_CTX_KEYS
+
+    missing = tuple(k for k in CURRENT_SELF_CTX_KEYS if ctx.get(k) is None)
+    if missing:
         from app.substrate_felt_state_reader import hydrate_felt_state_ctx
 
-        hydrate_felt_state_ctx(ctx, lanes=(SELF_DEFINITION_CTX_KEY,))
+        hydrate_felt_state_ctx(ctx, lanes=missing)
     own = _self_definition_line(None, ctx)
     current = ctx.get("orion_identity_summary")
     new = with_self_definition([str(v) for v in current] if isinstance(current, list) else [], own)
@@ -2799,6 +2795,23 @@ async def build_chat_stance_inputs(ctx: Dict[str, Any]) -> Dict[str, Any]:
 
     await _publish_chat_stance_belief(ctx, beliefs)
 
+    from orion.curiosity.self_showing import SHOWING_CHAT_CONCEPT_ID
+    from orion.self_state.reader import (
+        SELF_BODY_CONCEPT_ID,
+        SELF_BODY_CTX_KEY,
+        SELF_SHOWING_CHAT_CTX_KEY,
+        format_body_pointer_line,
+        format_showing_lines,
+        self_record_from_ctx_payload,
+    )
+
+    showing_lines = format_showing_lines(
+        self_record_from_ctx_payload(SHOWING_CHAT_CONCEPT_ID, ctx.get(SELF_SHOWING_CHAT_CTX_KEY))
+    )
+    self_body_line = format_body_pointer_line(
+        self_record_from_ctx_payload(SELF_BODY_CONCEPT_ID, ctx.get(SELF_BODY_CTX_KEY))
+    )
+
     inputs = {
         "identity": {
             "orion": list(identity["orion_identity_summary"]),
@@ -2817,6 +2830,10 @@ async def build_chat_stance_inputs(ctx: Dict[str, Any]) -> Dict[str, Any]:
         "reasoning_summary": reasoning["summary"],
         "situation": situation,
         "mutation_adaptation": mutation_cognition,
+        # Shared self reader (spec 2026-12-17, Part 5, Patch 3): chat showing note (whole) and
+        # one-line self:body pointer, matching the chat motor prompt.
+        "showing_note": showing_lines,
+        "self_body_line": self_body_line,
         # Orion's 7 short lived answers, the same lines WHO YOU ARE shows; stance_react.j2 renders
         # them as their own block. Never the full answer: the relevance pick runs after the stance
         # step (spec 2026-12-02, section 5, Juniper's answer to missing question 4).

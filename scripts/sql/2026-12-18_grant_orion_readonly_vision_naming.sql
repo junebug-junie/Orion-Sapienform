@@ -7,8 +7,7 @@
 -- Vision cards only (source_kind LIKE 'vision_%'). answer is included: the check is which name won.
 -- answer_detail is left out because it embeds image_ref. Also left out: question, evidence_refs,
 -- image_ref, image_refs, expires_at.
--- Not in scripts/check_orion_readonly_blind_live.py GRANT_FILES until this file is applied.
--- Adding it before the apply makes the next deploy fail grant_missing.
+-- Applied live on 2026-12-19 and checked forward in scripts/check_orion_readonly_blind_live.py GRANT_FILES (issue #5488).
 --
 -- Checked against orion/dream/introspect_sql.py and orion/sky_trail/blind.py: orion_ask is not an arm table.
 -- Idempotent.

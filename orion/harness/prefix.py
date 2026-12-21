@@ -155,15 +155,21 @@ def _voice_note_lines(capsule: GroundingCapsuleV1) -> list[str]:
 
 
 def _who_you_are_lines(capsule: GroundingCapsuleV1) -> list[str]:
-    """Identity bullets, with Orion's page:origin right after the leading self-definition lines
-    ("In my own words ..."), or first when there are none. Then Orion's voice note, then the lived
-    block (Orion's short versions of the pinned lived answers, plus at most one full answer;
-    `lived_gist_lines`), then the authored bullets. Without any of them the bullets render as before."""
+    """Identity bullets, with Orion's chat showing note (whole, never cut), one-line self:body
+    pointer, and page:origin right after the leading self-definition lines ("In my own words ..."),
+    or first when there are none. Then Orion's voice note, then the lived block (Orion's short
+    versions of the pinned lived answers, plus at most one full answer; `lived_gist_lines`), then
+    the authored bullets. Without any of them the bullets render as before."""
+    from orion.self_state.reader import format_body_pointer_line, format_showing_lines
+
     identity = [f"- {item}" for item in capsule.identity_summary]
+    showing = format_showing_lines(getattr(capsule, "showing_note", None))
+    body_line = format_body_pointer_line(getattr(capsule, "self_body", None))
+    body = [f"- {body_line}"] if body_line else []
     origin = _core_page(capsule, CORE_PAGE_ORIGIN)
     voice = _voice_note_lines(capsule)
     lived = lived_gist_lines(capsule.lived_gists, capsule.lived_full)
-    if origin is None and not voice and not lived:
+    if not showing and not body and origin is None and not voice and not lived:
         return identity
     at = 0
     while at < len(capsule.identity_summary) and str(capsule.identity_summary[at]).startswith(_OWN_WORDS_MARKER):
@@ -173,7 +179,7 @@ def _who_you_are_lines(capsule: GroundingCapsuleV1) -> list[str]:
         stamp = f", written {origin.written_at}" if origin.written_at else ""
         page = [f"How I came to be, in my own words ({origin.concept_id} v{origin.version}{stamp}, "
                 f"from {origin.evidence_count} cited records):", origin.text.strip()]
-    return identity[:at] + page + voice + lived + identity[at:]
+    return identity[:at] + showing + body + page + voice + lived + identity[at:]
 
 
 def _format_grounding_self_block(capsule: GroundingCapsuleV1) -> list[str]:
@@ -438,7 +444,13 @@ def compile_harness_prefix(
     parts: list[str] = [HARNESS_UNIFIED_OPERATOR_BRIEF.strip()]
 
     capsule = thought.grounding_capsule
-    if capsule is not None and (capsule.identity_summary or capsule.lived_gists or capsule.lived_full):
+    if capsule is not None and (
+        capsule.identity_summary
+        or capsule.lived_gists
+        or capsule.lived_full
+        or getattr(capsule, "showing_note", None)
+        or getattr(capsule, "self_body", None)
+    ):
         parts.extend(_format_grounding_self_block(thought.grounding_capsule))
 
     serving_line = serving_placement.self_line() if serving_placement is not None else None

@@ -23,6 +23,7 @@ from orion.curiosity.self_now import (
     NowChoice, NowCount, NowLivedAnswer, NowRecord, SelfNowMaterial,
 )
 from orion.curiosity.worldview import _clip
+from orion.prime.state import CONCERN_OUTCOME_DROPPED_PREFIX, INTENTION_OUTCOME_LET_GO_PREFIX
 
 logger = logging.getLogger("orion.curiosity.self_now_gather")
 
@@ -90,7 +91,8 @@ MATERIAL_FRESHNESS_QUERIES: tuple[tuple[str, str], ...] = (
     (
         "let_go",
         "SELECT max(closed_at) AS ts FROM grammar_acts "
-        "WHERE outcome_note LIKE 'dropped unresolved:%' OR outcome_note LIKE 'let go:%'",
+        f"WHERE actor = 'prime' AND (object_ref LIKE 'prime_concern:%' OR object_ref LIKE 'intention:%') "
+        f"AND (outcome_note LIKE '{CONCERN_OUTCOME_DROPPED_PREFIX}%' OR outcome_note LIKE '{INTENTION_OUTCOME_LET_GO_PREFIX}%')",
     ),
     (
         "memory_corrections",
@@ -151,10 +153,12 @@ FROM grammar_acts a LEFT JOIN names n ON n.key = split_part(a.object_ref, ':', 2
 WHERE a.object_ref LIKE 'intention:%' AND a.opened_at >= $1 AND a.opened_at < $2
 ORDER BY a.opened_at DESC
 """
-LET_GO_SQL = _NAMES_CTE + """
+LET_GO_SQL = _NAMES_CTE + f"""
 SELECT a.act_id, a.closed_at AS at, a.outcome_note, n.text, n.detail
 FROM grammar_acts a LEFT JOIN names n ON n.key = split_part(a.object_ref, ':', 2)
-WHERE (a.outcome_note LIKE 'dropped unresolved:%' OR a.outcome_note LIKE 'let go:%')
+WHERE a.actor = 'prime'
+  AND (a.object_ref LIKE 'prime_concern:%' OR a.object_ref LIKE 'intention:%')
+  AND (a.outcome_note LIKE '{CONCERN_OUTCOME_DROPPED_PREFIX}%' OR a.outcome_note LIKE '{INTENTION_OUTCOME_LET_GO_PREFIX}%')
   AND a.closed_at >= $1 AND a.closed_at < $2
 ORDER BY a.closed_at DESC
 """
@@ -190,10 +194,16 @@ SELECT floor(extract(epoch FROM ($2 - opened_at)) / $3)::int AS w, count(*) AS t
        (SELECT min(opened_at) FROM grammar_acts WHERE object_ref LIKE 'intention:%') AS first_at
 FROM grammar_acts WHERE object_ref LIKE 'intention:%' AND opened_at >= $1 AND opened_at < $2 GROUP BY 1
 """
-LET_GO_COUNTS_SQL = """
+LET_GO_COUNTS_SQL = f"""
 SELECT floor(extract(epoch FROM ($2 - closed_at)) / $3)::int AS w, count(*) AS let_go,
-       (SELECT min(closed_at) FROM grammar_acts WHERE object_ref LIKE 'prime_concern:%') AS first_at
-FROM grammar_acts WHERE (outcome_note LIKE 'dropped unresolved:%' OR outcome_note LIKE 'let go:%')
+       (SELECT min(closed_at) FROM grammar_acts
+        WHERE actor = 'prime'
+          AND (object_ref LIKE 'prime_concern:%' OR object_ref LIKE 'intention:%')
+          AND closed_at IS NOT NULL) AS first_at
+FROM grammar_acts
+WHERE actor = 'prime'
+  AND (object_ref LIKE 'prime_concern:%' OR object_ref LIKE 'intention:%')
+  AND (outcome_note LIKE '{CONCERN_OUTCOME_DROPPED_PREFIX}%' OR outcome_note LIKE '{INTENTION_OUTCOME_LET_GO_PREFIX}%')
   AND closed_at >= $1 AND closed_at < $2 GROUP BY 1
 """
 # chat_history_log.created_at is naive UTC, so this one is bound naive (voice_readout.py READOUT_SQL).

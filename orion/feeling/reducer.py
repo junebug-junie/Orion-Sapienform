@@ -141,9 +141,9 @@ def project_core_affect(appraisal: FeelingAppraisalV1) -> CoreAffectReadoutV1:
     negative_mass = round(noisy_or(neg_terms), 4)
     valence = round(max(-1.0, min(1.0, positive_mass - negative_mass)), 4)
 
-    # Strong valence events also carry mild arousal even when physical strain is idle.
-    intensity_lift = 0.20 * max(positive_mass, negative_mass)
-    activation = round(noisy_or([*act_terms, intensity_lift]), 4)
+    # Activation projects strictly from domain mobilization (no algebraic lift from valence mass),
+    # keeping the two readout axes as decoupled as their underlying appraisals allow.
+    activation = round(noisy_or(act_terms), 4)
 
     mixed = positive_mass >= MIXED_MASS_THRESHOLD and negative_mass >= MIXED_MASS_THRESHOLD
     if mixed:

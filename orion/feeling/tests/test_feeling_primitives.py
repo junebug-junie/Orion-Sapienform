@@ -155,7 +155,7 @@ def test_parse_feeling_frame_handles_valid_and_malformed_inputs():
 # --- Behavioral invariants -----------------------------------------------------------------------
 
 
-def test_calm_rest_returns_exact_zero_valence_and_activation():
+def test_calm_rest_returns_exact_zero_with_grounded_evidence_and_no_empty_shell():
     frame = reduce_feeling_frame(
         T0,
         need_history=_calm_history(T0),
@@ -168,11 +168,23 @@ def test_calm_rest_returns_exact_zero_valence_and_activation():
     assert frame.readout.activation == 0.0
     assert frame.readout.mixed is False
     assert frame.readout.region == "neutral"
-    assert frame.appraisal.homeostatic_velocity.why == "at_rest"
+    # Genuine calm carries openable grounded rest items (never an empty shell).
+    assert frame.appraisal.homeostatic_velocity.item_count == 1
+    assert any(it.label == "homeostatic_at_rest" for it in frame.evidence)
+    assert any(ref.startswith("physiology_state:") for ref in frame.evidence_refs)
+    assert any(ref.startswith("temporal_self_event:") for ref in frame.evidence_refs)
     assert frame.appraisal.relief.status == "no_recent_event"
     assert frame.appraisal.predictive.status == "no_recent_event"
     assert frame.appraisal.relational.status == "no_recent_event"
     assert frame.appraisal.capability.status == "no_recent_event"
+
+    # Empty items on an always-on domain must read unread, never known/at_rest (Orion Q4).
+    from orion.feeling.appraisal import appraise_domain
+
+    blind = appraise_domain("embodied", [], is_always_on=True, source_known=True)
+    assert blind.status == "unread"
+    assert blind.why == "no_grounded_items"
+    assert blind.confidence == 0.0
 
 
 def test_unknown_inputs_and_unreadable_lanes_never_silently_become_zero():
@@ -259,10 +271,14 @@ def test_progress_under_heavy_burden_is_positive_and_mobilized():
         body_constraints=_slack_body(T0),
     )
     assert frame.readout.valence is not None and frame.readout.valence > 0.35
-    assert frame.readout.activation is not None and frame.readout.activation >= 0.35
+    assert frame.readout.activation is not None and frame.readout.activation >= 0.25
     assert frame.readout.mixed is False
     assert "physiology_state:physiology:t-0" in frame.evidence_refs
     assert "grammar_acts:act-promise-1" in frame.evidence_refs
+    # promise_kept has authored constant predicted=0.5 -> labeled outcome_realized with basis_kind=outcome_vs_baseline.
+    pred_it = next(it for it in frame.evidence if it.family == "predictive")
+    assert pred_it.label == "outcome_realized:promise_kept"
+    assert pred_it.detail["basis_kind"] == "outcome_vs_baseline"
 
 
 def test_unexpected_setback_and_rising_need_is_negative_with_provenance():
@@ -720,7 +736,6 @@ def test_feeling_news_does_not_chatter_on_mixed_boundary_and_seeds_mid_episode()
         valence=0.35,
         activation=0.40,
         mixed=False,
-        region="settled",
         events_today=1,
         causes=["need_dropping:horizon"],
         evidence_refs=["physiology_state:t0"],
@@ -729,6 +744,33 @@ def test_feeling_news_does_not_chatter_on_mixed_boundary_and_seeds_mid_episode()
     seeded = seed_feeling_news_state([mid_tx], TZ)
     assert seeded.episode_min_valence == 0.35
     assert seeded.episode_peak_activation == 0.40
+
+
+def test_feeling_transition_structurally_excludes_quadrant_region_labels():
+    # Orion Q11: FeelingTransitionV1 never carries region labels into temporal_self_event or prompts.
+    assert "region" not in FeelingTransitionV1.model_fields
+    state, tx = feeling_news(FeelingNewsState(), _step_frame(T0, horizon_prev=0.1, horizon_now=0.7), TZ)
+    assert tx is not None
+    dumped = tx.model_dump_json().lower()
+    for forbidden in ("settled", "energized", "low_energy", "tense"):
+        assert forbidden not in dumped
+
+
+def test_relief_batch_at_has_zero_lookahead():
+    # Orion Q6: a later learned batch must NEVER be applied to an earlier replay tick.
+    b1_t = T0 - timedelta(days=2)
+    b2_t = T0 - timedelta(hours=1)
+    rules = [
+        ReliefRuleInput("durable.intention", "horizon", 0.0, False, False, b1_t, "durable.intention:horizon"),
+        ReliefRuleInput("durable.intention", "horizon", 0.30, True, True, b2_t, "durable.intention:horizon"),
+    ]
+    times, batches = replay_feeling.group_relief_batches(rules)
+    before_b1 = replay_feeling.relief_batch_at(times, batches, b1_t - timedelta(minutes=1))
+    at_early_tick = replay_feeling.relief_batch_at(times, batches, b1_t + timedelta(hours=1))
+    at_late_tick = replay_feeling.relief_batch_at(times, batches, b2_t + timedelta(minutes=1))
+    assert len(before_b1) == 0
+    assert len(at_early_tick) == 1 and at_early_tick[0].learned is False
+    assert len(at_late_tick) == 1 and at_late_tick[0].learned is True
 
 
 def test_feeling_news_respects_daily_cap_and_reserved_slots():
@@ -793,6 +835,6 @@ def test_analysis_scripts_validate_days_and_sort_unsorted_replay_inputs():
         include_learning=False,
     )
     assert res["ticks"] == 2
-    assert res["status_counts"] == {"known": 2}
+    assert res["status_counts"] == {"known": 2, "partial": 0, "mixed": 0, "unknown": 0}
     assert res["valence"]["min"] == 0.0
     assert res["activation"]["min"] == 0.0

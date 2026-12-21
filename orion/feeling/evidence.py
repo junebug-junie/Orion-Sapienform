@@ -53,6 +53,9 @@ STAGNATION_BASE_MAG = 0.30
 STAGNATION_MAX_MAG = 0.60
 
 # Consequential act signals (predictive). Boilerplate artifact_produced is intentionally absent.
+# Split honestly between variable per-act forecasts (juniper_replied, output_used) and signals
+# whose ``predicted`` column is an authored constant/near-constant baseline (promise_kept=0.5,
+# juniper_answered~0.8, motor_applied=0.5, motion_witnessed=0.5).
 CONSEQUENTIAL_SIGNAL_WEIGHTS: Mapping[str, float] = {
     "promise_kept": 1.00,
     "output_used": 0.85,
@@ -61,6 +64,10 @@ CONSEQUENTIAL_SIGNAL_WEIGHTS: Mapping[str, float] = {
     "juniper_replied": 0.70,
     "juniper_answered": 0.70,
 }
+VARIABLE_FORECAST_SIGNALS: frozenset[str] = frozenset({"juniper_replied", "output_used"})
+FIXED_BASELINE_SIGNALS: frozenset[str] = frozenset(
+    {"promise_kept", "juniper_answered", "motor_applied", "motion_witnessed"}
+)
 IGNORED_OUTCOME_SOURCES: frozenset[str] = frozenset({"expired"})
 PREDICTION_ERROR_DEADBAND = 0.05
 DEFAULT_PREDICTIVE_WINDOW_SEC = 2 * 3600.0
@@ -204,6 +211,7 @@ def extract_homeostatic_evidence(
     items: list[FeelingEvidenceItemV1] = []
     warnings: list[str] = []
     read_count = 0
+    latest_read_tick: Optional[tuple[datetime, str]] = None
 
     for need in active_needs:
         traj = need_trajectory(
@@ -219,6 +227,8 @@ def extract_homeostatic_evidence(
             warnings.append(f"need_unread:{need}")
             continue
         read_count += 1
+        if latest_read_tick is None or traj.observed_at > latest_read_tick[0]:
+            latest_read_tick = (traj.observed_at, traj.tick_id)
 
         # Protection: connection is interaction rhythm, NEVER loneliness / negative valence.
         if need in NON_VALENCE_NEEDS:
@@ -354,8 +364,26 @@ def extract_homeostatic_evidence(
                 )
             )
 
-    if read_count == 0:
+    if read_count == 0 or latest_read_tick is None:
         return [], False, warnings
+    if not items:
+        # Grounded rest marker: every "known / at_rest" reading carries its openable physiology_state row
+        # so an empty-shell blind tick can never impersonate genuine calm.
+        rest_at, rest_tick_id = latest_read_tick
+        items.append(
+            FeelingEvidenceItemV1(
+                evidence_id=f"homeostatic:at_rest:{rest_tick_id}",
+                family="homeostatic_velocity",
+                source_table="physiology_state",
+                source_ref=rest_tick_id,
+                occurred_at=rest_at,
+                direction="neutral",
+                magnitude=0.0,
+                confidence=1.0,
+                label="homeostatic_at_rest",
+                detail={"needs_read": read_count},
+            )
+        )
     if not include_learning:
         warnings.append("need_excluded:learning:metric_gate_pending")
     return items, True, warnings
@@ -462,6 +490,7 @@ def extract_predictive_evidence(
         err = outcome_val - pred_val
         decay = _decay(age, half_life_sec)
         sig_weight = CONSEQUENTIAL_SIGNAL_WEIGHTS[act.signal_id]
+        basis_kind = "forecast_error" if act.signal_id in VARIABLE_FORECAST_SIGNALS else "outcome_vs_baseline"
         if abs(err) < PREDICTION_ERROR_DEADBAND:
             items.append(
                 FeelingEvidenceItemV1(
@@ -473,10 +502,11 @@ def extract_predictive_evidence(
                     direction="neutral",
                     magnitude=0.0,
                     confidence=round(_clamp01(0.85 * sig_weight), 4),
-                    label=f"expectation_met:{act.signal_id}",
+                    label=f"outcome_at_baseline:{act.signal_id}",
                     detail={
                         "actor": act.actor,
                         "signal_id": act.signal_id,
+                        "basis_kind": basis_kind,
                         "predicted": round(pred_val, 4),
                         "outcome_value": round(outcome_val, 4),
                         "error": round(err, 4),
@@ -491,7 +521,10 @@ def extract_predictive_evidence(
         if mag < 0.02:
             continue
         direction = "positive" if err > 0.0 else "negative"
-        label = f"outcome_above_expected:{act.signal_id}" if err > 0.0 else f"outcome_below_expected:{act.signal_id}"
+        if basis_kind == "forecast_error":
+            label = f"outcome_above_forecast:{act.signal_id}" if err > 0.0 else f"outcome_below_forecast:{act.signal_id}"
+        else:
+            label = f"outcome_realized:{act.signal_id}" if err > 0.0 else f"outcome_missed:{act.signal_id}"
         items.append(
             FeelingEvidenceItemV1(
                 evidence_id=f"predictive:{act.act_id}",
@@ -506,6 +539,7 @@ def extract_predictive_evidence(
                 detail={
                     "actor": act.actor,
                     "signal_id": act.signal_id,
+                    "basis_kind": basis_kind,
                     "predicted": round(pred_val, 4),
                     "outcome_value": round(outcome_val, 4),
                     "error": round(err, 4),
@@ -891,6 +925,7 @@ __all__ = [
     "DEFAULT_RELATIONAL_WINDOW_SEC",
     "DEFAULT_RELIEF_WINDOW_SEC",
     "DEGRADED_FACULTY_STATUSES",
+    "FIXED_BASELINE_SIGNALS",
     "FacultyChangeInput",
     "HEALTHY_FACULTY_STATUSES",
     "IGNORED_OUTCOME_SOURCES",
@@ -899,6 +934,7 @@ __all__ = [
     "ReliefRuleInput",
     "TurnChangeInput",
     "VALID_AROUSAL_LEVELS",
+    "VARIABLE_FORECAST_SIGNALS",
     "VELOCITY_DEADBAND",
     "extract_capability_evidence",
     "extract_embodied_evidence",

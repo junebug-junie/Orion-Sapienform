@@ -240,7 +240,6 @@ def feeling_news(
         prev_valence=state.announced_valence if state.in_episode else state.last_valence,
         prev_activation=state.announced_activation if state.in_episode else state.last_activation,
         mixed=r.mixed,
-        region=r.region,
         events_today=new_count,
         causes=causes,
         evidence_refs=list(frame.evidence_refs[:10]),

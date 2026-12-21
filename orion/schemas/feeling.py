@@ -231,8 +231,9 @@ class FeelingFrameV1(BaseModel):
 class FeelingTransitionV1(BaseModel):
     """A budgeted, meaningful change in Feeling (attention/history candidate).
 
-    Carries factual descriptions of what changed plus openable ``evidence_refs`` — never
-    ungrounded emotion labels.
+    Carries continuous coordinates, factual descriptions of what changed, and openable
+    ``evidence_refs``. Deliberately omits ``region`` so human-readable quadrant labels never
+    enter ``temporal_self_event`` or any downstream organ prompt.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -246,7 +247,6 @@ class FeelingTransitionV1(BaseModel):
     prev_valence: Optional[float] = Field(default=None, ge=-1.0, le=1.0)
     prev_activation: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     mixed: bool = False
-    region: QuadrantRegion
     events_today: int = Field(ge=1)
     causes: List[str] = Field(default_factory=list)
     evidence_refs: List[str] = Field(default_factory=list)

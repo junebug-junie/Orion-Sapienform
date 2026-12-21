@@ -36,16 +36,13 @@ def appraise_domain(
 
     if not items:
         if is_always_on:
-            # Always-on surface was read fresh and every need/sensor is at rest.
+            # No empty-shell "at_rest": an always-on domain with zero grounded evidence items is
+            # unread/blind, never status="known" with confidence=1.0. Genuine calm always carries
+            # an explicit grounded rest item (e.g. homeostatic:at_rest:<tick_id> or embodied:idle:<event_id>).
             return DomainAppraisalV1(
                 family=family,
-                status="known",
-                positive=0.0,
-                negative=0.0,
-                mobilization=0.0,
-                confidence=1.0,
-                item_count=0,
-                why="at_rest",
+                status="unread",
+                why="no_grounded_items",
             )
         return DomainAppraisalV1(
             family=family,

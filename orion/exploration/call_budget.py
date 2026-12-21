@@ -48,7 +48,8 @@ Rules enforced here:
     runs), ``refused_24h``, and ``refused_by_reason_24h`` without polluting active call counts.
   - ``REFUSAL_REASONS`` is the whole vocabulary of refusal reasons, and v2's CHECK holds the same list.
     ``refused_24h`` leaves out ``CALLER_MISTAKE_REASONS`` (a claim on a call that is gone or already
-    settled); ``refused_by_reason_24h`` keeps them, so its sum can be larger.
+    settled); ``refused_by_reason_24h`` keeps them, so its sum can be larger. A claim on a call the
+    sweeper took back is ``call_swept`` and does count: the budget said no, not the caller.
   - ``refund_reason`` on an event is a different field and stays free text: ``orphaned``,
     ``not_reached_model``, ``pre_model_no_response``, ``pre_model:<gateway error>``,
     ``caller_exception:<class>``, or a caller's own words.
@@ -118,6 +119,7 @@ REASON_DAILY_TOTAL_EXHAUSTED = "daily_total_exhausted"
 REASON_DAYTIME_HOURLY_EXHAUSTED = "daytime_hourly_exhausted"
 REASON_CALL_NOT_FOUND = "call_not_found"
 REASON_CALL_NOT_RESERVED = "call_not_reserved"
+REASON_CALL_SWEPT = "call_swept"  # the sweeper took the slot back before the caller claimed its hour
 
 # Not the budget saying no: the caller claimed a call that does not exist or is already settled.
 CALLER_MISTAKE_REASONS: frozenset[str] = frozenset({REASON_CALL_NOT_FOUND, REASON_CALL_NOT_RESERVED})
@@ -129,7 +131,16 @@ REFUSAL_REASONS: frozenset[str] = CALLER_MISTAKE_REASONS | {
     REASON_BAND_LIMIT_EXHAUSTED,
     REASON_DAILY_TOTAL_EXHAUSTED,
     REASON_DAYTIME_HOURLY_EXHAUSTED,
+    REASON_CALL_SWEPT,
 }
+
+
+def _unclaimable_reason(status: str, refund_reason: Optional[str]) -> str:
+    """Why a call that is no longer reserved cannot claim an hour: swept (ours) or settled (the caller's)."""
+    if status == "refunded" and refund_reason == REASON_ORPHANED:
+        return REASON_CALL_SWEPT
+    return REASON_CALL_NOT_RESERVED
+
 
 # Gateway raw.error codes that fail BEFORE a model ever receives the request (served_by is None).
 # These MUST trigger refund_call(); post-grant errors like "timeout" (caller_budget_exhausted) and
@@ -833,17 +844,18 @@ class InMemoryCallBudget:
             )
             return HourlyClaimResult(allowed=False, call_id=call_id, reason=REASON_CALL_NOT_FOUND, snapshot=after)
         if ev.status != "reserved":
+            reason = _unclaimable_reason(ev.status, ev.refund_reason)
             after = self._record_refusal(
                 utc_now=utc_now,
                 op="claim_hourly_slot",
-                reason=REASON_CALL_NOT_RESERVED,
+                reason=reason,
                 use_kind=ev.use_kind,
                 band=ev.band,
                 band_group=ev.band_group,
                 caller_ref=ev.caller_ref,
                 call_id=call_id,
             )
-            return HourlyClaimResult(allowed=False, call_id=call_id, reason=REASON_CALL_NOT_RESERVED, snapshot=after)
+            return HourlyClaimResult(allowed=False, call_id=call_id, reason=reason, snapshot=after)
         if ev.hourly_claimed_at is not None:
             return HourlyClaimResult(allowed=True, call_id=call_id, reason=None, snapshot=snap)
         if snap.is_daytime_denver and snap.hourly_used_1h >= self.config.daytime_hourly_limit:
@@ -1346,7 +1358,7 @@ INSERT INTO model_call_budget_refusal (
 """
 
 SELECT_EVENT_FOR_CLAIM_SQL = """
-SELECT call_id, status, hourly_claimed_at, use_kind, band, band_group, caller_ref
+SELECT call_id, status, hourly_claimed_at, use_kind, band, band_group, caller_ref, refund_reason
 FROM model_call_budget_event
 WHERE call_id = %(call_id)s
 """
@@ -1679,10 +1691,11 @@ class PostgresCallBudget:
             row_band_group = _row_value(row, "band_group", 5)
             row_caller_ref = _row_value(row, "caller_ref", 6)
             if status != "reserved":
+                reason = _unclaimable_reason(status, _row_value(row, "refund_reason", 7))
                 after = self._record_refusal_in_tx(
                     utc_now=utc_now,
                     op="claim_hourly_slot",
-                    reason=REASON_CALL_NOT_RESERVED,
+                    reason=reason,
                     use_kind=row_use_kind,
                     band=row_band,
                     band_group=row_band_group,
@@ -1690,7 +1703,7 @@ class PostgresCallBudget:
                     call_id=call_id,
                 )
                 return HourlyClaimResult(
-                    allowed=False, call_id=call_id, reason=REASON_CALL_NOT_RESERVED, snapshot=after
+                    allowed=False, call_id=call_id, reason=reason, snapshot=after
                 )
             if claimed_at is not None:
                 return HourlyClaimResult(allowed=True, call_id=call_id, reason=None, snapshot=snap)

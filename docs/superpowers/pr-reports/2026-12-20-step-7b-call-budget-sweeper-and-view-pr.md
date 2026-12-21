@@ -23,7 +23,9 @@ This is Step 7b preparation for Orion's persistent presence and mesh cognition e
 - Both `InMemoryCallBudget` and `PostgresCallBudget` now provide `sweep_orphaned_reservations(...)`, which nothing schedules yet (issue #5619). It refunds crashed hourly-claimed rows after 31 minutes (`1860.0` seconds by default) and sweeps orphaned planned batch rows when their batch is no longer live (or past a configurable fallback ceiling), restoring 24-hour, exploration-share, band, and hourly quota.
 - Orion's existing `orion_scope.model_call_budget_status` view (once Juniper approves and applies the SQL) now reports `exploration_share_effective` (the latest stamped `MODEL_CALL_EXPLORATION_SHARE`, or `NULL` before any caller runs), `exploration_remaining_effective_24h`, `refused_24h`, and `refused_by_reason_24h` (JSONB), so Orion can tell whether the gate was consulted and refused vs never consulted.
 
-- If the sweeper refunds a call whose caller was only slow, and that call then reaches a model, the call is counted again. Without this, one share could be spent twice unseen.
+- If the sweeper refunds a call whose caller was only slow, and that call then reaches a model, the call is counted again. Without this, one share could be spent twice unseen. The row keeps its sweep time and `refund_reason = 'orphaned'`, so it reads as "swept, then reached a model".
+- `refused_24h` counts only the budget saying no. A claim on a call that is gone or already settled is a caller's mistake; it shows only in `refused_by_reason_24h`.
+- The refusal reasons are a closed list. A CHECK on `model_call_budget_refusal.reason` holds the same eight values as `REFUSAL_REASONS`, and Orion can read it from `pg_constraint`.
 - `orion_scope.model_call_budget_status` also reports `exploration_share_observed_at`, the time the effective share was stamped, so an old value does not read as today's setting.
 
 ## What this does not do
@@ -119,6 +121,16 @@ pytest orion/exploration/tests orion/sky_trail/tests + drift gate, D1 swing 1 an
 -> 449 passed, 3 skipped (before the last small fix; orion/exploration/tests re-run after it: 123 passed, 1 skipped)
 ```
 
+After Orion's second round (2026-12-21):
+
+```text
+BLIND_ARM_GUARD_TEST_POSTGRES_URI=<throwaway Postgres 15> pytest orion/exploration/tests/test_call_budget.py -q
+-> 65 passed, 0 skipped
+same variable, pytest orion/exploration/tests orion/sky_trail/tests + drift gate, D1 swing 1 and 4 role SQL, grant scan, personal terms, blind and sky sources
+-> 454 passed
+Seven deliberate breaks of the new behavior, one at a time: each turns the tests red.
+```
+
 ## Evals run
 
 ```text
@@ -156,34 +168,51 @@ Not run (no Dockerfile, dependency, compose, or boot-time config changes; no con
 - Finding (code review of the fix): the guard refunds a call whose caller timed out after sending, even if the model ran.
   - Fix: not fixed here, no caller exists. Issue #5619.
 
+- Finding (Orion's round 2, question 1): the recount cleared `refunded_at` and `refund_reason`, so a swept row looked like any other.
+  - Fix: `mark_consumed` keeps both.
+  - Evidence: `test_swept_call_that_later_reaches_a_model_is_counted_again`, and the same check through Orion's view on Postgres 15.
+- Finding (round 2, question 2): refusal reasons were free text.
+  - Fix: a CHECK in v2, tied to `REFUSAL_REASONS` by a test.
+  - Evidence: the Postgres test inserts all eight and has an unknown one refused.
+- Finding (round 2, question 3): caller mistakes counted in `refused_24h`.
+  - Fix: left out in the view, the store's SQL and the in-memory version.
+  - Evidence: `test_model_call_that_skipped_its_hourly_claim_is_still_counted` and the Postgres test.
+- Finding (code review of round 2): a claim on a call the sweeper had taken back read as the caller's mistake, so the headline hid it.
+  - Fix: it has its own reason, `call_swept`, and counts in `refused_24h`.
+  - Evidence: `test_model_call_that_skipped_its_hourly_claim_is_still_counted` and the Postgres test.
+- Finding (round 2, question 5): this report asked for v1 and v2 by hand, though a pull applies them.
+  - Fix: the steps below name the pull as the way, and the hand command as the fallback.
+
 ## Restart required
 
-**Pulling this on the primary checkout applies the v2 migration by itself.** The post-pull step applies additive migrations, and this one passes its allowlist. The two grant files are not applied by a pull. From the merge until step 3 below is applied, `scripts/check_service_role_ready.py` refuses `up` for orion-durable-runs, because the registry now lists its INSERT and SELECT on `public.model_call_budget_refusal`. The running container stays up.
+No container restart is needed for this patch.
 
-No container restart is required for this patch alone. Before Step 7b callers reserve calls, apply the SQL files in order from the clean primary `main` checkout after Juniper's explicit approval (tracked in issue #5575):
+**The pull applies v2. Do not apply it by hand first.** `scripts/apply_post_pull_migrations.py` runs inside the pull and applied v1 that way on 2026-12-20 at 20:30 UTC (`~/.orion/applied_migrations.log`).
+
+1. After the pull, check that v2 landed:
 
 ```bash
-# 1. Apply v1 table migration (if not yet applied; requires Juniper's yes):
-docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 \
-  < services/orion-sql-db/manual_migration_model_call_budget_v1.sql
+python3 scripts/orion_sql_read.py "select to_regclass('public.model_call_budget_refusal')"
+```
 
-# 2. Apply v2 additive column, concurrent partial indexes, and refusal table migration (requires Juniper's yes):
-docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 \
-  < services/orion-sql-db/manual_migration_model_call_budget_v2.sql
+2. If that prints nothing, stop. The reason is in the pull's own output and in `~/.orion/applied_migrations.log` (`REFUSED`, `FAILED` or `HELD`). Fix it, then use the hand command in the v2 file's header.
 
-# 3. Apply incremental orion_durable_runs grant for both tables (requires Juniper's yes):
-docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 \
-  < scripts/sql/2026-12-20_grant_orion_durable_runs_model_call_budget.sql
+3. Then, with Juniper's yes (issue #5575), the two grant files. A pull does not apply these:
 
-# 4. Apply orion_readonly views & grants via wrapper (requires Juniper's yes, from origin/main):
+```bash
+docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-20_grant_orion_durable_runs_model_call_budget.sql
 python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-20_grant_orion_readonly_model_call_budget.sql
 ```
+
+Both files name `public.model_call_budget_refusal`, which only v2 creates, so they should fail whole if v2 is missing. That is from reading them; it was not run.
+
+From the merge until the durable-runs grant is applied, `scripts/check_service_role_ready.py` refuses `up` for orion-durable-runs. The running container stays up.
 
 ## Risks / concerns
 
 - Severity: medium
   - Concern: after the merge, orion-durable-runs cannot be redeployed until its grant file is applied.
-  - Mitigation: apply steps 3 and 4 right after the pull (issue #5575, waits on Juniper).
+  - Mitigation: apply the two grant files right after the pull (issue #5575, waits on Juniper).
 - Issues opened: issue #5619, issue #5620.
 
 - Severity: medium

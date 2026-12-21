@@ -37,6 +37,7 @@ from orion.exploration.call_budget import (
     REASON_BAND_LIMIT_EXHAUSTED,
     REASON_CALL_NOT_FOUND,
     REASON_CALL_NOT_RESERVED,
+    REASON_CALL_SWEPT,
     REASON_DAILY_TOTAL_EXHAUSTED,
     REASON_DAYTIME_HOURLY_EXHAUSTED,
     REASON_EXPLORATION_SHARE_EXHAUSTED,
@@ -575,6 +576,7 @@ class _FakePostgresConn:
                     "band": r["band"],
                     "band_group": r["band_group"],
                     "caller_ref": r["caller_ref"],
+                    "refund_reason": r["refund_reason"],
                 }
             )
         if sql == STAMP_HOURLY_CLAIM_SQL:
@@ -828,17 +830,26 @@ def test_model_call_that_skipped_its_hourly_claim_is_still_counted(backend: str)
     at = t0 + timedelta(minutes=5)
     assert store.sweep_orphaned_reservations(at, live_plan_ids=[]).refunded_call_ids == (cid,)
     claim = store.claim_hourly_slot(cid, at)
-    assert claim.allowed is False and claim.reason == REASON_CALL_NOT_RESERVED
-    # A caller mistake shows by reason, not in the headline.
-    assert claim.snapshot.refused_24h == 0
-    assert dict(claim.snapshot.refused_by_reason_24h) == {REASON_CALL_NOT_RESERVED: 1}
+    # The sweeper took the slot, so this is the budget saying no and it counts in the headline.
+    assert claim.allowed is False and claim.reason == REASON_CALL_SWEPT
+    assert claim.snapshot.refused_24h == 1
 
     assert store.mark_consumed(cid, at) is True
     snap = store.snapshot(at)
     assert snap.hourly_used_1h == 16 and snap.hourly_remaining_1h == 0
     denied = store.reserve_call("replicant", band=3, now=at)
     assert denied.reason == REASON_DAYTIME_HOURLY_EXHAUSTED
-    assert denied.snapshot.refused_24h == 1
+    assert denied.snapshot.refused_24h == 2
+
+    # Now the call is settled. Claiming it again is a caller mistake: listed by reason, not in the headline.
+    again = store.claim_hourly_slot(cid, at)
+    assert again.reason == REASON_CALL_NOT_RESERVED
+    assert again.snapshot.refused_24h == 2
+    assert dict(again.snapshot.refused_by_reason_24h) == {
+        REASON_CALL_SWEPT: 1,
+        REASON_DAYTIME_HOURLY_EXHAUSTED: 1,
+        REASON_CALL_NOT_RESERVED: 1,
+    }
 
 
 def test_guard_reports_already_settled_and_warns_if_sweeper_refunded_while_caller_hung(
@@ -1258,6 +1269,10 @@ def test_real_postgres_v1_v2_views_and_call_budget_lifecycle_if_throwaway_db_con
                     "WHERE conrelid = to_regclass('public.model_call_budget_refusal') AND contype = 'c'"
                 ).fetchone()[0]
                 assert all(f"'{reason}'" in listed for reason in REFUSAL_REASONS)
+            # A claim on a swept call says so, on the real row.
+            lost = store.reserve_planned_calls("replicant", band=3, count=1, now=now)
+            assert store.sweep_orphaned_reservations(now, live_plan_ids=[]).refunded_call_ids == lost.call_ids
+            assert store.claim_hourly_slot(lost.call_ids[0], now).reason == REASON_CALL_SWEPT
             # A planned call that never claimed its hour is still counted in the hour it reached a model.
             planned = store.reserve_planned_calls("replicant", band=3, count=1, now=now)
             used = planned.snapshot.hourly_used_1h

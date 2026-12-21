@@ -19,6 +19,7 @@
 -- so an old stamp does not read as today's setting. The stamp is the calling process's own setting.
 -- refused_24h counts only the budget saying no. call_not_found and call_not_reserved are caller mistakes:
 -- they stay in refused_by_reason_24h, so its sum can be larger than refused_24h.
+-- call_swept (the sweeper took the slot back first) is the budget saying no, so refused_24h counts it.
 -- New columns are appended at the end of both views so CREATE OR REPLACE VIEW stays idempotent.
 -- Not in scripts/check_orion_readonly_blind_live.py GRANT_FILES until this file is applied.
 -- Adding it before the apply makes the next deploy fail grant_missing.

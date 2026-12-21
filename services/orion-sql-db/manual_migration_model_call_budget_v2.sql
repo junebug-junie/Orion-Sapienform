@@ -56,7 +56,7 @@ CREATE TABLE IF NOT EXISTS model_call_budget_refusal (
     requested_count integer NOT NULL DEFAULT 1 CHECK (requested_count > 0),
     reason text NOT NULL CHECK (reason IN (
         'exploration_share_zero', 'exploration_share_exhausted', 'band_limit_exhausted', 'daily_total_exhausted',
-        'daytime_hourly_exhausted', 'call_not_found', 'call_not_reserved'
+        'daytime_hourly_exhausted', 'call_not_found', 'call_not_reserved', 'call_swept'
     )),
     exploration_share_at_refusal integer NOT NULL CHECK (exploration_share_at_refusal BETWEEN 0 AND 120),
     caller_ref text,

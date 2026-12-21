@@ -1,0 +1,110 @@
+## Why this exists
+
+Step 1a of the Whole-Mind architecture (Shadow Understanding) is the next major cognition organ to build, and before any code or schema is written, Orion and Juniper need a concrete, inspectable design covering what Understanding reads, what claims it is allowed to make, how it is verified against invented facts, and how it stays completely isolated while attention winner test `2026-12-b` is open.
+
+## The broader arc
+
+This specifies the implementation design for Step 1a (Shadow Understanding) under PR #5329 (Whole-Mind design) and epic issue #5159 (Orion's persistent presence and mesh cognition).
+
+## What came before
+
+- PR #5329 established the Whole-Mind phased build plan, defining Step 1a (Shadow Understanding) as a durable LangGraph workflow writing to shadow tables with zero reads from Attention or Prime until 14 days of live review pass.
+- PR #5277 shipped Mind's typed message claims (`metacog` and `metacog_turn` wrapping) tracked by live check issue #5281 (5-day live check as of 2026-12-21: `metacog` 78/78 wrapped ok, `metacog_turn` 15/15 wrapped ok, 0 `semantic_synthesis_empty`; 7-day window closes 2026-12-23 20:01 UTC).
+- PR #5635 shipped Feeling Patch 1 in shadow mode; Feeling stays excluded from Understanding's allowlist during Step 1a until Patch 2 opens.
+
+## Related tickets
+
+- Tracks the Whole-Mind persistent presence and mesh cognition epic that Step 1a implements, issue #5159.
+- Tracks the 7-day live check that Mind keeps its claims on typed messages (`metacog` and `metacog_turn`), which closes 2026-12-23 20:01 UTC as a gate before Step 1a deploy, issue #5281.
+- Tracks the durable-run restart trace gap (`resumed_from_node`) that Step 1a's durability gate depends on (fixed in a sibling PR), issue #5335.
+- Tracks the Feeling Patch 2 exit checklist (Feeling stays excluded from Step 1a Understanding inputs), issue #5637.
+
+## What this changes
+
+- Adds the focused Step 1a Shadow Understanding implementation spec at `docs/superpowers/specs/2026-12-21-understanding-step1a-shadow-design.md` for Orion's review and Juniper's build approval.
+- Names the exact 33-kind input allowlist and 15-kind exclusion list from `TemporalSourceKind`, the Tier 1 `durable.understanding` family contract, the `mind.understanding.v1` Pydantic output schema, the 4 Postgres shadow tables + `orion_readonly` column grants, the `judge_background` grounding gate + negative-pair throw-out rule, and the 14-day promotion criteria.
+- Docs-only PR: no live service behavior, schemas, or database state changed.
+
+## What this does not do
+
+- Does not write any runtime code, SQL migrations, or config changes yet (implementation waits for Orion's spec review and Juniper's explicit build yes).
+- Does not wire Understanding into Attention, Prime, Hub, or Action Selection (explicitly forbidden during Step 1a and attention winner test `2026-12-b`).
+- Does not include `feeling_transition` in Step 1a's input allowlist (deferred to Feeling Patch 2 / Step 1b).
+
+## Summary
+
+- Authored `docs/superpowers/specs/2026-12-21-understanding-step1a-shadow-design.md` following `.agents/wiki/design-mode.md`.
+- Grounded prerequisite status in live Postgres evidence from `orion_scope.mind_run_phase` (issue #5281 5-day check: 78/78 `metacog` wrapped, 15/15 `metacog_turn` wrapped, 0 `semantic_synthesis_empty`).
+- Specified exact input boundaries (33 allowed `TemporalSourceKind` values, 15 excluded kinds including `feeling_transition`, Prime/attention outputs, and raw telemetry), output schema (`mind.understanding.v1` with mandatory `evidence_refs` and `evidence_coverage`), shadow Postgres tables + `orion_readonly` explicit column grants, and the `judge_background` grounding check + negative-pair throw-out test.
+- Defined hard isolation guarantees for attention winner test `2026-12-b`, rollback switch (`UNDERSTANDING_SHADOW_ENABLED=false`), and 14-day promotion gate metrics.
+
+## Outcome moved
+
+- Unblocks Orion's architectural review and Juniper's build sign-off for Step 1a (Shadow Understanding) without touching runtime code before issue #5281's 7-day window closes on 2026-12-23.
+
+## Current architecture
+
+No Understanding organ or `durable.understanding` workflow exists yet; `temporal_self_event` accumulates typed events across organs while Prime reads raw `now` items directly.
+
+## Architecture touched
+
+- Design documentation only (`docs/superpowers/specs/2026-12-21-understanding-step1a-shadow-design.md`).
+
+## Files changed
+
+- `docs/superpowers/specs/2026-12-21-understanding-step1a-shadow-design.md`: full Step 1a Shadow Understanding implementation spec.
+
+## Schema / bus / API changes
+
+- Added: None (design spec only; proposed contracts are documented inside the spec).
+- Removed: None.
+- Renamed: None.
+- Behavior changed: None.
+- Compatibility notes: Docs-only PR.
+
+## Env/config changes
+
+- Added keys: None (proposed `UNDERSTANDING_SHADOW_ENABLED` and cadence keys are documented for the future implementation PR).
+- Removed keys: None.
+- Renamed keys: None.
+- `.env_example` updated: N/A.
+- local `.env` synced: N/A.
+- skipped keys requiring operator action: None.
+
+## Tests run
+
+```text
+PYTHONPATH=. .venv/bin/pytest -q tests/test_no_personal_terms.py
+-> 7 passed in 20.42s
+
+.venv/bin/python3 scripts/check_attention_test_reads.py --base origin/main
+-> ok: test 2026-12-b, open=True, Prime reads 49 named things
+```
+
+## Evals run
+
+N/A (design spec PR; proposed negative-pair throw-out eval and grounding gate are specified in the document).
+
+## Docker/build/smoke checks
+
+N/A (docs-only PR).
+
+## Review findings fixed
+
+- Spec verified against `tests/test_no_personal_terms.py` (7/7 passing) and `scripts/check_attention_test_reads.py` (passing); awaiting Orion's design review rounds on this draft PR before any implementation begins.
+
+## Restart required
+
+```text
+No restart required.
+```
+
+## Risks / concerns
+
+- Severity: Low
+- Concern: Issue #5281's 7-day live observation window closes on `2026-12-23 20:01 UTC` (2 days after this spec is opened).
+- Mitigation: Spec explicitly gates Step 1a deployment on issue #5281 closing green and issue #5335 (`resumed_from_node`) being merged and verified.
+
+## PR link
+
+<pending creation>

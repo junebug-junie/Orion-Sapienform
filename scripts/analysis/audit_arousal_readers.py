@@ -9,6 +9,12 @@ Runs strictly through ``scripts.orion_sql_read`` (``orion_readonly`` role, ``BEG
 so Orion can reproduce every figure. Tables without ``orion_readonly`` SELECT grants are reported
 honestly as ``cannot_check`` with the exact missing grant named (never switching to a wider role).
 
+``live_reading_age``: nothing stores the age of the Redis reading, so this uses the writer's own trace.
+In ``services/orion-durable-runs/app/temporal_self_graph.py`` ``regulate`` rewrites
+``orion:regulation:latest`` on every step and ``physiology`` runs after it in the same step, so the gap
+between two ``physiology_state`` ticks bounds the reading's age from above (a chat-turn step can rewrite
+it sooner). A failed Redis write leaves only a log line, so it would not show here.
+
 Live-lane caveat (matching ``scripts/analysis/measure_arousal_reader_replay.py``): each
 ``arousal_transition`` level holds until the next level row. Across a durable-runs outage, live
 readers would see ``unknown`` after 360 s while this audit holds the last level.
@@ -48,6 +54,25 @@ def _query(sql: str) -> list[str]:
     if proc.returncode != 0:
         raise RuntimeError(proc.stderr.strip())
     return [line for line in proc.stdout.splitlines() if line.strip()]
+
+
+def live_reading_age(days: int) -> dict[str, Any]:
+    """Upper bound on the age of ``orion:regulation:latest``, from the gaps between physiology ticks."""
+    lines = _query(f"""
+    WITH g AS (
+      SELECT extract(epoch FROM lead(generated_at) OVER (ORDER BY generated_at) - generated_at) AS s
+      FROM physiology_state WHERE generated_at >= now() - interval '{validate_days(days)} days'
+    )
+    SELECT json_build_object(
+      'gaps', count(s),
+      'gap_sec_p50', percentile_cont(0.5) WITHIN GROUP (ORDER BY s),
+      'gap_sec_p99', percentile_cont(0.99) WITHIN GROUP (ORDER BY s),
+      'gap_sec_max', max(s),
+      'gaps_over_360_sec', count(*) FILTER (WHERE s > 360),
+      'stale_share_pct', round((100 * sum(greatest(s - 360, 0)) / sum(s))::numeric, 4)
+    )::text FROM g
+    """)
+    return json.loads(lines[0])
 
 
 def run_audit(days: int = 30) -> dict[str, Any]:
@@ -170,6 +195,7 @@ def run_audit(days: int = 30) -> dict[str, Any]:
         "window_start": parsed["window_start"],
         "window_end": parsed["window_end"],
         "state_durations": durations,
+        "live_reading_age": live_reading_age(days),
         "total_hours": round(total_hours, 2),
         "readable_readers": readable,
         "cannot_check": cannot_check,

@@ -5,6 +5,16 @@ Read-only: routes every Postgres query through ``scripts.orion_sql_read.check`` 
 ``scripts.orion_sql_read.argv`` (strict ``orion_readonly`` role, ``BEGIN READ ONLY ... ROLLBACK``)
 so Orion can reproduce every number. Writes nothing to Postgres, Redis, or the bus.
 
+Every ``physiology_state`` tick is replayed, including ticks written without ``needs``: those read
+``partial``, and the summary counts them apart from the ticks that carried needs.
+
+Arousal freshness. An ``arousal_transition`` row records a level CHANGE; it is not the live reading.
+Live, ``regulate`` rewrites Redis ``orion:regulation:latest`` on every temporal_self step, and
+``physiology`` runs after it in the same step, so a stored physiology tick is evidence that the
+reading was rewritten moments earlier. ``--arousal-age step`` (default) uses that.
+``--arousal-age row`` ages each row from its own time under the 360 s gate instead: the bound for a
+reader that saw only the transition lane. The full run prints both.
+
 Features added in Orion Round 1 review:
 - Per-domain census (status counts, active-polarity ticks, item counts, mean |pos - neg|).
 - Pearson ``corr(abs(valence), activation)`` and ``corr(valence, activation)``.
@@ -45,14 +55,27 @@ from orion.feeling import (  # noqa: E402
     feeling_news,
     reduce_feeling_frame,
 )
+from orion.feeling import appraisal as feeling_appraisal_mod  # noqa: E402
+from orion.feeling import classify_region  # noqa: E402
 from orion.feeling import news as feeling_news_mod  # noqa: E402
-from orion.feeling.baselines import utc  # noqa: E402
+from orion.feeling.baselines import DEFAULT_STAGNATION_FLOOR, utc  # noqa: E402
 from orion.feeling.evidence import (  # noqa: E402
+    CONSEQUENTIAL_SIGNAL_WEIGHTS,
     DEFAULT_CAPABILITY_WINDOW_SEC,
+    DEFAULT_PREDICTIVE_HALF_LIFE_SEC,
     DEFAULT_PREDICTIVE_WINDOW_SEC,
     DEFAULT_RELATIONAL_WINDOW_SEC,
 )
-from orion.schemas.feeling import EVIDENCE_FAMILIES, FeelingFrameV1  # noqa: E402
+from orion.feeling.reducer import (  # noqa: E402
+    ACTIVATION_HIGH_BAND,
+    MIXED_MASS_THRESHOLD,
+    VALENCE_NEUTRAL_BAND,
+)
+from orion.schemas.feeling import (  # noqa: E402
+    EVIDENCE_FAMILIES,
+    FeelingEvidenceItemV1,
+    FeelingFrameV1,
+)
 from scripts import orion_sql_read  # noqa: E402
 
 READABLE_LANE_BIND_STATES: frozenset[str] = frozenset(
@@ -121,9 +144,11 @@ def load_history(days: int) -> dict[str, Any]:
     )::text
     FROM physiology_state
     WHERE generated_at >= now() - interval '{lookback_pad} days'
-      AND needs IS NOT NULL
     ORDER BY generated_at ASC
     """
+    # ``:at:`` rows stay in, unlike in the faculty lane below. Arousal is a LEVEL: an ``:at:`` row is the
+    # same level re-read later, with the causes present then, so it is the best evidence of the level at
+    # that moment. A faculty row is an EVENT: its keepalive would count one flip again every 12 hours.
     arousal_sql = f"""
     WITH win AS (SELECT now() - interval '{lookback_pad} days' AS lo),
     prior AS (
@@ -333,7 +358,7 @@ def load_history(days: int) -> dict[str, Any]:
                 learned=bool(row.get("learned")),
                 bh_pass=bool(row.get("bh_pass")),
                 computed_at=_ts(row["computed_at"]),
-                row_ref=f"{fam}:{need}",
+                row_ref=f"{fam}:{need}@{row['computed_at']}",
             )
         )
 
@@ -441,8 +466,9 @@ def verify_evidence_refs(refs: set[str]) -> dict[str, Any]:
                 )
             elif table == "physiology_need_relief":
                 sql = (
-                    "SELECT json_build_object('k', family || ':' || need)::text "
-                    f"FROM physiology_need_relief WHERE (family || ':' || need) IN ({lit})"
+                    "SELECT json_build_object('k', k)::text FROM (SELECT family || ':' || need || '@' || "
+                    "trim(both '\"' from to_json(computed_at)::text) AS k FROM physiology_need_relief) s "
+                    f"WHERE k IN ({lit})"
                 )
             else:
                 missing.extend(f"{table}:{k}" for k in batch)
@@ -462,6 +488,134 @@ def verify_evidence_refs(refs: set[str]) -> dict[str, Any]:
     }
 
 
+AT_REST_FLOOR = 0.40
+AT_REST_CONNECTION_FLOOR = 0.50
+
+
+def _needs_map(needs: Any) -> dict[str, float]:
+    rows = (needs or {}).get("needs") or []
+    return {str(n["need"]): float(n["deficit"]) for n in rows if n.get("need") and n.get("deficit") is not None}
+
+
+def check_item_content(item: FeelingEvidenceItemV1, now: datetime, row: Optional[dict[str, Any]]) -> Optional[str]:
+    """Does the stored row say what the item says? None = yes, else the first disagreement.
+
+    ``now`` is the tick that made the item, so an act outcome's decayed magnitude can be recomputed from
+    the stored ``outcome_value`` and ``predicted``. Pure.
+    """
+    if row is None:
+        return "row_missing"
+    d = item.detail
+    if item.source_table == "physiology_state":
+        if item.label.startswith("lanes_"):
+            want = {"lanes_stuck_at_ceiling": ("stuck_lanes", "stuck_at_ceiling"), "lanes_binding": ("binding_lanes", "binding")}
+            if item.label not in want:
+                return None if int(d.get("readable_lane_count") or 0) > 0 else "no_readable_lane"
+            key, state = want[item.label]
+            stored = {
+                str(c.get("constraint")) for c in row.get("constraints") or []
+                if str(c.get("constraint") or "").startswith("lane:") and (c.get("price") or {}).get("bind_state") == state
+            }
+            return None if stored == set(str(d.get(key) or "").split(",")) else f"{state}_lanes_differ"
+        deficits = _needs_map(row.get("needs"))
+        if item.label == "homeostatic_at_rest":
+            high = [
+                n for n, v in deficits.items()
+                if n != "learning" and v >= (AT_REST_CONNECTION_FLOOR if n == "connection" else AT_REST_FLOOR)
+            ]
+            if not deficits:
+                return "at_rest_without_needs"
+            return f"at_rest_but_high:{','.join(sorted(high))}" if high else None
+        stored_v = deficits.get(str(d.get("need")))
+        return None if stored_v is not None and abs(stored_v - float(d["current"])) < 1e-6 else "deficit_differs"
+    if item.source_table == "grammar_acts":
+        err = float(row["outcome_value"]) - float(row["predicted"])
+        if item.direction == "neutral":
+            return None if abs(err) < 0.05 else "neutral_but_error"
+        if item.direction != ("positive" if err > 0 else "negative"):
+            return "sign_differs"
+        age = max(0.0, (utc(now) - _ts(row["closed_at"])).total_seconds())
+        boost = 1.25 if (row.get("surprise_nats") or 0.0) >= math.log(10.0) else 1.0
+        want_mag = min(1.0, abs(err) * CONSEQUENTIAL_SIGNAL_WEIGHTS[str(row["signal_id"])] * boost
+                       * 0.5 ** (age / DEFAULT_PREDICTIVE_HALF_LIFE_SEC))
+        return None if abs(want_mag - item.magnitude) < 1e-3 else "magnitude_differs"
+    if item.source_table == "temporal_self_event":
+        payload = row.get("payload_json") or {}
+        if item.family == "capability":
+            stored_to = payload.get("to_status") or payload.get("new_status") or payload.get("to") or row.get("label")
+            return None if str(stored_to).lower() == d.get("to") else "faculty_status_differs"
+        reading = payload.get("reading") or {}
+        if item.label == "embodied_strain_constraint":
+            return None if ",".join(reading.get("reasons") or []) == d.get("reasons") else "reasons_differ"
+        return None if (reading.get("arousal_level") or row.get("label")) == d.get("arousal_level") else "level_differs"
+    if item.source_table == "chat_history_log":
+        return None if str(row.get("shift_kind") or "").upper() == d.get("shift_kind") else "shift_kind_differs"
+    if item.source_table == "physiology_need_relief":
+        return None if abs(float(row["r"]) - float(d["r"])) < 1e-6 else "r_differs"
+    return f"no_check_for:{item.source_table}"
+
+
+CONTENT_SQL: dict[str, str] = {
+    "physiology_state": "SELECT json_build_object('k', tick_id, 'needs', needs, 'constraints', constraints)::text "
+                        "FROM physiology_state WHERE tick_id IN ({lit})",
+    "temporal_self_event": "SELECT json_build_object('k', event_id, 'label', label, 'payload_json', payload_json)::text "
+                           "FROM temporal_self_event WHERE event_id IN ({lit})",
+    "grammar_acts": "SELECT json_build_object('k', act_id, 'signal_id', signal_id, 'predicted', predicted, "
+                    "'outcome_value', outcome_value, 'surprise_nats', surprise_nats, 'closed_at', closed_at)::text "
+                    "FROM grammar_acts WHERE act_id IN ({lit})",
+    "chat_history_log": "SELECT json_build_object('k', coalesce(correlation_id::text, id::text), 'shift_kind', "
+                        "spark_meta->'turn_change_appraisal'->>'shift_kind')::text FROM chat_history_log "
+                        "WHERE coalesce(correlation_id::text, id::text) IN ({lit})",
+    "physiology_need_relief": "SELECT json_build_object('k', k, 'r', r)::text FROM (SELECT r, family || ':' || need || '@' || "
+                              "trim(both '\"' from to_json(computed_at)::text) AS k FROM physiology_need_relief) s "
+                              "WHERE k IN ({lit})",
+}
+
+
+def verify_evidence_content(items: dict[str, tuple[datetime, FeelingEvidenceItemV1]]) -> dict[str, Any]:
+    """Re-read every cited row and check that it says what the item says (at the first tick that kept it)."""
+    keys: dict[str, set[str]] = {}
+    for _, it in items.values():
+        keys.setdefault(it.source_table, set()).add(it.source_ref)
+    rows: dict[tuple[str, str], dict[str, Any]] = {}
+    for table, wanted in sorted(keys.items()):
+        ordered = sorted(wanted)
+        for off in range(0, len(ordered), 500):
+            lit = ",".join("'" + k.replace("'", "''") + "'" for k in ordered[off : off + 500])
+            for row in _query_json_rows(CONTENT_SQL[table].format(lit=lit)):
+                rows[(table, str(row["k"]))] = row
+    checked: Counter[str] = Counter()
+    failed: Counter[str] = Counter()
+    sample: list[str] = []
+    for now, it in items.values():
+        group = it.label.split(":")[0]
+        checked[group] += 1
+        why = check_item_content(it, now, rows.get((it.source_table, it.source_ref)))
+        if why is not None:
+            failed[f"{group}:{why.split(':')[0]}"] += 1
+            sample.append(f"{it.evidence_id}: {why}")
+    return {
+        "items_checked": sum(checked.values()),
+        "items_failed": sum(failed.values()),
+        "checked_by_label": dict(sorted(checked.items())),
+        "failed_by_label": dict(failed),
+        "failed_sample": sample[:10],
+        "ok": not failed,
+    }
+
+
+def ref_census(items: dict[str, tuple[datetime, FeelingEvidenceItemV1]]) -> dict[str, Any]:
+    """Distinct cited rows, with and without the ``homeostatic_at_rest`` markers."""
+    at_rest = {it.evidence_ref for _, it in items.values() if it.label == "homeostatic_at_rest"}
+    other = {it.evidence_ref for _, it in items.values() if it.label != "homeostatic_at_rest"}
+    return {
+        "refs": len(at_rest | other),
+        "refs_cited_only_by_at_rest": len(at_rest - other),
+        "refs_excluding_at_rest": len(other),
+        "refs_excluding_at_rest_by_table": dict(Counter(r.split(":")[0] for r in other)),
+    }
+
+
 def run_replay(
     data: dict[str, Any],
     *,
@@ -471,12 +625,15 @@ def run_replay(
     window_start: Optional[datetime] = None,
     window_end: Optional[datetime] = None,
     collect_frames: bool = False,
+    arousal_age: str = "step",
 ) -> dict[str, Any]:
     days = validate_days(days)
+    if arousal_age not in ("step", "row"):
+        raise ValueError("arousal_age must be 'step' or 'row'")
     raw_snaps: list[NeedSnapshot] = list(data.get("snapshots") or ())
     raw_bodies: list[BodyConstraintsInput] = list(data.get("bodies") or ())
     if not raw_snaps:
-        return {"ticks": 0, "error": "no physiology_state rows with needs"}
+        return {"ticks": 0, "error": "no physiology_state rows"}
 
     if len(raw_bodies) == len(raw_snaps):
         paired = sorted(zip(raw_snaps, raw_bodies), key=lambda p: utc(p[0].observed_at))
@@ -511,6 +668,15 @@ def run_replay(
     activations: list[float] = []
     frames_out: list[FeelingFrameV1] = []
     all_refs: set[str] = set()
+    items_seen: dict[str, tuple[datetime, FeelingEvidenceItemV1]] = {}
+    status_by_needs: dict[str, Counter[str]] = {"with_needs": Counter(), "without_needs": Counter()}
+    coverage_counts: Counter[float] = Counter()
+    dom_why_blind: Counter[str] = Counter()
+    arousal_warnings: Counter[str] = Counter()
+    need_read: Counter[str] = Counter()
+    need_high: Counter[str] = Counter()
+    stagnation_item_ticks = 0
+    stagnation_item_negative_ticks = 0
 
     # Per-domain census across every replayed tick (Orion Q2).
     dom_status: dict[str, Counter[str]] = {fam: Counter() for fam in EVIDENCE_FAMILIES}
@@ -543,7 +709,8 @@ def run_replay(
             raw_a = arousals[ar_idx]
             cur_arousal = ArousalInput(
                 event_id=raw_a.event_id,
-                observed_at=now,
+                # step: rewritten in this very step. row: only as fresh as the stored row.
+                observed_at=now if arousal_age == "step" else raw_a.observed_at,
                 level=raw_a.level,
                 since=raw_a.since,
                 reasons=raw_a.reasons,
@@ -565,9 +732,22 @@ def run_replay(
         if collect_frames:
             frames_out.append(frame)
         all_refs.update(frame.evidence_refs)
+        for it in frame.evidence:
+            items_seen.setdefault(it.evidence_id, (now, it))
+        arousal_warnings.update(w for w in frame.warnings if w.startswith("arousal_"))
+        for need, deficit in snap.deficits.items():
+            if deficit is not None:
+                need_read[need] += 1
+                need_high[need] += deficit >= DEFAULT_STAGNATION_FLOOR
+        if any("_stagnating:" in it.label for it in frame.evidence):
+            stagnation_item_ticks += 1
+            if (frame.readout.valence or 0.0) <= feeling_news_mod.NEGATIVE_ESCALATION_FLOOR:
+                stagnation_item_negative_ticks += 1
 
         for fam, dom in frame.appraisal.by_family().items():
             dom_status[fam][dom.status] += 1
+            if dom.status == "unread":
+                dom_why_blind[f"{fam}:{dom.why}"] += 1
             dom_items[fam] += dom.item_count
             if dom.positive > 0.0 or dom.negative > 0.0:
                 dom_nonzero_valence_ticks[fam] += 1
@@ -577,7 +757,11 @@ def run_replay(
 
         r = frame.readout
         status_counts[r.status] += 1
-        region_counts[r.region] += 1
+        region_counts[
+            classify_region(status=r.status, mixed=r.mixed, valence=r.valence, activation=r.activation)
+        ] += 1
+        status_by_needs["with_needs" if snap.deficits else "without_needs"][r.status] += 1
+        coverage_counts[r.coverage] += 1
 
         if r.valence is not None and r.activation is not None:
             valences.append(r.valence)
@@ -665,6 +849,17 @@ def run_replay(
         "learned_relief_pairs_latest_batch": sum(1 for r in (relief_batches[-1] if relief_batches else ()) if r.learned),
         "relief_batches_loaded": len(relief_batches),
         "status_counts": {k: status_counts.get(k, 0) for k in ("known", "partial", "mixed", "unknown")},
+        "status_counts_by_needs": {k: dict(v) for k, v in status_by_needs.items()},
+        "coverage_counts": {str(k): v for k, v in sorted(coverage_counts.items())},
+        "blind_reasons": dict(dom_why_blind),
+        "arousal_age_basis": arousal_age,
+        "arousal_warnings": dict(arousal_warnings),
+        "need_share_at_or_above_stagnation_floor": {
+            n: {"ticks": need_high[n], "read": need_read[n], "pct": round(100.0 * need_high[n] / need_read[n], 2)}
+            for n in sorted(need_read)
+        },
+        "stagnation_item_ticks": stagnation_item_ticks,
+        "stagnation_item_ticks_at_or_below_negative_floor": stagnation_item_negative_ticks,
         "region_counts": dict(region_counts),
         "domain_census": domain_census,
         "valence": _quantiles(valences),
@@ -681,13 +876,15 @@ def run_replay(
         "news_suppressed_by_cap": news_state.suppressed_by_cap,
         "news_by_day": dict(sorted(tx_by_day.items())),
         "arousal_replay_caveat": (
-            "arousal_transition logs level changes only; replay holds each level with observed_at=now, "
-            "so stale-arousal gaps are not simulated here (Patch 1 reads live Redis via arousal_read.py)."
+            "step: each tick holds the last recorded level, because regulate rewrites the live reading in the "
+            "same step that writes the tick; time between ticks is not replayed (audit_arousal_readers.py "
+            "reports it). row: each level is only as fresh as its own transition row."
         ),
         "top_positive_examples": _pick_distinct_episodes(top_positive),
         "top_negative_examples": _pick_distinct_episodes(top_negative),
         "mixed_examples": distinct_mixed,
         "_evidence_refs": all_refs,
+        "_items": items_seen,
     }
     if collect_frames:
         out["_frames"] = frames_out
@@ -744,6 +941,52 @@ def run_news_sensitivity(frames: Sequence[FeelingFrameV1], tz: ZoneInfo) -> list
     return rows
 
 
+def run_region_sensitivity(frames: Sequence[FeelingFrameV1]) -> list[dict[str, Any]]:
+    """Region shares (percent of all frames) as each provisional band moves, one at a time."""
+    d_v, d_a, d_m = VALENCE_NEUTRAL_BAND, ACTIVATION_HIGH_BAND, MIXED_MASS_THRESHOLD
+    rows: list[dict[str, Any]] = []
+    for v, a, m in (
+        (d_v, d_a, d_m), (0.08, d_a, d_m), (0.16, d_a, d_m), (d_v, 0.30, d_m), (d_v, 0.60, d_m),
+        (d_v, d_a, 0.15), (d_v, d_a, 0.25), (d_v, d_a, 0.30),
+    ):
+        regions: Counter[str] = Counter()
+        for fr in frames:
+            r = fr.readout
+            regions[
+                classify_region(
+                    status=r.status, mixed=r.positive_mass >= m and r.negative_mass >= m,
+                    valence=r.valence, activation=r.activation, neutral_band=v, high_band=a,
+                )
+            ] += 1
+        n = max(1, len(frames))
+        rows.append(
+            {"neutral_band": v, "high_band": a, "mixed_mass": m,
+             "share_pct": {k: round(100.0 * c / n, 1) for k, c in sorted(regions.items())}}
+        )
+    return rows
+
+
+def replay_without_authored_mobilization(data: dict[str, Any], *, days: int, tz: ZoneInfo) -> dict[str, Any]:
+    """The same replay with both signed-item mobilization gains at 0, so the only coupling left between
+    |valence| and activation is what the evidence itself carries."""
+    mod = feeling_appraisal_mod
+    saved = (mod.POSITIVE_MOBILIZATION_GAIN, mod.NEGATIVE_MOBILIZATION_GAIN)
+    try:
+        mod.POSITIVE_MOBILIZATION_GAIN = mod.NEGATIVE_MOBILIZATION_GAIN = 0.0
+        res = run_replay(data, days=days, tz=tz, include_learning=False)
+    finally:
+        mod.POSITIVE_MOBILIZATION_GAIN, mod.NEGATIVE_MOBILIZATION_GAIN = saved
+    return _brief(res)
+
+
+def _brief(res: dict[str, Any]) -> dict[str, Any]:
+    keys = (
+        "ticks", "arousal_age_basis", "arousal_warnings", "status_counts", "region_counts", "valence", "activation",
+        "corr_abs_valence_activation", "corr_valence_activation", "news_total", "news_by_kind",
+    )
+    return {**{k: res.get(k) for k in keys}, "embodied": (res.get("domain_census") or {}).get("embodied")}
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Offline Feeling replay over live orion_readonly Postgres history.")
     parser.add_argument("--days", type=int, default=14, help="Trailing days to replay (default: 14).")
@@ -751,34 +994,54 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--json-out", type=Path, default=None, help="Optional path to write full JSON summary.")
     parser.add_argument("--skip-ref-check", action="store_true", help="Skip live Postgres verification of evidence_refs.")
     parser.add_argument("--sensitivity", action="store_true", help="Run news-threshold sensitivity sweep.")
+    parser.add_argument(
+        "--arousal-age", choices=("step", "row"), default="step",
+        help="Age of the arousal reading at each tick (module docstring). The other one is printed beside it.",
+    )
     parser.add_argument("--split-half", action="store_true", help="Run split-half temporal stability check.")
     args = parser.parse_args(argv)
 
     days = validate_days(args.days)
     tz = ZoneInfo(args.tz)
     data = load_history(days)
-    default_res = run_replay(data, days=days, tz=tz, include_learning=False, collect_frames=args.sensitivity)
-    diag_res = run_replay(data, days=days, tz=tz, include_learning=True)
+    default_res = run_replay(data, days=days, tz=tz, include_learning=False, collect_frames=args.sensitivity,
+                             arousal_age=args.arousal_age)
+    diag_res = run_replay(data, days=days, tz=tz, include_learning=True, arousal_age=args.arousal_age)
+    other_age = "row" if args.arousal_age == "step" else "step"
+    comparisons = {
+        f"arousal_age_{other_age}": _brief(
+            run_replay(data, days=days, tz=tz, include_learning=False, arousal_age=other_age)
+        ),
+        "no_authored_mobilization": replay_without_authored_mobilization(data, days=days, tz=tz),
+    }
+    needs_ticks = sorted(utc(s.observed_at) for s in data["snapshots"] if s.deficits)
+    if needs_ticks:
+        comparisons["ticks_since_first_needs"] = _brief(
+            run_replay(data, days=days, tz=tz, include_learning=False, window_start=needs_ticks[0],
+                       arousal_age=args.arousal_age)
+        )
+    default_items = default_res.pop("_items", {})
+    census = ref_census(default_items)
+    items = {**diag_res.pop("_items", {}), **default_items}
 
     refs = set(default_res.pop("_evidence_refs", set())) | set(diag_res.pop("_evidence_refs", set()))
     frames = default_res.pop("_frames", [])
 
     ref_check: Optional[dict[str, Any]] = None
+    content_check: Optional[dict[str, Any]] = None
     if not args.skip_ref_check:
         ref_check = verify_evidence_refs(refs)
+        content_check = verify_evidence_content(items)
 
     sensitivity = run_news_sensitivity(frames, tz) if args.sensitivity else None
+    region_sensitivity = run_region_sensitivity(frames) if args.sensitivity else None
 
     split_half: Optional[dict[str, Any]] = None
-    if args.split_half and data["snapshots"]:
-        snaps = sorted(data["snapshots"], key=lambda s: utc(s.observed_at))
-        first_t = utc(snaps[0].observed_at)
-        last_t = utc(snaps[-1].observed_at)
+    if args.split_half and needs_ticks:
+        first_t, last_t = needs_ticks[0], needs_ticks[-1]
         mid_t = first_t + (last_t - first_t) / 2
         h1 = run_replay(data, days=days, tz=tz, include_learning=False, window_start=first_t, window_end=mid_t)
         h2 = run_replay(data, days=days, tz=tz, include_learning=False, window_start=mid_t, window_end=last_t)
-        h1.pop("_evidence_refs", None)
-        h2.pop("_evidence_refs", None)
         split_half = {
             "first_needs_at": first_t.isoformat(),
             "midpoint": mid_t.isoformat(),
@@ -802,7 +1065,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     payload = {
         "replay_default": default_res,
         "replay_with_learning_diagnostic": diag_res,
+        "comparisons": comparisons,
         "evidence_ref_verification": ref_check,
+        "evidence_content_verification": content_check,
+        "evidence_ref_census": census,
+        "region_sensitivity": region_sensitivity,
         "sensitivity": sensitivity,
         "split_half_stability": split_half,
         "input_counts": {k: len(v) for k, v in data.items()},
@@ -818,7 +1085,14 @@ def main(argv: Optional[list[str]] = None) -> int:
     for label, res in (("Default (learning excluded)", default_res), ("Diagnostic (learning included)", diag_res)):
         print(f"\n--- {label} ---")
         print(f"Ticks: {res['ticks']}")
-        print(f"Status: {res['status_counts']}")
+        print(f"Status: {res['status_counts']} by needs: {res['status_counts_by_needs']}")
+        print(f"Coverage: {res['coverage_counts']} blind: {res['blind_reasons']}")
+        print(f"Arousal age basis: {res['arousal_age_basis']} warnings: {res['arousal_warnings']}")
+        print(f"Needs at/above stagnation floor: {res['need_share_at_or_above_stagnation_floor']}")
+        print(
+            f"Stagnation items on {res['stagnation_item_ticks']} ticks, of which valence at/below the negative floor: "
+            f"{res['stagnation_item_ticks_at_or_below_negative_floor']}"
+        )
         print(f"Regions: {res['region_counts']}")
         print(f"Valence: {res['valence']}")
         print(f"Activation: {res['activation']}")
@@ -840,6 +1114,17 @@ def main(argv: Optional[list[str]] = None) -> int:
                 f"nonzero_mob={dc['nonzero_mob_ticks']} mean_|pol|={dc['mean_abs_polarity_when_active']}"
             )
 
+    print("\nComparisons (learning excluded):")
+    for label, brief in comparisons.items():
+        print(f"  {label}: {brief}")
+    if region_sensitivity is not None:
+        print("\nRegion band sensitivity:")
+        for row in region_sensitivity:
+            print(f"  {row}")
+    print(f"\nEvidence refs with and without at_rest markers (learning excluded): {census}")
+    if content_check is not None:
+        print(f"\nEvidence content verification: {content_check}")
+
     if ref_check is not None:
         print(
             f"\nEvidence ref verification: total={ref_check['total_distinct_refs']}, "
@@ -854,7 +1139,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         for row in sensitivity:
             print(f"  {row}")
 
-    ok = bool(default_res.get("news_budget_ok")) and (ref_check is None or bool(ref_check["ok"]))
+    ok = bool(default_res.get("news_budget_ok")) and all(c is None or c["ok"] for c in (ref_check, content_check))
     return 0 if ok else 1
 
 

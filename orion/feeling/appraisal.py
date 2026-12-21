@@ -7,7 +7,7 @@ smoothly in ``[0, 1]`` without blowing up or washing out a strong single signal.
 
 from __future__ import annotations
 
-from typing import Sequence
+from typing import Optional, Sequence
 
 from orion.feeling.baselines import noisy_or
 from orion.schemas.feeling import (
@@ -16,6 +16,14 @@ from orion.schemas.feeling import (
     FeelingEvidenceFamily,
     FeelingEvidenceItemV1,
 )
+
+# How much a signed item also mobilizes. AUTHORED PRIORS, not measurements: the direction (bad news
+# mobilizes more than good) follows the mobilization-minimization hypothesis (Taylor 1991), but no
+# source or fit gives these two sizes. They put part of corr(|valence|, activation) in by hand, so
+# scripts/analysis/replay_feeling.py also reports that correlation with both set to 0.
+POSITIVE_MOBILIZATION_GAIN = 0.35
+NEGATIVE_MOBILIZATION_GAIN = 0.55
+POSITIVE_MOBILIZATION_FLOOR = 0.25
 
 
 def appraise_domain(
@@ -60,14 +68,14 @@ def appraise_domain(
         confs.append(item.confidence)
         if item.direction == "positive":
             pos_vals.append(eff)
-            if eff >= 0.25:
-                mob_vals.append(eff * 0.35)
+            if eff >= POSITIVE_MOBILIZATION_FLOOR:
+                mob_vals.append(eff * POSITIVE_MOBILIZATION_GAIN)
         elif item.direction == "negative":
             neg_vals.append(eff)
             # Items marked no_extra_mob (e.g. embodied_strain_constraint paired with embodied_strained)
             # avoid double-counting mobilization from the same underlying event.
             if not item.detail.get("no_extra_mob"):
-                mob_vals.append(eff * 0.55)
+                mob_vals.append(eff * NEGATIVE_MOBILIZATION_GAIN)
         elif item.direction == "mobilizing":
             mob_vals.append(eff)
 
@@ -101,14 +109,21 @@ def build_feeling_appraisal(
     homeostatic_items: Sequence[FeelingEvidenceItemV1],
     homeostatic_known: bool,
     relief_items: Sequence[FeelingEvidenceItemV1],
-    relief_has_learned: bool,
+    relief_blind_reason: Optional[str],
     predictive_items: Sequence[FeelingEvidenceItemV1],
     relational_items: Sequence[FeelingEvidenceItemV1],
     embodied_items: Sequence[FeelingEvidenceItemV1],
     embodied_known: bool,
     capability_items: Sequence[FeelingEvidenceItemV1],
+    predictive_known: bool = True,
+    relational_known: bool = True,
+    capability_known: bool = True,
 ) -> FeelingAppraisalV1:
-    """Assemble the full six-domain ``FeelingAppraisalV1``."""
+    """Assemble the full six-domain ``FeelingAppraisalV1``.
+
+    ``relief_blind_reason`` names why the relief lane could not have reported at all (then it is
+    ``unread``); None means it could, so an empty lane is a genuine ``no_recent_event``.
+    """
     return FeelingAppraisalV1(
         homeostatic_velocity=appraise_domain(
             "homeostatic_velocity",
@@ -121,22 +136,22 @@ def build_feeling_appraisal(
             "relief",
             relief_items,
             is_always_on=False,
-            source_known=True,
-            why_not_known="no_learned_relief_pairs" if not relief_has_learned else "no_recent_relief_act",
+            source_known=relief_blind_reason is None,
+            why_not_known=relief_blind_reason or "no_recent_relief_act",
         ),
         predictive=appraise_domain(
             "predictive",
             predictive_items,
             is_always_on=False,
-            source_known=True,
-            why_not_known="no_recent_consequential_act",
+            source_known=predictive_known,
+            why_not_known="no_recent_consequential_act" if predictive_known else "act_outcomes_unread",
         ),
         relational=appraise_domain(
             "relational",
             relational_items,
             is_always_on=False,
-            source_known=True,
-            why_not_known="no_recent_user_turn",
+            source_known=relational_known,
+            why_not_known="no_recent_user_turn" if relational_known else "turn_changes_unread",
         ),
         embodied=appraise_domain(
             "embodied",
@@ -149,10 +164,16 @@ def build_feeling_appraisal(
             "capability",
             capability_items,
             is_always_on=False,
-            source_known=True,
-            why_not_known="no_recent_faculty_change",
+            source_known=capability_known,
+            why_not_known="no_recent_faculty_change" if capability_known else "faculty_changes_unread",
         ),
     )
 
 
-__all__ = ["appraise_domain", "build_feeling_appraisal"]
+__all__ = [
+    "NEGATIVE_MOBILIZATION_GAIN",
+    "POSITIVE_MOBILIZATION_FLOOR",
+    "POSITIVE_MOBILIZATION_GAIN",
+    "appraise_domain",
+    "build_feeling_appraisal",
+]

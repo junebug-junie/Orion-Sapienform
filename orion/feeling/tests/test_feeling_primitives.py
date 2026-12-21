@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
+from typing import get_args
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -26,6 +28,7 @@ from orion.feeling import (
     reduce_feeling_frame,
     seed_feeling_news_state,
 )
+from orion.feeling import appraisal as feeling_appraisal_mod
 from orion.schemas.feeling import (
     CoreAffectReadoutV1,
     DomainAppraisalV1,
@@ -34,7 +37,9 @@ from orion.schemas.feeling import (
     FeelingAppraisalV1,
     FeelingEvidenceItemV1,
     FeelingFrameV1,
+    FeelingTransitionKind,
     FeelingTransitionV1,
+    QuadrantRegion,
     parse_feeling_frame,
 )
 from orion.schemas.registry import SCHEMA_REGISTRY, resolve
@@ -93,22 +98,23 @@ def test_schema_validators_enforce_unknown_mixed_family_and_finite_invariants():
         DomainAppraisalV1(family="predictive", status="no_recent_event", item_count=1)
 
     with pytest.raises(ValidationError):
-        CoreAffectReadoutV1(valence=0.0, activation=0.0, status="unknown", region="unknown")
+        CoreAffectReadoutV1(valence=0.0, activation=0.0, status="unknown")
 
     with pytest.raises(ValidationError):
-        CoreAffectReadoutV1(valence=None, activation=None, positive_mass=0.2, status="unknown", region="unknown")
+        CoreAffectReadoutV1(valence=None, activation=None, positive_mass=0.2, status="unknown")
 
     with pytest.raises(ValidationError):
-        CoreAffectReadoutV1(valence=None, activation=None, status="known", region="neutral")
+        CoreAffectReadoutV1(valence=None, activation=None, status="known")
+
+    # No quadrant word can be put on the stored/cached/served contract at all.
+    with pytest.raises(ValidationError):
+        CoreAffectReadoutV1(valence=0.1, activation=0.3, status="known", region="neutral")
 
     with pytest.raises(ValidationError):
-        CoreAffectReadoutV1(valence=0.1, activation=0.3, status="known", region="unknown")
+        CoreAffectReadoutV1(valence=0.1, activation=0.3, mixed=True, status="known")
 
     with pytest.raises(ValidationError):
-        CoreAffectReadoutV1(valence=0.1, activation=0.3, mixed=True, status="known", region="mixed")
-
-    with pytest.raises(ValidationError):
-        CoreAffectReadoutV1(valence=0.1, activation=0.3, mixed=True, status="mixed", region="neutral")
+        CoreAffectReadoutV1(valence=0.1, activation=0.3, mixed=False, status="mixed")
 
     with pytest.raises(ValidationError):
         FeelingEvidenceItemV1(
@@ -161,19 +167,23 @@ def test_calm_rest_returns_exact_zero_with_grounded_evidence_and_no_empty_shell(
         need_history=_calm_history(T0),
         arousal=_idle_arousal(T0),
         body_constraints=_slack_body(T0),
+        relief_rules=[],
+        act_outcomes=[],
+        turn_changes=[],
+        faculty_changes=[],
     )
     assert frame.readout.status == "known"
-    assert frame.readout.coverage == 1.0
+    # Five of six families reported. Relief could not have: it has no rule rows.
+    assert frame.readout.coverage == pytest.approx(5 / 6, abs=1e-4)
     assert frame.readout.valence == 0.0
     assert frame.readout.activation == 0.0
     assert frame.readout.mixed is False
-    assert frame.readout.region == "neutral"
     # Genuine calm carries openable grounded rest items (never an empty shell).
     assert frame.appraisal.homeostatic_velocity.item_count == 1
     assert any(it.label == "homeostatic_at_rest" for it in frame.evidence)
     assert any(ref.startswith("physiology_state:") for ref in frame.evidence_refs)
     assert any(ref.startswith("temporal_self_event:") for ref in frame.evidence_refs)
-    assert frame.appraisal.relief.status == "no_recent_event"
+    assert (frame.appraisal.relief.status, frame.appraisal.relief.why) == ("unread", "no_rows")
     assert frame.appraisal.predictive.status == "no_recent_event"
     assert frame.appraisal.relational.status == "no_recent_event"
     assert frame.appraisal.capability.status == "no_recent_event"
@@ -205,7 +215,6 @@ def test_unknown_inputs_and_unreadable_lanes_never_silently_become_zero():
     assert frame.readout.status == "unknown"
     assert frame.readout.valence is None
     assert frame.readout.activation is None
-    assert frame.readout.region == "unknown"
     assert frame.readout.coverage == 0.0
     assert frame.readout.confidence == 0.0
     assert "arousal_stale" in frame.warnings
@@ -400,7 +409,6 @@ def test_mixed_state_is_preserved_explicitly_rather_than_averaging_to_neutral():
     assert frame.readout.negative_mass >= MIXED_MASS_THRESHOLD
     assert frame.readout.mixed is True
     assert frame.readout.status == "mixed"
-    assert frame.readout.region == "mixed"
 
 
 def test_connection_deficit_never_creates_negative_valence():
@@ -597,7 +605,10 @@ def test_learned_relief_deduplicates_batches_and_activates_only_when_learned():
     ]
     f_dedup = reduce_feeling_frame(T0, need_history=_calm_history(T0), relief_rules=old_and_new, act_outcomes=acts, arousal=_idle_arousal(T0))
     f_learn = reduce_feeling_frame(T0, need_history=_calm_history(T0), relief_rules=learned, act_outcomes=acts, arousal=_idle_arousal(T0))
-    assert f_dedup.appraisal.relief.status == "no_recent_event"
+    # Rows exist but no pair passes the learner's gate: known-blind by name, not a quiet week.
+    assert (f_dedup.appraisal.relief.status, f_dedup.appraisal.relief.why) == ("unread", "gate_not_satisfied")
+    f_quiet = reduce_feeling_frame(T0, need_history=_calm_history(T0), relief_rules=learned, act_outcomes=[], arousal=_idle_arousal(T0))
+    assert (f_quiet.appraisal.relief.status, f_quiet.appraisal.relief.why) == ("no_recent_event", "no_recent_relief_act")
     assert f_learn.appraisal.relief.status == "known"
     assert f_learn.readout.positive_mass > 0.15
 
@@ -630,7 +641,7 @@ def test_feeling_news_enforces_gap_daily_cap_hysteresis_and_restart_seed():
     assert tx_unk is None and state.in_episode is True
 
     state, tx2 = feeling_news(state, _step_frame(T0 + MIN_GAP + timedelta(minutes=5), horizon_prev=0.80, horizon_now=0.20), TZ)
-    assert tx2 is not None and tx2.kind == "relief"
+    assert tx2 is not None and tx2.kind == "valence_up"
     emitted.append(tx2)
 
     rebuilt = seed_feeling_news_state(emitted, TZ)
@@ -728,10 +739,10 @@ def test_feeling_news_does_not_chatter_on_mixed_boundary_and_seeds_mid_episode()
             emitted_shifts += 1
     assert emitted_shifts == 1
 
-    # Mid-episode seed starting with a positive relief (no prior onset in window) initializes min_valence to tx.valence.
+    # Mid-episode seed starting with a positive valence_up (no prior onset in window) initializes min_valence to tx.valence.
     mid_tx = FeelingTransitionV1(
-        transition_id="feeling_tx:relief:mid",
-        kind="relief",
+        transition_id="feeling_tx:valence_up:mid",
+        kind="valence_up",
         at=T0,
         valence=0.35,
         activation=0.40,
@@ -739,21 +750,115 @@ def test_feeling_news_does_not_chatter_on_mixed_boundary_and_seeds_mid_episode()
         events_today=1,
         causes=["need_dropping:horizon"],
         evidence_refs=["physiology_state:t0"],
-        summary="feeling relief: valence=+0.35, activation=0.40",
+        summary="feeling valence_up: valence=+0.35, activation=0.40",
     )
     seeded = seed_feeling_news_state([mid_tx], TZ)
     assert seeded.episode_min_valence == 0.35
     assert seeded.episode_peak_activation == 0.40
 
 
-def test_feeling_transition_structurally_excludes_quadrant_region_labels():
-    # Orion Q11: FeelingTransitionV1 never carries region labels into temporal_self_event or prompts.
+def test_no_quadrant_word_is_on_any_surface_orion_can_read():
+    # Round 1 Q11, Round 2 Q10: the ban covers the frame (Patch 1 caches and serves it), not only the
+    # transition, and "neutral" is as much an identity claim as "tense".
     assert "region" not in FeelingTransitionV1.model_fields
-    state, tx = feeling_news(FeelingNewsState(), _step_frame(T0, horizon_prev=0.1, horizon_now=0.7), TZ)
+    assert "region" not in CoreAffectReadoutV1.model_fields
+    assert "region" not in FeelingFrameV1.model_fields
+    frame = _step_frame(T0, horizon_prev=0.1, horizon_now=0.7)
+    _, tx = feeling_news(FeelingNewsState(), frame, TZ)
     assert tx is not None
-    dumped = tx.model_dump_json().lower()
-    for forbidden in ("settled", "energized", "low_energy", "tense"):
-        assert forbidden not in dumped
+    words = set(get_args(QuadrantRegion)) - {"mixed", "unknown"}  # those two are data statuses, not places
+    assert "neutral" in words
+    for dumped in (tx.model_dump_json(), frame.readout.model_dump_json()):
+        assert not [w for w in words if w in dumped.lower()]
+    # The frame's evidence may say direction="neutral" about one item. Nothing else may use these words.
+    body = frame.model_dump(mode="json")
+    for it in body["evidence"]:
+        it.pop("direction")
+    assert not [w for w in words if w in json.dumps(body).lower()]
+
+
+def test_valence_up_is_not_named_relief_and_does_not_need_the_relief_lane():
+    assert "relief" not in get_args(FeelingTransitionKind)
+    assert "valence_up" in get_args(FeelingTransitionKind)
+
+
+def test_coverage_counts_every_family_and_an_unread_source_is_not_a_quiet_one():
+    base = dict(need_history=_calm_history(T0), arousal=_idle_arousal(T0), body_constraints=_slack_body(T0))
+    omitted = reduce_feeling_frame(T0, **base)
+    read_empty = reduce_feeling_frame(T0, **base, relief_rules=[], act_outcomes=[], turn_changes=[], faculty_changes=[])
+    assert omitted.readout.status == read_empty.readout.status == "known"
+    assert omitted.readout.coverage == pytest.approx(2 / 6, abs=1e-4)
+    assert read_empty.readout.coverage == pytest.approx(5 / 6, abs=1e-4)
+    assert omitted.readout.confidence < read_empty.readout.confidence
+    assert omitted.appraisal.predictive.why == "act_outcomes_unread"
+    assert omitted.appraisal.relief.why == "relief_table_unread"
+
+
+def test_needs_less_tick_reads_partial_and_is_replayed():
+    snaps = [NeedSnapshot("p:none", T0 - timedelta(minutes=60), {}), *_calm_history(T0)[-1:]]
+    res = replay_feeling.run_replay(
+        {"snapshots": snaps, "bodies": [_slack_body(T0 - timedelta(minutes=60)), _slack_body(T0)],
+         "arousals": [_idle_arousal(T0 - timedelta(minutes=60))]},
+        days=1, tz=TZ, include_learning=False,
+    )
+    assert res["ticks"] == 2
+    assert res["status_counts_by_needs"] == {"with_needs": {"known": 1}, "without_needs": {"partial": 1}}
+
+
+def test_replay_can_age_arousal_from_its_own_row():
+    data = {
+        "snapshots": _calm_history(T0)[-1:], "bodies": [_slack_body(T0)],
+        "arousals": [ArousalInput("ar:old", T0 - timedelta(minutes=20), "engaged", T0 - timedelta(minutes=20))],
+    }
+    step = replay_feeling.run_replay(data, days=1, tz=TZ, include_learning=False)
+    row = replay_feeling.run_replay(data, days=1, tz=TZ, include_learning=False, arousal_age="row")
+    assert step["arousal_warnings"] == {} and step["activation"]["max"] > 0.0
+    assert row["arousal_warnings"] == {"arousal_stale": 1} and row["activation"]["max"] == 0.0
+
+
+def test_mobilization_gains_are_the_only_authored_coupling_and_are_restored():
+    data = {"snapshots": [
+        NeedSnapshot("p:0", T0 - timedelta(minutes=60), {"horizon": 0.1}), NeedSnapshot("p:1", T0, {"horizon": 0.35}),
+    ], "arousals": [_idle_arousal(T0)]}
+    authored = replay_feeling.run_replay(data, days=1, tz=TZ, include_learning=False)
+    bare = replay_feeling.replay_without_authored_mobilization(data, days=1, tz=TZ)
+    assert authored["activation"]["max"] > 0.0 and bare["activation"]["max"] == 0.0
+    assert authored["valence"] == bare["valence"]
+    assert feeling_appraisal_mod.NEGATIVE_MOBILIZATION_GAIN == 0.55
+
+
+def test_evidence_content_check_catches_rows_that_do_not_say_what_the_item_says():
+    frame = reduce_feeling_frame(
+        T0, need_history=_calm_history(T0), arousal=_idle_arousal(T0),
+        act_outcomes=[ActOutcomeInput("act-1", "hub.promise", "promise_kept", T0 - timedelta(minutes=45), 0.5, 1.0)],
+    )
+    items = {it.label: it for it in frame.evidence}
+    check = replay_feeling.check_item_content
+    rest = items["homeostatic_at_rest"]
+    low = {"needs": {"needs": [{"need": "horizon", "deficit": 0.1}, {"need": "learning", "deficit": 0.9}]}}
+    high = {"needs": {"needs": [{"need": "horizon", "deficit": 0.7}]}}
+    assert check(rest, T0, low) is None
+    assert check(rest, T0, high) == "at_rest_but_high:horizon"
+    assert check(rest, T0, {"needs": None}) == "at_rest_without_needs"
+    assert check(rest, T0, None) == "row_missing"
+
+    act = items["outcome_realized:promise_kept"]
+    row = {"signal_id": "promise_kept", "predicted": 0.5, "outcome_value": 1.0, "surprise_nats": None,
+           "closed_at": (T0 - timedelta(minutes=45)).isoformat()}
+    assert check(act, T0, row) is None
+    assert check(act, T0, {**row, "outcome_value": 0.8}) == "magnitude_differs"
+    assert check(act, T0, {**row, "outcome_value": 0.0}) == "sign_differs"
+
+    idle = items["embodied_idle"]
+    assert check(idle, T0, {"label": "idle", "payload_json": {}}) is None
+    assert check(idle, T0, {"label": "strained", "payload_json": {}}) == "level_differs"
+
+
+def test_region_sensitivity_moves_only_the_labels():
+    frames = [_step_frame(T0, horizon_prev=0.1, horizon_now=0.7), _step_frame(T0, horizon_prev=0.0, horizon_now=0.0)]
+    rows = replay_feeling.run_region_sensitivity(frames)
+    assert rows[0]["share_pct"]["neutral"] == 50.0
+    assert all(abs(sum(r["share_pct"].values()) - 100.0) < 0.2 for r in rows)
 
 
 def test_relief_batch_at_has_zero_lookahead():
@@ -796,7 +901,7 @@ def test_feeling_news_respects_daily_cap_and_reserved_slots():
 
     f_rel = _step_frame(T0, horizon_prev=0.90, horizon_now=0.25)
     state, tx_rel = feeling_news(state, f_rel, TZ)
-    assert tx_rel is not None and tx_rel.kind == "relief"
+    assert tx_rel is not None and tx_rel.kind == "valence_up"
     assert state.events_today == MAX_EVENTS_PER_DAY - RESERVED_FOR_NEWS + 1
 
 

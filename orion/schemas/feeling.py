@@ -12,8 +12,9 @@ Core contract:
   ``positive_mass``, ``negative_mass``, and ``mixed=True`` rather than cancelling silently to 0.
 - Every evidence item cites an openable stored row (``source_table`` + ``source_ref``). No LLM
   self-rating and no hand-weighted field-pressure composites.
-- ``region`` is a human-readable observability/UI label only; it must never be injected as an
-  emotion claim into Orion's prompts.
+- Quadrant region words (``QuadrantRegion``) are on no stored, cached or served contract here. A
+  human-facing page derives one with ``orion.feeling.classify_region``; anything Orion reads
+  carries only the coordinates, masses and evidence.
 """
 
 from __future__ import annotations
@@ -69,7 +70,7 @@ QuadrantRegion = Literal[
 FeelingTransitionKind = Literal[
     "onset",
     "escalation",
-    "relief",
+    "valence_up",
     "valence_shift",
     "stagnation",
     "recovered",
@@ -168,7 +169,9 @@ class CoreAffectReadoutV1(BaseModel):
     """Low-dimensional valence x activation readout projected from ``FeelingAppraisalV1``.
 
     ``valence`` and ``activation`` are ``None`` whenever ``status == "unknown"``.
-    ``region`` is strictly for human/UI observability, never an emotion claim for prompts.
+    ``coverage`` is the share of the six families that reported, where "read, and nothing happened"
+    (``no_recent_event``) counts as reporting and ``unread`` does not. No ``region`` field: see the
+    module docstring.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -181,15 +184,12 @@ class CoreAffectReadoutV1(BaseModel):
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
     coverage: float = Field(default=0.0, ge=0.0, le=1.0)
     status: CoreAffectStatus
-    region: QuadrantRegion
 
     @model_validator(mode="after")
     def _unknown_and_mixed_invariants(self) -> "CoreAffectReadoutV1":
         if self.status == "unknown":
             if self.valence is not None or self.activation is not None:
                 raise ValueError("unknown core affect must have valence=None and activation=None")
-            if self.region != "unknown":
-                raise ValueError("unknown core affect must have region='unknown'")
             if self.mixed:
                 raise ValueError("unknown core affect cannot be mixed")
             if any(v != 0.0 for v in (self.positive_mass, self.negative_mass, self.confidence, self.coverage)):
@@ -197,14 +197,8 @@ class CoreAffectReadoutV1(BaseModel):
         else:
             if self.valence is None or self.activation is None:
                 raise ValueError("non-unknown core affect must provide valence and activation")
-            if self.region == "unknown":
-                raise ValueError("non-unknown core affect cannot have region='unknown'")
             if self.mixed != (self.status == "mixed"):
                 raise ValueError("mixed flag must match status == 'mixed'")
-            if self.mixed and self.region != "mixed":
-                raise ValueError("mixed core affect must have region='mixed'")
-            if not self.mixed and self.region == "mixed":
-                raise ValueError("non-mixed core affect cannot have region='mixed'")
         return self
 
 
@@ -232,8 +226,8 @@ class FeelingTransitionV1(BaseModel):
     """A budgeted, meaningful change in Feeling (attention/history candidate).
 
     Carries continuous coordinates, factual descriptions of what changed, and openable
-    ``evidence_refs``. Deliberately omits ``region`` so human-readable quadrant labels never
-    enter ``temporal_self_event`` or any downstream organ prompt.
+    ``evidence_refs``. Like the frame, it has no ``region``, so quadrant words never enter
+    ``temporal_self_event`` or any downstream organ prompt.
     """
 
     model_config = ConfigDict(extra="forbid")

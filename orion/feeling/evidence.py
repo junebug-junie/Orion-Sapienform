@@ -79,6 +79,8 @@ DEFAULT_RELATIONAL_HALF_LIFE_SEC = 30 * 60.0
 
 # Relief (physiology_need_relief).
 DEFAULT_RELIEF_WINDOW_SEC = 3600.0
+RELIEF_BLIND_NO_ROWS = "no_rows"
+RELIEF_BLIND_GATE = "gate_not_satisfied"
 
 # Embodied arousal/body constraints.
 DEFAULT_AROUSAL_MAX_AGE_SEC = 360.0
@@ -94,7 +96,8 @@ HEALTHY_FACULTY_STATUSES: frozenset[str] = frozenset({"reliable"})
 
 @dataclass(frozen=True)
 class ReliefRuleInput:
-    """One row from ``physiology_need_relief``."""
+    """One row from ``physiology_need_relief``. ``row_ref`` names the row, so it needs the batch time
+    too: ``<family>:<need>@<computed_at>``."""
 
     family: str
     need: str
@@ -277,7 +280,7 @@ def extract_homeostatic_evidence(
             burden_boost = 0.75 + 0.25 * _clamp01(start_level)
             items.append(
                 FeelingEvidenceItemV1(
-                    evidence_id=f"homeostatic:relief:{need}:{traj.tick_id}",
+                    evidence_id=f"homeostatic:drop:{need}:{traj.tick_id}",
                     family="homeostatic_velocity",
                     source_table="physiology_state",
                     source_ref=traj.tick_id,
@@ -396,11 +399,15 @@ def extract_relief_evidence(
     *,
     window_sec: float = DEFAULT_RELIEF_WINDOW_SEC,
     include_learning: bool = False,
-) -> tuple[list[FeelingEvidenceItemV1], bool]:
+) -> tuple[list[FeelingEvidenceItemV1], Optional[str]]:
     """Extract evidence from learned ``physiology_need_relief`` pairs when a matching act closed.
 
     Deduplicates multiple historical batches to the newest ``computed_at`` per ``(family, need)``.
-    Today ``physiology_need_relief`` has 0 learned pairs, so this returns ``([], False)`` cleanly.
+
+    Returns ``(items, blind_reason)``. ``blind_reason`` is set when the lane could not have reported
+    whatever Orion did: ``no_rows`` (no usable rule row) or ``gate_not_satisfied`` (rows exist, but no
+    pair passes the learner's gate; true of every batch so far, issues #4844 and #4875). None means
+    the lane works and an empty list is a quiet hour.
     """
     now_utc = utc(now)
     excluded = frozenset() if include_learning else DEFAULT_EXCLUDED_NEEDS
@@ -421,8 +428,10 @@ def extract_relief_evidence(
         if (rule.learned and r_val > 0.0) or (rule.bh_pass and r_val < 0.0):
             by_family.setdefault(rule.family, []).append(rule)
 
+    if not latest_rules:
+        return [], RELIEF_BLIND_NO_ROWS
     if not by_family:
-        return [], False
+        return [], RELIEF_BLIND_GATE
 
     items: list[FeelingEvidenceItemV1] = []
     for act in acts:
@@ -460,7 +469,7 @@ def extract_relief_evidence(
                     },
                 )
             )
-    return items, True
+    return items, None
 
 
 def extract_predictive_evidence(
@@ -931,6 +940,8 @@ __all__ = [
     "IGNORED_OUTCOME_SOURCES",
     "NON_VALENCE_NEEDS",
     "PREDICTION_ERROR_DEADBAND",
+    "RELIEF_BLIND_GATE",
+    "RELIEF_BLIND_NO_ROWS",
     "ReliefRuleInput",
     "TurnChangeInput",
     "VALID_AROUSAL_LEVELS",

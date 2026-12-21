@@ -5,10 +5,10 @@ Attention. Only meaningful state transitions emit ``FeelingTransitionV1`` events
 
 1. ``MIN_GAP`` (30 min) between any two emitted transitions.
 2. ``MAX_EVENTS_PER_DAY`` (8) per local day (``tz``), with ``RESERVED_FOR_NEWS`` (2) slots held
-   for real shifts (``onset``, ``escalation``, ``valence_shift``, ``relief``) — ``stagnation``
+   for real shifts (``onset``, ``escalation``, ``valence_shift``, ``valence_up``) — ``stagnation``
    reminders and ``recovered`` notices cannot spend the last 2 slots.
 3. Hysteresis & restart parity:
-   - Mid-episode shifts (``relief``, ``valence_shift``) and escalations (``escalation``) are
+   - Mid-episode shifts (``valence_up``, ``valence_shift``) and escalations (``escalation``) are
      anchored strictly to the last ANNOUNCED episode state (updated only when a transition emits,
      never silently ratcheted on non-emitting ticks). This prevents both threshold chatter and
      "boiling frog" silent drift, and keeps ``seed_feeling_news_state`` faithful across restarts.
@@ -53,10 +53,10 @@ ESCALATION_ACTIVATION_JUMP = 0.25
 ESCALATION_NEGATIVE_JUMP = 0.25
 NEGATIVE_ESCALATION_FLOOR = -0.20
 VALENCE_SHIFT_SWING = 0.40
-RELIEF_VALENCE_THRESHOLD = 0.20
+VALENCE_UP_THRESHOLD = 0.20
 
 HIGH_PRIORITY_KINDS: frozenset[FeelingTransitionKind] = frozenset(
-    {"onset", "escalation", "valence_shift", "relief"}
+    {"onset", "escalation", "valence_shift", "valence_up"}
 )
 
 
@@ -170,8 +170,8 @@ def feeling_news(
                 and (neg_ref - r.valence) >= ESCALATION_NEGATIVE_JUMP
             )
 
-            if anchor_v <= -0.15 and r.valence >= RELIEF_VALENCE_THRESHOLD and delta_v >= VALENCE_SHIFT_SWING:
-                chosen = "relief"
+            if anchor_v <= -0.15 and r.valence >= VALENCE_UP_THRESHOLD and delta_v >= VALENCE_SHIFT_SWING:
+                chosen = "valence_up"
             elif (
                 (anchor_v >= 0.15 and r.valence <= -0.20 and abs(delta_v) >= VALENCE_SHIFT_SWING)
                 or (r.mixed and not state.episode_mixed_announced)
@@ -379,7 +379,7 @@ __all__ = [
     "MIN_GAP",
     "NEGATIVE_ESCALATION_FLOOR",
     "RECOVERY_HOLD",
-    "RELIEF_VALENCE_THRESHOLD",
+    "VALENCE_UP_THRESHOLD",
     "RESERVED_FOR_NEWS",
     "SALIENT_ACTIVATION",
     "SALIENT_VALENCE",

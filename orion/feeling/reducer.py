@@ -9,7 +9,8 @@ Projection rules:
 - ``mixed`` is explicit. When both ``positive_mass >= MIXED_MASS_THRESHOLD`` and
   ``negative_mass >= MIXED_MASS_THRESHOLD``, ``mixed=True`` and ``status="mixed"`` even when the
   difference ``positive_mass - negative_mass`` sits near zero.
-- ``region`` is a human-readable observability label only; never inject it into Orion's prompts.
+- ``coverage`` counts all six families: known or ``no_recent_event`` reported, ``unread`` did not.
+- ``classify_region`` is for human-facing pages only. Its word is on no frame, transition or cache.
 """
 
 from __future__ import annotations
@@ -77,6 +78,8 @@ ACTIVATION_WEIGHTS: Mapping[FeelingEvidenceFamily, float] = {
     "relief": 0.15,
 }
 
+# PROVISIONAL bands, authored before any replay and not fitted. ACTIVATION_HIGH_BAND is about 1.6x the
+# replay's median activation. replay_feeling.py --sensitivity prints how the shares move with each.
 MIXED_MASS_THRESHOLD = 0.20
 VALENCE_NEUTRAL_BAND = 0.12
 ACTIVATION_HIGH_BAND = 0.45
@@ -89,24 +92,27 @@ def classify_region(
     mixed: bool,
     valence: Optional[float],
     activation: Optional[float],
+    neutral_band: float = VALENCE_NEUTRAL_BAND,
+    high_band: float = ACTIVATION_HIGH_BAND,
 ) -> QuadrantRegion:
     """Human-readable observability region tag. Never an emotion claim for prompts."""
     if status == "unknown" or valence is None or activation is None:
         return "unknown"
     if mixed:
         return "mixed"
-    if abs(valence) < VALENCE_NEUTRAL_BAND:
+    if abs(valence) < neutral_band:
         return "neutral"
-    if valence >= VALENCE_NEUTRAL_BAND:
-        return "energized" if activation >= ACTIVATION_HIGH_BAND else "settled"
-    return "tense" if activation >= ACTIVATION_HIGH_BAND else "low_energy"
+    if valence >= neutral_band:
+        return "energized" if activation >= high_band else "settled"
+    return "tense" if activation >= high_band else "low_energy"
 
 
 def project_core_affect(appraisal: FeelingAppraisalV1) -> CoreAffectReadoutV1:
     """Project structured domain appraisals into the low-dimensional core-affect readout."""
     by_fam = appraisal.by_family()
     always_on_known = sum(1 for fam in ALWAYS_ON_FAMILIES if by_fam[fam].status == "known")
-    coverage = round(always_on_known / len(ALWAYS_ON_FAMILIES), 4)
+    reporting = sum(1 for dom in by_fam.values() if dom.status != "unread")
+    coverage = round(reporting / len(by_fam), 4)
 
     if always_on_known == 0:
         return CoreAffectReadoutV1(
@@ -118,7 +124,6 @@ def project_core_affect(appraisal: FeelingAppraisalV1) -> CoreAffectReadoutV1:
             confidence=0.0,
             coverage=0.0,
             status="unknown",
-            region="unknown",
         )
 
     pos_terms: list[float] = []
@@ -155,7 +160,6 @@ def project_core_affect(appraisal: FeelingAppraisalV1) -> CoreAffectReadoutV1:
 
     base_conf = (sum(conf_vals) / len(conf_vals)) if conf_vals else 0.0
     confidence = round(min(1.0, max(0.0, base_conf * (0.5 + 0.5 * coverage))), 4)
-    region = classify_region(status=status, mixed=mixed, valence=valence, activation=activation)
 
     return CoreAffectReadoutV1(
         valence=valence,
@@ -166,7 +170,6 @@ def project_core_affect(appraisal: FeelingAppraisalV1) -> CoreAffectReadoutV1:
         confidence=confidence,
         coverage=coverage,
         status=status,
-        region=region,
     )
 
 
@@ -174,12 +177,12 @@ def reduce_feeling_frame(
     now: datetime,
     *,
     need_history: Sequence[NeedSnapshot] = (),
-    relief_rules: Sequence[ReliefRuleInput] = (),
-    act_outcomes: Sequence[ActOutcomeInput] = (),
-    turn_changes: Sequence[TurnChangeInput] = (),
+    relief_rules: Optional[Sequence[ReliefRuleInput]] = None,
+    act_outcomes: Optional[Sequence[ActOutcomeInput]] = None,
+    turn_changes: Optional[Sequence[TurnChangeInput]] = None,
     arousal: Optional[ArousalInput] = None,
     body_constraints: Optional[BodyConstraintsInput] = None,
-    faculty_changes: Sequence[FacultyChangeInput] = (),
+    faculty_changes: Optional[Sequence[FacultyChangeInput]] = None,
     include_learning: bool = False,
     velocity_window_sec: float = DEFAULT_VELOCITY_WINDOW_SEC,
     max_need_stale_sec: float = DEFAULT_MAX_STALE_SEC,
@@ -191,7 +194,11 @@ def reduce_feeling_frame(
     max_arousal_age_sec: float = DEFAULT_AROUSAL_MAX_AGE_SEC,
     capability_window_sec: float = DEFAULT_CAPABILITY_WINDOW_SEC,
 ) -> FeelingFrameV1:
-    """Pure end-to-end Feeling reduction for one timestamp ``now``."""
+    """Pure end-to-end Feeling reduction for one timestamp ``now``.
+
+    For the event families, None means the caller did not (or could not) read the source, so the
+    family is ``unread``. An empty sequence means it was read and nothing was there.
+    """
     now_utc = utc(now)
 
     # Extract embodied first so homeostatic_velocity knows whether cabinet_hot is already active.
@@ -212,25 +219,29 @@ def reduce_feeling_frame(
         stagnation_window_sec=stagnation_window_sec,
         stagnation_floor=stagnation_floor,
     )
-    rel_items, relief_has_learned = extract_relief_evidence(
-        act_outcomes,
-        relief_rules,
+    rel_items, relief_blind_reason = extract_relief_evidence(
+        act_outcomes or (),
+        relief_rules or (),
         now_utc,
         window_sec=relief_window_sec,
         include_learning=include_learning,
     )
+    if relief_rules is None:
+        relief_blind_reason = "relief_table_unread"
+    elif act_outcomes is None and relief_blind_reason is None:
+        relief_blind_reason = "act_outcomes_unread"
     pred_items = extract_predictive_evidence(
-        act_outcomes,
+        act_outcomes or (),
         now_utc,
         window_sec=predictive_window_sec,
     )
     turn_items = extract_relational_evidence(
-        turn_changes,
+        turn_changes or (),
         now_utc,
         window_sec=relational_window_sec,
     )
     cap_items = extract_capability_evidence(
-        faculty_changes,
+        faculty_changes or (),
         now_utc,
         window_sec=capability_window_sec,
     )
@@ -239,12 +250,15 @@ def reduce_feeling_frame(
         homeostatic_items=hom_items,
         homeostatic_known=hom_known,
         relief_items=rel_items,
-        relief_has_learned=relief_has_learned,
+        relief_blind_reason=relief_blind_reason,
         predictive_items=pred_items,
         relational_items=turn_items,
         embodied_items=emb_items,
         embodied_known=emb_known,
         capability_items=cap_items,
+        predictive_known=act_outcomes is not None,
+        relational_known=turn_changes is not None,
+        capability_known=faculty_changes is not None,
     )
     readout = project_core_affect(appraisal)
 

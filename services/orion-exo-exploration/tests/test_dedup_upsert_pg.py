@@ -321,6 +321,7 @@ def _role_sql_for_test(db: str) -> str:
     text = _ROLE_SQL.read_text(encoding="utf-8")
     body = text[text.index("BEGIN;"):text.index("COMMIT;") + len("COMMIT;")]
     body = re.sub(r"\borion_exo_exploration\b", _LIMITED_ROLE, body)
+    body = body.replace(":'pw_mode'", "'given'")
     body = body.replace(":'pw'", "'" + _scram_verifier(_LIMITED_PW) + "'")  # the file takes a verifier only
     return body.replace("DATABASE conjourney", f'DATABASE "{db}"')
 

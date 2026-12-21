@@ -122,3 +122,32 @@ def test_hydrate_logs_warning_and_stamps_read_failures_on_42501_and_57014(caplog
     assert ctx["orion_voice_note_stale"] == {"read_failed": True, "reason": "timeout"}
     assert ctx[mod.LIVED_ANSWERS_READ_FAILED_KEY] is True
     assert ctx[mod.LIVED_ANSWERS_READ_ERROR_KEY] == "_PgErr"
+
+
+def test_emit_motor_boot_hop_persists_felt_state_read_failures_when_present() -> None:
+    """PR #5634 review Round 3 Q1: felt_state_read_failures reaches motor_boot hop summary/raw (cockpit_turn_sighting)."""
+    from types import SimpleNamespace
+
+    from orion.hub.cockpit_emit import emit_motor_boot_hop, motor_boot_felt_state_read_failures
+
+    thought_fail = SimpleNamespace(
+        grounding_capsule=SimpleNamespace(
+            provenance={"felt_state_read_failures": {"attention_broadcast": "permission_denied"}}
+        )
+    )
+    extracted = motor_boot_felt_state_read_failures(thought_fail)
+    assert extracted == {"attention_broadcast": "permission_denied"}
+
+    frame = emit_motor_boot_hop(
+        "corr-r3-q1",
+        prompt="hello",
+        felt_state_read_failures=extracted,
+    )
+    assert frame["hop"]["summary"]["felt_state_read_failures"] == {"attention_broadcast": "permission_denied"}
+    assert frame["hop"]["raw"]["felt_state_read_failures"] == {"attention_broadcast": "permission_denied"}
+
+    thought_ok = SimpleNamespace(grounding_capsule=SimpleNamespace(provenance={}))
+    assert motor_boot_felt_state_read_failures(thought_ok) is None
+    frame_ok = emit_motor_boot_hop("corr-r3-q1-ok", prompt="hello", felt_state_read_failures=None)
+    assert "felt_state_read_failures" not in frame_ok["hop"]["summary"]
+    assert "felt_state_read_failures" not in frame_ok["hop"]["raw"]

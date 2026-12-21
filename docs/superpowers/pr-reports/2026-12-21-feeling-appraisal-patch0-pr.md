@@ -161,7 +161,7 @@ No Docker services modified in Patch 0 (pure offline Python library, schemas, te
 - **Q4 (relief):** `unread` with `no_rows` or `gate_not_satisfied`, instead of `no_recent_event`.
 - **Q5 (the word relief):** news kind renamed `valence_up`.
 - **Q6 (grounding):** at_rest counted apart; each cited row is re-read and compared with its item.
-- **Q7, Q8 (authored numbers):** gains and bands are marked provisional; the replay prints the correlation without the gains and the region shares as each band moves.
+- **Q7, Q8 (authored numbers, issue #5625):** gains and bands are marked provisional; the replay prints the correlation without the gains and the region shares as each band moves.
 - **Q9 (stagnation floor):** reached on 21.4% of `horizon` ticks, so the guard stays.
 - **Q10 (region words):** `region` removed from the frame and readout, and `neutral` added to the ban.
 

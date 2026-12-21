@@ -51,7 +51,7 @@ Verified against code and live Postgres (`orion_readonly`) on `2026-12-21 00:10 
 
 ### Authored constants (provisional)
 
-These were set by hand before any replay. None is a fitted or claimed fact about Orion's body, and Patch 1 must not present them as one. `replay_feeling.py --sensitivity` prints how the output moves with them.
+These were set by hand before any replay. None is a fitted or claimed fact about Orion's body, and Patch 1 must not present them as one. Issue #5625 settles or drops them before Patch 2. `replay_feeling.py --sensitivity` prints how the output moves with them.
 
 - **Region bands:** neutral `|v| < 0.12`, high activation `0.45`, mixed mass `0.20`.
 - **Mobilization of signed evidence:** `0.35` for good news, `0.55` for bad. The direction follows the mobilization-minimization hypothesis (Taylor 1991). The two sizes have no source. Part of `corr(|v|, activation)` is therefore put in by hand, so the replay prints the same correlation with both at 0. One authored pair remains even then: a `strained` reading emits a mobilizing item (0.72 or 0.85) and a negative one (0.25 or 0.35) together.

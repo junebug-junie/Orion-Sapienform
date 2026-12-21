@@ -260,6 +260,13 @@ class Settings(BaseSettings):
     # Link writers, the working context and its snapshots, every 15 minutes (app/experience_graph.py). false: no new
     # links or snapshots, GET /working-context is 404; stored rows stay.
     experience_graph_enabled: bool = Field(True, alias="EXPERIENCE_GRAPH_ENABLED")
+    # Layer A2 serialized FalkorDB projection into orion_experience (app/experience_graph_falkor.py, issue #5568).
+    # Ships false until lasting-node writers produce pair_count >= 5 and live FalkorDB sync is enabled.
+    experience_graph_falkor_enabled: bool = Field(False, alias="EXPERIENCE_GRAPH_FALKOR_ENABLED")
+    # Layer A4 periodic act_links writer, daily >= 90-day pruner, and blind-gate drop count logger
+    # (app/act_links_sync.py, issue #5567). false: loop does not start; stored rows stay.
+    act_links_sync_enabled: bool = Field(True, alias="ACT_LINKS_SYNC_ENABLED")
+    act_links_retention_days: int = Field(90, ge=90, alias="ACT_LINKS_RETENTION_DAYS")
     # Prime's presence: store each change orion-mind saves in Redis, tell Prime when the chronicle stored a surprise, and store
     # how long each surprise waited (app/prime_presence.py, issue #5156). false: none of the three.
     prime_presence_enabled: bool = Field(True, alias="PRIME_PRESENCE_ENABLED")

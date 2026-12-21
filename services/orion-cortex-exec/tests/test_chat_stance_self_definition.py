@@ -103,19 +103,52 @@ def test_degraded_path_does_not_let_the_marker_evict_an_authored_line() -> None:
     assert out["orion_identity_summary"][1:] == _AUTHORED[:10]
 
 
-def test_long_definitions_are_clipped_for_the_prompt() -> None:
-    beliefs = _beliefs(_snap("self_definition", {**_DEFINITION, "content": "x" * 5000}))
-    out = _project_identity_from_beliefs(beliefs, {})
-    assert len(out["orion_identity_summary"][0]) < 1400
-    assert out["orion_identity_summary"][0].endswith("…")
-
-
-def test_a_long_definition_is_cut_at_a_sentence_not_mid_word() -> None:
-    sentence = "I am made of services and records, and I am unsure of much of it. "
-    content = (sentence * 25).strip()
+def test_long_definitions_are_never_cut_by_the_reader() -> None:
+    """Spec Part 5 (Patch 3): the reader never cuts; Orion is held to length on write."""
+    content = ("I am made of services and records, and I am unsure of much of it. " * 25).strip()
     beliefs = _beliefs(_snap("self_definition", {**_DEFINITION, "content": content}))
     line = _project_identity_from_beliefs(beliefs, {})["orion_identity_summary"][0]
-    assert line.endswith("it. …")
+    assert line.endswith(content)
+    assert not line.endswith("…")
+
+
+def test_read_failed_and_cached_failure_and_old_markers_reach_identity_summary() -> None:
+    from orion.self_state.reader import DEFINITION_UNREADABLE_TEXT
+
+    ctx_failed = {
+        "orion_self_definition": {
+            "status": "read_failed",
+            "status_note": DEFINITION_UNREADABLE_TEXT,
+            "content": "",
+        }
+    }
+    out_failed = _project_identity_from_beliefs(None, ctx_failed)
+    assert out_failed["orion_identity_summary"][0] == f"{SELF_DEFINITION_MARKER}: {DEFINITION_UNREADABLE_TEXT}"
+
+    ctx_cached = {
+        "orion_self_definition": {
+            **_DEFINITION,
+            "status": "cached_after_read_failure",
+            "last_read_at": "2026-12-20 14:30 UTC",
+            "status_note": "last read at 2026-12-20 14:30 UTC; my record cannot be read right now",
+        }
+    }
+    out_cached = _project_identity_from_beliefs(None, ctx_cached)
+    assert "last read at 2026-12-20 14:30 UTC; my record cannot be read right now" in out_cached["orion_identity_summary"][0]
+    assert _DEFINITION["content"] in out_cached["orion_identity_summary"][0]
+
+    ctx_old = {
+        "orion_self_definition": {
+            **_DEFINITION,
+            "status": "old",
+            "is_old": True,
+            "age_days": 45.0,
+            "status_note": "old (45 days old, written 2026-09-08)",
+        }
+    }
+    out_old = _project_identity_from_beliefs(None, ctx_old)
+    assert "old (45 days old, written 2026-09-08)" in out_old["orion_identity_summary"][0]
+    assert _DEFINITION["content"] in out_old["orion_identity_summary"][0]
 
 
 def test_a_definition_inside_the_budget_is_shown_whole() -> None:
@@ -151,20 +184,25 @@ def test_identity_injection_prepends_the_definition_on_the_quick_path(monkeypatc
         "juniper_relationship_summary": ["j"],
         "response_policy_summary": ["p"],
         "orion_self_definition": _DEFINITION,
+        "orion_self_showing_chat": {"content": "I stay brief.", "version": 1},
+        "orion_self_body": {"version": 2, "created_at": "2026-12-19T00:00:00+00:00"},
     }
     executor._inject_identity_context(ctx)
     assert ctx["orion_identity_summary"][0].startswith(SELF_DEFINITION_MARKER)
     assert ctx["orion_identity_summary"][1:] == _AUTHORED[:10]
-    assert calls == [("orion_lived_answers",)], "self-definition already on ctx; lived lane only"
+    assert calls == [("orion_lived_answers",)], "self keys already on ctx; lived lane only"
     executor._inject_identity_context(ctx)
     assert sum(1 for l in ctx["orion_identity_summary"] if l.startswith(SELF_DEFINITION_MARKER)) == 1
     calls.clear()
     ctx["orion_lived_answers"] = []
     executor._inject_identity_context(ctx)
-    assert calls == [], "both keys on ctx: no felt-state pull at all"
+    assert calls == [], "all identity keys on ctx: no felt-state pull at all"
     bare = {"orion_identity_summary": list(_AUTHORED[:3]), "juniper_relationship_summary": ["j"], "response_policy_summary": ["p"]}
     executor._inject_identity_context(bare)
-    assert calls == [("orion_self_definition",), ("orion_lived_answers",)], "only the two identity lanes"
+    assert calls == [
+        ("orion_self_definition", "orion_self_showing_chat", "orion_self_body"),
+        ("orion_lived_answers",),
+    ], "only the shared self-state and lived-answer lanes"
     assert bare["orion_identity_summary"] == _AUTHORED[:3]
 
 

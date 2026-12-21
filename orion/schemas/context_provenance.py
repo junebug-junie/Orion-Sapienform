@@ -65,7 +65,19 @@ CONTEXT_PROVENANCE_REGISTRY: dict[str, ContextKeyProvenance] = {
             "orion_self_definition",
             "live_runtime_projection",
             "Latest self:definition row from self_concept_history (Orion's own words, written "
-            "during a self-inquiry curiosity run); hydrated by the felt-state reader.",
+            "during a self-inquiry curiosity run); hydrated by the shared self reader.",
+        ),
+        _entry(
+            "orion_self_showing_chat",
+            "live_runtime_projection",
+            "Latest self:showing:chat row from self_concept_history (Orion's own note on how they "
+            "show up in chat); hydrated by the shared self reader.",
+        ),
+        _entry(
+            "orion_self_body",
+            "live_runtime_projection",
+            "Metadata pointer for the latest self:body row in self_concept_history (date, version, "
+            "where to read the rest; one-line pointer only); hydrated by the shared self reader.",
         ),
         _entry(
             "orion_lived_gists",

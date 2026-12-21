@@ -10,8 +10,9 @@ from __future__ import annotations
 import asyncio
 import sys
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, TypedDict
 from uuid import uuid4
 
@@ -40,8 +41,14 @@ class _StepState(TypedDict, total=False):
     workflow: str
     status: str
     attempt: int
+    turn_fence: int
+    retry_node: str | None
+    retry_at: str | None
     lease: dict | None
     hold: dict | None
+    brief: dict | None
+    last_error: str | None
+    failed_turn_ids: list[str]
     step1_done: bool
     step2_done: bool
 
@@ -59,10 +66,14 @@ class _FakeStore:
             "request": req,
             "terminal": None,
             "control": None,
+            "updated_at": T0,
         }
 
     async def get_run(self, run_id: str) -> dict[str, Any] | None:
         return self.runs.get(run_id)
+
+    async def set_control(self, run_id: str, control: str | None) -> None:
+        self.runs[run_id]["control"] = control
 
     async def touch(self, run_id: str) -> None:
         return None
@@ -87,6 +98,14 @@ class _FakeStore:
         self.order.append(eid)
         return payload
 
+    async def resume_failures_since_progress(self, run_id: str) -> tuple[int, datetime | None, datetime]:
+        fails = [
+            self.events[eid]
+            for eid in self.order
+            if self.events[eid]["run_id"] == run_id and self.events[eid]["event"] == "run.checkpoint_resume_failed"
+        ]
+        return len(fails), (T0 if fails else None), T0
+
     async def finish_projection(
         self, run_id: str, status: str, detail: dict[str, Any], *, cancelled_detail: dict[str, Any] | None = None
     ) -> str:
@@ -100,15 +119,24 @@ class _FakeStore:
     async def ack_outbox(self, entry_id: str) -> None:
         self.acked.add(entry_id)
 
+    async def history(self, run_id: str) -> list[dict[str, Any]]:
+        return [self.events[eid] for eid in self.order if self.events[eid]["run_id"] == run_id]
+
+    async def first_event_at(self, run_id: str, event: str) -> datetime | None:
+        return None
+
 
 class _FakeRunner:
-    def __init__(self) -> None:
+    def __init__(self, *, fail_predicate=None) -> None:
         self.published: list[tuple[str, str, Any]] = []
+        self.fail_predicate = fail_predicate
 
     def _corr_for_admission(self, corr: str) -> str:
         return corr
 
     async def _publish(self, channel: str, kind: str, model: Any, corr: Any) -> bool:
+        if self.fail_predicate and self.fail_predicate(channel, kind, model):
+            return False
         self.published.append((channel, kind, model))
         return True
 
@@ -119,29 +147,54 @@ class _FakeSettings:
     resume_min_failure_span_sec = 60.0
 
 
-def _make_runtime(store: _FakeStore, graph: Any) -> tuple[AdmissionRuntime, _FakeRunner]:
+def _valid_hold_ref(run_id: str, lease_id: str = "dead-lease-1") -> dict[str, Any]:
+    return {
+        "lease_id": lease_id,
+        "generation": 1,
+        "role": "agent",
+        "holder": f"durable-runs:{run_id}",
+    }
+
+
+def _make_runtime(
+    store: _FakeStore,
+    graphs: Any,
+    *,
+    hold_ready_fn=None,
+    fail_predicate=None,
+) -> tuple[AdmissionRuntime, _FakeRunner]:
     rt = object.__new__(AdmissionRuntime)
-    runner = _FakeRunner()
+    runner = _FakeRunner(fail_predicate=fail_predicate)
     rt.store = store
     rt.runner = runner
     rt.settings = _FakeSettings()
-    rt.graphs = {"curiosity.investigate": graph}
+    rt.graphs = graphs if isinstance(graphs, dict) else {"curiosity.investigate": graphs}
+    rt.active = {}
+    rt._wake = asyncio.Event()
     rt._step_recovery_tried = {}
+    rt._local_retry_ckpts = {}
+    rt._local_paused_runs = set()
+    rt._hints = set()
+    rt._checked = {}
     rt._body_yielded = {}
     rt._body_yield_checked = set()
     rt._bus_cancel_calls = []
+    rt._release_calls = []
 
     @asynccontextmanager
     async def _claim(_run_id: str):
         yield True
 
-    async def _release(_state: dict, _reason: str) -> dict:
+    async def _release(state: dict, reason: str) -> dict:
+        rt._release_calls.append((state.get("run_id"), reason))
         return {"lease": None, "hold": None}
 
     async def _open_yield(_state: dict) -> bool:
         return False
 
-    async def _hold_ready(_run_id: str, _state: dict) -> bool:
+    async def _hold_ready(run_id: str, state: dict) -> bool:
+        if hold_ready_fn is not None:
+            return await hold_ready_fn(run_id, state)
         return True
 
     async def _cancel_harness(state: dict, reason: str) -> None:
@@ -156,20 +209,22 @@ def _make_runtime(store: _FakeStore, graph: Any) -> tuple[AdmissionRuntime, _Fak
     rt._driver_deadline = lambda _wf, _st: None
     rt._checkpoint_brief = lambda _wf, brief: brief
     rt._carry_past_deadline = lambda _wf, _st: False
-    rt._graph_for = lambda wf: rt.graphs[wf]
+    rt._graph_for = lambda wf: rt.graphs[wf or "curiosity.investigate"]
     rt.config = lambda run_id: {"configurable": {"thread_id": run_id}}
 
     async def _terminal(run_id: str, status: str, state: dict, *, workflow: str = "curiosity.investigate") -> None:
+        rt._local_retry_ckpts.pop(run_id, None)
+        rt._local_paused_runs.discard(run_id)
         await store.finish_projection(run_id, status, {"workflow": workflow, "step2_done": bool(state.get("step2_done"))})
 
     rt._terminal = _terminal
     return rt, runner
 
 
-def _req(run_id: str) -> dict[str, Any]:
+def _req(run_id: str, workflow: str = "curiosity.investigate") -> dict[str, Any]:
     return {
         "run_id": run_id,
-        "workflow": "curiosity.investigate",
+        "workflow": workflow,
         "correlation_id": str(uuid4()),
         "brief": {"session_id": f"sess-{run_id}"},
         "admission": {"resource": "llm.route.agent", "priority": "background"},
@@ -183,20 +238,20 @@ def _two_step_graph(
     *,
     entered_step2: asyncio.Event | None = None,
     hold_step2: asyncio.Event | None = None,
-    set_lease_in_step1: bool = False,
+    fail_step2_once: list[bool] | None = None,
 ):
     async def step1(state: _StepState) -> dict[str, Any]:
         calls["step1"] += 1
-        out: dict[str, Any] = {"step1_done": True, "status": "running"}
-        if set_lease_in_step1:
-            out["lease"] = {"lease_id": "dead-lease", "generation": 1}
-        return out
+        return {"step1_done": True, "status": "running"}
 
     async def step2(state: _StepState) -> dict[str, Any]:
         if entered_step2 is not None and not entered_step2.is_set():
             entered_step2.set()
             if hold_step2 is not None:
                 await hold_step2.wait()
+        if fail_step2_once and fail_step2_once[0]:
+            fail_step2_once[0] = False
+            raise RuntimeError("transient_postgres_error")
         calls["step2"] += 1
         return {"step2_done": True, "status": "completed"}
 
@@ -206,6 +261,60 @@ def _two_step_graph(
     g.add_edge(START, "step1")
     g.add_edge("step1", "step2")
     g.add_edge("step2", END)
+    return g.compile(checkpointer=saver)
+
+
+def _work_node_graph(
+    saver: InMemorySaver,
+    *,
+    work_node: str,
+    include_retry_wait: bool,
+    calls: dict[str, int],
+    entered_work: asyncio.Event | None = None,
+    hold_work: asyncio.Event | None = None,
+    interrupt_on_wait: list[bool] | None = None,
+    fail_request_once: list[bool] | None = None,
+):
+    """Realistic admitted workflow graph with resource_request -> resource_wait -> <work_node> -> finish,
+    exercising AdmissionRuntime._recover's real WORK_NODES branch (as_node='retry_wait' for
+    DEFAULT_WORKFLOW, as_node='resource_request' for non-default workflows)."""
+
+    async def retry_wait(state: _StepState) -> dict[str, Any]:
+        return {"status": "retrying"}
+
+    async def resource_request(state: _StepState) -> dict[str, Any]:
+        if fail_request_once and fail_request_once[0]:
+            fail_request_once[0] = False
+            raise RuntimeError("transient_pool_error")
+        calls["resource_request"] = calls.get("resource_request", 0) + 1
+        return {"hold": {"lease_id": "dead-lease-1", "request_id": "req-1"}, "status": "waiting_resource"}
+
+    async def resource_wait(state: _StepState) -> dict[str, Any]:
+        if interrupt_on_wait and interrupt_on_wait[0]:
+            interrupt_on_wait[0] = False
+            interrupt({"waiting": "pool"})
+        calls["resource_wait"] = calls.get("resource_wait", 0) + 1
+        return {"lease": _valid_hold_ref(state["run_id"]), "status": "running"}
+
+    async def work(state: _StepState) -> dict[str, Any]:
+        if entered_work is not None and not entered_work.is_set():
+            entered_work.set()
+            if hold_work is not None:
+                await hold_work.wait()
+        calls[work_node] = calls.get(work_node, 0) + 1
+        return {"lease": None, "step2_done": True, "status": "completed"}
+
+    g = StateGraph(_StepState)
+    if include_retry_wait:
+        g.add_node("retry_wait", retry_wait)
+        g.add_edge("retry_wait", "resource_request")
+    g.add_node("resource_request", resource_request)
+    g.add_node("resource_wait", resource_wait)
+    g.add_node(work_node, work)
+    g.add_edge(START, "resource_request")
+    g.add_edge("resource_request", "resource_wait")
+    g.add_edge("resource_wait", work_node)
+    g.add_edge(work_node, END)
     return g.compile(checkpointer=saver)
 
 
@@ -262,9 +371,9 @@ def test_kill_between_two_steps_resumes_finishes_once_and_publishes_resumed_from
     asyncio.run(scenario())
 
 
-def test_fresh_run_and_routine_interrupt_wake_do_not_emit_spurious_resumed_from_node():
-    """A brand-new run and a routine resource_wait interrupt wake must NOT write fake
-    resumed_from_node rows into substrate_durable_run_state."""
+def test_fresh_run_and_routine_interrupt_wakes_do_not_emit_spurious_resumed_from_node():
+    """A brand-new run and routine resource_wait / retry_wait / image_wait interrupt wakes must NOT
+    write fake resumed_from_node rows into substrate_durable_run_state."""
 
     async def scenario():
         saver = InMemorySaver()
@@ -282,63 +391,311 @@ def test_fresh_run_and_routine_interrupt_wake_do_not_emit_spurious_resumed_from_
         assert [e.status for e in state_events] == ["completed"]
         assert all(e.resumed_from_node is None for e in state_events)
 
-        # 2. Routine interrupt wake (resource_wait) -> no resumed_from_node DurableRunStateV1.
-        async def wait_node(state: _StepState) -> dict[str, Any]:
-            interrupt({"waiting": True})
-            return {"status": "completed", "step2_done": True}
+        # 2. Routine interrupt wakes for resource_wait, retry_wait, and image_wait.
+        for wait_node_name in ("resource_wait", "retry_wait", "image_wait"):
+            async def prep(state: _StepState) -> dict[str, Any]:
+                return {"retry_at": (T0 - timedelta(seconds=1)).isoformat(), "status": "waiting"}
 
-        g_wait = StateGraph(_StepState)
-        g_wait.add_node("resource_wait", wait_node)
-        g_wait.add_edge(START, "resource_wait")
-        g_wait.add_edge("resource_wait", END)
-        rt_w, runner_w = _make_runtime(store, g_wait.compile(checkpointer=InMemorySaver()))
-        req_w = _req("run-routine-wait")
-        await store.submit(req_w)
-        await rt_w._drive(await store.get_run(req_w["run_id"]))  # hits interrupt
-        await rt_w._drive(await store.get_run(req_w["run_id"]))  # routine wake -> completes
-        await rt_w._publish_outbox()
-        wait_states = [m for _, kind, m in runner_w.published if kind == DURABLE_RUN_STATE_KIND]
-        assert [e.status for e in wait_states] == ["completed"]
-        assert all(e.resumed_from_node is None for e in wait_states)
-        # Routine ResourceEventV1 still emitted without resumed_from_node.
-        res_events = [m for _, kind, m in runner_w.published if kind == RESOURCE_EVENT_KIND and m.event == "run.resumed"]
-        assert len(res_events) == 1 and "resumed_from_node" not in res_events[0].detail
+            async def wait_node(state: _StepState) -> dict[str, Any]:
+                interrupt({"waiting": True})
+                return {"status": "completed", "step2_done": True}
+
+            g_wait = StateGraph(_StepState)
+            g_wait.add_node("prep", prep)
+            g_wait.add_node(wait_node_name, wait_node)
+            g_wait.add_edge(START, "prep")
+            g_wait.add_edge("prep", wait_node_name)
+            g_wait.add_edge(wait_node_name, END)
+            rt_w, runner_w = _make_runtime(store, g_wait.compile(checkpointer=InMemorySaver()))
+            req_w = _req(f"run-routine-{wait_node_name}")
+            await store.submit(req_w)
+            await rt_w._drive(await store.get_run(req_w["run_id"]))  # hits interrupt
+            await rt_w._drive(await store.get_run(req_w["run_id"]))  # routine wake -> completes
+            await rt_w._publish_outbox()
+            wait_states = [m for _, kind, m in runner_w.published if kind == DURABLE_RUN_STATE_KIND]
+            assert [e.status for e in wait_states] == ["completed"], wait_node_name
+            assert all(e.resumed_from_node is None for e in wait_states), wait_node_name
+            if wait_node_name != "image_wait":
+                res_events = [
+                    m for _, kind, m in runner_w.published
+                    if kind == RESOURCE_EVENT_KIND and m.event == "run.resumed"
+                ]
+                assert len(res_events) == 1 and "resumed_from_node" not in res_events[0].detail
 
     asyncio.run(scenario())
 
 
-def test_mid_work_node_recovery_publishes_resumed_from_node_for_recovered_node():
-    """Killing a worker while holding a lease triggers _recover and publishes resumed_from_node
-    naming the recovered work node."""
+@pytest.mark.parametrize(
+    ("workflow", "work_node", "include_retry_wait"),
+    [
+        ("curiosity.investigate", "harness_turn", True),   # DEFAULT_WORKFLOW -> as_node="retry_wait"
+        ("reading.turn", "reading_turn", False),           # non-default -> as_node="resource_request"
+    ],
+)
+def test_mid_work_node_recovery_exercises_real_work_nodes_and_hold_ref(
+    workflow: str, work_node: str, include_retry_wait: bool
+):
+    """Review M3: killing a worker mid-work-node while holding a valid hold ref triggers _recover's
+    WORK_NODES branch (_cancel_harness + turn_fence + aupdate_state as_node='retry_wait'|'resource_request'),
+    re-enters resource_wait interrupt, wakes cleanly, and publishes exactly ONE resumed_from_node row."""
 
     async def scenario():
         saver = InMemorySaver()
         store = _FakeStore()
-        calls = {"step1": 0, "step2": 0}
+        calls: dict[str, int] = {}
         entered, hold = asyncio.Event(), asyncio.Event()
-        graph1 = _two_step_graph(saver, calls, entered_step2=entered, hold_step2=hold, set_lease_in_step1=True)
-        rt1, _ = _make_runtime(store, graph1)
-
-        req = _req("run-mid-lease-crash")
+        graph1 = _work_node_graph(
+            saver,
+            work_node=work_node,
+            include_retry_wait=include_retry_wait,
+            calls=calls,
+            entered_work=entered,
+            hold_work=hold,
+        )
+        rt1, _ = _make_runtime(store, {workflow: graph1})
+        req = _req(f"run-work-recover-{work_node}", workflow=workflow)
         await store.submit(req)
-        # Process 1 finishes step1 (acquiring a lease) and is killed entering step2.
+
+        # Process 1 acquires lease in resource_wait and is killed mid-work-node.
         task = asyncio.create_task(rt1._drive(await store.get_run(req["run_id"])))
         await asyncio.wait_for(entered.wait(), timeout=2.0)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+        assert calls.get(work_node, 0) == 0
 
-        # Process 2 boots, sees the dead lease on step2 -> runs _recover -> finishes -> publishes resumed_from_node.
-        graph2 = _two_step_graph(saver, calls)
-        rt2, runner2 = _make_runtime(store, graph2)
+        # Process 2 boots: _recover fences the dead hold, rewinds to resource_request/resource_wait,
+        # emits ONE resumed_from_node row for the recovered work node, and pauses at resource_wait interrupt.
+        interrupt_once = [True]
+        graph2 = _work_node_graph(
+            saver,
+            work_node=work_node,
+            include_retry_wait=include_retry_wait,
+            calls=calls,
+            interrupt_on_wait=interrupt_once,
+        )
+        rt2, runner2 = _make_runtime(store, {workflow: graph2})
+        await rt2._drive(await store.get_run(req["run_id"]))
+        assert rt2._bus_cancel_calls == [(req["run_id"], "worker_recovery")]
+        snap_mid = await graph2.aget_state(rt2.config(req["run_id"]))
+        assert snap_mid.values.get("turn_fence") == 1
+        assert snap_mid.next == ("resource_wait",)
+        assert any(t.interrupts for t in snap_mid.tasks)
+
+        # Tick 2 wakes resource_wait (routine grant) and completes the work node without emitting a 2nd resumed row.
         await rt2._drive(await store.get_run(req["run_id"]))
         await rt2._publish_outbox()
 
+        assert calls[work_node] == 1
         state_events = [m for _, kind, m in runner2.published if kind == DURABLE_RUN_STATE_KIND]
-        resumed = [e for e in state_events if e.status == "resumed"]
-        assert len(resumed) == 1
-        assert resumed[0].resumed_from_node == "step2"
-        assert resumed[0].detail["reason"] == "worker_recovery"
         assert [e.status for e in state_events] == ["resumed", "completed"]
+        assert state_events[0].resumed_from_node == work_node
+        assert state_events[0].node == work_node
+        assert state_events[0].detail["reason"] == "worker_recovery"
+        assert state_events[0].workflow == workflow
+
+    asyncio.run(scenario())
+
+
+def test_step_uncommitted_recovery_publishes_resumed_from_node():
+    """Review M3: an uncommitted checkpoint (snap.next == (), non-terminal status, pending task)
+    publishes DurableRunStateV1(status='resumed', resumed_from_node=<task.name>, reason='step_uncommitted')."""
+
+    async def scenario():
+        store = _FakeStore()
+        req = _req("run-uncommitted-step")
+        await store.submit(req)
+
+        class _UncommittedGraph:
+            def __init__(self) -> None:
+                self.step = 0
+
+            async def aget_state(self, cfg):
+                if self.step == 0:
+                    return SimpleNamespace(
+                        values={
+                            "run_id": req["run_id"],
+                            "correlation_id": req["correlation_id"],
+                            "status": "retrying",
+                            "attempt": 1,
+                        },
+                        next=(),
+                        tasks=(SimpleNamespace(name="harness_turn", interrupts=()),),
+                        config={"configurable": {"checkpoint_id": "ckpt-uncommitted-1"}},
+                    )
+                return SimpleNamespace(
+                    values={
+                        "run_id": req["run_id"],
+                        "correlation_id": req["correlation_id"],
+                        "status": "completed",
+                        "step2_done": True,
+                    },
+                    next=(),
+                    tasks=(),
+                    config={"configurable": {"checkpoint_id": "ckpt-done-2"}},
+                )
+
+            async def astream(self, _resume, _cfg, **_kw):
+                self.step = 1
+                yield {"harness_turn": {"status": "completed"}}
+
+        rt, runner = _make_runtime(store, _UncommittedGraph())
+        await rt._drive(await store.get_run(req["run_id"]))
+        await rt._publish_outbox()
+
+        state_events = [m for _, kind, m in runner.published if kind == DURABLE_RUN_STATE_KIND]
+        assert [e.status for e in state_events] == ["resumed", "completed"]
+        assert state_events[0].resumed_from_node == "harness_turn"
+        assert state_events[0].detail["reason"] == "step_uncommitted"
+
+    asyncio.run(scenario())
+
+
+def test_same_process_resume_failed_and_operator_pause_resume_do_not_emit_fake_restart():
+    """Review M1:
+    1. Same-process transient exception retry (_resume_failed) does NOT emit status='resumed'.
+    2. _recover followed by _resume_failed at the same post-recovery checkpoint emits at most ONE
+       resumed row (keyed by run_id:resumed:ckpt_id).
+    3. Same-process operator control('pause') -> control('resume') does NOT emit status='resumed'.
+    """
+
+    async def scenario():
+        # --- Case 1: same-process _resume_failed transient retry ---
+        saver1 = InMemorySaver()
+        store1 = _FakeStore()
+        calls1 = {"step1": 0, "step2": 0}
+        graph1 = _two_step_graph(saver1, calls1, fail_step2_once=[True])
+        rt1, runner1 = _make_runtime(store1, graph1)
+        req1 = _req("run-local-retry")
+        await store1.submit(req1)
+
+        await rt1._drive(await store1.get_run(req1["run_id"]))  # step1 ok, step2 raises -> _resume_failed
+        assert calls1 == {"step1": 1, "step2": 0}
+        await rt1._drive(await store1.get_run(req1["run_id"]))  # same-process retry succeeds
+        await rt1._publish_outbox()
+        assert calls1 == {"step1": 1, "step2": 1}
+        states1 = [m for _, kind, m in runner1.published if kind == DURABLE_RUN_STATE_KIND]
+        assert [e.status for e in states1] == ["completed"]
+
+        # --- Case 2: _recover + _resume_failed at C_rec -> still exactly ONE resumed row ---
+        saver2 = InMemorySaver()
+        store2 = _FakeStore()
+        calls2: dict[str, int] = {}
+        entered2, hold2 = asyncio.Event(), asyncio.Event()
+        g2a = _work_node_graph(
+            saver2, work_node="harness_turn", include_retry_wait=True,
+            calls=calls2, entered_work=entered2, hold_work=hold2,
+        )
+        rt2a, _ = _make_runtime(store2, {"curiosity.investigate": g2a})
+        req2 = _req("run-recover-then-retry")
+        await store2.submit(req2)
+        t2 = asyncio.create_task(rt2a._drive(await store2.get_run(req2["run_id"])))
+        await asyncio.wait_for(entered2.wait(), timeout=2.0)
+        t2.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t2
+
+        # Process 2 recovers harness_turn -> writes C_rec -> resource_request fails once -> _resume_failed
+        g2b = _work_node_graph(
+            saver2, work_node="harness_turn", include_retry_wait=True,
+            calls=calls2, fail_request_once=[True],
+        )
+        rt2b, runner2b = _make_runtime(store2, {"curiosity.investigate": g2b})
+        await rt2b._drive(await store2.get_run(req2["run_id"]))  # recovers, then fails in resource_request
+        await rt2b._drive(await store2.get_run(req2["run_id"]))  # same-process retry -> completes
+        await rt2b._publish_outbox()
+        states2 = [m for _, kind, m in runner2b.published if kind == DURABLE_RUN_STATE_KIND]
+        assert [e.status for e in states2] == ["resumed", "completed"]
+        assert states2[0].resumed_from_node == "harness_turn"
+
+        # --- Case 3: operator control('pause') -> control('resume') ---
+        saver3 = InMemorySaver()
+        store3 = _FakeStore()
+        calls3 = {"step1": 0, "step2": 0}
+        entered3, hold3 = asyncio.Event(), asyncio.Event()
+        g3 = _two_step_graph(saver3, calls3, entered_step2=entered3, hold_step2=hold3)
+        rt3, runner3 = _make_runtime(store3, g3)
+        req3 = _req("run-operator-pause")
+        await store3.submit(req3)
+
+        async def _fake_status(_rid: str) -> dict[str, Any]:
+            return {"run_id": _rid}
+
+        rt3.status = _fake_status
+        t3 = asyncio.create_task(rt3._drive(await store3.get_run(req3["run_id"])))
+        rt3.active[req3["run_id"]] = t3
+        await asyncio.wait_for(entered3.wait(), timeout=2.0)
+        await rt3.control(req3["run_id"], "pause")
+        rt3.active.pop(req3["run_id"], None)
+        # While paused, _drive returns early without consuming _local_paused_runs.
+        await rt3._drive(await store3.get_run(req3["run_id"]))
+        # Operator resumes; unblock step2 and finish.
+        hold3.set()
+        await rt3.control(req3["run_id"], "resume")
+        await rt3._drive(await store3.get_run(req3["run_id"]))
+        await rt3._publish_outbox()
+        assert calls3 == {"step1": 1, "step2": 1}
+        states3 = [m for _, kind, m in runner3.published if kind == DURABLE_RUN_STATE_KIND]
+        assert [e.status for e in states3] == ["completed"]
+
+    asyncio.run(scenario())
+
+
+def test_publish_outbox_preserves_per_run_order_on_partial_failure():
+    """Review M2: if run.resumed fails to publish (on either state_channel or RESOURCE_EVENT_CHANNEL),
+    run.completed for the same run_id must NOT overtake it; other runs still drain normally."""
+
+    async def scenario():
+        store = _FakeStore()
+        req_a = _req("run-order-a")
+        req_b = _req("run-order-b")
+        await store.submit(req_a)
+        await store.submit(req_b)
+
+        await store.record_event(
+            req_a["run_id"],
+            "run.resumed",
+            {"node": "step2", "resumed_from_node": "step2", "reason": "checkpoint_restart"},
+            event_id=f"{req_a['run_id']}:resumed:ckpt-1",
+        )
+        await store.finish_projection(req_a["run_id"], "completed", {"workflow": "curiosity.investigate"})
+        await store.finish_projection(req_b["run_id"], "completed", {"workflow": "curiosity.investigate"})
+
+        # Pass 1: fail state_channel publish for run_a's resumed event.
+        mode = {"step": "fail_state"}
+
+        def fail_pred(channel: str, kind: str, model: Any) -> bool:
+            if model.run_id != req_a["run_id"]:
+                return False
+            if mode["step"] == "fail_state" and kind == DURABLE_RUN_STATE_KIND and model.status == "resumed":
+                return True
+            if mode["step"] == "fail_resource" and kind == RESOURCE_EVENT_KIND and model.event == "run.resumed":
+                return True
+            return False
+
+        rt, runner = _make_runtime(store, {}, fail_predicate=fail_pred)
+        await rt._publish_outbox()
+
+        # run_b completed drained, run_a emitted NOTHING (completed did not overtake resumed).
+        a_states = [m for _, k, m in runner.published if k == DURABLE_RUN_STATE_KIND and m.run_id == req_a["run_id"]]
+        b_states = [m for _, k, m in runner.published if k == DURABLE_RUN_STATE_KIND and m.run_id == req_b["run_id"]]
+        assert a_states == []
+        assert [e.status for e in b_states] == ["completed"]
+
+        # Pass 2: state_channel succeeds for run_a's resumed, RESOURCE_EVENT_CHANNEL fails -> completed STILL waits.
+        mode["step"] = "fail_resource"
+        await rt._publish_outbox()
+        a_states = [m for _, k, m in runner.published if k == DURABLE_RUN_STATE_KIND and m.run_id == req_a["run_id"]]
+        assert [e.status for e in a_states] == ["resumed"]
+
+        # Pass 3: everything succeeds -> resumed re-publishes with identical entry_id (sql-writer PK dedupe),
+        # followed strictly by completed.
+        mode["step"] = "ok"
+        await rt._publish_outbox()
+        a_states = [m for _, k, m in runner.published if k == DURABLE_RUN_STATE_KIND and m.run_id == req_a["run_id"]]
+        assert [e.status for e in a_states] == ["resumed", "resumed", "completed"]
+        assert a_states[0].entry_id == a_states[1].entry_id == f"{req_a['run_id']}:resumed:ckpt-1:state"
+        assert a_states[-1].status == "completed"
+        assert await store.pending_outbox() == []
 
     asyncio.run(scenario())

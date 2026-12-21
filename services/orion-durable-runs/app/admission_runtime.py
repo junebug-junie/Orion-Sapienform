@@ -391,6 +391,11 @@ class AdmissionRuntime:
         self._wake = asyncio.Event()
         # Checkpoints whose uncommitted step this replica already resumed once (issue #4816).
         self._step_recovery_tried: dict[str, set[str]] = {}
+        # Same-process non-crash exits (transient _resume_failed retries and operator pause/resume)
+        # do not emit DurableRunStateV1(status="resumed", resumed_from_node=...) on the next tick
+        # (issue #5335). In-memory only so a real worker restart clears both naturally.
+        self._local_retry_ckpts: dict[str, str] = {}
+        self._local_paused_runs: set[str] = set()
         self._hints: set[str] = set()           # runs a pool event said something changed for
         self._checked: dict[str, float] = {}    # run -> monotonic time of its last waiting-hold read
         # Door-A: run -> {"lease": ref, "since": datetime, "beat": monotonic of last heartbeat}
@@ -407,6 +412,12 @@ class AdmissionRuntime:
         self._abandons: dict[str, dict[str, Any]] = {}
         self._abandons_loaded_at: float | None = None
         self._abandoning: dict[str, asyncio.Task] = {}
+
+    def _retry_ckpts(self) -> dict[str, str]:
+        return vars(self).setdefault("_local_retry_ckpts", {})
+
+    def _paused_runs(self) -> set[str]:
+        return vars(self).setdefault("_local_paused_runs", set())
 
     def _carry_grace_sec(self) -> float:
         return float(getattr(self.settings, "dream_carry_finish_grace_sec", DREAM_CARRY_DEFAULT_FINISH_GRACE_SEC))
@@ -1611,6 +1622,8 @@ class AdmissionRuntime:
             if row.get("control") == "paused":
                 await self.release(state, "paused")
                 return
+            was_local_pause = run_id in self._paused_runs()
+            self._paused_runs().discard(run_id)
             recovered_node: str | None = None
             if snap.next and state.get("lease"):
                 recovered_node = snap.next[0]
@@ -1689,16 +1702,19 @@ class AdmissionRuntime:
                 # Record a durable resume trace (issue #5335) whenever an admitted run resumes from a
                 # saved checkpoint after a restart/crash (killed mid-step with a lease, killed between
                 # two non-interrupt steps, or uncommitted checkpoint recovery). Routine interrupt waits
-                # (resource_wait / retry_wait / image_wait) without recovery are excluded.
+                # (resource_wait / retry_wait / image_wait), same-process _resume_failed retries, and
+                # same-process operator pause/resume cycles are excluded.
+                ckpt_id = snap.config["configurable"].get("checkpoint_id", "")
+                was_local_retry = bool(ckpt_id and self._retry_ckpts().get(run_id) == ckpt_id)
                 resumed_from_node: str | None = None
-                if recovered_node is not None:
-                    resumed_from_node = recovered_node
-                elif uncommitted and snap.tasks:
-                    resumed_from_node = snap.tasks[0].name
-                elif had_checkpoint and snap.next and not has_interrupt:
-                    resumed_from_node = snap.next[0]
+                if not was_local_pause and not was_local_retry:
+                    if recovered_node is not None:
+                        resumed_from_node = recovered_node
+                    elif uncommitted and snap.tasks:
+                        resumed_from_node = snap.tasks[0].name
+                    elif had_checkpoint and snap.next and not has_interrupt:
+                        resumed_from_node = snap.next[0]
                 if resumed_from_node is not None:
-                    ckpt_id = snap.config["configurable"].get("checkpoint_id", "")
                     await self.store.record_event(
                         run_id,
                         "run.resumed",
@@ -1710,13 +1726,14 @@ class AdmissionRuntime:
                                 "step_uncommitted" if uncommitted else "checkpoint_restart"
                             ),
                         },
-                        event_id=f"{run_id}:resumed:{ckpt_id}:{resumed_from_node}",
+                        event_id=f"{run_id}:resumed:{ckpt_id}",
                     )
                     logger.info(
                         "durable_run_checkpoint_resumed run=%s workflow=%s resumed_from_node=%s ckpt=%s",
                         run_id, workflow, resumed_from_node, ckpt_id,
                     )
                 async for update in graph.astream(resume, cfg, stream_mode="updates", durability="sync"):
+                    self._retry_ckpts().pop(run_id, None)
                     snap = await graph.aget_state(cfg)
                     state = dict(snap.values)
                     for node, delta in update.items():
@@ -1734,7 +1751,9 @@ class AdmissionRuntime:
                         await self._terminal(run_id, state["status"], state, workflow=workflow)
             except asyncio.CancelledError:
                 raise
-            except RunControlPending:
+            except RunControlPending as exc:
+                if str(exc) == "paused":
+                    self._paused_runs().add(run_id)
                 return
             except WorkflowDeadline:
                 released = await self.release(state, "workflow_deadline")
@@ -1755,6 +1774,8 @@ class AdmissionRuntime:
         error = f"{type(exc).__name__}: {exc}"[:400]
         await self.event(state, "run.checkpoint_resume_failed",
                          {"node": list(snap.next), "checkpoint_id": checkpoint_id, "error": error})
+        if checkpoint_id:
+            self._retry_ckpts()[run_id] = checkpoint_id
         if not snap.next:
             # The graph already finished; only its projection failed. Never
             # rewrite a finished graph -- the next tick retries the projection.
@@ -1807,6 +1828,8 @@ class AdmissionRuntime:
         if actual is not None:
             self._hints.discard(run_id)
             self._checked.pop(run_id, None)
+            self._retry_ckpts().pop(run_id, None)
+            self._paused_runs().discard(run_id)
         if wf == READING_RESONANCE_WORKFLOW and actual in TERMINAL:
             await self.runner._reading_resonance_lifecycle(
                 ReadingResonanceRunBriefV1.model_validate(state["brief"]),
@@ -1990,8 +2013,14 @@ class AdmissionRuntime:
         await self._publish_outbox()
 
     async def _publish_outbox(self) -> None:
+        # Preserve per-run causal order on partial publish failures: if an earlier event for a run
+        # (e.g. run.resumed) fails to publish, do not overtake it with a later event (e.g. run.completed)
+        # for the same run_id in the same drain pass.
+        failed_runs: set[str] = set()
         for raw in await self.store.pending_outbox():
             event = ResourceEventV1.model_validate(raw)
+            if event.run_id in failed_runs:
+                continue
             terminal = event.event.removeprefix("run.")
             if terminal in TERMINAL_STATE_NODE and event.entry_id == f"{event.run_id}:terminal:{terminal}":
                 # Every admitted terminal (completed, failed, cancelled) is also a DurableRunStateV1:
@@ -2005,6 +2034,7 @@ class AdmissionRuntime:
                     detail=event.detail)
                 if not await self.runner._publish(self.settings.state_channel, DURABLE_RUN_STATE_KIND, state_event,
                         self.runner._corr_for_admission(event.correlation_id)):
+                    failed_runs.add(event.run_id)
                     continue
             elif event.event == "run.resumed" and event.detail.get("resumed_from_node"):
                 # Issue #5335: mirror checkpoint-restart / recovery resumes onto orion:durable:run:state
@@ -2031,10 +2061,13 @@ class AdmissionRuntime:
                     state_event,
                     self.runner._corr_for_admission(event.correlation_id),
                 ):
+                    failed_runs.add(event.run_id)
                     continue
             if await self.runner._publish(RESOURCE_EVENT_CHANNEL, RESOURCE_EVENT_KIND, event,
                     self.runner._corr_for_admission(event.correlation_id)):
                 await self.store.ack_outbox(event.entry_id)
+            else:
+                failed_runs.add(event.run_id)
 
     async def wakeup(self, event):
         # Another replica's lifecycle fact: a hint to look again, never a grant.
@@ -2060,6 +2093,11 @@ class AdmissionRuntime:
         if row.get("terminal") or row.get("control") == "cancelled":
             return await self.status(run_id)
         await self.store.set_control(run_id, {"pause": "paused", "cancel": "cancelled", "resume": None}[action])
+        if action == "pause":
+            self._paused_runs().add(run_id)
+        elif action == "cancel":
+            self._paused_runs().discard(run_id)
+            self._retry_ckpts().pop(run_id, None)
         if action in {"pause", "cancel"}:
             if run_id in self.active:
                 self.active[run_id].cancel()

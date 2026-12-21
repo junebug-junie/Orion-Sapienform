@@ -1032,3 +1032,30 @@ def test_analysis_scripts_validate_days_and_sort_unsorted_replay_inputs():
     assert res["status_counts"] == {"known": 2, "partial": 0, "mixed": 0, "unknown": 0}
     assert res["valence"]["min"] == 0.0
     assert res["activation"]["min"] == 0.0
+
+
+def test_feeling_news_config_and_checkpoint_serialization_round_trip():
+    from orion.feeling import FeelingNewsConfig, deserialize_news_state, serialize_news_state
+
+    strict = FeelingNewsConfig(
+        min_gap=timedelta(minutes=5),
+        max_events_per_day=2,
+        reserved_for_news=1,
+        salient_valence=0.80,
+        salient_activation=0.90,
+    )
+    f_med = _step_frame(T0, horizon_prev=0.10, horizon_now=0.65)
+    # Default thresholds fire onset; strict config suppresses it without mutating module globals.
+    _, tx_default = feeling_news(FeelingNewsState(), f_med, TZ)
+    st_strict, tx_strict = feeling_news(FeelingNewsState(), f_med, TZ, config=strict)
+    assert tx_default is not None and tx_default.kind == "onset"
+    assert tx_strict is None and st_strict.in_episode is False
+
+    # Checkpoint serialize -> JSON -> deserialize round-trips every field cleanly.
+    st1, tx1 = feeling_news(FeelingNewsState(), f_med, TZ)
+    assert tx1 is not None
+    raw = json.loads(json.dumps(serialize_news_state(st1)))
+    restored = deserialize_news_state(raw)
+    assert restored == st1
+    assert deserialize_news_state(None) is None
+    assert deserialize_news_state({"day": "not-a-date"}) is None

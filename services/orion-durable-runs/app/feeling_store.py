@@ -1,0 +1,519 @@
+"""Feeling Patch 1 shadow runtime reads and durable transition persistence.
+
+Design: docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md (Patch 1).
+
+Key invariants:
+- Live arousal is read EXCLUSIVELY through the canonical ``orion.regulation.arousal_read`` +
+  ``orion.regulation.arousal_view`` path (no duplicate age gate, no fallback to a DB
+  ``arousal_transition`` row when Redis is stale/missing/failed).
+- Evidence ref for live arousal is ``arousal_transition:<since_utc_iso>:<level>``, matching
+  ``regulation_store.transition_row``'s deterministic ``event_id`` in ``temporal_self_event``.
+- Every Postgres read runs read-only with a bounded statement timeout and fails independently:
+  one failing source marks only that family ``unread``, never fabricating calm.
+- Persisted ``feeling_transition`` rows land in ``temporal_self_event`` (readable by
+  ``orion_readonly`` through ``orion_scope.temporal_self_event`` from day one) with
+  ``arousal_age_sec`` and ``arousal_read_failures_today`` stamped in ``payload_json`` and NO
+  quadrant ``region`` field.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Any, Optional
+from zoneinfo import ZoneInfo
+
+from orion.feeling.baselines import NeedSnapshot, utc
+from orion.feeling.evidence import (
+    ActOutcomeInput,
+    ArousalInput,
+    BodyConstraintsInput,
+    DEFAULT_CAPABILITY_WINDOW_SEC,
+    DEFAULT_PREDICTIVE_WINDOW_SEC,
+    DEFAULT_RELATIONAL_WINDOW_SEC,
+    FacultyChangeInput,
+    ReliefRuleInput,
+    TurnChangeInput,
+)
+from orion.regulation.arousal_read import read_arousal_async
+from orion.regulation.arousal_view import DEFAULT_MAX_AGE_SEC, ArousalView
+from orion.schemas.feeling import FeelingTransitionV1
+from orion.schemas.temporal_self import LABEL_MAX, NOW_RELATED_REFS_CAP
+
+logger = logging.getLogger("orion-durable-runs.feeling_store")
+
+STATEMENT_TIMEOUT = "10s"
+READABLE_LANE_BIND_STATES: frozenset[str] = frozenset(
+    {"slack", "binding", "exogenous_bind", "stuck_at_ceiling"}
+)
+PHYSIOLOGY_LOOKBACK_SEC = 4.5 * 3600.0
+SEED_LOOKBACK_HOURS = 48.0
+
+PHYSIOLOGY_SQL = """
+SELECT tick_id, generated_at, needs, constraints
+FROM physiology_state
+WHERE generated_at >= %(since)s AND generated_at <= %(now)s
+ORDER BY generated_at ASC
+"""
+
+RELIEF_LATEST_SQL = """
+SELECT family, need, r, learned, bh_pass, computed_at
+FROM physiology_need_relief
+WHERE computed_at = (
+    SELECT max(computed_at) FROM physiology_need_relief WHERE computed_at <= %(now)s
+)
+"""
+
+ACTS_SQL = """
+SELECT act_id, actor, signal_id, closed_at, predicted, outcome_value,
+       outcome_source, surprise_nats, surprise_kind
+FROM grammar_acts
+WHERE closed_at >= %(since)s AND closed_at <= %(now)s
+  AND closed_at IS NOT NULL
+  AND outcome_value IS NOT NULL
+ORDER BY closed_at ASC
+"""
+
+TURNS_SQL = """
+SELECT coalesce(correlation_id::text, id::text) AS correlation_id,
+       created_at AT TIME ZONE 'UTC' AS created_at,
+       spark_meta->'turn_change_appraisal' AS appraisal
+FROM chat_history_log
+WHERE created_at >= (%(since)s::timestamptz AT TIME ZONE 'UTC')
+  AND created_at <= (%(now)s::timestamptz AT TIME ZONE 'UTC')
+  AND spark_meta->'turn_change_appraisal' IS NOT NULL
+ORDER BY created_at ASC
+"""
+
+FACULTY_SQL = """
+SELECT event_id, occurred_at, subject_ref, label, payload_json
+FROM temporal_self_event
+WHERE source_kind = 'faculty_status_changed'
+  AND event_id NOT LIKE '%%:at:%%'
+  AND coalesce((payload_json->>'keepalive')::boolean, false) = false
+  AND occurred_at >= %(since)s AND occurred_at <= %(now)s
+ORDER BY occurred_at ASC
+"""
+
+INSERT_FEELING_TRANSITION_SQL = """
+INSERT INTO temporal_self_event (
+    event_id, day_id, occurred_at, source_kind, source_table, source_ref,
+    subject_ref, related_refs, label, verdict, payload_json
+)
+VALUES (
+    %(event_id)s, %(day_id)s, %(occurred_at)s, 'feeling_transition', 'feeling', %(source_ref)s,
+    'orion:feeling', %(related_refs)s, %(label)s, %(verdict)s, %(payload)s::jsonb
+)
+ON CONFLICT (event_id) DO NOTHING
+"""
+
+RECENT_FEELING_TRANSITIONS_SQL = """
+SELECT payload_json
+FROM temporal_self_event
+WHERE source_kind = 'feeling_transition'
+  AND occurred_at >= %(since)s AND occurred_at <= %(now)s
+ORDER BY occurred_at ASC, event_id ASC
+"""
+
+
+@dataclass(frozen=True)
+class FeelingInputsBundle:
+    """All inputs gathered for one shadow Feeling evaluation tick."""
+
+    need_history: list[NeedSnapshot]
+    body_constraints: Optional[BodyConstraintsInput]
+    relief_rules: Optional[list[ReliefRuleInput]]
+    act_outcomes: Optional[list[ActOutcomeInput]]
+    turn_changes: Optional[list[TurnChangeInput]]
+    faculty_changes: Optional[list[FacultyChangeInput]]
+    arousal: ArousalInput
+    arousal_view: ArousalView
+    arousal_read_failed: bool
+    warnings: list[str]
+
+
+def _json_obj(val: Any) -> Any:
+    if isinstance(val, str):
+        try:
+            return json.loads(val)
+        except ValueError:
+            return None
+    return val
+
+
+def arousal_event_ref(since: datetime, level: str) -> str:
+    """Canonical ``temporal_self_event.event_id`` written by ``regulation_store.transition_row``."""
+    return f"arousal_transition:{utc(since).isoformat()}:{level}"
+
+
+def arousal_input_from_view(view: ArousalView, now: datetime) -> tuple[ArousalInput, bool, list[str]]:
+    """Convert a canonical ``ArousalView`` into ``ArousalInput`` without duplicating freshness logic.
+
+    Returns ``(arousal_input, read_failed, warnings)``. When ``view`` is not known (stale, absent,
+    unparseable, future_stamped, read_failed, no_redis, producer_unknown, disabled) this returns an
+    explicit ``level="unknown"`` reading so the reducer marks arousal unknown with ``arousal_age_sec=None``
+    rather than falling back to a database row.
+    """
+    now_utc = utc(now)
+    if view.known and view.since is not None:
+        since_utc = utc(view.since)
+        age_sec = max(0.0, float(view.age_sec or 0.0))
+        observed_at = now_utc - timedelta(seconds=age_sec)
+        return (
+            ArousalInput(
+                event_id=arousal_event_ref(since_utc, view.level),
+                observed_at=observed_at,
+                level=view.level,
+                since=since_utc,
+                reasons=tuple(view.reasons),
+            ),
+            False,
+            [],
+        )
+    # Disabled is an operator switch, not a failed/stale Redis read.
+    read_failed = view.reason != "disabled"
+    return (
+        ArousalInput(
+            event_id="arousal_transition:unknown",
+            observed_at=now_utc,
+            level="unknown",
+            since=now_utc,
+            reasons=(view.reason,),
+        ),
+        read_failed,
+        [f"arousal_view:{view.reason}"],
+    )
+
+
+async def read_live_arousal(
+    bus: Any,
+    now: datetime,
+    *,
+    enabled: bool = True,
+    max_age_sec: float = DEFAULT_MAX_AGE_SEC,
+) -> tuple[ArousalInput, ArousalView, bool, list[str]]:
+    """Read live arousal exclusively via ``orion.regulation.arousal_read.read_arousal_async``."""
+    view = await read_arousal_async(
+        bus,
+        enabled=enabled,
+        reader="feeling",
+        now=utc(now),
+        max_age_sec=max_age_sec,
+    )
+    arousal, read_failed, warnings = arousal_input_from_view(view, now)
+    return arousal, view, read_failed, warnings
+
+
+async def _ro_fetchall(pool: Any, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    async with pool.connection() as conn:
+        async with conn.transaction():
+            await conn.execute("SET TRANSACTION READ ONLY")
+            await conn.execute(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'")
+            return list(await (await conn.execute(sql, params)).fetchall())
+
+
+def parse_physiology_rows(
+    rows: list[dict[str, Any]],
+) -> tuple[list[NeedSnapshot], Optional[BodyConstraintsInput]]:
+    """Pure parser: ``physiology_state`` rows -> ``(need_history, latest_body_constraints)``."""
+    snapshots: list[NeedSnapshot] = []
+    latest_body: Optional[BodyConstraintsInput] = None
+    for row in rows:
+        t = utc(row["generated_at"])
+        tid = str(row["tick_id"])
+        needs_obj = _json_obj(row.get("needs")) or {}
+        def_map: dict[str, Optional[float]] = {}
+        for item in needs_obj.get("needs") or []:
+            nm = item.get("need")
+            if nm:
+                def_map[str(nm)] = None if item.get("deficit") is None else float(item["deficit"])
+        snapshots.append(NeedSnapshot(tick_id=tid, observed_at=t, deficits=def_map))
+
+        constraints = _json_obj(row.get("constraints")) or []
+        binding: list[str] = []
+        stuck: list[str] = []
+        readable_lanes = 0
+        for c in constraints:
+            cname = str(c.get("constraint") or "")
+            if not cname.startswith("lane:"):
+                continue
+            bs = (c.get("price") or {}).get("bind_state")
+            if bs in READABLE_LANE_BIND_STATES:
+                readable_lanes += 1
+            if bs == "binding":
+                binding.append(cname)
+            elif bs == "stuck_at_ceiling":
+                stuck.append(cname)
+        latest_body = BodyConstraintsInput(
+            tick_id=tid,
+            observed_at=t,
+            binding_lanes=tuple(sorted(binding)),
+            stuck_lanes=tuple(sorted(stuck)),
+            readable_lane_count=readable_lanes,
+        )
+    return snapshots, latest_body
+
+
+async def read_physiology_inputs(
+    pool: Any,
+    now: datetime,
+    *,
+    lookback_sec: float = PHYSIOLOGY_LOOKBACK_SEC,
+) -> tuple[list[NeedSnapshot], Optional[BodyConstraintsInput], list[str]]:
+    now_utc = utc(now)
+    try:
+        rows = await _ro_fetchall(
+            pool,
+            PHYSIOLOGY_SQL,
+            {"since": now_utc - timedelta(seconds=lookback_sec), "now": now_utc},
+        )
+        snaps, body = parse_physiology_rows(rows)
+        return snaps, body, []
+    except Exception:  # noqa: BLE001 - unread is honest, never calm
+        logger.warning("feeling_physiology_read_failed", exc_info=True)
+        return [], None, ["physiology_state_read_failed"]
+
+
+async def read_relief_rules(pool: Any, now: datetime) -> tuple[Optional[list[ReliefRuleInput]], list[str]]:
+    now_utc = utc(now)
+    try:
+        rows = await _ro_fetchall(pool, RELIEF_LATEST_SQL, {"now": now_utc})
+    except Exception:  # noqa: BLE001
+        logger.warning("feeling_relief_read_failed", exc_info=True)
+        return None, ["relief_read_failed"]
+    rules: list[ReliefRuleInput] = []
+    for row in rows:
+        fam = str(row["family"])
+        need = str(row["need"])
+        comp = utc(row["computed_at"])
+        rules.append(
+            ReliefRuleInput(
+                family=fam,
+                need=need,
+                r=float(row.get("r") or 0.0),
+                learned=bool(row.get("learned")),
+                bh_pass=bool(row.get("bh_pass")),
+                computed_at=comp,
+                row_ref=f"{fam}:{need}@{comp.isoformat()}",
+            )
+        )
+    return rules, []
+
+
+async def read_act_outcomes(
+    pool: Any,
+    now: datetime,
+    *,
+    window_sec: float = DEFAULT_PREDICTIVE_WINDOW_SEC,
+) -> tuple[Optional[list[ActOutcomeInput]], list[str]]:
+    now_utc = utc(now)
+    try:
+        rows = await _ro_fetchall(
+            pool,
+            ACTS_SQL,
+            {"since": now_utc - timedelta(seconds=window_sec), "now": now_utc},
+        )
+    except Exception:  # noqa: BLE001
+        logger.warning("feeling_acts_read_failed", exc_info=True)
+        return None, ["grammar_acts_read_failed"]
+    acts: list[ActOutcomeInput] = []
+    for row in rows:
+        acts.append(
+            ActOutcomeInput(
+                act_id=str(row["act_id"]),
+                actor=str(row["actor"]),
+                signal_id=row.get("signal_id"),
+                closed_at=utc(row["closed_at"]),
+                predicted=None if row.get("predicted") is None else float(row["predicted"]),
+                outcome_value=None if row.get("outcome_value") is None else float(row["outcome_value"]),
+                outcome_source=row.get("outcome_source"),
+                surprise_nats=None if row.get("surprise_nats") is None else float(row["surprise_nats"]),
+                surprise_kind=row.get("surprise_kind"),
+            )
+        )
+    return acts, []
+
+
+async def read_turn_changes(
+    pool: Any,
+    now: datetime,
+    *,
+    window_sec: float = DEFAULT_RELATIONAL_WINDOW_SEC,
+) -> tuple[Optional[list[TurnChangeInput]], list[str]]:
+    now_utc = utc(now)
+    try:
+        rows = await _ro_fetchall(
+            pool,
+            TURNS_SQL,
+            {"since": now_utc - timedelta(seconds=window_sec), "now": now_utc},
+        )
+    except Exception:  # noqa: BLE001
+        logger.warning("feeling_turns_read_failed", exc_info=True)
+        return None, ["chat_history_read_failed"]
+    turns: list[TurnChangeInput] = []
+    for row in rows:
+        ap = _json_obj(row.get("appraisal")) or {}
+        if not isinstance(ap, dict):
+            continue
+        turns.append(
+            TurnChangeInput(
+                correlation_id=str(row["correlation_id"]),
+                occurred_at=utc(row["created_at"]),
+                shift_kind=ap.get("shift_kind"),
+                novelty_score=None if ap.get("novelty_score") is None else float(ap["novelty_score"]),
+                confidence=None if ap.get("confidence") is None else float(ap["confidence"]),
+                status=ap.get("turn_change_status"),
+            )
+        )
+    return turns, []
+
+
+async def read_faculty_changes(
+    pool: Any,
+    now: datetime,
+    *,
+    window_sec: float = DEFAULT_CAPABILITY_WINDOW_SEC,
+) -> tuple[Optional[list[FacultyChangeInput]], list[str]]:
+    now_utc = utc(now)
+    try:
+        rows = await _ro_fetchall(
+            pool,
+            FACULTY_SQL,
+            {"since": now_utc - timedelta(seconds=window_sec), "now": now_utc},
+        )
+    except Exception:  # noqa: BLE001
+        logger.warning("feeling_faculty_read_failed", exc_info=True)
+        return None, ["faculty_changes_read_failed"]
+    out: list[FacultyChangeInput] = []
+    for row in rows:
+        p = _json_obj(row.get("payload_json")) or {}
+        if not isinstance(p, dict):
+            p = {}
+        out.append(
+            FacultyChangeInput(
+                event_id=str(row["event_id"]),
+                occurred_at=utc(row["occurred_at"]),
+                faculty_id=str(p.get("faculty_id") or p.get("faculty") or row.get("subject_ref") or "unknown"),
+                from_status=p.get("from_status") or p.get("prev_status") or p.get("from"),
+                to_status=p.get("to_status") or p.get("new_status") or p.get("to") or row.get("label"),
+                keepalive=bool(p.get("keepalive", False)),
+            )
+        )
+    return out, []
+
+
+async def read_feeling_inputs(
+    pool: Any,
+    bus: Any,
+    now: datetime,
+    *,
+    arousal_enabled: bool = True,
+    max_arousal_age_sec: float = DEFAULT_MAX_AGE_SEC,
+) -> FeelingInputsBundle:
+    """Gather all six Feeling evidence surfaces for one tick."""
+    arousal, view, read_failed, ar_warnings = await read_live_arousal(
+        bus,
+        now,
+        enabled=arousal_enabled,
+        max_age_sec=max_arousal_age_sec,
+    )
+    snaps, body, phys_warnings = await read_physiology_inputs(pool, now)
+    relief, rel_warnings = await read_relief_rules(pool, now)
+    acts, act_warnings = await read_act_outcomes(pool, now)
+    turns, turn_warnings = await read_turn_changes(pool, now)
+    faculties, fac_warnings = await read_faculty_changes(pool, now)
+    warnings = list(
+        dict.fromkeys([*ar_warnings, *phys_warnings, *rel_warnings, *act_warnings, *turn_warnings, *fac_warnings])
+    )
+    return FeelingInputsBundle(
+        need_history=snaps,
+        body_constraints=body,
+        relief_rules=relief,
+        act_outcomes=acts,
+        turn_changes=turns,
+        faculty_changes=faculties,
+        arousal=arousal,
+        arousal_view=view,
+        arousal_read_failed=read_failed,
+        warnings=warnings,
+    )
+
+
+def transition_row(tx: FeelingTransitionV1, tz: ZoneInfo) -> dict[str, Any]:
+    """One ``FeelingTransitionV1`` -> ``temporal_self_event`` INSERT parameter dict."""
+    at_utc = utc(tx.at)
+    payload = tx.model_dump(mode="json")
+    return {
+        "event_id": f"feeling_transition:{tx.transition_id}",
+        "day_id": at_utc.astimezone(tz).date().isoformat(),
+        "occurred_at": at_utc,
+        "source_ref": tx.transition_id,
+        "related_refs": list(tx.evidence_refs[:NOW_RELATED_REFS_CAP]),
+        "label": tx.summary[:LABEL_MAX],
+        "verdict": tx.kind,
+        "payload": json.dumps(payload),
+    }
+
+
+async def record_transition(pool: Any, row: dict[str, Any]) -> bool:
+    """Idempotent insert of one ``feeling_transition`` row into ``temporal_self_event``."""
+    try:
+        async with pool.connection() as conn:
+            await conn.execute(INSERT_FEELING_TRANSITION_SQL, row)
+        return True
+    except Exception:  # noqa: BLE001 - best-effort; caller retries next tick
+        logger.warning("feeling_transition_write_failed event=%s", row.get("event_id"), exc_info=True)
+        return False
+
+
+async def load_recent_transitions(
+    pool: Any,
+    now: datetime,
+    *,
+    lookback_hours: float = SEED_LOOKBACK_HOURS,
+) -> list[FeelingTransitionV1]:
+    """Load persisted ``feeling_transition`` rows to seed ``FeelingNewsState`` on cold restart."""
+    now_utc = utc(now)
+    try:
+        rows = await _ro_fetchall(
+            pool,
+            RECENT_FEELING_TRANSITIONS_SQL,
+            {"since": now_utc - timedelta(hours=lookback_hours), "now": now_utc},
+        )
+    except Exception:  # noqa: BLE001
+        logger.warning("feeling_seed_read_failed", exc_info=True)
+        return []
+    out: list[FeelingTransitionV1] = []
+    for row in rows:
+        raw = _json_obj(row.get("payload_json"))
+        if not isinstance(raw, dict):
+            continue
+        try:
+            out.append(FeelingTransitionV1.model_validate(raw))
+        except Exception:  # noqa: BLE001 - skip malformed historical rows cleanly
+            logger.warning("feeling_seed_row_invalid", exc_info=True)
+    return out
+
+
+__all__ = [
+    "FeelingInputsBundle",
+    "INSERT_FEELING_TRANSITION_SQL",
+    "PHYSIOLOGY_LOOKBACK_SEC",
+    "READABLE_LANE_BIND_STATES",
+    "SEED_LOOKBACK_HOURS",
+    "arousal_event_ref",
+    "arousal_input_from_view",
+    "load_recent_transitions",
+    "parse_physiology_rows",
+    "read_act_outcomes",
+    "read_faculty_changes",
+    "read_feeling_inputs",
+    "read_live_arousal",
+    "read_physiology_inputs",
+    "read_relief_rules",
+    "read_turn_changes",
+    "record_transition",
+    "transition_row",
+]

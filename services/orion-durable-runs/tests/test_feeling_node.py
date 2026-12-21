@@ -1,0 +1,698 @@
+"""Feeling Patch 1 shadow runtime tests in orion-durable-runs.
+
+Covers:
+1. Graph wiring (feeling node after self_monitor, before chronicle) and CARRIED_KEYS midnight carry.
+2. Live arousal read exclusively via orion/regulation/arousal_read.py + arousal_view.py (no duplicate
+   age gate, no DB fallback when stale/missing/failed), and evidence ref ``arousal_transition:<since>:<level>``
+   opening against the exact ``event_id`` written by ``regulation_store.transition_row``.
+3. Stored freshness audit (Orion Round 3 Q3): ``arousal_age_sec`` (None when stale/missing/failed) and
+   ``arousal_read_failures_today`` (local-day count, reset at local midnight) stamped on every
+   ``FeelingFrameV1`` and every persisted ``feeling_transition`` row in ``temporal_self_event``.
+4. Env-configurable ``FeelingNewsConfig`` thresholds, Redis caching, failure isolation, and timeout safety.
+5. Restart safety: warm checkpoint restart AND cold restart seeded from persisted ``feeling_transition`` rows.
+6. ``GET /feeling/state`` route behavior and zero quadrant ``region`` words on every surface.
+7. Patch 1 shadow non-goals: ``feeling_transition`` excluded from ``GET /temporal-self/now`` and Prime catch-up.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Optional, get_args
+from zoneinfo import ZoneInfo
+
+import pytest
+
+pytest.importorskip("langgraph")
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+SERVICE_ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(REPO_ROOT), str(SERVICE_ROOT)]
+
+from langgraph.checkpoint.memory import InMemorySaver  # noqa: E402
+
+from app import feeling_store, regulation_store  # noqa: E402
+from app.temporal_self_driver import CARRIED_KEYS, TemporalSelfDriver  # noqa: E402
+from app.temporal_self_graph import NODES, TemporalSelfDeps  # noqa: E402
+from orion.feeling.baselines import NeedSnapshot  # noqa: E402
+from orion.feeling.evidence import BodyConstraintsInput  # noqa: E402
+from orion.feeling.news import FeelingNewsConfig  # noqa: E402
+from orion.schemas.feeling import (  # noqa: E402
+    FEELING_STATE_REDIS_KEY,
+    FeelingFrameV1,
+    FeelingTransitionV1,
+    QuadrantRegion,
+    parse_feeling_frame,
+)
+from orion.schemas.regulation import (  # noqa: E402
+    REGULATION_STATE_REDIS_KEY,
+    ArousalInputsV1,
+    ArousalReadingV1,
+    RegulationStateV1,
+    regulation_state_redis_json,
+)
+from orion.temporal_self import catchup as temporal_catchup  # noqa: E402
+from orion.temporal_self import sources as temporal_sources  # noqa: E402
+
+T0 = datetime(2026, 12, 21, 18, 0, tzinfo=timezone.utc)  # 11:00 America/Denver
+DENVER = ZoneInfo("America/Denver")
+BANNED_QUADRANT_WORDS = set(get_args(QuadrantRegion)) - {"mixed", "unknown"}
+
+
+class _FakeRedis:
+    def __init__(self) -> None:
+        self.store: dict[str, str] = {}
+        self.ttls: dict[str, int] = {}
+        self.fail_get = False
+        self.fail_set = False
+
+    async def get(self, key: str) -> Optional[str]:
+        if self.fail_get:
+            raise ConnectionError("redis get failed")
+        return self.store.get(key)
+
+    async def setex(self, key: str, ttl: int, val: str) -> None:
+        if self.fail_set:
+            raise ConnectionError("redis setex failed")
+        self.store[key] = val
+        self.ttls[key] = ttl
+
+
+class _FakeBus:
+    def __init__(self, redis: _FakeRedis) -> None:
+        self.redis = redis
+
+
+def _reg_json(
+    *,
+    generated_at: datetime,
+    level: str = "idle",
+    since: Optional[datetime] = None,
+    reasons: Optional[list[str]] = None,
+) -> str:
+    since_dt = since or (generated_at - timedelta(minutes=20))
+    reading = ArousalReadingV1(
+        arousal_level=level,  # type: ignore[arg-type]
+        since=since_dt,
+        observed_at=generated_at,
+        reasons=reasons or (["no_juniper_turn_45m"] if level == "idle" else ["cabinet_hot"]),
+    )
+    return regulation_state_redis_json(RegulationStateV1(generated_at=generated_at, arousal=reading))
+
+
+def _need_history(now: datetime, *, prev_h: float, cur_h: float) -> list[NeedSnapshot]:
+    return [
+        NeedSnapshot(
+            tick_id=f"physiology:{(now - timedelta(minutes=60)).isoformat()}",
+            observed_at=now - timedelta(minutes=60),
+            deficits={"horizon": prev_h, "surprise": 0.0, "connection": 0.0, "energy": 0.0, "heat": 0.0},
+        ),
+        NeedSnapshot(
+            tick_id=f"physiology:{now.isoformat()}",
+            observed_at=now,
+            deficits={"horizon": cur_h, "surprise": 0.0, "connection": 0.0, "energy": 0.0, "heat": 0.0},
+        ),
+    ]
+
+
+class _FeelingWorld:
+    """Controllable in-memory world for the temporal_self.update feeling shadow node."""
+
+    def __init__(self) -> None:
+        self.now = T0
+        self.redis = _FakeRedis()
+        self.bus = _FakeBus(self.redis)
+        self.arousal_enabled = True
+        self.prev_horizon = 0.0
+        self.cur_horizon = 0.0
+        self.include_needs = True
+        self.include_body = True
+        self.projected_frames: list[FeelingFrameV1] = []
+        self.persisted_rows: list[dict[str, Any]] = []
+        self.arousal_rows_by_id: dict[str, dict[str, Any]] = {}
+        self.fail_project_feeling = False
+        self.fail_record_feeling = False
+        self.read_delay_sec = 0.0
+        self.read_error: Optional[Exception] = None
+        self.auto_refresh_arousal = True
+        self.seed_calls = 0
+
+    async def read_reg_inputs(self, now, prev, last_turn_at):
+        return ArousalInputsV1(
+            observed_at=now,
+            juniper_turn_read_ok=True,
+            minutes_since_juniper_turn=300.0,
+            cabinet_read_ok=True,
+            cabinet_thermal_state="normal",
+            gpu_state_age_sec=2.0,
+            gpu_queue_depth=0,
+            gpu_queue_sustained_sec=0.0,
+        )
+
+    async def read_drives(self, now):
+        return [], []
+
+    async def project_reg(self, model: RegulationStateV1):
+        if self.auto_refresh_arousal:
+            await self.redis.setex(REGULATION_STATE_REDIS_KEY, 360, regulation_state_redis_json(model))
+
+    async def record_reg_transition(self, prev, new: ArousalReadingV1, day_id: str) -> bool:
+        row = regulation_store.transition_row(prev, new, day_id)
+        self.arousal_rows_by_id[row["event_id"]] = row
+        return True
+
+    async def read_feeling_inputs(self, now: datetime) -> feeling_store.FeelingInputsBundle:
+        if self.read_delay_sec > 0:
+            await asyncio.sleep(self.read_delay_sec)
+        if self.read_error is not None:
+            raise self.read_error
+        arousal, view, read_failed, ar_warnings = await feeling_store.read_live_arousal(
+            self.bus,
+            now,
+            enabled=self.arousal_enabled,
+            max_age_sec=360.0,
+        )
+        snaps = _need_history(now, prev_h=self.prev_horizon, cur_h=self.cur_horizon) if self.include_needs else []
+        body = (
+            BodyConstraintsInput(
+                tick_id=f"physiology:{now.isoformat()}",
+                observed_at=now - timedelta(seconds=10),
+                readable_lane_count=6,
+            )
+            if self.include_body
+            else None
+        )
+        return feeling_store.FeelingInputsBundle(
+            need_history=snaps,
+            body_constraints=body,
+            relief_rules=[],
+            act_outcomes=[],
+            turn_changes=[],
+            faculty_changes=[],
+            arousal=arousal,
+            arousal_view=view,
+            arousal_read_failed=read_failed,
+            warnings=ar_warnings,
+        )
+
+    async def project_feeling(self, frame: FeelingFrameV1) -> None:
+        if self.fail_project_feeling:
+            raise ConnectionError("redis down")
+        await self.redis.setex(FEELING_STATE_REDIS_KEY, 360, frame.model_dump_json())
+        self.projected_frames.append(frame)
+
+    async def record_feeling_transition(self, tx: FeelingTransitionV1) -> bool:
+        if self.fail_record_feeling:
+            return False
+        self.persisted_rows.append(feeling_store.transition_row(tx, DENVER))
+        return True
+
+    async def load_feeling_seed(self, now: datetime) -> list[FeelingTransitionV1]:
+        self.seed_calls += 1
+        return [FeelingTransitionV1.model_validate_json(r["payload"]) for r in self.persisted_rows]
+
+    def deps(self, **kw: Any) -> TemporalSelfDeps:
+        base: dict[str, Any] = dict(
+            read_inputs=self.read_reg_inputs,
+            read_drives=self.read_drives,
+            project=self.project_reg,
+            record_transition=self.record_reg_transition,
+            now=lambda: self.now,
+            arousal_enabled=self.arousal_enabled,
+            read_feeling_inputs=self.read_feeling_inputs,
+            project_feeling=self.project_feeling,
+            record_feeling_transition=self.record_feeling_transition,
+            load_feeling_seed=self.load_feeling_seed,
+            feeling_tz_name="America/Denver",
+        )
+        base.update(kw)
+        return TemporalSelfDeps(**base)
+
+
+def _driver(world: _FeelingWorld, saver: Any = None, **kw: Any) -> TemporalSelfDriver:
+    return TemporalSelfDriver(
+        checkpointer=saver or InMemorySaver(),
+        deps=world.deps(**kw),
+        timezone_name="America/Denver",
+        tick_sec=120.0,
+    )
+
+
+def _tick(driver: TemporalSelfDriver) -> dict[str, Any]:
+    return asyncio.run(driver.step({"event_id": f"tick:{driver._deps.now().isoformat()}", "kind": "tick"}))
+
+
+# --- 1. Graph wiring & midnight carry -----------------------------------------------------------
+
+
+def test_feeling_node_placement_and_carried_keys():
+    assert NODES.index("self_monitor") < NODES.index("feeling") < NODES.index("chronicle")
+    assert {"feeling_news", "feeling_arousal_failures"} <= set(CARRIED_KEYS)
+
+
+# --- 2. Canonical arousal reader, ref opening, and stale -> unknown (no DB fallback) ------------
+
+
+def test_live_arousal_evidence_ref_opens_regulation_transition_row():
+    """The embodied evidence ref ``arousal_transition:<since>:<level>`` built from canonical
+    ``arousal_read`` + ``arousal_view`` must match ``regulation_store.transition_row``'s
+    ``event_id`` byte-for-byte so it opens directly in ``temporal_self_event``."""
+    w = _FeelingWorld()
+    d = _driver(w)
+    _tick(d)
+
+    assert len(w.projected_frames) == 1
+    frame = w.projected_frames[-1]
+    emb_items = [it for it in frame.evidence if it.family == "embodied" and it.source_table == "temporal_self_event"]
+    assert len(emb_items) == 1
+    ref = emb_items[0].source_ref
+    assert ref == f"arousal_transition:{T0.isoformat()}:idle"
+    # Opens the exact row regulate wrote to temporal_self_event!
+    assert ref in w.arousal_rows_by_id
+    opened = w.arousal_rows_by_id[ref]
+    assert opened["label"] == "idle"
+    assert frame.arousal_age_sec is not None and frame.arousal_age_sec == pytest.approx(0.0, abs=0.2)
+    assert frame.arousal_read_failures_today == 0
+
+
+def test_stale_missing_and_failed_redis_arousal_read_unknown_with_no_db_fallback():
+    """Stale/missing/failed Redis arousal must read unknown with arousal_age_sec=None and
+    increment arousal_read_failures_today; never fall back to a DB arousal_transition row."""
+    w = _FeelingWorld()
+    w.auto_refresh_arousal = False
+    w.include_needs = False
+    w.include_body = False
+    # Seed a DB row that a forbidden fallback would have found — prove it is NOT used.
+    stale_reading = ArousalReadingV1(
+        arousal_level="idle",
+        since=T0 - timedelta(hours=2),
+        observed_at=T0 - timedelta(minutes=10),
+        reasons=["no_juniper_turn_45m"],
+    )
+    row = regulation_store.transition_row(None, stale_reading, "2026-12-21")
+    w.arousal_rows_by_id[row["event_id"]] = row
+
+    # 1. Stale Redis value (400 s > 360 s max_age_sec).
+    w.redis.store[REGULATION_STATE_REDIS_KEY] = _reg_json(
+        generated_at=T0 - timedelta(seconds=400),
+        level="idle",
+        since=T0 - timedelta(hours=2),
+    )
+    d = _driver(w)
+    _tick(d)
+    f1 = w.projected_frames[-1]
+    assert f1.readout.status == "unknown"
+    assert f1.readout.valence is None and f1.readout.activation is None
+    assert f1.arousal_age_sec is None
+    assert f1.arousal_read_failures_today == 1
+    assert "arousal_view:stale" in f1.warnings
+    assert "arousal_unknown" in f1.warnings
+
+    # 2. Missing Redis value (expired).
+    w.redis.store.clear()
+    w.now += timedelta(seconds=120)
+    _tick(d)
+    f2 = w.projected_frames[-1]
+    assert f2.readout.status == "unknown"
+    assert f2.arousal_age_sec is None
+    assert f2.arousal_read_failures_today == 2
+    assert "arousal_view:absent" in f2.warnings
+
+    # 3. Redis connection error.
+    w.redis.fail_get = True
+    w.now += timedelta(seconds=120)
+    _tick(d)
+    f3 = w.projected_frames[-1]
+    assert f3.readout.status == "unknown"
+    assert f3.arousal_age_sec is None
+    assert f3.arousal_read_failures_today == 3
+    assert "arousal_view:read_failed" in f3.warnings
+
+    # 4. Fresh Redis recovers -> arousal_age_sec stamped, failure counter preserved for the day.
+    w.redis.fail_get = False
+    w.redis.store[REGULATION_STATE_REDIS_KEY] = _reg_json(
+        generated_at=w.now - timedelta(seconds=42),
+        level="engaged",
+        since=w.now - timedelta(minutes=5),
+        reasons=["juniper_turn_recent"],
+    )
+    w.now += timedelta(seconds=120)
+    _tick(d)
+    f4 = w.projected_frames[-1]
+    assert f4.readout.status == "partial"  # embodied known, needs excluded in this test
+    assert f4.arousal_age_sec == pytest.approx(162.0, abs=0.2)
+    assert f4.arousal_read_failures_today == 3
+
+
+def test_arousal_disabled_does_not_count_as_read_failure():
+    w = _FeelingWorld()
+    w.arousal_enabled = False
+    d = _driver(w)
+    _tick(d)
+    f = w.projected_frames[-1]
+    assert f.arousal_age_sec is None
+    assert f.arousal_read_failures_today == 0
+    assert "arousal_view:disabled" in f.warnings
+
+
+# --- 3. Freshness audit stamped on durable feeling_transition + midnight reset ------------------
+
+
+def test_feeling_transition_persists_freshness_audit_and_round_trips_through_source_adapter():
+    w = _FeelingWorld()
+    w.auto_refresh_arousal = False
+    # First tick: one stale arousal read -> failures_today = 1.
+    w.redis.store[REGULATION_STATE_REDIS_KEY] = _reg_json(generated_at=T0 - timedelta(seconds=500))
+    d = _driver(w)
+    _tick(d)
+    assert w.projected_frames[-1].arousal_read_failures_today == 1
+
+    # Second tick: fresh arousal (15 s old) + sharp horizon rise -> emits feeling_transition onset!
+    w.now += timedelta(seconds=120)
+    w.redis.store[REGULATION_STATE_REDIS_KEY] = _reg_json(
+        generated_at=w.now - timedelta(seconds=15),
+        level="engaged",
+        since=w.now - timedelta(minutes=5),
+        reasons=["juniper_turn_recent"],
+    )
+    w.prev_horizon, w.cur_horizon = 0.05, 0.70
+    out = _tick(d)
+    assert out["feeling"]["transition_kind"] == "onset"
+    assert len(w.persisted_rows) == 1
+
+    row = w.persisted_rows[0]
+    payload = json.loads(row["payload"])
+    assert payload["arousal_age_sec"] == pytest.approx(15.0, abs=0.2)
+    assert payload["arousal_read_failures_today"] == 1
+    assert "region" not in payload
+    assert not [bw for bw in BANNED_QUADRANT_WORDS if bw in row["payload"].lower()]
+
+    # Round-trip through orion/temporal_self/sources.py adapter (used by chronicle).
+    ev = temporal_sources.feeling_transition(
+        {"event_id": row["event_id"], "occurred_at": row["occurred_at"], "payload_json": row["payload"]},
+        tz_name="America/Denver",
+    )
+    assert ev is not None
+    assert ev.source_kind == "feeling_transition"
+    assert ev.source_table == "feeling"
+    assert ev.verdict == "onset"
+    assert ev.payload["arousal_age_sec"] == pytest.approx(15.0, abs=0.2)
+    assert ev.payload["arousal_read_failures_today"] == 1
+    assert "region" not in ev.payload
+
+
+def test_local_midnight_resets_arousal_read_failures_today_and_carries_news_state():
+    w = _FeelingWorld()
+    w.auto_refresh_arousal = False
+    w.now = datetime(2026, 12, 22, 6, 58, tzinfo=timezone.utc)  # 23:58 Denver on 2026-12-21
+    w.redis.store[REGULATION_STATE_REDIS_KEY] = _reg_json(generated_at=w.now - timedelta(seconds=500))
+    d = _driver(w)
+    _tick(d)
+    assert w.projected_frames[-1].arousal_read_failures_today == 1
+
+    # Cross Denver midnight (00:02 on 2026-12-22) with fresh arousal -> counter resets to 0.
+    w.now += timedelta(minutes=4)
+    w.redis.store[REGULATION_STATE_REDIS_KEY] = _reg_json(generated_at=w.now - timedelta(seconds=10))
+    _tick(d)
+    assert w.projected_frames[-1].arousal_read_failures_today == 0
+
+
+# --- 4. Restart safety (warm checkpoint & cold Postgres seed) + write failure retry -------------
+
+
+def test_warm_and_cold_restarts_emit_no_duplicate_transitions_and_recover_failure_count():
+    w = _FeelingWorld()
+    w.auto_refresh_arousal = False
+    saver = InMemorySaver()
+
+    # Step 1: stale arousal -> failures_today = 1.
+    w.redis.store[REGULATION_STATE_REDIS_KEY] = _reg_json(generated_at=T0 - timedelta(seconds=500))
+    d1 = _driver(w, saver)
+    _tick(d1)
+
+    # Step 2: fresh arousal + salient horizon rise -> emits onset (events_today=1, failures_today=1).
+    w.now += timedelta(seconds=120)
+    w.redis.store[REGULATION_STATE_REDIS_KEY] = _reg_json(generated_at=w.now - timedelta(seconds=10))
+    w.prev_horizon, w.cur_horizon = 0.05, 0.70
+    _tick(d1)
+    assert len(w.persisted_rows) == 1
+
+    # Warm restart: new driver on SAME saver checkpoint -> no duplicate onset, failures_today stays 1.
+    w.now += timedelta(seconds=120)
+    w.redis.store[REGULATION_STATE_REDIS_KEY] = _reg_json(generated_at=w.now - timedelta(seconds=10))
+    d2 = _driver(w, saver)
+    _tick(d2)
+    assert len(w.persisted_rows) == 1
+    assert w.projected_frames[-1].arousal_read_failures_today == 1
+
+    # Cold restart: new driver on EMPTY saver (checkpoint wiped) -> seeds from persisted Postgres rows!
+    w.now += timedelta(seconds=120)
+    w.redis.store[REGULATION_STATE_REDIS_KEY] = _reg_json(generated_at=w.now - timedelta(seconds=10))
+    d3 = _driver(w, InMemorySaver())
+    _tick(d3)
+    assert w.seed_calls >= 1
+    assert len(w.persisted_rows) == 1  # episode already open from seed -> zero duplicate onset
+    assert w.projected_frames[-1].arousal_read_failures_today == 1
+
+
+def test_transition_write_failure_retries_on_next_tick_and_redis_failure_keeps_db_write():
+    w = _FeelingWorld()
+    w.prev_horizon, w.cur_horizon = 0.05, 0.70
+    w.fail_record_feeling = True
+    d = _driver(w)
+    out1 = _tick(d)
+    assert "feeling_transition_write_failed" in out1["warnings"]
+    assert w.persisted_rows == []
+    assert out1["feeling"]["events_today"] == 0
+
+    # Next tick: DB recovers, Redis fails -> transition persists, Redis warning logged.
+    w.now += timedelta(seconds=120)
+    w.fail_record_feeling = False
+    w.fail_project_feeling = True
+    out2 = _tick(d)
+    assert "feeling_project_failed" in out2["warnings"]
+    assert len(w.persisted_rows) == 1
+    assert out2["feeling"]["transition_kind"] == "onset"
+
+
+def test_env_configurable_news_thresholds_and_failure_isolation():
+    w = _FeelingWorld()
+    w.prev_horizon, w.cur_horizon = 0.05, 0.70
+    # Very high salient_valence=0.95 prevents onset on a ~0.55 valence drop.
+    strict_cfg = FeelingNewsConfig(salient_valence=0.95, salient_activation=0.95)
+    d = _driver(w, feeling_news_config=strict_cfg)
+    _tick(d)
+    assert w.persisted_rows == []
+
+    # Timeout / error in feeling node never breaks regulate.
+    w.now += timedelta(seconds=120)
+    w.read_delay_sec = 0.5
+    out = _tick(_driver(w, feeling_timeout_sec=0.05))
+    assert "feeling_failed" in out["warnings"]
+    assert out["feeling"]["error"].startswith("timeout")
+    assert out["regulation"]["arousal"]["arousal_level"] == "idle"
+
+
+def test_shadow_disabled_skips_feeling_node():
+    w = _FeelingWorld()
+    d = _driver(w, read_feeling_inputs=None)
+    out = _tick(d)
+    assert out.get("feeling") is None
+    assert w.projected_frames == []
+    assert w.persisted_rows == []
+
+
+# --- 5. GET /feeling/state route & Patch 1 shadow non-goals -------------------------------------
+
+
+def test_feeling_state_route_and_shadow_non_goal_isolation(monkeypatch):
+    from fastapi import HTTPException
+
+    monkeypatch.setenv("POSTGRES_URI", "postgresql://test:test@localhost:5432/test")
+    import app.main as main_mod
+
+    # Shadow non-goal: feeling_transition stays excluded from GET /temporal-self/now and Prime catch-up.
+    assert "feeling_transition" in main_mod.SHADOW_NOW_EXCLUDED_KINDS
+    assert "feeling_transition" in temporal_catchup.EXCLUDED_KINDS
+    assert "feeling_transition" not in temporal_catchup.EPISODE_KINDS
+    assert "feeling_transition" not in temporal_catchup.SENSING_KINDS
+
+    fake_redis = _FakeRedis()
+    fake_bus = _FakeBus(fake_redis)
+    monkeypatch.setattr(main_mod, "rpc_bus", fake_bus)
+
+    # Disabled -> 503.
+    monkeypatch.setattr(main_mod._settings, "feeling_shadow_enabled", False)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(main_mod.feeling_state())
+    assert exc.value.status_code == 503
+
+    # Enabled, absent in Redis -> 404.
+    monkeypatch.setattr(main_mod._settings, "feeling_shadow_enabled", True)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(main_mod.feeling_state())
+    assert exc.value.status_code == 404
+
+    # Malformed Redis payload -> 502.
+    fake_redis.store[FEELING_STATE_REDIS_KEY] = "{not-valid-feeling-json"
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(main_mod.feeling_state())
+    assert exc.value.status_code == 502
+
+    # Valid cached FeelingFrameV1 -> 200, shadow=True, no quadrant region key anywhere.
+    w = _FeelingWorld()
+    _tick(_driver(w))
+    cached_json = w.redis.store[FEELING_STATE_REDIS_KEY]
+    assert parse_feeling_frame(cached_json) is not None
+    fake_redis.store[FEELING_STATE_REDIS_KEY] = cached_json
+    body = asyncio.run(main_mod.feeling_state())
+    assert body["ok"] is True and body["shadow"] is True
+    assert "region" not in body and "region" not in body["frame"] and "region" not in body["frame"]["readout"]
+    assert body["frame"]["arousal_read_failures_today"] == 0
+    assert body["frame"]["arousal_age_sec"] is not None
+    # Strip evidence item direction="neutral" before scanning for banned quadrant place words.
+    cleaned = json.loads(json.dumps(body))
+    for it in cleaned["frame"]["evidence"]:
+        it.pop("direction", None)
+    assert not [bw for bw in BANNED_QUADRANT_WORDS if bw in json.dumps(cleaned).lower()]
+
+
+# --- 6. feeling_store Postgres loaders & independent failure isolation --------------------------
+
+
+class _FakePool:
+    """Fake psycopg pool routing queries by table name, with per-table failure injection."""
+
+    def __init__(self, rows_by_table: dict[str, list[dict[str, Any]]], fail_tables: set[str] | None = None) -> None:
+        self.rows_by_table = rows_by_table
+        self.fail_tables = fail_tables or set()
+        self.executed: list[str] = []
+
+    def connection(self):
+        outer = self
+
+        class _Tx:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *a):
+                return False
+
+        class _Conn:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *a):
+                return False
+
+            def transaction(self):
+                return _Tx()
+
+            async def execute(self, sql, params=None):
+                outer.executed.append(sql)
+                low = sql.lower()
+                if "set transaction" in low or "set local" in low:
+                    rows: list[dict[str, Any]] = []
+                elif "insert into temporal_self_event" in low:
+                    if "insert_fail" in outer.fail_tables:
+                        raise RuntimeError("db write failed")
+                    rows = []
+                else:
+                    matched = None
+                    for tbl in (
+                        "physiology_state",
+                        "physiology_need_relief",
+                        "grammar_acts",
+                        "chat_history_log",
+                        "temporal_self_event",
+                    ):
+                        if f"from {tbl}" in low:
+                            matched = tbl
+                            break
+                    if matched in outer.fail_tables:
+                        raise RuntimeError(f"relation {matched} unavailable")
+                    rows = list(outer.rows_by_table.get(matched or "", []))
+
+                class _Cur:
+                    async def fetchall(self_inner):
+                        return rows
+
+                return _Cur()
+
+        return _Conn()
+
+
+def test_feeling_store_loaders_and_per_source_failure_isolation():
+    phys_rows = [
+        {
+            "tick_id": "phys:1",
+            "generated_at": T0 - timedelta(minutes=60),
+            "needs": {"needs": [{"need": "horizon", "deficit": 0.2}, {"need": "surprise", "deficit": 0.0}]},
+            "constraints": [{"constraint": "lane:agent", "price": {"bind_state": "slack"}}],
+        },
+        {
+            "tick_id": "phys:2",
+            "generated_at": T0 - timedelta(seconds=30),
+            "needs": {"needs": [{"need": "horizon", "deficit": 0.65}, {"need": "surprise", "deficit": 0.0}]},
+            "constraints": [
+                {"constraint": "lane:agent", "price": {"bind_state": "binding"}},
+                {"constraint": "lane:diffusion", "price": {"bind_state": "slack"}},
+            ],
+        },
+    ]
+    redis = _FakeRedis()
+    redis.store[REGULATION_STATE_REDIS_KEY] = _reg_json(generated_at=T0 - timedelta(seconds=10))
+    bus = _FakeBus(redis)
+
+    # Inject failures in grammar_acts and chat_history_log only -> other families still succeed!
+    pool = _FakePool(
+        rows_by_table={"physiology_state": phys_rows, "physiology_need_relief": [], "temporal_self_event": []},
+        fail_tables={"grammar_acts", "chat_history_log"},
+    )
+    bundle = asyncio.run(feeling_store.read_feeling_inputs(pool, bus, T0, arousal_enabled=True, max_arousal_age_sec=360.0))
+    assert len(bundle.need_history) == 2
+    assert bundle.body_constraints is not None
+    assert bundle.body_constraints.binding_lanes == ("lane:agent",)
+    assert bundle.body_constraints.readable_lane_count == 2
+    assert bundle.act_outcomes is None
+    assert bundle.turn_changes is None
+    assert bundle.faculty_changes == []
+    assert bundle.arousal.level == "idle"
+    assert not bundle.arousal_read_failed
+    assert "grammar_acts_read_failed" in bundle.warnings
+    assert "chat_history_read_failed" in bundle.warnings
+    # Never queries arousal_transition from temporal_self_event!
+    assert not any("arousal_transition" in sql for sql in pool.executed)
+
+
+def test_feeling_env_keys_match_across_env_example_compose_and_settings():
+    import re
+    import yaml
+    from app.settings import Settings
+
+    expected_keys = {
+        "FEELING_SHADOW_ENABLED",
+        "FEELING_REDIS_TTL_SEC",
+        "FEELING_NEWS_MIN_GAP_SEC",
+        "FEELING_NEWS_MAX_PER_DAY",
+        "FEELING_NEWS_RESERVED_FOR_NEWS",
+        "FEELING_NEWS_SALIENT_VALENCE",
+        "FEELING_NEWS_SALIENT_ACTIVATION",
+        "FEELING_NEWS_RECOVERY_HOLD_SEC",
+        "FEELING_NEWS_STAGNATION_REMINDER_SEC",
+    }
+    env_text = (SERVICE_ROOT / ".env_example").read_text(encoding="utf-8")
+    env_map = dict(re.findall(r"^([A-Z][A-Z0-9_]*)=(.*)$", env_text, flags=re.MULTILINE))
+    assert expected_keys <= set(env_map)
+
+    compose = yaml.safe_load((SERVICE_ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+    env_list = compose["services"]["durable-runs"]["environment"]
+    compose_keys = {item.split("=", 1)[0] for item in env_list if isinstance(item, str) and "=" in item}
+    assert expected_keys <= compose_keys
+
+    settings_aliases = {f.alias for f in Settings.model_fields.values() if f.alias}
+    assert expected_keys <= settings_aliases
+

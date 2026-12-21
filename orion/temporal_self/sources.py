@@ -1059,6 +1059,57 @@ def rest_transition(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
     )
 
 
+FEELING_EVENT_PREFIX = "feeling_transition:"
+FEELING_TRANSITION_KINDS = frozenset({"onset", "escalation", "valence_up", "valence_shift", "stagnation", "recovered"})
+
+
+def feeling_transition(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """temporal_self_event rows the feeling shadow node wrote (``source_kind='feeling_transition'``,
+    ``source_table='feeling'``, ``services/orion-durable-runs/app/feeling_store.py``): one budgeted
+    ``FeelingTransitionV1`` per meaningful transition (experience only; no arc folds it).
+
+    Keeps the row's OWN ``event_id`` and explicitly omits any quadrant ``region`` key, preserving
+    continuous coordinates, evidence_refs, and the Orion Round 3 Q3 arousal freshness audit fields.
+    """
+    event_id = str(row.get("event_id") or "")
+    payload = _json(row.get("payload_json")) or {}
+    if not event_id.startswith(FEELING_EVENT_PREFIX) or not isinstance(payload, dict):
+        return None
+    kind = payload.get("kind")
+    if kind not in FEELING_TRANSITION_KINDS:
+        return None
+    causes = [clip(c, 80) for c in (payload.get("causes") or []) if c][:6]
+    refs = [str(r) for r in (payload.get("evidence_refs") or []) if r][:10]
+    val = _num(payload.get("valence"))
+    act = _num(payload.get("activation"))
+    val_str = "unknown" if val is None else f"{val:+.2f}"
+    act_str = "unknown" if act is None else f"{act:.2f}"
+    cause_text = ", ".join(causes[:3]) if causes else "steady baseline"
+    label = clip(f"feeling {kind}: valence={val_str}, activation={act_str} ({cause_text})")
+    return _event(
+        kind="feeling_transition", table="feeling", ref=event_id[len(FEELING_EVENT_PREFIX):],
+        at=row.get("occurred_at"), tz_name=tz_name, subject_ref="orion:feeling",
+        related_refs=refs[:8], label=label, verdict=str(kind),
+        payload={
+            "transition_id": str(payload.get("transition_id") or event_id[len(FEELING_EVENT_PREFIX):]),
+            "kind": str(kind),
+            "valence": val,
+            "activation": act,
+            "prev_valence": _num(payload.get("prev_valence")),
+            "prev_activation": _num(payload.get("prev_activation")),
+            "mixed": bool(payload.get("mixed", False)),
+            "events_today": int(payload.get("events_today") or 1),
+            "causes": causes,
+            "evidence_refs": refs,
+            "arousal_age_sec": _num(payload.get("arousal_age_sec")),
+            "arousal_read_failures_today": (
+                None if payload.get("arousal_read_failures_today") is None
+                else int(payload["arousal_read_failures_today"])
+            ),
+        },
+    )
+
+
 def street_event(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """One notable outside event, from one of three driver reads (``row['origin']``):
 
@@ -2357,6 +2408,7 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "rest_transition": rest_transition,
     "exploration_finding": exploration_finding,
     "chore": chore,
+    "feeling_transition": feeling_transition,
 }
 
 
@@ -2372,12 +2424,12 @@ EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime
                                    "personality_choice", "goal_episode", "project_step", "rhythm_measure",
                                    "hub_browse", "room_arrival", "finding_bet", "orion_want",
                                    "replica_thought", "body_change_review", "rest_transition",
-                                   "exploration_finding", "chore"})
+                                   "exploration_finding", "chore", "feeling_transition"})
 EXPERIENCE_ONLY_TABLES = frozenset({"grammar_acts", "prediction_exceedance", "prediction_effect_estimate",
                                     "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
                                     "field_goal_episode", "orion_project_step", "rhythm_clock_measure",
                                     "hub", "prediction_turn_self_bet", "orion_want_event",
-                                    "body_change_review_event", "rest_mode", "exploration_finding"})
+                                    "body_change_review_event", "rest_mode", "exploration_finding", "feeling"})
 
 
 def adapt(kind: str, rows: Iterable[Row], tz_name: str = DEFAULT_TZ) -> list[TemporalSelfEventV1]:

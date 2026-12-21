@@ -21,9 +21,12 @@ from orion.feeling.news import (
     MAX_EVENTS_PER_DAY,
     MIN_GAP,
     RESERVED_FOR_NEWS,
+    FeelingNewsConfig,
     FeelingNewsState,
+    deserialize_news_state,
     feeling_news,
     seed_feeling_news_state,
+    serialize_news_state,
 )
 from orion.feeling.reducer import (
     BASELINE_VERSION,
@@ -40,6 +43,7 @@ __all__ = [
     "BodyConstraintsInput",
     "CONSEQUENTIAL_SIGNAL_WEIGHTS",
     "FacultyChangeInput",
+    "FeelingNewsConfig",
     "FeelingNewsState",
     "MAX_EVENTS_PER_DAY",
     "MIN_GAP",
@@ -52,6 +56,7 @@ __all__ = [
     "appraise_domain",
     "build_feeling_appraisal",
     "classify_region",
+    "deserialize_news_state",
     "extract_capability_evidence",
     "extract_embodied_evidence",
     "extract_homeostatic_evidence",
@@ -63,4 +68,5 @@ __all__ = [
     "project_core_affect",
     "reduce_feeling_frame",
     "seed_feeling_news_state",
+    "serialize_news_state",
 ]

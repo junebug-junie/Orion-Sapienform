@@ -340,7 +340,20 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
     # writes (it refuses a row with no words). Even then it carries Orion's words from the payload, never an id.
     "orion_want": lambda p: (f"{_WANT_WORDS.get(str(p.get('action')), 'I want')}: {p['words']}" if p.get("words")
                              else "a want whose words this row does not hold"),
+    # Feeling Patch 1: continuous coordinates + factual causes only; never quadrant region words.
+    "feeling_transition": lambda p: _feeling_transition_template(p),
 }
+
+
+def _feeling_transition_template(p: Mapping[str, Any]) -> str:
+    kind = str(p.get("kind") or "shift")
+    val = _num(p.get("valence"))
+    act = _num(p.get("activation"))
+    val_str = "unknown" if val is None else f"{val:+.2f}"
+    act_str = "unknown" if act is None else f"{act:.2f}"
+    causes = [str(c).strip() for c in (p.get("causes") or []) if str(c or "").strip()][:3]
+    cause_bit = f" ({', '.join(causes)})" if causes else ""
+    return f"feeling {kind}: valence={val_str}, activation={act_str}{cause_bit}"
 
 
 def _act_surprise_unit(p: Mapping[str, Any]) -> str:
@@ -376,7 +389,13 @@ def _attach_words(p: Mapping[str, Any]) -> str:
 def now_label(source_kind: str, label: Optional[str], verdict: Optional[str], payload: Mapping[str, Any]) -> str:
     """A code-written label of at most 200 characters: the row's own label when it has one (prefixed by
     its kind's word), else a template over the row's own fields. Never model prose added here."""
-    own = " ".join(str(label or "").split())
+    # Feeling Patch 1 contract (spec 2026-12-21): feeling_transition labels ALWAYS render from
+    # structured coordinates and causes via _feeling_transition_template, never trusting raw row
+    # label text, so quadrant region words can never enter any prompt surface.
+    if source_kind == "feeling_transition":
+        own = ""
+    else:
+        own = " ".join(str(label or "").split())
     if own:
         text = f"{source_kind.replace('_', ' ')}: {own}"
     else:

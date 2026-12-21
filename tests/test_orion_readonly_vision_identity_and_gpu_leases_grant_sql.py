@@ -132,6 +132,8 @@ def _fake_read_with_readable(gate, readable: list[str], naming_shape: str = "ok"
             return []
         if "#scope_ungranted" in query:
             return []
+        if "#statement_timeout" in query:
+            return ["statement_timeout=5min"]
         if "#hidden" in query or "#uncovered" in query or "#targetlist" in query:
             return []
         if "bus_fallback_log_meta" in query:

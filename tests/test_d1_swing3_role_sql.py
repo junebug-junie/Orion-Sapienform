@@ -45,7 +45,7 @@ SERVICES = (
 
 COMPOSE_LINE = {
     "orion-attention-runtime": "POSTGRES_URI=${ATTENTION_RUNTIME_PG_DSN}",
-    "orion-cortex-exec": "POSTGRES_URI: ${CORTEX_EXEC_PG_DSN}",
+    "orion-cortex-exec": "POSTGRES_URI: ${CORTEX_EXEC_PG_DSN:?set CORTEX_EXEC_PG_DSN in services/orion-cortex-exec/.env}",
     "orion-cortex-orch": "SUBSTRATE_CONTROL_PLANE_POSTGRES_URL: ${CORTEX_ORCH_PG_DSN}",
     "orion-dream": "POSTGRES_URI=${DREAM_PG_DSN}",
     "orion-field-digester": "FIELD_DIGESTER_PG_DSN=${FIELD_DIGESTER_PG_DSN}",
@@ -155,6 +155,21 @@ def test_cortex_exec_reads_every_felt_state_lane_table() -> None:
     for table in lane_tables:
         assert "SELECT" in grants.get(table, set()), f"orion-cortex-exec missing SELECT on {table}"
 
+    inc_sql = (REPO / "scripts/sql/2026-12-21_grant_orion_cortex_exec_felt_state_tables.sql").read_text(
+        encoding="utf-8"
+    )
+    assert "WAITS FOR JUNIPER'S YES" in inc_sql
+    assert "docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney" in inc_sql
+    for table in (
+        "public.substrate_active_node_pressure_projection",
+        "public.substrate_attention_broadcast_projection",
+        "public.substrate_endogenous_curiosity_candidates",
+        "public.substrate_episode_summaries",
+        "public.substrate_execution_trajectory_projection",
+        "public.substrate_transport_bus_projection",
+    ):
+        assert f"GRANT SELECT ON {table} TO orion_cortex_exec;" in inc_sql
+
 
 def test_attention_runtime_reads_the_signal_history_tables() -> None:
     """Issue #5504: fetch_node_prediction_error_history uses HISTORY_WITH_MOVED_SOURCE_SQL."""
@@ -210,10 +225,10 @@ def test_env_examples_name_the_role_with_an_empty_password() -> None:
 def test_compose_stops_shipping_a_superuser_default() -> None:
     exec_compose = (REPO / "services" / "orion-cortex-exec" / "docker-compose.yml").read_text(encoding="utf-8")
     for key in (
-        "ENDOGENOUS_RUNTIME_SQL_DATABASE_URL: ${CORTEX_EXEC_PG_DSN}",
-        "SUBSTRATE_FELT_STATE_DATABASE_URL: ${CORTEX_EXEC_PG_DSN}",
-        "ORION_AUTONOMY_STATE_DB_URL: ${CORTEX_EXEC_PG_DSN}",
-        "ORION_ACTION_OUTCOME_DB_URL: ${CORTEX_EXEC_PG_DSN}",
+        "ENDOGENOUS_RUNTIME_SQL_DATABASE_URL: ${CORTEX_EXEC_PG_DSN:?set CORTEX_EXEC_PG_DSN in services/orion-cortex-exec/.env}",
+        "SUBSTRATE_FELT_STATE_DATABASE_URL: ${CORTEX_EXEC_PG_DSN:?set CORTEX_EXEC_PG_DSN in services/orion-cortex-exec/.env}",
+        "ORION_AUTONOMY_STATE_DB_URL: ${CORTEX_EXEC_PG_DSN:?set CORTEX_EXEC_PG_DSN in services/orion-cortex-exec/.env}",
+        "ORION_ACTION_OUTCOME_DB_URL: ${CORTEX_EXEC_PG_DSN:?set CORTEX_EXEC_PG_DSN in services/orion-cortex-exec/.env}",
     ):
         assert key in exec_compose
     orch = (REPO / "services" / "orion-cortex-orch" / "docker-compose.yml").read_text(encoding="utf-8")

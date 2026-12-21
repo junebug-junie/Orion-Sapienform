@@ -27,7 +27,6 @@ _LIVED_ANSWERS_MAX_AGE_SEC = 30 * 86400
 
 _TRUTHY = {"1", "true", "yes", "on"}
 
-_DEFAULT_DATABASE_URL = "postgresql://postgres:postgres@orion-athena-sql-db:5432/conjourney"
 _DEFAULT_MAX_AGE_SEC = 120
 
 
@@ -233,11 +232,18 @@ def _max_age_sec() -> int:
 
 
 def _database_url() -> str:
-    return (
-        os.getenv("SUBSTRATE_FELT_STATE_DATABASE_URL")
-        or os.getenv("ENDOGENOUS_RUNTIME_SQL_DATABASE_URL")
-        or _DEFAULT_DATABASE_URL
+    """The DSN from the environment. No built-in superuser fallback (issue #5601): a missing
+    key fails loudly instead of silently connecting as postgres."""
+    url = (
+        os.getenv("SUBSTRATE_FELT_STATE_DATABASE_URL", "").strip()
+        or os.getenv("ENDOGENOUS_RUNTIME_SQL_DATABASE_URL", "").strip()
     )
+    if not url:
+        raise RuntimeError(
+            "felt_state_reader has no database URL: set SUBSTRATE_FELT_STATE_DATABASE_URL "
+            "or ENDOGENOUS_RUNTIME_SQL_DATABASE_URL"
+        )
+    return url
 
 
 def _pinned_lived_concept_ids() -> tuple[str, ...]:
@@ -283,12 +289,18 @@ def _shared_engine(database_url: str) -> Any:
 class SubstrateFeltStateReader:
     def __init__(self, *, enabled: bool, database_url: str, max_age_sec: int) -> None:
         self._enabled = enabled
-        self._database_url = database_url
+        clean_url = (database_url or "").strip()
+        if enabled and not clean_url:
+            raise RuntimeError(
+                "felt_state_reader has no database URL: set SUBSTRATE_FELT_STATE_DATABASE_URL "
+                "or ENDOGENOUS_RUNTIME_SQL_DATABASE_URL"
+            )
+        self._database_url = clean_url
         self._max_age_sec = max_age_sec
-        self._engine = _shared_engine(database_url) if enabled else None
+        self._engine = _shared_engine(clean_url) if enabled else None
         from orion.self_state.reader import SelfStateReader
 
-        self._self_reader = SelfStateReader(database_url=database_url, engine_provider=lambda: self._engine)
+        self._self_reader = SelfStateReader(database_url=clean_url, engine_provider=lambda: self._engine)
         self._cache: dict[str, tuple[Any, float]] = {}
         # ctx_key -> (row age in seconds when seen, monotonic time seen), for lanes with stale_ctx_key.
         self._stale: dict[str, tuple[float, float]] = {}
@@ -598,12 +610,39 @@ def _get_reader() -> SubstrateFeltStateReader:
     if _READER is None:
         with _READER_LOCK:
             if _READER is None:
+                enabled = _flag_enabled()
                 _READER = SubstrateFeltStateReader(
-                    enabled=_flag_enabled(),
-                    database_url=_database_url(),
+                    enabled=enabled,
+                    database_url=_database_url() if enabled else "",
                     max_age_sec=_max_age_sec(),
                 )
     return _READER
+
+
+def _mark_hydrate_unavailable(ctx: dict, *, lanes: tuple[str, ...] | None, exc: BaseException, reason: str) -> None:
+    """Stamp explicit failure markers when reader construction itself fails (e.g. missing DSN, #5601)."""
+    for lane in _LANES:
+        if lane.stale_ctx_key and (lanes is None or lane.ctx_key in lanes):
+            ctx.setdefault(lane.stale_ctx_key, {"reader_off": True, "reason": reason})
+    if (lanes is None or LIVED_ANSWERS_CTX_KEY in lanes) and ctx.get(LIVED_ANSWERS_CTX_KEY) is None:
+        ctx[LIVED_ANSWERS_READ_FAILED_KEY] = True
+        ctx[LIVED_ANSWERS_READ_ERROR_KEY] = type(exc).__name__
+    try:
+        from orion.self_state.reader import (
+            READ_ERROR_OTHER,
+            SELF_DEFINITION_CONCEPT_ID,
+            SELF_DEFINITION_CTX_KEY,
+            reader_off_definition_payload,
+        )
+
+        if (lanes is None or SELF_DEFINITION_CTX_KEY in lanes) and ctx.get(SELF_DEFINITION_CTX_KEY) is None:
+            logger.warning(
+                "self_state_read_failed concept_id=%s kind=%s err=%s",
+                SELF_DEFINITION_CONCEPT_ID, READ_ERROR_OTHER, type(exc).__name__,
+            )
+            ctx[SELF_DEFINITION_CTX_KEY] = reader_off_definition_payload(READ_ERROR_OTHER)
+    except Exception:
+        logger.warning("felt_state_reader failed to mark self_definition unavailable", exc_info=True)
 
 
 def hydrate_felt_state_ctx(ctx: dict, *, lanes: tuple[str, ...] | None = None) -> None:
@@ -614,8 +653,15 @@ def hydrate_felt_state_ctx(ctx: dict, *, lanes: tuple[str, ...] | None = None) -
             return
         reader = _get_reader()
         reader.hydrate(ctx, lanes=lanes)
-    except Exception:
-        logger.debug("hydrate_felt_state_ctx failed", exc_info=True)
+    except RuntimeError as exc:
+        logger.warning("hydrate_felt_state_ctx unavailable: %s", exc)
+        if isinstance(ctx, dict):
+            _mark_hydrate_unavailable(ctx, lanes=lanes, exc=exc, reason="no_dsn")
+        return
+    except Exception as exc:
+        logger.warning("hydrate_felt_state_ctx failed", exc_info=True)
+        if isinstance(ctx, dict):
+            _mark_hydrate_unavailable(ctx, lanes=lanes, exc=exc, reason="error")
         return
 
 

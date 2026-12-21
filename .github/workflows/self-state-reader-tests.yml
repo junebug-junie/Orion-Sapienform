@@ -13,6 +13,10 @@ on:
       - "orion/curiosity/self_now_gather.py"
       - "orion/prime/state.py"
       - "services/orion-cortex-exec/app/grounding_capsule.py"
+      - "services/orion-cortex-exec/app/chat_stance.py"
+      - "services/orion-cortex-exec/tests/test_grounding_capsule_self_definition_provenance.py"
+      - "services/orion-cortex-exec/tests/test_chat_stance_self_definition.py"
+      - "services/orion-sql-writer/app/models/self_concept_history.py"
       - "orion/curiosity/self_showing_gather.py"
       - "orion/curiosity/tests/test_self_showing.py"
       - "orion/substrate/tests/test_felt_state_self_definition_lane.py"
@@ -28,6 +32,10 @@ on:
       - "orion/curiosity/self_now_gather.py"
       - "orion/prime/state.py"
       - "services/orion-cortex-exec/app/grounding_capsule.py"
+      - "services/orion-cortex-exec/app/chat_stance.py"
+      - "services/orion-cortex-exec/tests/test_grounding_capsule_self_definition_provenance.py"
+      - "services/orion-cortex-exec/tests/test_chat_stance_self_definition.py"
+      - "services/orion-sql-writer/app/models/self_concept_history.py"
       - "orion/curiosity/self_showing_gather.py"
       - "orion/curiosity/tests/test_self_showing.py"
       - "orion/substrate/tests/test_felt_state_self_definition_lane.py"
@@ -96,3 +104,12 @@ jobs:
           # The Postgres test must have run, not skipped.
           python -m pytest -q -p no:cacheprovider -rs orion/self_state/tests/test_self_state_reader_pg.py | tee /tmp/pg.txt
           if grep -Eq "SKIPPED|ERROR" /tmp/pg.txt; then echo "the Postgres test did not run"; exit 1; fi
+      - name: Self-definition provenance and chat stance (cortex-exec)
+        shell: bash
+        working-directory: services/orion-cortex-exec
+        env:
+          PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/services/orion-cortex-exec
+        run: |
+          set -euo pipefail
+          python -m pytest -q -p no:cacheprovider tests/test_grounding_capsule_self_definition_provenance.py \
+            tests/test_chat_stance_self_definition.py

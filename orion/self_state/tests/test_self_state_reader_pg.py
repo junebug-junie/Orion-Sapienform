@@ -87,6 +87,7 @@ def test_self_now_row_with_change_note_beats_a_newer_pre_split_row(dsn) -> None:
     reader = SelfStateReader(database_url=url, cache_ttl_sec=0)
     cur = reader.read("chat", now=now)
     assert cur.definition.entry_id == "self-definition:selfnow"
+    assert cur.definition.read_role == "postgres"  # current_user, read in the same SELECT
     assert cur.definition.status == "fresh"
     assert cur.definition.text == "Who I am now, from the self.now sitting."
     assert cur.body is None

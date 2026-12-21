@@ -183,3 +183,42 @@ def test_hydrate_can_be_limited_to_one_lane() -> None:
     tables = {q.split("FROM ")[1].split()[0] for q, _ in reader._engine.queries}
     assert tables == {"self_concept_history"}
     assert ctx["orion_self_definition"]["content"] == "I am"
+
+
+def test_an_off_reader_says_the_self_record_could_not_be_read_and_stamps_it(caplog) -> None:
+    """Round 3, Q4: a disabled felt-state reader never leaves WHO YOU ARE silently without a definition."""
+    from orion.self_state.reader import DEFINITION_READER_OFF_TEXT, READ_ERROR_READER_OFF
+
+    reader = SubstrateFeltStateReader(enabled=False, database_url="postgresql://x", max_age_sec=600)
+    ctx: dict = {}
+    with caplog.at_level("WARNING", logger="orion.substrate.felt_state_reader"):
+        reader.hydrate(ctx)
+    d = ctx["orion_self_definition"]
+    assert d["status"] == "read_failed"
+    assert d["read_error"] == READ_ERROR_READER_OFF
+    assert d["status_note"] == DEFINITION_READER_OFF_TEXT
+    assert "self_state_read_failed concept_id=self:definition kind=reader_off" in caplog.text
+
+
+def test_an_off_reader_leaves_a_lane_subset_without_the_definition_alone() -> None:
+    reader = SubstrateFeltStateReader(enabled=False, database_url="postgresql://x", max_age_sec=600)
+    ctx: dict = {}
+    reader.hydrate(ctx, lanes=("orion_voice_note",))
+    assert "orion_self_definition" not in ctx
+
+
+def test_a_raise_outside_the_query_is_stamped_at_warning_and_said_as_a_failure(caplog) -> None:
+    """Round 3, Q4: the hydrate wrapper no longer swallows at debug level."""
+    reader = _reader(_def_row("I am", version=1))
+
+    def _boom(*a, **k):
+        raise ValueError("bad payload")
+
+    reader._self_reader.hydrate_ctx = _boom
+    ctx: dict = {}
+    with caplog.at_level("WARNING", logger="orion.substrate.felt_state_reader"):
+        reader.hydrate(ctx)
+    assert ctx["orion_self_definition"]["status"] == "read_failed"
+    assert ctx["orion_self_definition"]["read_error"] == "error"
+    assert ctx["orion_self_definition"]["status_note"] == DEFINITION_UNREADABLE_TEXT
+    assert "self_state_read_failed concept_id=self:definition kind=error err=ValueError" in caplog.text

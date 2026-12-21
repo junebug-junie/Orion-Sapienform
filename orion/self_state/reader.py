@@ -68,15 +68,21 @@ DEFINITION_WALLED_TEXT = "my self record could not be read: this reader is not a
 READ_ERROR_PERMISSION_DENIED = "permission_denied"
 READ_ERROR_UNREACHABLE = "unreachable"
 READ_ERROR_OTHER = "error"
+# The felt-state reader that owns this read is turned off, or the read raised before it reached the
+# database. Said as a failure, never as silence (Orion's review of PR #5577, round 3, Q4).
+READ_ERROR_READER_OFF = "reader_off"
+DEFINITION_READER_OFF_TEXT = "my self record could not be read: the reader is turned off"
 # The writer holds self:definition to orion.curiosity.self_inquiry.SELF_DEFINITION_TEXT_CAP (1,200).
 # This reader never cuts Orion's text; a row longer than this is logged so a writer that stops
 # holding the cap is seen, since the text goes into chat and stance on every turn (PR #5577, Q10).
 DEFINITION_TEXT_WARN_CHARS = 1200
+# The writer holds self:showing:<surface> to orion.curiosity.self_showing.SHOWING_NOTE_RENDER_CHARS (500).
+SHOWING_TEXT_WARN_CHARS = 500
 SELF_BODY_WHERE_TO_READ = "self_concept_history (concept_id = 'self:body')"
 
 # Prefers self.now rows (change_note IS NOT NULL) ahead of pre-split anatomy rows, then created_at DESC.
 SELF_DEFINITION_SQL = """
-SELECT entry_id, content, version, evidence_refs, created_at, change_note
+SELECT entry_id, content, version, evidence_refs, created_at, change_note, current_user AS read_role
 FROM self_concept_history
 WHERE concept_id = 'self:definition' AND produced_by = 'curiosity_self_inquiry'
 ORDER BY (change_note IS NOT NULL) DESC, created_at DESC
@@ -84,7 +90,7 @@ LIMIT 1
 """
 
 SELF_SHOWING_SQL = """
-SELECT entry_id, content, version, evidence_refs, created_at
+SELECT entry_id, content, version, evidence_refs, created_at, current_user AS read_role
 FROM self_concept_history
 WHERE concept_id = :concept_id AND produced_by = 'curiosity_self_inquiry'
 ORDER BY created_at DESC
@@ -92,7 +98,7 @@ LIMIT 1
 """
 
 SELF_BODY_SQL = """
-SELECT entry_id, content, version, evidence_refs, created_at
+SELECT entry_id, content, version, evidence_refs, created_at, current_user AS read_role
 FROM self_concept_history
 WHERE concept_id = 'self:body' AND produced_by = 'curiosity_self_inquiry'
 ORDER BY created_at DESC
@@ -184,6 +190,8 @@ class SelfRecord:
     status_note: str = ""
     # Why the last read failed (permission_denied | unreachable | error); empty on a good read.
     read_error: str = ""
+    # The Postgres role that read this row (current_user, read in the same SELECT); empty when unknown.
+    read_role: str = ""
 
     @property
     def day(self) -> str:
@@ -206,6 +214,8 @@ class SelfRecord:
         }
         if self.read_error:
             payload["read_error"] = self.read_error
+        if self.read_role:
+            payload["read_role"] = self.read_role
         return payload
 
 
@@ -266,7 +276,23 @@ def _record_from_row(
         status=status,
         last_read_at=None,
         status_note=status_note,
+        read_role=str(row.get("read_role") or "").strip(),
     )
+
+
+def reader_off_definition_payload(read_error: str = READ_ERROR_READER_OFF) -> dict[str, Any]:
+    """The ctx payload for a self:definition read that never reached the database (the owning
+    reader is off, or the read raised before its query). Renders as a failure line, not silence."""
+    return SelfRecord(
+        concept_id=SELF_DEFINITION_CONCEPT_ID,
+        text="",
+        version=None,
+        entry_id="",
+        written_at=None,
+        status="read_failed",
+        status_note=DEFINITION_READER_OFF_TEXT if read_error == READ_ERROR_READER_OFF else DEFINITION_UNREADABLE_TEXT,
+        read_error=read_error,
+    ).to_ctx_payload()
 
 
 def self_record_from_ctx_payload(
@@ -573,10 +599,16 @@ class SelfStateReader:
             now=now_utc,
             stale_after_days=self._stale_after_days,
         )
-        if concept_id == SELF_DEFINITION_CONCEPT_ID and len(record.text) > DEFINITION_TEXT_WARN_CHARS:
+        # Only the selected row is checked: the one that goes into the prompt.
+        budget = (
+            DEFINITION_TEXT_WARN_CHARS
+            if concept_id == SELF_DEFINITION_CONCEPT_ID
+            else SHOWING_TEXT_WARN_CHARS if concept_id.startswith(SELF_SHOWING_CONCEPT_PREFIX) else None
+        )
+        if budget is not None and len(record.text) > budget:
             logger.warning(
-                "self_state_definition_over_budget entry=%s version=%s chars=%d budget=%d",
-                record.entry_id, record.version, len(record.text), DEFINITION_TEXT_WARN_CHARS,
+                "self_state_text_over_budget concept_id=%s entry=%s version=%s chars=%d budget=%d",
+                concept_id, record.entry_id, record.version, len(record.text), budget,
             )
         with self._lock:
             if record.text or concept_id == SELF_BODY_CONCEPT_ID:

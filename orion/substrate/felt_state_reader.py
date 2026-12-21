@@ -483,14 +483,31 @@ class SubstrateFeltStateReader:
 
         The subset form exists for callers on the quick lane, which must not
         pay eight blocking SELECTs for one key (review finding on PR #2169)."""
+        from orion.self_state.reader import (
+            CURRENT_SELF_CTX_KEYS,
+            READ_ERROR_OTHER,
+            READ_ERROR_READER_OFF,
+            SELF_DEFINITION_CONCEPT_ID,
+            SELF_DEFINITION_CTX_KEY,
+            reader_off_definition_payload,
+        )
+
+        want_definition = (lanes is None or SELF_DEFINITION_CTX_KEY in lanes) and ctx.get(SELF_DEFINITION_CTX_KEY) is None
         if not self._enabled:
             # A lane that reports its own staleness also reports that the reader is off, so a
             # disabled reader never reads as "no note" (Orion's review of PR #4346, Q3).
             for lane in _LANES:
                 if lane.stale_ctx_key and (lanes is None or lane.ctx_key in lanes):
                     ctx.setdefault(lane.stale_ctx_key, {"reader_off": True})
+            # Same for Orion's self-definition: an off reader says so in chat and in provenance,
+            # instead of leaving WHO YOU ARE silently without it (PR #5577, round 3, Q4).
+            if want_definition:
+                logger.warning(
+                    "self_state_read_failed concept_id=%s kind=%s err=%s",
+                    SELF_DEFINITION_CONCEPT_ID, READ_ERROR_READER_OFF, "felt_state_reader_disabled",
+                )
+                ctx[SELF_DEFINITION_CTX_KEY] = reader_off_definition_payload(READ_ERROR_READER_OFF)
             return
-        from orion.self_state.reader import CURRENT_SELF_CTX_KEYS
 
         requested_self = (
             CURRENT_SELF_CTX_KEYS
@@ -500,8 +517,15 @@ class SubstrateFeltStateReader:
         if requested_self:
             try:
                 self._self_reader.hydrate_ctx(ctx, surface="chat", keys=requested_self)
-            except Exception:
-                logger.debug("felt-state shared self reader failed", exc_info=True)
+            except Exception as exc:
+                # The reader catches every query failure itself; reaching here means something
+                # outside the query raised. Stamp it like a read failure, at warning (Q4).
+                logger.warning(
+                    "self_state_read_failed concept_id=%s kind=%s err=%s",
+                    SELF_DEFINITION_CONCEPT_ID, READ_ERROR_OTHER, type(exc).__name__, exc_info=True,
+                )
+                if want_definition and ctx.get(SELF_DEFINITION_CTX_KEY) is None:
+                    ctx[SELF_DEFINITION_CTX_KEY] = reader_off_definition_payload(READ_ERROR_OTHER)
         if lanes is None or LIVED_ANSWERS_CTX_KEY in lanes:
             try:
                 self._hydrate_lived_answers(ctx)

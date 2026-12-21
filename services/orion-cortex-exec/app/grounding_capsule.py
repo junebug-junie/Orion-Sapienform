@@ -353,6 +353,10 @@ def build_grounding_capsule(
         if raw_def.get("read_error"):
             # permission_denied (a grant wall) vs unreachable (an outage), Orion's review of PR #5577 Q7.
             provenance["self_definition_read_error"] = str(raw_def["read_error"])
+    if isinstance(raw_def, dict) and raw_def.get("read_role"):
+        # Which Postgres role read Orion's self record on this turn (current_user in the same
+        # SELECT): live evidence for issue #5601 (Orion's review of PR #5577, round 3, Q5).
+        provenance["self_definition_read_role"] = str(raw_def["read_role"])
     if showing_note is not None:
         provenance["self_showing"] = {
             "concept_id": showing_note.concept_id,

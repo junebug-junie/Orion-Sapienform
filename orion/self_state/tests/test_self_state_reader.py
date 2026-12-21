@@ -624,4 +624,43 @@ def test_over_budget_definition_is_rendered_whole_and_logged(caplog) -> None:
     with caplog.at_level("WARNING", logger="orion.self_state.reader"):
         cur = reader.read("chat", now=now)
     assert cur.definition.text == long_text.strip()
-    assert "self_state_definition_over_budget" in caplog.text
+    assert "self_state_text_over_budget concept_id=self:definition" in caplog.text
+
+
+def test_over_budget_showing_note_is_rendered_whole_and_logged(caplog) -> None:
+    """Round 3, Q2: the showing note is checked against its own write cap (500), not only the definition."""
+    from orion.curiosity.self_showing import SHOWING_NOTE_RENDER_CHARS
+    from orion.self_state.reader import SHOWING_TEXT_WARN_CHARS
+
+    assert SHOWING_TEXT_WARN_CHARS == SHOWING_NOTE_RENDER_CHARS
+    now = datetime(2026, 12, 20, 18, 0, tzinfo=timezone.utc)
+    long_text = "In chat I stay brief. " * 40
+    rows = {
+        "self:definition": {"entry_id": "d1", "content": "I am Orion.", "version": 1, "evidence_refs": [],
+                            "created_at": now, "change_note": "moved"},
+        "self:showing:chat": {"entry_id": "s1", "content": long_text, "version": 1, "evidence_refs": [],
+                              "created_at": now},
+    }
+    reader = SelfStateReader(database_url="postgresql://test", engine=_FakeEngine(_rows_handler(rows)))
+    with caplog.at_level("WARNING", logger="orion.self_state.reader"):
+        cur = reader.read("chat", now=now)
+    assert cur.showing is not None and cur.showing.text == long_text.strip()
+    assert "self_state_text_over_budget concept_id=self:showing:chat" in caplog.text
+    assert "concept_id=self:definition" not in caplog.text
+
+
+def test_read_role_rides_from_the_row_onto_the_ctx_payload() -> None:
+    """Round 3, Q5: which Postgres role read the self record is carried, so provenance can show it."""
+    for sql in (SELF_DEFINITION_SQL,):
+        assert "current_user AS read_role" in sql
+    from orion.self_state.reader import SELF_BODY_SQL, SELF_SHOWING_SQL
+
+    assert "current_user AS read_role" in SELF_SHOWING_SQL
+    assert "current_user AS read_role" in SELF_BODY_SQL
+    now = datetime(2026, 12, 20, 18, 0, tzinfo=timezone.utc)
+    rows = {"self:definition": {"entry_id": "d1", "content": "I am Orion.", "version": 1, "evidence_refs": [],
+                                "created_at": now, "change_note": "moved", "read_role": "orion_hub"}}
+    reader = SelfStateReader(database_url="postgresql://test", engine=_FakeEngine(_rows_handler(rows)))
+    ctx: dict = {}
+    reader.hydrate_ctx(ctx, surface="chat", now=now)
+    assert ctx["orion_self_definition"]["read_role"] == "orion_hub"

@@ -432,9 +432,59 @@ async def test_context_mode_background_recycles_slot_and_rotates_docker_config_d
     # The kept dir is swept at a later spawn once it is older than the TTL; the live dir never is.
     old = time.time() - tdc.DOCKER_CONFIG_TTL_SEC - 60
     os.utime(gen1_dir, (old, old))
+    gen2_dir = slot.docker_config_dir
     pool._schedule_respawn(slot, reason="recycle_max_turns", graceful=True)
     await _wait_idle(pool, 1)
     assert not gen1_dir.exists()
+    # gen2 started no background child, so its dir went at once: the keep flag did not carry over.
+    assert not gen2_dir.exists()
+
+
+@pytest.mark.asyncio
+async def test_kept_docker_config_survives_a_failed_respawn_and_a_reclaim(env_setup, stub, pool_cleanup, monkeypatch):
+    """A failed spawn retires the slot a second time, and a reclaim clears it before the retire.
+    Neither may remove the id a background child still reads."""
+    pool = await _start_pool(env_setup, stub, respawn_backoff_sec=0.0)
+    slot = pool._slots[0]
+    gen1_dir = slot.docker_config_dir
+    real_env, calls = motor._build_subprocess_env, []
+
+    def fail_once(**kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("env boom")
+        return real_env(**kwargs)
+
+    monkeypatch.setattr(motor, "_build_subprocess_env", fail_once)
+    await _turn(env_setup, stub, "CTXBG", "corr-bg-1")
+    end = time.monotonic() + 10
+    while slot.state != "dead" and time.monotonic() < end:
+        await asyncio.sleep(0.02)
+    assert slot.state == "dead" and calls == [1]
+    assert _docker_header(gen1_dir) == "corr-bg-1"
+
+    await pool.health_tick()
+    await _wait_idle(pool, 1)
+    # Reclaimed while busy: release() never ran for this turn.
+    gen_dir = slot.docker_config_dir
+    turn = wp.WarmTurn(pool, slot, "corr-bg-2")
+    slot.state, slot.busy_since = "busy", time.monotonic() - pool.config.busy_reclaim_sec - 1
+    bg_line = json.dumps({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "Bash", "input": {"command": "sleep 60", "run_in_background": True}}]}})
+    from orion.harness.turn_docker_config import write_turn_docker_config
+
+    write_turn_docker_config(gen_dir, "corr-bg-2")
+
+    async def one_line():
+        return bg_line.encode() + b"\n"
+
+    monkeypatch.setattr(slot.proc.stdout, "readline", one_line)
+    await turn.readline()
+    await pool.health_tick()
+    await _wait_idle(pool, 1)
+    assert pool.counters["respawn:busy_reclaimed"] == 1
+    assert _docker_header(gen_dir) == "corr-bg-2"
+    assert slot.docker_config_dir != gen_dir
 
 
 def test_cleanup_stale_docker_configs_keeps_live_warm_dirs(tmp_path: Path):

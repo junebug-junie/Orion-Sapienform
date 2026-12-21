@@ -210,7 +210,7 @@ def clear_slot_bindings(slot: "_Slot") -> None:
 def clear_slot_docker_config(slot: "_Slot", *, remove: bool = False) -> None:
     from orion.harness.turn_docker_config import write_turn_docker_config
 
-    if not slot.docker_config_dir.is_dir():
+    if slot.keep_docker_config or not slot.docker_config_dir.is_dir():
         return
     try:
         write_turn_docker_config(slot.docker_config_dir, "")
@@ -243,10 +243,11 @@ class _Slot:
         # descendant from a prior generation can never read the next generation's id.
         # Exception: see keep_docker_config.
         self.docker_config_dir = state_dir / f"{self.slot_id}.g0.docker_config"
-        # True when the turn that just ended started a background child. The child may be
-        # detached and outlive the group kill, so its retired dir keeps that turn's id: a
-        # late docker call then names the turn that started it instead of arriving with no
-        # header. No later turn uses this dir; _spawn sweeps it after DOCKER_CONFIG_TTL_SEC.
+        # True once this process's turn started a background child. The child may be
+        # detached and outlive the group kill, so clear_slot_docker_config leaves that turn's
+        # id in place: a late docker call then names the turn that started it instead of
+        # arriving with no header. The process is always retired after such a turn, so no
+        # later turn uses this dir; _spawn sweeps it after DOCKER_CONFIG_TTL_SEC.
         self.keep_docker_config = False
         # Per-turn reading/introspect binding, re-read by the MCP servers on every
         # tool call (orion/fcc/turn_binding_file.py). Empty between turns.
@@ -325,6 +326,8 @@ class WarmTurn:
             # A background shell or detached context-mode command can outlive the turn
             # (holding the slot secret or docker_config_dir); never hand this process on.
             self.recycle_after = True
+            if self.slot.proc is self._proc:
+                self.slot.keep_docker_config = True
         if b'"result"' in line:
             ev = _parse(line)
             if ev.get("type") == "result":
@@ -566,13 +569,9 @@ class WarmPool:
         self.registry.unbind(slot.slot_id)
         slot.busy_since = 0.0
         clear_slot_bindings(slot)
+        clear_slot_docker_config(slot)
         if slot.state != "busy":
-            clear_slot_docker_config(slot)
             return  # already retiring or stopped; never flip back to idle
-        if turn.recycle_after:
-            slot.keep_docker_config = True  # every path below retires this process
-        else:
-            clear_slot_docker_config(slot)
         healthy = turn.result_seen and not turn.killed and slot.alive()
         if not healthy:
             reason = "killed" if turn.killed else ("process_died" if turn.eof else "turn_abandoned")
@@ -784,9 +783,11 @@ class WarmPool:
         # and removes this generation's docker_config dir so no lingering header stays on
         # disk and no detached descendant can read the next generation's turn id. A turn
         # that started a background child leaves its own id behind (keep_docker_config).
-        if not slot.keep_docker_config:
-            clear_slot_docker_config(slot, remove=True)
-        slot.keep_docker_config = False
+        clear_slot_docker_config(slot, remove=True)
+        if slot.keep_docker_config:
+            # Let go of the kept dir, so a second retire (failed spawn, stop) cannot remove it.
+            slot.docker_config_dir = slot.state_dir / f"{slot.slot_id}.retired.docker_config"
+            slot.keep_docker_config = False
 
     async def _drain_stderr(self, slot: _Slot, proc: Any) -> None:
         # A long-lived process's stderr pipe must be read, or it fills and blocks the CLI.

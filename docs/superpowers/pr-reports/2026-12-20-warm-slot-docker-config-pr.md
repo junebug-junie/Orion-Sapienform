@@ -17,7 +17,7 @@ This belongs to the Safe Sandbox and Mesh Least Privilege design (`docs/superpow
 
 ## What this changes
 
-On warm harness slots, every child process spawned by Claude Code — including long-lived MCP servers like `context-mode` (`ctx_batch_execute`, `ctx_execute`, `ctx_execute_file`) as well as `Bash` — inherits a per-generation `DOCKER_CONFIG` directory (`{slot_id}.g{generation}.docker_config`) whose `config.json` is atomically rewritten with the current turn's `X-Orion-Turn` on `acquire()`, cleared on `_release()`, `acquire()` failure/cancellation, and `busy_reclaimed`, and removed on every process retirement (`_retire_proc`). Docker calls made inside `context-mode` MCP tools now carry the active turn's `X-Orion-Turn` header and stop firing false `no_header_while_turn` cards.
+On warm harness slots, every child process spawned by Claude Code — including long-lived MCP servers like `context-mode` (`ctx_batch_execute`, `ctx_execute`, `ctx_execute_file`) as well as `Bash` — inherits a per-generation `DOCKER_CONFIG` directory (`{slot_id}.g{generation}.docker_config`) whose `config.json` is atomically rewritten with the current turn's `X-Orion-Turn` on `acquire()`, cleared on `_release()`, `acquire()` failure/cancellation, and `busy_reclaimed`, and removed on process retirement (`_retire_proc`). One exception: when the turn started a background child, the retired directory keeps that turn's id, so the child's late docker calls name the turn that started them. A sweep removes it after 6 hours. Docker calls made inside `context-mode` MCP tools now carry the active turn's `X-Orion-Turn` header and stop firing false `no_header_while_turn` cards.
 
 ## What this does not do
 
@@ -49,8 +49,8 @@ Eliminates missing `X-Orion-Turn` headers on warm-slot `context-mode` MCP Docker
 
 ## Files changed
 
-- `orion/harness/fcc_warm_pool.py`: give each warm process generation its own `docker_config_dir` in process `env`, atomically rewrite `config.json` per turn on `acquire()`, recycle on `context-mode` `background=True` as well as `Bash` `run_in_background=True`, clear `X-Orion-Turn` on release/failure/reclaim (with ENOSPC unlink fallback), remove the generation dir on `_retire_proc()`, and guard `acquire()` / `_release()` against concurrent stop/replacement races.
-- `orion/harness/turn_docker_config.py`: guard non-mapping `HttpHeaders` values in base config.
+- `orion/harness/fcc_warm_pool.py`: give each warm process generation its own `docker_config_dir` in process `env`, atomically rewrite `config.json` per turn on `acquire()`, recycle on `context-mode` `background=True` as well as `Bash` `run_in_background=True`, clear `X-Orion-Turn` on release/failure/reclaim (with ENOSPC unlink fallback), remove the generation dir on `_retire_proc()` (unless the turn started a background child; then keep its id and sweep the dir after 6 hours), and guard `acquire()` / `_release()` against concurrent stop/replacement races.
+- `orion/harness/turn_docker_config.py`: guard non-mapping `HttpHeaders` values in base config; `cleanup_stale_docker_configs` takes a pattern and a list of live dirs to keep.
 - `orion/harness/fcc_motor.py`: update comment describing warm-path per-generation `DOCKER_CONFIG` wiring.
 - `orion/harness/tests/fake_claude_stream.py`: add `DOCKERCFG`, `CTXBG`, and `CTXBG_FALSE` prompt verbs.
 - `orion/harness/tests/test_fcc_warm_pool.py`: add regression tests for warm MCP `DOCKER_CONFIG` propagation, synchronous acquire error/cancel clearing, pool stop cleanup, `context-mode` background recycle + generation dir rotation, `_spawn()` OSError fallback + recovery, stop-during-acquire race, ENOSPC unlink fallback, and `_tool_use_starts_background` edge cases.
@@ -62,7 +62,7 @@ Eliminates missing `X-Orion-Turn` headers on warm-slot `context-mode` MCP Docker
 - Added: none
 - Removed: none
 - Renamed: none
-- Behavior changed: warm slots now keep a fixed per-slot `DOCKER_CONFIG` path in process `env` and atomically rewrite its `config.json` per turn, so MCP servers and `Bash` both send `X-Orion-Turn`.
+- Behavior changed: each warm process now has its own `DOCKER_CONFIG` path in process `env` and atomically rewrite its `config.json` per turn, so MCP servers and `Bash` both send `X-Orion-Turn`.
 - Compatibility notes: backward-compatible with `orion-docker-door` and existing `turn_docker_config.py` helpers.
 
 ## Env/config changes
@@ -148,6 +148,18 @@ Verified inside live orion-athena-harness-governor that /usr/lib/node_modules/co
     - Evidence: `test_clear_slot_docker_config_unlinks_stale_file_on_enospc`.
   - Finding (Nit): Guarded non-mapping `HttpHeaders` in `turn_docker_config.py`, exercised partial-dir cleanup on `_spawn()` OSError, and added direct unit tests for `_tool_use_starts_background`.
 
+## Orion review round 3 (keep-up stand-in, 2026-12-21)
+
+- Q1: the warm path works. It served 34 of the 67 chat turns after the 2026-12-13 burst, the last at 2026-12-19 23:36Z. Since the 2026-12-20 20:34Z restart, only two chat turns ran: one missed because the slot is built without the lane's window (issue #5614), and one was a self-report turn, which always starts cold.
+- Q2: issue #5604 now passes only on one turn id that ran warm and whose own context-mode calls carry it.
+- Q3: the earlier `created_at` measurement could not see the case Orion asked about. Replaced with the open-tool-call check above; follow-up issue #5615.
+- Q4 fix: a retired slot keeps the id of the turn that started a background child, so its late docker calls no longer arrive without a header. Evidence: `test_context_mode_background_recycles_slot_and_rotates_docker_config_dir`.
+- Q5: one recycle per turn that starts a background child is intended. The counter is on the governor's `/health`.
+- Q6 fix: `_spawn` sweeps retired `*.docker_config` dirs older than 6 hours and never a live one. Evidence: `test_cleanup_stale_docker_configs_keeps_live_warm_dirs`.
+- Code review of the Q4 fix, all three fixed: a second retire (failed spawn) could remove the kept dir; no test caught the keep flag carrying into the next process; a reclaimed busy slot lost the id. Evidence: `test_kept_docker_config_survives_a_failed_respawn_and_a_reclaim`, and two mutations of the fix each fail a test.
+- Not fixed: with a configured, persistent `state_dir`, a new pool would reuse the dir name `s0.g1`. Nothing in production sets `state_dir`.
+- Tests: warm-pool, turn docker config, chat binding and swing-4 role suites: 53 passed. Governor wiring and docker-wall suites: 16 passed.
+
 ## Restart required
 
 ```bash
@@ -158,7 +170,7 @@ scripts/safe_docker_build.sh orion-harness-governor up -d --build
 
 - Severity: Low
 - Concern: A normal healthy warm turn that spawns an unflagged detached shell (`nohup cmd &` without `run_in_background: true` or `context-mode` `background: true`) does not trigger slot recycle; if that detached child calls `docker` after the slot is re-acquired, it would read the active turn's header from the shared generation dir.
-- Mitigation: `Bash(run_in_background=True)` and `context-mode` `ctx_execute(background=True)` both trigger slot recycle, which kills the slot process group and deletes the retiring generation's `docker_config_dir` (`{slot_id}.g{gen}.docker_config`) while the next generation gets a fresh path; `clear_slot_docker_config` clears `X-Orion-Turn` immediately on release (unlinking `config.json` on ENOSPC). Over the last 14 days, `0` of `1,137` claimed docker calls across `24` `chat` turns arrived after `harness_turn_trace.created_at`.
+- Mitigation: `Bash(run_in_background=True)` and `context-mode` `ctx_execute(background=True)` both trigger slot recycle, which kills the slot process group; the retired directory keeps that turn's own id and the next generation gets a fresh path; `clear_slot_docker_config` clears `X-Orion-Turn` immediately on release (unlinking `config.json` on ENOSPC). Measured on chat turns from 2026-12-07 to 2026-12-21: `0` of `1,155` claimed docker calls across `25` turns fell outside an open tool call of the turn they name (2.5 s slack). A stray call that lands while the next turn has a tool running is still invisible: issue #5615.
 
 ## PR link
 

@@ -70,7 +70,7 @@ Provenance: `.env_example` → `docker-compose.yml` → `settings.py`
 | `LLM_LOGPROB_UNSTABLE_SPAN_MIN_LEN` | `3` | Consecutive low-margin run length for unstable spans. |
 | `LLM_LOGPROB_NATIVE_COMPLETION_ENABLED` | `false` | Allow aligned `POST /apply-template` + `POST /completion` path. |
 | `LLM_LOGPROB_NATIVE_COMPLETION_MAX_TOKENS` | `256` | Default `n_predict` when native path omits `max_tokens`. |
-| `LLM_GATEWAY_STRATA_MISSING_BRACE_REPAIR_ENABLED` | `true` | Repair a single missing final root `}` on completed (`finish_reason=stop`) Strata JSON replies (issue #5560); set `false` for immediate env rollback. |
+| `LLM_GATEWAY_STRATA_MISSING_BRACE_REPAIR_ENABLED` | `true` | Repair a single missing final root `}` on completed (`finish_reason=stop`) Strata JSON replies (issue #5560); set `false` to roll back without a rebuild (recreate the container so it reads the new value). |
 
 ### HTTP endpoints
 
@@ -544,7 +544,7 @@ So for Strata the gateway does both steps itself (`app/strata_structured.py`, wi
      answers keep working). Never fires on `finish_reason="length"`, `None`, or deeper
      unclosed nesting. Controlled by rollback kill switch
      `LLM_GATEWAY_STRATA_MISSING_BRACE_REPAIR_ENABLED` (default `true`; set `false` to disable
-     the brace repair without rebuilding the image).
+     the brace repair without rebuilding the image; the container must be recreated to read it).
    - Python-style dict (`python_literal`, `{'key': ...}`, the "Expecting property name enclosed in
      double quotes" error): converted only when the meaning cannot change; adjacent strings, escapes
      Python reads differently (`\a`, `\x41`, ...), prefixed or triple-quoted strings and repeated keys

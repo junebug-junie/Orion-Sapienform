@@ -59,6 +59,25 @@ def test_self_sense_run_is_not_listed_as_a_curiosity_run():
     assert "selfsense0001" not in {r.run_id for r in material.curiosity_runs}
 
 
+def test_self_sense_gather_excludes_answer_source_none_rows():
+    """Issue #5533: answer_source='none' placeholder rows must not reach the day letter."""
+    assert "answer_source <> 'none'" in gather.SELF_SENSE_SQL
+    base_row = dict(fx.SELF_SENSE[0])
+    none_row = {
+        **base_row,
+        "question_key": "who_chose_pronouns",
+        "answer_text": "",
+        "answer_source": "none",
+        "self_label_score": 0,
+        "grounded_record_score": 0,
+    }
+    conn = fx.FakeConn()
+    conn.fetch_map[gather.SELF_SENSE_SQL] = ("self_sense", [base_row, none_row])
+    material = _gather(conn)
+    assert [a.question_key for a in material.self_sense] == [base_row["question_key"]]
+    assert all(a.answer_source != "none" for a in material.self_sense)
+
+
 def test_one_failing_source_names_its_gap_and_the_rest_still_gathers():
     material = _gather(fx.FakeConn(fail={"reverie_questions", "world_pulse_digest"}))
     assert material.sources["reverie_questions"].status == "error"

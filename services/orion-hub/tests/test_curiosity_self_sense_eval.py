@@ -304,19 +304,40 @@ def test_durable_dispatch_off_is_the_in_process_path_exactly() -> None:
     assert bus.rpc_calls == []
 
 
-def test_self_sense_durable_dispatch_sets_no_deadline() -> None:
-    """A deadline on this dispatch must wait for issue #5532 and issue #5533, and must be
-    sized to the question shares (issue #5535). Change this test only with those done."""
+def test_self_sense_durable_dispatch_sizes_deadline_to_question_shares() -> None:
+    """Issues #5534, #5535: with #5532 and #5533 fixed, size admission.deadline_at to
+    len(questions) * question_share_sec + slack, not the raw four-question timeout_sec."""
+    from datetime import datetime, timezone
     from orion.schemas.durable_run import DurableRunRequestV1
+    from orion.schemas.self_sense import (
+        SELF_SENSE_DEADLINE_SLACK_SEC,
+        self_sense_question_share_sec,
+        self_sense_run_budget_sec,
+    )
 
     bus = _CortexBus()
     loop = _self_sense_loop(bus, kickoff_via_cortex=True)
     loop.durable_admission_enabled = True
+    loop.timeout_sec = 8840.0
+    before = datetime.now(timezone.utc)
     sent = asyncio.run(loop._dispatch_self_sense_eval_durable_run(
         run_id="r-deadline", correlation_id="c-deadline", self_definition_version=5, lived_answers=[],
     ))
+    after = datetime.now(timezone.utc)
     assert sent is True
     request = DurableRunRequestV1.model_validate(
         bus.rpc_calls[-1][1].payload["context"]["metadata"]["durable_run"])
     assert request.admission is not None
-    assert request.admission.deadline_at is None
+    assert request.admission.deadline_at is not None
+    expected_budget = self_sense_run_budget_sec(8840.0, len(SELF_SENSE_QUESTIONS))
+    assert self_sense_question_share_sec(8840.0, 5) == 2210.0
+    assert self_sense_run_budget_sec(8840.0, 5) == 11350.0
+    assert self_sense_run_budget_sec(8840.0, 4) == 8840.0 + SELF_SENSE_DEADLINE_SLACK_SEC
+    assert self_sense_run_budget_sec(8840.0, 1) == 8840.0 + SELF_SENSE_DEADLINE_SLACK_SEC
+    assert self_sense_run_budget_sec(8840.0, 0) == 8840.0 + SELF_SENSE_DEADLINE_SLACK_SEC
+    assert self_sense_run_budget_sec(0.0, 4, slack_sec=-10.0) == 600.0
+    assert expected_budget == len(SELF_SENSE_QUESTIONS) * self_sense_question_share_sec(8840.0, len(SELF_SENSE_QUESTIONS)) + SELF_SENSE_DEADLINE_SLACK_SEC
+    assert expected_budget > loop.timeout_sec  # 5 shares (11,050s) + slack > 8,840s
+    delta_before = (request.admission.deadline_at - before).total_seconds()
+    delta_after = (request.admission.deadline_at - after).total_seconds()
+    assert expected_budget - 2.0 <= delta_after <= delta_before <= expected_budget + 2.0

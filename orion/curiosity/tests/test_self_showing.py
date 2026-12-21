@@ -284,3 +284,54 @@ def test_showing_history_write_keeps_readout_ref_after_24_cite_cap() -> None:
     assert "worldview:LivedAnswer:run99" in row.evidence_refs
     # 24 Orion cites + own_ref + showing_readout:run99 = 26 refs total.
     assert len(row.evidence_refs) == 26
+
+
+def test_prime_concern_outcome_prefixes_pinned_in_one_place_and_let_go_sql_scoped() -> None:
+    """Issue #5554: Prime concern outcome prefixes share one constant in orion/prime/state.py,
+    and LET_GO_COUNTS_SQL scopes first_at and main FROM grammar_acts to the same Prime population."""
+    from orion.curiosity.self_now_gather import LET_GO_COUNTS_SQL, LET_GO_SQL
+    from orion.curiosity.self_showing_gather import PRIME_CONCERN_COUNTS_SQL
+    from orion.prime.state import (
+        CONCERN_OUTCOME_DISPLACED_PREFIX,
+        CONCERN_OUTCOME_DROPPED_PREFIX,
+        CONCERN_OUTCOME_FADED_PREFIX,
+        CONCERN_OUTCOME_PREFIXES,
+        CONCERN_OUTCOME_SETTLED_PREFIX,
+    )
+
+    assert CONCERN_OUTCOME_PREFIXES == (
+        CONCERN_OUTCOME_SETTLED_PREFIX,
+        CONCERN_OUTCOME_DROPPED_PREFIX,
+        CONCERN_OUTCOME_DISPLACED_PREFIX,
+        CONCERN_OUTCOME_FADED_PREFIX,
+    )
+    for prefix in CONCERN_OUTCOME_PREFIXES:
+        assert f"'{prefix}%'" in PRIME_CONCERN_COUNTS_SQL
+
+    # LET_GO_COUNTS_SQL and LET_GO_SQL both scope to actor='prime' and concern/intention refs.
+    assert "actor = 'prime'" in LET_GO_SQL
+    assert "object_ref LIKE 'prime_concern:%' OR a.object_ref LIKE 'intention:%'" in LET_GO_SQL
+    assert LET_GO_COUNTS_SQL.count("actor = 'prime'") == 2
+    assert LET_GO_COUNTS_SQL.count("object_ref LIKE 'prime_concern:%' OR object_ref LIKE 'intention:%'") == 2
+    assert f"'{CONCERN_OUTCOME_DROPPED_PREFIX}%'" in LET_GO_COUNTS_SQL
+
+
+def test_let_go_prefix_is_one_constant_for_the_writer_and_the_readers() -> None:
+    """Orion's review of PR #5577, Q3: 'let go:' lives in one constant, written by prime_loop and
+    matched by every let-go SQL, with no hard-coded literal left."""
+    from pathlib import Path
+
+    from orion.curiosity import self_now_gather
+    from orion.prime.state import INTENTION_OUTCOME_LET_GO_PREFIX
+
+    REPO_ROOT = Path(__file__).resolve().parents[3]
+
+    assert INTENTION_OUTCOME_LET_GO_PREFIX == "let go:"
+    for sql in (self_now_gather.LET_GO_SQL, self_now_gather.LET_GO_COUNTS_SQL):
+        assert f"'{INTENTION_OUTCOME_LET_GO_PREFIX}%'" in sql
+    gather_src = (REPO_ROOT / "orion" / "curiosity" / "self_now_gather.py").read_text()
+    assert "'let go:%'" not in gather_src
+    loop_src = (REPO_ROOT / "services" / "orion-mind" / "app" / "prime_loop.py").read_text()
+    assert 'note=f"{INTENTION_OUTCOME_LET_GO_PREFIX} ' in loop_src
+    assert 'note=f"let go:' not in loop_src
+

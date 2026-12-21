@@ -219,6 +219,11 @@ class FeelingFrameV1(BaseModel):
     evidence: List[FeelingEvidenceItemV1] = Field(default_factory=list)
     evidence_refs: List[str] = Field(default_factory=list)
     baseline_version: str = "v1"
+    # Live arousal freshness audit (Orion Round 3 Q3): seconds since the arousal reading's own
+    # timestamp when accepted (None when missing/stale/future/unknown/invalid), plus the shadow
+    # node's local-day count of failed/stale Redis arousal reads so freshness is readable from Postgres.
+    arousal_age_sec: Optional[float] = Field(default=None, ge=0.0)
+    arousal_read_failures_today: Optional[int] = Field(default=None, ge=0)
     warnings: List[str] = Field(default_factory=list)
 
 
@@ -244,6 +249,8 @@ class FeelingTransitionV1(BaseModel):
     events_today: int = Field(ge=1)
     causes: List[str] = Field(default_factory=list)
     evidence_refs: List[str] = Field(default_factory=list)
+    arousal_age_sec: Optional[float] = Field(default=None, ge=0.0)
+    arousal_read_failures_today: Optional[int] = Field(default=None, ge=0)
     summary: str = Field(min_length=1)
 
 

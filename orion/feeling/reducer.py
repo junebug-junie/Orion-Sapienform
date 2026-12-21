@@ -181,6 +181,7 @@ def reduce_feeling_frame(
     act_outcomes: Optional[Sequence[ActOutcomeInput]] = None,
     turn_changes: Optional[Sequence[TurnChangeInput]] = None,
     arousal: Optional[ArousalInput] = None,
+    arousal_read_failures_today: Optional[int] = None,
     body_constraints: Optional[BodyConstraintsInput] = None,
     faculty_changes: Optional[Sequence[FacultyChangeInput]] = None,
     include_learning: bool = False,
@@ -277,6 +278,14 @@ def reduce_feeling_frame(
     evidence_refs = list(dict.fromkeys(it.evidence_ref for it in kept_items))
     warnings = list(dict.fromkeys([*hom_warnings, *emb_warnings]))
 
+    # Stamp actual arousal age only when the arousal reading itself was accepted (fresh & valid).
+    arousal_accepted = arousal is not None and not any(w.startswith("arousal_") for w in emb_warnings)
+    arousal_age_sec: Optional[float] = (
+        max(0.0, round((now_utc - utc(arousal.observed_at)).total_seconds(), 3))
+        if arousal_accepted and arousal is not None
+        else None
+    )
+
     return FeelingFrameV1(
         tick_id=f"feeling:{now_utc.isoformat()}",
         observed_at=now_utc,
@@ -285,6 +294,8 @@ def reduce_feeling_frame(
         evidence=kept_items,
         evidence_refs=evidence_refs,
         baseline_version=BASELINE_VERSION,
+        arousal_age_sec=arousal_age_sec,
+        arousal_read_failures_today=arousal_read_failures_today,
         warnings=warnings,
     )
 

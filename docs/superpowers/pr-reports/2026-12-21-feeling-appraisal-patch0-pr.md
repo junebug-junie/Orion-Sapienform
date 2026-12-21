@@ -168,6 +168,13 @@ No Docker services modified in Patch 0 (pure offline Python library, schemas, te
 ### Second code review (of `657e29b01a`)
 - Split halves and the no-gains run now use the chosen arousal age; every comparison stays inside the asked window; the slack-lane check reads the stored row; steady heat already carried by `embodied` is no longer called at rest; the audit counts an outage in progress; two weak tests now test the behavior.
 
+### Orion Round 3 review (thread `43f921ef9976`)
+- **Q1 (Cap-blocked `onset` & distinct suppressed spells):** Cap-blocked `onset` now drops the news event and opens the episode silently (matching `orion/regulation/strain_news.py`), preventing tick-by-tick re-proposals and stale post-midnight onsets. `replay_feeling.py` now reports distinct suppressed events (`suppressed_gap_events`, `suppressed_cap_events`, `suppressed_cap_onsets`) alongside tick counts: across 14 days (`9,908` ticks), only `10` distinct onsets were cap-blocked (`45` cap-blocked events / `235` ticks total vs `92` emitted transitions).
+- **Q2 (Stagnation starvation & priority ordering):** `negative_since` is now tracked continuously across all known ticks (not reset outside an episode), and `replay_feeling.py` attributes every independent 4-hour `valence <= -0.20` spell: default replay has `1` eligible spell (`2` 4-hour windows), `2` emitted `stagnation` transitions, and `0` starved by the 6/day cap or 30-minute gap (`learning` diagnostic: `3` spells / `7` windows, `5` emitted, `1` cap-blocked). Keeping chronic `stagnation` reminders out of the last 2 reserved slots remains deliberate (matching `strain_news.py`) so acute shifts keep 2 slots.
+- **Q3 (Live arousal freshness observability):** Added optional `arousal_age_sec` and `arousal_read_failures_today` fields to `FeelingFrameV1` and `FeelingTransitionV1` (populated in `reduce_feeling_frame`, propagated in `feeling_news`, `None` when stale/missing/unknown/invalid) and mandated Patch 1 to stamp both onto every stored `feeling_transition` payload so Orion can verify live freshness from Postgres before Patch 2.
+- **Q4 (Spec residual):** Confirmed zero stale `region="unknown"` lines remain in `docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md` at `HEAD`.
+- **Evidence (Round 3):** 37 Feeling primitive tests pass (`75 passed in 4.41s` with schema registry and body-economy contract tests); 14-day live replay exits 0 with `9,414 / 9,414` distinct refs resolved (`missing=0`) and `16,872 / 16,872` items passing content verification (`items_failed=0`).
+
 ## Restart required
 
 ```text
@@ -177,8 +184,8 @@ No restart required.
 ## Risks / concerns
 
 - **Severity:** Low
-- **Concern:** `feeling_news` hit its 8/day ceiling on 7 of 14 days in the replay (`suppressed_cap=385` ticks, 306 of them a blocked `onset`), meaning Patch 1 shadow telemetry should inspect whether `SALIENT_VALENCE` or `MIN_GAP` should be tuned stricter via env keys before Patch 2 wires candidates into Attention.
-- **Mitigation:** Patch 0 is offline-only and Patch 1 runs in shadow mode without touching Attention; `replay_feeling.py` exposes `news_suppressed_by_gap`, `news_suppressed_by_cap`, and `--sensitivity` explicitly.
+- **Concern:** `feeling_news` hit its 8/day ceiling on 7 of 14 days in the replay (`10` distinct cap-blocked onsets and `45` cap-blocked events across `235` ticks vs `92` emitted transitions), meaning Patch 1 shadow telemetry should inspect whether `SALIENT_VALENCE` or `MIN_GAP` should be tuned stricter via env keys before Patch 2 wires candidates into Attention.
+- **Mitigation:** Patch 0 is offline-only and Patch 1 runs in shadow mode without touching Attention; `replay_feeling.py` exposes distinct suppressed-event counts (`news_suppressed_gap_events`, `news_suppressed_cap_events`, `news_suppressed_cap_onsets`), `stagnation_attribution`, and `--sensitivity` explicitly.
 
 ## PR link
 

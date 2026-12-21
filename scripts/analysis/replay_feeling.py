@@ -690,6 +690,12 @@ def run_replay(
     need_high: Counter[str] = Counter()
     stagnation_item_ticks = 0
     stagnation_item_negative_ticks = 0
+    # Independent 4-hour continuous valence <= -0.20 spell tracker (Orion Round 3 Q2 starvation attribution).
+    neg_spell_start: Optional[datetime] = None
+    neg_spell_reached_4h = False
+    eligible_4h_negative_spells = 0
+    eligible_4h_negative_windows = 0
+    neg_spell_last_mark: Optional[datetime] = None
 
     # Per-domain census across every replayed tick (Orion Q2).
     dom_status: dict[str, Counter[str]] = {fam: Counter() for fam in EVIDENCE_FAMILIES}
@@ -802,6 +808,23 @@ def run_replay(
             tx_kind_counts[tx.kind] += 1
             tx_by_day[tx.at.astimezone(tz).date().isoformat()] += 1
 
+        # Track genuine 4-hour continuous valence <= -0.20 spells independently of budget/episode state.
+        if r.status != "unknown" and r.valence is not None and r.valence <= feeling_news_mod.NEGATIVE_ESCALATION_FLOOR:
+            if neg_spell_start is None:
+                neg_spell_start = now
+                neg_spell_reached_4h = False
+                neg_spell_last_mark = now
+            elif (now - neg_spell_last_mark) >= feeling_news_mod.STAGNATION_REMINDER_INTERVAL:
+                eligible_4h_negative_windows += 1
+                neg_spell_last_mark = now
+                if not neg_spell_reached_4h:
+                    neg_spell_reached_4h = True
+                    eligible_4h_negative_spells += 1
+        else:
+            neg_spell_start = None
+            neg_spell_reached_4h = False
+            neg_spell_last_mark = None
+
     def _quantiles(xs: list[float]) -> dict[str, Optional[float]]:
         if not xs:
             return {"min": None, "p10": None, "p50": None, "p90": None, "max": None, "mean": None}
@@ -887,6 +910,16 @@ def run_replay(
         "news_budget_ok": max_day_events <= MAX_EVENTS_PER_DAY,
         "news_suppressed_by_gap": news_state.suppressed_by_gap,
         "news_suppressed_by_cap": news_state.suppressed_by_cap,
+        "news_suppressed_gap_events": news_state.suppressed_gap_events,
+        "news_suppressed_cap_events": news_state.suppressed_cap_events,
+        "news_suppressed_cap_onsets": news_state.suppressed_cap_onsets,
+        "stagnation_attribution": {
+            "eligible_4h_negative_spells": eligible_4h_negative_spells,
+            "eligible_4h_negative_windows": eligible_4h_negative_windows,
+            "emitted_stagnation": tx_kind_counts.get("stagnation", 0),
+            "suppressed_by_cap_6": news_state.suppressed_cap_stagnations,
+            "suppressed_by_gap": news_state.suppressed_gap_stagnations,
+        },
         "news_by_day": dict(sorted(tx_by_day.items())),
         "arousal_replay_caveat": (
             "step: each tick holds the last recorded level, because regulate rewrites the live reading in the "
@@ -945,6 +978,9 @@ def run_news_sensitivity(frames: Sequence[FeelingFrameV1], tz: ZoneInfo) -> list
                     "days_at_cap": days_at_cap,
                     "suppressed_gap": st.suppressed_by_gap,
                     "suppressed_cap": st.suppressed_by_cap,
+                    "suppressed_gap_events": st.suppressed_gap_events,
+                    "suppressed_cap_events": st.suppressed_cap_events,
+                    "suppressed_cap_onsets": st.suppressed_cap_onsets,
                 }
             )
     finally:
@@ -1126,9 +1162,12 @@ def main(argv: Optional[list[str]] = None) -> int:
         print(f"Progress-under-burden ticks (horizon>=0.40 & valence>=0.12): {res['progress_under_burden_ticks']}")
         print(
             f"Feeling news: total={res['news_total']}, max_per_day={res['news_max_per_local_day']} "
-            f"(budget_ok={res['news_budget_ok']}), suppressed_gap={res['news_suppressed_by_gap']}, "
-            f"suppressed_cap={res['news_suppressed_by_cap']}, by_kind={res['news_by_kind']}"
+            f"(budget_ok={res['news_budget_ok']}), suppressed_gap_ticks={res['news_suppressed_by_gap']} "
+            f"(events={res['news_suppressed_gap_events']}), suppressed_cap_ticks={res['news_suppressed_by_cap']} "
+            f"(events={res['news_suppressed_cap_events']}, cap_onsets={res['news_suppressed_cap_onsets']}), "
+            f"by_kind={res['news_by_kind']}"
         )
+        print(f"Stagnation attribution: {res['stagnation_attribution']}")
         print("Per-domain census:")
         for fam, dc in res["domain_census"].items():
             print(

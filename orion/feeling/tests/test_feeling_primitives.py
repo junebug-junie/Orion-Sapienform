@@ -929,6 +929,71 @@ def test_feeling_news_respects_daily_cap_and_reserved_slots():
     assert state.events_today == MAX_EVENTS_PER_DAY - RESERVED_FOR_NEWS + 1
 
 
+def test_cap_blocked_onset_drops_news_opens_episode_silently_and_preserves_stagnation():
+    # Orion Round 3 Q1 & Q2: cap-blocked onset must NOT re-propose every tick, must NOT emit a
+    # stale onset after local midnight, and MUST preserve negative_since so stagnation can fire.
+    late_evening = datetime(2026, 12, 20, 23, 0, 0, tzinfo=TZ).astimezone(timezone.utc)
+    state = FeelingNewsState(
+        day=late_evening.astimezone(TZ).date(),
+        events_today=MAX_EVENTS_PER_DAY,
+        last_event_at=late_evening - timedelta(hours=1),
+        in_episode=False,
+    )
+    # 1. Cap-blocked onset at 23:00 local opens the episode silently and counts ONE suppressed onset.
+    f0 = _step_frame(late_evening, horizon_prev=0.10, horizon_now=0.65)
+    state, tx0 = feeling_news(state, f0, TZ)
+    assert tx0 is None
+    assert state.in_episode is True
+    assert state.suppressed_cap_onsets == 1
+    assert state.suppressed_cap_events == 1
+    assert state.negative_since == late_evening
+
+    # 2. Subsequent negative ticks before midnight do NOT re-propose onset or inflate suppressed_cap_onsets.
+    for m in (10, 20, 30):
+        at = late_evening + timedelta(minutes=m)
+        state, tx = feeling_news(state, _step_frame(at, horizon_prev=0.10, horizon_now=0.65), TZ)
+        assert tx is None
+    assert state.suppressed_cap_onsets == 1
+    assert state.suppressed_by_cap == 1
+
+    # 3. After local midnight rollover (00:05 next day), yesterday's spell does NOT fire a stale onset!
+    after_midnight = late_evening + timedelta(hours=1, minutes=5)
+    state, tx_mid = feeling_news(state, _step_frame(after_midnight, horizon_prev=0.10, horizon_now=0.65), TZ)
+    assert tx_mid is None
+    assert state.events_today == 0
+
+    # 4. At 4 hours continuous negative valence (03:05 next day), stagnation fires cleanly!
+    at_4h = late_evening + timedelta(hours=4, minutes=5)
+    state, tx_stag = feeling_news(state, _step_frame(at_4h, horizon_prev=0.10, horizon_now=0.65), TZ)
+    assert tx_stag is not None and tx_stag.kind == "stagnation"
+
+
+def test_arousal_age_and_failure_counter_stamped_on_frame_and_transition():
+    # Orion Round 3 Q3: frame and transition carry live arousal age and failure counter when fresh,
+    # and arousal_age_sec=None when arousal is stale/missing/unknown.
+    fresh_ar = ArousalInput("ar:fresh", T0 - timedelta(seconds=45), "engaged", T0 - timedelta(minutes=10))
+    f_fresh = reduce_feeling_frame(
+        T0,
+        need_history=[
+            NeedSnapshot("p:60", T0 - timedelta(minutes=60), {"horizon": 0.1, "surprise": 0.0, "connection": 0.0, "energy": 0.0, "heat": 0.0}),
+            NeedSnapshot("p:0", T0, {"horizon": 0.7, "surprise": 0.0, "connection": 0.0, "energy": 0.0, "heat": 0.0}),
+        ],
+        arousal=fresh_ar,
+        arousal_read_failures_today=2,
+    )
+    assert f_fresh.arousal_age_sec == pytest.approx(45.0)
+    assert f_fresh.arousal_read_failures_today == 2
+    _, tx = feeling_news(FeelingNewsState(), f_fresh, TZ)
+    assert tx is not None
+    assert tx.arousal_age_sec == pytest.approx(45.0)
+    assert tx.arousal_read_failures_today == 2
+
+    stale_ar = ArousalInput("ar:stale", T0 - timedelta(minutes=20), "engaged", T0 - timedelta(hours=1))
+    f_stale = reduce_feeling_frame(T0, need_history=_calm_history(T0), arousal=stale_ar, arousal_read_failures_today=3)
+    assert f_stale.arousal_age_sec is None
+    assert f_stale.arousal_read_failures_today == 3
+
+
 # --- Analysis script helper tests (DB-free) ------------------------------------------------------
 
 

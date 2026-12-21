@@ -5,22 +5,27 @@ Attention. Only meaningful state transitions emit ``FeelingTransitionV1`` events
 
 1. ``MIN_GAP`` (30 min) between any two emitted transitions.
 2. ``MAX_EVENTS_PER_DAY`` (8) per local day (``tz``), with ``RESERVED_FOR_NEWS`` (2) slots held
-   for real shifts (``onset``, ``escalation``, ``valence_shift``, ``valence_up``) — ``stagnation``
-   reminders and ``recovered`` notices cannot spend the last 2 slots.
-3. Hysteresis & restart parity:
+   for acute shifts (``onset``, ``escalation``, ``valence_shift``, ``valence_up``) — chronic
+   ``stagnation`` reminders and ``recovered`` notices cannot spend the last 2 slots (deliberate
+   priority ordering mirroring ``strain_news.py`` so chronic reminders never crowd out sudden shifts).
+3. Cap-blocked vs. gap-blocked ``onset`` (matching ``strain_news.py``, Orion Round 3 Q1/Q2):
+   - A gap-blocked ``onset`` stays pending (short <=30 min wait is still fresh news).
+   - A cap-blocked ``onset`` is DROPPED for news AND opens the episode silently (``in_episode=True``)
+     so (a) yesterday's cap-blocked spell cannot emit a stale ``onset`` after local midnight,
+     (b) suppressed episodes are counted once rather than once per 2-minute tick, and
+     (c) ``negative_since`` is preserved so chronic spells are not starved of ``stagnation`` notices.
+4. Hysteresis & restart parity:
    - Mid-episode shifts (``valence_up``, ``valence_shift``) and escalations (``escalation``) are
      anchored strictly to the last ANNOUNCED episode state (updated only when a transition emits,
-     never silently ratcheted on non-emitting ticks). This prevents both threshold chatter and
-     "boiling frog" silent drift, and keeps ``seed_feeling_news_state`` faithful across restarts.
+     never silently ratcheted on non-emitting ticks).
    - Negative escalation requires negative valence (``<= -0.20``) dropping at least
      ``ESCALATION_NEGATIVE_JUMP`` below ``min(0.0, episode_min_valence)`` — positive decay toward
      neutral never fires ``escalation``.
-   - Entering ``mixed`` triggers ``valence_shift`` at most once per episode, matching
-     ``FeelingTransitionV1.mixed`` for lossless restart seeding.
+   - Entering ``mixed`` triggers ``valence_shift`` at most once per episode.
    - ``stagnation`` requires continuous negative valence (``<= -0.20``) for at least
-     ``STAGNATION_REMINDER_INTERVAL`` (4 h), tracked via ``negative_since``.
+     ``STAGNATION_REMINDER_INTERVAL`` (4 h), tracked via ``negative_since`` across all known ticks.
    - Returning to calm requires holding calm for ``RECOVERY_HOLD`` (20 min).
-4. Unknown frames never emit transitions and never clear an open episode.
+5. Unknown frames never emit transitions and never clear an open episode.
 """
 
 from __future__ import annotations
@@ -81,8 +86,16 @@ class FeelingNewsState:
     negative_since: Optional[datetime] = None
     last_stagnation_at: Optional[datetime] = None
     # Diagnostic counters (not persisted; used by offline replay so caps never hide true rates).
+    # Tick counters count every blocked tick; *_events count distinct contiguous blocked transitions;
+    # suppressed_cap_onsets counts distinct episodes whose onset was dropped by the daily cap.
     suppressed_by_gap: int = 0
     suppressed_by_cap: int = 0
+    suppressed_gap_events: int = 0
+    suppressed_cap_events: int = 0
+    suppressed_cap_onsets: int = 0
+    suppressed_cap_stagnations: int = 0
+    suppressed_gap_stagnations: int = 0
+    last_blocked_key: Optional[str] = None
 
 
 def local_day(now: datetime, tz: tzinfo) -> date:
@@ -138,7 +151,7 @@ def feeling_news(
     state = prev or FeelingNewsState()
 
     if state.day is None or today > state.day:
-        state = replace(state, day=today, events_today=0)
+        state = replace(state, day=today, events_today=0, last_blocked_key=None)
 
     r = frame.readout
     if r.status == "unknown" or r.valence is None or r.activation is None:
@@ -146,6 +159,8 @@ def feeling_news(
 
     salient = _is_salient(frame)
     calm = _is_calm(frame)
+    # Track negative_since continuously across all known ticks while valence <= -0.20 so neither
+    # gap-deferred nor cap-dropped onsets lose the start time of a chronic negative spell.
     neg_since = (state.negative_since or now_utc) if r.valence <= NEGATIVE_ESCALATION_FLOOR else None
     chosen: Optional[FeelingTransitionKind] = None
 
@@ -195,20 +210,30 @@ def feeling_news(
                 state,
                 last_valence=r.valence,
                 last_activation=r.activation,
-                negative_since=neg_since if state.in_episode else None,
+                negative_since=neg_since,
+                last_blocked_key=None,
             ),
             None,
         )
 
     blocked = _budget_check(state, now_utc, chosen)
     if blocked is not None:
+        block_key = f"{blocked}:{chosen}"
+        is_new_blocked_event = state.last_blocked_key != block_key
         next_state = replace(
             state,
             suppressed_by_gap=state.suppressed_by_gap + (1 if blocked == "gap" else 0),
             suppressed_by_cap=state.suppressed_by_cap + (1 if blocked == "cap" else 0),
+            suppressed_gap_events=state.suppressed_gap_events + (1 if (blocked == "gap" and is_new_blocked_event) else 0),
+            suppressed_cap_events=state.suppressed_cap_events + (1 if (blocked == "cap" and is_new_blocked_event) else 0),
+            suppressed_cap_stagnations=state.suppressed_cap_stagnations
+            + (1 if (blocked == "cap" and chosen == "stagnation" and is_new_blocked_event) else 0),
+            suppressed_gap_stagnations=state.suppressed_gap_stagnations
+            + (1 if (blocked == "gap" and chosen == "stagnation" and is_new_blocked_event) else 0),
+            last_blocked_key=block_key,
             last_valence=r.valence,
             last_activation=r.activation,
-            negative_since=neg_since if state.in_episode else None,
+            negative_since=neg_since,
         )
         if chosen == "recovered":
             return (
@@ -224,6 +249,29 @@ def feeling_news(
                     calm_since=None,
                     negative_since=None,
                     last_stagnation_at=None,
+                    last_blocked_key=None,
+                ),
+                None,
+            )
+        if chosen == "onset" and blocked == "cap":
+            # Drop cap-blocked onset (matching strain_news.py: a day-old onset is not news) and
+            # open the episode silently so it neither re-proposes every tick nor fires after midnight,
+            # while still tracking negative_since for chronic stagnation.
+            return (
+                replace(
+                    next_state,
+                    in_episode=True,
+                    episode_since=now_utc,
+                    episode_peak_activation=r.activation,
+                    episode_min_valence=r.valence,
+                    episode_mixed_announced=r.mixed,
+                    announced_valence=r.valence,
+                    announced_activation=r.activation,
+                    calm_since=None,
+                    negative_since=neg_since,
+                    last_stagnation_at=None,
+                    suppressed_cap_onsets=state.suppressed_cap_onsets + 1,
+                    last_blocked_key=None,
                 ),
                 None,
             )
@@ -243,6 +291,8 @@ def feeling_news(
         events_today=new_count,
         causes=causes,
         evidence_refs=list(frame.evidence_refs[:10]),
+        arousal_age_sec=frame.arousal_age_sec,
+        arousal_read_failures_today=frame.arousal_read_failures_today,
         summary=summary,
     )
 
@@ -261,6 +311,7 @@ def feeling_news(
             calm_since=None,
             negative_since=None,
             last_stagnation_at=None,
+            last_blocked_key=None,
             last_valence=r.valence,
             last_activation=r.activation,
         )
@@ -279,6 +330,7 @@ def feeling_news(
             calm_since=None,
             negative_since=neg_since,
             last_stagnation_at=None,
+            last_blocked_key=None,
             last_valence=r.valence,
             last_activation=r.activation,
         )
@@ -294,6 +346,7 @@ def feeling_news(
             announced_activation=r.activation,
             negative_since=neg_since,
             last_stagnation_at=now_utc if chosen == "stagnation" else state.last_stagnation_at,
+            last_blocked_key=None,
             last_valence=r.valence,
             last_activation=r.activation,
         )

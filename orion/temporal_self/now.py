@@ -340,7 +340,44 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
     # writes (it refuses a row with no words). Even then it carries Orion's words from the payload, never an id.
     "orion_want": lambda p: (f"{_WANT_WORDS.get(str(p.get('action')), 'I want')}: {p['words']}" if p.get("words")
                              else "a want whose words this row does not hold"),
+    # Feeling Patch 1: continuous coordinates + factual causes only; never quadrant region words.
+    "feeling_transition": lambda p: _feeling_transition_template(p),
 }
+
+
+# Patch 1 shadow-only kinds excluded from GET /temporal-self/now until Patch 2 (after attention
+# winner test 2026-12-b closes and issue #5625 settles provisional Feeling constants). Imported by
+# services/orion-durable-runs/app/main.py and checked in lockstep with catchup.EXCLUDED_KINDS,
+# orion-explorer's SKIP_KINDS, and config/integration/organs.yaml by tests/test_feeling_shadow_isolation.py.
+SHADOW_NOW_EXCLUDED_KINDS: frozenset[str] = frozenset({"feeling_transition"})
+
+_FEELING_ALLOWED_KINDS = frozenset({"onset", "escalation", "valence_up", "valence_shift", "stagnation", "recovered"})
+_FEELING_BANNED_REGION_WORDS = frozenset({"settled", "energized", "low_energy", "tense", "neutral"})
+_FEELING_BANNED_REGION_RE = re.compile(
+    r"(?<![a-z])(?:" + "|".join(sorted(_FEELING_BANNED_REGION_WORDS)) + r")(?![a-z])",
+    re.IGNORECASE,
+)
+
+
+def _feeling_transition_template(p: Mapping[str, Any]) -> str:
+    raw_kind = str(p.get("kind") or "").strip().lower()
+    kind = raw_kind if raw_kind in _FEELING_ALLOWED_KINDS else "shift"
+    val = _num(p.get("valence"))
+    act = _num(p.get("activation"))
+    val_str = "unknown" if val is None else f"{val:+.2f}"
+    act_str = "unknown" if act is None else f"{act:.2f}"
+    causes: list[str] = []
+    for raw_c in (p.get("causes") or []):
+        c = str(raw_c or "").strip()
+        if not c:
+            continue
+        if _FEELING_BANNED_REGION_RE.search(c):
+            continue
+        causes.append(c)
+        if len(causes) >= 3:
+            break
+    cause_bit = f" ({', '.join(causes)})" if causes else ""
+    return f"feeling {kind}: valence={val_str}, activation={act_str}{cause_bit}"
 
 
 def _act_surprise_unit(p: Mapping[str, Any]) -> str:
@@ -376,7 +413,13 @@ def _attach_words(p: Mapping[str, Any]) -> str:
 def now_label(source_kind: str, label: Optional[str], verdict: Optional[str], payload: Mapping[str, Any]) -> str:
     """A code-written label of at most 200 characters: the row's own label when it has one (prefixed by
     its kind's word), else a template over the row's own fields. Never model prose added here."""
-    own = " ".join(str(label or "").split())
+    # Feeling Patch 1 contract (spec 2026-12-21): feeling_transition labels ALWAYS render from
+    # structured coordinates and causes via _feeling_transition_template, never trusting raw row
+    # label text, so quadrant region words can never enter any prompt surface.
+    if source_kind == "feeling_transition":
+        own = ""
+    else:
+        own = " ".join(str(label or "").split())
     if own:
         text = f"{source_kind.replace('_', ' ')}: {own}"
     else:
@@ -385,7 +428,7 @@ def now_label(source_kind: str, label: Optional[str], verdict: Optional[str], pa
             text = tmpl(payload or {}) if tmpl else source_kind.replace("_", " ")
         except Exception:  # noqa: BLE001 - a malformed payload falls back to the kind's word
             text = source_kind.replace("_", " ")
-    if verdict and str(verdict) not in text:
+    if verdict and source_kind != "feeling_transition" and str(verdict) not in text:
         text = f"{text} [{verdict}]"
     # The store rewrote this row (embodied_action only, temporal_self_store.INSERT_EVENT_SQL) and kept the old words
     # in payload.supersedes: say it is a revision of an experience already shown, not a second one.

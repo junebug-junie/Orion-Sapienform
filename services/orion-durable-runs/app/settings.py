@@ -640,6 +640,30 @@ class Settings(BaseSettings):
     # rhythm_measure into temporal_self_event. The measure table can still be
     # written. Leave this false until the now readers know the census.
     rhythm_census_emit_enabled: bool = Field(False, alias="RHYTHM_CENSUS_EMIT_ENABLED")
+    # Feeling Patch 1 shadow runtime (docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md).
+    # Runs inside temporal_self.update on the existing ~120 s + chat-turn cadence, caching FeelingFrameV1
+    # in Redis orion:feeling:latest (TTL FEELING_REDIS_TTL_SEC) and persisting budgeted feeling_transition
+    # rows in temporal_self_event. Live joins to Attention/Understanding/Prime remain OFF until Patch 2.
+    # false -> node skipped, GET /feeling/state answers 503, no Redis cache writes, no transition rows.
+    feeling_shadow_enabled: bool = Field(True, alias="FEELING_SHADOW_ENABLED")
+    feeling_redis_ttl_sec: int = Field(360, gt=0, alias="FEELING_REDIS_TTL_SEC")
+    feeling_news_min_gap_sec: float = Field(1800.0, ge=0.0, alias="FEELING_NEWS_MIN_GAP_SEC")
+    feeling_news_max_per_day: int = Field(8, ge=1, le=48, alias="FEELING_NEWS_MAX_PER_DAY")
+    feeling_news_reserved_for_news: int = Field(2, ge=0, le=24, alias="FEELING_NEWS_RESERVED_FOR_NEWS")
+    feeling_news_salient_valence: float = Field(0.30, gt=0.12, le=1.0, alias="FEELING_NEWS_SALIENT_VALENCE")
+    feeling_news_salient_activation: float = Field(0.60, gt=0.30, le=1.0, alias="FEELING_NEWS_SALIENT_ACTIVATION")
+    feeling_news_recovery_hold_sec: float = Field(1200.0, ge=0.0, alias="FEELING_NEWS_RECOVERY_HOLD_SEC")
+    feeling_news_stagnation_reminder_sec: float = Field(
+        14400.0, ge=60.0, alias="FEELING_NEWS_STAGNATION_REMINDER_SEC"
+    )
+
+    @field_validator("feeling_news_reserved_for_news")
+    @classmethod
+    def _feeling_reserved_lt_max_per_day(cls, v: int, info):
+        cap = info.data.get("feeling_news_max_per_day", 8)
+        if v >= cap:
+            raise ValueError("FEELING_NEWS_RESERVED_FOR_NEWS must be strictly less than FEELING_NEWS_MAX_PER_DAY")
+        return v
     request_channel: str = DURABLE_RUN_REQUEST_CHANNEL
     state_channel: str = DURABLE_RUN_STATE_CHANNEL
 

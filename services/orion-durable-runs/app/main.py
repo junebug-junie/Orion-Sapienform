@@ -456,6 +456,7 @@ def _build_temporal_self(saver: Any):
     global chronicle
     chronicle = _build_chronicle() if s.temporal_self_chronicle_enabled else None
     monitor = _build_self_monitor() if s.self_monitor_enabled else {}
+    feeling = _build_feeling() if s.feeling_shadow_enabled else {}
 
     deps = TemporalSelfDeps(
         read_inputs=read_inputs, read_drives=read_drives, project=project,
@@ -480,6 +481,7 @@ def _build_temporal_self(saver: Any):
         self_monitor_interval_sec=s.self_monitor_interval_sec,
         self_monitor_timeout_sec=s.self_monitor_timeout_sec,
         **monitor,
+        **feeling,
     )
     if body_config is not None:
         deps = dataclasses.replace(deps, body_config=body_config)
@@ -516,6 +518,63 @@ def _build_self_monitor() -> dict:
 
     return {"collect_self_monitor": collect, "publish_self_monitor": publish,
             "record_self_monitor_history": record_history, "record_faculty_events": record_events}
+
+
+def _build_feeling() -> dict:
+    """Feeling Patch 1 shadow node: live arousal exclusively via arousal_read/arousal_view,
+    bounded read-only Postgres evidence reads, Redis cache orion:feeling:latest, and durable
+    feeling_transition rows in temporal_self_event."""
+    from datetime import timedelta
+    from zoneinfo import ZoneInfo
+
+    from app import feeling_store
+    from orion.feeling.news import FeelingNewsConfig
+    from orion.schemas.feeling import FEELING_STATE_REDIS_KEY
+
+    s = _settings
+    tz = ZoneInfo(s.orion_situation_timezone)
+    max_arousal_age = float(s.regulation_redis_ttl_sec)
+    news_cfg = FeelingNewsConfig(
+        min_gap=timedelta(seconds=s.feeling_news_min_gap_sec),
+        max_events_per_day=s.feeling_news_max_per_day,
+        reserved_for_news=s.feeling_news_reserved_for_news,
+        recovery_hold=timedelta(seconds=s.feeling_news_recovery_hold_sec),
+        stagnation_reminder_interval=timedelta(seconds=s.feeling_news_stagnation_reminder_sec),
+        salient_valence=s.feeling_news_salient_valence,
+        salient_activation=s.feeling_news_salient_activation,
+    )
+
+    async def read_inputs(now):
+        return await feeling_store.read_feeling_inputs(
+            _checkpointer_cm,
+            rpc_bus,
+            now,
+            arousal_enabled=s.regulation_arousal_enabled,
+            max_arousal_age_sec=max_arousal_age,
+        )
+
+    async def project_feeling(frame) -> None:
+        if rpc_bus is None:
+            raise RuntimeError("no bus")
+        await asyncio.wait_for(
+            rpc_bus.redis.setex(FEELING_STATE_REDIS_KEY, s.feeling_redis_ttl_sec, frame.model_dump_json()),
+            timeout=2.0,
+        )
+
+    async def record_feeling_transition(tx) -> bool:
+        return await feeling_store.record_transition(_checkpointer_cm, feeling_store.transition_row(tx, tz))
+
+    async def load_feeling_seed(now):
+        return await feeling_store.load_recent_transitions(_checkpointer_cm, now)
+
+    return {
+        "read_feeling_inputs": read_inputs,
+        "project_feeling": project_feeling,
+        "record_feeling_transition": record_feeling_transition,
+        "load_feeling_seed": load_feeling_seed,
+        "feeling_news_config": news_cfg,
+        "feeling_tz_name": s.orion_situation_timezone,
+    }
 
 
 def _build_relief_loop():
@@ -722,7 +781,8 @@ def _build_chronicle():
                                             ("office_session", s.temporal_self_office_sessions_enabled),
                                             ("faculty_status_changed", s.self_monitor_enabled),
                                             ("rhythm_measure", s.rhythm_census_emit_enabled),
-                                            ("body_change_review", s.body_change_review_temporal_enabled))
+                                            ("body_change_review", s.body_change_review_temporal_enabled),
+                                            ("feeling_transition", s.feeling_shadow_enabled))
                                     if not on)),
                       cfg=cfg, now=lambda: datetime.now(timezone.utc), salience=_salience_book(),
                       committed=surprise_nudge.committed if surprise_nudge is not None else None)
@@ -1458,6 +1518,44 @@ async def regulation_state():
     return temporal_self.latest.model_dump(mode="json")
 
 
+@app.get("/feeling/state")
+async def feeling_state():
+    """Read-only debug readout for Feeling Patch 1 (SHADOW): the latest ``FeelingFrameV1`` from
+    Redis ``orion:feeling:latest``. Carries continuous coordinates, structured appraisals, openable
+    evidence_refs, and live arousal freshness audit (``arousal_age_sec``, ``arousal_read_failures_today``).
+    Never includes a quadrant ``region`` field.
+
+    ``known`` / ``ok`` are True for any computable core-affect readout (``status`` in
+    ``{"known", "partial", "mixed"}`` with non-None ``valence``/``activation``) and False when
+    ``status == "unknown"`` (still HTTP 200 so diagnostic warnings and failure counts stay readable).
+    """
+    from orion.schemas.feeling import FEELING_STATE_REDIS_KEY, parse_feeling_frame
+
+    if not _settings.feeling_shadow_enabled:
+        raise HTTPException(503, "feeling shadow node is disabled (FEELING_SHADOW_ENABLED)")
+    if rpc_bus is None:
+        raise HTTPException(503, "no bus connection: Redis is unreachable from durable-runs")
+    try:
+        raw = await asyncio.wait_for(rpc_bus.redis.get(FEELING_STATE_REDIS_KEY), timeout=2.0)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(503, f"redis read failed: {type(exc).__name__}") from exc
+    if raw is None:
+        raise HTTPException(404, "no feeling state in Redis (expired or no tick completed yet)")
+    frame = parse_feeling_frame(raw)
+    if frame is None:
+        raise HTTPException(502, "feeling state in Redis does not parse as FeelingFrameV1")
+    age = max(0.0, (datetime.now(timezone.utc) - frame.observed_at).total_seconds())
+    known = frame.readout.status != "unknown"
+    return {
+        "ok": known,
+        "known": known,
+        "status": frame.readout.status,
+        "shadow": True,
+        "age_sec": round(age, 1),
+        "frame": frame.model_dump(mode="json"),
+    }
+
+
 @app.get("/self_monitor/state")
 async def self_monitor_state():
     """The latest held SelfMonitorStateV1 from Redis orion:self_monitor:latest (TTL 3 h), verbatim,
@@ -1586,6 +1684,8 @@ NOW_MAX_LOOKBACK_DAYS = 30  # temporal_self_event retention
 # statement timeout; 120 s covers the FOR UPDATE wait as well.
 NOW_COMMIT_MARGIN_SEC = 120.0
 NOW_HELD_LOOKBACK_HOURS = 24.0  # held-concern rows (#3783) are read from the last day, not only since the last read
+# Patch 1 shadow-only kinds kept out of GET /temporal-self/now until Patch 2 (single source in now.py).
+from orion.temporal_self.now import SHADOW_NOW_EXCLUDED_KINDS
 
 
 @app.get("/temporal-self/now")
@@ -1623,12 +1723,13 @@ async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Op
     else:
         lo = await _now_read(store.last_shown(organ)) or as_of - timedelta(hours=NOW_DEFAULT_LOOKBACK_HOURS)
     lo = max(lo.astimezone(timezone.utc), as_of - timedelta(days=NOW_MAX_LOOKBACK_DAYS))
-    rows, total = await _now_read(store.candidates(since=lo, as_of=as_of, own_kinds=registry.kinds_of(organ),
+    excluded_kinds = [*registry.kinds_of(organ), *sorted(SHADOW_NOW_EXCLUDED_KINDS)]
+    rows, total = await _now_read(store.candidates(since=lo, as_of=as_of, own_kinds=excluded_kinds,
                                                    per_kind=NOW_MAX_PER_ORGAN))
     from orion.temporal_self.now import NOW_MAX_PINNED
 
     pin_ids = [i.strip() for i in (include or "").split(",") if i.strip()][:NOW_MAX_PINNED]
-    pinned = await _now_read(store.by_id(pin_ids, own_kinds=registry.kinds_of(organ))) if pin_ids else []
+    pinned = await _now_read(store.by_id(pin_ids, own_kinds=excluded_kinds)) if pin_ids else []
     pinned.sort(key=lambda r: pin_ids.index(str(r["event_id"])) if str(r["event_id"]) in pin_ids else len(pin_ids))
     from orion.temporal_self.now import ARC_REF_PREFIX, NOW_MAX_HELD_REFS, held_lookup
 
@@ -1643,7 +1744,7 @@ async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Op
         in_window = {str(r["event_id"]) for r in rows}
         extra = [r for r in await _now_read(store.held_candidates(
             keys=held_lookup(held_refs, arc_subjects), lo=held_lo, as_of=as_of, window_lo=lo,
-            own_kinds=registry.kinds_of(organ))) if str(r["event_id"]) not in in_window]
+            own_kinds=excluded_kinds)) if str(r["event_id"]) not in in_window]
         # A held row from before the window is a candidate too: ``candidates`` counts it, so shown + dropped
         # never exceeds it. (A held row inside the window but past the per-kind cut is already in ``total``.)
         rows, total = rows + extra, total + sum(1 for r in extra if r.get("before_window", True))

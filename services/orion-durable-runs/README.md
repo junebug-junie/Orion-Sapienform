@@ -2334,3 +2334,13 @@ A `PoolTimeout` inside a step is parked and replayed (`pool_wait:N/M` in `last_e
 ## Rest mode
 
 Each rest and wake is copied into `temporal_self_event` as `rest_transition`. A job whose deadline passes during a rest still ends `workflow_deadline`. The rest record is the Redis key `orion:mesh:rest_mode`; an unreadable one reads as awake. Design: `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`.
+
+## Feeling shadow node (Patch 1)
+
+Design: `docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md` (Patch 1). Runs as the `feeling` node inside the existing `temporal_self.update` thread (`ingest -> regulate -> physiology -> immune -> self_monitor -> feeling -> chronicle -> done`) on the ~120 s + Juniper chat-turn cadence. No new microservice, no LLM calls, no GPU holds.
+
+- **Canonical live arousal:** reads Redis `orion:regulation:latest` exclusively through `orion/regulation/arousal_read.py` + `orion/regulation/arousal_view.py` (no duplicate age gate, no fallback to a DB `arousal_transition` row when stale/missing/failed). Evidence ref is `arousal_transition:<since>:<level>`.
+- **Freshness audit (Orion Round 3 Q3):** stamps `arousal_age_sec` (`None` when stale/missing/failed) and `arousal_read_failures_today` (local-day count) onto every `FeelingFrameV1` and every persisted `feeling_transition` row in `temporal_self_event`.
+- **Surfaces:** Redis `orion:feeling:latest` (TTL `FEELING_REDIS_TTL_SEC`, default 360 s), `GET /feeling/state` (read-only debug; no quadrant `region` field), `/health` `temporal_self.feeling`, and durable `feeling_transition` rows in `temporal_self_event` (readable by `orion_readonly` through `orion_scope.temporal_self_event` from day one).
+- **Shadow boundary (Patch 1 non-goals):** `feeling_transition` is excluded from `GET /temporal-self/now` (`SHADOW_NOW_EXCLUDED_KINDS`) and Prime catch-up (`EXCLUDED_KINDS`), and no live join touches Attention, Understanding, or Prime until Patch 2 (after attention winner test `2026-12-b` closes and issue #5625 settles the provisional constants).
+- **Rollback:** `FEELING_SHADOW_ENABLED=false` and restart. Budgeted news thresholds are configurable via `FEELING_NEWS_*` keys.

@@ -220,6 +220,12 @@ TemporalSourceKind = Literal[
     # do not use that list. It does not answer 422.
     # An older Hub 422s the order; Prime retries.
     "chore",
+    # Feeling Patch 1 shadow transition (docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md):
+    # one budgeted feeling transition (onset, escalation, valence_up, valence_shift, stagnation, recovered)
+    # written by orion-durable-runs' feeling shadow node (source_table 'feeling'). Experience only (no arc folds it).
+    # Kept out of GET /temporal-self/now and Prime catch-up during Patch 1 shadow until Patch 2 (after attention
+    # winner test 2026-12-b and issue #5625). No quadrant region words on any contract.
+    "feeling_transition",
 ]
 
 ArcKind = Literal[

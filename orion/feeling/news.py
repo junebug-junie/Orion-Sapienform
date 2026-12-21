@@ -66,6 +66,50 @@ HIGH_PRIORITY_KINDS: frozenset[FeelingTransitionKind] = frozenset(
 
 
 @dataclass(frozen=True)
+class FeelingNewsConfig:
+    """Configurable thresholds for ``feeling_news`` (defaults match module constants).
+
+    When ``config`` is omitted, ``feeling_news`` reads the module-level constants so offline
+    sensitivity sweeps remain compatible. Live shadow runtime passes a ``FeelingNewsConfig``
+    populated from service settings (no global mutation).
+    """
+
+    min_gap: timedelta = MIN_GAP
+    max_events_per_day: int = MAX_EVENTS_PER_DAY
+    reserved_for_news: int = RESERVED_FOR_NEWS
+    recovery_hold: timedelta = RECOVERY_HOLD
+    stagnation_reminder_interval: timedelta = STAGNATION_REMINDER_INTERVAL
+    salient_activation: float = SALIENT_ACTIVATION
+    salient_valence: float = SALIENT_VALENCE
+    calm_activation: float = CALM_ACTIVATION
+    calm_valence: float = CALM_VALENCE
+    escalation_activation_jump: float = ESCALATION_ACTIVATION_JUMP
+    escalation_negative_jump: float = ESCALATION_NEGATIVE_JUMP
+    negative_escalation_floor: float = NEGATIVE_ESCALATION_FLOOR
+    valence_shift_swing: float = VALENCE_SHIFT_SWING
+    valence_up_threshold: float = VALENCE_UP_THRESHOLD
+
+
+def _default_news_config() -> FeelingNewsConfig:
+    return FeelingNewsConfig(
+        min_gap=MIN_GAP,
+        max_events_per_day=MAX_EVENTS_PER_DAY,
+        reserved_for_news=RESERVED_FOR_NEWS,
+        recovery_hold=RECOVERY_HOLD,
+        stagnation_reminder_interval=STAGNATION_REMINDER_INTERVAL,
+        salient_activation=SALIENT_ACTIVATION,
+        salient_valence=SALIENT_VALENCE,
+        calm_activation=CALM_ACTIVATION,
+        calm_valence=CALM_VALENCE,
+        escalation_activation_jump=ESCALATION_ACTIVATION_JUMP,
+        escalation_negative_jump=ESCALATION_NEGATIVE_JUMP,
+        negative_escalation_floor=NEGATIVE_ESCALATION_FLOOR,
+        valence_shift_swing=VALENCE_SHIFT_SWING,
+        valence_up_threshold=VALENCE_UP_THRESHOLD,
+    )
+
+
+@dataclass(frozen=True)
 class FeelingNewsState:
     """Minimal carry-over state across Feeling ticks."""
 
@@ -102,18 +146,18 @@ def local_day(now: datetime, tz: tzinfo) -> date:
     return utc(now).astimezone(tz).date()
 
 
-def _is_salient(frame: FeelingFrameV1) -> bool:
+def _is_salient(frame: FeelingFrameV1, cfg: FeelingNewsConfig) -> bool:
     r = frame.readout
     if r.status == "unknown" or r.valence is None or r.activation is None:
         return False
-    return r.mixed or r.activation >= SALIENT_ACTIVATION or abs(r.valence) >= SALIENT_VALENCE
+    return r.mixed or r.activation >= cfg.salient_activation or abs(r.valence) >= cfg.salient_valence
 
 
-def _is_calm(frame: FeelingFrameV1) -> bool:
+def _is_calm(frame: FeelingFrameV1, cfg: FeelingNewsConfig) -> bool:
     r = frame.readout
     if r.status == "unknown" or r.valence is None or r.activation is None:
         return False
-    return (not r.mixed) and r.activation < CALM_ACTIVATION and abs(r.valence) < CALM_VALENCE
+    return (not r.mixed) and r.activation < cfg.calm_activation and abs(r.valence) < cfg.calm_valence
 
 
 def _causes_and_summary(frame: FeelingFrameV1, kind: FeelingTransitionKind) -> tuple[list[str], str]:
@@ -130,11 +174,13 @@ def _budget_check(
     state: FeelingNewsState,
     now_utc: datetime,
     kind: FeelingTransitionKind,
+    cfg: FeelingNewsConfig,
 ) -> Optional[str]:
     """Returns None if allowed, or 'gap' / 'cap' naming why the transition was suppressed."""
-    if state.last_event_at is not None and (now_utc - state.last_event_at) < MIN_GAP:
+    if state.last_event_at is not None and (now_utc - state.last_event_at) < cfg.min_gap:
         return "gap"
-    cap = MAX_EVENTS_PER_DAY if kind in HIGH_PRIORITY_KINDS else (MAX_EVENTS_PER_DAY - RESERVED_FOR_NEWS)
+    low_cap = max(0, cfg.max_events_per_day - cfg.reserved_for_news)
+    cap = cfg.max_events_per_day if kind in HIGH_PRIORITY_KINDS else low_cap
     if state.events_today >= cap:
         return "cap"
     return None
@@ -144,8 +190,11 @@ def feeling_news(
     prev: Optional[FeelingNewsState],
     frame: FeelingFrameV1,
     tz: tzinfo,
+    *,
+    config: Optional[FeelingNewsConfig] = None,
 ) -> Tuple[FeelingNewsState, Optional[FeelingTransitionV1]]:
     """Advance Feeling news state by one frame; returns ``(next_state, optional_transition)``."""
+    cfg = config if config is not None else _default_news_config()
     now_utc = utc(frame.observed_at)
     today = local_day(now_utc, tz)
     state = prev or FeelingNewsState()
@@ -157,11 +206,11 @@ def feeling_news(
     if r.status == "unknown" or r.valence is None or r.activation is None:
         return state, None
 
-    salient = _is_salient(frame)
-    calm = _is_calm(frame)
-    # Track negative_since continuously across all known ticks while valence <= -0.20 so neither
+    salient = _is_salient(frame, cfg)
+    calm = _is_calm(frame, cfg)
+    # Track negative_since continuously across all known ticks while valence <= negative_escalation_floor so neither
     # gap-deferred nor cap-dropped onsets lose the start time of a chronic negative spell.
-    neg_since = (state.negative_since or now_utc) if r.valence <= NEGATIVE_ESCALATION_FLOOR else None
+    neg_since = (state.negative_since or now_utc) if r.valence <= cfg.negative_escalation_floor else None
     chosen: Optional[FeelingTransitionKind] = None
 
     if not state.in_episode:
@@ -171,24 +220,24 @@ def feeling_news(
         if calm:
             calm_since = state.calm_since or now_utc
             state = replace(state, calm_since=calm_since)
-            if (now_utc - calm_since) >= RECOVERY_HOLD:
+            if (now_utc - calm_since) >= cfg.recovery_hold:
                 chosen = "recovered"
         else:
             state = replace(state, calm_since=None)
             anchor_v = state.announced_valence if state.announced_valence is not None else 0.0
             delta_v = r.valence - anchor_v
 
-            act_escalated = (r.activation - state.episode_peak_activation) >= ESCALATION_ACTIVATION_JUMP
+            act_escalated = (r.activation - state.episode_peak_activation) >= cfg.escalation_activation_jump
             neg_ref = min(0.0, state.episode_min_valence)
             neg_escalated = (
-                r.valence <= NEGATIVE_ESCALATION_FLOOR
-                and (neg_ref - r.valence) >= ESCALATION_NEGATIVE_JUMP
+                r.valence <= cfg.negative_escalation_floor
+                and (neg_ref - r.valence) >= cfg.escalation_negative_jump
             )
 
-            if anchor_v <= -0.15 and r.valence >= VALENCE_UP_THRESHOLD and delta_v >= VALENCE_SHIFT_SWING:
+            if anchor_v <= -0.15 and r.valence >= cfg.valence_up_threshold and delta_v >= cfg.valence_shift_swing:
                 chosen = "valence_up"
             elif (
-                (anchor_v >= 0.15 and r.valence <= -0.20 and abs(delta_v) >= VALENCE_SHIFT_SWING)
+                (anchor_v >= 0.15 and r.valence <= cfg.negative_escalation_floor and abs(delta_v) >= cfg.valence_shift_swing)
                 or (r.mixed and not state.episode_mixed_announced)
             ):
                 chosen = "valence_shift"
@@ -196,10 +245,10 @@ def feeling_news(
                 chosen = "escalation"
             elif (
                 neg_since is not None
-                and (now_utc - neg_since) >= STAGNATION_REMINDER_INTERVAL
+                and (now_utc - neg_since) >= cfg.stagnation_reminder_interval
                 and (
                     state.last_stagnation_at is None
-                    or (now_utc - state.last_stagnation_at) >= STAGNATION_REMINDER_INTERVAL
+                    or (now_utc - state.last_stagnation_at) >= cfg.stagnation_reminder_interval
                 )
             ):
                 chosen = "stagnation"
@@ -216,7 +265,7 @@ def feeling_news(
             None,
         )
 
-    blocked = _budget_check(state, now_utc, chosen)
+    blocked = _budget_check(state, now_utc, chosen, cfg)
     if blocked is not None:
         block_key = f"{blocked}:{chosen}"
         is_new_blocked_event = state.last_blocked_key != block_key
@@ -291,6 +340,7 @@ def feeling_news(
         events_today=new_count,
         causes=causes,
         evidence_refs=list(frame.evidence_refs[:10]),
+        domain_statuses={fam: dom.status for fam, dom in frame.appraisal.by_family().items()},
         arousal_age_sec=frame.arousal_age_sec,
         arousal_read_failures_today=frame.arousal_read_failures_today,
         summary=summary,
@@ -357,8 +407,11 @@ def feeling_news(
 def seed_feeling_news_state(
     transitions: Iterable[FeelingTransitionV1],
     tz: tzinfo,
+    *,
+    config: Optional[FeelingNewsConfig] = None,
 ) -> FeelingNewsState:
     """Rebuild ``FeelingNewsState`` from persisted ``FeelingTransitionV1`` rows after a restart."""
+    cfg = config if config is not None else _default_news_config()
     ordered = sorted(transitions, key=lambda tx: utc(tx.at))
     state = FeelingNewsState()
     for tx in ordered:
@@ -367,7 +420,7 @@ def seed_feeling_news_state(
         events_today = (state.events_today + 1) if state.day == tx_day else 1
         val = tx.valence if tx.valence is not None else 0.0
         act = tx.activation if tx.activation is not None else 0.0
-        is_neg = tx.valence is not None and tx.valence <= NEGATIVE_ESCALATION_FLOOR
+        is_neg = tx.valence is not None and tx.valence <= cfg.negative_escalation_floor
         if tx.kind == "recovered":
             state = FeelingNewsState(
                 day=tx_day,
@@ -421,11 +474,91 @@ def seed_feeling_news_state(
     return state
 
 
+def serialize_news_state(state: FeelingNewsState) -> dict:
+    """Compact JSON-safe dict for LangGraph checkpoint persistence across steps and midnight."""
+    def _iso(dt: Optional[datetime]) -> Optional[str]:
+        return None if dt is None else utc(dt).isoformat()
+
+    return {
+        "day": None if state.day is None else state.day.isoformat(),
+        "events_today": int(state.events_today),
+        "last_event_at": _iso(state.last_event_at),
+        "in_episode": bool(state.in_episode),
+        "episode_since": _iso(state.episode_since),
+        "episode_peak_activation": float(state.episode_peak_activation),
+        "episode_min_valence": float(state.episode_min_valence),
+        "episode_mixed_announced": bool(state.episode_mixed_announced),
+        "announced_valence": state.announced_valence,
+        "announced_activation": state.announced_activation,
+        "last_valence": state.last_valence,
+        "last_activation": state.last_activation,
+        "calm_since": _iso(state.calm_since),
+        "negative_since": _iso(state.negative_since),
+        "last_stagnation_at": _iso(state.last_stagnation_at),
+        "suppressed_by_gap": int(state.suppressed_by_gap),
+        "suppressed_by_cap": int(state.suppressed_by_cap),
+        "suppressed_gap_events": int(state.suppressed_gap_events),
+        "suppressed_cap_events": int(state.suppressed_cap_events),
+        "suppressed_cap_onsets": int(state.suppressed_cap_onsets),
+        "suppressed_cap_stagnations": int(state.suppressed_cap_stagnations),
+        "suppressed_gap_stagnations": int(state.suppressed_gap_stagnations),
+        "last_blocked_key": state.last_blocked_key,
+    }
+
+
+def deserialize_news_state(raw: Optional[dict]) -> Optional[FeelingNewsState]:
+    """Rebuild ``FeelingNewsState`` from a checkpoint dict; returns None if absent or malformed."""
+    if not isinstance(raw, dict):
+        return None
+
+    def _parse_dt(val: object) -> Optional[datetime]:
+        if val is None:
+            return None
+        if isinstance(val, datetime):
+            return utc(val)
+        return utc(datetime.fromisoformat(str(val).replace("Z", "+00:00")))
+
+    def _parse_opt_float(val: object) -> Optional[float]:
+        return None if val is None else float(val)
+
+    try:
+        raw_day = raw.get("day")
+        parsed_day = date.fromisoformat(str(raw_day)) if raw_day else None
+        return FeelingNewsState(
+            day=parsed_day,
+            events_today=int(raw.get("events_today") or 0),
+            last_event_at=_parse_dt(raw.get("last_event_at")),
+            in_episode=bool(raw.get("in_episode", False)),
+            episode_since=_parse_dt(raw.get("episode_since")),
+            episode_peak_activation=float(raw.get("episode_peak_activation") or 0.0),
+            episode_min_valence=float(raw.get("episode_min_valence") or 0.0),
+            episode_mixed_announced=bool(raw.get("episode_mixed_announced", False)),
+            announced_valence=_parse_opt_float(raw.get("announced_valence")),
+            announced_activation=_parse_opt_float(raw.get("announced_activation")),
+            last_valence=_parse_opt_float(raw.get("last_valence")),
+            last_activation=_parse_opt_float(raw.get("last_activation")),
+            calm_since=_parse_dt(raw.get("calm_since")),
+            negative_since=_parse_dt(raw.get("negative_since")),
+            last_stagnation_at=_parse_dt(raw.get("last_stagnation_at")),
+            suppressed_by_gap=int(raw.get("suppressed_by_gap") or 0),
+            suppressed_by_cap=int(raw.get("suppressed_by_cap") or 0),
+            suppressed_gap_events=int(raw.get("suppressed_gap_events") or 0),
+            suppressed_cap_events=int(raw.get("suppressed_cap_events") or 0),
+            suppressed_cap_onsets=int(raw.get("suppressed_cap_onsets") or 0),
+            suppressed_cap_stagnations=int(raw.get("suppressed_cap_stagnations") or 0),
+            suppressed_gap_stagnations=int(raw.get("suppressed_gap_stagnations") or 0),
+            last_blocked_key=None if raw.get("last_blocked_key") is None else str(raw["last_blocked_key"]),
+        )
+    except Exception:  # noqa: BLE001 -- corrupted checkpoint falls back to Postgres seed
+        return None
+
+
 __all__ = [
     "CALM_ACTIVATION",
     "CALM_VALENCE",
     "ESCALATION_ACTIVATION_JUMP",
     "ESCALATION_NEGATIVE_JUMP",
+    "FeelingNewsConfig",
     "FeelingNewsState",
     "HIGH_PRIORITY_KINDS",
     "MAX_EVENTS_PER_DAY",
@@ -438,7 +571,9 @@ __all__ = [
     "SALIENT_VALENCE",
     "STAGNATION_REMINDER_INTERVAL",
     "VALENCE_SHIFT_SWING",
+    "deserialize_news_state",
     "feeling_news",
     "local_day",
     "seed_feeling_news_state",
+    "serialize_news_state",
 ]

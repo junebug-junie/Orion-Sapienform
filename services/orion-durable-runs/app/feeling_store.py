@@ -116,6 +116,7 @@ WITH last_recovered AS (
     FROM temporal_self_event
     WHERE source_kind = 'feeling_transition'
       AND verdict = 'recovered'
+      AND occurred_at >= %(max_since)s
       AND occurred_at <= %(now)s
 )
 SELECT payload_json

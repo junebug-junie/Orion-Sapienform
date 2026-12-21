@@ -658,14 +658,17 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
                 merged_warnings = list(dict.fromkeys([*frame.warnings, *bundle.warnings]))
                 frame = frame.model_copy(update={"warnings": merged_warnings})
 
-            if deps.project_feeling is not None:
+            async def _project(f: FeelingFrameV1) -> None:
+                if deps.project_feeling is None:
+                    return
                 try:
-                    await deps.project_feeling(frame)
+                    await deps.project_feeling(f)
                 except Exception:  # noqa: BLE001 - Redis down must not lose transition persistence
                     logger.warning("feeling_project_failed", exc_info=True)
                     problems.append("feeling_project_failed")
 
             if seed_failed or news_state is None:
+                await _project(frame)
                 return frame, None, None, None, problems
 
             next_news, tx = feeling_news(news_state, frame, tz, config=deps.feeling_news_config)
@@ -677,6 +680,7 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
                 db_txs = await deps.load_feeling_seed(now)
                 if db_txs is None:
                     problems.append("feeling_reconcile_read_failed")
+                    await _project(frame)
                     return frame, news_state, failures_today, None, problems
                 latest_db_at = max((feeling_utc(t.at) for t in db_txs), default=None)
                 ckpt_last_at = news_state.last_event_at
@@ -697,6 +701,9 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
                         "feeling_checkpoint_reconciled_from_db latest_db_at=%s reevaluated_tx=%s",
                         latest_db_at.isoformat(), tx.kind if tx is not None else None,
                     )
+            # Project once AFTER any commit-window reconcile so Redis / GET /feeling/state immediately
+            # carries the merged arousal_read_failures_today count on reconciled ticks (Orion PR #5635 r2 Q4).
+            await _project(frame)
             emitted_tx: Optional[FeelingTransitionV1] = None
             if tx is not None:
                 ok = True

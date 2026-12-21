@@ -567,6 +567,54 @@ def test_feeling_state_route_and_shadow_non_goal_isolation(monkeypatch):
         it.pop("direction", None)
     assert not [bw for bw in BANNED_QUADRANT_WORDS if bw in json.dumps(cleaned).lower()]
 
+    # Partial readout (needs missing, fresh embodied arousal present) -> ok=True, known=True, status="partial".
+    w_part = _FeelingWorld()
+    w_part.include_needs = False
+    _tick(_driver(w_part))
+    fake_redis.store[FEELING_STATE_REDIS_KEY] = w_part.redis.store[FEELING_STATE_REDIS_KEY]
+    part_body = asyncio.run(main_mod.feeling_state())
+    assert part_body["ok"] is True and part_body["known"] is True and part_body["status"] == "partial"
+    assert part_body["frame"]["readout"]["valence"] is not None
+
+    # Mixed readout (positive progress + negative strain simultaneously) -> ok=True, known=True, status="mixed".
+    from orion.feeling.evidence import ActOutcomeInput
+
+    w_mix = _FeelingWorld()
+    w_mix.prev_horizon, w_mix.cur_horizon = 0.85, 0.20  # strong positive homeostatic drop
+    orig_read = w_mix.read_feeling_inputs
+
+    async def read_mixed(now: datetime):
+        b = await orig_read(now)
+        return feeling_store.FeelingInputsBundle(
+            need_history=b.need_history,
+            body_constraints=b.body_constraints,
+            relief_rules=b.relief_rules,
+            act_outcomes=[
+                ActOutcomeInput(
+                    act_id="act-miss-route",
+                    actor="hub.promise",
+                    signal_id="promise_kept",
+                    closed_at=now - timedelta(minutes=5),
+                    predicted=0.90,
+                    outcome_value=0.0,
+                    surprise_nats=2.4,
+                )
+            ],
+            turn_changes=b.turn_changes,
+            faculty_changes=b.faculty_changes,
+            arousal=b.arousal,
+            arousal_view=b.arousal_view,
+            arousal_read_failed=b.arousal_read_failed,
+            warnings=b.warnings,
+        )
+
+    w_mix.read_feeling_inputs = read_mixed  # type: ignore[method-assign]
+    _tick(_driver(w_mix))
+    fake_redis.store[FEELING_STATE_REDIS_KEY] = w_mix.redis.store[FEELING_STATE_REDIS_KEY]
+    mix_body = asyncio.run(main_mod.feeling_state())
+    assert mix_body["ok"] is True and mix_body["known"] is True and mix_body["status"] == "mixed"
+    assert mix_body["frame"]["readout"]["mixed"] is True
+
     # Unknown readout frame -> HTTP 200 (diagnostic payload still inspectable) with ok=False, known=False.
     w_unk = _FeelingWorld()
     w_unk.auto_refresh_arousal = False
@@ -928,8 +976,10 @@ def test_cold_restart_seed_walks_back_to_last_recovered_past_48h():
         summary="feeling onset: valence=-0.45, activation=0.55 (known; need_rising:horizon)",
     )
     w.persisted_rows.append(feeling_store.transition_row(old_onset, DENVER))
-    # Verify SQL query walks back to last recovered bounded by 30 d retention (not hardcoded 48 h).
-    assert "verdict = 'recovered'" in feeling_store.RECENT_FEELING_TRANSITIONS_SQL
+    # Verify SQL query walks back to last recovered bounded by 30 d retention (both CTE and outer).
+    cte_part = feeling_store.RECENT_FEELING_TRANSITIONS_SQL.split("SELECT payload_json")[0]
+    assert "verdict = 'recovered'" in cte_part
+    assert "occurred_at >= %(max_since)s" in cte_part
     assert "max_since" in feeling_store.RECENT_FEELING_TRANSITIONS_SQL
 
     # Cold restart at T0 with sustained horizon deficit (not escalated, not calm): must NOT re-fire onset.
@@ -952,14 +1002,18 @@ def test_commit_window_crash_between_insert_and_checkpoint_emits_no_duplicate():
     _tick(d0)
     assert w.persisted_rows == []
 
-    # Simulate tick 1 inserting onset directly into Postgres, then crashing BEFORE checkpoint commit
-    # (so saver_pre_crash still holds Tick 0's prev_news with last_event_at=None, in_episode=False).
+    # Simulate tick 1 inserting onset directly into Postgres (with arousal_read_failures_today=3),
+    # then crashing BEFORE checkpoint commit (so saver_pre_crash still holds Tick 0's prev_news with
+    # last_event_at=None, in_episode=False, and failures=0).
     w.now += timedelta(seconds=120)
     w.prev_horizon, w.cur_horizon = 0.05, 0.70
     d_crashed = _driver(w, InMemorySaver())  # separate saver so saver_pre_crash stays stale!
     _tick(d_crashed)
     assert len(w.persisted_rows) == 1
-    assert json.loads(w.persisted_rows[0]["payload"])["kind"] == "onset"
+    row_payload = json.loads(w.persisted_rows[0]["payload"])
+    assert row_payload["kind"] == "onset"
+    row_payload["arousal_read_failures_today"] = 3
+    w.persisted_rows[0]["payload"] = json.dumps(row_payload)
 
     # First, verify fail-closed if reconcile read fails right before insert.
     async def failing_seed(now: datetime):
@@ -980,4 +1034,39 @@ def test_commit_window_crash_between_insert_and_checkpoint_emits_no_duplicate():
     assert out_ok["feeling"]["events_today"] == 1
     assert out_ok["feeling_news"]["in_episode"] is True
     assert out_ok["feeling_news"]["events_today"] == 1
+    # Orion PR #5635 r2 Q4: Redis projection must reflect the merged DB failure count on this very tick!
+    cached = parse_feeling_frame(w.redis.store[FEELING_STATE_REDIS_KEY])
+    assert cached is not None and cached.arousal_read_failures_today == 3
+    assert out_ok["feeling"]["arousal_read_failures_today"] == 3
+
+
+def test_commit_window_reconcile_after_long_outage_emits_legitimate_new_transition():
+    """Orion PR #5635 r2 Q3: if a crash between INSERT and checkpoint commit lasts past MIN_GAP
+    (e.g. 45 min) and the system recovers into a genuinely new transition (valence_up), post-reconcile
+    re-evaluation must catch up to the prior onset and emit the new transition cleanly."""
+    w = _FeelingWorld()
+    saver_pre_crash = InMemorySaver()
+    # Tick 0 (calm) creates a real checkpoint with prev_news = FeelingNewsState(events_today=0).
+    _tick(_driver(w, saver_pre_crash))
+    assert w.persisted_rows == []
+
+    # Tick 1 inserts onset at T0 + 2 min, then crashes before checkpoint commit.
+    w.now += timedelta(seconds=120)
+    w.prev_horizon, w.cur_horizon = 0.05, 0.70
+    _tick(_driver(w, InMemorySaver()))
+    assert len(w.persisted_rows) == 1
+    assert json.loads(w.persisted_rows[0]["payload"])["kind"] == "onset"
+
+    # Tick 2 resumes 45 minutes later (> 30 min MIN_GAP) on the stale pre-crash checkpoint while
+    # horizon drops sharply (0.80 -> 0.15): stale checkpoint proposes onset, reconcile catches up
+    # to the DB onset, and re-evaluation emits a legitimate valence_up (events_today=2)!
+    w.now += timedelta(minutes=45)
+    w.prev_horizon, w.cur_horizon = 0.80, 0.15
+    out = _tick(_driver(w, saver_pre_crash))
+    assert len(w.persisted_rows) == 2
+    assert [json.loads(r["payload"])["kind"] for r in w.persisted_rows] == ["onset", "valence_up"]
+    assert out["feeling"]["transition_kind"] == "valence_up"
+    assert out["feeling"]["events_today"] == 2
+    assert out["feeling_news"]["in_episode"] is True
+    assert out["feeling_news"]["events_today"] == 2
 

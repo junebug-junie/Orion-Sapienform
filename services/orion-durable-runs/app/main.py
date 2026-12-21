@@ -1523,7 +1523,12 @@ async def feeling_state():
     """Read-only debug readout for Feeling Patch 1 (SHADOW): the latest ``FeelingFrameV1`` from
     Redis ``orion:feeling:latest``. Carries continuous coordinates, structured appraisals, openable
     evidence_refs, and live arousal freshness audit (``arousal_age_sec``, ``arousal_read_failures_today``).
-    Never includes a quadrant ``region`` field."""
+    Never includes a quadrant ``region`` field.
+
+    ``known`` / ``ok`` are True for any computable core-affect readout (``status`` in
+    ``{"known", "partial", "mixed"}`` with non-None ``valence``/``activation``) and False when
+    ``status == "unknown"`` (still HTTP 200 so diagnostic warnings and failure counts stay readable).
+    """
     from orion.schemas.feeling import FEELING_STATE_REDIS_KEY, parse_feeling_frame
 
     if not _settings.feeling_shadow_enabled:

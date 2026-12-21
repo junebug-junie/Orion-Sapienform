@@ -254,8 +254,10 @@ def test_the_grant_parser_stops_at_each_statement_and_skips_comments():
 
 def _fake(arm_cols, default="0", readable=(), sweep=(True, ["#rows|1"]), fallback="0", viewdef="ok",
           view_strip=(), window="closed|0|7", mode="open|7|7", choices="ok", hidden=(), uncovered=(),
-          ungranted_scope=()):
+          ungranted_scope=(), statement_timeout=("statement_timeout=5min",)):
     def read(q: str) -> list[str]:
+        if "#statement_timeout" in q:
+            return list(statement_timeout)
         if "#targetlist" in q:
             return []
         if "#uncovered" in q:
@@ -335,6 +337,7 @@ def test_gate_fails_on_each_kind_of_problem(capsys):
         "unswept": _fake([], readable=sorted(rel), sweep=(False, [])),
         "fallback_view": _fake([], readable=sorted(rel), viewdef="no-left"),
         "choice_view": _fake([], readable=sorted(rel), choices="option fields"),
+        "no_statement_timeout": _fake([], readable=sorted(rel), statement_timeout=()),
     }
     for kind, (read, run) in cases.items():
         assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 1, kind
@@ -400,6 +403,108 @@ def test_the_attention_test_progress_grant_is_checked_forward_and_opens_nothing_
     g = _gate()
     path = ROOT / "scripts/sql/2026-12-17_grant_attention_test_progress.sql"
     assert path in g.GRANT_FILES and g.granted_relations(path.read_text()) == ["public.attention_test_progress"]
+
+
+def test_dec_18_and_dec_20_grant_files_are_checked_forward(capsys):
+    """Issues #5488, #5553, #5566, #5575: already-applied grant files fail grant_missing if dropped."""
+    g = _gate()
+    expected = {
+        "2026-12-18_grant_orion_readonly_vision_naming.sql": ["orion_scope.vision_naming_answer"],
+        "2026-12-20_grant_orion_readonly_act_links.sql": ["orion_scope.act_links"],
+        "2026-12-20_grant_orion_readonly_fingerprints_and_pe_history.sql": [
+            "public.orion_schema_fingerprints",
+            "public.substrate_node_prediction_error_history",
+        ],
+        "2026-12-20_grant_orion_readonly_model_call_budget.sql": [
+            "orion_scope.model_call_budget_event",
+            "orion_scope.model_call_budget_status",
+        ],
+    }
+    rel = _all_granted()
+    for fname, relations in expected.items():
+        path = ROOT / "scripts/sql" / fname
+        assert path in g.GRANT_FILES, fname
+        assert g.granted_relations(path.read_text()) == relations
+        for r in relations:
+            assert r in rel
+            read, run = _fake([], readable=sorted(rel - {r}))
+            assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 1
+            out = capsys.readouterr().out
+            assert "failed reason=grant_missing" in out and r in out
+
+
+def test_zero_or_unset_statement_timeout_fails_blind_gate(capsys):
+    """Issue #5366: unset, zero, sub-ms, or invalid statement_timeout on orion_readonly fails."""
+    g = _gate()
+    rel = _all_granted()
+    for bad in (
+        (),
+        ("statement_timeout=0",),
+        ("statement_timeout=0ms",),
+        ("statement_timeout=0s",),
+        ("statement_timeout=.0",),
+        ("statement_timeout=0.",),
+        ("statement_timeout=+0",),
+        ("statement_timeout=-0",),
+        ("statement_timeout=0e0",),
+        ("statement_timeout=0.4ms",),
+        ("statement_timeout=100us",),
+        ("statement_timeout=not-a-duration",),
+    ):
+        read, run = _fake([], readable=sorted(rel), statement_timeout=bad)
+        assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 1, bad
+        assert "failed reason=no_statement_timeout" in capsys.readouterr().out
+    for good in (("statement_timeout=1ms",), ("statement_timeout=5min",), ("statement_timeout=1000",)):
+        read, run = _fake([], readable=sorted(rel), statement_timeout=good)
+        assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 0, good
+        assert capsys.readouterr().out.startswith("ok")
+    assert "no_statement_timeout" not in g.LABEL_KINDS
+
+
+def test_statement_timeout_sql_file_sets_5min_on_throwaway_postgres():
+    """Issue #5366: apply 2026-12-20_set_orion_readonly_statement_timeout.sql on real Postgres."""
+    uri = os.environ.get("BLIND_ARM_GUARD_TEST_POSTGRES_URI", "").strip()
+    if not uri:
+        if os.environ.get("GITHUB_WORKFLOW") == "orion_readonly blind-arm guard":
+            pytest.fail("the workflow lost BLIND_ARM_GUARD_TEST_POSTGRES_URI")
+        pytest.skip("no throwaway Postgres (BLIND_ARM_GUARD_TEST_POSTGRES_URI unset)")
+    if "55432" in uri or "conjourney" in uri.lower():
+        pytest.fail("BLIND_ARM_GUARD_TEST_POSTGRES_URI points at the live database")
+    import psycopg2
+
+    g = _gate()
+    sql_path = ROOT / "scripts/sql/2026-12-20_set_orion_readonly_statement_timeout.sql"
+    sql = sql_path.read_text(encoding="utf-8")
+    stmts = [s.strip() for s in g._body(sql).split(";") if s.strip()]
+    assert stmts == [
+        "BEGIN",
+        "SET LOCAL lock_timeout = '10s'",
+        "ALTER ROLE orion_readonly SET statement_timeout = '5min'",
+        "COMMIT",
+    ]
+    conn = psycopg2.connect(uri)
+    try:
+        conn.autocommit = True
+        with conn.cursor() as cur:
+            cur.execute("DO $$ BEGIN CREATE ROLE orion_readonly; EXCEPTION WHEN duplicate_object THEN NULL; END $$")
+            cur.execute("SELECT current_database()")
+            (dbname,) = cur.fetchone()
+            cur.execute("ALTER ROLE orion_readonly RESET statement_timeout")
+            cur.execute(f'ALTER ROLE orion_readonly IN DATABASE "{dbname}" RESET statement_timeout')
+            cur.execute(g.ROLE_TIMEOUT_SQL)
+            assert cur.fetchall() == []
+            for _ in range(2):
+                for stmt in stmts:
+                    cur.execute(stmt)
+            cur.execute(g.ROLE_TIMEOUT_SQL)
+            assert cur.fetchall() == [("statement_timeout=5min",)]
+            # Per-database override to 0 must win over cluster-wide 5min and fail the gate.
+            cur.execute(f'ALTER ROLE orion_readonly IN DATABASE "{dbname}" SET statement_timeout = 0')
+            cur.execute(g.ROLE_TIMEOUT_SQL)
+            assert cur.fetchall() == [("statement_timeout=0",)]
+            cur.execute(f'ALTER ROLE orion_readonly IN DATABASE "{dbname}" RESET statement_timeout')
+    finally:
+        conn.close()
 
 
 def test_the_layer2_grant_is_checked_forward():

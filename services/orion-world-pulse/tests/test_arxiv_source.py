@@ -222,6 +222,74 @@ def test_fetch_without_history_still_returns_papers():
     assert [r.metadata["arxiv_id"] for r in rows] == ["2610.13918"]
 
 
+def test_load_seen_arxiv_ids_separates_blank_dsn_42501_and_empty_result(monkeypatch, caplog):
+    """Issue #5407: blank DSN, 42501 denial, and empty query emit three distinct log messages."""
+    caplog.set_level("INFO")
+
+    # 1. Blank DSN
+    monkeypatch.setattr(ax, "_get_history_engine", lambda: None)
+    assert ax.load_seen_arxiv_ids() is None
+    assert "world_pulse_arxiv_seen_ids_no_dsn reads off" in caplog.text
+
+    # 2. 42501 permission denied
+    class _PermDenied(Exception):
+        pgcode = "42501"
+
+    class _TimeoutErr(Exception):
+        pgcode = "57014"
+
+    class _Conn:
+        def __init__(self, mode: str) -> None:
+            self.mode = mode
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute(self, *_args, **_kwargs):
+            if self.mode == "42501":
+                raise _PermDenied("permission denied for table world_pulse_read_seed")
+            if self.mode == "57014":
+                raise _TimeoutErr("canceling statement due to statement timeout")
+            return self
+
+        def fetchall(self):
+            return []
+
+    class _Engine:
+        def __init__(self, mode: str) -> None:
+            self.mode = mode
+
+        def connect(self):
+            return _Conn(self.mode)
+
+    caplog.clear()
+    monkeypatch.setattr(ax, "_get_history_engine", lambda: _Engine("42501"))
+    assert ax.load_seen_arxiv_ids() is None
+    assert "world_pulse_arxiv_seen_ids_permission_denied sqlstate=42501" in caplog.text
+
+    caplog.clear()
+    monkeypatch.setattr(ax, "_get_history_engine", lambda: _Engine("57014"))
+    assert ax.load_seen_arxiv_ids() is None
+    assert "world_pulse_arxiv_seen_ids_statement_timeout sqlstate=57014" in caplog.text
+
+    # 3. Real empty result
+    caplog.clear()
+    monkeypatch.setattr(ax, "_get_history_engine", lambda: _Engine("empty"))
+    assert ax.load_seen_arxiv_ids() == set()
+    assert "world_pulse_arxiv_seen_ids_empty rows=0" in caplog.text
+
+
+def test_get_history_engine_treats_whitespace_dsn_as_blank(monkeypatch):
+    from app.settings import settings
+
+    monkeypatch.setattr(ax, "_history_engine", None)
+    monkeypatch.setattr(settings, "world_pulse_read_history_db_url", "   ")
+    assert ax._get_history_engine() is None
+
+
 def test_registry_dispatches_arxiv_api_source(monkeypatch):
     seen: list[str] = []
     monkeypatch.setattr(ax, "fetch", lambda source, timeout: seen.append(source.source_id) or [])

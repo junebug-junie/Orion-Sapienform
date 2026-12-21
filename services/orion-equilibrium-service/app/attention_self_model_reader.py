@@ -31,6 +31,7 @@ import math
 from datetime import datetime, timezone
 from typing import Any
 
+from orion.postgres.dsn import is_permission_denied, is_statement_timeout
 from orion.substrate.metacog_trigger_signals import ConfidenceSample
 
 logger = logging.getLogger("orion.equilibrium.attention_self_model_reader")
@@ -89,6 +90,7 @@ class AttentionSelfModelReader:
         self._dsn = dsn or ""
         self._conn: Any = None
         self._consecutive_failures: int = 0
+        self._empty_logged: bool = False
         if not self._dsn.strip():
             logger.warning("equilibrium_pg_no_dsn reads off")
 
@@ -125,8 +127,11 @@ class AttentionSelfModelReader:
                 # a table another service exclusively owns.
                 cur.execute("SET default_transaction_read_only = on;")
             return conn
-        except Exception:
-            self._log_failure("attention_self_model_reader_connect_failed")
+        except Exception as exc:
+            if is_permission_denied(exc):
+                self._log_failure("attention_self_model_reader_permission_denied sqlstate=42501")
+            else:
+                self._log_failure("attention_self_model_reader_connect_failed")
             return None
 
     def _get_conn(self) -> Any:
@@ -175,11 +180,23 @@ class AttentionSelfModelReader:
                     (limit,),
                 )
                 rows = cur.fetchall()
-        except Exception:
-            self._log_failure("attention_self_model_reader_query_failed")
+        except Exception as exc:
+            if is_permission_denied(exc):
+                event = "attention_self_model_reader_permission_denied sqlstate=42501"
+            elif is_statement_timeout(exc):
+                event = "attention_self_model_reader_statement_timeout sqlstate=57014"
+            else:
+                event = "attention_self_model_reader_query_failed"
+            self._log_failure(event)
             # Drop the connection so the next poll reconnects instead of
             # retrying forever against a broken session.
             self.close()
             return []
         self._consecutive_failures = 0
+        if not rows:
+            if not self._empty_logged:
+                logger.info("attention_self_model_reader_empty rows=0")
+                self._empty_logged = True
+            return []
+        self._empty_logged = False
         return parse_confidence_samples(list(rows))

@@ -44,7 +44,7 @@
 -- experiment tables it names, never these two, so re-running it cannot remove this grant.
 --
 -- Apply (from the host):
---   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-02_grant_orion_readonly_attention_self_model.sql
+--   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-02_grant_orion_readonly_attention_self_model.sql
 
 BEGIN;
 

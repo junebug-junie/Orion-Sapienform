@@ -242,6 +242,18 @@ def motor_boot_lived_summary(thought: Any) -> dict[str, Any]:
     return {**lived, "carrier": "capsule"}
 
 
+def motor_boot_felt_state_read_failures(thought: Any) -> dict[str, str] | None:
+    """``felt_state_read_failures`` from the grounding capsule provenance, or None when empty/absent."""
+    capsule = getattr(thought, "grounding_capsule", None)
+    if capsule is None:
+        return None
+    provenance = getattr(capsule, "provenance", None)
+    raw = provenance.get("felt_state_read_failures") if isinstance(provenance, dict) else None
+    if not isinstance(raw, dict) or not raw:
+        return None
+    return {str(k): str(v) for k, v in raw.items()}
+
+
 def emit_motor_boot_hop(
     correlation_id: str,
     *,
@@ -250,6 +262,7 @@ def emit_motor_boot_hop(
     assembled_by: str = "hub_pre_dispatch",
     voice_note: str | None = None,
     lived: dict[str, Any] | None = None,
+    felt_state_read_failures: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Record the motor prompt Soft HUD should show before/with harness dispatch.
 
@@ -279,6 +292,8 @@ def emit_motor_boot_hop(
         # governor compiled. A stale governor image could drop the note while this still says
         # v<N> (Orion, PR #4346 r2 Q3). The governor-side record is issue #4376.
         extra["voice_note_source"] = "hub_capsule"
+    if isinstance(felt_state_read_failures, dict) and felt_state_read_failures:
+        extra["felt_state_read_failures"] = {str(k): str(v) for k, v in felt_state_read_failures.items()}
     hop = hop.model_copy(
         update={
             "summary": {**hop.summary, **extra},

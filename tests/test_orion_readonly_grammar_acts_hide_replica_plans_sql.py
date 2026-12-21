@@ -190,7 +190,7 @@ def test_holdback_prefix_matches_the_answer_writer():
 
 def test_apply_command_and_undo_are_in_the_header():
     assert (
-        "docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 "
+        "docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 "
         "< scripts/sql/2026-12-11_orion_scope_grammar_acts_hide_replica_plans.sql"
     ) in SQL
     assert "DROP VIEW IF EXISTS orion_scope.grammar_acts;" in SQL

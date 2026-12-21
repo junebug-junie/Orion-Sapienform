@@ -23,25 +23,28 @@ def _pg_dsn() -> str:
     return (
         os.environ.get("EXO_EXPLORATION_PG_DSN")
         or os.environ.get("POSTGRES_URI")
-        or "postgresql://postgres:postgres@localhost:55432/conjourney"
-    )
+        or ""
+    ).strip()
 
 
 @pytest.fixture
 def repo(monkeypatch):
     if os.environ.get("RUN_INTEGRATION") != "1":
         pytest.skip("RUN_INTEGRATION=1 not set")
-    os.environ.setdefault("EXO_EXPLORATION_PG_DSN", _pg_dsn())
+    dsn = _pg_dsn()
+    if not dsn:
+        pytest.fail("RUN_INTEGRATION=1 requires EXO_EXPLORATION_PG_DSN or POSTGRES_URI")
+    os.environ.setdefault("EXO_EXPLORATION_PG_DSN", dsn)
     # settings is built once at first import (maybe by a unit test, with no DSN set), and it has no
     # default DSN any more (D1 patch 2), so point it at the test database explicitly.
     from app.settings import settings
 
-    monkeypatch.setattr(settings, "exo_exploration_pg_dsn", _pg_dsn())
+    monkeypatch.setattr(settings, "exo_exploration_pg_dsn", dsn)
 
     import psycopg2
 
     try:
-        conn = psycopg2.connect(_pg_dsn())
+        conn = psycopg2.connect(dsn)
         conn.close()
     except Exception as exc:  # noqa: BLE001
         # RUN_INTEGRATION=1 means "these tests must run": an unreachable database is a failure, not a skip,
@@ -318,6 +321,7 @@ def _role_sql_for_test(db: str) -> str:
     text = _ROLE_SQL.read_text(encoding="utf-8")
     body = text[text.index("BEGIN;"):text.index("COMMIT;") + len("COMMIT;")]
     body = re.sub(r"\borion_exo_exploration\b", _LIMITED_ROLE, body)
+    body = body.replace(":'pw_mode'", "'given'")
     body = body.replace(":'pw'", "'" + _scram_verifier(_LIMITED_PW) + "'")  # the file takes a verifier only
     return body.replace("DATABASE conjourney", f'DATABASE "{db}"')
 

@@ -37,3 +37,15 @@ def test_the_role_that_read_the_definition_is_stamped() -> None:
     prov = build_grounding_capsule(ctx, pcr_ran=False).provenance
     assert prov["self_definition_read_role"] == "orion_hub"
     assert "self_definition_status" not in prov
+
+
+def test_felt_state_read_failures_reach_grounding_capsule_provenance() -> None:
+    """PR #5634 review Round 2 Q4: felt-lane read failures copy into grounding_capsule provenance (motor_boot trace)."""
+    prov_fail = build_grounding_capsule(
+        {"felt_state_read_failures": {"attention_broadcast": "permission_denied"}},
+        pcr_ran=False,
+    ).provenance
+    assert prov_fail["felt_state_read_failures"] == {"attention_broadcast": "permission_denied"}
+
+    prov_ok = build_grounding_capsule({}, pcr_ran=False).provenance
+    assert "felt_state_read_failures" not in prov_ok

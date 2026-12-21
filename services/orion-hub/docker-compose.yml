@@ -34,6 +34,10 @@ services:
       - RECALL_PG_DSN=${HUB_PG_DSN:?set HUB_PG_DSN in services/orion-hub/.env}
       - POSTGRES_URI=${HUB_PG_DSN:?set HUB_PG_DSN in services/orion-hub/.env}
       - DATABASE_URL=${HUB_PG_DSN:?set HUB_PG_DSN in services/orion-hub/.env}
+      - SUBSTRATE_FELT_STATE_DATABASE_URL=${HUB_PG_DSN:?set HUB_PG_DSN in services/orion-hub/.env}
+      - GRAMMAR_ATLAS_POSTGRES_URI=${HUB_PG_DSN:?set HUB_PG_DSN in services/orion-hub/.env}
+      - SUBSTRATE_CONTROL_PLANE_POSTGRES_URL=${HUB_PG_DSN:?set HUB_PG_DSN in services/orion-hub/.env}
+      - SUBSTRATE_POLICY_POSTGRES_URL=${HUB_PG_DSN:?set HUB_PG_DSN in services/orion-hub/.env}
     volumes:
       - ${HUB_RETRO_SOCKET_HOST:-/dev/null}:/run/orion-retro:ro
       - ${HUB_RETRO_AUTH_HOST:-/dev/null}:/run/orion-retro-auth:ro

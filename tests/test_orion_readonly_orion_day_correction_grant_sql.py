@@ -102,6 +102,8 @@ def test_the_live_gate_checks_the_day_correction_file_forward() -> None:
                 return []
             if "#scope_ungranted" in query:
                 return []
+            if "#statement_timeout" in query:
+                return ["statement_timeout=5min"]
             if "#hidden" in query or "#uncovered" in query or "#targetlist" in query:
                 return []
             if "bus_fallback_log_meta" in query:

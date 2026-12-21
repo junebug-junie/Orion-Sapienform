@@ -245,12 +245,12 @@ def test_induction_query_still_casts_the_projected_timestamp() -> None:
 # while cortex-exec's metacog trend cue goes permanently dark -- and because
 # that reader fails open, nothing reports it.
 
-_LOCAL_DATABASE_URL = os.getenv(
-    "ORION_TEST_DATABASE_URL", "postgresql://postgres:postgres@127.0.0.1:55432/conjourney"
-)
+_LOCAL_DATABASE_URL = os.getenv("ORION_TEST_DATABASE_URL", "").strip()
 
 
 def _local_postgres_engine():
+    if not _LOCAL_DATABASE_URL:
+        return None
     try:
         from sqlalchemy import create_engine
     except ImportError:

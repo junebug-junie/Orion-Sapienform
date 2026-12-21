@@ -287,11 +287,17 @@ def test_routes_refuse_unknown_organs_unknown_shown_rows_and_obey_the_flag(route
 
 def test_flag_ships_on_in_settings_env_example_and_compose():
     text = (SERVICE_ROOT / ".env_example").read_text()
+    compose = (SERVICE_ROOT / "docker-compose.yml").read_text()
     assert "TEMPORAL_SELF_NOW_ENABLED=true" in text
-    assert "TEMPORAL_SELF_NOW_ENABLED=${TEMPORAL_SELF_NOW_ENABLED:-true}" in (SERVICE_ROOT / "docker-compose.yml").read_text()
+    assert "TEMPORAL_SELF_NOW_ENABLED=${TEMPORAL_SELF_NOW_ENABLED:-true}" in compose
+    assert "TEMPORAL_SELF_NOW_MAX_ITEMS=24" in text
+    assert "TEMPORAL_SELF_NOW_MAX_ITEMS=${TEMPORAL_SELF_NOW_MAX_ITEMS:-24}" in compose
     from app.settings import Settings
+    from orion.schemas.temporal_self import NOW_MAX_ITEMS
 
     assert Settings.model_fields["temporal_self_now_enabled"].default is True
+    assert Settings.model_fields["temporal_self_now_max_items"].default == 24
+    assert NOW_MAX_ITEMS == 32
 
 
 def test_dockerfile_copies_the_organ_registry():

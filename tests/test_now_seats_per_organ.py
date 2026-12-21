@@ -34,6 +34,9 @@ def test_now_has_a_seat_for_every_emitting_organ():
 def test_a_reader_that_pins_rows_still_seats_every_other_organ():
     # Pins (Prime hunger) take seats from the total cap; the reader's own organ is never shown.
     assert NOW_MAX_ITEMS - NOW_MAX_PINNED >= len(EMITTING) - 1
+    # Also verify headroom covers shadow-excluded organs (e.g. Feeling Patch 2) once un-excluded.
+    all_emitting = [o for o in REG.organs if REG.kinds_of(o)]
+    assert NOW_MAX_ITEMS - NOW_MAX_PINNED >= len(all_emitting) - 1
 
 
 def _row(eid: str, kind: str, *, kind_total: int) -> dict:

@@ -1705,7 +1705,7 @@ async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Op
     from uuid import uuid4
 
     from orion.integration.organs import load_organs
-    from orion.schemas.temporal_self import NOW_MAX_PER_ORGAN
+    from orion.schemas.temporal_self import NOW_MAX_ITEMS, NOW_MAX_PER_ORGAN
     from orion.temporal_self.now import NO_CHOICE_ORGANS, build_now
 
     store = _now_store()
@@ -1756,7 +1756,9 @@ async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Op
     shuffled = draws and random.random() < share
     placed: dict[str, list[str]] = {}
     now = build_now(rows, organ, since=lo, as_of=as_of, shown_id=uuid4().hex, registry=registry,
-                    reader_run_ref=(run_ref or None) and run_ref[:300], candidates_total=total, pinned=pinned,
+                    reader_run_ref=(run_ref or None) and run_ref[:300],
+                    max_items=min(_settings.temporal_self_now_max_items, NOW_MAX_ITEMS),
+                    candidates_total=total, pinned=pinned,
                     held=held_refs, arc_subjects=arc_subjects, shuffle=random.shuffle if shuffled else None,
                     placed=placed)
     # Every read is stored. It moves the organ's cursor only once the reader closes it (POST /now/use), and an

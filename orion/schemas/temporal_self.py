@@ -644,11 +644,13 @@ class DayCitationCheckV1(_Forbid):
 # and served by orion-durable-runs ``GET /temporal-self/now``. No bus channel: HTTP and Postgres only.
 
 NOW_LABEL_MAX = 200
-# Seats in one now (#4752). At least one per organ that emits (config/integration/organs.yaml: 19 today, 20 with the
-# body car) plus the NOW_MAX_PINNED rows a reader may pin, so a rare new organ never takes a busy organ's only seat.
-# tests/test_now_seats_per_organ.py fails when an organ is added past this. Raising it: readers (every service that
-# parses TemporalNowV1, max_length below) deploy before orion-durable-runs; an older reader blanks a longer now.
-NOW_MAX_ITEMS = 24
+# Seats in one now (#4752, raised 24 -> 32 in issue #5637). At least one per emitting organ
+# (config/integration/organs.yaml: 23 active + Feeling Patch 2 + Understanding Step 1b + headroom)
+# plus the NOW_MAX_PINNED (3) rows a reader may pin, so a rare new organ never takes a busy organ's
+# only seat. tests/test_now_seats_per_organ.py fails when an organ is added past this. Raising it:
+# readers (every service that parses TemporalNowV1, max_length below) deploy before durable-runs raises
+# TEMPORAL_SELF_NOW_MAX_ITEMS past 24 (kept at 24 while attention winner test 2026-12-b is open).
+NOW_MAX_ITEMS = 32
 NOW_MAX_PER_ORGAN = 2
 NOW_MAX_CITES = 3
 NOW_RELATED_REFS_CAP = 8

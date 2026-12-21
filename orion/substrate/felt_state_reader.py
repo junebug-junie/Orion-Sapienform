@@ -106,30 +106,10 @@ _LANES: tuple[LaneSpec, ...] = (
         # actually observe a fresh candidate row between writes.
         max_age_sec=120,
     ),
-    # Orion's own current self-definition (orion/curiosity/self_inquiry.py):
-    # the latest `self:definition` row Hub mirrored from a self-inquiry run's
-    # `:SelfDefinition` node. Read by the `self_definition` stance producer
-    # (orion/substrate/relational/adapters/self_definition_ctx.py). A row is
-    # valid for 30 days -- a definition Orion wrote last week is still what
-    # Orion last said about themself -- but the cache refreshes every 5 min so
-    # a new run's definition reaches chat within a few turns.
-    LaneSpec(
-        ctx_key="orion_self_definition",
-        table="self_concept_history",
-        payload_col=(
-            "json_build_object('entry_id', entry_id, 'content', content, "
-            "'version', version, 'evidence_refs', evidence_refs, "
-            "'created_at', created_at)"
-        ),
-        ts_col="created_at",
-        projection_id=None,
-        max_age_sec=30 * 86400,
-        where_sql="concept_id = 'self:definition' AND produced_by = 'curiosity_self_inquiry'",
-        cache_ttl_sec=300,
-        # Evolving self Patch 1: once any self.now row exists (change_note IS NOT NULL),
-        # prefer it over pre-split anatomy.made_of rows (change_note IS NULL).
-        order_by_sql="(change_note IS NOT NULL) DESC, created_at DESC",
-    ),
+    # Orion's current self (self:definition, self:showing:chat, self:body) is NOT a LaneSpec here:
+    # it is hydrated through the one shared reader (orion/self_state/reader.py::SelfStateReader)
+    # so old rows are stated as old instead of dropped, text is never cut, and read failures follow
+    # the 3-step fallback (fresh -> last-good marked -> "my self record could not be read").
     # Orion's core page "who Juniper is to me" (orion/memory/pages/juniper.py), folded nightly by
     # orion-durable-runs. Read by cortex-exec's grounding capsule (core_pages) into the harness
     # RELATIONSHIP slot. A page stays current until the next fold replaces it, so the row may be
@@ -306,6 +286,9 @@ class SubstrateFeltStateReader:
         self._database_url = database_url
         self._max_age_sec = max_age_sec
         self._engine = _shared_engine(database_url) if enabled else None
+        from orion.self_state.reader import SelfStateReader
+
+        self._self_reader = SelfStateReader(database_url=database_url, engine_provider=lambda: self._engine)
         self._cache: dict[str, tuple[Any, float]] = {}
         # ctx_key -> (row age in seconds when seen, monotonic time seen), for lanes with stale_ctx_key.
         self._stale: dict[str, tuple[float, float]] = {}
@@ -500,13 +483,49 @@ class SubstrateFeltStateReader:
 
         The subset form exists for callers on the quick lane, which must not
         pay eight blocking SELECTs for one key (review finding on PR #2169)."""
+        from orion.self_state.reader import (
+            CURRENT_SELF_CTX_KEYS,
+            READ_ERROR_OTHER,
+            READ_ERROR_READER_OFF,
+            SELF_DEFINITION_CONCEPT_ID,
+            SELF_DEFINITION_CTX_KEY,
+            reader_off_definition_payload,
+        )
+
+        want_definition = (lanes is None or SELF_DEFINITION_CTX_KEY in lanes) and ctx.get(SELF_DEFINITION_CTX_KEY) is None
         if not self._enabled:
             # A lane that reports its own staleness also reports that the reader is off, so a
             # disabled reader never reads as "no note" (Orion's review of PR #4346, Q3).
             for lane in _LANES:
                 if lane.stale_ctx_key and (lanes is None or lane.ctx_key in lanes):
                     ctx.setdefault(lane.stale_ctx_key, {"reader_off": True})
+            # Same for Orion's self-definition: an off reader says so in chat and in provenance,
+            # instead of leaving WHO YOU ARE silently without it (PR #5577, round 3, Q4).
+            if want_definition:
+                logger.warning(
+                    "self_state_read_failed concept_id=%s kind=%s err=%s",
+                    SELF_DEFINITION_CONCEPT_ID, READ_ERROR_READER_OFF, "felt_state_reader_disabled",
+                )
+                ctx[SELF_DEFINITION_CTX_KEY] = reader_off_definition_payload(READ_ERROR_READER_OFF)
             return
+
+        requested_self = (
+            CURRENT_SELF_CTX_KEYS
+            if lanes is None
+            else tuple(k for k in CURRENT_SELF_CTX_KEYS if k in lanes)
+        )
+        if requested_self:
+            try:
+                self._self_reader.hydrate_ctx(ctx, surface="chat", keys=requested_self)
+            except Exception as exc:
+                # The reader catches every query failure itself; reaching here means something
+                # outside the query raised. Stamp it like a read failure, at warning (Q4).
+                logger.warning(
+                    "self_state_read_failed concept_id=%s kind=%s err=%s",
+                    SELF_DEFINITION_CONCEPT_ID, READ_ERROR_OTHER, type(exc).__name__, exc_info=True,
+                )
+                if want_definition and ctx.get(SELF_DEFINITION_CTX_KEY) is None:
+                    ctx[SELF_DEFINITION_CTX_KEY] = reader_off_definition_payload(READ_ERROR_OTHER)
         if lanes is None or LIVED_ANSWERS_CTX_KEY in lanes:
             try:
                 self._hydrate_lived_answers(ctx)

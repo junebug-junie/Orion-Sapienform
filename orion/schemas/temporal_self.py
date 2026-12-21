@@ -60,6 +60,7 @@ orion-durable-runs.
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime, timezone
 from typing import Any, Literal, Mapping, Optional
 
@@ -860,6 +861,9 @@ class TemporalCatchupV1(_CatchupModel):
     latest: CatchupLatestV1 | None = None  # the latest-lived unread episode, listed or not
 
 
+_ACT_ID_RE = re.compile(r"^act_[0-9a-f]{8,}$")
+
+
 class ExperienceCitesV1(_Forbid):
     """A reader's cites at its run's close (``POST /temporal-self/now/use``). At most 3 count. ``cites`` may be
     empty: every post closes the shown read, and only a closed read moves the organ's cursor (#3498). A reader
@@ -867,8 +871,26 @@ class ExperienceCitesV1(_Forbid):
 
     shown_id: str = Field(min_length=1)
     # The citing run's own output ref; a code-written cite adds SEED_CITE_MARK and the ref it came through.
+    # Act-producing callers may pass ``act:<act_id>`` directly here or supply ``citing_act_id`` below.
     citing_ref: str = Field(min_length=1, max_length=300)
     cites: list[str] = Field(default_factory=list, max_length=32)  # event ids, bare or "experience:<id>"
+    # Optional grammar_acts.act_id for act-producing callers (issue #5567). Accepts ``act_<hex>`` or
+    # ``act:act_<hex>``; ignored on code-marked cites (``|`` in citing_ref).
+    citing_act_id: Optional[str] = Field(default=None, max_length=200)
+
+    @field_validator("citing_act_id", mode="before")
+    @classmethod
+    def _validate_citing_act_id(cls, v: Any) -> Optional[str]:
+        if v is None:
+            return None
+        raw = str(v).strip()
+        if not raw:
+            return None
+        if raw.startswith("act:"):
+            raw = raw[4:].strip()
+        if not _ACT_ID_RE.fullmatch(raw):
+            raise ValueError(f"citing_act_id must match act_<hex> (or act:act_<hex>), got {v!r}")
+        return raw
 
 
 class ExperienceUseRowV1(_Forbid):

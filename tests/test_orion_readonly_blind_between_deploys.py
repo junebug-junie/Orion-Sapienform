@@ -51,3 +51,23 @@ def test_the_cron_line_does_not_take_the_lock_itself():
     assert "run_orion_readonly_blind_between_deploys.py" in text
     assert "flock" not in text
     assert "*/2" in text
+
+
+def test_the_runner_also_prints_its_line_for_the_cron_log(tmp_path, monkeypatch, capsys):
+    """Orion's review of PR #5586, question 4: the cron's stdout file is the copy Orion can read."""
+    import subprocess
+    import types
+
+    monkeypatch.setenv("ORION_REBUILD_LOG", str(tmp_path / "post_pull_rebuild.log"))
+    monkeypatch.setenv("ORION_BLIND_GATE_LOCK", str(tmp_path / "blind-gate.lock"))
+    runner = _load("blind_between_stdout", ROOT / "scripts" / "run_orion_readonly_blind_between_deploys.py")
+
+    def fake_run(cmd, **_kw):
+        out = "abc1234\n" if cmd[0] == "git" else "failed reason=naming_view problems=1 kinds=naming_view first=x\n"
+        return types.SimpleNamespace(stdout=out, returncode=0)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert runner.main() == 0
+    printed = capsys.readouterr().out
+    assert printed == (tmp_path / "post_pull_rebuild.log").read_text()
+    assert "BLIND_GATE failed reason=naming_view" in printed

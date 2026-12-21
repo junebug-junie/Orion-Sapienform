@@ -81,7 +81,14 @@ from orion.curiosity.run_story import (
 from orion.grammar.acts import build_act
 from orion.grammar.output_used_families import act_signal_for
 from orion.physiology import prime_charge as pc
-from orion.prime.state import Arm, PrimeRegulationOpenV1, PrimeStateV1, close_concern, note_change
+from orion.prime.state import (
+    CONCERN_OUTCOME_SETTLED_PREFIX,
+    Arm,
+    PrimeRegulationOpenV1,
+    PrimeStateV1,
+    close_concern,
+    note_change,
+)
 from orion.schemas.curiosity_replica import REPLICA_ACTOR, CuriosityReplicaRepliesViewV1, CuriosityReplicaReplyV1
 from orion.schemas.grammar import ActV1
 
@@ -267,7 +274,9 @@ def settle_concern(state: PrimeStateV1, concern_id: Optional[str], *, arm: Arm, 
     concern = next((c for c in state.concerns if c.concern_id == concern_id), None)
     if concern is None or concern.graded is not None:
         return state, None
-    state = close_concern(state, concern, end="settled", now=now, note=f"settled: {note}")
+    state = close_concern(
+        state, concern, end="settled", now=now, note=f"{CONCERN_OUTCOME_SETTLED_PREFIX} {note}"
+    )
     concerns = [c.model_copy(update={"graded": "settled"}) if c.concern_id == concern_id else c for c in state.concerns]
     return state.model_copy(update={"concerns": concerns}), f"concern settled: {concern.text[:120]!r}"
 

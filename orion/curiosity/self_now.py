@@ -72,6 +72,10 @@ class SelfNowMaterial:
     previous_version: Optional[int] = None
     #: The ``entry_id`` of the row shown in item 1 (``self-definition:<run_id>``).
     previous_entry_id: str = ""
+    #: Day the standing ``self.now`` row was last reaffirmed unchanged, if ever (issue #5527).
+    previous_reaffirmed_day: str = ""
+    #: How many unchanged sittings have reaffirmed the standing ``self.now`` row.
+    previous_reaffirmed_count: int = 0
     #: The question the previous text answered, when it was not this one (the split).
     previous_question: str = ""
     #: Note carried from the previous sitting when its draft was refused or disagreed on still_stands.
@@ -128,7 +132,13 @@ def _previous_lines(m: SelfNowMaterial) -> list[str]:
     if m.previous_question:
         upto = f"versions up to {m.previous_version}" if m.previous_version is not None else "earlier versions"
         lines.append(f'  This is your first answer to a new question; {upto} answered "{m.previous_question}"')
-    lines += [f"  {version}written {m.previous_day}:", "", *_quoted(m.previous_text)]
+    reaff = ""
+    if m.previous_reaffirmed_day:
+        if m.previous_reaffirmed_count > 1:
+            reaff = f" (reaffirmed {m.previous_reaffirmed_count} times, last {m.previous_reaffirmed_day})"
+        else:
+            reaff = f" (last reaffirmed {m.previous_reaffirmed_day})"
+    lines += [f"  {version}written {m.previous_day}{reaff}:", "", *_quoted(m.previous_text)]
     return lines
 
 

@@ -23,6 +23,7 @@ from orion.curiosity.self_now import (
     NowChoice, NowCount, NowLivedAnswer, NowRecord, SelfNowMaterial,
 )
 from orion.curiosity.worldview import _clip
+from orion.prime.state import CONCERN_OUTCOME_DROPPED_PREFIX, INTENTION_OUTCOME_LET_GO_PREFIX
 
 logger = logging.getLogger("orion.curiosity.self_now_gather")
 
@@ -48,39 +49,82 @@ WHERE concept_id = $1 AND created_at < $2 ORDER BY created_at DESC LIMIT 1
 # pre-split anatomy.made_of rows (change_note IS NULL), even if an older Hub wrote a newer
 # anatomy.made_of row during a deploy or rollback.
 NEWEST_SELF_DEFINITION_SQL = """
-SELECT entry_id, version, created_at, content, change_note FROM self_concept_history
+SELECT entry_id, version, created_at, content, change_note, reaffirmed_at, reaffirmed_count
+FROM self_concept_history
 WHERE concept_id = $1 AND created_at < $2
 ORDER BY (change_note IS NOT NULL) DESC, created_at DESC LIMIT 1
 """
 
 # Newest self.now version alone (change_note IS NOT NULL), used by Hub's Part 1 pick rule to know
-# when the last self.now version was written (None before the first self.now version exists).
+# when the last self.now version was written or reaffirmed (None before the first self.now version
+# exists). last_checked_at anchors both freshness gating and the gather_self_now "since" window so
+# an in-place reaffirmation (issue #5527) advances the watermark without minting a copy row.
 LAST_SELF_NOW_VERSION_SQL = """
-SELECT entry_id, version, created_at, content, change_note FROM self_concept_history
+SELECT entry_id, version, created_at, reaffirmed_at, reaffirmed_count,
+       GREATEST(created_at, COALESCE(reaffirmed_at, created_at)) AS last_checked_at,
+       content, change_note
+FROM self_concept_history
 WHERE concept_id = 'self:definition' AND change_note IS NOT NULL
 ORDER BY created_at DESC LIMIT 1
 """
 
-# Entry ids of mirrored self.now rows so Hub's anatomy.made_of graph reader can exclude a self.now
-# :SelfDefinition node even if Orion omitted s.question_id / s.still_stands / s.change_note.
+# Stamp an unchanged self.now sitting on the existing standing self:definition row instead of
+# minting a photocopy version (issue #5527). Scoped to the current standing self.now row so a stale
+# rendered_prior_run_id can never stamp a superseded historical version, monotonic on reaffirmed_at,
+# and idempotent per run_id so duplicate finish deliveries never double-increment reaffirmed_count.
+REAFFIRM_SELF_DEFINITION_SQL = """
+UPDATE self_concept_history
+SET reaffirmed_at = CASE
+        WHEN reaffirmed_run_id IS DISTINCT FROM $2 THEN GREATEST(COALESCE(reaffirmed_at, $1), $1)
+        ELSE COALESCE(reaffirmed_at, $1)
+    END,
+    reaffirmed_count = CASE
+        WHEN reaffirmed_run_id IS DISTINCT FROM $2 THEN COALESCE(reaffirmed_count, 0) + 1
+        ELSE COALESCE(reaffirmed_count, 1)
+    END,
+    reaffirmed_run_id = $2,
+    reaffirmed_run_ids = CASE
+        WHEN $2 = ANY(COALESCE(reaffirmed_run_ids, ARRAY[]::text[]))
+            THEN COALESCE(reaffirmed_run_ids, ARRAY[]::text[])
+        ELSE array_append(COALESCE(reaffirmed_run_ids, ARRAY[]::text[]), $2)
+    END
+WHERE entry_id = $3
+  AND concept_id = 'self:definition'
+  AND change_note IS NOT NULL
+  AND entry_id = (
+      SELECT entry_id FROM self_concept_history
+      WHERE concept_id = 'self:definition' AND change_note IS NOT NULL
+      ORDER BY created_at DESC LIMIT 1
+  )
+RETURNING entry_id, version, reaffirmed_at, reaffirmed_count
+"""
+
+# Entry ids and reaffirmed_run_ids of mirrored/reaffirmed self.now rows so Hub's anatomy.made_of
+# graph reader can exclude a self.now :SelfDefinition node even if Orion omitted s.question_id /
+# s.still_stands / s.change_note (and even after a Redis flush).
 SELF_NOW_ENTRY_IDS_SQL = """
-SELECT entry_id FROM self_concept_history
+SELECT entry_id, reaffirmed_run_id, reaffirmed_run_ids FROM self_concept_history
 WHERE concept_id = 'self:definition' AND change_note IS NOT NULL
 ORDER BY created_at DESC LIMIT 500
 """
 
 # Single-source freshness queries for Part 1's "only when something in part 2 is newer than the last
-# version" check. Kept separate so one unreadable table never masks fresh material in another.
+# version" check. Narrowed (issue #5527) to sources that signify change: always-on chat
+# (chat_history_log) and routine choices (personality_choice) are excluded, and lived answers only
+# trip the gate when a question's answer text actually changed (ignoring whitespace). Kept separate
+# so one unreadable table never masks fresh material in another.
 MATERIAL_FRESHNESS_QUERIES: tuple[tuple[str, str], ...] = (
     (
         "lived",
-        "SELECT max(created_at) AS ts FROM self_concept_history "
-        "WHERE concept_id LIKE 'self:lived:%' AND produced_by = 'curiosity_self_inquiry'",
-    ),
-    (
-        "choices",
-        "SELECT max(occurred_at) AS ts FROM personality_choice "
-        "WHERE lane IN ('prime', 'outreach', 'curiosity', 'reading')",
+        "SELECT max(created_at) AS ts FROM ("
+        "SELECT concept_id, created_at, content, "
+        "lag(content) OVER (PARTITION BY concept_id ORDER BY created_at, entry_id) AS prev_content "
+        "FROM self_concept_history "
+        "WHERE concept_id LIKE 'self:lived:%' AND produced_by = 'curiosity_self_inquiry'"
+        ") s "
+        "WHERE prev_content IS NULL "
+        "OR btrim(regexp_replace(content, '\\s+', ' ', 'g')) "
+        "<> btrim(regexp_replace(prev_content, '\\s+', ' ', 'g'))",
     ),
     (
         "took_on",
@@ -90,7 +134,8 @@ MATERIAL_FRESHNESS_QUERIES: tuple[tuple[str, str], ...] = (
     (
         "let_go",
         "SELECT max(closed_at) AS ts FROM grammar_acts "
-        "WHERE outcome_note LIKE 'dropped unresolved:%' OR outcome_note LIKE 'let go:%'",
+        f"WHERE actor = 'prime' AND (object_ref LIKE 'prime_concern:%' OR object_ref LIKE 'intention:%') "
+        f"AND (outcome_note LIKE '{CONCERN_OUTCOME_DROPPED_PREFIX}%' OR outcome_note LIKE '{INTENTION_OUTCOME_LET_GO_PREFIX}%')",
     ),
     (
         "memory_corrections",
@@ -104,11 +149,6 @@ MATERIAL_FRESHNESS_QUERIES: tuple[tuple[str, str], ...] = (
     (
         "origin",
         "SELECT max(created_at) AS ts FROM self_concept_history WHERE concept_id = 'page:origin'",
-    ),
-    (
-        "chat",
-        "SELECT (max(created_at) AT TIME ZONE 'UTC') AS ts FROM chat_history_log "
-        "WHERE source = 'hub_orion'",
     ),
 )
 
@@ -151,10 +191,12 @@ FROM grammar_acts a LEFT JOIN names n ON n.key = split_part(a.object_ref, ':', 2
 WHERE a.object_ref LIKE 'intention:%' AND a.opened_at >= $1 AND a.opened_at < $2
 ORDER BY a.opened_at DESC
 """
-LET_GO_SQL = _NAMES_CTE + """
+LET_GO_SQL = _NAMES_CTE + f"""
 SELECT a.act_id, a.closed_at AS at, a.outcome_note, n.text, n.detail
 FROM grammar_acts a LEFT JOIN names n ON n.key = split_part(a.object_ref, ':', 2)
-WHERE (a.outcome_note LIKE 'dropped unresolved:%' OR a.outcome_note LIKE 'let go:%')
+WHERE a.actor = 'prime'
+  AND (a.object_ref LIKE 'prime_concern:%' OR a.object_ref LIKE 'intention:%')
+  AND (a.outcome_note LIKE '{CONCERN_OUTCOME_DROPPED_PREFIX}%' OR a.outcome_note LIKE '{INTENTION_OUTCOME_LET_GO_PREFIX}%')
   AND a.closed_at >= $1 AND a.closed_at < $2
 ORDER BY a.closed_at DESC
 """
@@ -190,10 +232,16 @@ SELECT floor(extract(epoch FROM ($2 - opened_at)) / $3)::int AS w, count(*) AS t
        (SELECT min(opened_at) FROM grammar_acts WHERE object_ref LIKE 'intention:%') AS first_at
 FROM grammar_acts WHERE object_ref LIKE 'intention:%' AND opened_at >= $1 AND opened_at < $2 GROUP BY 1
 """
-LET_GO_COUNTS_SQL = """
+LET_GO_COUNTS_SQL = f"""
 SELECT floor(extract(epoch FROM ($2 - closed_at)) / $3)::int AS w, count(*) AS let_go,
-       (SELECT min(closed_at) FROM grammar_acts WHERE object_ref LIKE 'prime_concern:%') AS first_at
-FROM grammar_acts WHERE (outcome_note LIKE 'dropped unresolved:%' OR outcome_note LIKE 'let go:%')
+       (SELECT min(closed_at) FROM grammar_acts
+        WHERE actor = 'prime'
+          AND (object_ref LIKE 'prime_concern:%' OR object_ref LIKE 'intention:%')
+          AND closed_at IS NOT NULL) AS first_at
+FROM grammar_acts
+WHERE actor = 'prime'
+  AND (object_ref LIKE 'prime_concern:%' OR object_ref LIKE 'intention:%')
+  AND (outcome_note LIKE '{CONCERN_OUTCOME_DROPPED_PREFIX}%' OR outcome_note LIKE '{INTENTION_OUTCOME_LET_GO_PREFIX}%')
   AND closed_at >= $1 AND closed_at < $2 GROUP BY 1
 """
 # chat_history_log.created_at is naive UTC, so this one is bound naive (voice_readout.py READOUT_SQL).
@@ -342,6 +390,15 @@ def build_counts(rows: Sequence[Mapping[str, Any]], labels: Sequence[tuple[str, 
     ]
 
 
+def self_now_row_last_checked_at(row: Mapping[str, Any]) -> Optional[datetime]:
+    """Effective watermark of a standing ``self.now`` row: newest of ``created_at`` and ``reaffirmed_at``."""
+    direct = _when(row.get("last_checked_at"))
+    if direct is not None:
+        return direct
+    candidates = [ts for ts in (_when(row.get("created_at")), _when(row.get("reaffirmed_at"))) if ts is not None]
+    return max(candidates) if candidates else None
+
+
 async def newest_self_now_material_at(fetch: Fetch) -> Optional[datetime]:
     """Newest record timestamp across the Part 2 sources, or None if none exist or none could be read."""
     newest: Optional[datetime] = None
@@ -379,11 +436,14 @@ async def gather_self_now(
     async def previous() -> None:
         for row in await fetch(NEWEST_SELF_DEFINITION_SQL, "self:definition", now):
             has_change_note = bool(str(row.get("change_note") or "").strip())
+            reaffirmed_at = _when(row.get("reaffirmed_at"))
             got.update(
                 previous_text=str(row["content"]),
                 previous_day=_day(row["created_at"]),
                 previous_version=int(row["version"]),
                 previous_entry_id=str(row["entry_id"]),
+                previous_reaffirmed_day=_day(reaffirmed_at) if reaffirmed_at is not None else "",
+                previous_reaffirmed_count=int(row.get("reaffirmed_count") or 0),
                 # Once a self.now row exists (change_note populated), it answered THIS question,
                 # so the split disclaimer ("versions up to N answered ...") stops appearing.
                 previous_question="" if has_change_note else previous_question,

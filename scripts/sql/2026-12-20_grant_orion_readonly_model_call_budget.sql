@@ -17,6 +17,8 @@
 -- has run), exploration_remaining_effective_24h, refused_24h, and refused_by_reason_24h (JSONB).
 -- exploration_share_effective has no time window. exploration_share_observed_at says when it was stamped,
 -- so an old stamp does not read as today's setting. The stamp is the calling process's own setting.
+-- refused_24h counts only the budget saying no. call_not_found and call_not_reserved are caller mistakes:
+-- they stay in refused_by_reason_24h, so its sum can be larger than refused_24h.
 -- New columns are appended at the end of both views so CREATE OR REPLACE VIEW stays idempotent.
 -- Not in scripts/check_orion_readonly_blind_live.py GRANT_FILES until this file is applied.
 -- Adding it before the apply makes the next deploy fail grant_missing.
@@ -130,6 +132,7 @@ CREATE OR REPLACE VIEW orion_scope.model_call_budget_status AS
     FROM public.model_call_budget_refusal r
     WHERE r.refused_at > now() - interval '24 hours'
       AND r.refused_at <= now()
+      AND r.reason NOT IN ('call_not_found', 'call_not_reserved')
   ),
   refusal_by_reason AS (
     SELECT COALESCE(jsonb_object_agg(grouped.reason, grouped.cnt), '{}'::jsonb) AS refused_by_reason_24h

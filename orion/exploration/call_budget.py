@@ -35,12 +35,23 @@ Rules enforced here:
   - A swept row is a guess that the caller died. If that caller was only slow and its call reached a
     model, ``mark_consumed`` takes the row back from ``refunded/orphaned`` to ``consumed``, so the call
     is counted. If the freed slot was reused meanwhile, the count shows both calls and may pass a limit.
+    The row keeps ``refund_reason = 'orphaned'`` and ``refunded_at`` (the sweep time), so
+    ``consumed`` + ``orphaned`` reads as "swept, then reached a model".
+  - A planned call that reaches a model without ``claim_hourly_slot`` is still counted in the hour it was
+    consumed, so an hour can read above 15. That is a caller that skipped the gate, not a free call:
+    refusing to count it would hide a real model call.
 - Effective share & counted-not-carded refusals (issue #5571):
   - Each reservation stamps ``exploration_share_at_reserve`` and each refusal records an
     append-only row in ``model_call_budget_refusal`` with ``exploration_share_at_refusal``.
   - ``BudgetSnapshot`` and ``orion_scope.model_call_budget_status`` expose
     ``exploration_share_effective`` (latest stamped share; ``None``/``NULL`` before any caller
     runs), ``refused_24h``, and ``refused_by_reason_24h`` without polluting active call counts.
+  - ``REFUSAL_REASONS`` is the whole vocabulary of refusal reasons, and v2's CHECK holds the same list.
+    ``refused_24h`` leaves out ``CALLER_MISTAKE_REASONS`` (a claim on a call that is gone or already
+    settled); ``refused_by_reason_24h`` keeps them, so its sum can be larger.
+  - ``refund_reason`` on an event is a different field and stays free text: ``orphaned``,
+    ``not_reached_model``, ``pre_model_no_response``, ``pre_model:<gateway error>``,
+    ``caller_exception:<class>``, or a caller's own words.
 """
 
 from __future__ import annotations
@@ -107,6 +118,18 @@ REASON_DAILY_TOTAL_EXHAUSTED = "daily_total_exhausted"
 REASON_DAYTIME_HOURLY_EXHAUSTED = "daytime_hourly_exhausted"
 REASON_CALL_NOT_FOUND = "call_not_found"
 REASON_CALL_NOT_RESERVED = "call_not_reserved"
+
+# Not the budget saying no: the caller claimed a call that does not exist or is already settled.
+CALLER_MISTAKE_REASONS: frozenset[str] = frozenset({REASON_CALL_NOT_FOUND, REASON_CALL_NOT_RESERVED})
+# Every value model_call_budget_refusal.reason may hold. A new one needs a migration for the CHECK in
+# manual_migration_model_call_budget_v2.sql.
+REFUSAL_REASONS: frozenset[str] = CALLER_MISTAKE_REASONS | {
+    REASON_EXPLORATION_SHARE_ZERO,
+    REASON_EXPLORATION_SHARE_EXHAUSTED,
+    REASON_BAND_LIMIT_EXHAUSTED,
+    REASON_DAILY_TOTAL_EXHAUSTED,
+    REASON_DAYTIME_HOURLY_EXHAUSTED,
+}
 
 # Gateway raw.error codes that fail BEFORE a model ever receives the request (served_by is None).
 # These MUST trigger refund_call(); post-grant errors like "timeout" (caller_budget_exhausted) and
@@ -438,7 +461,8 @@ def evaluate_snapshot(
         refused_utc = _require_aware_utc(ref.refused_at, "refused_at")
         _observe_share(refused_utc, 1, ref.exploration_share_at_refusal)
         if day_cutoff < refused_utc <= utc_now:
-            refused_24h += 1
+            if ref.reason not in CALLER_MISTAKE_REASONS:
+                refused_24h += 1
             refused_by_reason[ref.reason] = refused_by_reason.get(ref.reason, 0) + 1
 
     exploration_used = explorer_used + investigation_used
@@ -861,6 +885,7 @@ class InMemoryCallBudget:
         """Mark a call as having reached a model (stays counted even if the call fails).
 
         Accepts a ``reserved`` row, or one the sweeper refunded as ``orphaned`` while its caller was slow.
+        A swept row keeps its sweep time and ``orphaned`` reason.
         """
         utc_now = _require_aware_utc(now, "now")
         ev = self._events.get(call_id)
@@ -879,8 +904,8 @@ class InMemoryCallBudget:
             reserved_at=ev.reserved_at,
             hourly_claimed_at=ev.hourly_claimed_at or utc_now,
             consumed_at=utc_now,
-            refunded_at=None,
-            refund_reason=None,
+            refunded_at=ev.refunded_at,
+            refund_reason=ev.refund_reason,
             caller_ref=ev.caller_ref,
             gpu_lease_id=ev.gpu_lease_id,
             plan_batch_id=ev.plan_batch_id,
@@ -1244,6 +1269,7 @@ refusal_counts AS (
     SELECT COUNT(*)::integer AS refused_24h
     FROM model_call_budget_refusal
     WHERE refused_at > %(day_cutoff)s AND refused_at <= %(now)s
+      AND reason NOT IN ('call_not_found', 'call_not_reserved')
 ),
 refusal_by_reason AS (
     SELECT COALESCE(jsonb_object_agg(grouped.reason, grouped.cnt), '{}'::jsonb) AS refused_by_reason_24h
@@ -1337,9 +1363,7 @@ MARK_CONSUMED_SQL = """
 UPDATE model_call_budget_event
 SET status = 'consumed',
     consumed_at = %(now)s,
-    hourly_claimed_at = COALESCE(hourly_claimed_at, %(now)s),
-    refunded_at = NULL,
-    refund_reason = NULL
+    hourly_claimed_at = COALESCE(hourly_claimed_at, %(now)s)
 WHERE call_id = %(call_id)s
   AND (status = 'reserved' OR (status = 'refunded' AND refund_reason = 'orphaned'))
 RETURNING call_id

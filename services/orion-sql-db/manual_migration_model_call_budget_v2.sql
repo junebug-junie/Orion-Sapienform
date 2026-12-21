@@ -10,11 +10,15 @@
 --   2. Partial concurrent indexes on model_call_budget_event for the orphaned-reservation sweeper
 --      and latest-effective-share lookup.
 --      One more lifecycle step than v1 lists: refunded/orphaned -> consumed, when a swept caller was only
---      slow and its call did reach a model.
+--      slow and its call did reach a model. That row keeps refunded_at (the sweep time) and
+--      refund_reason = 'orphaned', so a swept-then-counted call stays visible.
 --   3. model_call_budget_refusal (append-only):
 --      records counted-not-carded budget refusals across reserve_call, reserve_planned_calls, and
 --      claim_hourly_slot so Orion can tell "gate consulted and refused" from "gate never consulted"
 --      directly from orion_scope.model_call_budget_status without polluting active call counts.
+--      reason is a closed list, the same one as REFUSAL_REASONS in orion/exploration/call_budget.py. Read it with:
+--        SELECT pg_get_constraintdef(oid) FROM pg_constraint
+--         WHERE conrelid = to_regclass('public.model_call_budget_refusal') AND contype = 'c';
 --
 -- Never grant public.model_call_budget_refusal directly to orion_readonly; Orion reads aggregates
 -- through scripts/sql/2026-12-20_grant_orion_readonly_model_call_budget.sql (orion_scope views).
@@ -50,7 +54,10 @@ CREATE TABLE IF NOT EXISTS model_call_budget_refusal (
     band smallint CHECK (band IS NULL OR band BETWEEN 0 AND 5),
     band_group text CHECK (band_group IS NULL OR band_group IN ('bands_0_1', 'band_2', 'band_3', 'bands_4_5')),
     requested_count integer NOT NULL DEFAULT 1 CHECK (requested_count > 0),
-    reason text NOT NULL,
+    reason text NOT NULL CHECK (reason IN (
+        'exploration_share_zero', 'exploration_share_exhausted', 'band_limit_exhausted', 'daily_total_exhausted',
+        'daytime_hourly_exhausted', 'call_not_found', 'call_not_reserved'
+    )),
     exploration_share_at_refusal integer NOT NULL CHECK (exploration_share_at_refusal BETWEEN 0 AND 120),
     caller_ref text,
     call_id text

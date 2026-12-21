@@ -13,11 +13,13 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from orion import sql_migration_drift as drift
+from orion.exploration import call_budget
 from orion.exploration.call_budget import (
     ACTIVE_COUNTS_SQL,
     BAND_GROUPS,
     BUDGET_STATUS_META_SQL,
     CALL_BUDGET_LOCK_KEY,
+    CALLER_MISTAKE_REASONS,
     COUNTED_USES,
     DAILY_TOTAL_LIMIT,
     DAYTIME_HOURLY_LIMIT,
@@ -41,6 +43,7 @@ from orion.exploration.call_budget import (
     REASON_EXPLORATION_SHARE_ZERO,
     REASON_ORPHANED,
     REFUND_CALL_SQL,
+    REFUSAL_REASONS,
     SELECT_EVENT_FOR_CLAIM_SQL,
     SELECT_RESERVED_FOR_SWEEP_SQL,
     STAMP_HOURLY_CLAIM_SQL,
@@ -516,7 +519,7 @@ class _FakePostgresConn:
             return _FakeCursor(
                 {
                     "exploration_share_effective": effective_share,
-                    "refused_24h": len(day_refusals),
+                    "refused_24h": sum(1 for rr in day_refusals if rr["reason"] not in CALLER_MISTAKE_REASONS),
                     "refused_by_reason_24h": by_reason,
                 }
             )
@@ -587,8 +590,6 @@ class _FakePostgresConn:
             ):
                 r["status"] = "consumed"
                 r["consumed_at"] = p["now"]
-                r["refunded_at"] = None
-                r["refund_reason"] = None
                 if r["hourly_claimed_at"] is None:
                     r["hourly_claimed_at"] = p["now"]
                 return _FakeCursor({"call_id": r["call_id"]})
@@ -677,7 +678,7 @@ def test_postgres_call_budget_takes_advisory_lock_and_enforces_reserve_claim_con
     assert missing.allowed is False and missing.reason == REASON_CALL_NOT_FOUND
     consumed_claim = store.claim_hourly_slot(batch.call_ids[0], daytime + timedelta(seconds=30))
     assert consumed_claim.allowed is False and consumed_claim.reason == REASON_CALL_NOT_RESERVED
-    assert consumed_claim.snapshot.refused_24h == 2
+    assert consumed_claim.snapshot.refused_24h == 0  # caller mistakes, not the budget saying no
     assert consumed_claim.snapshot.refused_by_reason_24h == {
         REASON_CALL_NOT_FOUND: 1,
         REASON_CALL_NOT_RESERVED: 1,
@@ -791,7 +792,7 @@ def test_reserved_model_call_guard_handles_refused_reservation_and_planned_guard
 @pytest.mark.parametrize("backend", ["memory", "postgres"])
 def test_swept_call_that_later_reaches_a_model_is_counted_again(backend: str) -> None:
     """Orion's PR #5581 question 8: a swept slot must not let one share be spent twice unseen."""
-    store, _ = _make_store(backend, CallBudgetConfig(exploration_share=1))
+    store, conn = _make_store(backend, CallBudgetConfig(exploration_share=1))
     t0 = _denver(2026, 12, 20, 14, 0)
     swept_at = t0 + timedelta(seconds=DEFAULT_HOURLY_STALE_AFTER_SEC)
     with reserved_model_call(store, "explorer", band=2, now=t0) as guard:
@@ -802,6 +803,9 @@ def test_swept_call_that_later_reaches_a_model_is_counted_again(backend: str) ->
         assert second.allowed is True and second.call_id is not None
         guard.confirm_reached_model()
     assert guard.outcome == "consumed"
+    # The row still says it was swept, and when.
+    row = conn.rows[guard.call_id] if conn is not None else vars(store.get_event(guard.call_id))
+    assert (row["status"], row["refund_reason"], row["refunded_at"]) == ("consumed", REASON_ORPHANED, swept_at)
     snap = store.snapshot(swept_at + timedelta(seconds=1))
     assert snap.exploration_used_24h == 2 and snap.exploration_remaining_24h == 0
     assert store.reserve_call("explorer", band=2, now=swept_at + timedelta(seconds=2)).reason == (
@@ -810,6 +814,31 @@ def test_swept_call_that_later_reaches_a_model_is_counted_again(backend: str) ->
     # Only the sweeper's guess is reversible: a caller's own refund stays final.
     assert store.refund_call(second.call_id, swept_at + timedelta(seconds=3), reason="pre_model") is True
     assert store.mark_consumed(second.call_id, swept_at + timedelta(seconds=4)) is False
+
+
+@pytest.mark.parametrize("backend", ["memory", "postgres"])
+def test_model_call_that_skipped_its_hourly_claim_is_still_counted(backend: str) -> None:
+    """A swept, never-claimed planned call cannot claim a slot; if its caller calls a model anyway, it counts."""
+    store, _ = _make_store(backend, CallBudgetConfig())
+    t0 = _denver(2026, 12, 20, 10, 0)
+    plan = store.reserve_planned_calls("replicant", band=2, count=1, now=t0, plan_batch_id="dead")
+    cid = plan.call_ids[0]
+    for i in range(15):
+        assert store.reserve_call("replicant", band=3, now=t0 + timedelta(seconds=i)).allowed is True
+    at = t0 + timedelta(minutes=5)
+    assert store.sweep_orphaned_reservations(at, live_plan_ids=[]).refunded_call_ids == (cid,)
+    claim = store.claim_hourly_slot(cid, at)
+    assert claim.allowed is False and claim.reason == REASON_CALL_NOT_RESERVED
+    # A caller mistake shows by reason, not in the headline.
+    assert claim.snapshot.refused_24h == 0
+    assert dict(claim.snapshot.refused_by_reason_24h) == {REASON_CALL_NOT_RESERVED: 1}
+
+    assert store.mark_consumed(cid, at) is True
+    snap = store.snapshot(at)
+    assert snap.hourly_used_1h == 16 and snap.hourly_remaining_1h == 0
+    denied = store.reserve_call("replicant", band=3, now=at)
+    assert denied.reason == REASON_DAYTIME_HOURLY_EXHAUSTED
+    assert denied.snapshot.refused_24h == 1
 
 
 def test_guard_reports_already_settled_and_warns_if_sweeper_refunded_while_caller_hung(
@@ -1080,6 +1109,12 @@ def test_sql_migration_v1_and_v2_are_additive_idempotent_and_pass_drift_gate() -
         "call_id",
     ):
         assert col in sql_v2
+    # The CHECK and the code hold the same closed list of refusal reasons.
+    check = re.search(r"reason text NOT NULL CHECK \(reason IN \((.*?)\)\)", sql_v2, re.S)
+    assert check is not None
+    assert set(re.findall(r"'(\w+)'", check.group(1))) == REFUSAL_REASONS
+    in_code = {v for k, v in vars(call_budget).items() if k.startswith("REASON_")}
+    assert in_code - {REASON_ORPHANED} == REFUSAL_REASONS
     assert "GRANT " not in sql_v2
     assert "CREATE OR REPLACE VIEW" not in sql_v2
 
@@ -1201,6 +1236,37 @@ def test_real_postgres_v1_v2_views_and_call_budget_lifecycle_if_throwaway_db_con
             # The swept caller was only slow: its call is counted after all, on the real CHECK constraints.
             assert store.mark_consumed(res.call_id, now) is True
             assert store.snapshot(now).exploration_used_24h == 1
+
+            # A caller mistake stays out of the headline, in the view and in the code.
+            gone = store.claim_hourly_slot("no-such-call", now)
+            assert gone.reason == REASON_CALL_NOT_FOUND
+            by_reason = {REASON_EXPLORATION_SHARE_ZERO: 1, REASON_CALL_NOT_FOUND: 1}
+            assert (gone.snapshot.refused_24h, dict(gone.snapshot.refused_by_reason_24h)) == (1, by_reason)
+            with conn.transaction():
+                conn.execute("SET LOCAL ROLE orion_readonly")
+                assert conn.execute(
+                    "SELECT refused_24h, refused_by_reason_24h FROM orion_scope.model_call_budget_status"
+                ).fetchone() == (1, by_reason)
+                assert conn.execute(
+                    "SELECT status, refund_reason, refunded_at FROM orion_scope.model_call_budget_event "
+                    "WHERE call_id = %s",
+                    (res.call_id,),
+                ).fetchone() == ("consumed", REASON_ORPHANED, now)
+                # Orion can read the reason list without opening the table.
+                listed = conn.execute(
+                    "SELECT string_agg(pg_get_constraintdef(oid), ' ') FROM pg_constraint "
+                    "WHERE conrelid = to_regclass('public.model_call_budget_refusal') AND contype = 'c'"
+                ).fetchone()[0]
+                assert all(f"'{reason}'" in listed for reason in REFUSAL_REASONS)
+            # A planned call that never claimed its hour is still counted in the hour it reached a model.
+            planned = store.reserve_planned_calls("replicant", band=3, count=1, now=now)
+            used = planned.snapshot.hourly_used_1h
+            assert store.mark_consumed(planned.call_ids[0], now) is True
+            assert store.snapshot(now).hourly_used_1h == used + 1
+            for reason in sorted(REFUSAL_REASONS):
+                store._record_refusal_in_tx(utc_now=now, op="claim_hourly_slot", reason=reason)
+            with pytest.raises(psycopg.errors.CheckViolation):
+                store._record_refusal_in_tx(utc_now=now, op="claim_hourly_slot", reason="caller_exception:ValueError")
         finally:
             conn.execute("DROP VIEW IF EXISTS orion_scope.model_call_budget_status")
             conn.execute("DROP VIEW IF EXISTS orion_scope.model_call_budget_event")

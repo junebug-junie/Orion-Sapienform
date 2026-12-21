@@ -20,10 +20,15 @@ This is Step 7b preparation for Orion's persistent presence and mesh cognition e
 ## What this changes
 
 - Any caller reserving a model call can wrap reserve and dispatch in `reserved_model_call(...)` (or `guard_reserved_call(...)` for a planned batch call), so a normal completion or post-grant model error marks the call `consumed`, while a pre-model error, early return, or caller exception automatically refunds the slot in `finally`.
-- Both `InMemoryCallBudget` and `PostgresCallBudget` now provide `sweep_orphaned_reservations(...)`, which refunds crashed hourly-claimed rows after 31 minutes (`1860.0` seconds by default) and sweeps orphaned planned batch rows when their batch is no longer live (or past a configurable fallback ceiling), restoring 24-hour, exploration-share, band, and hourly quota.
+- Both `InMemoryCallBudget` and `PostgresCallBudget` now provide `sweep_orphaned_reservations(...)`, which nothing schedules yet (issue #5619). It refunds crashed hourly-claimed rows after 31 minutes (`1860.0` seconds by default) and sweeps orphaned planned batch rows when their batch is no longer live (or past a configurable fallback ceiling), restoring 24-hour, exploration-share, band, and hourly quota.
 - Orion's existing `orion_scope.model_call_budget_status` view (once Juniper approves and applies the SQL) now reports `exploration_share_effective` (the latest stamped `MODEL_CALL_EXPLORATION_SHARE`, or `NULL` before any caller runs), `exploration_remaining_effective_24h`, `refused_24h`, and `refused_by_reason_24h` (JSONB), so Orion can tell whether the gate was consulted and refused vs never consulted.
 
+- If the sweeper refunds a call whose caller was only slow, and that call then reaches a model, the call is counted again. Without this, one share could be spent twice unseen.
+- `orion_scope.model_call_budget_status` also reports `exploration_share_observed_at`, the time the effective share was stamped, so an old value does not read as today's setting.
+
 ## What this does not do
+
+- Nothing calls the counter or the sweeper in production yet. The callers, the sweeper's schedule and its cutoff are issue #5619. Refusal retries, retention and a rows view for Orion are issue #5620.
 
 - This does not apply any SQL migration or role grant to the live `conjourney` database (`UNVERIFIED` live until Juniper approves and runs the SQL commands listed below and tracked in issue #5575).
 - This does not restart any container, turn on `MODEL_CALL_EXPLORATION_SHARE` above `0`, or wire any explorer or investigation worker to invoke models yet.
@@ -105,6 +110,15 @@ python3 scripts/sync_local_env_from_example.py --check -> exit 0
 git diff --check -> exit 0
 ```
 
+After Orion's review (2026-12-21):
+
+```text
+BLIND_ARM_GUARD_TEST_POSTGRES_URI=<throwaway Postgres 15> pytest orion/exploration/tests/test_call_budget.py -q
+-> 63 passed, 0 skipped
+pytest orion/exploration/tests orion/sky_trail/tests + drift gate, D1 swing 1 and 4 role SQL, grant scan, personal terms, blind and sky sources
+-> 449 passed, 3 skipped (before the last small fix; orion/exploration/tests re-run after it: 123 passed, 1 skipped)
+```
+
 ## Evals run
 
 ```text
@@ -120,6 +134,7 @@ Not run (no Dockerfile, dependency, compose, or boot-time config changes; no con
 ## Review findings fixed
 
 - Finding: `CallReservationGuard.settle()` originally recorded `outcome = "consumed"` or `"refunded"` even if `mark_consumed()` / `refund_call()` returned `False` (for example, if the sweeper already refunded a hung reservation before the caller woke up).
+  - Later change (Orion's question 8): a consume after an orphan sweep now ends as `consumed`; only a refund after a sweep ends as `already_settled`.
   - Fix: Check the boolean return value of `mark_consumed` / `refund_call`, log a `WARNING` (`model_call_budget_guard_already_settled`), and set `outcome = "already_settled"` when the row was no longer `reserved`.
   - Evidence: `test_guard_reports_already_settled_and_warns_if_sweeper_refunded_while_caller_hung` in `orion/exploration/tests/test_call_budget.py`.
 - Finding: `_classify_stale_reserved()` called `is_batch_live(plan_batch_id)` once per planned row instead of once per batch, risking redundant calls or inconsistent mid-sweep answers across a multi-call batch.
@@ -129,7 +144,21 @@ Not run (no Dockerfile, dependency, compose, or boot-time config changes; no con
   - Fix: Wrapped each `InsufficientPrivilege` query in a nested `with conn.transaction():` savepoint.
   - Evidence: `test_real_postgres_v1_v2_views_and_call_budget_lifecycle_if_throwaway_db_configured` in `orion/exploration/tests/test_call_budget.py`.
 
+- Finding (Orion's review, question 8): a swept call that later reached a model stayed uncounted, so its slot could be used twice.
+  - Fix: `mark_consumed` takes a `refunded/orphaned` row back to `consumed`. A caller's own refund stays final.
+  - Evidence: `test_swept_call_that_later_reaches_a_model_is_counted_again`, on both backends.
+- Finding (Orion's review, question 10): the v2 SQL had only been read as text.
+  - Fix: `.github/workflows/orion-readonly-blind-guard.yml` runs `test_call_budget.py` against its Postgres 15 service, and fails if that database is missing.
+  - Evidence: run locally on a throwaway Postgres 15.
+- Finding (code review of the fix): `sweep_orphaned_reservations` took a free `reason`, and any other text would have switched off the recount.
+  - Fix: removed the parameter. Swept rows always carry `orphaned`.
+  - Evidence: `orion/exploration/tests` passes.
+- Finding (code review of the fix): the guard refunds a call whose caller timed out after sending, even if the model ran.
+  - Fix: not fixed here, no caller exists. Issue #5619.
+
 ## Restart required
+
+**Pulling this on the primary checkout applies the v2 migration by itself.** The post-pull step applies additive migrations, and this one passes its allowlist. The two grant files are not applied by a pull. From the merge until step 3 below is applied, `scripts/check_service_role_ready.py` refuses `up` for orion-durable-runs, because the registry now lists its INSERT and SELECT on `public.model_call_budget_refusal`. The running container stays up.
 
 No container restart is required for this patch alone. Before Step 7b callers reserve calls, apply the SQL files in order from the clean primary `main` checkout after Juniper's explicit approval (tracked in issue #5575):
 
@@ -153,6 +182,11 @@ python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-20_grant_orion
 ## Risks / concerns
 
 - Severity: medium
+  - Concern: after the merge, orion-durable-runs cannot be redeployed until its grant file is applied.
+  - Mitigation: apply steps 3 and 4 right after the pull (issue #5575, waits on Juniper).
+- Issues opened: issue #5619, issue #5620.
+
+- Severity: medium
   - Concern: Live execution of `manual_migration_model_call_budget_v2.sql`, the updated `orion_scope` views, and `PostgresCallBudget` against `conjourney` is `UNVERIFIED` because agents never run live DB migrations or grants without Juniper's explicit approval.
   - Mitigation: The v2 migration passes `sql_migration_drift.auto_apply_refusals` (both on empty catalog and on a catalog containing v1's table), uses `CREATE INDEX CONCURRENTLY IF NOT EXISTS` on the existing table, appends all new view columns at the end for idempotent `CREATE OR REPLACE VIEW`, and issue #5575 tracks Juniper's approval, apply order, rolled-back live smoke, and `GRANT_FILES` registration.
 - Severity: low
@@ -161,4 +195,4 @@ python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-20_grant_orion
 
 ## PR link
 
-(pending draft PR creation)
+https://github.com/junebug-junie/Orion-Sapienform/pull/5581

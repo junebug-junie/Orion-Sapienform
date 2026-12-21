@@ -9,6 +9,8 @@
 --      orion_scope.model_call_budget_status can expose exploration_share_effective (NULL until a caller runs).
 --   2. Partial concurrent indexes on model_call_budget_event for the orphaned-reservation sweeper
 --      and latest-effective-share lookup.
+--      One more lifecycle step than v1 lists: refunded/orphaned -> consumed, when a swept caller was only
+--      slow and its call did reach a model.
 --   3. model_call_budget_refusal (append-only):
 --      records counted-not-carded budget refusals across reserve_call, reserve_planned_calls, and
 --      claim_hourly_slot so Orion can tell "gate consulted and refused" from "gate never consulted"

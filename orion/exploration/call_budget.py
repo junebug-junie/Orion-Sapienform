@@ -935,7 +935,6 @@ class InMemoryCallBudget:
         unclaimed_stale_after_sec: float = DEFAULT_UNCLAIMED_STALE_AFTER_SEC,
         live_plan_ids: Optional[Iterable[str]] = None,
         is_batch_live: Optional[Callable[[str], bool]] = None,
-        reason: str = REASON_ORPHANED,
     ) -> SweepResult:
         """Refund stale ``status='reserved'`` rows with ``reason='orphaned'`` and restore quota."""
         utc_now = _require_aware_utc(now, "now")
@@ -956,10 +955,10 @@ class InMemoryCallBudget:
             is_batch_live=is_batch_live,
         )
         hourly_done = tuple(
-            cid for cid in hourly_stale if self.refund_call(cid, utc_now, reason=reason)
+            cid for cid in hourly_stale if self.refund_call(cid, utc_now, reason=REASON_ORPHANED)
         )
         unclaimed_done = tuple(
-            cid for cid in unclaimed_stale if self.refund_call(cid, utc_now, reason=reason)
+            cid for cid in unclaimed_stale if self.refund_call(cid, utc_now, reason=REASON_ORPHANED)
         )
         result = SweepResult(
             refunded_call_ids=hourly_done + unclaimed_done,
@@ -967,7 +966,7 @@ class InMemoryCallBudget:
             unclaimed_refunded=len(unclaimed_done),
             checked_at=utc_now,
         )
-        _log_sweep(result, reason=reason)
+        _log_sweep(result, reason=REASON_ORPHANED)
         return result
 
 
@@ -1733,7 +1732,6 @@ class PostgresCallBudget:
         unclaimed_stale_after_sec: float = DEFAULT_UNCLAIMED_STALE_AFTER_SEC,
         live_plan_ids: Optional[Iterable[str]] = None,
         is_batch_live: Optional[Callable[[str], bool]] = None,
-        reason: str = REASON_ORPHANED,
     ) -> SweepResult:
         """Refund stale ``status='reserved'`` rows with ``reason='orphaned'`` inside one advisory-locked transaction."""
         utc_now = _require_aware_utc(now, "now")
@@ -1763,7 +1761,7 @@ class PostgresCallBudget:
             if to_refund:
                 refunded_rows = self.conn.execute(
                     SWEEP_REFUND_CALLS_SQL,
-                    {"call_ids": list(to_refund), "now": utc_now, "reason": reason},
+                    {"call_ids": list(to_refund), "now": utc_now, "reason": REASON_ORPHANED},
                 ).fetchall()
                 refunded_set = {str(_row_value(r, "call_id", 0)) for r in refunded_rows}
                 hourly_done = tuple(cid for cid in hourly_stale if cid in refunded_set)
@@ -1777,5 +1775,5 @@ class PostgresCallBudget:
             unclaimed_refunded=len(unclaimed_done),
             checked_at=utc_now,
         )
-        _log_sweep(result, reason=reason)
+        _log_sweep(result, reason=REASON_ORPHANED)
         return result

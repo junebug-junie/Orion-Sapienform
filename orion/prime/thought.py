@@ -57,6 +57,7 @@ from orion.prime.slots import queue
 from orion.prime.sitting import UNREAD_PREFIX as SITTING_UNREAD_PREFIX
 from orion.prime.stretch import SECTION_HEADER as STRETCH_HEADER, STRETCH_PROMPT, stretch_lines
 from orion.prime.state import (
+    CONCERN_OUTCOME_DROPPED_PREFIX,
     CONCERN_TEXT_CAP,
     MAX_CONCERNS,
     PrimeConcernV1,
@@ -1119,7 +1120,7 @@ def apply_answer(
                 warnings.append(f"drop of unknown concern {drop.concern_id!r} ignored")
             continue
         state = close_concern(state, gone, end="dropped", now=now,
-                              note=f"dropped unresolved: {drop.why[:200] or 'no reason given'}")
+                              note=f"{CONCERN_OUTCOME_DROPPED_PREFIX} {drop.why[:200] or 'no reason given'}")
         concerns = [c for c in concerns if c.concern_id != drop.concern_id]
         dropped.append(f"{drop.concern_id} ({_clip_why(drop.why) or 'no reason given'})")
     kept_ids = set(answer.concerns.keep) & {c.concern_id for c in concerns}

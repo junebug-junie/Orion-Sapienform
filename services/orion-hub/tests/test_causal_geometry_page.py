@@ -229,7 +229,7 @@ def test_structure_panel_names_the_strongest_pairs_of_the_newest_hour_that_has_t
         {"body": "body:fan", "mind": "bus:orion:signals:*", "r": 0.51, "link": "none", "wildcard": True},
         {"body": "body:cpu", "mind": "mind:salience_traces", "r": -0.4, "link": "unknown", "wildcard": False},
     ]
-    feature = {"z": 4.4, "p_real": 1.0, "n_null": 20, "channels": 9}
+    feature = {"observed": 2.6, "null_mean": 2.1, "null_sd": 0.2, "z": 4.4, "p_real": 1.0, "n_null": 20, "channels": 9}
     rows = [
         {"window_end": "H2", "body_mind_coupling": None, "notes": []},
         {"window_end": "H1", "body_mind_coupling": {**feature, "top_pairs": pairs}, "notes": [LEFT_OUT, "a warning"]},
@@ -263,9 +263,12 @@ def test_structure_panel_names_the_strongest_pairs_of_the_newest_hour_that_has_t
     assert cells["BH q"] == "0.01" and cells["claim_kind"] == "observed_lead" and cells["n_samples"] == "7"
     # Shown once above the table, not on every row; an older scored row is marked instead.
     assert sum(LEFT_OUT in s for s in shown) == 1 and "a warning" in shown
-    marked = [any("counts other channels" == s for s in shown[shown.index(a):b and shown.index(b)])
+    marked = [[s for s in shown[shown.index(a):b and shown.index(b)] if s.startswith("counts other channels")]
               for a, b in (("H1", "H0"), ("H0", "H-1"), ("H-1", None))]
-    assert marked == [False, True, True]  # the rule in force, the rule before it, and no rule at all
+    # The rule in force, the rule before it, and no rule at all are told apart (Orion's review of PR #5690).
+    assert marked == [[], ["counts other channels (left out then: bus:orion:spark:signal)"],
+                      ["counts other channels (left out then: none)"]]
+    assert "2.60 vs 2.10 ± 0.20" in shown
     assert "Strongest body-mind pairs, 24 h ending H1" in shown
     at = shown.index("bus:orion:spark:signal")
     assert shown[at:at + 5] == ["bus:orion:spark:signal", "bus:orion:equilibrium:snapshot", "0.82", "same sender", "—"]

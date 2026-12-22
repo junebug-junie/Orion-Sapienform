@@ -328,8 +328,11 @@
   }
 
   function featureCells(feature) {
-    if (!feature || typeof feature !== 'object') return [null, null, null];
-    return [fmtNum(feature.z, 2), drawsBeaten(feature), feature.channels ?? null];
+    if (!feature || typeof feature !== 'object') return [null, null, null, null];
+    // z is judged against a few random draws, so show what was measured beside what chance gave (issue #5696).
+    const parts = [feature.observed, feature.null_mean, feature.null_sd].map((v) => fmtNum(v, 2));
+    const measured = parts.includes(null) ? null : `${parts[0]} vs ${parts[1]} ± ${parts[2]}`;
+    return [measured, fmtNum(feature.z, 2), drawsBeaten(feature), feature.channels ?? null];
   }
 
   // The strongest body x mind pairs of the newest hour that names any.
@@ -381,24 +384,27 @@
     if (leftOut) {
       const line = document.createElement('div');
       line.className = 'text-[11px] text-gray-400 mb-2';
-      line.textContent = `${leftOut}. Rows from before a change say "counts other channels".`;
+      line.textContent = `${leftOut}. Rows from before a change say what they left out then. z moves by about 0.3 to 0.8 from the random draws alone.`;
       target.appendChild(line);
     }
     const { table, tbody } = buildTable([
-      'window_end', 'body z', 'body draws beaten', 'body ch',
-      'body-mind z (provisional)', 'body-mind draws beaten', 'whole-body ch', 'notes',
+      'window_end', 'body measured vs chance', 'body z', 'body draws beaten', 'body ch',
+      'body-mind measured vs chance', 'body-mind z (provisional)', 'body-mind draws beaten', 'whole-body ch', 'notes',
     ]);
     for (let i = 0; i < data.length; i += 1) {
       const row = data[i];
-      const [bz, bp, bch] = featureCells(row?.body_coupling);
-      const [mz, mp, mch] = featureCells(row?.body_mind_coupling);
+      const [bm, bz, bp, bch] = featureCells(row?.body_coupling);
+      const [mm, mz, mp, mch] = featureCells(row?.body_mind_coupling);
       const changed = channelSetChanges(row, data[i + 1]);
       const rowNotes = Array.isArray(row?.notes) ? row.notes : [];
-      if (leftOut && row?.body_mind_coupling && !rowNotes.includes(leftOut)) changed.push('counts other channels');
+      if (leftOut && row?.body_mind_coupling && !rowNotes.includes(leftOut)) {
+        const then = (rowNotes.find(isLeftOut) ?? '').match(/bus:[^\s,]+/g) ?? [];
+        changed.push(`counts other channels (left out then: ${then.join(', ') || 'none'})`);
+      }
       const notes = [...changed, ...rowNotes.filter((n) => !isLeftOut(n))].join('; ') || null;
       appendRow(
         tbody,
-        [row?.window_end, bz, bp, bch, mz, mp, mch, notes],
+        [row?.window_end, bm, bz, bp, bch, mm, mz, mp, mch, notes],
         row?.insufficient_data ? 'border-b border-gray-800 text-gray-500' : 'border-b border-gray-800 text-gray-300',
       );
     }

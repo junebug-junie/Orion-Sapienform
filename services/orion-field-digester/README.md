@@ -152,8 +152,10 @@ Only the features the Patch 2 replay gate kept are published
   that change read higher (median z 4.43 against 2.88 over 24 sampled hours) and have a different
   `channel_set_hash`; do not compare across it.
   `orion:signals:*` is left out too (issue #5674): it is the signal gateway's copy of other traffic, 90%
-  camera and 0.9% orion-biometrics, and it was filed as mind. That lowers the number again (median z 2.99
-  to 2.35, observed 2.80 to 2.62, 8 hours sampled over a day). Every body-mind number scored
+  camera and 0.9% orion-biometrics, and it was filed as mind. That lowers the measured value by
+  about 6% (median observed 2.73 to 2.57, 8 hours sampled over a day). z hardly moves: over 12 seeds its
+  median changes by -0.15 on average (-0.79 to +0.33), because the 20 random draws alone move z by 0.3 to 0.8
+  within one hour (issue #5696). Every body-mind number scored
   since issue #5650 has a note that starts "body_mind_coupling leaves out" and names the channels; earlier rows
   have none. Compare rows only when the note and `channel_set_hash` both match.
   Layer 1 keeps both channels: it has no body and mind sides to blur, and each of its pairs is labelled.

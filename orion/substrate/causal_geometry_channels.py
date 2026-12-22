@@ -16,7 +16,7 @@ from typing import Any
 
 import numpy as np
 
-from orion.metrics.coupling_rules import BIOMETRICS_DERIVED_BUS_CHANNELS, BODY_BUS_PREFIX, BODY_CHANNEL_PREFIX
+from orion.metrics.coupling_rules import BIOMETRICS_DERIVED_BUS_CHANNELS, BODY_BUS_PREFIX, BODY_CHANNEL_PREFIX, COUNT_SOURCES
 from orion.substrate.causal_geometry_engine import (
     BUCKET_SECONDS,
     ChannelSeries,
@@ -143,25 +143,25 @@ def load(
             for k in bus_names:
                 add(f"bus:{k}", bus_channel_group(k), b, float(np.log1p(c.get(k, 0))))
 
-        def counts_query(sql: str, label: str, grp: str, name_fn: Any) -> None:
+        def counts_query(sql: str, label: str, name_fn: Any) -> None:
             cur.execute(sql, (since,))
             rows = cur.fetchall()
             rows_seen[label] = len(rows)
             for row in rows:
-                add(name_fn(row), grp, bucket_index(row[0]), 1.0, count=True)
+                add(name_fn(row), COUNT_SOURCES[label], bucket_index(row[0]), 1.0, count=True)
 
-        counts_query(SQL_SALIENCE, "attention_salience_trace", "mind", lambda r: "mind:salience_traces")
-        counts_query(SQL_GRAMMAR_ACTS, "grammar_acts", "mind", lambda r: f"mind:act:{r[1]}")
-        counts_query(SQL_TURNS, "cockpit_turn_sighting", "mind", lambda r: "mind:turns")
-        counts_query(SQL_CURIOSITY, "curiosity_run_outcomes", "mind", lambda r: "mind:curiosity_runs")
-        counts_query(SQL_CHAT_USER, "chat_message(user)", "world", lambda r: "world:juniper_messages")
-        counts_query(SQL_VISION, "vision_events", "world", lambda r: f"world:vision:{r[1]}:{r[2]}")
+        counts_query(SQL_SALIENCE, "attention_salience_trace", lambda r: "mind:salience_traces")
+        counts_query(SQL_GRAMMAR_ACTS, "grammar_acts", lambda r: f"mind:act:{r[1]}")
+        counts_query(SQL_TURNS, "cockpit_turn_sighting", lambda r: "mind:turns")
+        counts_query(SQL_CURIOSITY, "curiosity_run_outcomes", lambda r: "mind:curiosity_runs")
+        counts_query(SQL_CHAT_USER, "chat_message(user)", lambda r: "world:juniper_messages")
+        counts_query(SQL_VISION, "vision_events", lambda r: f"world:vision:{r[1]}:{r[2]}")
 
         cur.execute(SQL_HUB_BEATS, (since,))
         rows = cur.fetchall()
         rows_seen["hub_attention_minute"] = len(rows)
         for ts, beats in rows:
-            add("world:hub_attention_beats", "world", bucket_index(ts), float(beats or 0), count=True)
+            add("world:hub_attention_beats", COUNT_SOURCES["hub_attention_minute"], bucket_index(ts), float(beats or 0), count=True)
 
         cur.execute(SQL_COOLING, (since,))
         rows = cur.fetchall()

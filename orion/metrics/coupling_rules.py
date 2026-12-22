@@ -49,16 +49,27 @@ BIOMETRICS_DERIVED_BUS_CHANNELS = frozenset({"orion:telemetry:biometrics", "orio
 # - orion:signals:* (issue #5674): orion-signal-gateway's copies of other traffic, counted as one
 #   channel. 90% camera, 0.9% orion-biometrics (49,657 signals in a 240,000-message bus sample over
 #   24 h). It was filed as mind, and any step in it moves the number until the 14-day profile catches up.
-# orion:grammar:event stays in as mind, though orion-biometrics sends 56% of it: leaving it out did not
-# lower the number (median z 2.80 without, 2.52 with; issue #5674).
+# orion:grammar:event stays in as mind, though orion-biometrics sends 56% of it: leaving it out made no
+# clear difference (median z 2.80 without, 2.52 with, one seed, inside the draw noise; issue #5674).
 TWO_SIDED_BUS_CHANNELS = frozenset({"bus:orion:spark:signal", "bus:orion:signals:*"})
+
+# Tables the loader counts rows of, and the side each is on. The loader takes the side from here.
+COUNT_SOURCES = {
+    "attention_salience_trace": "mind",
+    "grammar_acts": "mind",
+    "cockpit_turn_sighting": "mind",
+    "curiosity_run_outcomes": "mind",
+    "chat_message(user)": "world",
+    "vision_events": "world",
+    "hub_attention_minute": "world",
+}
 
 
 def coupling_definitions() -> dict[str, str]:
     """StructureFeatureV1 field of WholeBodyStructureV1 -> what it measures, in words."""
     surprise = (
-        "Input: 5-minute surprise of athena's readings and the mesh's counts (counts as log1p; bus buckets the mirror "
-        f"marked partial are missing), each value minus its own UTC hour-of-day mean over the previous {PROFILE_DAYS} "
+        "Input: 5-minute surprise of athena's readings and the mesh's counts (bus counts as log1p; bus buckets the "
+        f"mirror marked partial are missing), each value minus its own UTC hour-of-day mean over the previous {PROFILE_DAYS} "
         f"days (at least {PROFILE_MIN_DAYS}). Window: the last {WINDOW_BUCKETS} buckets. A channel counts when it is not "
         f"constant and its surprise is present in {MIN_PRESENCE:.0%} of the span and {WINDOW_MIN_PRESENCE:.0%} of the "
         f"window. Copies with |r| >= {COPY_THRESHOLD} are merged. Correlations are shrunk by {SHRINKAGE}. Compared with "
@@ -73,8 +84,9 @@ def coupling_definitions() -> dict[str, str]:
             "How much the body group and the mind group move together: Gaussian mutual information in nats. "
             f"Body: {BODY_CHANNEL_PREFIX}* channels, bus channels starting with {BODY_BUS_PREFIX}, and "
             f"{', '.join(sorted(BIOMETRICS_DERIVED_BUS_CHANNELS))}, except those left out below. Mind: every other bus "
-            "channel and the cognition counts. Names the bus catalog pools, such as orion:vision:reply:*, count as one "
-            "channel. World channels are on neither side, but they enter the copy merge and the shifted copies. A merged "
+            f"channel, and the rows of {', '.join(k for k, side in COUNT_SOURCES.items() if side == 'mind')}. Names the bus catalog pools, such as orion:vision:reply:*, count as one "
+            f"channel. World channels ({', '.join(k for k, side in COUNT_SOURCES.items() if side == 'world')}, "
+            f"{', '.join(LEVEL_CHANNELS)}) are on neither side, but they enter the copy merge and the shifted copies. A merged "
             "copy takes the group of its alphabetically first member. "
             f"Left out, because they carry both body and mind messages: {', '.join(sorted(TWO_SIDED_BUS_CHANNELS))}. "
             f"A count channel must be nonzero in {MIN_PRESENCE:.0%} of its covered buckets; {BODY_CHANNEL_PREFIX}* and "

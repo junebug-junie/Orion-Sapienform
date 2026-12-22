@@ -29,6 +29,7 @@ def test_both_numbers_have_a_record():
     ("BIOMETRICS_DERIVED_BUS_CHANNELS", frozenset({"orion:telemetry:biometrics"}), ["body_mind_coupling"]),
     ("BODY_BUS_PREFIX", "orion:body", ["body_mind_coupling"]),
     ("BODY_CHANNEL_PREFIX", "organ:", ["body_coupling", "body_mind_coupling"]),
+    ("COUNT_SOURCES", {"grammar_acts": "mind"}, ["body_mind_coupling"]),
     ("SPAN_DAYS", 8, ["body_mind_coupling"]),
     ("LOAD_DAYS", 7, ["body_coupling"]),
     ("LEVEL_CHANNELS", (), ["body_mind_coupling"]),
@@ -62,7 +63,7 @@ def test_the_producer_computes_with_these_rules():
         live: ("WINDOW_BUCKETS", "SPAN_DAYS", "N_NULL", "WINDOW_MIN_PRESENCE", "LEVEL_CHANNELS", "TWO_SIDED_BUS_CHANNELS",
                "BODY_CHANNEL_PREFIX"),
         producer: ("LOAD_DAYS", "TWO_SIDED_BUS_CHANNELS", "BODY_CHANNEL_PREFIX"),
-        channels: ("BIOMETRICS_DERIVED_BUS_CHANNELS", "BODY_BUS_PREFIX", "BODY_CHANNEL_PREFIX"),
+        channels: ("COUNT_SOURCES", "BIOMETRICS_DERIVED_BUS_CHANNELS", "BODY_BUS_PREFIX", "BODY_CHANNEL_PREFIX"),
     }.items():
         tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
         imported = {a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module == rules.__name__
@@ -73,3 +74,5 @@ def test_the_producer_computes_with_these_rules():
         assert not set(names) & stored, f"set again in {module.__name__}"
         assert set(names) - {"SPAN_DAYS"} <= read, f"imported but not used in {module.__name__}"
         assert "body:" not in {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant)}, module.__name__
+    source = Path(channels.__file__).read_text(encoding="utf-8")
+    assert all(f'"{label}"' in source for label in rules.COUNT_SOURCES)  # a source the loader dropped must leave the record

@@ -23,8 +23,8 @@ The causal geometry arc (issue #3291) asks which parts of Orion's body and mind 
 
 - Both numbers are on the list of recorded definitions.
 - Changing a rule they use, such as which channels count or how long the window is, turns the check red until the change is written down.
-- The body-mind number no longer counts the pooled signals channel. It reads lower from now on: a typical score of 2.35 instead of 2.99.
-- The Hub page marks each older row that counted other channels.
+- The body-mind number no longer counts the pooled signals channel. The measured value reads about 6% lower from now on. The score against chance hardly moves.
+- The Hub page shows what was measured beside what chance gave, and says what each older row left out.
 - The design now records that topic building will not be paused for experiments (Juniper, 2026-12-22).
 - The rules now live in one file. The hourly job computes with them, and the record is written from them.
 
@@ -41,7 +41,7 @@ The causal geometry arc (issue #3291) asks which parts of Orion's body and mind 
 
 ## Outcome moved
 
-Before: a rule change gave 0 reported changes. Now: 15 tried rule changes each give a high-severity one.
+Before: a rule change gave 0 reported changes. Now: 16 tried rule changes each give a high-severity one.
 
 ## Current architecture
 
@@ -77,7 +77,7 @@ None.
 ## Tests run
 
 ```text
-tests/test_coupling_metric_definitions.py: 18 passed
+tests/test_coupling_metric_definitions.py: 19 passed
 coupling, structure, channel, link and producer tests with the signals change: 119 passed
 Hub causal geometry page and API tests: 42 passed
 coupling, channel, producer, lineage and drift test files together (before the review fixes): 167 passed, 15 failed. 13 were a mistake in the new
@@ -89,8 +89,11 @@ check_definition_drift --gate, check_metric_lineage --gate, --prompt-semantics: 
 ## Evals run
 
 ```text
-Live data, read only, 8 hours sampled over the 24 h to 2026-12-22 18:00Z, same code with and without the channel:
-  median z 2.99 -> 2.35, median observed 2.80 -> 2.62, 1 channel fewer in each hour
+Live data, read only, 8 hours sampled over the 24 h to 2026-12-22 19:00Z, with and without the channel, 12 seeds each:
+  median observed 2.73 -> 2.57
+  median z 2.65 -> 2.50 (mean over seeds); the change per seed runs from -0.79 to +0.33
+  z moves by 0.30 to 0.79 (SD) within one hour from the seed alone
+An earlier version of this report said z falls from 2.99 to 2.35. That was one seed, and mostly draw noise.
 ```
 
 ## Docker/build/smoke checks
@@ -101,6 +104,15 @@ No image built. The field-digester image copies all of orion/, so the new file i
 
 ## Review findings fixed
 
+- Finding (Orion, round 2): the stated step in the score came from one seed.
+  - Fix: measured over 12 seeds and corrected here, in the README and on the page.
+  - Evidence: "Evals run" above
+- Finding (Orion, round 2): the record said only "the cognition counts".
+  - Fix: the counted tables and their sides are in the rules file, and the loader takes the side from there.
+  - Evidence: a test case drops a source and the record moves
+- Finding (Orion, round 2): two different older rules looked the same on the page.
+  - Fix: each marked row says what was left out then.
+  - Evidence: `test_structure_panel_names_the_strongest_pairs_of_the_newest_hour_that_has_them`
 - Finding: the README said every scored row has the note, and that rows with the same note can be compared.
   - Fix: rows from before issue #5650 have none, and the channel set must match too.
   - Evidence: `services/orion-field-digester/README.md`
@@ -146,8 +158,11 @@ scripts/safe_docker_build.sh orion-hub up -d --build
 ## Risks / concerns
 
 - Severity: low
-  - Concern: the body-mind number steps down at the deploy, with no change in Orion.
-  - Mitigation: every new row names what is left out, and the page marks the rest.
+  - Concern: the measured body-mind value steps down about 6% at the deploy, with no change in Orion.
+  - Mitigation: every new row names what is left out, and the page shows the older rule on the rest.
+- Severity: medium
+  - Concern: z carries draw noise as large as most of its hour-to-hour changes. This is older than this PR.
+  - Mitigation: the page now shows the measured value and says so; more draws are issue #5696.
 - Severity: low
   - Concern: two tests in `tests/test_metric_lineage.py` already fail on main, and no CI job runs that file.
   - Mitigation: named here; not caused or fixed by this change.

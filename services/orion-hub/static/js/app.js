@@ -8148,6 +8148,9 @@ let chatTurnTimer = null;
       const corr = memoryGraphCorrelationBase(meta);
       if (corr) backfillLatestUserTurnIdForGraph(conversationDiv, corr);
     }
+    // Her own message always goes to the bottom. Anything else moves the thread
+    // only if she was already there (chat-scroll.js).
+    const place = window.OrionChatScroll.before(conversationDiv, { force: sender === 'You' });
     const div = document.createElement('div');
     // Claude is a third participant, not a system notice: its own colour, and
     // an assistant role so it is not styled like an error banner.
@@ -8257,8 +8260,6 @@ let chatTurnTimer = null;
     if (sender === 'Orion') {
       pinLiveClaudeTraceToMessage(meta, div);
     }
-    conversationDiv.scrollTop = conversationDiv.scrollHeight;
-
     if (sender === 'Orion') {
       const autonomyMeta = { ...meta, replyText: displayText };
       try {
@@ -8398,6 +8399,7 @@ let chatTurnTimer = null;
         console.warn('[Hub] Chat stance debug panel failed', err);
       }
     }
+    place.settle();
     // Returned so a draft-first turn can move the final into the draft's slot
     // (draft-revision.js::settleWithFinal). Existing callers ignore it.
     return div;
@@ -11863,9 +11865,9 @@ let chatTurnTimer = null;
                 const md = window.ChatMarkdown && typeof window.ChatMarkdown.renderMarkdown === 'function'
                   ? (t) => window.ChatMarkdown.renderMarkdown(t)
                   : null;
-                if (draftApi.showDraft(conversationDiv, d, { renderMarkdown: md })) {
-                  conversationDiv.scrollTop = conversationDiv.scrollHeight;
-                }
+                const place = window.OrionChatScroll.before(conversationDiv);
+                draftApi.showDraft(conversationDiv, d, { renderMarkdown: md });
+                place.settle();
               } catch (err) { console.warn('draft_preview render failed', err); }
             }
             return;
@@ -11962,7 +11964,9 @@ let chatTurnTimer = null;
             });
             if (pendingDraftNode) {
               try {
+                const place = window.OrionChatScroll.before(conversationDiv);
                 window.OrionDraftRevision.settleWithFinal(conversationDiv, pendingDraftNode, finalNode, d);
+                place.settle();
               } catch (err) { console.warn('draft settle failed', err); }
             }
             updateMemoryPanelFromResponse(d);

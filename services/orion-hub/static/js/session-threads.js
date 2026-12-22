@@ -49,10 +49,6 @@
     return el;
   }
 
-  function scroll(container) {
-    if (container) container.scrollTop = container.scrollHeight;
-  }
-
   // One plain sentence for where a thread stands.
   function statusText(t) {
     switch (String(t.status || "")) {
@@ -185,6 +181,9 @@
     if (!frame || typeof frame !== "object" || frame.kind !== "session_thread_turn") return null;
     doc = doc || global.document;
     if (!foldReady()) { sayBroken(doc, NO_FOLD); return null; }
+    const container = conversation(doc);
+    if (!container) return null;
+    const place = global.OrionChatScroll.before(container);
     const div = renderThread({ thread_id: frame.thread_id, title: frame.title, status: frame.status,
       session_name: frame.session_name, pr_number: frame.pr_number }, doc, fetchFn);
     const entry = rows.get(String(frame.thread_id || ""));
@@ -200,9 +199,10 @@
     }
     if (frame.speaker === "orion" || asked) {
       // Orion's questions are the news: the line moves to the bottom of chat, where new things are.
-      const container = conversation(doc);
-      if (container && container.appendChild) { div.remove(); container.appendChild(div); scroll(container); }
+      // A thread she is reading stays put (chat-scroll.js).
+      place.toEnd(div);
     }
+    place.settle();
     return div;
   }
 
@@ -216,9 +216,10 @@
       if (!resp.ok) { sayBroken(doc, listFailed("Hub answered " + resp.status)); return 0; }
       const data = await resp.json();
       const list = (data && data.threads) || [];
+      const place = global.OrionChatScroll.before(conversation(doc));
       list.slice().sort(function (a, b) { return String(a.updated_at || "").localeCompare(String(b.updated_at || "")); })
         .forEach(function (t) { renderThread(t, doc, fetchFn); });
-      scroll(conversation(doc));
+      place.settle();
       return list.length;
     } catch (e) {
       sayBroken(doc, listFailed(String((e && e.message) || e)));

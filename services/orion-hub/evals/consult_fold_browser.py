@@ -17,8 +17,8 @@ For the page-load summary line, a live 40-turn consult and a session thread, it 
 For a brief, it checks that a click in its words, and in its opened conversation, folds that text,
 leaves the line in view and keeps the answer buttons.
 
-It also measures, without failing on it, what a chat message that lands right after a fold does to
-the folded line's place (app.js scrolls the thread to the bottom on every message; issue #4953).
+It also checks that nothing which lands in chat moves the text she is reading when she has scrolled
+up, and that chat still follows when she is at the bottom (chat-scroll.js; issue #4953).
 
 Run (needs the `playwright` Python package and a Chromium for it; Tailwind comes from its CDN):
 
@@ -32,6 +32,7 @@ from __future__ import annotations
 import json
 import mimetypes
 import sys
+import time
 from pathlib import Path
 
 HUB = Path(__file__).resolve().parents[1]
@@ -76,6 +77,10 @@ def run() -> int:
         path_only = path.split("?", 1)[0]
         if path_only in ("/", "/index.html"):
             return route.fulfill(status=200, body=index_html, content_type="text/html")
+        if path_only == "/api/chat/attachments/smoke-late":
+            time.sleep(0.3)   # after the message is on the page
+            return route.fulfill(status=200, content_type="image/svg+xml",
+                                 body='<svg xmlns="http://www.w3.org/2000/svg" width="400" height="500"><rect width="400" height="500"/></svg>')
         if path_only.startswith("/static/"):
             file = HUB / path_only.lstrip("/")
             if file.is_file():
@@ -333,7 +338,7 @@ def run() -> int:
         threads_down["on"] = False
 
         load()
-        # Measured, not asserted: a chat message right after a fold (issue #4953).
+        # A chat message right after a fold leaves the folded line where it is (issue #4953).
         root, line_sel, detail_sel = '#conversation [data-role="consult-chain"]', "[data-consult-preview]", "[data-consult-detail]"
         page.evaluate("([root, s]) => document.querySelector(root).querySelector(s).scrollIntoView({block: 'start'})", [root, line_sel])
         if not page.evaluate(geo, [root, line_sel, detail_sel])["open"]:
@@ -344,12 +349,104 @@ def run() -> int:
         s = page.evaluate(geo, [root, line_sel, detail_sel])
         page.mouse.click(s["point"]["x"], s["point"]["y"])
         page.wait_for_timeout(100)
+        # Chat below the folded line, so she is not at the bottom of the thread after the fold.
         before = page.evaluate(geo, [root, line_sel, detail_sel])
         say("A chat message that lands right after the fold. " + "Plain chat text. " * 10)
         page.wait_for_timeout(300)
         after = page.evaluate(geo, [root, line_sel, detail_sel])
-        print(f"INFO chat message after a fold: folded line in view before={before['inView']} (top {before['lineTop']:.0f}), "
-              f"after={after['inView']} (top {after['lineTop']:.0f}, thread height {after['height']:.0f})")
+        check(before["inView"] and after["inView"] and abs(after["lineTop"] - before["lineTop"]) <= 2,
+              f"chat message after a fold: the folded line stays put (top {before['lineTop']:.0f} -> {after['lineTop']:.0f})")
+
+        # Everything that lands in chat: scrolled up, the text she reads does not move; at the bottom, chat follows.
+        gap = "() => { const c = document.getElementById('conversation'); return Math.round(c.scrollHeight - c.scrollTop - c.clientHeight); }"
+        mark = """() => { const c = document.getElementById('conversation'); const top = c.getBoundingClientRect().top;
+            window.readRow = Array.from(c.children).find(n => n.getBoundingClientRect().top >= top + 5); }"""
+        row_top = "() => Math.round(window.readRow.getBoundingClientRect().top)"
+        long = "Plain chat text. " * 60
+        step = {"type": "assistant", "message": {"content": [{"type": "text", "text": "Looking at it."}]}}
+
+        def final(corr: str) -> None:
+            frame({"type": "final", "kind": "final", "correlation_id": corr, "llm_response": "The answer. " + long, "mode": "orion"})
+
+        arrivals = [
+            ("a chat message", lambda n: say(f"{n} arrives. " + long)),
+            ("a live harness step", lambda n: [frame({"kind": "claude_step", "correlation_id": f"live{n}", "step": step}) for _ in range(6)]),
+            ("the reply after its steps", lambda n: final(f"live{n}")),
+            ("a draft preview", lambda n: frame({"type": "draft_preview", "correlation_id": f"d{n}", "draft_text": "A draft. " + long})),
+            ("the reply that replaces the draft", lambda n: final(f"d{n}")),
+            ("a consult turn", lambda n: frame({"kind": "consult_turn", "consult_id": "c1", "speaker": "Orion", "turn_no": 41 + n,
+                                                "llm_response": "One more turn."})),
+            ("a brief", lambda n: frame({"kind": "consult_brief", "consult_id": f"late{n}", "llm_response": "A brief. " + long})),
+            ("Orion's turn in a session thread", lambda n: frame({"kind": "session_thread_turn", "thread_id": "t1", "title": "feat: a long review",
+                                                                  "status": "asked", "speaker": "orion", "turn_id": f"late{n}", "text": "Why?"})),
+        ]
+        load()
+        for i in range(12):
+            say(f"Row {i}. " + "Plain chat text. " * 20)
+        page.wait_for_timeout(300)
+        check(page.evaluate(gap) <= 1, f"page load and first messages end at the bottom (gap {page.evaluate(gap)})")
+        for n, up in enumerate((True, False)):
+            for name, send in arrivals:
+                page.evaluate("(up) => { const c = document.getElementById('conversation'); c.scrollTop = up ? c.scrollHeight * 0.45 : c.scrollHeight; }", up)
+                page.wait_for_timeout(100)
+                page.evaluate(mark)
+                was = page.evaluate(row_top) if up else 0
+                send(n)
+                page.wait_for_timeout(250)
+                if up:
+                    now = page.evaluate(row_top)
+                    check(abs(now - was) <= 2 and page.evaluate(gap) > 40, f"scrolled up: {name} does not move her text ({was} -> {now})")
+                else:
+                    check(page.evaluate(gap) <= 1, f"at the bottom: {name} is followed (gap {page.evaluate(gap)})")
+
+        # Reading inside an open consult when its next turn arrives: the consult is not pulled out from under her.
+        chain = '#conversation [data-role="consult-chain"]'
+        say("Below the consult. " + long)
+        page.locator(chain).evaluate("e => e.scrollIntoView({block: 'start'})")
+        if not page.locator("[data-consult-detail]").is_visible():
+            page.locator("[data-consult-preview]").click()
+        page.evaluate("() => { document.getElementById('conversation').scrollTop += 900; }")
+        page.wait_for_timeout(150)
+        page.evaluate("""() => { const c = document.getElementById('conversation').getBoundingClientRect();
+            window.readRow = Array.from(document.querySelectorAll('[data-consult-detail] > div')).find(n => n.getBoundingClientRect().top >= c.top + 40); }""")
+        was = page.evaluate(row_top)
+        frame({"kind": "consult_turn", "consult_id": "c1", "speaker": "Claude", "turn_no": 90, "llm_response": "A turn while she reads."})
+        page.wait_for_timeout(250)
+        now = page.evaluate(row_top)
+        check(abs(now - was) <= 2, f"reading inside a consult: its next turn does not move her text ({was} -> {now})")
+
+        # Her own message goes to the bottom from anywhere.
+        page.evaluate("() => { document.getElementById('conversation').scrollTop = 200; }")
+        page.locator("#chatInput").fill("My own words.")
+        page.locator("#sendButton").click()
+        page.locator('#conversation [data-role="user"]').last.wait_for()
+        page.wait_for_timeout(200)
+        check(page.evaluate(gap) <= 1, f"her own message goes to the bottom (gap {page.evaluate(gap)})")
+
+        # Another Hub tab hides the chat while a message lands. The rule holds when she comes back.
+        for up in (False, True):
+            page.evaluate("(up) => { const c = document.getElementById('conversation'); c.scrollTop = up ? 300 : c.scrollHeight; }", up)
+            page.wait_for_timeout(100)
+            page.evaluate(mark)
+            top = page.evaluate("() => document.getElementById('conversation').scrollTop")
+            page.evaluate("() => { location.hash = '#service-logs'; }")
+            page.locator("#conversation").wait_for(state="hidden")
+            say(f"While away {up}. " + long)
+            page.wait_for_timeout(200)
+            page.evaluate("() => { location.hash = '#hub'; }")
+            page.locator("#conversation").wait_for(state="visible")
+            page.wait_for_timeout(200)
+            back = page.evaluate("() => document.getElementById('conversation').scrollTop")
+            g = page.evaluate(gap)
+            check(abs(back - top) <= 2 if up else g <= 1,
+                  f"back from another tab, {'scrolled up: same place' if up else 'at the bottom: the new message is in view'} (top {top:.0f} -> {back:.0f}, gap {g})")
+
+        # A picture has no height until it loads. Chat stays at the bottom after it does.
+        page.evaluate("() => { const c = document.getElementById('conversation'); c.scrollTop = c.scrollHeight; }")
+        frame({"kind": "orion_paint", "correlation_id": "p1", "llm_response": "Painted.\n\n![painted](/api/chat/attachments/smoke-late)"})
+        page.wait_for_function("() => Array.from(document.querySelectorAll('#conversation img')).some(i => i.complete && i.naturalHeight > 0)")
+        page.wait_for_timeout(200)
+        check(page.evaluate(gap) <= 1, f"at the bottom: a picture that loads late is followed (gap {page.evaluate(gap)})")
 
         check(not errors, f"no page errors ({errors[:2]})")
         browser.close()

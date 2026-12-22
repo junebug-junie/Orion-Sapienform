@@ -103,10 +103,6 @@
     return el;
   }
 
-  function scroll(container) {
-    if (container) container.scrollTop = container.scrollHeight;
-  }
-
   let lastSingleClickAt = -Infinity;
   let lastFoldAt = -Infinity;
   // A real double-click's second press arrives within about a second. After that,
@@ -264,6 +260,7 @@
     // without one cannot be folded or named, so it is dropped.
     if (!consultId) return null;
     const text = String(frame.llm_response || "");
+    const place = global.OrionChatScroll.before(container);
     // A consult shown as a summary line at page load whose turns arrive live: the live chain
     // replaces it, and a later page-load pass must not paint the summary again.
     shownSummaries.add(consultId);
@@ -302,9 +299,9 @@
         keepLineInView(conversation(doc), preview);
       });
     }
-    // Each new turn moves the chain to the bottom of the thread, where the chat scrolls,
-    // so a consult that advances is seen advancing.
-    container.appendChild(chain);
+    // Each new turn moves the chain to the bottom of the thread, so a consult that
+    // advances is seen advancing. A chain she is reading stays put (chat-scroll.js).
+    place.toEnd(chain);
     const detail = childWith(chain, "consultDetail");
     const turnNo = Number(frame.turn_no) || 0;
     if (!(turnNo && hasTurn(detail, turnNo))) placeTurn(detail, turnRow(doc, consultId, speaker, text, turnNo));
@@ -312,7 +309,7 @@
     // A chain that starts past turn 1 (the page loaded mid-consult) fetches the turns before it,
     // so replacing the page-load summary line never hides the consult's earlier turns.
     if (isNew && turnNo > 1) chain.backfill = backfill(chain, consultId, doc, fetchFn || (global.fetch && global.fetch.bind(global)));
-    scroll(container);
+    place.settle();
     return chain;
   }
 
@@ -637,8 +634,9 @@
     div.appendChild(status);
     div.appendChild(ticket);
     div.appendChild(transcript);
+    const place = global.OrionChatScroll.before(container);
     container.appendChild(div);
-    scroll(container);
+    place.settle();
     return div;
   }
 
@@ -738,12 +736,13 @@
       if (!resp.ok) return 0;
       const data = await resp.json();
       const rows = (data && data.consults) || [];
+      const place = global.OrionChatScroll.before(conversation(doc || global.document));
       // The API puts waiting briefs first (so the limit never drops one); show oldest first.
       rows.slice().sort(function (a, b) { return String(a.created_at || "").localeCompare(String(b.created_at || "")); }).forEach(function (c) {
         if (c.status === "brief_sent" && !c.decision && c.brief_text) renderBrief(String(c.consult_id), c.brief_text, doc, fetchFn, c);
         else renderSummary(c, doc, fetchFn);
       });
-      scroll(conversation(doc || global.document));
+      place.settle();
       return rows.length;
     } catch (_e) {
       return 0;

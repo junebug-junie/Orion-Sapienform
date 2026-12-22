@@ -188,10 +188,14 @@
     const list = _liveClaudeSteps.get(correlationId) || [];
     list.push(step);
     _liveClaudeSteps.set(correlationId, list);
+    const anchor = resolveAnchor(doc);
+    if (!anchor) return;
+    const place = global.OrionChatScroll.before(anchor);   // before the panel is added
     const panel = ensurePanel(correlationId, doc);
     if (!panel) return;
     const host = panel.querySelector('.agent-live-trace__steps');
     if (!host) return;
+    const stepsPlace = global.OrionChatScroll.before(host);
     const row = (doc || document).createElement('div');
     const risk = step && step.context_obs && step.context_obs.risk;
     row.className = risk === 'critical' || risk === 'warn'
@@ -199,15 +203,12 @@
       : 'agent-live-trace__step';
     row.textContent = `#${list.length - 1} ${summarizeStep(step)}`;
     host.appendChild(row);
-    host.scrollTop = host.scrollHeight;
+    stepsPlace.settle();
     const heading = panel.querySelector('.agent-live-trace__heading');
     if (heading) {
       heading.textContent = formatHarnessHeading(list.length, true);
     }
-    const anchor = resolveAnchor(doc);
-    if (anchor && typeof anchor.scrollTop === 'number') {
-      anchor.scrollTop = anchor.scrollHeight;
-    }
+    place.settle();
   }
 
   function finalizeLiveClaudeTrace(correlationId, doc, beforeEl) {

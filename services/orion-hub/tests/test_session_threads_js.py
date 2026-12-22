@@ -6,6 +6,7 @@ the frames."""
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -15,6 +16,7 @@ import pytest
 HUB = Path(__file__).resolve().parents[1]
 JS = HUB / "static" / "js" / "session-threads.js"
 CONSULT_JS = HUB / "static" / "js" / "consult.js"  # holds the shared fold rule
+SCROLL_JS = HUB / "static" / "js" / "chat-scroll.js"
 
 FAKE_DOM = r"""
 function el(tag) {
@@ -61,7 +63,7 @@ def _node(body: str):
     node = shutil.which("node")
     if not node:
         pytest.skip("node not available")
-    script = (FAKE_DOM + f"require({json.dumps(str(CONSULT_JS))}); require({json.dumps(str(JS))}); const api = globalThis.OrionSessionThreads;\n"
+    script = (FAKE_DOM + f"require({json.dumps(str(SCROLL_JS))}); require({json.dumps(str(CONSULT_JS))}); require({json.dumps(str(JS))}); const api = globalThis.OrionSessionThreads;\n"
               + "(async () => { const out = await (async () => {" + body + "})();"
               + " process.stdout.write(JSON.stringify(out)); })();")
     proc = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30, check=False)
@@ -195,6 +197,12 @@ def test_the_page_links_the_asset_and_app_js_hands_it_the_frames():
     assert 'id="conversation"' in template and JS.is_file()
     # The fold rule lives in consult.js, so it must load first.
     assert template.index("/static/js/consult.js?") < template.index("/static/js/session-threads.js?")
+    # The scroll rule loads before all four files that use it.
+    for user in ("agent-claude-trace", "consult", "session-threads", "app"):
+        assert template.index("/static/js/chat-scroll.js?") < template.index(f"/static/js/{user}.js?")
+        # No file sets the thread's scroll to its end on its own (issue #4953).
+        text = (HUB / "static" / "js" / f"{user}.js").read_text(encoding="utf-8")
+        assert not re.search(r"scrollTop\s*=\s*[\w.]*scrollHeight", text), user
     app_js = (HUB / "static" / "js" / "app.js").read_text(encoding="utf-8")
     handler = app_js.index("d.kind === 'session_thread_turn'")
     assert "window.OrionSessionThreads.onFrame(d)" in app_js[handler:handler + 500]

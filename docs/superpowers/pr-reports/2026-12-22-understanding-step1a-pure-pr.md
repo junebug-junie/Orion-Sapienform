@@ -220,10 +220,6 @@ No restart required.
 - Concern: the 9B model may not follow this prompt. A quiet first run answered with `{"claims": []}` counts as an error today.
 - Mitigation: the benchmark reports it before any workflow is built, and the prompt or the rule can still change.
 
-- Severity: low
-- Concern: open PRs also edit `orion/schemas/registry.py`, so a later merge may conflict there.
-- Mitigation: this PR only adds lines.
-
 ## PR link
 
 PR_LINK

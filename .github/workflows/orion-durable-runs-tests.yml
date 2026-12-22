@@ -107,6 +107,8 @@ on:
       - "orion/memory/dream_day.py"            # its parse / ref check / memories / grade
       - "orion/harness/cut_short.py"           # dream.day names a cut-short turn (test_dream_day_citable_facts.py)
       - "orion/dig/__main__.py"                # `dig dream-day` writes the totals file dream.day reads
+      - "services/orion-sql-db/manual_migration_feeling_daily_rollup_v1.sql"   # test_feeling_daily_rollup_postgres.py applies it
+      - "scripts/sql/2026-12-21_grant_feeling_daily_rollup.sql"   # and this grant
       - "services/orion-sql-db/manual_migration_dream_day*.sql"   # test_dream_day_postgres.py applies them
       - "orion/memory/episode/**"              # dream memories go through validate + store
       - "orion/body_atlas/reminiscence.py"     # the ledger app/reminiscence_ledger.py reads
@@ -214,6 +216,8 @@ on:
       - "orion/memory/dream_day.py"            # its parse / ref check / memories / grade
       - "orion/harness/cut_short.py"           # dream.day names a cut-short turn (test_dream_day_citable_facts.py)
       - "orion/dig/__main__.py"                # `dig dream-day` writes the totals file dream.day reads
+      - "services/orion-sql-db/manual_migration_feeling_daily_rollup_v1.sql"   # test_feeling_daily_rollup_postgres.py applies it
+      - "scripts/sql/2026-12-21_grant_feeling_daily_rollup.sql"   # and this grant
       - "services/orion-sql-db/manual_migration_dream_day*.sql"   # test_dream_day_postgres.py applies them
       - "orion/memory/episode/**"              # dream memories go through validate + store
       - "orion/body_atlas/reminiscence.py"     # the ledger app/reminiscence_ledger.py reads

@@ -1031,7 +1031,8 @@ def chore(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
             "act_id": body.get("act_id"),
             "pr_url": body.get("pr_url"),
             "day": body.get("day"),
-            **{key: body[key] for key in ("merged_at", "noticed_at") if body.get(key)},
+            **{key: body[key] for key in ("merged_at", "noticed_at", "concern_id") if body.get(key)},
+            **({"seated": body["seated"]} if isinstance(body.get("seated"), bool) else {}),
         },
     )
 

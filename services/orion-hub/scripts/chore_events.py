@@ -39,6 +39,7 @@ def write_chore_event(*, issue: int, verdict: str, day: str, occurred_at: dateti
                       label: Optional[str] = None,
                       merged_at: Optional[str] = None,
                       noticed_at: Optional[datetime] = None,
+                      concern_id: Optional[str] = None, seated: Optional[bool] = None,
                       writer: Optional[Callable[[dict[str, Any]], bool]] = None) -> bool:
     body = {
         "event_id": event_id(day, issue, verdict),
@@ -51,7 +52,8 @@ def write_chore_event(*, issue: int, verdict: str, day: str, occurred_at: dateti
         "payload": payload(
             issue=issue, verdict=verdict, day=day, act_id=act_id, pr_url=pr_url,
             merged_at=merged_at,
-            noticed_at=_utc_iso(noticed_at) if noticed_at is not None else None),
+            noticed_at=_utc_iso(noticed_at) if noticed_at is not None else None,
+            concern_id=concern_id, seated=seated),
     }
     if writer is not None:
         try:

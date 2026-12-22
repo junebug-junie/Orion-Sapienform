@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -206,10 +207,18 @@ async def test_github_failure_is_a_sentence_and_pull_requests_are_not_chores(mon
     assert "slow" not in err
 
 
-def _node(expr: str):
+def _node_bin() -> str:
+    """Local runs without node skip. CI must not: a skip there would merge the page untested."""
     node = shutil.which("node")
-    if not node:
-        pytest.skip("node not available")
+    if node:
+        return node
+    if os.environ.get("CI"):
+        pytest.fail("node is missing in CI, so the chores page tests cannot run")
+    pytest.skip("node not available")
+
+
+def _node(expr: str):
+    node = _node_bin()
     script = f"const api = require({json.dumps(str(JS))}); process.stdout.write(JSON.stringify({expr}));"
     proc = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30, check=False)
     assert proc.returncode == 0, proc.stderr
@@ -220,6 +229,8 @@ def test_page_helpers_reorder_and_do_not_invent_a_choice():
     got = _node("""[
       api.reorder([10, 4, 2], 0, 2),
       api.reorder([10, 4], 1, 0),
+      api.reorderOpen([10, 8, 4], [{number: 10, column: "open"}, {number: 8, column: "working"},
+        {number: 4, column: "open"}], 1, 0),
       api.dragAllowed(1, "prime"),
       api.dragAllowed(1, "mine"),
       api.dragAllowed(0, "prime"),
@@ -235,27 +246,26 @@ def test_page_helpers_reorder_and_do_not_invent_a_choice():
     ]""")
     assert got[0] == [4, 2, 10]
     assert got[1] == [4, 10]
-    assert got[2] is False
-    assert got[3] is True
+    assert got[2] == [4, 8, 10]
+    assert got[3] is False
     assert got[4] is True
-    assert got[5] == "https://github.com/a/b/issues/1"
-    assert got[6] == ""
-    assert "not running yet" in got[7]
-    assert "First in line" not in got[7]
-    assert "has not chosen" not in got[7]
-    assert got[8] == "GitHub did not return the issues."
-    assert got[9] == "1 open issue on the board."
-    assert got[10]["send"] is None
-    assert got[10]["pending"] == [4, 10]
-    assert got[11]["send"] == [4, 10]
-    assert got[12]["prime_order"] == [4, 10]
-    assert got[12]["my_order"] == [10, 4]
+    assert got[5] is True
+    assert got[6] == "https://github.com/a/b/issues/1"
+    assert got[7] == ""
+    assert "not running yet" in got[8]
+    assert "First in line" not in got[8]
+    assert "has not chosen" not in got[8]
+    assert got[9] == "GitHub did not return the issues."
+    assert got[10] == "1 open issue on the board."
+    assert got[11]["send"] is None
+    assert got[11]["pending"] == [4, 10]
+    assert got[12]["send"] == [4, 10]
+    assert got[13]["prime_order"] == [4, 10]
+    assert got[13]["my_order"] == [10, 4]
 
 
 def test_an_arrow_is_not_a_drag_and_a_failed_save_stays_on_screen():
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("node not available")
+    node = _node_bin()
     script = r"""
 const api = require(process.argv[1]);
 class El {
@@ -352,9 +362,7 @@ async function fetchImpl(_url, opts) {
 
 def test_a_merged_issue_that_left_the_list_is_painted_in_done():
     """The Done column is not prime_order. A closed issue has to be drawn from the card itself."""
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("node not available")
+    node = _node_bin()
     script = r"""
 const api = require(process.argv[1]);
 class El {
@@ -465,3 +473,217 @@ const board = {
     assert "#4991 Merged chore" in got["mineDone"]
     assert "#4 Juniper's card" in got["mineOpen"]
     assert "4991" not in got["mineOpen"]
+
+
+def test_an_open_card_drag_sets_the_drop_data_and_moves_only_open_cards():
+    """Firefox cancels a drag that never calls setData. Open indexes are not the full order."""
+    node = _node_bin()
+    script = r"""
+const api = require(process.argv[1]);
+class El {
+  constructor(tag) {
+    this.tag = tag;
+    this.children = [];
+    this.parent = null;
+    this.listeners = {};
+    this.className = "";
+    this.hidden = false;
+    // Browser anchors start draggable. The page has to turn that off.
+    this.draggable = tag === "a";
+    this.dataset = {};
+    this.id = "";
+    this.type = "";
+    this.disabled = false;
+    this.href = "";
+    this._text = "";
+  }
+  set textContent(value) {
+    this._text = value == null ? "" : String(value);
+    this.children = [];
+  }
+  get textContent() { return this._text; }
+  appendChild(child) { child.parent = this; this.children.push(child); return child; }
+  addEventListener(name, fn) { (this.listeners[name] = this.listeners[name] || []).push(fn); }
+  setAttribute(key, value) { this[key] = value; }
+  focus() {}
+  fire(name, event) {
+    (this.listeners[name] || []).forEach((fn) => fn(event));
+  }
+}
+function walk(node, out) {
+  out.push(node);
+  (node.children || []).forEach((child) => walk(child, out));
+  return out;
+}
+const ids = {};
+["choresStatus", "choresOpen", "choresModal", "choresPanel", "choresClose", "choresModalLead",
+ "choresModalNote", "choresMyOrder", "choresViewLabel", "choresColumns"].forEach((id) => {
+  const node = new El("div");
+  node.id = id;
+  ids[id] = node;
+});
+const doc = {
+  hidden: false,
+  getElementById(id) { return ids[id] || null; },
+  createElement(tag) { return new El(tag); },
+  addEventListener() {},
+};
+const board = {
+  cards: [
+    {number: 10, title: "First open", column: "open", url: "https://github.com/a/b/issues/10", labels: []},
+    {number: 8, title: "Already working", column: "working", url: "https://github.com/a/b/issues/8",
+     pr: "https://github.com/a/b/pull/8", labels: []},
+    {number: 4, title: "Second open", column: "open", url: "https://github.com/a/b/issues/4",
+     pr: "https://github.com/a/b/pull/4", labels: []},
+  ],
+  columns: [
+    {id: "open", title: "Open", detail: "Drag a card."},
+    {id: "working", title: "Working", detail: "The turn is running."},
+  ],
+  prime_order: [10, 8, 4], my_order: [10, 8, 4], orion_overrode: [],
+  not_running: "Prime is offered one open issue a day.", encouragement: "It is not required.",
+};
+let saved = null;
+async function fetchImpl(_url, opts) {
+  if (opts && opts.method === "PUT") {
+    saved = JSON.parse(opts.body);
+    return {ok: true, status: 200, json: async () => ({saved: true})};
+  }
+  return {ok: true, status: 200, json: async () => board};
+}
+(async () => {
+  const mounted = api.mount(doc, fetchImpl);
+  await new Promise((resolve) => setImmediate(resolve));
+  const nodes = walk(ids.choresColumns, []);
+  const handles = nodes.filter((node) => node.draggable && node.dataset.issue);
+  const links = nodes.filter((node) => node.tag === "a");
+  const cards = nodes.filter((node) => node.tag === "li" && (node.listeners.drop || []).length);
+  if (handles.length !== 2) throw new Error("expected two Open handles, got " + handles.length);
+  if (cards.length !== 2) throw new Error("expected two Open drop targets, got " + cards.length);
+  if (links.length < 3) throw new Error("expected title and pull-request links, got " + links.length);
+  const transfer = {data: {}, effectAllowed: "", setData(type, value) { this.data[type] = value; },
+                    getData(type) { return this.data[type] || ""; }};
+  handles[1].fire("dragstart", {dataTransfer: transfer, preventDefault() {}});
+  cards[0].fire("dragover", {preventDefault() {}});
+  cards[0].fire("drop", {dataTransfer: transfer, preventDefault() {}});
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  mounted.stop();
+  process.stdout.write(JSON.stringify({
+    setData: transfer.data["text/plain"] || "",
+    linkCount: links.length,
+    linkDraggable: links.some((node) => node.draggable),
+    saved: saved,
+  }));
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+    proc = subprocess.run([node, "-e", script, str(JS)], capture_output=True, text=True, timeout=30, check=False)
+    assert proc.returncode == 0, proc.stderr
+    got = json.loads(proc.stdout)
+    assert got["setData"] == "4"
+    assert got["linkCount"] > 0
+    assert got["linkDraggable"] is False
+    assert got["saved"]["actor"] == "juniper"
+    assert got["saved"]["issue_numbers"] == [4, 8, 10]
+
+
+def test_open_up_and_down_arrows_preserve_interleaved_non_open_cards():
+    """Orion review on PR #5603 Q1: clicking Up/Down arrows on Open cards must route through
+    saveOpenMove/reorderOpen so interleaved non-Open cards keep their places in the saved order."""
+    node = _node_bin()
+    script = r"""
+const api = require(process.argv[1]);
+class El {
+  constructor(tag) {
+    this.tag = tag;
+    this.children = [];
+    this.parent = null;
+    this.listeners = {};
+    this.className = "";
+    this.hidden = false;
+    this.draggable = tag === "a";
+    this.dataset = {};
+    this.id = "";
+    this.type = "";
+    this.disabled = false;
+    this.href = "";
+    this._text = "";
+  }
+  set textContent(value) {
+    this._text = value == null ? "" : String(value);
+    this.children = [];
+  }
+  get textContent() { return this._text; }
+  appendChild(child) { child.parent = this; this.children.push(child); return child; }
+  addEventListener(name, fn) { (this.listeners[name] = this.listeners[name] || []).push(fn); }
+  setAttribute(key, value) { this[key] = value; }
+  focus() {}
+  click() {
+    (this.listeners.click || []).forEach((fn) => fn({ target: this, preventDefault() {}, stopPropagation() {} }));
+  }
+}
+function walk(node, out) {
+  out.push(node);
+  (node.children || []).forEach((child) => walk(child, out));
+  return out;
+}
+const ids = {};
+["choresStatus", "choresOpen", "choresModal", "choresPanel", "choresClose", "choresModalLead",
+ "choresModalNote", "choresMyOrder", "choresViewLabel", "choresColumns"].forEach((id) => {
+  const node = new El("div");
+  node.id = id;
+  ids[id] = node;
+});
+const doc = {
+  hidden: false,
+  getElementById(id) { return ids[id] || null; },
+  createElement(tag) { return new El(tag); },
+  addEventListener() {},
+};
+const board = {
+  cards: [
+    {number: 10, title: "First open", column: "open", url: "https://github.com/a/b/issues/10", labels: []},
+    {number: 8, title: "Already working", column: "working", url: "https://github.com/a/b/issues/8", labels: []},
+    {number: 4, title: "Second open", column: "open", url: "https://github.com/a/b/issues/4", labels: []},
+  ],
+  columns: [
+    {id: "open", title: "Open", detail: "Drag a card."},
+    {id: "working", title: "Working", detail: "The turn is running."},
+  ],
+  prime_order: [10, 8, 4], my_order: [10, 8, 4], orion_overrode: [],
+  not_running: "Prime is offered one open issue a day.", encouragement: "It is not required.",
+};
+const saves = [];
+async function fetchImpl(_url, opts) {
+  if (opts && opts.method === "PUT") {
+    saves.push(JSON.parse(opts.body));
+    return {ok: true, status: 200, json: async () => ({saved: true})};
+  }
+  return {ok: true, status: 200, json: async () => board};
+}
+(async () => {
+  const mounted = api.mount(doc, fetchImpl);
+  await new Promise((resolve) => setImmediate(resolve));
+  const upFour = walk(ids.choresColumns, []).find(
+    (n) => n.tag === "button" && n["aria-label"] === "Move issue 4 up" && !n.disabled
+  );
+  if (!upFour) throw new Error("missing enabled Up button for issue 4");
+  upFour.click();
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  const downFour = walk(ids.choresColumns, []).find(
+    (n) => n.tag === "button" && n["aria-label"] === "Move issue 4 down" && !n.disabled
+  );
+  if (!downFour) throw new Error("missing enabled Down button for issue 4 after moving up");
+  downFour.click();
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  mounted.stop();
+  process.stdout.write(JSON.stringify({saves: saves}));
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+    proc = subprocess.run([node, "-e", script, str(JS)], capture_output=True, text=True, timeout=30, check=False)
+    assert proc.returncode == 0, proc.stderr
+    got = json.loads(proc.stdout)
+    assert [s["actor"] for s in got["saves"]] == ["juniper", "juniper"]
+    assert [s["issue_numbers"] for s in got["saves"]] == [[4, 8, 10], [10, 8, 4]]

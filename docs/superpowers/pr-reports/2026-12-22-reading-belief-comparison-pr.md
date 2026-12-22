@@ -85,6 +85,9 @@ Read-only rehearsal inside the live Hub container on the newest finished reading
 Offer cutoff (0.25) rechecked on 200 beliefs and their own findings:
   related p10 0.283 (was 0.246), unrelated p95 0.282 (was 0.310). The cutoff still holds.
 The full replay eval was not rerun: it would embed all 17,000 threads.
+Effect of leaving threads out of the average (all 10,582 indexed beliefs, memories, findings, dreams and concepts; threads estimated from 500; 400 unrelated belief pairs):
+  unrelated pairs over 0.25: 29 (threads out) against 31 (threads in); 2 newly over, 4 newly under
+  random threads over 0.25: 0 of 500 either way
 ```
 
 ## Docker/build/smoke checks
@@ -92,6 +95,8 @@ The full replay eval was not rerun: it would embed all 17,000 threads.
 ```text
 No image built. numpy 1.26.4 is already in Hub's requirements and its running container.
 Chroma 0.4.24 answered a 200-nearest query, with and without a number filter.
+Throwaway Chroma 0.4.24, real client code: missing collection, empty collection, store then query;
+  a 61-day-old thread and one whose text changed were both left out, as intended.
 ```
 
 ## Review findings fixed

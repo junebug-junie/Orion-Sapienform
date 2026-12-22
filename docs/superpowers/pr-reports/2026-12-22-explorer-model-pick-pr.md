@@ -256,8 +256,8 @@ This order comes from reading the scripts. It has not been run.
   - Concern: `POST /exploration/pick` has no login, like `/physiology/bid` on the same service.
   - Mitigation: the pace and the daily share limit what a misuse could cost. The whole service needs a fix: issue #5708.
 - Severity: low
-  - Concern: PR #5689 also changes `app/main.py` and `README.md` of `orion-durable-runs`.
-  - Mitigation: whichever merges second may need a small conflict fix.
+  - Concern: PR #5689 changed the same `orion-durable-runs` files. It is merged, and this branch now contains it without conflicts.
+  - Mitigation: its own migration, `services/orion-sql-db/manual_migration_experience_use_citing_act_v1.sql`, must also be live before a pull that brings both.
 - Severity: low
   - Concern: `model_call_budget_event` has no cleanup. It can grow by up to 600 rows a day once callers run.
   - Mitigation: none here. It is empty of real calls today.

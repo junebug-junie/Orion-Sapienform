@@ -14,6 +14,7 @@ Reading resonance (`docs/superpowers/specs/2026-10-13-reading-resonance-design.m
 ## Related tickets
 
 - The comparison crashes when a belief or question has no id: Fixes #4893 (issue #4893).
+- Check the thread index end to end after the deploy: issue #5710.
 - One stored question has no words, or keeps them under another key: issue #3592. It stays open, because this change does not edit Orion's records.
 
 ## What this changes
@@ -72,7 +73,8 @@ None.
 ## Tests run
 
 ```text
-orion/world_pulse_read/tests, orion/introspect, the current-answer tests and the collection policy test: 549 passed
+orion/world_pulse_read/tests, orion/introspect, the current-answer tests and the collection policy test: 550 passed, 1 skipped (the opt-in Chroma test, which passed when run by hand)
+Hub stage 2 tests: 67 passed
 ```
 
 ## Evals run
@@ -80,7 +82,7 @@ orion/world_pulse_read/tests, orion/introspect, the current-answer tests and the
 ```text
 Read-only rehearsal inside the live Hub container on the newest finished reading (index writes stubbed, database session read only):
   brief built: 11,110 docs compared, 17 candidates, 39 KB
-  scoring 0.4 s; loading the vectors about 30 s; longest event-loop stall 0.23 s (22 stalls over 0.1 s)
+  scoring 0.4 s; loading the vectors about 30 s; longest event-loop stall 0.23 s, 0.36 s in a later run (22 stalls over 0.1 s each time)
   whole run 283 s, of which about 200 s was a one-time catch-up of 866 stale beliefs and 120 sample threads
 Offer cutoff (0.25) rechecked on 200 beliefs and their own findings:
   related p10 0.283 (was 0.246), unrelated p95 0.282 (was 0.310). The cutoff still holds.
@@ -101,6 +103,18 @@ Throwaway Chroma 0.4.24, real client code: missing collection, empty collection,
 
 ## Review findings fixed
 
+- Finding (Orion, round 2): the stored hash and the check before offering were written separately, so a later change to one would hide every thread silently.
+  - Fix: one setting feeds both, and dropped threads are counted and logged.
+  - Evidence: `test_the_stored_hash_and_the_offer_check_use_one_rule`
+- Finding (Orion, round 2): "few threads were searchable" and "nothing was related" looked the same.
+  - Fix: the submit log names candidates by kind and how many threads were not indexed.
+  - Evidence: `orion/world_pulse_read/resonance_submit.py`
+- Finding (Orion, round 2): open concerns without words were skipped silently.
+  - Fix: counted and logged. The missing words are issue #5705.
+  - Evidence: second live rehearsal, 3 skipped
+- Finding (Orion, round 2): the real Chroma check was not in the repo.
+  - Fix: an opt-in test, skipped without a Chroma address.
+  - Evidence: passed on Chroma 0.4.24
 - Finding: a problem in the thread index alone would have stopped every comparison.
   - Fix: an index that holds nothing yet offers no threads; a real outage still fails and is retried.
   - Evidence: `test_only_an_unbuilt_thread_index_is_skipped`
@@ -136,7 +150,7 @@ scripts/safe_docker_build.sh orion-hub up -d --build
   - Concern: open threads become searchable 200 per reading, so all 17,000 take about 86 readings.
   - Mitigation: newest first, and the log says how many are missing.
 - Severity: low
-  - Concern: each reading causes short stalls in Hub, up to about 0.2 s.
+  - Concern: each reading causes short stalls in Hub, up to about 0.4 s.
   - Mitigation: they are spread over about 30 s. The page load existed before.
 
 ## PR link

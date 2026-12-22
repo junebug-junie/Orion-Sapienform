@@ -37,6 +37,7 @@ THREAD_WINDOW_DAYS = 60
 THREAD_INDEX_BATCH = 200  # new embeddings per read, newest threads first
 THREAD_HASH_PAGE = 2000  # ids per stored-hash lookup
 THREAD_NEAREST = 200  # per query text. All of them are scored: raw nearness is not the final order.
+THREAD_HASH_KEYS: tuple[str, ...] = ()  # used both to store a thread and to check it before it is offered
 SCORE_CHUNK = 1000  # docs per numpy step, so scoring lets Hub's event loop run in between
 COLLECTIONS = {"orion_memory_crystallizations": "crystallization", "orion_curiosity": "curiosity_finding",
                "orion_dreams": "dream", "orion_atlas_concepts": "atlas_concept"}
@@ -113,15 +114,15 @@ async def open_thread_pool(cfg, client, bus, source, threads, queries, *, now: d
                 records.append((ref, text[:2000], {"seed_id": t["seed_id"],
                                                    "completed_ts": t["stage2_completed_at"].timestamp()}))
     if not records:
-        return [], {"eligible": 0, "not_indexed": 0}
+        return [], {"eligible": 0, "not_indexed": 0, "near": 0, "dropped_stale": 0}
     left, missing = THREAD_INDEX_BATCH, 0
     for start in range(0, len(records), THREAD_HASH_PAGE):
         done = await index_docs(records[start:start + THREAD_HASH_PAGE], cfg, client=client, bus=bus, source=source,
-                                doc_prefix="resonance-thread", batch=left)
+                                doc_prefix="resonance-thread", batch=left, hash_keys=THREAD_HASH_KEYS)
         left -= done.indexed
         # Sent to the index writer is not stored: count what was missing when this read asked.
         missing += done.indexed + done.pending
-    basis = {"eligible": len(records), "not_indexed": missing}
+    basis = {"eligible": len(records), "not_indexed": missing, "near": 0, "dropped_stale": 0}
     if missing:
         logger.info("resonance_open_threads_not_indexed_yet eligible=%d not_indexed=%d sent=%d",
                     len(records), missing, THREAD_INDEX_BATCH - left)
@@ -132,9 +133,13 @@ async def open_thread_pool(cfg, client, bus, source, threads, queries, *, now: d
             hits.update(ref for ref, _ in await nearest(client, cfg, q, THREAD_NEAREST, where=since) if ref in docs)
     except IndexNotBuiltError:
         return [], basis
-    want = {ref: doc_hash(docs[ref].excerpt[:2000], {}) for ref in sorted(hits)}
+    want = {ref: doc_hash(text, meta, THREAD_HASH_KEYS) for ref, text, meta in records if ref in hits}
     rows = await collection_rows(client, cfg.chroma_url, cfg.collection, ids=list(want))
-    return [(docs[r["id"]], r["vec"]) for r in rows if r["meta"].get("content_hash") == want[r["id"]]], basis
+    kept = [(docs[r["id"]], r["vec"]) for r in rows if r["meta"].get("content_hash") == want[r["id"]]]
+    basis |= {"near": len(kept), "dropped_stale": len(want) - len(kept)}
+    if basis["dropped_stale"]:
+        logger.warning("resonance_open_threads_dropped_stale near=%d dropped=%d", len(want), basis["dropped_stale"])
+    return kept, basis
 
 
 async def prepare_brief(conn, seed_id: str, *, cfg: SearchConfig, graph_url: str, bus, source,
@@ -161,10 +166,13 @@ async def prepare_brief(conn, seed_id: str, *, cfg: SearchConfig, graph_url: str
                     ref = r["meta"].get("crystallization_id") or r["meta"].get("node_id") or r["id"]
                     store = {"crystallization": "pg:memory_crystallizations", "atlas_concept": "falkor:orion_substrate:Concept"}.get(kind, f"chroma:{collection} (primary)")
                     pool.append((PoolDoc(kind, str(ref), store, r["doc"]), r["vec"]))
+            wordless = 0
             for t in await conn.fetch("SELECT arc_id, arc_json FROM temporal_self_arc WHERE kind='concern' AND status='open'"):
                 arc = obj(t["arc_json"])
                 text = str(arc.get("subject_label") or "").strip() or (json.dumps(arc["body"]) if arc.get("body") else "")
-                if text:
+                if not text:  # its subject_ref is only an id; every concern is stored like this today (issue #5705)
+                    wordless += 1
+                else:
                     pool.append((PoolDoc("open_thread", t["arc_id"], "pg:temporal_self_arc", text, floorless=True),
                                  (await embed(client, cfg, text[:2000], doc_prefix="resonance-concern"))[0]))
             query_texts = [read.learned] + [str(c.get("claim") or "") for c in s2.get("candidate_priors", [])]
@@ -178,6 +186,9 @@ async def prepare_brief(conn, seed_id: str, *, cfg: SearchConfig, graph_url: str
                 now - timedelta(days=THREAD_WINDOW_DAYS), row["stage2_completed_at"], seed_id, row["root"])
             near_threads, thread_basis = await open_thread_pool(replace(cfg, collection=THREAD_COLLECTION), client, bus,
                                                                 source, threads, queries, now=now)
+            thread_basis["concerns_without_words"] = wordless
+            if wordless:
+                logger.info("resonance_open_concerns_without_words seed=%s count=%d", seed_id, wordless)
             history = await conn.fetch("SELECT handoff_json->>'what_i_learned' AS text FROM world_pulse_read_seed "
                 "WHERE stage2_completed_at >= $1 AND stage2_completed_at < $2 AND seed_id <> $3 "
                 "ORDER BY stage2_completed_at DESC LIMIT 100", now - timedelta(days=14), row["stage2_completed_at"], seed_id)

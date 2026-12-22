@@ -125,6 +125,8 @@ UNVERIFIED: the rebuilt Hub image, the new mount, and a real save through to Pos
 
 The commit that fits the reader to real bills came after this review and has tests but no second review.
 
+Also here: `services/orion-hub/evals/retro_play_panel.mjs` failed once in CI on a timing race (one last held-button repeat before the chat's neutral input). The check now counts from that neutral input, as the check above it already did.
+
 ## Restart required
 
 Each step needs Juniper's yes. The grant comes first.

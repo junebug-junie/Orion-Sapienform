@@ -515,8 +515,8 @@ def forecast(messages: Sequence[datetime], origin: datetime,
         natural = known & ~_exposed(hours, out_ns)
         out["fit"].update({
             "outreach_arm": "state_fallback",
-            # 0 for long = the Hub stopped stamping client_meta.unsolicited, not a quiet Orion: the mask is then
-            # empty and p_no_outreach is p again
+            # 0 = the Hub never stamped client_meta.unsolicited in LOOKBACK: the mask is empty and p_no_outreach is p.
+            # Slow (120 days) to show a stamp that stops; the grade's last_exposed_origin shows that first
             "n_outreach_read": int(len(out_ns)),
             "n_train_outreach_excluded": int(known.sum() - natural.sum()),
             # the examples a cold-hour outreach timer would lean on: no floor yet (issue #4583), so show them

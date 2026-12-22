@@ -22,13 +22,14 @@ NAMES = re.compile(
     r"prediction_reachable_forecast|reachable_activity_logit|\bp_no_outreach\b|\boutreach_timing(?:_p)?\b"
     # the HTTP path after a quote, a brace, a host, a port, a shell variable or other path parts. Not
     # "available/reachable", "/reachable-nodes", "/reachable/x" or "/reachable.py".
-    r"|(?:(?<!\w)/(?:[\w.:{}$-]+/)*|\$\w+/|:\d+/)reachable(?![\w-]|/\w|\.\w)"
-    r"|urljoin\([^)]*[\"']reachable[\"']")
+    r"|(?:(?<!\w)/|\$\w+/|:\d+/|%[sdr]/|prediction/)(?:[\w.:{}$-]{1,80}/){0,6}reachable(?![\w-]|/\w|\.\w)"
+    r"|urljoin\([^)]{0,200}[\"']reachable[\"']")
 # A service that serves its own /reachable is not reading this one.
 ROUTE = re.compile(r"@[\w.]+\(\s*[\"'][^\"'\n]*/reachable/?[\"']")
 CODE = (".py", ".js", ".ts", ".tsx", ".html", ".sql", ".sh", ".yaml", ".yml", ".env_example")
 OWNER = "services/orion-prediction/"
-OWNER_IMPORT = re.compile(r"\bapp\.reachable\b|\bfrom app import [^\n]*\breachable\b")
+OWNER_IMPORT = re.compile(r"\bapp\.reachable\b|\bfrom \.reachable\b"
+                          r"|\bfrom (?:app|\.) import (?:[^\n(]*|\([^)]*)\breachable\b")
 # file -> why it may name the forecast. None of these times outreach.
 READERS = {
     "orion/prediction/outreach_timing.py": "the helper outreach timing must use",
@@ -97,11 +98,19 @@ def test_the_scan_catches_the_ways_outreach_could_reach_for_it(tmp_path):
         "scripts/shell.sh": 'curl -s "$PREDICTION_URL/reachable"',
         "scripts/brace.sh": "curl -s ${PREDICTION_URL}/reachable",
         "scripts/port.sh": "curl -s athena:8132/reachable",
+        "scripts/deep.sh": "curl $BASE/api/v1/reachable",
+        "scripts/deep_port.sh": "curl host:8132/v1/reachable",
+        "scripts/bare_host.sh": "URL=orion-prediction/reachable",
+        "orion/x/percent.py": 'get("%s/reachable" % base)',
+        "orion/x/percent_port.py": 'get("http://h:%d/reachable" % port)',
         "services/orion-hub/static/js/proxy.js": 'fetch("/api/prediction/reachable")',
         "services/orion-hub/.env_example": "OUTREACH_FORECAST_URL=http://orion-prediction:8132/reachable",
         "services/orion-prediction/app/g.py": 'x = "prediction_reachable_forecast"',
         "services/orion-prediction/app/h.py": "from app.reachable import Reachable",
         "services/orion-prediction/app/i.py": "from app import live, reachable",
+        "services/orion-prediction/app/j.py": "from .reachable import Reachable",
+        "services/orion-prediction/app/k.py": "from . import reachable",
+        "services/orion-prediction/app/l.py": "from app import (\n    live,\n    reachable,\n)",
     }
     fine = {
         "services/orion-hub/scripts/e.py": "# the host is unreachable; not reachable at all",

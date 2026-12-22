@@ -132,8 +132,8 @@ number, so "not NULL" is the whole rule for a reader in SQL or over HTTP:
 
 Rows from before the column have NULL and no `outreach_arm`; they are refused too.
 
-Each row's `fit` also carries `n_outreach_read` (outreach messages read; zero for long means the Hub
-stopped stamping them, and the arm is then a copy of `p`), `n_train_outreach_excluded` (past hours left out),
+Each row's `fit` also carries `n_outreach_read` (outreach messages read in the last 120
+days; at zero the arm is a copy of `p`), `n_train_outreach_excluded` (past hours left out),
 `n_train_cold_positives` and `n_train_cold_positives_kept` (cold message hours before and after the
 mask), and `coef_no_outreach` when the fit ran.
 
@@ -157,7 +157,8 @@ Descriptive. No bar.
   of `p_no_outreach`, of the served `p`, and of the base rate on the same hours, plus the daily gap,
   its standard error and `prob_better` (the chance the clean arm is the better forecast).
 - `no_outreach_seen`: true when 20 or more graded days hold not one exposed hour. Read it as "the
-  outreach stamp is missing". `last_exposed_origin` shows a stamp that stopped partway.
+  outreach stamp is missing". It looks back 60 days, so it is slow. `last_exposed_origin` is the one to
+  watch: outreach touches nearly half the hours, so a value some days old means the stamp stopped.
 - `hub_vs_no_hub.no_outreach` and `n_hours_outreach` from PR #4099 stay. Their counts change when
   this deploys, because the session filter is gone.
 
@@ -292,8 +293,8 @@ reader added.
 
 1. Apply migration v3 first, then restart `orion-prediction`. Both need Juniper's yes. The order
    matters: the service checks the column at boot, and without it no forecast family starts, not only
-   this one. The migration fits the post-pull auto-apply allow-list; that it applies there is UNVERIFIED
-   until `~/.orion/applied_migrations.log` shows it.
+   this one. The deploy script refuses a restart while the migration is unapplied. The file is meant for
+   the post-pull auto-apply; that it applies there is UNVERIFIED until `~/.orion/applied_migrations.log` shows it.
 2. Read one new row: `p_no_outreach` set and `fit.outreach_arm = excluded_train`.
 3. Read `grade.outreach_vs_served` on `GET /reachable`: the arm counts and `fallback_rate`.
 4. Run `python3 scripts/check_orion_readonly_blind_live.py`.

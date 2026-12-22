@@ -371,7 +371,8 @@ counts, `fallback_rate`, and the clean arm against the served one and the base r
 natural and exposed hours. Replay `--days 41 --until 2026-12-22T22:00:00+00:00`: 454 of 977 hours
 exposed, fallback rate 0.7%, cold log loss 0.264 (clean) vs 0.256 (served) vs 0.305 (base); the clean
 arm is slightly worse than the served one (cold P(clean better) 0.02) and still beats the base rate.
-`no_outreach_seen: true` in that grade means the Hub's outreach stamp has gone missing. About a quarter
+A `last_exposed_origin` some days old in that grade means the Hub's outreach stamp stopped
+(`no_outreach_seen` says the same, 60 days later). About a quarter
 of her known replies (25 of 101) come later than the mask reaches and still train the clean arm.
 It removes training examples, not inputs: "hours since her last message" can still come from a reply
 to outreach. Spec `docs/superpowers/specs/2026-12-06-reachable-outreach-confound-design.md`.

@@ -503,6 +503,14 @@ def test_env_configurable_news_thresholds_and_failure_isolation():
     assert "feeling_failed" in out["warnings"]
     assert out["feeling"]["error"].startswith("timeout")
     assert out["regulation"]["arousal"]["arousal_level"] == "idle"
+    # The timeout hit during the input read, before any rollup upsert started.
+    async def never_reached(_delta: feeling_store.FeelingDailyRollup) -> int:
+        raise AssertionError("rollup upsert must not start before the read finishes")
+
+    out = _tick(_driver(w, feeling_timeout_sec=0.05, record_feeling_rollup=never_reached))
+    assert out["feeling"]["rollup_written"] is False
+    assert "feeling_rollup_write_not_attempted" in out["feeling"]["store_warnings"]
+    assert "feeling_rollup_write_failed" not in out["feeling"]["store_warnings"]
 
 
 def test_timeout_during_slow_rollup_write_still_reports_the_store_failure():

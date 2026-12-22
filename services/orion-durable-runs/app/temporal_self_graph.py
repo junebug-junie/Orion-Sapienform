@@ -612,12 +612,18 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
         # Held outside run() so the timeout/exception returns can still report store problems and
         # whether today's rollup write committed (Orion PR #5639 r3 Q2). None = no rollup recorder.
         problems: list[str] = []
-        rollup: dict[str, Optional[bool]] = {"written": None if deps.record_feeling_rollup is None else False}
+        rollup: dict[str, Optional[bool]] = {
+            "written": None if deps.record_feeling_rollup is None else False,
+            "attempted": False,
+        }
 
         def _failed_store_warnings() -> list[str]:
+            # The tick's delta is lost either way; the name says whether the upsert ever started.
             store = list(problems)
             if rollup["written"] is False and "feeling_rollup_write_failed" not in store:
-                store.append("feeling_rollup_write_failed")
+                store.append(
+                    "feeling_rollup_write_failed" if rollup["attempted"] else "feeling_rollup_write_not_attempted"
+                )
             return store
 
         async def run() -> tuple[
@@ -725,6 +731,7 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
                     now=now,
                 )
                 ticks_today_val: Optional[int] = None
+                rollup["attempted"] = True
                 try:
                     ticks_today_val = await deps.record_feeling_rollup(tick_delta)
                 except Exception:  # noqa: BLE001

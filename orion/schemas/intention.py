@@ -93,6 +93,9 @@ class IntentionSourceV1(_Model):
     # Project folder for a ``project_step`` carry. None for every other source. The governor accepts only a
     # path under ``/mnt/orion-fcc/projects/`` (``orion.dig.project.assert_workdir_under_root``).
     workdir: Optional[str] = Field(default=None, max_length=500)
+    # True when a ``project_step`` belongs to a project whose scope card says ``needs_hecate``.
+    # Hub checks the weekly hecate budget + strict cabinet heat and routes the step to ``agent-deep``.
+    needs_hecate: bool = False
 
 
 class IntentionOrderV1(_Model):

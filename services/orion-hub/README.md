@@ -3460,6 +3460,10 @@ that text:
   An old orion-sql-writer also refuses the fifth question: `question_key` is
   a closed list on `SelfSenseEvalV1`, and the running writer does not include
   `who_chose_pronouns`. The new columns do not make that row acceptable.
+- `notes` also says when the answering turn could not read the definition. `read_failed` and
+  `cached_after_read_failure` add `scores are not a measurement`
+  (`orion/schemas/self_sense.py`), and every reader then shows the scores as blank. An old cached
+  definition is noted and still scored.
   Restart the writer before Hub or durable-runs publish that question.
   A joint rebuild does that: `scripts/service_rebuild_paths.yaml` starts
   orion-sql-writer before orion-hub and orion-durable-runs. A refused row

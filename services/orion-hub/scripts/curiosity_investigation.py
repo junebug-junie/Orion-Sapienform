@@ -193,6 +193,7 @@ from orion.curiosity.peer_briefs import (
     publish_peer_briefs_consumed,
 )
 from orion.curiosity.self_inquiry import (
+    BlankSelfDefinition,
     LEDGER_SQL_TEMPLATE,
     LEDGER_TS_COLUMNS,
     LINE_INVESTIGATE,
@@ -283,6 +284,7 @@ from orion.curiosity.self_now_sitting import (
     FINISH_SITTING_SQL,
     INSERT_SITTING_START_SQL,
     REAFFIRMED,
+    STILL_STANDS_WITH_NEW_TEXT,
     STORED,
     SittingEnd,
     refused,
@@ -1401,8 +1403,9 @@ class CuriosityInvestigation:
         # SELF_QUESTION_START_BACKOFF_SEC after a raised gather, SELF_QUESTION_BLIND_BACKOFF_SEC
         # after unreadable material (PR #5653, issue #5672). question_id -> when it may return.
         self._self_question_backoff_until: dict[str, datetime] = {}
-        # Runs whose SelfDefinition read failed, so "no answer" is not claimed for them.
-        self._self_definition_read_failed: set[str] = set()
+        # run_id -> why its SelfDefinition read gave nothing, so "no answer" is not claimed when the graph
+        # was down or the node was there but blank.
+        self._self_definition_missing: dict[str, str] = {}
         self.self_showing_enabled = bool(self_showing_enabled)
         self._self_now_last_refusal: str = ""
         self._self_now_refusal_redis_dirty: bool = False
@@ -4759,8 +4762,8 @@ class CuriosityInvestigation:
                     exc_info=exc,
                 )
                 return "self_now_gather_failed"
-            # Never dispatch a blind self.now sitting: if the previous-answer source or half+
-            # of the material sources could not be read, skip before burning cooldown/daily slot.
+            # Never dispatch a blind self.now sitting: if the previous-answer source, or any 4 of the
+            # 10 in self_now.SOURCES, could not be read, skip before burning cooldown/daily slot.
             if (
                 "previous" in self_now_material.unreadable
                 or len(self_now_material.unreadable) >= 4
@@ -5322,14 +5325,18 @@ class CuriosityInvestigation:
     async def _read_run_self_definition(self, run_id: str) -> Optional[SelfDefinition]:
         reader = self._reader
         if reader is None:
-            self._self_definition_read_failed.add(run_id)
+            self._self_definition_missing[run_id] = "could_not_be_checked: graph"
             return None
         try:
-            found = await asyncio.to_thread(read_self_definition, reader, run_id, raise_unavailable=True)
-            self._self_definition_read_failed.discard(run_id)
+            found = await asyncio.to_thread(read_self_definition, reader, run_id, strict=True)
+            self._self_definition_missing.pop(run_id, None)
             return found
+        except BlankSelfDefinition:
+            self._self_definition_missing[run_id] = "empty_text"
+            logger.info("curiosity_self_definition_blank run=%s", run_id)
+            return None
         except Exception as exc:  # noqa: BLE001
-            self._self_definition_read_failed.add(run_id)
+            self._self_definition_missing[run_id] = "could_not_be_checked: graph"
             logger.warning("curiosity_self_definition_read_failed run=%s err=%s", run_id, exc)
             return None
 
@@ -5649,7 +5656,9 @@ class CuriosityInvestigation:
             len(row.change_note or ""),
             correlation_id,
         )
-        return SittingEnd(STORED, entry_id=row.entry_id)
+        return SittingEnd(
+            STORED, reason=STILL_STANDS_WITH_NEW_TEXT if decision.disagreement else None, entry_id=row.entry_id
+        )
 
     async def _reaffirm_self_now_definition(
         self,
@@ -5714,17 +5723,14 @@ class CuriosityInvestigation:
         cite checks; ``anatomy.made_of`` (or a definition with no ``question_id``)
         writes ``self:body`` (spec 2026-12-17, part 1).
         """
-        graph_read_failed = run_id in self._self_definition_read_failed
-        self._self_definition_read_failed.discard(run_id)
+        missing_reason = self._self_definition_missing.pop(run_id, "no_answer_written")
         if self._bus is None:
             return False
         if definition is None:
             logger.info("curiosity_self_definition_not_mirrored run=%s reason=absent", run_id)
             if str(self_question_id or "").strip() in ("", SELF_NOW_QUESTION_ID):
                 # Only a self.now sitting has a row, so any other run matches nothing.
-                await self._record_self_now_sitting_end(run_id, refused(
-                    "could_not_be_checked: graph" if graph_read_failed else "no_answer_written"
-                ))
+                await self._record_self_now_sitting_end(run_id, refused(missing_reason))
             return False
         effective_qid = (
             str(self_question_id or "").strip()

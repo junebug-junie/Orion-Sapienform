@@ -1630,12 +1630,15 @@ checked", never `no_evidence`. Off: `self.now` stays seeded but is never picked,
 Each `self.now` sitting has one row in `self_now_sitting` (issue #5678). Hub writes it before the turn is
 sent: which sources could not be read (`unreadable`, `{}` = all were read) and the charter titles Orion was
 shown. When the sitting ends, Hub adds `outcome` (`stored`, `reaffirmed`, `refused`), the reason for a
-refusal, and the version it wrote or repeated. No `outcome` means it never finished. The Redis refusal note
+refusal, and the version it wrote or repeated. No `outcome` means it never finished. `empty_text` means Orion
+wrote the answer node but left it blank and did not mark "still stands"; `no_answer_written` means there was no node.
+A stored row with reason `still_stands_with_new_text` was marked "still stands" and also had different words. The Redis refusal note
 is still deleted by the next stored answer; this row is not (issue #5596). If the first write fails, the
 sitting still runs and Hub logs `curiosity_self_now_sitting_start_failed`; that answer has no row.
 `python3 scripts/check_self_now_gate.py` reads the table and says where the 14-day trial stands (issue #5679).
 Only answers given with every source readable count toward its 7. Its PROBLEM lines say when Hub may not write the
-table, when the newest sitting left no row, and when there has been no whole answer for 3 days.
+table, when the newest sitting left no row, and when there has been no whole answer for 3 days. Then it also
+names the last time `self.now` was picked and could not start. The trial has no "failed": it runs until its counts are met.
 
 A picked `self.now`, `showing.chat` or `showing.prime` that cannot start steps aside, so it does not block its
 family: 6 hours after a crash, 30 minutes when its sources could not be read (issue #5672). The time is kept

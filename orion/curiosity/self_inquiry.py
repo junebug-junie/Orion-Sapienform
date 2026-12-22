@@ -480,11 +480,16 @@ def _read_evidence_rows(reader: WorldviewReader, run_id: str) -> Optional[list[s
     return out[:SELF_DEFINITION_EVIDENCE_CAP]
 
 
+class BlankSelfDefinition(LookupError):
+    """The run wrote its `:SelfDefinition`, with no text and no `still_stands`."""
+
+
 def read_self_definition(
-    reader: WorldviewReader, run_id: str, *, raise_unavailable: bool = False
+    reader: WorldviewReader, run_id: str, *, strict: bool = False
 ) -> Optional[SelfDefinition]:
     """This run's definition, or None. Never raises by default -- None is the safe default.
-    `raise_unavailable` lets a caller tell "the graph did not answer" from "nothing was written".
+    With `strict`, None means only "nothing was written": a graph that did not answer raises, and a
+    blank node raises BlankSelfDefinition.
 
     Evidence is read element-wise with a second query (see
     `self_definition_evidence_cypher`); the stringified list from the first
@@ -492,11 +497,13 @@ def read_self_definition(
     try:
         rows = reader.query(self_definition_for_run_cypher(run_id))
     except (WorldviewUnavailable, ValueError):  # ValueError: no query was sent, so nothing was read
-        if raise_unavailable:
+        if strict:
             raise
         return None
     definition = build_self_definition(rows[0]) if rows else None
     if definition is None:
+        if strict and rows:
+            raise BlankSelfDefinition(run_id)
         return None
     unwound = _read_evidence_rows(reader, run_id)
     if unwound:

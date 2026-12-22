@@ -17,6 +17,8 @@ from typing import Any, Mapping, Optional, Sequence
 STORED = "stored"
 REAFFIRMED = "reaffirmed"
 REFUSED = "refused"
+#: Why a stored answer counts as changed although Orion marked "still stands": the written words win.
+STILL_STANDS_WITH_NEW_TEXT = "still_stands_with_new_text"
 
 INSERT_SITTING_START_SQL = """
 INSERT INTO self_now_sitting (run_id, started_at, unreadable, charter_titles, charter_sha256)

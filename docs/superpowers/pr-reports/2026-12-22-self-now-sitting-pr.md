@@ -101,9 +101,9 @@ role and read-grant SQL tests: 214 passed, 45 skipped
 orion-durable-runs, self and definition tests: 147 passed, 52 skipped
 ```
 
-After Orion's first review: 24 passed in the sitting tests with a throwaway Postgres 16, 109 passed in those plus the self-inquiry and door tests, 44 passed in the gate, gather, `self_now` and read-only connection tests. After the second code review: 24 passed in the sitting tests with Postgres 16, 17 passed in the gate tests.
+After Orion's first review: 24 passed in the sitting tests with a throwaway Postgres 16, 109 passed in those plus the self-inquiry and door tests, 44 passed in the gate, gather, `self_now` and read-only connection tests. After the second code review: 24 passed in the sitting tests with Postgres 16, 17 passed in the gate tests. After Orion's second review: 110 passed in the sitting, self-inquiry and self-question tests with Postgres 16, 20 passed in the gate tests, and 1 failure in `orion/curiosity/tests`, the known one (issue #5687).
 
-31 deliberate breaks of the code each turned at least one test red. Examples: the start write removed, a crash not recorded, a graph outage called "no answer", an ending overwritten, a blind answer counted.
+36 deliberate breaks of the code each turned at least one test red. Examples: the start write removed, a crash not recorded, a graph outage called "no answer", an ending overwritten, a blind answer counted.
 
 ## Evals run
 
@@ -165,6 +165,19 @@ From a second code review, of the fixes for Orion's review (5 findings, all fixe
   - Evidence: with a broken grant file the real error shows and nothing is left.
 - Finding: nothing tested that the ask and the row carry the same time, which the lost-row check needs.
   - Fix: the start test compares them.
+
+From Orion's second review (3 questions):
+
+- Finding: if "still stands" does not get through, nothing shows that the mechanism is broken and not Orion's behavior.
+  - Fix: it cannot become a false "changed", because Hub compares the texts itself. But a blank answer without the mark was recorded as "no answer written", which is false. It is now `empty_text`. A stored answer that was also marked "still stands" says so, and the script counts those.
+  - Evidence: undoing either turns a test red.
+- Finding: the script never says the trial is over.
+  - Fix: there is no "failed". Juniper decided on 2026-12-22 that the trial keeps running past day 14 (issue #5679). The script now prints that.
+  - Evidence: unit test.
+- Finding: a stall caused by skipped sittings was explained with older sittings.
+  - Fix: the PROBLEM line adds the last skip, its reason and the number of skips.
+  - Evidence: unit test, and the Postgres test reads the skip through the script's own query.
+- Not changed: a sitting is skipped when any 4 of its 10 sources are unreadable. That is a fixed number and not a majority. The code comment said "half or more" and is corrected.
 
 ## Restart required
 

@@ -79,7 +79,7 @@ async def test_sittings_and_skips_round_trip_in_real_sql() -> None:
                                    ("self-definition:v149", T0 - timedelta(days=1), "first")):
             await conn.execute("INSERT INTO self_concept_history (entry_id, concept_id, created_at, change_note) "
                                "VALUES ($1, 'self:definition', $2, $3)", entry_id, at, note)
-        assert await meta() == {"unmarked": 1, "last_asked_at": None, "hub_can_write": False}
+        assert await meta() == {"unmarked": 1, "last_asked_at": None, "hub_can_write": False, "last_skip": None}
 
         # The two grant files, as they will be applied, and then each login doing its own work.
         for role, path in GRANTS.items():
@@ -170,6 +170,9 @@ async def test_sittings_and_skips_round_trip_in_real_sql() -> None:
         assert (q["ask_count"], q["last_asked_at"], q["skip_count"]) == (4, asked, 2)
         assert (q["last_skip_at"], q["last_skip_reason"]) == (
             T0 + timedelta(days=1), "self_now_material_unreadable: previous")
+        got = (await meta())["last_skip"]
+        assert (datetime.fromisoformat(got["at"]), got["reason"], got["count"]) == (
+            T0 + timedelta(days=1), "self_now_material_unreadable: previous", 2)
         assert "last_skip" not in UPSERT_ASK_SQL  # the next real ask keeps the last skip readable
     finally:
         try:

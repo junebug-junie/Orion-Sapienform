@@ -12,7 +12,8 @@
 --   charter_sha256  hash of the charter file that was read
 --   finished_at     NULL until it ends
 --   outcome         stored (a new version), reaffirmed (nothing changed), refused. NULL = never finished
---   outcome_reason  why, when refused
+--   outcome_reason  why, when refused. On a stored row: still_stands_with_new_text, when Orion marked "still
+--                   stands" and also wrote different words
 --   entry_id        the self_concept_history row it wrote or repeated. stored means Hub published it; join to
 --                   self_concept_history to see that it landed
 --

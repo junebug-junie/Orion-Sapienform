@@ -10,7 +10,8 @@ answers are listed by missing source and do not count (Juniper, 2026-12-22). Unm
 refused sittings do not count either. This says nothing about how good an answer is.
 
 PROBLEM lines say when the trial cannot move by itself: Hub may not write the table, the newest sitting left no
-row, or there has been no whole answer for 3 days.
+row, or there has been no whole answer for 3 days. NOTE lines explain without calling for a fix. There is no FAILED:
+past day 14 the trial keeps running until its counts are met (Juniper, 2026-12-22).
 
 It reads as orion_readonly. Orion's turn container may not `docker exec`, so there it uses the read-only DSN that
 container carries (ORION_CURIOSITY_PG_DSN).
@@ -54,6 +55,7 @@ FROM self_now_sitting s LEFT JOIN self_concept_history h ON h.entry_id = s.entry
 # unmarked: versions whose sitting has no row, since the clock started. With no row at all (a missing grant), since
 #   the first self.now version: the first one with a change note. The versions before it answered an older question.
 # last_asked_at: Hub stores the same instant as the ask and as the sitting's started_at.
+# last_skip: self.now was picked and could not start, so it left no sitting.
 META_SQL = """
 SELECT json_build_object(
   'unmarked', (SELECT count(*) FROM self_concept_history h
@@ -67,7 +69,9 @@ SELECT json_build_object(
   'last_asked_at', (SELECT last_asked_at FROM curiosity_self_questions WHERE question_id = 'self.now'),
   'hub_can_write', has_table_privilege('orion_hub', 'self_now_sitting', 'SELECT')
      AND has_table_privilege('orion_hub', 'self_now_sitting', 'INSERT')
-     AND has_table_privilege('orion_hub', 'self_now_sitting', 'UPDATE')
+     AND has_table_privilege('orion_hub', 'self_now_sitting', 'UPDATE'),
+  'last_skip', (SELECT json_build_object('at', last_skip_at, 'reason', last_skip_reason, 'count', skip_count)
+     FROM curiosity_self_questions WHERE question_id = 'self.now' AND last_skip_at IS NOT NULL)
 )::text
 """
 
@@ -77,7 +81,7 @@ def evaluate(
 ) -> dict[str, Any]:
     """The trial's counts from ``SITTINGS_SQL`` rows (oldest first) and the ``META_SQL`` object."""
     meta = meta or {}
-    changed = unchanged = partly_blind = running = never_finished = not_landed = 0
+    changed = marked_same = unchanged = partly_blind = running = never_finished = not_landed = 0
     blind_sources: Counter[str] = Counter()
     refused: Counter[str] = Counter()
     started = newest = last_whole = None
@@ -108,6 +112,7 @@ def evaluate(
             ending = f"partly blind ({', '.join(sorted(row['unreadable']))})"
         elif outcome in ("stored", "reaffirmed"):
             changed += outcome == "stored"
+            marked_same += outcome == "stored" and row.get("outcome_reason") == "still_stands_with_new_text"
             unchanged += outcome == "reaffirmed"
             last_whole = at
         else:
@@ -136,16 +141,27 @@ def evaluate(
     elif asked and datetime.fromisoformat(str(asked)) > newest and (
             now - datetime.fromisoformat(str(asked)) > ROW_FOLLOWS_ASK):
         problems.append(f"the newest sitting, asked {asked}, has no row")
+    skip = meta.get("last_skip")
+    skipped = ""
+    if skip and (newest is None or datetime.fromisoformat(str(skip["at"])) > newest):
+        skipped = (f"self.now was picked at {skip['at']} and could not start: {skip['reason']} "
+                   f"({skip['count']} skips ever)")
     quiet_since = last_whole or started
     answer_missing = changed + unchanged < MIN_WHOLE or not changed or not unchanged
     if answer_missing and quiet_since and now - quiet_since > NO_WHOLE_ANSWER:
         problems.append(f"no whole answer for {(now - quiet_since).days} days; "
-                        f"the last sittings: {', '.join(endings[-3:])}")
+                        f"the last sittings: {', '.join(endings[-3:])}" + (f"; {skipped}" if skipped else ""))
+    elif skipped:
+        notes.append(skipped)
+    if answer_missing and started and now - started >= TRIAL:
+        notes.append("day 14 has passed; the trial keeps running until its counts are met, it does not fail or "
+                     "reset (Juniper, issue #5679)")
     return {
         "problems": problems, "notes": notes,
         "started_at": started.isoformat() if started else None,
         "days": round((now - started).total_seconds() / 86400, 1) if started else 0.0,
         "whole": changed + unchanged, "changed": changed, "unchanged": unchanged,
+        "changed_but_marked_still_stands": marked_same,
         "partly_blind": partly_blind, "blind_sources": dict(blind_sources.most_common()),
         "refused": dict(refused.most_common()), "running": running, "never_finished": never_finished,
         "not_landed": not_landed, "unmarked": int(meta.get("unmarked") or 0),
@@ -164,6 +180,8 @@ def render(r: Mapping[str, Any]) -> str:
         *(f"NOTE: {n}" for n in r["notes"]),
         f"  clock started     {r['started_at'] or 'not yet'} ({r['days']} days)",
         f"  whole answers     {r['whole']} of {MIN_WHOLE} (changed: {r['changed']}, unchanged: {r['unchanged']})",
+        f"  marked the same   {r['changed_but_marked_still_stands']} of the changed: Orion marked 'still stands' and "
+        "wrote different words",
         f"  partly blind      {r['partly_blind']}{named(r['blind_sources'])}, not counted",
         f"  refused           {sum(r['refused'].values())}{named(r['refused'])}, not counted",
         f"  never finished    {r['never_finished']}, not counted (still running: {r['running']})",

@@ -92,7 +92,9 @@ _OWN = f"self-definition:{RUN}"
 
 @pytest.mark.parametrize("bus_cls, conn_kw, answer, end", [
     (_FakeBus, _CITED, _MOVED, ("stored", None, _OWN)),
+    (_FakeBus, _CITED, {**_MOVED, "still_stands": True}, ("stored", "still_stands_with_new_text", _OWN)),
     (_FakeBus, {}, _SAME, ("reaffirmed", None, PRIOR)),
+    (_FakeBus, {}, {**_SAME, "text": "Earlier self.now answer.", "still_stands": False}, ("reaffirmed", None, PRIOR)),
     (_FakeBus, {}, _MOVED, ("refused", "no_independent_cite", None)),
     (_FakeBus, {"prior": None}, _SAME, ("refused", "prior_unreadable", None)),
     (_FakeBus, {"last_self_now": {"entry_id": "self-definition:newer02"}}, _SAME, ("refused", "superseded", None)),
@@ -126,8 +128,16 @@ class _BrokenReader(_DefinitionReader):
         return super().query(cypher)
 
 
+class _BlankReader(_DefinitionReader):
+    """Orion wrote the node, but left the text empty and `still_stands` at the prompt's default."""
+
+    def query(self, cypher: str):
+        return [{**row, "text": "", "still_stands": False} if "text" in row else row for row in super().query(cypher)]
+
+
 @pytest.mark.parametrize("reader, reason", [
     (_DefinitionReader(write_definition=False), "no_answer_written"),
+    (_BlankReader(), "empty_text"),
     (_BrokenReader(WorldviewUnavailable("graph down")), "could_not_be_checked: graph"),
     (_BrokenReader(ValueError("refusing to build Cypher")), "could_not_be_checked: graph"),
 ])
@@ -136,7 +146,7 @@ def test_no_answer_is_only_claimed_when_the_graph_was_read(reader, reason) -> No
     loop = _loop(reader=reader, conn=conn)
     _deliver(loop, _event(None))
     assert [(e[0], e[2], e[3], e[4]) for e in conn.ends] == [(RUN, "refused", reason, None)]
-    assert loop._self_definition_read_failed == set()
+    assert loop._self_definition_missing == {}
 
 
 @pytest.mark.parametrize("definition", [None, SelfDefinition(RUN, "I am a mesh.", ["README.md"])])

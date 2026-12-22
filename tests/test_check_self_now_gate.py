@@ -123,6 +123,32 @@ def test_a_stalled_trial_says_so_and_why() -> None:
     assert len(gate.evaluate(one_kind, now=T0 + timedelta(days=10))["problems"]) == 1
 
 
+def test_a_stall_names_the_skips_that_left_no_sitting() -> None:
+    """A skip leaves no row, so the last endings alone would explain a stall with older sittings."""
+    skip = {"at": (T0 + timedelta(days=4)).isoformat(), "reason": "self_now_material_unreadable: previous", "count": 9}
+    stalled = gate.evaluate([_row(0, "stored")], now=T0 + timedelta(days=5), meta={"last_skip": skip})
+    assert len(stalled["problems"]) == 1 and stalled["notes"] == []
+    assert "the last sittings: stored; self.now was picked at" in stalled["problems"][0]
+    assert "self_now_material_unreadable: previous (9 skips ever)" in stalled["problems"][0]
+    # Not stalled yet: a note. Older than the newest sitting: it has started since, so nothing.
+    assert len(gate.evaluate([_row(3, "stored")], now=T0 + timedelta(days=5), meta={"last_skip": skip})["notes"]) == 1
+    assert gate.evaluate([_row(4.5, "stored")], now=T0 + timedelta(days=5), meta={"last_skip": skip})["notes"] == []
+    assert len(gate.evaluate([], now=T0, meta={"last_skip": skip})["notes"]) == 1
+
+
+def test_past_day_14_it_says_the_trial_keeps_running() -> None:
+    late = gate.evaluate(SEVEN[:5], now=T0 + timedelta(days=14))
+    assert late["met"] is False and "does not fail or reset" in late["notes"][0]
+    assert gate.evaluate(SEVEN[:5], now=T0 + timedelta(days=13))["notes"] == []
+    assert gate.evaluate(SEVEN, now=T0 + timedelta(days=15))["notes"] == []
+
+
+def test_a_changed_answer_marked_still_stands_is_shown() -> None:
+    rows = [_row(0, "stored"), _row(1, "stored", reason="still_stands_with_new_text")]
+    got = gate.evaluate(rows, now=T0 + timedelta(days=1))
+    assert (got["changed"], got["changed_but_marked_still_stands"]) == (2, 1)
+
+
 def test_an_open_sitting_is_running_for_two_days_and_then_never_finished() -> None:
     def got(hours):
         r = gate.evaluate([_row(0, None)], now=T0 + timedelta(hours=hours))

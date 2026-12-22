@@ -271,16 +271,15 @@ def test_the_cognitive_loops_panel_and_its_verdict_routes_are_gone() -> None:
 
 def test_recall_no_write_tts_social_room_strip_wraps() -> None:
     """Recall / No-write / TTS / Social room / Solo used to bleed out of the
-    card because the OUTER row could not wrap. Anchoring on the nearest
-    preceding <div> finds the inner toggle group instead, and passes with the
-    outer row's flex-wrap stripped back off."""
+    card because the row could not wrap. Since 2026-12-22 the row is the fold
+    under "Turn settings"."""
     html = _html()
-    start = html.index('for="recallToggle"')
-    # The border-t rule is unique to the outer row of this strip.
-    outer_open = html.rindex('<div class="', 0, html.rindex("border-t border-gray-700/80", 0, start))
+    outer_open = html.index('<div id="hubTurnSettings"')
     outer_tag = html[outer_open : html.index(">", outer_open) + 1]
-    assert "border-t border-gray-700/80" in outer_tag, outer_tag
     assert "flex-wrap" in outer_tag, outer_tag
+    row = html[outer_open:].split("</div>", 1)[0]
+    for control in ("recallToggle", "noWriteToggle", "textToSpeechToggle", "socialRoomToggle"):
+        assert f'id="{control}"' in row, control
 
 
 def test_the_actions_half_of_the_strip_wraps_independently() -> None:

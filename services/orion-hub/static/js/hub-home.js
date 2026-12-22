@@ -19,7 +19,12 @@
 
   // rows: how many cards the list holds; status: the card's own status line.
   function tileCount(kind, status, rows) {
-    if (kind === "chores") { const n = leadingNumber(status); return n === null ? UNKNOWN : String(n); }
+    // The card's own total comes first: a list may be capped, or hold people joined into others.
+    const n = leadingNumber(status);
+    if (n !== null) return String(n);
+    if (kind === "chores") return UNKNOWN;
+    const known = kind === "people" && String(status || "").match(/\d+(?= (?:person|people|animals?)\b)/g);
+    if (known) return String(known.reduce(function (sum, x) { return sum + Number(x); }, 0));
     if (!rows && (!String(status || "").trim() || NOT_LOADED.test(status))) return UNKNOWN;
     return String(rows);
   }
@@ -55,7 +60,7 @@
 
   function settingsSummary(s) {
     const on = function (v) { return v ? "on" : "off"; };
-    return ["Recall " + on(s.recall), "No-write " + on(s.noWrite), "TTS " + on(s.tts), "Social room " + on(s.room), s.posture]
+    return ["Recall " + on(s.recall), "No-write " + on(s.noWrite), "TTS " + on(s.tts), "Social room " + on(s.room), s.room && s.posture]
       .filter(Boolean).join(" · ");
   }
 
@@ -111,6 +116,20 @@
       p.addEventListener("click", function (ev) { if (ev.target === p || ev.target.closest("[data-hub-pop-close]")) closePop(); });
     });
     win.addEventListener("hashchange", closePop);
+    // Reply on a message, and anything else that puts the cursor in the chat box, needs the chat in sight.
+    if ($("chatInput")) $("chatInput").addEventListener("focus", function () { opener = null; closePop(); });
+    // Notify settings is a side drawer that lies under the pop-ups, so its pop-up makes way.
+    if ($("settingsOpenButton")) $("settingsOpenButton").addEventListener("click", function () { opener = null; closePop(); });
+    // An older modal opened from a pop-up lies over it and keeps its own keys.
+    function onTop() { const at = open && doc.elementFromPoint(win.innerWidth / 2, win.innerHeight / 2); return !!at && open.contains(at); }
+    function holdTab(ev) {
+      const stops = Array.from(open.querySelectorAll("a[href], button, input, select, textarea, summary, [tabindex='0']"))
+        .filter(function (n) { return !n.disabled && n.tabIndex >= 0 && n.getClientRects().length; });
+      if (!stops.length) return;
+      const first = stops[0], last = stops[stops.length - 1], now = doc.activeElement;
+      const outside = !open.contains(now);
+      if (ev.shiftKey ? (outside || now === first || !stops.includes(now)) : (outside || now === last)) { ev.preventDefault(); (ev.shiftKey ? last : first).focus(); }
+    }
 
     // ---- top bar counts ----
     function badge(id, value) {
@@ -285,10 +304,12 @@
       });
     }
 
+    // Capture: decided before an older modal's own Escape handler takes it off the top.
     doc.addEventListener("keydown", function (ev) {
-      if (ev.key !== "Escape" || ev.defaultPrevented) return;
-      if (menu && !menu.hidden) { setMenu(false); more.focus(); } else closePop();
-    });
+      if (ev.key === "Tab" && open && onTop()) return holdTab(ev);
+      if (ev.key !== "Escape") return;
+      if (menu && !menu.hidden) { setMenu(false); more.focus(); } else if (onTop()) closePop();
+    }, true);
   }
 
   if (global.document && global.document.addEventListener) {

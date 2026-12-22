@@ -1,5 +1,7 @@
 /* Hub home, tidier layout (2026-12-22). hub-home.js wires it. Rules key on ids so the older
    modules' own class strings stay as they are. */
+/* Whatever is scrolled into view stops below the fixed top bar (56px), not under it. */
+html { scroll-padding-top: 4.5rem; }
 .hub-ico { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 .hub-pop[hidden], .hub-chat-menu[hidden], #hubTurnSettings[hidden] { display: none; }
 .hub-count { min-width: 22px; padding: 2px 6px; border-radius: 999px; background: #fcd34d; color: #111827; font-size: 12px; font-weight: 700; line-height: 1.2; text-align: center; }
@@ -27,6 +29,8 @@
 .hub-pop--wide .hub-pop__panel { width: min(68rem, 100%); }
 .hub-pop__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 .hub-pop__head h2 { font-size: 20px; font-weight: 700; color: #fff; }
+/* the pop-up's own title says it already */
+.hub-pop__head + div > :first-child > div:first-child:not(:has(*)), #hubNotificationsPanel > :first-child > :first-child, #hubPopSchedules h3 { visibility: hidden; height: 0; }
 #attentionList, #notificationList, #scheduleInventoryList { max-height: none; }
 body.hub-pop-open { overflow: hidden; }
 
@@ -94,13 +98,14 @@ body.hub-pop-open { overflow: hidden; }
 .hub-voice-bar #cabinetAudioStatus { order: 3; }
 .hub-chat-frame #conversation { border: 0; border-radius: 0; background: none; }
 .hub-composer { flex: none; border-top: 1px solid #374151; background: #030712; padding: 8px; }
+.hub-composer #attachmentStatus:empty { display: none; }
 #composerRow { flex-wrap: wrap; }
 #composerRow > .flex-1 { flex: 1 0 100%; order: 0; }
 #composerRow #chatInput { min-height: 3.5rem; border-color: transparent; background: transparent; }
 #composerRow > #recordButton { order: 1; } #composerRow > #attachButton { order: 2; }
 #composerRow > #sendStack { display: contents; } #composerRow #orionAbilitiesButton { order: 3; width: auto; }
 .hub-composer-sep { order: 4; width: 1px; height: 24px; background: #374151; }
-#composerRow > #hubModeSelect { order: 5; flex: 0 1 auto; } #composerRow > #hubComputeSelect { order: 6; flex: 0 1 12rem; }
+#composerRow > #hubModeSelect { order: 5; flex: 0 1 auto; } #composerRow > #hubComputeSelect { order: 6; flex: 1 1 5rem; max-width: 12rem; }
 #composerRow > #stopButton { order: 7; margin-left: auto; } #composerRow #sendButton { order: 8; margin-left: auto; }
 #composerRow > #stopButton:not(.hidden) ~ #sendStack #sendButton, #composerRow:has(> #stopButton:not(.hidden)) #sendButton { margin-left: 0; }
 .hub-turn-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
@@ -124,7 +129,9 @@ body.hub-pop-open { overflow: hidden; }
 .hub-deck-body > :not(.hub-deck-bar) > :first-child { flex-wrap: wrap; justify-content: flex-start; gap: 4px 14px; min-height: 36px; padding-right: 14rem; }
 :is(#visionAsksList, #peopleList, #projectsList, #wantsList) { display: flex; align-items: flex-start; gap: 14px; margin-top: 12px; padding-bottom: 8px; max-height: none; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x proximity; scrollbar-width: thin; scrollbar-color: #374151 transparent; }
 :is(#visionAsksList, #peopleList, #projectsList, #wantsList) > * { flex: 0 0 min(22rem, 88%); max-height: 28rem; overflow-y: auto; margin: 0 !important; scroll-snap-align: start; }
-.hub-decks.is-large { position: fixed; inset: 0; z-index: 45; overflow: auto; border-radius: 0; padding: 4.5rem max(18px, calc((100vw - 80rem) / 2)) 18px; }
+/* a photo question keeps its Send in sight */
+#visionAsksList > * { max-height: none; }
+.hub-decks.is-large { position: fixed; inset: 0; z-index: 45; overflow: auto; border-radius: 0; padding: 1.25rem max(18px, calc((100vw - 80rem) / 2)) 18px; }
 .hub-decks.is-large .hub-tiles, .hub-decks.is-large #hubDeckPrev, .hub-decks.is-large #hubDeckNext { display: none; }
 .hub-decks.is-large :is(#visionAsksList, #peopleList, #projectsList, #wantsList) { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 24rem), 1fr)); overflow: visible; }
 .hub-decks.is-large #visionAsksList { grid-template-columns: repeat(auto-fill, minmax(min(100%, 34rem), 1fr)); }
@@ -149,4 +156,10 @@ body.hub-pop-open { overflow: hidden; }
   .hub-deck-body > :not(.hub-deck-bar) > :first-child { padding-right: 0; }
   #hubTickerDate, .hub-ticker__all { display: none; }
   .hub-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .hub-composer-sep { display: none; }
+}
+/* On a phone the way to the other tabs comes before the clock. */
+@media (max-width: 479px) {
+  #hubTopBar > div:last-child > :last-child { display: none; }
+  #hubTabLauncherButton { flex: none; }
 }

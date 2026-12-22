@@ -1,0 +1,139 @@
+"""The tidier Hub home in a real browser: pop-ups, keyboard, large view, and a running turn.
+
+The real templates/index.html and scripts in headless Chromium. Every /api/* call is answered
+here, so no Hub, bus or database is touched.
+"""
+from __future__ import annotations
+
+import json
+import mimetypes
+import re
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("playwright.sync_api")
+from playwright.sync_api import sync_playwright  # noqa: E402
+
+HUB = Path(__file__).resolve().parents[1]
+API = {
+    "/api/world-pulse/latest": {"run": {"run_id": "r1", "status": "published"}, "digest": {"date": "2026-12-22", "items": [
+        {"category": "science", "title": f"[Story {i}]", "summary": "[Summary]", "why_it_matters": "[Why]"} for i in range(3)]}},
+    "/api/asks": {"ok": True, "asks": [
+        {"ask_id": f"a{i}", "question": f"[Question {i}]", "source_kind": "memory_confirmation", "source_ref": "x",
+         "memory_statement": "s", "created_at": "2026-12-22T12:00:00+00:00"} for i in range(2)]},
+    "/api/session": {"session_id": "smoke"},
+}
+
+
+def _handle(route):
+    path = re.sub(r"^https?://[^/]+", "", route.request.url).split("?")[0]
+    if path == "/":
+        html = (HUB / "templates" / "index.html").read_text(encoding="utf-8").replace("{{NOTIFY_TOAST_SECONDS}}", "8")
+        return route.fulfill(body=re.sub(r"\{\{\w+\}\}", "", html), content_type="text/html")
+    if path.startswith("/static/") and (HUB / path[1:]).is_file():
+        return route.fulfill(body=(HUB / path[1:]).read_bytes(), content_type=mimetypes.guess_type(path)[0] or "text/plain")
+    if path in API:
+        return route.fulfill(body=json.dumps(API[path]), content_type="application/json")
+    return route.fulfill(status=503, body="{}", content_type="application/json")
+
+
+@pytest.fixture(scope="module")
+def browser():
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        yield b
+        b.close()
+
+
+def _open(browser, width: int, height: int):
+    page = browser.new_page(viewport={"width": width, "height": height})
+    sockets: list = []
+    page.route_web_socket("**/ws", lambda ws: sockets.append(ws))
+    # Tailwind is the page's layout; everything else outside stays unreached.
+    page.route(re.compile(r"^(?!http://hub\.test).*"), lambda r: r.continue_() if "cdn.tailwindcss.com" in r.request.url
+               else r.fulfill(status=204, body=""))
+    page.route("http://hub.test/**", _handle)
+    page.goto("http://hub.test/", wait_until="domcontentloaded")
+    page.wait_for_function("() => document.getElementById('hubAsksCount').textContent === '2'")
+    page.wait_for_function("() => getComputedStyle(document.getElementById('hubTopBar')).height === '56px'")
+    return page, sockets
+
+
+def _focus_inside(page, selector: str) -> bool:
+    return page.evaluate("s => document.querySelector(s).contains(document.activeElement)", selector)
+
+
+def test_pop_ups_hold_the_keyboard_and_give_focus_back(browser):
+    page, _ = _open(browser, 1440, 1000)
+    bell = page.locator('[data-hub-pop-open="hubPopNotifications"]')
+    bell.click()
+    for key in ("Shift+Tab", "Tab", "Tab", "Tab", "Tab", "Tab"):
+        page.keyboard.press(key)
+        assert _focus_inside(page, "#hubPopNotifications"), key
+    # An older modal on top takes Escape for itself; the pop-up under it stays.
+    page.evaluate("""() => { const n = document.createElement('div'); n.id = 'olderModal';
+        n.style.cssText = 'position:fixed;inset:0;z-index:50'; document.body.appendChild(n); }""")
+    page.keyboard.press("Escape")
+    assert page.locator("#hubPopNotifications").is_visible()
+    page.evaluate("() => document.getElementById('olderModal').remove()")
+    page.keyboard.press("Escape")
+    assert not page.locator("#hubPopNotifications").is_visible()
+    assert page.evaluate("() => document.activeElement.getAttribute('data-hub-pop-open')") == "hubPopNotifications"
+    # The notify settings drawer lies lower than the pop-ups: opening it closes the tray.
+    bell.click()
+    page.click("#settingsOpenButton")
+    assert not page.locator("#hubPopNotifications").is_visible()
+    page.wait_for_timeout(500)
+    page.click("#settingsPanel button >> nth=0")
+    page.close()
+
+
+def test_a_story_goes_into_the_chat_box_and_is_not_sent(browser):
+    page, sockets = _open(browser, 1440, 1000)
+    page.wait_for_function("() => document.getElementById('hubTickerAll').textContent === 'Read all 3'")
+    page.click("#hubTickerAll")
+    page.locator("#hubPulseCards article").nth(1).get_by_role("button", name="Ask Orion about this").click()
+    assert page.locator("#chatInput").input_value() == "> World Pulse: [Story 1]\n> [Summary]\n\n"
+    assert not page.locator("#hubPopPulse").is_visible()
+    assert "World Pulse" not in page.locator("#conversation").inner_text()
+    page.close()
+
+
+def test_asks_open_large_and_close_back_into_the_page(browser):
+    page, _ = _open(browser, 1440, 1000)
+    page.click("#hubAsksButton")
+    assert page.locator("#hubDecks").get_attribute("aria-modal") == "true"
+    assert page.locator("#visionAsksList [data-ask-id]").count() == 2
+    page.keyboard.press("Shift+Tab")
+    assert _focus_inside(page, "#hubDecks")
+    page.keyboard.press("Escape")
+    assert page.locator("#hubDecks").get_attribute("aria-modal") is None
+    page.close()
+
+
+def test_a_running_turn_shows_stop_beside_send_and_a_dot_on_the_menu(browser):
+    page, sockets = _open(browser, 1440, 1000)
+    page.wait_for_timeout(500)
+    page.fill("#chatInput", "[test]")
+    page.click("#sendButton")
+    page.wait_for_selector("#stopButton", state="visible")
+    stop, send = page.locator("#stopButton").bounding_box(), page.locator("#sendButton").bounding_box()
+    assert stop["x"] + stop["width"] <= send["x"] and abs(stop["y"] - send["y"]) < 8
+    sockets[-1].send(json.dumps({"kind": "turn_started", "correlation_id": "c1"}))
+    page.wait_for_selector("#hubChatMoreButton.has-live")
+    page.click("#hubChatMoreButton")
+    assert page.locator("#cockpitLiveButton").is_visible()
+    page.close()
+
+
+def test_a_phone_keeps_the_section_launcher_when_orion_has_messages(browser):
+    page, _ = _open(browser, 360, 800)
+    page.evaluate("() => { const n = document.getElementById('orionMessagesBadge'); n.classList.remove('hidden'); n.textContent = 'Orion 50'; }")
+    assert page.evaluate("() => document.documentElement.scrollWidth") <= 360
+    boxes = page.evaluate("""() => ['hubTabLauncherButton', 'hubCountAttention', 'hubCountSchedules'].map(id => {
+        const r = document.getElementById(id).getBoundingClientRect(); return [r.left, r.right]; })""")
+    assert boxes[0][0] >= 0 and boxes[0][1] <= boxes[1][0] and boxes[2][1] <= 360, boxes
+    page.locator("#hubTabLauncherButton").click()
+    assert page.locator("#hubTabLauncherModal").is_visible()
+    page.close()

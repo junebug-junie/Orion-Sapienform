@@ -230,20 +230,19 @@ Found in Orion's second round:
 
 ## Restart required
 
-Each step needs Juniper's yes. The database steps come after the merge and before the pull, because `orion-durable-runs` needs migration v4.
+Each step needs Juniper's yes. No database step comes before the pull.
 
-1. Merge. Do not pull yet.
-2. From a worktree that matches `origin/main`:
+1. Merge.
+2. Pull on the primary checkout. **The pull is the deploy, and it is a wide one.** It applies migration v4 (`services/orion-sql-db/manual_migration_model_call_budget_v4.sql`) by itself, before any service is rebuilt. The planner lists 18 services, mostly because shared schema and body files changed: `orion-actions`, `orion-cortex-exec`, `orion-cortex-orch`, `orion-dream`, `orion-durable-runs`, `orion-embodiment`, `orion-explorer`, `orion-hardware-watch`, `orion-harness-governor`, `orion-hub`, `orion-llm-gateway`, `orion-memory-consolidation`, `orion-mind`, `orion-prediction`, `orion-self-experiments`, `orion-sql-writer`, `orion-thought` and `orion-topic-foundry`. Restarting Hub cuts off any chat reply in progress.
+3. Apply Orion's view again, from a worktree that matches `origin/main`. The view's rule for "counts today" changes with the code:
 
 ```bash
-docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < services/orion-sql-db/manual_migration_model_call_budget_v4.sql
 python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-20_grant_orion_readonly_model_call_budget.sql
 ```
 
-3. Pull on the primary checkout. **The pull is the deploy, and it is a wide one.** The planner lists 18 services, mostly because shared schema and body files changed: `orion-actions`, `orion-cortex-exec`, `orion-cortex-orch`, `orion-dream`, `orion-durable-runs`, `orion-embodiment`, `orion-explorer`, `orion-hardware-watch`, `orion-harness-governor`, `orion-hub`, `orion-llm-gateway`, `orion-memory-consolidation`, `orion-mind`, `orion-prediction`, `orion-self-experiments`, `orion-sql-writer`, `orion-thought` and `orion-topic-foundry`. Restarting Hub cuts off any chat reply in progress.
 4. Check `/health` on `orion-durable-runs`: `exploration_pick` shows a share of 0. On `orion-explorer`, `model_picks` counts refusals only, and `refused_by_reason` splits them.
 
-This order comes from reading the scripts. It has not been run.
+Checked on 2026-12-22: `scripts/apply_post_pull_migrations.py --dry-run` answers "would apply" for migration v4, and the planner still lists the same 18 services after `main` was merged in. The pull itself, the view step and the `/health` check have not been run.
 
 **Before the share goes above 0:** the answer on issue #5707, one live call that shows the seat wait reaches the gateway, the live lane rule and then the live proof in issue #5619.
 
@@ -257,7 +256,7 @@ This order comes from reading the scripts. It has not been run.
   - Mitigation: the pace and the daily share limit what a misuse could cost. The whole service needs a fix: issue #5708.
 - Severity: low
   - Concern: PR #5689 changed the same `orion-durable-runs` files. It is merged, and this branch now contains it without conflicts.
-  - Mitigation: its own migration, `services/orion-sql-db/manual_migration_experience_use_citing_act_v1.sql`, must also be live before a pull that brings both.
+  - Mitigation: none needed. Its own migration, `services/orion-sql-db/manual_migration_experience_use_citing_act_v1.sql`, went live on 2026-12-22 at 22:04 UTC.
 - Severity: low
   - Concern: `model_call_budget_event` has no cleanup. It can grow by up to 600 rows a day once callers run.
   - Mitigation: none here. It is empty of real calls today.

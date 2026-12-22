@@ -3,8 +3,11 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from orion.integration.organs import load_organs
+import re
+
+from orion.understanding import gather as gather_module
 from orion.understanding.gather import READER_ORGAN, gather, with_reader
-from orion.understanding.sql import bodies_by_event, body_params
+from orion.understanding.sql import BODY_SQL, WINDOW_EVENTS_SQL, bodies_by_event, body_params
 
 NOW = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
 UUID = "cd239b59-1fd0-5ec2-bc17-a61fdc05ea5c"
@@ -53,6 +56,28 @@ def test_the_seat_limit_holds_and_only_the_last_review_round_of_a_pull_request_i
                  payload_json={"pr_number": 7, "round_index": n}) for n in (1, 2)]
     assert [e.event_id for e in run(rounds).events] == ["round2"]
     assert len(run([*rounds, ev("thought"), ev("dream", "dream_day", "a quiet workshop")], max_events=2).events) == 2
+
+
+def test_a_run_looks_at_24_events_unless_told_otherwise(monkeypatch):
+    asked = []
+    real = gather_module.build_now
+    monkeypatch.setattr(gather_module, "build_now", lambda **kw: asked.append(kw["max_items"]) or real(**kw))
+    run([ev("thought")])
+    run([ev("thought")], max_events=5)
+    assert asked == [24, 5]
+
+
+def test_the_statements_read_what_the_rules_need():
+    """No database in CI, so the text is checked: each body column evidence.py reads, and the window's two ends."""
+    for kind, columns in {"chat_turn": ("prompt", "response"), "memory_episode": ("statement", "invalid_at"),
+                          "curiosity_run": ("per_prior",), "reading_turn": ("body",)}.items():
+        selected = BODY_SQL[kind][1].split("FROM")[0]
+        assert "AS ref" in selected or "r.ref" in selected
+        for column in columns:
+            assert re.search(rf"\b{column}\b", selected), (kind, column)
+    assert set(BODY_SQL) == {"chat_turn", "memory_episode", "curiosity_run", "reading_turn"}
+    # a row stored exactly at the last run's end belongs to that run, and one stored exactly now belongs to this one
+    assert "ingested_at > %(since)s AND ingested_at <= %(as_of)s" in WINDOW_EVENTS_SQL
 
 
 def test_a_lost_label_is_reported_and_a_window_with_nothing_is_empty():

@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from orion.understanding.evidence import ALLOWED_KINDS, EVIDENCE_RULES
+from orion.understanding.verify import NOT_RETURNED
 from scripts.analysis import benchmark_understanding_prompt as bench
 
 NOW = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
@@ -84,7 +85,7 @@ def handle(prompt, words):
 def test_a_chain_carries_its_picture_and_its_window():
     events = [row("fan", minutes=600), row("dream", "dream_day", "a quiet workshop", minutes=590),
               row("late", label="the shop wrote back", minutes=120), row("copy", label="a second letter came", minutes=30)]
-    turns = [{"event_id": f"t{m}", "ingested_at": NOW - timedelta(minutes=m)} for m in (500, 400, 300, 100, 20)]
+    turns = [{"event_id": f"t{m}", "ingested_at": NOW - timedelta(minutes=m)} for m in (500, 400, 300, 100, 20, 10, 5)]
     claim = "Juniper is waiting on a part before the next run."
     prompts = []
 
@@ -101,28 +102,72 @@ def test_a_chain_carries_its_picture_and_its_window():
             return reply({"keep": ["P1"], "claims": [
                 {"text": "The shop wrote back", "evidence": [handle(prompt, "shop wrote back")]},
                 {"text": "The part is now on its way to Juniper.", "evidence": [handle(prompt, "shop wrote back")]}]})
+        if n == 6:  # a drop and nothing else: no version, but the claim is gone
+            return reply({"dropped": [{"claim": "P2", "reason": "resolved", "detail": "the part came"}]})
         return reply({"nothing_changed": True})
 
     conn = Conn(events)
     runs = bench.replay(conn, turns, {}, ask, lambda line: None)
-    assert [r.outcome for r in runs] == ["version", "wording_only", "model_error", "version", "nothing_changed"]
+    assert [r.outcome for r in runs] == ["version", "wording_only", "model_error", "version", "nothing_changed",
+                                         "no_valid_claims", "nothing_changed"]
     assert "cut off" in runs[2].error
     first, fourth = turns[0]["ingested_at"], turns[3]["ingested_at"]
     # only a stored version moves the window: a miss leaves its events for the next run
     assert conn.windows == [(first - timedelta(hours=24), first), *((first, t["ingested_at"]) for t in turns[1:4]),
-                            (fourth, turns[4]["ingested_at"])]
+                            *((fourth, t["ingested_at"]) for t in turns[4:])]
     assert claim in prompts[3] and "not come yet" not in prompts[3]
     assert (runs[3].previous, runs[3].new_claims, runs[3].kept, runs[3].refused_new) == (1, 2, 2, {"restatement_only": 1})
+    # an older event the picture rests on is shown with the words the row has today
+    assert any(line.startswith("E2 (") and "the fan order is late again" in line for line in prompts[3].splitlines())
+    # the miss that dropped a claim takes it out of the picture the next run sees
+    assert [(d["reason"], d["detail"]) for d in runs[5].dropped] == [("resolved", "the part came")]
+    assert (runs[5].previous, runs[6].previous) == (2, 1) and "on its way" in prompts[5] and "on its way" not in prompts[6]
 
     seats = bench.seats_by_call([
         {"corr": runs[0].correlation_id, "event": "granted", "role": "fast", "waited_ms": 5.0, "held_ms": None},
         {"corr": runs[0].correlation_id, "event": "released", "role": "fast", "waited_ms": None, "held_ms": 4000.0},
-        {"corr": runs[1].correlation_id, "event": "granted", "role": "fast", "waited_ms": 9.0, "held_ms": None}])
+        {"corr": runs[1].correlation_id, "event": "granted", "role": "fast", "waited_ms": 9.0, "held_ms": None},
+        # a seat that expired or was aborted was held too, and usually longest
+        {"corr": runs[3].correlation_id, "event": "expired", "role": "fast", "waited_ms": None, "held_ms": 9000.0},
+        {"corr": runs[4].correlation_id, "event": "aborted", "role": "fast", "waited_ms": None, "held_ms": 20000.0},
+        {"corr": runs[4].correlation_id, "event": "denied", "role": "fast", "waited_ms": None, "held_ms": 1.0}])
     got = bench.summarize(runs, seats)
-    assert got["seat_ms"] == {"n": 1, "unmeasured": 4, "median": 4000.0, "p95": 4000.0, "max": 4000.0}
-    assert got["valid_new_claims"] == {"count": 3, "of": 4, "rate": 0.75}
+    assert got["seat_ms"] == {"n": 3, "unmeasured": 4, "median": 9000.0, "p95": 20000.0, "max": 20000.0}
+    assert got["seat_ends"] == {"released": 1, "expired": 1, "aborted": 1}
+    # 4 written: 2 stored in a version, 1 passed in the run that changed nothing, 1 refused
+    assert got["stored_new_claims"] == {"count": 2, "of": 4, "rate": 0.5}
+    assert got["passed_but_changed_nothing"] == {"count": 1, "of": 4, "rate": 0.25}
     assert got["restated"] == {"count": 1, "of": 4, "rate": 0.25}
-    assert got["wording_only"] == {"count": 1, "of": 3, "rate": 0.333}  # runs that answered and had a picture before
+    assert got["wording_only"] == {"count": 1, "of": 5, "rate": 0.2}  # runs that answered and had a picture before
+    assert got["dropped_by_reason"] == {"resolved": 1}
+    assert bench.unanswered(runs) is None
+
+
+def test_a_kept_claim_that_lost_its_evidence_is_not_counted_against_the_model():
+    events = [row("fan", minutes=600), row("dream", "dream_day", "a quiet workshop", minutes=590)]
+    turns = [{"event_id": f"t{m}", "ingested_at": NOW - timedelta(minutes=m)} for m in (500, 400)]
+    conn = Conn(events)
+
+    def ask(prompt, corr):
+        if "P1" not in prompt.split("The current picture:")[1].split("\n\n")[0]:
+            return reply({"claims": [{"text": "Juniper is waiting on a part before the next run.", "evidence": ["E1"]},
+                                     {"text": "Orion dreamt of a workshop while the part was late.", "evidence": ["E1", "E2"]}]})
+        events[:] = [e for e in events if e["event_id"] != "fan"]  # the row is deleted while the model answers
+        return reply({"keep": ["P1", "P2"], "claims": [{"text": "Something no event ever showed at all.", "evidence": ["E9"]}]})
+
+    runs = bench.replay(conn, turns, {}, ask, lambda line: None)
+    assert [r.outcome for r in runs] == ["version", "version"]
+    # P1 lost its only event; P2 stands on what is left. Only the claim the model wrote counts as its refusal.
+    assert (runs[1].new_claims, runs[1].refused_new, runs[1].kept) == (1, {"unresolved_ref": 1}, 1)
+    assert [d["reason"] for d in runs[1].dropped] == ["evidence_expired"]
+
+
+def test_drops_the_model_only_left_out_are_their_own_line():
+    runs = [bench.Run("t", "2026-12-22T12:00", "version", dropped=[
+        {"claim_id": "a", "reason": "superseded", "detail": NOT_RETURNED},
+        {"claim_id": "b", "reason": "superseded", "detail": "a newer claim says more"},
+        {"claim_id": "c", "reason": "evidence_expired", "detail": None}])]
+    assert bench.summarize(runs, {})["dropped_by_reason"] == {NOT_RETURNED: 1, "superseded": 1, "evidence_expired": 1}
 
 
 def test_a_failed_call_is_counted_and_the_chain_goes_on():
@@ -131,9 +176,130 @@ def test_a_failed_call_is_counted_and_the_chain_goes_on():
 
     turns = [{"event_id": "t", "ingested_at": NOW}] * 2
     runs = bench.replay(Conn([row("a")]), turns, {}, ask, lambda line: None)
-    assert [r.outcome for r in runs] == ["model_error"] * 2 and runs[0].error == "TimeoutError: no seat"
+    assert [r.outcome for r in runs] == ["call_failed"] * 2 and runs[0].error == "TimeoutError: no seat"
     got = bench.summarize(runs, {})
-    assert got["valid_new_claims"]["rate"] is None and got["seat_ms"]["median"] is None and got["seat_ms"]["unmeasured"] == 2
+    assert got["stored_new_claims"]["rate"] is None and got["seat_ms"]["median"] is None and got["seat_ms"]["unmeasured"] == 2
+    assert bench.unanswered(runs) == "2 of 2 calls brought no reply back"
+
+
+def test_one_failed_call_or_no_answer_at_all_fails_the_replay():
+    run = lambda outcome: bench.Run("t", "2026-12-22T12:00", outcome)  # noqa: E731
+    assert bench.unanswered([run("version")] * 39 + [run("call_failed")]) == "1 of 40 calls brought no reply back"
+    assert bench.unanswered([run("model_error")] * 3) == "no run was answered" and bench.unanswered([]) == "no run was answered"
+    assert bench.unanswered([run("model_error"), run("no_valid_claims")]) is None
+
+
+class Session:
+    """A connection as bench.connect and bench.main use it."""
+
+    def __init__(self, read_only="on", fail_at_window=None, events=()):
+        self.read_only, self.fail_at_window, self.inner = read_only, fail_at_window, Conn(list(events))
+        self.closed, self.statements = False, []
+
+    def execute(self, sql, params=None):
+        self.statements.append(sql)
+        if sql == "SHOW transaction_read_only":
+            return Result([{"transaction_read_only": self.read_only}])
+        if sql == bench.TURNS_SQL:  # newest first, as the statement returns them
+            return Result({"event_id": f"t{m}", "ingested_at": NOW - timedelta(minutes=m)} for m in (10, 20, 30))
+        if sql == bench.WINDOW_EVENTS_SQL and len(self.inner.windows) + 1 == self.fail_at_window:
+            raise RuntimeError("the database went away")
+        return self.inner.execute(sql, params)
+
+    def close(self):
+        self.closed = True
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+def first_row(result):
+    return result[0] if result else None
+
+
+Result.fetchone = first_row
+
+
+def test_the_connection_must_prove_it_cannot_write():
+    opened = {}
+
+    def opener(read_only):
+        def open_(dsn, **kwargs):
+            opened.update(kwargs, dsn=dsn, session=Session(read_only))
+            return opened["session"]
+        return open_
+
+    conn = bench.connect("dsn", opener("on"))
+    assert conn is opened["session"] and not conn.closed
+    assert (opened["options"], opened["autocommit"]) == ("-c default_transaction_read_only=on", True)
+    with pytest.raises(SystemExit, match="not read-only"):
+        bench.connect("dsn", opener("off"))
+    assert opened["session"].closed and opened["session"].statements == ["SHOW transaction_read_only"]
+
+
+SECRET = "the fan order is late again"
+
+
+@pytest.fixture
+def live(monkeypatch):
+    """main() with its live parts replaced: the database, Prime's saved state and the gateway."""
+    state = {"session": Session(events=[row("fan", minutes=600)]), "calls": 0, "fail_call": None}
+
+    def call_gateway(url, route, prompt, **kwargs):
+        state["calls"] += 1
+        if state["calls"] == state["fail_call"]:
+            raise TimeoutError("no seat")
+        return reply({"claims": [{"text": "Juniper is waiting on a part before the next run.", "evidence": ["E1"]}]})
+
+    monkeypatch.setattr(bench, "_live_tools", lambda: (call_gateway, lambda: "dsn"))
+    monkeypatch.setattr(bench, "connect", lambda dsn: state["session"])
+    monkeypatch.setattr(bench, "load_prime_state", lambda url: {})
+    monkeypatch.setattr(bench, "kind_report", lambda rows, bodies: [{
+        "kind": "prime_thought", "source": "label", "rows": 1, "readable": 1, "unreadable_reasons": {},
+        "occurred_at": NOW.isoformat(), "text": SECRET, "ok": True}])
+    return state
+
+
+ARGS = ["--turns", "3", "--bus-url", "redis://x", "--seat-wait", "0"]
+
+
+def test_main_keeps_private_text_off_stdout_unless_asked(live, tmp_path, capsys):
+    out = tmp_path / "b.json"
+    assert bench.main([*ARGS, "--out", str(out)]) == 0
+    printed = capsys.readouterr().out
+    assert SECRET not in printed and "waiting on a part" not in printed and "version" in printed
+    saved = json.loads(out.read_text())
+    assert [r["outcome"] for r in saved["runs"]] == ["version", "wording_only", "wording_only"]  # the same claim again
+    assert SECRET in saved["runs"][0]["prompt"] and saved["summary"]["runs"] == 3 and "error" not in saved
+    assert live["session"].closed
+
+    live["session"], live["calls"] = Session(events=[row("fan", minutes=600)]), 0
+    assert bench.main([*ARGS, "--show-text"]) == 0
+    printed = capsys.readouterr().out
+    assert SECRET in printed and "- Juniper is waiting on a part before the next run.  [prime_thought]" in printed
+
+
+def test_main_fails_when_a_call_brings_no_reply(live, capsys):
+    live["fail_call"] = 2
+    assert bench.main(ARGS) == 1
+    assert "FAIL 1 of 3 calls brought no reply back" in capsys.readouterr().out
+
+
+def test_main_saves_what_it_has_when_the_chain_stops(live, tmp_path, capsys):
+    live["session"] = Session(fail_at_window=2, events=[row("fan", minutes=600)])
+    out = tmp_path / "b.json"
+    with pytest.raises(RuntimeError):
+        bench.main([*ARGS, "--out", str(out)])
+    saved = json.loads(out.read_text())
+    assert [r["outcome"] for r in saved["runs"]] == ["version"] and saved["error"] == "RuntimeError: the database went away"
+    assert out.stat().st_mode & 0o777 == 0o600
+
+
+def test_no_model_builds_the_prompts_and_is_not_a_failure(live):
+    assert bench.main([*ARGS, "--no-model"]) == 0 and live["calls"] == 0
 
 
 @pytest.mark.parametrize("q,want", [(0.5, 10), (0.95, 19), (1.0, 20)])

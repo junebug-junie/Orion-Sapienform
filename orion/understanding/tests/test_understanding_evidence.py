@@ -57,6 +57,30 @@ def test_chat_turn_carries_both_sides_cut_at_600():
     assert evidence_text(event, {"prompt": "", "response": None}).reason == "body_missing"
 
 
+@pytest.mark.parametrize("event", [
+    ev("rest_transition", host="hecate"), ev("rest_transition", to="awake"), ev("chore", verdict="done"),
+    ev("vision_percept", entities=["", " "]),
+])
+def test_a_template_kind_needs_every_one_of_its_fields(event):
+    assert evidence_text(event).reason == "fields_missing"
+
+
+def test_memory_and_reading_words_are_cut_at_400_and_600():
+    memory = evidence_text(ev("memory_episode"), {"statement": "z" * 900, "invalid_at": None})
+    reading = evidence_text(ev("reading_turn", label="stage1_completed: https://example.org/a"), {"body": "q" * 900})
+    assert memory.readable and reading.readable
+    assert (memory.text.count("z"), reading.text.count("q")) == (399, 599)
+    assert memory.text.endswith("…") and reading.text.endswith("…")
+
+
+@pytest.mark.parametrize("kind, body", [
+    ("memory_episode", {"statement": "12 / 31", "invalid_at": None}), ("chat_turn", {"prompt": "?", "response": "42"}),
+    ("reading_turn", {"body": "2026-12-22"}),
+])
+def test_a_body_of_only_numbers_is_not_content(kind, body):
+    assert evidence_text(ev(kind, label="stage1_completed: a title"), body).reason == "body_missing"
+
+
 def test_invalidated_memory_is_unreadable():
     event = ev("memory_episode", purpose="happened")
     assert evidence_text(event, {"statement": "Juniper fixed the fan.", "invalid_at": None}).readable

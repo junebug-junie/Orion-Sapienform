@@ -129,6 +129,8 @@ def _has_content(value: Any) -> bool:
 
 def _chat_body(body: Mapping[str, Any]) -> str:
     parts = [(word, _clean(body.get(key), CHAT_BODY_MAX)) for word, key in (("message", "prompt"), ("reply", "response"))]
+    if not any(ch.isalpha() for _, text in parts for ch in text):
+        return ""  # "message:" and "reply:" are this function's words, not the turn's
     return " | ".join(f"{word}: {text}" for word, text in parts if text)
 
 

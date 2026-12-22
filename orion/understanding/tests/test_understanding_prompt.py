@@ -8,7 +8,7 @@ import pytest
 from orion.schemas.understanding import UnderstandingCitationV1, UnderstandingClaimV1
 from orion.understanding.gather import GatheredEvent
 from orion.understanding.prompt import Concern, UnderstandingReplyError, build_prompt, parse_reply
-from orion.understanding.verify import verify
+from orion.understanding.verify import as_candidate, verify
 
 NOW = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
 TEXT = "Juniper is waiting on the cabinet fan before the next run."
@@ -25,7 +25,7 @@ def old_claim(claim_id, event_id, text=TEXT, concern=None):
 
 SHOWN = build_prompt([shown_event("ev-a"), shown_event("ev-b", "dream day: a quiet workshop", 30)], as_of=NOW,
                      concerns=[Concern("k1", "is the fan\nlate?")], previous=[old_claim("uc_1", "ev-a", concern="k1"), old_claim("uc_2", "ev-old")],
-                     situation=["Juniper is at work"])
+                     standing={"ev-old": "an older\nthought, as it reads today"}, situation=["Juniper is at work"])
 ITEM = {"text": TEXT, "evidence": ["E1", "E2"], "concern": "C1", "replaces": None}
 
 
@@ -38,8 +38,37 @@ def test_the_prompt_shows_handles_and_never_a_stored_id():
         assert stored not in SHOWN.prompt
     assert SHOWN.events == {"E1": "ev-a", "E2": "ev-b", "E3": "ev-old"}
     for line in ("E1 (2 h ago) prime thought: the fan is late", "C1 is the fan late?", f"P1 {TEXT} (from E1; about C1)",
-                 "E3 (3 days ago) an older thought", f"P2 {TEXT} (from E3)", "Juniper is at work"):
+                 "E3 (3 days ago) an older thought, as it reads today", f"P2 {TEXT} (from E3)", "Juniper is at work"):
         assert line in SHOWN.prompt.splitlines()
+
+
+def rows_for(*event_ids):
+    return {i: {"event_id": i, "source_kind": "prime_thought", "occurred_at": NOW - timedelta(days=3), "label": "the fan is late",
+                "verdict": None, "payload_json": {}} for i in event_ids}
+
+
+def test_an_older_event_shows_the_words_it_has_today_or_is_not_shown():
+    """The label stored with a citation is what the event said then. A memory invalidated since must not come back."""
+    both = old_claim("uc_both", "ev-a").model_copy(update={"citations": [*old_claim("x", "ev-a").citations, *old_claim("x", "ev-gone").citations]})
+    got = build_prompt([shown_event("ev-a")], as_of=NOW, standing={"ev-old": "x" * 400},
+                       previous=[old_claim("uc_old", "ev-old"), both, old_claim("uc_lost", "ev-gone")])
+    lines = got.prompt.splitlines()
+    assert "an older thought" not in got.prompt  # the stored label is never shown
+    assert "E2 (3 days ago) " + "x" * 279 + "…" in lines  # cut at 280
+    assert f"P2 {TEXT} (from E1)" in lines  # the link to the event that is gone is left out
+    assert got.events == {"E1": "ev-a", "E2": "ev-old"}
+    assert [c.claim_id for c in got.previous.values()] == ["uc_old", "uc_both"]  # no handle for a claim with nothing to show
+    # the claim that was not shown still leaves the picture, for its lost evidence and not for the model's silence
+    kept = parse_reply(json.dumps({"keep": ["P1", "P2"]}), got)
+    done = verify(kept.candidates, version_id="v", events=rows_for("ev-a", "ev-old"), bodies={}, concern_ids=[],
+                  previous=[old_claim("uc_old", "ev-old"), both, old_claim("uc_lost", "ev-gone")], as_of=NOW)
+    assert done.outcome == "version"
+    assert [(d.claim_id, d.reason) for d in done.dropped] == [("uc_lost", "evidence_expired")]
+
+
+def test_a_picture_cannot_be_shown_without_todays_words():
+    with pytest.raises(ValueError):
+        build_prompt([], as_of=NOW, previous=[old_claim("uc_1", "ev-old")])
 
 
 def test_an_empty_run_says_none_and_not_a_blank():
@@ -50,6 +79,8 @@ def test_an_empty_run_says_none_and_not_a_blank():
     {"claims": [ITEM]}, {"semantic_synthesis": [ITEM]}, {"semantic_synthesis": {"claims": [ITEM]}},
     {"mind": {"semantic_synthesis": [ITEM]}}, {"claims": [], "semantic_synthesis": [ITEM]}, [ITEM], ITEM,
     "Here it is:\n```json\n" + json.dumps({"claims": [ITEM]}) + "\n```",
+    "The shape:\n```\n{\"note\": \"an example\"}\n```\nMy answer:\n```json\n" + json.dumps({"claims": [ITEM]}) + "\n```",
+    "```\nnot json at all\n```\n```json\n" + json.dumps({"claims": [ITEM]}) + "\n```",
 ])
 def test_every_known_shape_gives_the_same_claim(reply):
     (claim,) = parse(reply).candidates
@@ -58,7 +89,11 @@ def test_every_known_shape_gives_the_same_claim(reply):
 
 @pytest.mark.parametrize("reply", ["", "I see no change.", {}, {"diagnostics": {"notes": ["x"]}}, {"mind": {}}, [], ["text"],
                                    {"thoughts": "x"}, {"claims": "none"},
-                                   '{"claims": [{"text": "cut off', '[{"text": "a", "evidence": ["E1"]}, {"text"'])
+                                   '{"claims": [{"text": "cut off', '[{"text": "a", "evidence": ["E1"]}, {"text"',
+                                   # it keeps, writes and drops nothing, and does not say that nothing changed
+                                   {"claims": []}, {"nothing_changed": False}, {"keep": []}, {"keep": ["P9"]},
+                                   {"dropped": [{"claim": "P7", "reason": "resolved"}]}, {"nothing_changed": "no"},
+                                   pytest.param("[" * 100_000, id="deep-list"), pytest.param('{"a":' * 100_000, id="deep-object")])
 def test_a_reply_with_no_answer_is_an_error(reply):
     with pytest.raises(UnderstandingReplyError):
         parse(reply)
@@ -67,8 +102,17 @@ def test_a_reply_with_no_answer_is_an_error(reply):
 def test_nothing_changed_is_not_the_same_as_no_claims():
     assert parse({"nothing_changed": True}).candidates is None
     assert parse({"nothing_changed": True, "keep": ["P1"], "claims": []}).candidates is None
-    assert parse({"claims": []}).candidates == ()
+    assert parse({"nothing_changed": "true"}).candidates is None  # the 9B writes the word as often as the value
     assert len(parse({"nothing_changed": True, "claims": [ITEM]}).candidates) == 1  # what it wrote wins
+
+
+def test_a_drop_can_come_alone_or_with_nothing_changed():
+    drop = {"claim": "P1", "reason": "resolved", "detail": "the fan came"}
+    alone = parse({"dropped": [drop]})
+    assert (alone.candidates, [d.claim_id for d in alone.drops]) == ((), ["uc_1"])
+    # "nothing changed, but drop P1": every other shown claim stands as it was
+    rest = parse({"nothing_changed": True, "dropped": [drop]})
+    assert rest.candidates == (as_candidate(SHOWN.previous["P2"]),) and [d.claim_id for d in rest.drops] == ["uc_1"]
 
 
 def test_kept_claims_come_back_word_for_word_and_a_replacement_wins():
@@ -86,6 +130,10 @@ def test_drops_keep_the_reason_the_model_gave():
 @pytest.mark.parametrize("field, value, reason", [
     ("evidence", ["E1", "E77"], "unresolved_ref"), ("evidence", ["P1"], "unresolved_ref"), ("evidence", ["ev-b"], "unresolved_ref"),
     ("evidence", None, "unresolved_ref"), ("concern", "C9", "unknown_concern"), ("text", None, "empty_claim"),
+    # a handle is a whole token: one found inside other text would turn an invented id into real citations
+    ("evidence", ["E1", "chat_turn:7e2e1"], "unresolved_ref"), ("evidence", "E1-E2", "unresolved_ref"),
+    ("evidence", "[E1] and [e2]", "unresolved_ref"), ("evidence", ["E1", {"id": "E2"}], "unresolved_ref"),
+    ("concern", "k1", "unknown_concern"),  # the stored id, written out: the model was never shown it
 ])
 def test_what_the_model_invents_is_refused_and_counted(field, value, reason):
     rows = {i: {"event_id": i, "source_kind": "prime_thought", "occurred_at": NOW, "label": "the fan is late", "verdict": None,
@@ -99,6 +147,6 @@ def test_a_claim_that_is_not_an_object_is_counted_too():
     assert [c.text for c in parse({"claims": ["just words", ITEM]}).candidates] == ["", TEXT]
 
 
-@pytest.mark.parametrize("value", ["E1, E2", "[E1] and [e2]", ["[E1]", "E2", "E1"]])
+@pytest.mark.parametrize("value", ["E1, E2", "[E1]; [e2]", ["[E1]", "E2", "E1"], "(E1) 'e2'.", [["E1", "E2"]]])
 def test_handles_are_read_however_they_are_written(value):
     assert parse({"claims": [{**ITEM, "evidence": value}]}).candidates[0].event_ids == ("ev-a", "ev-b")

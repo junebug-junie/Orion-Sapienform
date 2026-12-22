@@ -8,11 +8,15 @@ Step 1a.0 of docs/superpowers/specs/2026-12-21-understanding-step1a-shadow-desig
    kind declared readable has no readable row, or no row at all.
 2. **Replay** (``--turns N``). Juniper's last N stored turns, oldest first, as one chain: each run sees what a live run would
    have seen when the turn's event was stored (``ingested_at``, about 6 minutes after the turn), and the picture the run
-   before it left. Reports seat time, valid, refused and restated claims, and wording-only runs.
+   before it left. Reports seat time, stored, refused and restated claims, and wording-only runs. Exit 1 when a call
+   brought no reply back, or when no run was answered at all.
 
     .venv/bin/python scripts/analysis/benchmark_understanding_prompt.py                     # kinds only, no model call
     .venv/bin/python scripts/analysis/benchmark_understanding_prompt.py --turns 40 --out ~/.orion/understanding/bench.json
-    .venv/bin/python scripts/analysis/benchmark_understanding_prompt.py --turns 40 --no-model --no-text
+    .venv/bin/python scripts/analysis/benchmark_understanding_prompt.py --turns 40 --no-model --show-text
+
+The connection cannot write: it is opened with ``default_transaction_read_only=on``, and the script stops unless Postgres
+confirms that. The login it uses is the durable-runs service's own, which could write otherwise.
 
 Limits of the replay, printed with the result:
 
@@ -20,9 +24,12 @@ Limits of the replay, printed with the result:
   record's oldest close may lack some, and is counted under ``concerns_not_fully_known``. A closed one has no event link, so it
   takes no reserved seat.
 * A memory invalidated since the turn reads as unreadable, though a live run could have cited it.
-* Seat time is the pool's own ``held_ms`` for the call. A call with no such record is counted as unmeasured, never estimated.
+* Seat time is the pool's own ``held_ms`` for the call, however the seat ended (released, expired or aborted). A call with
+  no such record is counted as unmeasured, never estimated.
+* An older event the picture rests on is shown with the words it has today, as a live run would show it.
 
-``--out`` is written owner-only (mode 600): it holds private text. ``--no-text`` keeps event and claim text off stdout.
+``--out`` is written owner-only (mode 600): it holds private text. It is written even when the chain stops half way.
+Event and claim text stays off stdout unless ``--show-text`` is given.
 """
 from __future__ import annotations
 
@@ -53,7 +60,7 @@ from orion.understanding.prompt import (  # noqa: E402
 from orion.understanding.sql import (  # noqa: E402
     ARC_SUBJECTS_SQL, BODY_SQL, EVENTS_BY_ID_SQL, WINDOW_EVENTS_SQL, bodies_by_event, body_params,
 )
-from orion.understanding.verify import Verified, as_candidate, verify  # noqa: E402
+from orion.understanding.verify import NOT_RETURNED, Verified, as_candidate, standing_text, verify  # noqa: E402
 
 CALLER = "understanding-bench"  # gpu_pool_events records it as holder http:openai/understanding-bench
 FIRST_WINDOW = timedelta(hours=24)  # what a run with no earlier version looks back on
@@ -71,10 +78,16 @@ SELECT e.event_id, e.ingested_at FROM temporal_self_event e JOIN chat_history_lo
 WHERE e.source_kind = 'chat_turn' AND e.payload_json->>'speaker' = 'juniper' AND btrim(coalesce(h.prompt, '')) <> ''
 ORDER BY e.ingested_at DESC LIMIT %(n)s
 """
+# A seat ends in one of three ways, and each end row carries held_ms. Reading only 'released' would leave out the calls
+# that held a seat longest: the ones that expired or were aborted.
+SEAT_ENDS = ("released", "expired", "aborted")
 SEAT_SQL = """
 SELECT turn_correlation_id AS corr, event, role, waited_ms, held_ms FROM gpu_pool_events
-WHERE turn_correlation_id = ANY(%(corrs)s) AND event IN ('granted', 'released')
+WHERE turn_correlation_id = ANY(%(corrs)s) AND event IN ('granted', 'released', 'expired', 'aborted')
 """
+READ_ONLY = "-c default_transaction_read_only=on"
+# call_failed: no reply came back. model_error: a reply came back and cannot be used. not_asked: --no-model.
+UNANSWERED = ("call_failed", "model_error", "not_asked")
 
 
 # ----------------------------------------------------------------------------------------------- pure
@@ -123,7 +136,7 @@ class Run:
     trigger: str
     as_of: str
     # version | nothing_changed (the model said so) | wording_only (it wrote claims, code saw no change)
-    # | no_valid_claims | model_error
+    # | no_valid_claims | model_error | call_failed | not_asked
     outcome: str
     correlation_id: str = ""
     prompt_chars: int = 0
@@ -151,11 +164,12 @@ def judge_reply(parsed: ParsedReply, **checks: Any) -> tuple[str, Verified, int,
     if parsed.candidates is None:
         return verified.outcome, verified, 0, {}
     carried = {as_candidate(c) for c in checks["previous"]}
-    fresh = [c for c in parsed.candidates if c not in carried]
-    # The same check on the new claims alone, so a kept claim that lost its evidence is not counted against the model.
-    refused = verify(fresh, **checks).refused_claims_by_reason if fresh else {}
+    fresh = sum(c not in carried for c in parsed.candidates)
+    # A kept claim that lost its evidence is refused too, and is not counted against the model.
+    refused = Counter(verified.refused_claims_by_reason)
+    refused.subtract(verified.refused_carried_by_reason)
     outcome = "wording_only" if verified.outcome == "nothing_changed" and fresh else verified.outcome
-    return outcome, verified, len(fresh), refused
+    return outcome, verified, fresh, {reason: n for reason, n in refused.items() if n > 0}
 
 
 def percentile(values: Sequence[float], q: float) -> Optional[float]:
@@ -165,15 +179,21 @@ def percentile(values: Sequence[float], q: float) -> Optional[float]:
 
 
 def seats_by_call(rows: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
-    """correlation id -> {waited_ms, held_ms, role} from the pool's own events. A retried call adds its seats up."""
+    """correlation id -> {waited_ms, held_ms, role, ended} from the pool's own events. A retried call adds its seats up.
+
+    ``ended``: how each of the call's seats ended, one of SEAT_ENDS per seat."""
     out: dict[str, dict[str, Any]] = {}
     for row in rows:
         seat = out.setdefault(str(row["corr"]), {})
-        for key, event in (("waited_ms", "granted"), ("held_ms", "released")):
-            if row["event"] == event and row.get(key) is not None:
-                seat[key] = seat.get(key, 0.0) + float(row[key])
+        key = "waited_ms" if row["event"] == "granted" else "held_ms" if row["event"] in SEAT_ENDS else None
+        if key is None:
+            continue
+        if row.get(key) is not None:
+            seat[key] = seat.get(key, 0.0) + float(row[key])
         if row["event"] == "granted":
             seat["role"] = row.get("role")
+        else:
+            seat.setdefault("ended", []).append(row["event"])
     return out
 
 
@@ -181,14 +201,26 @@ def _rate(part: int, whole: int) -> dict[str, Any]:
     return {"count": part, "of": whole, "rate": round(part / whole, 3) if whole else None}
 
 
+def unanswered(runs: Sequence[Run]) -> Optional[str]:
+    """Why a replay that asked the model cannot be trusted as a result, or None."""
+    failed = sum(r.outcome == "call_failed" for r in runs)
+    if failed:
+        return f"{failed} of {len(runs)} calls brought no reply back"
+    return None if any(r.outcome not in UNANSWERED for r in runs) else "no run was answered"
+
+
 def summarize(runs: Sequence[Run], seats: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+    """``stored_new_claims`` is the design's valid-claim rate: claims the model wrote that a new version stored. A claim
+    that passed every check in a run that changed nothing was not stored, and is counted apart."""
     held = [seats[r.correlation_id]["held_ms"] for r in runs if "held_ms" in seats.get(r.correlation_id, {})]
     waited = [seats[r.correlation_id]["waited_ms"] for r in runs if "waited_ms" in seats.get(r.correlation_id, {})]
     refused: Counter[str] = Counter()
     for r in runs:
         refused.update(r.refused_new)
     new = sum(r.new_claims for r in runs)
-    answered = [r for r in runs if r.outcome != "model_error"]
+    passed = {o: sum(r.new_claims - sum(r.refused_new.values()) for r in runs if r.outcome == o)
+              for o in ("version", "wording_only")}
+    answered = [r for r in runs if r.outcome not in UNANSWERED]
     with_picture = [r for r in answered if r.previous]
     return {
         "runs": len(runs),
@@ -197,11 +229,16 @@ def summarize(runs: Sequence[Run], seats: Mapping[str, Mapping[str, Any]]) -> di
         "seat_ms": {"n": len(held), "unmeasured": len(runs) - len(held), "median": percentile(held, 0.5),
                     "p95": percentile(held, 0.95), "max": max(held, default=None)},
         "wait_ms": {"n": len(waited), "median": percentile(waited, 0.5), "p95": percentile(waited, 0.95)},
+        "seat_ends": dict(Counter(end for r in runs for end in seats.get(r.correlation_id, {}).get("ended", ()))),
         "roles": dict(Counter(str(seats[r.correlation_id].get("role")) for r in runs if r.correlation_id in seats)),
         "models": dict(Counter(str(r.model) for r in runs)),
-        "valid_new_claims": _rate(new - sum(refused.values()), new),
+        "stored_new_claims": _rate(passed["version"], new),
+        "passed_but_changed_nothing": _rate(passed["wording_only"], new),
         "restated": _rate(refused.get("restatement_only", 0), new),
         "refused_by_reason": dict(refused),
+        # "superseded" with nothing behind it but the model's silence is its own line: code cannot stand behind it.
+        "dropped_by_reason": dict(Counter(NOT_RETURNED if d.get("detail") == NOT_RETURNED else str(d.get("reason"))
+                                          for r in runs for d in r.dropped)),
         "wording_only": _rate(sum(r.outcome == "wording_only" for r in with_picture), len(with_picture)),
         "picture_size": {"median": percentile([r.kept for r in runs if r.outcome == "version"], 0.5),
                          "max": max((r.kept for r in runs if r.outcome == "version"), default=None)},
@@ -221,10 +258,23 @@ def read_bodies(conn: Any, events: Sequence[Mapping[str, Any]]) -> dict[str, Map
     return bodies_by_event(events, found)
 
 
+def read_standing(conn: Any, previous: Sequence[Any], as_of: datetime) -> dict[str, str]:
+    """Today's words of the events the picture cites, read again by id (verify.standing_text)."""
+    cited = sorted({cite.event_id for claim in previous for cite in claim.citations})
+    if not cited:
+        return {}
+    rows = conn.execute(EVENTS_BY_ID_SQL, {"ids": cited}).fetchall()
+    return standing_text(previous, events={str(r["event_id"]): r for r in rows}, bodies=read_bodies(conn, rows), as_of=as_of)
+
+
 def replay(conn: Any, turns: Sequence[Mapping[str, Any]], state: Mapping[str, Any],
-           ask: Optional[Callable[[str, str], dict[str, Any]]], say: Callable[[str], None]) -> list[Run]:
-    """``ask``: (prompt, correlation id) -> call_gateway's reply. None builds the prompts and asks nothing."""
-    registry, runs = load_organs(), []
+           ask: Optional[Callable[[str, str], dict[str, Any]]], say: Callable[[str], None],
+           runs: Optional[list[Run]] = None) -> list[Run]:
+    """``ask``: (prompt, correlation id) -> call_gateway's reply. None builds the prompts and asks nothing.
+
+    ``runs``: the caller's list, filled as the chain goes, so a chain that stops half way still leaves its runs."""
+    registry = load_organs()
+    runs = [] if runs is None else runs
     previous: tuple = ()
     since: Optional[datetime] = None
     for turn in turns:
@@ -237,7 +287,8 @@ def replay(conn: Any, turns: Sequence[Mapping[str, Any]], state: Mapping[str, An
         corr = f"understanding-bench-{uuid.uuid4()}"
         got = gather(rows, read_bodies(conn, rows), since=start, as_of=as_of, run_ref=corr, registry=registry, held=held,
                      arc_subjects=subjects)
-        shown = build_prompt(got.events, as_of=as_of, concerns=concerns, previous=previous)
+        shown = build_prompt(got.events, as_of=as_of, concerns=concerns, previous=previous,
+                             standing=read_standing(conn, previous, as_of))
         run = Run(trigger=str(turn["event_id"]), as_of=as_of.isoformat(), outcome="not_asked", correlation_id=corr,
                   prompt_chars=len(shown.prompt), gathered_by_kind=got.gathered_by_kind, concerns=len(concerns),
                   concerns_known=known, previous=len(previous), prompt=shown.prompt)
@@ -247,6 +298,10 @@ def replay(conn: Any, turns: Sequence[Mapping[str, Any]], state: Mapping[str, An
                                        concern_ids={c.concern_id for c in concerns})
             if verified is not None and verified.outcome == "version":
                 previous, since = verified.claims, as_of
+            elif verified is not None and verified.dropped:
+                # A miss stores no version and leaves its events for the next run, but the claims it dropped are gone.
+                gone = {d.claim_id for d in verified.dropped}
+                previous = tuple(c for c in previous if c.claim_id not in gone)
         say(f"{run.as_of[:16]} {run.outcome}: {sum(got.gathered_by_kind.values())} events, "
             f"{len(concerns)}{'' if known else ' or more'} concerns, "
             f"{run.previous} claims before, {run.new_claims} written, {sum(run.refused_new.values())} refused, "
@@ -258,8 +313,8 @@ def _ask_and_verify(conn: Any, run: Run, shown: PromptInputs, ask: Callable[[str
                     **checks: Any) -> Optional[Verified]:
     try:
         reply = ask(shown.prompt, run.correlation_id)
-    except Exception as exc:  # noqa: BLE001 -- a refused or failed call is a result here, counted as model_error
-        run.outcome, run.error = "model_error", f"{type(exc).__name__}: {str(exc)[:200]}"
+    except Exception as exc:  # noqa: BLE001 -- a refused or failed call is a result here, counted as call_failed
+        run.outcome, run.error = "call_failed", f"{type(exc).__name__}: {str(exc)[:200]}"
         return None
     run.reply, run.model, run.latency_ms = reply["text"], reply["model"], reply["latency_ms"]
     run.completion_tokens = (reply.get("usage") or {}).get("completion_tokens")
@@ -284,13 +339,40 @@ def _ask_and_verify(conn: Any, run: Run, shown: PromptInputs, ask: Callable[[str
 
 
 def read_seats(conn: Any, runs: Sequence[Run], wait_sec: float = 45.0) -> dict[str, dict[str, Any]]:
-    """The pool's events reach Postgres a little after the call ends, so ask again until every call has its time."""
+    """The pool's events reach Postgres a little after the call ends, so ask again until every call that got a reply
+    has the end of its seat."""
     corrs, deadline = [r.correlation_id for r in runs], time.monotonic() + wait_sec
+    replied = [r.correlation_id for r in runs if r.latency_ms is not None]
     while True:
         seats = seats_by_call(conn.execute(SEAT_SQL, {"corrs": corrs}).fetchall())
-        if all("held_ms" in seats.get(c, {}) for c in corrs) or time.monotonic() > deadline:
+        if all("ended" in seats.get(c, {}) for c in replied) or time.monotonic() >= deadline:
             return seats
         time.sleep(3.0)
+
+
+def connect(dsn: str, opener: Optional[Callable[..., Any]] = None) -> Any:
+    """A connection that cannot write, and that Postgres has confirmed cannot.
+
+    Autocommit: a chain runs for many minutes, and one open transaction would hold back vacuum all that time. Under
+    autocommit psycopg's ``conn.read_only`` does nothing, so the session itself is opened read-only."""
+    kwargs: dict[str, Any] = {"autocommit": True, "options": READ_ONLY}
+    if opener is None:
+        import psycopg
+        from psycopg.rows import dict_row
+
+        opener, kwargs["row_factory"] = psycopg.connect, dict_row
+    conn = opener(dsn, **kwargs)
+    row = conn.execute("SHOW transaction_read_only").fetchone()
+    if not row or row.get("transaction_read_only") != "on":
+        conn.close()
+        raise SystemExit("the connection is not read-only: nothing was read")
+    return conn
+
+
+def _live_tools() -> tuple[Callable[..., dict[str, Any]], Callable[[], str]]:
+    from core_page_dry_run import call_gateway, default_dsn
+
+    return call_gateway, default_dsn
 
 
 def load_prime_state(url: str) -> dict[str, Any]:
@@ -311,7 +393,7 @@ def write_private(path: str, content: str) -> None:
         fh.write(content)
 
 
-def main() -> int:
+def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--turns", type=int, default=0, help="how many of Juniper's stored turns to replay (0: kinds only)")
     ap.add_argument("--no-model", action="store_true", help="with --turns: build the prompts, call nothing")
@@ -322,55 +404,62 @@ def main() -> int:
     ap.add_argument("--max-tokens", type=int, default=1600)
     ap.add_argument("--timeout", type=float, default=300.0)
     ap.add_argument("--queue-wait", type=float, default=900.0, help="how long one call keeps asking for a busy seat")
-    ap.add_argument("--no-text", action="store_true", help="keep event and claim text off stdout")
+    ap.add_argument("--seat-wait", type=float, default=45.0, help="how long to wait for the pool's seat records at the end")
+    ap.add_argument("--show-text", action="store_true", help="print event and claim text (private) to stdout")
     ap.add_argument("--out", help="save prompts, replies and pictures as JSON (mode 600)")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     if args.turns and not args.bus_url:
         raise SystemExit("--turns needs Prime's concerns: set ORION_BUS_URL or --bus-url")
 
-    import psycopg
-    from psycopg.rows import dict_row
+    call_gateway, default_dsn = _live_tools()
+    result: dict[str, Any] = {"at": datetime.now(timezone.utc).isoformat(), "route": args.route}
+    runs: list[Run] = []  # owned here, so what the chain did before an error is still saved
+    seats: dict[str, dict[str, Any]] = {}
+    failed: list[str] = []
+    try:
+        with connect(default_dsn()) as conn:
+            newest = conn.execute(NEWEST_ROWS_SQL, {"kinds": sorted(ALLOWED_KINDS), "n": args.rows_per_kind}).fetchall()
+            kinds = result["kinds"] = kind_report(newest, read_bodies(conn, newest))
+            for k in kinds:
+                why = f" {k['unreadable_reasons']}" if k["unreadable_reasons"] else ""
+                print(f"{'ok  ' if k['ok'] else 'FAIL'} {k['kind']} [{k['source']}] readable {k['readable']}/{k['rows']}{why}"
+                      + (f"\n       {k['text']}" if args.show_text and k["text"] is not None else ""))
+            failed = [k["kind"] for k in kinds if not k["ok"]]
+            print(f"\n{len(kinds)} kinds, {len(failed)} failed{': ' + ', '.join(failed) if failed else ''}")
+            if args.turns:
+                turns = list(reversed(conn.execute(TURNS_SQL, {"n": args.turns}).fetchall()))
+                print(f"\nreplaying {len(turns)} turns on {args.route}" + (" (no model call)" if args.no_model else ""))
 
-    from core_page_dry_run import call_gateway, default_dsn
+                def ask(prompt: str, corr: str) -> dict[str, Any]:
+                    return call_gateway(args.gateway, args.route, prompt, max_tokens=args.max_tokens, timeout=args.timeout,
+                                        queue_wait=args.queue_wait,
+                                        headers={"X-Orion-Caller": CALLER, "X-Orion-Correlation-Id": corr})
 
-    # Autocommit: a chain runs for many minutes, and one open transaction would hold back vacuum all that time.
-    with psycopg.connect(default_dsn(), row_factory=dict_row, autocommit=True) as conn:
-        conn.read_only = True
-        newest = conn.execute(NEWEST_ROWS_SQL, {"kinds": sorted(ALLOWED_KINDS), "n": args.rows_per_kind}).fetchall()
-        kinds = kind_report(newest, read_bodies(conn, newest))
-        for k in kinds:
-            why = f" {k['unreadable_reasons']}" if k["unreadable_reasons"] else ""
-            print(f"{'ok  ' if k['ok'] else 'FAIL'} {k['kind']} [{k['source']}] readable {k['readable']}/{k['rows']}{why}"
-                  + ("" if args.no_text or k["text"] is None else f"\n       {k['text']}"))
-        failed = [k["kind"] for k in kinds if not k["ok"]]
-        print(f"\n{len(kinds)} kinds, {len(failed)} failed{': ' + ', '.join(failed) if failed else ''}")
-        result: dict[str, Any] = {"at": datetime.now(timezone.utc).isoformat(), "route": args.route, "kinds": kinds}
-        unanswered = False
+                replay(conn, turns, load_prime_state(args.bus_url), None if args.no_model else ask,
+                       lambda line: print(line, flush=True), runs)
+                if not args.no_model:
+                    seats = read_seats(conn, runs, args.seat_wait)
+    except BaseException as exc:
+        result["error"] = f"{type(exc).__name__}: {str(exc)[:300]}"
+        raise
+    finally:
         if args.turns:
-            turns = list(reversed(conn.execute(TURNS_SQL, {"n": args.turns}).fetchall()))
-            print(f"\nreplaying {len(turns)} turns on {args.route}" + (" (no model call)" if args.no_model else ""))
-
-            def ask(prompt: str, corr: str) -> dict[str, Any]:
-                return call_gateway(args.gateway, args.route, prompt, max_tokens=args.max_tokens, timeout=args.timeout,
-                                    queue_wait=args.queue_wait,
-                                    headers={"X-Orion-Caller": CALLER, "X-Orion-Correlation-Id": corr})
-
-            runs = replay(conn, turns, load_prime_state(args.bus_url), None if args.no_model else ask,
-                          lambda line: print(line, flush=True))
-            seats = {} if args.no_model else read_seats(conn, runs)
-            summary = summarize(runs, seats)
-            unanswered = not args.no_model and all(r.outcome == "model_error" for r in runs)
-            result.update(summary=summary, runs=[{**vars(r), "seat": seats.get(r.correlation_id)} for r in runs])
-            last = next((r for r in reversed(runs) if r.picture), None)
-            if last and not args.no_text:
-                print(f"\nthe last picture ({last.as_of[:16]}):")
-                for c in last.picture:
-                    print(f"- {c['claim_text']}  [{', '.join(x['source_kind'] for x in c['citations'])}]")
-            print("\n" + json.dumps(summary, indent=2))
-            print("Concerns are the ones the saved Prime state still knows; see the limits at the top of this script.")
+            result.update(summary=summarize(runs, seats), runs=[{**vars(r), "seat": seats.get(r.correlation_id)} for r in runs])
         if args.out:
             write_private(args.out, json.dumps(result, indent=2, default=str))
-    return 1 if failed or unanswered else 0
+    stopped = None
+    if args.turns:
+        last = next((r for r in reversed(runs) if r.picture), None)
+        if last and args.show_text:
+            print(f"\nthe last picture ({last.as_of[:16]}):")
+            for c in last.picture:
+                print(f"- {c['claim_text']}  [{', '.join(x['source_kind'] for x in c['citations'])}]")
+        print("\n" + json.dumps(result["summary"], indent=2))
+        print("Concerns are the ones the saved Prime state still knows; see the limits at the top of this script.")
+        stopped = None if args.no_model else unanswered(runs)
+        if stopped:
+            print(f"FAIL {stopped}")
+    return 1 if failed or stopped else 0
 
 
 if __name__ == "__main__":

@@ -1920,9 +1920,13 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         self._chore_lived_pending = kept
 
     async def _post_chore_lived(self, verb: str, issue: int, day: str) -> bool:
+        body: dict[str, Any] = {"verb": verb, "issue": int(issue), "day": day}
+        # Read when the row is sent, so a retried offer says what is true then.
+        placed = chore_turn.placed_concern(self.state, issue) if verb == "offered" else None
+        if placed is not None:
+            body["concern_id"], body["seated"] = placed
         data, err = await self._post(
-            f"{self.s.PRIME_HUB_URL.rstrip('/')}/api/chores/lived",
-            {"verb": verb, "issue": int(issue), "day": day})
+            f"{self.s.PRIME_HUB_URL.rstrip('/')}/api/chores/lived", body)
         if data is None or data.get("stored") is not True:
             logger.info("prime_chore_lived_unstored verb=%s issue=%s err=%s", verb, issue, err or data)
             return False

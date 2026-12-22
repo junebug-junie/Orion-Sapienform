@@ -63,17 +63,25 @@ The live offer crash `prime_chore_offer_failed` / `ModuleNotFoundError: No modul
 - `docs/superpowers/specs/2026-12-18-orion-chores-design.md`: Open drag acceptance check
 - `docs/superpowers/pr-reports/2026-12-20-chore-now-read-and-drag.md`: this report
 
-- `services/orion-mind/app/prime_loop.py`: the offer log line says `seated=`
+- `services/orion-mind/app/prime_loop.py`: the offer log line says `seated=`, and `_post_chore_lived` sends `concern_id` and `seated` on `offered`
+- `orion/chores/turn.py`: `placed_concern` looks up the chore's `(concern_id, seated)` in Prime's state
+- `orion/chores/experience.py`: `payload` stores optional `concern_id` and `seated` on `offered` rows
+- `services/orion-hub/scripts/chore_routes.py`: `LivedBody` accepts optional `concern_id` and `seated` and forwards them on `offered`
+- `services/orion-hub/scripts/chore_events.py`: passes `concern_id` and `seated` into the stored `temporal_self_event` payload
+- `orion/temporal_self/sources.py`: preserves `concern_id` and `seated` when reading `chore` events
+- `services/orion-hub/tests/test_chore_turn.py`: verifies `offered` rows carry `concern_id` + `seated` through `temporal_sources.chore` and `refused` rows omit them
 - `.github/workflows/orion-hub-full-suite.yml`: the job stops if node is missing
-- `orion/self_state/tests/test_self_state_reader_pg.py`: three missing columns in the test table, to clear a failure already on main
+- `orion/self_state/tests/test_self_state_reader_pg.py`: four missing `reaffirmed_*` columns in the test table and corrected DDL comment (writer model + migrations, not a snapshot of live)
+- `orion/self_state/tests/test_self_state_pg_ddl_matches_writer_model.py`: checks the test DDL against both the writer model and `services/orion-sql-db/manual_migration_*.sql`
+- `.github/workflows/self-state-reader-tests.yml`: runs on changes to `services/orion-sql-db/manual_migration_*.sql`
 
 ## Schema / bus / API changes
 
-- Added: none
+- Added: optional `concern_id` (str, max 64) and `seated` (bool) fields on `POST /api/chores/lived` (`LivedBody`), written into `temporal_self_event.payload_json` for `verdict='offered'` rows and preserved by `orion.temporal_self.sources.chore`.
 - Removed: none
 - Renamed: none
-- Behavior changed: default now-read HTTP client; Open-column reorder
-- Compatibility notes: injected `http=` clients still work. `GET /api/chores` and `PUT /api/chores/order` are unchanged.
+- Behavior changed: default now-read HTTP client; Open-column reorder; `offered` chore rows carry `concern_id` and `seated`.
+- Compatibility notes: injected `http=` clients still work. `GET /api/chores` and `PUT /api/chores/order` are unchanged. `LivedBody` uses `extra="forbid"`, so deploy/restart `orion-hub` before `orion-mind` (old Hub rejects the new optional fields with 422 until updated; Mind retries unstored posts).
 
 ## Env/config changes
 
@@ -101,6 +109,8 @@ python3 scripts/check_env_template_parity.py -> PASS
 Break-the-code checks from the earlier session: hiding the stdlib client restored `ModuleNotFoundError: import of requests halted`; removing `setData` failed the drag test with `assert '' == '4'`; leaving title links draggable failed with `assert True is False`.
 
 Round 2 (2026-12-21): `services/orion-mind/tests/test_prime_loop.py` 59 passed. `services/orion-hub/tests/test_chore_routes.py` with node on the path: 11 passed, 0 skipped. Without node and with `CI=true`: the 5 page tests fail, as intended.
+
+Round 3 (2026-12-22): with node on the path, `test_chore_now_read.py`, `test_chore_routes.py`, `test_chore_board.py`, `test_chore_turn.py`, `orion/prime/tests/test_chore_adapter.py`, `test_self_state_pg_ddl_matches_writer_model.py`, and `test_self_state_reader.py`: 79 passed, 0 skipped. `services/orion-mind/tests/test_prime_loop.py`: 59 passed. `orion/temporal_self/tests` + `orion/self_state/tests`: 538 passed, 2 skipped (throwaway Postgres tests run in CI). With `CI=true` and no node: 5 page tests failed as intended. `git diff --check`, `sync_local_env_from_example.py --check`, and `check_env_template_parity.py`: PASS. Live read-only check: `check_sql_migrations_applied.py --file manual_migration_evolving_self_reaffirm_v1.sql` exited 0 (`applied`), and `information_schema.columns` on `self_concept_history` showed all 15 columns including `reaffirmed_run_ids`.
 
 ## Evals run
 
@@ -142,21 +152,27 @@ Not run. No Dockerfile, dependency, compose, or boot-time config change. Live or
 - CI: `current-self reader` was already red on main. PR #5585 added three columns to `self_concept_history`, and the hand-copied test table from PR #5577 lacked them. Added them to `orion/self_state/tests/test_self_state_reader_pg.py` (test only).
 - Code review of commit 26d6d72813: no code finding. It corrected the "known limit" sentence above.
 
+- Finding (Should + Nits, round-3 read-only subagent code review): the PR report was stale after Round 3 and omitted the Hub-before-Mind deploy order (`LivedBody` forbids extra fields); `.github/workflows/self-state-reader-tests.yml` watched `manual_migration_*self*.sql` while the DDL guard globbed `manual_migration_*.sql`; `orion/chores/experience.py:payload()` did not gate `concern_id`/`seated` on `verdict == "offered"`; and `test_prime_loop.py` did not cover `placed_concern` returning `None` after a concern leaves state.
+  - Fix: updated this PR report (including Hub-before-Mind deploy order and direct Postgres join query), widened the workflow path filter to `manual_migration_*.sql`, gated `concern_id`/`seated` in `experience.payload()` on `verdict == "offered"`, and added the concern-absent retry assertion in `test_prime_loop.py`.
+  - Evidence: re-ran all affected test suites after the fixes.
+
+## Orion review round 3 fixes (2026-12-22)
+
+- Q1: Updated the `DDL` comment in `orion/self_state/tests/test_self_state_reader_pg.py` to state plainly that it mirrors the writer model plus migrations (not a snapshot of live), added `reaffirmed_run_ids text[]` to the test DDL, extended `orion/self_state/tests/test_self_state_pg_ddl_matches_writer_model.py` to check `services/orion-sql-db/manual_migration_*.sql` alongside the writer model, and added `services/orion-sql-db/manual_migration_*.sql` to `.github/workflows/self-state-reader-tests.yml`. Confirmed that `SelfConceptHistorySQL` intentionally omits `reaffirmed_run_ids` (sqlite write-path tests cannot use Postgres `ARRAY`), that `scripts/safe_docker_build.sh` runs `scripts/check_sql_migrations_applied.py --service` before `up` (and `rebuild_services_from_git_diff.sh` runs `apply_post_pull_migrations.py`), and that `manual_migration_evolving_self_reaffirm_v1.sql` is now applied on live `conjourney` (all 15 columns present).
+- Q2: Added optional `concern_id` and `seated` to `POST /api/chores/lived`, `orion/chores/experience.py`, `services/orion-hub/scripts/chore_events.py`, `orion/temporal_self/sources.py`, and `services/orion-mind/app/prime_loop.py` (via `placed_concern` in `orion/chores/turn.py`), so the `offered` row carries both fields and joins directly to `grammar_acts` (`object_ref = 'prime_concern:' || (payload_json->>'concern_id')`) from Postgres alone. A later contest seat still opens a `grammar_acts` row on that `concern_id` rather than rewriting `offered` or adding a new `seated` temporal verb (note: if the self-monitor gate refuses the bet on a later seat, Postgres alone still cannot distinguish that from still waiting; a dedicated `seated` temporal row can be filed separately if Orion wants it).
+
 ## Restart required
 
 ```text
-No restart in this pull request. After merge, Hub and orion-mind need the normal rebuild before the live offer and drag can be checked. That deploy waits on Juniper's yes.
+No restart in this pull request. After merge, rebuild orion-hub BEFORE orion-mind (LivedBody forbids extra fields, so an old Hub returns 422 to the new concern_id/seated fields until Hub is updated; Mind retries unstored posts). That deploy waits on Juniper's yes.
 ```
 
 Manual post-deploy live checks (all manual today; none automated):
 
 ```bash
 docker logs --since 30m orion-mind 2>&1 | grep -E "prime_chore_offer_failed|ModuleNotFoundError|chore_now_|prime_chore_offered|prime_concern_contest"
-# Offered is not held. Prime holds the chore when the offer line says seated=True, or a later
-# prime_concern_contest line names that concern id in seated=.
-# A seated concern also opens an act, unless the self-monitor gate refuses the bet:
-python3 scripts/orion_sql_read.py "select act_id, object_ref, opened_at, closed_at from grammar_acts where actor='prime' and verb='predict' and object_ref='prime_concern:<concern id from the log line>'"
-python3 scripts/orion_sql_read.py "select event_id, verdict, payload_json->>'act_id', occurred_at from orion_scope.temporal_self_event where source_kind='chore' order by occurred_at"
+# Offered rows carry concern_id and seated in payload_json and join directly to grammar_acts from Postgres alone:
+python3 scripts/orion_sql_read.py "select e.event_id, e.verdict, e.payload_json->>'concern_id' as concern_id, e.payload_json->>'seated' as seated, e.payload_json->>'act_id' as act_id, a.act_id as concern_act_id, a.opened_at, a.closed_at, e.occurred_at from orion_scope.temporal_self_event e left join grammar_acts a on a.actor='prime' and a.verb='predict' and a.object_ref = 'prime_concern:' || (e.payload_json->>'concern_id') where e.source_kind='chore' order by e.occurred_at"
 # After dragging an Open card on Hub's chores board:
 docker exec orion-athena-bus redis-cli GET orion:chores:board:juniper
 ```

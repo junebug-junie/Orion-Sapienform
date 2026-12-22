@@ -697,6 +697,7 @@ def test_chore_offer_still_seats_when_durable_runs_now_read_fails(monkeypatch, c
                for r in caplog.records)
     assert any(
         url == "http://hub:8080/api/chores/lived" and body.get("verb") == "offered" and body.get("issue") == 5539
+        and body.get("concern_id") == rt.state.concerns[-1].concern_id and body.get("seated") is True
         for url, body in posted
     )
 
@@ -723,6 +724,7 @@ def test_a_chore_offered_with_every_slot_full_waits_and_the_log_says_it_is_not_s
     offered = [r.getMessage() for r in caplog.records if "prime_chore_offered" in r.getMessage()]
     assert offered == [f"prime_chore_offered issue=5539 concern={rt.state.waiting[0].concern_id} seated=False"]
     assert [b["verb"] for b in posted] == ["offered"]
+    assert (posted[0]["concern_id"], posted[0]["seated"]) == (rt.state.waiting[0].concern_id, False)
     # A slot frees: the contest seats the same concern, and its log names it.
     rt.state = rt.state.model_copy(update={"concerns": held[1:]})
     with caplog.at_level("INFO"):
@@ -730,6 +732,19 @@ def test_a_chore_offered_with_every_slot_full_waits_and_the_log_says_it_is_not_s
     chore = next(c for c in rt.state.concerns if c.event_ref == "chore:5539")
     assert rep.seated == [chore.concern_id]
     assert any(f"prime_concern_contest seated={chore.concern_id}" in r.getMessage() for r in caplog.records)
+    # The seat opens an act on that id, so Postgres shows the later seat without the log.
+    asyncio.run(rt._flush_concern_acts())
+    opened = [a["object_ref"] for k, a in rt.bus.acts() if k == "act_opened" and a["verb"] == "predict"]
+    assert f"prime_concern:{posted[0]['concern_id']}" in opened
+    # An offer Hub did not store is sent again with what is true then. A refusal carries neither field.
+    asyncio.run(rt._post_chore_lived("offered", 5539, "2026-12-21"))
+    assert (posted[-1]["concern_id"], posted[-1]["seated"]) == (chore.concern_id, True)
+    # Once the concern has left state, placed_concern is None and a retried offer omits both fields.
+    rt.state = rt.state.model_copy(update={"concerns": held[1:], "waiting": []})
+    asyncio.run(rt._post_chore_lived("offered", 5539, "2026-12-21"))
+    assert set(posted[-1]) == {"verb", "issue", "day"}
+    asyncio.run(rt._post_chore_lived("refused", 5539, "2026-12-21"))
+    assert set(posted[-1]) == {"verb", "issue", "day"}
 
 
 # --- reliability (2026-11-03): seat wait, no-model tries, the starved route ----------------------

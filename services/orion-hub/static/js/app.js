@@ -88,13 +88,13 @@ let isPlayingAudio = false;
 // anywhere. Confirmed as the shape of a live report, 2026-09-02.
 let audioWatchdogId = null;
 let orionState = 'idle';
-// True from the moment a WS chat message is sent until the server's closing
-// {"state": "idle"} arrives for that turn. orionState alone isn't a reliable signal
-// here — the server only pushes "processing" for voice/STT, not typed WS turns.
-let turnInFlight = false;
-// Live correlation id for the in-flight unified turn (from turn_started /
-// first cockpit_hop / claude_step). Null when idle. Lets Cockpit open mid-turn.
-let liveTurnCorrelationId = null;
+// Her messages Orion is still working on (turn-tracker.js). There can be several: Hub
+// runs one turn per compute lane at once. A socket turn ends on the server's
+// {"kind": "turn_closed"} frame, never on {"state": "idle"}: an idle frame does not
+// say which turn it belongs to.
+const turnTracker = window.OrionTurnTracker.createTurnTracker();
+// Turns whose error line is already on the page, by correlation id.
+const turnErrorsShown = new Set();
 // Set from the WS "connection_ready" frame. Deliberately NOT orionSessionId: that's
 // persisted in localStorage and shared across every browser tab on the same origin,
 // so a stop request keyed on it could cancel a different tab's turn. connection_id
@@ -217,8 +217,6 @@ document.addEventListener("DOMContentLoaded", () => {
   const statusDiv = document.getElementById('status');
   const conversationDiv = document.getElementById('conversation');
   const chatInput = document.getElementById('chatInput');
-  // The turn clock chip is created per turn inside the user's message (see startTurnTimer).
-let chatTurnTimer = null;
   const operatorToolsOpenBtn = document.getElementById('operatorToolsOpenBtn');
   const operatorToolsModalRoot = document.getElementById('operatorToolsModalRoot');
   const operatorToolsModalBackdrop = document.getElementById('operatorToolsModalBackdrop');
@@ -3206,128 +3204,142 @@ let chatTurnTimer = null;
     }, 2000);
   }
 
-  // --- Turn elapsed timer ---------------------------------------------------
-  // Wall-clock for the turn Juniper is waiting on. Started when a turn is
-  // handed to a transport, stopped when the server reports idle (WS) or the
-  // fetch settles (HTTP), and left frozen on the final elapsed afterwards --
-  // the number is most useful once the turn is over.
-  let turnTimerStartedAt = 0;
-  let turnTimerHandle = null;
-  // Which transport started the clock. A lane may only stop the clock it
-  // started: a WebSocket reconnect landing mid-HTTP-turn must not freeze that
-  // turn's timer, and must not report the reconnect gap as its duration.
-  let turnTimerOwner = null;
+  // --- Running turns ----------------------------------------------------------
+  // Each running message carries its own clock, Stop and Cockpit in its header.
+  // The clock starts when the turn is handed to a transport and stays frozen on
+  // the final time afterwards: the number is most useful once the turn is over.
+  let turnClockHandle = null;
 
-  // The clock lives on the turn itself: a chip in the header of the user message
-  // that started the turn. It ticks while the turn runs and stays frozen at the
-  // final duration afterwards, so every turn keeps its own recorded time.
-  function attachTurnClock() {
-    if (chatTurnTimer && chatTurnTimer.isConnected) return chatTurnTimer;
-    if (!conversationDiv) return null;
-    const users = conversationDiv.querySelectorAll('[data-role="user"]');
-    const host = users.length ? users[users.length - 1] : null;
-    const headerEl = host && host.firstElementChild;
-    if (!headerEl) return null;
+  function attachTurnControls(turn) {
+    const headerEl = turn.node && turn.node.firstElementChild;
+    if (turn.controls || !headerEl) return;
+    const controls = document.createElement('span');
+    controls.className = 'om-turn-live';
     const chip = document.createElement('span');
     chip.className = 'om-turn-clock is-running';
     chip.dataset.turnClock = '1';
     chip.title = 'Elapsed processing time for this turn';
+    controls.appendChild(chip);
+    turn.chip = chip;
+    if (turn.owner === 'ws') {
+      turn.stopButton = document.createElement('button');
+      turn.stopButton.type = 'button';
+      turn.stopButton.className = 'om-turn-btn om-turn-btn--stop';
+      turn.stopButton.textContent = 'Stop';
+      turn.stopButton.title = 'Stop only this turn';
+      turn.stopButton.addEventListener('click', () => stopTurns(turn));
+      turn.cockpitButton = document.createElement('button');
+      turn.cockpitButton.type = 'button';
+      turn.cockpitButton.className = 'om-turn-btn hidden';
+      turn.cockpitButton.textContent = 'Cockpit';
+      turn.cockpitButton.title = 'Open Cockpit for this turn';
+      turn.cockpitButton.addEventListener('click', () => openCockpitForTurn(turn));
+      controls.appendChild(turn.stopButton);
+      controls.appendChild(turn.cockpitButton);
+    }
+    turn.controls = controls;
     // Right after the sender name, before the hover actions.
-    headerEl.insertBefore(chip, headerEl.children[1] || null);
-    chatTurnTimer = chip;
-    return chip;
+    headerEl.insertBefore(controls, headerEl.children[1] || null);
   }
 
-  function paintTurnTimer() {
+  function paintTurnClock(turn) {
     // Formatting lives in turn-timer.js so its minute-rollover edges are
-    // unit-testable without a DOM harness. Guarded like every other optional
-    // module in this file: a cosmetic chip must not be able to throw out of
-    // updateStatusBasedOnState() and abort WebSocket frame handling.
+    // unit-testable without a DOM harness. Guarded: a cosmetic chip must not be
+    // able to throw and abort WebSocket frame handling.
     const format = window.OrionTurnTimer && window.OrionTurnTimer.formatTurnElapsed;
-    if (typeof format !== 'function') return;
-    // Voice turns can start the clock before the transcript message exists;
-    // keep trying to attach until it does.
-    const chip = attachTurnClock();
-    if (!chip) return;
-    chip.textContent = format(Date.now() - turnTimerStartedAt);
+    if (typeof format !== 'function' || !turn.chip) return;
+    turn.chip.textContent = format(turnTracker.elapsedMs(turn));
   }
 
-  function startTurnTimer(owner) {
-    // Every start is a fresh turn hand-off, so the clock always restarts. The
-    // WS and HTTP lanes are the two branches of one if/else and can never both
-    // run for a single turn, so there is no "second lane joining" case to
-    // protect -- and keeping a previous turn's start time would report an
-    // elapsed time that never happened.
-    if (turnTimerHandle) window.clearInterval(turnTimerHandle);
-    chatTurnTimer = null;
-    turnTimerOwner = owner || null;
-    turnTimerStartedAt = Date.now();
-    paintTurnTimer();
-    turnTimerHandle = window.setInterval(paintTurnTimer, 100);
+  // The buttons above the message box act on the whole page: one running turn, as
+  // always; several, Stop ends all of them and Cockpit opens the newest.
+  function syncTurnControls() {
+    const running = turnTracker.running('ws');
+    running.forEach((turn) => {
+      if (turn.cockpitButton) turn.cockpitButton.classList.toggle('hidden', !turn.correlationId);
+    });
+    if (stopButton) {
+      stopButton.classList.toggle('hidden', running.length === 0);
+      stopButton.textContent = running.length > 1 ? 'Stop all' : 'Stop';
+      stopButton.title = running.length > 1 ? `Stop all ${running.length} running turns` : 'Stop the in-flight turn';
+      stopButton.setAttribute('aria-label', stopButton.title);
+    }
+    if (cockpitLiveButton) cockpitLiveButton.classList.toggle('hidden', !turnTracker.newestNamed());
   }
 
-  function stopTurnTimer(owner, opts = {}) {
-    if (!turnTimerHandle) return;
-    if (owner && turnTimerOwner && owner !== turnTimerOwner) return;
-    window.clearInterval(turnTimerHandle);
-    turnTimerHandle = null;
-    turnTimerOwner = null;
-    // repaint:false freezes the chip on its last painted value. Used when the
-    // socket dies mid-turn: the turn is over, and the time since is dead air,
-    // not thinking time.
-    if (opts.repaint !== false && chatTurnTimer) paintTurnTimer();
-    if (chatTurnTimer) chatTurnTimer.classList.remove('is-running');
-    // Detach: a later turn must never reuse (and overwrite) this recorded clock.
-    chatTurnTimer = null;
+  function startTurn(owner, node) {
+    const turn = turnTracker.start({ owner, node: node || null });
+    attachTurnControls(turn);
+    paintTurnClock(turn);
+    if (!turnClockHandle) {
+      turnClockHandle = window.setInterval(() => turnTracker.running().forEach(paintTurnClock), 100);
+    }
+    syncTurnControls();
+    return turn;
   }
 
-  function syncCockpitLiveButton() {
-    if (!cockpitLiveButton) return;
-    const show = turnInFlight && !!String(liveTurnCorrelationId || '').trim();
-    cockpitLiveButton.classList.toggle('hidden', !show);
+  // A voice message has no line on the page until its transcript arrives.
+  function attachTurnMessage(clientTurnId, node) {
+    const turn = turnTracker.find({ clientTurnId });
+    if (!turn || turn.node || !node) return;
+    turn.node = node;
+    attachTurnControls(turn);
+    paintTurnClock(turn);
+    syncTurnControls();
   }
 
-  function setLiveTurnCorrelationId(corrId) {
-    const corr = String(corrId || '').trim();
-    if (!corr) return;
-    liveTurnCorrelationId = corr;
-    syncCockpitLiveButton();
+  function nameTurn(frame) {
+    if (turnTracker.name({ clientTurnId: frame.client_turn_id, correlationId: frame.correlation_id })) syncTurnControls();
   }
 
-  function clearLiveTurnCorrelationId() {
-    liveTurnCorrelationId = null;
-    syncCockpitLiveButton();
+  // `note` says how a turn ended when it did not end with its reply.
+  // repaint:false leaves the clock on its last painted time: when the socket
+  // died, the time since then is dead air, not thinking time.
+  function finishTurn(turn, { note = '', title = '', repaint = true } = {}) {
+    if (!turnTracker.finish(turn)) return;
+    if (repaint) paintTurnClock(turn);
+    if (turn.chip) {
+      turn.chip.classList.remove('is-running');
+      if (note) turn.chip.textContent = `${turn.chip.textContent} · ${note}`;
+      if (title) turn.chip.title = title;
+    }
+    if (turn.stopButton) turn.stopButton.remove();
+    if (turn.cockpitButton) turn.cockpitButton.remove();
+    const left = turnTracker.running().length;
+    if (!left) {
+      window.clearInterval(turnClockHandle);
+      turnClockHandle = null;
+      if (orionState === 'processing') orionState = 'idle';
+    }
+    // Only replace a status line that was about running turns. An error or
+    // "Speaking..." that is showing stays.
+    if (statusDiv && /^(Sent|Processing|Stopping|Working on)/.test(statusDiv.textContent)) updateStatusBasedOnState();
+    syncTurnControls();
   }
 
-  function openLiveCockpit() {
-    const corr = String(liveTurnCorrelationId || '').trim();
+  // The socket is gone, so no frame about these turns can arrive any more.
+  function loseSocketTurns() {
+    turnTracker.running('ws').forEach((turn) => finishTurn(turn, {
+      note: 'connection lost',
+      title: 'The connection dropped, so the reply will not show up here. If Orion had already started, the turn finishes and is saved. If the message was still waiting for its lane, it was not answered: send it again.',
+      repaint: false,
+    }));
+  }
+
+  function openCockpitForTurn(turn) {
+    const corr = String((turn && turn.correlationId) || '').trim();
     const hud = window.OrionCockpitHud;
     if (!corr || !hud || typeof hud.open !== 'function') return;
     hud.open({ correlationId: corr, apiBaseUrl: API_BASE_URL });
     syncDebugModalScrollLock();
   }
 
-  function setTurnInFlight(next, owner = 'ws') {
-    turnInFlight = Boolean(next);
-    if (turnInFlight) {
-      startTurnTimer(owner);
-      // New turn: wait for turn_started (or first hop) before exposing Cockpit.
-      liveTurnCorrelationId = null;
-    } else {
-      stopTurnTimer(owner);
-      liveTurnCorrelationId = null;
-    }
-    if (stopButton) stopButton.classList.toggle('hidden', !turnInFlight);
-    syncCockpitLiveButton();
-  }
-
   function updateStatusBasedOnState() {
-    if (orionState === 'idle') updateStatus('Ready.');
-    else if (orionState === 'speaking') updateStatus('Speaking...');
-    else if (orionState === 'processing') updateStatus('Processing...');
-    if (orionState === 'idle') setTurnInFlight(false);
-    if (stopButton) stopButton.classList.toggle('hidden', !turnInFlight);
-    syncCockpitLiveButton();
+    const running = turnTracker.running().length;
+    if (orionState === 'speaking') updateStatus('Speaking...');
+    else if (running > 1) updateStatus(`Working on ${running} messages...`);
+    else if (running || orionState === 'processing') updateStatus('Processing...');
+    else updateStatus('Ready.');
   }
 
   function updateRoutingDebugPanel(data) {
@@ -10023,25 +10035,34 @@ let chatTurnTimer = null;
     recordButton.addEventListener('pointercancel', () => stopRecording());
   }
 
-  async function stopCurrentTurn() {
+  // One turn, or every turn on this page when none is given.
+  async function stopTurns(turn = null) {
     const connectionId = String(activeConnectionId || '').trim();
     if (!connectionId) {
       updateStatus('Nothing to stop.');
       return;
     }
-    if (stopButton) stopButton.disabled = true;
+    const button = turn ? turn.stopButton : stopButton;
+    const stillRunning = () => {
+      const running = turnTracker.running('ws');
+      return turn ? running.includes(turn) : running.length > 0;
+    };
+    if (button) button.disabled = true;
     try {
       const res = await fetch('/api/chat/turn/cancel', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ connection_id: connectionId }),
+        body: JSON.stringify({ connection_id: connectionId, ...(turn ? { client_turn_id: turn.id } : {}) }),
       });
       const data = await res.json().catch(() => ({}));
-      updateStatus(data && data.cancelled ? 'Stopping...' : 'Nothing to stop.');
+      // The turn's own closing frame can beat this answer. "Stopping..." would
+      // then stay on the status line with nothing left to clear it.
+      if (data && data.cancelled) updateStatus(stillRunning() ? 'Stopping...' : 'Stopped.');
+      else updateStatus(stillRunning() ? 'This turn cannot be stopped.' : 'Nothing to stop.');
     } catch (err) {
       updateStatus('Stop failed.');
     } finally {
-      if (stopButton) stopButton.disabled = false;
+      if (button) button.disabled = false;
     }
   }
 
@@ -10238,8 +10259,8 @@ let chatTurnTimer = null;
 
   if (askClaudeButton) askClaudeButton.addEventListener('click', () => askClaude());
   if (sendButton) sendButton.addEventListener('click', sendTextMessage);
-  if (stopButton) stopButton.addEventListener('click', stopCurrentTurn);
-  if (cockpitLiveButton) cockpitLiveButton.addEventListener('click', openLiveCockpit);
+  if (stopButton) stopButton.addEventListener('click', () => stopTurns());
+  if (cockpitLiveButton) cockpitLiveButton.addEventListener('click', () => openCockpitForTurn(turnTracker.newestNamed()));
   if (chatInput) {
     chatInput.addEventListener('input', () => {
       updateClaudeAddressCue();
@@ -10607,6 +10628,31 @@ let chatTurnTimer = null;
     }
   }
 
+  // One click between her two everyday pairs. They run on different lanes, so a
+  // chat turn and a deep one can run at the same time.
+  const hubPairButtons = Array.from(document.querySelectorAll('[data-hub-pair]'));
+
+  // Lit only when a send right now would really use that pair. Mode Orion runs on
+  // the chat lane whatever Compute says.
+  function syncHubPairButtons() {
+    const mode = String(hubModeSelect?.value || '').toLowerCase();
+    hubPairButtons.forEach((button) => {
+      const on = mode === button.dataset.mode && (mode === 'orion' || selectedLlmRoute === button.dataset.route);
+      button.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+  }
+
+  function applyHubPair(button) {
+    const { mode, route } = button.dataset;
+    applyHubModeSelection(mode, { silent: true });
+    syncComputeSelection(route);
+    if (mode !== 'orion' && selectedLlmRoute !== route) {
+      updateStatus(`${route} is not in the Compute list right now, so Compute is on ${selectedLlmRoute}.`);
+      return;
+    }
+    updateStatus(`Next message: ${button.textContent.trim()}`);
+  }
+
   function applyHubModeSelection(modeKey, { silent = false } = {}) {
     const key = String(modeKey || 'orion').trim().toLowerCase();
     const spec = HUB_MODE_SPECS[key] || HUB_MODE_SPECS.orion;
@@ -10622,6 +10668,7 @@ let chatTurnTimer = null;
     if (hubModeSelect && hubModeSelect.value !== key) {
       hubModeSelect.value = key;
     }
+    syncHubPairButtons();
     setRecallProfileAutoState(key === 'orion');
     const laneApi = (typeof globalThis !== 'undefined' ? globalThis : window).OrionHubGroundedSmallLane;
     if (laneApi && typeof laneApi.setLane === 'function' && spec.lane) {
@@ -10677,6 +10724,7 @@ let chatTurnTimer = null;
     if (selectedOpt) {
       selectedOpt.textContent = formatComputeRouteLabel(selectedEntry, { selected: true });
     }
+    syncHubPairButtons();
   }
 
   function syncComputeSelection(routeId) {
@@ -10748,6 +10796,7 @@ let chatTurnTimer = null;
       updateStatus(`Compute: ${routeId}`);
     });
   }
+  hubPairButtons.forEach((button) => button.addEventListener('click', () => applyHubPair(button)));
   loadLlmRouteCatalog();
   if (!llmRoutePollTimer) {
     llmRoutePollTimer = window.setInterval(() => {
@@ -11736,14 +11785,9 @@ let chatTurnTimer = null;
             console.warn('[WS] session_hello failed', err);
           }
         }
-        // A reconnect means any turn from the previous socket is unreachable now
-        // (its closing "state": "idle" frame, if any, will never arrive) — clear
-        // stale client-side turn-in-flight state rather than leave the Stop button
-        // stuck visible forever.
-        setTurnInFlight(false);
+        // A replaced socket had its onclose removed, so its turns are let go here too.
+        loseSocketTurns();
         activeConnectionId = null;
-        if (stopButton) stopButton.classList.add('hidden');
-        clearLiveTurnCorrelationId();
     };
 
     socket.onmessage = (e) => {
@@ -11896,6 +11940,9 @@ let chatTurnTimer = null;
             return;
           }
           if (d.type === 'turn_error') {
+            // A turn that crashed reports itself, and then Hub reports the crash.
+            if (d.phase === 'hub' && turnErrorsShown.has(d.correlation_id)) return;
+            if (d.correlation_id) turnErrorsShown.add(d.correlation_id);
             const phase = d.phase ? ` (${d.phase})` : '';
             const detail = d.error || d.grounding_status || 'turn failed';
             const partialDraft = typeof d.partial_draft === 'string' ? d.partial_draft.trim() : '';
@@ -11917,7 +11964,7 @@ let chatTurnTimer = null;
             return;
           }
           const displayText = resolveAssistantDisplayText(d);
-          if (d.transcript && !d.is_text_input) appendMessage('You', d.transcript);
+          if (d.transcript && !d.is_text_input) attachTurnMessage(d.client_turn_id, appendMessage('You', d.transcript));
           if (shouldAppendOrionWsPayload(d)) {
             const finalNode = appendMessage('Orion', displayText || '', 'text-white', {
               raw: d.raw,
@@ -11983,7 +12030,14 @@ let chatTurnTimer = null;
             }
           }
           if (d.kind === 'turn_started' && d.correlation_id) {
-            setLiveTurnCorrelationId(d.correlation_id);
+            nameTurn(d);
+            return;
+          }
+          if (d.kind === 'turn_closed') {
+            finishTurn(
+              turnTracker.find({ clientTurnId: d.client_turn_id, correlationId: d.correlation_id }),
+              d.stopped ? { note: 'stopped' } : {},
+            );
             return;
           }
           if (d.kind === 'notification' && d.notification) {
@@ -11991,13 +12045,13 @@ let chatTurnTimer = null;
           }
           if (d.kind === 'claude_step' && d.step) {
             // Belt-and-suspenders: if turn_started was missed, first claude_step
-            // still exposes the live correlation id for mid-turn Cockpit.
-            if (d.correlation_id) setLiveTurnCorrelationId(d.correlation_id);
+            // still names the turn for mid-turn Cockpit.
+            nameTurn(d);
             try { appendLiveClaudeStep(d.correlation_id, d.step); } catch (err) { console.warn('claude_step render failed', err); }
             return;
           }
           if (d.kind === 'cockpit_hop' && d.hop) {
-            if (d.correlation_id) setLiveTurnCorrelationId(d.correlation_id);
+            nameTurn(d);
             try {
               if (window.OrionCockpitHud && typeof window.OrionCockpitHud.ingestHop === 'function'
                   && cockpitHudOpenForCorrelation(d.correlation_id)) {
@@ -12025,11 +12079,10 @@ let chatTurnTimer = null;
 
     socket.onclose = (e) => {
         console.warn("[WS] Closed", e.code, e.reason);
-        // The turn on this socket is over the moment it closes. Freeze the
-        // clock here rather than letting the reconnect stop it later: the gap
-        // until reconnect is dead air, and painting it would report a turn that
-        // died at 3s as having taken the length of the whole outage.
-        stopTurnTimer('ws', { repaint: false });
+        // Freeze the clocks here rather than letting the reconnect stop them later:
+        // the gap until then is dead air, and painting it would report a turn that
+        // lost its socket at 3s as having taken the length of the whole outage.
+        loseSocketTurns();
         updateStatus('Disconnected. Reconnecting...');
         setTimeout(setupWebSocket, 2000);
     };
@@ -12234,7 +12287,7 @@ let chatTurnTimer = null;
       }
     }
 
-    appendMessage('You', value, 'text-white', { attachments: outboundAttachments });
+    const messageNode = appendMessage('You', value, 'text-white', { attachments: outboundAttachments });
     if (chatInput) chatInput.value = '';
     updateClaudeAddressCue();
 
@@ -12328,10 +12381,9 @@ let chatTurnTimer = null;
     }
 
     if (wsOpen && socket && socket.readyState === WebSocket.OPEN) {
-        socket.send(JSON.stringify(payload));
+        const turn = startTurn('ws', messageNode);
+        socket.send(JSON.stringify({ ...payload, client_turn_id: turn.id }));
         updateStatus('Sent...');
-        setTurnInFlight(true);
-        if (stopButton) stopButton.classList.remove('hidden');
     } else {
         if (!window.__orionWsFallbackWarned) {
           appendMessage(
@@ -12342,7 +12394,7 @@ let chatTurnTimer = null;
           window.__orionWsFallbackWarned = true;
         }
         updateStatus('Processing (HTTP)...');
-        startTurnTimer('http');
+        const httpTurn = startTurn('http', messageNode);
 
         if (!orionSessionId) await initSession();
         payload.session_id = orionSessionId;
@@ -12434,7 +12486,7 @@ let chatTurnTimer = null;
           appendMessage('System', `HTTP failed: ${e.message}`, 'text-red-400');
           updateStatus('HTTP error.');
         })
-        .finally(() => { stopTurnTimer('http'); });
+        .finally(() => { finishTurn(httpTurn); });
     }
   }
 
@@ -12448,7 +12500,7 @@ let chatTurnTimer = null;
   // Another panel sends Orion a message (rest-mode.js): the same send as the composer, always through unified chat.
   // historySource keeps words she did not type out of her own chat history (chat_history_log.source). Her half-typed draft and attachments stay in the composer.
   window.OrionHubChat = {
-    ready: () => !turnInFlight && Boolean(socket) && socket.readyState === WebSocket.OPEN,
+    ready: () => !turnTracker.running().length && Boolean(socket) && socket.readyState === WebSocket.OPEN,
     say: async (text, historySource, noteId) => {
       if (!window.OrionHubChat.ready()) throw new Error('chat_not_ready');
       const draft = chatInput ? chatInput.value : '';
@@ -12708,10 +12760,9 @@ let chatTurnTimer = null;
         ) {
           audioPayload.verbs = ['chat_kids_story'];
         }
-        socket.send(JSON.stringify(audioPayload));
+        const turn = startTurn('ws');
+        socket.send(JSON.stringify({ ...audioPayload, client_turn_id: turn.id }));
         console.info('[voice] sent audio payload bytes=%d', audioB64.length);
-        setTurnInFlight(true);
-        if (stopButton) stopButton.classList.remove('hidden');
         updateStatus(
           `Processing audio... peak=${audioMeta.peak.toFixed(5)} duration=${audioMeta.duration_sec.toFixed(2)}s`,
         );

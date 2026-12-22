@@ -150,60 +150,47 @@ def test_expand_modal_clones_and_refuses_to_open_on_nothing() -> None:
 # --- Elapsed turn timer ----------------------------------------------------
 
 
-def test_turn_timer_chip_exists_and_is_driven_by_turn_in_flight() -> None:
-    # The clock now lives on each turn (a chip in the user message header), not
-    # in the card header.
+def test_each_turn_carries_its_own_clock() -> None:
+    # On the turn itself (a chip in her message's header), not in the card header.
+    # What it shows while turns run and end is checked in evals/turn_lanes_browser.py.
     assert 'id="chatTurnTimer"' not in _html()
     js = _js()
     assert "chip.dataset.turnClock = '1'" in js
-    assert "insertBefore(chip" in js
-    assert "function setTurnInFlight(" in js
-    assert "startTurnTimer(owner)" in js
+    assert "headerEl.insertBefore(controls" in js
 
 
-def test_no_raw_turn_in_flight_assignment_bypasses_the_timer() -> None:
-    """Every transition must go through setTurnInFlight, or the timer and the
-    Stop button drift apart."""
+def test_a_turn_ends_on_its_own_closing_frame_not_on_an_idle_frame() -> None:
+    """{"state": "idle"} does not say which turn it belongs to. With a chat and a
+    deep turn running, ending on it would stop the clock of the one still working."""
     js = _js()
-    assert "turnInFlight = true;" not in js
-    # The declaration is the only bare write left; every later transition is a
-    # setTurnInFlight call. (The setter itself assigns Boolean(next).)
-    assert js.count("turnInFlight = false;") == 1
-    assert "let turnInFlight = false;" in js
-    assert "turnInFlight = Boolean(next);" in js
+    body = _slice(js, "function updateStatusBasedOnState(", "function updateRoutingDebugPanel(")
+    assert "finishTurn" not in body
+    closed = _slice(js, "d.kind === 'turn_closed'", "d.kind === 'notification'")
+    assert "clientTurnId: d.client_turn_id" in closed
 
 
 def test_each_transport_owns_the_clock_it_started() -> None:
     """A WebSocket reconnect landing mid-HTTP-turn must not stop that turn's
     timer, nor report the reconnect gap as the turn's duration."""
     js = _js()
-    assert "if (owner && turnTimerOwner && owner !== turnTimerOwner) return;" in js
-    assert "startTurnTimer('http')" in js
-    assert ".finally(() => { stopTurnTimer('http'); });" in js
+    assert "turnTracker.running('ws')" in _slice(js, "function loseSocketTurns(", "function openCockpitForTurn(")
+    assert "const httpTurn = startTurn('http', messageNode);" in js
+    assert ".finally(() => { finishTurn(httpTurn); });" in js
 
 
 def test_socket_close_freezes_the_clock_instead_of_reconnect_repainting_it() -> None:
     js = _js()
-    onclose = _slice(js, "socket.onclose = (e) => {", "socket.onerror")
-    assert "stopTurnTimer('ws', { repaint: false });" in onclose
-
-
-def test_a_new_turn_cannot_inherit_the_previous_turn_start_time() -> None:
-    js = _js()
-    body = _slice(js, "function startTurnTimer(", "function stopTurnTimer(")
-    # The old early-return guard would hand turn B turn A's accumulated elapsed.
-    assert "if (turnTimerHandle) return;" not in body
-    assert "if (turnTimerHandle) window.clearInterval(turnTimerHandle);" in body
+    assert "loseSocketTurns();" in _slice(js, "socket.onclose = (e) => {", "socket.onerror")
+    assert "repaint: false" in _slice(js, "function loseSocketTurns(", "function openCockpitForTurn(")
 
 
 def test_the_timer_chip_cannot_throw_out_of_the_websocket_frame_handler() -> None:
-    """paintTurnTimer is reached from updateStatusBasedOnState inside
-    socket.onmessage's try/catch -- an unguarded module call there would abandon
-    handleTtsFields and error rendering for the rest of the frame."""
+    """paintTurnClock is reached from socket.onmessage's try/catch -- an unguarded
+    module call there would abandon the rest of the frame."""
     js = _js()
-    body = _slice(js, "function paintTurnTimer(", "function startTurnTimer(")
+    body = _slice(js, "function paintTurnClock(", "function syncTurnControls(")
     assert "window.OrionTurnTimer && window.OrionTurnTimer.formatTurnElapsed" in body
-    assert "if (typeof format !== 'function') return;" in body
+    assert "typeof format !== 'function'" in body
 
 
 # --- Dismiss all -----------------------------------------------------------

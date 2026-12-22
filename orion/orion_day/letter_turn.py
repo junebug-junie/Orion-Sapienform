@@ -101,6 +101,8 @@ ARC_REMINDER = ('Reminder: when a sentence of your note states something from "M
 # Attention-win carries (docs/superpowers/specs/2026-12-20-carry-what-woke-me-design.md, decision D5).
 LETTER_INPUTS_HEADING = "## What I did about concerns I took on"
 LETTER_INPUT_CHARS = 4000
+# The most replies one letter is shown (the store's LIMIT). brief.py reserves context for this many.
+LETTER_INPUTS_MAX = 8
 CITE_LETTER_INPUTS = (
     f'- The section "{LETTER_INPUTS_HEADING.removeprefix("## ")}" holds your own replies from turns you chose to run. They '
     "are what you did and what you said you found then, not something that happened to you and not another source's word. "
@@ -197,5 +199,5 @@ def split_letter(text: str) -> LetterParts:
     return LetterParts(note, items, "\n".join(f"- {t}" for t in items))
 
 
-__all__ = ["CITE_LETTER_INPUTS", "CITE_ROUNDUP", "LETTER_INPUTS_HEADING", "LETTER_INPUT_CHARS", "ROUNDUP_MARK", "LetterParts", "MAX_THREADS", "NO_THREADS_MD", "THREADS_HEADING", "THREAD_CHARS", "WRITING_INSTRUCTIONS",
+__all__ = ["CITE_LETTER_INPUTS", "CITE_ROUNDUP", "LETTER_INPUTS_HEADING", "LETTER_INPUTS_MAX", "LETTER_INPUT_CHARS", "ROUNDUP_MARK", "LetterParts", "MAX_THREADS", "NO_THREADS_MD", "THREADS_HEADING", "THREAD_CHARS", "WRITING_INSTRUCTIONS",
            "build_letter_prompt", "letter_input_lines", "missed_lines", "split_letter"]

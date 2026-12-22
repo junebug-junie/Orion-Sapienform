@@ -66,9 +66,9 @@ orion-mind (Prime's loop), orion-hub (intention desk), orion-durable-runs (daily
 - Behavior changed: `POST /api/intention/deliver` accepts `next_letter` and answers `already_delivered`.
 - Compatibility notes: an older orion-mind cannot read an `attention_win` entry. See Risks.
 
-Two choices the design did not make:
+Two choices that are not in the design:
 
-- **The 24 h edge.** Prime counts 24 h from when the concern opened, Hub from the win. An offer lives 2 h, so Hub could refuse an order Prime had just allowed, and the concern's one run would be lost. In that gap only, Hub's deadline gets 2.5 h more.
+- **The run's deadline counts from the order, not from the win. This departs from the design's text** ("a day from `won_at`"). A concern can open long after its win: it waited for a slot, or Prime was off and its clocks stopped. Hub would then refuse an order Prime had just allowed, and the concern's one run would be lost. Project steps already count from the order. Orion can still hold the win for 24 h before taking it on. The cost: a stalled run holds the one-at-a-time place until 25 h after the take-on, which can be later than 25 h after the win.
 - **Which letter.** A reply belongs to the letter whose day it was stored in. The letter looks back 3 days at most, takes 8 at most, and shows 4,000 characters of each.
 
 ## Env/config changes
@@ -78,16 +78,16 @@ None. No key was added, removed or renamed.
 ## Tests run
 
 ```text
-orion/prime + orion/orion_day                      947 passed
+orion/prime + orion/orion_day                      946 passed
 orion/prime + orion/orion_day + orion/temporal_self 1455 passed (before the last wording change)
 services/orion-mind/tests                          664 passed
 services/orion-durable-runs/tests                  1526 passed, 285 skipped (no test database)
-  the letter graph and store files on Postgres 15   25 passed
-tests/test_attention_win_carry_grants_sql.py       3 passed on Postgres 15
-Hub test_intention_order + test_orion_day_order     76 passed
-services/orion-hub/tests (whole)                   6411 passed, 321 skipped, 1 failed: test_the_real_repo_is_clean needs the repo root as
+  the letter graph and store files on Postgres 15   25 passed (before the review fixes)
+tests/test_attention_win_carry_grants_sql.py       3 passed on Postgres 15 (before the review fixes)
+Hub test_intention_order + test_orion_day_order     79 passed
+services/orion-hub/tests (whole, before the review fixes) 6411 passed, 321 skipped, 1 failed: test_the_real_repo_is_clean needs the repo root as
                                                    its working directory; its gate script passes there
-static gates named in orion-static-gates.yml        32 of 32 passed
+static gates named in orion-static-gates.yml        32 of 32 passed (before the review fixes)
 ```
 
 ## Evals run
@@ -109,7 +109,22 @@ No image was built. The SQL ran on a throwaway Postgres 15, twice in a row to sh
 
 ## Review findings fixed
 
-REVIEW_RESULT
+Code review ran by hand in a subagent (the review skill was not available to it). It found no way for a held-back win to reach Orion. Four findings, all fixed:
+
+- Finding: an attention win could lose its one run to a Hub refusal, when a pause or a wait for a slot opened the concern late.
+  - Fix: the deadline counts from the order (`order_horizon` in `attention_win.py`). The 2.5 h patch for late orders is gone.
+  - Evidence: `test_hub_has_room_for_every_order_prime_would_still_allow`, through the real pause and seating code.
+- Finding: a re-sent order could move the deadline, and the act could end before its run.
+  - Fix: same change. A re-send keeps the first deadline.
+  - Evidence: `test_a_late_win_order_runs_and_a_resend_keeps_its_first_deadline`, 21, 23 and 40 h after the win.
+- Finding: the letter's context request did not count Orion's replies, so a long day could overflow the chat card.
+  - Fix: 10,000 tokens are always reserved (`LETTER_INPUTS_TOKENS`). A day whose record is between about 28,500 and 38,500 tokens can no longer use the chat card.
+  - Evidence: `test_the_context_asked_for_holds_a_full_section_of_orions_own_replies`.
+- Finding: a reply that is only a PASS would have been stored and graded 1.
+  - Fix: Hub answers `failed` and stores nothing. The chat route's second check, for naming an internal signal that is not active now, is left out on purpose: this reply is about a reading that won attention earlier, and that check would refuse honest replies.
+  - Evidence: the PASS case in `test_next_letter_stores_nothing_without_a_finished_reply`.
+
+Left as it is: if Hub is unreachable for more than an hour at take-on, the run's deadline can fall after the act's. Project steps have the same edge.
 
 ## Restart required
 

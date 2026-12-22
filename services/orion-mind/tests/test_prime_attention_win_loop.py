@@ -52,7 +52,7 @@ def rt_with(*concerns, run="running", refuse=None):
                 return {"concern_id": body["concern_id"], "status": "refused", "detail": refuse}
             return {"concern_id": body["concern_id"], "run_id": body["run_id"], "status": "submitted",
                     "source": "attention_win", "route": "next_letter",
-                    "horizon_at": (WON[body["concern_id"]] + 24 * HOUR).isoformat()}
+                    "horizon_at": (rt.clock_box["now"] + 24 * HOUR).isoformat()}
         if url.endswith("/api/intention/deliver"):
             rt.deliveries.append(body)
             return {"concern_id": body["concern_id"], "status": "already_delivered", "stored": True, "reply_chars": 9}

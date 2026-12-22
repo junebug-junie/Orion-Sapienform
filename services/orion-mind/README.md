@@ -628,7 +628,7 @@ found (`retry_cut_short`).
 
 **Something that won Orion's attention** (`attention_win:<win id>`, 2026-12-22; design
 `docs/superpowers/specs/2026-12-20-carry-what-woke-me-design.md`). Prime can take it on like a promise, with three
-differences. Its horizon is 24 h. The reply goes to the next daily letter, not to a chat (route `next_letter`). Only one is
+differences. Prime may hold it for 24 h, and its run has 24 h from the order. The reply goes to the next daily letter, not to a chat (route `next_letter`). Only one is
 open at a time, whatever its source: a second one stays held and unmarked until the first closes. The act closes 1 when
 Hub has stored the reply, before any letter uses it.
 

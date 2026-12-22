@@ -11,6 +11,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any, Sequence
 
+from orion.orion_day.letter_turn import LETTER_INPUTS_MAX
+
 INSERT_LETTER_SQL = """
 INSERT INTO orion_day_letter (
     letter_date, run_id, window_start, window_end, note_md, carry_forward_md,
@@ -23,7 +25,6 @@ SELECT_STORED_SQL = "SELECT run_id, note_md, created_at FROM orion_day_letter WH
 
 # An input no letter used in this long stays unused: ``used_by_letter_date`` NULL shows it.
 LETTER_INPUT_LOOKBACK = timedelta(days=3)
-LETTER_INPUTS_MAX = 8
 # The letter is about the closed day, so an input stored after that day's end belongs to the next letter.
 LETTER_INPUTS_SQL = """
 SELECT correlation_id, source, ref, reply_text, stored_at FROM orion_letter_input

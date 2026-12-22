@@ -8,9 +8,11 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from orion.attention.win_offers import OFFER_LIFE, offer_ref, win_id_for
+from orion.attention.win_offers import offer_ref, win_id_for
 from orion.prime import intention as it
 from orion.prime.intention_sources import attention_win as aw
+from orion.prime.presence import stop_clocks
+from orion.prime.slots import seat_or_wait
 from orion.prime.state import PrimeConcernV1, PrimeStateV1
 from orion.prime.thought import FrameInputs, build_frame, system_prompt
 from orion.schemas.intention import IntentionSourceV1
@@ -44,7 +46,7 @@ def test_the_adapter_hands_over_what_won_and_sends_the_reply_to_the_next_letter(
     src = aw.adapt(offer_ref(SAME_1), ROW, why="it woke me", now=T0 + H)
     assert isinstance(src, IntentionSourceV1)
     assert src.source == "attention_win" and src.route == "next_letter" and src.route_target is None
-    assert src.horizon_at == T0 + 24 * H and src.promised_at == T0 and src.quote_ref == offer_ref(SAME_1)
+    assert src.horizon_at == T0 + 25 * H and src.promised_at == T0 and src.quote_ref == offer_ref(SAME_1)
     for words in ("node:office_env", "humidity missed its forecast", "prediction_forecast:9", "it woke me"):
         assert words in src.prompt
 
@@ -79,21 +81,35 @@ def test_a_ref_that_names_no_win_is_refused_before_any_act_and_never_offered(tai
     assert "you can take this on" not in build_frame(state, FrameInputs(now=T0, take_on=True))
 
 
-@pytest.mark.parametrize("opened_after", [timedelta(0), H, OFFER_LIFE, OFFER_LIFE + timedelta(minutes=30)])
-def test_hub_has_room_for_every_order_prime_would_still_allow(opened_after):
-    """Prime counts from the concern's opening, Hub from the win. A gap would burn the concern's one run."""
-    assert aw.RUN_ROOM_SEC == it.MIN_RUN_ROOM_SEC
-    c = win("a", SAME_1, opened=T0 + opened_after)
+def opened_at_once():
+    return PrimeStateV1(concerns=[win("a", SAME_1)])
+
+
+def presence_was_off():
+    return stop_clocks(opened_at_once(), T0 + H, T0 + 11 * H)
+
+
+def waited_for_a_slot():
+    state, seated = seat_or_wait(PrimeStateV1(waiting=[]), win("a", SAME_1), T0 + 9 * H)
+    assert seated
+    return state
+
+
+@pytest.mark.parametrize("state,opened", [
+    (opened_at_once, T0), (presence_was_off, T0 + 10 * H), (waited_for_a_slot, T0 + 9 * H)])
+def test_hub_has_room_for_every_order_prime_would_still_allow(state, opened):
+    """Prime counts from the concern's opening, which a pause or a wait for a slot moves. Counted from the win, Hub refused
+    such an order and the concern's one run was lost."""
+    state = state()
+    [c] = state.concerns
+    assert c.opened_at == opened
     last = it.horizon_for(c) - timedelta(seconds=it.MIN_RUN_ROOM_SEC + 1)
-    assert it.take_on_refusal(c.concern_id, PrimeStateV1(concerns=[c]), it.PrimeIntentionsStateV1(), last,
-                              enabled=True) is None
+    assert it.take_on_refusal(c.concern_id, state, it.PrimeIntentionsStateV1(), last, enabled=True) is None
     src = aw.adapt(c.event_ref, ROW, why="w", now=last)
     assert last < src.horizon_at - timedelta(seconds=it.MIN_RUN_ROOM_SEC)
-
-
-def test_an_order_far_past_the_win_still_has_no_room():
-    src = aw.adapt(offer_ref(SAME_1), ROW, why="w", now=T0 + 25 * H)
-    assert T0 + 25 * H >= src.horizon_at - timedelta(seconds=it.MIN_RUN_ROOM_SEC)
+    # The act outlives the run it orders.
+    assert it.order_horizon_for(c, last) == src.horizon_at
+    assert last + timedelta(seconds=it.act_horizon_sec(src.horizon_at, last)) > src.horizon_at
 
 
 @pytest.mark.parametrize("second", [SAME_2, OTHER])   # not per source: Prime cannot see a win's source

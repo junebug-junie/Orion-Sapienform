@@ -733,7 +733,7 @@ Contract: `orion/schemas/orion_day.py`. Graph (`app/orion_day_graph.py`):
   "What I did about concerns I took on". With no rows the prompt is unchanged. A read that fails does not cost the day its
   letter: the rows wait for the next one, and `letter_inputs_unread` in the finish detail says so.
 - The hold asks for `requirements.minimum_context_tokens` = record + frame + harness prefix + the
-  letter's completion, so a heavy day is never placed on the 65,536-token chat card.
+  letter's completion + 10,000 for Orion's own replies, so a heavy day is never placed on the 65,536-token chat card.
 - The hold is released as soon as the letter is checkpointed.
 - `persist` (no GPU): `INSERT INTO orion_day_letter ... ON CONFLICT (letter_date) DO NOTHING`
   (`app/orion_day_store.py`), then publishes the STORED row's letter as `journal.entry.write`

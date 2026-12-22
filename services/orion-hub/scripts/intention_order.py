@@ -40,7 +40,8 @@ changed work but not the plan is marked, so the next prompt says the plan is beh
 its quote is in the project's why and its commits can be read; otherwise the row says why it was refused.
 ``next_letter`` (an attention win) stores the reply in ``orion_letter_input`` and answers ``already_delivered``. That row is
 the proof: the act does not wait for the letter. orion-durable-runs shows it to the next daily letter and marks which one
-used it. No chat ping. ``chore_pr`` reads the carry reply: a pull request URL moves the card to
+used it. No chat ping. A PASS reply is not stored: the
+answer is ``failed``. ``chore_pr`` reads the carry reply: a pull request URL moves the card to
 review, a ``BLOCKED:`` line sends one email and moves the card to blocked, and anything else leaves the card
 working. A chore order also writes Orion's rank (``record_orion_rank``). A failed rank write does not refuse
 the order.
@@ -116,6 +117,7 @@ from orion.schemas.intention import (
     IntentionSourceV1,
 )
 from scripts.chore_events import write_chore_event
+from scripts.endogenous_outreach import is_pass_response
 from scripts.orion_day_order import DurableUnavailable
 
 logger = logging.getLogger("orion-hub.intention_order")
@@ -844,6 +846,10 @@ class IntentionDesk:
         text = str(step.get("text") or "").replace("\x00", "").strip()
         if not text:
             return self._deliver_result(req, "failed", detail="the run completed with no reply text")
+        # The chat route's PASS check. Its other content check is not used here: it asks whether an internal signal Orion
+        # names is active right now, and this reply is about a reading that won their attention earlier.
+        if is_pass_response(text):
+            return self._deliver_result(req, "failed", detail="the reply was a PASS: nothing to put in the letter")
         source = str((run.get("carry") or {}).get("source") or "")
         if not source:
             return self._deliver_result(req, "unavailable", detail="the run does not say which source it carried")

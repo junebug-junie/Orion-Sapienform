@@ -5,10 +5,10 @@ Design: docs/superpowers/specs/2026-12-20-carry-what-woke-me-design.md. The repl
 
 * **fetch** (Hub's pool, role orion_hub) reads ``attention_win_offered``, a view that holds offered wins only. A held-back
   win has no row there, so a carry can never tell Orion which wins were hidden from the winner test.
-* **horizon**: the win's time + 24 h. Prime cannot see that time. It counts 24 h from when the concern opened, and an
-  offer lives 2 h, so a concern can open up to ``LATE_OPEN_SEC`` after the win. An order that Prime was still right to
-  send would then reach Hub with no room left, and the refusal would burn the concern's one run. So an order in that
-  gap gets ``LATE_OPEN_SEC`` more. Every earlier order keeps the plain 24 h.
+* **horizon**: 24 h from the ORDER (``order_horizon``), like a project step. The win's time cannot be the start: Prime cannot
+  see it, and a concern can open long after its win (it waited for a slot, or presence was off and the clocks stopped). Hub
+  would then refuse an order Prime had just allowed, and the refusal would burn the concern's one run. How long Orion may
+  hold the win before taking it on is Prime's own clock: 24 h from when the concern opened (``horizon_from``).
 * **take-on refusal**: a ref whose tail is not a win id. One carry at a time is orion/prime/intention.py's rule.
 """
 
@@ -18,7 +18,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional, Union
 
-from orion.attention.win_offers import OFFER_LIFE, REF_PREFIX
+from orion.attention.win_offers import REF_PREFIX
 from orion.prime.state import PrimeConcernV1
 from orion.schemas.intention import IntentionSourceV1, aware
 
@@ -26,10 +26,6 @@ PREFIX = REF_PREFIX
 SOURCE = "attention_win"
 ROUTE = "next_letter"
 HORIZON_SEC = 86400.0
-# The offer's 2 h, plus half an hour for a thought that began before the offer ended.
-LATE_OPEN_SEC = OFFER_LIFE.total_seconds() + 1800.0
-# Hub refuses an order this close to the horizon (orion/prime/intention.py MIN_RUN_ROOM_SEC; a test keeps them equal).
-RUN_ROOM_SEC = 7200.0
 WHAT_CAP = 3000
 _WIN_ID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
@@ -53,8 +49,13 @@ def take_on_refusal(concern: PrimeConcernV1) -> Optional[str]:
 
 
 def horizon_from(opened_at: datetime) -> datetime:
-    """Prime's estimate before Hub answers with the win's own time."""
+    """How long Prime may hold the concern without taking it on (from the concern's own opening)."""
     return opened_at + timedelta(seconds=HORIZON_SEC)
+
+
+def order_horizon(ordered_at: datetime) -> datetime:
+    """The carry run's deadline, from the moment it is ordered."""
+    return aware(ordered_at) + timedelta(seconds=HORIZON_SEC)
 
 
 async def fetch(conn: Any, event_ref: str) -> Optional[dict[str, Any]]:
@@ -72,6 +73,7 @@ def _cut(text: Any, cap: int) -> str:
 
 def adapt(event_ref: str, row: Optional[dict[str, Any]], *, why: str,
           now: Optional[datetime] = None) -> Union[IntentionSourceV1, str]:
+    """The carry turn's source, or a plain sentence Prime is shown. ``now``: when the run is ordered."""
     wid = win_id(event_ref)
     if wid is None:
         return f"not an attention win: {event_ref[:80]!r}"
@@ -83,9 +85,6 @@ def adapt(event_ref: str, row: Optional[dict[str, Any]], *, why: str,
     what = _cut(row.get("what_happened"), WHAT_CAP)
     if not what:
         return f"the win {wid} does not say what happened"
-    horizon = won_at + timedelta(seconds=HORIZON_SEC)
-    if (now or datetime.now(timezone.utc)) >= horizon - timedelta(seconds=RUN_ROOM_SEC):
-        horizon += timedelta(seconds=LATE_OPEN_SEC)
     salience = row.get("salience")
     facts = [f"What won: {_cut(row.get('source'), 200) or '(source not recorded)'}",
              f"When: {won_at.strftime('%Y-%m-%d %H:%M UTC')}"]
@@ -104,9 +103,9 @@ def adapt(event_ref: str, row: Optional[dict[str, Any]], *, why: str,
         "nothing or could not do it, I say so and why. I make no new promise in this reply."
     )
     return IntentionSourceV1(
-        source=SOURCE, horizon_at=horizon, prompt=prompt, route=ROUTE, quote_ref=f"{PREFIX}{wid}",
+        source=SOURCE, horizon_at=order_horizon(now or datetime.now(timezone.utc)), prompt=prompt, route=ROUTE, quote_ref=f"{PREFIX}{wid}",
         retrieval_query=_cut(what, 1000), promised_at=won_at)
 
 
-__all__ = ["FETCH_SQL", "HORIZON_SEC", "LATE_OPEN_SEC", "PREFIX", "ROUTE", "RUN_ROOM_SEC", "SOURCE", "adapt", "fetch",
-           "horizon_from", "take_on_refusal", "win_id"]
+__all__ = ["FETCH_SQL", "HORIZON_SEC", "PREFIX", "ROUTE", "SOURCE", "adapt", "fetch",
+           "horizon_from", "order_horizon", "take_on_refusal", "win_id"]

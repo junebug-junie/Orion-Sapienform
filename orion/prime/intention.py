@@ -81,7 +81,7 @@ MAKE_BASIS = (
     "its reply on the source's route (chat_thread: a chat_history_log row in the originating session; read from "
     "Hub POST /api/intention/deliver; next_letter: an orion_letter_input row, whether or not a letter used it yet). 0 when the run failed or was cancelled, Hub refused the order, the reply "
     "could not be stored, Prime let the concern go, or the concern's horizon passed (turn promises: promise time + "
-    "72 h; project steps: 7 days after the order; a chore: 24 h from the offer; an attention win: 24 h from the win). A project step is 1 only when its "
+    "72 h; project steps: 7 days after the order; a chore: 24 h from the offer; an attention win: 24 h after the order). A project step is 1 only when its "
     "step row closed produced 1. A chore is 1 only when the reply names a pull request; a blocked email is 0. "
     "horizon = that deadline + 3600 s"
 )
@@ -193,7 +193,7 @@ CARRY_SUBAGENT_HINT = (
 
 def order_horizon_for(concern: PrimeConcernV1, ordered_at: datetime) -> Optional[datetime]:
     """The deadline of a run ordered at ``ordered_at``. A source with ``order_horizon`` counts from the order
-    (project_step, issue #5258); every other source keeps the concern's own deadline. A chore has no
+    (project_step, issue #5258; attention_win); every other source keeps the concern's own deadline. A chore has no
     ``order_horizon``: its two hours are the order's timeout, and this deadline stays the concern's 24 h."""
     from_order = getattr(adapter_for(concern.event_ref), "order_horizon", None)
     return from_order(ordered_at) if from_order is not None else horizon_for(concern)

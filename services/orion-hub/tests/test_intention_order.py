@@ -12,6 +12,8 @@ import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
+
 from scripts.intention_order import (
     DELIVERED_SQL, LETTER_INPUT_INSERT_SQL, LETTER_INPUT_STORED_SQL, IntentionDesk, build_carry_request,
 )
@@ -451,9 +453,21 @@ def test_an_attention_win_order_submits_one_run_for_the_next_letter():
     d, _ = _letter_desk(None, row=WIN_ROW)
     res = asyncio.run(d.order(order(event_ref=f"attention_win:{WIN}")))
     assert res.status == "submitted" and res.source == "attention_win" and res.route == "next_letter"
-    assert res.route_target is None and res.horizon_at == WIN_ROW["won_at"] + timedelta(hours=24)
+    assert res.route_target is None and res.horizon_at == NOW + timedelta(hours=24)
     req = DurableRunRequestV1.model_validate(d.durable.submitted[0])
     assert req.brief.source == "attention_win" and "humidity missed its forecast" in req.brief.prompt
+
+
+@pytest.mark.parametrize("won_ago", [21, 23, 40])   # both sides of win + 22 h, and long after the win
+def test_a_late_win_order_runs_and_a_resend_keeps_its_first_deadline(won_ago):
+    row = {**WIN_ROW, "won_at": NOW - timedelta(hours=won_ago)}
+    d, _ = _letter_desk(None, row=row)
+    first = asyncio.run(d.order(order(event_ref=f"attention_win:{WIN}")))
+    assert first.status == "submitted" and first.horizon_at == NOW + timedelta(hours=24)
+    again, _ = _letter_desk({"status": "running", "created_at": NOW.isoformat()}, row=row)
+    again._clock = lambda: NOW + timedelta(hours=3)
+    res = asyncio.run(again.order(order(event_ref=f"attention_win:{WIN}")))
+    assert res.status == "exists" and res.horizon_at == first.horizon_at and again.durable.submitted == []
 
 
 def test_a_win_with_no_offered_row_is_refused_and_nothing_runs():
@@ -475,6 +489,7 @@ def test_next_letter_stores_the_reply_once_and_answers_with_the_row_as_proof():
 def test_next_letter_stores_nothing_without_a_finished_reply():
     for run, status in (({"status": "running"}, "not_ready"), ({"status": "failed", "error": "x"}, "failed"), (None, "failed"),
                         ({**CARRIED_WIN, "harness_steps": {"carry": {"text": " "}}}, "failed"),
+                        ({**CARRIED_WIN, "harness_steps": {"carry": {"text": "Nothing to say about it.\n\nPASS"}}}, "failed"),
                         ({**CARRIED_WIN, "carry": {}}, "unavailable")):
         d, _ = _letter_desk(run)
         assert asyncio.run(d.deliver(_letter_req())).status == status

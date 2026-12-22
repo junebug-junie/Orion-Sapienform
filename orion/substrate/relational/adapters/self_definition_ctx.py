@@ -283,6 +283,19 @@ def definition_stamp_from_capsule(capsule: Any) -> tuple[str | None, int | None]
         return entry_id, None
 
 
+def definition_read_status_from_capsule(capsule: Any) -> tuple[str | None, str | None]:
+    """(status, read_error) of this turn's self:definition read, from capsule provenance.
+
+    cortex-exec writes the status only on a degraded read (old | cached_after_read_failure |
+    read_failed), so (None, None) means the read was healthy, or the capsule predates it."""
+    prov = getattr(capsule, "provenance", None)
+    if not isinstance(prov, dict):
+        return None, None
+    status = str(prov.get("self_definition_status") or "").strip() or None
+    error = str(prov.get("self_definition_read_error") or "").strip() or None
+    return status, (error if status else None)
+
+
 def map_self_definition_ctx_to_substrate(ctx: dict[str, Any]) -> SubstrateGraphRecordV1 | None:
     """``ctx["orion_self_definition"]`` -> one snapshot node, or None.
 

@@ -107,7 +107,7 @@ READINGS_SQL = (
 )
 _SELF_SENSE_COLS = (
     "run_id, created_at, question_key, question, answer_text, answer_source, "
-    "correlation_id, self_label_score, grounded_record_score, self_definition_version"
+    "correlation_id, self_label_score, grounded_record_score, self_definition_version, notes"
 )
 SELF_SENSE_WINDOW_SQL = (
     f"SELECT {_SELF_SENSE_COLS} FROM self_sense_eval_log "

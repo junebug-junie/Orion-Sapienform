@@ -166,7 +166,7 @@ DurableRunStatusV1 = Literal[
 
 # Additive optional keys an older `forbid` reader would reject even as null.
 _OPTIONAL_ADDITIVE_KEYS = (
-    "retrieval_query", "focus", "require_lookup", "workdir", "rendered_prior_run_id",
+    "retrieval_query", "focus", "parent_act_id", "require_lookup", "workdir", "rendered_prior_run_id",
     "self_question_id", "shown_day_correction_ids",
     "persist_as", "chat_correlation_id", "chat_mode", "chat_client_meta", "chat_attachments",
     "chat_user_id", "chat_surface_context", "chat_utterance_origin", "chat_turn_origin",
@@ -274,6 +274,11 @@ class CuriosityRunBriefV1(BaseModel):
     # forwarded on CuriosityTurnRequestV1 so the governor anchors it through compaction. ADDITIVE ON
     # A `forbid` MODEL: deploy orion-cortex-orch and orion-durable-runs before orion-hub.
     focus: CuriosityFocusAnchorV1 | None = None
+    # Additive, investigate only (issue #5590): the act that asked for this run, when the focus it took was
+    # Prime's question (orion/curiosity/replica/answers.py question_act_id). The run's own act names it as
+    # parent. Omitted when None. ADDITIVE ON A `forbid` MODEL: deploy orion-cortex-orch and
+    # orion-durable-runs before orion-hub.
+    parent_act_id: str | None = Field(default=None, pattern=r"^act_[0-9a-f]{8,64}$")
 
     @model_serializer(mode="wrap")
     def _omit_unset_retrieval_query(self, handler):

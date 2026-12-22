@@ -115,3 +115,13 @@ def test_unreadable_sources_are_named_in_the_view():
 def test_water_fill_cap_is_the_largest_that_fits():
     assert budget._water_fill_cap([100, 5000, 5000], 3100) == max(1500, budget.MIN_CLIP_CHARS)
     assert budget._water_fill_cap([10, 10], 1000) == budget.MIN_CLIP_CHARS  # floor; nothing that short is clipped
+
+
+def test_an_unmeasured_self_sense_answer_says_not_scored():
+    """Issue #5600."""
+    material = _material()
+    assert "Scores: self-label" in str(budget._full_text_blocks(material))
+    for a in material.self_sense:
+        a.self_label_score = a.grounded_record_score = None
+    blocks = str(budget._full_text_blocks(material))
+    assert "Not scored." in blocks and "Scores: self-label" not in blocks

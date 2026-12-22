@@ -513,7 +513,8 @@ def render_text(letter: OrionDayLetterV1, images: list[InlineImage]) -> str:
     if m.self_sense:
         out += ["", "## Self-sense answers"]
         for a in m.self_sense:
-            out += ["", f"### {a.question}", f"(self-label {a.self_label_score}, grounded-record {a.grounded_record_score})",
+            out += ["", f"### {a.question}", "(not scored)" if a.self_label_score is None and a.grounded_record_score is None
+                    else f"(self-label {a.self_label_score}, grounded-record {a.grounded_record_score})",
                     "", a.answer_text]
     if m.readings or m.reading_journals:
         out += ["", f"## Readings ({len(m.readings)} readings, {len(m.reading_journals)} reading journals)"]

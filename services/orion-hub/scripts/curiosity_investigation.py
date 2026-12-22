@@ -161,12 +161,14 @@ from orion.curiosity.kickoff_prompt import (
 from orion.curiosity.focus import (
     TAKEN as FOCUS_TAKEN,
     fail_focus,
+    is_prime_focus,
     read_disposition,
     read_for_runs as read_focus_for_runs,
     release_focus,
     stamp_focus_outcome,
     take_focus,
 )
+from orion.curiosity.replica.answers import question_act_id
 from orion.consult.beliefs import (
     PRIOR_RUNS_CYPHER,
     consult_evidence_cypher,
@@ -370,6 +372,7 @@ from orion.curiosity.journal import (  # moved 2026-09-06; names unchanged for c
     format_evidence,
     format_footprint,
 )
+from orion.hub.chat_turn_path import CHAT_PATH_UNREADABLE, begin_durable_turn
 from orion.hub.runtime_activity import get_runtime_activity
 from orion.rest_mode.state import LLM_HOST
 from orion.rest_mode.store import RestReader
@@ -1843,7 +1846,10 @@ class CuriosityInvestigation:
         reader = self._now_reader
         if reader is None or not reader.enabled or not text or source_tag not in (SELF_INQUIRY_TAG, INVESTIGATION_TAG):
             return
-        task = asyncio.create_task(reader.record_turn_cites(run_id, text))
+        from orion.grammar.durable_run_acts import durable_run_act_id
+
+        family = "self_inquiry" if source_tag == SELF_INQUIRY_TAG else "curiosity_investigate"
+        task = asyncio.create_task(reader.record_turn_cites(run_id, text, act_id=durable_run_act_id(family, run_id)))
         tasks = self.__dict__.setdefault("_now_tasks", set())
         tasks.add(task)
         task.add_done_callback(tasks.discard)
@@ -2217,6 +2223,12 @@ class CuriosityInvestigation:
         except Exception as exc:  # noqa: BLE001 -- the anchor is a safety net, never a gate
             logger.warning("curiosity_focus_anchor_invalid run=%s focus_id=%s err=%s", run_id, focus.focus_id, exc)
             return None
+
+    @staticmethod
+    def _focus_parent_act_id(focus) -> Optional[str]:
+        """Prime's question act when this run took Prime's question (issue #5590), else None: a focus from a chat,
+        from Juniper or from the self-question door has no question act."""
+        return question_act_id(str(focus.focus_id)) if focus is not None and is_prime_focus(focus) else None
 
     async def _stamp_focus(self, run_id: str, *, turn_ok: bool) -> None:
         """Turn end: the focus this run took becomes `ran` (with the disposition the run wrote on
@@ -3112,6 +3124,7 @@ class CuriosityInvestigation:
         focus = await self._take_focus(view, run_id)
         # Typed copy for the governor's task anchor (survives CLI compaction).
         focus_anchor = self._focus_anchor(focus, run_id)
+        parent_act_id = self._focus_parent_act_id(focus)
         open_lived_questions = await self._read_open_lived_questions(run_id)
         # Both durable-runs reads at once: each is bounded by TEMPORAL_SELF_FACT_TIMEOUT_SEC
         # and neither ever raises, so the kickoff waits for the slower one only.
@@ -3196,6 +3209,7 @@ class CuriosityInvestigation:
                     material=material,
                     retrieval_query=retrieval_query,
                     **({"focus": focus_anchor} if focus_anchor is not None else {}),
+                    **({"parent_act_id": parent_act_id} if parent_act_id else {}),
                     **({"operator_forced": True} if operator_forced else {}),
                 )
             except asyncio.CancelledError:
@@ -6907,6 +6921,8 @@ class CuriosityInvestigation:
                 motor_steps=(debug or {}).get("harness_step_count"),
                 self_definition_entry_id=(debug or {}).get("self_definition_entry_id"),
                 hydrated_definition_version=(debug or {}).get("self_definition_hydrated_version"),
+                self_definition_status=(debug or {}).get("self_definition_status"),
+                self_definition_read_error=(debug or {}).get("self_definition_read_error"),
             )
             if self._bus is None:
                 failed += 1
@@ -7066,6 +7082,7 @@ class CuriosityInvestigation:
         chat_caller_outside_docker: bool | None = None,
         chat_user_message: str | None = None,
         chat_retry_remains: bool | None = None,
+        chat_attempt: int | None = None,
         continuity_messages: list[dict[str, Any]] | None = None,
     ) -> Tuple[str, dict]:
         """Real unified-turn generation. Returns ("", debug) on any failure,
@@ -7233,6 +7250,7 @@ class CuriosityInvestigation:
             turn_kwargs["caller_outside_docker"] = bool(chat_caller_outside_docker)
             turn_kwargs["persist_correlation_id"] = chat_correlation_id
             turn_kwargs["chat_retry_remains"] = bool(chat_retry_remains)
+            turn_kwargs["persist_attempt"] = chat_attempt
             if chat_user_message is not None:
                 turn_kwargs["stored_user_message"] = chat_user_message
         try:
@@ -7339,6 +7357,10 @@ class CuriosityInvestigation:
             debug["self_definition_entry_id"] = final.get("self_definition_entry_id")
         if final.get("self_definition_hydrated_version") is not None:
             debug["self_definition_hydrated_version"] = final.get("self_definition_hydrated_version")
+        # Present only when the read of it was degraded, so a grader can leave the turn out (issue #5600).
+        for key in ("self_definition_status", "self_definition_read_error"):
+            if final.get(key):
+                debug[key] = final.get(key)
         return text, debug
 
     # --- the second turn ---------------------------------------------------
@@ -7670,6 +7692,7 @@ class CuriosityInvestigation:
         timeout_sec: Optional[float] = None,
         retrieval_query: Optional[str] = None,
         focus: Optional[CuriosityFocusAnchorV1] = None,
+        parent_act_id: Optional[str] = None,
         operator_forced: bool = False,
         rendered_prior_run_id: Optional[str] = None,
         self_question_id: Optional[str] = None,
@@ -7704,6 +7727,7 @@ class CuriosityInvestigation:
             urgent=urgent,
             retrieval_query=cap_retrieval_query(retrieval_query),
             focus=focus,
+            parent_act_id=parent_act_id,
             operator_forced=True if operator_forced else None,
             rendered_prior_run_id=(str(rendered_prior_run_id).strip() or None) if rendered_prior_run_id else None,
             self_question_id=(str(self_question_id).strip() or None) if self_question_id else None,
@@ -7790,6 +7814,7 @@ class CuriosityInvestigation:
         timeout_sec: Optional[float] = None,
         retrieval_query: Optional[str] = None,
         focus: Optional[CuriosityFocusAnchorV1] = None,
+        parent_act_id: Optional[str] = None,
         operator_forced: bool = False,
         rendered_prior_run_id: Optional[str] = None,
         self_question_id: Optional[str] = None,
@@ -7804,7 +7829,8 @@ class CuriosityInvestigation:
             correlation_id=correlation_id,
             brief=self._run_brief(
                 prompt=prompt, material=material, line=line, urgent=urgent, timeout_sec=timeout_sec,
-                retrieval_query=retrieval_query, focus=focus, operator_forced=operator_forced,
+                retrieval_query=retrieval_query, focus=focus, parent_act_id=parent_act_id,
+                operator_forced=operator_forced,
                 rendered_prior_run_id=rendered_prior_run_id,
                 self_question_id=self_question_id,
                 shown_day_correction_ids=shown_day_correction_ids,
@@ -7981,6 +8007,20 @@ class CuriosityInvestigation:
         )
         return _with_header_first(drift + preamble, request.prompt)
 
+    async def _begin_durable_chat(self, request: CuriosityTurnRequestV1) -> str | None:
+        """None when this durable run may answer its message, else the refusal code (issue #5683).
+
+        No database means no answer: running anyway could put a second reply next to a live one."""
+        pool = self._pool_provider()
+        if pool is None:
+            return CHAT_PATH_UNREADABLE
+        try:
+            return await begin_durable_turn(
+                pool, chat_correlation_id=str(request.chat_correlation_id), session_id=str(request.session_id or ""))
+        except Exception:  # noqa: BLE001 -- the run retries; nothing was said
+            logger.warning("durable_chat_path_check_failed run=%s", request.run_id, exc_info=True)
+            return CHAT_PATH_UNREADABLE
+
     async def _turn_result_for(
         self, request: CuriosityTurnRequestV1, *, hold_lock: bool
     ) -> CuriosityTurnResultV1:
@@ -8044,6 +8084,14 @@ class CuriosityInvestigation:
             except LeaseUnavailable as exc:
                 raise ValueError(f"curiosity gpu lease rejected: {exc.reason}") from exc
             key = f"{key}:hold:{ref.lease_id}:{ref.generation}"
+        if chat_persist:
+            # After the hold, so a forged request can not mark a message as begun and block its live fallback.
+            refused = await self._begin_durable_chat(request)
+            if refused is not None:
+                logger.warning("durable_chat_turn_refused run=%s corr=%s chat_corr=%s reason=%s",
+                               request.run_id, request.correlation_id, request.chat_correlation_id, refused)
+                return CuriosityTurnResultV1(
+                    run_id=request.run_id, correlation_id=request.correlation_id, ok=False, error=refused)
         cached = self._turn_results.get(key)
         if cached is not None and now - cached[1] <= TURN_RESULT_CACHE_SEC and cached[0].ok:
             logger.info("curiosity_turn_request_served_from_cache run=%s attempt=%s", request.run_id, request.attempt)
@@ -8118,6 +8166,7 @@ class CuriosityInvestigation:
                         chat_caller_outside_docker=request.chat_caller_outside_docker,
                         chat_user_message=request.chat_user_message,
                         chat_retry_remains=request.chat_retry_remains,
+                        chat_attempt=request.attempt,
                         continuity_messages=continuity_messages,
                     )
                 text, debug = await self._generate(

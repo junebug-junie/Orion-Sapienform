@@ -27,7 +27,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
-from typing import Any, Iterable, Literal, Mapping, Optional, Sequence
+from typing import Any, Container, Iterable, Literal, Mapping, Optional, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -594,6 +594,7 @@ def derive_cites_links(
     event_to_act_id: Optional[Mapping[str, str]] = None,
     written_by: str = "act_links.experience_use",
     exclude_code_cited_organs: bool = True,
+    known_act_ids: Optional[Container[str]] = None,
 ) -> list[ActLinkV1]:
     """Derive ``cites`` links from ``experience_use`` rows whose endpoints resolve to valid act ids.
 
@@ -601,7 +602,8 @@ def derive_cites_links(
     and any endpoint that does not validate as a real ``grammar_acts.act_id`` (``^act_[0-9a-f]{8,}$``).
     Accepts an optional ``citing_act_id`` field on a row (ignored if ``citing_ref`` carries a pipe
     code-cite mark), falling back to resolving ``citing_ref`` through ``event_to_act_id`` and
-    act-id prefixes.
+    act-id prefixes. With ``known_act_ids`` (the acts in the ledger), an explicit ``citing_act_id`` that is not
+    one of them is ignored: a caller computes the id, and its run may have opened no act (issue #5591).
     """
     out: list[ActLinkV1] = []
     seen: set[tuple[str, str, str]] = set()
@@ -618,6 +620,8 @@ def derive_cites_links(
         if not use_id or cited_at is None:
             continue
         explicit_citing_act = row.get("citing_act_id")
+        if explicit_citing_act and known_act_ids is not None and explicit_citing_act not in known_act_ids:
+            explicit_citing_act = None
         from_act = (
             _extract_act_id(explicit_citing_act, event_to_act_id)
             if explicit_citing_act

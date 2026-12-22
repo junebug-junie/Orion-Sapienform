@@ -30,6 +30,7 @@ from typing import Any, Callable, Optional
 
 import httpx
 
+from orion.grammar.durable_run_acts import durable_run_act_id
 from orion.curiosity.now_section import extract_cites, parse_now
 from orion.schemas.temporal_self import NOW_MAX_CITES, TemporalNowV1
 
@@ -106,7 +107,8 @@ class ReminiscenceNow:
         endpoint can store), or None when the post failed. Never raises, bounded by ``timeout_sec``."""
         try:
             resp = await asyncio.wait_for(
-                self._post({"shown_id": now.shown_id, "citing_ref": citing_ref(run_id), "cites": list(cites)}),
+                self._post({"shown_id": now.shown_id, "citing_ref": citing_ref(run_id), "cites": list(cites),
+                            "citing_act_id": durable_run_act_id("reminiscence", run_id)}),
                 self.timeout_sec)
             if resp.status_code != 200:
                 logger.warning("reminiscence_now_cites run=%s posted=false status=%s", run_id, resp.status_code)

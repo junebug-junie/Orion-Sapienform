@@ -1510,7 +1510,7 @@ def main(argv: list[str] | None = None) -> int:
         "--start-order",
         nargs="+",
         metavar="SERVICE",
-        help="Print these services, one per line, with each start_before predecessor first",
+        help="Print these services one per line in start_before order and exit",
     )
     parser.add_argument(
         "--host",
@@ -1520,16 +1520,17 @@ def main(argv: list[str] | None = None) -> int:
 
     repo_root = args.repo_root.resolve()
 
-    if args.predecessor_block or args.start_order:
+    if args.predecessor_block:
         raw = (_load_yaml(repo_root / "scripts" / "service_rebuild_paths.yaml").get("start_before") or {})
         order = {str(k): [str(x) for x in (v or [])] for k, v in raw.items()} if isinstance(raw, dict) else {}
-        if args.start_order:
-            for name in apply_start_before(list(dict.fromkeys(args.start_order)), order):
-                print(name)
-            return 0
         reason = blocked_by_predecessor(args.predecessor_block, list(args.failed or []), order, args.planned)
         if reason:
             print(reason)
+        return 0
+
+    if args.start_order:
+        raw = _load_yaml(repo_root / "scripts" / "service_rebuild_paths.yaml").get("start_before") or {}
+        print("\n".join(apply_start_before(list(dict.fromkeys(args.start_order)), raw)))
         return 0
 
     if args.pool_held_services:

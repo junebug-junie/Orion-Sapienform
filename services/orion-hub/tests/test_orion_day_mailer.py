@@ -636,3 +636,15 @@ def test_email_of_an_older_letter_has_no_dream_section():
     letter = _letter(material=m)
     assert email.DREAM_DAY_EMAIL_HEADING not in email.render_text(letter, [])
     assert 'data-section="dream-day"' not in email.render_html(letter, [])
+
+
+def test_an_unmeasured_self_sense_answer_reads_not_scored_in_both_letter_formats():
+    """Issue #5600: a blank score never renders as None or as a number."""
+    letter = _letter()
+    [first, *_] = letter.material.self_sense
+    assert "self-label" in email.render_text(letter, []) and "self-label" in email.render_html(letter, [])
+    first.self_label_score = first.grounded_record_score = None
+    letter.material.self_sense[:] = [first]
+    for out in (email.render_text(letter, []), email.render_html(letter, [])):
+        assert first.question in out and "not scored" in out
+        assert "self-label" not in out

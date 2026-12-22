@@ -1335,10 +1335,13 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
   still waits, from stored rows; Orion's read login can run it.
 - `GET /working-context[?at=<time>&limit=<1-50>]` -> `WorkingContextV1`: what is within reach of Orion at that moment,
   strongest first, with what fed each. Read-only. Any past moment is rebuilt from records stored by then. See below.
-- `POST /temporal-self/now/use` (`ExperienceCitesV1`: `shown_id`, `citing_ref`, `cites`) ->
+- `POST /temporal-self/now/use` (`ExperienceCitesV1`: `shown_id`, `citing_ref`, `cites`, optional `citing_act_id`) ->
   `ExperienceUseResultV1`. Cites are checked against the shown row; at most 3 valid ones per shown row,
   across calls (the row is locked while deciding), are stored in `experience_use`; the rest are counted
-  and dropped. Re-sending a stored cite stores nothing. Every call closes the read (`experience_shown.closed_at`,
+  and dropped. Re-sending a stored cite stores nothing. `citing_act_id` is the act whose run made the cite: it is stored
+  in its own column beside `citing_ref`, and the `act_links` sync skips it when `grammar_acts` does not hold that act. Each `act_links_sync_pass` log line and `/health` give
+  `cites_with_act` and `cites_act_not_in_ledger` for the last 4 days: 0 with an act means nobody sent one, and all of
+  them missing means the senders or the act writer are broken. Every call closes the read (`experience_shown.closed_at`,
   first close wins; `cites` may be empty): it moves the organ's cursor to the read's cut-off, never backwards
   (max over closed reads; a since= read never moves it). Readers close only when their model call ran: reverie,
   curiosity, dream, play (retro lines) and Prime (Prime keeps its own since=, so its close only records "read,

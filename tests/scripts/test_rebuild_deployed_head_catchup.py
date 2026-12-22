@@ -25,16 +25,21 @@ SCRIPT = ROOT / "scripts" / "rebuild_services_from_git_diff.sh"
 _DIFF_PLANNER = """\
 import os, subprocess, sys
 args = sys.argv[1:]
-if "--predecessor-block" in args:  # no start_before predecessor failed; not a planning call
+if "--predecessor-block" in args:  # not a planning call
+    failed = args[args.index("--failed") + 1:]
+    svc = args[args.index("--predecessor-block") + 1]
+    first, _, then = os.environ.get("FAKE_START_BEFORE", "").partition(":")
+    if then and svc == then and first in failed:
+        print("start_before predecessor %s failed" % first)
     raise SystemExit(0)
-if "--start-order" in args:  # FAKE_START_BEFORE "first:later" puts first ahead of later
-    if os.environ.get("FAKE_START_ORDER_RC"):
-        raise SystemExit(int(os.environ["FAKE_START_ORDER_RC"]))
+if "--start-order" in args:
+    if os.environ.get("FAKE_ORDER_RC"):
+        raise SystemExit(int(os.environ["FAKE_ORDER_RC"]))
     names = args[args.index("--start-order") + 1:]
-    first, _, later = os.environ.get("FAKE_START_BEFORE", "").partition(":")
-    if first in names and later in names and names.index(first) > names.index(later):
+    first, _, then = os.environ.get("FAKE_START_BEFORE", "").partition(":")
+    if first in names and then in names:
         names.remove(first)
-        names.insert(names.index(later), first)
+        names.insert(names.index(then), first)
     print("\\n".join(names))
     raise SystemExit(0)
 with open(os.environ["FAKE_PLANNER_ARGV"], "a") as fh:
@@ -235,37 +240,31 @@ def test_failed_service_is_retried_without_replanning_the_rest(tmp_path: Path) -
     assert h.rebuild()[1] == ["svc-c"]
 
 
-def _a_run_with_svc_c_left_pending(tmp_path: Path) -> Host:
+def test_a_retried_predecessor_still_starts_first_and_still_holds_its_dependent(tmp_path: Path) -> None:
+    """svc-b must be up before svc-a (start_before). svc-b failed in the last run; this pull changes only svc-a, so
+    the retry adds svc-b to a plan that was already ordered. It must not land after svc-a (PR #5689)."""
     h = Host(tmp_path)
+    order = {"FAKE_START_BEFORE": "svc-b:svc-a"}
     h.merge_upstream("svc-b")
     h.pull()
-    assert h.rebuild()[0].returncode == 0
-    h.merge_upstream("svc-c")
-    h.pull()
-    assert h.rebuild(fail="svc-c")[0].returncode == 1
-    assert h.state_lines()[1] == "pending=svc-c"
+    h.rebuild(fail="svc-b", env_extra=order)
     h.merge_upstream("svc-a")
-    h.pull()
-    return h
+    head = h.pull()
 
+    # Nothing starts when the order cannot be worked out, and the next run still knows about svc-b.
+    done, rebuilt = h.rebuild(env_extra={**order, "FAKE_ORDER_RC": "1"})
+    assert done.returncode == 1 and rebuilt == [] and "nothing started" in done.stderr
+    assert h.state_lines()[1] == "pending=svc-b"
 
-def test_a_retried_predecessor_starts_before_the_service_it_holds_back(tmp_path: Path) -> None:
-    """PR #5715: the governor failed last time and Hub changes in this pull. The retried governor is
-    appended after the plan, so without a second ordering Hub would start first, on the old governor."""
-    h = _a_run_with_svc_c_left_pending(tmp_path)
-    done, rebuilt = h.rebuild(env_extra={"FAKE_START_BEFORE": "svc-c:svc-a"})
-    assert done.returncode == 0, done.stdout + done.stderr
-    assert rebuilt == ["svc-a", "svc-c"]
-    order = list(dict.fromkeys(line.split()[0] for line in h.capture.read_text().splitlines()))
-    assert order == ["svc-c", "svc-a"]
+    done, rebuilt = h.rebuild(fail="svc-b", env_extra=order)
+    assert rebuilt == ["svc-b"], done.stdout + done.stderr  # tried first; svc-a held, not started beside it
+    assert "SKIP svc-a -- start_before predecessor svc-b failed" in done.stderr
+    assert h.state_lines() == [head, "pending=svc-b svc-a"]
 
-
-def test_a_retry_that_cannot_be_ordered_rebuilds_nothing(tmp_path: Path) -> None:
-    h = _a_run_with_svc_c_left_pending(tmp_path)
-    done, rebuilt = h.rebuild(env_extra={"FAKE_START_ORDER_RC": "3"})
-    assert done.returncode == 3, done.stdout + done.stderr
-    assert rebuilt == []
-    assert "step=start-order" in h.log.read_text()
+    # The way out while svc-b stays broken: name the dependent alone.
+    done, rebuilt = h.rebuild("--services", "svc-a", env_extra=order)
+    assert done.returncode == 0 and rebuilt == ["svc-a"], done.stdout + done.stderr
+    assert h.state_lines() == [head, "pending=svc-b"]
 
 
 def test_services_run_clears_what_it_deployed_from_pending(tmp_path: Path) -> None:

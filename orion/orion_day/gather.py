@@ -94,6 +94,7 @@ from orion.schemas.orion_day import (
     WorldPulseDigestItemV1,
     WorldPulseDigestV1,
 )
+from orion.schemas.self_sense import scores_are_measurement
 from orion.schemas.temporal_self import TemporalSelfDayBlockV1, TemporalSelfDayV1
 from orion.temporal_self.day_block import render_closed_day_block
 from orion.vision.walkway_rollup import display_line
@@ -144,7 +145,7 @@ WHERE run_id = ANY($1::text[])
 
 SELF_SENSE_SQL = """
 SELECT run_id, question_key, question, answer_text, answer_source,
-       self_label_score, grounded_record_score, created_at
+       self_label_score, grounded_record_score, notes, created_at
 FROM self_sense_eval_log
 WHERE created_at >= $1 AND created_at < $2
   AND answer_source <> 'none'
@@ -393,7 +394,9 @@ async def gather_self_sense(conn: Any, start: datetime, end: datetime) -> list[S
     return [SelfSenseAnswerV1(
         run_id=r["run_id"], question_key=r["question_key"], question=r["question"] or "",
         answer_text=r["answer_text"] or "", answer_source=r["answer_source"],
-        self_label_score=r["self_label_score"], grounded_record_score=r["grounded_record_score"],
+        # The answer stays; scores the row marks as not a measurement do not (issue #5600).
+        self_label_score=r["self_label_score"] if scores_are_measurement(r["notes"]) else None,
+        grounded_record_score=r["grounded_record_score"] if scores_are_measurement(r["notes"]) else None,
         created_at=_aware(r["created_at"]),
     ) for r in rows if str(r["answer_source"] or "").lower() != "none"]
 

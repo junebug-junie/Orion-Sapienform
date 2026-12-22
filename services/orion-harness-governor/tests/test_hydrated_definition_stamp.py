@@ -66,3 +66,12 @@ def test_session_continuation_is_copied_onto_the_run() -> None:
     assert "session_continuation" not in _hydrated_definition_kwargs(SimpleNamespace(
         session_continuation={"continued": "yes", "resume_requested": True},
     ))
+
+
+def test_a_degraded_definition_read_is_copied_onto_the_run_and_a_healthy_one_adds_nothing() -> None:
+    assert _hydrated_definition_kwargs(SimpleNamespace(
+        self_definition_status="read_failed", self_definition_read_error="permission_denied",
+    )) == {"self_definition_status": "read_failed", "self_definition_read_error": "permission_denied"}
+    assert _hydrated_definition_kwargs(SimpleNamespace(
+        self_definition_status=None, self_definition_read_error=None,
+    )) == {}

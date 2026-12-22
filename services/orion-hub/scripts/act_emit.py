@@ -123,18 +123,50 @@ async def publish_outreach_act(
         return False
 
 
-def _read_act(seed: Any):
+READ_ACTOR = "hub.world_pulse_read"
+
+
+def _read_act(seed: Any, *, parent_act_id: str | None = None):
     from orion.grammar.acts import build_act
     from orion.grammar.output_used_families import act_signal_for
 
     return build_act(
-        actor="hub.world_pulse_read",
+        actor=READ_ACTOR,
         verb="look",
         key=str(getattr(seed, "seed_id", "")),
-        **act_signal_for("look", "hub.world_pulse_read", horizon_sec=READ_HORIZON_SEC, basis=READ_BASIS),
+        **act_signal_for("look", READ_ACTOR, horizon_sec=READ_HORIZON_SEC, basis=READ_BASIS),
         object_ref=str(getattr(seed, "url", "") or "")[:500] or None,
         test_before=f"read_seed:{getattr(seed, 'seed_id', '')}",
+        parent_act_id=parent_act_id,
     )
+
+
+async def read_parent_act_id(conn: Any, seed: Any) -> str | None:
+    """The act that asked for this read (issue #5590), or None. Two cases, each checked against the ledger:
+
+    * a read that an earlier read led to (``parent_request_id``): that read's own act;
+    * a read Orion asked for inside a curiosity run: the run's act. The seed holds the run id but not the run's line,
+      so both lines' ids are looked up, and at most one is in the ledger. An urgent or in-process run opened no act.
+
+    A read from a chat, the World Pulse or Juniper has no act named here."""
+    from orion.grammar.acts import stable_act_id
+    from orion.grammar.durable_run_acts import durable_run_act_id
+
+    request = getattr(seed, "request", None)
+    if request is None:
+        return None
+    if request.parent_request_id:
+        parent_seed = await conn.fetchval(
+            "SELECT seed_id FROM world_pulse_read_seed WHERE request_id = $1 AND duplicate_of IS NULL",
+            request.parent_request_id)
+        candidates = [stable_act_id(READ_ACTOR, "look", str(parent_seed))] if parent_seed else []
+    elif request.invocation_context == "curiosity" and request.parent_run_id:
+        candidates = [durable_run_act_id(f, request.parent_run_id) for f in ("curiosity_investigate", "self_inquiry")]
+    else:
+        candidates = []
+    if not candidates:
+        return None
+    return await conn.fetchval("SELECT act_id FROM grammar_acts WHERE act_id = ANY($1::text[])", candidates)
 
 
 def _seed_correlation(seed: Any) -> str | None:
@@ -143,9 +175,10 @@ def _seed_correlation(seed: Any) -> str | None:
     return str(rid) if rid else None
 
 
-async def publish_read_opened(bus: Any, seed: Any, *, at: Any = None) -> bool:
+async def publish_read_opened(bus: Any, seed: Any, *, at: Any = None, parent_act_id: str | None = None) -> bool:
     """Open the seed's `look` act. ``at`` is when the read's work started (the
-    writer sets opened_at and the horizon from it); None means now."""
+    writer sets opened_at and the horizon from it); None means now. The open alone
+    carries ``parent_act_id``: the writer keeps it when the close arrives."""
     if bus is None or not _enabled():
         return False
     try:
@@ -153,8 +186,8 @@ async def publish_read_opened(bus: Any, seed: Any, *, at: Any = None) -> bool:
         from orion.grammar.publish import publish_grammar_event
 
         event = act_opened_event(
-            _read_act(seed), source_service="orion-hub", source_component="world_pulse_read.act",
-            correlation_id=_seed_correlation(seed), at=at,
+            _read_act(seed, parent_act_id=parent_act_id), source_service="orion-hub",
+            source_component="world_pulse_read.act", correlation_id=_seed_correlation(seed), at=at,
         )
         await publish_grammar_event(bus, event, source_name="orion-hub")
         return True
@@ -435,6 +468,13 @@ def _line_act(line_id: str, sitting_id: str, *, juniper: bool = False):
         actor=LINE_ACTOR, verb="say", key=str(line_id), **expect,
         object_ref=f"retro_sitting:{sitting_id}", test_before=f"retro_line:{line_id}",
     )
+
+
+def line_act_id(line_id: str) -> str:
+    """The ``say`` act a delivered line opens (``_line_act``), for the line's cites (#5591)."""
+    from orion.grammar.acts import stable_act_id
+
+    return stable_act_id(LINE_ACTOR, "say", str(line_id))
 
 
 async def publish_line_said(bus: Any, *, line_id: str, sitting_id: str, text: str = "",

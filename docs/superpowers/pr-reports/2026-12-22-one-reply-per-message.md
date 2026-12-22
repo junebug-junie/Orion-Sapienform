@@ -159,7 +159,7 @@ Second review:
 
 **One step by hand.** Hub logs in to Postgres as `orion_hub`, and that role needs a grant on the new table. Hub's deploy is refused until the role file is applied again. This is a production write, so it needs Juniper's yes. The table must exist first.
 
-Order: migration, role file, orion-sql-writer, orion-hub, orion-durable-runs. Restarting Hub cuts off any chat turn in progress.
+Order: migration, role file, orion-sql-writer, orion-hub, orion-durable-runs. A dry run against the live database says the pull would apply the migration by itself. The role file is never applied by itself. Restarting Hub cuts off any chat turn in progress.
 
 ```bash
 cat scripts/sql/2026-12-11_create_role_orion_hub.sql | docker exec -u postgres -i orion-athena-sql-db psql -d conjourney -v ON_ERROR_STOP=1
@@ -174,4 +174,4 @@ cat scripts/sql/2026-12-11_create_role_orion_hub.sql | docker exec -u postgres -
 
 ## PR link
 
-Added after the pull request is opened.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5691

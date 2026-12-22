@@ -146,6 +146,7 @@ docker compose -f services/orion-durable-runs/docker-compose.yml up -d --build o
 - Q4: the feeling node summary carries `store_warnings` (rollup read/write, Redis projection), apart from the appraisal's `frame.warnings`.
 - Q5: retention 180 -> 365 days; the prune keeps the earliest row as the floor.
 - Q6: `updated_at` is loaded and served; report says `day_id`.
+- Code review (subagent): `GET /feeling/state` never actually served `daily_rollup`, though this report said it did. Added `_feeling_daily_rollup_today()` (fail-open, 2 s timeout) and a route test.
 
 ## Risks / concerns
 

@@ -562,6 +562,7 @@ def test_feeling_state_route_and_shadow_non_goal_isolation(monkeypatch):
     assert "region" not in body and "region" not in body["frame"] and "region" not in body["frame"]["readout"]
     assert body["frame"]["arousal_read_failures_today"] == 0
     assert body["frame"]["arousal_age_sec"] is not None
+    assert body["daily_rollup"] is None  # no Postgres pool in this test
     # Strip evidence item direction="neutral" before scanning for banned quadrant place words.
     cleaned = json.loads(json.dumps(body))
     for it in cleaned["frame"]["evidence"]:
@@ -1347,3 +1348,37 @@ def test_daily_rollup_store_sql_round_trip_and_migration_grant_column_parity():
     assert "region" not in mig_cols
     assert not (set(mig_cols) & set(BLIND_FORBIDDEN_COLUMNS))
 
+def test_feeling_state_serves_todays_daily_rollup_and_fails_open(monkeypatch):
+    """Orion PR #5639 r2 Q2/Q6: GET /feeling/state carries today's rollup with updated_at and any
+    stored family key outside EVIDENCE_FAMILIES; a rollup read error leaves the frame readable."""
+    import app.main as main_mod
+
+    fake_redis = _FakeRedis()
+    monkeypatch.setattr(main_mod, "rpc_bus", _FakeBus(fake_redis))
+    monkeypatch.setattr(main_mod._settings, "feeling_shadow_enabled", True)
+    w = _FeelingWorld()
+    _tick(_driver(w))
+    fake_redis.store[FEELING_STATE_REDIS_KEY] = w.redis.store[FEELING_STATE_REDIS_KEY]
+    monkeypatch.setattr(main_mod, "_checkpointer_cm", object())
+    seen: list[str] = []
+    stamp = datetime(2026, 12, 21, 18, 5, tzinfo=timezone.utc)
+
+    async def fake_load(_pool, day_id: str):
+        seen.append(day_id)
+        return feeling_store.FeelingDailyRollup(
+            day_id=day_id, ticks_evaluated=4, ticks_known=4,
+            per_source_known_ticks={"retired_family_x": 3}, updated_at=stamp)
+
+    monkeypatch.setattr(feeling_store, "load_daily_rollup", fake_load)
+    body = asyncio.run(main_mod.feeling_state())
+    assert len(seen) == 1 and body["daily_rollup"]["day_id"] == seen[0]
+    assert body["daily_rollup"]["ticks_evaluated"] == 4
+    assert body["daily_rollup"]["updated_at"] == stamp.isoformat()
+    assert body["daily_rollup"]["per_source_known_ticks"]["retired_family_x"] == 3
+
+    async def raising_load(_pool, _day_id: str):
+        raise RuntimeError("relation feeling_daily_rollup does not exist")
+
+    monkeypatch.setattr(feeling_store, "load_daily_rollup", raising_load)
+    body = asyncio.run(main_mod.feeling_state())
+    assert body["daily_rollup"] is None and body["frame"] is not None

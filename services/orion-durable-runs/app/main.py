@@ -1565,7 +1565,26 @@ async def feeling_state():
         "shadow": True,
         "age_sec": round(age, 1),
         "frame": frame.model_dump(mode="json"),
+        "daily_rollup": await _feeling_daily_rollup_today(),
     }
+
+
+async def _feeling_daily_rollup_today() -> Optional[dict]:
+    """Today's feeling_daily_rollup row (issue #5636), or None when Postgres is unreachable or the
+    table is missing. A day with no row yet comes back with zero counts and ``updated_at: null``."""
+    from zoneinfo import ZoneInfo
+
+    from app import feeling_store
+
+    if _checkpointer_cm is None:
+        return None
+    day_id = datetime.now(ZoneInfo(_settings.orion_situation_timezone)).date().isoformat()
+    try:
+        rollup = await asyncio.wait_for(feeling_store.load_daily_rollup(_checkpointer_cm, day_id), timeout=2.0)
+    except Exception:  # noqa: BLE001 - the frame stays readable when the rollup read fails
+        logger.warning("feeling_state_rollup_read_failed day_id=%s", day_id, exc_info=True)
+        return None
+    return None if rollup is None else feeling_store.serialize_daily_rollup(rollup)
 
 
 @app.get("/self_monitor/state")

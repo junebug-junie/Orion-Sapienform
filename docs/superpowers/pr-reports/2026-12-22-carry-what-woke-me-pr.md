@@ -77,17 +77,20 @@ None. No key was added, removed or renamed.
 
 ## Tests run
 
+All of these ran after the merge of main (12-22) and the column-grant fix, unless a line says otherwise.
+
 ```text
-orion/prime + orion/orion_day                      946 passed
-orion/prime + orion/orion_day + orion/temporal_self 1455 passed (before the last wording change)
+orion/prime + orion/orion_day                      all passed (948 by the progress dots; the count line was cut)
 services/orion-mind/tests                          664 passed
-services/orion-durable-runs/tests                  1526 passed, 285 skipped (no test database)
-  the letter graph and store files on Postgres 15   25 passed (before the review fixes)
-tests/test_attention_win_carry_grants_sql.py       3 passed on Postgres 15 (before the review fixes)
+services/orion-durable-runs/tests                  1535 passed, 285 skipped (no test database)
+  the letter graph and store files on Postgres 15   25 passed
+tests/test_attention_win_carry_grants_sql.py       3 passed on Postgres 15, run twice
+tests/test_d1_role_sql_postgres.py                 34 passed on a fresh Postgres 15 (every role file applied for real)
 Hub test_intention_order + test_orion_day_order     79 passed
-services/orion-hub/tests (whole, before the review fixes) 6411 passed, 321 skipped, 1 failed: test_the_real_repo_is_clean needs the repo root as
-                                                   its working directory; its gate script passes there
-static gates named in orion-static-gates.yml        32 of 32 passed (before the review fixes)
+services/orion-hub/tests (whole)                   6431 passed, 339 skipped (before the column-grant fix, which touches no Hub file)
+orion-static-gates.yml, every step but two         56 of 57 passed before the column-grant fix; the one red step
+                                                   (Postgres table-writer gate) passes after it: 263 passed
+                                                   Not run: the pip install step and the Hub frontend node tests
 ```
 
 ## Evals run
@@ -106,6 +109,14 @@ No eval measures whether these replies make the letters better. That needs live 
 ```text
 No image was built. The SQL ran on a throwaway Postgres 15, twice in a row to show it can run again.
 ```
+
+## Found while re-running the gates after the merge
+
+- Finding: the design limits orion-durable-runs to `UPDATE (used_by_letter_date)` on `orion_letter_input`. The role file said so, but the generator that role files must equal could not write a column grant. `tests/test_d1_swing1_role_sql.py` was red. An earlier line in this report said the static gates all passed; that run missed it.
+- What it would have done live: the deploy gate asked whether the role holds UPDATE on the whole table. A column grant answers no. The gate would have refused to deploy orion-durable-runs after the grant was applied. The live drift check would have reported a missing grant.
+- Fix: a new registry key, `update_columns`. The generator writes `GRANT UPDATE (columns)`. The deploy gate asks about each column. The live drift check reads column grants. The registry gate checks the key's shape.
+- Evidence: `test_an_update_limited_to_columns_reaches_those_columns_and_no_other` on a real Postgres 15: the role can set the one column, is refused any other, and the gate names a lost column grant. With the gate change taken out, that test and two others go red.
+- Live check, read-only as `orion_readonly`: the only column grants in the live database today are 138 SELECT grants to `orion_readonly`. That role is not compared for extra grants, so the wider read flags nothing new. From this branch the drift check reports no extra grants.
 
 ## Review findings fixed
 

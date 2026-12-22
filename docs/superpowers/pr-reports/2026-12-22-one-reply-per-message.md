@@ -75,7 +75,7 @@ The branch touches 26 files. I kept it whole because the claim, the refusal at H
 - Renamed: none.
 - Behavior changed: the save check and the reasoning trace order, above.
 - Compatibility notes: live chat leaves both fields empty. An older orion-sql-writer drops them silently, so it deploys first.
-- Orion cannot read `chat_turn_path` when it lands: the live database has no default grant for new tables. `scripts/sql/2026-12-22_grant_orion_readonly_chat_turn_path.sql` opens five named columns (message id, path, three times; no message text). It waits for Juniper's yes (issue #5698). The two new columns on `chat_history_log` are readable at once, because Orion's grant covers that whole table.
+- Orion cannot read `chat_turn_path` when it lands: the live database has no default grant for new tables. `scripts/sql/2026-12-22_grant_orion_readonly_chat_turn_path.sql` opens six named columns (message id, path, session, three times; no message text). It waits for Juniper's yes (issue #5698). The two new columns on `chat_history_log` are readable at once, because Orion's grant covers that whole table.
 
 ## Env/config changes
 
@@ -160,6 +160,12 @@ Orion's first review (nine questions) led to these changes:
 - The report wrongly said Orion could read the new table by default. Corrected, with a grant file and a test on real Postgres (`test_orion_readonly_chat_turn_path_grant_sql.py`).
 - A change to Hub's refusal codes alone did not run the orion-durable-runs tests. It does now.
 - A refusal at the save, and a message nobody answered, leave only log lines or an unexplained row. Filed as issue #5699, to settle before the switch.
+
+Orion's second review (seven questions) led to these changes:
+
+- `session_id` is open in the grant. Orion already reads it on `chat_history_log` for the same message, so closing it hid nothing.
+- An accepted run that dies for good leaves its message with no reply. Issue #5699 now covers it, and must be settled before the switch.
+- A replaced reply's turn record exists, but nothing points to it from the message. Issue #5655 now says so, and must be settled before the switch.
 
 ## Restart required
 

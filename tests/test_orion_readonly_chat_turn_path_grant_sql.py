@@ -12,12 +12,12 @@ import pytest
 REPO = Path(__file__).resolve().parents[1]
 MIGRATION = REPO / "services/orion-sql-db/manual_migration_chat_turn_path_v1.sql"
 GRANT = REPO / "scripts/sql/2026-12-22_grant_orion_readonly_chat_turn_path.sql"
-READABLE = {"chat_correlation_id", "path", "claimed_at", "first_turn_at", "taken_live_at"}
+READABLE = {"chat_correlation_id", "path", "session_id", "claimed_at", "first_turn_at", "taken_live_at"}
 PG = os.getenv("ORION_TEST_PG_URI", "")
 
 
 @pytest.mark.skipif(not PG, reason="ORION_TEST_PG_URI not set (throwaway Postgres only)")
-def test_orion_reads_the_path_and_times_and_nothing_else():
+def test_orion_reads_the_named_columns_and_nothing_added_later():
     psycopg2 = pytest.importorskip("psycopg2")
     conn = psycopg2.connect(PG)
     conn.autocommit = True
@@ -28,6 +28,7 @@ def test_orion_reads_the_path_and_times_and_nothing_else():
     if cur.fetchone() is None:
         cur.execute("CREATE ROLE orion_readonly")
     cur.execute(MIGRATION.read_text())
+    cur.execute("ALTER TABLE chat_turn_path ADD COLUMN added_later text")
     readable = """SELECT attname FROM pg_attribute WHERE attrelid = 'chat_turn_path'::regclass AND attnum > 0
                   AND has_column_privilege('orion_readonly', attrelid, attnum, 'SELECT')"""
     cur.execute(readable)

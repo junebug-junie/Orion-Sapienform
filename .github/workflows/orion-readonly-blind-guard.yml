@@ -108,7 +108,7 @@ jobs:
       # Schema fingerprints and per-node prediction-error history: SELECT-only grants (issues #5524, #4354).
       - name: Fingerprints and PE history grants against real Postgres
         run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_fingerprints_and_pe_history_grant_sql.py
-      # Which path answered a chat message: five named columns, session_id closed (PR #5691). DROPs the chat
+      # Which path answered a chat message: six named columns, later ones closed (PR #5691). DROPs the chat
       # tables, so it gets its own database.
       - name: Chat turn path grant against real Postgres (must not skip)
         env:

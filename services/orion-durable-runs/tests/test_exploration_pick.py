@@ -83,6 +83,7 @@ def test_a_pick_is_counted_once_and_the_next_one_waits_its_turn():
     got = rig.pick()
     assert (got.outcome, got.ref, got.served_by) == ("picked", "memory_episode:b", "fast-1")
     assert rig.used() == 1 and rig.released == [ASK.pick_id] and rig.bids[0].producer in BINDING_PRODUCERS
+    assert rig.bids[0].verb == "explore_next_step"      # want_ledger.verb: Orion counts these apart from other looks
     assert rig.bids[0].opened_at == T0          # the want is as old as the wait, or it would rank 0 for ever
     verb, metadata, route, kw = rig.calls[0]
     assert (verb, route) == ("explore_next_step", "quick_background") and "ref" not in metadata["options"][0]

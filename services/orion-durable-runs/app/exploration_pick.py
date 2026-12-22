@@ -144,7 +144,7 @@ class ExplorationPicker:
                 return no("body_market_off")
             now, bid_made = self.now(), True
             decision = await market.bid(WantV1(
-                want_id=ask.pick_id, family=FAMILY, producer=PRODUCER, verb="look", tier=TIER, object_ref=ask.start.ref, correlation_id=ask.pick_id,
+                want_id=ask.pick_id, family=FAMILY, producer=PRODUCER, verb=VERB, tier=TIER, object_ref=ask.start.ref, correlation_id=ask.pick_id,
                 opened_at=self.since, window=WantWindowV1(latest=now + timedelta(seconds=RPC_TIMEOUT_SEC)), lanes=["fast"],
                 cost=ActCostV2(gpu_slot_s_by_lane={"fast": CALL_MAX_SEC})))
             verdict = bind_verdict(decision, now, None)

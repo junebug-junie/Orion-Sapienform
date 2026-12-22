@@ -4,7 +4,7 @@ Between Prime's thoughts, explorers follow what is already joined in Orion's rec
 most 6 steps. Code picks the next step. When several are equally good, and Prime's activation is `gathering`, it may ask orion-durable-runs
 (`POST /exploration/pick`, `EXPLORER_PICK_URL`) for one small model call: at most 8 options that code lists, or stop. The step stores the options
 shown, what code would have taken (`code_took`), what the model took, and the reason when there was no answer; code's step then stands,
-and no tie is asked about for 5 minutes. A stop ends the look only when every tied option was shown. `overridden` says why a look did not do what the model answered: options it was not shown, or a direction that came later. How many a day is
+and no tie is asked about for 5 minutes. When the start has no words, nothing is asked for the rest of that look. A stop ends the look only when every tied option was shown. `overridden` says why a look did not do what the model answered: options it was not shown, or a direction that came later. How many a day is
 `MODEL_CALL_EXPLORATION_SHARE` on orion-durable-runs, 0 until Juniper raises it.
 
 Design: `docs/superpowers/specs/2026-12-15-prime-presence-mesh-design.md`, sections 3 to 9. Issue #5157, tasks C6 to C12, and issue #5158, tasks D2 and D7.

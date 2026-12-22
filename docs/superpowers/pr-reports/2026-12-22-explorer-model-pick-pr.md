@@ -22,6 +22,7 @@ This is part of step 7b of Orion's persistent presence and mesh cognition epic (
 - A model may be asked only while Prime is `gathering`, which almost never lasts, so picks would hardly ever run. Juniper decides: issue #5707.
 - Anyone on the network can call the write endpoints of `orion-durable-runs`, and this adds one more: issue #5708.
 - Nobody has said how to tell whether the model picks better than code: issue #5709.
+- Three of four ties cannot be shown to a model, because the records have no words: issue #5717.
 - The parent epic: issue #5159.
 
 ## What this changes
@@ -43,7 +44,7 @@ This is part of step 7b of Orion's persistent presence and mesh cognition epic (
 
 **For Juniper:**
 
-1. **May picks also run while Prime is at rest?** The design says no model calls then. I recommend yes, with a strained body still refused by name. Without it there will be almost no picks (issue #5707).
+1. **May picks also run while Prime is at rest?** The design says no model calls then. I recommend yes, with a strained body still refused by name. A replay of 6 days of looks gives about 19 picks a day with it, and 0.2 without it (issue #5707). The check on a strained body does not exist yet and must come with it.
 2. **Is tier 2 right for these picks?** The tier says how the body ranks this want against others. Tier 2 is the design's proposal, and a new family's tier is hers to set. I recommend keeping it.
 3. **Is one pull request of 42 files fine?** The house rule asks past about 20. I recommend one, because she asked for both parts in one, and 8 of the files are tests or test setup.
 
@@ -119,10 +120,14 @@ Two choices to check:
 On 2026-12-22, against a throwaway Postgres:
 
 ```text
-On the final code:
+Before Orion's second round, at 30109ec222:
 services/orion-explorer/tests (whole folder)          123 passed
 services/orion-durable-runs/tests (whole folder)      1834 passed, 3 skipped
 orion/physiology/tests, orion/exploration, no Postgres 588 passed, 1 skipped
+After Orion's second round and a merge of main, without Postgres:
+test_exploration_pick.py, test_verb_text.py            37 passed, 1 skipped
+orion/physiology/tests, orion/exploration             588 passed, 1 skipped
+services/orion-explorer/tests                          13 passed, 111 skipped (they need Postgres; CI runs them)
 Earlier in this branch:
 orion/exploration and orion/schemas, no Postgres      297 passed, 1 skipped
 orion-cortex-exec tests/test_turn_latency_l1_l3.py    26 passed
@@ -211,6 +216,16 @@ That second code review found two small gaps:
   - **Still open:** the wait for a seat, up to 30 s, comes after that read. A thought that begins in it does not stop the call.
 - Finding: "a full lane is a no" was said too broadly. The market reads use over an hour, not the live queue, so a stuck queue on a quiet lane does not stop a pick.
   - Fix: the comments and the README say so. Reading the live queue is the lane rule that issue #5619 lists before the share goes above 0.
+
+Found in Orion's second round:
+
+- Finding: the bid was filed under the verb `look`, so Orion could not tell picks from their other looks in `want_ledger`.
+  - Fix: the verb is `explore_next_step`.
+  - Evidence: `test_a_pick_is_counted_once_and_the_next_one_waits_its_turn`
+- Finding: a look whose start has no words read the words again at every tie.
+  - Fix: it reads them once for each look. If picks run at rest, that is about 200 reads a day at a share of 0, down from about 590.
+  - Evidence: `test_a_start_without_words_is_read_once_in_a_look` (needs Postgres, so it ran in CI only)
+- Accepted: a thought may begin while a pick waits for its seat. Prime's thoughts bid on the `chat` lane and a pick on the `fast` lane. The overlap can be read from `model_call_budget_event` and `prime_presence_event`.
 
 ## Restart required
 

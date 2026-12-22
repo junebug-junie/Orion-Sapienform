@@ -54,6 +54,7 @@ NUL = re.compile(r"(?<!\\)((?:\\\\)*)\\u0000")    # the one character a text col
 PRESENCE_OFF, DATABASE_TIME, A_WORKER, AGENDA_UNREAD = "presence_off", "database_time", "a_worker", "agenda_unread"
 GRAPH_THINGS = ("referent", "graph_node")
 PICK_WALL_SEC = 150.0               # a look with less wall time left than one model pick may take does not ask for one
+START_WORDLESS = "no_labels: the start has no words"     # true for the whole look, so the look does not read words again
 PICK_REST = timedelta(minutes=5)    # after a refusal no tie is asked about for this long: at a share of 0 each one would cost a read and a call
 
 PresenceNow = Callable[[], Awaitable[tuple[str, str, str]]]
@@ -486,7 +487,8 @@ class Coordinator:
             bill()
             await self.store.save_work(work)
             if (self.pick is not None and step.took and len(tied) > 1 and limits.wall_seconds - work.wall_seconds >= PICK_WALL_SEC
-                    and not (self._pick_after and self.now() < self._pick_after) and (await self.presence())[1] == rules.PICK_ACTIVATION):
+                    and not (self._pick_after and self.now() < self._pick_after)
+                    and not any(s.pick and s.pick.reason == START_WORDLESS for s in work.steps_json) and (await self.presence())[1] == rules.PICK_ACTIVATION):
                 # The step is stored with code's choice first, so a restart while the model is asked loses nothing.
                 step.pick = await self._ask_model(work.start_ref, tied, eyes)
                 if step.pick.outcome != "refused":
@@ -546,7 +548,9 @@ class Coordinator:
             words = await eyes.labels([start, *tied])
             things = {r: PickThingV1(ref=r, kind=k, label=w) for r, (k, w) in words.items()}
             shown = [things[r] for r in tied if r in things][:PICK_OPTIONS_MAX]
-            if start in things and len(shown) > 1:
+            if start not in things:
+                asked.reason = START_WORDLESS
+            elif len(shown) > 1:
                 asked.options = [o.ref for o in shown]
                 got = await self.pick(ExplorationPickRequestV1(pick_id=asked.pick_id, start=things[start], options=shown))
                 if got.outcome == "picked" and got.ref not in asked.options:
@@ -554,6 +558,8 @@ class Coordinator:
                 asked.outcome, asked.model_took, asked.reason, asked.served_by = got.outcome, got.ref, got.reason, got.served_by
         except Exception as exc:  # noqa: BLE001
             asked.outcome, asked.model_took, asked.reason = "refused", None, f"unasked: {type(exc).__name__}: {str(exc)[:200]}"
+        # Without words nothing was asked, and the next tie may have them: resting here would cost picks (18.8 a day down to 11.3, replayed
+        # on 7 days of looks).
         if asked.outcome == "refused" and not str(asked.reason).startswith("no_labels"):
             self._pick_after = self.now() + PICK_REST
         self.picks[asked.outcome] += 1

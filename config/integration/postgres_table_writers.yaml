@@ -1554,6 +1554,10 @@ services:
     superuser_dsn: false
     dsn_from_root_env: false
     # Finding bets also SET LOCAL ROLE orion_readonly (NOINHERIT membership in the role SQL).
+    reads_as_orion_readonly:
+    - at: services/orion-prediction/app/store.py
+      tables:
+      - public.want_ledger
     reads:
     - public.chat_message
     - public.closet_env_sample

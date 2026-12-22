@@ -491,6 +491,8 @@ families:
     # runner holds no GPU slot (an OFF block only removes load). No act-ledger actor, so hunger counts from
     # the want's own opened_at (the previous decision). No receptors yet; Prime's slow charge needs one.
     # deferrable_window_s 2400: one 40-min block.
+    # 2026-12-22 (Juniper, issue #3291): the experiment queue (services/orion-prediction/app/experiment_queue.py) also
+    # bids here, one want per whole experiment instead of one per block.
     tier: 2
     priority: background
     deferrable_window_s: 2400

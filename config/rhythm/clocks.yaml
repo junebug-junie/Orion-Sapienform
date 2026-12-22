@@ -892,7 +892,7 @@ exemptions:
   PREDICTION_SELECT_INTERVAL_SEC: "prediction model reselect, not the prediction tick"
   PREDICTION_BILL_FORECAST_TICK_SEC: "bill forecast side tick, not the prediction clock"
   PREDICTION_STREET_RHYTHM_TICK_SEC: "street rhythm side tick, not the prediction clock"
-  PREDICTION_EXPERIMENT_TICK_SEC: "experiment check poll; a run starts only when an operator starts it"
+  PREDICTION_EXPERIMENT_TICK_SEC: "experiment check poll while a run is going; the queue (config/prediction/experiment_queue.v1.yaml) or an operator starts one"
   HUB_READING_FINDING_OUTREACH_TICK_SEC: "reading finding outreach side tick, not the read clock"
   HUB_READING_EVENT_WANTS_TICK_SEC: "reading event-wants side tick, not the read clock"
   HUB_CURIOSITY_EVENT_WANTS_TICK_SEC: "curiosity event-wants side tick, not the investigation clock"

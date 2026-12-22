@@ -113,6 +113,11 @@ def _j(value: Any) -> str:
     return json.dumps(value, default=str, allow_nan=False)
 
 
+# Read only after SET LOCAL ROLE orion_readonly (config/integration/postgres_table_writers.yaml).
+WANT_REFUSAL_SQL = ("SELECT reason FROM public.want_ledger WHERE want_id = %s AND outcome <> 'funded' "
+                    "AND reason <> ALL(%s) ORDER BY decided_at LIMIT 1")
+
+
 class PostgresStore:
     def __init__(self, conninfo: str):
         from psycopg.rows import dict_row
@@ -306,6 +311,29 @@ class PostgresStore:
             "SELECT act_id, opened_at, closed_at FROM grammar_acts WHERE actor = 'aitown.session' "
             "AND opened_at < %s AND (closed_at IS NULL OR closed_at > %s) ORDER BY opened_at",
             [until, since], EVENT_READ_TIMEOUT_MS)
+
+    def act_starts(self, actor: str, verb: str, since: datetime, until: datetime) -> list[datetime]:
+        """When each act of one actor started, in [since, until)."""
+        rows = self._read_only(
+            "SELECT opened_at FROM grammar_acts WHERE actor = %s AND verb = %s AND opened_at >= %s AND opened_at < %s "
+            "ORDER BY opened_at", [actor, verb, since, until], EVENT_READ_TIMEOUT_MS)
+        return [r["opened_at"] for r in rows]
+
+    def want_refusal(self, want_id: str, no_answer: Sequence[str]) -> str | None:
+        """Why the body economy said no to this want, or None if it never did. ``no_answer``: reasons that mean it
+        could not decide. Read as orion_readonly, so this login needs no grant on another service's ledger."""
+        import psycopg
+        from psycopg.rows import dict_row
+
+        # Its own application_name: SET LOCAL ROLE does not change usename, and the live drift check would take this
+        # session's reads for the service's own.
+        with psycopg.connect(self._conninfo, autocommit=True, row_factory=dict_row, connect_timeout=10,
+                             application_name="orion-prediction-want-refusal") as conn, conn.transaction():
+            conn.execute("SET TRANSACTION READ ONLY")
+            conn.execute(f"SET LOCAL statement_timeout = {int(EVENT_READ_TIMEOUT_MS)}")
+            conn.execute("SET LOCAL ROLE orion_readonly")
+            r = conn.execute(WANT_REFUSAL_SQL, (want_id, list(no_answer))).fetchone()
+        return r["reason"] if r else None
 
     # --- model runs -----------------------------------------------------------------------
     def insert_runs(self, rows: list[dict]) -> None:
@@ -661,22 +689,24 @@ class PostgresStore:
         rows = self._all("SELECT * FROM prediction_experiment WHERE experiment_id = %s", (experiment_id,))
         return rows[0] if rows else None
 
-    def experiments(self, status: str | None = None, limit: int = 500) -> list[dict]:
-        if status:
-            return self._all("SELECT * FROM prediction_experiment WHERE status = %s ORDER BY created_at DESC LIMIT %s",
-                             (status, limit))
-        return self._all("SELECT * FROM prediction_experiment ORDER BY created_at DESC LIMIT %s", (limit,))
+    def experiments(self, status: str | None = None, limit: int = 500, action: str | None = None,
+                    series_id: str | None = None) -> list[dict]:
+        asked = {k: v for k, v in (("status", status), ("action", action), ("series_id", series_id)) if v}
+        where = " WHERE " + " AND ".join(f"{k} = %s" for k in asked) if asked else ""
+        return self._all(f"SELECT * FROM prediction_experiment{where} ORDER BY created_at DESC LIMIT %s",
+                         (*asked.values(), limit))
 
     def set_experiment_status(self, experiment_id: str, status: str) -> None:
         self._all("UPDATE prediction_experiment SET status = %s WHERE experiment_id = %s", (status, experiment_id))
 
     def insert_effect(self, row: dict) -> dict:
+        """A row that brings its own ``estimate_id`` is stored once: a second insert of that id changes nothing."""
         row = {"estimate_id": str(uuid.uuid4()), "created_at": datetime.now(timezone.utc),
                "intervention_id": None, "experiment_id": None, **row}
         self._all(
             "INSERT INTO prediction_effect_estimate (estimate_id, action, series_id, claim_kind, intervention_id, "
             "experiment_id, effect, ci_lo, ci_hi, p_value, n, details, created_at) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s)",
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s) ON CONFLICT (estimate_id) DO NOTHING",
             (row["estimate_id"], row["action"], row["series_id"], row["claim_kind"], row["intervention_id"],
              row["experiment_id"], row["effect"], row["ci_lo"], row["ci_hi"], row["p_value"], row["n"],
              _j(row["details"]), row["created_at"]))

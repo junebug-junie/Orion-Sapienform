@@ -513,6 +513,14 @@ def test_experiment_result_is_one_run_with_its_effect_z_as_magnitude():
     assert e.payload["effect_z"] == 2.5 and e.payload["tier1_hold_s"] == 6.0 and e.payload["nights"] == 2
     assert e.related_refs == ["prediction_experiment:n1", "prediction_experiment:n2"]
     assert MAGNITUDE_RULES["effect_z"]({"payload": e.payload}) == 2.5
+    # One morning of held reading (orion-prediction app/run_cap.py) is a run too; it has no nights to count.
+    morning = S.experiment_result({**row, "action": "run_cap:hub.world_pulse_read", "details": {
+        "estimator": "run_cap_switchback", "effect_z": 1.5, "experiment_ids": ["m1"], "summary": "Experiment on ...",
+        "manipulation": {"verdict": "not_shown"}}})
+    assert morning.verdict == "not_shown" and morning.payload["nights"] is None
+    # A run whose hold was not shown to work measured nothing: it is told, but it has no loudness.
+    assert not [k for k in ("effect", "ci_lo", "ci_hi", "p_value") if morning.payload[k] is not None]
+    assert morning.payload["effect_z"] is None and MAGNITUDE_RULES["effect_z"]({"payload": morning.payload}) is None
     # Other effect rows (an observational estimate, a heat fit) are not experiences.
     assert S.experiment_result({**row, "details": {"estimator": "heat_per_watt"}}) is None
 

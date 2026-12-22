@@ -6,8 +6,8 @@ TTL override". Juniper's yes: #3482 comment, 2026-11-16.
 One Redis key per family (``run_cap_key``), value ``RunCapOverrideV1`` JSON, always written with a Redis
 ``EX`` TTL. The family's own controller reads override-else-env at its start gate. A key with no TTL, a
 value the family's bound does not allow, or a ``set_at`` older than the bound's ``max_hold_s`` is ignored,
-never obeyed (``orion/physiology/run_cap_override.py``). The only writer today is orion-prediction's
-town-hold experiment runner. Stored in Redis only; no bus channel.
+never obeyed (``orion/physiology/run_cap_override.py``). The writers are orion-prediction's
+town-hold runner and its run-cap experiments (``app/town_hold.py``, ``app/experiment_runner.py``). Stored in Redis only; no bus channel.
 """
 
 from __future__ import annotations

@@ -3,7 +3,9 @@
 # Design: docs/superpowers/specs/2026-11-16-family-c-first-experiment-economy-native.md ("Actuator: a run-cap
 # TTL override"). Juniper's yes on Experiment 1: #3482 comment, 2026-11-16.
 # Read by orion/physiology/run_cap_override.py. Readers: orion-embodiment's town session controller (the start
-# gate). Writer: orion-prediction's town-hold experiment runner (Redis key orion:physiology:run_cap:<family>).
+# gate); orion-hub's world pulse reading, stage 1 and stage 2 (orion/world_pulse_read/run_cap_hold.py).
+# Writer: orion-prediction's experiment runners (Redis key orion:physiology:run_cap:<family>).
+# hub.world_pulse_read: Juniper's yes, 2026-12-22 (issue #3291, Patch 5): at most two experiments a day in total.
 #
 # Per family:
 #   knob        the one setting the override changes (the controller checks the name).
@@ -20,6 +22,11 @@ version: 1
 
 families:
   aitown.session:
+    knob: hold_starts
+    env_value: false
+    allowed: [true]
+    max_hold_s: 2700
+  hub.world_pulse_read:
     knob: hold_starts
     env_value: false
     allowed: [true]

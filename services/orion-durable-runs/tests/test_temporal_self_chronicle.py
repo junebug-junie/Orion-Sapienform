@@ -541,3 +541,13 @@ def test_census_reader_adds_the_band_verdict_from_the_registry():
     (row,) = census_band_verdicts([{"window_end": "w", "clocks": json.dumps(clocks)}], bands)
     got = {c["id"]: c.get("band_verdict") for c in row["clocks"]}
     assert got == {"phys": "above_band", "inv": "source_mismatch", "ok": None, "ev": None, "skip": None, "gone": None}
+
+
+def test_the_chronicle_selects_experiment_results_by_the_shared_list():
+    from app.temporal_self_sources import QUERIES
+    from orion.temporal_self.sources import EXPERIMENT_RESULT_ESTIMATORS
+
+    (q,) = [x for x in QUERIES if x.kind == "experiment_result"]
+    listed = q.sql.split("details->>'estimator' IN (")[1].split(")")[0]
+    assert tuple(x.strip(" '") for x in listed.split(",")) == EXPERIMENT_RESULT_ESTIMATORS
+    assert "%(lo)s" in q.sql and "%(hi)s" in q.sql

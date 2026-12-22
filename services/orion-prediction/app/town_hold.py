@@ -53,6 +53,7 @@ import numpy as np
 from app.causal import CausalError, draw_arm_sequence, max_off_run
 from app.experiment_runner import ACTIVE_KEY, LOCK_KEY, LUA_REFRESH, LUA_RELEASE, RUNNER_SOURCE, TOWN_HOLD_SCHEDULE_KEY
 from app.family_c import EVENT_KIND, LANE_TARGETS
+from app.run_cap import PASSED
 from orion.physiology.scale import TOWN_HOLD_STOP_PRIORITIES as TIER01_PRIORITIES
 
 logger = logging.getLogger("orion-prediction.town_hold")
@@ -712,7 +713,8 @@ class TownHoldRunner:
 def run_result(effect_table: Any, store: Any, run_id: str) -> dict:
     """Pool the run's analysed nights, and store ONE effect estimate for the run (estimator
     ``family_c_pooled_run``): the primary GPU3 watts row, with the lane rows and the manipulation check in
-    ``details``. orion-durable-runs turns it into Orion's experience (``experiment_result``)."""
+    ``details``. orion-durable-runs turns it into Orion's experience (``experiment_result``). A run whose hold was not
+    shown to work measured nothing: its summary gives no number, and it has no ``effect_z``."""
     nights = [e for e in store.experiments(status="analyzed", limit=500)
               if (e.get("design") or {}).get("kind") == EVENT_KIND and e["design"].get("run_id") == run_id]
     if not nights:
@@ -729,8 +731,9 @@ def run_result(effect_table: Any, store: Any, run_id: str) -> dict:
     lane = by.get(LANE_PRIMARY)
     targets = {t: by[t].as_dict() for t in (PRIMARY_TARGET, "circe.gpu3_temp_c", "circe.chassis_watts",
                                             "athena.cabinet_temp_c", *LANE_TARGETS) if t in by}
+    verdict = extra["manipulation"]["verdict"]
     z = None
-    if main is not None and main.estimate is not None and main.se:
+    if verdict == PASSED and main is not None and main.estimate is not None and main.se:
         z = main.estimate / main.se   # the raw SE, not the t-widened interval's
     last = max(nights, key=lambda e: str(e["design"].get("night")))
 
@@ -740,9 +743,14 @@ def run_result(effect_table: Any, store: Any, run_id: str) -> dict:
         ci = f" (95% {r.ci_lo:{fmt}}..{r.ci_hi:{fmt}})" if r.ci_lo is not None else ""
         return f"{r.estimate:{fmt}} {unit}{ci}"
 
-    summary = (f"I held my AI Town sessions at random for {len(nights)} night(s) to see what they cost: "
-               f"GPU3 {txt(main, 'W', '+.1f')}, tier-1 calls on fast {txt(lane, 's', '+.1f')} slower; "
-               f"manipulation check {extra['manipulation']['verdict']}")
+    held = f"I held my AI Town sessions at random for {len(nights)} night(s) to see what they cost"
+    if verdict == PASSED:
+        summary = (f"{held}: GPU3 {txt(main, 'W', '+.1f')}, tier-1 calls on fast {txt(lane, 's', '+.1f')} slower; "
+                   f"manipulation check {verdict}")
+    else:
+        why = ("a session still started inside a hold" if verdict == "contaminated"
+               else "session time did not clearly drop in the holds")
+        summary = f"{held}. It gave no result: {why}, so it says nothing about the cost."
     details = {"estimator": ESTIMATOR_RUN, "run_id": run_id, "nights": sorted(str(e["design"]["night"]) for e in nights),
                "experiment_ids": sorted(str(e["experiment_id"]) for e in nights), "effect_z": z,
                "targets": targets, "manipulation": extra["manipulation"], "summary": summary}

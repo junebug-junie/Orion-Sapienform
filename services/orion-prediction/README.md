@@ -228,7 +228,20 @@ of the window's hours -- then the same GET returns its slope with no code change
 `evals/run_air_path_eval.py --days 30` (read-only) re-checks lead/lag, the one-hour cabinet forecast
 with and without closet heat (paired test), these slopes, and the daily residual (stuck-air watch).
 
-**One dispatcher exists: `POST /experiments/run`** (`app/experiment_runner.py`, 2026-10-29). It
+**The experiment queue starts experiments by itself** (`app/experiment_queue.py`,
+`config/prediction/experiment_queue.v1.yaml`, 2026-12-22, issue #3291). Today it holds one thing: new world pulse
+reads, for four random 40-minute blocks out of eight, starting between 06:15 and 06:55 Denver time, to measure what reading costs in
+GPU watts on circe. Rules: at most two experiments a day in total, one a day per candidate, the cabinet heat guard, and
+a funded `prediction.experiment` bid. A deferral by the body economy (price or sated) ends the
+day, also when only the want ledger has it. The queue stops for good once at least 3 runs together are within 20 W (about 14 usable
+mornings), or after 30 tries; it stores that final answer once, and only a change to the queue file asks again (another block
+length or limit, a finer precision after an answer, more tries or a coarser precision after a stop; not the number of blocks). It waits 7 days after 3 runs in a
+row with no usable result. Each result becomes one
+`experiment_result` experience for Orion. `GET /experiments/queue` shows what it would run next and why;
+`POST /experiments/runner/abort` stops a run (the queue does not start another that day);
+`PREDICTION_EXPERIMENT_QUEUE_ENABLED=false` turns it off.
+
+**An operator can start one with `POST /experiments/run`** (`app/experiment_runner.py`, 2026-10-29). It
 performs `vision.focus:<stream_id>` only: during ON blocks it holds Redis key
 `orion:vision:experiment:<stream_id> = on` (TTL `PREDICTION_EXPERIMENT_OVERRIDE_TTL_SEC`, refreshed
 every tick), and the vision frame router forces that stream's triggered tier. OFF blocks are normal
@@ -244,7 +257,7 @@ operation. Body defaults: `series_id=athena.cabinet_temp_c`, `block_min=20`, `n_
   ON-minus-OFF `athena.gpu_watts_total`, `athena.chassis_watts`, `circe.chassis_watts`, and the
   router's triggered fraction per arm (verdict `tier_raised`, `no_lever_off_arm_already_triggered`
   or `override_never_took_effect`).
-- Never auto-starts. On boot, a run the last process left half-done is marked `cancelled` and its
+- On boot, a run the last process left half-done is marked `cancelled` and its
   key deleted; a hard kill leaves focus on for at most the TTL.
 - `GET /experiments/runner` shows the live run; `POST /experiments/runner/abort` stops it.
   `PREDICTION_EXPERIMENT_RUNNER_ENABLED=false` turns the endpoint off.
@@ -711,7 +724,8 @@ unchanged. The list is balanced and never has 3 OFF in a row.
   computed per block from `gpu_pool_leases` and Kev's appraisals: `lane.fast.tier1_hold_s` (primary),
   `lane.fast.grant_wait_s`, `lane.fast.grant_wait_p95_s`, `lane.kev.latency_ms_p50`.
 - **After the last night** the runner stores ONE result row (`prediction_effect_estimate`, estimator
-  `family_c_pooled_run`); orion-durable-runs turns it into Orion's experience `experiment_result`.
+  `family_c_pooled_run`); orion-durable-runs turns it into Orion's experience `experiment_result`. A run whose
+  manipulation check did not pass tells Orion no number, and no answer or effect table uses it.
   `POST /experiments/town-hold/{run_id}/result` re-does it.
 - Evals: `evals/run_town_hold_synthetic_eval.py` (CI), `evals/run_town_hold_replay_eval.py` (Patch 0, live
   read-only: per-block spread and MDE), `evals/run_town_hold_dry_run_eval.py` (live read-only: tonight's plan).

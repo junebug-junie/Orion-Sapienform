@@ -26,12 +26,13 @@ A consult, summary or session thread she has on screen while scrolled up stays w
 
 ## What this does not do
 
-It does not tell her that something new landed below while she reads. It was tested in Chromium and Firefox, not in her own browser and not in Safari. It is not on the running Hub.
+It does not tell her that something new landed below while she reads. That is the other half of issue #4953, now issue #5701, and Juniper has not decided on it. This was tested in Chromium and Firefox, not in her own browser and not in Safari. It is not on the running Hub.
 
 ## Summary
 
 - New `chat-scroll.js`: chat follows only if the thread was within 40 px of its bottom before the new row landed.
-- All four scripts that write to the chat thread use it: `app.js`, `consult.js`, `session-threads.js` and `agent-claude-trace.js`. A test refuses a direct jump to the end in any Hub page script.
+- All four scripts that write to the chat thread use it: `app.js`, `consult.js`, `session-threads.js` and `agent-claude-trace.js`. A test refuses any other scroll of the chat thread in the page files that name it.
+- If `chat-scroll.js` does not load, chat cannot show messages, and a typed message to Orion is not sent. A line above the chat now says to reload first.
 - News that lands while another Hub tab hides chat, pictures that load late, a taller composer and a narrower window all keep the bottom in view, only if she was there.
 - Text she opens at the bottom counts as reading, so nothing carries her past it.
 - A review she asked for in chat is followed when its turns load.
@@ -53,10 +54,10 @@ Hub's chat page scripts only. `index.html` loads `chat-scroll.js` before the fou
 
 - `services/orion-hub/static/js/chat-scroll.js`: the rule.
 - `services/orion-hub/static/js/chat-scroll.test.js`: its unit tests.
-- `services/orion-hub/static/js/app.js`: messages, draft previews, and the reply that replaces a draft.
+- `services/orion-hub/static/js/app.js`: messages, draft previews, the reply that replaces a draft, and the notice when `chat-scroll.js` did not load.
 - `services/orion-hub/static/js/consult.js`: consult turns, briefs, summaries.
 - `services/orion-hub/static/js/session-threads.js`: session threads and reviews she asked for.
-- `services/orion-hub/static/js/agent-claude-trace.js`: live harness steps.
+- `services/orion-hub/static/js/agent-claude-trace.js`: live harness steps. It also kept every step's full text until a reload and never read it back; it now keeps a count.
 - `services/orion-hub/templates/index.html`: loads the new script.
 - `services/orion-hub/tests/test_consult_js.py`, `test_session_threads_js.py`: load the new script; check the order and the ban on direct jumps.
 - `services/orion-hub/evals/consult_fold_browser.py`: the real-browser checks.
@@ -88,12 +89,12 @@ pytest tests/test_consult_js.py tests/test_session_threads_js.py tests/test_agen
 
 ```text
 python services/orion-hub/evals/consult_fold_browser.py   (headless Chromium, mocked API and socket)
-ok: all 99 checks passed (Chromium 161, the version CI installs)
-Firefox, from a scratch copy: 98 passed, 1 failed. The failed one needs a scrollbar that takes width;
+ok: all 100 checks passed (Chromium 161, the version CI installs)
+Firefox, from a scratch copy, before the 100th check was added: 98 passed, 1 failed. The failed one needs a scrollbar that takes width;
 Firefox's does not, so the case never arose. She stayed at the top there too.
 
 The same check with one rule broken on purpose, in a scratch copy each time. These ran on the final
-chat code, before the last 6 checks were added:
+chat code, before the last 7 checks were added:
 always follow (the old rule)                         17 failed
 never follow                                         14 failed
 summary removed while she reads it                    2 failed
@@ -146,6 +147,15 @@ None run. No image, compose or dependency change.
 - Finding (Orion's review): the ban on direct jumps read four files by name.
   - Fix: it reads every page script and template.
   - Evidence: a jump added to draft-revision.js in a scratch copy fails the test.
+- Finding (Orion's second review): the ban on direct jumps missed `scrollIntoView`, `+=` and a height kept in a variable.
+  - Fix: in the five page files that name the chat thread, the test allows only four scroll lines, each after Juniper's own click. A new file that names the thread fails it.
+  - Evidence: in a scratch copy, each of the three forms fails the test, and so does a fifth writer. Two gaps remain: a file that is handed the thread without naming it, and rare spellings such as `c["scrollTop"]`.
+- Finding (Orion's second review): what happens when `chat-scroll.js` is missing. Her message was not sent, stayed in the box, and nothing said why.
+  - Fix: a line above the chat says to reload before sending anything. It stays when she presses Clear.
+  - Evidence: new browser check with that file blocked.
+- Finding (review of that fix): the first notice sat inside the chat, so Clear removed it. It also said nothing can be sent, but a message to Claude does go out unseen, and by the code so does voice.
+  - Fix: moved it above the chat and changed the words. Those two paths are not blocked.
+  - Evidence: the same browser check now presses Clear before it looks.
 - Finding: page-load threads and the composer's height had no browser check.
   - Fix: one check each.
   - Evidence: the composer check fails with the rule removed. The page-load check no longer does (see the table above).
@@ -153,8 +163,9 @@ None run. No image, compose or dependency change.
 ## Restart required
 
 ```text
-No container restart for these files: the running Hub mounts static/ and templates/ from the primary checkout.
-They arrive with a pull on that checkout, which counts as a deploy and needs Juniper's yes. Then reload the page.
+These files need no restart: the running Hub mounts static/ and templates/ from the primary checkout.
+But they arrive with a pull there, and the pull rebuilds and restarts orion-hub by itself, because this PR touches
+that service. That is a deploy and needs Juniper's yes. It cuts off any reply in flight. Then reload the page.
 ```
 
 ## Risks / concerns

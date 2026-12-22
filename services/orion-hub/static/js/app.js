@@ -216,6 +216,16 @@ document.addEventListener("DOMContentLoaded", () => {
   const interruptButton = document.getElementById('interruptButton');
   const statusDiv = document.getElementById('status');
   const conversationDiv = document.getElementById('conversation');
+  if (conversationDiv && !window.OrionChatScroll) {
+    // chat-scroll.js did not load, and every chat row needs it. A typed message to Orion is drawn before
+    // it is sent, so it never leaves; one to Claude or by voice leaves unseen. Above the thread, so Clear
+    // does not take it away.
+    const broken = document.createElement('p');
+    broken.dataset.role = 'chat-broken';
+    broken.className = 'text-xs text-red-300 mb-2';
+    broken.textContent = 'Part of this page did not load, so chat cannot show messages. Reload the page before you send anything.';
+    conversationDiv.parentNode.insertBefore(broken, conversationDiv);
+  }
   const chatInput = document.getElementById('chatInput');
   // The turn clock chip is created per turn inside the user's message (see startTurnTimer).
 let chatTurnTimer = null;

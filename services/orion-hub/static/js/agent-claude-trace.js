@@ -1,5 +1,5 @@
 (function (global) {
-  const _liveClaudeSteps = new Map();
+  const _stepCounts = new Map();   // correlation id -> steps seen; the rows themselves live only in the panel
   // Correlation ids whose card was already pinned to a message; late steps must not resurrect an inline card.
   const _finalizedTraces = new Set();
   const LIVE_ANCHOR_ID = 'conversation';
@@ -185,9 +185,8 @@
 
   function appendLiveClaudeStep(correlationId, step, doc) {
     if (!correlationId || !step || _finalizedTraces.has(correlationId)) return;
-    const list = _liveClaudeSteps.get(correlationId) || [];
-    list.push(step);
-    _liveClaudeSteps.set(correlationId, list);
+    const count = (_stepCounts.get(correlationId) || 0) + 1;
+    _stepCounts.set(correlationId, count);
     const anchor = resolveAnchor(doc);
     if (!anchor) return;
     const place = global.OrionChatScroll.before(anchor);   // before the panel is added
@@ -201,12 +200,12 @@
     row.className = risk === 'critical' || risk === 'warn'
       ? 'agent-live-trace__step agent-live-trace__step--context-risk'
       : 'agent-live-trace__step';
-    row.textContent = `#${list.length - 1} ${summarizeStep(step)}`;
+    row.textContent = `#${count - 1} ${summarizeStep(step)}`;
     host.appendChild(row);
     stepsPlace.settle();
     const heading = panel.querySelector('.agent-live-trace__heading');
     if (heading) {
-      heading.textContent = formatHarnessHeading(list.length, true);
+      heading.textContent = formatHarnessHeading(count, true);
     }
     place.settle();
   }
@@ -223,10 +222,9 @@
     panel.classList.remove('is-streaming');
     panel.classList.add('is-complete');
 
-    const list = _liveClaudeSteps.get(correlationId) || [];
     const heading = panel.querySelector('.agent-live-trace__heading');
     if (heading) {
-      heading.textContent = formatHarnessHeading(list.length, false);
+      heading.textContent = formatHarnessHeading(_stepCounts.get(correlationId) || 0, false);
     }
 
     // With a message to pin to, the card leaves the transcript: the caller

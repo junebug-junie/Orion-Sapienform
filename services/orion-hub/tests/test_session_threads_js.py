@@ -208,6 +208,22 @@ def test_the_page_links_the_asset_and_app_js_hands_it_the_frames():
     jumps = {p.name for p in pages
              if re.search(r"scrollTop\s*=[^=;\n]*scrollHeight|scroll(To|By)?\([^;\n]*scrollHeight", p.read_text(encoding="utf-8"))}
     assert jumps == own_box
+    # That pattern misses scrollIntoView, "+=" and a height kept in a variable. So in every page file that
+    # names the chat thread, only these four scroll writes are allowed, each one after her own click: Reply on a message of Orion's (its bubble, then the composer) and a fold (its line, up or down).
+    # A new file that names the thread must be added here, which is the moment to use chat-scroll.js.
+    # Not seen: a file that is handed the thread and never names it, and c["scrollTop"] or Object.assign.
+    hers = {
+        "app.js": ["bubble.scrollIntoView({ behavior: 'smooth', block: 'nearest' });",
+                   "chatInput.scrollIntoView({ behavior: 'smooth', block: 'center' });"],
+        "consult.js": ["if (r.top < c.top) container.scrollTop -= c.top - r.top;",
+                       "else if (r.bottom > c.bottom) container.scrollTop += r.bottom - c.bottom;"],
+        "session-threads.js": [], "agent-claude-trace.js": [], "index.html": [],
+    }
+    names_chat = re.compile(r"""conversationDiv|["'#]conversation["']""")
+    write = re.compile(r"scrollTop\s*([-+*/]?=(?!=)|\+\+|--)|\.scroll(To|By|IntoView|IntoViewIfNeeded)?\s*(\?\.)?\s*\(")
+    writes = {p.name: [line.strip() for line in p.read_text(encoding="utf-8").splitlines() if write.search(line)]
+              for p in pages if names_chat.search(p.read_text(encoding="utf-8"))}
+    assert writes == hers
     app_js = (HUB / "static" / "js" / "app.js").read_text(encoding="utf-8")
     handler = app_js.index("d.kind === 'session_thread_turn'")
     assert "window.OrionSessionThreads.onFrame(d)" in app_js[handler:handler + 500]

@@ -720,6 +720,24 @@ def run() -> int:
               f"opening a consult in a short chat: the scrollbar it brings does not move her (width {w} -> {page.evaluate(width)}, top {page.evaluate(scroll_top)})")
         wide.close()
 
+        # Without chat-scroll.js her message to Orion never leaves the page. The page must say so, not just keep it in the box.
+        page = browser.new_page(viewport={"width": 1440, "height": 1000})
+        sent: list = []
+        page.route_web_socket("**/ws", lambda ws: ws.on_message(lambda m: sent.append(str(m))))
+        page.route("**/*", handle)
+        page.route("**/chat-scroll.js*", lambda route: route.fulfill(status=404, body=""))
+        page.goto("http://hub.smoke/")
+        page.wait_for_selector("#conversation", state="visible", timeout=20000)
+        page.wait_for_timeout(1000)
+        page.fill("#chatInput", "zebra")
+        page.press("#chatInput", "Enter")
+        page.wait_for_timeout(500)
+        page.evaluate("() => { document.getElementById('clearButton').click(); }")   # Clear empties the thread, not the notice
+        notice = page.locator('[data-role="chat-broken"]')
+        shown = notice.inner_text() if notice.is_visible() else ""
+        check("Reload the page" in shown and page.input_value("#chatInput") == "zebra" and not any("zebra" in m for m in sent),
+              f"chat-scroll.js did not load: chat says to reload, and her words stay in the box ({shown[:60]!r})")
+
         check(not errors, f"no page errors ({errors[:2]})")
         browser.close()
 

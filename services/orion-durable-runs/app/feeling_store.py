@@ -51,7 +51,9 @@ READABLE_LANE_BIND_STATES: frozenset[str] = frozenset(
 PHYSIOLOGY_LOOKBACK_SEC = 4.5 * 3600.0
 SEED_LOOKBACK_HOURS = 48.0
 SEED_MAX_LOOKBACK_DAYS = 30.0
-ROLLUP_RETENTION_DAYS = 180
+# 365, matching the longest-lived lanes (Orion PR #5639 r2 Q5). The prune never deletes the
+# table's earliest row, so min(day_id) stays the first day the rollup ever wrote (the floor).
+ROLLUP_RETENTION_DAYS = 365
 WRITE_LOCK_TIMEOUT = "5s"
 
 PHYSIOLOGY_SQL = """
@@ -136,7 +138,8 @@ LOAD_FEELING_DAILY_ROLLUP_SQL = """
 SELECT day_id, ticks_evaluated, ticks_known, ticks_partial, ticks_mixed, ticks_unknown,
        per_source_known_ticks, per_source_empty_ticks, per_source_unread_ticks,
        arousal_read_failures_today, suppressed_by_gap, suppressed_by_cap, transitions_emitted,
-       last_tick_at, last_status, last_valence, last_activation, last_arousal_age_sec, last_elapsed_ms
+       last_tick_at, last_status, last_valence, last_activation, last_arousal_age_sec, last_elapsed_ms,
+       updated_at
 FROM feeling_daily_rollup
 WHERE day_id = %(day_id)s::date
 """
@@ -163,7 +166,7 @@ VALUES (
     %(ticks_mixed)s, %(ticks_unknown)s,
     %(per_source_known_ticks)s::jsonb, %(per_source_empty_ticks)s::jsonb,
     %(per_source_unread_ticks)s::jsonb,
-    %(delta_arousal_failures)s, %(suppressed_by_gap)s, %(suppressed_by_cap)s,
+    %(arousal_read_failures_today)s, %(suppressed_by_gap)s, %(suppressed_by_cap)s,
     %(transitions_emitted)s,
     %(last_tick_at)s, %(last_status)s, %(last_valence)s, %(last_activation)s,
     %(last_arousal_age_sec)s, %(last_elapsed_ms)s, now()
@@ -194,6 +197,7 @@ RETURNING ticks_evaluated
 PRUNE_FEELING_DAILY_ROLLUP_SQL = """
 DELETE FROM feeling_daily_rollup
 WHERE day_id < %(cutoff_day)s::date
+  AND day_id > (SELECT min(day_id) FROM feeling_daily_rollup)
 """
 
 
@@ -626,12 +630,21 @@ class FeelingDailyRollup:
     last_activation: Optional[float] = None
     last_arousal_age_sec: Optional[float] = None
     last_elapsed_ms: Optional[float] = None
+    updated_at: Optional[datetime] = None
 
     def __post_init__(self) -> None:
+        # Every current family is present (0 when unseen); a stored key outside EVIDENCE_FAMILIES
+        # (a renamed or retired family) is kept, so readers see it too (Orion PR #5639 r2 Q2).
         for attr in ("per_source_known_ticks", "per_source_empty_ticks", "per_source_unread_ticks"):
-            cur = getattr(self, attr)
-            normalized = {fam: int((cur or {}).get(fam) or 0) for fam in EVIDENCE_FAMILIES}
-            object.__setattr__(self, attr, normalized)
+            object.__setattr__(self, attr, _family_counts(getattr(self, attr)))
+
+
+def _family_counts(raw: Any) -> dict[str, int]:
+    counts = {fam: 0 for fam in EVIDENCE_FAMILIES}
+    if isinstance(raw, Mapping):
+        for key, val in raw.items():
+            counts[str(key)] = int(val or 0)
+    return counts
 
 
 def empty_daily_rollup(day_id: str) -> FeelingDailyRollup:
@@ -662,10 +675,9 @@ def advance_daily_rollup(
             empty[fam] = empty.get(fam, 0) + 1
         else:
             unread[fam] = unread.get(fam, 0) + 1
-    failures = max(
-        int(prev.arousal_read_failures_today) + (1 if arousal_read_failed else 0),
-        int(frame.arousal_read_failures_today) if frame.arousal_read_failures_today is not None else 0,
-    )
+    # Counted ticks only: +1 when this tick's arousal read failed. The frame's own local-day
+    # counter is not folded in, so the column can never exceed ticks_evaluated.
+    failures = int(prev.arousal_read_failures_today) + (1 if arousal_read_failed else 0)
     tick_at = utc(now if now is not None else frame.observed_at)
     return FeelingDailyRollup(
         day_id=prev.day_id,
@@ -690,8 +702,16 @@ def advance_daily_rollup(
     )
 
 
-def merge_daily_rollups(base: FeelingDailyRollup, delta: FeelingDailyRollup, *, arousal_read_failed: bool = False) -> FeelingDailyRollup:
-    """Pure equivalent of ``UPSERT_FEELING_DAILY_ROLLUP_SQL`` ON CONFLICT DO UPDATE (for tests)."""
+def _add_counts(a: Mapping[str, int], b: Mapping[str, int]) -> dict[str, int]:
+    return {k: int(a.get(k, 0)) + int(b.get(k, 0)) for k in dict.fromkeys([*a, *b])}
+
+
+def merge_daily_rollups(base: FeelingDailyRollup, delta: FeelingDailyRollup) -> FeelingDailyRollup:
+    """Pure mirror of ``UPSERT_FEELING_DAILY_ROLLUP_SQL`` ON CONFLICT DO UPDATE, for the graph tests.
+
+    Every counter is base + delta. ``test_feeling_daily_rollup_postgres.py`` runs the real SQL and
+    checks it gives the same row as this function.
+    """
     return FeelingDailyRollup(
         day_id=base.day_id,
         ticks_evaluated=base.ticks_evaluated + delta.ticks_evaluated,
@@ -699,13 +719,10 @@ def merge_daily_rollups(base: FeelingDailyRollup, delta: FeelingDailyRollup, *, 
         ticks_partial=base.ticks_partial + delta.ticks_partial,
         ticks_mixed=base.ticks_mixed + delta.ticks_mixed,
         ticks_unknown=base.ticks_unknown + delta.ticks_unknown,
-        per_source_known_ticks={f: base.per_source_known_ticks[f] + delta.per_source_known_ticks[f] for f in EVIDENCE_FAMILIES},
-        per_source_empty_ticks={f: base.per_source_empty_ticks[f] + delta.per_source_empty_ticks[f] for f in EVIDENCE_FAMILIES},
-        per_source_unread_ticks={f: base.per_source_unread_ticks[f] + delta.per_source_unread_ticks[f] for f in EVIDENCE_FAMILIES},
-        arousal_read_failures_today=max(
-            base.arousal_read_failures_today + (1 if arousal_read_failed else 0),
-            delta.arousal_read_failures_today,
-        ),
+        per_source_known_ticks=_add_counts(base.per_source_known_ticks, delta.per_source_known_ticks),
+        per_source_empty_ticks=_add_counts(base.per_source_empty_ticks, delta.per_source_empty_ticks),
+        per_source_unread_ticks=_add_counts(base.per_source_unread_ticks, delta.per_source_unread_ticks),
+        arousal_read_failures_today=base.arousal_read_failures_today + delta.arousal_read_failures_today,
         suppressed_by_gap=base.suppressed_by_gap + delta.suppressed_by_gap,
         suppressed_by_cap=base.suppressed_by_cap + delta.suppressed_by_cap,
         transitions_emitted=base.transitions_emitted + delta.transitions_emitted,
@@ -739,6 +756,7 @@ def serialize_daily_rollup(rollup: FeelingDailyRollup) -> dict[str, Any]:
         "last_activation": rollup.last_activation,
         "last_arousal_age_sec": rollup.last_arousal_age_sec,
         "last_elapsed_ms": rollup.last_elapsed_ms,
+        "updated_at": None if rollup.updated_at is None else utc(rollup.updated_at).isoformat(),
     }
 
 
@@ -765,10 +783,7 @@ def deserialize_daily_rollup(raw: Optional[Mapping[str, Any]]) -> Optional[Feeli
             return None if v is None else float(v)
 
         def _counts(v: Any) -> dict[str, int]:
-            obj = _json_obj(v)
-            if not isinstance(obj, Mapping):
-                return {fam: 0 for fam in EVIDENCE_FAMILIES}
-            return {fam: int(obj.get(fam) or 0) for fam in EVIDENCE_FAMILIES}
+            return _family_counts(_json_obj(v))
 
         return FeelingDailyRollup(
             day_id=day_str,
@@ -790,6 +805,7 @@ def deserialize_daily_rollup(raw: Optional[Mapping[str, Any]]) -> Optional[Feeli
             last_activation=_f_opt(raw.get("last_activation")),
             last_arousal_age_sec=_f_opt(raw.get("last_arousal_age_sec")),
             last_elapsed_ms=_f_opt(raw.get("last_elapsed_ms")),
+            updated_at=_dt_opt(raw.get("updated_at")),
         )
     except Exception:  # noqa: BLE001
         return None
@@ -820,7 +836,6 @@ async def record_daily_rollup(
     pool: Any,
     delta: FeelingDailyRollup,
     *,
-    arousal_read_failed: bool = False,
     retention_days: int = ROLLUP_RETENTION_DAYS,
 ) -> Optional[int]:
     """Best-effort atomic delta upsert of one tick into ``feeling_daily_rollup`` (plus retention prune).
@@ -831,6 +846,8 @@ async def record_daily_rollup(
     over-count by +1 tick on replay, while keeping ``ticks_known + ticks_partial + ticks_mixed +
     ticks_unknown == ticks_evaluated`` and ``0 <= arousal_read_failures_today <= ticks_evaluated``
     strictly invariant (every counter in the table counts counted ticks only).
+    A failed write loses that whole tick's delta, so ``ticks_evaluated`` reads "ticks whose rollup
+    write committed", not "ticks the loop ran" (Orion PR #5639 r2 Q3).
     Returns the new ``ticks_evaluated`` for ``delta.day_id``, or ``None`` on DB error.
     """
     try:
@@ -846,7 +863,6 @@ async def record_daily_rollup(
             "per_source_empty_ticks": json.dumps(delta.per_source_empty_ticks),
             "per_source_unread_ticks": json.dumps(delta.per_source_unread_ticks),
             "arousal_read_failures_today": int(delta.arousal_read_failures_today),
-            "delta_arousal_failures": 1 if arousal_read_failed else 0,
             "suppressed_by_gap": int(delta.suppressed_by_gap),
             "suppressed_by_cap": int(delta.suppressed_by_cap),
             "transitions_emitted": int(delta.transitions_emitted),

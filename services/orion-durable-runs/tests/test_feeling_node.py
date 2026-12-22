@@ -1083,9 +1083,9 @@ def test_daily_rollup_distinguishes_calm_day_from_broken_day_and_survives_cold_r
     async def load_rollup(day_id: str):
         return rollups_by_day.get(day_id, feeling_store.empty_daily_rollup(day_id))
 
-    async def record_rollup(delta: feeling_store.FeelingDailyRollup, arousal_read_failed: bool) -> int:
+    async def record_rollup(delta: feeling_store.FeelingDailyRollup) -> int:
         prev = rollups_by_day.get(delta.day_id, feeling_store.empty_daily_rollup(delta.day_id))
-        merged = feeling_store.merge_daily_rollups(prev, delta, arousal_read_failed=arousal_read_failed)
+        merged = feeling_store.merge_daily_rollups(prev, delta)
         rollups_by_day[delta.day_id] = merged
         return merged.ticks_evaluated
 
@@ -1148,9 +1148,9 @@ def test_daily_rollup_never_rewinds_on_commit_window_crash_and_counts_seed_faile
     async def load_rollup(day_id: str):
         return rollups_by_day.get(day_id, feeling_store.empty_daily_rollup(day_id))
 
-    async def record_rollup(delta: feeling_store.FeelingDailyRollup, arousal_read_failed: bool) -> int:
+    async def record_rollup(delta: feeling_store.FeelingDailyRollup) -> int:
         prev = rollups_by_day.get(delta.day_id, feeling_store.empty_daily_rollup(delta.day_id))
-        merged = feeling_store.merge_daily_rollups(prev, delta, arousal_read_failed=arousal_read_failed)
+        merged = feeling_store.merge_daily_rollups(prev, delta)
         rollups_by_day[delta.day_id] = merged
         return merged.ticks_evaluated
 
@@ -1205,9 +1205,9 @@ def test_daily_rollup_tracks_suppressions_and_isolates_read_write_exceptions():
     async def load_rollup(day_id: str):
         return rollups_by_day.get(day_id, feeling_store.empty_daily_rollup(day_id))
 
-    async def record_rollup(delta: feeling_store.FeelingDailyRollup, arousal_read_failed: bool) -> int:
+    async def record_rollup(delta: feeling_store.FeelingDailyRollup) -> int:
         prev = rollups_by_day.get(delta.day_id, feeling_store.empty_daily_rollup(delta.day_id))
-        merged = feeling_store.merge_daily_rollups(prev, delta, arousal_read_failed=arousal_read_failed)
+        merged = feeling_store.merge_daily_rollups(prev, delta)
         rollups_by_day[delta.day_id] = merged
         return merged.ticks_evaluated
 
@@ -1231,7 +1231,7 @@ def test_daily_rollup_tracks_suppressions_and_isolates_read_write_exceptions():
     async def raising_load(_day_id: str):
         raise RuntimeError("boom on load")
 
-    async def raising_record(_delta: feeling_store.FeelingDailyRollup, _failed: bool):
+    async def raising_record(_delta: feeling_store.FeelingDailyRollup):
         raise RuntimeError("boom on write")
 
     w2 = _FeelingWorld()
@@ -1239,6 +1239,11 @@ def test_daily_rollup_tracks_suppressions_and_isolates_read_write_exceptions():
     assert "feeling_rollup_read_failed" in out_err["warnings"]
     assert "feeling_rollup_write_failed" in out_err["warnings"]
     assert out_err["feeling"]["error"] is None
+    # Orion PR #5639 r2 Q4: store outages reach /health's feeling summary, apart from the
+    # appraisal's own frame warnings, and ticks_today is null (not 0) when the write failed.
+    assert out_err["feeling"]["store_warnings"] == ["feeling_rollup_read_failed", "feeling_rollup_write_failed"]
+    assert out_err["feeling"]["ticks_today"] is None
+    assert not any(wn.startswith("feeling_rollup") for wn in w2.projected_frames[-1].warnings)
     assert out_err["regulation"]["arousal"]["arousal_level"] == "idle"
 
 

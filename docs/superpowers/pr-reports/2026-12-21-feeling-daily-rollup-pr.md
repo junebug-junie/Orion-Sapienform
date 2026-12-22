@@ -19,7 +19,9 @@ This belongs to the Feeling & Whole-Mind shadow integration arc defined in `docs
 
 ## What this changes
 
-- Operators and Orion (via `orion_readonly`) can query `feeling_daily_rollup` by Denver `day_id` to see how many ticks ran, how many were `known`/`partial`/`mixed`/`unknown`, per-source unread vs empty counts, `arousal_read_failures_today` (strictly among counted ticks, `<= ticks_evaluated`), gap/cap suppressions, `transitions_emitted`, and the last seen status, valence/activation coordinates, and tick coverage — deliberately with no quadrant/region column.
+- Operators and Orion (via `orion_readonly`) can query `feeling_daily_rollup` by Denver `day_id` to see how many ticks ran, how many were `known`/`partial`/`mixed`/`unknown`, per-source unread vs empty counts, `arousal_read_failures_today` (failed arousal reads among counted ticks, so always `<= ticks_evaluated`), gap/cap suppressions, `transitions_emitted`, the last tick's status and valence/activation coordinates, and `updated_at` (how fresh the row is) — deliberately with no quadrant/region column.
+- What `ticks_evaluated` means: ticks whose rollup write committed, not every tick the loop ran. A failed write loses that tick's whole delta. On such a tick the node summary in `/health` shows `ticks_today: null` and `store_warnings: ["feeling_rollup_write_failed"]`, so a partial-outage day is not a low-tick day.
+- How to read a missing day: `min(day_id)` is the first day the rollup ever wrote (the prune never deletes it). Before it: never recorded. After it and inside 365 days: the loop wrote nothing. After it and older than 365 days: pruned.
 - `GET /feeling/state` also includes today's `daily_rollup` summary alongside `latest` and `today_transitions`.
 - Not yet verified on the running system (migration, grant, and `orion-durable-runs` restart are pending merge and Juniper's deploy approval).
 
@@ -31,7 +33,7 @@ This belongs to the Feeling & Whole-Mind shadow integration arc defined in `docs
 
 ## Summary
 
-- Added `services/orion-sql-db/manual_migration_feeling_daily_rollup_v1.sql` defining `public.feeling_daily_rollup` (PK `local_day`, additive tick/coverage/per-family/suppression/transition counters, last-tick snapshot columns, and `updated_at`).
+- Added `services/orion-sql-db/manual_migration_feeling_daily_rollup_v1.sql` defining `public.feeling_daily_rollup` (PK `day_id`, additive tick/coverage/per-family/suppression/transition counters, last-tick snapshot columns, and `updated_at`).
 - Added explicit column-named `orion_readonly` grant script `scripts/sql/2026-12-21_grant_feeling_daily_rollup.sql` (with `SET LOCAL lock_timeout = '10s'` and defensive `REVOKE`), registered `feeling_daily_rollup` under `orion-durable-runs` in `config/integration/postgres_table_writers.yaml`, and regenerated `scripts/sql/2026-12-11_create_role_orion_durable_runs.sql`.
 - Replaced whole-row overwrite persistence with an atomic SQL delta upsert (`UPSERT_FEELING_DAILY_ROLLUP_SQL`) in `services/orion-durable-runs/app/feeling_store.py` so a post-`feeling` crash or stale checkpoint can never rewind persisted daily counts backward, and wired `record_daily_rollup` / `load_feeling_rollup` into `temporal_self_graph.py` and `GET /feeling/state` in `main.py`.
 - Counted `arousal_read_failed` ticks even when `seed_failed=True` so a broken arousal reader is never silently dropped from `arousal_read_failures_today`.
@@ -39,7 +41,7 @@ This belongs to the Feeling & Whole-Mind shadow integration arc defined in `docs
 
 ## Outcome moved
 
-- `orion_readonly` observability of Feeling shadow operation on 0-transition days (issue #5636): moves from opaque silence in `temporal_self_event` to a single inspectable daily row per Denver `local_day` with explicit coverage, unread/empty source family counts, failure counts, and suppression counts.
+- `orion_readonly` observability of Feeling shadow operation on 0-transition days (issue #5636): moves from opaque silence in `temporal_self_event` to a single inspectable daily row per Denver `day_id` with explicit coverage, unread/empty source family counts, failure counts, and suppression counts.
 
 ## Current architecture
 
@@ -53,13 +55,15 @@ Before this patch, `feeling_node` in `services/orion-durable-runs/app/temporal_s
 
 ## Files changed
 
-- `services/orion-sql-db/manual_migration_feeling_daily_rollup_v1.sql`: creates `public.feeling_daily_rollup` with `local_day` PK, counters, per-family JSONB maps, last-tick state, and `updated_at`.
+- `services/orion-sql-db/manual_migration_feeling_daily_rollup_v1.sql`: creates `public.feeling_daily_rollup` with `day_id` PK, counters, per-family JSONB maps, last-tick state, and `updated_at`.
 - `scripts/sql/2026-12-21_grant_feeling_daily_rollup.sql`: explicit column-named `SELECT` grant on `public.feeling_daily_rollup` to `orion_readonly` with lock timeout and defensive revoke.
 - `config/integration/postgres_table_writers.yaml`: registers `feeling_daily_rollup` under `orion-durable-runs`.
 - `scripts/sql/2026-12-11_create_role_orion_durable_runs.sql`: regenerated via `orion.postgres.role_sql.render_role_sql` to grant `orion_durable_runs` DML on `feeling_daily_rollup`.
-- `services/orion-durable-runs/app/feeling_store.py`: adds `UPSERT_FEELING_DAILY_ROLLUP_SQL` (atomic additive delta upsert), `LOAD_FEELING_DAILY_ROLLUP_SQL`, `build_daily_rollup_delta`, `record_daily_rollup`, and `load_daily_rollup`.
+- `services/orion-durable-runs/app/feeling_store.py`: adds `UPSERT_FEELING_DAILY_ROLLUP_SQL` (atomic additive delta upsert), `LOAD_FEELING_DAILY_ROLLUP_SQL`, `advance_daily_rollup` (one tick's delta), `merge_daily_rollups` (pure mirror of the upsert for graph tests), `record_daily_rollup`, and `load_daily_rollup`.
 - `services/orion-durable-runs/app/temporal_self_graph.py`: invokes `record_daily_rollup` on every Feeling tick (including `seed_failed` ticks with `arousal_read_failed`), removes dead `"feeling_rollup"` from `CARRIED_KEYS`.
 - `services/orion-durable-runs/app/main.py`: includes today's `daily_rollup` in `GET /feeling/state` (fail-open with `None` on read error).
+- `services/orion-durable-runs/tests/test_feeling_daily_rollup_postgres.py`: runs the real migration, grant and upsert on a throwaway Postgres (Orion r2 Q2): additive merge, a retired family key kept and visible to the reader, Python mirror equals Postgres, `orion_readonly` reads every granted column, prune keeps the first-day row.
+- `.github/workflows/orion-durable-runs-tests.yml`: the migration and grant files now trigger that workflow.
 - `services/orion-durable-runs/tests/test_feeling_node.py`: expands unit tests to 25 tests covering delta upsert, `seed_failed` arousal failure counting, `datetime` rejection, and fail-open `GET /feeling/state`.
 
 ## Schema / bus / API changes
@@ -84,6 +88,9 @@ Before this patch, `feeling_node` in `services/orion-durable-runs/app/temporal_s
 ```text
 PYTHONPATH=.:services/orion-durable-runs .venv/bin/pytest -q services/orion-durable-runs/tests/test_feeling_node.py
 -> 25 passed in 4.07s
+
+cd services/orion-durable-runs && PYTHONPATH=../..:. python -m pytest -q tests/test_feeling_node.py tests/test_feeling_daily_rollup_postgres.py
+-> 28 passed in 7.56s (local initdb Postgres for the 3 new tests)
 
 PYTHONPATH=. .venv/bin/pytest -q \
   tests/test_d1_swing1_role_sql.py \
@@ -112,7 +119,7 @@ Not yet deployed or smoke-tested on live Postgres (`UNVERIFIED` live until migra
   - Fix: Regenerated role SQL via `orion.postgres.role_sql.render_role_sql(reg, "orion-durable-runs")`.
   - Evidence: `tests/test_d1_swing1_role_sql.py` and `tests/test_check_postgres_table_writers.py` pass (241/241).
 - Finding (MAJOR-2): Full-row checkpoint overwrite in `UPSERT_FEELING_DAILY_ROLLUP_SQL` could rewind persisted counters backward if `temporal_self_graph` crashed after `feeling` committed its rollup but before the graph checkpoint saved.
-  - Fix: Switched `UPSERT_FEELING_DAILY_ROLLUP_SQL` to an atomic SQL additive delta upsert (`col + EXCLUDED.col`, per-family JSONB addition, `GREATEST` for `arousal_read_failures_today`) and removed dead `"feeling_rollup"` from `CARRIED_KEYS`.
+  - Fix: Switched `UPSERT_FEELING_DAILY_ROLLUP_SQL` to an atomic SQL additive delta upsert (`col + EXCLUDED.col`, per-family JSONB addition; `arousal_read_failures_today` is also plain addition since Orion r2 Q1) and removed dead `"feeling_rollup"` from `CARRIED_KEYS`.
   - Evidence: `test_feeling_node.py` tests delta accumulation and SQL structure (25/25 passing).
 - Finding (MAJOR-3): Ticks where `seed_failed=True` and `arousal_read_failed=True` returned early before recording `arousal_read_failures_today` in the daily rollup.
   - Fix: Passed `arousal_read_failed=bundle.arousal_read_failed` through `advance_daily_rollup` and `record_daily_rollup` on `seed_failed` ticks.
@@ -131,6 +138,14 @@ psql "$ORION_POSTGRES_DSN" -v ON_ERROR_STOP=1 -f scripts/sql/2026-12-11_create_r
 python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-21_grant_feeling_daily_rollup.sql
 docker compose -f services/orion-durable-runs/docker-compose.yml up -d --build orion-durable-runs
 ```
+
+## Orion round 2 fixes
+
+- Q1: one definition of `arousal_read_failures_today`: +1 per counted tick whose arousal read failed. Removed the `max(prev+1, frame counter)` fold, the dead `delta_arousal_failures` param and the `arousal_read_failed` argument of `record_daily_rollup`; `merge_daily_rollups` is now plain addition and is checked against Postgres.
+- Q2: real-Postgres test added (above). Stored family keys outside `EVIDENCE_FAMILIES` are now kept by `FeelingDailyRollup` and `deserialize_daily_rollup`, so `GET /feeling/state` shows them.
+- Q4: the feeling node summary carries `store_warnings` (rollup read/write, Redis projection), apart from the appraisal's `frame.warnings`.
+- Q5: retention 180 -> 365 days; the prune keeps the earliest row as the floor.
+- Q6: `updated_at` is loaded and served; report says `day_id`.
 
 ## Risks / concerns
 

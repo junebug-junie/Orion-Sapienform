@@ -214,7 +214,7 @@ class TemporalSelfDeps:
     record_feeling_transition: Optional[Callable[[FeelingTransitionV1], Awaitable[bool]]] = None
     load_feeling_seed: Optional[Callable[[datetime], Awaitable[Optional[list[FeelingTransitionV1]]]]] = None
     load_feeling_rollup: Optional[Callable[[str], Awaitable[Optional[FeelingDailyRollup]]]] = None
-    record_feeling_rollup: Optional[Callable[[FeelingDailyRollup, bool], Awaitable[Optional[int]]]] = None
+    record_feeling_rollup: Optional[Callable[[FeelingDailyRollup], Awaitable[Optional[int]]]] = None
     feeling_news_config: Optional[FeelingNewsConfig] = None
     feeling_tz_name: str = "America/Denver"
     feeling_timeout_sec: float = 30.0
@@ -717,7 +717,7 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
                 )
                 ticks_today_val: Optional[int] = None
                 try:
-                    ticks_today_val = await deps.record_feeling_rollup(tick_delta, bundle.arousal_read_failed)
+                    ticks_today_val = await deps.record_feeling_rollup(tick_delta)
                 except Exception:  # noqa: BLE001
                     logger.warning("feeling_rollup_record_failed", exc_info=True)
                 if ticks_today_val is None:
@@ -831,6 +831,9 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
             "ticks_today": ticks_today_val,
             "elapsed_ms": elapsed_ms,
             "error": None,
+            # Store-side problems (rollup read/write, Redis projection), kept apart from the
+            # appraisal's own frame.warnings so /health can tell them apart (Orion PR #5639 r2 Q4).
+            "store_warnings": list(problems),
         }
         out: dict[str, Any] = {"feeling": summary}
         if next_news is not None:

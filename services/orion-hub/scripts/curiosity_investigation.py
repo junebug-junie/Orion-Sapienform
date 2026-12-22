@@ -1004,6 +1004,25 @@ def _with_header_first(preamble: str, prompt: str) -> str:
     return header + preamble + rest
 
 
+_CHARTER_REL = Path("docs") / "charter" / "orion-bill-of-rights.md"
+
+
+def charter_file_path(*, module_file: str, repo_root: str = "", app_root: str = "/app") -> Path:
+    """The bill of rights file for ``self.now`` article titles: the first that exists of
+    ``$ORION_REPO_ROOT`` (default ``/repo``), ``/app``, and the checkout this module sits in.
+
+    In the Hub image this module is ``/app/scripts/curiosity_investigation.py``, which has only
+    three parents, so the checkout candidate is added only when the path is deep enough. Indexing
+    ``parents[3]`` unguarded raised IndexError there and killed every ``self.now`` sitting."""
+    candidates = [Path(repo_root or "/repo") / _CHARTER_REL, Path(app_root) / _CHARTER_REL]
+    parents = Path(module_file).resolve().parents
+    if len(parents) > 3:
+        candidates.append(parents[3] / _CHARTER_REL)
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return candidates[0]
+
 class CuriosityInvestigation:
     """Tick loop. Mirrors `EndogenousOutreach`'s lifecycle exactly."""
 
@@ -4265,15 +4284,7 @@ class CuriosityInvestigation:
 
     def _charter_file_path(self) -> Path:
         """Where Hub reads Orion's bill of rights for ``self.now`` article titles."""
-        candidates = [
-            Path(os.environ.get("ORION_REPO_ROOT", "") or "/repo") / "docs" / "charter" / "orion-bill-of-rights.md",
-            Path("/app/docs/charter/orion-bill-of-rights.md"),
-            Path(__file__).resolve().parents[3] / "docs" / "charter" / "orion-bill-of-rights.md",
-        ]
-        for candidate in candidates:
-            if candidate.is_file():
-                return candidate
-        return candidates[0]
+        return charter_file_path(module_file=__file__, repo_root=os.environ.get("ORION_REPO_ROOT", ""))
 
     async def _read_self_now_refusal_note(self) -> str:
         redis = getattr(self._bus, "redis", None)

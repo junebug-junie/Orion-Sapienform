@@ -343,6 +343,43 @@ def test_a_page_that_leaves_lets_running_turns_finish_and_drops_waiting_ones(hub
     hub(scenario)
 
 
+def test_a_reader_cut_off_without_a_close_still_logs_what_it_dropped(caplog):
+    """Hub going down cancels the reader, so close() never runs. cancel() leaves the same line, once."""
+    from scripts import turn_lanes
+
+    async def scenario() -> None:
+        started = asyncio.Event()
+
+        async def run_lane(lane) -> None:
+            async for _message in lanes.messages(lane):
+                started.set()
+                await asyncio.Event().wait()
+
+        async def nothing(*_a) -> None: ...
+
+        lanes = turn_lanes.ConnectionLanes(run_lane=run_lane, send=nothing, on_crash=nothing, on_idle=lambda: None)
+        lanes.submit("chat", {"text_input": "running", "session_id": "sid"})
+        lanes.submit("chat", {"text_input": "never started", "session_id": "sid"})
+        await asyncio.wait_for(started.wait(), 5)
+        lanes.cancel()
+        lanes.cancel()
+        await asyncio.gather(*(lane.task for lane in lanes.lanes.values()), return_exceptions=True)
+
+    asyncio.run(scenario())
+    dropped = [r.getMessage() for r in caplog.records if "hub_lane_message_dropped" in r.getMessage()]
+    assert len(dropped) == 1 and "never started" in dropped[0]
+
+
+def test_hub_tells_the_page_that_it_sends_closing_frames(hub):
+    """The page is served from the checkout and can be newer than Hub. It ends a turn on turn_closed
+    only when Hub says here that it sends one; otherwise it falls back to the idle frame."""
+    async def scenario(page, model):
+        await _until(lambda: any(f.get("type") == "connection_ready" for f in page.frames))
+        ready = next(f for f in page.frames if f.get("type") == "connection_ready")
+        assert ready["turn_closed_frames"] is True
+    hub(scenario)
+
+
 def test_outreach_stays_quiet_until_every_lane_is_done(hub, monkeypatch):
     busy = []
 

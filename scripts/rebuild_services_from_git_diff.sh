@@ -379,6 +379,26 @@ $_svc	build"
         if [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ]; then
             rebuild_log "PENDING_RETRY services=${_added# }"
         fi
+        # The retried ones were appended after the planner's order. Put every
+        # start_before predecessor first again: a governor that failed last time
+        # must not come up after the Hub it holds back (PR #5715). A planner
+        # that cannot order them stops the run; it must not fall back to this order.
+        set +e
+        # shellcheck disable=SC2046
+        _ordered=$(python3 "$PY" --start-order $(printf '%s\n' "$PLAN" | awk -F'\t' 'NF {print $1}'))
+        _order_rc=$?
+        set -e
+        if [ "$_order_rc" -ne 0 ] || [ -z "$_ordered" ]; then
+            echo "rebuild_services_from_git_diff.sh: could not order the retried services (exit $_order_rc); nothing rebuilt" >&2
+            if [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ]; then
+                rebuild_log "PLANNER_FAILED rc=$_order_rc step=start-order base=$LOG_BASE"
+            fi
+            [ "$_order_rc" -ne 0 ] || _order_rc=1
+            exit "$_order_rc"
+        fi
+        PLAN=$(for _svc in $_ordered; do
+            printf '%s\n' "$PLAN" | awk -F'\t' -v s="$_svc" '$1 == s'
+        done)
     fi
 fi
 SERVICES=$(printf '%s\n' "$PLAN" | awk -F'\t' 'NF {print $1}')
@@ -1096,12 +1116,13 @@ EOF_EXTRA
 predecessor_block_reason() {
     local svc="$1" mode="${2:-}" rc reason
     set +e
+    # --planned: a block passes on only through a service this run deploys.
     if [ "$mode" = "failed-only" ]; then
         # shellcheck disable=SC2086
-        reason=$(python3 "$PY" --predecessor-block "$svc" --failed $FAILED 2>/dev/null)
+        reason=$(python3 "$PY" --planned $SERVICES --predecessor-block "$svc" --failed $FAILED 2>/dev/null)
     else
         # shellcheck disable=SC2086
-        reason=$(python3 "$PY" --predecessor-block "$svc" --failed $FAILED $BLOCKED 2>/dev/null)
+        reason=$(python3 "$PY" --planned $SERVICES --predecessor-block "$svc" --failed $FAILED $BLOCKED 2>/dev/null)
     fi
     rc=$?
     set -e

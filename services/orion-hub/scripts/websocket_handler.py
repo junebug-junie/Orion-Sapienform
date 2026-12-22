@@ -977,7 +977,11 @@ async def websocket_endpoint(websocket: WebSocket):
         presence_state.connected()
 
     connection_id = str(uuid.uuid4())
-    await websocket.send_json({"type": "connection_ready", "connection_id": connection_id})
+    # turn_closed_frames: the page is served from the checkout, so after a pull it can be newer than this
+    # process. It ends a turn on turn_closed only when Hub says here that it sends one.
+    await websocket.send_json(
+        {"type": "connection_ready", "connection_id": connection_id, "turn_closed_frames": True}
+    )
 
     # No sandbox git sync here any more (issue #4358): Orion can write the sandbox's .git/config, so
     # git in the Hub would run Orion's config next to the Hub's socket. The governor syncs it.

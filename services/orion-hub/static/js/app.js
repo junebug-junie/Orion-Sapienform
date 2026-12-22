@@ -93,6 +93,11 @@ let orionState = 'idle';
 // {"kind": "turn_closed"} frame, never on {"state": "idle"}: an idle frame does not
 // say which turn it belongs to.
 const turnTracker = window.OrionTurnTracker.createTurnTracker();
+// The one exception. This page is served from the checkout, so after a pull it can be
+// newer than the running Hub. A Hub from before turn_closed never sends that frame and
+// runs one socket turn at a time, so there its idle frame does end the turn. Hub says
+// which kind it is on "connection_ready".
+let hubSendsTurnClosed = false;
 // Turns whose error line is already on the page, by correlation id.
 const turnErrorsShown = new Set();
 // Set from the WS "connection_ready" frame. Deliberately NOT orionSessionId: that's
@@ -11810,6 +11815,7 @@ document.addEventListener("DOMContentLoaded", () => {
           const d = JSON.parse(e.data);
           if (d.type === 'connection_ready') {
             activeConnectionId = d.connection_id || null;
+            hubSendsTurnClosed = d.turn_closed_frames === true;
             return;
           }
           if (d.kind === 'consult_turn' || d.kind === 'consult_brief') {
@@ -12033,6 +12039,10 @@ document.addEventListener("DOMContentLoaded", () => {
             syncSocialInspectionFromRouteDebug(d.routing_debug);
           }
           if (d.state) { orionState = d.state; updateStatusBasedOnState(); }
+          if (d.state === 'idle' && !hubSendsTurnClosed) {
+            // An older Hub: no turn_closed will come, and it runs one socket turn at a time.
+            turnTracker.running('ws').forEach((turn) => finishTurn(turn));
+          }
           handleTtsFields(d);
           if (d.error) {
             appendMessage('System', `Error: ${d.error}`, 'text-red-400');

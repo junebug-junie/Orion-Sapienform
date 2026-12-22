@@ -1331,6 +1331,41 @@ def test_mapping_starts_the_governor_before_hub_and_a_failed_governor_holds_hub(
     assert "orion-harness-governor failed" in mod.blocked_by_predecessor("orion-hub", ["orion-harness-governor"], order)
 
 
+def test_a_block_passes_on_only_through_a_service_this_run_deploys() -> None:
+    """Door before governor, governor before Hub. A failed door must not hold Hub in a run that leaves
+    the governor alone (PR #5715 added the second link)."""
+    import yaml
+
+    order = yaml.safe_load((ROOT / "scripts" / "service_rebuild_paths.yaml").read_text(encoding="utf-8"))["start_before"]
+    mod = _module()
+    failed = ["orion-docker-door"]
+    assert mod.blocked_by_predecessor("orion-hub", failed, order, ["orion-docker-door", "orion-hub"]) == ""
+    assert "orion-docker-door failed" in mod.blocked_by_predecessor(
+        "orion-hub", failed, order, ["orion-docker-door", "orion-harness-governor", "orion-hub"])
+    # The governor itself is still held, in the plan or not asked about one.
+    assert "orion-docker-door failed" in mod.blocked_by_predecessor(
+        "orion-harness-governor", failed, order, ["orion-docker-door", "orion-harness-governor"])
+    assert "orion-docker-door failed" in mod.blocked_by_predecessor("orion-hub", failed, order)
+
+
+def test_start_order_puts_a_retried_governor_before_hub(capsys) -> None:
+    """The shell appends last run's failed services after the plan and asks for the order again."""
+    mod = _module()
+    assert mod.main(["--start-order", "orion-hub", "orion-pageindex", "orion-harness-governor", "orion-hub"]) == 0
+    names = capsys.readouterr().out.split()
+    assert sorted(names) == ["orion-harness-governor", "orion-hub", "orion-pageindex"]
+    assert names.index("orion-harness-governor") < names.index("orion-hub")
+
+
+def test_predecessor_block_cli_reads_the_plan(capsys) -> None:
+    mod = _module()
+    asked = ["--predecessor-block", "orion-hub", "--failed", "orion-docker-door"]
+    assert mod.main(["--planned", "orion-docker-door", "orion-hub", *asked]) == 0
+    assert capsys.readouterr().out.strip() == ""
+    assert mod.main(["--planned", "orion-docker-door", "orion-harness-governor", "orion-hub", *asked]) == 0
+    assert "orion-docker-door failed" in capsys.readouterr().out
+
+
 def test_mapping_orders_the_door_before_the_governor() -> None:
     import yaml
 

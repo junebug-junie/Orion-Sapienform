@@ -27,6 +27,16 @@ import os, subprocess, sys
 args = sys.argv[1:]
 if "--predecessor-block" in args:  # no start_before predecessor failed; not a planning call
     raise SystemExit(0)
+if "--start-order" in args:  # FAKE_START_BEFORE "first:later" puts first ahead of later
+    if os.environ.get("FAKE_START_ORDER_RC"):
+        raise SystemExit(int(os.environ["FAKE_START_ORDER_RC"]))
+    names = args[args.index("--start-order") + 1:]
+    first, _, later = os.environ.get("FAKE_START_BEFORE", "").partition(":")
+    if first in names and later in names and names.index(first) > names.index(later):
+        names.remove(first)
+        names.insert(names.index(later), first)
+    print("\\n".join(names))
+    raise SystemExit(0)
 with open(os.environ["FAKE_PLANNER_ARGV"], "a") as fh:
     fh.write(" ".join(args) + "\\n")
 if any(a in args for a in ("--running-profile-services", "--running-extra-compose",
@@ -223,6 +233,39 @@ def test_failed_service_is_retried_without_replanning_the_rest(tmp_path: Path) -
     h.merge_upstream("svc-c")
     h.pull()
     assert h.rebuild()[1] == ["svc-c"]
+
+
+def _a_run_with_svc_c_left_pending(tmp_path: Path) -> Host:
+    h = Host(tmp_path)
+    h.merge_upstream("svc-b")
+    h.pull()
+    assert h.rebuild()[0].returncode == 0
+    h.merge_upstream("svc-c")
+    h.pull()
+    assert h.rebuild(fail="svc-c")[0].returncode == 1
+    assert h.state_lines()[1] == "pending=svc-c"
+    h.merge_upstream("svc-a")
+    h.pull()
+    return h
+
+
+def test_a_retried_predecessor_starts_before_the_service_it_holds_back(tmp_path: Path) -> None:
+    """PR #5715: the governor failed last time and Hub changes in this pull. The retried governor is
+    appended after the plan, so without a second ordering Hub would start first, on the old governor."""
+    h = _a_run_with_svc_c_left_pending(tmp_path)
+    done, rebuilt = h.rebuild(env_extra={"FAKE_START_BEFORE": "svc-c:svc-a"})
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert rebuilt == ["svc-a", "svc-c"]
+    order = list(dict.fromkeys(line.split()[0] for line in h.capture.read_text().splitlines()))
+    assert order == ["svc-c", "svc-a"]
+
+
+def test_a_retry_that_cannot_be_ordered_rebuilds_nothing(tmp_path: Path) -> None:
+    h = _a_run_with_svc_c_left_pending(tmp_path)
+    done, rebuilt = h.rebuild(env_extra={"FAKE_START_ORDER_RC": "3"})
+    assert done.returncode == 3, done.stdout + done.stderr
+    assert rebuilt == []
+    assert "step=start-order" in h.log.read_text()
 
 
 def test_services_run_clears_what_it_deployed_from_pending(tmp_path: Path) -> None:

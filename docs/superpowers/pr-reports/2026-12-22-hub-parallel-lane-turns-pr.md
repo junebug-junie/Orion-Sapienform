@@ -67,7 +67,7 @@ Workflow step: a chat message no longer waits for a deep or agent turn. Shown by
 
 ## Files changed
 
-42 files and this report. That is past the usual 20. Splitting it (governor side first, then Hub) was offered to Juniper and had no answer, so it is one draft, as she first approved. It can still be split.
+46 files and this report. That is past the usual 20. Splitting it (governor side first, then Hub) was offered to Juniper and had no answer, so it is one draft, as she first approved. It can still be split.
 
 - `services/orion-hub/scripts/turn_lanes.py`: new. Order, count, stop, and what happens when the page leaves.
 - `services/orion-hub/scripts/websocket_handler.py`: the reader hands messages to lanes; the turn code runs per lane. Much of its diff is moved lines.
@@ -79,12 +79,13 @@ Workflow step: a chat message no longer waits for a deep or agent turn. Shown by
 - `orion/hub/turn_orchestrator.py`: one comment line.
 - `services/orion-harness-governor/README.md`, `app/main.py`: the new limit, also shown on `GET /health` as `recent_turns_max`.
 - `scripts/service_rebuild_paths.yaml`: the governor deploys before Hub, and a failed governor holds Hub back.
+- `scripts/rebuild_services_from_git_diff.sh`, `scripts/rebuild_affected_services.py`: a service retried from the last run is put back in deploy order, and a block passes on only through a service that this run deploys.
 - `services/orion-hub/evals/turn_lanes_browser.py`: new browser check.
 - Tests: new `test_turn_lanes.py`, `test_turn_tracker_js.py`, `turn-tracker.test.js`; the rest are updates to existing tests.
 
 ## Schema / bus / API changes
 
-- Added: `TurnWindowMessageV1.still_answering` and `.answers`, both optional. A `turn_closed` socket frame, one per message. `client_turn_id` on messages from the page. `correlation_id` and `client_turn_id`, both optional, on `POST /api/chat/turn/cancel`, and `stopped` (a count) in its answer.
+- Added: `TurnWindowMessageV1.still_answering` and `.answers`, both optional. A `turn_closed` socket frame, one per message, and `turn_closed_frames: true` on the `connection_ready` frame so the page knows Hub sends it. `client_turn_id` on messages from the page. `correlation_id` and `client_turn_id`, both optional, on `POST /api/chat/turn/cancel`, and `stopped` (a count) in its answer.
 - Removed: none on the bus.
 - Renamed: none.
 - Behavior changed: `HARNESS_RECENT_TURNS_MAX` is 12, was 8. The pre-turn appraisal's own window stays at 8.
@@ -117,7 +118,8 @@ Hub page unit tests (node): 549 passed, 84 skipped (they need jsdom, which CI in
 ## Evals run
 
 ```text
-services/orion-hub/evals/turn_lanes_browser.py (the real page in Chromium): 39 passed, 0 failed
+services/orion-hub/evals/turn_lanes_browser.py (the real page in Chromium): 42 passed, 0 failed
+  (39 before the last review; 3 more for a page that is newer than the running Hub)
   Not covered: the line shown when a voice message is dropped.
 No model or judge eval was run. The prompt gains two short marks and up to four more messages;
 tests check the text Orion reads, not how Orion answers it.
@@ -165,6 +167,23 @@ Orion's first review (seven questions) led to these changes. No subagent reviewe
   - Fix: one warning per message, `hub_lane_message_dropped`, with its first 120 characters. Evidence: `test_turn_lanes.py`.
 - Tests after these: orion-hub 6511 passed, 325 skipped, 1 failed (the service-folder one above); harness-governor 164 passed, 1 failed (`test_start_passes_settings_into_pool_config`, which fails the same way on main here); deploy planner and prompt tests 229 passed. One line of the new log changed after that; `test_turn_lanes.py` was run again, 19 passed.
 
+A third subagent review read the two commits above (49aaaa6ee5 and 1305fd529a). No blocker, five findings. Four are fixed. Each new test fails with its fix removed.
+
+- Finding: a governor that failed in the last run was retried after Hub, not before it. Retried services were added to the end of the plan.
+  - Fix: the plan is put in deploy order again after they are added. If that step fails, nothing is rebuilt.
+  - Evidence: `test_a_retried_predecessor_starts_before_the_service_it_holds_back`, `test_a_retry_that_cannot_be_ordered_rebuilds_nothing`, `test_start_order_puts_a_retried_governor_before_hub`.
+- Finding: the page is served from the checkout, so after a pull it is newer than the running Hub until Hub is rebuilt. The new page ended a turn only on `turn_closed`, which an old Hub never sends. Every message would have kept its running clock and its Stop.
+  - Fix: Hub says on `connection_ready` that it sends `turn_closed`. Without that, the page ends the turn on the idle frame, as before.
+  - Evidence: the browser check, part 9; `test_hub_tells_the_page_that_it_sends_closing_frames`; `test_an_older_hub_still_ends_a_turn_on_its_idle_frame`.
+- Finding: the new governor-before-Hub link made a failed docker-door hold Hub even in a run that did not deploy the governor.
+  - Fix: a block passes on only through a service that the run deploys.
+  - Evidence: `test_a_failed_door_does_not_hold_hub_when_the_governor_is_not_deployed`, `test_a_block_passes_on_only_through_a_service_this_run_deploys`.
+- Finding: when Hub shuts down, messages still waiting were dropped with no log line.
+  - Fix: the shutdown path writes the same line, once.
+  - Evidence: `test_a_reader_cut_off_without_a_close_still_logs_what_it_dropped`.
+- Not fixed: if speech dispatch raises after a late Stop, the turn is reported as stopped although its reply is on the page. The reviewer rated it low and asked for no fix. It is in the risks below.
+- Tests after these, run locally: the three deploy script test files 211 passed; six Hub test files around lanes, Stop and the page 105 passed. The full Hub folder was not run again locally; CI runs it.
+
 ## Restart required
 
 Two services, governor first, after the merge and only with Juniper's yes. Restarting either one cuts off any turn in progress.
@@ -174,7 +193,7 @@ ORION_DEPLOY_ASK="<services, what stops, how long>" scripts/safe_docker_build.sh
 ORION_DEPLOY_ASK="<services, what stops, how long>" scripts/safe_docker_build.sh orion-hub up -d --build
 ```
 
-A `git pull` on the primary checkout rebuilds both by itself, governor first. If the governor fails to deploy, Hub is not started on the new code. Commands typed by hand, as above, have no such guard.
+A `git pull` on the primary checkout rebuilds both by itself, governor first. If the governor fails to deploy, the Hub process is not restarted, also on the next pull that retries the governor. The chat page itself is new from the moment of the pull, because Hub serves it from the checkout; it works with the old Hub. Commands typed by hand, as above, have no such guard.
 
 ## Risks / concerns
 
@@ -183,7 +202,8 @@ A `git pull` on the primary checkout rebuilds both by itself, governor first. If
 - Severity: low. Concern: the switch turns off only the side-by-side part. The 12 messages, `turn_closed` frames, the new Stop, and what happens when a page leaves all stay. Mitigation: undoing those needs a revert, Hub first and then the governor.
 - Severity: low. Concern: two spoken turns that overlap can lose one of the camera readings taken around a turn, because there is one camera slot. Mitigation: none here; dropping and logging is that module's written rule. Found by reading, not run.
 - Severity: low. Concern: while one turn answers an unprompted message from Orion, a second turn is still told that message has no answer yet. That is true at that moment. Found by reading, not run.
-- Severity: low. Concern: three open pull requests touch the same files. PR #5693 changes the chat page; the reviewer found a clean merge. PR #5691 and PR #5692 change `turn_orchestrator.py`, where this changes one comment. Mitigation: whichever merges later re-runs the Hub tests.
+- Severity: low. Concern: PR #5691, PR #5692 and PR #5693 touch the same files and have merged since. Mitigation: this branch merges into main with no conflict, and CI runs on that merge.
+- Severity: low. Concern: if speech dispatch raises after a late Stop, the closing frame says "stopped" beside a full reply. Mitigation: none; not seen, found by reading.
 - Issues opened: issue #5712, issue #5723. Issues closed: none.
 
 ## PR link

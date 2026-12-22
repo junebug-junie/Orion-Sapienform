@@ -19,6 +19,8 @@ It checks:
      line stops saying "Speaking..." while another turn still runs.
   7. When the socket drops, the clocks freeze and say so, and the reconnected page can send again.
   8. The HTTP path keeps its own clock.
+  9. A Hub from before turn_closed (it does not say "turn_closed_frames" when the socket opens) still ends
+     a turn on its idle frame. The page is served from the checkout, so after a pull it can be newer than Hub.
 
 Run (needs the `playwright` Python package and a Chromium for it; Tailwind comes from its CDN):
 
@@ -111,7 +113,10 @@ def run(shot: str | None = None) -> int:
                 sent.append(data)
 
         ws.on_message(on_message)
-        ws.send(json.dumps({"type": "connection_ready", "connection_id": f"conn-{len(sockets)}"}))
+        ready = {"type": "connection_ready", "connection_id": f"conn-{len(sockets)}"}
+        if not state.get("old_hub"):
+            ready["turn_closed_frames"] = True
+        ws.send(json.dumps(ready))
 
     with sync_playwright() as p:
         browser = p.chromium.launch(
@@ -283,6 +288,20 @@ def run(shot: str | None = None) -> int:
         load()
         page.click('[data-hub-pair][data-mode="agent"]')
         check(pressed("agent") and "is down" in status(), f"a deep route that is down is said at the click ({status()!r})")
+
+        # 9, a Hub from before turn_closed
+        state["routes"], state["status"], state["old_hub"] = ["chat", "quick", "agent", DEEP], {}, True
+        load()
+        page.click('[data-hub-pair][data-mode="orion"]')
+        send("Old Hub question")
+        check(ticking("Old Hub question"), "old Hub: the clock runs")
+        frame({"llm_response": "The old answer.", "correlation_id": "corr-old", "mode": "orion", "state": "idle"})
+        page.wait_for_timeout(150)
+        check(not ticking("Old Hub question") and message("Old Hub question").get_by_role("button", name="Stop").count() == 0,
+              "old Hub: its idle frame ends the turn")
+        check(status() == "Ready." and not page.is_visible("#stopButton"), f"old Hub: nothing runs any more ({status()!r})")
+        state["old_hub"] = False
+        load()
 
         # 8
         page.evaluate("""() => { window.WebSocket = class {

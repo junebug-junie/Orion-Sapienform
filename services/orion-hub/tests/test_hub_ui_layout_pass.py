@@ -169,6 +169,18 @@ def test_a_turn_ends_on_its_own_closing_frame_not_on_an_idle_frame() -> None:
     assert "clientTurnId: d.client_turn_id" in closed
 
 
+def test_an_older_hub_still_ends_a_turn_on_its_idle_frame() -> None:
+    """The page is served from the checkout, so after a pull it can be newer than the running Hub. A Hub
+    from before turn_closed never sends that frame, and every message would keep its running clock.
+    Behaviour in a real browser: evals/turn_lanes_browser.py, part 9."""
+    js = _js()
+    ready = _slice(js, "d.type === 'connection_ready'", "d.kind === 'consult_turn'")
+    assert "hubSendsTurnClosed = d.turn_closed_frames === true" in ready
+    idle = _slice(js, "if (d.state) { orionState = d.state;", "handleTtsFields(d);")
+    assert "d.state === 'idle' && !hubSendsTurnClosed" in idle
+    assert "turnTracker.running('ws').forEach((turn) => finishTurn(turn))" in idle
+
+
 def test_each_transport_owns_the_clock_it_started() -> None:
     """A WebSocket reconnect landing mid-HTTP-turn must not stop that turn's
     timer, nor report the reconnect gap as the turn's duration."""

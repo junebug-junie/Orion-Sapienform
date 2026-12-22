@@ -809,20 +809,33 @@ def apply_start_before(services: list[str], start_before: dict[str, list[str]]) 
     return out
 
 
-def blocked_by_predecessor(service: str, failed: list[str], start_before: dict[str, list[str]]) -> str:
+def blocked_by_predecessor(
+    service: str,
+    failed: list[str],
+    start_before: dict[str, list[str]],
+    planned: list[str] | None = None,
+) -> str:
     """Why ``service`` must not start, or "" when it may.
 
     A ``start_before`` key has to be up before the services it names. If it
     failed, those stay down, and so do theirs. A failure that is not in the
     mapping (pageindex) blocks nobody. Issue #5451.
+
+    ``planned`` is every service this run deploys. A block passes on only
+    through a service that is one of them: a failed docker-door holds the
+    governor, but it does not hold Hub in a run that leaves the governor alone.
+    Without ``planned`` every link passes the block on.
     """
     down = {s for s in failed if s}
+    in_plan = None if planned is None else {s for s in planned if s}
     blocked: dict[str, str] = {}
     changed = True
     while changed:
         changed = False
         for first, laters in (start_before or {}).items():
             if first not in down and first not in blocked:
+                continue
+            if first not in down and in_plan is not None and first not in in_plan:
                 continue
             why = first if first in down else blocked[first]
             for later in laters or []:
@@ -1488,6 +1501,18 @@ def main(argv: list[str] | None = None) -> int:
         help="With --predecessor-block: services that already failed or were skipped this run",
     )
     parser.add_argument(
+        "--planned",
+        nargs="*",
+        default=None,
+        help="With --predecessor-block: every service this run deploys. A block passes on only through these",
+    )
+    parser.add_argument(
+        "--start-order",
+        nargs="+",
+        metavar="SERVICE",
+        help="Print these services, one per line, with each start_before predecessor first",
+    )
+    parser.add_argument(
         "--host",
         help="Mesh host name override (default: ORION_MESH_HOST, .env NODE_NAME, hostname)",
     )
@@ -1495,10 +1520,14 @@ def main(argv: list[str] | None = None) -> int:
 
     repo_root = args.repo_root.resolve()
 
-    if args.predecessor_block:
+    if args.predecessor_block or args.start_order:
         raw = (_load_yaml(repo_root / "scripts" / "service_rebuild_paths.yaml").get("start_before") or {})
         order = {str(k): [str(x) for x in (v or [])] for k, v in raw.items()} if isinstance(raw, dict) else {}
-        reason = blocked_by_predecessor(args.predecessor_block, list(args.failed or []), order)
+        if args.start_order:
+            for name in apply_start_before(list(dict.fromkeys(args.start_order)), order):
+                print(name)
+            return 0
+        reason = blocked_by_predecessor(args.predecessor_block, list(args.failed or []), order, args.planned)
         if reason:
             print(reason)
         return 0

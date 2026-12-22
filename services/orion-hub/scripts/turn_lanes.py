@@ -190,16 +190,7 @@ class ConnectionLanes:
         """The page is gone: drop what has not started, let what is running finish."""
         self._closed = True
         for lane in self.lanes.values():
-            dropped = len(lane.waiting)
-            self._unfinished -= dropped
-            for message in lane.waiting:
-                # A dropped message gets no chat row, so this line is the only trace of it.
-                logger.warning(
-                    "hub_lane_message_dropped lane=%s sid=%s client_turn_id=%s text_head=%r",
-                    lane.name, message.data.get("session_id"), message.client_turn_id,
-                    str(next((v for k in ("text_input", "text", "content") if (v := message.data.get(k))), "[voice]"))[:120],
-                )
-            lane.waiting.clear()
+            dropped = self._drop_waiting(lane)
             lane.wake.set()
             if dropped or lane.current is not None:
                 logger.info(
@@ -211,8 +202,23 @@ class ConnectionLanes:
     def cancel(self) -> None:
         """Hub itself is going down. After ``close`` there is nothing left to cancel."""
         for lane in self.lanes.values():
+            self._drop_waiting(lane)  # nothing after close(); a reader cut off without it still leaves its lines
             if lane.task is not None and not lane.task.done():
                 lane.task.cancel()
+
+    def _drop_waiting(self, lane: Lane) -> int:
+        """Forget the messages that have not started. Each leaves one log line."""
+        dropped = len(lane.waiting)
+        self._unfinished -= dropped
+        for message in lane.waiting:
+            # A dropped message gets no chat row, so this line is the only trace of it.
+            logger.warning(
+                "hub_lane_message_dropped lane=%s sid=%s client_turn_id=%s text_head=%r",
+                lane.name, message.data.get("session_id"), message.client_turn_id,
+                str(next((v for k in ("text_input", "text", "content") if (v := message.data.get(k))), "[voice]"))[:120],
+            )
+        lane.waiting.clear()
+        return dropped
 
     async def _work(self, lane: Lane) -> None:
         while True:

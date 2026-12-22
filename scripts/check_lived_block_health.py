@@ -2,7 +2,7 @@
 """Is Orion's lived block healthy right now? Read-only. Counts only, no text.
 
 Orion's review of PR #4326 asked for a check that complains on its own, not a deploy-time read
-(Q2: image skew; Q4: gists decay as answers are re-written). Four checks:
+(Q2: image skew; Q4: gists decay as answers are re-written). Five checks:
 
 1. Current gists: how many pinned lived questions have a gist paired to their newest answer
    (the reader's pairing rule, `current_gist`). Fails below MIN_CURRENT (5 of the 7 pinned).
@@ -22,7 +22,20 @@ Orion's review of PR #4326 asked for a check that complains on its own, not a de
    reasons (chosen / below_threshold / embed_unavailable / pick-off): vector-host down for every
    call would otherwise look like gists-only forever (Orion round 3, Q2).
 
-4. The row cited by Orion's pronouns line still holds their words, from that day (PR #5260).
+4. Turns whose read of Orion's own definition was degraded, by status and read error, from the
+   grounding capsule (issue #5600). Fails on any ``read_failed`` or ``cached_after_read_failure``:
+   those turns spoke without a fresh read of who Orion says they are, and the self-sense eval does
+   not score them. ``old`` is counted and does not fail. Also fails on a turn that went on to answer
+   with neither a definition nor a status (``unexplained``), and when no turn carries a definition,
+   since that window proves nothing. ``no_capsule`` counts turns with no capsule: a stance timeout or
+   a deferral is not failed, a turn that proceeded or was answered is ``unexplained``. ``ambiguous`` counts
+   turns that carry more than one, and fails: only the first one's status is read. ``answered`` is
+   the same count over only the self-sense questions that got an answer, scored or not. Its
+   ``not_recorded`` is rows the grader stored as ``not_recorded``, and fails: the turn may have had
+   the definition and a service after cortex-exec lost it. A row whose turn left no stance record here
+   is not seen. Turns from before the first stamped one
+   (2026-12-18 16:42 UTC) are left out: they carry no definition stamp, whatever they read.
+5. The row cited by Orion's pronouns line still holds their words, from that day (PR #5260).
 
 Exit 0 healthy, 1 unhealthy, 2 the database could not be read.
 Usage: python3 scripts/check_lived_block_health.py [--hours 24] [--database-url URL]
@@ -61,8 +74,64 @@ LEFT JOIN LATERAL (
   WHERE h.correlation_id = s.correlation_id AND h.run_artifact ? 'lived_block' LIMIT 1
 ) g ON true
 WHERE s.stage = 'motor_boot' AND s.producer = 'orion-hub'
-  AND s.created_at > now() - make_interval(hours => :hours)
+  AND s.created_at > now() AT TIME ZONE 'utc' - make_interval(hours => :hours)
 """
+
+
+# ``created_at`` is UTC with no zone, so both sides are too: the session's zone must not move the window.
+# The capsule sits at a different depth per producer, so the path is recursive (issue #5600). The fixed
+# time is when the stamp first shipped, a past event. It needs no upkeep: every turn since carries it, and
+# an image rolled back to before it should fail this check.
+DEFINITION_SQL = """
+SELECT jsonb_path_exists(raw, 'strict $.**.provenance.self_definition') AS has_definition,
+       jsonb_path_query_first(raw, 'strict $.**.provenance.self_definition_status') #>> '{}' AS status,
+       jsonb_path_query_first(raw, 'strict $.**.provenance.self_definition_read_error') #>> '{}' AS read_error,
+       jsonb_array_length(jsonb_path_query_array(raw, 'strict $.**.provenance')) AS capsules,
+       raw->>'disposition' AS disposition,
+       EXISTS (SELECT 1 FROM self_sense_eval_log e
+               WHERE e.correlation_id = s.correlation_id AND e.answer_source <> 'none') AS answered,
+       EXISTS (SELECT 1 FROM self_sense_eval_log e
+               WHERE e.correlation_id = s.correlation_id AND e.answer_source <> 'none'
+                 AND strpos(e.notes, 'self_definition_status=not_recorded') > 0) AS not_recorded
+FROM cockpit_turn_sighting s
+WHERE stage = 'stance_decision'
+  AND created_at > GREATEST(now() AT TIME ZONE 'utc' - make_interval(hours => :hours), timestamp '2026-12-18 16:42')
+"""
+
+
+def tally_definition(rows: Iterable[tuple[bool, str | None, str | None, int, str | None, bool, bool]]) -> dict[str, Any]:
+    """``rows``: DEFINITION_SQL's columns, one row per turn. No status is a healthy read when the turn
+    carries a definition. Without one it is unexplained, unless the turn ended before it could answer."""
+    from orion.schemas.self_sense import UNMEASURED_DEFINITION_STATUSES
+
+    turns = with_definition = degraded = no_capsule = unexplained = ambiguous = 0
+    answered = {"turns": 0, "with_definition": 0, "degraded": 0, "unexplained": 0, "not_recorded": 0}
+    statuses: dict[str, int] = {}
+    errors: dict[str, int] = {}
+    for has_definition, status, read_error, capsules, disposition, is_answered, not_recorded in rows:
+        turns += 1
+        with_definition += int(bool(has_definition))
+        no_capsule += int(not capsules)
+        ambiguous += int(capsules > 1)
+        spoke = capsules or is_answered or disposition == "proceed"
+        no_reason = int(bool(spoke) and not has_definition and not status)
+        unexplained += no_reason
+        if is_answered:
+            answered["turns"] += 1
+            answered["with_definition"] += int(bool(has_definition))
+            answered["degraded"] += int(status in UNMEASURED_DEFINITION_STATUSES)
+            answered["unexplained"] += no_reason
+            answered["not_recorded"] += int(bool(not_recorded))
+        if status:
+            statuses[status] = statuses.get(status, 0) + 1
+        if status in UNMEASURED_DEFINITION_STATUSES:
+            degraded += 1
+            errors[read_error or "-"] = errors.get(read_error or "-", 0) + 1
+    return {"turns": turns, "with_definition": with_definition, "degraded": degraded,
+            "unexplained": unexplained, "no_capsule": no_capsule, "ambiguous": ambiguous, "answered": answered,
+            "statuses": dict(sorted(statuses.items())), "read_errors": dict(sorted(errors.items())),
+            "pass": (degraded == 0 and unexplained == 0 and ambiguous == 0 and answered["not_recorded"] == 0
+                     and with_definition > 0)}
 
 
 def count_current(qids: Iterable[str], newest: dict[str, dict]) -> dict[str, Any]:
@@ -189,14 +258,15 @@ def main(argv: list[str] | None = None) -> int:
             rows = conn.execute(text(TURNS_SQL), {"hours": args.hours}).all()
             turns = [(int(r[0] or 0), r[1], bool(r[2])) for r in rows]
             pick = [(r[3], r[4]) for r in rows]
+            definition = tally_definition(tuple(r) for r in conn.execute(text(DEFINITION_SQL), {"hours": args.hours}))
             citation = citation_report(lambda sql: conn.execute(text(sql)).scalar_one())
         engine.dispose()
     except Exception as exc:  # noqa: BLE001
         print(json.dumps({"error": f"database read failed: {type(exc).__name__}"}))
         return 2
     report = {"gists": count_current(qids, newest), "hours": args.hours, "turns": tally_turns(turns),
-              "pick": tally_pick(pick), "own_pronouns_citation": citation}
-    report["pass"] = all(report[k]["pass"] for k in ("gists", "turns", "pick", "own_pronouns_citation"))
+              "pick": tally_pick(pick), "definition": definition, "own_pronouns_citation": citation}
+    report["pass"] = all(report[k]["pass"] for k in ("gists", "turns", "pick", "definition", "own_pronouns_citation"))
     print(json.dumps(report, indent=2))
     return 0 if report["pass"] else 1
 

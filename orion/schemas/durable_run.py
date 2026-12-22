@@ -170,7 +170,7 @@ _OPTIONAL_ADDITIVE_KEYS = (
     "self_question_id", "shown_day_correction_ids",
     "persist_as", "chat_correlation_id", "chat_mode", "chat_client_meta", "chat_attachments",
     "chat_user_id", "chat_surface_context", "chat_utterance_origin", "chat_turn_origin",
-    "chat_history_source", "chat_caller_outside_docker", "chat_user_message",
+    "chat_history_source", "chat_caller_outside_docker", "chat_user_message", "chat_retry_remains",
 )
 
 
@@ -451,6 +451,9 @@ class CuriosityTurnRequestV1(BaseModel):
     # Set only on a cut-short retry where `prompt` carries the continuation preamble: Hub persists
     # this original message to chat_history_log instead of the retry wrapper.
     chat_user_message: str | None = None
+    # True when durable-runs will retry a cut-short reply from this attempt: Hub then saves nothing
+    # for it, so the retry's finished reply is the one stored. False: the last attempt, keep it.
+    chat_retry_remains: bool | None = None
 
     @model_validator(mode="after")
     def _chat_persist_requires_chat_correlation_id(self):

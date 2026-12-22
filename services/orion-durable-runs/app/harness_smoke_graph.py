@@ -74,6 +74,9 @@ SESSION_ROUNDUP_IN_FLIGHT_RESENDS = 2
 # chat.orion_turn: Hub's persist_as="chat" writes are idempotent on chat_correlation_id, so a Hub
 # restart mid-reply re-sends the RPC without spending an attempt.
 CHAT_IN_FLIGHT_RESENDS = 2
+# Slack past the attempt window when a chat step decides, before the turn, whether a cut-short reply
+# will be retried: the retry must still fit the deadline when the verdict lands.
+CHAT_RETRY_DECISION_SLACK_SEC = 60.0
 CUT_SHORT_CONTINUE_NOTE = (
     "Your earlier attempt at this turn was cut short before you finished (time ran out). This is a new "
     "session: you do not have that attempt's tool results. What it found is below. Do not redo checks it "
@@ -328,6 +331,13 @@ def build_single_step_harness_graph(run_turn: RunTurn, admission: AdmissionDeps,
                 args["chat_user_message"] = args["prompt"]
             args["prompt"] = carry_prompt(state["cut_short_text"], args["prompt"])
 
+        chat_persist = args.get("persist_as") == "chat"
+        if chat_persist:
+            # Decided BEFORE the turn and sent with it: Hub saves the reply inside the turn, so it must
+            # know then whether a cut-short one is final. The verdict below uses this same answer.
+            args["chat_retry_remains"] = retry_cut_short and retry_would_run(
+                admission, state, attempt_sec=brief.timeout_sec, after_sec=window + CHAT_RETRY_DECISION_SLACK_SEC)
+
         async def operation(held: dict[str, Any]) -> dict[str, Any]:
             return await run_harness_step(
                 run_turn, held, step_key=step_key, correlation_id=correlation_id,
@@ -376,7 +386,8 @@ def build_single_step_harness_graph(run_turn: RunTurn, admission: AdmissionDeps,
             return await failed_attempt(admission, state, exc, waiting={"status": "retrying", "retry_node": None},
                                         extra=extra, attempt_sec=brief.timeout_sec)
         cut = cut_short_status(record) if retry_cut_short else None
-        if cut and retry_would_run(admission, state, attempt_sec=brief.timeout_sec):
+        if cut and (args["chat_retry_remains"] if chat_persist
+                    else retry_would_run(admission, state, attempt_sec=brief.timeout_sec)):
             # The pool took the hold back mid-turn: replay, no attempt spent (as on the exception path).
             replay = await replay_if_requeued(admission, state, {"status": "waiting_resource"})
             if replay is not None:

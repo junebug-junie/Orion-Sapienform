@@ -301,15 +301,17 @@ def _retry_at(admission: AdmissionDeps, attempt: int, retry_base: float, backoff
 
 
 def retry_would_run(admission: AdmissionDeps, state: dict, *, attempt_sec: float | None = None,
-                    backoff: bool = True) -> bool:
+                    backoff: bool = True, after_sec: float = 0.0) -> bool:
     """Whether ``failed_attempt`` would retry this state rather than fail it (budget left and a whole
     attempt fits before the deadline). For a node that may keep a weak result instead of failing:
-    it retries only when a retry will actually run."""
+    it retries only when a retry will actually run. ``after_sec`` asks it ahead of time: would a retry
+    run if this attempt ended that many seconds from now."""
     attempt = int(state.get("attempt") or 0) + 1
     max_attempts, retry_base = retry_budget(admission, state)
     if attempt >= max_attempts:
         return False
-    return not retry_cannot_finish(state, _retry_at(admission, attempt, retry_base, backoff), attempt_sec)
+    retry_at = _retry_at(admission, attempt, retry_base, backoff) + timedelta(seconds=after_sec)
+    return not retry_cannot_finish(state, retry_at, attempt_sec)
 
 
 async def failed_attempt(admission: AdmissionDeps, state: dict, exc: BaseException, *, waiting: dict,

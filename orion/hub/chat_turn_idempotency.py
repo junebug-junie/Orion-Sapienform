@@ -188,6 +188,24 @@ async def claim_chat_turn_effect(
     return True
 
 
+async def chat_turn_effect_done(bus: Any, *, effect: str, chat_correlation_id: Any) -> bool:
+    """Whether ``(effect, chat_correlation_id)`` was already claimed. Reads only; False when unknown."""
+    cid = _clean_id(chat_correlation_id)
+    if not cid:
+        return False
+    bucket = _bucket_for(bus)
+    if bucket is not None and _prune_and_has(bucket, (effect, cid), time.monotonic()):
+        return True
+    getter = getattr(getattr(bus, "redis", None), "get", None)
+    if not callable(getter):
+        return False
+    try:
+        return await getter(idempotency_redis_key(effect, cid)) in ("1", b"1")
+    except Exception as exc:  # noqa: BLE001 -- unknown reads as not done: at-least-once
+        logger.warning("chat_turn_idempotency_read_failed effect=%s corr=%s err=%s", effect, cid, exc)
+        return False
+
+
 async def release_chat_turn_effect(
     bus: Any,
     *,

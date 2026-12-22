@@ -1927,8 +1927,6 @@ class AdmissionRuntime:
         except Exception:  # noqa: BLE001 -- Door-A upkeep must not stop the run loop
             logger.exception("durable_outreach_hold_upkeep_failed")
         rows = await self.store.list_pending()
-        if not hasattr(self, "_interactive_drivers"):
-            self._interactive_drivers = set()
         urgent = {row["run_id"] for row in rows if _priority(row) == "urgent"}
         urgent_cap = int(self.holds.cfg.defaults.urgent_max_concurrent) if urgent else 0
         if urgent_cap <= 0:

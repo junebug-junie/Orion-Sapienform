@@ -50,6 +50,9 @@ class _FakeRedis:
         self.keys[key] = value
         return True
 
+    async def get(self, key: str):
+        return self.keys.get(key)
+
     async def delete(self, key: str) -> int:
         return 1 if self.keys.pop(key, None) is not None else 0
 
@@ -196,6 +199,7 @@ async def test_persist_as_chat_wires_chat_metadata_continuity_and_persist_id(mon
         chat_history_source="hub_orion",
         chat_caller_outside_docker=True,
         chat_user_message="Original question",
+        chat_retry_remains=True,
         fcc_model_label="llamacpp:agent",
     )
     res = await ci._turn_result_for(req, hold_lock=False)
@@ -211,6 +215,7 @@ async def test_persist_as_chat_wires_chat_metadata_continuity_and_persist_id(mon
     assert captured["correlation_id"] == "attempt-2-corr"
     assert captured["persist_correlation_id"] == "chat-c2"
     assert captured["stored_user_message"] == "Original question"
+    assert captured["chat_retry_remains"] is True
     assert captured["utterance_origin"] == "juniper"
     assert captured["client_meta"] == {"in_reply_to": "m-1"}
     assert captured["turn_origin"] == "typed"
@@ -291,7 +296,8 @@ async def test_idempotent_writes_across_retries_and_simulated_hub_restart(monkey
 
     # chat_history_log envelopes always key on chat_corr (sql-writer upserts one row) and store
     # Juniper's original message, not the retry preamble.
-    assert len(history_calls) == 2
+    # The second attempt finds the reply already saved and does not write it again.
+    assert len(history_calls) == 1
     for pair in history_calls:
         user_env, asst_env = pair
         assert str(user_env.correlation_id) == chat_corr
@@ -312,6 +318,92 @@ async def test_idempotent_writes_across_retries_and_simulated_hub_restart(monkey
         f"promise_ledger corr={chat_corr} outcome=skipped reason=already_done" in r.getMessage()
         for r in caplog.records
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("first_text", "status", "retry_remains", "saved"),
+    [
+        ("[Cut short - not a finished answer.] Found so far: ...", "fcc_timeout", True, ["final"]),
+        # Last attempt: the honest cut-short text is all there is, so it is saved.
+        ("[Cut short - not a finished answer.] Found so far: ...", "fcc_timeout", False, ["first"]),
+        # A finished reply is saved whether or not a retry was possible.
+        ("All done.", "grounded", True, ["first"]),
+        # Text _generate rejects is never a reply, even with no retry left.
+        ("Error: RPC timeout waiting for the gateway", "grounded", False, ["final"]),
+    ],
+)
+async def test_only_a_reply_that_stands_is_saved(monkeypatch, first_text, status, retry_remains, saved):
+    """Attempt 1 and attempt 2 say different things: every store must hold the same, right one."""
+    import scripts.chat_history as chat_history_mod
+
+    chat_corr = "1f138a84-9520-4abc-8def-0123456789ab"
+    final_text = "Finished: the camera lost its DHCP lease."
+    history: list[str] = []
+    turns: list[str] = []
+    says: list[Any] = []
+    promises: list[str] = []
+
+    async def _rec_history(bus, envs):
+        history.append(envs[-1].payload.content)
+
+    async def _rec_turn(bus, env):
+        turns.append(env.payload.response)
+
+    async def _rec_grammar(bus, event, *, source_name="orion-hub"):
+        says.append(event)
+
+    async def _rec_promises(bus, *, correlation_id, **kwargs):
+        promises.append(correlation_id)
+        return {"opened": 0, "kept": 0}
+
+    monkeypatch.setattr(chat_history_mod, "publish_chat_history", _rec_history)
+    monkeypatch.setattr(chat_history_mod, "publish_chat_turn", _rec_turn)
+    monkeypatch.setattr("orion.grammar.publish.publish_grammar_event", _rec_grammar)
+    monkeypatch.setattr("orion.hub.promise_ledger.publish_promise_acts", _rec_promises)
+
+    redis = _FakeRedis()
+
+    async def _attempt(n: int, text: str, grounding: str, remains: bool) -> None:
+        run = _make_run(text).model_copy(update={"grounding_status": grounding})
+        await turn_orchestrator._publish_unified_turn_chat_history(
+            bus=_FakeBus(redis=redis), correlation_id=f"attempt-{n}", persist_correlation_id=chat_corr,
+            session_id="sess-1", user_message="What happened?", response_text=text,
+            payload={"mode": "orion"}, run=run, promise_view=PromiseView(), chat_retry_remains=remains,
+        )
+        if turn_orchestrator._PROMISE_ACT_TASKS:
+            await asyncio.gather(*list(turn_orchestrator._PROMISE_ACT_TASKS))
+
+    await _attempt(1, first_text, status, retry_remains)
+    if saved == ["final"]:
+        assert (history, turns, says, promises, redis.keys) == ([], [], [], [], {})
+    await _attempt(2, final_text, "grounded", False)
+
+    expected = [first_text if s == "first" else final_text for s in saved]
+    assert history == expected
+    assert turns == expected
+    assert len(says) == 1
+    assert promises == [chat_corr]
+
+
+@pytest.mark.asyncio
+async def test_continuity_leaves_out_this_turns_own_row(monkeypatch):
+    import scripts.chat_history_rehydrate as rehydrate_mod
+
+    seen: dict[str, Any] = {}
+
+    def _fetch(session_id, **kwargs):
+        seen.update(kwargs)
+        return [{"prompt": "is the camera up?", "response": "Yes, since noon.", "created_at": None}]
+
+    monkeypatch.setattr(rehydrate_mod, "fetch_recent_rows", _fetch)
+    ci = _make_curiosity(chat_durable_enabled=True)
+    messages = await ci._build_chat_continuity_messages(
+        session_id="sess-1", user_message="hi", correlation_id="chat-c9"
+    )
+    # The builder swallows its own failures, so prove the earlier turn really came through.
+    assert "Yes, since noon." in [m["content"] for m in messages or []]
+    assert seen["exclude_correlation_id"] == "chat-c9"
 
 
 @pytest.mark.asyncio

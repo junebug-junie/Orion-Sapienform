@@ -120,6 +120,7 @@ async def run_harness_step(
     chat_history_source: str | None = None,
     chat_caller_outside_docker: bool | None = None,
     chat_user_message: str | None = None,
+    chat_retry_remains: bool | None = None,
 ) -> dict[str, Any]:
     """Run one harness turn under the run's hold; the step's result record.
 
@@ -150,6 +151,7 @@ async def run_harness_step(
         chat_history_source=chat_history_source,
         chat_caller_outside_docker=chat_caller_outside_docker,
         chat_user_message=chat_user_message,
+        chat_retry_remains=chat_retry_remains,
     )
     result, meta = await timed_turn(run_turn, request)
     if result.run_id != request.run_id or result.correlation_id != request.correlation_id:

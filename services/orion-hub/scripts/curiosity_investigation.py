@@ -6927,7 +6927,7 @@ class CuriosityInvestigation:
         """
         try:
             from scripts.chat_history_rehydrate import blend_history_with_other_chats, rehydrate_history
-            from scripts.prompt_context import build_continuity_messages
+            from scripts.cortex_request_builder import build_continuity_messages
             from scripts.settings import settings as hub_settings
 
             turns = int(getattr(hub_settings, "HUB_CONTEXT_TURNS", 10))
@@ -6936,6 +6936,8 @@ class CuriosityInvestigation:
             await rehydrate_history(
                 history,
                 session_id=session_id,
+                # A re-sent turn must not read its own saved reply as an earlier turn.
+                exclude_correlation_id=correlation_id,
                 max_turns=turns,
                 max_age_hours=max_age_hours,
                 enabled=bool(getattr(hub_settings, "HUB_HISTORY_REHYDRATE_ENABLED", True)),
@@ -6996,6 +6998,7 @@ class CuriosityInvestigation:
         chat_history_source: str | None = None,
         chat_caller_outside_docker: bool | None = None,
         chat_user_message: str | None = None,
+        chat_retry_remains: bool | None = None,
         continuity_messages: list[dict[str, Any]] | None = None,
     ) -> Tuple[str, dict]:
         """Real unified-turn generation. Returns ("", debug) on any failure,
@@ -7116,9 +7119,37 @@ class CuriosityInvestigation:
             "utterance_origin": chat_utterance_origin if chat_persist else "orion",
             "mind_appraisal_text": appraisal,
             "retrieval_query": turn_retrieval_query,
+            # no_write (every turn but a durable chat turn): the journal entry below is the
+            # sole persistence path, so this does not also land as an untagged chat row.
+            # `fcc_model_label` is branch 1 of
+            # `turn_orchestrator._resolve_fcc_model_label` -- an
+            # explicit label wins outright, so this steers the LANE
+            # without touching `mode`. That matters: `mode_tag` is not
+            # cosmetic, it tags the chat_history_log row and rides into
+            # HarnessRunRequestV1.mode, and this loop's turns are
+            # Orion-mode turns that happen to run elsewhere, not Hub
+            # Agent-mode turns. Omitted entirely when unresolved, so
+            # `.get()` sees no key rather than an empty string.
             "payload": payload,
             "continuity_messages": continuity_messages if chat_persist else None,
             "harness_rpc_bus": self._harness_rpc_bus or self._bus,
+            # THE RELAY IS PASSED, THE QUEUE IS NOT, and that pairing is
+            # the whole point. `turn_orchestrator` builds its
+            # `liveness_check` from the RELAY alone; the queue is only
+            # for fanning steps out to a watching browser, which an
+            # unattended loop has none of. `_dispatch_step` records
+            # `_last_seen[cid]` BEFORE any queue fan-out, so liveness
+            # works with no queue registered.
+            #
+            # Passing None here -- copied from endogenous_outreach, which
+            # still does -- made `liveness_check` None, and
+            # `_liveness_alive` returns False for that. So Hub's
+            # DELIBERATELY SOFT governor RPC ceiling
+            # (HUB_HARNESS_GOVERNOR_RPC_TIMEOUT_SEC, extendable to a hard
+            # HUB_HARNESS_GOVERNOR_RPC_MAX_WAIT_SEC while the turn is
+            # visibly stepping) was effectively HARD for every curiosity
+            # run. The one mechanism built to stop a long, genuinely
+            # working turn being killed was unreachable by construction.
             "harness_step_relay": (
                 self._step_relay_provider() if self._step_relay_provider else None
             ),
@@ -7133,6 +7164,7 @@ class CuriosityInvestigation:
             turn_kwargs["turn_origin"] = chat_turn_origin
             turn_kwargs["caller_outside_docker"] = bool(chat_caller_outside_docker)
             turn_kwargs["persist_correlation_id"] = chat_correlation_id
+            turn_kwargs["chat_retry_remains"] = bool(chat_retry_remains)
             if chat_user_message is not None:
                 turn_kwargs["stored_user_message"] = chat_user_message
         try:
@@ -8003,6 +8035,7 @@ class CuriosityInvestigation:
                         chat_history_source=request.chat_history_source,
                         chat_caller_outside_docker=request.chat_caller_outside_docker,
                         chat_user_message=request.chat_user_message,
+                        chat_retry_remains=request.chat_retry_remains,
                         continuity_messages=continuity_messages,
                     )
                 text, debug = await self._generate(

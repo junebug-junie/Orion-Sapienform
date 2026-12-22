@@ -29,7 +29,7 @@ from orion.hub.cockpit_emit import (
     timeline_complete_frame,
 )
 from orion.hub.turn_request import build_orion_turn_request
-from orion.harness.cut_short import GOVERNOR_RESTART_CUT_CODE, GOVERNOR_RESTART_CUT_TEXT
+from orion.harness.cut_short import GOVERNOR_RESTART_CUT_CODE, GOVERNOR_RESTART_CUT_TEXT, is_cut_short_code
 from orion.schemas.context_exec import ContextExecPermissionV1
 from orion.gpu_pool.placement import discovered_role, placement_from_lease
 from orion.situational.context import build_situation_for_ctx, hub_settings_to_runtime_namespace
@@ -1250,6 +1250,7 @@ async def _execute_unified_turn_body(
     picture_origin_trusted: bool = False,
     persist_correlation_id: str | None = None,
     stored_user_message: str | None = None,
+    chat_retry_remains: bool = False,
 ) -> list[dict[str, Any]]:
     """Orion capability: unified Hub chat turn.
 
@@ -2074,6 +2075,7 @@ async def _execute_unified_turn_body(
             turn_origin=turn_origin,
             persist_correlation_id=persist_correlation_id,
             stored_user_message=stored_user_message,
+            chat_retry_remains=chat_retry_remains,
         )
         degraded_frame = {
             "type": "turn_degraded",
@@ -2114,6 +2116,7 @@ async def _execute_unified_turn_body(
         turn_origin=turn_origin,
         persist_correlation_id=persist_correlation_id,
         stored_user_message=stored_user_message,
+        chat_retry_remains=chat_retry_remains,
     )
     await _finish_cockpit(run, success=True)
     return _with_staged_count(_success_frames(
@@ -2123,6 +2126,24 @@ async def _execute_unified_turn_body(
         mode_tag=mode_tag,
         retain_fetch_text=reading_only,
     ), staged_attachments if staging_attempted else None)
+
+
+def _durable_chat_withhold_reason(run: HarnessRunV1, text: str, *, retry_remains: bool) -> str | None:
+    """Why a durable chat attempt's text must not be saved as the reply, else None.
+
+    Hub saves inside the attempt, before durable-runs judges it. Text the caller rejects outright
+    (``CuriosityInvestigation._generate``: context overflow, error-shaped) is never a reply. A
+    cut-short reply is saved only when no retry is left: otherwise the retry's finished reply would
+    find its effects already claimed by the cut one."""
+    from orion.cognition.cortex_payload_extract import looks_like_error_text
+
+    if is_context_overflow_text(text):
+        return "context_overflow"
+    if looks_like_error_text(text):
+        return "error_shaped_text"
+    if retry_remains and is_cut_short_code(run.grounding_status):
+        return "cut_short_will_retry"
+    return None
 
 
 async def _publish_unified_turn_chat_history(
@@ -2142,6 +2163,7 @@ async def _publish_unified_turn_chat_history(
     turn_origin: str | None = None,
     persist_correlation_id: str | None = None,
     stored_user_message: str | None = None,
+    chat_retry_remains: bool = False,
 ) -> None:
     """Orion capability: unified-turn persistence after successful handoff.
 
@@ -2169,7 +2191,7 @@ async def _publish_unified_turn_chat_history(
     envelopes, and ledger acts still key on the single ``chat_correlation_id``
     so retries stay idempotent. ``stored_user_message`` preserves Juniper's
     original text when a cut-short retry wraps ``user_message`` with a retry
-    preamble.
+    preamble. ``chat_retry_remains``: see ``_durable_chat_withhold_reason``.
 
     Persists the finalized turn only after the governor returned final text:
     chat-history envelopes (so sql-writer lands chat_history_log rows) and a
@@ -2192,6 +2214,11 @@ async def _publish_unified_turn_chat_history(
     early = ("no_bus" if bus is None
              else "no_write" if (payload.get("no_write") or payload.get("x_no_write"))
              else "empty_reply" if not str(response_text or "").strip() else None)
+    if early is None and persist_correlation_id:
+        early = _durable_chat_withhold_reason(run, str(response_text), retry_remains=chat_retry_remains)
+        if early is not None:
+            logger.info("durable_chat_reply_withheld corr=%s attempt_corr=%s reason=%s",
+                        persist_id, correlation_id, early)
     if early is not None:
         # The turn got a promise view (it logged ``promise_view``) but is not persisted, so no promise
         # act can open: still one ``promise_ledger`` line (live 2026-11-17: a no_write eval turn,
@@ -2201,6 +2228,7 @@ async def _publish_unified_turn_chat_history(
 
     from orion.hub.chat_turn_idempotency import (
         EFFECT_CHAT_TURN,
+        chat_turn_effect_done,
         claim_chat_turn_effect,
         release_chat_turn_effect,
     )
@@ -2281,7 +2309,14 @@ async def _publish_unified_turn_chat_history(
             client_meta=dict(client_meta) if client_meta else None,
         )
     )
-    await publish_chat_history(bus, envelopes)
+    # A re-sent durable turn (Hub died after saving, before replying) writes different words. Keep the
+    # first saved reply, so the history row and the turn envelope never disagree.
+    if persist_correlation_id and await chat_turn_effect_done(
+        bus, effect=EFFECT_CHAT_TURN, chat_correlation_id=persist_id
+    ):
+        logger.info("unified_turn chat_history_skipped_already_done corr=%s", persist_id)
+    else:
+        await publish_chat_history(bus, envelopes)
 
     if await claim_chat_turn_effect(bus, effect=EFFECT_CHAT_TURN, chat_correlation_id=persist_id):
         env_turn = build_chat_turn_envelope(

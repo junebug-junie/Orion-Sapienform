@@ -284,6 +284,38 @@ def test_cut_short_chat_turn_retries_and_preserves_original_user_message():
     asyncio.run(scenario())
 
 
+def test_hub_is_told_whether_a_cut_short_reply_will_be_retried():
+    """Hub saves inside the turn, so every attempt must say up front if its cut-short text is final."""
+    async def scenario():
+        world, saver = CutWorld(replies=[("cut", CUT_TEXT)] * 3), InMemorySaver()
+        world.max_attempts = 3
+        world.grant()
+        await asyncio.wait_for(_graph(world, saver).ainvoke(_initial(), CFG), 2)
+        await _resume_after_backoff(world, saver)
+        result = await _resume_after_backoff(world, saver)
+        assert result["status"] == "completed"
+        assert result["steps"][CHAT_ORION_TURN_STEP_KEY]["cut_short"] == "fcc_timeout"
+        assert [t.chat_retry_remains for t in world.turns] == [True, True, False]
+
+    asyncio.run(scenario())
+
+
+def test_no_cut_short_retry_when_hub_was_told_the_reply_is_final():
+    """A deadline with room for a retry now but not after a full attempt: Hub was told "final" and saved
+    the text, so the graph must keep it too, however early the turn ended."""
+    async def scenario():
+        world, saver = CutWorld(replies=[("cut", CUT_TEXT), REPLY]), InMemorySaver()
+        world.grant()
+        state = _initial()
+        state["admission"]["deadline_at"] = (world.now + timedelta(seconds=1200)).isoformat()
+        result = await asyncio.wait_for(_graph(world, saver).ainvoke(state, CFG), 2)
+        assert result["status"] == "completed"
+        assert [t.chat_retry_remains for t in world.turns] == [False]
+        assert result["steps"][CHAT_ORION_TURN_STEP_KEY]["cut_short"] == "fcc_timeout"
+
+    asyncio.run(scenario())
+
+
 def test_failed_chat_turn_is_retried_and_completed_step_is_checkpointed():
     async def scenario():
         world, saver = World(replies=[("fail", "governor_restarted"), REPLY]), InMemorySaver()

@@ -1,6 +1,7 @@
 """The two coupling numbers are in the metric lock, and the lock follows the rules they compute with."""
 from __future__ import annotations
 
+import ast
 import subprocess
 import sys
 from pathlib import Path
@@ -27,6 +28,7 @@ def test_both_numbers_have_a_record():
     ("TWO_SIDED_BUS_CHANNELS", frozenset(), ["body_mind_coupling"]),  # what PR #5651 changed, unseen
     ("BIOMETRICS_DERIVED_BUS_CHANNELS", frozenset({"orion:telemetry:biometrics"}), ["body_mind_coupling"]),
     ("BODY_BUS_PREFIX", "orion:body", ["body_mind_coupling"]),
+    ("BODY_CHANNEL_PREFIX", "organ:", ["body_coupling", "body_mind_coupling"]),
     ("SPAN_DAYS", 8, ["body_mind_coupling"]),
     ("LOAD_DAYS", 7, ["body_coupling"]),
     ("LEVEL_CHANNELS", (), ["body_mind_coupling"]),
@@ -57,11 +59,17 @@ def test_the_producer_computes_with_these_rules():
 
     for module, names in {
         wbs: ("PROFILE_DAYS", "PROFILE_MIN_DAYS", "MIN_PRESENCE", "SHRINKAGE", "COPY_THRESHOLD", "BUCKETS_PER_DAY"),
-        live: ("WINDOW_BUCKETS", "SPAN_DAYS", "N_NULL", "WINDOW_MIN_PRESENCE", "LEVEL_CHANNELS", "TWO_SIDED_BUS_CHANNELS"),
-        producer: ("LOAD_DAYS", "TWO_SIDED_BUS_CHANNELS"),
-        channels: ("BIOMETRICS_DERIVED_BUS_CHANNELS", "BODY_BUS_PREFIX"),
+        live: ("WINDOW_BUCKETS", "SPAN_DAYS", "N_NULL", "WINDOW_MIN_PRESENCE", "LEVEL_CHANNELS", "TWO_SIDED_BUS_CHANNELS",
+               "BODY_CHANNEL_PREFIX"),
+        producer: ("LOAD_DAYS", "TWO_SIDED_BUS_CHANNELS", "BODY_CHANNEL_PREFIX"),
+        channels: ("BIOMETRICS_DERIVED_BUS_CHANNELS", "BODY_BUS_PREFIX", "BODY_CHANNEL_PREFIX"),
     }.items():
-        source = Path(module.__file__).read_text(encoding="utf-8")
-        for name in names:
-            assert getattr(module, name) is getattr(rules, name)
-            assert f"\n{name} = " not in source, f"{name} is set again in {module.__name__}"
+        tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+        imported = {a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module == rules.__name__
+                    for a in n.names if a.asname is None}
+        stored = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+        read = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+        assert set(names) <= imported, module.__name__
+        assert not set(names) & stored, f"set again in {module.__name__}"
+        assert set(names) - {"SPAN_DAYS"} <= read, f"imported but not used in {module.__name__}"
+        assert "body:" not in {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant)}, module.__name__

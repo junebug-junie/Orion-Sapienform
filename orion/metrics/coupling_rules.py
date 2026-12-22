@@ -31,6 +31,7 @@ LOAD_DAYS = 30
 WINDOW_MIN_PRESENCE = 0.75
 LEVEL_CHANNELS = ("world:cooling_watts",)
 
+BODY_CHANNEL_PREFIX = "body:"  # athena's readings, named so by the loader
 BODY_BUS_PREFIX = "orion:biometrics"
 # Bus channels whose payload orion-biometrics computes from body sensors alone, so they are body,
 # not mind, though their names do not start with "orion:biometrics" (Orion's review of PR #4846):
@@ -60,18 +61,18 @@ def coupling_definitions() -> dict[str, str]:
     )
     return {
         "body_coupling": (
-            "How much the body pressures move together: Gaussian total correlation in nats of the body:* channels. "
+            f"How much the body pressures move together: Gaussian total correlation in nats of the {BODY_CHANNEL_PREFIX}* channels. "
             f"Span: from the first body surprise in the last {LOAD_DAYS} days to the window end. {surprise}"
         ),
         "body_mind_coupling": (
             "How much the body group and the mind group move together: Gaussian mutual information in nats. "
-            f"Body: body:* channels, bus channels starting with {BODY_BUS_PREFIX}, and "
+            f"Body: {BODY_CHANNEL_PREFIX}* channels, bus channels starting with {BODY_BUS_PREFIX}, and "
             f"{', '.join(sorted(BIOMETRICS_DERIVED_BUS_CHANNELS))}, except those left out below. Mind: every other bus "
             "channel and the cognition counts. Names the bus catalog pools, such as orion:signals:*, count as one "
             "channel. World channels are on neither side, but they enter the copy merge and the shifted copies. A merged "
             "copy takes the group of its alphabetically first member. "
             f"Left out, because a body and a mind service both send them: {', '.join(sorted(TWO_SIDED_BUS_CHANNELS))}. "
-            f"A count channel must be nonzero in {MIN_PRESENCE:.0%} of its covered buckets; body:* and "
+            f"A count channel must be nonzero in {MIN_PRESENCE:.0%} of its covered buckets; {BODY_CHANNEL_PREFIX}* and "
             f"{', '.join(LEVEL_CHANNELS)} are levels and need not. Span: {SPAN_DAYS} days. {surprise}"
         ),
     }

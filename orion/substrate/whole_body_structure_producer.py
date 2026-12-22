@@ -26,7 +26,7 @@ from typing import Any, Dict
 
 import numpy as np
 
-from orion.metrics.coupling_rules import LOAD_DAYS, TWO_SIDED_BUS_CHANNELS
+from orion.metrics.coupling_rules import BODY_CHANNEL_PREFIX, LOAD_DAYS, TWO_SIDED_BUS_CHANNELS
 from orion.schemas.causal_geometry import (
     STRUCTURE_PUBLISHED_DEGRADED_KEY,
     StructureFeatureV1,
@@ -187,7 +187,7 @@ def window_closed(raw: np.ndarray, names: list[str], idx: np.ndarray, window_end
     hit = np.flatnonzero(idx == last)
     if not hit.size:
         return False
-    for prefix in ("bus:", "body:"):
+    for prefix in ("bus:", BODY_CHANNEL_PREFIX):
         cols = [j for j, n in enumerate(names) if n.startswith(prefix)]
         if not cols or not np.isfinite(raw[hit[0], cols]).any():
             return False
@@ -202,7 +202,7 @@ def window_missing_buckets(
     b_end = bucket_index(window_end)
     rows = (idx >= b_end - window) & (idx < b_end)
     out: dict[str, int] = {}
-    for prefix, key in (("bus:", "meta:window_bus_buckets_missing"), ("body:", "meta:window_body_buckets_missing")):
+    for prefix, key in (("bus:", "meta:window_bus_buckets_missing"), (BODY_CHANNEL_PREFIX, "meta:window_body_buckets_missing")):
         cols = [j for j, n in enumerate(names) if n.startswith(prefix)]
         present = int(np.isfinite(raw[rows][:, cols]).any(axis=1).sum()) if cols and rows.any() else 0
         out[key] = window - present
@@ -272,7 +272,7 @@ def build_structure(
         rng = np.random.default_rng(seed + b_end)
         # Body block: every row with any body surprise up to the window end (replay _body_block).
         before = idx < b_end
-        body_cols = [j for j, n in enumerate(names) if n.startswith("body:")]
+        body_cols = [j for j, n in enumerate(names) if n.startswith(BODY_CHANNEL_PREFIX)]
         has_body = before & (np.isfinite(res[:, body_cols]).any(axis=1) if body_cols else False)
         rows = np.flatnonzero(has_body)
         res_body = res[rows.min():int(np.flatnonzero(before).max()) + 1] if rows.size else res[:0]

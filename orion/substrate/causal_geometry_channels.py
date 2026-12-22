@@ -16,7 +16,7 @@ from typing import Any
 
 import numpy as np
 
-from orion.metrics.coupling_rules import BIOMETRICS_DERIVED_BUS_CHANNELS, BODY_BUS_PREFIX
+from orion.metrics.coupling_rules import BIOMETRICS_DERIVED_BUS_CHANNELS, BODY_BUS_PREFIX, BODY_CHANNEL_PREFIX
 from orion.substrate.causal_geometry_engine import (
     BUCKET_SECONDS,
     ChannelSeries,
@@ -126,7 +126,7 @@ def load(
         for ts, pressures in rows:
             for k, v in (pressures or {}).items():
                 if isinstance(v, (int, float)) and not isinstance(v, bool):
-                    add(f"body:{k}", "body", bucket_index(ts), float(v))
+                    add(f"{BODY_CHANNEL_PREFIX}{k}", "body", bucket_index(ts), float(v))
 
         cur.execute(SQL_BUS_ROLLUP, (since,))
         rows = cur.fetchall()

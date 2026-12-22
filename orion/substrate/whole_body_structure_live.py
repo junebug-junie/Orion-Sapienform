@@ -39,6 +39,7 @@ import warnings
 import numpy as np
 
 from orion.metrics.coupling_rules import (
+    BODY_CHANNEL_PREFIX,
     LEVEL_CHANNELS,
     N_NULL,
     SPAN_DAYS,
@@ -92,7 +93,7 @@ class FeatureReading:
 
 def is_active(raw_col: np.ndarray, name: str) -> bool:
     """Replay rule: a count channel is nonzero in >= 90% of covered buckets. Levels pass."""
-    if name.startswith("body:") or name in LEVEL_CHANNELS:
+    if name.startswith(BODY_CHANNEL_PREFIX) or name in LEVEL_CHANNELS:
         return True
     covered = raw_col[np.isfinite(raw_col)]
     return covered.size > 0 and float(np.mean(covered != 0)) >= wbs.MIN_PRESENCE
@@ -142,7 +143,7 @@ def body_coupling(
     rng: np.random.Generator,
 ) -> tuple[FeatureReading | None, str | None]:
     """Total correlation of the body pressures. Returns (reading, reason it is None)."""
-    cols = [j for j, n in enumerate(names) if n.startswith("body:")]
+    cols = [j for j, n in enumerate(names) if n.startswith(BODY_CHANNEL_PREFIX)]
     if len(cols) < 2:
         return None, "body_coupling: fewer than 2 body channels loaded"
     xb = res_span[:, cols]

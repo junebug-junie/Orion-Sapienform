@@ -36,7 +36,7 @@ The causal geometry arc (issue #3291) asks which parts of Orion's body and mind 
 
 ## Outcome moved
 
-Before: a rule change gave 0 reported changes. Now: 14 tried rule changes each give a high-severity one.
+Before: a rule change gave 0 reported changes. Now: 15 tried rule changes each give a high-severity one.
 
 ## Current architecture
 
@@ -50,7 +50,7 @@ The metric registry, and where the hourly structure job reads its constants.
 
 - `orion/metrics/coupling_rules.py`: rules and definition text
 - `orion/metrics/lineage.py`: the two records
-- `orion/substrate/whole_body_structure.py`, `whole_body_structure_live.py`, `whole_body_structure_producer.py`, `causal_geometry_channels.py`: import the rules
+- `orion/substrate/whole_body_structure.py`, `whole_body_structure_live.py`, `whole_body_structure_producer.py`, `causal_geometry_channels.py`, `causal_geometry_links.py`: import the rules
 - `scripts/whole_body_structure_replay.py`: imports two rules it used to copy
 - `config/metrics/metric_definitions.lock.json`: re-locked
 - `tests/test_coupling_metric_definitions.py`, `.github/workflows/causal-geometry-tests.yml`
@@ -70,7 +70,7 @@ None.
 ## Tests run
 
 ```text
-tests/test_coupling_metric_definitions.py: 17 passed
+tests/test_coupling_metric_definitions.py: 18 passed
 coupling, channel, producer, lineage and drift test files together (before the review fixes): 167 passed, 15 failed. 13 were a mistake in the new
   test, since fixed. The other 2 are in tests/test_metric_lineage.py and fail the same way without this change:
   test_every_registry_resolves_nonempty, test_prediction_error_blast_radius_includes_endogenous_curiosity
@@ -91,6 +91,15 @@ No image built. The field-digester image copies all of orion/, so the new file i
 
 ## Review findings fixed
 
+- Finding (Orion): the `body:` prefix that decides what counts as body was typed into the code, so changing it would not show.
+  - Fix: `BODY_CHANNEL_PREFIX` in the rules file, used by the loader, both numbers and the pair labels.
+  - Evidence: a test case changes it and both records move
+- Finding (Orion): the test that ties the job to the rules could miss a value typed in again.
+  - Fix: it now reads the code's structure: each name must be imported from the rules file, used, and never set again.
+  - Evidence: `test_the_producer_computes_with_these_rules`
+- Finding (Orion): a change to `lineage.py` alone would not run the coupling test.
+  - Fix: added to the workflow's paths.
+  - Evidence: `.github/workflows/causal-geometry-tests.yml`
 - Finding: the 30-day load length sets what the body number is compared with, and was not in the record.
   - Fix: `LOAD_DAYS` moved to the rules file and into the text.
   - Evidence: a test case changes it to 7 and gets a high-severity change

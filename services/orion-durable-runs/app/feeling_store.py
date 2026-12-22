@@ -147,7 +147,7 @@ def _jsonb_add_expr(col: str) -> str:
         f"COALESCE((EXCLUDED.{col}->>'{fam}')::int, 0)"
         for fam in EVIDENCE_FAMILIES
     )
-    return f"jsonb_build_object(\n        {pairs}\n    )"
+    return f"COALESCE(feeling_daily_rollup.{col}, '{{}}'::jsonb) || jsonb_build_object(\n        {pairs}\n    )"
 
 
 UPSERT_FEELING_DAILY_ROLLUP_SQL = f"""
@@ -163,7 +163,7 @@ VALUES (
     %(ticks_mixed)s, %(ticks_unknown)s,
     %(per_source_known_ticks)s::jsonb, %(per_source_empty_ticks)s::jsonb,
     %(per_source_unread_ticks)s::jsonb,
-    %(arousal_read_failures_today)s, %(suppressed_by_gap)s, %(suppressed_by_cap)s,
+    %(delta_arousal_failures)s, %(suppressed_by_gap)s, %(suppressed_by_cap)s,
     %(transitions_emitted)s,
     %(last_tick_at)s, %(last_status)s, %(last_valence)s, %(last_activation)s,
     %(last_arousal_age_sec)s, %(last_elapsed_ms)s, now()
@@ -177,10 +177,7 @@ ON CONFLICT (day_id) DO UPDATE SET
     per_source_known_ticks      = {_jsonb_add_expr("per_source_known_ticks")},
     per_source_empty_ticks      = {_jsonb_add_expr("per_source_empty_ticks")},
     per_source_unread_ticks     = {_jsonb_add_expr("per_source_unread_ticks")},
-    arousal_read_failures_today = GREATEST(
-        feeling_daily_rollup.arousal_read_failures_today + %(delta_arousal_failures)s,
-        EXCLUDED.arousal_read_failures_today
-    ),
+    arousal_read_failures_today = feeling_daily_rollup.arousal_read_failures_today + EXCLUDED.arousal_read_failures_today,
     suppressed_by_gap           = feeling_daily_rollup.suppressed_by_gap   + EXCLUDED.suppressed_by_gap,
     suppressed_by_cap           = feeling_daily_rollup.suppressed_by_cap   + EXCLUDED.suppressed_by_cap,
     transitions_emitted         = feeling_daily_rollup.transitions_emitted + EXCLUDED.transitions_emitted,
@@ -830,6 +827,10 @@ async def record_daily_rollup(
 
     Because Postgres performs the additive merge in ``ON CONFLICT (day_id) DO UPDATE``, a stale
     LangGraph checkpoint after a post-feeling crash can never overwrite or rewind today's counters.
+    A hard crash in the narrow gap between this commit and the LangGraph checkpoint commit can
+    over-count by +1 tick on replay, while keeping ``ticks_known + ticks_partial + ticks_mixed +
+    ticks_unknown == ticks_evaluated`` and ``0 <= arousal_read_failures_today <= ticks_evaluated``
+    strictly invariant (every counter in the table counts counted ticks only).
     Returns the new ``ticks_evaluated`` for ``delta.day_id``, or ``None`` on DB error.
     """
     try:

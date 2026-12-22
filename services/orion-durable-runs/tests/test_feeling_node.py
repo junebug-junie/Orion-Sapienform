@@ -1313,7 +1313,13 @@ def test_daily_rollup_store_sql_round_trip_and_migration_grant_column_parity():
     assert loaded == r2
     assert asyncio.run(feeling_store.record_daily_rollup(ok_pool, r2)) == 7
     assert any("feeling_daily_rollup.ticks_evaluated + EXCLUDED.ticks_evaluated" in s for s in ok_pool.sqls)
+    assert any("feeling_daily_rollup.arousal_read_failures_today + EXCLUDED.arousal_read_failures_today" in s for s in ok_pool.sqls)
+    assert all("GREATEST(" not in s for s in ok_pool.sqls)
+    assert any("|| jsonb_build_object(" in s for s in ok_pool.sqls)
     assert any("DELETE FROM feeling_daily_rollup" in s for s in ok_pool.sqls)
+    # Orion R1 Q4: main.py uses feeling_store.ROLLUP_RETENTION_DAYS (decoupled from temporal_self_event_retention_days).
+    main_src = (REPO_ROOT / "services/orion-durable-runs/app/main.py").read_text(encoding="utf-8")
+    assert "retention_days=feeling_store.ROLLUP_RETENTION_DAYS" in main_src
 
     empty_pool = _RollupPool(rows=[])
     assert asyncio.run(feeling_store.load_daily_rollup(empty_pool, "2026-12-21")) == feeling_store.empty_daily_rollup("2026-12-21")

@@ -13,13 +13,13 @@ This belongs to the Feeling & Whole-Mind shadow integration arc defined in `docs
 
 ## Related tickets
 
-- Adds a daily shadow rollup table readable by `orion_readonly` so quiet days, evidence-starved days, and broken days are distinguishable from Postgres alone, Fixes #5636.
+- Adds a daily shadow rollup table readable by `orion_readonly` so quiet days, evidence-starved days, and broken days are distinguishable from Postgres alone, issue #5636 (kept open until the live migration, `orion_readonly` select, mid-day restart monotonicity check, and `check_orion_readonly_blind_live.py` are posted on issue #5636).
 - Tracks live verification of Patch 1 shadow operation before Patch 2 opens, issue #5638.
 - Tracks the Patch 2 exit checklist that waits for attention winner test `2026-12-b` to close and provisional constants to settle, issue #5637.
 
 ## What this changes
 
-- Operators and Orion (via `orion_readonly`) can query `feeling_daily_rollup` by Denver `local_day` to see how many ticks ran, how many were `known`/`partial`/`unknown`, per-source unread vs empty counts, `arousal_read_failures_today`, gap/cap suppressions, `transitions_emitted`, and the last seen quadrant/coverage.
+- Operators and Orion (via `orion_readonly`) can query `feeling_daily_rollup` by Denver `day_id` to see how many ticks ran, how many were `known`/`partial`/`mixed`/`unknown`, per-source unread vs empty counts, `arousal_read_failures_today` (strictly among counted ticks, `<= ticks_evaluated`), gap/cap suppressions, `transitions_emitted`, and the last seen status, valence/activation coordinates, and tick coverage — deliberately with no quadrant/region column.
 - `GET /feeling/state` also includes today's `daily_rollup` summary alongside `latest` and `today_transitions`.
 - Not yet verified on the running system (migration, grant, and `orion-durable-runs` restart are pending merge and Juniper's deploy approval).
 
@@ -140,4 +140,4 @@ docker compose -f services/orion-durable-runs/docker-compose.yml up -d --build o
 
 ## PR link
 
-<pending creation>
+https://github.com/junebug-junie/Orion-Sapienform/pull/5639

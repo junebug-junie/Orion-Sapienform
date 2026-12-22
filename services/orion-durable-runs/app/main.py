@@ -575,7 +575,7 @@ def _build_feeling() -> dict:
             _checkpointer_cm,
             delta,
             arousal_read_failed=arousal_read_failed,
-            retention_days=s.temporal_self_event_retention_days,
+            retention_days=feeling_store.ROLLUP_RETENTION_DAYS,
         )
 
     return {

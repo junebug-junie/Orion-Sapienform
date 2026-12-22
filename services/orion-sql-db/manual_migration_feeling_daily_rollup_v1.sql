@@ -5,7 +5,9 @@
 --
 -- Single writer: orion-durable-runs, the `feeling` shadow node of `temporal_self.update`
 -- (`services/orion-durable-runs/app/feeling_store.py`). One row per local Denver day (`day_id`),
--- upserted on each tick and pruned past 180 days (matching `temporal_self_event` retention).
+-- upserted atomically on each tick and pruned past 180 days (`ROLLUP_RETENTION_DAYS`, independent
+-- of `TEMPORAL_SELF_EVENT_RETENTION_DAYS`). No historical backfill is possible because pre-deploy
+-- ticks were not persisted in Postgres; `min(day_id)` (deploy date) is the implicit floor.
 -- No quadrant `region` column and no blind-arm columns.
 --
 -- Without this table the feeling node keeps caching Redis and writing transitions, logging

@@ -22,7 +22,7 @@ This specifies the implementation design for Step 1a (Shadow Understanding) unde
 ## What this changes
 
 - Adds the focused Step 1a Shadow Understanding implementation spec at `docs/superpowers/specs/2026-12-21-understanding-step1a-shadow-design.md` for Orion's review and Juniper's build approval.
-- Names the exact 33-kind input allowlist and 15-kind exclusion list from `TemporalSourceKind`, the Tier 1 `durable.understanding` family contract, the `mind.understanding.v1` Pydantic output schema, the 4 Postgres shadow tables + `orion_readonly` column grants, the `judge_background` grounding gate + negative-pair throw-out rule, and the 14-day promotion criteria.
+- Names the exact 35-kind input allowlist and 15-kind exclusion list (exact partition of all 50 `TemporalSourceKind` values, fail-closed on enum growth), the Tier 2 shadow `durable.understanding` family contract, the `mind.understanding.v1` Pydantic output schema, 5 strictly append-only Postgres shadow tables + `orion_readonly` column grants, the `judge_background` grounding gate with enforced `judge_model_id != producer_model_id` and non-vacuous coverage gate, and the 14-day Juniper + Orion promotion review process.
 - Docs-only PR: no live service behavior, schemas, or database state changed.
 
 ## What this does not do
@@ -34,8 +34,8 @@ This specifies the implementation design for Step 1a (Shadow Understanding) unde
 ## Summary
 
 - Authored `docs/superpowers/specs/2026-12-21-understanding-step1a-shadow-design.md` following `.agents/wiki/design-mode.md`.
-- Grounded prerequisite status in live Postgres evidence from `orion_scope.mind_run_phase` (issue #5281 5-day check: 78/78 `metacog` wrapped, 15/15 `metacog_turn` wrapped, 0 `semantic_synthesis_empty`).
-- Specified exact input boundaries (33 allowed `TemporalSourceKind` values, 15 excluded kinds including `feeling_transition`, Prime/attention outputs, and raw telemetry), output schema (`mind.understanding.v1` with mandatory `evidence_refs` and `evidence_coverage`), shadow Postgres tables + `orion_readonly` explicit column grants, and the `judge_background` grounding check + negative-pair throw-out test.
+- Grounded prerequisite status in live Postgres evidence from `orion_scope.mind_run_phase` (issue #5281: `metacog` 78/84 wrapped with 78/78 keeping claims, `metacog_turn` 15/47 wrapped with 15/15 keeping claims, `agent` 0/1,310 wrapped, 0/1,441 `semantic_synthesis_empty`).
+- Specified exact input boundaries (35 allowed `TemporalSourceKind` values, 15 excluded kinds = all 50 enum values, fail-closed CI partition gate, per-kind supply reporting), output schema (`mind.understanding.v1` with bounded `claim_text`, typed `dropped_claims`, deterministic `restatement_only` guard), 5 append-only shadow Postgres tables + `orion_readonly` explicit column grants, Tier 2 shadow family, single `UNDERSTANDING_SHADOW_ENABLED` kill switch, and the `judge_background` independence + non-vacuous negative-pair gate.
 - Defined hard isolation guarantees for attention winner test `2026-12-b`, rollback switch (`UNDERSTANDING_SHADOW_ENABLED=false`), and 14-day promotion gate metrics.
 
 ## Outcome moved
@@ -107,4 +107,4 @@ No restart required.
 
 ## PR link
 
-<pending creation>
+https://github.com/junebug-junie/Orion-Sapienform/pull/5641

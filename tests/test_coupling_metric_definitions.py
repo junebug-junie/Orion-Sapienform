@@ -28,6 +28,7 @@ def test_both_numbers_have_a_record():
     ("BIOMETRICS_DERIVED_BUS_CHANNELS", frozenset({"orion:telemetry:biometrics"}), ["body_mind_coupling"]),
     ("BODY_BUS_PREFIX", "orion:body", ["body_mind_coupling"]),
     ("SPAN_DAYS", 8, ["body_mind_coupling"]),
+    ("LOAD_DAYS", 7, ["body_coupling"]),
     ("LEVEL_CHANNELS", (), ["body_mind_coupling"]),
     *[(n, v, ["body_coupling", "body_mind_coupling"]) for n, v in (
         ("PROFILE_DAYS", 15), ("PROFILE_MIN_DAYS", 4), ("MIN_PRESENCE", 0.8), ("WINDOW_MIN_PRESENCE", 0.7),
@@ -52,10 +53,12 @@ def test_the_producer_computes_with_these_rules():
     from orion.substrate import causal_geometry_channels as channels
     from orion.substrate import whole_body_structure as wbs
     from orion.substrate import whole_body_structure_live as live
+    from orion.substrate import whole_body_structure_producer as producer
 
     for module, names in {
         wbs: ("PROFILE_DAYS", "PROFILE_MIN_DAYS", "MIN_PRESENCE", "SHRINKAGE", "COPY_THRESHOLD", "BUCKETS_PER_DAY"),
         live: ("WINDOW_BUCKETS", "SPAN_DAYS", "N_NULL", "WINDOW_MIN_PRESENCE", "LEVEL_CHANNELS", "TWO_SIDED_BUS_CHANNELS"),
+        producer: ("LOAD_DAYS", "TWO_SIDED_BUS_CHANNELS"),
         channels: ("BIOMETRICS_DERIVED_BUS_CHANNELS", "BODY_BUS_PREFIX"),
     }.items():
         source = Path(module.__file__).read_text(encoding="utf-8")

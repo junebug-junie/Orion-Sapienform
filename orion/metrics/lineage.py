@@ -478,7 +478,7 @@ def resolve_coupling() -> list[MetricNode]:
             value_kind="level",
             rest="z near 0: no more coupling than channels shifted apart in time. observed itself never rests at 0.",
             sparsity="per_tick",
-            absent_means="too few channels had data that hour; the row's notes say why",
+            absent_means="too few usable channels or rows, or one side empty: the row's notes say why. No row: the cycle failed or has not run.",
         )
         for name, meaning in coupling_definitions().items()
     ]

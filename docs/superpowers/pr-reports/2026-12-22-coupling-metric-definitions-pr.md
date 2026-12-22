@@ -15,7 +15,7 @@ The causal geometry arc (issue #3291) asks which parts of Orion's body and mind 
 
 - The two numbers have no definition record: Fixes #5681 (issue #5681).
 - The arc's tracking ticket: issue #3291.
-- Whether the pooled signals channel should count is still open: issue #5674. If it changes, this check will now show it.
+- Whether the pooled signals channel should count is still open: issue #5674. Leaving that channel out through the shared rule would now show here. Changing how it is pooled would not.
 
 ## What this changes
 
@@ -26,7 +26,7 @@ The causal geometry arc (issue #3291) asks which parts of Orion's body and mind 
 ## What this does not do
 
 - It does not change either number. Every value moved as it was.
-- It does not catch a change of formula. The record's text has to be edited by hand for that, and the file says so.
+- It does not catch a change of formula, query or bus pooling. The record's text has to be edited by hand for that, and the file says so.
 
 ## Summary
 
@@ -36,7 +36,7 @@ The causal geometry arc (issue #3291) asks which parts of Orion's body and mind 
 
 ## Outcome moved
 
-Before: a rule change gave 0 reported changes. Now: 13 tried rule changes each give a high-severity one.
+Before: a rule change gave 0 reported changes. Now: 14 tried rule changes each give a high-severity one.
 
 ## Current architecture
 
@@ -51,6 +51,7 @@ The metric registry, and where the hourly structure job reads its constants.
 - `orion/metrics/coupling_rules.py`: rules and definition text
 - `orion/metrics/lineage.py`: the two records
 - `orion/substrate/whole_body_structure.py`, `whole_body_structure_live.py`, `whole_body_structure_producer.py`, `causal_geometry_channels.py`: import the rules
+- `scripts/whole_body_structure_replay.py`: imports two rules it used to copy
 - `config/metrics/metric_definitions.lock.json`: re-locked
 - `tests/test_coupling_metric_definitions.py`, `.github/workflows/causal-geometry-tests.yml`
 
@@ -69,8 +70,8 @@ None.
 ## Tests run
 
 ```text
-tests/test_coupling_metric_definitions.py: 16 passed
-coupling, channel, producer, lineage and drift test files together: 167 passed, 15 failed. 13 were a mistake in the new
+tests/test_coupling_metric_definitions.py: 17 passed
+coupling, channel, producer, lineage and drift test files together (before the review fixes): 167 passed, 15 failed. 13 were a mistake in the new
   test, since fixed. The other 2 are in tests/test_metric_lineage.py and fail the same way without this change:
   test_every_registry_resolves_nonempty, test_prediction_error_blast_radius_includes_endogenous_curiosity
 check_definition_drift --gate, check_metric_lineage --gate, --prompt-semantics: PASS
@@ -90,7 +91,21 @@ No image built. The field-digester image copies all of orion/, so the new file i
 
 ## Review findings fixed
 
-Review pending.
+- Finding: the 30-day load length sets what the body number is compared with, and was not in the record.
+  - Fix: `LOAD_DAYS` moved to the rules file and into the text.
+  - Evidence: a test case changes it to 7 and gets a high-severity change
+- Finding: the text did not say that world channels sit on neither side, or that merged copies take their first member's group.
+  - Fix: both are stated.
+  - Evidence: `orion/metrics/coupling_rules.py`
+- Finding: the claim about issue #5674 was too broad.
+  - Fix: narrowed. Leaving the pooled channel out would show. Changing how it is pooled would not.
+  - Evidence: "Related tickets" above
+- Finding: smaller gaps in the wording, and the note on a missing number was too narrow.
+  - Fix: covered buckets, constants, log counts, partial buckets, UTC hours and athena are named; the missing-number note is complete.
+  - Evidence: the lock file
+- Finding: the replay script kept its own copy of two rules, and two package notes listed too few sources.
+  - Fix: it imports them; the notes are updated.
+  - Evidence: diff
 
 ## Restart required
 
@@ -106,6 +121,6 @@ None needed for the check. orion-field-digester picks the moved constants up at 
 
 ## PR link
 
-Added after opening.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5690
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

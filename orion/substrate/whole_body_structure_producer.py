@@ -26,7 +26,7 @@ from typing import Any, Dict
 
 import numpy as np
 
-from orion.metrics.coupling_rules import TWO_SIDED_BUS_CHANNELS
+from orion.metrics.coupling_rules import LOAD_DAYS, TWO_SIDED_BUS_CHANNELS
 from orion.schemas.causal_geometry import (
     STRUCTURE_PUBLISHED_DEGRADED_KEY,
     StructureFeatureV1,
@@ -43,10 +43,6 @@ from orion.substrate.causal_geometry_links import LINK_UNKNOWN, ChannelLinks, lo
 
 logger = logging.getLogger(__name__)
 
-# The body block draws its shifted copies from every row with body surprise, as the replay's
-# 30-day body-only block did (copies ~19 h apart for 16 channels). A 7-day span would put them
-# ~4.6 h apart, raise the chance level and read real body structure as chance (review finding).
-LOAD_DAYS = 30
 STRUCTURE_SEED = 3290  # replay seed; each hour offsets it by its bucket so draws differ hour to hour
 # Wall-clock cap for one cycle (load ~15 s, math ~seconds), enforced by the worker's wait_for.
 # A timed-out thread keeps running (to_thread cannot cancel it) and may later overwrite the

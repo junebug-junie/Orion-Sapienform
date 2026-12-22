@@ -6,8 +6,8 @@ metric lock. So changing a value here changes the recorded definition, and
 scripts/check_definition_drift.py reports it (issue #5681). Here and not in orion/substrate,
 because the static gates run without numpy.
 
-A change of method that is not one of these values (another formula, another null) does not show by
-itself: edit the text in ``coupling_definitions`` in the same commit.
+A change that is not one of these values does not show by itself: another formula, another null, another
+query or bus pooling rule. Edit the text in ``coupling_definitions`` in the same commit.
 """
 from __future__ import annotations
 
@@ -20,6 +20,10 @@ COPY_THRESHOLD = 0.95
 WINDOW_BUCKETS = BUCKETS_PER_DAY  # 24 h of 5-minute buckets
 SPAN_DAYS = 7  # channel rule and shifted null draw from the last 7 days of surprise
 N_NULL = 20  # same as the Patch 2 replay
+# The body block draws its shifted copies from every row with body surprise, as the replay's
+# 30-day body-only block did (copies ~19 h apart for 16 channels). A 7-day span would put them
+# ~4.6 h apart, raise the chance level and read real body structure as chance (review finding).
+LOAD_DAYS = 30
 # Live-only rule: a channel must be present in 75% of the scored 24 h window. The span rule (90%)
 # is the replay's; this one only stops an outage of 6 h or more in the last day from reading as
 # "decoupled". It is looser than 90% because the bus mirror marks some buckets partial every day
@@ -47,23 +51,27 @@ TWO_SIDED_BUS_CHANNELS = frozenset({"bus:orion:spark:signal"})
 def coupling_definitions() -> dict[str, str]:
     """StructureFeatureV1 field of WholeBodyStructureV1 -> what it measures, in words."""
     surprise = (
-        f"Input: 5-minute surprise, each value minus its own hour-of-day mean over the previous {PROFILE_DAYS} days "
-        f"(at least {PROFILE_MIN_DAYS}). Window: the last {WINDOW_BUCKETS} buckets. A channel counts when present in "
-        f"{MIN_PRESENCE:.0%} of the span and {WINDOW_MIN_PRESENCE:.0%} of the window. Copies with |r| >= "
-        f"{COPY_THRESHOLD} are merged. Correlations are shrunk by {SHRINKAGE}. Compared with {N_NULL} time-shifted copies."
+        "Input: 5-minute surprise of athena's readings and the mesh's counts (counts as log1p; bus buckets the mirror "
+        f"marked partial are missing), each value minus its own UTC hour-of-day mean over the previous {PROFILE_DAYS} "
+        f"days (at least {PROFILE_MIN_DAYS}). Window: the last {WINDOW_BUCKETS} buckets. A channel counts when it is not "
+        f"constant and its surprise is present in {MIN_PRESENCE:.0%} of the span and {WINDOW_MIN_PRESENCE:.0%} of the "
+        f"window. Copies with |r| >= {COPY_THRESHOLD} are merged. Correlations are shrunk by {SHRINKAGE}. Compared with "
+        f"{N_NULL} copies in which every channel is shifted in time."
     )
     return {
         "body_coupling": (
             "How much the body pressures move together: Gaussian total correlation in nats of the body:* channels. "
-            f"Span: every row with body surprise. {surprise}"
+            f"Span: from the first body surprise in the last {LOAD_DAYS} days to the window end. {surprise}"
         ),
         "body_mind_coupling": (
             "How much the body group and the mind group move together: Gaussian mutual information in nats. "
             f"Body: body:* channels, bus channels starting with {BODY_BUS_PREFIX}, and "
-            f"{', '.join(sorted(BIOMETRICS_DERIVED_BUS_CHANNELS))}. Mind: every other bus channel (orion:signals:* is "
-            "counted as one channel) and the cognition counts. "
+            f"{', '.join(sorted(BIOMETRICS_DERIVED_BUS_CHANNELS))}, except those left out below. Mind: every other bus "
+            "channel and the cognition counts. Names the bus catalog pools, such as orion:signals:*, count as one "
+            "channel. World channels are on neither side, but they enter the copy merge and the shifted copies. A merged "
+            "copy takes the group of its alphabetically first member. "
             f"Left out, because a body and a mind service both send them: {', '.join(sorted(TWO_SIDED_BUS_CHANNELS))}. "
-            f"A count channel must be nonzero in {MIN_PRESENCE:.0%} of its buckets; levels ({', '.join(LEVEL_CHANNELS)}) "
-            f"need not. Span: {SPAN_DAYS} days. {surprise}"
+            f"A count channel must be nonzero in {MIN_PRESENCE:.0%} of its covered buckets; body:* and "
+            f"{', '.join(LEVEL_CHANNELS)} are levels and need not. Span: {SPAN_DAYS} days. {surprise}"
         ),
     }

@@ -124,19 +124,46 @@ def test_an_empty_read_raises_instead_of_saying_nothing_is_linked(monkeypatch):
         links.load_links("postgresql://unused", None, None, budget_sec=0)
 
 
+def test_the_limit_also_stops_a_read_that_keeps_sending_rows(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    import psycopg2
+    import pytest
+
+    conn, now, fetches = MagicMock(), [0.0], []
+
+    def fetchmany(_n):
+        fetches.append(now[0])
+        assert len(fetches) < 20, "nothing stopped the read"
+        now[0] += 30.0
+        return [("1", '["a", "b"]')]
+
+    conn.cursor.return_value.__enter__.return_value.fetchmany.side_effect = fetchmany
+    conn.cursor.return_value.fetchall.return_value = []
+    monkeypatch.setattr(psycopg2, "connect", lambda uri: conn)
+    monkeypatch.setattr(links, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    with pytest.raises(TimeoutError, match="its 100 s limit"):
+        links.load_links("postgresql://unused", None, None, budget_sec=100)
+    assert fetches == [0.0, 30.0, 60.0, 90.0]
+    conn.close.assert_called_once()
+
+
 def test_a_failed_read_is_tried_once_more(monkeypatch):
     import pytest
 
-    answers = [RuntimeError("timeout"), "links"]
+    answers, budgets = [RuntimeError("timeout"), "links"], []
 
-    def load(*_a, **_k):
+    def load(*_a, budget_sec):
+        budgets.append(budget_sec)
         got = answers.pop(0)
         if isinstance(got, Exception):
             raise got
         return got
 
     monkeypatch.setattr(links, "load_links", load)
-    assert links.load_links_twice("x", None, None) == "links"
+    assert links.load_links_twice("x", None, None, budget_sec=7) == "links"
+    assert budgets == [7, 7]
     answers[:] = [RuntimeError("timeout"), RuntimeError("timeout again")]
     with pytest.raises(RuntimeError, match="again"):
         links.load_links_twice("x", None, None)

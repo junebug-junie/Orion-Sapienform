@@ -144,6 +144,7 @@ Fixed in aeedd483b7: a note on every row for the left-out channel, the `sensor_s
 - The link read has a total time limit and one retry in both cycles.
 - A test pins the name orion-biometrics publishes under, and the live census checks it.
 - The code review found no bug that breaks a cycle or a stored row. Its six smaller findings are fixed.
+- A review of those fixes found two small things, both fixed. The page said shared-message pairs were left out even when the link read had failed or the snapshot was older than the filter; it now reads that from the snapshot. The time limit on the link read had almost no tests; it has three now.
 
 ## Restart required
 

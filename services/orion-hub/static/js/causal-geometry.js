@@ -223,6 +223,14 @@
     edgesHeading.className = 'text-xs font-medium text-gray-300 mt-2 mb-1';
     edgesHeading.textContent = 'Edges (observed)';
     target.appendChild(edgesHeading);
+    // Said from the snapshot's own note: a failed link read, or a snapshot from before the filter, removed nothing.
+    const filtered = (data.notes || []).some((n) => String(n).startsWith('same-trail pairs'));
+    const trailLine = document.createElement('div');
+    trailLine.className = `text-[11px] mb-1 ${filtered ? 'text-gray-400' : 'text-amber-400'}`;
+    trailLine.textContent = filtered
+      ? 'Pairs that carry the same messages are left out of this table.'
+      : 'Pairs that carry the same messages were NOT left out of this table.';
+    target.appendChild(trailLine);
     const edgesContainer = document.createElement('div');
     edgesContainer.className = 'overflow-auto';
     target.appendChild(edgesContainer);

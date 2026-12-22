@@ -327,9 +327,11 @@ def test_hour_names_pairs_with_their_traffic_link(monkeypatch):
     raw, group = raw[:, 1:], {**group, cluster: "body"}
     published = _patch_load(monkeypatch, raw, names, group, idx)
     asked = []
-    monkeypatch.setattr(prod, "load_links_twice", lambda uri, start, end, **k: asked.append((start, end)) or _links_for(names))
+    monkeypatch.setattr(prod, "load_links_twice", lambda uri, start, end, **k: asked.append((start, end, k)) or _links_for(names))
     prod.run_structure_cycle(postgres_uri="x", bus_url="y", now=END + timedelta(minutes=2))
-    assert asked == [(END - timedelta(hours=24), END)]  # the scored window, not the 30-day load
+    # The scored window, not the 30-day load; and a limit that leaves room for two tries in one 10-minute cycle.
+    assert asked == [(END - timedelta(hours=24), END, {"budget_sec": prod.LINK_BUDGET_SEC})]
+    assert 2 * prod.LINK_BUDGET_SEC < 600
     row = published[0]["structure"]
     pairs = row.body_mind_coupling.top_pairs
     assert 0 < len(pairs) <= 10

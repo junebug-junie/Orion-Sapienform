@@ -212,14 +212,18 @@ def test_causal_geometry_page_renders_the_hourly_structure_panel() -> None:
     assert "function channelSetChanges" in js and "channel set changed" in js
 
 
+@pytest.mark.parametrize("snapshot_note, says", [
+    ("same-trail pairs (both channels carry the same correlation ids) removed: 9 of 90 scored", "are left out of this table"),
+    ("message links not read: pairs that carry the same correlation ids were NOT removed", "were NOT left out"),
+    ("score is P(real)", "were NOT left out")])   # a snapshot from before the filter
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not available in this environment")
-def test_structure_panel_names_the_strongest_pairs_of_the_newest_hour_that_has_them() -> None:
+def test_structure_panel_names_the_strongest_pairs_of_the_newest_hour_that_has_them(snapshot_note, says) -> None:
     """Issue #4869. Runs the real bundle against a small fake page."""
     from orion.substrate.whole_body_structure_producer import LEFT_OUT_NOTE as LEFT_OUT
 
     edge = {"source_id": "bus:a", "target_id": "bus:orion:signals:*", "lag_sec": 0, "strength": 0.5, "significance": 0.99,
             "bh_q": 0.01, "link": "same_publisher", "wildcard": True, "claim_kind": "observed_lead", "n_samples": 7}
-    snapshot = {"edges": [edge], "notes": ["score is P(real)"]}
+    snapshot = {"edges": [edge], "notes": [snapshot_note]}
     pairs = [
         {"body": "bus:orion:spark:signal", "mind": "bus:orion:equilibrium:snapshot", "r": 0.82, "link": "same_publisher", "wildcard": False},
         {"body": "body:fan", "mind": "bus:orion:signals:*", "r": 0.51, "link": "none", "wildcard": True},
@@ -250,6 +254,8 @@ def test_structure_panel_names_the_strongest_pairs_of_the_newest_hour_that_has_t
     done = subprocess.run(["node", "-e", code], capture_output=True, text=True, timeout=30)
     assert done.returncode == 0, done.stderr
     shown, table = json.loads(done.stdout.strip().splitlines()[-1])
+    (line,) = [s for s in table if s.startswith("Pairs that carry the same messages")]
+    assert says in line and table.index(line) < table.index("source_id")
     head = table.index("source_id")
     cells = dict(zip(table[head:head + 10], table[head + 10:head + 20]))
     assert cells["traffic link"] == "same sender" and cells["pooled channel"] == "yes"

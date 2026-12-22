@@ -141,8 +141,9 @@ def test_entrypoint_flag_unset_says_the_reader_is_off(monkeypatch):
     ("healthy", None),
 ])
 def test_a_failed_definition_read_reaches_the_graded_row_as_not_a_measurement(case, expect_status):
-    """The whole chain in one process, no fake status anywhere: the real reader, the capsule, its trip
-    over the bus as JSON, and the self-sense row (Orion's review of PR #5692, Q1 and Q6)."""
+    """Both ends in one process, no fake status anywhere: the real reader, the capsule, its trip over
+    the bus as JSON, and the self-sense row (Orion's review of PR #5692, Q1 and Q6). Not the harness
+    run, the governor's reply, Hub or durable-runs: each has its own test."""
     from app.grounding_capsule import build_grounding_capsule
     from orion.evals.self_sense_runner import build_row
     from orion.schemas.self_sense import scores_are_measurement

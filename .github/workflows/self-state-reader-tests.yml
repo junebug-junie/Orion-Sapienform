@@ -19,7 +19,14 @@ on:
       - "services/orion-cortex-exec/app/substrate_felt_state_reader.py"
       - "services/orion-cortex-exec/tests/test_substrate_felt_state_reader.py"
       - "orion/evals/self_sense_runner.py"
+      - "orion/evals/tests/test_self_sense_definition_stamp.py"
       - "orion/schemas/self_sense.py"
+      - "orion/schemas/thought.py"
+      - "orion/substrate/relational/adapters/self_definition_ctx.py"
+      - "orion/curiosity/run_story.py"
+      - "tests/test_curiosity_run_story.py"
+      - "scripts/check_lived_block_health.py"
+      - "tests/test_check_lived_block_health.py"
       - "services/orion-sql-writer/app/models/self_concept_history.py"
       - "services/orion-sql-db/manual_migration_*.sql"
       - "orion/curiosity/self_showing_gather.py"
@@ -43,7 +50,14 @@ on:
       - "services/orion-cortex-exec/app/substrate_felt_state_reader.py"
       - "services/orion-cortex-exec/tests/test_substrate_felt_state_reader.py"
       - "orion/evals/self_sense_runner.py"
+      - "orion/evals/tests/test_self_sense_definition_stamp.py"
       - "orion/schemas/self_sense.py"
+      - "orion/schemas/thought.py"
+      - "orion/substrate/relational/adapters/self_definition_ctx.py"
+      - "orion/curiosity/run_story.py"
+      - "tests/test_curiosity_run_story.py"
+      - "scripts/check_lived_block_health.py"
+      - "tests/test_check_lived_block_health.py"
       - "services/orion-sql-writer/app/models/self_concept_history.py"
       - "services/orion-sql-db/manual_migration_*.sql"
       - "orion/curiosity/self_showing_gather.py"
@@ -114,6 +128,10 @@ jobs:
           # The Postgres test must have run, not skipped.
           python -m pytest -q -p no:cacheprovider -rs orion/self_state/tests/test_self_state_reader_pg.py | tee /tmp/pg.txt
           if grep -Eq "SKIPPED|ERROR" /tmp/pg.txt; then echo "the Postgres test did not run"; exit 1; fi
+      - name: Self-sense rows that are not a measurement, and the lived block check
+        run: |
+          python -m pytest -q -p no:cacheprovider orion/evals/tests/test_self_sense_definition_stamp.py \
+            tests/test_curiosity_run_story.py tests/test_check_lived_block_health.py
       - name: Self-definition provenance and chat stance (cortex-exec)
         shell: bash
         working-directory: services/orion-cortex-exec

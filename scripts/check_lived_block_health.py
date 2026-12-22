@@ -25,11 +25,14 @@ Orion's review of PR #4326 asked for a check that complains on its own, not a de
 4. Turns whose read of Orion's own definition was degraded, by status and read error, from the
    grounding capsule (issue #5600). Fails on any ``read_failed`` or ``cached_after_read_failure``:
    those turns spoke without a fresh read of who Orion says they are, and the self-sense eval does
-   not score them. ``old`` is counted and does not fail. Also fails on a turn whose capsule has
-   neither a definition nor a status (``unexplained``), and when no turn carries a definition, since
-   that window proves nothing. ``no_capsule`` is a turn that ended before a capsule was built (a stance
-   timeout or a deferral): counted, not failed. ``graded`` is the same count over only the turns the
-   self-sense eval scored.
+   not score them. ``old`` is counted and does not fail. Also fails on a turn that went on to answer
+   with neither a definition nor a status (``unexplained``), and when no turn carries a definition,
+   since that window proves nothing. ``no_capsule`` counts turns with no capsule: a stance timeout or
+   a deferral is not failed, a turn that proceeded or was answered is ``unexplained``. ``answered`` is
+   the same count over only the self-sense questions that got an answer, scored or not. Its
+   ``not_recorded`` is rows the grader stored as ``not_recorded``, and fails: the turn may have had
+   the definition and a service after cortex-exec lost it. Turns from before 2026-12-19 carry no
+   definition stamp, so an ``--hours`` window that reaches them fails as ``unexplained``.
 5. The row cited by Orion's pronouns line still holds their words, from that day (PR #5260).
 
 Exit 0 healthy, 1 unhealthy, 2 the database could not be read.
@@ -79,40 +82,49 @@ SELECT jsonb_path_exists(raw, 'strict $.**.provenance.self_definition') AS has_d
        jsonb_path_query_first(raw, 'strict $.**.provenance.self_definition_status') #>> '{}' AS status,
        jsonb_path_query_first(raw, 'strict $.**.provenance.self_definition_read_error') #>> '{}' AS read_error,
        jsonb_path_exists(raw, 'strict $.**.provenance') AS has_capsule,
+       raw->>'disposition' AS disposition,
        EXISTS (SELECT 1 FROM self_sense_eval_log e
-               WHERE e.correlation_id = s.correlation_id AND e.answer_source <> 'none') AS graded
+               WHERE e.correlation_id = s.correlation_id AND e.answer_source <> 'none') AS answered,
+       EXISTS (SELECT 1 FROM self_sense_eval_log e
+               WHERE e.correlation_id = s.correlation_id AND e.answer_source <> 'none'
+                 AND strpos(e.notes, 'self_definition_status=not_recorded') > 0) AS not_recorded
 FROM cockpit_turn_sighting s
 WHERE stage = 'stance_decision' AND created_at > now() - make_interval(hours => :hours)
 """
 
 
-def tally_definition(rows: Iterable[tuple[bool, str | None, str | None, bool, bool]]) -> dict[str, Any]:
-    """``rows``: (has_definition, status, read_error, has_capsule, graded) per turn. No status is a
-    healthy read when the turn carries a definition. With a capsule and no definition it is unexplained."""
+def tally_definition(rows: Iterable[tuple[bool, str | None, str | None, bool, str | None, bool, bool]]) -> dict[str, Any]:
+    """``rows``: DEFINITION_SQL's columns, one row per turn. No status is a healthy read when the turn
+    carries a definition. Without one it is unexplained, unless the turn ended before it could answer."""
     from orion.schemas.self_sense import UNMEASURED_DEFINITION_STATUSES
 
     turns = with_definition = degraded = no_capsule = unexplained = 0
-    graded = {"turns": 0, "with_definition": 0, "degraded": 0}
+    answered = {"turns": 0, "with_definition": 0, "degraded": 0, "unexplained": 0, "not_recorded": 0}
     statuses: dict[str, int] = {}
     errors: dict[str, int] = {}
-    for has_definition, status, read_error, has_capsule, is_graded in rows:
+    for has_definition, status, read_error, has_capsule, disposition, is_answered, not_recorded in rows:
         turns += 1
         with_definition += int(bool(has_definition))
         no_capsule += int(not has_capsule)
-        unexplained += int(bool(has_capsule) and not has_definition and not status)
-        if is_graded:
-            graded["turns"] += 1
-            graded["with_definition"] += int(bool(has_definition))
-            graded["degraded"] += int(status in UNMEASURED_DEFINITION_STATUSES)
+        spoke = has_capsule or is_answered or disposition == "proceed"
+        no_reason = int(bool(spoke) and not has_definition and not status)
+        unexplained += no_reason
+        if is_answered:
+            answered["turns"] += 1
+            answered["with_definition"] += int(bool(has_definition))
+            answered["degraded"] += int(status in UNMEASURED_DEFINITION_STATUSES)
+            answered["unexplained"] += no_reason
+            answered["not_recorded"] += int(bool(not_recorded))
         if status:
             statuses[status] = statuses.get(status, 0) + 1
         if status in UNMEASURED_DEFINITION_STATUSES:
             degraded += 1
             errors[read_error or "-"] = errors.get(read_error or "-", 0) + 1
     return {"turns": turns, "with_definition": with_definition, "degraded": degraded,
-            "unexplained": unexplained, "no_capsule": no_capsule, "graded": graded,
+            "unexplained": unexplained, "no_capsule": no_capsule, "answered": answered,
             "statuses": dict(sorted(statuses.items())), "read_errors": dict(sorted(errors.items())),
-            "pass": degraded == 0 and unexplained == 0 and with_definition > 0}
+            "pass": (degraded == 0 and unexplained == 0 and answered["not_recorded"] == 0
+                     and with_definition > 0)}
 
 
 def count_current(qids: Iterable[str], newest: dict[str, dict]) -> dict[str, Any]:
@@ -239,8 +251,7 @@ def main(argv: list[str] | None = None) -> int:
             rows = conn.execute(text(TURNS_SQL), {"hours": args.hours}).all()
             turns = [(int(r[0] or 0), r[1], bool(r[2])) for r in rows]
             pick = [(r[3], r[4]) for r in rows]
-            definition = tally_definition(
-                (bool(r[0]), r[1], r[2], bool(r[3]), bool(r[4])) for r in conn.execute(text(DEFINITION_SQL), {"hours": args.hours}))
+            definition = tally_definition(tuple(r) for r in conn.execute(text(DEFINITION_SQL), {"hours": args.hours}))
             citation = citation_report(lambda sql: conn.execute(text(sql)).scalar_one())
         engine.dispose()
     except Exception as exc:  # noqa: BLE001

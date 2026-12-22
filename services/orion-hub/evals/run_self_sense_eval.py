@@ -13,14 +13,15 @@ orion/schemas/self_sense.py, table `self_sense_eval_log` (orion-sql-writer).
 
 Env: HUB_BASE_URL (default http://127.0.0.1:8080), ORION_BUS_URL (required
 unless --no-publish), SUBSTRATE_FELT_STATE_DATABASE_URL or
-ENDOGENOUS_RUNTIME_SQL_DATABASE_URL (Postgres; optional -- without it the
-HTTP body is the only answer source and self_definition_version is null).
+ENDOGENOUS_RUNTIME_SQL_DATABASE_URL (Postgres; without it the answers are
+printed and stored but none is scored, because only the turn record says
+whether the turn read Orion's definition).
 
 Costs one real chat turn per question (`no_write: true`, so nothing lands in chat
 history), several minutes each. Exit 0 = every answer scored and (unless
---no-publish) published. Exit 1 = at least one answer came back empty from
-both sources, or a publish failed -- rows are still written for the record,
-but an empty answer is not a measurement and is never reported as one.
+--no-publish) published. Exit 1 = at least one row is not a measurement (no
+answer from either source, or the turn's read of Orion's definition failed or
+is not known), or a publish failed -- rows are still written for the record.
 Exit 2 = could not run at all (Hub unreachable, bad args).
 
 Why Postgres and not just the HTTP body: the body's `text` comes back empty
@@ -68,15 +69,13 @@ from orion.evals.self_sense_runner import (  # noqa: E402,F401
 )
 from orion.schemas.self_sense import (  # noqa: E402
     CHANNEL_SELF_SENSE_EVAL_WRITE,
+    DEFINITION_TRACE_NOT_READ,
     SELF_SENSE_QUESTIONS,
     SelfSenseEvalV1,
     scores_are_measurement,
 )
 
 DEFAULT_HUB_BASE_URL = "http://127.0.0.1:8080"
-# When the HTTP body already carries the text, the trace read is a cross-check,
-# not the only source -- do not spend the full wait on it.
-TRACE_WAIT_WHEN_HTTP_HAS_TEXT_SEC = 20.0
 
 FINAL_TEXT_SQL = (
     "SELECT run_artifact->>'final_text' AS final_text, "
@@ -241,7 +240,7 @@ def main(argv: list[str] | None = None) -> int:
         # A dead Postgres must fail in seconds, not hang on the TCP default.
         engine = create_engine(args.dsn, pool_pre_ping=True, connect_args={"connect_timeout": 5})
     else:
-        print("no Postgres DSN: answer_source will be 'http' only and self_definition_version null", file=sys.stderr)
+        print("no Postgres DSN: answers come from HTTP only, none can be scored, and this run exits 1", file=sys.stderr)
 
     self_definition_version = None
     lived_answers: list[dict[str, Any]] = []
@@ -281,15 +280,16 @@ def main(argv: list[str] | None = None) -> int:
             print(f"chat_failed question={question_key} error={exc}", file=sys.stderr)
         trace_wait: float | None = None
         if engine is not None and correlation_id:
+            # The full wait even when HTTP carried the text: only the trace says what the turn read.
             trace_wait = args.trace_wait_sec
-            if http_text and http_text.strip():
-                trace_wait = min(trace_wait, TRACE_WAIT_WHEN_HTTP_HAS_TEXT_SEC)
             try:
                 (
                     trace_text, hydrated_entry_id, hydrated_version, definition_status, definition_read_error,
                 ) = read_final_text(engine, correlation_id, wait_sec=trace_wait)
             except Exception as exc:  # noqa: BLE001
                 print(f"trace_read_failed corr={correlation_id} error={exc}", file=sys.stderr)
+        if not trace_text and http_text and http_text.strip():
+            definition_status = DEFINITION_TRACE_NOT_READ
         row = build_row(
             run_id=run_id,
             question_key=question_key,
@@ -316,7 +316,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps([r.model_dump(mode="json") for r in rows], indent=2, ensure_ascii=False))
 
     exit_code = 0
-    if any(r.answer_source == "none" for r in rows):
+    if not all(scores_are_measurement(r.notes) for r in rows):
         exit_code = 1
 
     if args.no_publish:

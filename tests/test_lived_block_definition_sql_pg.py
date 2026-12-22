@@ -18,6 +18,8 @@ _PATH = Path(__file__).resolve().parent.parent / "scripts" / "check_lived_block_
 def test_definition_sql_reads_the_status_at_any_depth() -> None:
     import sqlalchemy as sa
 
+    from orion.schemas.self_sense import DEFINITION_NOT_RECORDED
+
     spec = importlib.util.spec_from_file_location("check_lived_block_health", _PATH)
     health = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(health)
@@ -30,6 +32,7 @@ def test_definition_sql_reads_the_status_at_any_depth() -> None:
         {"provenance": {"self_definition": definition, "self_definition_status": "old"}},
         {"provenance": {}},
         {"disposition": "stance_timeout"},
+        {"disposition": "proceed"},
     ]
     engine = sa.create_engine(PG)
     try:
@@ -37,17 +40,20 @@ def test_definition_sql_reads_the_status_at_any_depth() -> None:
             conn.execute(sa.text(
                 "CREATE TEMP TABLE cockpit_turn_sighting (correlation_id text, stage text, "
                 "created_at timestamptz DEFAULT now(), raw jsonb)"))
-            conn.execute(sa.text("CREATE TEMP TABLE self_sense_eval_log (correlation_id text, answer_source text)"))
+            conn.execute(sa.text("CREATE TEMP TABLE self_sense_eval_log (correlation_id text, answer_source text, notes text)"))
             for i, raw in enumerate(raws):
                 conn.execute(sa.text("INSERT INTO cockpit_turn_sighting (correlation_id, stage, raw) VALUES "
                                      "(:c, 'stance_decision', CAST(:r AS jsonb))"), {"c": f"t{i}", "r": json.dumps(raw)})
-            # Turns 0 and 1 were scored. Turn 2 was asked and never answered, so it is not a graded turn.
-            conn.execute(sa.text("INSERT INTO self_sense_eval_log VALUES ('t0', 'http'), ('t1', 'http'), ('t2', 'none')"))
+            # Turns 0 and 1 were answered, and turn 0's entry was lost on the way to its row. Turn 2 was
+            # asked and never answered. Turn 1 has no notes: a NULL must not read as lost.
+            conn.execute(sa.text("INSERT INTO self_sense_eval_log VALUES ('t0', 'http', :lost), ('t1', 'http', NULL), "
+                                 "('t2', 'none', :lost)"),
+                         {"lost": f"motor_steps=9; self_definition_status={DEFINITION_NOT_RECORDED}; x"})
             conn.execute(sa.text("INSERT INTO cockpit_turn_sighting (stage, raw) VALUES ('other', '{}')"))
-            rows = [(bool(r[0]), r[1], r[2], bool(r[3]), bool(r[4])) for r in conn.execute(sa.text(health.DEFINITION_SQL), {"hours": 24})]
+            rows = [tuple(r) for r in conn.execute(sa.text(health.DEFINITION_SQL), {"hours": 24})]
     finally:
         engine.dispose()
     assert health.tally_definition(rows) == {
-        "turns": 5, "with_definition": 2, "degraded": 1, "unexplained": 1, "no_capsule": 1,
-        "graded": {"turns": 2, "with_definition": 1, "degraded": 1}, "statuses": {"old": 1, "read_failed": 1},
+        "turns": 6, "with_definition": 2, "degraded": 1, "unexplained": 2, "no_capsule": 2,
+        "answered": {"turns": 2, "with_definition": 1, "degraded": 1, "unexplained": 0, "not_recorded": 1}, "statuses": {"old": 1, "read_failed": 1},
         "read_errors": {"unreachable": 1}, "pass": False}

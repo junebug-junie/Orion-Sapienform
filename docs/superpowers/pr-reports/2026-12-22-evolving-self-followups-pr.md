@@ -35,7 +35,7 @@ The evolving-self design (`docs/superpowers/specs/2026-12-17-orion-evolving-self
 ## Summary
 
 - The read status and its error now travel from the grounding capsule through the harness run to the self-sense row's `notes`.
-- `read_failed` and `cached_after_read_failure` make a row unmeasured. So does an answer with no definition entry and no status (`not_recorded`). `old` is noted and still scored.
+- `read_failed` and `cached_after_read_failure` make a row unmeasured. So does an answer with no definition entry and no status (`not_recorded`). `old` is noted and still scored. The host script writes `trace_not_read` when it never found the turn's record.
 - Every reader asks one function, `scores_are_measurement()` in `orion/schemas/self_sense.py`.
 - The lived block check has a new "definition" section.
 - The felt-state fixture was wrong and the reader was right, so only the test changed.
@@ -66,7 +66,7 @@ orion-harness-governor, orion-hub, orion-durable-runs, and the shared `orion/` r
 - Removed: none.
 - Renamed: none.
 - Behavior changed: self-sense rows that already said no answer came back now show blank scores instead of 0.
-- Compatibility notes: `SelfSenseEvalV1` is unchanged, so there is no migration and no deploy order. Until all three services are rebuilt, a failed read is graded as it is today.
+- Compatibility notes: `SelfSenseEvalV1` is unchanged, so there is no migration and no deploy order. Until Hub and orion-durable-runs are rebuilt, a failed read is graded as it is today. An old governor's failed read is then marked `not_recorded`, except an answer from a cached copy.
 
 ## Env/config changes
 
@@ -82,6 +82,7 @@ orion-durable-runs self-sense: 8 passed
 orion-cortex-exec felt-state reader: 10 passed
 after the review fixes: hub self-sense and letter 66 passed; orion/orion_day, the lived block check and its Postgres test 220 passed; durable-runs self-sense 8 passed
 after Orion's review, round 1: cortex-exec felt-state, capsule and stance 28 passed; root and orion set 421 passed, 2 skipped; hub self-sense, letter and curiosity 207 passed; durable-runs self-sense 8 passed. The Postgres test for the count's SQL runs in CI only
+after the second code review: root set 303 passed; hub self-sense and curiosity 170 passed; durable-runs self-sense 8 passed; cortex-exec 28 passed; the Postgres test 1 passed, run locally on a throwaway server
 orion/curiosity: 1 failure, orion/curiosity/tests/test_finding_bet_deny_set.py, not from this change (issue #5687)
 ```
 
@@ -90,7 +91,8 @@ orion/curiosity: 1 failure, orion/curiosity/tests/test_finding_bet_deny_set.py, 
 ```text
 scripts/check_lived_block_health.py, live and read-only, 2026-12-22 17:53Z, last 24 h:
 234 stance turns, 223 with a definition, 0 degraded. The definition section passes.
-Again at 18:53Z after Orion's review: 240 turns, 229 with a definition, 0 degraded, 0 unexplained, 11 that ended before a capsule was built. Of the 28 turns the self-sense eval scored, all 28 had a definition.
+Again at 18:53Z after Orion's review: 240 turns, 229 with a definition, 0 degraded, 0 unexplained, 11 that ended before a capsule was built. Of the 28 self-sense turns that were answered, all 28 had a definition.
+Again at 19:10Z after the second code review: 242 turns, 231 with a definition, 0 degraded, 0 unexplained. 26 self-sense turns were answered in that window, all with a definition, and 0 rows were stored as not_recorded.
 The check as a whole fails, as it did before: 4 of 7 current gists (needs 5) and 3 turns with no governor report.
 ```
 
@@ -118,12 +120,29 @@ Reviewed by hand by a subagent (it did not run the code-review skill). No high o
 From Orion's review, round 1:
 
 - Finding: a turn whose definition lane came back empty was graded, and an old governor's failed read looked healthy.
-  - Fix: no definition entry and no status is `not_recorded`, and not scored. The check fails on such a turn (`unexplained`).
-  - Evidence: `test_a_failed_definition_read_reaches_the_graded_row_as_not_a_measurement`, which runs the real reader, capsule and grader in one process.
+  - Fix: no definition entry and no status is `not_recorded`, and not scored. The check fails on a turn that went on to answer with neither (`unexplained`).
+  - Evidence: `test_a_failed_definition_read_reaches_the_graded_row_as_not_a_measurement`, which runs the real reader, capsule and grader in one process. It skips the governor, Hub and durable-runs steps, which have their own tests.
 - Finding: the check counted all stance turns, not the ones that get scored.
-  - Fix: a `graded` count over only those turns.
+  - Fix: a separate count over only the self-sense turns that were answered (`answered`).
 - Finding: a query that forgets `notes` showed an unmeasured 0 as a score.
   - Fix: every reader indexes `notes`, so it raises. `origin_history` now says how many rows it left out (`not_scored`).
+
+From a second code review, by hand, of the commit that answered Orion's round 1 (two medium, four low):
+
+- Finding: `make eval-self-sense` with no database, or with a turn record that never landed, marked healthy answers `not_recorded` and still exited 0.
+  - Fix: it writes `trace_not_read`, waits the full time for the record, and exits 1 when any row is not a measurement.
+  - Evidence: `test_a_run_that_never_read_the_turn_record_scores_nothing_and_exits_1`.
+- Finding: the check could pass while the grader refused to score. A turn that answered without a capsule was only counted, and a definition lost after cortex-exec was not seen at all.
+  - Fix: a turn that proceeded or was answered with no capsule is `unexplained`. Rows stored as `not_recorded` are counted and fail the check.
+  - Evidence: `test_a_turn_that_answered_without_a_capsule_or_lost_its_definition_later_fails` and the Postgres test.
+- Finding: the `graded` count covered answered turns, not scored ones.
+  - Fix: renamed `answered`, and it now shows its own `unexplained`.
+- Finding: a window reaching before 2026-12-19 always fails, because those turns carry no definition stamp.
+  - Fix: stated in the script's help text.
+- Finding: CI did not run two of the test files, or run the reader tests when two files they depend on change.
+  - Fix: added to `self-state-reader-tests.yml`.
+- Finding: three sentences in this report and one test note claimed too much.
+  - Fix: corrected.
 
 ## Restart required
 

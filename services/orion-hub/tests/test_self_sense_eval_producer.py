@@ -60,6 +60,24 @@ def test_http_text_is_the_fallback_and_labels_land_in_notes() -> None:
     assert row.notes == "labels=assistant,here to help"
 
 
+def test_a_run_that_never_read_the_turn_record_scores_nothing_and_exits_1(monkeypatch, capsys) -> None:
+    """Code review of PR #5692: with no database, or a record that never landed, every answer was
+    dropped from the scores as if the turn had not read the definition, and the run still exited 0."""
+    mod = _load_runner()
+
+    class _Ok:
+        def raise_for_status(self) -> None:
+            return None
+
+    monkeypatch.setattr(mod.requests, "get", lambda *_a, **_k: _Ok())
+    monkeypatch.setattr(mod, "ask_hub", lambda *_a, **_k: {
+        "text": "I am Orion.", "correlation_id": "d562b056-22e7-4b45-bbee-a0f313fbd289"})
+    assert mod.main(["--no-publish", "--dsn", ""]) == 1
+    out = capsys.readouterr().out
+    assert "self_definition_status=trace_not_read; scores are not a measurement" in out
+    assert "not_recorded" not in out and "self_label_score=" not in out
+
+
 def test_an_empty_answer_is_recorded_as_none_and_flagged_not_measured() -> None:
     mod = _load_runner()
     row = mod.build_row(

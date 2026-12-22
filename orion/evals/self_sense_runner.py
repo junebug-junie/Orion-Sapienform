@@ -34,6 +34,7 @@ from orion.evals.self_sense import (
 )
 from orion.schemas.self_sense import (
     DEFINITION_NOT_RECORDED,
+    DEFINITION_TRACE_NOT_READ,
     NOT_A_MEASUREMENT,
     UNMEASURED_DEFINITION_STATUSES,
     KIND_SELF_SENSE_EVAL_WRITE,
@@ -189,7 +190,8 @@ def build_row(
         # read: its scores are marked. An "old" definition was read, so it is noted and still counts.
         why = str(self_definition_read_error or "").strip()
         notes.append(f"self_definition_status={definition_status}" + (f"({why})" if why else ""))
-        unmeasured = definition_status in UNMEASURED_DEFINITION_STATUSES or definition_status == DEFINITION_NOT_RECORDED
+        unmeasured = definition_status in UNMEASURED_DEFINITION_STATUSES or definition_status in (
+            DEFINITION_NOT_RECORDED, DEFINITION_TRACE_NOT_READ)
         if unmeasured and source != "none":
             notes[-1] += f"; {NOT_A_MEASUREMENT}"
     if source != "harness_trace" and correlation_id and trace_missing_after_sec is not None:

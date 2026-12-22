@@ -119,17 +119,29 @@ def test_a_citation_whose_row_is_gone_or_changed_fails() -> None:
 def test_definition_tally_fails_on_a_failed_read_and_on_an_empty_window_but_not_on_an_old_one():
     """Issue #5600."""
     # The third turn timed out before a capsule was built: counted, not a failed read.
-    healthy = [(True, None, None, True, True), (True, "old", None, True, False), (False, None, None, False, False)]
+    healthy = [(True, None, None, True, "proceed", True, False), (True, "old", None, True, "proceed", False, False),
+               (False, None, None, False, "stance_timeout", False, False)]
     out = health.tally_definition(healthy)
     assert out["pass"] and out["degraded"] == 0 and out["statuses"] == {"old": 1} and out["with_definition"] == 2
     assert out["no_capsule"] == 1 and out["unexplained"] == 0
-    assert out["graded"] == {"turns": 1, "with_definition": 1, "degraded": 0}
-    out = health.tally_definition(healthy + [(False, "read_failed", "unreachable", True, True),
-                                             (True, "cached_after_read_failure", None, True, False)])
+    assert out["answered"] == {"turns": 1, "with_definition": 1, "degraded": 0, "unexplained": 0, "not_recorded": 0}
+    out = health.tally_definition(healthy + [(False, "read_failed", "unreachable", True, "proceed", True, False),
+                                             (True, "cached_after_read_failure", None, True, "proceed", False, False)])
     assert not out["pass"] and out["degraded"] == 2 and out["read_errors"] == {"unreachable": 1, "-": 1}
-    assert out["graded"] == {"turns": 2, "with_definition": 1, "degraded": 1}
+    assert out["answered"] == {"turns": 2, "with_definition": 1, "degraded": 1, "unexplained": 0, "not_recorded": 0}
     # A capsule with no definition and no status: the lane came back empty and nothing said why.
-    out = health.tally_definition(healthy + [(False, None, None, True, True)])
-    assert not out["pass"] and out["unexplained"] == 1
-    assert not health.tally_definition([(False, None, None, False, False)])["pass"]
+    out = health.tally_definition(healthy + [(False, None, None, True, "proceed", True, False)])
+    assert not out["pass"] and out["unexplained"] == 1 and out["answered"]["unexplained"] == 1
+    assert not health.tally_definition([(False, None, None, False, "defer", False, False)])["pass"]
     assert not health.tally_definition([])["pass"]
+
+
+def test_a_turn_that_answered_without_a_capsule_or_lost_its_definition_later_fails():
+    """Code review of PR #5692: both read as healthy when only the capsule was asked."""
+    fine = (True, None, None, True, "proceed", True, False)
+    for no_capsule in ((False, None, None, False, "proceed", False, False), (False, None, None, False, None, True, False)):
+        out = health.tally_definition([fine, no_capsule])
+        assert out["unexplained"] == 1 and out["no_capsule"] == 1 and not out["pass"]
+    # The capsule had the definition, and a service after it dropped the entry.
+    out = health.tally_definition([fine, (True, None, None, True, "proceed", True, True)])
+    assert out["unexplained"] == 0 and out["answered"]["not_recorded"] == 1 and not out["pass"]

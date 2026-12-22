@@ -419,6 +419,22 @@ class AdmissionRuntime:
     def _paused_runs(self) -> set[str]:
         return vars(self).setdefault("_local_paused_runs", set())
 
+    def _runtime_boot_id(self) -> str:
+        boot_id = vars(self).get("_boot_id")
+        if not boot_id:
+            from uuid import uuid4
+
+            boot_id = uuid4().hex[:12]
+            vars(self)["_boot_id"] = boot_id
+        return boot_id
+
+    @staticmethod
+    def _ckpt_key(snap, state: dict) -> str:
+        ckpt_id = str(snap.config["configurable"].get("checkpoint_id") or "")
+        if ckpt_id:
+            return ckpt_id
+        return f"next:{','.join(snap.next)}:{int(state.get('attempt') or 0)}"
+
     def _carry_grace_sec(self) -> float:
         return float(getattr(self.settings, "dream_carry_finish_grace_sec", DREAM_CARRY_DEFAULT_FINISH_GRACE_SEC))
 
@@ -1705,7 +1721,8 @@ class AdmissionRuntime:
                 # (resource_wait / retry_wait / image_wait), same-process _resume_failed retries, and
                 # same-process operator pause/resume cycles are excluded.
                 ckpt_id = snap.config["configurable"].get("checkpoint_id", "")
-                was_local_retry = bool(ckpt_id and self._retry_ckpts().get(run_id) == ckpt_id)
+                ckpt_key = self._ckpt_key(snap, state)
+                was_local_retry = bool(self._retry_ckpts().get(run_id) == ckpt_key)
                 resumed_from_node: str | None = None
                 if not was_local_pause and not was_local_retry:
                     if recovered_node is not None:
@@ -1715,6 +1732,7 @@ class AdmissionRuntime:
                     elif had_checkpoint and snap.next and not has_interrupt:
                         resumed_from_node = snap.next[0]
                 if resumed_from_node is not None:
+                    boot_id = self._runtime_boot_id()
                     await self.store.record_event(
                         run_id,
                         "run.resumed",
@@ -1722,15 +1740,16 @@ class AdmissionRuntime:
                             "node": resumed_from_node,
                             "resumed_from_node": resumed_from_node,
                             "checkpoint_id": ckpt_id,
+                            "boot_id": boot_id,
                             "reason": "worker_recovery" if recovered_node is not None else (
                                 "step_uncommitted" if uncommitted else "checkpoint_restart"
                             ),
                         },
-                        event_id=f"{run_id}:resumed:{ckpt_id}",
+                        event_id=f"{run_id}:resumed:{ckpt_key}",
                     )
                     logger.info(
-                        "durable_run_checkpoint_resumed run=%s workflow=%s resumed_from_node=%s ckpt=%s",
-                        run_id, workflow, resumed_from_node, ckpt_id,
+                        "durable_run_checkpoint_resumed run=%s workflow=%s resumed_from_node=%s ckpt=%s boot_id=%s",
+                        run_id, workflow, resumed_from_node, ckpt_key, boot_id,
                     )
                 async for update in graph.astream(resume, cfg, stream_mode="updates", durability="sync"):
                     self._retry_ckpts().pop(run_id, None)
@@ -1774,8 +1793,8 @@ class AdmissionRuntime:
         error = f"{type(exc).__name__}: {exc}"[:400]
         await self.event(state, "run.checkpoint_resume_failed",
                          {"node": list(snap.next), "checkpoint_id": checkpoint_id, "error": error})
-        if checkpoint_id:
-            self._retry_ckpts()[run_id] = checkpoint_id
+        ckpt_key = self._ckpt_key(snap, state)
+        self._retry_ckpts()[run_id] = ckpt_key
         if not snap.next:
             # The graph already finished; only its projection failed. Never
             # rewrite a finished graph -- the next tick retries the projection.

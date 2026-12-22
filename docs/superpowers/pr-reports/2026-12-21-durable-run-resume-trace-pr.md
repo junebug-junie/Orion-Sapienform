@@ -1,6 +1,6 @@
 ## Why this exists
 
-When an admitted durable run in `orion-durable-runs` is killed mid-run and resumes from its saved LangGraph checkpoint after a worker restart, Postgres records zero rows with `resumed_from_node` set in `substrate_durable_run_state` (0 rows in over three months across 13,414 run-state rows). That makes it impossible to verify from Postgres whether saved runs actually survive restarts — a durability gate that Step 1a (Shadow Understanding) depends on.
+When an admitted durable run in `orion-durable-runs` is killed mid-run and resumes from its saved LangGraph checkpoint after a worker restart, Postgres records zero rows with `resumed_from_node` set in `substrate_durable_run_state` across the entire retained window since 2026-09-23 (14,592 rows; the 2 earlier runs on 2026-09-07 aged out under retention). That makes it impossible to verify from Postgres whether saved runs actually survive restarts — a durability gate that Step 1a (Shadow Understanding) depends on.
 
 ## The broader arc
 
@@ -13,7 +13,7 @@ This closes the durability observability prerequisite (issue #5335) for Mind's S
 
 ## Related tickets
 
-- Fixes missing `resumed_from_node` traces in `substrate_durable_run_state` when an admitted durable run resumes after a crash or restart, Fixes #5335.
+- Addresses missing `resumed_from_node` traces in `substrate_durable_run_state` when an admitted durable run resumes after a crash or restart, issue #5335 (stays open until a live mid-run restart row is verified and pasted on issue #5335).
 - Supports the Whole-Mind epic whose Step 1a durability gate depends on verifiable restart resumes, issue #5159.
 
 ## What this changes
@@ -120,4 +120,4 @@ docker compose -f services/orion-durable-runs/docker-compose.yml up -d --build o
 
 ## PR link
 
-<pending creation>
+https://github.com/junebug-junie/Orion-Sapienform/pull/5642

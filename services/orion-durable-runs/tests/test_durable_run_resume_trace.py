@@ -364,6 +364,8 @@ def test_kill_between_two_steps_resumes_finishes_once_and_publishes_resumed_from
         assert resumed_ev.node == "step2"
         assert resumed_ev.resumed_from_node == "step2"
         assert resumed_ev.detail["reason"] == "checkpoint_restart"
+        assert resumed_ev.detail["boot_id"] == rt2._runtime_boot_id()
+        assert resumed_ev.detail["boot_id"] != rt1._runtime_boot_id()
         assert isinstance(completed_ev, DurableRunStateV1)
         assert completed_ev.status == "completed"
         assert completed_ev.resumed_from_node is None
@@ -697,5 +699,59 @@ def test_publish_outbox_preserves_per_run_order_on_partial_failure():
         assert a_states[0].entry_id == a_states[1].entry_id == f"{req_a['run_id']}:resumed:ckpt-1:state"
         assert a_states[-1].status == "completed"
         assert await store.pending_outbox() == []
+
+    asyncio.run(scenario())
+
+
+def test_empty_checkpoint_id_still_suppresses_same_process_retry_and_stamps_boot_id():
+    """Orion R1 Q2 & Q4: even if a checkpointer returns an empty checkpoint_id, _ckpt_key falls back
+    deterministically so same-process _resume_failed retries stay suppressed and never collapse to
+    a bare '{run_id}:resumed:' key."""
+
+    async def scenario():
+        store = _FakeStore()
+        req = _req("run-empty-ckpt")
+        await store.submit(req)
+
+        class _EmptyCkptGraph:
+            def __init__(self) -> None:
+                self.failed_once = False
+                self.done = False
+
+            async def aget_state(self, _cfg):
+                if self.done:
+                    return SimpleNamespace(
+                        values={"run_id": req["run_id"], "correlation_id": req["correlation_id"], "status": "completed", "step2_done": True},
+                        next=(),
+                        tasks=(),
+                        config={"configurable": {"checkpoint_id": ""}},
+                    )
+                return SimpleNamespace(
+                    values={"run_id": req["run_id"], "correlation_id": req["correlation_id"], "status": "running", "attempt": 1},
+                    next=("step2",),
+                    tasks=(),
+                    config={"configurable": {"checkpoint_id": ""}},
+                )
+
+            async def astream(self, _resume, _cfg, **_kw):
+                if not self.failed_once:
+                    self.failed_once = True
+                    raise RuntimeError("transient_db_blip")
+                self.done = True
+                yield {"step2": {"status": "completed"}}
+
+        g = _EmptyCkptGraph()
+        rt, runner = _make_runtime(store, g)
+        # First tick: pre-existing checkpoint with empty checkpoint_id resumes (1 resumed row with fallback key + boot_id)
+        # and then fails transiently in step2 -> _resume_failed records fallback ckpt_key.
+        await rt._drive(await store.get_run(req["run_id"]))
+        # Second tick in the SAME process: suppressed by _local_retry_ckpts even with empty checkpoint_id!
+        await rt._drive(await store.get_run(req["run_id"]))
+        await rt._publish_outbox()
+
+        states = [m for _, k, m in runner.published if k == DURABLE_RUN_STATE_KIND]
+        assert [s.status for s in states] == ["resumed", "completed"]
+        assert states[0].entry_id == f"{req['run_id']}:resumed:next:step2:1:state"
+        assert states[0].detail["boot_id"] == rt._runtime_boot_id()
 
     asyncio.run(scenario())

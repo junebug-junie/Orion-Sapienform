@@ -59,9 +59,9 @@ USAGE_CHOOSE = ('usage: project choose --pick <idea_id|project_id|nothing> --why
 USAGE = (
     f"{USAGE_OPEN}\n       project list\n       project steps\n       project close <project_id>\n"
     f"       {USAGE_IDEA}\n       {USAGE_SCOPE}\n       project start <idea_id>\n"
-    f"       {USAGE_END}\n       {USAGE_CHOOSE}"
+    f"       {USAGE_END}\n       {USAGE_CHOOSE}\n       project sessions"
 )
-_SHELF_CMDS = ("idea", "scope", "start", "end", "choose", "choices")
+_SHELF_CMDS = ("idea", "scope", "start", "end", "choose", "choices", "sessions")
 
 
 class ProjectError(ValueError):
@@ -759,6 +759,33 @@ def cmd_choices(runner: PsqlRunner) -> tuple[list[str], dict[str, Any]]:
     return lines, {"rows": choices}
 
 
+def cmd_sessions(runner: PsqlRunner) -> tuple[list[str], dict[str, Any]]:
+    """Recent hecate project sessions (oldest first). Read-only."""
+    _require_enabled("sessions")
+    sql = (
+        "SELECT row_to_json(t) FROM ("
+        "SELECT session_id, project_id, state, asked_at, woke_at, woke_source, ready_at, "
+        "end_by, closing_at, shutdown_at, ended_at, woken_by, steps_run, leases_seen, "
+        "heat_verdict, peak_cabinet_temp_c, closet_temp_start_c, closet_temp_peak_c, end_reason "
+        "FROM orion_project_session ORDER BY asked_at ASC) t"
+    )
+    rows = _shelf_rows(runner, sql)
+    if not rows:
+        return ["no hecate sessions yet"], {"rows": []}
+    lines = [f"{len(rows)} hecate session(s)"]
+    for row in rows[-10:]:
+        peak = row.get("peak_cabinet_temp_c")
+        peak_s = f" peak_cab={peak:.1f}C" if peak is not None else ""
+        closet = row.get("closet_temp_peak_c")
+        closet_s = f" peak_closet={closet:.1f}C" if closet is not None else ""
+        lines.append(
+            f"{row.get('session_id')} {row.get('project_id')} [{row.get('state')}] "
+            f"woken_by={row.get('woken_by')} steps={row.get('steps_run')} "
+            f"end={row.get('end_reason') or '-'}{peak_s}{closet_s}"
+        )
+    return lines, {"rows": rows}
+
+
 def _run_shelf(cmd: str, tail: list[str], runner: PsqlRunner, dig_home: Path, **kwargs: Any,
                ) -> tuple[list[str], dict[str, Any]]:
     if cmd == "idea":
@@ -773,6 +800,8 @@ def _run_shelf(cmd: str, tail: list[str], runner: PsqlRunner, dig_home: Path, **
         return cmd_choose(tail, runner, publish=kwargs.get("publish"), now=kwargs.get("now"))
     if cmd == "choices":
         return cmd_choices(runner)
+    if cmd == "sessions":
+        return cmd_sessions(runner)
     raise ProjectError(USAGE)
 
 

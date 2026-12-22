@@ -15,7 +15,10 @@ PUT /api/chores/order
     Replaces Juniper's list. Any other actor is refused. Orion's list is only read.
 
 POST /api/chores/lived
-    {"verb": "offered" | "refused", "issue": int, "day": "YYYY-MM-DD"}
+    {"verb": "offered" | "refused", "issue": int, "day": "YYYY-MM-DD",
+     "concern_id": str, "seated": bool}
+    The last two are optional and come with an offer: Prime's concern id, and whether it
+    held a slot (false: it was on Prime's waiting list). They go into the row's payload.
     Prime tells Hub the offer or the refusal happened. Hub writes the temporal
     row first, then the day on the progress string. The page does not call this.
 
@@ -95,6 +98,8 @@ class LivedBody(BaseModel):
     verb: Literal["offered", "refused"]
     issue: int = Field(gt=0)
     day: str
+    concern_id: Optional[str] = Field(default=None, max_length=64)
+    seated: Optional[bool] = None
 
 
 def _token() -> str:
@@ -529,7 +534,10 @@ async def post_lived(body: LivedBody, request: Request) -> dict[str, Any]:
         return {"stored": True, "idempotent": True}
     writer = getattr(request.app.state, "chore_event_writer", None)
     wrote = write_chore_event(
-        issue=body.issue, verdict=body.verb, day=body.day, occurred_at=now, writer=writer)
+        issue=body.issue, verdict=body.verb, day=body.day, occurred_at=now,
+        concern_id=body.concern_id if body.verb == "offered" else None,
+        seated=body.seated if body.verb == "offered" else None,
+        writer=writer)
     if not wrote:
         return {"stored": False}
     try:

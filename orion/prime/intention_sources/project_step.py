@@ -18,6 +18,7 @@ from typing import Any, Optional, Union
 
 from orion.dig.project import ENABLED_ENV, ProjectError, assert_workdir_under_root, enabled, projects_root
 from orion.prime.state import PROJECT_EVENT_PREFIX
+from orion.projects.hecate_session import needs_hecate_flag
 from orion.schemas.intention import IntentionSourceV1, aware
 
 PREFIX = PROJECT_EVENT_PREFIX
@@ -28,9 +29,11 @@ HORIZON_SEC = 7 * 24 * 3600
 
 
 FETCH_SQL = """
-SELECT project_id, title, why, status, workdir, opened_at, closed_at, last_step_corr
-FROM orion_project
-WHERE project_id = $1
+SELECT p.project_id, p.title, p.why, p.status, p.workdir, p.opened_at, p.closed_at, p.last_step_corr,
+       i.needs_hecate
+FROM orion_project p
+LEFT JOIN orion_project_idea i ON p.idea_id = i.idea_id
+WHERE p.project_id = $1
 """
 
 
@@ -124,6 +127,7 @@ def adapt(event_ref: str, row: Optional[dict[str, Any]], *, why: str,
         retrieval_query=title[:1000],
         # The project's age, not the step's: it ranks the run in the body economy (#3640). Unchanged by #5258.
         promised_at=opened,
+        needs_hecate=needs_hecate_flag(row.get("needs_hecate")),
     )
 
 

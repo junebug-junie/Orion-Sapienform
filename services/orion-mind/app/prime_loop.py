@@ -1900,8 +1900,10 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         read_chore_now(
             str(getattr(self.s, "PRIME_DURABLE_RUNS_URL", "") or ""),
             issue=issue, citing_ref=f"prime_concern:{concern.concern_id}")
-        self.state, _seated = slots.seat_or_wait(self.state, concern, now)
-        logger.info("prime_chore_offered issue=%s concern=%s", issue, concern.concern_id)
+        self.state, seated = slots.seat_or_wait(self.state, concern, now)
+        # Offered means placed with Prime, in a slot or on the waiting list. seated=False: Prime sees it waiting and
+        # cannot take it on or refuse it until the contest (_run_contest, later this tick) gives it a slot.
+        logger.info("prime_chore_offered issue=%s concern=%s seated=%s", issue, concern.concern_id, seated)
         await self._remember_chore_lived("offered", issue, today)
 
     async def _remember_chore_lived(self, verb: str, issue: int, day: str) -> None:
@@ -1918,9 +1920,13 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         self._chore_lived_pending = kept
 
     async def _post_chore_lived(self, verb: str, issue: int, day: str) -> bool:
+        body: dict[str, Any] = {"verb": verb, "issue": int(issue), "day": day}
+        # Read when the row is sent, so a retried offer says what is true then.
+        placed = chore_turn.placed_concern(self.state, issue) if verb == "offered" else None
+        if placed is not None:
+            body["concern_id"], body["seated"] = placed
         data, err = await self._post(
-            f"{self.s.PRIME_HUB_URL.rstrip('/')}/api/chores/lived",
-            {"verb": verb, "issue": int(issue), "day": day})
+            f"{self.s.PRIME_HUB_URL.rstrip('/')}/api/chores/lived", body)
         if data is None or data.get("stored") is not True:
             logger.info("prime_chore_lived_unstored verb=%s issue=%s err=%s", verb, issue, err or data)
             return False

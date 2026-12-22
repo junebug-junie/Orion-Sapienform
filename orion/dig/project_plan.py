@@ -76,7 +76,7 @@ def read_plan(folder: str) -> tuple[str, str]:
 def plan_block(status: str, text: str, *, behind: bool = False, room: int = PLAN_MAX_BYTES) -> str:
     """What the step turn is told about the plan. ``room``: the most characters the whole block may take."""
     keep = (f"{PLAN_FILE} holds four things: why this project exists (copied word for word from above), "
-            "what is done, the next step, and open questions.")
+            "what is done, a `## Next step` heading (write `none` under it when finished), and open questions.")
     if status in ("missing", "empty"):
         state = "has no PLAN.md yet" if status == "missing" else "has a PLAN.md, but it is empty"
         return (f"\n\nThis project {state}. In this step, write it, and also do one piece of the work. "

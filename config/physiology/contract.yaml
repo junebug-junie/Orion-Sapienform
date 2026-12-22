@@ -85,6 +85,12 @@ readers:
   - module: services/orion-gpu-pool/app/runtime.py
     role: spinal
     reason: pool runtime applies hardware-watch's cabinet_hot / cabinet_unknown reflex claims.
+  - module: orion/projects/hecate_session.py
+    role: spinal
+    reason: "hecate project session hardware thermal safety gate (spec 2026-12-16 section 5): refuses start at >= 32 C (re-arm 30.5 C) or missing/stale > 300 s, ends running session at 34 C critical or 15 min stale."
+  - module: services/orion-durable-runs/app/project_session_loop.py
+    role: spinal
+    reason: "drives hecate project sessions and applies the thermal safety gate on start, running-session reuse, and periodic ticks (spec 2026-12-16 section 5)."
 
   # --- bidder: today's vetoes on optional work. Each moves to bid() in Patch D. ---
   - module: orion/reverie/baseline.py
@@ -410,6 +416,10 @@ sources:
     reason: visual-chain schema; defines the thermal_refused / deferred_thermal outcome literals.
   - module: orion/schemas/hardware_watch.py
     reason: hardware-watch claim schema (cabinet_hot reason literal).
+  - module: orion/schemas/orion_project_session.py
+    reason: hecate project session schema; imports shared thermal default constants from thermal_gate and gates nothing itself.
+  - module: services/orion-durable-runs/app/project_session_store.py
+    reason: reads cabinet temperature series from Postgres into hysteretic_thermal_state for ProjectSessionLoop; gating stays in its caller.
   - module: orion/inner_state_registry.py
     reason: registers RegulationStateV1 as an inner-state surface.
   - module: services/orion-hub/scripts/arousal_reader.py

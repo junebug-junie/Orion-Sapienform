@@ -661,6 +661,92 @@ def test_the_chore_board_read_has_its_own_longer_timeout():
     assert injected.get_json_chore is injected.get_json
 
 
+def test_chore_offer_still_seats_when_durable_runs_now_read_fails(monkeypatch, caplog):
+    """Orion review on PR #5603 Q3: durable-runs being unreachable makes read_chore_now return
+    None, and a missed now read must never gate seating the daily chore offer."""
+    import sys
+
+    monkeypatch.setitem(sys.modules, "requests", None)
+    board = {
+        "cards": [{"number": 5539, "title": "Fix flaky gate", "column": "open"}],
+        "prime_order": [5539],
+        "my_order": [5539],
+        "orion_overrode": [],
+        "taken_today": False,
+        "offered_today": False,
+        "refused_today": False,
+    }
+    posted: list[tuple[str, dict]] = []
+
+    def post_json(url: str, body: dict):
+        posted.append((url, dict(body)))
+        return {"stored": True}
+
+    rt = runtime(
+        answer=MOVE,
+        extra_pages={"http://hub:8080/api/chores": board},
+        post_json=post_json,
+    )
+    rt.s = SimpleNamespace(**{**vars(rt.s), "PRIME_DURABLE_RUNS_URL": "http://127.0.0.1:1"})
+    with caplog.at_level("INFO"):
+        asyncio.run(rt._chore_offer(T0))
+    assert not any("prime_chore_offer_failed" in r.getMessage() for r in caplog.records)
+    assert any("chore_now_unavailable issue=5539" in r.getMessage() for r in caplog.records)
+    assert any(c.event_ref == "chore:5539" for c in rt.state.concerns)
+    assert any("prime_chore_offered issue=5539" in r.getMessage() and r.getMessage().endswith("seated=True")
+               for r in caplog.records)
+    assert any(
+        url == "http://hub:8080/api/chores/lived" and body.get("verb") == "offered" and body.get("issue") == 5539
+        and body.get("concern_id") == rt.state.concerns[-1].concern_id and body.get("seated") is True
+        for url, body in posted
+    )
+
+
+def test_a_chore_offered_with_every_slot_full_waits_and_the_log_says_it_is_not_seated(caplog):
+    """Orion review on PR #5603 round 2 Q1: the offered log and row alone do not prove Prime holds the chore."""
+    from orion.prime.state import MAX_CONCERNS, PrimeConcernV1
+
+    board = {"cards": [{"number": 5539, "title": "Fix flaky gate", "column": "open"}], "prime_order": [5539]}
+    posted: list[dict] = []
+
+    def post_json(url: str, body: dict):
+        posted.append(dict(body))
+        return {"stored": True}
+
+    rt = runtime(answer=MOVE, extra_pages={"http://hub:8080/api/chores": board}, post_json=post_json)
+    held = [PrimeConcernV1(concern_id=f"{i:016x}", text=f"concern {i}", opened_at=T0, last_evidence_at=T0)
+            for i in range(MAX_CONCERNS)]
+    rt.state = rt.state.model_copy(update={"concerns": held})
+    with caplog.at_level("INFO"):
+        asyncio.run(rt._chore_offer(T0))
+    assert [c.concern_id for c in rt.state.concerns] == [c.concern_id for c in held]
+    assert [w.event_ref for w in rt.state.waiting] == ["chore:5539"]
+    offered = [r.getMessage() for r in caplog.records if "prime_chore_offered" in r.getMessage()]
+    assert offered == [f"prime_chore_offered issue=5539 concern={rt.state.waiting[0].concern_id} seated=False"]
+    assert [b["verb"] for b in posted] == ["offered"]
+    assert (posted[0]["concern_id"], posted[0]["seated"]) == (rt.state.waiting[0].concern_id, False)
+    # A slot frees: the contest seats the same concern, and its log names it.
+    rt.state = rt.state.model_copy(update={"concerns": held[1:]})
+    with caplog.at_level("INFO"):
+        rep = rt._run_contest(T0)
+    chore = next(c for c in rt.state.concerns if c.event_ref == "chore:5539")
+    assert rep.seated == [chore.concern_id]
+    assert any(f"prime_concern_contest seated={chore.concern_id}" in r.getMessage() for r in caplog.records)
+    # The seat opens an act on that id, so Postgres shows the later seat without the log.
+    asyncio.run(rt._flush_concern_acts())
+    opened = [a["object_ref"] for k, a in rt.bus.acts() if k == "act_opened" and a["verb"] == "predict"]
+    assert f"prime_concern:{posted[0]['concern_id']}" in opened
+    # An offer Hub did not store is sent again with what is true then. A refusal carries neither field.
+    asyncio.run(rt._post_chore_lived("offered", 5539, "2026-12-21"))
+    assert (posted[-1]["concern_id"], posted[-1]["seated"]) == (chore.concern_id, True)
+    # Once the concern has left state, placed_concern is None and a retried offer omits both fields.
+    rt.state = rt.state.model_copy(update={"concerns": held[1:], "waiting": []})
+    asyncio.run(rt._post_chore_lived("offered", 5539, "2026-12-21"))
+    assert set(posted[-1]) == {"verb", "issue", "day"}
+    asyncio.run(rt._post_chore_lived("refused", 5539, "2026-12-21"))
+    assert set(posted[-1]) == {"verb", "issue", "day"}
+
+
 # --- reliability (2026-11-03): seat wait, no-model tries, the starved route ----------------------
 
 NO_SEAT = (None, "empty_llm_response", {"gateway_error": {"error": "gpu_pool_unavailable", "reason": "deadline",

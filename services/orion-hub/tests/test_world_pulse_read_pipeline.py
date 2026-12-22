@@ -1597,8 +1597,6 @@ def test_short_real_page_still_counts(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_an_experiment_hold_starts_no_new_read_but_polls_running_ones(monkeypatch) -> None:
     """Issue #3291, Patch 5: an OFF block claims active seeds only; an operator's forced tick goes through."""
-    import scripts.world_pulse_read_pipeline as mod
-
     from orion.world_pulse_read.run_cap_hold import HOLD_REASON
 
     asked: list[bool] = []
@@ -1611,8 +1609,10 @@ def test_an_experiment_hold_starts_no_new_read_but_polls_running_ones(monkeypatc
     async def _hold(redis):
         return held["reason"]
 
-    monkeypatch.setattr(mod, "claim_next_seed", _claim)
-    monkeypatch.setattr(mod, "run_cap_hold_reason", _hold)
+    # The class's own module: other Hub tests reload scripts.*, so importing it here can give a second copy.
+    module = WorldPulseReadPipeline.tick.__globals__
+    monkeypatch.setitem(module, "claim_next_seed", _claim)
+    monkeypatch.setitem(module, "run_cap_hold_reason", _hold)
     pipe = _pipeline(_FakeBus(), _FakeConn(), InMemorySubstrateGraphStore())
     assert asyncio.run(pipe.tick()) == HOLD_REASON
     assert asked and all(asked)

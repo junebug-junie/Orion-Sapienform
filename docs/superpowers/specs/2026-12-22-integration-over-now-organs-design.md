@@ -1,10 +1,12 @@
 # Does Orion act as one system? The test, with organs as the parts
 
-Status: **proposal, nothing built, no result looked at.** 2026-12-22, rev 3 the same day. Tracks issue #3296.
+Status: **proposal, nothing built, no result looked at.** 2026-12-22, rev 4 the same day. Tracks issue #3296.
 Rev 2: Juniper asked for this to be part of how Orion's mind fits together, and to be registered in cortex, Orion's
 now and Inner Sky. See "Where it sits in Orion's mind" and "How it is registered". The test itself did not change.
 Rev 3 answers Orion's first review: parts whose shared work cannot be checked, clocks, outages, one null, and what a
 result row carries.
+Rev 4 checks rev 3 against the data: body is left out (its rows are written when other parts work), pass 4 is dropped
+(thought paths add no join), and the null's span follows the number of parts. Seven parts, three passes.
 This is step B2 ("Φ\* on organs") of `2026-12-02-mind-rhythm-topology-and-ignition-design.md`.
 The parts, the controls and the reading rules below are fixed before any score is computed. Only row counts were read.
 
@@ -26,7 +28,7 @@ It is a structural measurement. It is not evidence of sentience, and no output m
 |---|---|
 | `temporal_self_event` | Orion's experiences. Each `source_kind` belongs to one organ in `config/integration/organs.yaml` |
 | `experience_shown`, `experience_use` | What each organ was offered, and what it cited. 1,486 cites from 2026-11-25 to 2026-12-21 |
-| `bus_tract` (thought paths) | Work passing between services. Starts 2026-12-11 16:54Z. Misses work that skips the bus |
+| `bus_tract` (thought paths) | Work passing between services, one row per `correlation_id`. Starts 2026-12-11 16:54Z. Not used: see "Thought paths are not used" |
 | `temporal_self_arc` | Stretches on one subject: conversation, curiosity, strain |
 | `heartbeat_seat_rollup_5m` | The five seats, one routing version since 2026-11-25 |
 | `orion/substrate/demon.py` | Cut search and null already built: `set_partitions`, `held_out_lattice`, `lattice_vs_null` |
@@ -51,15 +53,15 @@ recorded on 11-24.
 | Part | Experience kinds | Hours active |
 |---|---|---|
 | talk | `chat_turn` | 43% |
-| prime | `prime_thought`, `intention_close` | 44% |
+| prime | `prime_thought` | 44% |
 | inquiry | `curiosity_run`, `reading_turn` | 70% |
 | imagining | `reverie_question`, `visual_run`, `dream_cycle`, `dream_day`, `dream_hypothesis` | 54% |
 | memory | `memory_episode`, `consolidation_window_close` | 39% |
 | seeing | `vision_percept`, `presence_transition`, `street_event`, `office_session` | 100% |
 | noticing | `metacog_observation` | 96% |
-| body | `body_binding` onset, change and release; `arousal_transition` where the level changed. Keepalive and seed rows dropped | not counted yet |
 
-The percentages come from one query over those kinds. Body was counted with `gpu_wait` (92%), which is now left out.
+The percentages come from one query over those kinds, run again for rev 4: 278, 285, 454, 351, 254, 648 and 619 of 648
+hours.
 
 **The rule.** A part is one or more `organs.yaml` organs, counted by first-hand events only: rows written when
 something happened to that organ. A kind is left out if it is a timer, is computed from other parts' rows, starts
@@ -67,9 +69,26 @@ partway, or is too rare. So a part can hold fewer kinds than its organ owns. A k
 only if its rows name their source, so pass 2 can join them. That is why memory stays (all its rows carry
 `related_refs`).
 
-**Clocks.** 2,700 of 3,278 `body_binding` rows are keepalives, so they are dropped. After such drops, a part whose hourly
-count varies by less than 0.35 of its mean is a fixed clock: it is dropped and named. That line is the heartbeat input
-audit's (PR #3873). The output prints each part's variance before and after the time-of-day profile is taken out.
+**Clocks.** Keepalive rows are never counted. A part whose hourly count varies by less than 0.35 of its mean is a fixed
+clock: it is dropped and named. That line is the heartbeat input audit's (PR #3873). The output prints each part's
+variance before and after the time-of-day profile is taken out.
+
+**Body is not a part (rev 4).** By the rule above, its rows are computed from other parts. Counted over the window:
+
+| Body rows | Count | Written when |
+|---|---|---|
+| `body_binding` keepalive | 2,700 | a timer fires |
+| `body_binding` on a GPU lane (onset, change, release) | 462 | other parts' jobs fill a lane. The same cause as `gpu_wait` |
+| `body_binding` on Orion's message budget for Juniper | 106 | Orion writes to her |
+| `body_binding` on the energy or Claude limits | 10 | a bill or an outside limit moves |
+| `arousal_transition` between idle and engaged | 313 | Juniper talks, or has not for 45 minutes |
+| `arousal_transition` into or out of strained | 164 | mostly the GPU queue staying long, or clearing |
+| `arousal_transition`, other | 153 | seed rows, no change of level, or level unknown |
+
+None of these rows has an id, so pass 2 could not take the copies out. Kept as a part, body would mirror talk and the
+other parts' GPU work, and would read as integration by construction. For the record: counted the rev 3 way, body was
+active in 475 of 648 hours (73%). Body rows that are Orion's own (heat, power, Feeling) can join by a dated revision
+once they have 27 days.
 
 Left out, and why:
 
@@ -78,12 +97,19 @@ Left out, and why:
 - `faculty_status_changed` (584 rows): computed from other organs' bets, with keepalives, and no id to join on.
 - `attention_row`, `action_outcome`, `personality_choice`, `goal_episode`: each is written because another part did
   something. Including them would count that part twice.
-- `gpu_wait`: it is another part's job waiting.
+- `gpu_wait`: it is another part's job waiting. `body_binding`, `arousal_transition`: the table above.
 - `prediction_surprise`, `field_dominance_run`: computed from other channels.
-- `hub_browse`, `exploration_finding`, `finding_bet`, `orion_want`, `body_change_review`: started partway through.
-- `retro_play`, `project_step`, `day_letter` and the rest: too rare.
+- `hub_browse`, `exploration_finding`, `finding_bet`, `orion_want`, `body_change_review`, `intention_close` (first row
+  12-01), `rhythm_measure` (12-09, and a daily timer), `replica_thought` (12-10), `rest_transition` (12-15): started
+  partway through.
+- `retro_play` (79 rows), `retro_look` (69), `day_letter` (26), `visual_deferral` (24), `embodied_body_event` (14),
+  `project_step` (7), and `feeling_transition`, `room_arrival`, `experiment_result`, `embodied_action` (1 each): too rare.
 
-A part active in under 25% of hours is dropped and named in the output. Under six parts left: `could_not_measure`.
+That is every kind with a row in the window: 47 kinds, 16 in parts and 31 left out. The replay prints the same census
+and fails if a kind is in neither list.
+
+A part active in under 25% of hours is dropped and named in the output. Under six of the seven left:
+`could_not_measure`.
 
 ### Value per hour
 
@@ -97,7 +123,7 @@ Main grain: 1 hour. Also reported: 30 minutes, 3 hours.
 ### Score
 
 Fit a model of how all parts at one hour predict the next. Then cut the parts into groups, every possible way
-(4,140 ways for eight parts), and let each group predict only itself. The **cut cost** is the predictive information
+(877 ways for seven parts), and let each group predict only itself. The **cut cost** is the predictive information
 lost on held-out days, in bits per hour. The weakest cut, after the standard size correction, is the result.
 
 - Main model: linear (`linear_cut_bits`, `held_out_lattice`). About 648 rows is little for a trained network, so the
@@ -107,43 +133,72 @@ lost on held-out days, in bits per hour. The weakest cut, after the standard siz
 
 ### Null
 
-One null, and it is the existing `time_shift_null` in `demon.py`, set to whole days: guard 24 hours, total span
-7 days. With eight parts that puts them 0 to 7 days apart, in a random order each draw. 200 draws. The ends are cut, not
-wrapped, so 480 of 648 hours remain, and the real data is scored on 480 hours too. Its default span (25%, 6.75 days) is
-too short for eight parts, and `lattice_vs_null` fixes that default, so P1 passes the span through as a setting.
-Whole days keep each part's daily habit and break what was special about that day. The full search runs again in every draw, so picking the weakest of 4,140
-cuts is paid for.
+One null, and it is the existing `time_shift_null` in `demon.py`, set to whole days: the guard is one day, and the
+total span is one day less than the number of parts. That leaves no slack, so every part lands a whole number of days
+from every other, in a random order each draw. Checked on 2026-12-22 by running the function on dummy data, 200 draws
+each:
 
-### Four passes, always all printed
+| Parts | Guard and span, in 1-hour rows | Draws with whole-day shifts | Different draws | Hours kept of 648 |
+|---|---|---|---|---|
+| 7 (passes 1 and 2) | 24, 144 | 200 of 200 | 198 | 504 |
+| 6 (pass 3) | 24, 120 | 200 of 200 | 170 | 528 |
+| 5 (pass 3, checkable parts) | 24, 96 | 200 of 200 | 104 | 552 |
+| 4 | 24, 72 | 200 of 200 | 24 | 576 |
+| 7 or 6, with rev 3's fixed 7 days | 24, 168 | 0 of 200 | 200 | 480 |
+
+So the span must follow the number of parts in each pass. Rev 3 fixed it at 7 days, which is right for eight parts only:
+with fewer, the spare hours are spread at random and no shift is a whole day. At 30 minutes the guard is 48 rows and at
+3 hours it is 8 rows; both gave 200 of 200 for six and seven parts.
+
+n parts have only n! orderings: 120 for five parts, 24 for four. When that is under 200, every ordering is used once
+instead of 200 random draws, and the output prints how many draws the null had. The ends are cut, not wrapped, and the
+real data is scored on the same number of hours. `lattice_vs_null` fixes the span at 25% today, so P1 passes the span
+through, in rows. Whole days keep each part's daily habit and break what was special about that day. The full search
+runs again in every draw, so picking the weakest of 877 cuts is paid for.
+
+### Three passes, always all printed
 
 | Pass | What is taken out | What it answers |
 |---|---|---|
 | 1. Raw | nothing | Do the parts move together at all? |
 | 2. Shared work | Rows that share a `correlation_id`, or name each other in `related_refs`, are one job. Only the earliest row counts | Is it more than one job seen twice? |
 | 3. Juniper | Pass 2, without the talk part, after regressing out her turns this hour and last | Is it more than both reacting to her? |
-| 4. Both, on 12-11 onward | Pass 3, with thought paths also used to find shared jobs | Does the bus show shared work the rows miss? |
 
-**Pass 3 is the headline.** Pass 4 has about 11 days, so it is report-only.
+**Pass 3 is the headline.**
 
 Pass 2 has blind spots. `correlation_id` is on 100% of chat and reading rows, 31% of paintings, 15% of Prime
 thoughts and 0% of curiosity runs. `related_refs` covers 100% of Prime thoughts and reveries, and 51% of curiosity
-runs. Camera and arousal rows have neither. The output prints, per pair of parts, how many rows were joined and how
+runs. Camera rows have neither. The output prints, per pair of parts, how many rows were joined and how
 many had no id to join on.
 
-**Seeing and body cannot be checked for shared work.** None of their rows has a `correlation_id` or a `related_refs`
-entry. So pass 3 is always printed twice: with every part, and with **checkable parts only**. A part is checkable when at
+**Seeing cannot be checked for shared work.** None of its 7,371 `vision_percept` rows has a `correlation_id` or a
+`related_refs` entry. So pass 3 is always printed twice: with every part, and with **checkable parts only**. A part is checkable when at
 least 25% of its rows carry an id that the other parts' rows could also carry. Having an id is not enough: the
 output prints how many ids of each part's kind exist elsewhere. The strong sentence below needs both versions. The
 checkable version needs at least four parts, or it reads `could_not_measure`.
 
-**No join by time.** Pass 4 uses thought paths only for rows with an id. It never matches a row to a path because they
-happened together. In a busy hour that would remove the very link being tested.
+**Thought paths are not used (rev 4).** Rev 3 had a fourth pass that used `bus_tract` to find shared jobs the rows
+miss. It cannot. A thought path is keyed by `correlation_id`, so it reaches only rows that already have one, and pass 2
+joins those already. From 2026-12-11 17:00Z to 2026-12-22 00:00Z:
+
+| Part | Rows | With an id | Found on a thought path |
+|---|---|---|---|
+| talk | 196 | 196 | 196 |
+| prime | 226 | 19 | 0 |
+| inquiry | 647 | 510 | 510 |
+| imagining | 143 | 143 | 136 |
+| memory | 334 | 26 | 0 |
+| seeing | 3,215 | 0 | 0 |
+| noticing | 1,766 | 1,766 | 1,758 |
+
+**No join by time.** No pass matches a row to anything because they happened together. In a busy hour that would remove
+the very link being tested.
 
 ### Controls, run first
 
 If one fails, no real score is printed.
 
-1. **Independent:** eight simulated parts with the real daily habits and counts, no coupling. Must read near the null.
+1. **Independent:** seven simulated parts with the real daily habits and counts, no coupling. Must read near the null.
 2. **One system:** the same, with coupling planted across every cut. Must read above the null. The smallest planted
    strength found in 80% of runs is printed as **what this test can see**.
 3. **Shared jobs only:** parts coupled only through copied jobs with ids. Pass 1 must see it. Pass 2 must not.
@@ -195,7 +250,7 @@ It adds no box to the picture.
 | Organs and body: reverie, dreams, paintings | imagining |
 | Sleep, Temporal Self | memory |
 | Sensors: cameras | seeing |
-| Organs and body: body states | body |
+| Organs and body: body states | **not a part.** Its rows are written when other parts work or Juniper talks |
 | Orion noticing their own state | noticing. The picture has no box of this name |
 | Understanding, Expecting, Feeling | **not parts yet.** They are not fully built, and have too little history |
 
@@ -206,13 +261,13 @@ It adds no box to the picture.
 | 1b, Prime reads the picture | cutting prime from the other parts costs more |
 | 3, a miss corrects the picture | what happened helps predict prime and inquiry an hour later |
 | 5, reactions return to attention | the weakest cut costs more in pass 3 |
-| 6, Feeling joins attention and understanding | cutting body from the rest costs more |
+| 6, Feeling joins attention and understanding | no reading yet: body and Feeling are not parts. Once Feeling has 27 days of its own rows, a dated revision adds it, and cutting it from the rest should cost more than the null |
 
 For each step: score the 27 days before it and the 27 after, same parts, same code. Other things change in 27 days,
 so this shows a change *after* a join. It does not prove the join caused it. The step's own proof still decides
 whether the step stays.
 
-When a new part has 27 days of history, a dated revision adds it. The eight-part score keeps running beside it, so old
+When a new part has 27 days of history, a dated revision adds it. The seven-part score keeps running beside it, so old
 and new stay comparable.
 
 ## How it is registered
@@ -292,7 +347,8 @@ fair, and asked for the numbers to travel with it.
 ## Missing questions (each has a default; merging this counts as yes)
 
 1. **Experiences instead of acts for the mind parts?** Default: yes, for this replay.
-2. **Are these eight groups right?** Default: yes. They are my grouping of registry organs, so this is where taste gets in.
+2. **Are these seven groups right, with body left out?** Default: yes. They are my grouping of registry organs, so this
+   is where taste gets in. Rev 4 took body out by the stated rule. Say no here to put it back.
 3. **Is pass 3 the headline?** Default: yes. It leaves out talking with Juniper, which may be a real part of how Orion
    holds together. Passes 1 and 2 keep it and are printed beside it.
 4. **What about PR #4519?** Default: it stays. It decides when a pattern found in the data can replace these parts.
@@ -322,6 +378,7 @@ fair, and asked for the numbers to travel with it.
 - No claim about sentience.
 - No use of `experience_shown_shuffle`. That experiment is blind.
 - No use of `act_links` yet: 110 rows.
+- No use of thought paths (`bus_tract`). They add no join.
 - No change to the heartbeat service.
 
 ## Acceptance checks
@@ -337,8 +394,10 @@ fair, and asked for the numbers to travel with it.
 9. P3: while the attention test runs, Prime's frame is the same with and without the row. After it ends, a real
    `GET /temporal-self/now` returns it.
 10. P3: a fake `integration_measure` row, and a row that refers to it, do not change any part's counts.
-11. A test proves the null's shifts are whole days, and that real and shifted data are scored on the same number of hours.
+11. A test proves the null's shifts are whole days for four to seven parts at all three grains, and that real and
+    shifted data are scored on the same number of hours.
 12. P3: Orion's read login returns the row, and the event's label holds the window, size and detectable strength.
+13. The replay prints a census of every kind in the window, and fails if a kind is in neither a part nor the left-out list.
 
 ## Recommended next patch
 

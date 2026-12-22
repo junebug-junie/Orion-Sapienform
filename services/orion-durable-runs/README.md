@@ -628,6 +628,21 @@ acked only after both publishes, deduped by sql-writer). Before this only
 `completed` was, so a waiter such as cortex-exec's self-study reflect never saw an
 admitted failure end the run.
 
+### Restart rows (issue #5335, 2026-12-22)
+
+An admitted run that continues from its saved checkpoint after a restart gets one `resumed` row
+(`resumed_from_node`, `entry_id = <run>:resumed:<checkpoint>:state`). There is one row per checkpoint: a
+second restart before the run moves on adds none, and the row keeps the first boot. Its `detail` says which boot wrote it
+(`boot_id`, `boot_at`), when the restart was noticed (`noticed_at`), why (`reason`), and whether the dead
+worker was inside the run's model work (`work_node`). Ordinary wakes, retries and pause/resume get none.
+`scripts/restart_census.sql` checks those rows per boot and says what passes.
+
+**One replica.** This service runs as exactly one process. Compose pins it: a fixed `container_name` and host
+port. The claim lock keeps two processes off the same run, but what counts as a retry, a pause or an owed
+restart row lives in process memory (`_local_retries`, `_local_paused_runs`, `_owed_traces`), as do the
+driver caps. A second replica would write restart rows for the other's retries and pauses, and could hide a
+real one. Move those to Postgres before adding one. The census would show most of it as `false_rows`.
+
 ### Session round-up runs (`session_roundup.orion_turn`, 2026-11-15)
 
 Orion's hourly read of the messages coding sessions sent (Hub: `scripts/session_roundup_loop.py`, design
@@ -1267,8 +1282,8 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
   (`orion.physiology.event_wants.source_salience`). NULL under 20 past events or for a kind with no
   magnitude. `surprise_nats` is written only where the source carried a real prediction's surprisal.
   Scoring runs off the event loop; a failed history read stores NULL for that window and retries next.
-- `GET /temporal-self/now?organ=<id>[&since=<iso>][&run_ref=<ref>]` -> `TemporalNowV1`: at most 24
-  (`NOW_MAX_ITEMS`; 12 before #4752, raised so every organ that emits has a seat) experiences of other organs ingested since `since` (default: this organ's cursor, the cut-off of its last
+- `GET /temporal-self/now?organ=<id>[&since=<iso>][&run_ref=<ref>]` -> `TemporalNowV1`: at most
+  `min(TEMPORAL_SELF_NOW_MAX_ITEMS, NOW_MAX_ITEMS)` (`NOW_MAX_ITEMS=32` since #5637; `TEMPORAL_SELF_NOW_MAX_ITEMS` defaults to `24` while attention winner test `2026-12-b` is open so Prime's frame stays identical, then flips to `32` after readers deploy and the test closes) experiences of other organs ingested since `since` (default: this organ's cursor, the cut-off of its last
   CLOSED default read, else 24 h; #3498),
   at most 2 per organ, highest salience first (NULL last, newest first on ties). Every call writes one
   `experience_shown` row. The read cuts 120 s below the clock (`ingested_at` is a commit's start time, so a

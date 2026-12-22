@@ -196,6 +196,10 @@ DECLARED_WRITERS: dict[str, tuple[Optional[str], str]] = {
     "orion.autonomy.models:CapabilityPolicyRuleV1": (None, "capability policy YAML the reader loads itself"),
     "orion/reverie/baseline.py": (None, "policy YAML the reader loads itself"),
     "orion/gpu_pool/config.py": (None, "pool YAML the reader loads itself"),
+    "orion.schemas.orion_project_session:HecateSessionConfigV1": (
+        None,
+        "config/projects/hecate_sessions.yaml the reader loads itself (orion.projects.hecate_session.load_config)",
+    ),
     "orion/schemas/world_pulse.py": (None, "source registry YAML the reader loads itself"),
     "orion.memory_graph.dto:CardProjectionDefaultsV1": (None, "hub request body / settings, not another service"),
     "orion/core/contracts/memory_cards.py": (None, "LLM output (cortex-orch) and Hub browser request bodies"),

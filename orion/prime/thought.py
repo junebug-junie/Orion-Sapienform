@@ -70,7 +70,7 @@ from orion.refs import RefV1, id_tokens_not_in
 from orion.refs import parse_refs as parse_openable_refs
 from orion.schemas.curiosity_replica import REPLICA_ACTOR, CuriosityReplicaRepliesViewV1
 from orion.schemas.introspect import FOCUS_TEXT_CAP
-from orion.schemas.temporal_self import NOW_MAX_CITES, NOW_MAX_ITEMS, TemporalCatchupV1
+from orion.schemas.temporal_self import NOW_DEFAULT_MAX_ITEMS, NOW_MAX_CITES, NOW_MAX_ITEMS, TemporalCatchupV1
 
 READING_CAP = 600
 # A move may cite the concern added in the same answer, whose id the runtime assigns afterwards.
@@ -725,10 +725,18 @@ def _now_lines(inputs: FrameInputs, state: Optional[PrimeStateV1] = None) -> lis
                      + (f" -- ABOUT YOUR CONCERN {', '.join(about)}" if about else ""))
     if not lines:
         return ["(nothing new from the other organs since your last thought)"]
-    dropped = int(_num((inputs.orion_now or {}).get("dropped_by_organ_cap"))) + int(
-        _num((inputs.orion_now or {}).get("dropped_by_total_cap")))
+    dropped_organ = int(_num((inputs.orion_now or {}).get("dropped_by_organ_cap")))
+    dropped_total = int(_num((inputs.orion_now or {}).get("dropped_by_total_cap")))
+    raw = (inputs.orion_now or {}).get("items")
+    cut_here = max(0, len(raw) - NOW_MAX_ITEMS) if isinstance(raw, list) else 0  # now_items keeps NOW_MAX_ITEMS
+    dropped = dropped_organ + dropped_total + cut_here
     if dropped > 0:
-        lines.append(f"({dropped} more were recorded and not shown: at most 2 per organ, {NOW_MAX_ITEMS} in all)")
+        # The cap the server cut this now to (TemporalNowV1.max_items, PR #5640). A server built before that field
+        # served NOW_DEFAULT_MAX_ITEMS (24), so the wording during attention winner test 2026-12-b is unchanged and
+        # stays true for organ-cap-only drops after the served cap moves.
+        served = int(_num((inputs.orion_now or {}).get("max_items")))
+        effective_cap = NOW_MAX_ITEMS if cut_here else (served if served > 0 else NOW_DEFAULT_MAX_ITEMS)
+        lines.append(f"({dropped} more were recorded and not shown: at most 2 per organ, {effective_cap} in all)")
     return lines
 
 

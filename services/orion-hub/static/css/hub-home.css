@@ -32,6 +32,8 @@ html { scroll-padding-top: 4.5rem; }
 /* the pop-up's own title says it already */
 .hub-pop__head + div > :first-child > div:first-child:not(:has(*)), #hubNotificationsPanel > :first-child > :first-child, #hubPopSchedules h3 { visibility: hidden; height: 0; }
 #attentionList, #notificationList, #scheduleInventoryList { max-height: none; }
+/* The notify settings drawer's own Close was under the top bar (z 40). */
+#settingsPanel { z-index: 48; }
 body.hub-pop-open { overflow: hidden; }
 
 /* World Pulse */

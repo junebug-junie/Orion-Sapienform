@@ -303,7 +303,7 @@ async def test_idempotent_writes_across_retries_and_simulated_hub_restart(monkey
     # One chat_turn envelope, one reply say act, one promise-acts publish.
     assert len(turn_calls) == 1
     assert str(turn_calls[0].correlation_id) == chat_corr
-    assert turn_calls[0].payload.turn_id == chat_corr
+    assert turn_calls[0].payload.id == chat_corr
     assert turn_calls[0].payload.prompt == "Can you check the logs?"
     assert len(grammar_events) == 1
     assert grammar_events[0].correlation_id == chat_corr

@@ -652,7 +652,9 @@ class _FakePostgresConn:
             return _FakeCursor(None)
         if sql == REFUND_CALL_SQL:
             r = self.rows.get(p["call_id"])
-            if r and (r["status"] == "reserved" or (r["status"], r["refund_reason"]) == ("consumed", REASON_SWEPT_SENT)):
+            if r and (r["status"] == "reserved" or (r["status"], r["refund_reason"]) == ("consumed", REASON_SWEPT_SENT)) and (
+                r.get("dispatched_at") is None or p["sent_but_no_model_ran"]
+            ):
                 r["status"], r["consumed_at"] = "refunded", None
                 r["refunded_at"] = p["now"]
                 r["refund_reason"] = p["reason"]
@@ -1485,9 +1487,26 @@ def _check_a_late_answer_settles_a_call_counted_without_a_receipt(store: Any, t0
     assert store.mark_consumed(receipt, stale) is True and store.mark_consumed(receipt, stale) is False
     assert (status(receipt), status(receipt, "refund_reason")) == ("consumed", None)
     assert store.refund_call(receipt, stale) is False  # receipted: final
-    assert store.refund_call(refused, stale, reason="pre_model:no_pool_grant") is True
+    assert store.refund_call(refused, stale) is False  # sent: only its sender knows that no model ran
+    assert store.refund_call(refused, stale, reason="pre_model:no_pool_grant", sent_but_no_model_ran=True) is True
     assert (status(refused), status(refused, "consumed_at")) == ("refunded", None)
     assert store.snapshot(stale).total_used_24h == 1
+
+
+def _check_only_the_sender_gives_a_sent_call_back(store: Any, t0: datetime, status: Any) -> None:
+    """A resumed run cleans up its whole old plan, and a second guard leaves: neither frees a call that was sent."""
+    plan = store.reserve_planned_calls("replicant", band=2, count=3, now=t0, plan_batch_id="run-1").call_ids
+    sender = guard_reserved_call(store, plan[0], now=t0).__enter__()
+    twin = guard_reserved_call(store, plan[0], now=t0).__enter__()
+    sender.mark_dispatched()
+    twin.__exit__(None, None, None)
+    assert twin.outcome == "already_settled" and status(plan[0]) == "reserved"
+    stale = t0 + timedelta(seconds=DEFAULT_HOURLY_STALE_AFTER_SEC)
+    assert store.sweep_orphaned_reservations(stale, is_batch_live=lambda _b: True).counted_call_ids == (plan[0],)
+    assert store.refund_calls(plan, stale) == 2
+    assert (status(plan[0]), store.snapshot(stale).total_used_24h) == ("consumed", 1)
+    sender.confirm_reached_model()
+    assert sender.settle(stale) == "consumed" and status(plan[0], "refund_reason") is None
 
 
 def _check_a_late_send_gets_its_own_31_minutes(store: Any, t0: datetime, status: Any) -> None:
@@ -1531,6 +1550,7 @@ def _check_a_refused_plan_counts_under_its_run(store: Any, t0: datetime) -> None
 @pytest.mark.parametrize("check", [
     _check_a_crash_after_the_send,
     _check_a_late_answer_settles_a_call_counted_without_a_receipt,
+    _check_only_the_sender_gives_a_sent_call_back,
     _check_a_late_send_gets_its_own_31_minutes,
 ])
 def test_a_sent_call_is_remembered_in_the_row(backend: str, check: Any) -> None:
@@ -1764,6 +1784,7 @@ def test_real_postgres_v1_v2_views_and_call_budget_lifecycle_if_throwaway_db_con
             for check in (
                 _check_a_crash_after_the_send,
                 _check_a_late_answer_settles_a_call_counted_without_a_receipt,
+                _check_only_the_sender_gives_a_sent_call_back,
                 _check_a_late_send_gets_its_own_31_minutes,
             ):
                 conn.execute("TRUNCATE public.model_call_budget_event")

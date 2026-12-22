@@ -57,6 +57,8 @@ Rules enforced here:
     nobody settles is counted by the sweeper (``consumed``), not given back. That row reads ``refund_reason =
     'swept_sent'``: counted because the model may have run, with no receipt. If its caller answers late, a
     receipt clears the marker and a pre-model error gives the call back.
+  - Only the guard that sent a call can refund it (``sent_but_no_model_ran``). A plain ``refund_call`` or
+    ``refund_calls`` leaves a sent call counted, so a resumed run can pass every id of its old plan.
   - Planned call ids are unique, so one run can plan more than once under the same ``plan_batch_id``. Calls an
     earlier plan did not use stay reserved while that run is live: refund them before planning again.
   - A planned call that reaches a model without ``claim_hourly_slot`` is still counted in the hour it was
@@ -1065,11 +1067,17 @@ class InMemoryCallBudget:
         now: datetime,
         *,
         reason: str = "not_reached_model",
+        sent_but_no_model_ran: bool = False,
     ) -> bool:
-        """Refund a call that never reached a model: a reserved one, or one the sweeper counted without a receipt."""
+        """Refund a call that never reached a model.
+
+        A sent call is refused unless its sender says ``sent_but_no_model_ran``, also after the sweeper counted it.
+        """
         utc_now = _require_aware_utc(now, "now")
         ev = self._events.get(call_id)
         if ev is None or (ev.status != "reserved" and (ev.status, ev.refund_reason) != ("consumed", REASON_SWEPT_SENT)):
+            return False
+        if ev.dispatched_at is not None and not sent_but_no_model_ran:
             return False
         self._events[call_id] = replace(
             ev, status="refunded", consumed_at=None, refunded_at=utc_now, refund_reason=reason
@@ -1311,7 +1319,11 @@ class CallReservationGuard:
         else:
             reason = self._refund_reason or default_refund_reason
             self._refund_reason = reason
-            changed = bool(self.budget.refund_call(self._call_id, settle_at, reason=reason))
+            changed = bool(
+                self.budget.refund_call(
+                    self._call_id, settle_at, reason=reason, sent_but_no_model_ran=self._dispatched
+                )
+            )
             if changed:
                 self._outcome = "refunded"
             else:
@@ -1659,6 +1671,7 @@ SET status = 'refunded',
     refund_reason = %(reason)s
 WHERE call_id = %(call_id)s
   AND (status = 'reserved' OR (status = 'consumed' AND refund_reason = 'swept_sent'))
+  AND (dispatched_at IS NULL OR %(sent_but_no_model_ran)s)
 RETURNING call_id
 """
 
@@ -2072,12 +2085,13 @@ class PostgresCallBudget:
         now: datetime,
         *,
         reason: str = "not_reached_model",
+        sent_but_no_model_ran: bool = False,
     ) -> bool:
         utc_now = _require_aware_utc(now, "now")
         with self.conn.transaction():
             row = self.conn.execute(
                 REFUND_CALL_SQL,
-                {"call_id": call_id, "now": utc_now, "reason": reason},
+                {"call_id": call_id, "now": utc_now, "reason": reason, "sent_but_no_model_ran": sent_but_no_model_ran},
             ).fetchone()
             return row is not None
 

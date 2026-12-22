@@ -163,7 +163,16 @@ From Orion's review, round 1:
   - Fix: a new order, below.
   - Evidence: read from the scripts, not run
 
-After these fixes: 221 passed (counter, role SQL, read-view and sky tests) and 9 passed (sweeper), on a throwaway Postgres 15.
+A second code review, of commit c6a37003dd only, found two problems. Both are fixed.
+
+- Finding: a call that was sent could be given back by code that did not send it. A resumed run that cleaned up its whole old plan would have dropped a real model call from the count.
+  - Fix: only the guard that sent a call can give it back. `refund_call` and `refund_calls` now leave sent calls counted.
+  - Evidence: `_check_only_the_sender_gives_a_sent_call_back`, in memory and on real Postgres
+- Finding: the README said a sent call is never given back.
+  - Fix: it now names the one exception, the sender reporting that no model ran.
+  - Evidence: `services/orion-durable-runs/README.md`
+
+After all these fixes: 223 passed (counter, role SQL, read-view and sky tests) and 9 passed (sweeper), on a throwaway Postgres 15.
 
 ## Restart required
 

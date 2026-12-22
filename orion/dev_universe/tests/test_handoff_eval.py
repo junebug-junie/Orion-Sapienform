@@ -102,4 +102,33 @@ def test_untold_compactions_counts_only_automatic_ones_with_no_note_first(tmp_pa
         (folder / f"{name}.jsonl").write_text("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in recs))
     out = io.StringIO()
     assert _eval().main(["--projects", str(tmp_path), "--compactions-since", "2026-12-16T00:00:00Z"], out=out) == 0
-    assert json.loads(out.getvalue()) == {"compactions": 3, "sessions": 2, "untold": 1, "untold_sessions": 1}
+    assert json.loads(out.getvalue()) == {"compactions": 3, "sessions": 2, "untold": 1, "untold_sessions": 1,
+                                          "untold_idle_under_limit": 0}
+
+
+def test_an_untold_compaction_says_if_a_note_could_have_reached_it(tmp_path):
+    """Orion review of PR #5720: an idle session under the limit is not a hook that failed to speak."""
+    folder = tmp_path / "-mnt-scripts-Orion-Sapienform-foo"
+    folder.mkdir()
+
+    def compact(at, tokens):
+        return {"type": "system", "subtype": "compact_boundary", "timestamp": at, "entrypoint": "cli",
+                "compactMetadata": {"trigger": "auto", "preTokens": tokens}}
+
+    done = {"type": "assistant", "timestamp": "2026-12-16T01:00:00Z",
+            "message": {"stop_reason": "end_turn", "content": [{"type": "text", "text": "x"}]}}
+    tool = {"type": "user", "timestamp": "2026-12-16T01:00:00Z", "message": {"content": [{"type": "tool_result", "content": "x"}]}}
+    sessions = {
+        "idle_under": [done, compact("2026-12-16T01:54:00Z", 210_000)],
+        "idle_over": [done, compact("2026-12-16T01:54:00Z", 300_000)],
+        "over_before": [tool, compact("2026-12-16T01:00:01Z", 367_000), done, compact("2026-12-16T01:54:00Z", 210_000)],
+    }
+    for name, recs in sessions.items():
+        (folder / f"{name}.jsonl").write_text("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in recs))
+    out = io.StringIO()
+    assert _eval().main(["--projects", str(tmp_path), "--compactions-since", "2026-12-16T00:00:00Z", "--list"], out=out) == 0
+    *lines, last = out.getvalue().splitlines()
+    got = json.loads(last)
+    assert (got["untold"], got["untold_idle_under_limit"]) == (4, 1)
+    assert "tokens=210000" in lines[0] and "idle_minutes=54.0 line_before=assistant:end_turn told=False" in lines[0]
+    assert any("line_before=user:tool_result" in x and "tokens=367000" in x for x in lines)

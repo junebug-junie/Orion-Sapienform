@@ -18,6 +18,9 @@ prompts before it can edit again lost context in the handoff.
 
 With --compactions-since 2026-12-16T00:00:00Z it prints one line instead: how many automatic
 compactions interactive sessions had since then, and how many came with no handoff note first.
+`untold_idle_under_limit` is the part of those that no note could reach: the session sat idle and had
+never passed the limit. The rest passed the limit, or was busy, and points at the hook instead.
+--list prints each compaction first: tokens, idle minutes and the kind of line before it.
 """
 
 from __future__ import annotations
@@ -34,7 +37,7 @@ REPO = Path(__file__).resolve().parents[3]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from orion.dev_universe.control.budget import PROJECTS_ROOT, counts_as_prompt, find_transcript  # noqa: E402
+from orion.dev_universe.control.budget import CONTEXT_LIMIT_TOKENS, PROJECTS_ROOT, counts_as_prompt, find_transcript  # noqa: E402
 from orion.dev_universe.control.handoff import spawn_bindings  # noqa: E402
 from orion.dev_universe.control.log import EventLog  # noqa: E402
 from orion.dev_universe.snapshot import _EDIT_TOOLS  # noqa: E402
@@ -109,19 +112,44 @@ def summary(items: list[dict[str, Any]]) -> dict[str, Any]:
     return out
 
 
-def untold_compactions(projects: Path | str | None, since: str) -> dict[str, int]:
+# Idle compactions come after 53.8 minutes or more, working ones within a minute (105 of them, 2026-12-08 to 12-22).
+IDLE_MINUTES = 10
+
+
+def _when(text: Any) -> datetime:
+    return datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+
+
+def _line_before(raw: bytes | None, at: datetime) -> tuple[float | None, str | None]:
+    """Minutes from the last message line to `at`, and what that line was (assistant:end_turn, user:tool_result)."""
+    try:
+        obj = json.loads(raw or b"")
+        minutes = round((at - _when(obj["timestamp"])).total_seconds() / 60, 1)
+    except (ValueError, KeyError, TypeError):
+        return None, None
+    msg = obj.get("message") if isinstance(obj.get("message"), dict) else {}
+    content = msg.get("content")
+    last = content[-1].get("type") if isinstance(content, list) and content and isinstance(content[-1], dict) else "text"
+    return minutes, f"{obj.get('type')}:{msg.get('stop_reason') or last}"
+
+
+def untold_compactions(projects: Path | str | None, since: str, items: list[dict] | None = None) -> dict[str, int]:
     """Automatic compactions at or after `since` (an ISO time, UTC) in interactive sessions, and how many
-    had no handoff note earlier in the same transcript. The number issue #5229 is about."""
+    had no handoff note earlier in the same transcript. The number issue #5229 is about.
+    items, when given, gets one dict per compaction."""
     root = Path(projects) if projects is not None else PROJECTS_ROOT
-    got = {"compactions": 0, "sessions": 0, "untold": 0, "untold_sessions": 0}
-    cut = datetime.fromisoformat(since.replace("Z", "+00:00"))
+    got = {"compactions": 0, "sessions": 0, "untold": 0, "untold_sessions": 0, "untold_idle_under_limit": 0}
+    cut = _when(since)
     cut = cut if cut.tzinfo else cut.replace(tzinfo=timezone.utc)
     for path in root.glob("*Orion-Sapienform*/*.jsonl"):
         if path.stat().st_mtime < cut.timestamp():
             continue
         told, headless, hits = False, False, []
+        before, peak = None, 0
         with path.open("rb") as fh:
             for raw in fh:
+                if (b'"type":"user"' in raw or b'"type":"assistant"' in raw) and b'"isSidechain":true' not in raw:
+                    before = raw
                 if not any(k in raw for k in (b"compact_boundary", NOTE, b'"entrypoint":"sdk')):
                     continue
                 try:
@@ -135,14 +163,22 @@ def untold_compactions(projects: Path | str | None, since: str) -> dict[str, int
                 if isinstance(att, dict) and att.get("type") == "hook_additional_context" and NOTE in raw:
                     told = True
                 meta = obj.get("compactMetadata")
-                if obj.get("subtype") == "compact_boundary" and isinstance(meta, dict) and meta.get("trigger") == "auto":
-                    if datetime.fromisoformat(str(obj.get("timestamp")).replace("Z", "+00:00")) >= cut:
-                        hits.append(told)
+                if obj.get("subtype") == "compact_boundary" and isinstance(meta, dict):
+                    peak = max(peak, int(meta.get("preTokens") or 0))
+                    if meta.get("trigger") == "auto" and _when(obj.get("timestamp")) >= cut:
+                        minutes, line = _line_before(before, _when(obj["timestamp"]))
+                        hits.append({"at": obj["timestamp"], "session": path.stem, "tokens": meta.get("preTokens"),
+                                     "highest_tokens": peak, "idle_minutes": minutes, "line_before": line, "told": told})
         if hits and not headless:
             got["compactions"] += len(hits)
             got["sessions"] += 1
-            got["untold"] += hits.count(False)
-            got["untold_sessions"] += 1 if False in hits else 0
+            untold = [h for h in hits if not h["told"]]
+            got["untold"] += len(untold)
+            got["untold_sessions"] += 1 if untold else 0
+            got["untold_idle_under_limit"] += sum(1 for h in untold if (h["idle_minutes"] or 0) >= IDLE_MINUTES
+                                                  and 0 < h["highest_tokens"] < CONTEXT_LIMIT_TOKENS)
+            if items is not None:
+                items.extend(hits)
     return got
 
 
@@ -153,9 +189,15 @@ def main(argv: list[str] | None = None, out=None) -> int:
     ap.add_argument("--projects", default=None, help="Claude Code projects folder (default ~/.claude/projects)")
     ap.add_argument("--compactions-since", metavar="ISO_TIME",
                     help="only count automatic compactions since then, and how many came with no handoff note first")
+    ap.add_argument("--list", action="store_true", help="with --compactions-since: print each compaction first, lowest tokens first")
     args = ap.parse_args(argv)
     if args.compactions_since:
-        print(json.dumps(untold_compactions(args.projects, args.compactions_since)), file=out)
+        each: list[dict] = []
+        got = untold_compactions(args.projects, args.compactions_since, each)
+        for h in sorted(each, key=lambda h: h["tokens"] or 0) if args.list else []:
+            print(f"{h['at']} {h['session'][:8]} tokens={h['tokens']} highest={h['highest_tokens']} "
+                  f"idle_minutes={h['idle_minutes']} line_before={h['line_before']} told={h['told']}", file=out)
+        print(json.dumps(got), file=out)
         return 0
     items = rows(args.state, args.projects)
     for r in items:

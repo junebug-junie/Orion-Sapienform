@@ -21,12 +21,13 @@ from orion.projects.hecate_session import (
     SessionObservation,
     advance_session,
     budget_refusal,
+    check_running_heat,
     check_start_heat,
     compute_weekly_budget,
     load_config,
     plan_has_next_step,
 )
-from orion.rest_mode.state import host_of, status_of
+from orion.rest_mode.state import QUIET_AFTER, host_of, status_of
 from orion.rest_mode.store import RestReader
 from orion.schemas.orion_project_session import (
     HecateSessionBudgetV1,
@@ -75,7 +76,12 @@ async def read_hecate_heartbeat(redis: Any) -> Optional[datetime]:
             continue
         if host_of(entry.get("node")) != HECATE_HOST:
             continue
-        ts = _parse_iso(entry.get("last_seen") or entry.get("timestamp") or entry.get("ts"))
+        ts = _parse_iso(
+            entry.get("last_seen_ts")
+            or entry.get("last_seen")
+            or entry.get("timestamp")
+            or entry.get("ts")
+        )
         if ts is not None and (newest is None or ts > newest):
             newest = ts
     return newest
@@ -179,14 +185,55 @@ class ProjectSessionLoop:
     async def _start_session_locked(self, req: ProjectSessionStartRequestV1) -> ProjectSessionStartResultV1:
         now = self._clock()
         try:
-            existing = await self._store.active_for_project(req.project_id)
+            active_all = await self._store.list_active()
             budget = await self.budget()
         except Exception as exc:  # noqa: BLE001
             return ProjectSessionStartResultV1(
                 ok=False, status="unavailable", detail=f"store: {type(exc).__name__}: {exc}"
             )
 
+        existing = next((s for s in active_all if s.project_id == req.project_id), None)
         if existing is not None:
+            if existing.state == "closing":
+                return ProjectSessionStartResultV1(
+                    ok=False,
+                    status="refused",
+                    session_id=existing.session_id,
+                    state=existing.state,
+                    detail=f"hecate session {existing.session_id} is closing; no new steps",
+                    budget=budget,
+                )
+            if existing.state == "running":
+                _, cab_temp, cab_age = await self._store.read_cabinet_heat(
+                    now=now, max_age_sec=self._cfg.max_reading_age_sec
+                )
+                heat = check_running_heat(
+                    temp_c=cab_temp,
+                    age_sec=cab_age,
+                    stale_since=existing.heat_stale_since,
+                    now=now,
+                    cfg=self._cfg,
+                )
+                if heat.must_end:
+                    reason = heat.verdict.reason if heat.verdict else (heat.end_reason or "thermal_gate")
+                    return ProjectSessionStartResultV1(
+                        ok=False,
+                        status="refused",
+                        session_id=existing.session_id,
+                        state=existing.state,
+                        detail=f"hecate session {existing.session_id} stopped by thermal gate: {reason}",
+                        budget=budget,
+                    )
+                if not heat.allow_new_step:
+                    reason = heat.verdict.reason if heat.verdict else "cabinet_heat_stale"
+                    return ProjectSessionStartResultV1(
+                        ok=False,
+                        status="unavailable",
+                        session_id=existing.session_id,
+                        state=existing.state,
+                        detail=f"hecate session {existing.session_id} paused for cabinet heat: {reason}",
+                        budget=budget,
+                    )
             if req.run_id and not existing.active_run_id:
                 existing = existing.model_copy(update={"active_run_id": req.run_id, "updated_at": now})
                 await self._store.save(existing)
@@ -196,6 +243,18 @@ class ProjectSessionLoop:
                 session_id=existing.session_id,
                 state=existing.state,
                 step_cutoff_at=self._step_cutoff(existing),
+                budget=budget,
+            )
+
+        other_active = next((s for s in active_all if s.project_id != req.project_id), None)
+        if other_active is not None:
+            return ProjectSessionStartResultV1(
+                ok=False,
+                status="refused",
+                detail=(
+                    f"hecate session refused: project {other_active.project_id} already holds "
+                    f"active session {other_active.session_id} (state={other_active.state})"
+                ),
                 budget=budget,
             )
 
@@ -330,33 +389,43 @@ class ProjectSessionLoop:
 
         for session in active:
             try:
-                step_running, session = await self._active_step_running(session)
                 proj_status, workdir = await self._store.read_project_info(session.project_id)
                 has_next = plan_has_next_step(read_plan_text(workdir))
+                hb_recent = hecate_hb is not None and (
+                    hecate_hb >= session.asked_at or (now - hecate_hb) < QUIET_AFTER
+                )
                 model_ready = False
-                if session.state in ("asked", "waking"):
+                if session.state == "waking" or (session.state == "asked" and hb_recent):
                     model_ready = await self._probe_model()
 
-                obs = SessionObservation(
-                    hecate_heartbeat_at=hecate_hb,
-                    model_ready=model_ready,
-                    cabinet_temp_c=cab_temp,
-                    cabinet_age_sec=cab_age,
-                    closet_temp_c=closet_temp,
-                    rest_state=rest_state,
-                    pool_state=pool_state,
-                    hecate_marked_resting=hecate_resting,
-                    active_step_running=step_running,
-                    project_status=proj_status,
-                    plan_has_next_step=has_next,
-                )
-                updated, actions = advance_session(session, obs, now=now, cfg=self._cfg)
+                # Serialize read-modify-write against concurrent start_session / attach_run calls.
+                async with self._start_lock:
+                    fresh = await self._store.get(session.session_id)
+                    if fresh is None or fresh.state == "ended":
+                        continue
+                    step_running, fresh = await self._active_step_running(fresh)
+                    obs = SessionObservation(
+                        hecate_heartbeat_at=hecate_hb,
+                        model_ready=model_ready,
+                        cabinet_temp_c=cab_temp,
+                        cabinet_age_sec=cab_age,
+                        closet_temp_c=closet_temp,
+                        rest_state=rest_state,
+                        pool_state=pool_state,
+                        hecate_marked_resting=hecate_resting,
+                        active_step_running=step_running,
+                        project_status=proj_status,
+                        plan_has_next_step=has_next,
+                    )
+                    updated, actions = advance_session(fresh, obs, now=now, cfg=self._cfg)
+                    await self._store.save(updated)
 
+                post_updates: dict[str, Any] = {}
                 for action in actions:
                     if action.kind == "dispatch_step" and self._step_dispatcher is not None:
                         run_id = await self._step_dispatcher(updated)
                         if run_id:
-                            updated = updated.model_copy(update={"active_run_id": run_id})
+                            post_updates["active_run_id"] = run_id
                     elif action.kind == "mark_resting" and self._rest_marker is not None:
                         await self._rest_marker(True)
                     elif action.kind == "clear_resting" and self._rest_marker is not None:
@@ -369,9 +438,13 @@ class ProjectSessionLoop:
                             action.detail,
                         )
                         if sent:
-                            updated = updated.model_copy(update={"notified_juniper_at": now})
+                            post_updates["notified_juniper_at"] = now
 
-                await self._store.save(updated)
+                if post_updates:
+                    async with self._start_lock:
+                        latest = await self._store.get(updated.session_id)
+                        if latest is not None:
+                            await self._store.save(latest.model_copy(update=post_updates))
             except Exception as exc:  # noqa: BLE001
                 self._last_error = f"{type(exc).__name__}: {exc}"
                 logger.warning("project_session_tick_failed session=%s err=%s", session.session_id, self._last_error)

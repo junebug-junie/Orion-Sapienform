@@ -66,7 +66,7 @@ class FakeRedis:
         if self.hb is None:
             return {}
         import json
-        return {b"agent-deep": json.dumps({"node": "hecate", "last_seen": self.hb.isoformat()}).encode()}
+        return {b"biometrics@hecate": json.dumps({"service": "biometrics", "node": "hecate", "last_seen_ts": self.hb.isoformat()}).encode()}
 
     async def get(self, key: str) -> Optional[bytes]:
         return self.rest_json.encode() if self.rest_json else None
@@ -293,6 +293,147 @@ async def test_store_reads_dict_rows_and_notifier_exception_does_not_500():
     )
     res = await loop.start_session(ProjectSessionStartRequestV1(project_id="proj_ok"))
     assert res.ok and res.status == "opened"
+
+
+@pytest.mark.asyncio
+async def test_read_hecate_heartbeat_parses_live_last_seen_ts_shape():
+    import json
+    from app.project_session_loop import read_hecate_heartbeat
+
+    class _MultiRedis:
+        async def hgetall(self, key: str):
+            return {
+                b"biometrics@circe": json.dumps({
+                    "service": "biometrics",
+                    "node": "circe",
+                    "last_seen_ts": (T0 + 5 * MIN).isoformat(),
+                }).encode(),
+                b"biometrics@hecate": json.dumps({
+                    "service": "biometrics",
+                    "node": "hecate",
+                    "last_seen_ts": (T0 + 2 * MIN).isoformat(),
+                }).encode(),
+            }
+
+    hb = await read_hecate_heartbeat(_MultiRedis())
+    assert hb == T0 + 2 * MIN
+
+
+@pytest.mark.asyncio
+async def test_start_refused_when_another_project_holds_active_session():
+    store = FakeStore()
+    loop = ProjectSessionLoop(
+        store=store,
+        redis_of=lambda: None,
+        pool_state_fetcher=lambda: _async(None),
+        clock=lambda: T0,
+        cfg=load_config(DEFAULT_CONFIG_PATH),
+    )
+    r1 = await loop.start_session(ProjectSessionStartRequestV1(project_id="proj_a"))
+    assert r1.ok and r1.status == "opened"
+
+    # Same project reuses its active session.
+    r1_again = await loop.start_session(ProjectSessionStartRequestV1(project_id="proj_a"))
+    assert r1_again.ok and r1_again.status == "reused" and r1_again.session_id == r1.session_id
+
+    # Different project is refused while proj_a holds hecate.
+    r2 = await loop.start_session(ProjectSessionStartRequestV1(project_id="proj_b"))
+    assert not r2.ok and r2.status == "refused"
+    assert "proj_a" in (r2.detail or "")
+    assert r1.session_id in (r2.detail or "")
+
+
+@pytest.mark.asyncio
+async def test_running_session_blocks_new_step_on_stale_or_critical_heat_and_closing():
+    store = FakeStore()
+    store.rows["hsess_run000000001"] = OrionProjectSessionV1(
+        session_id="hsess_run000000001",
+        project_id="proj_heat",
+        state="running",
+        asked_at=T0 - 10 * MIN,
+        woke_at=T0 - 8 * MIN,
+        ready_at=T0 - 6 * MIN,
+        end_by=T0 + 172 * MIN,
+        updated_at=T0 - 1 * MIN,
+    )
+    loop = ProjectSessionLoop(
+        store=store,
+        redis_of=lambda: None,
+        pool_state_fetcher=lambda: _async({"leases": []}),
+        clock=lambda: T0,
+        cfg=load_config(DEFAULT_CONFIG_PATH),
+    )
+
+    # Stale cabinet reading (>300 s) must block starting a new step (unavailable).
+    store.cab_temp = 27.0
+    store.cab_age = 350.0
+    r_stale = await loop.start_session(ProjectSessionStartRequestV1(project_id="proj_heat"))
+    assert not r_stale.ok and r_stale.status == "unavailable"
+    assert "stale" in (r_stale.detail or "")
+
+    # Critical cabinet reading (>=34 C) must refuse starting a new step.
+    store.cab_temp = 34.5
+    store.cab_age = 10.0
+    r_crit = await loop.start_session(ProjectSessionStartRequestV1(project_id="proj_heat"))
+    assert not r_crit.ok and r_crit.status == "refused"
+    assert "critical" in (r_crit.detail or "")
+
+    # Closing session refuses new steps.
+    store.cab_temp = 27.0
+    store.rows["hsess_run000000001"] = store.rows["hsess_run000000001"].model_copy(update={"state": "closing"})
+    r_closing = await loop.start_session(ProjectSessionStartRequestV1(project_id="proj_heat"))
+    assert not r_closing.ok and r_closing.status == "refused"
+    assert "closing" in (r_closing.detail or "")
+
+
+@pytest.mark.asyncio
+async def test_tick_once_does_not_clobber_concurrent_attach_run_and_clears_phantom_run():
+    import asyncio
+
+    store = FakeStore()
+    sid = "hsess_race00000001"
+    store.rows[sid] = OrionProjectSessionV1(
+        session_id=sid,
+        project_id="proj_race",
+        state="running",
+        asked_at=T0 - 10 * MIN,
+        woke_at=T0 - 8 * MIN,
+        ready_at=T0 - 6 * MIN,
+        end_by=T0 + 172 * MIN,
+        updated_at=T0 - 1 * MIN,
+    )
+    in_pool = asyncio.Event()
+    release_pool = asyncio.Event()
+    statuses: dict[str, Optional[str]] = {"run-live": "running"}
+
+    async def slow_pool():
+        in_pool.set()
+        await release_pool.wait()
+        return {"leases": []}
+
+    loop = ProjectSessionLoop(
+        store=store,
+        redis_of=lambda: None,
+        pool_state_fetcher=slow_pool,
+        run_status_reader=lambda rid: _async(statuses.get(rid)),
+        clock=lambda: T0,
+        cfg=load_config(DEFAULT_CONFIG_PATH),
+    )
+
+    tick_task = asyncio.create_task(loop.tick_once())
+    await in_pool.wait()
+    # Attach run while tick_once is awaiting external I/O.
+    attached = await loop.attach_run(sid, "run-live")
+    assert attached is not None and attached.active_run_id == "run-live"
+    release_pool.set()
+    await tick_task
+    # tick_once must preserve active_run_id attached mid-tick.
+    assert store.rows[sid].active_run_id == "run-live"
+
+    # Unknown / phantom run id (run_status_reader returns None) must clear active_run_id.
+    statuses.clear()
+    await loop.tick_once()
+    assert store.rows[sid].active_run_id is None
 
 
 async def _async(val: Any) -> Any:

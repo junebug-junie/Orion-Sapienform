@@ -76,11 +76,21 @@ def test_real_config_file_matches_spec_limits():
 
 def test_needs_hecate_flag():
     assert needs_hecate_flag("yes — needs 70B reasoning") is True
+    assert needs_hecate_flag("yes — circe is not big enough") is True
     assert needs_hecate_flag("70B model for multi-file synthesis") is True
+    assert needs_hecate_flag("needs hecate for long synthesis") is True
+    assert needs_hecate_flag("now needs hecate") is True
+    assert needs_hecate_flag("note: needs 70B on hecate") is True
     assert needs_hecate_flag("no") is False
     assert needs_hecate_flag("No — small scripts only") is False
     assert needs_hecate_flag("none") is False
     assert needs_hecate_flag("not needed for this") is False
+    assert needs_hecate_flag("not now") is False
+    assert needs_hecate_flag("maybe later") is False
+    assert needs_hecate_flag("probably not") is False
+    assert needs_hecate_flag("unsure") is False
+    assert needs_hecate_flag("local agent is fine") is False
+    assert needs_hecate_flag("we do not need hecate") is False
     assert needs_hecate_flag("") is False
     assert needs_hecate_flag(None) is False
 
@@ -89,9 +99,94 @@ def test_plan_has_next_step():
     assert plan_has_next_step(None) is True
     assert plan_has_next_step("") is True
     assert plan_has_next_step("# Plan\n## Next step\nAdd the parser tests\n") is True
+    assert plan_has_next_step("# Plan\n## Next steps\n- Add the parser tests\n") is True
+    assert plan_has_next_step("# Plan\n## Next step: Add the parser tests\n") is True
+    assert plan_has_next_step("# Plan\n## Next step: none\n") is False
+    assert plan_has_next_step("# Plan\n## Next step\n`none`\n") is False
+    assert plan_has_next_step("# Plan\n## Next step\nnone.\n") is False
     assert plan_has_next_step("# Plan\n## Next step\n(none)\n## Open questions\nfoo\n") is False
+    assert plan_has_next_step("# Plan\n## Next steps\nnone\n## Open questions\nfoo\n") is False
     assert plan_has_next_step("# Plan\n## Next step\n- done\n") is False
     assert plan_has_next_step("# Plan\n## Next step\n\n## Done\nAll done\n") is False
+
+
+def test_closing_never_shuts_down_while_own_step_is_still_running():
+    cfg = _cfg()
+    s = _session(
+        state="closing",
+        asked_at=T0,
+        woke_at=T0,
+        ready_at=T0 + 2 * MIN,
+        closing_at=T0 + 180 * MIN,
+        woken_by="session",
+        end_reason="time_limit",
+    )
+    # Marked resting, no other leases, but our own step is still running -> must NOT shut down.
+    s1, actions1 = advance_session(
+        s,
+        SessionObservation(
+            hecate_marked_resting=True,
+            pool_state={"leases": []},
+            active_step_running=True,
+        ),
+        now=T0 + 185 * MIN,
+        cfg=cfg,
+    )
+    assert s1.state == "closing"
+    assert [a.kind for a in actions1] == []
+    assert (s1.leases_seen or {}).get("decision") == "waiting_for_active_step"
+
+    # Past the 15-minute close grace with own step still running -> leave hecate on, clear resting, notify Juniper.
+    s2, actions2 = advance_session(
+        s1,
+        SessionObservation(
+            hecate_marked_resting=True,
+            pool_state={"leases": []},
+            active_step_running=True,
+        ),
+        now=T0 + 195 * MIN,
+        cfg=cfg,
+    )
+    assert s2.state == "ended"
+    assert s2.shutdown_at is None
+    assert "shutdown_hecate" not in [a.kind for a in actions2]
+    assert "clear_resting" in [a.kind for a in actions2]
+    assert "notify_juniper" in [a.kind for a in actions2]
+
+
+def test_wake_failed_before_ready_does_not_burn_weekly_budget():
+    cfg = _cfg()
+    wake_failed = _session(
+        session_id="hsess_wakefail0001",
+        state="ended",
+        asked_at=T0 - timedelta(hours=2),
+        woke_at=None,
+        ready_at=None,
+        ended_at=T0 - timedelta(hours=1, minutes=40),
+        end_reason="wake_failed",
+    )
+    other_lease = _session(
+        session_id="hsess_otherlease01",
+        state="ended",
+        asked_at=T0 - timedelta(days=1),
+        woke_at=T0 - timedelta(days=1),
+        ready_at=T0 - timedelta(days=1) + timedelta(minutes=2),
+        ended_at=T0 - timedelta(days=1) + timedelta(minutes=60),
+        end_reason="other_lease_kept_on",
+    )
+    pool_unread = _session(
+        session_id="hsess_poolunread01",
+        state="ended",
+        asked_at=T0 - timedelta(days=2),
+        woke_at=T0 - timedelta(days=2),
+        ready_at=T0 - timedelta(days=2) + timedelta(minutes=2),
+        ended_at=T0 - timedelta(days=2) + timedelta(minutes=45),
+        end_reason="pool_unread_kept_on",
+    )
+    budget = compute_weekly_budget([wake_failed, other_lease, pool_unread], now=T0, cfg=cfg)
+    assert budget.sessions_used == 2
+    assert budget.sessions_left == 1
+    assert budget.minutes_used == pytest.approx(105.0)
 
 
 # --- Acceptance check 7: 4th session in 7 days refused; 180 min end; survives restart; other lease wins ---

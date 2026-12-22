@@ -1061,7 +1061,12 @@ async def lifespan(app: FastAPI):
                     return False
                 # Spec 5.2: wait until agent-deep answers a real model request (via cortex).
                 try:
-                    from orion.schemas.cortex.contracts import CortexClientContext, CortexClientRequest, LLMMessage
+                    from orion.schemas.cortex.contracts import (
+                        CortexClientContext,
+                        CortexClientRequest,
+                        LLMMessage,
+                        RecallDirective,
+                    )
 
                     corr = uuid.uuid4()
                     reply_ch = f"orion:cortex:result:{corr}"
@@ -1070,6 +1075,7 @@ async def lifespan(app: FastAPI):
                         route_intent="none",
                         verb="chat_quick",
                         packs=[],
+                        recall=RecallDirective(enabled=False),
                         options={
                             "llm_route": HECATE_LANE,
                             "max_tokens": 4,
@@ -1109,7 +1115,10 @@ async def lifespan(app: FastAPI):
             async def _run_status(run_id: str) -> Optional[dict[str, Any]]:
                 if admission is None:
                     return None
-                rec = await admission.status(run_id)
+                try:
+                    rec = await admission.status(run_id)
+                except KeyError:
+                    return None
                 if not isinstance(rec, dict):
                     return None
                 hold = rec.get("hold") if isinstance(rec.get("hold"), dict) else {}
@@ -1129,9 +1138,10 @@ async def lifespan(app: FastAPI):
                 req = NotificationRequest(
                     source_service=_settings.service_name,
                     event_kind="hecate_project_session",
-                    severity="info",
+                    severity="warning",
                     title=title[:140],
                     body_text=body[:1200],
+                    channels_requested=["in_app", "email"],
                 )
                 res = await asyncio.to_thread(client.send, req)
                 return bool(getattr(res, "ok", False))

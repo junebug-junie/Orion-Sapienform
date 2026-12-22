@@ -55,5 +55,5 @@ CREATE INDEX IF NOT EXISTS orion_project_session_project_idx
 CREATE INDEX IF NOT EXISTS orion_project_session_asked_at_idx
     ON orion_project_session (asked_at DESC);
 
-CREATE UNIQUE INDEX IF NOT EXISTS orion_project_session_one_active_per_project_uq
-    ON orion_project_session (project_id) WHERE state <> 'ended';
+CREATE UNIQUE INDEX IF NOT EXISTS orion_project_session_one_active_uq
+    ON orion_project_session ((1)) WHERE state <> 'ended';

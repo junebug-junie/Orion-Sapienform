@@ -121,6 +121,9 @@ _TERMINAL_RUN_EVENTS = frozenset({"run.completed", "run.failed", "run.abandon_ac
 
 DETAIL_MAX_CHARS = 500
 DOOR = "intention"
+# A hecate session's 150-minute step cutoff is much tighter than MIN_RUN_ROOM_SEC (7200 s).
+# Require at least IntentionOrderV1's minimum 60 s timeout before the cutoff; clamp timeout_sec to fit.
+MIN_HECATE_STEP_ROOM_SEC = 60.0
 
 
 # undefined_column, undefined_table, insufficient_privilege
@@ -424,7 +427,7 @@ class IntentionDesk:
             cutoff = _parse_ts(sess_res.get("step_cutoff_at"))
             if cutoff is not None:
                 remaining_sec = (cutoff - self._clock()).total_seconds()
-                if remaining_sec < MIN_RUN_ROOM_SEC:
+                if remaining_sec < MIN_HECATE_STEP_ROOM_SEC:
                     return self._result(
                         order, "refused", src=src,
                         detail=f"hecate session {hecate_session_id} past 150-minute step cutoff",
@@ -432,7 +435,7 @@ class IntentionDesk:
                 if cutoff < src.horizon_at:
                     src = src.model_copy(update={"horizon_at": cutoff})
                 if remaining_sec < order.timeout_sec:
-                    order = order.model_copy(update={"timeout_sec": max(60.0, remaining_sec)})
+                    order = order.model_copy(update={"timeout_sec": max(MIN_HECATE_STEP_ROOM_SEC, remaining_sec)})
         head_before, head_ok = self._remember_project_step(order, src)
         lived = self._read_project_now(order, src)
         if src.source == "project_step":
@@ -519,8 +522,9 @@ class IntentionDesk:
                     return _json.loads(resp.read().decode("utf-8"))
             except HTTPError as exc:
                 body = exc.read().decode("utf-8", errors="replace")[:300]
-                return {"status": "refused" if 400 <= exc.code < 500 else "unavailable",
-                        "detail": f"http_{exc.code}: {body}"}
+                # 404/422 can occur during rolling deploys before durable-runs exposes the new route/schema.
+                status = "refused" if (400 <= exc.code < 500 and exc.code not in (404, 422)) else "unavailable"
+                return {"status": status, "detail": f"http_{exc.code}: {body}"}
             except (URLError, OSError, ValueError) as exc:
                 return {"status": "unavailable", "detail": f"project_session_start: {type(exc).__name__}: {exc}"}
 

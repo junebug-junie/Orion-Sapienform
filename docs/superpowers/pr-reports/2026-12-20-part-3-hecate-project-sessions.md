@@ -34,7 +34,7 @@ This belongs to the Orion project-choice and hecate-sessions design in `docs/sup
 ## Summary
 
 - Added `config/projects/hecate_sessions.yaml` (single config source for 3 sessions/7 days, 180 min cap, 150 min step cutoff, 15 min closing wait, 20 min wake grace, 15 min stale-heat end, `closet_max_c: null`) while importing cabinet thermal thresholds directly from `orion.autonomy.thermal_gate`.
-- Added additive migration `services/orion-sql-db/manual_migration_orion_project_v7.sql` creating `orion_project_session` with a partial unique index enforcing at most one active session per project, plus post-merge grant scripts for `orion_durable_runs`, `orion_hub`, and `orion_readonly`.
+- Added additive migration `services/orion-sql-db/manual_migration_orion_project_v7.sql` creating `orion_project_session` with a partial unique index enforcing at most one active session across all projects (`orion_project_session_one_active_uq`), plus post-merge grant scripts for `orion_durable_runs`, `orion_hub`, `orion_mind`, and `orion_readonly`.
 - Implemented the pure state machine and policy in `orion/projects/hecate_session.py` (`asked -> waking -> running -> closing -> ended`) and Pydantic schemas in `orion/schemas/orion_project_session.py`.
 - Wired `ProjectSessionStore`, `ProjectSessionLoop`, HTTP endpoints (`/project-sessions/*`), real cortex `agent-deep` readiness probing, pool lease checks (`include_leases=True`), and `NotifyClient` alerts in `services/orion-durable-runs`.
 - Wired `orion-hub` (`intention_order.py`), Prime adapters (`project_step.py`, `project_choice.py`), and `dig project sessions` (`orion/dig/project.py`).
@@ -62,19 +62,22 @@ Before this change, `project_step` intentions ran on the default local lane with
 
 ## Files changed
 
-- `config/integration/postgres_table_writers.yaml`: register `public.orion_project_session` under `orion-durable-runs`
+- `config/integration/postgres_table_writers.yaml`: register `public.orion_project_session` under `orion-durable-runs` (with `SELECT` shared writers for `orion-hub` and `orion-mind`), plus `closet_env_sample` and `orion_project_idea` reads for `orion-durable-runs`
 - `config/projects/hecate_sessions.yaml`: Part 3 hecate session policy config (single source for session timers and weekly cap)
 - `orion/dig/project.py`: add `dig project sessions` command and list it in `USAGE`
+- `orion/dig/project_plan.py`: name the `## Next step` heading (and writing `none` when finished) in `plan_block`
 - `orion/gpu_pool/placement.py`: add optional `include_leases: bool = False` to `fetch_pool_state`
 - `orion/prime/intention_sources/project_choice.py`: compute live 7-day hecate allowance from `orion_project_session`
 - `orion/prime/intention_sources/project_step.py`: join `orion_project_idea` to expose `needs_hecate` on `IntentionSourceV1`
 - `orion/projects/__init__.py`: package marker
 - `orion/projects/hecate_session.py`: pure Part 3 state machine, weekly budget, heat gates, wake ownership, and lease yield logic
 - `orion/projects/tests/test_hecate_session.py`: unit tests for state machine, budget, heat, wake ownership, and lease yield
-- `orion/projects/tests/test_hecate_session_wiring.py`: wiring tests for `project_choice`, `project_step`, `dig project sessions`, and Hub gating
+- `orion/projects/tests/test_hecate_session_wiring.py`: wiring tests for `project_choice`, `project_step`, `dig project sessions`, email delivery, and Hub HTTP `urlopen` gating
+- `orion/schema_skew_discovery.py`: declare `HecateSessionConfigV1` as reader-loaded YAML in `DECLARED_WRITERS`
 - `orion/schemas/intention.py`: add `needs_hecate: bool = False` to `IntentionSourceV1`
 - `orion/schemas/orion_project_session.py`: Pydantic contracts for session rows, config, heat verdicts, leases, budget, and start request/result
-- `scripts/sql/2026-12-20_grant_orion_durable_runs_project_session.sql`: post-merge grants for `orion_durable_runs` (`orion_project_session`, `closet_env_sample`) and `orion_hub` (`orion_project_session`)
+- `scripts/sql/2026-12-11_create_role_orion_durable_runs.sql`, `scripts/sql/2026-12-11_create_role_orion_hub.sql`, `scripts/sql/2026-12-11_create_role_orion_mind.sql`: regenerated from `config/integration/postgres_table_writers.yaml`
+- `scripts/sql/2026-12-20_grant_orion_durable_runs_project_session.sql`: post-merge grants for `orion_durable_runs` (`orion_project_session`, `closet_env_sample`, `orion_project_idea`), `orion_hub` (`orion_project_session`), and `orion_mind` (`orion_project_session`)
 - `scripts/sql/2026-12-20_grant_orion_readonly_project_session.sql`: post-merge named-column `SELECT` grant on `orion_project_session` for `orion_readonly`
 - `services/orion-durable-runs/.env_example`: add `ORION_HECATE_PROJECT_SESSIONS_*` and `ORION_HECATE_SESSION_NOTIFY_URL`
 - `services/orion-durable-runs/Dockerfile`: copy `config/projects` into the container image
@@ -183,8 +186,18 @@ No container build or live deploy run (requires Juniper's approval).
   - Fix: Persisted `end_reason="refused"` with `heat_verdict` on thermal refusal, added `/mnt/orion-fcc/projects:ro` mount in compose, and added `project sessions` to `USAGE`.
   - Evidence: `services/orion-durable-runs/tests/test_project_session_loop.py` (`test_thermal_refusal_persists_refused_row`), `services/orion-durable-runs/docker-compose.yml`, `orion/dig/project.py`.
 - Finding: GitHub CI on head `f150bb62d1` failed Static repo gates (`HecateSessionConfigV1` undeclared), apply (`orion_durable_runs` missing `orion_project_session` grants; `orion_sql_writer` missing `act_links` because the role file lagged the registry), and durable-runs lifespan tests (`FileNotFoundError` for `/app/config/projects/hecate_sessions.yaml`). After those, Static repo gates would also fail Hub `orion_scope.act_links` / model-call-budget scoped-view grants that main already lacked.
-  - Fix: Declared the config schema in `DECLARED_WRITERS`, regenerated the role SQL from the writer registry, recorded Hub/mind/durable-runs session reads, and let a missing container config path fall back only to the repo file.
-  - Evidence: GitHub job logs for Static repo gates, apply, and durable-runs; local 183 passed on the grant/session gates; 4 passed on the lifespan tests.
+  - Fix: Declared the config schema in `DECLARED_WRITERS`, merged `origin/main` and resolved conflicts in `.env_example` and `docker-compose.yml`, regenerated the role SQL from the writer registry, recorded Hub/mind/durable-runs session reads, and let a missing container config path fall back only to the repo file.
+  - Evidence: GitHub job logs for Static repo gates, apply, and durable-runs; local 282 passed across static/role/grant/drift/personal-term gates; 50 passed on `test_project_session_loop.py` + `test_personality_loop.py`.
+- Finding: Orion Round 1 review + adversarial subagent code review caught:
+  1. `read_hecate_heartbeat` checked `last_seen` instead of live `SystemHealthV1`'s `last_seen_ts` key in `equilibrium:state`.
+  2. `_notify_juniper` sent `severity="info"` without `channels_requested`, which `POST /notify` (`should_send_email`) silently skipped instead of emailing Juniper.
+  3. `IntentionDesk` checked remaining time before the 150-minute cutoff against `MIN_RUN_ROOM_SEC = 7200s`, refusing every step after minute 30; HTTP 404/422 on `/project-sessions/start` also returned permanent `refused` instead of retryable `unavailable`.
+  4. `_start_session_locked` allowed two different projects to open simultaneous active sessions, and skipped `check_running_heat` when reusing a `running` session.
+  5. `compute_weekly_budget` counted `wake_failed` sessions (where `ready_at is None`) against Orion's 3-per-week allowance.
+  6. `needs_hecate_flag` defaulted ambiguous prose (`"not now"`, `"maybe later"`) to `True`, and `plan_has_next_step` missed plural `## Next steps`, inline `## Next step: ...`, and backticked `` `none` ``.
+  7. `tick_once` had a lost-update race with `attach_run`, `_run_status` did not catch `KeyError` from `admission.status` (dead phantom-run cleanup), `_probe_agent_deep` ran memory recall on every probe, and `closing` did not guard against `active_step_running=True`.
+  - Fix: Added `last_seen_ts` first in `read_hecate_heartbeat`; passed `severity="warning"` + `channels_requested=["in_app", "email"]` to `NotificationRequest`; switched Hub cutoff floor to `MIN_HECATE_STEP_ROOM_SEC = 60.0` and mapped 404/422 to `unavailable`; enforced one active session globally (`orion_project_session_one_active_uq` + `list_active` check) and live `check_running_heat` on running-session reuse; excluded pre-ready `wake_failed` from weekly budget; tightened `needs_hecate_flag` with word-bounded negative + explicit positive matching; expanded `plan_has_next_step` and `project_plan.py` prompt; serialized `tick_once` state saves under `_start_lock`, caught `KeyError` in `_run_status`, disabled recall on `_probe_agent_deep`, and waited on `active_step_running` before shutdown in `closing`.
+  - Evidence: `orion/projects/tests/` + `test_project_plan.py` + `test_project_choice.py` (44 passed), `services/orion-durable-runs/tests/test_project_session_loop.py` + `test_personality_loop.py` (50 passed), `services/orion-hub/tests/test_intention_order.py` (57 passed), static/role/grant/drift gates (282 passed), and `sync_local_env_from_example.py --check` ok.
 
 ## Restart required
 

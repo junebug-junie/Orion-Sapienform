@@ -78,18 +78,16 @@ ORDER BY asked_at DESC
 
 SELECT_BY_ID_SQL = f"SELECT {_COLS} FROM orion_project_session WHERE session_id = %(session_id)s"
 
-SELECT_ACTIVE_FOR_PROJECT_SQL = f"""
-SELECT {_COLS} FROM orion_project_session
-WHERE project_id = %(project_id)s AND state <> 'ended'
-ORDER BY asked_at DESC LIMIT 1
-"""
-
-# orion_biometrics_summary.timestamp is TEXT stored with a space ("2026-12-20 06:24:43+00").
+# orion_biometrics_summary.timestamp is TEXT stored as space-separated UTC with variable fractional
+# seconds and explicit '+00' offset (24-29 chars, e.g. "2026-12-22 04:01:16.206134+00"; verified
+# 310,214/310,214 live athena cabinet rows offset-bearing on 2026-12-22). Keep the text prefix filter
+# for index/scan speed and compare ::timestamptz against %(since)s for exactness.
 CABINET_POINTS_SQL = """
 SELECT timestamp::timestamptz AS ts, (measurements->>'cabinet_temp_c')::float AS temp_c
 FROM orion_biometrics_summary
 WHERE node = 'athena'
   AND timestamp >= %(since_text)s
+  AND timestamp::timestamptz >= %(since)s
   AND measurements ? 'cabinet_temp_c'
 ORDER BY timestamp ASC
 """
@@ -176,12 +174,6 @@ class ProjectSessionStore:
             row = await cur.fetchone()
         return _row_to_session(row) if row is not None else None
 
-    async def active_for_project(self, project_id: str) -> Optional[OrionProjectSessionV1]:
-        async with self._pool().connection() as conn:
-            cur = await conn.execute(SELECT_ACTIVE_FOR_PROJECT_SQL, {"project_id": project_id})
-            row = await cur.fetchone()
-        return _row_to_session(row) if row is not None else None
-
     async def list_active(self) -> list[OrionProjectSessionV1]:
         async with self._pool().connection() as conn:
             cur = await conn.execute(SELECT_ACTIVE_SQL)
@@ -202,7 +194,7 @@ class ProjectSessionStore:
         since_text = since.strftime("%Y-%m-%d %H:%M:%S")
         try:
             async with self._pool().connection() as conn:
-                cur = await conn.execute(CABINET_POINTS_SQL, {"since_text": since_text})
+                cur = await conn.execute(CABINET_POINTS_SQL, {"since_text": since_text, "since": since})
                 rows = await cur.fetchall()
         except Exception as exc:  # noqa: BLE001 -- strict gate treats unread as unknown (refused)
             logger.warning("project_session_cabinet_read_failed err=%s", type(exc).__name__)

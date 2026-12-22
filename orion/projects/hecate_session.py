@@ -32,10 +32,21 @@ HECATE_HOST = "hecate"
 HECATE_LANE = "agent-deep"
 _ACTIVE_LEASE_STATUSES = frozenset({"granted", "recalling", "queued", "running", "retry_wait"})
 _NEGATIVE_HECATE_RE = re.compile(
-    r"^(?:no|none|false|n/?a|not\s+needed|does\s+not\s+need|doesn'?t\s+need)(?:[\s.,;:—–-].*)?$",
+    r"^(?:no|none|false|n/?a|never|maybe|unsure|uncertain|later|tbd|unknown|unlikely|"
+    r"not|don'?t|doesn'?t|does\s+not|probably\s+not|without\s+hecate|"
+    r"local(?:\s+only|\s+agent)?|(?:athena|circe)\s+only)\b",
     re.IGNORECASE,
 )
-_NEXT_STEP_HEADING_RE = re.compile(r"^#{1,6}\s+next\s+step\b.*$", re.IGNORECASE | re.MULTILINE)
+_POSITIVE_HECATE_RE = re.compile(
+    r"^(?:yes|y|true|needed|needs\s+hecate|requires\s+hecate|use\s+hecate)\b"
+    r"|\b(?:hecate|agent-deep|big\s+model|deep\s+model|70b)\b",
+    re.IGNORECASE,
+)
+_NEGATED_BODY_RE = re.compile(
+    r"\b(?:no|not|never|without|don'?t|doesn'?t|unlikely|maybe|later|unsure)\b",
+    re.IGNORECASE,
+)
+_NEXT_STEP_HEADING_RE = re.compile(r"^#{1,6}\s+next\s+steps?\b(.*)$", re.IGNORECASE | re.MULTILINE)
 _ANY_HEADING_RE = re.compile(r"^#{1,6}\s+", re.MULTILINE)
 _EMPTY_NEXT_STEP_RE = re.compile(
     r"^(?:\(?none\)?|n/?a|nothing|done|complete|completed|finished|-+)$",
@@ -69,11 +80,24 @@ def load_config(path: Optional[Path | str] = None) -> HecateSessionConfigV1:
 
 
 def needs_hecate_flag(text: Optional[str]) -> bool:
-    """True when an idea card's ``needs_hecate`` answer says the project needs hecate."""
+    """True when an idea card's ``needs_hecate`` answer explicitly says the project needs hecate.
+
+    Free-text hedging or non-committal prose (e.g. ``"not now"``, ``"maybe later"``,
+    ``"probably not"``) returns False instead of silently opening a hecate session.
+    """
     cleaned = " ".join(str(text or "").split()).strip()
     if not cleaned:
         return False
-    return _NEGATIVE_HECATE_RE.match(cleaned) is None
+    if _NEGATIVE_HECATE_RE.match(cleaned) is not None:
+        return False
+    if _POSITIVE_HECATE_RE.search(cleaned) is None:
+        return False
+    # If the answer leads with "yes"/"true", accept even if the explanation mentions "not"
+    # (e.g. "yes — circe is not big enough"). Otherwise reject negated mentions like
+    # "we do not need hecate".
+    if re.match(r"^(?:yes|y|true)\b", cleaned, re.IGNORECASE):
+        return True
+    return _NEGATED_BODY_RE.search(cleaned) is None
 
 
 def plan_has_next_step(plan_text: Optional[str]) -> bool:
@@ -96,9 +120,20 @@ def plan_has_next_step(plan_text: Optional[str]) -> bool:
         if line.strip()
     ]
     if not lines:
-        return False
-    if len(lines) == 1 and _EMPTY_NEXT_STEP_RE.match(lines[0]):
-        return False
+        inline = (match.group(1) or "").strip()
+        if inline.startswith(":"):
+            inline = inline[1:].strip()
+        elif inline.startswith(("-", "—", "–")):
+            inline = inline[1:].strip()
+        else:
+            inline = ""
+        if not inline:
+            return False
+        lines = [inline]
+    if len(lines) == 1:
+        cleaned_item = lines[0].strip("`*_.! ")
+        if not cleaned_item or _EMPTY_NEXT_STEP_RE.match(cleaned_item):
+            return False
     return True
 
 
@@ -123,7 +158,9 @@ def compute_weekly_budget(
     cutoff = now - timedelta(days=cfg.window_days)
     counted = [
         s for s in sessions
-        if s.end_reason != "refused" and (s.woke_at or s.asked_at) >= cutoff
+        if s.end_reason != "refused"
+        and not (s.end_reason == "wake_failed" and s.ready_at is None)
+        and (s.woke_at or s.asked_at) >= cutoff
     ]
     sessions_used = len(counted)
     minutes_used = sum(session_duration_minutes(s, now=now) for s in counted)
@@ -563,23 +600,58 @@ def advance_session(
                 "checked_at": now.isoformat(),
                 "decision": "no_shutdown_not_woken_by_session",
                 "woken_by": session.woken_by,
+                "active_step_running": obs.active_step_running,
                 "other_leases": other,
             },
             state="ended",
             ended_at=now,
         )
         if session.notified_juniper_at is None:
+            still_running_note = (
+                " Note: a project step is still finishing on agent-deep — wait for it before powering off."
+                if obs.active_step_running
+                else ""
+            )
             actions.append(SessionAction(
                 "notify_juniper",
                 f"hecate session {session.session_id} for {session.project_id} ended "
                 f"({session.end_reason or 'done'}, steps={session.steps_run}, woken_by={session.woken_by}). "
-                "Hecate was left on for Juniper to power off.",
+                f"Hecate was left on for Juniper to power off.{still_running_note}",
             ))
         return session.model_copy(update=upd), actions
 
     # woken_by == "session" (Part 4 shutdown path, guarded & tested here in Part 3).
     if not obs.hecate_marked_resting:
         actions.append(SessionAction("mark_resting", "mark hecate resting before lease check"))
+        return session.model_copy(update=upd), actions
+
+    if obs.active_step_running:
+        if now - closing_at >= timedelta(minutes=cfg.close_lease_wait_minutes):
+            upd.update(
+                leases_seen={
+                    "checked_at": now.isoformat(),
+                    "decision": "kept_on_active_step_still_running",
+                    "active_step_running": True,
+                    "other_leases": other,
+                },
+                state="ended",
+                ended_at=now,
+                end_reason="other_lease_kept_on",
+            )
+            actions.append(SessionAction("clear_resting", "remove resting mark; project step still running"))
+            if session.notified_juniper_at is None:
+                actions.append(SessionAction(
+                    "notify_juniper",
+                    f"hecate session {session.session_id} left hecate on: its own project step is still "
+                    f"running after {cfg.close_lease_wait_minutes} min closing wait.",
+                ))
+            return session.model_copy(update=upd), actions
+        upd["leases_seen"] = {
+            "checked_at": now.isoformat(),
+            "decision": "waiting_for_active_step",
+            "active_step_running": True,
+            "other_leases": other,
+        }
         return session.model_copy(update=upd), actions
 
     if obs.pool_state is None:
@@ -662,5 +734,6 @@ __all__ = [
     "needs_hecate_flag",
     "other_agent_deep_leases",
     "plan_has_next_step",
+    "resolve_config_path",
     "session_duration_minutes",
 ]

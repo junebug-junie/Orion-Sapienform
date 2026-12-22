@@ -17,7 +17,9 @@ from orion.self_state.reader import SelfStateReader
 ADMIN_DSN = os.environ.get("ORION_SELF_STATE_TEST_DATABASE_URL")
 pytestmark = pytest.mark.skipif(not ADMIN_DSN, reason="ORION_SELF_STATE_TEST_DATABASE_URL not set")
 
-# The live columns of self_concept_history (information_schema, 2026-12-20).
+# self_concept_history as the repo declares it: the writer model, then columns only a migration adds.
+# Not a snapshot of live; test_self_state_pg_ddl_matches_writer_model.py enforces parity with the
+# writer model and services/orion-sql-db/manual_migration_*.sql.
 DDL = """
 CREATE TABLE self_concept_history (
   entry_id varchar PRIMARY KEY,
@@ -33,7 +35,8 @@ CREATE TABLE self_concept_history (
   change_note_by text,
   reaffirmed_at timestamptz,
   reaffirmed_count integer,
-  reaffirmed_run_id text
+  reaffirmed_run_id text,
+  reaffirmed_run_ids text[]
 )
 """
 

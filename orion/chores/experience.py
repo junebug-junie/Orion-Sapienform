@@ -27,8 +27,14 @@ def label(verdict: str, issue: int) -> str:
 
 def payload(*, issue: int, verdict: str, day: str, act_id: Optional[str] = None,
             pr_url: Optional[str] = None, merged_at: Optional[str] = None,
-            noticed_at: Optional[str] = None) -> dict[str, Any]:
+            noticed_at: Optional[str] = None, concern_id: Optional[str] = None,
+            seated: Optional[bool] = None) -> dict[str, Any]:
     """The stored body. A done row also keeps GitHub's merge time and when Hub saw it.
+
+    An offered row also keeps Prime's concern id and whether that concern held a slot when
+    Prime sent the row. seated False means it was waiting. A later seat opens a grammar act on
+    ``prime_concern:<concern_id>`` unless the self-monitor gate refuses the bet. The row itself
+    is not rewritten.
 
     occurred_at is the merge. noticed_at is the board read that wrote the row,
     so a merge seen hours later says so in the row itself.
@@ -44,4 +50,11 @@ def payload(*, issue: int, verdict: str, day: str, act_id: Optional[str] = None,
         body["merged_at"] = str(merged_at)[:40]
     if noticed_at:
         body["noticed_at"] = str(noticed_at)[:40]
+    if verdict == "offered":
+        if concern_id:
+            cid = str(concern_id).strip()
+            if cid:
+                body["concern_id"] = cid[:64]
+        if seated is not None:
+            body["seated"] = bool(seated)
     return body

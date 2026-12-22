@@ -152,6 +152,8 @@ def run(screenshot: str | None, chat_screenshot: str | None = None) -> int:
         errors: list = []
         page.on("pageerror", lambda exc: errors.append(str(exc)))
         page.route("**/*", handle)
+        sockets: list = []
+        page.route_web_socket("**/*", lambda ws: sockets.append(ws))
         page.goto("http://hub.smoke/")
         page.wait_for_selector("#notificationList .om-orion-msg", timeout=20000)
 
@@ -214,6 +216,18 @@ def run(screenshot: str | None, chat_screenshot: str | None = None) -> int:
         check(page.locator("#notificationList .om-orion-msg").count() == 0,
               "after reload, dismissed messages stay gone")
         check(not page.locator("#orionMessagesBadge").is_visible(), "after reload, badge still hidden")
+
+        # The live path: the frame Hub pushes when Orion speaks first, with no reload and no tray.
+        check(page.locator("#conversation .om-orion-picture").count() == 0, "no picture in the chat before the live message")
+        sockets[-1].send(json.dumps({
+            "kind": "orion_outreach", "llm_response": "I keep picturing the brass orrery.", "mode": "orion",
+            "correlation_id": "55555555-5555-4555-8555-555555555555",
+            "message_id": "66666666-6666-4666-8666-666666666666",
+            "attachments": [{"origin": "daydream", "sha256": PICTURE_SHA, "caption": "A brass orrery"}]}))
+        page.wait_for_function(
+            "() => { const i = document.querySelector('#conversation .om-orion-picture img');"
+            " return i && i.complete && i.naturalWidth > 0; }", timeout=5000)
+        check(True, "a live message drew its picture")
 
         tray_errors = [e for e in errors if "OrionMessageTray" in e or "renderNotifications" in e or "Orion" in e]
         check(not tray_errors, f"no tray page errors ({tray_errors[:2]})")

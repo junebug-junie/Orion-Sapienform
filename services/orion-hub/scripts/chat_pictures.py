@@ -14,14 +14,18 @@ Hub's database role cannot read ``chat_message``, the only other table with both
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
+import os
 import re
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 logger = logging.getLogger("orion-hub.chat_pictures")
 
 ORIGIN = "daydream"
+CONNECT_TIMEOUT_SEC = 2  # libpq's smallest real value
+STATEMENT_TIMEOUT_MS = 3000
 _SHA = re.compile(r"^[0-9a-f]{64}$")
 
 _META_SQL = """
@@ -58,15 +62,24 @@ def pictures_from_meta(meta: Any) -> List[Dict[str, str]]:
     return found
 
 
+@functools.lru_cache(maxsize=1)
+def _engine(uri: str) -> Any:
+    """Not the shared pool: a pooled connection to a hung database blocks at checkout, before any
+    statement timeout applies. A new connection each time has a limit on both steps."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.pool import NullPool
+
+    return create_engine(uri, poolclass=NullPool, connect_args={
+        "connect_timeout": CONNECT_TIMEOUT_SEC, "options": f"-c statement_timeout={STATEMENT_TIMEOUT_MS}"})
+
+
 def _fetch_meta(ids: Sequence[str]) -> List[Dict[str, Any]]:
-    from scripts.pg_engine import get_engine
     from sqlalchemy import text
 
-    engine = get_engine()
-    if engine is None:
+    uri = os.getenv("POSTGRES_URI", "").strip()
+    if not uri:
         return []
-    with engine.connect() as conn:
-        conn.execute(text("SET LOCAL statement_timeout = 3000"))  # a slow read must not hold the tray
+    with _engine(uri).connect() as conn:
         return [dict(r) for r in conn.execute(text(_META_SQL), {"ids": list(ids)}).mappings()]
 
 

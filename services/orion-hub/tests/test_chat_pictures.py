@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from scripts.chat_pictures import add_pictures, daydream_picture, pictures_from_meta
 
 SHA = "ab" * 32
@@ -49,3 +51,25 @@ def test_a_dark_database_does_not_hide_the_messages() -> None:
     rows = [{"message_id": "a"}]
     assert add_pictures(rows, fetch=down) == rows
     assert add_pictures([], fetch=down) == []
+
+
+def test_a_hung_database_cannot_hold_the_tray(monkeypatch) -> None:
+    """A server that accepts the connection and never answers: the real read must give up."""
+    import socket
+    import time
+
+    from scripts import chat_pictures
+
+    with socket.socket() as hung:
+        hung.bind(("127.0.0.1", 0))
+        hung.listen()
+        monkeypatch.setenv("POSTGRES_URI", f"postgresql://u:p@127.0.0.1:{hung.getsockname()[1]}/db")
+        chat_pictures._engine.cache_clear()
+        started = time.monotonic()
+        try:
+            with pytest.raises(Exception, match="timeout"):
+                chat_pictures._fetch_meta(["a"])
+            assert add_pictures([{"message_id": "a"}]) == [{"message_id": "a"}]
+        finally:
+            chat_pictures._engine.cache_clear()
+        assert time.monotonic() - started < 10

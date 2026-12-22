@@ -4242,6 +4242,37 @@ def test_juniper_gets_the_picture_live_and_stored_whatever_orion_saw(monkeypatch
     assert history[0]["meta_extra"]["attachments"] == [_SHOWN]
 
 
+def test_juniper_and_orion_get_the_same_painting_when_the_hashes_differ() -> None:
+    """The topic's hash wins for both, and a caption for another painting is not put under it."""
+    from types import SimpleNamespace
+
+    ctx = OutreachContext(curiosity_summaries=[], recent_turns=[], presence=None, daydream=_DAY, daydream_id="d")
+    other = "cd" * 32
+    assert _eo_mod._daydream_painting(ctx, SimpleNamespace(artifact_sha256=other)) == (600.0, "", other)
+    assert _eo_mod._daydream_painting(ctx, SimpleNamespace(artifact_sha256=_SHA)) == _DAY
+    assert _eo_mod._daydream_painting(ctx, None) == _DAY
+
+
+@pytest.mark.parametrize("sole", [True, False])
+def test_the_look_and_the_view_follow_the_topic_not_a_newer_painting(monkeypatch, sole) -> None:
+    other = "cd" * 32
+    replies = (["The missing planet is brass.\nWhy Juniper: it is how the hour went."] if sole else
+               ["Pick: 1\nI keep picturing it.\nWhy Juniper: it is mine.", "no reason on this one"])
+    outreach, looked, _generated, history = _install_daydream_tick(
+        monkeypatch, replies, _frame("reposted"), extra_topic=not sole)
+    real = EndogenousOutreach._choice_topics
+
+    async def topics(self, ctx, said):
+        import dataclasses
+        return [dataclasses.replace(t, artifact_sha256=other) if t.kind == "daydream" else t
+                for t in await real(self, ctx, said)]
+
+    monkeypatch.setattr(EndogenousOutreach, "_choice_topics", topics)
+    assert asyncio.run(outreach.maybe_outreach())["reason"] == "sent"
+    assert [x["sha"] for x in looked] == [other]
+    assert [p["sha256"] for p in history[0]["meta_extra"]["attachments"]] == [other]
+
+
 def test_a_kept_first_text_still_shows_juniper_the_picture(monkeypatch) -> None:
     """The live case of 2026-12-22 15:11Z: not_shown, so the row had no hash at all."""
     outreach, _looked, _generated, history = _install_daydream_tick(

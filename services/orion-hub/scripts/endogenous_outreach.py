@@ -985,6 +985,16 @@ def _daydream_parts(daydream: Any) -> Tuple[float, str, str]:
     return age, caption, sha
 
 
+def _daydream_painting(ctx: OutreachContext, topic: Any = None) -> Tuple[float, str, str]:
+    """(age_sec, caption, sha) of the one painting this message is about, for Orion's look and Juniper's
+    view alike. The topic's hash wins. Then the caption is only kept when it describes that same hash."""
+    age, caption, sha = _daydream_parts(ctx.daydream)
+    named = str(getattr(topic, "artifact_sha256", "") or "")
+    if named and named != sha:
+        return age, "", named
+    return age, caption, sha
+
+
 def _missing_frame(frame: Any) -> Any:
     from scripts.daydream_frame import FrameResolve
 
@@ -3635,9 +3645,7 @@ class EndogenousOutreach:
         if sole is None and not only_material:
             return frame, prompt, gen_extra, shown, looked
         looked = True
-        age_sec, _caption, sha = _daydream_parts(ctx.daydream)
-        if sole is not None and sole.artifact_sha256:
-            sha = sole.artifact_sha256
+        age_sec, _caption, sha = _daydream_painting(ctx, sole)
         frame = await self._look_daydream(sha, age_sec, allow_repost=True, correlation_id=correlation_id)
         if frame is not None and frame.ref:
             from scripts.daydream_frame import SEEING_NOTE
@@ -3670,9 +3678,7 @@ class EndogenousOutreach:
             and not looked_before
             and (frame is None or getattr(frame, "state", "") == "faded")
         ):
-            age_sec, _caption, sha = _daydream_parts(ctx.daydream)
-            if chosen_topic is not None and getattr(chosen_topic, "artifact_sha256", ""):
-                sha = chosen_topic.artifact_sha256
+            age_sec, _caption, sha = _daydream_painting(ctx, chosen_topic)
             if sha:
                 looked = await self._look_daydream(
                     sha, age_sec, allow_repost=True, correlation_id=correlation_id,
@@ -3710,7 +3716,7 @@ class EndogenousOutreach:
         if self.daydream_image and _sending_daydream(chosen_topic, topics, ctx):
             from scripts.chat_pictures import daydream_picture
 
-            _age, caption, sha = _daydream_parts(ctx.daydream)  # the topic was built from this same read
+            _age, caption, sha = _daydream_painting(ctx, chosen_topic)
             show_juniper = daydream_picture(sha, caption)
         picture_generate = None
         sending = frame is not None and _sending_daydream(chosen_topic, topics, ctx)

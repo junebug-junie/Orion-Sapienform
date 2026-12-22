@@ -26,13 +26,12 @@ def test_a_sent_picture_comes_back_through_the_tray_route(monkeypatch) -> None:
     from sqlalchemy import create_engine, text
 
     import scripts.chat_history as chat_history
-    import scripts.pg_engine as pg_engine
     from scripts import api_routes
     from scripts.chat_pictures import daydream_picture
     from scripts.endogenous_outreach import EndogenousOutreach
 
     engine = create_engine(PG)
-    monkeypatch.setattr(pg_engine, "_engine", engine)
+    monkeypatch.setenv("POSTGRES_URI", PG)
     envelopes, notified = [], []
 
     async def capture(_bus, envs, **_kw):
@@ -70,3 +69,25 @@ def test_a_sent_picture_comes_back_through_the_tray_route(monkeypatch) -> None:
     with_picture, without = api_routes.api_chat_messages(limit=100, status="open", tag="endogenous_outreach")
     assert with_picture["attachments"] == [picture]
     assert "attachments" not in without
+
+
+@needs_pg
+def test_a_slow_read_gives_the_messages_back_without_pictures(monkeypatch) -> None:
+    """The real read, stopped by Postgres's own limit."""
+    import time
+
+    from scripts import chat_pictures
+
+    monkeypatch.setenv("POSTGRES_URI", PG)
+    monkeypatch.setattr(chat_pictures, "STATEMENT_TIMEOUT_MS", 300)
+    monkeypatch.setattr(chat_pictures, "_META_SQL", "SELECT pg_sleep(20)::text AS message_id, :ids AS client_meta")
+    chat_pictures._engine.cache_clear()
+    rows = [{"message_id": "a"}]
+    started = time.monotonic()
+    try:
+        with pytest.raises(Exception, match="statement timeout"):
+            chat_pictures._fetch_meta(["a"])
+        assert chat_pictures.add_pictures(rows) == rows
+    finally:
+        chat_pictures._engine.cache_clear()
+    assert time.monotonic() - started < 10

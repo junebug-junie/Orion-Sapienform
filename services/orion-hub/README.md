@@ -871,7 +871,9 @@ store. A missing file shows the caption and "picture no longer on disk". Replyin
 reload shows it too: `scripts/chat_pictures.py` adds the list to `/api/chat/messages`, matched on
 `client_meta.message_id` (the tray's `correlation_id` never equals the chat row's). Messages sent before
 this shipped have no such id and stay without a picture. `client_meta.attach` is a separate fact: whether *Orion* was shown the
-picture on that turn. `ORION_OUTREACH_DAYDREAM_IMAGE=false` turns both off for new messages. Reply text
+picture on that turn. `ORION_OUTREACH_DAYDREAM_IMAGE=false` turns both off for new messages, on purpose:
+one switch means a daydream message without its picture. The lookup opens its own connection (2 s to
+connect, 3 s to read), so a hung database cannot hold the tray. Reply text
 still cannot name an image: the allowlist in `chat-markdown.js` is unchanged.
 
 **One caption, not a list — and that is a measured retraction, not caution.**

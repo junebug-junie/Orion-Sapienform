@@ -92,13 +92,15 @@ orion-static-gates.yml steps, run locally                           57 steps ran
 
 Not run locally: the watchdog escalation gate. `test_chat_pictures_pg.py` needs a throwaway Postgres and was skipped in this run. It passed before the merge of main, and CI runs it here with skips treated as failures.
 
+After Orion's review, only the two touched test files (238 passed) and the browser check were rerun locally; CI runs the rest.
+
 Three deliberate breaks (look up by `correlation_id`, no `message_id` stored, route without pictures) each made the Postgres test fail.
 
 ## Evals run
 
 ```text
 services/orion-hub/evals/orion_message_tray_browser.py (real headless Chromium, made-up API answers)
-20 checks PASS, 0 FAIL
+23 checks PASS, 0 FAIL (rerun after Orion's review)
 ```
 
 ## Docker/build/smoke checks
@@ -117,11 +119,19 @@ No image build was run. No dependency, port or compose file changes.
   - Evidence: `orion-picture.test.js` and the browser check.
 - Finding: a slow database read could hold the tray.
   - Fix: a 3 second limit on the lookup.
-  - Evidence: `_fetch_meta` in `chat_pictures.py`. No test covers the time limit.
+  - Evidence: `test_chat_pictures_pg.py`, slow-read test.
 - Finding: nothing checked that the picture is not also drawn as an upload.
   - Fix: a browser check for it.
   - Evidence: `orion_message_tray_browser.py`.
-- Not fixed: the shared Hub database engine has no connect timeout, so a database that hangs while connecting could still hold the tray.
+- Finding (Orion): the 3 second limit started only after a connection existed, so a hung database could still hold the tray.
+  - Fix: the lookup opens its own connection each time, with 2 s to connect and 3 s to read.
+  - Evidence: a test with a server that accepts and never answers, and a Postgres test with a slow read (CI runs that one).
+- Finding (Orion): Orion's look preferred the topic's hash, and Juniper's view used the daydream read. They come from one read today, but nothing held them together.
+  - Fix: one function, `_daydream_painting`, picks the painting for both.
+  - Evidence: a test with two different hashes; it fails when the view goes back to the old source.
+- Finding (Orion): only a text search covered the live message path.
+  - Fix: the browser check now pushes a live frame and sees the picture draw.
+  - Evidence: `orion_message_tray_browser.py`.
 
 ## Restart required
 
@@ -134,8 +144,8 @@ ORION_DEPLOY_ASK="<services, what stops, how long>" scripts/safe_docker_build.sh
 ## Risks / concerns
 
 - Severity: low
-- Concern: a database that hangs on connect could hold `/api/chat/messages`.
-- Mitigation: the lookup has its own query limit, and any error returns the messages without pictures.
+- Concern: a hung database can delay `/api/chat/messages` by a few seconds.
+- Mitigation: connect and read both have limits, and any error returns the messages without pictures.
 
 ## PR link
 

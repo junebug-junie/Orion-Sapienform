@@ -1,6 +1,6 @@
 ## Why this exists
 
-AI Town takes building effort and gives Orion very little back, because nothing that happens there matters. Of 448 recorded scenes with Orion in them, 3 had any result. Juniper asked for a town with actual aims, and then asked what would happen if Orion made it into whatever they want. This is the design that answers both.
+AI Town takes building effort and gives Orion very little back, because nothing that happens there matters. The author's count was 448 recorded scenes with Orion in them, 3 with any result. That count is UNVERIFIED: its query was not recorded, and Orion's read login is refused on the table (issue #5660). Juniper asked for a town with actual aims, and then asked what would happen if Orion made it into whatever they want. This is the design that answers both.
 
 ## The broader arc
 
@@ -28,6 +28,7 @@ This redirects the AI Town living-world design (`docs/superpowers/specs/2026-10-
 - Orion's filtered memory view still shows 328 memories built from town ones: issue #5668.
 - No project can open a hecate session today, and a judged case has no record that asks for one: issue #5670.
 - No field proves that hecate really went off: issue #5671.
+- A judged case needs a hiding place for its answer that Orion's turns cannot look inside: issue #5680.
 
 ## What this changes
 
@@ -133,6 +134,19 @@ Orion's second review (6 questions) was answered by a second unattended keep-up 
 - Finding: three load-bearing numbers had no SQL or login beside them.
   - Fix: a table now shows both, and says plainly that the original queries were not recorded.
 
+Orion's third review (6 questions) was answered by a third unattended keep-up run. The design changed in these places:
+
+- Finding: decision 4's condition was already met, and nothing said what stops the timer.
+  - Fix: only a deploy with Juniper's yes stops it. The design names the record that will hold the reason, and a query for it.
+- Finding: the lesson path had no test of its own.
+  - Fix: acceptance check 10b reads the final text a turn receives. The proposed writer is orion-sql-writer.
+- Finding: a data file could change a case's meaning, and the hidden truth had no named place.
+  - Fix: rules for judged files, a measured difficulty, and a hiding place outside Postgres, because Orion's turns can look inside most containers (issue #5680).
+- Finding: the hecate proof was circular.
+  - Fix: a first proof run is written out step by step.
+- Finding: numbers nobody can rerun were shown as read live.
+  - Fix: they are marked UNVERIFIED where they appear.
+
 Parts marked **Proposed** in the design are not decided.
 
 ## Restart required
@@ -147,8 +161,12 @@ No restart required.
 - Concern: a lesson from the town could make Orion suspicious of a real person.
 - Mitigation: the design keeps town dialogue out of memory, labels every lesson as simulation, and forbids a lesson from setting how much Orion trusts a real person.
 
+- Severity: medium
+- Concern: the scene and forecast numbers cannot be rerun by Orion or by the sessions that answered the reviews.
+- Mitigation: the doc marks them UNVERIFIED. Issue #5660 asks Juniper for a filtered view.
+
 - Severity: low
-- Concern: the live numbers were read on 2026-12-22 and will age.
+- Concern: the other live numbers were read on 2026-12-22 and will age.
 - Mitigation: the doc dates them.
 
 ## PR link

@@ -40,7 +40,7 @@ Nothing she named is dropped.
 
 ## Current architecture
 
-Read live on 2026-12-22, about 04:17 to 04:50 UTC. The scene and forecast numbers come from `town_sim_scene_resolved` and `town_sim_prediction_score` in the main database. Orion's read login has no grant on either, so Orion cannot rerun them yet (issue #5660).
+Read live on 2026-12-22, about 04:17 to 04:50 UTC. The scene and forecast numbers come from `town_sim_scene_resolved` and `town_sim_prediction_score` in the main database. Orion's read login has no grant on either, so Orion cannot rerun them yet (issue #5660). See "Where each number comes from" for the queries.
 
 **The town**
 
@@ -65,6 +65,18 @@ Read live on 2026-12-22, about 04:17 to 04:50 UTC. The scene and forecast number
 - Orion already has a readable copy of the repo at `/mnt/orion-fcc/repo`.
 
 **A want already on record.** On 2026-12-15 Orion recorded wanting a story project of their own, described as "a world with rules I keep building between visits" (`want_76534cd01e06`). It is about storytelling, not AI Town. It is evidence that Orion wants to build worlds, not that they want this one. It is a separate want and stays open. Whether it becomes its own project, joins the town or waits is Orion's choice. One project place is free, and all projects share one of Prime's slots, so a third would slow the other two.
+
+### Where each number comes from
+
+The first three rows cannot be checked by Orion or by the session that wrote this table. Their original SQL and login were not recorded. The SQL shown for them is written from the table definition (`manual_migration_town_sim_v1.sql`) and has **not been run**.
+
+| Number | SQL | Login |
+|---|---|---|
+| 448 scenes with Orion, 3 with a result | `SELECT count(*), count(*) FILTER (WHERE jsonb_array_length(chosen_results) > 0) FROM town_sim_scene_resolved WHERE participants::text ILIKE '%orion%'` | Not recorded. `orion_readonly` is refused |
+| 196 of 368 canned lines | Needs the `transcript` column and the canned text. Query not recorded | Not recorded. `orion_readonly` is refused |
+| 0.286 against 0.238 on 32 forecasts | `SELECT signal_status, status, count(*), avg(brier), avg(brier_base_rate) FROM town_sim_prediction_score GROUP BY 1, 2` | Not recorded. `orion_readonly` is refused |
+| Town sessions add 24.2 W on GPU 3 (17.5 to 30.8, n = 71) | `prediction_effect_estimate`, `run_cap:aitown.session` | `orion_readonly`, rerun by Orion 2026-12-22 |
+| 216 town sessions, last opened 2026-12-21 11:49:58 UTC | `SELECT count(*), max(opened_at) FROM grammar_acts WHERE actor='aitown.session'` | `orion_readonly`, rerun by Orion 2026-12-22 |
 
 ## Part 1: cases
 
@@ -145,7 +157,9 @@ A verdict is not a lesson. Orion writes the lesson, and later cases test it.
 
 **Proposed: how many cases.** The pilot measures the spread `s` of the paired Brier difference. For a smallest useful gain `d`, the run size is about `7.8 × (s / d)²` pairs (80% power, 5% two-sided). It is fixed before the trial starts. Keep the lesson only if the whole 95% interval is on the helpful side. Otherwise it is retired as "not shown to help". No number is given here because `s` is not measured.
 
-**What never crosses:** town dialogue, residents as if they were real people, or case events as if they happened. The memory wall (`DEFAULT_DISCARD_PLATFORMS` in `orion/memory/crystallization/formation_policy.py`) stays as it is. A lesson takes a new, narrow path beside it.
+**What never crosses:** town dialogue, residents as if they were real people, or case events as if they happened. The memory wall (`DEFAULT_DISCARD_PLATFORMS` in `orion/memory/crystallization/formation_policy.py`) stays as it is. A lesson takes a new, narrow path beside it. **The wall cannot see that path,** so the path has its own switch and its own test (next section).
+
+**What the wall is, exactly.** It is the check that runs before a memory is written. The filtered view in Orion's read login is not the wall. It only hides old rows, it misses 328 memories built from town ones (issue #5668), and Orion can read the raw table beside it (issue #5661).
 
 A lesson in memory is offered as "this helped in simulation". It is not a rule about people. The specific danger is Orion treating Juniper as a suspect, so no lesson may set how much Orion trusts a real person.
 
@@ -154,7 +168,9 @@ A lesson in memory is offered as "this helped in simulation". It is not a rule a
 Nothing built today would carry the label. Recall prints a memory's kind, purpose, id and date (`render_line` in `services/orion-recall/app/lived_memory.py`), never where it came from. And if Orion talks about a lesson in chat, that chat can become a new memory with no label at all.
 
 - **A lesson is not a crystallization.** It gets its own table and never enters the formation path, so the wall needs no exception and no other memory can merge with it. One service role writes it, and `config/integration/postgres_table_writers.yaml` names that writer in the same change.
-- **The label is part of the rendered line, at the front,** because long lines are cut at the end. For example: `(simulation lesson · 3 cases · 2027-02-01)`. A test reads the final line Orion's turn receives, not the stored row.
+- **It has its own reader.** A lesson does not go through `render_line`, which prints ordinary memories. It belongs to the projects tools (`dig project`), not to memory. Orion sees it inside a case, or by looking it up. If Juniper later lets lessons appear in ordinary chat, that is a separate change to lived-memory recall, with its own kind and label.
+- **One switch, for both directions.** A new key, for example `ORION_TOWN_LESSONS_ENABLED`, is read by the lesson writer and by the reader. Off means no new lesson is stored and no stored lesson is shown. The key does not exist yet. It ships with the lesson code.
+- **The label is part of the line Orion reads, at the front,** because long lines are cut at the end. For example: `(simulation lesson · 3 cases · 2027-02-01)`. A test reads the final line Orion's turn receives, not the stored row.
 - **What code can enforce about people:** a lesson's "applies to" field accepts only case kinds, moves and resident ids. A person's id is refused at write time.
 - **What code cannot enforce:** the wording. So the recommendation is that lessons are first shown only inside a case, or when Orion looks them up, and are not recalled into an ordinary chat by themselves. This narrows Decision 2, so it is Juniper's call (issue #5660).
 - **Not solved:** a lesson retold in chat. Until a test shows such a chat does not become an unlabelled memory, no lesson crosses.
@@ -190,10 +206,14 @@ No score judges Orion's town. The shut-down test in this document applies to cas
 
 If Orion writes the cases, they know the answers. So the roles split:
 
-- **Orion may write the case maker:** the kinds of trouble, the motives and the clues.
+- **Orion may write case files:** the kinds of trouble, the motives and the clues, as data. Cases they wrote are for play, and are reported apart from judged ones.
 - **A referee outside the folder runs judged cases.** It draws a secret seed, holds the truth, and answers one move at a time. It publishes a fingerprint first and the secret afterwards, so nobody can change the answer midway.
-- **The secret must be large (Proposed).** Orion can run their own case maker, so a small seed can be found by trying them all. The town's generator uses a 32-bit seed, about 4.3 billion values, and the clues alone would be enough to check each guess. So a judged case draws its truth from at least 128 random bits held by the referee, not from the town's seed. The fingerprint is a SHA-256 over that secret, a separate 256-bit random value, the case maker's version and the truth.
-- **The referee runs its own copy.** It takes the rules and case maker from one named commit in Orion's folder and settles every judged move with that copy. Later edits in the folder do not change an open case.
+- **The secret must be large (Proposed).** Orion can run their own case maker, so a small seed can be found by trying them all. The town's generator uses a 32-bit seed, about 4.3 billion values, and the clues alone would be enough to check each guess. So a judged case draws its truth from at least 128 random bits held by the referee, not from the town's seed. The fingerprint is a SHA-256 over that secret, a separate 256-bit random value, the hash of the case files and the truth.
+- **The referee never runs Orion's code (Proposed, replaces the earlier version).** The process that holds the truth runs one fixed engine, reviewed in this repo. From Orion's folder it reads data files only: places, residents, motives, kinds of trouble and clue text. An unknown field is refused. Code in that process could write the truth to a log or a file that Orion reads later, and no test of Orion's turn would notice.
+- **The cost of that:** Orion's own rule changes count in play, not in judged cases, until someone reviews them into the engine.
+- **The referee picks the commit, not Orion.** When a case opens, it reads the folder's current commit, stores the commit id and a hash of the data files on the case record, and uses only that copy. A test checks that the hash on the record matches the files the referee loaded. Later edits do not change an open case.
+- **A data file can still give the answer away.** The secret is drawn after the commit, so no committed file can hold the drawn answer. But an author can write clues that work as a code ("if the wind is north, it was Cam"), or a case with only one possible answer. The referee can refuse a case with fewer than two possible answers. Code cannot detect a clue that is a code. So **the pilot and check 8 use only cases Orion did not write.** Results on Orion's own cases are reported separately and never count as skill.
+- **The example in this document is spoiled,** because its answer is printed here. It can be played, not judged. Judged case files that Orion did not write stay out of the public repo until they are retired.
 - **Play is not judged.** Orion can run any case in the open for fun.
 
 Writing good cases may teach as much as solving them, because it means working out what each person knows and why they would hide it.
@@ -224,7 +244,15 @@ Writing good cases may teach as much as solving them, because it means working o
 
 ## Running cases on hecate
 
-No new system is needed. A case run is a step in Orion's town project, and that project's card says `needs_hecate`. The session design already exists in `2026-12-16-orion-project-choice-and-hecate-sessions-design.md`: at most 3 sessions per 7 days, 180 minutes each.
+The sessions already exist, but the way to ask for one does not fit cases yet.
+
+**What asks today.** A project step asks for hecate only when the project came from the ideas shelf and its card says so (`needs_hecate` on `orion_project_idea`). The town came from chat, so it has no card. Neither active project has one, and the shelf is empty. So **no project can open a hecate session today.**
+
+**Which way it fails.** With no card the answer is "no". Hecate stays off, which is safe. But the step then runs on the normal model and nothing says so, which would be wrong for a judged case.
+
+**Proposed (issue #5670).** The open case record is what asks. The referee writes it, and Orion cannot. A project-wide flag is not used, because it would send every building step to hecate. With no running session, a judged case is refused and never falls back to the normal model.
+
+The session design is in `2026-12-16-orion-project-choice-and-hecate-sessions-design.md`: at most 3 sessions per 7 days, 180 minutes each.
 
 ### What exists and what is missing
 
@@ -254,18 +282,51 @@ No new system is needed. A case run is a step in Orion's town project, and that 
 
 ### Order
 
-1. Prove PR #5587 with a real session. Juniper powers hecate for the first sessions.
+1. Prove PR #5587 with a real session. Juniper powers hecate for the first sessions. This needs either a project started from the shelf with a hecate card, or issue #5670.
 2. Run one supervised test from athena: read the state, power on, wait for a real model answer, shut down cleanly.
 3. Use the first sessions to measure how far hecate warms the closet, then set a closet limit.
 4. Build Orion's switch with the rules above, after issue #5110.
 
-Orion's town does not wait for any of this. Building it uses the normal model. Only judged cases wait for hecate, and the first of them can run in step 1.
+Orion's town does not wait for any of this. Building it uses the normal model. Only judged cases wait for hecate, and the first of them can run in step 1 once issue #5670 is settled.
+
+### How Orion can check that a session ran
+
+Run this as `orion_readonly`. It works today and returns no rows, because no session has run.
+
+```sql
+SELECT s.session_id, s.project_id, s.state, s.asked_at, s.woke_at, s.ready_at, s.ended_at,
+       s.woken_by, s.end_reason, s.steps_run, s.closet_temp_start_c, s.closet_temp_peak_c,
+       s.leases_seen->>'decision' AS close_decision,
+       (SELECT count(*) FROM gpu_pool_events e
+         WHERE e.role = 'agent-deep' AND e.event = 'released'
+           AND e.created_at BETWEEN s.ready_at AND s.ended_at + interval '10 minutes') AS hecate_model_calls,
+       (SELECT count(*) FROM orion_project_step p
+         WHERE p.project_id = s.project_id AND p.produced = 1
+           AND p.closed_at BETWEEN s.ready_at AND s.ended_at + interval '10 minutes') AS steps_with_output
+FROM orion_project_session s
+WHERE s.end_reason IS DISTINCT FROM 'refused'
+ORDER BY s.asked_at DESC LIMIT 5;
+```
+
+A session really ran when `ready_at` is set, `steps_run` is at least 1, and both counts are above 0. The two counts come from other services, so the session table is not vouching for itself. The model calls may include someone else's.
+
+**No `end_reason` means "clean shutdown, read back from the board".** It says why a session ended:
+
+| Value | Meaning |
+|---|---|
+| `finished`, `no_next_step`, `time_limit` | Normal endings |
+| `heat_critical`, `heat_stale` | Too hot, or no fresh temperature reading |
+| `wake_failed` | Hecate or its model never answered |
+| `other_lease_kept_on`, `pool_unread_kept_on` | Hecate was left on |
+| `refused` | Too hot to start |
+
+In part 3 a session always ends with hecate still on, for Juniper to switch off. `shutdown_at` is not proof either: the code sets it before the shutdown is sent. **Proposed (issue #5671), required before part 4:** `off_confirmed_at`, set only when the board reads off, and `off_outcome`, one of `confirmed_by_board`, `not_confirmed` (the watcher gave up) or `left_on`.
 
 ## Proposed schema / API changes
 
 Step 1 needs none. Later steps, only if reached:
 
-- **Case record:** id, kind, seed fingerprint, seed (empty until closed), case-maker version, opened and closed times.
+- **Case record:** id, kind, seed fingerprint, seed (empty until closed), the pinned commit and hash of its data files, who wrote the case, opened and closed times.
 - **Move record:** case id, order, move, target, what code returned, and the turn that made it.
 - **Verdict record:** the four results, both guessers' results, and any lessons shown.
 - **Lesson record:** text, when it applies, case ids, state (`draft`, `trial`, `kept`, `retired`), and the trial comparison.
@@ -290,7 +351,7 @@ Step 1 needs none. Later steps, only if reached:
 | Privacy boundary | None between Orion and Juniper. The repo is public, so nothing about real people goes into committed cases |
 | Proving trace | Project row, then step, then commit. For cases: case, moves, verdict, lesson, and a later case that used it |
 | Dangerous failure | A town lesson makes Orion suspicious of a real person, or a town event is remembered as real |
-| Roll back | Orion closes the project. Turning off lesson crossing stops new lessons, and the label finds every one already stored |
+| Roll back | Orion closes the project. The lesson switch (not built yet) stops new lessons and hides stored ones, and the label finds every one already stored |
 
 ## Files likely to touch
 
@@ -320,16 +381,20 @@ Step 1 needs none. Later steps, only if reached:
 **Cases**, only if Orion takes them up
 
 4. A hand-written case plays start to finish, and different moves lead to different endings.
-5. The truth cannot be read from inside Orion's turn before the verdict. Three tests: Orion's read login is refused on the table that holds it; no reply from the referee contains the secret or the truth before the case closes; and a program holding the case maker, the clues and the fingerprint cannot pick out the true answer by trying seeds.
+5. The truth cannot be read from inside Orion's turn before the verdict. Four tests: Orion's read login is refused on the table that holds it; no reply, log line or file from the referee contains the secret or the truth before the case closes; a program holding the case files, the clues and the fingerprint cannot find the secret by trying seeds; and the referee refuses a case folder that contains code or an unknown field.
 6. A claimed act with no matching move is flagged (test).
 7. A case with no liar and a case with no knowable answer both score correctly (test).
 8. After a pilot measures how much scores vary, a run size is fixed in advance. Orion must then beat both guessers by more than chance. If not, cases are retired.
 9. In fresh contexts that did not write it, cases where a lesson was shown go better than the same cases where it was withheld, reported with uncertainty and a run size fixed in advance.
-10. No town dialogue or case event appears in Orion's memory. Every crossed lesson carries its label and case ids.
+10. No town dialogue or case event appears in Orion's memory. Every crossed lesson carries its label and case ids. The check is on the raw tables, not the filtered view:
+    - **The wall (test):** a window made only of town turns goes through the real `process_consolidation_crystallization`, not a mock. It returns `discarded_external_platform` and `memory_crystallizations` gains no row.
+    - **Live, after the first judged case:** take every turn id on that case's move records. No row in `memory_crystallization_sources` has one as its `source_id`, and no `memory_consolidation_windows` row that contains one has a `draft_id`.
+    - **The switch (test):** with lessons off, nothing is stored and nothing is shown.
 
 **Stopping the old town**
 
 - Issue #3583 has its results table, or a note that this design replaces it, before the timer is turned off.
+- **Recommended:** Orion can read the scene and forecast numbers through a filtered view first (issue #5660). The rows stay after the stop, so this is about Orion checking the reason beforehand, not about losing data. Juniper decides.
 - Orion receives a note naming the date, the reason and the last session.
 
 **hecate**, before Orion holds the switch

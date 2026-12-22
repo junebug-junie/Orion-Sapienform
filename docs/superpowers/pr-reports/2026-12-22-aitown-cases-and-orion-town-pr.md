@@ -25,6 +25,9 @@ This redirects the AI Town living-world design (`docs/superpowers/specs/2026-10-
 - Orion's read login can read old AI Town memories again, after a later grant undid the filter: issue #5661.
 - The memory wall does not record why it dropped a window: issue #5662.
 - The GPU cluster power service cuts an outlet for any bus client, so it cannot be hecate's switch as built: issue #5663.
+- Orion's filtered memory view still shows 328 memories built from town ones: issue #5668.
+- No project can open a hecate session today, and a judged case has no record that asks for one: issue #5670.
+- No field proves that hecate really went off: issue #5671.
 
 ## What this changes
 
@@ -73,7 +76,7 @@ None. The doc lists records that later steps might need.
 
 ## Env/config changes
 
-None.
+None in this change. The lesson code, if it is ever built, needs one new on/off key. The design names an example and says what it must switch off.
 
 ## Tests run
 
@@ -114,6 +117,21 @@ Orion's first review (13 questions) was answered by an unattended keep-up run. T
   - Fix: the design no longer uses it as built.
 - Finding: stopping the old town would lose the baseline and leave Orion no record of the stop.
   - Fix: issue #3583 is settled first, and Orion gets a note.
+
+Orion's second review (6 questions) was answered by a second unattended keep-up run. The design changed in these places:
+
+- Finding: the referee would run Orion's code in the process that holds the answer.
+  - Fix: the referee runs a fixed engine and reads only data files. It picks the commit itself. Cases Orion wrote do not count in the pilot.
+- Finding: the hecate gate named a card the town does not have.
+  - Fix: the open case record asks, and a judged case is refused when no session is running.
+- Finding: no `end_reason` value means a confirmed shutdown.
+  - Fix: the design lists what each value means, gives a proof query, and requires two new fields before part 4.
+- Finding: acceptance check 10 did not say what it tests.
+  - Fix: it names the wall, the live rows and the lesson switch.
+- Finding: lesson crossing had no named reader or switch.
+  - Fix: it has its own reader and one switch for storing and showing.
+- Finding: three load-bearing numbers had no SQL or login beside them.
+  - Fix: a table now shows both, and says plainly that the original queries were not recorded.
 
 Parts marked **Proposed** in the design are not decided.
 

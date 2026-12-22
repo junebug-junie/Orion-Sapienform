@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from orion.understanding.evidence import ALLOWED_KINDS, EVIDENCE_RULES
-from orion.understanding.verify import NOT_RETURNED
+from orion.understanding.verify import NO_REASON, NOT_RETURNED
 from scripts.analysis import benchmark_understanding_prompt as bench
 
 NOW = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
@@ -166,8 +166,49 @@ def test_drops_the_model_only_left_out_are_their_own_line():
     runs = [bench.Run("t", "2026-12-22T12:00", "version", dropped=[
         {"claim_id": "a", "reason": "superseded", "detail": NOT_RETURNED},
         {"claim_id": "b", "reason": "superseded", "detail": "a newer claim says more"},
-        {"claim_id": "c", "reason": "evidence_expired", "detail": None}])]
-    assert bench.summarize(runs, {})["dropped_by_reason"] == {NOT_RETURNED: 1, "superseded": 1, "evidence_expired": 1}
+        {"claim_id": "c", "reason": "evidence_expired", "detail": None},
+        {"claim_id": "d", "reason": "superseded", "detail": NO_REASON}])]
+    assert bench.summarize(runs, {})["dropped_by_reason"] == {NOT_RETURNED: 1, "superseded": 1, "evidence_expired": 1, NO_REASON: 1}
+
+
+def test_a_seat_is_counted_once_however_many_end_rows_it_has():
+    """The pool writes 'expired' and then 'released' for one seat, each with held_ms (159 leases in 7 days, 2026-12-22)."""
+    def seat_row(corr, lease, event, sec, **ms):
+        return {"corr": corr, "lease_id": lease, "created_at": NOW + timedelta(seconds=sec), "event": event, "role": "fast",
+                "waited_ms": None, "held_ms": None, **ms}
+
+    seats = bench.seats_by_call([  # out of time order on purpose
+        seat_row("x", "l1", "released", 30, held_ms=30010.0), seat_row("x", "l1", "expired", 30, held_ms=30000.0),
+        seat_row("x", "l1", "granted", 0, waited_ms=5.0),
+        # aborted, granted again, released: two seats of one lease
+        seat_row("y", "l2", "released", 20, held_ms=8000.0), seat_row("y", "l2", "granted", 12, waited_ms=2000.0),
+        seat_row("y", "l2", "aborted", 10, held_ms=10000.0), seat_row("y", "l2", "granted", 0, waited_ms=1.0),
+        # a call that was retried on a second lease adds its seats up
+        seat_row("z", "l3", "granted", 0, waited_ms=1.0), seat_row("z", "l3", "released", 4, held_ms=4000.0),
+        seat_row("z", "l4", "granted", 5, waited_ms=1.0), seat_row("z", "l4", "expired", 9, held_ms=4000.0),
+        seat_row("z", "l4", "released", 9, held_ms=4000.0)])
+    assert seats["x"] == {"role": "fast", "waited_ms": 5.0, "ended": ["expired"], "held_ms": 30000.0}
+    assert (seats["y"]["held_ms"], seats["y"]["waited_ms"], seats["y"]["ended"]) == (18000.0, 2001.0, ["aborted", "released"])
+    assert (seats["z"]["held_ms"], seats["z"]["ended"]) == (8000.0, ["released", "expired"])
+    assert "lease_id" in bench.SEAT_SQL and "created_at" in bench.SEAT_SQL
+
+
+def test_a_run_whose_every_new_claim_was_refused_is_not_wording_only():
+    events = [row("fan", minutes=600), row("dream", "dream_day", "a quiet workshop", minutes=590)]
+    turns = [{"event_id": f"t{m}", "ingested_at": NOW - timedelta(minutes=m)} for m in (500, 400)]
+
+    def ask(prompt, corr):
+        if "P1" not in prompt.split("The current picture:")[1].split("\n\n")[0]:
+            return reply({"claims": [{"text": "Juniper is waiting on a part before the next run.", "evidence": ["E1"]},
+                                     {"text": "Orion dreamt of a workshop while the part was late.", "evidence": ["E1", "E2"]}]})
+        return reply({"keep": ["P1", "P2"], "claims": [{"text": "Something no event ever showed at all.", "evidence": ["E9"]}]})
+
+    runs = bench.replay(Conn(events), turns, {}, ask, lambda line: None)
+    assert [r.outcome for r in runs] == ["version", "nothing_changed"]
+    assert (runs[1].new_claims, runs[1].refused_new) == (1, {"unresolved_ref": 1})
+    got = bench.summarize(runs, {})
+    assert got["wording_only"]["count"] == 0 and got["passed_but_changed_nothing"]["count"] == 0
+    assert got["refused_by_reason"] == {"unresolved_ref": 1}
 
 
 def test_a_failed_call_is_counted_and_the_chain_goes_on():

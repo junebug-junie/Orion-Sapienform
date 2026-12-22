@@ -103,7 +103,11 @@ def test_nothing_changed_is_not_the_same_as_no_claims():
     assert parse({"nothing_changed": True}).candidates is None
     assert parse({"nothing_changed": True, "keep": ["P1"], "claims": []}).candidates is None
     assert parse({"nothing_changed": "true"}).candidates is None  # the 9B writes the word as often as the value
-    assert len(parse({"nothing_changed": True, "claims": [ITEM]}).candidates) == 1  # what it wrote wins
+    # "nothing changed" with a new claim beside it: every shown claim stands and the new one is added
+    assert [c.carried_from_claim_id for c in parse({"nothing_changed": True, "claims": [ITEM]}).candidates] == ["uc_1", "uc_2", None]
+    # ... and a claim it replaces is not also kept as it stood
+    rewrite = parse({"nothing_changed": True, "claims": [{**ITEM, "replaces": "P2"}]}).candidates
+    assert [(c.carried_from_claim_id, c.event_ids) for c in rewrite] == [("uc_1", ("ev-a",)), ("uc_2", ("ev-a", "ev-b"))]
 
 
 def test_a_drop_can_come_alone_or_with_nothing_changed():
@@ -123,8 +127,37 @@ def test_kept_claims_come_back_word_for_word_and_a_replacement_wins():
 
 
 def test_drops_keep_the_reason_the_model_gave():
-    got = parse({"keep": ["P2"], "dropped": [{"claim": "P1", "reason": "Resolved", "detail": "the fan came"}, {"claim": "P7"}, "P2"]})
-    assert [(d.claim_id, d.reason, d.detail) for d in got.drops] == [("uc_1", "resolved", "the fan came")]
+    got = parse({"keep": ["P2"], "dropped": [{"claim": "P1", "reason": "Resolved", "detail": "the fan came"}, {"claim": "P7"}, "P2",
+                                             {"claim": "P1", "reason": "contradicted"}]})
+    # the first word on a claim stands; a handle alone is a drop with no reason; a claim nobody was shown is no drop
+    assert [(d.claim_id, d.reason, d.detail) for d in got.drops] == [("uc_1", "resolved", "the fan came"), ("uc_2", "", None)]
+    assert got.candidates == ()  # the drop of P2 wins over its keep
+
+
+def test_a_drop_is_read_however_it_is_written_and_wins_over_a_keep():
+    bare = parse({"nothing_changed": True, "dropped": ["P2"]})
+    assert bare.candidates == (as_candidate(SHOWN.previous["P1"]),)
+    assert [(d.claim_id, d.reason, d.detail) for d in bare.drops] == [("uc_2", "", None)]
+    assert [d.claim_id for d in parse({"dropped": "P1, P2"}).drops] == ["uc_1", "uc_2"]
+    both = parse({"keep": ["P1", "P2"], "dropped": [{"claim": "P2", "reason": "resolved"}]})
+    assert both.candidates == (as_candidate(SHOWN.previous["P1"]),) and [d.reason for d in both.drops] == ["resolved"]
+
+
+EXAMPLE = ('{"keep": ["P1"], "claims": [{"text": "...", "evidence": ["E1", "E4"], "concern": null, "replaces": null}], '
+           '"dropped": [{"claim": "P2", "reason": "resolved", "detail": "..."}]}')
+
+
+def test_the_prompts_example_is_never_an_answer():
+    """Taken as an answer, the example would drop P2 as resolved."""
+    assert EXAMPLE in SHOWN.prompt  # this test follows the prompt's own text
+    with pytest.raises(UnderstandingReplyError, match="example"):
+        parse(EXAMPLE)
+    answer = json.dumps({"claims": [ITEM]})
+    got = parse(f"The shape:\n```json\n{EXAMPLE}\n```\nMy answer:\n```json\n{answer}\n```")
+    assert [c.text for c in got.candidates] == [TEXT] and got.drops == ()
+    assert len(parse(f"```json\n{answer}\n```\nAgain:\n```json\n{answer}\n```").candidates) == 1  # the same answer twice
+    with pytest.raises(UnderstandingReplyError, match="more than one"):
+        parse(f"```json\n{answer}\n```\n```json\n" + json.dumps({"nothing_changed": True}) + "\n```")
 
 
 @pytest.mark.parametrize("field, value, reason", [

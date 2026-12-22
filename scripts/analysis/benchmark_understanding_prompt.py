@@ -24,8 +24,8 @@ Limits of the replay, printed with the result:
   record's oldest close may lack some, and is counted under ``concerns_not_fully_known``. A closed one has no event link, so it
   takes no reserved seat.
 * A memory invalidated since the turn reads as unreadable, though a live run could have cited it.
-* Seat time is the pool's own ``held_ms`` for the call, however the seat ended (released, expired or aborted). A call with
-  no such record is counted as unmeasured, never estimated.
+* Seat time is the pool's own ``held_ms`` for the call, however the seat ended (released, expired or aborted), each seat
+  counted once. A call with no such record is counted as unmeasured, never estimated.
 * An older event the picture rests on is shown with the words it has today, as a live run would show it.
 
 ``--out`` is written owner-only (mode 600): it holds private text. It is written even when the chain stops half way.
@@ -60,7 +60,7 @@ from orion.understanding.prompt import (  # noqa: E402
 from orion.understanding.sql import (  # noqa: E402
     ARC_SUBJECTS_SQL, BODY_SQL, EVENTS_BY_ID_SQL, WINDOW_EVENTS_SQL, bodies_by_event, body_params,
 )
-from orion.understanding.verify import NOT_RETURNED, Verified, as_candidate, standing_text, verify  # noqa: E402
+from orion.understanding.verify import NO_REASON, NOT_RETURNED, Verified, as_candidate, standing_text, verify  # noqa: E402
 
 CALLER = "understanding-bench"  # gpu_pool_events records it as holder http:openai/understanding-bench
 FIRST_WINDOW = timedelta(hours=24)  # what a run with no earlier version looks back on
@@ -78,11 +78,13 @@ SELECT e.event_id, e.ingested_at FROM temporal_self_event e JOIN chat_history_lo
 WHERE e.source_kind = 'chat_turn' AND e.payload_json->>'speaker' = 'juniper' AND btrim(coalesce(h.prompt, '')) <> ''
 ORDER BY e.ingested_at DESC LIMIT %(n)s
 """
-# A seat ends in one of three ways, and each end row carries held_ms. Reading only 'released' would leave out the calls
-# that held a seat longest: the ones that expired or were aborted.
+# A seat ends in one of three ways, and each end row carries held_ms. A seat that expired or was aborted and was not
+# granted again gets a 'released' row right after, with (nearly) the same held_ms: 159 leases in the 7 days to
+# 2026-12-22 read granted > expired > released. So per lease, only the first end row after each grant counts
+# (seats_by_call). One that was granted again reads granted > aborted > granted > released: two seats, both counted.
 SEAT_ENDS = ("released", "expired", "aborted")
 SEAT_SQL = """
-SELECT turn_correlation_id AS corr, event, role, waited_ms, held_ms FROM gpu_pool_events
+SELECT turn_correlation_id AS corr, lease_id, created_at, event, role, waited_ms, held_ms FROM gpu_pool_events
 WHERE turn_correlation_id = ANY(%(corrs)s) AND event IN ('granted', 'released', 'expired', 'aborted')
 """
 READ_ONLY = "-c default_transaction_read_only=on"
@@ -135,7 +137,8 @@ def concerns_at(state: Mapping[str, Any], as_of: datetime) -> tuple[list[Concern
 class Run:
     trigger: str
     as_of: str
-    # version | nothing_changed (the model said so) | wording_only (it wrote claims, code saw no change)
+    # version | nothing_changed (the model said so, or everything it wrote was refused)
+    # | wording_only (something it wrote passed, and code saw no change)
     # | no_valid_claims | model_error | call_failed | not_asked
     outcome: str
     correlation_id: str = ""
@@ -168,8 +171,11 @@ def judge_reply(parsed: ParsedReply, **checks: Any) -> tuple[str, Verified, int,
     # A kept claim that lost its evidence is refused too, and is not counted against the model.
     refused = Counter(verified.refused_claims_by_reason)
     refused.subtract(verified.refused_carried_by_reason)
-    outcome = "wording_only" if verified.outcome == "nothing_changed" and fresh else verified.outcome
-    return outcome, verified, fresh, {reason: n for reason, n in refused.items() if n > 0}
+    refused_new = {reason: n for reason, n in refused.items() if n > 0}
+    # Wording only: something the model wrote passed, and the picture is still the same. When every claim it wrote was
+    # refused, the picture is the same too, but for another reason; those claims are counted under refused_new.
+    wording = verified.outcome == "nothing_changed" and fresh > sum(refused_new.values())
+    return ("wording_only" if wording else verified.outcome), verified, fresh, refused_new
 
 
 def percentile(values: Sequence[float], q: float) -> Optional[float]:
@@ -181,19 +187,31 @@ def percentile(values: Sequence[float], q: float) -> Optional[float]:
 def seats_by_call(rows: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
     """correlation id -> {waited_ms, held_ms, role, ended} from the pool's own events. A retried call adds its seats up.
 
-    ``ended``: how each of the call's seats ended, one of SEAT_ENDS per seat."""
+    ``ended``: how each of the call's seats ended, one of SEAT_ENDS per seat. Per lease, in time order, only the first
+    end row after a grant is a seat's end: the 'released' row that follows an 'expired' or 'aborted' one repeats it."""
     out: dict[str, dict[str, Any]] = {}
+    by_lease: dict[tuple[str, Any], list[Mapping[str, Any]]] = {}
     for row in rows:
-        seat = out.setdefault(str(row["corr"]), {})
-        key = "waited_ms" if row["event"] == "granted" else "held_ms" if row["event"] in SEAT_ENDS else None
-        if key is None:
-            continue
-        if row.get(key) is not None:
-            seat[key] = seat.get(key, 0.0) + float(row[key])
-        if row["event"] == "granted":
-            seat["role"] = row.get("role")
-        else:
-            seat.setdefault("ended", []).append(row["event"])
+        out.setdefault(str(row["corr"]), {})
+        if row["event"] == "granted" or row["event"] in SEAT_ENDS:
+            by_lease.setdefault((str(row["corr"]), row.get("lease_id")), []).append(row)
+
+    def in_time(row: Mapping[str, Any]) -> tuple[bool, Any, int]:
+        at = row.get("created_at")  # at the same instant: the grant, then how it ended, then 'released'
+        return at is None, at or 0, {"granted": 0, "released": 2}.get(row["event"], 1)
+
+    for (corr, _), events in by_lease.items():
+        seat, held = out[corr], True  # True at the start: an end row whose grant row is missing still counts once
+        for row in sorted(events, key=in_time):
+            if row["event"] == "granted":
+                held, seat["role"] = True, row.get("role")
+                if row.get("waited_ms") is not None:
+                    seat["waited_ms"] = seat.get("waited_ms", 0.0) + float(row["waited_ms"])
+            elif held:
+                held = False
+                seat.setdefault("ended", []).append(row["event"])
+                if row.get("held_ms") is not None:
+                    seat["held_ms"] = seat.get("held_ms", 0.0) + float(row["held_ms"])
     return out
 
 
@@ -237,7 +255,7 @@ def summarize(runs: Sequence[Run], seats: Mapping[str, Mapping[str, Any]]) -> di
         "restated": _rate(refused.get("restatement_only", 0), new),
         "refused_by_reason": dict(refused),
         # "superseded" with nothing behind it but the model's silence is its own line: code cannot stand behind it.
-        "dropped_by_reason": dict(Counter(NOT_RETURNED if d.get("detail") == NOT_RETURNED else str(d.get("reason"))
+        "dropped_by_reason": dict(Counter(d["detail"] if d.get("detail") in (NOT_RETURNED, NO_REASON) else str(d.get("reason"))
                                           for r in runs for d in r.dropped)),
         "wording_only": _rate(sum(r.outcome == "wording_only" for r in with_picture), len(with_picture)),
         "picture_size": {"median": percentile([r.kept for r in runs if r.outcome == "version"], 0.5),

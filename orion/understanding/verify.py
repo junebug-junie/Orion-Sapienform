@@ -8,10 +8,12 @@ refused and counted under one ``UnderstandingRefusalReason``.
 * One claim per set of links (events, concern, thread). A second claim on the same links is the first in other words, and
   is refused as ``duplicate_claim``.
 * A refused claim changes nothing: the claim it was to replace stands as it was, while its own evidence does.
+* A previous claim carried as it stood is admitted before anything else, so no other claim can take its place.
 * In a new version, a previous claim that is not carried is always listed as dropped, with a reason.
 * A picture whose only change is wording is ``nothing_changed``. A run with no claim left is ``no_valid_claims``. Such a
   miss still drops the previous claims code can stand behind dropping: evidence gone, the claim itself no longer passes,
-  or the model said it no longer holds. It never drops one only because the model left it out.
+  or the model dropped it by name (with one of its reasons or with none). It never drops one only because the model
+  left it out.
 """
 
 from __future__ import annotations
@@ -34,6 +36,7 @@ RESTATEMENT_MIN = 0.85
 UNKNOWN_KIND = "unknown"  # refused_citations_by_kind key for an id that is no stored event
 MODEL_DROP_REASONS = frozenset({"superseded", "contradicted", "resolved"})  # the evidence_* reasons are code's to give
 NOT_RETURNED = "the model did not return it"
+NO_REASON = "the model dropped it and gave none of its reasons"
 
 _WORD = re.compile(r"\w+")
 
@@ -208,7 +211,15 @@ def verify(
         kept.append(got)
         return None
 
-    for cand in candidates:
+    def stands(cand: CandidateClaim) -> bool:
+        """A previous claim carried as it stood, whose links cannot change in this run."""
+        parent = before.get(cand.carried_from_claim_id or "")
+        return (parent is not None and cand == as_candidate(parent)
+                and (parent.concern_id is None or parent.concern_id in concern_ids))
+
+    # Those go first. Otherwise a claim that loses its concern, or a rewrite, could land on the links of an untouched
+    # claim that comes after it and push it out as a duplicate.
+    for cand in sorted(candidates, key=lambda c: not stands(c)):
         parent = before.get(cand.carried_from_claim_id or "")
         if parent is not None and parent.claim_id in carried:
             parent = None  # two claims cannot both be the same earlier one
@@ -245,8 +256,11 @@ def verify(
         proven = True
         if None not in problems:
             reason = "evidence_expired" if lost == {"evidence_expired"} else "evidence_unreadable"
-        elif drop is not None and drop.reason in MODEL_DROP_REASONS:
-            reason, detail = drop.reason, (" ".join(str(drop.detail or "").split())[:200] or None)
+        elif drop is not None:
+            # The model dropped it by name. A reason that is not one of its own is stored as "superseded".
+            own = drop.reason in MODEL_DROP_REASONS
+            reason = drop.reason if own else "superseded"
+            detail = " ".join(str(drop.detail or "").split())[:200] or (None if own else NO_REASON)
         elif old.claim_id in failed:
             reason = "superseded" if not lost else "evidence_expired" if lost == {"evidence_expired"} else "evidence_unreadable"
             detail = f"what is left of it did not pass: {failed[old.claim_id]}"

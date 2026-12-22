@@ -175,18 +175,36 @@ def _read(body: str) -> Any:
         return None
 
 
+def _is_example(root: Mapping[str, Any]) -> bool:
+    """The prompt's own example, repeated back: the text of its claim is three dots."""
+    claims = root.get("claims")
+    return isinstance(claims, list) and any(
+        isinstance(c, dict) and str(c.get("text") or "").strip() in ("...", "…") for c in claims)
+
+
 def _answer(text: str) -> dict[str, Any]:
-    """The answer object of a reply. Every code fence is tried in turn: the first may hold an example or a note."""
+    """The answer object of a reply. Every code fence is read: one may hold a note, or the prompt's example repeated.
+
+    The example is never an answer: taken as one, it would drop P2 as "resolved". Two fences that hold different answers
+    are an error, because code cannot know which one the model meant."""
     raw = str(text or "").strip()
     bodies = [b.strip() for b in _FENCE.findall(raw)] or [raw]
     read = [value for value in map(_read, bodies) if value is not None]
+    roots: list[dict[str, Any]] = []
     for value in read:
         try:
             root = _root(value)
+            if root is not None and root not in roots:
+                roots.append(root)
         except RecursionError:
-            root = None
-        if root is not None:
-            return root
+            continue
+    answers = [root for root in roots if not _is_example(root)]
+    if len(answers) == 1:
+        return answers[0]
+    if answers:
+        raise UnderstandingReplyError("the reply holds more than one answer")
+    if roots:
+        raise UnderstandingReplyError("the reply repeats the prompt's example")
     if not read:
         raise UnderstandingReplyError(
             "the reply is a list that is not valid JSON" if bodies[0].startswith("[") else "the reply is not JSON")
@@ -227,7 +245,12 @@ def parse_reply(text: str, shown: PromptInputs) -> ParsedReply:
     of the answer keys, or nothing kept, written or dropped without "nothing changed".
 
     Nothing the model wrote disappears silently: a malformed claim becomes one with no text, which verify refuses and
-    counts, and an invented handle becomes an id no event has."""
+    counts, and an invented handle becomes an id no event has. A drop is read however it is written ("P2" alone, or
+    with a reason), and it wins over a "keep" of the same claim.
+
+    "Nothing changed" with claims or drops beside it means: every shown claim stands, except the ones dropped or
+    replaced, and the new claims are added. Reading the claims as the whole picture would lose every claim the model
+    did not write again."""
     root = _answer(text)
     written = root.get("claims")
     if written is None:
@@ -246,23 +269,26 @@ def parse_reply(text: str, shown: PromptInputs) -> ParsedReply:
             event_ids=tuple(shown.events.get(h, NOT_SHOWN + h) for h in _handles(item.get("evidence"))),
             concern_id=None if concern is None else shown.concerns.get(concern, NOT_SHOWN + concern),
             carried_from_claim_id=parent.claim_id if parent else None))
-    replaced = {c.carried_from_claim_id for c in fresh}
-    kept = [as_candidate(shown.previous[h]) for h in _handles(root.get("keep"))
-            if h in shown.previous and shown.previous[h].claim_id not in replaced]
+    said = root.get("dropped")
+    drops: dict[str, ModelDrop] = {}
+    for item in said if isinstance(said, list) else [said] if isinstance(said, (str, dict)) else []:
+        if isinstance(item, dict):
+            named, reason, detail = _handles(item.get("claim")), str(item.get("reason") or "").strip().lower(), item.get("detail")
+        else:  # the handle alone: the model named the claim and gave no reason
+            named, reason, detail = _handles(item), "", None
+        for handle in named:
+            claim = shown.previous.get(handle)
+            if claim is not None:
+                drops.setdefault(claim.claim_id, ModelDrop(claim.claim_id, reason, detail if isinstance(detail, str) else None))
 
-    drops: list[ModelDrop] = []
-    for item in root.get("dropped") if isinstance(root.get("dropped"), list) else []:
-        claim = shown.previous.get(_first(item.get("claim")) or "") if isinstance(item, dict) else None
-        if claim is not None:
-            detail = item.get("detail")
-            drops.append(ModelDrop(claim.claim_id, str(item.get("reason") or "").strip().lower(),
-                                   detail if isinstance(detail, str) else None))
-    if _said_yes(root.get("nothing_changed")) and not fresh:
-        if not drops:
+    gone = {c.carried_from_claim_id for c in fresh} | set(drops)  # replaced or dropped: no longer kept as it stood
+    if _said_yes(root.get("nothing_changed")):
+        if not fresh and not drops:
             return ParsedReply(candidates=None)
-        # "Nothing changed, but drop P2": every shown claim stands except the dropped ones.
-        gone = {d.claim_id for d in drops}
-        kept = [as_candidate(c) for c in shown.previous.values() if c.claim_id not in gone]
+        standing = list(shown.previous.values())
+    else:
+        standing = [shown.previous[h] for h in _handles(root.get("keep")) if h in shown.previous]
+    kept = [as_candidate(c) for c in standing if c.claim_id not in gone]
     if not kept and not fresh and not drops:
         raise UnderstandingReplyError("the reply keeps, writes and drops nothing, and does not say nothing changed")
-    return ParsedReply(candidates=(*kept, *fresh), drops=tuple(drops))
+    return ParsedReply(candidates=(*kept, *fresh), drops=tuple(drops.values()))

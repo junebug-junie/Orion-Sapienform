@@ -12,7 +12,7 @@
     { name: "energy_charge", label: "Energy charges, all blocks ($)", type: "number" },
     { name: "customer_charge", label: "Customer charge ($)", type: "number" },
     { name: "adjustments", label: "Adjustments, all added up ($)", type: "number" },
-    { name: "fees", label: "Lifeline program ($)", type: "number" },
+    { name: "fees", label: "Lifeline and late fees ($)", type: "number" },
     { name: "credits", label: "Credits, as a minus ($)", type: "number" },
     { name: "amount_due", label: "Amount due ($)", type: "number" },
     { name: "due_date", label: "Due date", type: "date" },

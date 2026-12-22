@@ -24,6 +24,11 @@ _MON = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
 _DAY = rf"({_MON})\s+(\d{{1,2}})(?!\d)(?:,?\s+(\d{{4}}))?"
 _PERIOD = re.compile(rf"\b{_DAY}\s*(?:to|through|-|–|—)\s*{_DAY}", re.IGNORECASE)
 _FULL_DATE = rf"({_MON})\s+(\d{{1,2}}),?\s+(\d{{4}})"
+# The meter row: "<meter> Oct 19, 2026 Nov 18, 2026 30 19405 21978 1.0 2,573 kwh". It prints the days
+# too, so the two dates check themselves.
+_METER_ROW = re.compile(rf"{_FULL_DATE} {_FULL_DATE} (\d{{1,3}}) .*?(?<![\d.,])(\d{{1,3}}(?:,\d{{3}})+|\d+) kwh\b", re.IGNORECASE)
+# A rider whose rate changed prints its name alone, then one "for 25 day(s) ..." line per rate.
+_CONTINUED = re.compile(r"^ ?for \d+ day", re.IGNORECASE)
 _BILLING_DATE = re.compile(rf"billing date\W*{_FULL_DATE}", re.IGNORECASE)
 _DUE_DATE = re.compile(rf"(?:due date|due by|due on)\W*{_FULL_DATE}", re.IGNORECASE)
 # Two decimals exactly: a rate (0.098332) or a percent (1.17%) is not an amount.
@@ -42,11 +47,11 @@ _TOTAL = re.compile(r"\b(?:total new charges|new charges|total current charges|c
 _DUE = re.compile(r"\b(?:total amount due|amount due|total due)\b", re.IGNORECASE)
 # First match wins, so "Energy Balancing Account" is an adjustment before "energy charge" is tried.
 _LINES: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("fees", re.compile(r"lifeline", re.IGNORECASE)),
-    ("credits", re.compile(r"paperless", re.IGNORECASE)),
+    ("fees", re.compile(r"lifeline|late payment charge", re.IGNORECASE)),
+    ("credits", re.compile(r"paperless bill credit", re.IGNORECASE)),
     ("taxes", re.compile(r"\btax\b", re.IGNORECASE)),
     ("adjustments", re.compile(
-        r"renewable|energy balancing|deferral|efficiency services|electric vehicle|\bsch(?:edule)?\.?\s*9\d\b",
+        r"renewable|energy balancing|deferral|efficiency services|elec(?:tric)? vehicle|\bsch(?:edule)?\.?\s*9\d\b",
         re.IGNORECASE)),
     ("customer_charge", re.compile(r"customer charge|basic charge", re.IGNORECASE)),
     ("energy_charge", re.compile(r"energy charge|\bblock\s*\d", re.IGNORECASE)),
@@ -109,6 +114,15 @@ def _period(text: str, billing_date: Optional[date]) -> Optional[tuple[date, dat
     return found.pop() if len(found) == 1 else None
 
 
+def _meter_rows(text: str) -> list[tuple[date, date, float]]:
+    out = []
+    for m1, d1, y1, m2, d2, y2, days, kwh in _METER_ROW.findall(text):
+        start, end = _date(m1, d1, int(y1)), _date(m2, d2, int(y2))
+        if start and end and (end - start).days == int(days):
+            out.append((start, end, float(kwh.replace(",", ""))))
+    return out
+
+
 def _only(values: list[float]) -> Optional[float]:
     return values[0] if values and len(set(values)) == 1 else None
 
@@ -119,7 +133,9 @@ def read_bill_text(text: str) -> BillRead:
     notes: list[str] = []
     billed = _BILLING_DATE.search(text)
     billing_date = _date(billed[1], billed[2], int(billed[3])) if billed else None
-    period = _period(text, billing_date)
+    rows = _meter_rows(text)
+    # Two meter rows (a swapped meter) are not one reading: leave the period and kWh to the person.
+    period = rows[0][:2] if len(rows) == 1 else None if rows else _period(text, billing_date)
     if period:
         out["billing_period_start"], out["billing_period_end"] = (d.isoformat() for d in period)
     due = _DUE_DATE.search(text)
@@ -131,7 +147,8 @@ def read_bill_text(text: str) -> BillRead:
     dues: list[float] = []
     sums: dict[str, float] = {}
     block_kwh = 0.0
-    stated_kwh: list[float] = []
+    stated_kwh: list[float] = [kwh for _, _, kwh in rows]
+    previous: Optional[str] = None
     for line in text.splitlines():
         amounts, kwhs = _amounts(line), _kwhs(line)
         # Every figure on the line counts, so a line with two different ones settles nothing.
@@ -142,6 +159,9 @@ def read_bill_text(text: str) -> BillRead:
             dues.extend(amounts)
             continue
         name = next((n for n, pattern in _LINES if pattern.search(line)), None)
+        if name is None and _CONTINUED.match(line):
+            name = previous
+        previous = name
         if name is not None and amounts:
             sums[name] = round(sums.get(name, 0.0) + amounts[-1], 2)
             if name == "energy_charge" and kwhs:

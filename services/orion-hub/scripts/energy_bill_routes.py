@@ -9,9 +9,9 @@ the bills on file and the stretches no bill covers.
 from __future__ import annotations
 
 import asyncio
-import io
 import json
 import logging
+import threading
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -46,6 +46,7 @@ FROM energy_bill_actual ORDER BY billing_period_start DESC, retrieved_at DESC
 _LANDING_TTL = timedelta(minutes=10)
 _landing: dict[date, dict[str, Any]] = {}
 _save_lock = asyncio.Lock()
+_pdf_lock = threading.Lock()
 _CYCLE_SQL = "SELECT cycle_start FROM energy_stakes_snapshot ORDER BY as_of DESC LIMIT 1"
 
 
@@ -117,10 +118,16 @@ async def api_energy_bills() -> dict[str, Any]:
 
 def _read_pdf(data: bytes) -> Optional[BillRead]:
     """None when the PDF holds no text."""
-    from pypdf import PdfReader
+    # pdfium, not pypdf: a bill printed to PDF from a browser spaces out every letter in pypdf's text.
+    import pypdfium2
 
-    reader = PdfReader(io.BytesIO(data))
-    text = "\n".join(page.extract_text() or "" for page in reader.pages[:MAX_PDF_PAGES])
+    with _pdf_lock:  # pdfium is not thread-safe
+        pdf = pypdfium2.PdfDocument(data)
+        try:
+            pages = range(min(len(pdf), MAX_PDF_PAGES))
+            text = "\n".join(pdf[i].get_textpage().get_text_bounded() for i in pages)
+        finally:
+            pdf.close()
     return read_bill_text(text) if text.strip() else None
 
 

@@ -491,6 +491,10 @@ def _hydrated_definition_kwargs(motor: Any) -> dict[str, Any]:
         out["self_definition_entry_id"] = entry.strip()
     if isinstance(version, int) and not isinstance(version, bool):
         out["self_definition_hydrated_version"] = version
+    for key in ("self_definition_status", "self_definition_read_error"):
+        value = getattr(motor, key, None)
+        if isinstance(value, str) and value.strip():
+            out[key] = value.strip()
     # Same spread as the definition stamp: every motor-backed HarnessRunV1 copies
     # this helper. A second call site is how a field gets left off one path.
     # The cut reply does not use this helper. When that request has a resume_key

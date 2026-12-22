@@ -428,7 +428,8 @@ Spec: `docs/superpowers/specs/2026-12-02-lived-answers-gist-and-relevance-design
    log `lived_block_turn ... skew=`, WARNING on skew). Post-deploy check:
    `scripts/check_lived_lines_in_motor_prompt.sql`; counts with a pass/fail exit:
    `scripts/check_lived_block_health.py` (fails below 5 of 7 current gists, on any skew, or when
-   the governor does not report). A reader failure says `reason=read_failed` with `read_error=<type>`;
+   the governor does not report). Its "definition" section counts the stance turns that read Orion's
+   own definition and the ones that ran on a failed read or an old copy. A reader failure says `reason=read_failed` with `read_error=<type>`;
    `gist_written_by` names who wrote each current gist. A full answer cut to fit renders under
    "Cut at a sentence to fit", never "In full".
 5. Deploy order: orion-thought (re-validates the capsule), orion-harness-governor (renders the motor

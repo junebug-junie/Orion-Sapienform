@@ -197,7 +197,8 @@ def _full_text_blocks(material: OrionDayMaterialV1) -> list[tuple[str, list]]:
     if material.self_sense:
         sections.append(("## Self-sense answers", [[
             f"### [self_sense:{a.run_id or 'na'}:{a.question_key}] {a.question}",
-            f"Scores: self-label {a.self_label_score}, grounded-record {a.grounded_record_score}.",
+            ("Not scored." if a.self_label_score is None and a.grounded_record_score is None
+             else f"Scores: self-label {a.self_label_score}, grounded-record {a.grounded_record_score}."),
             _Body(a.answer_text),
         ] for a in material.self_sense]))
 

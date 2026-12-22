@@ -601,15 +601,18 @@ The submit helper is `orion/hub/durable_chat_submit.py`; nothing calls it until 
 **One message gets one reply (issue #5683).** The table `chat_turn_path` says which path answers a message, a
 durable run or live chat. Only Hub writes it (`orion/hub/chat_turn_path.py`).
 
-- **Submit** claims the message first. It is refused when live chat already answered it or holds it.
+- **Submit** claims the message first. It is refused when a live reply is already saved, or when live chat took the
+  message over. A live reply still being written is not visible here, so the caller must pick one path before it
+  starts either.
 - **No receipt from the submit:** live chat may answer only if the result says `live_may_answer`. That takes the
   message away from the run, and works only while no turn of the run has begun.
-- **The run's turn reaches Hub:** Hub refuses it unless the message is still claimed for that run and session, and
-  the claim is under 6 days old. If the table can not be read, Hub refuses too. The log line is
+- **The run's turn reaches Hub:** Hub refuses it unless the message is still claimed for that run and session, no
+  other writer's reply is saved, and the claim is under 6 days old. An expired claim goes to live chat if no turn
+  began. If the table can not be read, Hub refuses too. The log line is
   `durable_chat_turn_refused` with `reason=`: `chat_message_unknown`, `chat_message_given_to_live`,
-  `chat_message_other_session`, `chat_message_claim_expired` or `chat_message_path_unreadable`.
+  `chat_message_other_session`, `chat_message_claim_expired` or `chat_message_path_unreadable`. Only the last one is retried; the others end the run.
 - **The save** is a second wall, in orion-sql-writer (see its README). It does not cover the other listeners on the
-  chat turn channel; the refusal at Hub does.
+  two chat channels; the refusal at Hub does.
 
 Ordinary live chat never touches the table. Submit a message once: a failed claim lets live chat answer, and Hub
 can not know about an earlier submit. Table: `services/orion-sql-db/manual_migration_chat_turn_path_v1.sql`.

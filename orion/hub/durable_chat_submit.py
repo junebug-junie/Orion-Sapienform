@@ -24,7 +24,7 @@ from typing import Any, Awaitable, Callable
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
-from orion.hub.chat_turn_path import claim_durable, take_over_for_live
+from orion.hub.chat_turn_path import REFUSED_EXPIRED, claim_durable, take_over_for_live
 from orion.llm.routes import turn_route_for_model_label
 from orion.schemas.chat_turn_run import (
     CHAT_ORION_TURN_WORKFLOW,
@@ -89,6 +89,14 @@ def build_durable_chat_run_request(
     )
 
 
+async def _live_takes_over(pool: Any, chat_correlation_id: str, run_id: str) -> bool:
+    try:
+        return await take_over_for_live(pool, chat_correlation_id=chat_correlation_id)
+    except Exception:  # noqa: BLE001 -- unknown: the run may still answer, so live chat must not
+        logger.warning("durable_chat_take_over_failed run=%s", run_id, exc_info=True)
+        return False
+
+
 async def submit_durable_chat_turn(
     bus: Any,
     pool: Any,
@@ -123,15 +131,17 @@ async def submit_durable_chat_turn(
         return {"accepted": False, "run_id": run_id, "attempts": 0, "error": "no_bus", "live_may_answer": True}
     chat_corr = brief.chat_correlation_id
     try:
-        claimed = await claim_durable(pool, chat_correlation_id=chat_corr, session_id=brief.session_id)
+        refused = await claim_durable(pool, chat_correlation_id=chat_corr, session_id=brief.session_id)
     except Exception as exc:  # noqa: BLE001 -- nothing was sent, so live chat can not collide with this run
         logger.warning("durable_chat_claim_failed run=%s err=%s", run_id, exc, exc_info=True)
         return {"accepted": False, "run_id": run_id, "attempts": 0,
                 "error": f"claim_failed: {type(exc).__name__}: {exc}", "live_may_answer": True}
-    if not claimed:
-        logger.info("durable_chat_claim_refused run=%s", run_id)
+    if refused is not None:
+        logger.info("durable_chat_claim_refused run=%s reason=%s", run_id, refused)
+        # Hub would refuse a turn on an expired claim, so live chat gets the message, unless a turn already began.
+        live_may_answer = refused == REFUSED_EXPIRED and await _live_takes_over(pool, chat_corr, run_id)
         return {"accepted": False, "run_id": run_id, "attempts": 0,
-                "error": "message_already_taken", "live_may_answer": False}
+                "error": refused, "live_may_answer": live_may_answer}
 
     # Serialized once before retrying: same run_id, same bytes across retries.
     serialized_request = request.model_dump(mode="json", exclude_none=True)
@@ -214,11 +224,7 @@ async def submit_durable_chat_turn(
             await sleep_fn(retry_delay_sec)
 
     # No receipt is not proof of no run: it may be queued, or its turn may be running. The row decides.
-    try:
-        live_may_answer = await take_over_for_live(pool, chat_correlation_id=chat_corr)
-    except Exception:  # noqa: BLE001 -- unknown: the run may still answer, so live chat must not
-        logger.warning("durable_chat_take_over_failed run=%s", run_id, exc_info=True)
-        live_may_answer = False
+    live_may_answer = await _live_takes_over(pool, chat_corr, run_id)
     return {
         "accepted": False,
         "run_id": run_id,

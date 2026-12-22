@@ -22,7 +22,7 @@ from orion.core.bus.bus_schemas import ServiceRef
 from orion.core.bus.codec import OrionCodec
 from orion.hub import chat_turn_path as path
 from orion.hub.durable_chat_submit import submit_durable_chat_turn
-from orion.schemas.chat_turn_run import CHAT_ORION_TURN_WORKFLOW, ChatOrionTurnBriefV1
+from orion.schemas.chat_turn_run import CHAT_ORION_TURN_WORKFLOW, ChatOrionTurnBriefV1, chat_turn_run_id
 
 PG = os.getenv("ORION_TEST_PG_URI", "")
 pytestmark = pytest.mark.skipif(not PG, reason="ORION_TEST_PG_URI not set (throwaway Postgres only)")
@@ -44,6 +44,7 @@ async def pool():
 
 
 async def _claim(pool, corr, session="s1"):
+    """None: claimed. Else why not."""
     return await path.claim_durable(pool, chat_correlation_id=corr, session_id=session)
 
 
@@ -55,31 +56,61 @@ async def _take(pool, corr):
     return await path.take_over_for_live(pool, chat_correlation_id=corr)
 
 
-async def _saved(pool, corr, response):
+async def _saved(pool, corr, response, run_id=None):
     async with pool.acquire() as conn:
-        await conn.execute("INSERT INTO chat_history_log (id, response) VALUES ($1, $2)", corr, response)
+        await conn.execute("INSERT INTO chat_history_log (id, response, reply_run_id) VALUES ($1, $2, $3)",
+                           corr, response, run_id)
 
 
 @pytest.mark.asyncio
 async def test_a_claimed_message_runs_and_every_retry_may_run(pool):
-    assert await _claim(pool, "m1") is True
+    assert await _claim(pool, "m1") is None
     assert await _begin(pool, "m1") is None
     assert await _begin(pool, "m1") is None
-    assert await _claim(pool, "m1") is True    # the same message submitted again is the same run
+    assert await _claim(pool, "m1") is None    # the same message submitted again is the same run
 
 
 @pytest.mark.asyncio
 async def test_a_message_live_chat_already_answered_can_not_be_claimed(pool):
     await _saved(pool, "m1", "the live reply")
-    assert await _claim(pool, "m1") is False
+    assert await _claim(pool, "m1") == path.REFUSED_LIVE
     assert await _begin(pool, "m1") == path.REFUSED_UNKNOWN
+
+
+@pytest.mark.asyncio
+async def test_a_live_reply_saved_after_the_claim_stops_the_durable_turn(pool):
+    """Also when the message is submitted again: the old claim row is no longer worth anything."""
+    assert await _claim(pool, "m1") is None
+    await _saved(pool, "m1", "the live reply")
+    assert await _begin(pool, "m1") == path.REFUSED_LIVE
+    assert await _claim(pool, "m1") == path.REFUSED_LIVE
+
+
+@pytest.mark.asyncio
+async def test_a_live_reply_committed_while_the_message_was_being_claimed_stops_the_turn(pool):
+    async with pool.acquire() as conn:
+        saving = conn.transaction()
+        await saving.start()
+        await conn.execute("INSERT INTO chat_history_log (id, response) VALUES ('m1', 'the live reply')")
+        assert await _claim(pool, "m1") is None    # not committed yet, so the claim can not see it
+        await saving.commit()
+    assert await _begin(pool, "m1") == path.REFUSED_LIVE
+
+
+@pytest.mark.asyncio
+async def test_the_runs_own_saved_reply_does_not_stop_its_retry(pool):
+    await _claim(pool, "m1")
+    await _saved(pool, "m1", "the run's own reply", chat_turn_run_id("m1"))
+    assert await _begin(pool, "m1") is None
+    assert await _claim(pool, "m1") is None
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("response", ["", None])
 async def test_a_row_with_only_junipers_words_can_still_be_claimed(pool, response):
     await _saved(pool, "m1", response)
-    assert await _claim(pool, "m1") is True
+    assert await _claim(pool, "m1") is None
+    assert await _begin(pool, "m1") is None
 
 
 @pytest.mark.asyncio
@@ -93,7 +124,7 @@ async def test_live_takes_over_first_then_the_durable_turn_is_refused(pool):
     assert await _take(pool, "m1") is True
     assert await _begin(pool, "m1") == path.REFUSED_LIVE
     assert await _take(pool, "m1") is False    # one live answer, not two
-    assert await _claim(pool, "m1") is False
+    assert await _claim(pool, "m1") == path.REFUSED_LIVE
 
 
 @pytest.mark.asyncio
@@ -120,7 +151,7 @@ async def test_when_both_race_exactly_one_wins(pool):
 @pytest.mark.asyncio
 async def test_another_session_can_not_use_the_claim(pool):
     await _claim(pool, "m1", "s1")
-    assert await _claim(pool, "m1", "s2") is False
+    assert await _claim(pool, "m1", "s2") == path.REFUSED_SESSION
     assert await _begin(pool, "m1", "s2") == path.REFUSED_SESSION
     assert await _take(pool, "m1") is True    # the refused turn did not mark it begun
 
@@ -131,6 +162,7 @@ async def test_an_old_claim_can_not_rewrite_an_old_reply(pool):
     async with pool.acquire() as conn:
         await conn.execute("UPDATE chat_turn_path SET claimed_at = now() - interval '6 days 1 minute'")
     assert await _begin(pool, "m1") == path.REFUSED_EXPIRED
+    assert await _claim(pool, "m1") == path.REFUSED_EXPIRED
 
 
 class _SilentOrch:
@@ -176,3 +208,17 @@ async def test_an_answered_message_is_never_submitted(pool):
     await _saved(pool, corr, "the live reply")
     out = await _submit(bus, pool, corr)
     assert (out["accepted"], out["live_may_answer"], bus.sent) == (False, False, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("turn_began", [False, True])
+async def test_an_expired_claim_goes_to_live_unless_a_turn_began(pool, turn_began):
+    """Submitting it would leave the message with no reply: Hub refuses the turn."""
+    corr, bus = str(uuid4()), _SilentOrch()
+    await _claim(pool, corr)
+    if turn_began:
+        await _begin(pool, corr)
+    async with pool.acquire() as conn:
+        await conn.execute("UPDATE chat_turn_path SET claimed_at = now() - interval '7 days'")
+    out = await _submit(bus, pool, corr)
+    assert (out["error"], out["live_may_answer"], bus.sent) == (path.REFUSED_EXPIRED, not turn_began, 0)

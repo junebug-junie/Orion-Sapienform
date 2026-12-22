@@ -147,7 +147,13 @@ def test_a_turn_that_never_reached_hub_raises_the_not_run_class(error, not_run):
         asyncio.run(run_harness_step(run_turn, state, step_key="turn", prompt="p", correlation_id="c-1",
                                      timeout_sec=5.0, source_tag="t", session_id="s"))
     assert isinstance(info.value, HarnessTurnNotRun) is not_run
-    assert run_acts.run_could_not_run("failed", f"{type(info.value).__name__}: {info.value}") is not_run
+    # As failed_attempt writes it: "deterministic: " in front when no retry can help.
+    from app.admitted_graph import is_deterministic
+    for_good = error in {"chat_message_unknown", "chat_message_given_to_live", "chat_message_other_session",
+                         "chat_message_claim_expired"}
+    assert is_deterministic(info.value) is for_good
+    prefix = "deterministic: " if for_good else ""
+    assert run_acts.run_could_not_run("failed", f"{prefix}{type(info.value).__name__}: {info.value}") is not_run
 
 
 def test_a_deadline_after_a_failed_attempt_is_not_said():

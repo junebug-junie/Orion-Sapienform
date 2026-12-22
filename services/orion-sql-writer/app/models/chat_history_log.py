@@ -40,7 +40,7 @@ class ChatHistoryLogSQL(Base):
     # column existed. Added by manual_migration_explore_talk_v1.sql.
     turn_origin = Column(String, nullable=True)
     # Which durable run wrote `response`, and on which attempt. NULL: live chat, or a row older than these
-    # columns (manual_migration_chat_turn_path_v1.sql). worker.py::_reply_refused reads them (issue #5683).
+    # columns (manual_migration_chat_turn_path_v1.sql). worker.py::_reply_verdict reads them (issue #5683).
     reply_run_id = Column(String, nullable=True)
     reply_attempt = Column(Integer, nullable=True)
     llm_uncertainty_source = Column(String, nullable=True)

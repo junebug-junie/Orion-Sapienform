@@ -98,6 +98,10 @@ def _make_run(text: str = "Here is my reply.") -> HarnessRunV1:
     )
 
 
+def _path_row(path: str) -> dict[str, Any]:
+    return {"path": path, "session_id": "sess-1", "fresh": True, "answered_by_another": False}
+
+
 class _PathPool:
     """chat_turn_path as the Hub code sees it. The SQL itself is tested in test_chat_turn_path_pg.py."""
 
@@ -276,7 +280,7 @@ async def test_a_retrys_stance_judges_junipers_message_and_sees_it_once(monkeypa
     (None, "chat_message_path_unreadable"),
     (_PathPool(error=ConnectionError("db down")), "chat_message_path_unreadable"),
     (_PathPool(begun=None), "chat_message_unknown"),
-    (_PathPool(begun=None, row={"path": "live", "session_id": "sess-1"}), "chat_message_given_to_live"),
+    (_PathPool(begun=None, row=_path_row("live")), "chat_message_given_to_live"),
 ])
 async def test_a_durable_turn_that_does_not_hold_its_message_never_runs(monkeypatch, pool, reason):
     """Issue #5683. Not even when Hub still has a good result for it in memory."""
@@ -751,7 +755,7 @@ async def test_submit_durable_chat_turn_retries_on_cortex_orch_restart_with_iden
 
     outcome = await submit_durable_chat_turn(
         _RetryingBus(),
-        _PathPool(row={"path": "durable", "session_id": "sess-1"}),
+        _PathPool(row=_path_row("durable")),
         brief,
         source=ServiceRef(name="hub", version="0.4.0", node="athena"),
         deadline_at=datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc),
@@ -976,12 +980,12 @@ async def test_claims_on_a_real_redis():
 @pytest.mark.parametrize("case, bus_up, pool, live_may_answer, sends", [
     ("no bus: nothing was sent", False, _PathPool(), True, 0),
     ("the claim failed: nothing was sent", True, _PathPool(error=ConnectionError("db down")), True, 0),
-    ("another path holds it", True, _PathPool(row={"path": "live", "session_id": "sess-1"}), False, 0),
-    ("no receipt, live takes it", True, _PathPool(row={"path": "durable", "session_id": "sess-1"}), True, 2),
+    ("another path holds it", True, _PathPool(row=_path_row("live")), False, 0),
+    ("no receipt, live takes it", True, _PathPool(row=_path_row("durable")), True, 2),
     ("no receipt, the turn began", True,
-     _PathPool(row={"path": "durable", "session_id": "sess-1"}, taken=None), False, 2),
+     _PathPool(row=_path_row("durable"), taken=None), False, 2),
     ("no receipt, the database can not say", True,
-     _PathPool(row={"path": "durable", "session_id": "sess-1"}, taken=ConnectionError("db down")), False, 2),
+     _PathPool(row=_path_row("durable"), taken=ConnectionError("db down")), False, 2),
 ])
 async def test_a_failed_submit_says_whether_live_chat_may_answer(case, bus_up, pool, live_may_answer, sends):
     class _Silent:

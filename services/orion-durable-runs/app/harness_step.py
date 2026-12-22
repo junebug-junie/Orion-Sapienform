@@ -83,15 +83,24 @@ class HarnessStepFailed(RuntimeError):
 TURN_NOT_RUN_ERRORS = frozenset({
     "no_bus", "rpc:RpcNoListener", "rpc:RpcPublishedToNobody",
     "chat_durable_disabled", "chat_durable_no_gpu_hold",
-    REFUSED_UNKNOWN, REFUSED_LIVE, REFUSED_SESSION, REFUSED_EXPIRED, CHAT_PATH_UNREADABLE,
+    CHAT_PATH_UNREADABLE,
 })
+# Hub's refusals that no retry can change (issue #5683): the message is not this run's to answer.
+TURN_REFUSED_FOR_GOOD = frozenset({REFUSED_UNKNOWN, REFUSED_LIVE, REFUSED_SESSION, REFUSED_EXPIRED})
 
 
 class HarnessTurnNotRun(HarnessStepFailed):
     """A HarnessStepFailed whose turn never ran: the error code says the request reached no Hub, or Hub
-    refused it before running it (TURN_NOT_RUN_ERRORS). Same retry policy as its base; the class name is what run_acts reads to
-    close the run's act with ran=False (#4125). A turn that ran and came back empty, refused, cut short
+    refused it before running it (TURN_NOT_RUN_ERRORS). Same retry policy as its base; the class name is
+    what run_acts reads to close the run's act with ran=False (#4125). A turn that ran and came back empty, refused, cut short
     or without its receipt stays a plain HarnessStepFailed: that is a real miss."""
+
+
+class HarnessTurnRefused(HarnessTurnNotRun):
+    """Hub refused the turn and always will (TURN_REFUSED_FOR_GOOD). ``admitted_graph.is_deterministic`` reads
+    ``never_retry``, so the run fails at once instead of taking a GPU again to be refused again."""
+
+    never_retry = True
 
 
 def harness_step_correlation_id(state: dict[str, Any], step_key: str) -> str:
@@ -172,7 +181,11 @@ async def run_harness_step(
     text = result.text or ""
     debug = result.debug if isinstance(result.debug, dict) else {}
     if not result.ok or not text.strip():
-        failed = HarnessTurnNotRun if (not result.ok and result.error in TURN_NOT_RUN_ERRORS) else HarnessStepFailed
+        failed = HarnessStepFailed
+        if not result.ok and result.error in TURN_REFUSED_FOR_GOOD:
+            failed = HarnessTurnRefused
+        elif not result.ok and result.error in TURN_NOT_RUN_ERRORS:
+            failed = HarnessTurnNotRun
         # The runner turns a Hub that vanished mid-reply into this error string. Put the type back on the
         # chain so ``listener_wait`` can re-send it for graphs that opted in; others spend an attempt as before.
         lost = RpcNoListener(result.error) if not result.ok and result.error == "rpc:RpcNoListener" else None

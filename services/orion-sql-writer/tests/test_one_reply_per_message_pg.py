@@ -141,3 +141,76 @@ def test_one_turns_three_events_land_in_any_order(chat, order):
         assert (chat.turn("reply", _run(1)) if event == "turn"
                 else chat.message(event, "hi" if event == "user" else "reply", _run(1))) is True
     assert chat.saved() == ("reply", "chat-c1", 1, ["reply"])
+
+
+def test_a_reply_for_a_live_row_is_refused_even_when_the_first_check_fails(chat, monkeypatch):
+    chat.everything("live reply", LIVE)
+
+    def _db_blip(**_kw):
+        raise RuntimeError("db blip")
+
+    monkeypatch.setattr(chat.worker, "_ensure_chat_history_from_message", _db_blip)
+    assert chat.message("assistant", "durable reply", _run(1)) is False
+    assert chat.saved() == ("live reply", None, None, ["live reply"])
+
+
+def test_when_no_check_works_a_durable_reply_raises_and_a_live_one_is_still_written(chat, monkeypatch):
+    def _db_blip(*_a, **_kw):
+        raise RuntimeError("db blip")
+
+    monkeypatch.setattr(chat.worker, "_reply_verdict", _db_blip)
+    with pytest.raises(RuntimeError, match="db blip"):    # the caller puts the event in the fallback log
+        chat.message("assistant", "durable reply", _run(1))
+    assert chat.message("assistant", "live reply", LIVE) is True
+
+
+def test_a_later_attempt_that_lands_between_the_two_writes_of_an_earlier_one_wins(chat, monkeypatch):
+    first_half = chat.worker._ensure_chat_history_from_message
+
+    def _then_attempt_2(**kw):
+        accepted = first_half(**kw)
+        if kw["reply_attempt"] == 1:
+            assert chat.message("assistant", "second try", _run(2)) is True
+        return accepted
+
+    monkeypatch.setattr(chat.worker, "_ensure_chat_history_from_message", _then_attempt_2)
+    assert chat.message("assistant", "first try", _run(1)) is False
+    assert chat.saved() == ("second try", "chat-c1", 2, ["second try"])
+
+
+def test_a_replay_under_the_same_attempt_number_keeps_row_and_message_equal(chat):
+    chat.everything("one", _run(1))
+    assert chat.message("assistant", "two", _run(1)) is True
+    assert chat.saved() == ("two", "chat-c1", 1, ["two"])
+
+
+def test_a_turn_with_no_reply_does_not_name_the_writer_of_a_later_one(chat):
+    chat.turn("", _run(1))
+    assert chat.turn("live reply", LIVE) is True
+    assert chat.saved()[:3] == ("live reply", None, None)
+
+
+@pytest.mark.parametrize("response, saved_by, traces", [("durable reply", LIVE, 0), ("durable reply", None, 1)])
+def test_a_refused_turn_leaves_no_reasoning_trace(chat, monkeypatch, response, saved_by, traces):
+    import asyncio
+    from uuid import uuid4
+
+    from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
+
+    if saved_by is not None:
+        chat.everything("live reply", saved_by)
+    real, written = chat.worker._write, []
+
+    async def _spy(model, *args, **kw):
+        if model is chat.worker.MetacognitiveTraceSQL:
+            written.append(model)
+            return True
+        return await real(model, *args, **kw)
+
+    monkeypatch.setattr(chat.worker, "_write", _spy)
+    asyncio.run(chat.worker._handle_envelope_body(BaseEnvelope(
+        kind="chat.history", source=ServiceRef(name="hub", version="0", node="t"), correlation_id=uuid4(),
+        payload={"id": "c1", "correlation_id": "c1", "source": "hub_orion", "prompt": "hi", "response": response,
+                 "session_id": "s1", "client_meta": chat.client_meta,
+                 "reasoning_trace": {"content": "because", "trace_role": "reasoning"}, **_run(1)}), bus=None))
+    assert len(written) == traces

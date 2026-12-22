@@ -1,13 +1,12 @@
 {
   "_comment": "Definition lock for scripts/check_definition_drift.py. Generated, never hand-edited. Regenerate with --update; the resulting diff IS the definition-change alert. Unlike the *_baseline.json ratchets this tracks current truth in both directions -- a definition change is an event, not a defect.",
-  "metric_count": 768,
+  "metric_count": 770,
   "_last_change": {
-    "change_count": 3,
-    "high_severity_count": 2,
+    "change_count": 2,
+    "high_severity_count": 0,
     "changes": [
-      "high   routing_changed metric://bus_channel/orion-signal-gateway/orion:signals (declared_consumers: ['*'] -> ['*', 'orion-hub'])",
-      "high   routing_changed metric://bus_channel/orion-signal-gateway/orion:signals:* (declared_consumers: ['*'] -> ['*', 'orion-hub'])",
-      "medium added metric://bus_channel/orion-memory-consolidation/orion:signals:memory_consolidation"
+      "medium added metric://coupling/orion-field-digester/whole_body_structure#body_coupling",
+      "medium added metric://coupling/orion-field-digester/whole_body_structure#body_mind_coupling"
     ]
   },
   "definitions": {
@@ -4598,6 +4597,32 @@
       ],
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://coupling/orion-field-digester/whole_body_structure#body_coupling": {
+      "meaning": "How much the body pressures move together: Gaussian total correlation in nats of the body:* channels. Span: every row with body surprise. Input: 5-minute surprise, each value minus its own hour-of-day mean over the previous 14 days (at least 3). Window: the last 288 buckets. A channel counts when present in 90% of the span and 75% of the window. Copies with |r| >= 0.95 are merged. Correlations are shrunk by 0.1. Compared with 20 time-shifted copies.",
+      "schema_id": "WholeBodyStructureV1",
+      "value_kind": "level",
+      "rest": "z near 0: no more coupling than channels shifted apart in time. observed itself never rests at 0.",
+      "sparsity": "per_tick",
+      "absent_means": "too few channels had data that hour; the row's notes say why",
+      "declared_consumers": [
+        "orion-hub"
+      ],
+      "notes": "Hub causal geometry page; stored hourly in whole_body_structure_hourly",
+      "registry_source": "orion/metrics/coupling_rules.py"
+    },
+    "metric://coupling/orion-field-digester/whole_body_structure#body_mind_coupling": {
+      "meaning": "How much the body group and the mind group move together: Gaussian mutual information in nats. Body: body:* channels, bus channels starting with orion:biometrics, and orion:spark:signal, orion:telemetry:biometrics. Mind: every other bus channel (orion:signals:* is counted as one channel) and the cognition counts. Left out, because a body and a mind service both send them: bus:orion:spark:signal. A count channel must be nonzero in 90% of its buckets; levels (world:cooling_watts) need not. Span: 7 days. Input: 5-minute surprise, each value minus its own hour-of-day mean over the previous 14 days (at least 3). Window: the last 288 buckets. A channel counts when present in 90% of the span and 75% of the window. Copies with |r| >= 0.95 are merged. Correlations are shrunk by 0.1. Compared with 20 time-shifted copies.",
+      "schema_id": "WholeBodyStructureV1",
+      "value_kind": "level",
+      "rest": "z near 0: no more coupling than channels shifted apart in time. observed itself never rests at 0.",
+      "sparsity": "per_tick",
+      "absent_means": "too few channels had data that hour; the row's notes say why",
+      "declared_consumers": [
+        "orion-hub"
+      ],
+      "notes": "Hub causal geometry page; stored hourly in whole_body_structure_hourly",
+      "registry_source": "orion/metrics/coupling_rules.py"
     },
     "metric://field_channel/orion-field-digester/availability": {
       "meaning": "How available/reachable a compute node currently is.",

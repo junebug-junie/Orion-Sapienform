@@ -38,20 +38,18 @@ import warnings
 
 import numpy as np
 
+from orion.metrics.coupling_rules import (
+    LEVEL_CHANNELS,
+    N_NULL,
+    SPAN_DAYS,
+    TWO_SIDED_BUS_CHANNELS,
+    WINDOW_BUCKETS,
+    WINDOW_MIN_PRESENCE,
+)
 from orion.substrate import whole_body_structure as wbs
-from orion.substrate.causal_geometry_channels import TWO_SIDED_BUS_CHANNELS
 from orion.substrate.causal_geometry_links import is_pooled, members_by_name
 
-WINDOW_BUCKETS = wbs.BUCKETS_PER_DAY  # 24 h of 5-minute buckets
-SPAN_DAYS = 7  # channel rule and shifted null draw from the last 7 days of surprise
-N_NULL = 20  # same as the Patch 2 replay
 TOP_PAIRS = 10  # body x mind pairs named per hour (issue #4869)
-# Live-only rule: a channel must be present in 75% of the scored 24 h window. The span rule (90%)
-# is the replay's; this one only stops an outage of 6 h or more in the last day from reading as
-# "decoupled". It is looser than 90% because the bus mirror marks some buckets partial every day
-# (28 of 288 on 2026-12-09, which put every bus channel at 89.6%).
-WINDOW_MIN_PRESENCE = 0.75
-LEVEL_CHANNELS = ("world:cooling_watts",)
 
 
 @dataclass(frozen=True)

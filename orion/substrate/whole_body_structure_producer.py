@@ -26,6 +26,7 @@ from typing import Any, Dict
 
 import numpy as np
 
+from orion.metrics.coupling_rules import TWO_SIDED_BUS_CHANNELS
 from orion.schemas.causal_geometry import (
     STRUCTURE_PUBLISHED_DEGRADED_KEY,
     StructureFeatureV1,
@@ -36,7 +37,7 @@ from orion.schemas.causal_geometry import (
 from orion.substrate import whole_body_structure as wbs
 from orion.substrate import whole_body_structure_live as live
 from orion.substrate.causal_geometry_bus_publish import publish_structure
-from orion.substrate.causal_geometry_channels import TWO_SIDED_BUS_CHANNELS, bucket_index, load
+from orion.substrate.causal_geometry_channels import bucket_index, load
 from orion.substrate.causal_geometry_engine import DEFAULT_BIOMETRICS_NODE
 from orion.substrate.causal_geometry_links import LINK_UNKNOWN, ChannelLinks, load_links_twice
 

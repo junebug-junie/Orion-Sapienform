@@ -1,0 +1,111 @@
+## Why this exists
+
+When someone changes what a metric means, a check is supposed to flag it. PR #5651 changed what Orion's body-mind number counts, and the check reported 0 changes, because neither coupling number was on its list. Orion found this while reviewing that pull request.
+
+## The broader arc
+
+The causal geometry arc (issue #3291) asks which parts of Orion's body and mind move together, and which cause which. Its second layer stores two numbers every hour: how much the body moves as one, and how much body and mind move together.
+
+## What came before
+
+- PR #4846 started storing both numbers hourly.
+- PR #5651 left one shared channel out of the body-mind number and named the pairs behind it.
+
+## Related tickets
+
+- The two numbers have no definition record: Fixes #5681 (issue #5681).
+- The arc's tracking ticket: issue #3291.
+- Whether the pooled signals channel should count is still open: issue #5674. If it changes, this check will now show it.
+
+## What this changes
+
+- Both numbers are on the list of recorded definitions.
+- Changing a rule they use, such as which channels count or how long the window is, turns the check red until the change is written down.
+- The rules now live in one file. The hourly job computes with them, and the record is written from them.
+
+## What this does not do
+
+- It does not change either number. Every value moved as it was.
+- It does not catch a change of formula. The record's text has to be edited by hand for that, and the file says so.
+
+## Summary
+
+- New `orion/metrics/coupling_rules.py`: the constants and the definition text built from them.
+- New surface `coupling` in `orion/metrics/lineage.py` with two records.
+- The metric lock has two added entries.
+
+## Outcome moved
+
+Before: a rule change gave 0 reported changes. Now: 13 tried rule changes each give a high-severity one.
+
+## Current architecture
+
+`scripts/check_definition_drift.py` compares a lock file with the definitions projected from the metric registries. The coupling numbers were in none of them.
+
+## Architecture touched
+
+The metric registry, and where the hourly structure job reads its constants.
+
+## Files changed
+
+- `orion/metrics/coupling_rules.py`: rules and definition text
+- `orion/metrics/lineage.py`: the two records
+- `orion/substrate/whole_body_structure.py`, `whole_body_structure_live.py`, `whole_body_structure_producer.py`, `causal_geometry_channels.py`: import the rules
+- `config/metrics/metric_definitions.lock.json`: re-locked
+- `tests/test_coupling_metric_definitions.py`, `.github/workflows/causal-geometry-tests.yml`
+
+## Schema / bus / API changes
+
+- Added: none
+- Removed: none
+- Renamed: none
+- Behavior changed: none at run time
+- Compatibility notes: none
+
+## Env/config changes
+
+None.
+
+## Tests run
+
+```text
+tests/test_coupling_metric_definitions.py: 16 passed
+coupling, channel, producer, lineage and drift test files together: 167 passed, 15 failed. 13 were a mistake in the new
+  test, since fixed. The other 2 are in tests/test_metric_lineage.py and fail the same way without this change:
+  test_every_registry_resolves_nonempty, test_prediction_error_blast_radius_includes_endogenous_curiosity
+check_definition_drift --gate, check_metric_lineage --gate, --prompt-semantics: PASS
+```
+
+## Evals run
+
+```text
+None. No number changes.
+```
+
+## Docker/build/smoke checks
+
+```text
+No image built. The field-digester image copies all of orion/, so the new file is in it.
+```
+
+## Review findings fixed
+
+Review pending.
+
+## Restart required
+
+```text
+None needed for the check. orion-field-digester picks the moved constants up at its next rebuild, with the same values.
+```
+
+## Risks / concerns
+
+- Severity: low
+  - Concern: two tests in `tests/test_metric_lineage.py` already fail on main, and no CI job runs that file.
+  - Mitigation: named here; not caused or fixed by this change.
+
+## PR link
+
+Added after opening.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

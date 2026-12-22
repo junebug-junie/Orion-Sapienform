@@ -200,9 +200,14 @@ def test_the_page_links_the_asset_and_app_js_hands_it_the_frames():
     # The scroll rule loads before all four files that use it.
     for user in ("agent-claude-trace", "consult", "session-threads", "app"):
         assert template.index("/static/js/chat-scroll.js?") < template.index(f"/static/js/{user}.js?")
-        # No file sets the thread's scroll to its end on its own (issue #4953).
-        text = (HUB / "static" / "js" / f"{user}.js").read_text(encoding="utf-8")
-        assert not re.search(r"scrollTop\s*=\s*[\w.]*scrollHeight", text), user
+    # Only chat-scroll.js sets the chat thread's scroll to its end (issue #4953). Every page script is
+    # read, so a new writer cannot bring the jump back. The other two scroll their own log boxes.
+    own_box = {"chat-scroll.js", "service-logs-ui.js", "retro-panel.js"}
+    pages = [p for p in (HUB / "static" / "js").rglob("*.js") if not p.name.endswith(".test.js") and "vendor" not in p.parts]
+    pages += (HUB / "templates").rglob("*.html")
+    jumps = {p.name for p in pages
+             if re.search(r"scrollTop\s*=[^=;\n]*scrollHeight|scroll(To|By)?\([^;\n]*scrollHeight", p.read_text(encoding="utf-8"))}
+    assert jumps == own_box
     app_js = (HUB / "static" / "js" / "app.js").read_text(encoding="utf-8")
     handler = app_js.index("d.kind === 'session_thread_turn'")
     assert "window.OrionSessionThreads.onFrame(d)" in app_js[handler:handler + 500]

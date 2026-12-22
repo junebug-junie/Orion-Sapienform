@@ -26,12 +26,12 @@ A consult, summary or session thread she has on screen while scrolled up stays w
 
 ## What this does not do
 
-It does not tell her that something new landed below while she reads. It was tested only in Chromium, not in her own browser. It is not on the running Hub.
+It does not tell her that something new landed below while she reads. It was tested in Chromium and Firefox, not in her own browser and not in Safari. It is not on the running Hub.
 
 ## Summary
 
 - New `chat-scroll.js`: chat follows only if the thread was within 40 px of its bottom before the new row landed.
-- All four scripts that write to the chat thread use it: `app.js`, `consult.js`, `session-threads.js` and `agent-claude-trace.js`. A test refuses a direct jump to the end in any of them.
+- All four scripts that write to the chat thread use it: `app.js`, `consult.js`, `session-threads.js` and `agent-claude-trace.js`. A test refuses a direct jump to the end in any Hub page script.
 - News that lands while another Hub tab hides chat, pictures that load late, a taller composer and a narrower window all keep the bottom in view, only if she was there.
 - Text she opens at the bottom counts as reading, so nothing carries her past it.
 - A review she asked for in chat is followed when its turns load.
@@ -78,7 +78,7 @@ None. No `.env_example` changed.
 
 ```text
 node --test static/js/chat-scroll.test.js   (services/orion-hub)
-13 passed
+15 passed
 pytest tests/test_consult_js.py tests/test_session_threads_js.py tests/test_agent_claude_trace_js.py
        tests/test_hub_ui_layout_pass.py tests/test_draft_first_display.py tests/test_paint_notice.py
 146 passed
@@ -88,19 +88,23 @@ pytest tests/test_consult_js.py tests/test_session_threads_js.py tests/test_agen
 
 ```text
 python services/orion-hub/evals/consult_fold_browser.py   (headless Chromium, mocked API and socket)
-ok: all 86 checks passed
+ok: all 99 checks passed (Chromium 161, the version CI installs)
+Firefox, from a scratch copy: 98 passed, 1 failed. The failed one needs a scrollbar that takes width;
+Firefox's does not, so the case never arose. She stayed at the top there too.
 
-The same check with one rule broken on purpose, in a scratch copy each time. Rows marked (1) ran on the
-first commit and rows marked (2) on the second, not on the final code:
-always follow (the old rule)                         11 failed (1)
-never follow                                         11 failed (1)
-summary removed while she reads it                    2 failed (2)
-no re-measure after opened turns load                 1 failed (2)
-no re-pin when the thread changes size                3 failed (2)
-asked-for review not followed                         1 failed (2)
-page-load threads not followed                        1 failed (2)
-the second commit's chat-scroll.js                    3 failed, twice
+The same check with one rule broken on purpose, in a scratch copy each time. These ran on the final
+chat code, before the last 6 checks were added:
+always follow (the old rule)                         17 failed
+never follow                                         14 failed
+summary removed while she reads it                    2 failed
+no re-measure after opened turns load                 2 failed
+no re-measure after a late backfill                   1 failed
+no re-pin when the thread changes size                4 failed
+asked-for review not followed                         1 failed
 any click counts as leaving the bottom                1 failed
+the second commit's chat-scroll.js                    3 failed
+the third commit's chat-scroll.js                     3 failed
+page-load threads not followed                        0 failed: the next row to land brings her to the end
 ```
 
 ## Docker/build/smoke checks
@@ -127,9 +131,24 @@ None run. No image, compose or dependency change.
 - Finding (second pass, caused by the fixes above): a message or a click while a picture was still downloading stopped chat following.
   - Fix: only a scroll up, or text she opens, counts as leaving the bottom.
   - Evidence: two new browser checks with a slow picture, gap 0 px. The code before this fix fails both.
+- Finding (third pass, caused by the second pass's fixes): opening and folding a consult at the bottom stopped chat following.
+  - Fix: every click, scroll, loaded picture and new row now takes the same reading of where she is.
+  - Evidence: two new browser checks, gap 0 px. The third commit fails both (370 and 435 px).
+- Finding (third pass, same cause): a live step handled in the same moment as her click threw her to the end of what she opened.
+  - Fix: the same reading.
+  - Evidence: new browser check, she stays at 3209 px. The third commit moves her to 7485 px.
+- Finding (third pass): a consult opened before its earlier turns had loaded threw her to its end at the next message.
+  - Fix: her place is measured again when those turns arrive.
+  - Evidence: new browser check, top 0 px. Without the fix, 4350 px.
+- Finding (CI): newer Chromium refused to load the test's slow picture from 127.0.0.1, so the browser check timed out.
+  - Fix: the check allows it. Product code was not the cause.
+  - Evidence: reproduced on Playwright 1.66.1; the check passes there now.
+- Finding (Orion's review): the ban on direct jumps read four files by name.
+  - Fix: it reads every page script and template.
+  - Evidence: a jump added to draft-revision.js in a scratch copy fails the test.
 - Finding: page-load threads and the composer's height had no browser check.
   - Fix: one check each.
-  - Evidence: both fail with the rule removed.
+  - Evidence: the composer check fails with the rule removed. The page-load check no longer does (see the table above).
 
 ## Restart required
 
@@ -141,14 +160,17 @@ They arrive with a pull on that checkout, which counts as a deploy and needs Jun
 ## Risks / concerns
 
 - Severity: low
-- Concern: when a row above her is removed or moves, her text stays still only because the browser holds it (scroll anchoring). This was seen in Chromium only.
+- Concern: when a row above her is removed or moves, her text stays still only because the browser holds it (scroll anchoring). This was seen in Chromium and Firefox. Safari was not tested.
 - Mitigation: rows on her screen are never moved or removed. In a browser without anchoring, a row above her could still shift her text by its own height.
 - Severity: low
 - Concern: if she is reading a page-load summary when that consult's brief arrives, the summary stays beside the brief with its old status until she reloads.
 - Mitigation: the brief itself is current.
 - Severity: low
 - Concern: a reply can land below while she reads, with nothing on screen to say so.
-- Mitigation: none here. A small "new messages below" button would fix it.
+- Mitigation: none here. Issue #5701 asks for a small "new messages below" button.
+- Severity: low
+- Concern: if she drags a brief's "Why not?" box taller at the bottom of chat, that does not count as leaving the bottom, so new rows still move it.
+- Mitigation: none. The third review found it and it is rare.
 
 ## PR link
 

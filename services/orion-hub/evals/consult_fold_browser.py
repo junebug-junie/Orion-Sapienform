@@ -547,6 +547,33 @@ def run() -> int:
                 page.wait_for_timeout(200)
                 check(summary.count() == 0, "a page-load summary she has left goes at the consult's next live turn")
 
+        # That consult goes live, and harness steps land, while another Hub tab hides chat.
+        for up in (False, True):
+            fresh()
+            page.evaluate("(up) => { const c = document.getElementById('conversation'); c.scrollTop = up ? 300 : c.scrollHeight; }", up)
+            page.wait_for_timeout(100)
+            page.evaluate("() => { location.hash = '#service-logs'; }")
+            page.locator("#conversation").wait_for(state="hidden")
+            turn = {"kind": "consult_turn", "speaker": "Claude", "consult_id": "s1"}
+            frame({**turn, "turn_no": 41, "llm_response": "News while she is away."})
+            for _ in range(3):
+                frame({"kind": "claude_step", "correlation_id": "away", "step": step})
+            page.wait_for_timeout(200)
+            page.evaluate("() => { location.hash = '#hub'; }")
+            page.locator("#conversation").wait_for(state="visible")
+            page.wait_for_timeout(200)
+            steps = page.locator("#claude-live-away .agent-live-trace__step").count()
+            check(steps == 3, f"harness steps that land while another tab hides chat are all there on return ({steps} of 3)")
+            kept = page.locator('#conversation [data-role="consult-summary"]').count()
+            if up:
+                page.evaluate("() => { const c = document.getElementById('conversation'); c.scrollTop = c.scrollHeight; }")
+                page.wait_for_timeout(100)
+                frame({**turn, "turn_no": 42, "llm_response": "The next turn."})
+                page.wait_for_timeout(200)
+            left = page.locator('#conversation [data-role="consult-summary"]').count()
+            check(kept == int(up) and left == 0,
+                  f"a consult goes live behind another tab, {'scrolled up: its old summary goes at the next turn' if up else 'at the bottom: its old summary is gone on return'} ({kept}, then {left})")
+
         # She opens a thread at the bottom and reads from its top. A late picture or a tab switch must not carry her to the end.
         for name in ("a late picture", "a message while another tab was open"):
             fresh()

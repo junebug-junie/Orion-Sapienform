@@ -517,7 +517,9 @@ def test_experiment_result_is_one_run_with_its_effect_z_as_magnitude():
     morning = S.experiment_result({**row, "action": "run_cap:hub.world_pulse_read", "details": {
         "estimator": "run_cap_switchback", "effect_z": 1.5, "experiment_ids": ["m1"], "summary": "Experiment on ...",
         "manipulation": {"verdict": "not_shown"}}})
-    assert morning.verdict == "not_shown" and morning.payload["nights"] is None and morning.payload["effect_z"] == 1.5
+    assert morning.verdict == "not_shown" and morning.payload["nights"] is None
+    # A run whose hold was not shown to work measured nothing: it is told, but it has no loudness.
+    assert morning.payload["effect_z"] is None and MAGNITUDE_RULES["effect_z"]({"payload": morning.payload}) is None
     # Other effect rows (an observational estimate, a heat fit) are not experiences.
     assert S.experiment_result({**row, "details": {"estimator": "heat_per_watt"}}) is None
 

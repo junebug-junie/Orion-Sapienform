@@ -2,7 +2,8 @@
 
 Each tick, inside a candidate's local start window: rank the candidates by how unsure Orion is of the answer times how
 much GPU time the act uses, ask the body economy to fund the top one (a ``prediction.experiment`` bid), and start it
-only on ``funded``. A refusal ends the day; it is not asked again. No answer is asked again next tick.
+only on ``funded``. The market has no "refused": it defers (price or sated; this family names no lane, so never capacity). One
+deferral ends the day and is not asked again, which is stricter than ``bind_verdict``. No answer is asked again next tick.
 
 Limits: ``max_per_day`` experiment rows a local day (never over 2, Juniper 2026-12-22), one run a day per candidate, the
 heat guard, and only families in ``run_cap.SUBJECTS``. It reads sensors, stored results and the market, never Orion's

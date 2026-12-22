@@ -20,7 +20,7 @@ The causal geometry redesign (`docs/superpowers/specs/2026-11-11-causal-geometry
 
 ## What this changes
 
-- On a morning when the rules allow it, the prediction service pauses new world pulse reads for four random 40-minute blocks out of eight, from about 06:20 to 12:15 Denver time. It then compares GPU power on circe with reading on and reading held.
+- On a morning when the rules allow it, the prediction service pauses new world pulse reads for four random 40-minute blocks out of eight, starting between 06:15 and 06:55 Denver time and ending between 11:35 and 12:15. It then compares GPU power on circe with reading on and reading held.
 - Orion gets one experience per finished run, in plain words, with the result and whether the pause really worked.
 - `GET /experiments/queue` shows what would run next and why, or why nothing will.
 
@@ -32,7 +32,7 @@ Juniper approved this on 2026-12-22: at most two experiments a day in total, beh
 - It does not touch memory consolidation or Orion's games. Juniper kept both out.
 - It does not give an answer quickly. One answer within 20 W takes about 14 usable mornings (11 to 17).
 - It does not use the daily table of leads to choose, because no lead there starts at something Orion can switch. It does not upgrade rows in that table either.
-- It does not measure the full cost of reading. GPU power leaves out CPU, memory and fans. Held reads catch up in the next block, so the result overstates a normal day.
+- It does not measure the full cost of reading. GPU power leaves out CPU, memory and fans. Held reads may catch up later, and then the result overstates a normal day.
 - Nothing is deployed, and no part of this has run live.
 
 ## Summary
@@ -40,7 +40,7 @@ Juniper approved this on 2026-12-22: at most two experiments a day in total, beh
 - New experiment queue in orion-prediction (`app/experiment_queue.py`) with a reviewed list of what it may run (`config/prediction/experiment_queue.v1.yaml`). One entry today: world pulse reading.
 - The experiment runner learns a second kind of switch, `run_cap:<family>`. It holds the family's new starts during the OFF blocks.
 - World pulse reading obeys the hold at both places where it starts a read. A read already running finishes.
-- Each run needs one funded `prediction.experiment` bid. A refusal ends the day, also across a restart.
+- Each run needs one funded `prediction.experiment` bid. A deferral ends the day, also across a restart.
 - The result counts only if the act ledger shows fewer reads started in the held blocks.
 - A finished run becomes one `experiment_result` experience for Orion.
 
@@ -86,7 +86,7 @@ orion-prediction could run a camera-focus experiment or AI Town holds, both star
 - Removed keys: none
 - Renamed keys: none
 - `.env_example` updated: yes
-- local `.env` synced: both keys are in the live orion-prediction `.env`. `--check`: ok for this branch's 2 keys
+- local `.env` synced: both keys are in the live orion-prediction `.env` file. The running container does not have them until it is recreated. `--check`: ok for this branch's 2 keys
 - skipped keys requiring operator action: none
 
 ## Tests run
@@ -141,6 +141,27 @@ UNVERIFIED on the running services until deployed.
   - Fix: it now stops the runner.
   - Evidence: `test_a_cancel_during_the_wait_is_not_swallowed`
 
+From Orion's review of PR #5666:
+
+- Finding: a run whose hold was not shown to work had the same loudness as one that worked.
+  - Fix: its experience has no magnitude unless the check passed.
+  - Evidence: `test_experiment_result_is_one_run_with_its_effect_z_as_magnitude`
+- Finding: the summary said as a fact that held work catches up.
+  - Fix: it says "may", and each run stores its starts per block in order.
+  - Evidence: `test_the_result_is_stored_once_after_the_ledger_settles_and_carries_its_own_check`
+- Finding: the list of accepted experiment results was written twice.
+  - Fix: the durable-runs SQL is built from the shared list.
+  - Evidence: `test_the_chronicle_selects_experiment_results_by_the_shared_list`
+- Finding: the check that the hold worked would have thrown away about 35% of good mornings (65% of perfect holds passed). Found while answering question 1.
+  - Fix: a count test. A perfect hold passes 99% of replayed mornings, no hold passes 2%.
+  - Evidence: `test_the_hold_worked_when_so_few_held_starts_would_be_rare_by_chance`; the pass rates come from a scratch replay, not a committed eval
+- Finding: Orion's view cuts a summary at 200 characters, which cut off whether the hold worked. Found while answering question 7.
+  - Fix: the meaning comes first, and a run whose hold was not shown gives no watts.
+  - Evidence: `test_the_part_of_the_summary_orion_sees_first_carries_its_meaning`
+- Finding: no expected effect was stated.
+  - Fix: the spec now predicts +23 to +30 W, from a correlation. A true 23 W is told from zero in about 61% of finished series.
+  - Evidence: `evals/run_run_cap_expected_effect_replay.py`
+
 ## Restart required
 
 After the merge, each with Juniper's yes, from the primary checkout, in this order:
@@ -157,7 +178,7 @@ The queue may start its first experiment at the next 06:10 Denver after orion-pr
 
 - Severity: medium
   - Concern: world pulse reading is paused for up to four 40-minute blocks on experiment mornings.
-  - Mitigation: running reads finish, held ones catch up, the key expires within 90 s if the runner dies, and `POST /experiments/runner/abort` stops a run.
+  - Mitigation: running reads finish, held ones stay queued, the key expires within 90 s if the runner dies, and `POST /experiments/runner/abort` stops a run.
 - Severity: medium
   - Concern: all 81 past experiment bids were funded, so a refusal has never been seen live.
   - Mitigation: tests cover it; the first live refusal should be checked.

@@ -49,7 +49,12 @@ def subject_of(action: str) -> Subject | None:
 
 
 def start_check(store: Any, subject: Subject, blocks: Sequence[Mapping[str, Any]]) -> dict:
-    """Did the hold change anything? Acts started per block, ON minus OFF, with a Welch 95% interval.
+    """Did the hold change anything? Of all acts started in the run, are too few in the OFF blocks to be chance?
+
+    With no hold each start is as likely in one arm as in the other (both arms have the same number of blocks), so the
+    OFF count is binomial at one half; the hold worked when a count this low has a chance under 2.5%. Replayed on the
+    reads of 1 to 21 December mornings: a perfect hold passes 99% of mornings, no hold passes 2%. A Welch interval on
+    the four counts per arm, used first, passed a perfect hold only 65% of mornings.
 
     A start inside an OFF block is not proof of a broken hold: the ledger dates an act when its run began work, so
     one queued before the block can start in it. The count decides, not any single start."""
@@ -58,38 +63,36 @@ def start_check(store: Any, subject: Subject, blocks: Sequence[Mapping[str, Any]
     spans = [(pd.Timestamp(b["start"]).to_pydatetime(), pd.Timestamp(b["end"]).to_pydatetime(), b["arm"])
              for b in blocks]
     starts = store.act_starts(subject.actor, subject.verb, min(s for s, _, _ in spans), max(e for _, e, _ in spans))
-    counts: dict[str, list[int]] = {"on": [], "off": []}
-    for b0, b1, arm in spans:
-        counts[arm].append(sum(1 for t in starts if b0 <= t < b1))
-    out: dict[str, Any] = {"starts_on": counts["on"], "starts_off": counts["off"], "diff": None, "ci_lo": None,
-                           "ci_hi": None, "verdict": NOT_SHOWN}
-    on, off = np.asarray(counts["on"], float), np.asarray(counts["off"], float)
-    if len(on) < 2 or len(off) < 2:
-        return out
-    va, vb = on.var(ddof=1) / len(on), off.var(ddof=1) / len(off)
-    se, diff = math.sqrt(va + vb), float(on.mean() - off.mean())
-    dof = (va + vb) ** 2 / (va ** 2 / (len(on) - 1) + vb ** 2 / (len(off) - 1)) if se > 0 else 1.0
-    half = float(stats.t.ppf(0.975, dof)) * se
-    out.update(diff=diff, ci_lo=diff - half, ci_hi=diff + half, verdict=PASSED if diff - half > 0 else NOT_SHOWN)
-    return out
+    # In block order: whether held work catches up shows in the ON block right after an OFF one.
+    by_block = [[arm, sum(1 for t in starts if b0 <= t < b1)] for b0, b1, arm in sorted(spans)]
+    on, off = ([k for a, k in by_block if a == arm] for arm in ("on", "off"))
+    n = sum(on) + sum(off)
+    p = float(stats.binom.cdf(sum(off), n, len(off) / len(by_block))) if n and on and off else None
+    return {"starts_on": on, "starts_off": off, "starts_by_block": by_block, "p_chance": p,
+            "verdict": PASSED if p is not None and p < 0.025 else NOT_SHOWN}
 
 
 def result_details(exp: Mapping[str, Any], subject: Subject, unit: str, est: Any, check: Mapping[str, Any]) -> dict:
-    """What makes a stored estimate this experiment's one result (Orion's ``experiment_result`` experience)."""
+    """What makes a stored estimate this experiment's one result (Orion's ``experiment_result`` experience).
+
+    A reader may cut the summary at 200 characters, so what decides its meaning comes first. A run whose hold was not
+    shown to work measured nothing: its summary gives no number, and it has no ``effect_z`` (the experience's loudness)."""
     first = pd.Timestamp(exp["design"]["blocks"][0]["start"]).tz_convert(LOCAL)
-    se = est.details.get("se")
-    n_off = sum(1 for b in exp["design"]["blocks"] if b["arm"] == "off")
-    verdict = check["verdict"]
-    checked = ("the hold worked" if verdict == PASSED
-               else "the start counts do not show that the hold worked, so this says nothing about the cost")
-    summary = (f"Experiment on {first:%Y-%m-%d}: {subject.starts} were held in {n_off} of "
-               f"{exp['design']['n_blocks']} random {exp['design']['block_min']}-minute blocks. With {subject.normal}, "
-               f"{exp['series_id']} was {est.effect:+.1f} {unit} (95% {est.ci_lo:+.1f}..{est.ci_hi:+.1f}, "
-               f"p={est.p_value:.2f}). Held work catches up in the next block, so a normal day may differ less. "
-               f"Check: {checked}.")
-    d = exp["design"]
+    se, d = est.details.get("se"), exp["design"]
+    worked = check["verdict"] == PASSED
+    n_off = sum(1 for b in d["blocks"] if b["arm"] == "off")
+    counts = f"{sum(check['starts_on'])} started in the other blocks, {sum(check['starts_off'])} in the held ones"
+    how = f"held in {n_off} of {d['n_blocks']} random {d['block_min']}-minute blocks"
+    if worked:
+        summary = (f"Experiment on {first:%Y-%m-%d}: with {subject.normal}, {exp['series_id']} was {est.effect:+.1f} {unit} "
+                   f"(95% {est.ci_lo:+.1f}..{est.ci_hi:+.1f}, p={est.p_value:.2f}) against holding {subject.starts}. "
+                   f"They were {how}, and the hold worked: {counts}. Held ones may catch up later, so a "
+                   "normal day may differ less.")
+    else:
+        summary = (f"Experiment on {first:%Y-%m-%d} gave no result: the start counts do not show that {subject.starts} "
+                   f"were really held, so this says nothing about the cost. They were to be {how}: {counts}.")
     return {"estimator": ESTIMATOR, "shape": shape(d["block_min"], exp["burn_in_min"], d.get("max_off_run")),
-            "effect_z": est.effect / se if se else None, "manipulation": dict(check),
+            "effect_z": est.effect / se if se and worked else None, "manipulation": dict(check),
             "experiment_ids": [str(exp["experiment_id"])], "summary": summary}
 
 
@@ -104,7 +107,7 @@ def usable(row: Mapping[str, Any], now: datetime | None = None, max_age: timedel
 
 
 def shape(block_min: Any, burn_in_min: Any, max_off_run: Any) -> dict:
-    """What two runs must share to be pooled: held reads catch up differently in another block shape."""
+    """What two runs must share to be pooled: held work may catch up differently in another block shape."""
     return {"block_min": block_min, "burn_in_min": burn_in_min, "max_off_run": max_off_run}
 
 

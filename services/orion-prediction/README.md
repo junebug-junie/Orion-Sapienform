@@ -230,10 +230,10 @@ with and without closet heat (paired test), these slopes, and the daily residual
 
 **The experiment queue starts experiments by itself** (`app/experiment_queue.py`,
 `config/prediction/experiment_queue.v1.yaml`, 2026-12-22, issue #3291). Today it holds one thing: new world pulse
-reads, for four random 40-minute blocks out of eight, from about 06:20 Denver time, to measure what reading costs in
+reads, for four random 40-minute blocks out of eight, starting between 06:15 and 06:55 Denver time, to measure what reading costs in
 GPU watts on circe. Rules: at most two experiments a day in total, one a day per candidate, the cabinet heat guard, and
-a funded `prediction.experiment` bid. A refusal ends the day, also when only the want ledger has
-it. The queue stops once the pooled answer is within 20 W (about 14 usable mornings), and waits 7 days after 3 runs in a
+a funded `prediction.experiment` bid. A deferral by the body economy (price or sated) ends the
+day, also when only the want ledger has it. The queue stops once the pooled answer is within 20 W (about 14 usable mornings), and waits 7 days after 3 runs in a
 row with no usable result. Each result becomes one
 `experiment_result` experience for Orion. `GET /experiments/queue` shows what it would run next and why;
 `POST /experiments/runner/abort` stops a run (the queue does not start another that day);

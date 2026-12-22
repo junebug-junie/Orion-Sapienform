@@ -106,6 +106,8 @@ def test_the_result_is_stored_once_after_the_ledger_settles_and_carries_its_own_
     assert row["ci_lo"] <= 20.0 <= row["ci_hi"] and row["ci_lo"] > 0 and d["max_off_run"] == 2
     assert d["estimator"] == run_cap.ESTIMATOR and d["effect_z"] > 2 and d["experiment_ids"] == [eid]
     assert d["manipulation"]["verdict"] == "passed" and sum(d["manipulation"]["starts_off"]) == 1
+    assert [a for a, _ in d["manipulation"]["starts_by_block"]] == [b["arm"] for b in design["blocks"]]
+    assert "may catch up" in d["summary"]   # not measured, so not said as a fact
     assert "held in 4 of 8 random 40-minute blocks" in d["summary"] and "the hold worked" in d["summary"]
     assert "declares no" not in store.exps[eid]["guard"]["reason"]   # the guard series was read, not the outcome
     again = fx.analyze_experiment(eid)
@@ -119,8 +121,33 @@ def test_a_hold_nobody_obeyed_is_stored_but_is_no_answer():
     asyncio.run(_run(runner))
     (row,) = store.effect_rows
     assert row["details"]["manipulation"]["verdict"] == "not_shown" and not run_cap.usable(row)
-    assert "says nothing about the cost" in row["details"]["summary"]
+    summary = row["details"]["summary"]
+    assert "gave no result" in summary[:60] and "says nothing about the cost" in summary and " W" not in summary
+    assert row["details"]["effect_z"] is None and row["effect"] is not None   # stored, but never loud
     assert fx.best_effect(ACTION, "test.watts")["claim_kind"] == "none"
+
+
+@pytest.mark.parametrize("on, off, verdict", [
+    ([1, 7, 2, 6], [0, 0, 0, 0], "passed"),       # uneven mornings are normal: a Welch interval refused this one
+    ([4, 4, 4, 4], [1, 0, 1, 0], "passed"), ([4, 4, 4, 4], [3, 4, 5, 3], "not_shown"),
+    ([1, 1, 1, 1], [0, 0, 0, 1], "not_shown"), ([0, 0, 0, 0], [0, 0, 0, 0], "not_shown")])
+def test_the_hold_worked_when_so_few_held_starts_would_be_rare_by_chance(on, off, verdict):
+    blocks, starts, left = design_switchback(T0, 40, 8, 3, 2)["blocks"], [], {"on": list(on), "off": list(off)}
+    for b in blocks:
+        starts += [_ts(b["start"]) + timedelta(minutes=2 * i) for i in range(left[b["arm"]].pop(0))]
+    store = LedgerStore([])
+    store.starts = starts
+    check = run_cap.start_check(store, run_cap.SUBJECTS[FAMILY], blocks)
+    assert check["verdict"] == verdict and (check["starts_on"], check["starts_off"]) == (on, off)
+
+
+def test_the_part_of_the_summary_orion_sees_first_carries_its_meaning():
+    from orion.temporal_self.now import now_label
+
+    for obeyed, says in ((True, " W (95%"), (False, "gave no result")):
+        runner, _, store, *_ = _world(obeyed=obeyed)
+        asyncio.run(_run(runner))
+        assert says in now_label("experiment_result", store.effect_rows[0]["details"]["summary"], None, {})
 
 
 def test_analyzing_before_the_ledger_settles_is_refused():

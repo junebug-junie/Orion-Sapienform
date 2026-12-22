@@ -362,6 +362,15 @@ def test_the_file_cannot_widen_what_was_approved(change, why):
         _cfg(**change)
 
 
+def test_the_experiment_family_names_no_lane_so_a_full_lane_can_never_cost_a_morning():
+    """bind_verdict lets a capacity deferral go ahead; the queue ends the day on any deferral. That is only right
+    while the family has no lane to be full."""
+    import yaml
+
+    families = yaml.safe_load((ROOT / "config/physiology/families.yaml").read_text(encoding="utf-8"))["families"]
+    assert families["prediction.experiment"]["lanes"] == []
+
+
 def test_an_unknown_series_stops_the_queue_at_boot():
     with pytest.raises(CausalError):
         _queue(cfg=_cfg(cand={"series_id": "nope"}))

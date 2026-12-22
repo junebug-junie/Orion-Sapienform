@@ -203,7 +203,7 @@ total, behind the heat guard. Memory consolidation and Orion's games stay out.
    finishes, which is why the first 15 minutes of each 40-minute block are dropped. An operator's
    forced read goes through.
 6. The manipulation check counts reads started per arm in the act ledger, 15 minutes after the last
-   block (rows arrive up to 748 s late). ON minus OFF must be above 0 at 95%. One start inside an OFF
+   block (rows arrive up to 748 s late). The OFF blocks' share of all starts must be too low for chance (binomial, under 2.5%). One start inside an OFF
    block proves nothing: the ledger dates a read when its run began work, so one queued earlier can
    start there.
 7. A finished run is stored as `experimental_effect` and reaches Orion as an `experiment_result`
@@ -221,11 +221,18 @@ The first idea, 10 W on the chassis, would have taken more than 150 mornings. Th
 each run by its own precision. Review found that this trusts runs that look quiet by luck, so runs now count
 equally, with the wider of the within-run and between-run intervals. With the queue's own early stop, it takes
 about 14 mornings (11 to 17) and misses zero 2 to 3% of the time; the weighted version missed 6.5%
-(`evals/run_run_cap_precision_replay_eval.py`). On those mornings, one more active read went with
-about +20 W of GPU power (a correlation, not the experiment's answer).
+(`evals/run_run_cap_precision_replay_eval.py`).
 
-**Limits:** held reads catch up in the next ON block, so ON minus OFF overstates what reading costs on a
-normal day. GPU watts leave out CPU, memory and fans.
+**What we expect to find:** about +23 W if held reads are lost, about +30 W if they all start in the next ON block.
+On those mornings one more active read went with +22 W (95% 7 to 38, a correlation that already includes other work
+filling a freed seat), and a hold takes about 1.03 to 1.35 active reads out of the measured part of an OFF block
+(`evals/run_run_cap_expected_effect_replay.py`). At +-20 W, a true 23 W is told from zero in about 61% of finished
+series, 30 W in about 84%, 20 W in half. The queue stops on precision, so a smaller effect still ends in an answer: an
+upper limit on what reading costs, not a clear drop.
+
+**Limits:** held reads may catch up in a later ON block, and then ON minus OFF overstates what reading costs on a
+normal day. Each run stores its starts per block in order, so this can be checked. Some reads outlive the 15 dropped
+minutes (21% do), so about 0.1 active read stays in an OFF block and the answer reads a little low. GPU watts leave out CPU, memory and fans.
 
 **Not built, with the reason:** topic building (above); upgrading the matching Layer 1 row. No published row can match: circe's
 watts are not a Layer 1 channel, and no lead starts at a switch. It would be code that never runs.

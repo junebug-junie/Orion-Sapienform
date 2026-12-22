@@ -1397,7 +1397,7 @@ def replica_thought(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
 
 
 # One stored row = one finished run: a town-hold run's pooled nights, or one run-cap morning (orion-prediction
-# app/run_cap.py). services/orion-durable-runs/app/temporal_self_sources.py reads the same two.
+# app/run_cap.py). services/orion-durable-runs/app/temporal_self_sources.py builds its SQL from this tuple.
 EXPERIMENT_RESULT_ESTIMATORS = ("family_c_pooled_run", "run_cap_switchback")
 
 
@@ -1406,7 +1406,8 @@ def experiment_result(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV
     (``prediction_effect_estimate``, ``details.estimator`` in ``EXPERIMENT_RESULT_ESTIMATORS``). Time: created_at, when the run
     was analysed. Label: the run's own summary ("I held my AI Town sessions at random ... GPU3 +x W, tier-1 calls
     +y s slower"). ``effect_z``: |estimate| / SE of the primary outcome, the salience magnitude (a clear effect is
-    more notable than a null; z does not drift with age). related_refs: the run's night experiments."""
+    more notable than a null; z does not drift with age). None unless the manipulation check passed: a run whose hold was
+    not shown to work measured nothing, so it has no magnitude. related_refs: the run's night experiments."""
     details = row.get("details") or {}
     if isinstance(details, str):
         try:
@@ -1415,7 +1416,8 @@ def experiment_result(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV
             return None
     if details.get("estimator") not in EXPERIMENT_RESULT_ESTIMATORS:
         return None
-    z = _finite(details.get("effect_z"))
+    verdict = (details.get("manipulation") or {}).get("verdict")
+    z = _finite(details.get("effect_z")) if verdict == "passed" else None
     targets = details.get("targets") or {}
     lane = targets.get("lane.fast.tier1_hold_s") or {}
     return _event(
@@ -1423,7 +1425,7 @@ def experiment_result(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV
         at=row.get("created_at"), tz_name=tz_name, subject_ref=None,
         related_refs=[f"prediction_experiment:{e}" for e in (details.get("experiment_ids") or [])][:8],
         label=clip(details.get("summary") or f"{row.get('action')}: {row.get('series_id')} {row.get('effect')}"),
-        verdict=(details.get("manipulation") or {}).get("verdict"),
+        verdict=verdict,
         payload={"action": row.get("action"), "series_id": row.get("series_id"),
                  "effect": _finite(row.get("effect")), "ci_lo": _finite(row.get("ci_lo")),
                  "ci_hi": _finite(row.get("ci_hi")), "p_value": _finite(row.get("p_value")),

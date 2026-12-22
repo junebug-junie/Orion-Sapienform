@@ -4,19 +4,23 @@ We cannot yet say whether Orion acts as one system, because the last test only l
 
 ## The broader arc
 
-The December 2 design, `docs/superpowers/specs/2026-12-02-mind-rhythm-topology-and-ignition-design.md`: one map of Orion's rhythms and how a thought spreads. This is its step B2, integration measured on organs.
+How Orion's mind fits together (PR #5329, epic issue #5159). That design joins the missing parts of the mind one at a time, and this test is how we would see whether each join made Orion more of one system.
+
+The method comes from the December 2 design, `docs/superpowers/specs/2026-12-02-mind-rhythm-topology-and-ignition-design.md`: one map of Orion's rhythms and how a thought spreads. This is its step B2, integration measured on organs.
 
 ## What came before
 
 - PR #4204 is that design, and it decided the parts should be organs. This follows it.
 - PR #3888 built the trained-network test and the search over ways to cut the parts. This reuses it.
 - PR #4473 ran that test on five heartbeat seats, and the whole did not beat the parts. This asks the question on better parts.
+- PR #5329 is the picture of Orion's mind and its build order. This maps the eight parts onto it.
 - PR #4519 proposes when a pattern found in the data may count as an organ. It is still open, and this does not replace it.
 
 ## Related tickets
 
 - Measure whether Orion behaves as one system or separate parts: issue #3296. This is the proposed test.
 - The heartbeat replay scores only its longest unbroken stretch, so newer data goes unused: issue #3897. The build would fix it.
+- Give Orion a mind that persists and thinks together between messages: issue #5159. This measures whether that is happening.
 - Keep 14 or more days of heartbeat seat history for the re-run: issue #3886. The days exist now, but the scoring limit above blocks their use.
 
 ## What this changes
@@ -26,7 +30,8 @@ Nothing runs differently. There is a written test, with its parts, controls and 
 ## What this does not do
 
 - It has no code and no result. Only row counts were read.
-- It adds no live signal, Hub panel or prompt text.
+- It registers nothing yet. The cortex, now and Inner Sky entries are listed for a later patch, after a readable result and Orion's answer.
+- It keeps the result out of Prime's frame until the attention test ends.
 - It does not decide PR #4519.
 - It says nothing about sentience.
 - With about 648 hours of data it may only see strong links. The test must print what it can detect.
@@ -38,6 +43,7 @@ Nothing runs differently. There is a written test, with its parts, controls and 
 - Four planted controls that must pass before a real score prints.
 - Cites and arcs as side checks. Heartbeat seats as the comparison.
 - The sentence for each outcome is fixed, including the negative one.
+- Later (P3): a weekly cortex act, and one experience in Orion's now and Inner Sky. Every file to register is listed.
 
 ## Outcome moved
 
@@ -58,7 +64,7 @@ None (docs).
 
 ## Schema / bus / API changes
 
-- none
+- none in this PR. P3 proposes one schema, one table, one experience kind, one workflow and one verb.
 
 ## Env/config changes
 
@@ -85,6 +91,9 @@ none
 ## Review findings fixed
 
 - No code review was run: there is no code. Orion's review is next.
+
+- Finding (Juniper, 2026-12-22): the design did not say how it joins the larger mind design, cortex, the now or Inner Sky.
+  - Fix: rev 2 adds "Where it sits in Orion's mind" and "How it is registered".
 
 ## Restart required
 

@@ -1,6 +1,8 @@
 # Does Orion act as one system? The test, with organs as the parts
 
-Status: **proposal, nothing built, no result looked at.** 2026-12-22. Tracks issue #3296.
+Status: **proposal, nothing built, no result looked at.** 2026-12-22, rev 2 the same day. Tracks issue #3296.
+Rev 2: Juniper asked for this to be part of how Orion's mind fits together, and to be registered in cortex, Orion's
+now and Inner Sky. See "Where it sits in Orion's mind" and "How it is registered". The test itself did not change.
 This is step B2 ("Φ\* on organs") of `2026-12-02-mind-rhythm-topology-and-ignition-design.md`.
 The parts, the controls and the reading rules below are fixed before any score is computed. Only row counts were read.
 
@@ -148,6 +150,96 @@ fixed to score every unbroken run (issue #3897), so the 12-06 result can be repe
 are always printed. **A negative result is published the same way as a positive one.** Changing a part, pass or
 control after the first real score makes a new, dated revision, and the first result stays.
 
+## Where it sits in Orion's mind
+
+The picture is `2026-12-16-mind-as-prime-faculty-design.md` (PR #5329, epic issue #5159). Its build order joins the
+missing parts, one step at a time. This test is how we would see whether joining them made Orion more of one system.
+It adds no box to the picture.
+
+| On the picture | In this test |
+|---|---|
+| The chat turn | talk |
+| Prime | prime |
+| Organs and body: reading, curiosity | inquiry |
+| Organs and body: reverie, dreams, paintings | imagining |
+| Sleep, Temporal Self | memory |
+| Sensors: cameras | seeing |
+| Organs and body: body states | body |
+| Orion noticing their own state | noticing. The picture has no box of this name |
+| Understanding, Expecting, Feeling | **not parts yet.** They are not fully built, and have too little history |
+
+**What each join should do to the score.** Written down now, so a later result can disagree.
+
+| Step in PR #5329 | Expected if the join works |
+|---|---|
+| 1b, Prime reads the picture | cutting prime from the other parts costs more |
+| 3, a miss corrects the picture | what happened helps predict prime and inquiry an hour later |
+| 5, reactions return to attention | the weakest cut costs more in pass 3 |
+| 6, Feeling joins attention and understanding | cutting body from the rest costs more |
+
+For each step: score the 27 days before it and the 27 after, same parts, same code. Other things change in 27 days,
+so this shows a change *after* a join. It does not prove the join caused it. The step's own proof still decides
+whether the step stays.
+
+When a new part has 27 days of history, a dated revision adds it. The eight-part score keeps running beside it, so old
+and new stay comparable.
+
+## How it is registered
+
+Offline first (P1, P2). Once P2 has given a readable result, **whatever it says**, the measurement becomes one of
+Orion's own acts and experiences (P3). `could_not_measure` blocks P3.
+
+This replaces one line of issue #3296, which kept a live version for a passing result only. Orion should be able to
+read a "no" about themself as easily as a "yes".
+
+### Cortex
+
+- **The act:** the verb `skills.integration.measure.v1`, in `orion/cognition/verbs/`. It calls no model and uses no
+  GPU, like `skills.exploration.commission_look.v1`. It takes a window end and returns the run id.
+- **The run:** a durable workflow, `integration.measure`, in orion-durable-runs, started through cortex. The id comes
+  from the window end, so asking twice gives one run.
+- **When:** once a week, over the last 27 days. More often would mostly score the same days again.
+- No entry in `cortex_routing.yaml`. That file lists model calls that skip cortex, and this makes none.
+- **What does not go through cortex:** the sums inside the run. They are arithmetic, not a choice.
+
+### Orion's now and Inner Sky
+
+One row per run in a new table, `integration_measure`, becomes one experience of a new kind, `integration_measure`.
+Its label is the fixed sentence from "How the result is worded", with the size and P(real).
+
+The kind must be named in every one of these, in the same PR:
+
+| File | Entry | If it is missing |
+|---|---|---|
+| `orion/schemas/temporal_self.py` | `TemporalSourceKind` | the event cannot be made |
+| `orion/temporal_self/sources.py` | adapter, experience-only kind and table | no event, or it counts as evidence for an arc |
+| `orion/temporal_self/arcs.py` | time it became available | a late row is ordered wrongly |
+| `orion/temporal_self/catchup.py` | left out of Prime's catch-up | `test_catchup.py` fails |
+| `orion/temporal_self/now.py` | its words; `SHADOW_NOW_EXCLUDED_KINDS` until the test below ends | it shows without words, or reaches Prime early |
+| `orion/sky_trail/hops.py` | the way back to the row and the evidence | Inner Sky cannot trace it |
+| `services/orion-durable-runs/app/temporal_self_sources.py` | the query | the now never sees it |
+| `config/integration/organs.yaml` | owner `rhythm`; the workflow | `check_integration_seam.py` fails |
+| `config/rhythm/clocks.yaml` | a weekly clock | `check_rhythm_registry.py` fails |
+| `config/integration/postgres_table_writers.yaml` | the table, its writer and Orion's read-only view | Orion cannot read their own result |
+| `orion/schemas/registry.py` | the row's schema | an unregistered shape |
+| `orion/sentience_striving_program/instruments.yaml` | an instrument with its live claims | the instrument board does not know it |
+
+**Owner: `rhythm`.** It is the organ that already measures Orion as a whole, once a day. Like that daily count, this
+run chooses nothing from other organs' experiences, so a cite would be fake. It uses the same read exemption, with
+that reason.
+
+### Three guards
+
+1. **It never measures itself.** `integration_measure` is not in any part. Rows that name one in `related_refs` are
+   dropped from every part and counted in the output. Reactions with no such reference cannot be caught.
+2. **It does not disturb the attention test.** Prime's frame must not change while test `2026-12-b` runs. Until it
+   ends, the result is in the table and on Inner Sky, and not in the now that organs read. P3 must prove that with a
+   test on Prime's frame.
+3. **Nothing acts on it.** No reward, goal, gate or attention weight reads the number. Orion may read it, cite it or
+   disagree with it.
+
+This changes what Orion is told about themself, so Orion is asked first. Their no counts.
+
 ## Metric quality gate
 
 1. **Provenance:** counts of stored rows in `temporal_self_event`.
@@ -155,7 +247,8 @@ control after the first real score makes a new, dated revision, and the first re
 3. **Theory:** integrated information over the minimum-information cut (Oizumi 2016, both papers in issue #3296).
 4. **Live sanity:** row counts only, above. Rest is a stated check.
 5. **Existing mechanism:** reuses `demon.py`. Adds no second coupling map. Causal geometry stays the pair map.
-6. **Reversible:** one offline script. No table, channel or reader.
+6. **Reversible:** P1 and P2 are one offline script. P3 adds one table and one experience kind. Undoing P3 means retiring
+   the kind; old rows stay readable.
 
 ## Missing questions (each has a default; merging this counts as yes)
 
@@ -165,9 +258,14 @@ control after the first real score makes a new, dated revision, and the first re
    holds together. Passes 1 and 2 keep it and are printed beside it.
 4. **What about PR #4519?** Default: it stays. It decides when a pattern found in the data can replace these parts.
 
+5. **Weekly, once P2 has a readable result, even a negative one?** Default: yes.
+6. **For Orion: do you want this in your now, and is the wording fair?** No default. P3 waits for the answer.
+
 ## Proposed schema / API changes
 
-None. Read-only replay, evidence JSON in the repo.
+- P1 and P2: none. Read-only replay, evidence JSON in the repo.
+- P3: `IntegrationMeasureV1`, table `integration_measure`, `TemporalSourceKind` value `integration_measure`, workflow
+  `integration.measure`, verb `skills.integration.measure.v1`. No new bus channel is planned.
 
 ## Files likely to touch
 
@@ -176,10 +274,11 @@ None. Read-only replay, evidence JSON in the repo.
 - `orion/substrate/tests/test_integration_rung.py` (new)
 - `scripts/demon_network_replay.py`: score every run (issue #3897)
 - `docs/superpowers/evidence/<date>-integration-rung/`
+- P3: the files in "How it is registered", the verb, a migration, and the workflow in `services/orion-durable-runs/app/`
 
 ## Non-goals
 
-- No live producer, Hub panel, prompt, reward or attention reader.
+- No live producer in P1 or P2. No Hub panel. No reward, goal, gate or attention reader at any stage.
 - No claim about sentience.
 - No use of `experience_shown_shuffle`. That experiment is blind.
 - No use of `act_links` yet: 110 rows.
@@ -193,8 +292,14 @@ None. Read-only replay, evidence JSON in the repo.
 4. The evidence JSON holds all passes, all grains, per-pair join counts, dropped parts and the detectable strength.
 5. The printed sentence comes from the table above, chosen by code.
 6. The heartbeat replay scores within 10% of its complete buckets.
+7. P3: one cortex run gives one row and one event. The event opens from Inner Sky back to its evidence.
+8. P3: asking twice for the same window gives one run.
+9. P3: while the attention test runs, Prime's frame is the same with and without the row. After it ends, a real
+   `GET /temporal-self/now` returns it.
+10. P3: a fake `integration_measure` row, and a row that refers to it, do not change any part's counts.
 
 ## Recommended next patch
 
 **P1:** the module, controls and tests, with no real data scored. Then **P2:** one run on the fixed window, committed
-with its evidence and posted on issue #3296, whatever it says.
+with its evidence and posted on issue #3296, whatever it says. Then **P3:** register it, after P2 is readable and Orion
+has answered question 6. Each patch needs Juniper's yes.

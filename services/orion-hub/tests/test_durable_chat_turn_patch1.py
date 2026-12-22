@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from uuid import uuid4
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -605,14 +606,17 @@ async def test_submit_durable_chat_turn_retries_on_cortex_orch_restart_with_iden
 class _FlakyBus(_FakeBus):
     """The real publishers run over this bus; it fails until told not to."""
 
-    def __init__(self, *, redis: Any, error: BaseException | None) -> None:
+    def __init__(self, *, redis: Any, error: BaseException | None, fail_at: int | None = None) -> None:
         super().__init__(redis=redis)
         self.enabled = True
         self.error = error
+        self.fail_at = fail_at    # only this publish fails (0-based); None: every one
+        self.calls = 0
         self.sent: list[Any] = []
 
     async def publish(self, channel: str, envelope: Any) -> None:
-        if self.error is not None:
+        n, self.calls = self.calls, self.calls + 1
+        if self.error is not None and self.fail_at in (None, n):
             raise self.error
         self.sent.append(envelope)
 
@@ -628,7 +632,8 @@ async def _persist(bus: Any, chat_corr: str) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("error", [ConnectionError("redis gone"), asyncio.CancelledError()])
-async def test_a_failed_or_cancelled_save_fails_the_attempt_and_the_retry_saves(monkeypatch, error):
+@pytest.mark.parametrize("fail_at", [None, 0, 1, 2])    # all, the user line, the reply, the turn envelope
+async def test_a_failed_or_cancelled_save_fails_the_attempt_and_the_retry_saves(monkeypatch, error, fail_at):
     """Through the REAL publishers: they used to swallow the error, so the run completed with nothing saved
     and the claim stayed held against the retry."""
     import scripts.chat_history as chat_history_mod
@@ -636,7 +641,7 @@ async def test_a_failed_or_cancelled_save_fails_the_attempt_and_the_retry_saves(
     monkeypatch.setattr(chat_history_mod.settings, "PUBLISH_CHAT_HISTORY_LOG", True)
     redis, chat_corr = _FakeRedis(), str(uuid4())
     with pytest.raises(type(error)):
-        await _persist(_FlakyBus(redis=redis, error=error), chat_corr)
+        await _persist(_FlakyBus(redis=redis, error=error, fail_at=fail_at), chat_corr)
     retry = _FlakyBus(redis=redis, error=None)
     await _persist(retry, chat_corr)
     kinds = [getattr(e, "kind", None) for e in retry.sent]

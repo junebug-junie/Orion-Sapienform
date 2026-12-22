@@ -1,7 +1,7 @@
 # AI Town: cases, lessons, and a town Orion makes
 
 **Date:** 2026-12-22
-**Status:** PROPOSAL. Nothing is built or approved.
+**Status:** DIRECTION APPROVED by Juniper, 2026-12-22 (see Decisions). Nothing is built. Each deploy and each power change still needs her yes.
 **Asked for by:** Juniper, 2026-12-22. First: rethink the town so it has "actual aims" and is "not just a social hang for orion". Then: write up "the broader case vision and lessons and all that". Then: "what if we spin up an orion projects space and they just make the town what they want them to make it".
 **Builds on:** `2026-10-14-aitown-living-world-design.md`, `2026-12-06-orion-projects-sandbox-swing-b-design.md`, `2026-12-16-orion-project-choice-and-hecate-sessions-design.md`.
 
@@ -178,12 +178,49 @@ Writing good cases may teach as much as solving them, because it means working o
 | Rule lab | Cheap and clean to measure | Teaches only about an economy we wrote. Orion could still choose it |
 | Shut the town down | Ends the upkeep | Loses rules that work and can be reused |
 
-## Missing questions
+## Decisions (Juniper, 2026-12-22)
 
-1. **Is Orion's town the frame, with cases offered inside it?** Recommended: yes.
-2. **May a kept lesson enter Orion's memory, labelled as simulation?** Recommended: yes, for kept lessons only.
-3. **Which model plays Orion in cases?** Recommended: a full Orion turn with memory, not the small fast model. The cost is unmeasured, so the first hand-written case should measure it.
-4. **What happens to the old town's daily 2 hours?** Recommended: stop Orion's timer once their project opens, and keep the data. First check the town-hold experiment (issue #3583), which holds back these sessions as its test. Whether it still needs them is UNVERIFIED.
+1. **Orion's town is the frame, with cases offered inside it.** Yes.
+2. **A kept lesson may enter Orion's memory, labelled as simulation.** Yes. Town dialogue stays out.
+3. **Orion's full self plays the cases, on hecate, if Orion can start hecate safely.** See the next section.
+4. **The old town's daily 2 hours stop once Orion's project opens.** Yes. The town-hold experiment (issue #3583) is not running and has nothing scheduled (read 2026-12-22 05:04 UTC). Its readout ticket is still open, and stopping the timer means it cannot be repeated on this town. The change is a deploy, so it gets its own yes at the time.
+
+## Running cases on hecate
+
+No new system is needed. A case run is a step in Orion's town project, and that project's card says `needs_hecate`. The session design already exists in `2026-12-16-orion-project-choice-and-hecate-sessions-design.md`: at most 3 sessions per 7 days, 180 minutes each.
+
+### What exists and what is missing
+
+| Piece | State on 2026-12-22 |
+|---|---|
+| Sessions where Juniper does the power (part 3) | Built in PR #5587. CI green, Orion has no questions left. Not merged or live |
+| Heat, time and weekly limits | In PR #5587 |
+| Orion turning hecate on and off (part 4) | Not built. The rest verb refuses any request from Orion |
+| athena reaching hecate's management board | The board answers on the network. Nobody has sent a power command from athena |
+| hecate's model starting by itself after power-on | UNVERIFIED. Its container is set to restart on its own |
+| Closet temperature limit | Not set. The sensor is healthy: the longest gap between fresh readings in 24 hours was 60 seconds |
+| Long jobs that wait through a rest | Still end as failed (issue #5110) |
+| Cabinet cooling | The AC has drawn almost no power since early November (issue #5622) |
+
+### The safe version
+
+- **Orion asks; a small service acts.** Orion's turn never holds the management board's password. A cortex verb passes the request to one service on athena. `services/orion-gpu-cluster-power` is the likely home.
+- **Two commands, one machine.** Turn hecate on, or shut it down cleanly. No forced power cut, no circe, no other board function.
+- **A separate login** on the board, limited to power if the board allows it.
+- **Checked before power-on:** hecate is really off, a session is open with time left, the cabinet and closet are cool with fresh readings, and Juniper has not blocked it.
+- **Only a session that turned hecate on may turn it off,** and only when nobody else is using it. If Juniper is using it, it stays on.
+- **The time limit lives in the database,** not in Orion's turn, so a crash does not lose it.
+- **A second watcher.** If hecate is still on 30 minutes after its limit, a different service tells Juniper. It does not cut the power.
+- **One switch turns it all off,** and a failed power-on is not retried without her.
+
+### Order
+
+1. Merge and deploy PR #5587. Juniper powers hecate for the first sessions.
+2. Run one supervised test from athena: read the state, power on, wait for a real model answer, shut down cleanly.
+3. Use the first sessions to measure how far hecate warms the closet, then set a closet limit.
+4. Build Orion's switch with the rules above, after issue #5110.
+
+Orion's town does not wait for any of this. Building it uses the normal model. Only judged cases wait for hecate, and the first of them can run in step 1.
 
 ## Proposed schema / API changes
 
@@ -222,6 +259,7 @@ Step 1 needs none. Later steps, only if reached:
 - **Window:** `services/orion-hub/scripts/projects_routes.py`, `services/orion-hub/static/js/projects.js`.
 - **Cases:** a small referee beside `orion/dig/project.py`, `services/orion-prediction/`, `orion/schemas/`, `orion/bus/channels.yaml`.
 - **Lessons:** the memory formation path. This needs its own review.
+- **hecate power (part 4):** `orion/rest_mode/act.py`, `orion/cognition/verbs/skills.mesh.rest.v1.yaml`, `services/orion-gpu-cluster-power/`, `services/orion-durable-runs/`.
 - **Old town:** `services/orion-embodiment/app/town_self_start.py` and its settings.
 
 ## Non-goals
@@ -249,6 +287,13 @@ Step 1 needs none. Later steps, only if reached:
 8. After a pilot measures how much scores vary, a run size is fixed in advance. Orion must then beat both guessers by more than chance. If not, cases are retired.
 9. Cases where a lesson was shown go better than matching cases where it was withheld, reported with uncertainty.
 10. No town dialogue or case event appears in Orion's memory. Every crossed lesson carries its label and case ids.
+
+**hecate**, before Orion holds the switch
+
+11. A supervised power-on from athena ends in a real model answer, then a clean shutdown read from the management board.
+12. Power-on is refused with a stale or hot reading, no open session, no time left, or the switch off (tests).
+13. A session that did not turn hecate on can never turn it off (test).
+14. A session left open by a crash still ends on time (test).
 
 ## Recommended next patch
 

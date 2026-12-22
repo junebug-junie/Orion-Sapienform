@@ -272,6 +272,12 @@ class Settings(BaseSettings):
     # (app/act_links_sync.py, issue #5567). false: loop does not start; stored rows stay.
     act_links_sync_enabled: bool = Field(True, alias="ACT_LINKS_SYNC_ENABLED")
     act_links_retention_days: int = Field(90, ge=90, alias="ACT_LINKS_RETENTION_DAYS")
+    # Give back model calls that were reserved and never settled, and delete refusals older than 7 days, every 5
+    # minutes (app/call_budget_sweeper.py, issue #5619). false: a dead caller's calls use up the day for 24 hours.
+    call_budget_sweeper_enabled: bool = Field(True, alias="MODEL_CALL_SWEEPER_ENABLED")
+    # How many of the 600 daily model calls explorers and investigations may use, 0 to 120. Juniper raises it.
+    # orion/exploration/call_budget.py reads the same key from the environment; this field checks it at boot.
+    exploration_call_share: int = Field(0, ge=0, le=120, alias="MODEL_CALL_EXPLORATION_SHARE")
     # Prime's presence: store each change orion-mind saves in Redis, tell Prime when the chronicle stored a surprise, and store
     # how long each surprise waited (app/prime_presence.py, issue #5156). false: none of the three.
     prime_presence_enabled: bool = Field(True, alias="PRIME_PRESENCE_ENABLED")

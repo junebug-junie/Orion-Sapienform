@@ -1,7 +1,9 @@
 -- orion-durable-runs' login (orion_durable_runs) gets read/write access to the shared model-call
 -- budget counter tables (issue #5159 Step 7a, issue #5570 / issue #5571 Step 7b).
--- The same lines are in scripts/sql/2026-12-11_create_role_orion_durable_runs.sql, which also resets
--- the password; this file is the small incremental grant to apply to a role that already exists.
+-- scripts/sql/2026-12-11_create_role_orion_durable_runs.sql holds these lines too, and also resets the password;
+-- this file is the small incremental grant to apply to a role that already exists.
+-- UPDATE and DELETE on model_call_budget_refusal come later, from
+-- scripts/sql/2026-12-22_grant_model_call_budget_refusal_services.sql.
 -- Not a migration. Idempotent. WAITS FOR JUNIPER'S YES.
 -- Apply AFTER services/orion-sql-db/manual_migration_model_call_budget_v1.sql and
 -- services/orion-sql-db/manual_migration_model_call_budget_v2.sql, and BEFORE Step 7b callers in

@@ -1,4 +1,4 @@
--- ORION-MIGRATION-REQUIRED-BY: none Step 7a ships the shared model-call counter table and library; callers wire it in Step 7b (issue #5159)
+-- ORION-MIGRATION-REQUIRED-BY: orion-durable-runs
 -- Shared model-call budget counter for replicant, explorer, and investigation calls (issue #5159, Step 7a).
 -- Design: docs/superpowers/specs/2026-12-15-prime-presence-mesh-design.md, sections "Model calls" and "Missing questions".
 -- Code: orion/exploration/call_budget.py.

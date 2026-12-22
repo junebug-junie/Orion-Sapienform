@@ -67,6 +67,8 @@ experience_graph: Any = None  # app.experience_graph.ExperienceGraphLoop while t
 _experience_graph_task: asyncio.Task | None = None
 act_links_sync: Any = None    # app.act_links_sync.ActLinksSyncLoop while ACT_LINKS_SYNC_ENABLED (Layer A4)
 _act_links_sync_task: asyncio.Task | None = None
+call_budget_sweeper: Any = None  # app.call_budget_sweeper.CallBudgetSweeper while MODEL_CALL_SWEEPER_ENABLED
+_call_budget_sweeper_task: asyncio.Task | None = None
 presence_recorder: Any = None  # app.prime_presence.PresenceRecorder: stores each change of Prime's presence
 _presence_recorder_task: asyncio.Task | None = None
 agenda_recorder: Any = None  # app.prime_agenda.AgendaRecorder: copies each changed item of Prime's work agenda
@@ -847,6 +849,7 @@ async def lifespan(app: FastAPI):
     global project_sessions, _project_sessions_task
     global experience_graph, _experience_graph_task
     global act_links_sync, _act_links_sync_task
+    global call_budget_sweeper, _call_budget_sweeper_task
     global presence_recorder, _presence_recorder_task, surprise_nudge, agenda_recorder, _agenda_recorder_task
     from app.runner import DurableRunner
 
@@ -918,6 +921,14 @@ async def lifespan(app: FastAPI):
             _act_links_sync_task = asyncio.create_task(act_links_sync.run_forever(_stop), name="act-links-sync")
         else:
             logger.info("act_links_sync_not_started reason=ACT_LINKS_SYNC_ENABLED=false")
+        if _settings.call_budget_sweeper_enabled:
+            from app.call_budget_sweeper import CallBudgetSweeper
+
+            call_budget_sweeper = CallBudgetSweeper(_checkpoint_dsn())
+            _call_budget_sweeper_task = asyncio.create_task(
+                call_budget_sweeper.run_forever(_stop), name="call-budget-sweeper")
+        else:
+            logger.info("call_budget_sweeper_not_started reason=MODEL_CALL_SWEEPER_ENABLED=false")
         if _settings.prime_presence_enabled and _settings.orion_bus_enabled:
             from app.prime_presence import PresenceRecorder, SurpriseNudge
 
@@ -1225,6 +1236,8 @@ async def lifespan(app: FastAPI):
             _experience_graph_task.cancel()
         if _act_links_sync_task is not None:
             _act_links_sync_task.cancel()
+        if _call_budget_sweeper_task is not None:
+            _call_budget_sweeper_task.cancel()
         if _presence_recorder_task is not None:
             _presence_recorder_task.cancel()
         if _agenda_recorder_task is not None:
@@ -1318,6 +1331,10 @@ async def health() -> dict[str, Any]:
         # Layer A1: last daily clock measure (windows written, clocks skipped, agent-card load).
         "experience_graph": experience_graph.health() if experience_graph is not None else None,
         "act_links_sync": act_links_sync.health() if act_links_sync is not None else None,
+        # The shared model-call counter: slots given back, and the exploration share a caller here would use.
+        "call_budget_sweeper": (call_budget_sweeper.health() if call_budget_sweeper is not None
+                                else {"enabled": False}),
+        "model_call_exploration_share": _settings.exploration_call_share,
         "prime_presence": presence_recorder.health() if presence_recorder is not None else None,
         "prime_agenda": agenda_recorder.health() if agenda_recorder is not None else None,
         "surprise_nudge": ({"sent": surprise_nudge.sent, "last_error": surprise_nudge.last_error}

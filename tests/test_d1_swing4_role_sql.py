@@ -201,6 +201,13 @@ def test_dynamic_and_orm_tables_are_granted() -> None:
     assert "GRANT SELECT ON orion_scope.act_links TO orion_hub;" in hub_inc
     assert "GRANT SELECT ON orion_scope.model_call_budget_event TO orion_hub;" in hub_inc
     assert "GRANT SELECT ON orion_scope.model_call_budget_status TO orion_hub;" in hub_inc
+    refusal_inc = _code(
+        (REPO / "scripts/sql/2026-12-22_grant_model_call_budget_refusal_services.sql").read_text(encoding="utf-8")
+    )
+    assert "GRANT SELECT ON orion_scope.model_call_budget_refusal TO orion_hub;" in refusal_inc
+    durable_line = "GRANT SELECT, INSERT, UPDATE, DELETE ON public.model_call_budget_refusal TO orion_durable_runs;"
+    assert durable_line in refusal_inc
+    assert durable_line in _code(_sql_path("orion_durable_runs").read_text(encoding="utf-8"))
     # act_links moved to orion-durable-runs (PR #5583): sql-writer's live grant is revoked, not granted.
     assert not (REPO / "scripts/sql/2026-12-20_grant_orion_sql_writer_act_links.sql").exists()
     sw_rev = (REPO / "scripts/sql/2026-12-21_revoke_orion_sql_writer_act_links.sql").read_text(encoding="utf-8")

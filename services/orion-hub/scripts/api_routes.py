@@ -192,6 +192,7 @@ from .cabinet_cooling_routes import router as cabinet_cooling_router
 from .office_env_routes import router as office_env_router
 from .closet_env_routes import router as closet_env_router
 from .cabinet_climate_routes import router as cabinet_climate_router
+from .energy_bill_routes import router as energy_bill_router
 from .energy_routes import router as energy_router
 from .biometrics_preview_routes import router as biometrics_preview_router
 from .reverie_routes import router as reverie_router
@@ -219,6 +220,7 @@ router.include_router(office_env_router)
 router.include_router(closet_env_router)
 router.include_router(cabinet_climate_router)
 router.include_router(energy_router)
+router.include_router(energy_bill_router)
 router.include_router(biometrics_preview_router)
 router.include_router(reverie_router)
 router.include_router(dream_router)

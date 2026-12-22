@@ -1,6 +1,8 @@
 fastapi==0.111.0
 uvicorn==0.30.1
 python-multipart==0.0.9
+# Reads the text of an uploaded power bill (scripts/energy_bill_routes.py).
+pypdf==5.1.0
 faster-whisper==1.0.1
 requests==2.31.0
 numpy==1.26.4

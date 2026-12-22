@@ -3791,6 +3791,14 @@ Monday). Rules:
 - Cooling reads near zero in winter, when the cabinet AC is off; that is not a lost reading.
 - Not measured: the network switch, UPS losses. Per-node history starts 2026-09-22.
 
+**Power bills** (same tab, `static/js/orion-energy-bills.js`, `scripts/energy_bill_routes.py`). RMP's daily
+login brings usage only, so each bill is added here. A PDF fills in a form (`POST /api/energy/bills/read`,
+nothing saved, PDF not kept); Save (`POST /api/energy/bills`) drops one JSON file into orion-energy's bill inbox
+(`HUB_ENERGY_BILL_INBOX_HOST`, mounted at `HUB_ENERGY_BILL_INBOX_DIR`), and orion-energy publishes it within a
+minute. `GET /api/energy/bills` lists bills on file and the stretches with none. The reader
+(`orion/energy/bill_text.py`) leaves a value blank rather than guess, and gives the charge lines only when they
+add up to the total. UNVERIFIED: it has not read a real RMP PDF yet.
+
 API: `GET /api/energy/latest` (stakes, importer, reconcile, `stale`, `as_of`,
 `covered_through`), `GET /api/energy/usage/daily?days=1..90` (`scripts/energy_routes.py`,
 `/static/js/energy-strip.js`). Polls every 60s while `#cabinet` is visible. Needs

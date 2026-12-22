@@ -136,3 +136,51 @@ def test_time_frame_buttons_cost_chart_and_side_by_side_tooltips():
             page.screenshot(path=os.environ["ORION_ENERGY_SMOKE_SHOT"], full_page=True)
         assert errors == [], errors
         browser.close()
+
+
+def test_a_pdf_fills_the_form_and_save_puts_the_bill_on_file():
+    pytest.importorskip("playwright.sync_api")
+    from playwright.sync_api import sync_playwright
+
+    on_file: list[dict] = []
+    saved: list[dict] = []
+
+    def handle(route):
+        path, method = urlparse(route.request.url).path, route.request.method
+        if path == "/api/energy/bills" and method == "GET":
+            missing = [] if on_file else [{"start": "2026-10-19", "end": "2026-11-18", "bills": 1}]
+            return route.fulfill(json={"ok": True, "bills": on_file, "missing": missing})
+        if path == "/api/energy/bills/read":
+            return route.fulfill(json={"fields": {"billing_period_start": "2026-10-19", "billing_period_end": "2026-11-18",
+                                                  "current_charges": 360.0}, "missing": ["kwh_billed", "taxes"], "notes": []})
+        if path == "/api/energy/bills":
+            body = json.loads(route.request.post_data)
+            saved.append(body)
+            on_file.append({**body, "retrieved_at": "2026-12-22T10:00:40Z"})
+            return route.fulfill(json={"ok": True, "file": "x.json", "submitted_at": "2026-12-22T10:00:00Z"})
+        if path == "/api/energy/orion":
+            return route.fulfill(json={"ok": False})
+        source = HUB / path.lstrip("/")
+        if path.startswith("/static/") and source.is_file():
+            kind = "text/html" if path.endswith(".html") else "application/javascript"
+            return route.fulfill(body=source.read_text(encoding="utf-8"), content_type=kind)
+        return route.fulfill(status=404, body="")
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page()
+        page.route("http://hub.test/**", handle)
+        page.goto("http://hub.test/static/orion-energy.html?v=t")
+        page.wait_for_function("() => document.getElementById('oeBillMissing').textContent.includes('Nov 18, 2026')")
+        page.set_input_files("#oeBillPdf", {"name": "b.pdf", "mimeType": "application/pdf", "buffer": b"%PDF-1.4"})
+        page.wait_for_function("() => document.getElementById('oeBillMsg').textContent.includes('Not found: kWh billed, Taxes')")
+        assert saved == []
+        page.click("#oeBillSave")
+        assert "Still needed: kWh billed" in page.inner_text("#oeBillMsg") and saved == []
+        page.fill('[name="kwh_billed"]', "2800")
+        page.click("#oeBillSave")
+        page.wait_for_function("() => document.getElementById('oeBillMsg').textContent === 'Bill saved and on file.'")
+        assert saved == [{"replace": False, "billing_period_start": "2026-10-19", "billing_period_end": "2026-11-18",
+                          "current_charges": 360, "kwh_billed": 2800}]
+        assert "$360.00" in page.inner_text("#oeBillList") and page.inner_text("#oeBillMissing") == ""
+        browser.close()

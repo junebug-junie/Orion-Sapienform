@@ -1627,10 +1627,6 @@ async def websocket_endpoint(websocket: WebSocket):
                             trace_id,
                         )
 
-                if extract_unified_turn_final_text(orion_turn_frames):
-                    # The Stop came too late: the whole reply is on her page, so do not call it stopped.
-                    message.stopped = False
-
                 # Voice reply, orion lane. Confirmed live 2026-08-26 (real
                 # incident, corr=7dc1bab2-97a4-4390-89a2-cdd1fa4f0092): this
                 # lane's own `continue` above exits before EVER reaching the
@@ -1673,9 +1669,11 @@ async def websocket_endpoint(websocket: WebSocket):
                         lane=client_mode,
                     )
                     explore_talk.note_car_turn_dispatch(connection_id, _orion_will_tts, correlation_id=trace_id)
+                reply_text = extract_unified_turn_final_text(orion_turn_frames)
+                if reply_text:  # A Stop that came too late: the whole reply is on her page.
+                    message.stopped = False
                 # Orion's reply joins history (see append_live_assistant_reply).
-                append_live_assistant_reply(
-                    history, extract_unified_turn_final_text(orion_turn_frames), answering=her_item)
+                append_live_assistant_reply(history, reply_text, answering=her_item)
                 trim_history_window(history, turns)
                 continue
 

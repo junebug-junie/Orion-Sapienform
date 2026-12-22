@@ -197,4 +197,8 @@ ORION_DEPLOY_ASK="<services, what stops, how long>" scripts/rebuild_services_fro
   - Concern: PR #5657 also edits `services/orion-durable-runs/README.md`, so the second one to merge may need a small conflict fix.
   - Mitigation: merge main into the later branch.
 
+## PR link
+
+https://github.com/junebug-junie/Orion-Sapienform/pull/5667
+
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

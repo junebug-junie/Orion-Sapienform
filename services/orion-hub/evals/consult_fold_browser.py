@@ -88,27 +88,41 @@ def slow_picture_url() -> str:
     return f"http://127.0.0.1:{server.server_address[1]}/slow.png"
 
 
-# Reports every write to the chat thread's scroll, however it is spelled, that page code makes outside
-# chat-scroll.js, a fold's line (keepLineInView) and Reply (replyToOrionMessage). This check's own writes
-# have no page file on their stack.
+# Reports what page code does to the chat thread's scroll outside chat-scroll.js, a fold's line
+# (keepLineInView in consult.js) and Reply (replyToOrionMessage in app.js): a write to scrollTop however it
+# is spelled, the scroll methods, a focus() on a row without preventScroll, and a hash that names a row.
+# This check's own writes have no page file on their stack. Not seen: a scroll setter borrowed from another
+# frame's prototype.
 TRAP = """(() => {
   const thread = () => document.getElementById('conversation');
   function look() {
     const stack = new Error().stack.split('\\n');
     const from = stack.find(l => l.includes('hub.smoke'));
-    if (from && !/chat-scroll\\.js|keepLineInView|replyToOrionMessage/.test(from)) console.error('CHAT-JUMP ' + from.trim());
+    if (from && !/chat-scroll\\.js|\\bkeepLineInView\\b.*consult\\.js|\\breplyToOrionMessage\\b.*app\\.js/.test(from)) console.error('CHAT-JUMP ' + from.trim());
   }
   const top = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop');
   Object.defineProperty(Element.prototype, 'scrollTop', { ...top,
     set(v) { if (this === thread()) look(); top.set.call(this, v); } });
-  for (const name of ['scroll', 'scrollTo', 'scrollBy', 'scrollIntoView']) {
+  for (const name of ['scroll', 'scrollTo', 'scrollBy', 'scrollIntoView', 'scrollIntoViewIfNeeded']) {
     const real = Element.prototype[name];
+    if (!real) continue;   // Firefox has no scrollIntoViewIfNeeded
     Element.prototype[name] = function (...a) {
       const t = thread();
-      if (t && (name === 'scrollIntoView' ? t.contains(this) : this === t)) look();
+      if (t && (name.startsWith('scrollIntoView') ? t.contains(this) : this === t)) look();
       return real.apply(this, a);
     };
   }
+  const focus = HTMLElement.prototype.focus;
+  HTMLElement.prototype.focus = function (...a) {
+    const t = thread();
+    if (t && t !== this && t.contains(this) && !(a[0] && a[0].preventScroll)) look();
+    return focus.apply(this, a);
+  };
+  addEventListener('hashchange', () => {
+    const t = thread();
+    const row = location.hash.length > 1 && document.getElementById(decodeURIComponent(location.hash.slice(1)));
+    if (t && row && t.contains(row)) console.error('CHAT-JUMP a hash that names a chat row: ' + location.hash);
+  });
 })()"""
 
 
@@ -607,6 +621,21 @@ def run() -> int:
             check(kept == int(up) and left == 0,
                   f"a consult goes live behind another tab, {'scrolled up: its old summary goes at the next turn' if up else 'at the bottom: its old summary is gone on return'} ({kept}, then {left})")
 
+        # The thread is not on the page for two steps, then back for one. The card must count the one row it shows.
+        fresh()
+        page.evaluate("() => { const c = document.getElementById('conversation'); window.heldThread = [c, c.parentNode, c.nextSibling]; c.remove(); }")
+        for _ in range(2):
+            frame({"kind": "claude_step", "correlation_id": "gone", "step": step})
+        page.wait_for_timeout(200)
+        page.evaluate("() => { const [c, parent, next] = window.heldThread; parent.insertBefore(c, next); }")
+        frame({"kind": "claude_step", "correlation_id": "gone", "step": step})
+        page.wait_for_timeout(200)
+        rows = page.locator("#claude-live-gone .agent-live-trace__step")
+        head = page.locator("#claude-live-gone .agent-live-trace__heading").inner_text() if rows.count() else ""
+        first = rows.first.inner_text() if rows.count() else ""
+        check(rows.count() == 1 and head.lower().endswith("1 step") and first.startswith("#0 "),
+              f"two harness steps with no thread, then one with it: the card counts the row it shows ({rows.count()} row, {head!r}, {first[:12]!r})")
+
         # She opens a thread at the bottom and reads from its top. A late picture or a tab switch must not carry her to the end.
         for name in ("a late picture", "a message while another tab was open"):
             fresh()
@@ -756,6 +785,7 @@ def run() -> int:
 
         # Without chat-scroll.js her message to Orion never leaves the page. The page must say so, not just keep it in the box.
         page = browser.new_page(viewport={"width": 1440, "height": 1000})
+        trap(page)
         sent: list = []
         page.route_web_socket("**/ws", lambda ws: ws.on_message(lambda m: sent.append(str(m))))
         page.route("**/*", handle)

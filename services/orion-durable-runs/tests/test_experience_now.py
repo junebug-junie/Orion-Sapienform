@@ -287,15 +287,98 @@ def test_routes_refuse_unknown_organs_unknown_shown_rows_and_obey_the_flag(route
 
 def test_flag_ships_on_in_settings_env_example_and_compose():
     text = (SERVICE_ROOT / ".env_example").read_text()
+    compose = (SERVICE_ROOT / "docker-compose.yml").read_text()
     assert "TEMPORAL_SELF_NOW_ENABLED=true" in text
-    assert "TEMPORAL_SELF_NOW_ENABLED=${TEMPORAL_SELF_NOW_ENABLED:-true}" in (SERVICE_ROOT / "docker-compose.yml").read_text()
+    assert "TEMPORAL_SELF_NOW_ENABLED=${TEMPORAL_SELF_NOW_ENABLED:-true}" in compose
+    assert "TEMPORAL_SELF_NOW_MAX_ITEMS=24" in text
+    assert "TEMPORAL_SELF_NOW_MAX_ITEMS=${TEMPORAL_SELF_NOW_MAX_ITEMS:-24}" in compose
     from app.settings import Settings
+    from orion.schemas.temporal_self import NOW_MAX_ITEMS
 
     assert Settings.model_fields["temporal_self_now_enabled"].default is True
+    assert Settings.model_fields["temporal_self_now_max_items"].default == 24
+    assert NOW_MAX_ITEMS == 32
 
 
 def test_dockerfile_copies_the_organ_registry():
     assert "COPY config/integration/organs.yaml /app/config/integration/organs.yaml" in (SERVICE_ROOT / "Dockerfile").read_text()
+
+
+def test_now_route_enforces_temporal_self_now_max_items_cap(routes, monkeypatch):
+    """Review M2: GET /temporal-self/now honors TEMPORAL_SELF_NOW_MAX_ITEMS (24 during 2026-12-b,
+    up to NOW_MAX_ITEMS=32 when raised) and Prime's frame footer reports the actual effective cap."""
+    from datetime import datetime, timezone
+    import app.temporal_self_store as store_mod
+    from orion.integration.organs import load_organs
+    from orion.prime.state import PrimeStateV1
+    from orion.prime.thought import FrameInputs, build_frame
+    from orion.temporal_self.now import SHADOW_NOW_EXCLUDED_KINDS
+
+    main, client = routes
+    reg = load_organs()
+    non_prime_kinds = [
+        reg.kinds_of(o)[0]
+        for o in reg.organs
+        if o != "prime" and reg.kinds_of(o) and reg.kinds_of(o)[0] not in SHADOW_NOW_EXCLUDED_KINDS
+    ]
+    # Seed 2 items per non-prime organ (> 32 total candidates) within the live 1h window.
+    now = datetime.now(timezone.utc)
+    w = World(now)
+    db = MemDB(w)
+    ev_at = now - timedelta(minutes=10)
+    for kind in non_prime_kinds:
+        for idx in range(2):
+            eid = f"{kind}:cap-{idx}"
+            db.meta[eid] = {
+                "event_id": eid, "source_kind": kind, "occurred_at": ev_at, "ingested_at": ev_at,
+                "label": eid, "verdict": None, "payload": "{}", "related_refs": [],
+                "salience": None, "surprise_nats": None, "correlation_id": None,
+                "subject_ref": None, "source_ref": f"cap-{idx}",
+            }
+    monkeypatch.setattr(store_mod, "ExperienceStore", lambda _pool: db)
+    since = (now - timedelta(hours=1)).isoformat()
+
+    # Default TEMPORAL_SELF_NOW_MAX_ITEMS=24 -> returns 24 items, dropped_by_total_cap > 0.
+    monkeypatch.setattr(main._settings, "temporal_self_now_max_items", 24)
+    body_24 = client.get("/temporal-self/now", params={"organ": "prime", "since": since}).json()
+    assert len(body_24["items"]) == 24
+    assert body_24["dropped_by_total_cap"] > 0
+
+    # Prime frame footer truthfully reports "24 in all" (not "32 in all") while capped at 24.
+    frame = build_frame(PrimeStateV1(), FrameInputs(now=now, orion_now=body_24))
+    assert "at most 2 per organ, 24 in all)" in frame
+    assert "32 in all" not in frame
+
+    # Orion R1 Q1: organ-cap-only drops keep exact pre-PR wording ("at most 2 per organ, 24 in all)")
+    # so Prime's live frame wording stays unchanged during attention winner test 2026-12-b.
+    organ_only = {**body_24, "items": body_24["items"][:5], "dropped_by_organ_cap": 3, "dropped_by_total_cap": 0}
+    frame_organ = build_frame(PrimeStateV1(), FrameInputs(now=now, orion_now=organ_only))
+    assert "(3 more were recorded and not shown: at most 2 per organ, 24 in all)" in frame_organ
+
+    # Orion R1 Q2: if fewer than 24 lines remain while total-cap drops fire, never print a fake cap like "23 in all".
+    short_total = {**body_24, "items": body_24["items"][:23], "dropped_by_organ_cap": 0, "dropped_by_total_cap": 4}
+    frame_short = build_frame(PrimeStateV1(), FrameInputs(now=now, orion_now=short_total))
+    assert "(4 more were recorded and not shown: at most 2 per organ, 24 in all)" in frame_short
+    assert "23 in all" not in frame_short
+
+    # Raised TEMPORAL_SELF_NOW_MAX_ITEMS=32 -> returns 32 items and Prime reports "32 in all".
+    monkeypatch.setattr(main._settings, "temporal_self_now_max_items", 32)
+    body_32 = client.get("/temporal-self/now", params={"organ": "prime", "since": since}).json()
+    assert len(body_32["items"]) == 32
+    assert body_32["dropped_by_total_cap"] > 0
+    frame_32 = build_frame(PrimeStateV1(), FrameInputs(now=now, orion_now=body_32))
+    assert "at most 2 per organ, 32 in all)" in frame_32
+    assert body_24["max_items"] == 24 and body_32["max_items"] == 32
+
+    # Orion R3 Q1: after the flip, an organ-cap-only drop (the common Prime case) says 32, not 24.
+    organ_only_32 = {**body_32, "items": body_32["items"][:16], "dropped_by_organ_cap": 5, "dropped_by_total_cap": 0}
+    frame_organ_32 = build_frame(PrimeStateV1(), FrameInputs(now=now, orion_now=organ_only_32))
+    assert "(5 more were recorded and not shown: at most 2 per organ, 32 in all)" in frame_organ_32
+    # A server built before max_items (no field) served 24.
+    legacy = {k: v for k, v in organ_only.items() if k != "max_items"}
+    assert "(3 more were recorded and not shown: at most 2 per organ, 24 in all)" in build_frame(
+        PrimeStateV1(), FrameInputs(now=now, orion_now=legacy))
+
 
 
 def test_cite_cap_is_per_shown_row_across_calls(routes, monkeypatch):

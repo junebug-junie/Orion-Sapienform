@@ -7,7 +7,7 @@ Spec: docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md, 
   in the 30 days before it that were strictly smaller, by the kind's declared magnitude
   (``MAGNITUDE_RULES``; the rule itself is ``orion.physiology.event_wants.source_salience``). Under 20
   past events, or a kind with no magnitude: salience is None, never 0. Use never feeds salience.
-* ``build_now`` picks at most NOW_MAX_ITEMS items (24: a seat for every organ, #4752), at most 2 per organ, never the reader's own organ. Fair ranking (#3783):
+* ``build_now`` picks at most ``max_items`` items (default NOW_DEFAULT_MAX_ITEMS, the served cap, 24; never past NOW_MAX_ITEMS, 32 since #5637, so every organ can keep a seat even with 3 pins) and records the cap it used in ``max_items``, at most 2 per organ, never the reader's own organ. Fair ranking (#3783):
   every organ gets a seat before any gets a second; inside an organ every kind's best row comes before any kind's
   second; then salience (an unscored row stands at 0.5, its expected place in its own history, never 0), fewer rows
   of the kind in the window, newest. Rows about what the reader holds (``held`` refs, exact id match) come first.
@@ -40,6 +40,7 @@ from orion.schemas.temporal_self import (
     NOW_LABEL_MAX,
     NOW_MAX_CITES,
     NOW_MAX_HELD_REFS,
+    NOW_DEFAULT_MAX_ITEMS,
     NOW_MAX_ITEMS,
     NOW_MAX_PER_ORGAN,
     NOW_RELATED_REFS_CAP,
@@ -696,7 +697,7 @@ def build_now(
     shown_id: str,
     registry: OrganRegistry,
     reader_run_ref: Optional[str] = None,
-    max_items: int = NOW_MAX_ITEMS,
+    max_items: int = NOW_DEFAULT_MAX_ITEMS,
     max_per_organ: int = NOW_MAX_PER_ORGAN,
     candidates_total: Optional[int] = None,
     pinned: Sequence[Mapping[str, Any]] = (),
@@ -723,6 +724,7 @@ def build_now(
     if reader_organ not in registry.organs:
         raise ValueError(f"unknown organ {reader_organ!r}; registered: {', '.join(registry.organs)}")
     max_items = max(0, min(int(max_items), NOW_MAX_ITEMS))
+    served_cap = max_items
     max_per_organ = max(1, int(max_per_organ))
     lookup = held_lookup(held, arc_subjects)
     unregistered = sorted({str(c["source_kind"]) for c in candidates if c["source_kind"] not in registry.organ_of})
@@ -773,7 +775,7 @@ def build_now(
     return TemporalNowV1(
         shown_id=shown_id, reader_organ=reader_organ, reader_run_ref=reader_run_ref, since=since, as_of=as_of,
         items=items, candidates=total, dropped_by_organ_cap=dropped_organ, dropped_by_total_cap=dropped_total,
-        unregistered_kinds=unregistered,
+        unregistered_kinds=unregistered, max_items=served_cap or None,
     )
 
 

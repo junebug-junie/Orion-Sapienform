@@ -1723,7 +1723,7 @@ from orion.temporal_self.now import SHADOW_NOW_EXCLUDED_KINDS
 async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Optional[str] = None,
                             include: Optional[str] = None,
                             held: Annotated[Optional[list[str]], Query()] = None):
-    """Orion's now for one reading organ: at most NOW_MAX_ITEMS (24) experiences of OTHER organs recorded since ``since``
+    """Orion's now for one reading organ: at most min(TEMPORAL_SELF_NOW_MAX_ITEMS, NOW_MAX_ITEMS) experiences of OTHER organs recorded since ``since``
     (default: the organ's cursor, the cut-off of its last CLOSED read, else 24 h), at most 2 per organ, every organ a seat before any gets a
     second (orion.temporal_self.now.build_now). Every call stores one ``experience_shown`` row; its ``shown_id`` is
     what cites are checked against, and closing it (``POST /temporal-self/now/use``, zero or more cites) is what
@@ -1736,7 +1736,7 @@ async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Op
     from uuid import uuid4
 
     from orion.integration.organs import load_organs
-    from orion.schemas.temporal_self import NOW_MAX_PER_ORGAN
+    from orion.schemas.temporal_self import NOW_MAX_ITEMS, NOW_MAX_PER_ORGAN
     from orion.temporal_self.now import NO_CHOICE_ORGANS, build_now
 
     store = _now_store()
@@ -1787,7 +1787,9 @@ async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Op
     shuffled = draws and random.random() < share
     placed: dict[str, list[str]] = {}
     now = build_now(rows, organ, since=lo, as_of=as_of, shown_id=uuid4().hex, registry=registry,
-                    reader_run_ref=(run_ref or None) and run_ref[:300], candidates_total=total, pinned=pinned,
+                    reader_run_ref=(run_ref or None) and run_ref[:300],
+                    max_items=min(_settings.temporal_self_now_max_items, NOW_MAX_ITEMS),
+                    candidates_total=total, pinned=pinned,
                     held=held_refs, arc_subjects=arc_subjects, shuffle=random.shuffle if shuffled else None,
                     placed=placed)
     # Every read is stored. It moves the organ's cursor only once the reader closes it (POST /now/use), and an

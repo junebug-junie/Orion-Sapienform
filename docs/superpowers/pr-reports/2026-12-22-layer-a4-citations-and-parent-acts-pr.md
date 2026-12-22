@@ -69,6 +69,8 @@ orion-durable-runs (store, link writer, run acts), orion-hub (curiosity, reading
 - `services/orion-thought/app/`: the painting's act
 - `services/orion-sql-db/manual_migration_experience_use_citing_act_v1.sql`: the column
 - `scripts/service_rebuild_paths.yaml`: the deploy order, held by the rebuild script
+- `scripts/rebuild_services_from_git_diff.sh`, `scripts/rebuild_affected_services.py`: a retried service keeps its place in that order
+- `.agents/wiki/deployments.md`: what to do when a failed service holds others back
 
 ## Schema / bus / API changes
 
@@ -89,7 +91,7 @@ None. No new grant: the existing grants are on whole tables, so they cover the n
 orion-durable-runs, 12 touched or related files, on a throwaway Postgres 16: 171 passed
 orion-thought, 2 painting files: 85 passed
 orion-hub, 4 touched files: 85 passed
-rebuild planner and rebuild script, 3 files: 205 passed
+rebuild planner and rebuild script, 3 files: 207 passed
 Before the review fixes: orion-durable-runs full 1527 passed, 284 skipped (no test database)
                          orion-hub curiosity/reading/game selection 1674 passed, 98 skipped
                          shared schemas, grammar, curiosity, readings, temporal_self 1470 passed, 1 failed (issue #5687, on main)
@@ -110,6 +112,9 @@ Images not built. Gates passed: migration required-by, table writers, integratio
 - Finding: deploying Hub or orion-thought before orion-durable-runs would overwrite `citing_ref` for good, with no error.
   - Fix: the rebuild script now holds the order, and it is written beside the schema field.
   - Evidence: `test_cite_writers_start_after_durable_runs_and_orch`; `orion/schemas/temporal_self.py`, `ExperienceCitesV1`.
+- Finding (from checking Orion's round 2 question): a service that failed in the last run was added to the end of the next plan, after the start order was set. If orion-durable-runs failed and the next pull changed only Hub, Hub would start first.
+  - Fix: the rebuild script puts the plan in order again after it adds the retried services, and starts nothing if it cannot.
+  - Evidence: `test_a_retried_predecessor_still_starts_first_and_still_holds_its_dependent` fails on the old script.
 - Finding: without the migration, the error named two other files.
   - Fix: the 503 text names the new file too.
   - Evidence: `services/orion-durable-runs/app/main.py`, `_now_read`.
@@ -141,7 +146,7 @@ If step 3 went first, citations would lose their run's ref for good, and a curio
 
 - Severity: medium
 - Concern: the deploy order above.
-- Mitigation: the post-pull rebuild holds it, with a test. A hand deploy of Hub or orion-thought alone, or a rollback of orion-durable-runs alone, is not covered. This also means that a failed orion-durable-runs or orion-cortex-orch now holds Hub back in every later rebuild, not only this one.
+- Mitigation: the post-pull rebuild holds it, with a test. A hand deploy of Hub or orion-thought alone, or a rollback of orion-durable-runs alone, is not covered. It also has a cost: while orion-durable-runs fails to deploy, a rebuild keeps orion-hub, orion-thought and orion-mind on their old containers. A failed orion-cortex-orch does the same to orion-hub and orion-mind. Only the first deploy needs this, so issue #5714 removes it afterwards. The way out until then is in `.agents/wiki/deployments.md`.
 
 - Severity: low
 - Concern: one wired link will rarely appear. A curiosity run has asked for a reading 3 times ever, last on 2026-11-21. Issue #5590 asks for a live row from each kind within 7 days, and this one will probably miss that.
@@ -149,7 +154,7 @@ If step 3 went first, citations would lose their run's ref for good, and a curio
 
 - Severity: low
 - Concern: one reading leading to another will add about 40 `caused_candidate` rows a day (1,158 in the last 30 days), far more than every other kind.
-- The count: `SELECT count(*) FROM world_pulse_read_seed WHERE created_at > now() - interval '30 days' AND request_json->>'parent_request_id' IS NOT NULL`. Orion's login cannot read that table. After the deploy the same links can be counted in `orion_scope.act_links`, which it can read.
+- The count: `SELECT count(*) FROM world_pulse_read_seed WHERE created_at > now() - interval '30 days' AND request_json->>'parent_request_id' IS NOT NULL`. Orion's login cannot read that table. After the deploy the same links can be counted in `orion_scope.act_links`, which they can read.
 - Mitigation: the proposed reader skips them. `caused_candidate` also covers an unknown organ. All 73 of today's have a known organ. Group by the two actors to tell them apart:
 
 ```sql

@@ -1350,3 +1350,8 @@ def test_cite_writers_start_after_durable_runs_and_orch() -> None:
                         ("orion-cortex-orch", "orion-hub")):
         assert planned.index(first) < planned.index(then), (first, then)
         assert mod.blocked_by_predecessor(then, [first], order) == f"start_before predecessor {first} failed"
+
+
+def test_start_order_prints_the_real_mapping_order(capsys) -> None:
+    assert _module().main(["--start-order", "orion-hub", "orion-thought", "orion-durable-runs"]) == 0
+    assert capsys.readouterr().out.split() == ["orion-durable-runs", "orion-hub", "orion-thought"]

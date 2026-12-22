@@ -79,6 +79,8 @@ on:
       - "orion/working_context/**"   # links and the working context (issue #5155)
       - "orion/schemas/working_context.py"
       - "orion/refs.py"
+      - "orion/exploration/call_budget.py"   # the model-call sweeper (tests/test_call_budget_sweeper.py, issue #5619)
+      - "services/orion-sql-db/manual_migration_model_call_budget_v*.sql"
       - "services/orion-sql-db/manual_migration_experience_graph_v1.sql"
       - "scripts/sql/2026-12-15_grant_orion_readonly_rhythm.sql"   # applied for real in test_experience_graph_postgres.py
       - "scripts/replay_working_context.py"
@@ -292,6 +294,8 @@ on:
       - "orion/working_context/**"   # links and the working context (issue #5155)
       - "orion/schemas/working_context.py"
       - "orion/refs.py"
+      - "orion/exploration/call_budget.py"   # the model-call sweeper (tests/test_call_budget_sweeper.py, issue #5619)
+      - "services/orion-sql-db/manual_migration_model_call_budget_v*.sql"
       - "services/orion-sql-db/manual_migration_experience_graph_v1.sql"
       - "scripts/sql/2026-12-15_grant_orion_readonly_rhythm.sql"   # applied for real in test_experience_graph_postgres.py
       - "scripts/replay_working_context.py"

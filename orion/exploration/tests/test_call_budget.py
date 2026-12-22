@@ -1492,10 +1492,16 @@ def test_real_postgres_v1_v2_views_and_call_budget_lifecycle_if_throwaway_db_con
     v2_sql = (REPO / "services/orion-sql-db/manual_migration_model_call_budget_v2.sql").read_text(encoding="utf-8")
     v3_sql = (REPO / "services/orion-sql-db/manual_migration_model_call_budget_v3.sql").read_text(encoding="utf-8")
     ro_sql = (REPO / "scripts/sql/2026-12-20_grant_orion_readonly_model_call_budget.sql").read_text(encoding="utf-8")
+    ro_sql += (REPO / "scripts/sql/2026-12-22_grant_orion_readonly_model_call_budget_refusal.sql").read_text(
+        encoding="utf-8"
+    )
+    svc_sql = (REPO / "scripts/sql/2026-12-22_grant_model_call_budget_refusal_services.sql").read_text(encoding="utf-8")
 
     with psycopg.connect(uri, autocommit=True) as conn:
         try:
-            conn.execute("DO $$ BEGIN CREATE ROLE orion_readonly; EXCEPTION WHEN duplicate_object THEN NULL; END $$")
+            for role in ("orion_readonly", "orion_durable_runs", "orion_hub"):
+                conn.execute(f"DO $$ BEGIN CREATE ROLE {role}; EXCEPTION WHEN duplicate_object THEN NULL; END $$")
+            conn.execute("DROP VIEW IF EXISTS orion_scope.model_call_budget_refusal")
             conn.execute("DROP VIEW IF EXISTS orion_scope.model_call_budget_status")
             conn.execute("DROP VIEW IF EXISTS orion_scope.model_call_budget_event")
             conn.execute("DROP TABLE IF EXISTS public.model_call_budget_refusal CASCADE")
@@ -1508,7 +1514,7 @@ def test_real_postgres_v1_v2_views_and_call_budget_lifecycle_if_throwaway_db_con
                 for stmt in _stmts(v2_sql) + _stmts(v3_sql):
                     conn.execute(stmt)
             for _ in range(2):
-                for stmt in _stmts(ro_sql):
+                for stmt in _stmts(ro_sql) + _stmts(svc_sql):
                     conn.execute(stmt)
 
             # Empty view read as orion_readonly: 1 row, effective share/spread NULL, refused_24h = 0.
@@ -1644,6 +1650,33 @@ def test_real_postgres_v1_v2_views_and_call_budget_lifecycle_if_throwaway_db_con
                 "SELECT sum(attempts), max(last_refused_at) FROM public.model_call_budget_refusal WHERE work_key = 'pg-retry'"
             ).fetchone()
             assert kept == (20, now)
+            # Orion reads which work was refused, without the table. A row from before v3 has no work_key.
+            conn.execute(
+                "INSERT INTO public.model_call_budget_refusal "
+                "(refusal_id, refused_at, op, requested_count, reason, exploration_share_at_refusal) "
+                "VALUES ('pre-v3', %s, 'reserve_call', 1, %s, 0)",
+                (now, REASON_EXPLORATION_SHARE_ZERO),
+            )
+            with conn.transaction():
+                conn.execute("SET LOCAL ROLE orion_readonly")
+                assert conn.execute(
+                    "SELECT caller_ref, reason, sum(attempts), max(last_refused_at) "
+                    "FROM orion_scope.model_call_budget_refusal WHERE work_key = 'pg-retry' GROUP BY 1, 2"
+                ).fetchall() == [("pg-retry", REASON_EXPLORATION_SHARE_ZERO, 20, now)]
+                assert conn.execute(
+                    "SELECT work_key, last_refused_at, attempts FROM orion_scope.model_call_budget_refusal "
+                    "WHERE refusal_id = 'pre-v3'"
+                ).fetchone() == ("pre-v3", now, 1)
+            # The two service logins hold exactly what the sweeper, the upsert and Hub's read need.
+            held = conn.execute(
+                "SELECT has_table_privilege('orion_durable_runs', 'public.model_call_budget_refusal', p), "
+                "has_table_privilege('orion_hub', 'public.model_call_budget_refusal', p) "
+                "FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE']) p"
+            ).fetchall()
+            assert held == [(True, False)] * 4
+            assert conn.execute(
+                "SELECT has_table_privilege('orion_hub', 'orion_scope.model_call_budget_refusal', 'SELECT')"
+            ).fetchone() == (True,)
             for reason in sorted(REFUSAL_REASONS):
                 store._record_refusal_in_tx(utc_now=now, op="claim_hourly_slot", reason=reason)
             with pytest.raises(psycopg.errors.CheckViolation):
@@ -1655,6 +1688,7 @@ def test_real_postgres_v1_v2_views_and_call_budget_lifecycle_if_throwaway_db_con
             assert conn.execute("SELECT count(*) FROM public.model_call_budget_refusal").fetchone() == (1,)
             assert store.snapshot(now + timedelta(days=8)).exploration_share_effective == stamp
         finally:
+            conn.execute("DROP VIEW IF EXISTS orion_scope.model_call_budget_refusal")
             conn.execute("DROP VIEW IF EXISTS orion_scope.model_call_budget_status")
             conn.execute("DROP VIEW IF EXISTS orion_scope.model_call_budget_event")
             conn.execute("DROP TABLE IF EXISTS public.model_call_budget_refusal CASCADE")

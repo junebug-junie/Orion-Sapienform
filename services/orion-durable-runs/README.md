@@ -2331,6 +2331,23 @@ When the claim pool is full, a claim waits `DURABLE_RUNS_CLAIM_LOCK_WAIT_SEC` (d
 
 A `PoolTimeout` inside a step is parked and replayed (`pool_wait:N/M` in `last_error`, case `pool_timeout` on `run.listener_wait`), but only in a workflow that declares its step duplicate-safe (`in_flight_resends`, today `reading.turn` and `session_roundup`), under that same cap. Other workflows spend an attempt as before.
 
+## Model-call sweeper (issue #5619)
+
+`app/call_budget_sweeper.py`, `MODEL_CALL_SWEEPER_ENABLED` (ships `true`). The shared model-call counter (`orion/exploration/call_budget.py`) holds a slot from the moment a call is reserved. If the caller dies, nobody settles the call and the slot stays used for the day. At boot and every 5 minutes this service gives such slots back (`refunded`, reason `orphaned`), then deletes refusals older than 7 days.
+
+| Reserved call | Given back |
+|---|---|
+| its hour is claimed | 31 minutes after the claim |
+| planned by a run that is over | at the next pass |
+| planned by a run that is still going | not by the sweeper |
+| planned by an id `durable_admission_runs` does not hold | 4 hours after it was reserved |
+
+So a caller passes its durable run id as `plan_batch_id`. No caller reserves calls yet, so a pass finds nothing to do.
+
+`/health` `call_budget_sweeper` shows the last pass and the last error. A failed delete shows there too, and does not undo the slots given back. `MODEL_CALL_EXPLORATION_SHARE` (ships `0`, at most `120`) is how many of the 600 daily calls explorers and investigations may use; `/health` shows it as `model_call_exploration_share`.
+
+Needs `manual_migration_model_call_budget_v3.sql` and `scripts/sql/2026-12-22_grant_model_call_budget_refusal_services.sql`.
+
 ## Rest mode
 
 Each rest and wake is copied into `temporal_self_event` as `rest_transition`. A job whose deadline passes during a rest still ends `workflow_deadline`. The rest record is the Redis key `orion:mesh:rest_mode`; an unreadable one reads as awake. Design: `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`.

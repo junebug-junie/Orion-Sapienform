@@ -38,6 +38,22 @@ async def _checkpoint_id(rt, graph, run_id):
     return snap, ckpt
 
 
+CENSUS = Path(__file__).resolve().parents[1] / "scripts" / "restart_census.sql"
+
+
+async def _census(rt):
+    """restart_census.sql on this test's own schema, after the rows the runtime published were stored the way
+    sql-writer stores them (one row per entry_id)."""
+    await rt._publish_outbox()
+    async with rt.store.pool.connection() as conn:
+        await conn.execute("CREATE TABLE IF NOT EXISTS substrate_durable_run_state (entry_id varchar PRIMARY KEY)")
+        for kind, m in rt.runner.events:
+            if kind == DURABLE_RUN_STATE_KIND:
+                await conn.execute("INSERT INTO substrate_durable_run_state VALUES (%s) ON CONFLICT DO NOTHING",
+                                   (m.entry_id,))
+        return await (await conn.execute(CENSUS.read_text())).fetchall()
+
+
 async def _kill(rt, driver):
     """A crash: no graceful harness cancel reaches anyone."""
     async def crashed(*_args, **_kwargs):
@@ -142,7 +158,79 @@ def test_kill_mid_turn_on_the_real_curiosity_graph_names_the_turn():
         resumed, done = await _state_rows(alive, req.run_id)
         assert (resumed.status, resumed.resumed_from_node) == ("resumed", "harness_turn")
         assert resumed.detail["reason"] == "worker_recovery" and resumed.detail["checkpoint_id"]
+        assert resumed.detail["work_node"] is True and resumed.detail["checkpoint_id_source"] == "checkpoint"
         assert done.status == "completed"
+        [line] = await _census(alive)
+        assert (line["n_rows"], line["carried_over"], line["false_rows"], line["missing_state"],
+                line["runs"], line["in_work_node"]) == (1, 1, 0, 0, 1, 1)
+        await alive.close()
+    asyncio.run(with_database(scenario))
+
+
+def test_a_run_paused_before_the_restart_and_resumed_after_it_gets_no_row():
+    """The pause stopped the turn and leaves its lease in the checkpoint; no worker died in it."""
+    async def scenario(pool, saver, store):
+        gpu = await InProcessPool().boot()
+        first = runtime(pool, saver, store, asyncio.Event(), gpu=gpu)
+        req = request("trace-paused-over-restart")
+        await first.submit(req)
+        await first.reconcile()
+        await until(lambda: first.runner.calls)
+        await first.control(req.run_id, "pause")
+        assert (await first.graph.aget_state(first.config(req.run_id))).values["lease"]
+        await first.close()
+
+        second = runtime(pool, saver, store, gpu=gpu)
+        await second.control(req.run_id, "resume")
+        for _ in range(3):
+            await second._drive(await store.get_run(req.run_id))
+        assert [m.status for m in await _state_rows(second, req.run_id)] == ["completed"]
+        await second.close()
+    asyncio.run(with_database(scenario))
+
+
+def test_the_census_tells_a_late_restart_row_from_a_false_one():
+    """Both come out long after the boot, under one boot_id (Orion, PR #5642 round 3 q3). A true restart was
+    noticed before this process did anything for the run; a retry taken for a restart was not."""
+    async def scenario(pool, saver, store):
+        gpu = await InProcessPool().boot()
+        dead = runtime(pool, saver, store, asyncio.Event(), gpu=gpu)
+        late = request("census-late")
+        await dead.submit(late)
+        driver = asyncio.create_task(dead._drive(await store.get_run(late.run_id)))
+        await until(lambda: dead.runner.calls)
+        await _kill(dead, driver)
+
+        alive = runtime(pool, saver, store, gpu=gpu)
+        real, fail = store.record_event, {"trace": 2, "grant": 0}
+
+        async def flaky(run_id, event, detail, **kw):
+            if fail["trace"] and "resumed_from_node" in detail:
+                fail["trace"] -= 1
+                raise PoolTimeout("couldn't get a connection after 30.00 sec")
+            if fail["grant"] and detail == {"node": "resource_wait"}:
+                fail["grant"] -= 1
+                raise PoolTimeout("couldn't get a connection after 30.00 sec")
+            return await real(run_id, event, detail, **kw)
+
+        store.record_event = flaky
+        for _ in range(3):
+            await alive._drive(await store.get_run(late.run_id))
+        assert fail["trace"] == 0 and (await store.get_run(late.run_id))["terminal"] == "completed"
+        [line] = await _census(alive)
+        assert (line["n_rows"], line["carried_over"], line["false_rows"]) == (1, 1, 0)
+        assert line["longest_write_delay"] > timedelta(0)
+
+        # The leak: a PoolTimeout under a hold, with the retry guard gone.
+        leak = request("census-leak")
+        await alive.submit(leak)
+        fail["grant"] = 1
+        await alive._drive(await store.get_run(leak.run_id))
+        assert fail["grant"] == 0
+        alive._retries().clear()
+        await alive._drive(await store.get_run(leak.run_id))
+        [line] = await _census(alive)
+        assert (line["n_rows"], line["carried_over"], line["false_rows"]) == (2, 1, 1)
         await alive.close()
     asyncio.run(with_database(scenario))
 

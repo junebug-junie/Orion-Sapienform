@@ -751,8 +751,17 @@ def test_empty_checkpoint_id_still_suppresses_same_process_retry_and_stamps_boot
 
         states = [m for _, k, m in runner.published if k == DURABLE_RUN_STATE_KIND]
         assert [s.status for s in states] == ["resumed", "completed"]
-        assert states[0].entry_id == f"{req['run_id']}:resumed:next:step2:1:state"
+        assert states[0].entry_id == f"{req['run_id']}:resumed:next:step2:1:{rt._runtime_boot_id()}:state"
         assert states[0].detail["boot_id"] == rt._runtime_boot_id()
+        assert (states[0].detail["checkpoint_id"], states[0].detail["checkpoint_id_source"]) == ("", "next+attempt+boot")
+
+        # A second restart at the same node and attempt is another boot: its row is not swallowed.
+        g.failed_once, g.done, store.runs[req["run_id"]]["terminal"] = False, False, None
+        rt2, runner2 = _make_runtime(store, g)
+        await rt2._drive(await store.get_run(req["run_id"]))
+        await rt2._publish_outbox()
+        [again] = [m for _, k, m in runner2.published if k == DURABLE_RUN_STATE_KIND]
+        assert again.status == "resumed" and again.detail["boot_id"] == rt2._runtime_boot_id() != rt._runtime_boot_id()
 
     asyncio.run(scenario())
 

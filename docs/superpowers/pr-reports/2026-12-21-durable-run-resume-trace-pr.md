@@ -53,8 +53,13 @@ Before this patch, `AdmissionRuntime._publish_outbox()` only published `DurableR
 
 - `services/orion-durable-runs/app/admission_runtime.py`: emits idempotent `run.resumed` with `resumed_from_node` on genuine checkpoint restarts, suppresses same-process `_resume_failed` and operator `pause`/`resume` false positives, mirrors to `orion:durable:run:state`, and enforces per-run outbox ordering on partial publish failure.
 - `services/orion-durable-runs/tests/test_durable_run_resume_trace.py`: 12 in-memory tests covering every resume, suppression, recovery, and outbox-ordering path.
-- `services/orion-durable-runs/tests/test_durable_run_resume_trace_postgres.py`: 3 tests on the real workflow graphs, `AsyncPostgresSaver`, the real registry store and the in-process GPU pool (run in CI with a Postgres DSN).
+- `services/orion-durable-runs/tests/test_durable_run_resume_trace_postgres.py`: 5 tests on the real workflow graphs, `AsyncPostgresSaver`, the real registry store and the in-process GPU pool (run in CI with a Postgres DSN).
 - `services/orion-durable-runs/tests/test_dream_carry_graph.py`: pins that the real dream carry graph holds no lease at an `image_wait` interrupt.
+
+- `services/orion-durable-runs/scripts/restart_census.sql`: the read-only check of restart rows per boot.
+- `services/orion-durable-runs/README.md`: restart rows, and why this service runs as one replica.
+- `orion/sentience_striving_program/instruments.yaml`: `runs_resumed` re-read as 0.
+- `docs/superpowers/specs/2026-12-16-mind-as-prime-faculty-design.md`: the step 1a kill test must name the working step.
 
 ## Schema / bus / API changes
 
@@ -79,7 +84,7 @@ Local throwaway Postgres 16, both DSNs set, branch merged with `origin/main`:
 
 ```text
 cd services/orion-durable-runs && python -m pytest tests -q -p no:cacheprovider
--> 1771 passed, 1 skipped in 218s
+-> 1773 passed, 1 skipped in 222s
 
 python scripts/check_attention_test_reads.py --base origin/main
 -> ok: test 2026-12-b, open=True, Prime reads 49 named things
@@ -105,17 +110,28 @@ Not yet deployed or verified on live `orion-durable-runs` (`UNVERIFIED` live unt
   - Fix: Rewrote and expanded `test_durable_run_resume_trace.py` to exercise real `WORK_NODES` graphs for both `DEFAULT_WORKFLOW` (`harness_turn` -> `as_node="retry_wait"`) and non-default (`reading.turn` `reading_turn` -> `as_node="resource_request"`) with valid hold refs, asserting `_cancel_harness` and `turn_fence == 1`, plus tests for `step_uncommitted`, `retry_wait`/`image_wait`, `_resume_failed`/`pause`/`resume`, and outbox ordering.
   - Evidence: All 7 tests in `test_durable_run_resume_trace.py` pass alongside the full `admission_runtime` unit suite.
 
-- Finding (round 2, stand-in session): a PoolTimeout while the checkpoint names a lease made the next tick, in the same process, run `_recover` onto a new checkpoint. The retry guard compared checkpoint ids, missed, and wrote a false `worker_recovery` row. Live, about 27 such failures in 30 days sat on work nodes (`harness_step` 18, `reading_turn` 7, `harness_turn` 2).
+- Finding (round 2, stand-in session): a PoolTimeout while the checkpoint names a lease made the next tick, in the same process, run `_recover` onto a new checkpoint. The retry guard compared checkpoint ids, missed, and wrote a false `worker_recovery` row. Live, 61 such timeouts are on record in 30 days, all between 2026-12-06 and 2026-12-09 06:18Z, up to 39 in one day; 27 sat on the three main work nodes (`harness_step` 18, `reading_turn` 7, `harness_turn` 2). None since PR #4809 went live at 06:52Z on 2026-12-09.
   - Fix: the guard is keyed on the run.
   - Evidence: `test_a_pool_timeout_under_a_hold_is_not_a_restart` failed on the old code and passes now.
 - Finding (round 2 code review): a failed trace write used up the one uncommitted-step recovery and failed the run; a failed write lost the dead worker's node name; reads that fail outside the `try` looked like restarts.
   - Fix: the recovery is marked tried just before the graph runs; `_owed_traces` keeps node and reason until the row is written; a new run is marked as this process's own, and the pause marker is dropped only once the trace is decided.
   - Evidence: four test cases that fail on commit `dce95608fb` and pass now.
 - Finding (Orion round 2): `config["configurable"]` was indexed directly. All five reads now go through `_ckpt_id()`, which returns "" for a missing key.
+- Finding (Orion round 3): the census used a fixed ceiling of 10 rows per boot, could not tell a late true row from a false one, and never read the event table.
+  - Fix: each row now carries `boot_at`, `noticed_at` and `work_node`. `services/orion-durable-runs/scripts/restart_census.sql` compares rows with the runs that were open at the boot, counts false rows, and checks that every event has its state row.
+  - Evidence: `test_the_census_tells_a_late_restart_row_from_a_false_one` runs the SQL on Postgres. It fails if `noticed_at` is taken at write time.
+- Finding (Orion round 3): the key used when a checkpoint has no id could swallow a later restart, and the row did not say it was a fallback.
+  - Fix: that key now names the boot, and `detail.checkpoint_id_source` says which key was used.
+- Finding (Orion round 3): one replica was assumed and not written down. Fix: README, "Restart rows".
+- Finding (Orion round 3): the `runs_resumed` instrument still said 2. Fix: re-read as 0 on 2026-12-22, with the reason. It is read again when issue #5335 closes.
+- Finding (Orion round 3): Mind's step 1a test accepted any `resumed_from_node`. Fix: the design now asks for `detail.work_node` true.
+- Finding (round 3 code review): a run paused before a restart and resumed after it got a false row.
+  - Fix: resuming a paused run counts as an operator stop.
+  - Evidence: `test_a_run_paused_before_the_restart_and_resumed_after_it_gets_no_row` fails without it.
 
 ## Live check before issue #5335 closes
 
-One restart sample, then a 24 hour census (queries and pass rule are on issue #5335). `UNVERIFIED` until deployed.
+One restart sample, then a 24 hour census (`services/orion-durable-runs/scripts/restart_census.sql`; its header holds the pass rule). The sample row must have `detail.work_node` true. `UNVERIFIED` until deployed.
 
 ## Restart required
 

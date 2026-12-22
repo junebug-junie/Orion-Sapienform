@@ -395,11 +395,14 @@ class AdmissionRuntime:
         # do not emit DurableRunStateV1(status="resumed", resumed_from_node=...) on the next tick
         # (issue #5335). In-memory only so a real worker restart clears both naturally. Retries are
         # keyed on the run, not its checkpoint: when a lease was held, the next tick's _recover
-        # writes a new checkpoint before the check runs.
+        # writes a new checkpoint before the check runs. All three assume ONE replica (README, "One
+        # replica"): another process's pause or retry is not in this memory and would read as a restart.
         self._local_retries: set[str] = set()
-        # run -> (node, reason) of a restart whose trace is not written yet. Kept across a failed tick:
-        # _recover drops the lease, so the next tick could not tell which node the dead worker was in.
-        self._owed_traces: dict[str, tuple[str, str]] = {}
+        # run -> (node, reason, when noticed) of a restart whose trace is not written yet. Kept across a
+        # failed tick: _recover drops the lease, so the next tick could not tell which node the dead
+        # worker was in.
+        self._owed_traces: dict[str, tuple[str, str, datetime]] = {}
+        self._boot_at: datetime = self.now()
         self._local_paused_runs: set[str] = set()
         self._hints: set[str] = set()           # runs a pool event said something changed for
         self._checked: dict[str, float] = {}    # run -> monotonic time of its last waiting-hold read
@@ -421,7 +424,7 @@ class AdmissionRuntime:
     def _retries(self) -> set[str]:
         return vars(self).setdefault("_local_retries", set())
 
-    def _owed(self) -> dict[str, tuple[str, str]]:
+    def _owed(self) -> dict[str, tuple[str, str, datetime]]:
         return vars(self).setdefault("_owed_traces", {})
 
     def _paused_runs(self) -> set[str]:
@@ -436,16 +439,21 @@ class AdmissionRuntime:
             vars(self)["_boot_id"] = boot_id
         return boot_id
 
+    def _runtime_boot_at(self) -> datetime:
+        return vars(self).setdefault("_boot_at", self.now())
+
     @staticmethod
     def _ckpt_id(snap) -> str:
         return str(((snap.config or {}).get("configurable") or {}).get("checkpoint_id") or "")
 
-    @classmethod
-    def _ckpt_key(cls, snap, state: dict) -> str:
-        ckpt_id = cls._ckpt_id(snap)
+    def _ckpt_key(self, snap, state: dict) -> tuple[str, str]:
+        """(key, source). A checkpoint without an id is not known to be the same one after another
+        restart, so that key names the boot too: a later restart there keeps its own row."""
+        ckpt_id = self._ckpt_id(snap)
         if ckpt_id:
-            return ckpt_id
-        return f"next:{','.join(snap.next)}:{int(state.get('attempt') or 0)}"
+            return ckpt_id, "checkpoint"
+        return (f"next:{','.join(snap.next)}:{int(state.get('attempt') or 0)}:{self._runtime_boot_id()}",
+                "next+attempt+boot")
 
     def _carry_grace_sec(self) -> float:
         return float(getattr(self.settings, "dream_carry_finish_grace_sec", DREAM_CARRY_DEFAULT_FINISH_GRACE_SEC))
@@ -1616,6 +1624,9 @@ class AdmissionRuntime:
         async with self.claim(run_id) as acquired:
             if not acquired:
                 return
+            # Before this drive writes anything: an event of this run between the boot and this moment
+            # means this process already worked on it, so a restart row would be false (restart_census.sql).
+            noticed_at = self.now()
             await self.store.touch(run_id)
             row = await self.store.get_run(run_id)
             if row.get("terminal"):
@@ -1655,7 +1666,7 @@ class AdmissionRuntime:
             same_process = run_id in self._paused_runs() or run_id in self._retries()
             if snap.next and state.get("lease"):
                 if not same_process:
-                    self._owed().setdefault(run_id, (snap.next[0], "worker_recovery"))
+                    self._owed().setdefault(run_id, (snap.next[0], "worker_recovery", noticed_at))
                 await self._recover(graph, cfg, workflow, state, snap)
                 snap = await graph.aget_state(cfg)
                 state = dict(snap.values)
@@ -1733,15 +1744,15 @@ class AdmissionRuntime:
                 # (resource_wait / retry_wait / image_wait), same-process _resume_failed retries, and
                 # same-process operator pause/resume cycles are excluded.
                 ckpt_id = self._ckpt_id(snap)
-                ckpt_key = self._ckpt_key(snap, state)
+                ckpt_key, ckpt_source = self._ckpt_key(snap, state)
                 if not same_process:
                     if uncommitted:
-                        self._owed().setdefault(run_id, (snap.tasks[0].name, "step_uncommitted"))
+                        self._owed().setdefault(run_id, (snap.tasks[0].name, "step_uncommitted", noticed_at))
                     elif had_checkpoint and snap.next and not has_interrupt:
-                        self._owed().setdefault(run_id, (snap.next[0], "checkpoint_restart"))
+                        self._owed().setdefault(run_id, (snap.next[0], "checkpoint_restart", noticed_at))
                 self._paused_runs().discard(run_id)
                 if run_id in self._owed():
-                    resumed_from_node, reason = self._owed()[run_id]
+                    resumed_from_node, reason, first_noticed = self._owed()[run_id]
                     boot_id = self._runtime_boot_id()
                     await self.store.record_event(
                         run_id,
@@ -1750,8 +1761,13 @@ class AdmissionRuntime:
                             "node": resumed_from_node,
                             "resumed_from_node": resumed_from_node,
                             "checkpoint_id": ckpt_id,
+                            "checkpoint_id_source": ckpt_source,
                             "boot_id": boot_id,
+                            "boot_at": self._runtime_boot_at().isoformat(),
+                            "noticed_at": first_noticed.isoformat(),
                             "reason": reason,
+                            # Was the dead worker doing the run's model work, or only between steps?
+                            "work_node": resumed_from_node in WORK_NODES.get(workflow, WORK_NODES[DEFAULT_WORKFLOW]),
                         },
                         event_id=f"{run_id}:resumed:{ckpt_key}",
                     )
@@ -2126,7 +2142,9 @@ class AdmissionRuntime:
         if row.get("terminal") or row.get("control") == "cancelled":
             return await self.status(run_id)
         await self.store.set_control(run_id, {"pause": "paused", "cancel": "cancelled", "resume": None}[action])
-        if action == "pause":
+        if action == "pause" or (action == "resume" and row.get("control") == "paused"):
+            # On resume too: a pause taken before a restart is not in this process's memory, and the run
+            # was stopped by the operator, not by the dead worker.
             self._paused_runs().add(run_id)
         elif action == "cancel":
             self._paused_runs().discard(run_id)

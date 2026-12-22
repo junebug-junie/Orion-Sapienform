@@ -1378,7 +1378,8 @@ class CuriosityInvestigation:
         self.self_now_enabled = bool(self_now_enabled)
         # A self.now pick that cannot start (gather raised, or material unreadable) leaves its ask
         # unrecorded, so it would sort first again on every tick and block its family. Step it
-        # aside for SELF_NOW_START_BACKOFF_SEC instead (PR #5653, Orion's review point 2).
+        # aside instead: SELF_NOW_START_BACKOFF_SEC after a raised gather, SELF_NOW_BLIND_BACKOFF_SEC
+        # after unreadable material (PR #5653, Orion's review point 2).
         self._self_now_backoff_until: Optional[datetime] = None
         self.self_showing_enabled = bool(self_showing_enabled)
         self._self_now_last_refusal: str = ""

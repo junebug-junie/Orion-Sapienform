@@ -1,6 +1,6 @@
 ## Why this exists
 
-Orion's new "Who am I now, and how have I been showing up?" sitting has never run. Hub crashes before each one starts. Before a `self.now` sitting, Hub looks up the file path of Orion's bill of rights. One way it builds that path, `Path(__file__).resolve().parents[3]`, needs four folder levels above the code file. Inside the Hub container the code sits at `/app/scripts/curiosity_investigation.py`, which has only three, so Python raises an IndexError before any file is checked. The Hub log shows this traceback 67 times in 72 hours, the latest on 2026-12-22 at 04:13Z.
+Orion's new "Who am I now, and how have I been showing up?" sitting has never run. Hub crashes before each one starts. Before a `self.now` sitting, Hub looks up the file path of Orion's bill of rights. One way it builds that path, `Path(__file__).resolve().parents[3]`, needs four folder levels above the code file. Inside the Hub container the code sits at `/app/scripts/curiosity_investigation.py`, which has only three, so Python raises an IndexError before any file is checked. The Hub log showed this traceback 67 times between 2026-12-21 21:37Z and 2026-12-22 04:13Z; that log is gone. The baseline below is the recount from the container that replaced it.
 
 The crash also stopped the "What am I made of?" sitting (`anatomy.made_of`), and in the end the whole self-inquiry line: 1 self-question asked on 2026-12-21, none on 12-22 by 07:50Z, against 4 to 7 a day before. The crash comes before the ask is recorded, so `self.now` stays "never asked", and the picker always takes a never-asked question first. Every pick from the body-question group lands on `self.now` and crashes. `anatomy.made_of` was last asked on 2026-12-19.
 
@@ -41,7 +41,18 @@ Once this is merged and orion-hub restarts, a `self.now` sitting can run and wri
 
 ## Outcome moved
 
-Failure mode: every `self.now` pick raised IndexError (67 times in 72 h), and `anatomy.made_of` was blocked behind it.
+Failure mode: every `self.now` pick raised IndexError, and `anatomy.made_of` was blocked behind it.
+
+Baseline before the fix, recounted 2026-12-22 10:13Z from the running Hub container (started 05:23:49Z, without this fix):
+
+| Self-inquiry ticks 05:27Z to 10:09Z | Count |
+|---|---|
+| All | 57 |
+| Held by the arousal gate (`reason=arousal_engaged`) | 48 |
+| Gate open, crashed at line 4396 | 9 |
+| Gate open, did not crash | 0 |
+
+The 9 crashes: 08:18:55, 08:24:08, 08:29:08, 08:34:09, 08:39:09, 08:44:09, 09:59:26, 10:04:35 and 10:09:47Z. At the same time `self.now` had `ask_count` 0, and the newest ask of any self-question was `showing.prime` at 2026-12-21 07:00Z.
 
 ## Current architecture
 
@@ -77,8 +88,8 @@ orion-hub only: the curiosity self-inquiry line.
 ## Tests run
 
 ```text
-cd services/orion-hub && PYTHONPATH=<worktree> python -m pytest -q tests/test_curiosity_investigation.py tests/test_self_now_charter_path.py
-235 passed (with tests/test_curiosity_self_inquiry.py and tests/test_redis_durable_keys_inventory.py)
+cd services/orion-hub && PYTHONPATH=<worktree> /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest -q tests/test_curiosity_self_inquiry.py tests/test_curiosity_investigation.py tests/test_self_now_charter_path.py tests/test_redis_durable_keys_inventory.py
+235 passed in 8.15s   (rerun 2026-12-22 10:14Z; includes the step-aside lifecycle tests, the Redis restart test and the Redis key inventory tests)
 python3 -c "Path('/app/scripts/curiosity_investigation.py').resolve().parents[3]"  ->  IndexError: 3   (the old expression)
 ```
 
@@ -91,15 +102,23 @@ None. This is a crash fix; no eval covers the path lookup.
 ## Docker/build/smoke checks
 
 ```text
-Not run. Live check after the deploy: the Hub log has no "_gather_self_now_material" traceback, and
-curiosity_self_questions shows self.now with ask_count >= 1.
+Before the deploy: this branch's charter_file_path, run with python3 inside the live orion-athena-hub container,
+returned /repo/docs/charter/orion-bill-of-rights.md, which exists there (37946 characters). The deployed Hub is unchanged.
+
+After the deploy, in order:
+1. No gate needed: the same call through the deployed module returns a file that exists.
+2. First tick with the arousal gate open: the Hub log shows curiosity_self_inquiry_starting or
+   curiosity_self_now_skipped, and no curiosity_investigation_tick_failed from _gather_self_now_material.
+   A start also moves last_asked_at on some row of curiosity_self_questions.
+3. Full proof, can take longer: self.now has ask_count >= 1 and a self:definition version exists.
+A tick held by the gate (reason=arousal_engaged) is neither a pass nor a failure.
 ```
 
 ## Review findings fixed
 
 - Finding: the tests assumed `/app/docs/charter/orion-bill-of-rights.md` does not exist. The Hub Dockerfile copies that file into the image, so two tests would fail if run there.
   - Fix: `app_root` is now a parameter, and the tests point it at a temporary path.
-  - Evidence: 159 passed after the fix.
+  - Evidence: 159 passed after the fix (the suite then had fewer files and tests; the current total is 235).
 
 ## Restart required
 
@@ -111,7 +130,7 @@ orion-hub restart after merge (needs Juniper's yes; a few seconds of Hub downtim
 
 - Severity: low
 - Concern: the step-aside could hide a long fault.
-- Mitigation: it is stored in Redis (`orion:curiosity:self_now:backoff_until`, with a TTL), so a restart keeps it. It is 30 min after a skip for unreadable sources and 6 h after a crashed gather, and each skip logs its reason.
+- Mitigation: it is stored in Redis (`orion:curiosity:self_now:backoff_until`, with a TTL), so a restart keeps it. It is 30 min after a skip for unreadable sources and 6 h after a crashed gather, and each skip logs its reason. The log dies with the container, so a durable record of skips is still missing: issue #5682, which should land before Patch 4's 14-day clock is judged.
 
 ## PR link
 

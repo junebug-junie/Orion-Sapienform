@@ -99,6 +99,7 @@ N/A (docs-only PR).
 - Orion's Round 1 (12 questions) was answered in `f05f61dd3b`.
 - Orion's Round 2 (4 questions, 2026-12-22): `action_outcome` stays excluded until Step 1b; evidence text comes from `now_label` plus chat and memory bodies, and unreadable citations are refused; the wrong-pair rule uses real ids, arc evidence refs, a 24 h gap and unrepeated text instead of an `arc_id` column that does not exist; grading lag has a recorded reason; a red grader gate on day 14 means "not promoted".
 - Orion's Round 3 (4 questions, 2026-12-22): the grader gets its own class that co-owns gpu1 at `system` priority, because a background borrower would wait hours; each version also gets one hard wrong pair, scored apart; counts alone are not evidence, and a kind that loses its label raises an alert; `gather` uses the now's fair ranking, and the day-14 review names every kind that never fed a version. Filed issue #5673.
+- Code review of the Round 3 edit (subagent): 5 findings, all fixed: the new route must be registered in `orion/llm/routes.py`; a `reading_turn` needs the journal's words because most labels are a bare URL; the lost-label alert covers 19 kinds, not 14; the cost of interrupting borrowers on gpu1 is stated; the first `gather` has a window.
 
 ## Restart required
 

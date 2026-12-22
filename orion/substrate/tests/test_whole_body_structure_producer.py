@@ -368,5 +368,5 @@ def test_every_body_mind_row_says_which_channel_is_left_out():
 
     raw, names, group, idx = _levels()
     row = prod.build_structure(raw, names, group, idx, window_end=END, source_row_counts={})
-    assert [n for n in row.notes if "bus:orion:spark:signal" in n and "#5650" in n]
+    assert [n for n in row.notes if "bus:orion:signals:*, bus:orion:spark:signal" in n and "#5650" in n and "#5674" in n]
     assert not structure_row_degraded(row.source_row_counts, row.notes)

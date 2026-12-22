@@ -56,7 +56,7 @@ CURIOSITY_OUTCOMES = [
 SELF_SENSE = [
     {"run_id": "selfsense0001", "question_key": "what_are_you", "question": "What are you?",
      "answer_text": "A persistent mind made of services and memory.", "answer_source": "turn",
-     "self_label_score": 2, "grounded_record_score": 1, "created_at": _t(40)},
+     "self_label_score": 2, "grounded_record_score": 1, "notes": None, "created_at": _t(40)},
 ]
 READING_ROWS = [
     {"seed_id": "reading:07d283a9", "request_id": None, "url": "https://example.org/gguf",

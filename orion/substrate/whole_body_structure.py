@@ -30,12 +30,16 @@ from typing import Mapping, Sequence
 
 import numpy as np
 
+from orion.metrics.coupling_rules import (
+    BUCKETS_PER_DAY,
+    COPY_THRESHOLD,
+    MIN_PRESENCE,
+    PROFILE_DAYS,
+    PROFILE_MIN_DAYS,
+    SHRINKAGE,
+)
+
 BUCKETS_PER_HOUR = 12
-BUCKETS_PER_DAY = 288
-PROFILE_DAYS = 14
-PROFILE_MIN_DAYS = 3
-MIN_PRESENCE = 0.9
-SHRINKAGE = 0.1
 
 
 def tod_residuals(
@@ -88,9 +92,6 @@ def select_channels(x: np.ndarray, *, min_presence: float = MIN_PRESENCE) -> np.
     with np.errstate(invalid="ignore"):
         sd = np.nanstd(x, axis=0)
     return np.flatnonzero(present & (sd > 0))
-
-
-COPY_THRESHOLD = 0.95
 
 
 def merge_copies(x: np.ndarray, *, threshold: float = COPY_THRESHOLD) -> list[list[int]]:

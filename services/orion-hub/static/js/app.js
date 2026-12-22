@@ -216,6 +216,16 @@ document.addEventListener("DOMContentLoaded", () => {
   const interruptButton = document.getElementById('interruptButton');
   const statusDiv = document.getElementById('status');
   const conversationDiv = document.getElementById('conversation');
+  if (conversationDiv && !window.OrionChatScroll) {
+    // chat-scroll.js did not load, and every chat row needs it. A typed message to Orion is drawn before
+    // it is sent, so it never leaves; one to Claude or by voice leaves unseen. Above the thread, so Clear
+    // does not take it away.
+    const broken = document.createElement('p');
+    broken.dataset.role = 'chat-broken';
+    broken.className = 'text-xs text-red-300 mb-2';
+    broken.textContent = 'Part of this page did not load, so chat cannot show messages. Reload the page before you send anything.';
+    conversationDiv.parentNode.insertBefore(broken, conversationDiv);
+  }
   const chatInput = document.getElementById('chatInput');
   // The turn clock chip is created per turn inside the user's message (see startTurnTimer).
 let chatTurnTimer = null;
@@ -8154,6 +8164,9 @@ let chatTurnTimer = null;
       const corr = memoryGraphCorrelationBase(meta);
       if (corr) backfillLatestUserTurnIdForGraph(conversationDiv, corr);
     }
+    // Her own message always goes to the bottom. Anything else moves the thread
+    // only if she was already there (chat-scroll.js).
+    const place = window.OrionChatScroll.before(conversationDiv, { force: sender === 'You' });
     const div = document.createElement('div');
     // Claude is a third participant, not a system notice: its own colour, and
     // an assistant role so it is not styled like an error banner.
@@ -8268,8 +8281,6 @@ let chatTurnTimer = null;
     if (sender === 'Orion') {
       pinLiveClaudeTraceToMessage(meta, div);
     }
-    conversationDiv.scrollTop = conversationDiv.scrollHeight;
-
     if (sender === 'Orion') {
       const autonomyMeta = { ...meta, replyText: displayText };
       try {
@@ -8409,6 +8420,7 @@ let chatTurnTimer = null;
         console.warn('[Hub] Chat stance debug panel failed', err);
       }
     }
+    place.settle();
     // Returned so a draft-first turn can move the final into the draft's slot
     // (draft-revision.js::settleWithFinal). Existing callers ignore it.
     return div;
@@ -11875,9 +11887,9 @@ let chatTurnTimer = null;
                 const md = window.ChatMarkdown && typeof window.ChatMarkdown.renderMarkdown === 'function'
                   ? (t) => window.ChatMarkdown.renderMarkdown(t)
                   : null;
-                if (draftApi.showDraft(conversationDiv, d, { renderMarkdown: md })) {
-                  conversationDiv.scrollTop = conversationDiv.scrollHeight;
-                }
+                const place = window.OrionChatScroll.before(conversationDiv);
+                draftApi.showDraft(conversationDiv, d, { renderMarkdown: md });
+                place.settle();
               } catch (err) { console.warn('draft_preview render failed', err); }
             }
             return;
@@ -11974,7 +11986,9 @@ let chatTurnTimer = null;
             });
             if (pendingDraftNode) {
               try {
+                const place = window.OrionChatScroll.before(conversationDiv);
                 window.OrionDraftRevision.settleWithFinal(conversationDiv, pendingDraftNode, finalNode, d);
+                place.settle();
               } catch (err) { console.warn('draft settle failed', err); }
             }
             updateMemoryPanelFromResponse(d);

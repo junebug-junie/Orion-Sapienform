@@ -359,11 +359,14 @@ def test_a_stuck_worker_is_killed_and_the_next_replay_gets_a_new_one(monkeypatch
         m._weights = ((tick - timedelta(seconds=1), tick.date(), None), *m._weights[1:])   # the key moved
         await m.reconcile_weights(tick)                    # times out: kept the last weights
         assert _Stuck.killed and m._executor is None and m.counts["weights_refresh_failed"] == 1
+        # The new worker is a real one: a slow CI runner needs longer than the stuck one got (issue #5713).
+        monkeypatch.setattr(pm, "REFRESH_TIMEOUT_SEC", 30.0)
         await m.reconcile_weights(tick)                    # a new worker
         # Property under test: weights key matches history snapshot after recreate.
         # Equality to the frozen tick is implied by the patch; warm_cache covers stamp==snapshot
         # under a moving clock (LATE -> next_day). Do not three-way-equal tick here (Orion PR #4541 r2).
         snapshot_at = m._cache.at
+        assert m.counts["weights_refresh_failed"] == 1     # the second one did not time out
         assert len(made) == 2 and m._weights[0][0] == snapshot_at
         await m.aclose()
 

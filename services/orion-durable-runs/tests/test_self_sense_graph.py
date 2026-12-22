@@ -23,7 +23,7 @@ sys.path[:0] = [str(REPO_ROOT), str(SERVICE_ROOT)]
 from langgraph.checkpoint.memory import InMemorySaver  # noqa: E402
 
 from orion.schemas.durable_run import CuriosityTurnRequestV1, CuriosityTurnResultV1  # noqa: E402
-from orion.schemas.self_sense import SELF_SENSE_QUESTIONS  # noqa: E402
+from orion.schemas.self_sense import SELF_SENSE_QUESTIONS, scores_are_measurement  # noqa: E402
 
 from app.self_sense_graph import Deps, build_self_sense_graph, finish_detail, question_share_sec  # noqa: E402
 
@@ -131,7 +131,11 @@ def test_publish_copies_the_definition_the_turn_hydrated():
                 "harness_step_count": 8,
                 "self_definition_entry_id": "self-definition:later",
                 "self_definition_hydrated_version": 9,
+                "self_definition_status": "cached_after_read_failure",
+                "self_definition_read_error": "unreachable",
             }})
+        else:
+            result = result.model_copy(update={"debug": {"self_definition_entry_id": "self-definition:dispatch"}})
         return result
 
     world._run_turn = _stamped
@@ -143,7 +147,9 @@ def test_publish_copies_the_definition_the_turn_hydrated():
     plain = next(r for r in world.published_rows if r.question_key == "what_are_you")
     assert stamped.self_definition_entry_id == "self-definition:later"
     assert "self_definition_moved_mid_eval" in (stamped.notes or "")
-    assert plain.self_definition_entry_id is None
+    assert "self_definition_status=cached_after_read_failure(unreachable)" in stamped.notes
+    assert not scores_are_measurement(stamped.notes) and scores_are_measurement(plain.notes)
+    assert plain.self_definition_entry_id == "self-definition:dispatch"
     assert "self_definition_moved_mid_eval" not in (plain.notes or "")
 
 

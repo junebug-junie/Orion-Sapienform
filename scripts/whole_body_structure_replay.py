@@ -40,6 +40,7 @@ import numpy as np
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
+from orion.metrics.coupling_rules import LEVEL_CHANNELS, N_NULL  # noqa: E402
 from orion.substrate import demon  # noqa: E402
 from orion.substrate import whole_body_structure as wbs  # noqa: E402
 from orion.substrate.causal_geometry_channels import load  # noqa: E402
@@ -51,7 +52,6 @@ from orion.substrate.causal_geometry_engine import (  # noqa: E402
 BUCKET = 300
 WINDOW = wbs.BUCKETS_PER_DAY
 STEP = wbs.BUCKETS_PER_HOUR
-N_NULL = 20
 NIGHT_UTC = (7, 13)  # 00:00-06:00 Mountain (MST, UTC-7)
 TOP_MODES = 8
 STABLE_SIMILARITY = wbs.STABLE_SIMILARITY
@@ -337,7 +337,6 @@ def layer1_top50(x: np.ndarray, idx: np.ndarray, names: list[str], group: dict) 
     }
 
 
-LEVEL_CHANNELS = ("world:cooling_watts",)
 
 
 def _active(raw_col: np.ndarray, name: str) -> bool:

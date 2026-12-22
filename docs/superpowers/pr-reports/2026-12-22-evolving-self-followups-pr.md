@@ -16,6 +16,7 @@ The evolving-self design (`docs/superpowers/specs/2026-12-17-orion-evolving-self
 
 - Three felt-state tests failed on main and no CI job ran them. Fixes #5599.
 - Turns whose read of Orion's definition failed were graded and never counted. Fixes #5600.
+- A test of the replacement worker gave it 0.2 seconds and failed this pull request's CI on a slow runner. Test only, not related to the rest. Fixes #5713.
 - The reason a sitting stored nothing is deleted by the next stored one: issue #5596. Not fixed here. The table Juniper approved in issue #5678 records how each sitting ended, so that pull request covers it.
 
 ## What this changes
@@ -59,6 +60,7 @@ orion-harness-governor, orion-hub, orion-durable-runs, and the shared `orion/` r
 - `orion/curiosity/self_panel.py`, `orion/curiosity/run_story.py`, `orion/orion_day/*`, `orion/memory/pages/evals/origin_history.py`: honour the mark.
 - `scripts/check_lived_block_health.py`: the count.
 - `.github/workflows/self-state-reader-tests.yml`: runs the felt-state tests.
+- `services/orion-durable-runs/tests/test_physiology_market_replay_off_loop.py`: the CI flake (issue #5713).
 
 ## Schema / bus / API changes
 

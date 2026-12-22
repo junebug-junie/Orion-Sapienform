@@ -128,6 +128,10 @@ def test_close_says_ran_false_only_from_the_runs_terminal_state(status, last_err
 @pytest.mark.parametrize("error,not_run", [
     ("rpc:RpcNoListener", True), ("rpc:RpcPublishedToNobody", True), ("no_bus", True),
     ("rpc:TimeoutError", False), ("fcc_timeout", False), (None, False),
+    # Hub refused a durable chat turn before running it (issue #5683).
+    ("chat_durable_disabled", True), ("chat_durable_no_gpu_hold", True), ("chat_message_unknown", True),
+    ("chat_message_given_to_live", True), ("chat_message_other_session", True),
+    ("chat_message_claim_expired", True), ("chat_message_path_unreadable", True),
 ])
 def test_a_turn_that_never_reached_hub_raises_the_not_run_class(error, not_run):
     # #4125: the class (not the message) carries "never ran", from the runner's own error code.

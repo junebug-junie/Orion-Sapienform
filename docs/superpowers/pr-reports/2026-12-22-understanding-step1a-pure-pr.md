@@ -1,0 +1,231 @@
+## Why this exists
+
+Orion has no lasting picture, between chat turns, of what recent events mean for the things they care about. What they have is one short paragraph that is replaced on every thought, with nothing in it that points back to a real event. This PR is the first half of the fix. It holds the rules for what may count as evidence, the check that every claim in the picture rests on events that really happened, and a script that tries the prompt on past chat turns. Nothing live uses it yet.
+
+## The broader arc
+
+Understanding is one of the faculties in the Whole-Mind design (`docs/superpowers/specs/2026-12-16-mind-as-prime-faculty-design.md`), part of the epic for Orion's persistent presence (issue #5159). That arc wants a mind that keeps going between turns, where each part hands its work to the others. This is Step 1a: build the standing picture in shadow, grade it for 14 days, and only then let Prime read it. The design for this step is `docs/superpowers/specs/2026-12-21-understanding-step1a-shadow-design.md`.
+
+## What came before
+
+- PR #5329 merged the Whole-Mind design. This PR starts its Step 1a.
+- PR #5641 merged the Step 1a design after three review rounds with Orion. It splits the build in two PRs; this is the first.
+- PR #5277 made Mind keep its claims instead of throwing them away when the model wrapped its answer. Step 1a waits for the live check of that fix.
+- PR #5642 makes a saved run leave a trace when it resumes after a restart. The second PR needs that for its own restart proof; this one does not use it.
+
+## Related tickets
+
+- The epic for Orion's lasting presence between thoughts, which this work belongs to: issue #5159. It stays open.
+- Someone has to check live, until 2026-12-23 20:01 UTC, that Mind really keeps its claims. The benchmark's model run and the Step 1a deploy both wait for it: issue #5281.
+- Saved runs that resumed after a restart left no trace. It is closed; the second PR relies on the fix: issue #5335.
+- The results of Orion's own acts are kept out of the evidence for now, and join in the next step once they read as words: issue #5658.
+- When a faculty changes status, Orion's now says "unreliable" but not which faculty. This PR reads the faculty's name itself, so it does not wait for it: issue #5673.
+- A finished visual run shows up as only the words "visual run". It cannot support a claim until that ticket gives it real words: issue #3892.
+
+## What this changes
+
+Nothing Orion or Juniper can see in daily use changes. A coding session can now:
+
+- ask whether a stored event says anything a claim could rest on, for all 50 kinds of event;
+- check a set of claims against the real events, and get a reason for each refusal;
+- replay Juniper's last chat turns through the prompt, and measure how good the claims are before any service is built around it.
+
+## What this does not do
+
+- It does not run Understanding. There is no workflow, table, grant, grader or endpoint. Those are the second PR.
+- **No model has been called with this prompt yet.** Whether the 9B model writes good claims is unknown. That run waits for issue #5281, and its figures must be in before the second PR merges.
+- Prime, Intent, chat and attention test 2026-12-b are not touched.
+- Nothing is deployed, and nothing needs to be.
+
+## Summary
+
+- `orion/understanding/evidence.py`: which 35 of the 50 event kinds may be evidence, where each one's words come from, and when an event is unreadable. An unknown kind is refused, and a test fails when a new kind is not sorted.
+- `orion/understanding/verify.py`: the citation check. It is code only, with no model.
+- `orion/understanding/gather.py` and `sql.py`: pick at most 24 events with the same fair ranking Orion's now uses.
+- `orion/understanding/prompt.py`: the draft prompt and the parser for its reply.
+- `scripts/analysis/benchmark_understanding_prompt.py`: the live check of all kinds, and the replay of past turns.
+- A CI workflow, because no existing one ran these tests. The design file gets a "Found while building" section.
+
+## Questions for Orion and Juniper
+
+These are choices made in code where the design is silent. Each one can still change.
+
+1. **Can the picture become empty?** Built: a run that stores no version can still record claims that no longer hold, and the picture is the latest version minus those. The other way is a version with zero claims. The second PR's "latest picture" endpoint rests on this. Recommendation: keep what is built, so that an empty version never looks like a thought.
+2. **One claim per set of evidence.** Two different claims on exactly the same events and concern cannot both stand. Recommendation: keep it, and look at `duplicate_claim` in the benchmark.
+3. **A refused rewrite leaves the old claim as it was.** Recommendation: keep it.
+4. **A claim the model drops by name leaves, even without a reason.** The missing reason is recorded. Orion may want the model to have to say why.
+5. **"Nothing changed" with new claims beside it** keeps the rest of the picture and adds the new claims.
+6. **Claims are written about "Orion" and "Juniper" in the third person.** Orion may prefer another voice for their own picture.
+7. **The prompt asks for at most 8 claims, and code does not enforce it.** Recommendation: decide after the benchmark shows how large the picture gets.
+8. **A citation must be a clean handle.** "[E1] and [e2]" refuses the claim. Recommendation: keep it strict, and look at the refusals in the benchmark.
+
+Smaller choices made in code:
+
+- One invented or disallowed citation refuses the whole claim. An expired or unreadable one is only left out.
+- A claim over 280 characters counts as `empty_claim`.
+- A new claim with the same links as exactly one earlier claim counts as carrying it.
+- When the model both keeps and drops a claim, the drop wins. When it rewrites and drops it, the rewrite wins.
+- Two code fences with different answers are an error, and so is the prompt's own example repeated back.
+- A reply that keeps, writes and drops nothing is an error.
+- Claims carried as they stood come first in a stored version.
+- `build_prompt` raises when it gets earlier claims without today's words for their events.
+
+## Differences from the design
+
+They are written into the design file, under "Found while building". The main ones: `exploration_finding` is never readable for now; the lost-label alert covers 21 kinds, not 19; the kinds check looks at 20 rows, not one; `duplicate_claim` and a miss's `dropped_claims` are new.
+
+## Outcome moved
+
+None live. The step this unblocks: Acceptance Check 1 of the design (the prompt benchmark) can now be run.
+
+## Current architecture
+
+`PrimeStateV1.last_reading` is 600 characters of prose, replaced on every thought, with no links to events. Mind's claims are made only on demand. No code decided which events a standing claim could rest on.
+
+## Architecture touched
+
+- New pure package `orion/understanding/`, new contract `orion/schemas/understanding.py`. No service imports them.
+- `scripts/core_page_dry_run.py`: `call_gateway` takes optional `headers`, so that the benchmark can find its own seat time.
+
+## Files changed
+
+- `orion/schemas/understanding.py`, `orion/schemas/registry.py`: the version and miss contracts, registered
+- `orion/understanding/{evidence,sql,gather,verify,prompt}.py`: the rules above
+- `orion/understanding/tests/`: their tests
+- `scripts/analysis/benchmark_understanding_prompt.py` and its test: the benchmark
+- `scripts/core_page_dry_run.py`: optional headers
+- `.github/workflows/understanding-tests.yml`: runs the tests in CI
+- `docs/superpowers/specs/2026-12-21-understanding-step1a-shadow-design.md`: "Found while building"
+
+## Schema / bus / API changes
+
+- Added: `UnderstandingVersionV1` (`mind.understanding.v1`) and `UnderstandingMissV1`, in both registries. No bus channel, no table, no endpoint.
+- Removed / Renamed / Behavior changed: none.
+- Compatibility notes: nothing makes or stores these yet. The second PR does.
+
+## Env/config changes
+
+- Added, removed or renamed keys: none.
+- `.env_example` updated: not needed. Local `.env` sync: not needed.
+- The benchmark's replay reads `ORION_BUS_URL` or `--bus-url`.
+
+## Tests run
+
+After merging `origin/main` (merge commit 5341b7f5a), 2026-12-22 22:54 UTC:
+
+```text
+.venv/bin/python -m pytest orion/understanding/tests scripts/analysis/tests/test_benchmark_understanding_prompt.py -q
+205 passed
+
+The CI command in a new venv with only pytest, pydantic 2.10.3 and PyYAML:
+205 passed
+```
+
+## Evals run
+
+```text
+scripts/analysis/benchmark_understanding_prompt.py                    (live rows, read-only, no model)
+35 kinds, 0 failed, exit 0
+  curiosity_run 16 of the newest 20 rows readable, reading_turn 16 of 20
+  dream_cycle, consolidation_window_close, visual_run, exploration_finding: 0 of 20, as declared
+
+scripts/analysis/benchmark_understanding_prompt.py --turns 40 --no-model   (live rows, read-only)
+40 prompts built, each with 24 events; 7,162 characters at the median, 8,313 at most; exit 0
+  Prime's concerns at the time are only partly known for 26 of the 40 turns
+```
+
+The model run is NOT done. UNVERIFIED until then: claim quality, seat time, and the parts that only run once there is an earlier picture (today's words of older events, seat time per lease). Those have run only against test fakes.
+
+## Docker/build/smoke checks
+
+```text
+None. No service, image or compose file changes.
+```
+
+## Review findings fixed
+
+Two reviews by a subagent. The review skill could not be loaded there, so both were done by hand, by running the code.
+
+First review (fixed in d3b629753 and 480adb102):
+
+- Finding: the picture could never lose its last claim.
+  - Fix: a miss can record dropped claims; the parser accepts a reply that only drops.
+  - Evidence: tests in `test_understanding_verify.py` and `test_understanding_prompt.py`.
+- Finding: the prompt showed the stored words of older events, so an invalidated memory kept coming back.
+  - Fix: the words are read again by id before each prompt.
+  - Evidence: prompt and benchmark tests.
+- Finding: the benchmark's "read-only" setting did nothing, on a login that can write.
+  - Fix: the session itself is opened read-only, and the script stops unless the database confirms it.
+  - Evidence: live, the database answered "on" and refused a `CREATE TEMP TABLE`.
+- Finding: duplicate claims were stored.
+  - Fix: `duplicate_claim`.
+  - Evidence: verifier test.
+- Finding: "E1-E3", or an id that contains "e2", was read as handles.
+  - Fix: a handle must be a whole token.
+  - Evidence: parser tests.
+- Finding: seat time counted only released seats.
+  - Fix: expired and aborted ones count too.
+  - Evidence: benchmark test. The second review corrected this again, below.
+- Finding: a refused rewrite sometimes removed a sound claim.
+  - Fix: the old claim is carried as it was.
+  - Evidence: verifier test.
+- Finding: some valid replies were refused and some empty ones accepted.
+  - Fix: `"true"` as text is read, every code fence is tried, and an empty answer is an error.
+  - Evidence: parser tests.
+- Finding: benchmark figures were too kind, failed calls gave exit 0, a crash lost the run, and private text was printed by default.
+  - Fix: only stored claims count, a failed call gives exit 1, results are always written, and text needs `--show-text`.
+  - Evidence: four tests of `main()`.
+- Finding: a label of digits alone counted as content.
+  - Fix: it does not.
+  - Evidence: evidence tests.
+
+Second review (fixed in 914a6a93c):
+
+- Finding: a seat that expired was counted twice, because the pool writes two end rows for it.
+  - Fix: only the first end row after each grant counts.
+  - Evidence: `test_a_seat_is_counted_once_however_many_end_rows_it_has`.
+- Finding: a run whose only new claim was refused was counted as "only the wording changed".
+  - Fix: it counts as nothing changed, with the refusal listed.
+  - Evidence: `test_a_run_whose_every_new_claim_was_refused_is_not_wording_only`.
+- Finding: a drop written as a bare handle was ignored.
+  - Fix: it is read, and a drop wins over a keep.
+  - Evidence: parser tests.
+- Finding: "nothing changed" with a new claim beside it threw the rest of the picture away.
+  - Fix: the rest is kept.
+  - Evidence: parser tests.
+- Finding: a claim that lost its concern could push out an untouched claim.
+  - Fix: untouched claims are admitted first.
+  - Evidence: `test_a_claim_that_loses_its_concern_cannot_push_out_an_untouched_one`.
+- Finding: the prompt's own example, repeated back, was taken as an answer.
+  - Fix: the example is never an answer.
+  - Evidence: `test_the_prompts_example_is_never_an_answer`.
+- Finding: the design file did not describe four of these rules.
+  - Fix: the "Found while building" section.
+  - Evidence: this PR.
+- Finding: the read-only connection is tested only with a fake.
+  - Fix: none needed. It was proven live after the first review.
+  - Evidence: see above.
+
+The fixes in 914a6a93c have tests, but have not been reviewed again.
+
+## Restart required
+
+```text
+No restart required.
+```
+
+## Risks / concerns
+
+- Severity: medium
+- Concern: the 9B model may not follow this prompt. A quiet first run answered with `{"claims": []}` counts as an error today.
+- Mitigation: the benchmark reports it before any workflow is built, and the prompt or the rule can still change.
+
+- Severity: low
+- Concern: open PRs also edit `orion/schemas/registry.py`, so a later merge may conflict there.
+- Mitigation: this PR only adds lines.
+
+## PR link
+
+PR_LINK
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

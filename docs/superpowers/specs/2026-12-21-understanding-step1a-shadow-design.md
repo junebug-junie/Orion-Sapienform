@@ -155,6 +155,36 @@ LangGraph nodes (checkpointed after every step so a mid-run kill resumes cleanly
      - As a background borrower it would look like the evals on gpu1: median 7.3 min, p95 2.3 h, longest 3.0 h (only n = 11).
      - Interactive work from all callers kept a lane busy 1.2 to 9.7 h on each full day, longest stretch 2.15 h. The producer overflowed from the 9B onto another model on 8 of 15,993 background `metacog` grants, so `same_model_skipped` should be rare.
 
+## Found while building (first PR, 2026-12-22)
+
+The pure rules and the benchmark differ from the text above in these ways. Where they conflict, this section is right. Items marked **open** are choices made in code that Orion and Juniper have not settled.
+
+**Evidence**
+
+- `exploration_finding` is allowed but never readable for now. All 223 of its labels in 14 days were ids and joining words. So four kinds have content `none`: `dream_cycle`, `consolidation_window_close`, `visual_run` and `exploration_finding`.
+- The lost-label alert covers 21 kinds, not 19: `day_letter` and `exploration_finding` are added.
+- A chat turn whose message and reply hold no letter is unreadable.
+- The benchmark's kinds check looks at the newest 20 rows of a kind and fails when none is readable. Looking only at the newest row failed on one reading without a journal entry.
+
+**The picture**
+
+- **A miss can take claims out of the picture (open).** `UnderstandingMissV1.dropped_claims` holds the claims whose evidence is gone, the ones that no longer pass, and the ones the model dropped by name. The current picture is the latest version's claims minus what later misses dropped. Without this the picture could never lose its last claim, because a version needs at least one. The second PR builds `GET /understanding/latest` on this rule.
+- **One claim per set of links (open).** A second claim with the same events, concern and thread is refused as `duplicate_claim`, a new refusal reason.
+- **A refused rewrite changes nothing (open).** The old claim is carried as it was.
+- **A drop needs no reason (open).** A claim the model drops by name leaves the picture even when it gives none of its reasons; that is stored as `superseded` with a detail that says so. A claim the model only leaves out also becomes `superseded`, with its own detail, but never through a miss.
+- A cited row that was deleted reads `evidence_expired`. A carried claim outlives a concern Prime let go, and loses the link.
+- Older events are shown to the model in today's words, read again by id. The label stored with a citation is never put in a prompt, so an invalidated memory does not come back.
+
+**The prompt**
+
+- Claims are asked for in the third person ("Orion", "Juniper") (**open**). At most 8 are asked for; code does not enforce it (**open**).
+- A citation handle must be a whole token. "[E1] and [e2]" refuses the claim (**open**).
+- `open_thread_ref` has no producer yet, so it is always empty. Situation lines are accepted, but nothing makes them yet.
+
+**The benchmark**
+
+- The "valid-claim rate" is reported as `stored_new_claims`: new claims a version stored, out of the claims the model wrote. `passed_but_changed_nothing`, `seat_ends` and `dropped_by_reason` are reported next to it.
+
 ## Recommended next patch
 
 1. Finish Orion's review of this Step 1a spec (especially the readable-evidence rule, `durable.understanding` Tier 2 shadow family, and `understanding_judge` independence/coverage gates) and confirm Juniper's yes to build.

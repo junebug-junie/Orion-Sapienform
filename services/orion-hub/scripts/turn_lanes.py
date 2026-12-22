@@ -192,6 +192,13 @@ class ConnectionLanes:
         for lane in self.lanes.values():
             dropped = len(lane.waiting)
             self._unfinished -= dropped
+            for message in lane.waiting:
+                # A dropped message gets no chat row, so this line is the only trace of it.
+                logger.warning(
+                    "hub_lane_message_dropped lane=%s sid=%s client_turn_id=%s text_head=%r",
+                    lane.name, message.data.get("session_id"), message.client_turn_id,
+                    str(next((v for k in ("text_input", "text", "content") if (v := message.data.get(k))), "[voice]"))[:120],
+                )
             lane.waiting.clear()
             lane.wake.set()
             if dropped or lane.current is not None:

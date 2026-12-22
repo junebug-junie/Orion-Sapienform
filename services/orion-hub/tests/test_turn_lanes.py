@@ -315,7 +315,7 @@ def test_one_turn_that_crashes_leaves_the_other_running_and_its_lane_usable(hub)
     hub(scenario)
 
 
-def test_a_page_that_leaves_lets_running_turns_finish_and_drops_waiting_ones(hub, monkeypatch):
+def test_a_page_that_leaves_lets_running_turns_finish_and_drops_waiting_ones(hub, monkeypatch, caplog):
     kept = []
     real = wh.append_live_assistant_reply
     monkeypatch.setattr(wh, "append_live_assistant_reply",
@@ -338,6 +338,8 @@ def test_a_page_that_leaves_lets_running_turns_finish_and_drops_waiting_ones(hub
         await _until(lambda: len(kept) == 2)
         assert sorted(kept) == ["42", "hello"]
         assert sorted(model.finished) == ["hi", "think hard"]
+        dropped = [r.getMessage() for r in caplog.records if "hub_lane_message_dropped" in r.getMessage()]
+        assert len(dropped) == 1 and "wait for me" in dropped[0], "the only trace of a dropped message"
     hub(scenario)
 
 

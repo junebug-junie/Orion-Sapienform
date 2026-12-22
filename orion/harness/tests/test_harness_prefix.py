@@ -571,6 +571,7 @@ def test_recent_conversation_says_what_is_open_and_what_a_late_reply_answers() -
         TurnWindowMessageV1(role="user", content="And the kettle?", at=at, still_answering=True),
         TurnWindowMessageV1(role="user", content="Morning!"),
         TurnWindowMessageV1(role="assistant", content="It was the lease.", answers="Why did it stall"),
+        TurnWindowMessageV1(role="assistant", content="A log line.", answers='What is "corr" here'),
     ]
     prompt = compile_harness_prefix(
         make_thought(imperative="Continue.", tone="direct"),
@@ -584,6 +585,7 @@ def test_recent_conversation_says_what_is_open_and_what_a_late_reply_answers() -
     assert timed.startswith("- User (") and timed.endswith(f", {mark}): And the kettle?")
     assert "- User: Morning!" in prompt
     assert '- Orion (you, prior turn, answering "Why did it stall"): It was the lease.' in prompt
+    assert '- Orion (you, prior turn, answering "What is \'corr\' here"): A log line.' in prompt
     assert prompt.count(mark) == 2
 
 

@@ -1320,6 +1320,17 @@ def test_mapping_starts_the_writer_before_hub_and_durable_runs() -> None:
     assert planned.index("orion-sql-writer") < planned.index("orion-durable-runs")
 
 
+def test_mapping_starts_the_governor_before_hub_and_a_failed_governor_holds_hub() -> None:
+    """An old governor refuses the longer recent-message list a new Hub sends (PR #5715)."""
+    import yaml
+
+    order = yaml.safe_load((ROOT / "scripts" / "service_rebuild_paths.yaml").read_text(encoding="utf-8"))["start_before"]
+    mod = _module()
+    assert mod.apply_start_before(["orion-hub", "orion-harness-governor"], order) == [
+        "orion-harness-governor", "orion-hub"]
+    assert "orion-harness-governor failed" in mod.blocked_by_predecessor("orion-hub", ["orion-harness-governor"], order)
+
+
 def test_mapping_orders_the_door_before_the_governor() -> None:
     import yaml
 

@@ -16,6 +16,7 @@ No broader arc found for turns side by side. I searched the design specs and fiv
 ## Related tickets
 
 - When two replies land close together, a "yes" from Juniper to an offer in the older one is not recorded as a promise. Opened from this review and not fixed here: issue #5712.
+- Prove a chat turn and a deep turn side by side on the live system, after the deploy: issue #5723.
 
 ## What this changes
 
@@ -66,7 +67,7 @@ Workflow step: a chat message no longer waits for a deep or agent turn. Shown by
 
 ## Files changed
 
-37 files and this report. That is past the usual 20. Splitting it (governor side first, then Hub) was offered to Juniper and had no answer, so it is one draft, as she first approved. It can still be split.
+40 files and this report. That is past the usual 20. Splitting it (governor side first, then Hub) was offered to Juniper and had no answer, so it is one draft, as she first approved. It can still be split.
 
 - `services/orion-hub/scripts/turn_lanes.py`: new. Order, count, stop, and what happens when the page leaves.
 - `services/orion-hub/scripts/websocket_handler.py`: the reader hands messages to lanes; the turn code runs per lane. Much of its diff is moved lines.
@@ -76,7 +77,8 @@ Workflow step: a chat message no longer waits for a deep or agent turn. Shown by
 - `services/orion-hub/app/settings.py`, `.env_example`: the switch.
 - `orion/schemas/harness_finalize.py`, `pre_turn_appraisal.py`, `orion/substrate/appraisal/turn_window.py`, `orion/harness/prefix.py`: the 12 messages and the two marks.
 - `orion/hub/turn_orchestrator.py`: one comment line.
-- `services/orion-harness-governor/README.md`: the new limit.
+- `services/orion-harness-governor/README.md`, `app/main.py`: the new limit, also shown on `GET /health` as `recent_turns_max`.
+- `scripts/service_rebuild_paths.yaml`: the governor deploys before Hub, and a failed governor holds Hub back.
 - `services/orion-hub/evals/turn_lanes_browser.py`: new browser check.
 - Tests: new `test_turn_lanes.py`, `test_turn_tracker_js.py`, `turn-tracker.test.js`; the rest are updates to existing tests.
 
@@ -152,6 +154,17 @@ Two subagent reviews, one of the server half and one of the page half. No blocke
 
 Not fixed: issue #5712, above. "Only the newest reply can be accepted" is a chosen rule, and promises are still in shadow.
 
+Orion's first review (seven questions) led to these changes. No subagent reviewed them.
+
+- Finding: nothing held Hub back if the governor's deploy failed. The order was only alphabetical.
+  - Fix: the deploy order map now names it, and `GET /health` on the governor shows `recent_turns_max`.
+  - Evidence: `test_mapping_starts_the_governor_before_hub_and_a_failed_governor_holds_hub`, `test_health_recent_turns.py`.
+- Finding: a double quote in her message broke the "answering" mark.
+  - Fix: it becomes a single quote. Evidence: `test_harness_prefix.py`.
+- Finding: a message dropped when the page left was logged only as a count.
+  - Fix: one warning per message, `hub_lane_message_dropped`, with its first 120 characters. Evidence: `test_turn_lanes.py`.
+- Tests after these: orion-hub 6511 passed, 325 skipped, 1 failed (the service-folder one above); harness-governor 164 passed, 1 failed (`test_start_passes_settings_into_pool_config`, which fails the same way on main here); deploy planner and prompt tests 229 passed. One line of the new log changed after that; `test_turn_lanes.py` was run again, 19 passed.
+
 ## Restart required
 
 Two services, governor first, after the merge and only with Juniper's yes. Restarting either one cuts off any turn in progress.
@@ -161,7 +174,7 @@ ORION_DEPLOY_ASK="<services, what stops, how long>" scripts/safe_docker_build.sh
 ORION_DEPLOY_ASK="<services, what stops, how long>" scripts/safe_docker_build.sh orion-hub up -d --build
 ```
 
-A `git pull` on the primary checkout rebuilds both by itself. Its order must be checked first, or the governor deployed on its own before Hub.
+A `git pull` on the primary checkout rebuilds both by itself, governor first. If the governor fails to deploy, Hub is not started on the new code. Commands typed by hand, as above, have no such guard.
 
 ## Risks / concerns
 
@@ -171,7 +184,7 @@ A `git pull` on the primary checkout rebuilds both by itself. Its order must be 
 - Severity: low. Concern: two spoken turns that overlap can lose one of the camera readings taken around a turn, because there is one camera slot. Mitigation: none here; dropping and logging is that module's written rule. Found by reading, not run.
 - Severity: low. Concern: while one turn answers an unprompted message from Orion, a second turn is still told that message has no answer yet. That is true at that moment. Found by reading, not run.
 - Severity: low. Concern: three open pull requests touch the same files. PR #5693 changes the chat page; the reviewer found a clean merge. PR #5691 and PR #5692 change `turn_orchestrator.py`, where this changes one comment. Mitigation: whichever merges later re-runs the Hub tests.
-- Issues opened: issue #5712. Issues closed: none.
+- Issues opened: issue #5712, issue #5723. Issues closed: none.
 
 ## PR link
 

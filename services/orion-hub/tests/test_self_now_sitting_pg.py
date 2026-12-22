@@ -95,8 +95,9 @@ async def test_sittings_and_skips_round_trip_in_real_sql() -> None:
         r = await row("draft")
         assert (r["outcome"], r["outcome_reason"]) == ("refused", "no_independent_cite")
 
-        # Still running, and published but never written by sql-writer.
+        # Published, but the finish write failed: unfinished, and not also "unmarked" (its row exists).
         await start("open", at=T0 + timedelta(days=4))
+        # Published but never written by sql-writer.
         await start("lost", at=T0 + timedelta(days=5))
         await finish("lost", "stored", None, "self-definition:lost")
 
@@ -106,6 +107,7 @@ async def test_sittings_and_skips_round_trip_in_real_sql() -> None:
             ("self-definition:blind", T0, "n"),
             ("self-definition:retry", T0 + timedelta(days=1), "n"),
             ("self-definition:unmarked", T0 + timedelta(days=2), "n"),
+            ("self-definition:open", T0 + timedelta(days=4), "n"),
             ("self-definition:body-era", T0 + timedelta(days=2), None),
         ):
             await conn.execute("INSERT INTO self_concept_history (entry_id, concept_id, created_at, change_note) "

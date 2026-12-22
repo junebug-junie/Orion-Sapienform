@@ -39,7 +39,8 @@ UNMARKED_SQL = """
 SELECT count(*) FROM self_concept_history h
 WHERE h.concept_id = 'self:definition' AND h.change_note IS NOT NULL
   AND h.created_at >= (SELECT min(started_at) FROM self_now_sitting)
-  AND NOT EXISTS (SELECT 1 FROM self_now_sitting s WHERE s.entry_id = h.entry_id)
+  AND NOT EXISTS (SELECT 1 FROM self_now_sitting s
+                  WHERE h.entry_id IN (s.entry_id, 'self-definition:' || s.run_id))
 """
 
 

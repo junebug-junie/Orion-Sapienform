@@ -4909,6 +4909,8 @@ class CuriosityInvestigation:
             return stop or None
         if not text:
             logger.info("curiosity_self_inquiry_no_text run=%s debug=%s", run_id, debug)
+            if is_self_now_question(picked.question_id):
+                await self._record_self_now_sitting_end(run_id, refused("empty_generation"))
             return "empty_generation"
 
         outcome, footprint, hops, evidence = await self._read_turn_result(run_id)
@@ -5323,7 +5325,7 @@ class CuriosityInvestigation:
             self._self_definition_read_failed.add(run_id)
             return None
         try:
-            found = await asyncio.to_thread(read_self_definition, reader, run_id)
+            found = await asyncio.to_thread(read_self_definition, reader, run_id, raise_unavailable=True)
             self._self_definition_read_failed.discard(run_id)
             return found
         except Exception as exc:  # noqa: BLE001
@@ -5712,6 +5714,8 @@ class CuriosityInvestigation:
         cite checks; ``anatomy.made_of`` (or a definition with no ``question_id``)
         writes ``self:body`` (spec 2026-12-17, part 1).
         """
+        graph_read_failed = run_id in self._self_definition_read_failed
+        self._self_definition_read_failed.discard(run_id)
         if self._bus is None:
             return False
         if definition is None:
@@ -5719,8 +5723,7 @@ class CuriosityInvestigation:
             if str(self_question_id or "").strip() in ("", SELF_NOW_QUESTION_ID):
                 # Only a self.now sitting has a row, so any other run matches nothing.
                 await self._record_self_now_sitting_end(run_id, refused(
-                    "could_not_be_checked: graph" if run_id in self._self_definition_read_failed
-                    else "no_answer_written"
+                    "could_not_be_checked: graph" if graph_read_failed else "no_answer_written"
                 ))
             return False
         effective_qid = (

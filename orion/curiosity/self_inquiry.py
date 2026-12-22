@@ -480,15 +480,22 @@ def _read_evidence_rows(reader: WorldviewReader, run_id: str) -> Optional[list[s
     return out[:SELF_DEFINITION_EVIDENCE_CAP]
 
 
-def read_self_definition(reader: WorldviewReader, run_id: str) -> Optional[SelfDefinition]:
-    """This run's definition, or None. Never raises -- None is the safe default.
+def read_self_definition(
+    reader: WorldviewReader, run_id: str, *, raise_unavailable: bool = False
+) -> Optional[SelfDefinition]:
+    """This run's definition, or None. Never raises by default -- None is the safe default.
+    `raise_unavailable` lets a caller tell "the graph did not answer" from "nothing was written".
 
     Evidence is read element-wise with a second query (see
     `self_definition_evidence_cypher`); the stringified list from the first
     query is the fallback when that second read fails."""
     try:
         rows = reader.query(self_definition_for_run_cypher(run_id))
-    except (WorldviewUnavailable, ValueError):
+    except WorldviewUnavailable:
+        if raise_unavailable:
+            raise
+        return None
+    except ValueError:
         return None
     definition = build_self_definition(rows[0]) if rows else None
     if definition is None:

@@ -13,6 +13,7 @@ from orion.curiosity.self_now import SelfNowMaterial
 from orion.curiosity.self_now_sitting import FINISH_SITTING_SQL, INSERT_SITTING_START_SQL, start_args
 from orion.curiosity.self_question_pool import SELECT_ALL_SQL, UPSERT_ASK_SQL, UPSERT_SKIP_SQL, SelfQuestion
 from orion.curiosity.self_showing import SHOWING_CHAT_QUESTION_ID, ShowingReadout
+from orion.curiosity.worldview import WorldviewUnavailable
 from test_curiosity_self_inquiry import (
     RUN,
     SELF_CONCEPT_HISTORY_WRITE_CHANNEL,
@@ -112,9 +113,11 @@ def test_every_ending_is_recorded_with_its_reason(bus_cls, conn_kw, answer, end)
 
 
 class _BrokenReader(_DefinitionReader):
+    """Fails as the real reader does: `WorldviewReader.query` turns every graph error into this one."""
+
     def query(self, cypher: str):
         if "SelfDefinition" in cypher:
-            raise ConnectionError("graph down")
+            raise WorldviewUnavailable("graph down")
         return super().query(cypher)
 
 
@@ -124,8 +127,10 @@ class _BrokenReader(_DefinitionReader):
 ])
 def test_no_answer_is_only_claimed_when_the_graph_was_read(reader, reason) -> None:
     conn = _Conn()
-    _deliver(_loop(reader=reader, conn=conn), _event(None))
+    loop = _loop(reader=reader, conn=conn)
+    _deliver(loop, _event(None))
     assert [(e[0], e[2], e[3], e[4]) for e in conn.ends] == [(RUN, "refused", reason, None)]
+    assert loop._self_definition_read_failed == set()
 
 
 @pytest.mark.parametrize("definition", [None, SelfDefinition(RUN, "I am a mesh.", ["README.md"])])
@@ -155,7 +160,7 @@ def test_a_crash_while_storing_is_recorded_and_still_raised() -> None:
 _SN = SelfQuestion("self.now", "Who am I now?", "anatomy", True, "juniper", "open", 0, None, words_by="orion")
 
 
-def _sit(monkeypatch, conn, material) -> tuple[list[int], object]:
+def _sit(monkeypatch, conn, material, *, turn=("stopped_by_test", "", {}), ends_as="stopped_by_test") -> list[int]:
     """Run one self.now sitting up to the turn. Returns how many start rows existed when it was sent."""
     loop = _loop(conn=conn)
     rows_at_send: list[int] = []
@@ -168,14 +173,14 @@ def _sit(monkeypatch, conn, material) -> tuple[list[int], object]:
 
     async def _turn(self, **_kw):
         rows_at_send.append(len(conn.starts))
-        return "stopped_by_test", "", {}
+        return turn
 
     monkeypatch.setattr(type(loop), "_self_now_pool", _pick)
     monkeypatch.setattr(type(loop), "_gather_self_now_material", _gather)
     monkeypatch.setattr(type(loop), "_run_self_turn", _turn)
     result = asyncio.run(loop._self_inquire(now=NOW, run_id=RUN, correlation_id="c", done_today=0))
-    assert result == "stopped_by_test"
-    return rows_at_send, loop
+    assert result == ends_as
+    return rows_at_send
 
 
 @pytest.mark.parametrize("unreadable", [{"chat": "TimeoutError"}, {}])
@@ -183,8 +188,7 @@ def test_what_orion_could_not_see_is_stored_before_the_turn_is_sent(monkeypatch,
     conn = _Conn()
     material = SelfNowMaterial(since=NOW, unreadable=unreadable, charter_titles=("Article 1 — Voice",),
                                charter_sha256="ab12")
-    rows_at_send, _ = _sit(monkeypatch, conn, material)
-    assert rows_at_send == [1]
+    assert _sit(monkeypatch, conn, material) == [1]
     run_id, started_at, stored, titles, sha = conn.starts[0]
     assert (run_id, started_at, sha) == (RUN, NOW, "ab12")
     assert json.loads(stored) == unreadable
@@ -194,9 +198,15 @@ def test_what_orion_could_not_see_is_stored_before_the_turn_is_sent(monkeypatch,
 def test_a_failed_start_write_does_not_cost_orion_the_sitting(monkeypatch, caplog) -> None:
     conn = _Conn(fail_start=True)
     with caplog.at_level("WARNING"):
-        rows_at_send, _ = _sit(monkeypatch, conn, SelfNowMaterial(since=NOW))
+        rows_at_send = _sit(monkeypatch, conn, SelfNowMaterial(since=NOW))
     assert rows_at_send == [0]  # the turn was sent, with no row
     assert "curiosity_self_now_sitting_start_failed" in caplog.text
+
+
+def test_a_turn_that_returns_no_text_ends_its_sitting(monkeypatch) -> None:
+    conn = _Conn()
+    _sit(monkeypatch, conn, SelfNowMaterial(since=NOW), turn=(None, "", {}), ends_as="empty_generation")
+    assert [(e[0], e[2], e[3]) for e in conn.ends] == [(RUN, "refused", "empty_generation")]
 
 
 def test_a_missing_unreadable_map_is_an_error_not_all_seen() -> None:

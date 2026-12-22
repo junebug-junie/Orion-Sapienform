@@ -48,8 +48,12 @@ so the extra columns fall back to the paired path and the line still says ok.
 --grants skips that sweep and prints only a relation the role can read that no grant file names.
 Neither line is a failure.
 An orion_scope view orion_readonly cannot select does not count as showing its columns, and it fails the gate.
+Three live views are pinned by shape, not only by presence: bus_fallback_log_meta, personality_choice, and
+vision_naming_answer (its columns, vision cards only, no answer_detail or image ref; PR #5586).
 --line on a run that finishes (exit 0 or 1) always carries hidden=<n> uncovered=<n> retried=<n> assessed=<n>,
 on ok and on failed.
+A failed line names every finding kind (kinds=a,b), so a naming_view finding shows even when it is not first.
+Each pinned view's query has its own guard: a statement that fails there is that view's finding, not db_unreadable.
 The post-pull log stores that stdout as BLIND_GATE. That line is the record that those two queries ran,
 including when the run is red for another reason. Exit 2 prints failed reason=db_unreadable and does not
 carry the counts: a statement did not return. A host whose deploy list has no orion-sql-db prints
@@ -96,8 +100,16 @@ GRANT_FILES = (ROOT / "scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_
                ROOT / "scripts/sql/2026-12-17_grant_orion_readonly_vision_identity.sql",
                # Orion's own GPU queue state (issue #4286).
                ROOT / "scripts/sql/2026-12-17_grant_orion_readonly_gpu_pool_leases.sql",
+               # Who answered a camera naming card, without the pictures (issues #5374, #5488).
+               ROOT / "scripts/sql/2026-12-18_grant_orion_readonly_vision_naming.sql",
                # Orion's own letter corrections, named columns only (issue #5519).
-               ROOT / "scripts/sql/2026-12-19_grant_orion_readonly_orion_day_correction.sql")
+               ROOT / "scripts/sql/2026-12-19_grant_orion_readonly_orion_day_correction.sql",
+               # Act-to-act causal links, fail-closed against orion_scope.grammar_acts (issue #5566).
+               ROOT / "scripts/sql/2026-12-20_grant_orion_readonly_act_links.sql",
+               # Schema fingerprints and per-node prediction-error history (issues #5524, #4354, #5553).
+               ROOT / "scripts/sql/2026-12-20_grant_orion_readonly_fingerprints_and_pe_history.sql",
+               # Shared model-call budget views (issues #5159, #5575).
+               ROOT / "scripts/sql/2026-12-20_grant_orion_readonly_model_call_budget.sql")
 # Copy-paste apply. The turn-record file is checked forward (GRANT_FILES) but left out of this line:
 # it revokes the public turn tables, and running it before Hub is on the new grant check blocks every
 # self-inquiry run. Issue #4958 owns that apply: deploy Hub, then that file, then this gate.
@@ -123,6 +135,41 @@ SELECT c.table_schema || '.' || c.table_name || '.' || c.column_name
 """
 DEFAULT_ACL_SQL = ("SELECT count(*) FROM pg_default_acl WHERE defaclnamespace IN (0, 'public'::regnamespace) "
                    "AND defaclacl::text LIKE '%orion_readonly=%'")
+# Issue #5366: orion_readonly must carry a positive statement_timeout (effective in the current
+# database, including per-database overrides over cluster-wide defaults) so a runaway read cannot
+# hold snapshots or CPU indefinitely.
+ROLE_TIMEOUT_SQL = (
+    "SELECT cfg FROM pg_db_role_setting s, unnest(coalesce(s.setconfig, ARRAY[]::text[])) cfg "
+    "WHERE s.setrole = 'orion_readonly'::regrole "
+    "AND s.setdatabase IN (0, (SELECT oid FROM pg_database WHERE datname = current_database())) "
+    "AND starts_with(cfg, 'statement_timeout=') "
+    "ORDER BY s.setdatabase DESC LIMIT 1 -- #statement_timeout"
+)
+_TIMEOUT_UNIT_MS = {
+    "us": 1e-3,
+    "ms": 1.0,
+    "s": 1000.0,
+    "min": 60_000.0,
+    "h": 3_600_000.0,
+    "d": 86_400_000.0,
+}
+_TIMEOUT_VALUE_RE = re.compile(
+    r"^\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*(us|ms|s|min|h|d)?\s*$",
+    re.I,
+)
+
+
+def _parse_timeout_ms(raw: str) -> float | None:
+    """Parse a Postgres statement_timeout value into milliseconds, or None when invalid."""
+    m = _TIMEOUT_VALUE_RE.match(raw.strip().strip("'\""))
+    if not m:
+        return None
+    try:
+        num = float(m.group(1))
+    except ValueError:
+        return None
+    unit = (m.group(2) or "ms").lower()
+    return num * _TIMEOUT_UNIT_MS[unit]
 READABLE_SQL = ("SELECT n.nspname || '.' || c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
                 "WHERE n.nspname IN ('public', 'orion_scope') AND c.relkind IN ('r', 'v', 'm', 'p') "
                 "AND has_table_privilege('orion_readonly', c.oid, 'SELECT') ORDER BY 1")
@@ -325,6 +372,25 @@ SELECT CASE
                 WHERE b.key COLLATE "C" < a.key COLLATE "C") THEN 'option order'
   ELSE 'ok' END
 """
+# The camera-naming view (issues #5374, #5488). The forward check proves the view is readable, not what it shows
+# (Orion's review of PR #5586, question 2). This reads the live definition: its columns are the grant file's list,
+# it still keeps vision cards only, and it names neither answer_detail nor an image ref (both carry pictures).
+NAMING_VIEW = "orion_scope.vision_naming_answer"
+NAMING_VIEW_COLUMNS = "ask_id,asked_of,source_kind,source_ref,status,answer,answered_at,applied_at,created_at"
+NAMING_VIEW_SQL = (
+    "SELECT CASE "
+    "WHEN (SELECT string_agg(column_name, ',' ORDER BY ordinal_position) FROM information_schema.columns "
+    "WHERE table_schema = 'orion_scope' AND table_name = 'vision_naming_answer') "
+    f"IS DISTINCT FROM '{NAMING_VIEW_COLUMNS}' THEN 'columns' "
+    f"WHEN position('answer_detail' in pg_get_viewdef('{NAMING_VIEW}'::regclass, true)) > 0 THEN 'answer_detail' "
+    f"WHEN position('image_ref' in pg_get_viewdef('{NAMING_VIEW}'::regclass, true)) > 0 THEN 'image_ref' "
+    f"WHEN position('''vision_%''' in pg_get_viewdef('{NAMING_VIEW}'::regclass, true)) = 0 THEN 'not vision cards only' "
+    f"WHEN position('FROM orion_ask' in pg_get_viewdef('{NAMING_VIEW}'::regclass, true)) = 0 THEN 'source' "
+    # The text check proves the filter is written, not that it filters (LIKE ... OR true). The rows decide.
+    f"WHEN EXISTS (SELECT 1 FROM {NAMING_VIEW} WHERE source_kind IS NULL OR source_kind NOT LIKE 'vision_%') "
+    "THEN 'non-vision rows' "
+    "ELSE 'ok' END"
+)
 # Marks hidden until a stored closing time (issue #5155): (relation never readable, the view that opens, its window).
 # One entry per table and column, so a harmless column of the same name elsewhere is not caught.
 BLIND_WINDOWS = (("public.experience_shown_shuffle.shuffled", "orion_scope.experience_shown_shuffle", "now_shuffle"),)
@@ -744,6 +810,19 @@ def problems(read: Callable[[str], list[str]] = _psql, run_section: Callable[...
     named = named_anywhere() if named is None else named
     out += [("unnamed_grant", f"orion_readonly can read {r}, but no grant file names it")
             for r in sorted(readable - named - PUBLIC_BY_EXTENSION)]
+    timeout_rows = read(ROLE_TIMEOUT_SQL)
+    has_timeout = False
+    for row in timeout_rows:
+        if row.startswith("statement_timeout="):
+            ms = _parse_timeout_ms(row.split("=", 1)[1])
+            if ms is not None and ms >= 1.0:
+                has_timeout = True
+                break
+    if not has_timeout:
+        got = timeout_rows[0] if timeout_rows else "unset"
+        out.append(("no_statement_timeout",
+                    f"orion_readonly has no positive statement_timeout ({got}); apply "
+                    "scripts/sql/2026-12-20_set_orion_readonly_statement_timeout.sql"))
     # The fallback view's text is plain, so the JSON arm sweep never sees it. kind is a bare
     # string any publisher sets, and correlation_id is stored as text. Once the view is readable,
     # a body marker in error, kind, or correlation_id, a null created_at_ts, a value over the
@@ -760,11 +839,20 @@ def problems(read: Callable[[str], list[str]] = _psql, run_section: Callable[...
             out.append(("fallback_view",
                         "the live bus_fallback_log_meta definition is not the pinned view "
                         f"({defined[0] if defined else 'none'})"))
-    if CHOICE_VIEW in readable:
-        shape = read(CHOICE_VIEW_SQL)
+    # Each pinned view reads on its own guard (Orion's review of PR #5586, question 1). A statement that
+    # fails here is that view's finding, so a slow personality_choice read (issue #5584) no longer
+    # ends the run as db_unreadable before the naming view is checked.
+    for kind, view, sql in (("choice_view", CHOICE_VIEW, CHOICE_VIEW_SQL), ("naming_view", NAMING_VIEW, NAMING_VIEW_SQL)):
+        if view not in readable:
+            continue
+        try:
+            shape = read(sql)
+        except (subprocess.SubprocessError, OSError) as exc:
+            out.append((kind, f"the live {view} could not be checked ({_failure_text(exc)})"))
+            continue
         if shape != ["ok"]:
-            out.append(("choice_view", f"the live {CHOICE_VIEW} is not what its grant file says "
-                                       f"({shape[0] if shape else 'none'})"))
+            out.append((kind, f"the live {view} is not what its grant file says "
+                              f"({shape[0] if shape else 'none'})"))
     for hidden, view, window in BLIND_WINDOWS:
         if hidden.rsplit(".", 1)[0] in readable:
             out.append(("blind_mark", f"orion_readonly can read {hidden}; only {view} may show it, once its window closes"))
@@ -814,6 +902,11 @@ def _failure_text(exc: BaseException) -> str:
         stderr = stderr.decode("utf-8", "replace")
     if isinstance(stderr, str) and stderr.strip():
         return stderr.strip().splitlines()[0][:150]
+    # A timeout's text starts with the whole docker command, so the reason never fit (issue #5584).
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return f"timed out after {exc.timeout:g}s"
+    if isinstance(exc, subprocess.CalledProcessError):
+        return f"psql exit {exc.returncode} with no error text"
     text = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
     return text[:150]
 
@@ -862,7 +955,8 @@ def main(argv: list[str] | None = None, read: Callable[[str], list[str]] = _psql
                  f" hidden={len(stats.get('hidden', []))} uncovered={len(stats.get('uncovered', []))}"
                  f" retried={stats.get('retried', 0)} assessed={stats.get('assessed', 0)}")
         print(f"ok{cover}" if not found
-              else f"failed reason={found[0][0]} problems={len(found)} first={found[0][1][:160]}{cover}")
+              else f"failed reason={found[0][0]} problems={len(found)} kinds={','.join(sorted({k for k, _ in found}))}"
+                   f" first={found[0][1][:160]}{cover}")
         return 1 if found else 0
     if "--columns" in args:
         for text in stats.get("detail", []):

@@ -36,7 +36,7 @@ for key, value in {
     "CHANNEL_VOICE_TTS": "orion:voice:tts",
     "CHANNEL_COLLAPSE_INTAKE": "orion:collapse:intake",
     "CHANNEL_COLLAPSE_TRIAGE": "orion:collapse:triage",
-    "DATABASE_URL": "postgresql://postgres:postgres@127.0.0.1:55432/conjourney",
+    "DATABASE_URL": "postgresql://test:test@127.0.0.1:1/test",
     "GRAMMAR_ATLAS_ENABLED": "true",
 }.items():
     os.environ.setdefault(key, value)

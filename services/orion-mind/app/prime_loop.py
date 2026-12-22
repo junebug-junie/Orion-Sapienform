@@ -236,6 +236,7 @@ from orion.prime import presence as pres
 from orion.prime.readings import PRIME_READINGS_KEEP, PRIME_READINGS_KEY, PrimeReadingV1, build_reading, test_in_view
 from orion.prime.stretch import SHOWN_NOTE_MAX, episode_ids, shown_note, split_cites
 from orion.prime.state import (
+    INTENTION_OUTCOME_LET_GO_PREFIX,
     PRIME_STRETCH_KEY,
     PROJECT_STOP_RE,
     PrimeStretchViewV1,
@@ -1806,7 +1807,7 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
                 logger.info("prime_intention_detached concern=%s (dropped after its turn answered it)", op.concern_id)
                 continue
             await self._close_intention(op, now, outcome="let_go", produced=False,
-                                        note=f"let go: {drop.why[:200] or 'no reason given'}")
+                                        note=f"{INTENTION_OUTCOME_LET_GO_PREFIX} {drop.why[:200] or 'no reason given'}")
 
     async def _intention_upkeep(self, now: datetime) -> None:
         """One step per open intention at most every CHECK_INTERVAL_SEC. Never raises into the tick."""

@@ -272,10 +272,12 @@ from orion.curiosity.self_showing import (
 from orion.curiosity.self_showing_gather import gather_showing_readout
 from orion.curiosity.self_now_gather import (
     LAST_SELF_NOW_VERSION_SQL,
+    REAFFIRM_SELF_DEFINITION_SQL,
     SELF_NOW_ENTRY_IDS_SQL,
     charter_titles,
     gather_self_now,
     newest_self_now_material_at,
+    self_now_row_last_checked_at,
 )
 from orion.personality.naming_check import check_naming
 from orion.cognition.recall_query import cap_retrieval_query
@@ -547,7 +549,6 @@ SELF_CONCEPT_HISTORY_WRITE_CHANNEL = "orion:self_concept:history:write"
 SELF_CONCEPT_HISTORY_WRITE_KIND = "self_concept.history.write.v1"
 SELF_CONCEPT_ENTRY_EXISTS_SQL = "SELECT 1 FROM self_concept_history WHERE entry_id = $1"
 SELF_CONCEPT_CONTENT_SQL = "SELECT content FROM self_concept_history WHERE entry_id = $1"
-SELF_CONCEPT_EVIDENCE_SQL = "SELECT evidence_refs FROM self_concept_history WHERE entry_id = $1"
 # Newest row per concept id: the current answer of each pinned question, and the newest row of
 # each gist lineage (the pairing rule only ever reads the newest gist row).
 LIVED_NEWEST_ROWS_SQL = (
@@ -4031,6 +4032,16 @@ class CuriosityInvestigation:
                 eid = str(r.get("entry_id") or "").strip()
                 if eid.startswith(prefix) and len(eid) > len(prefix):
                     ids.add(eid[len(prefix):])
+                reaff_run = str(r.get("reaffirmed_run_id") or "").strip()
+                if reaff_run:
+                    ids.add(reaff_run)
+                raw_ids = r.get("reaffirmed_run_ids") or ()
+                if isinstance(raw_ids, str):
+                    raw_ids = [part.strip() for part in raw_ids.strip("{}").split(",") if part.strip()]
+                for raw in raw_ids:
+                    rid = str(raw or "").strip()
+                    if rid:
+                        ids.add(rid)
         return tuple(sorted(ids)), True
 
     async def _read_self_context(self) -> tuple[Optional[SelfDefinition], Optional[int]]:
@@ -4304,21 +4315,17 @@ class CuriosityInvestigation:
                 rows = await conn.fetch(LAST_SELF_NOW_VERSION_SQL)
             if not rows:
                 return None
-            ts = rows[0].get("created_at")
-            if isinstance(ts, str):
-                ts = datetime.fromisoformat(ts)
-            if isinstance(ts, datetime):
-                return ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
+            return self_now_row_last_checked_at(rows[0])
         except Exception as exc:  # noqa: BLE001
             logger.warning("curiosity_self_now_last_version_read_failed err=%s", exc)
         return None
 
     async def _self_now_pool(self, pool: list, *, now: datetime) -> list:
-        """Apply Part 1's pick gate to ``self.now`` (spec 2026-12-17, rev 4).
+        """Apply Part 1's pick gate to ``self.now`` (spec 2026-12-17, rev 4; narrowed issue #5527).
 
         Leaves ``self.now`` out of the draw when the switch is off, when its ``last_asked_at``
-        is under 24h old, or when a prior ``self.now`` version exists and nothing listed in
-        part 2 is newer than it.
+        is under 24h old, or when a prior ``self.now`` version exists and no change-meaningful
+        source in ``MATERIAL_FRESHNESS_QUERIES`` is newer than that row's write or reaffirmation.
         """
         if not self.self_now_enabled:
             return [q for q in pool if not is_self_now_question(q.question_id)]
@@ -4334,13 +4341,9 @@ class CuriosityInvestigation:
         try:
             async with pg_pool.acquire() as conn:
                 rows = await conn.fetch(LAST_SELF_NOW_VERSION_SQL)
-                last_v: Optional[datetime] = None
-                if rows:
-                    raw_ts = rows[0].get("created_at")
-                    if isinstance(raw_ts, str):
-                        raw_ts = datetime.fromisoformat(raw_ts)
-                    if isinstance(raw_ts, datetime):
-                        last_v = raw_ts if raw_ts.tzinfo else raw_ts.replace(tzinfo=timezone.utc)
+                last_v: Optional[datetime] = (
+                    self_now_row_last_checked_at(rows[0]) if rows else None
+                )
                 newest_m = (
                     await newest_self_now_material_at(conn.fetch)
                     if last_v is not None else None
@@ -5298,6 +5301,37 @@ class CuriosityInvestigation:
                 run_id,
             )
 
+        if decision.reaffirm_in_place:
+            status, stamped = await self._reaffirm_self_now_definition(
+                prior_entry_id=decision.prior_entry_id or "",
+                run_id=run_id,
+                at=datetime.now(timezone.utc),
+            )
+            if status == "superseded":
+                # A newer self.now version already superseded this sitting's rendered prior; leave
+                # the newer row and any refusal note untouched.
+                return False
+            if status != "reaffirmed" or stamped is None:
+                await self._set_self_now_refusal_note(
+                    "Your last sitting reaffirmed your earlier version, but Hub could not stamp "
+                    "the reaffirmation in Postgres (could not be checked). The earlier version "
+                    "stayed current."
+                )
+                return False
+            await self._set_self_now_refusal_note("")
+            logger.info(
+                "curiosity_self_definition_reaffirmed run=%s concept=%s prior=%s version=%s "
+                "reaffirmed_count=%s orion_change_note_chars=%s corr=%s",
+                run_id,
+                SELF_CONCEPT_ID,
+                decision.prior_entry_id or "-",
+                stamped.get("version"),
+                stamped.get("reaffirmed_count"),
+                len(definition.change_note.strip()),
+                correlation_id,
+            )
+            return True
+
         cite_res = await self._verify_self_now_cites(
             definition.evidence,
             shown_day_correction_ids=shown_day_correction_ids or (),
@@ -5338,19 +5372,6 @@ class CuriosityInvestigation:
             return False
 
         version = await self._next_self_concept_version(SELF_CONCEPT_ID)
-        effective_evidence: Sequence[str] = cite_res.kept_evidence
-        # On a Row 1 unchanged photocopy (still_stands=true with empty s.text), carry forward the
-        # prior version's external cites when this sitting listed none, so the newest self:definition
-        # row readers land on still carries the openable record cites that grounded those words.
-        if (
-            decision.retest_outcome == "unchanged"
-            and not definition.text.strip()
-            and not effective_evidence
-            and decision.prior_entry_id
-        ):
-            carried = await self._read_prior_external_evidence(decision.prior_entry_id)
-            if carried:
-                effective_evidence = carried
         row = build_self_definition_history_write(
             definition,
             version=version,
@@ -5358,7 +5379,7 @@ class CuriosityInvestigation:
             retest_outcome=decision.retest_outcome,
             concept_id=SELF_CONCEPT_ID,
             content_override=decision.content,
-            evidence_override=effective_evidence,
+            evidence_override=cite_res.kept_evidence,
             change_note=decision.change_note,
             change_note_by=decision.change_note_by,
             allow_empty_evidence=(not decision.requires_independent_cite),
@@ -5404,33 +5425,51 @@ class CuriosityInvestigation:
         )
         return True
 
-    async def _read_prior_external_evidence(self, prior_entry_id: str) -> tuple[str, ...]:
-        """External evidence_refs from the prior ``self.now`` row (excluding stale worldview refs)."""
+    async def _reaffirm_self_now_definition(
+        self,
+        *,
+        prior_entry_id: str,
+        run_id: str,
+        at: datetime,
+    ) -> tuple[str, Optional[Mapping[str, Any]]]:
+        """Stamp ``reaffirmed_at`` / ``reaffirmed_count`` / ``reaffirmed_run_id`` on the standing
+        ``self:definition`` row instead of minting a photocopy version (issue #5527).
+
+        Returns ``(status, row)`` where status is ``"reaffirmed"``, ``"superseded"`` (a newer
+        ``self.now`` version superseded ``prior_entry_id``), or ``"failed"`` (DB error or missing).
+        """
         pool = self._pool_provider()
         if pool is None or not prior_entry_id:
-            return ()
+            logger.warning(
+                "curiosity_self_definition_reaffirm_failed run=%s prior=%s reason=no_pool_or_prior",
+                run_id, prior_entry_id or "-",
+            )
+            return "failed", None
         try:
             async with pool.acquire() as conn:
-                raw = await conn.fetchval(SELF_CONCEPT_EVIDENCE_SQL, prior_entry_id)
+                rows = await conn.fetch(REAFFIRM_SELF_DEFINITION_SQL, at, run_id, prior_entry_id)
+                if rows:
+                    return "reaffirmed", rows[0]
+                latest = await conn.fetch(LAST_SELF_NOW_VERSION_SQL)
         except Exception as exc:  # noqa: BLE001
             logger.warning(
-                "curiosity_self_now_prior_evidence_read_failed entry=%s err=%s",
-                prior_entry_id, exc,
+                "curiosity_self_definition_reaffirm_failed run=%s prior=%s err=%s",
+                run_id, prior_entry_id, exc,
             )
-            return ()
-        if isinstance(raw, str):
-            try:
-                raw = json.loads(raw)
-            except Exception:  # noqa: BLE001
-                return ()
-        if not isinstance(raw, (list, tuple)):
-            return ()
-        out: list[str] = []
-        for item in raw:
-            s = str(item or "").strip()
-            if s and not s.startswith("worldview:SelfDefinition:"):
-                out.append(s)
-        return tuple(out)
+            return "failed", None
+        newest_id = str(latest[0].get("entry_id") or "").strip() if latest else ""
+        if newest_id and newest_id != prior_entry_id:
+            logger.warning(
+                "curiosity_self_definition_reaffirm_skipped run=%s prior=%s newest=%s "
+                "reason=superseded_by_newer_version",
+                run_id, prior_entry_id, newest_id,
+            )
+            return "superseded", None
+        logger.warning(
+            "curiosity_self_definition_reaffirm_failed run=%s prior=%s reason=prior_row_missing",
+            run_id, prior_entry_id,
+        )
+        return "failed", None
 
     async def _mirror_self_definition(
         self,
@@ -5442,8 +5481,8 @@ class CuriosityInvestigation:
         self_question_id: Optional[str] = None,
         shown_day_correction_ids: Optional[Sequence[str]] = None,
     ) -> bool:
-        """Append the run's `:SelfDefinition` to self_concept_history, or say
-        exactly why not. True only when a row was published.
+        """Append or reaffirm the run's `:SelfDefinition` in self_concept_history, or say
+        exactly why not. True only when a row was published or reaffirmed in place.
 
         ``self.now`` writes ``self:definition`` with ``change_note`` and structured
         cite checks; ``anatomy.made_of`` (or a definition with no ``question_id``)
@@ -7614,7 +7653,7 @@ class CuriosityInvestigation:
         if self._bus is None:
             return False
         from orion.evals.self_sense_runner import SESSION_ID as SELF_SENSE_SESSION_ID
-        from orion.schemas.self_sense import SELF_SENSE_QUESTIONS
+        from orion.schemas.self_sense import SELF_SENSE_QUESTIONS, self_sense_run_budget_sec
 
         request = DurableRunRequestV1(
             run_id=run_id,
@@ -7633,18 +7672,15 @@ class CuriosityInvestigation:
                 self_definition_version=self_definition_version,
                 lived_answers=list(lived_answers),
             ),
-            # No deadline_at here, on purpose. Before you add one:
-            #   1. issue #5532 (run_story counts answer_source='none' rows as answered)
-            #      and issue #5533 (the day letter shows 'none' rows) must be fixed.
-            #      A deadline that cuts a question publishes it as a 'none' row
-            #      (PR #5521), and both readers would report it as answered.
-            #   2. Size it to len(questions) * question_share_sec plus slack, not to
-            #      timeout_sec: five shares of 2,210 s are 11,050 s, past the 8,840 s
-            #      budget, so a budget-sized deadline cuts who_chose_pronouns (issue #5535).
-            # test_self_sense_durable_dispatch_sets_no_deadline fails when one is added.
+            # Size deadline_at to len(questions) * question_share_sec + slack (not raw
+            # timeout_sec) so five shares of 2,210 s (11,050 s + slack) are not cut at
+            # the 8,840 s four-question budget. Issues #5534, #5535.
             admission=(ResourceRequirementV1(
                 preferred_lane=self.llm_route or "agent",
                 resource=f"llm.route.{self.llm_route or 'agent'}",
+                deadline_at=datetime.now(timezone.utc) + timedelta(
+                    seconds=self_sense_run_budget_sec(float(self.timeout_sec), len(SELF_SENSE_QUESTIONS))
+                ),
             ) if self.durable_admission_enabled else None),
         )
         return await self._dispatch_via_cortex(

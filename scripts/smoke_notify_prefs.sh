@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-BUS_DIR="services/orion-bus"
 NOTIFY_DIR="services/orion-notify"
 HUB_DIR="services/orion-hub"
 
@@ -27,11 +26,11 @@ mkdir -p "${TELEMETRY_ROOT}/${PROJECT}/bus/data"
 
 if [[ -z "${SKIP_COMPOSE:-}" ]]; then
   PROJECT="${PROJECT}" TELEMETRY_ROOT="${TELEMETRY_ROOT}" \
-    docker compose -f "${BUS_DIR}/docker-compose.yml" up -d
+    ./scripts/safe_docker_build.sh orion-bus up -d
 
-  docker compose -f "${NOTIFY_DIR}/docker-compose.yml" up -d --build
+  ./scripts/safe_docker_build.sh orion-notify up -d --build
 
-  docker compose --env-file "${HUB_DIR}/.env" -f "${HUB_DIR}/docker-compose.yml" up -d --build
+  ./scripts/safe_docker_build.sh orion-hub up -d --build
 
   sleep 3
 fi

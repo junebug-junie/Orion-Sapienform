@@ -2,7 +2,7 @@
 -- Hub merges YAML seed with these rows and records each ask before kickoff.
 --
 -- Apply (from the host):
---   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney \
+--   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney \
 --     < scripts/sql/2026-09-18_curiosity_self_questions.sql
 
 CREATE TABLE IF NOT EXISTS curiosity_self_questions (

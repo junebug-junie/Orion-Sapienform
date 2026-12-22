@@ -191,6 +191,8 @@ def test_a_regranted_public_table_fails_the_gate_without_a_content_sample():
     readable = sorted(granted | {"public.cockpit_turn_sighting"})
 
     def read(q: str) -> list[str]:
+        if "#statement_timeout" in q:
+            return ["statement_timeout=5min"]
         if "#hidden" in q or "#uncovered" in q or "#scope_ungranted" in q or "#targetlist" in q:
             return []
         if "pg_get_viewdef" in q:
@@ -211,6 +213,8 @@ def test_a_live_view_that_skips_strip_fails_and_does_not_lead_while_arm_keys_rem
     granted = {r for f in g.GRANT_FILES for r in g.granted_relations(f.read_text())}
 
     def read(q: str) -> list[str]:
+        if "#statement_timeout" in q:
+            return ["statement_timeout=5min"]
         if "#hidden" in q or "#uncovered" in q or "#scope_ungranted" in q or "#targetlist" in q:
             return []
         if "pg_get_viewdef" in q:
@@ -234,6 +238,8 @@ def test_a_red_run_does_not_hand_out_the_turn_record_revoke(capsys):
     granted = {r for f in g.GRANT_FILES for r in g.granted_relations(f.read_text())}
 
     def read(q: str) -> list[str]:
+        if "#statement_timeout" in q:
+            return ["statement_timeout=5min"]
         if "#hidden" in q or "#uncovered" in q or "#scope_ungranted" in q or "#targetlist" in q:
             return []
         if "pg_get_viewdef" in q or "'json'::regtype" in q:

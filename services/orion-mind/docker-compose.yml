@@ -107,6 +107,8 @@ services:
       # The attention schema line in Prime's frame (orion/prime/attention_line.py); see .env_example.
       PRIME_ATTENTION_SCHEMA_LINE_ENABLED: ${PRIME_ATTENTION_SCHEMA_LINE_ENABLED:-true}
       PRIME_ATTENTION_SCHEMA_PG_DSN: ${MIND_PG_DSN}
+      # Retired key (app/settings.py); blank so a stale line in services/orion-mind/.env cannot enter the container.
+      RECALL_TRANSPORT_PG_DSN: ""
       # Orion's consent to a Claude tool call (app/prime_consent.py); see .env_example.
       PRIME_CONSENT_ENABLED: ${PRIME_CONSENT_ENABLED:-true}
       PRIME_CONSENT_LLM_ROUTE: ${PRIME_CONSENT_LLM_ROUTE:-prime_consent}

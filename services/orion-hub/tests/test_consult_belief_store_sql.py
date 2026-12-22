@@ -1,11 +1,12 @@
 """The consult belief SQL against a real Postgres (take -> offers counted -> stamp | release).
 
-Runs on a TEMP copy of ``orion_consult`` (pg_temp shadows public) with the belief migration applied
-to it, inside a transaction that is rolled back: nothing reaches the live table. Skipped where no
-local Postgres answers (CI)."""
+Runs on a TEMP ``orion_consult`` table built from the real migrations, inside a transaction that is
+rolled back. Set ``ORION_TEST_PG_URI`` to a throwaway Postgres (CI: ``orion-hub-consult-pg``);
+skipped when unset (never connects to the live database, issue #5308)."""
 
 from __future__ import annotations
 
+import os
 import pathlib
 
 import pytest
@@ -16,30 +17,30 @@ from scripts import consult_loop as cl
 
 asyncpg = pytest.importorskip("asyncpg")
 
-DSN = "postgresql://postgres:postgres@127.0.0.1:55432/conjourney"
-MIGRATION = pathlib.Path(__file__).resolve().parents[3] / "services/orion-sql-db/manual_migration_orion_consult_belief_v1.sql"
+SQL = pathlib.Path(__file__).resolve().parents[3] / "services/orion-sql-db"
+MIGRATION = SQL / "manual_migration_orion_consult_belief_v1.sql"
 
 
 @pytest_asyncio.fixture
 async def conn():
+    dsn = os.environ.get("ORION_TEST_PG_URI", "").strip()
+    if not dsn:
+        pytest.skip("ORION_TEST_PG_URI not set")
+    if "55432" in dsn:
+        pytest.fail("refusing to run consult belief SQL test against live port 55432")
     try:
-        c = await asyncpg.connect(DSN, timeout=3)
+        c = await asyncpg.connect(dsn, timeout=3)
     except Exception as exc:  # noqa: BLE001
-        pytest.skip(f"no local Postgres: {exc}")
+        pytest.skip(f"no test Postgres: {exc}")
     tx = c.transaction()
     await tx.start()
     try:
-        # The pre-belief shape (v1 columns), then this patch's migration on top of it.
-        await c.execute(
-            "CREATE TEMP TABLE orion_consult AS SELECT consult_id, source_kind, source_ref, source_detail, question, "
-            "status, status_reason, ending, turns, claude_cost_usd, answer, brief_json, brief_text, brief_sent_at, "
-            "email_status, decision, decision_reason, decided_at, orion_told_run_id, pending_prompt, "
-            "pending_correlation_id, gate_retry_part, claude_resends, orion_told_at, created_at, updated_at "
-            "FROM public.orion_consult WHERE false"
-        )
+        # The pre-belief shape (v1 columns) from the real migration, then belief + ticket on top.
+        v1 = (SQL / "manual_migration_orion_consult_v1.sql").read_text()
+        await c.execute(v1.replace("CREATE TABLE IF NOT EXISTS", "CREATE TEMP TABLE"))
         # CONCURRENTLY cannot run inside the transaction this test rolls back.
         await c.execute(MIGRATION.read_text().replace("INDEX CONCURRENTLY", "INDEX"))
-        await c.execute(MIGRATION.with_name("manual_migration_orion_consult_ticket_v1.sql").read_text())
+        await c.execute((SQL / "manual_migration_orion_consult_ticket_v1.sql").read_text())
         for cid, status, decision in (("c1", "answered", None), ("c2", "brief_sent", "yes"),
                                       ("c3", "brief_sent", None), ("c4", "failed", None)):
             await c.execute(

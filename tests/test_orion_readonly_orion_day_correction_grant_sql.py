@@ -102,11 +102,15 @@ def test_the_live_gate_checks_the_day_correction_file_forward() -> None:
                 return []
             if "#scope_ungranted" in query:
                 return []
+            if "#statement_timeout" in query:
+                return ["statement_timeout=5min"]
             if "#hidden" in query or "#uncovered" in query or "#targetlist" in query:
                 return []
             if "bus_fallback_log_meta" in query:
                 return ["ok"] if "pg_get_viewdef" in query else ["0"]
             if "personality_choice" in query:
+                return ["ok"]
+            if "vision_naming_answer" in query and "pg_get_viewdef" in query:
                 return ["ok"]
             if "experience_blind_window" in query:
                 return ["closed|0|0"] if "'closed'" in query else ["open|0|0"]

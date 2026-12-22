@@ -49,6 +49,7 @@ BATCH_UPSERT_CYPHER = (
     "MERGE (a)-[r:EXPERIENCE_EDGE {edge_key: row.edge_key}]->(b) "
     "SET r.kind = row.kind, "
     "r.weight = row.weight, "
+    "r.weight_basis = row.weight_basis, "
     "r.evidence_ref = row.evidence_ref, "
     "r.written_by = row.written_by, "
     "r.origin = row.origin, "
@@ -145,6 +146,8 @@ def edge_row_to_params(row: Mapping[str, Any]) -> Optional[dict[str, Any]]:
         "written_by": str(row.get("written_by") or ""),
         "origin": str(row.get("origin") or ""),
         "observed_at": _iso_ts(row.get("observed_at")),
+        # "pmi" or "prior" from compute_pair_weights; "stored" when the caller did not re-weight.
+        "weight_basis": str(row.get("weight_basis") or "stored"),
     }
 
 

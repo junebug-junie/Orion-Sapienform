@@ -16,7 +16,7 @@
 -- Checked against app/storage/ddl.py 2026-12-09.
 --
 -- Apply with the deploy of PR #4838 (one line, from the primary checkout root):
---   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-09_grant_orion_readonly_exo_exploration.sql
+--   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-09_grant_orion_readonly_exo_exploration.sql
 
 BEGIN;
 

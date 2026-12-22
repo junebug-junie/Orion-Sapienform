@@ -381,10 +381,15 @@
     // The same note is on every new row, so it is shown once and the row keeps room for warnings.
     const isLeftOut = (note) => typeof note === 'string' && note.startsWith('body_mind_coupling leaves out');
     const leftOut = data.flatMap((r) => (Array.isArray(r?.notes) ? r.notes : [])).find(isLeftOut);
-    if (leftOut) {
+    // Rules are told apart by the channels a note names, not by its wording (Orion's review of PR #5690).
+    const leftOutBy = (note) => ((note ?? '').match(/bus:[^\s,]+/g) ?? []).sort().join(', ');
+    const lines = ['Measured vs chance: the hour\'s value, then the mean ± spread of its randomly shifted copies. The ± is the spread '
+      + 'of chance, not the error of the measurement. With 20 copies, body-mind z moves by about 0.3 to 0.8 from the draws alone.'];
+    if (leftOut) lines.push(`${leftOut}. Rows from before a change say what they left out then.`);
+    for (const text of lines) {
       const line = document.createElement('div');
       line.className = 'text-[11px] text-gray-400 mb-2';
-      line.textContent = `${leftOut}. Rows from before a change say what they left out then. z moves by about 0.3 to 0.8 from the random draws alone.`;
+      line.textContent = text;
       target.appendChild(line);
     }
     const { table, tbody } = buildTable([
@@ -397,9 +402,9 @@
       const [mm, mz, mp, mch] = featureCells(row?.body_mind_coupling);
       const changed = channelSetChanges(row, data[i + 1]);
       const rowNotes = Array.isArray(row?.notes) ? row.notes : [];
-      if (leftOut && row?.body_mind_coupling && !rowNotes.includes(leftOut)) {
-        const then = (rowNotes.find(isLeftOut) ?? '').match(/bus:[^\s,]+/g) ?? [];
-        changed.push(`counts other channels (left out then: ${then.join(', ') || 'none'})`);
+      const then = leftOutBy(rowNotes.find(isLeftOut));
+      if (leftOut && row?.body_mind_coupling && then !== leftOutBy(leftOut)) {
+        changed.push(`counts other channels (left out then: ${then || 'none'})`);
       }
       const notes = [...changed, ...rowNotes.filter((n) => !isLeftOut(n))].join('; ') || null;
       appendRow(

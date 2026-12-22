@@ -104,6 +104,15 @@ No image built. The field-digester image copies all of orion/, so the new file i
 
 ## Review findings fixed
 
+- Finding (Orion, round 3): the draw-noise warning only showed beside the left-out note, and the page did not say what the ± is.
+  - Fix: both now always show above the table.
+  - Evidence: the page test runs once with no rule note at all
+- Finding (Orion, round 3): a reworded note would mark today's rows as scored under another rule.
+  - Fix: the page compares the channels the note names, not its wording.
+  - Evidence: a page test row with the same channels in other words is not marked
+- Finding (Orion, round 3): the record did not say that the verdict on a row is a fixed trust level from before any channel was left out.
+  - Fix: stated in the record. The re-check is issue #4870.
+  - Evidence: `orion/metrics/lineage.py`
 - Finding (Orion, round 2): the stated step in the score came from one seed.
   - Fix: measured over 12 seeds and corrected here, in the README and on the page.
   - Evidence: "Evals run" above

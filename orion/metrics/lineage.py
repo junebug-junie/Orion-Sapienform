@@ -474,7 +474,8 @@ def resolve_coupling() -> list[MetricNode]:
             schema_id="WholeBodyStructureV1",
             meaning=meaning,
             declared_consumers=("orion-hub",),
-            notes="Hub causal geometry page; stored hourly in whole_body_structure_hourly",
+            notes="Hub causal geometry page; stored hourly in whole_body_structure_hourly. gate_verdict on a row is a fixed trust "
+            "level from the 2026-11-24 replay, scored before any channel was left out; it is not graded per row (issue #4870)",
             value_kind="level",
             rest="z near 0: no more coupling than channels shifted apart in time. observed itself never rests at 0.",
             sparsity="per_tick",

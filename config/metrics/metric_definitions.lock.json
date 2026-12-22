@@ -4608,7 +4608,7 @@
       "declared_consumers": [
         "orion-hub"
       ],
-      "notes": "Hub causal geometry page; stored hourly in whole_body_structure_hourly",
+      "notes": "Hub causal geometry page; stored hourly in whole_body_structure_hourly. gate_verdict on a row is a fixed trust level from the 2026-11-24 replay, scored before any channel was left out; it is not graded per row (issue #4870)",
       "registry_source": "orion/metrics/coupling_rules.py"
     },
     "metric://coupling/orion-field-digester/whole_body_structure#body_mind_coupling": {
@@ -4621,7 +4621,7 @@
       "declared_consumers": [
         "orion-hub"
       ],
-      "notes": "Hub causal geometry page; stored hourly in whole_body_structure_hourly",
+      "notes": "Hub causal geometry page; stored hourly in whole_body_structure_hourly. gate_verdict on a row is a fixed trust level from the 2026-11-24 replay, scored before any channel was left out; it is not graded per row (issue #4870)",
       "registry_source": "orion/metrics/coupling_rules.py"
     },
     "metric://field_channel/orion-field-digester/availability": {

@@ -89,14 +89,14 @@ pytest tests/test_consult_js.py tests/test_session_threads_js.py tests/test_agen
 
 ```text
 python services/orion-hub/evals/consult_fold_browser.py   (headless Chromium, mocked API and socket)
-ok: all 105 checks passed (Chromium 161, the version CI installs)
-Firefox 162, same checks, launched from a scratch wrapper: 104 passed, 1 failed.
-WebKit 27.2 (Playwright 1.66 image, Linux build, not Safari itself): 104 passed, 1 failed.
+ok: all 106 checks passed (Chromium 161, the version CI installs)
+Firefox 162, same checks, launched from a scratch wrapper: 105 passed, 1 failed.
+WebKit 27.2 (Playwright 1.66 image, Linux build, not Safari itself): 105 passed, 1 failed.
 The failed one is the same in both. It needs a scrollbar that takes width; theirs does not, so the case
 never arose. She stayed at the top there too.
 
 The same check with one rule broken on purpose, in a scratch copy each time. These ran on the final
-chat code, before the last 12 checks were added:
+chat code, before the last 13 checks were added:
 always follow (the old rule)                         17 failed
 never follow                                         14 failed
 summary removed while she reads it                    2 failed
@@ -167,7 +167,11 @@ None run. No image, compose or dependency change.
   - Evidence: `container["scrollTop"] = h` and `Object.assign` in `draft-revision.js`, in scratch copies: both fail, and the message names the file and line.
 - Finding (code review of that trap): it missed `focus()` on a row, `scrollIntoViewIfNeeded()` and a hash that names a row. It let through any function whose name began with `replyToOrionMessage`. The page that loads without `chat-scroll.js` had no trap. The new step-count check also passed on the old code.
   - Fix: the trap covers those three, matches the two allowed functions by whole name and file, and is on all three pages. The step-count check now takes the thread off the page for two steps.
-  - Evidence: each of the four planted in `agent-claude-trace.js` in a scratch copy fails with the file and line, or the hash, named. Not covered: a scroll setter borrowed from another frame.
+  - Evidence: `focus()`, `scrollIntoViewIfNeeded()` and the hash, planted in `agent-claude-trace.js` in a scratch copy, each fail with the file and line, or the hash, named. A function named `replyToOrionMessageSoon`, planted in `app.js`, fails too.
+- Finding (second review of that trap): it counted any `focus()` in the chat as a jump. Pressing "No, because…" on a brief puts the cursor in a box and does not move chat, so a check that pressed it would have failed for no reason.
+  - Fix: a `focus()` counts only when the chat moved across it. A new check presses that button.
+  - Evidence: with the old rule put back in a scratch copy, the new check fails and names `consult.js:584`.
+  - Not covered by the trap: a scroll setter borrowed from another frame, `reportValidity()`, a second click on a link to the same row, and a page that loads with a row's hash.
 - Finding: page-load threads and the composer's height had no browser check.
   - Fix: one check each.
   - Evidence: the composer check fails with the rule removed. The page-load check no longer does (see the table above).
@@ -182,7 +186,7 @@ that service. That is a deploy and needs Juniper's yes. It cuts off any reply in
 
 ## Risks / concerns
 
-- Severity: low in Chromium, Firefox and a current Safari; medium on a Safari too old to hold her place by itself. She has been asked which browser she uses.
+- Severity: low in Chromium and Firefox; medium in Safari until it is seen there. WebKit 27.2's test build behaves like the other two, but it is not Safari. She has been asked which browser she uses.
 - Concern: when a row above her is removed or moves, her text stays still only because the browser holds it (scroll anchoring). This was seen in Chromium 161, Firefox 162 and WebKit 27.2. Safari itself, on a Mac or a phone, was not tested, and older Safari versions do not do this.
 - Mitigation: rows on her screen are never moved or removed. In a browser without anchoring, a row above her could still shift her text by its own height.
 - Severity: low

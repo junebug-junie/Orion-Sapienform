@@ -90,15 +90,16 @@ def slow_picture_url() -> str:
 
 # Reports what page code does to the chat thread's scroll outside chat-scroll.js, a fold's line
 # (keepLineInView in consult.js) and Reply (replyToOrionMessage in app.js): a write to scrollTop however it
-# is spelled, the scroll methods, a focus() on a row without preventScroll, and a hash that names a row.
+# is spelled, the scroll methods, a focus() in the thread that moves it, and a hash change that names a row.
 # This check's own writes have no page file on their stack. Not seen: a scroll setter borrowed from another
-# frame's prototype.
+# frame's prototype, reportValidity(), a second click on a link to the same #row, a page that loads with #row.
 TRAP = """(() => {
   const thread = () => document.getElementById('conversation');
   function look() {
     const stack = new Error().stack.split('\\n');
     const from = stack.find(l => l.includes('hub.smoke'));
-    if (from && !/chat-scroll\\.js|\\bkeepLineInView\\b.*consult\\.js|\\breplyToOrionMessage\\b.*app\\.js/.test(from)) console.error('CHAT-JUMP ' + from.trim());
+    const ours = /\\/chat-scroll\\.js[?:]|\\bkeepLineInView\\b.*\\/consult\\.js[?:]|\\breplyToOrionMessage\\b.*\\/app\\.js[?:]/;
+    if (from && !ours.test(from)) console.error('CHAT-JUMP ' + from.trim());
   }
   const top = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop');
   Object.defineProperty(Element.prototype, 'scrollTop', { ...top,
@@ -112,15 +113,21 @@ TRAP = """(() => {
       return real.apply(this, a);
     };
   }
-  const focus = HTMLElement.prototype.focus;
-  HTMLElement.prototype.focus = function (...a) {
-    const t = thread();
-    if (t && t !== this && t.contains(this) && !(a[0] && a[0].preventScroll)) look();
-    return focus.apply(this, a);
-  };
+  // A focus() that leaves the thread where it was is not a jump (the reason box under a brief's buttons).
+  for (const proto of [HTMLElement.prototype, SVGElement.prototype]) {
+    const focus = proto.focus;
+    proto.focus = function (...a) {
+      const t = thread();
+      const was = t && t.contains(this) ? t.scrollTop : null;
+      const out = focus.apply(this, a);
+      if (was !== null && t.scrollTop !== was) look();
+      return out;
+    };
+  }
   addEventListener('hashchange', () => {
     const t = thread();
-    const row = location.hash.length > 1 && document.getElementById(decodeURIComponent(location.hash.slice(1)));
+    let row = null;
+    try { row = document.getElementById(decodeURIComponent(location.hash.slice(1))); } catch (e) { /* a hash that is not an id */ }
     if (t && row && t.contains(row)) console.error('CHAT-JUMP a hash that names a chat row: ' + location.hash);
   });
 })()"""
@@ -409,6 +416,13 @@ def run() -> int:
         page.wait_for_selector('[data-brief-line="b2"]')
         page.locator('[data-brief-line="b2"]').click()
         check(not page.locator('[data-brief-detail="b2"]').is_visible(), "brief: a click on its line folds it")
+        # "No, because…" opens a box and puts the cursor in it. That is not a chat jump.
+        top_now = "() => Math.round(document.getElementById('conversation').scrollTop)"
+        was = page.evaluate(top_now)
+        page.get_by_role("button", name="No, because…", exact=True).click()
+        boxed = page.evaluate("() => /^(TEXTAREA|INPUT)$/.test(document.activeElement.tagName) && document.getElementById('conversation').contains(document.activeElement)")
+        check(boxed and page.evaluate(top_now) == was and not jumps,
+              f"brief: the reason box takes the cursor and chat stays put (top {was} -> {page.evaluate(top_now)}, jumps {len(jumps)})")
         page.get_by_role("button", name="No", exact=True).click()
         page.wait_for_timeout(200)
         want = [("/api/consults/b1/decision", {"decision": "yes", "reason": None}),

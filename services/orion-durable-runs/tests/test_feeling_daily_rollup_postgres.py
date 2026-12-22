@@ -200,10 +200,24 @@ def test_prune_keeps_the_first_day_row_as_the_floor(rollup_db):
     old = date(2025, 6, 1)
     recent = date(2026, 12, 1)
     for d in (first, old, recent):
-        _run(rollup_db, f"INSERT INTO feeling_daily_rollup (day_id, ticks_evaluated) VALUES ('{d}', 1)")
+        _run(rollup_db, f"INSERT INTO feeling_daily_rollup (day_id, ticks_evaluated, ticks_unknown) VALUES ('{d}', 1, 1)")
     asyncio.run(_with_pool(rollup_db, lambda pool: feeling_store.record_daily_rollup(
         pool, _delta(failed=False, at=datetime(2026, 12, 21, 18, 0, tzinfo=timezone.utc)))))
     with psycopg.connect(_conninfo(rollup_db), autocommit=True) as conn:
         days = [r[0] for r in conn.execute("SELECT day_id FROM feeling_daily_rollup ORDER BY day_id")]
     # 2025-06-01 is older than 365 days before 2026-12-21: pruned. The first row stays.
     assert days == [first, recent, date.fromisoformat(DAY)]
+
+
+@pytest.mark.parametrize("cols, vals", [
+    # status counters do not sum to ticks_evaluated
+    ("ticks_evaluated, ticks_known", "2, 1"),
+    # more arousal read failures than counted ticks
+    ("ticks_evaluated, ticks_known, arousal_read_failures_today", "1, 1, 2"),
+    # negative failure count
+    ("ticks_evaluated, ticks_known, arousal_read_failures_today", "1, 1, -1"),
+])
+def test_checks_refuse_a_row_that_breaks_the_invariants(rollup_db, cols, vals):
+    """Orion PR #5639 r3 Q3: a bad future edit fails at the write instead of storing a bad row."""
+    with pytest.raises(psycopg.errors.CheckViolation):
+        _run(rollup_db, f"INSERT INTO feeling_daily_rollup (day_id, {cols}) VALUES ('{DAY}', {vals})")

@@ -505,6 +505,37 @@ def test_env_configurable_news_thresholds_and_failure_isolation():
     assert out["regulation"]["arousal"]["arousal_level"] == "idle"
 
 
+def test_timeout_during_slow_rollup_write_still_reports_the_store_failure():
+    """Orion PR #5639 r3 Q2: a slow (not refusing) Postgres can hold the rollup upsert past
+    feeling_timeout_sec. The timeout return must still say the rollup did not commit."""
+    w = _FeelingWorld()
+
+    async def slow_record(_delta: feeling_store.FeelingDailyRollup) -> int:
+        await asyncio.sleep(0.5)
+        return 1
+
+    out = _tick(_driver(w, InMemorySaver(), record_feeling_rollup=slow_record, feeling_timeout_sec=0.05))
+    assert out["feeling"]["error"].startswith("timeout")
+    assert out["feeling"]["rollup_written"] is False
+    assert "feeling_rollup_write_failed" in out["feeling"]["store_warnings"]
+    assert "feeling_rollup_write_failed" in out["warnings"]
+    assert out["regulation"]["arousal"]["arousal_level"] == "idle"
+
+    # A committed rollup write reports rollup_written True and no write warning.
+    w2 = _FeelingWorld()
+
+    async def ok_record(_delta: feeling_store.FeelingDailyRollup) -> int:
+        return 1
+
+    out_ok = _tick(_driver(w2, InMemorySaver(), record_feeling_rollup=ok_record))
+    assert out_ok["feeling"]["rollup_written"] is True
+    assert out_ok["feeling"]["store_warnings"] == []
+
+    # No rollup recorder wired: rollup_written is None, not False.
+    out_none = _tick(_driver(_FeelingWorld(), InMemorySaver(), record_feeling_rollup=None))
+    assert out_none["feeling"]["rollup_written"] is None
+
+
 def test_shadow_disabled_skips_feeling_node():
     w = _FeelingWorld()
     d = _driver(w, read_feeling_inputs=None)

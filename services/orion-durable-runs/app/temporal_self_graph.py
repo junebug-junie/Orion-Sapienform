@@ -609,6 +609,16 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
         )
         warnings = list(state.get("warnings") or [])
         t_start = time.monotonic()
+        # Held outside run() so the timeout/exception returns can still report store problems and
+        # whether today's rollup write committed (Orion PR #5639 r3 Q2). None = no rollup recorder.
+        problems: list[str] = []
+        rollup: dict[str, Optional[bool]] = {"written": None if deps.record_feeling_rollup is None else False}
+
+        def _failed_store_warnings() -> list[str]:
+            store = list(problems)
+            if rollup["written"] is False and "feeling_rollup_write_failed" not in store:
+                store.append("feeling_rollup_write_failed")
+            return store
 
         async def run() -> tuple[
             FeelingFrameV1,
@@ -618,7 +628,6 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
             Optional[int],
             list[str],
         ]:
-            problems: list[str] = []
             news_state = prev_news
             failures_base = prev_failures
             seed_failed = False
@@ -722,6 +731,8 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
                     logger.warning("feeling_rollup_record_failed", exc_info=True)
                 if ticks_today_val is None:
                     problems.append("feeling_rollup_write_failed")
+                else:
+                    rollup["written"] = True
                 return ticks_today_val
 
             if seed_failed or news_state is None:
@@ -803,16 +814,30 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
         except asyncio.TimeoutError:
             elapsed_ms = round((time.monotonic() - t_start) * 1000.0, 1)
             logger.warning("feeling_node_timeout sec=%s elapsed_ms=%s", deps.feeling_timeout_sec, elapsed_ms)
+            # A timeout cancels an in-flight upsert, so rollup_written=False means "not confirmed":
+            # the tick's delta is lost unless the commit finished just before the cancel.
+            store = _failed_store_warnings()
             return {
-                "feeling": {"error": f"timeout after {deps.feeling_timeout_sec:.0f} s", "elapsed_ms": elapsed_ms},
-                "warnings": warnings + ["feeling_failed"],
+                "feeling": {
+                    "error": f"timeout after {deps.feeling_timeout_sec:.0f} s",
+                    "elapsed_ms": elapsed_ms,
+                    "store_warnings": store,
+                    "rollup_written": rollup["written"],
+                },
+                "warnings": warnings + ["feeling_failed"] + store,
             }
         except Exception as exc:  # noqa: BLE001 - shadow Feeling must never break regulation or chronicle
             elapsed_ms = round((time.monotonic() - t_start) * 1000.0, 1)
             logger.warning("feeling_node_failed elapsed_ms=%s", elapsed_ms, exc_info=True)
+            store = _failed_store_warnings()
             return {
-                "feeling": {"error": f"{type(exc).__name__}: {str(exc)[:300]}", "elapsed_ms": elapsed_ms},
-                "warnings": warnings + ["feeling_failed"],
+                "feeling": {
+                    "error": f"{type(exc).__name__}: {str(exc)[:300]}",
+                    "elapsed_ms": elapsed_ms,
+                    "store_warnings": store,
+                    "rollup_written": rollup["written"],
+                },
+                "warnings": warnings + ["feeling_failed"] + store,
             }
 
         elapsed_ms = round((time.monotonic() - t_start) * 1000.0, 1)
@@ -834,6 +859,7 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
             # Store-side problems (rollup read/write, Redis projection), kept apart from the
             # appraisal's own frame.warnings so /health can tell them apart (Orion PR #5639 r2 Q4).
             "store_warnings": list(problems),
+            "rollup_written": rollup["written"],
         }
         out: dict[str, Any] = {"feeling": summary}
         if next_news is not None:

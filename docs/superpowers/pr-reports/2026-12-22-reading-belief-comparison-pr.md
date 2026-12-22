@@ -136,6 +136,6 @@ scripts/safe_docker_build.sh orion-hub up -d --build
 
 ## PR link
 
-Added after opening.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5688
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

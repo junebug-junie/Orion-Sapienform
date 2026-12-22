@@ -2109,3 +2109,104 @@ def test_showing_refusal_redis_expiry_and_graph_over_limit_preview(monkeypatch) 
     latest_payload = _mirrors(bus)[-1][1].payload
     assert "showing_readout:run-new-99" in latest_payload["evidence_refs"]
     assert "showing_readout:stale_run_01" not in latest_payload["evidence_refs"]
+
+
+def test_self_now_that_cannot_start_steps_aside_so_its_family_keeps_running(monkeypatch, caplog) -> None:
+    """Lifecycle: a self.now pick whose gather raises is not recorded, returns a skip, and the
+    next pool leaves self.now out until the backoff passes, so anatomy.made_of gets its turn.
+    Before PR #5653 the error escaped the tick and self.now sorted first again on every tick."""
+    from datetime import timedelta
+    from orion.curiosity.self_question_pool import SelfQuestion
+    from scripts.curiosity_investigation import SELF_NOW_START_BACKOFF_SEC, CuriosityInvestigation
+
+    real_pool = CuriosityInvestigation._self_now_pool
+    bus = _FakeBus()
+    loop = _self_loop(bus, reader=_DefinitionReader(), conn=_GrantConn(), self_now_enabled=True)
+    sn = SelfQuestion("self.now", "Who am I now?", "anatomy", True, "juniper", "open", 0, None, words_by="orion")
+    anat = SelfQuestion("anatomy.made_of", STANDING_QUESTION, "anatomy", True, "juniper", "open", 1,
+                        datetime(2026, 12, 19, 17, 0, tzinfo=timezone.utc), words_by="juniper")
+    ask_recorded: list[str] = []
+
+    async def _pick_pool(self, pool, *, now):
+        return [sn]
+
+    async def _crashing_gather(self, *, now):
+        raise IndexError(3)
+
+    async def _record_ask(self, q, *, now):
+        ask_recorded.append(q.question_id)
+
+    monkeypatch.setattr(type(loop), "_self_now_pool", _pick_pool)
+    monkeypatch.setattr(type(loop), "_gather_self_now_material", _crashing_gather)
+    monkeypatch.setattr(type(loop), "_record_self_question_ask", _record_ask)
+
+    now = datetime(2026, 12, 22, 4, 0, tzinfo=timezone.utc)
+    with caplog.at_level("WARNING"):
+        err = asyncio.run(loop._self_inquire(now=now, run_id=RUN, correlation_id="corr-crash", done_today=0))
+    assert err == "self_now_gather_failed"
+    assert "reason=gather_failed" in caplog.text
+    assert ask_recorded == []
+    assert loop._self_done_today == 0
+
+    # The next draws, inside the backoff, leave self.now out without touching Postgres.
+    soon = now + timedelta(seconds=SELF_NOW_START_BACKOFF_SEC - 60)
+    assert [q.question_id for q in asyncio.run(real_pool(loop, [sn, anat], now=soon))] == ["anatomy.made_of"]
+    # After the backoff, self.now is offered again (never asked, no prior version).
+    later = now + timedelta(seconds=SELF_NOW_START_BACKOFF_SEC + 60)
+    assert [q.question_id for q in asyncio.run(real_pool(loop, [sn, anat], now=later))] == ["self.now", "anatomy.made_of"]
+
+
+def test_blind_self_now_material_also_steps_aside(monkeypatch) -> None:
+    from datetime import timedelta
+    from orion.curiosity.self_now import SelfNowMaterial
+    from orion.curiosity.self_question_pool import SelfQuestion
+    from scripts.curiosity_investigation import CuriosityInvestigation
+
+    real_pool = CuriosityInvestigation._self_now_pool
+    loop = _self_loop(_FakeBus(), reader=_DefinitionReader(), conn=_GrantConn(), self_now_enabled=True)
+    sn = SelfQuestion("self.now", "Who am I now?", "anatomy", True, "juniper", "open", 0, None, words_by="orion")
+
+    async def _pick_pool(self, pool, *, now):
+        return [sn]
+
+    async def _blind_gather(self, *, now):
+        return SelfNowMaterial(since=now, unreadable={"previous": "ConnectionError"})
+
+    monkeypatch.setattr(type(loop), "_self_now_pool", _pick_pool)
+    monkeypatch.setattr(type(loop), "_gather_self_now_material", _blind_gather)
+    now = datetime(2026, 12, 22, 4, 0, tzinfo=timezone.utc)
+    assert asyncio.run(loop._self_inquire(now=now, run_id=RUN, correlation_id="c", done_today=0)) == "self_now_material_unreadable"
+    from scripts.curiosity_investigation import SELF_NOW_BLIND_BACKOFF_SEC
+    # A blind-source skip waits short: out of the draw inside the window, back after it.
+    assert [q.question_id for q in asyncio.run(real_pool(loop, [sn], now=now + timedelta(seconds=SELF_NOW_BLIND_BACKOFF_SEC - 60)))] == []
+    assert [q.question_id for q in asyncio.run(real_pool(loop, [sn], now=now + timedelta(seconds=SELF_NOW_BLIND_BACKOFF_SEC + 60)))] == ["self.now"]
+
+
+def test_self_now_backoff_survives_a_hub_restart_through_redis() -> None:
+    from datetime import timedelta
+    from orion.curiosity.self_question_pool import SelfQuestion
+    from scripts.curiosity_investigation import _SELF_NOW_BACKOFF_KEY, SELF_NOW_START_BACKOFF_SEC
+
+    class _Redis:
+        def __init__(self):
+            self.store, self.ttl = {}, {}
+
+        async def get(self, k):
+            return self.store.get(k)
+
+        async def set(self, k, v, ex=None):
+            self.store[k] = v
+            self.ttl[k] = ex
+
+    bus = _FakeBus()
+    bus.redis = _Redis()
+    now = datetime(2026, 12, 22, 4, 0, tzinfo=timezone.utc)
+    first = _self_loop(bus, reader=_DefinitionReader(), conn=_GrantConn(), self_now_enabled=True)
+    asyncio.run(first._set_self_now_backoff(now, SELF_NOW_START_BACKOFF_SEC))
+    assert bus.redis.ttl[_SELF_NOW_BACKOFF_KEY] == SELF_NOW_START_BACKOFF_SEC
+
+    # A fresh process (restart) holds nothing in memory but reads the step-aside from Redis.
+    second = _self_loop(bus, reader=_DefinitionReader(), conn=_GrantConn(), self_now_enabled=True)
+    sn = SelfQuestion("self.now", "Who am I now?", "anatomy", True, "juniper", "open", 0, None, words_by="orion")
+    anat = SelfQuestion("anatomy.made_of", STANDING_QUESTION, "anatomy", True, "juniper", "open", 1, now, words_by="juniper")
+    assert [q.question_id for q in asyncio.run(second._self_now_pool([sn, anat], now=now + timedelta(hours=1)))] == ["anatomy.made_of"]

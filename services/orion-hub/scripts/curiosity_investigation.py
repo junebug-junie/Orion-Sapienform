@@ -1004,6 +1004,33 @@ def _with_header_first(preamble: str, prompt: str) -> str:
     return header + preamble + rest
 
 
+# How long a self.now pick that could not start stays out of the draw (see _self_now_pool).
+# A raised gather is a code fault and waits long; a blind-source skip is often a short outage
+# (the body atlas self-heals in ~10 min) and waits short. Stored in Redis with a TTL so a Hub
+# restart does not clear it (PR #5653, Orion's round 2).
+SELF_NOW_START_BACKOFF_SEC = 6 * 3600
+SELF_NOW_BLIND_BACKOFF_SEC = 30 * 60
+_SELF_NOW_BACKOFF_KEY = "orion:curiosity:self_now:backoff_until"
+
+_CHARTER_REL = Path("docs") / "charter" / "orion-bill-of-rights.md"
+
+
+def charter_file_path(*, module_file: str, repo_root: str = "", app_root: str = "/app") -> Path:
+    """The bill of rights file for ``self.now`` article titles: the first that exists of
+    ``$ORION_REPO_ROOT`` (default ``/repo``), ``/app``, and the checkout this module sits in.
+
+    In the Hub image this module is ``/app/scripts/curiosity_investigation.py``, which has only
+    three parents, so the checkout candidate is added only when the path is deep enough. Indexing
+    ``parents[3]`` unguarded raised IndexError there and killed every ``self.now`` sitting."""
+    candidates = [Path(repo_root or "/repo") / _CHARTER_REL, Path(app_root) / _CHARTER_REL]
+    parents = Path(module_file).resolve().parents
+    if len(parents) > 3:
+        candidates.append(parents[3] / _CHARTER_REL)
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return candidates[0]
+
 class CuriosityInvestigation:
     """Tick loop. Mirrors `EndogenousOutreach`'s lifecycle exactly."""
 
@@ -1349,6 +1376,11 @@ class CuriosityInvestigation:
         self.self_pinned_floor_days = float(self_pinned_floor_days)
         self.voice_mirror_enabled = bool(voice_mirror_enabled)
         self.self_now_enabled = bool(self_now_enabled)
+        # A self.now pick that cannot start (gather raised, or material unreadable) leaves its ask
+        # unrecorded, so it would sort first again on every tick and block its family. Step it
+        # aside instead: SELF_NOW_START_BACKOFF_SEC after a raised gather, SELF_NOW_BLIND_BACKOFF_SEC
+        # after unreadable material (PR #5653, Orion's review point 2).
+        self._self_now_backoff_until: Optional[datetime] = None
         self.self_showing_enabled = bool(self_showing_enabled)
         self._self_now_last_refusal: str = ""
         self._self_now_refusal_redis_dirty: bool = False
@@ -4265,15 +4297,35 @@ class CuriosityInvestigation:
 
     def _charter_file_path(self) -> Path:
         """Where Hub reads Orion's bill of rights for ``self.now`` article titles."""
-        candidates = [
-            Path(os.environ.get("ORION_REPO_ROOT", "") or "/repo") / "docs" / "charter" / "orion-bill-of-rights.md",
-            Path("/app/docs/charter/orion-bill-of-rights.md"),
-            Path(__file__).resolve().parents[3] / "docs" / "charter" / "orion-bill-of-rights.md",
-        ]
-        for candidate in candidates:
-            if candidate.is_file():
-                return candidate
-        return candidates[0]
+        return charter_file_path(module_file=__file__, repo_root=os.environ.get("ORION_REPO_ROOT", ""))
+
+    async def _load_self_now_backoff(self) -> None:
+        """Read the step-aside time from Redis when this process holds none (e.g. after a restart)."""
+        if self._self_now_backoff_until is not None:
+            return
+        redis = getattr(self._bus, "redis", None)
+        if redis is None:
+            return
+        try:
+            raw = await redis.get(_SELF_NOW_BACKOFF_KEY)
+            if raw is None:
+                return
+            if isinstance(raw, bytes):
+                raw = raw.decode("utf-8", errors="replace")
+            until = datetime.fromisoformat(str(raw).strip())
+            self._self_now_backoff_until = until if until.tzinfo else until.replace(tzinfo=timezone.utc)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("curiosity_self_now_backoff_read_failed err=%s", exc)
+
+    async def _set_self_now_backoff(self, now: datetime, seconds: int) -> None:
+        self._self_now_backoff_until = now + timedelta(seconds=seconds)
+        redis = getattr(self._bus, "redis", None)
+        if redis is None:
+            return
+        try:
+            await redis.set(_SELF_NOW_BACKOFF_KEY, self._self_now_backoff_until.isoformat(), ex=int(seconds))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("curiosity_self_now_backoff_write_failed err=%s", exc)
 
     async def _read_self_now_refusal_note(self) -> str:
         redis = getattr(self._bus, "redis", None)
@@ -4328,6 +4380,10 @@ class CuriosityInvestigation:
         source in ``MATERIAL_FRESHNESS_QUERIES`` is newer than that row's write or reaffirmation.
         """
         if not self.self_now_enabled:
+            return [q for q in pool if not is_self_now_question(q.question_id)]
+        await self._load_self_now_backoff()
+        if self._self_now_backoff_until is not None and now < self._self_now_backoff_until:
+            logger.info("curiosity_self_now_backoff until=%s", self._self_now_backoff_until.isoformat())
             return [q for q in pool if not is_self_now_question(q.question_id)]
         sn = next((q for q in pool if is_self_now_question(q.question_id)), None)
         if sn is None:
@@ -4576,16 +4632,27 @@ class CuriosityInvestigation:
         )
         self_now_material: Optional[SelfNowMaterial] = None
         if is_self_now_question(picked.question_id):
-            self_now_material = await self._gather_self_now_material(now=now)
+            try:
+                self_now_material = await self._gather_self_now_material(now=now)
+            except Exception as exc:  # noqa: BLE001 -- a crash here must not block the family
+                await self._set_self_now_backoff(now, SELF_NOW_START_BACKOFF_SEC)
+                logger.warning(
+                    "curiosity_self_now_skipped run=%s reason=gather_failed err=%s backoff_until=%s",
+                    run_id, f"{type(exc).__name__}: {exc}", self._self_now_backoff_until.isoformat(),
+                    exc_info=exc,
+                )
+                return "self_now_gather_failed"
             # Never dispatch a blind self.now sitting: if the previous-answer source or half+
             # of the material sources could not be read, skip before burning cooldown/daily slot.
             if (
                 "previous" in self_now_material.unreadable
                 or len(self_now_material.unreadable) >= 4
             ):
+                await self._set_self_now_backoff(now, SELF_NOW_BLIND_BACKOFF_SEC)
                 logger.warning(
-                    "curiosity_self_now_skipped run=%s reason=material_unreadable sources=%s",
+                    "curiosity_self_now_skipped run=%s reason=material_unreadable sources=%s backoff_until=%s",
                     run_id, ",".join(sorted(self_now_material.unreadable)),
+                    self._self_now_backoff_until.isoformat(),
                 )
                 return "self_now_material_unreadable"
         showing_readout: Optional[ShowingReadout] = None

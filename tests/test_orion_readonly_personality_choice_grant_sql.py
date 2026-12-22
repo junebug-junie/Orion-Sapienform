@@ -109,6 +109,9 @@ def test_the_real_file_on_the_real_table_and_the_live_check_that_guards_it() -> 
                         (json.dumps(pick), json.dumps(ranked([{"key": k, "text": k} for k in "hgfedcba"]))))
             cur.execute("SET LOCAL statement_timeout = '40s'")
             assert verdict_after() == "ok"
+            # The failure must also be found in time at this size, in the last choice read (Orion's review of PR #5686).
+            order = "ORDER BY (o->>'key') COLLATE \"C\", (o->>'text') COLLATE \"C\""
+            assert verdict_after((order, "ORDER BY CASE WHEN c.choice_id = 'n3200' THEN -ascii(o->>'key') ELSE ascii(o->>'key') END")) == "option order"
     finally:
         conn.rollback()
         conn.close()

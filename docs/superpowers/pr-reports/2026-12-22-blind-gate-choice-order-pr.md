@@ -76,6 +76,9 @@ Not needed: no service image contains this script's caller.
 
 ## Review findings fixed
 
+- Finding (Orion): a broken view was only tested with three choices, so finding the fault in time at live size was not shown.
+  - Fix: a second live-size case puts the wrong order in the last of 3,200 choices. It is found inside the 40 s limit.
+  - Evidence: whole test 2.2 s on a throwaway Postgres 15
 - Finding: the new order test had to mean the same as the old one.
   - Fix: none needed. An independent review ran both on 20,000 random lists with null, empty, equal and non-ASCII keys: the same 8,021 were flagged.
   - Evidence: review on a throwaway Postgres 15

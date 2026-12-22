@@ -21,6 +21,9 @@ Design: orion/schemas/orion_day.py (contract; living Prime #3224 Part 3), orion/
 * The checkpoint carries a SLIM brief (``slim_brief``: no material, no digest). The full brief
   (~1 MB on a heavy day) lives once in the accepted request row (durable_admission_runs.request)
   and each node that needs it reads it from there (``OrionDayDeps.load_brief``).
+* ``write_letter`` also reads the replies Orion made to concerns they took on (``orion_letter_input``, stored by Hub) and
+  puts them in the turn's record. Their ids are checkpointed with the letter, and ``persist`` marks exactly those in the
+  letter row's own transaction. An unreadable table never costs the day its letter: the inputs wait for the next one.
 * ``persist`` writes ``orion_day_letter`` with ``INSERT ... ON CONFLICT (letter_date) DO NOTHING``
   (one letter per day, first writer wins), then publishes the STORED row's note -- never the
   threads -- as a journal entry with a stable id (uuid5 of the date) and the row's own
@@ -110,6 +113,9 @@ class OrionDayState(TypedDict, total=False):
     # Integration patch 4: [experience:]/[act:] refs the letter cited that the organ roundup showed
     # ("valid") or did not ("unknown"). Reported, not enforced.
     note_roundup_refs: dict[str, int]
+    # The orion_letter_input rows this letter was shown (correlation ids), and whether that read failed.
+    letter_input_ids: list[str]
+    letter_inputs_unread: bool
     letter_written: bool
     persisted: bool
     persist_outcome: str | None
@@ -131,13 +137,15 @@ def slim_brief(brief: dict[str, Any]) -> dict[str, Any]:
 class OrionDayDeps:
     # The Hub turn RPC (Runner._run_turn): CuriosityTurnRequestV1 -> CuriosityTurnResultV1.
     run_turn: RunTurn
-    # (row: dict) -> the STORED row for that letter_date: {"run_id", "note_md", "created_at"}
-    # (this run's, or an earlier run's).
-    persist_letter: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
+    # (row: dict, letter input ids) -> the STORED row for that letter_date: {"run_id", "note_md", "created_at"}
+    # (this run's, or an earlier run's). Marks the inputs used only when this run's row won.
+    persist_letter: Callable[[dict[str, Any], list[str]], Awaitable[dict[str, Any]]]
     # (JournalEntryWriteV1) -> entry_id on success, None on failure
     publish_journal: Callable[[JournalEntryWriteV1], Awaitable[str | None]]
     # (state) -> the FULL brief from the accepted request row (the checkpoint holds slim_brief)
     load_brief: Callable[[dict[str, Any]], Awaitable[OrionDayRunBriefV1]]
+    # (the letter day's window_end) -> unused orion_letter_input rows stored before it
+    read_letter_inputs: Callable[[datetime], Awaitable[list[dict[str, Any]]]]
 
 
 def gate_arc_citations(text: str, brief: OrionDayRunBriefV1) -> tuple[str, DayCitationCheckV1 | None]:
@@ -304,6 +312,8 @@ def finish_detail(state: dict) -> dict[str, Any]:
                                  "uncited": c.get("uncited_day_sentences", 0)}
                           for name, c in (("note", state.get("note_arc_citations")),
                                           ("carry_forward", state.get("carry_forward_arc_citations"))) if c},
+        "letter_inputs": len(state.get("letter_input_ids") or []),
+        "letter_inputs_unread": bool(state.get("letter_inputs_unread")),
         "letter_attempts": step.get("attempts"),
         "harness_step_count": (step.get("debug") or {}).get("harness_step_count"),
         "hold_takebacks": int(state.get("hold_takebacks") or 0),
@@ -332,13 +342,22 @@ def build_orion_day_graph(deps: OrionDayDeps, admission: AdmissionDeps, checkpoi
 
         async def operation(held: dict[str, Any]) -> dict[str, Any]:
             brief = await deps.load_brief(held)
+            inputs, unread = [], False
+            try:
+                inputs = await deps.read_letter_inputs(brief.window_end)
+            except Exception as exc:  # noqa: BLE001 -- the letter goes on; the rows stay unused for the next one
+                unread = True
+                logger.warning("orion_day_letter_inputs_unread run=%s err=%s: %s", held.get("run_id"),
+                               type(exc).__name__, exc)
             record = await run_harness_step(
-                deps.run_turn, held, step_key=LETTER_STEP_KEY, prompt=build_letter_prompt(brief),
+                deps.run_turn, held, step_key=LETTER_STEP_KEY, prompt=build_letter_prompt(brief, inputs),
                 correlation_id=correlation_id, timeout_sec=turn_timeout,
                 source_tag=ORION_DAY_LETTER_SOURCE_TAG, session_id=ORION_DAY_LETTER_SESSION_ID,
                 retrieval_query=f"my day {brief.letter_date.isoformat()}", require_lookup=False)
             # Inside the attempt: a too-short letter is a failed attempt, never a checkpointed one.
-            return {"record": record, "gated": check_letter(record["text"], brief)}
+            return {"record": record, "gated": check_letter(record["text"], brief),
+                    "inputs": {"letter_input_ids": [str(r["correlation_id"]) for r in inputs],
+                               "letter_inputs_unread": unread}}
 
         try:
             result = await admission.execute({**state, "step_correlation_id": correlation_id}, operation)
@@ -362,7 +381,7 @@ def build_orion_day_graph(deps: OrionDayDeps, admission: AdmissionDeps, checkpoi
                                         extra={"harness_turn_meta": turn_meta}, attempt_sec=timeout_sec)
         record = result["record"]
         record["attempts"] = int(state.get("attempt") or 0) + 1
-        update = {**result["gated"], "steps": {**(state.get("steps") or {}), LETTER_STEP_KEY: record},
+        update = {**result["gated"], **result["inputs"], "steps": {**(state.get("steps") or {}), LETTER_STEP_KEY: record},
                   "harness_turn_meta": turn_meta, "status": "running", "attempt": 0, "retry_at": None,
                   "retry_node": None, "last_error": None}
         # The letter is checkpointed with this update: the rest needs no GPU. Hand the hold back --
@@ -378,7 +397,8 @@ def build_orion_day_graph(deps: OrionDayDeps, admission: AdmissionDeps, checkpoi
         attempts = dict(state.get("tail_attempts") or {})
         try:
             brief = await deps.load_brief(dict(state))
-            stored = await deps.persist_letter(letter_row(dict(state), brief, now))
+            stored = await deps.persist_letter(letter_row(dict(state), brief, now),
+                                               list(state.get("letter_input_ids") or []))
         except RunControlPending:
             raise
         except Exception as exc:  # noqa: BLE001 -- no row yet: back off and retry, then fail

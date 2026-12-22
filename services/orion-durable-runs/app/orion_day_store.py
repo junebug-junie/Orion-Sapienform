@@ -2,10 +2,14 @@
 
 Runs on AdmissionRuntime's psycopg pool (autocommit, dict rows). One letter per day: the first
 run to insert wins, a replay or a later run is a no-op, and the caller learns whose row it is.
+
+Also the reader of ``orion_letter_input`` (orion-hub writes it): the replies Orion made to concerns they took on. The
+letter that wins its day marks exactly the inputs it was shown, in the same transaction as its own row.
 """
 from __future__ import annotations
 
-from typing import Any
+from datetime import datetime, timedelta
+from typing import Any, Sequence
 
 INSERT_LETTER_SQL = """
 INSERT INTO orion_day_letter (
@@ -17,10 +21,32 @@ RETURNING run_id, note_md, created_at
 """
 SELECT_STORED_SQL = "SELECT run_id, note_md, created_at FROM orion_day_letter WHERE letter_date = %s"
 
+# An input no letter used in this long stays unused: ``used_by_letter_date`` NULL shows it.
+LETTER_INPUT_LOOKBACK = timedelta(days=3)
+LETTER_INPUTS_MAX = 8
+# The letter is about the closed day, so an input stored after that day's end belongs to the next letter.
+LETTER_INPUTS_SQL = """
+SELECT correlation_id, source, ref, reply_text, stored_at FROM orion_letter_input
+WHERE used_by_letter_date IS NULL AND stored_at >= %s AND stored_at < %s
+ORDER BY stored_at, correlation_id LIMIT %s
+"""
+MARK_INPUTS_SQL = """
+UPDATE orion_letter_input SET used_by_letter_date = %s
+WHERE correlation_id = ANY(%s) AND used_by_letter_date IS NULL
+"""
 
-async def persist_letter(pool: Any, row: dict[str, Any]) -> dict[str, Any]:
+
+async def read_letter_inputs(pool: Any, window_end: datetime) -> list[dict[str, Any]]:
+    async with pool.connection() as conn:
+        rows = await (await conn.execute(
+            LETTER_INPUTS_SQL, (window_end - LETTER_INPUT_LOOKBACK, window_end, LETTER_INPUTS_MAX))).fetchall()
+    return [dict(r) for r in rows]
+
+
+async def persist_letter(pool: Any, row: dict[str, Any], input_ids: Sequence[str] = ()) -> dict[str, Any]:
     """Insert the day's letter unless one exists. Returns the STORED row's
-    ``{"run_id", "note_md", "created_at"}`` -- this run's, or the earlier run's that won."""
+    ``{"run_id", "note_md", "created_at"}`` -- this run's, or the earlier run's that won.
+    ``input_ids``: the letter inputs this letter was shown, marked only when this run's row won."""
     from psycopg.types.json import Jsonb
 
     params = (
@@ -29,7 +55,11 @@ async def persist_letter(pool: Any, row: dict[str, Any]) -> dict[str, Any]:
         row["created_at"], row["carry_forward_expires_at"],
     )
     async with pool.connection() as conn:
-        inserted = await (await conn.execute(INSERT_LETTER_SQL, params)).fetchone()
+        # The pool is autocommit: without this block the letter could land and its inputs stay unmarked.
+        async with conn.transaction():
+            inserted = await (await conn.execute(INSERT_LETTER_SQL, params)).fetchone()
+            if inserted is not None and input_ids:
+                await conn.execute(MARK_INPUTS_SQL, (row["letter_date"], list(input_ids)))
         if inserted is not None:
             return dict(inserted)
         existing = await (await conn.execute(SELECT_STORED_SQL, (row["letter_date"],))).fetchone()

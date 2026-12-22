@@ -258,9 +258,11 @@ organs:
     temporal_sources: [intention_close]
     families: [durable.intention]
     workflows: [intention.carry]
-    intention_sources: [turn_promise]
+    # attention_win (carry what woke me): something that won Orion's attention, taken on. Hub reads the offered win, and
+    # the reply waits in orion_letter_input for the next daily letter.
+    intention_sources: [turn_promise, attention_win]
     reads_now: null
-    exempt_read: "a carry turn reads its own promise's thread only (intention design; design call, #3457)"
+    exempt_read: "a carry turn reads its own source only: the promise's thread, or the one attention win it was taken on for (intention design; design call, #3457)"
   day_letter:
     # Stance arc cites (patch 7d): the day letter turn. When their stance cites a day arc, the experiences behind it
     # count as day_letter's use (shown rows reader_organ=day_letter, run ref thought_decision:<corr>).

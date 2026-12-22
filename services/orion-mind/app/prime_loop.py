@@ -2003,7 +2003,9 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
             return
         stored = result.status == "already_delivered" and result.stored
         told = op.deliver_detail if op.deliver_status == "published" else "delivered earlier"
-        note = (f"carried: the reply is in the chat thread {op.route_target} ({told})"
+        where = ("stored for my next daily letter" if op.route == "next_letter"
+                 else f"in the chat thread {op.route_target} ({told})")
+        note = (f"carried: the reply is {where}"
                 if stored else f"the reply was not stored: {result.status} ({result.detail or 'no detail'})")
         pinged = bool(op.deliver_detail and "Juniper was told" in op.deliver_detail) if stored else None
         await self._close_intention(op, now, outcome="carried" if stored else "not_carried", produced=stored,
@@ -2193,7 +2195,7 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         if self._intentions_on():
             inputs.take_on = True
             inputs.intentions = it.frame_lines(self.intentions, now)
-            inputs.no_take_on = it.no_take_on_ids(self.intentions)
+            inputs.no_take_on = it.no_take_on_ids(self.intentions, self.state.concerns)
         if self._personality_line_on():
             inputs.tending, inputs.tending_error = await self._read_tending(now)
         self._line_facts = al.no_winner("the line is off")  # every thought: never the last thought's winner

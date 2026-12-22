@@ -555,6 +555,9 @@ services:
       - service: orion-hub
         privileges: [UPDATE, SELECT]
         ref: services/orion-hub/scripts/orion_day_mailer.py
+    - name: public.orion_letter_input
+      privileges: [INSERT, SELECT]
+      ref: services/orion-hub/scripts/intention_order.py
     - name: public.orion_project_session
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-durable-runs/app/project_session_store.py
@@ -940,6 +943,7 @@ services:
     - orion_scope.vision_individual_pair_verdict
     - orion_scope.vision_naming_answer
     - public.aitown_chat_history_log
+    - public.attention_win_offered
     - public.bus_tract
     - public.cabinet_ambient_spike
     - public.causal_geometry_snapshots

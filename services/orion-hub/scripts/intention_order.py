@@ -38,7 +38,9 @@ none. Every 5th step is told to start with a review and leave REVIEW.json. At de
 the commits before and after: a step that changed only the plan closes produced=0 ("plan only"), and a step that
 changed work but not the plan is marked, so the next prompt says the plan is behind. A review the prompt asked for is stored only when
 its quote is in the project's why and its commits can be read; otherwise the row says why it was refused.
-``next_letter`` is still refused. ``chore_pr`` reads the carry reply: a pull request URL moves the card to
+``next_letter`` (an attention win) stores the reply in ``orion_letter_input`` and answers ``already_delivered``. That row is
+the proof: the act does not wait for the letter. orion-durable-runs shows it to the next daily letter and marks which one
+used it. No chat ping. ``chore_pr`` reads the carry reply: a pull request URL moves the card to
 review, a ``BLOCKED:`` line sends one email and moves the card to blocked, and anything else leaves the card
 working. A chore order also writes Orion's rank (``record_orion_rank``). A failed rank write does not refuse
 the order.
@@ -95,7 +97,7 @@ from orion.dig.project_plan import (
     stop_block,
 )
 from orion.dig.project_now import read_project_now
-from orion.prime.intention import MIN_RUN_ROOM_SEC, adapter_for, carry_prompt
+from orion.prime.intention import MIN_RUN_ROOM_SEC, OBJECT_PREFIX, adapter_for, carry_prompt
 from orion.prime.intention_sources import project_choice as project_choice_adapter
 from orion.prime.intention_sources import project_step as project_step_adapter
 from orion.projects.hecate_session import plan_has_next_step
@@ -163,6 +165,11 @@ def _parse_ts(value: Any) -> Optional[datetime]:
     except ValueError:
         return None
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+# A repeat delivery keeps the first row. The SELECT after it is the proof.
+LETTER_INPUT_INSERT_SQL = (
+    "INSERT INTO orion_letter_input (correlation_id, source, ref, reply_text, stored_at) "
+    "VALUES ($1, $2, $3, $4, $5) ON CONFLICT (correlation_id) DO NOTHING")
+LETTER_INPUT_STORED_SQL = "SELECT 1 FROM orion_letter_input WHERE correlation_id = $1"
 DELIVERED_SQL = "SELECT 1 FROM chat_history_log WHERE correlation_id = $1 AND session_id = $2 LIMIT 1"
 FAILED_RUN = frozenset({"failed", "cancelled", "abandoned"})
 # Outreach reasons that refuse the reply's CONTENT (endogenous_outreach.offer_message): never written into the
@@ -764,6 +771,8 @@ class IntentionDesk:
             return await self._deliver_chore(req)
         if req.route == "notes_only":
             return await self._deliver_notes_only(req)
+        if req.route == "next_letter":
+            return await self._deliver_next_letter(req)
         if req.route != "chat_thread" or not req.route_target:
             return self._deliver_result(req, "refused", detail=f"route {req.route} is not delivered by Hub yet")
         try:
@@ -816,6 +825,46 @@ class IntentionDesk:
                                         detail="chat history is not published (no bus, or PUBLISH_CHAT_HISTORY_LOG off)")
         return self._remember(req, self._deliver_result(req, "published", pinged=False, ping_reason=reason,
                                                         reply_chars=len(text)))
+
+    async def _deliver_next_letter(self, req: IntentionDeliverV1) -> IntentionDeliverResultV1:
+        """The stored row is the delivery. No outreach, no chat history. Nothing here waits for the letter."""
+        try:
+            run = await self.durable.get_run(req.run_id)
+        except DurableUnavailable as exc:
+            return self._deliver_result(req, "unavailable", detail=f"durable_runs: {exc}")
+        if run is None:
+            return self._deliver_result(req, "failed", detail=f"run {req.run_id} not found")
+        status = str(run.get("status") or "")
+        if status in FAILED_RUN:
+            return self._deliver_result(req, "failed", detail=f"the run ended {status}: {run.get('error') or '-'}")
+        if status != "completed":
+            return self._deliver_result(req, "not_ready", detail=f"run {status or 'unknown'}")
+        step = (run.get("harness_steps") or {}).get(INTENTION_CARRY_STEP_KEY) or {}
+        # Postgres text cannot hold a NUL byte.
+        text = str(step.get("text") or "").replace("\x00", "").strip()
+        if not text:
+            return self._deliver_result(req, "failed", detail="the run completed with no reply text")
+        source = str((run.get("carry") or {}).get("source") or "")
+        if not source:
+            return self._deliver_result(req, "unavailable", detail="the run does not say which source it carried")
+        pool = self._pool_provider()
+        if pool is None:
+            return self._deliver_result(req, "unavailable", detail="postgres_pool_unavailable")
+        try:
+            async with pool.acquire() as conn:
+                await conn.execute(LETTER_INPUT_INSERT_SQL, req.correlation_id, source,
+                                   f"{OBJECT_PREFIX}{req.concern_id}", text, self._clock())
+                stored = bool(await conn.fetchval(LETTER_INPUT_STORED_SQL, req.correlation_id))
+        except Exception as exc:  # noqa: BLE001 -- split: code bugs fail closed; outages retry
+            detail = f"letter input: {type(exc).__name__}: {exc}"
+            if _step_close_is_programming_error(exc):
+                logger.exception("letter_input_programming_error corr=%s", req.correlation_id)
+                return self._deliver_result(req, "failed", detail=detail)
+            return self._deliver_result(req, "unavailable", detail=detail)
+        if not stored:
+            return self._deliver_result(req, "unavailable", detail="the letter input row is not readable")
+        return self._deliver_result(req, "already_delivered", stored=True, reply_chars=len(text),
+                                    detail="stored for the next daily letter; no chat ping")
 
     def _chore_redis(self) -> Any:
         if self._chore_redis_provider is None:

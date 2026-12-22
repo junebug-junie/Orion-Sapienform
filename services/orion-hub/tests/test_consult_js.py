@@ -122,7 +122,7 @@ def test_show_the_conversation_lists_the_turns():
 def test_a_click_in_a_briefs_words_folds_them_and_keeps_the_buttons():
     got = _node("""
       const div = api.renderBrief("c3", "Fix the lease. Long words.", doc, fetchFn);
-      const words = div.children[0], line = words.children[0], detail = words.children[2];
+      const words = div.children[0], line = words.children[0], detail = words.children[1];
       const text = all(detail).find(n => n.textContent === "Fix the lease. Long words.");
       const before = detail.style.display || "";
       words.handlers.click({detail: 1, target: text});

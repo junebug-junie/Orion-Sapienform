@@ -503,10 +503,11 @@
     detail.dataset.briefDetail = consultId;
     detail.appendChild(body(doc, text));
     words.appendChild(top);
-    words.appendChild(refLine(doc, consultId));
     words.appendChild(detail);
     foldable(words, top, detail, doc, null);
     div.appendChild(words);
+    // Outside the wrapper: inside it, the pinned line covers the ref after a fold.
+    div.appendChild(refLine(doc, consultId));
 
     const status = doc.createElement("div");
     status.className = "text-xs text-slate-400 mt-2";

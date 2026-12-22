@@ -249,7 +249,11 @@ def run() -> int:
         load()
         frame({"kind": "consult_brief", "consult_id": "b1", "llm_response": "Fix the lease. " + "Words of the brief. " * 1500})
         page.wait_for_selector('[data-role="consult-brief"]')
-        page.locator("[data-brief-line]").evaluate("e => e.scrollIntoView({block: 'start'})")
+        # Chat below the brief, so the browser's own scroll limit cannot bring the line back by itself.
+        for i in range(14):
+            say(f"Chat bubble below {i}. " + "Plain chat text. " * 10)
+        page.wait_for_timeout(200)
+        page.locator('[data-role="consult-brief"]').evaluate("e => e.scrollIntoView({block: 'start'})")
         page.evaluate("() => { document.getElementById('conversation').scrollTop += 600; }")
         page.wait_for_timeout(150)
 
@@ -264,6 +268,8 @@ def run() -> int:
         check(not page.locator("[data-brief-detail]").is_visible(), "brief: a click in its words folds them")
         check(page.locator("[data-brief-line]").evaluate(in_view), "brief: its line is in view after the fold")
         check(page.get_by_role("button", name="Yes", exact=True).is_visible(), "brief: its buttons stay")
+        check(page.evaluate("""() => document.querySelector('[data-role="consult-brief"] [data-consult-ref]').getBoundingClientRect().top
+            >= document.querySelector('[data-brief-line]').getBoundingClientRect().bottom - 1"""), "brief: its ref id is not covered by the line")
         page.get_by_role("button", name="Show the conversation").click()
         talk = page.get_by_role("button", name="Conversation · 40 turns")
         talk.wait_for()

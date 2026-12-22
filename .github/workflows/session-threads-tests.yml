@@ -21,6 +21,7 @@ on:
       - "services/orion-hub/scripts/session_thread_routes.py"
       - "services/orion-hub/static/js/session-threads.js"
       - "services/orion-hub/static/js/consult.js"
+      - "services/orion-hub/tests/test_consult_js.py"
       - "services/orion-hub/tests/test_session_*.py"
       - "services/orion-hub/tests/session_thread_fakes.py"
       - "services/orion-sql-db/manual_migration_orion_session_thread_v1.sql"
@@ -61,6 +62,7 @@ on:
       - "services/orion-hub/scripts/session_thread_routes.py"
       - "services/orion-hub/static/js/session-threads.js"
       - "services/orion-hub/static/js/consult.js"
+      - "services/orion-hub/tests/test_consult_js.py"
       - "services/orion-hub/tests/test_session_*.py"
       - "services/orion-hub/tests/session_thread_fakes.py"
       - "services/orion-sql-db/manual_migration_orion_session_thread_v1.sql"
@@ -151,7 +153,7 @@ jobs:
           set -o pipefail
           python -m pytest -q -rs -p no:cacheprovider --timeout=180 \
             tests/test_session_threads_core.py tests/test_session_roundup_loop.py tests/test_session_pr_backfill.py \
-            tests/test_session_thread_routes.py tests/test_session_threads_js.py tests/test_pr_review_claim_loop.py \
+            tests/test_session_thread_routes.py tests/test_session_threads_js.py tests/test_consult_js.py tests/test_pr_review_claim_loop.py \
             tests/test_ws_unified_history_orion_replies.py | tee /tmp/session_threads.out
           if grep -q "SKIPPED" /tmp/session_threads.out; then echo "session threads tests skipped (Postgres or node missing)" >&2; exit 1; fi
       - name: Review ask -- which chat messages start a PR review, and the number cortex-orch publishes

@@ -2,8 +2,8 @@
 -- counted-not-carded refusals through orion_scope views
 -- (issue #5159 Step 7a, issue #5571 Step 7b; docs/superpowers/specs/2026-12-15-prime-presence-mesh-design.md, line 755).
 -- Not a migration. Not applied by merging this file. WAITS FOR JUNIPER'S YES.
--- Apply AFTER services/orion-sql-db/manual_migration_model_call_budget_v1.sql and
--- services/orion-sql-db/manual_migration_model_call_budget_v2.sql, and only after Juniper says yes
+-- Apply AFTER services/orion-sql-db/manual_migration_model_call_budget_v1.sql, _v2.sql and _v3.sql
+-- (v3 adds work_key, attempts and last_refused_at, which the status view reads), and only after Juniper says yes
 -- to this exact command, through scripts/apply_orion_readonly_grant.py once this file is the copy
 -- on origin/main:
 --   python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-20_grant_orion_readonly_model_call_budget.sql
@@ -14,20 +14,22 @@
 -- orion_scope.model_call_budget_status shows rolling 24h and 1h counts beside the spec limits
 -- (600/24h total, 120/24h max exploration share, bands 100/250/150/100, 15/h Denver daytime 06:00-19:00),
 -- plus exploration_share_effective (latest stamped MODEL_CALL_EXPLORATION_SHARE; NULL until a caller
--- has run), exploration_remaining_effective_24h, refused_24h (calls refused via SUM(requested_count)),
--- refused_by_reason_24h (JSONB of calls refused per reason), exploration_share_observed_at,
--- refused_events_24h (budget refusal rows via COUNT(*)), and exploration_share_min_24h /
+-- has run), exploration_remaining_effective_24h, refused_work_24h (pieces of work refused),
+-- refused_24h (calls refused: the largest ask of each piece of work, summed), refused_by_reason_24h (JSONB,
+-- the same per reason; work refused for two reasons is in both), exploration_share_observed_at,
+-- refused_events_24h (attempts: one call refused 20 times is 1 piece of work and 20 attempts), and exploration_share_min_24h /
 -- exploration_share_max_24h (24h spread across stamped shares so multi-caller disagreement or a
 -- mid-day setting change is visible).
 -- exploration_share_effective has no time window. exploration_share_observed_at says when it was stamped,
 -- so an old stamp does not read as today's setting. The stamp is the calling process's own setting.
--- refused_24h and refused_events_24h count only the budget saying no (calls vs rows). call_not_found
+-- refused_work_24h, refused_24h and refused_events_24h count only the budget saying no. A row counts by its
+-- last attempt, so refused_events_24h can include attempts up to one hour older than the window. call_not_found
 -- and call_not_reserved are caller mistakes: they stay in refused_by_reason_24h, so its sum can be
 -- larger than refused_24h. call_swept (the sweeper took the slot back first) is the budget saying no,
 -- so refused_24h and refused_events_24h both count it.
 -- New columns are appended at the end of both views so CREATE OR REPLACE VIEW stays idempotent.
--- Not in scripts/check_orion_readonly_blind_live.py GRANT_FILES until this file is applied.
--- Adding it before the apply makes the next deploy fail grant_missing.
+-- In scripts/check_orion_readonly_blind_live.py GRANT_FILES since issue #5575. Applied live before
+-- refused_work_24h was added (issue #5620): run it again to get that column. It adds no new grant.
 --
 -- Checked against orion/dream/introspect_sql.py and scripts/check_orion_readonly_blind_live.py:
 -- model_call_budget_event and model_call_budget_refusal are not experiment-arm tables and hold no
@@ -122,34 +124,49 @@ CREATE OR REPLACE VIEW orion_scope.model_call_budget_status AS
       UNION ALL
       (
         SELECT r.exploration_share_at_refusal AS share,
-               r.refused_at AS observed_at,
+               COALESCE(r.last_refused_at, r.refused_at) AS observed_at,
                1 AS source_priority
         FROM public.model_call_budget_refusal r
-        WHERE r.refused_at <= now()
-        ORDER BY r.refused_at DESC
+        WHERE COALESCE(r.last_refused_at, r.refused_at) <= now()
+        ORDER BY COALESCE(r.last_refused_at, r.refused_at) DESC
         LIMIT 1
       )
     ) latest
     ORDER BY latest.observed_at DESC, latest.source_priority ASC
     LIMIT 1
   ),
+  refusals_24h AS (
+    SELECT COALESCE(r.work_key, r.refusal_id) AS work,
+           r.reason,
+           r.requested_count,
+           r.attempts,
+           r.exploration_share_at_refusal
+    FROM public.model_call_budget_refusal r
+    WHERE COALESCE(r.last_refused_at, r.refused_at) > now() - interval '24 hours'
+      AND COALESCE(r.last_refused_at, r.refused_at) <= now()
+  ),
   refusal_counts AS (
     SELECT
-      COALESCE(SUM(r.requested_count), 0)::integer AS refused_24h,
-      COUNT(*)::integer AS refused_events_24h
-    FROM public.model_call_budget_refusal r
-    WHERE r.refused_at > now() - interval '24 hours'
-      AND r.refused_at <= now()
-      AND r.reason NOT IN ('call_not_found', 'call_not_reserved')
+      COALESCE(SUM(w.calls), 0)::integer AS refused_24h,
+      COALESCE(SUM(w.attempts), 0)::integer AS refused_events_24h,
+      COUNT(*)::integer AS refused_work_24h
+    FROM (
+      SELECT f.work, MAX(f.requested_count) AS calls, SUM(f.attempts) AS attempts
+      FROM refusals_24h f
+      WHERE f.reason NOT IN ('call_not_found', 'call_not_reserved')
+      GROUP BY f.work
+    ) w
   ),
   refusal_by_reason AS (
     SELECT COALESCE(jsonb_object_agg(grouped.reason, grouped.cnt), '{}'::jsonb) AS refused_by_reason_24h
     FROM (
-      SELECT r.reason, COALESCE(SUM(r.requested_count), 0)::integer AS cnt
-      FROM public.model_call_budget_refusal r
-      WHERE r.refused_at > now() - interval '24 hours'
-        AND r.refused_at <= now()
-      GROUP BY r.reason
+      SELECT per_work.reason, SUM(per_work.calls)::integer AS cnt
+      FROM (
+        SELECT f.reason, f.work, MAX(f.requested_count) AS calls
+        FROM refusals_24h f
+        GROUP BY f.reason, f.work
+      ) per_work
+      GROUP BY per_work.reason
     ) grouped
   ),
   share_spread_24h AS (
@@ -163,10 +180,8 @@ CREATE OR REPLACE VIEW orion_scope.model_call_budget_status AS
         AND e.reserved_at > now() - interval '24 hours'
         AND e.reserved_at <= now()
       UNION ALL
-      SELECT r.exploration_share_at_refusal AS share
-      FROM public.model_call_budget_refusal r
-      WHERE r.refused_at > now() - interval '24 hours'
-        AND r.refused_at <= now()
+      SELECT f.exploration_share_at_refusal AS share
+      FROM refusals_24h f
     ) s
   )
   SELECT
@@ -210,7 +225,8 @@ CREATE OR REPLACE VIEW orion_scope.model_call_budget_status AS
     es.exploration_share_observed_at,
     rc.refused_events_24h,
     ss.exploration_share_min_24h,
-    ss.exploration_share_max_24h
+    ss.exploration_share_max_24h,
+    rc.refused_work_24h
   FROM counts c
   CROSS JOIN refusal_counts rc
   CROSS JOIN refusal_by_reason rbr

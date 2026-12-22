@@ -1,4 +1,4 @@
--- ORION-MIGRATION-REQUIRED-BY: none Step 7b extends the shared model-call counter with effective share tracking, sweeper indexes, and counted-not-carded refusals before callers reserve (issue #5571, issue #5570)
+-- ORION-MIGRATION-REQUIRED-BY: orion-durable-runs
 -- Shared model-call budget counter v2 additions (issue #5570, issue #5571, Step 7b).
 -- Design: docs/superpowers/specs/2026-12-15-prime-presence-mesh-design.md, sections "Model calls" and "Missing questions".
 -- Code: orion/exploration/call_budget.py.

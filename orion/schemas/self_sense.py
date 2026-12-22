@@ -80,9 +80,15 @@ def self_sense_run_budget_sec(
 NOT_A_MEASUREMENT = "scores are not a measurement"
 # Not "old": an old definition is still Orion's own text, read successfully.
 UNMEASURED_DEFINITION_STATUSES = frozenset({"read_failed", "cached_after_read_failure"})
+# Written by the grader, never by the reader: the answer came back with no definition entry and no
+# status. The lane was empty, or a service in between predates the status. Which one is not known, so
+# the row is not a measurement. A healthy read always carries its entry_id.
+DEFINITION_NOT_RECORDED = "not_recorded"
 
 
 def scores_are_measurement(notes: object) -> bool:
+    """Pass ``row["notes"]``, never ``row.get("notes")``: a query that did not select `notes` must
+    raise, not show an unmeasured 0 as a score."""
     return NOT_A_MEASUREMENT not in str(notes or "")
 
 

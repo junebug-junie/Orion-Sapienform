@@ -33,6 +33,7 @@ from orion.evals.self_sense import (
     self_label_score,
 )
 from orion.schemas.self_sense import (
+    DEFINITION_NOT_RECORDED,
     NOT_A_MEASUREMENT,
     UNMEASURED_DEFINITION_STATUSES,
     KIND_SELF_SENSE_EVAL_WRITE,
@@ -181,12 +182,15 @@ def build_row(
         else:
             notes.append(f"answer_empty_from_both_sources; {NOT_A_MEASUREMENT}")
     definition_status = str(self_definition_status or "").strip()
+    if not definition_status and source != "none" and not str(self_definition_entry_id or "").strip():
+        definition_status = DEFINITION_NOT_RECORDED
     if definition_status:
         # The turn could not read Orion's definition, or answered from a cached copy after a failed
         # read: its scores are marked. An "old" definition was read, so it is noted and still counts.
         why = str(self_definition_read_error or "").strip()
         notes.append(f"self_definition_status={definition_status}" + (f"({why})" if why else ""))
-        if definition_status in UNMEASURED_DEFINITION_STATUSES and source != "none":
+        unmeasured = definition_status in UNMEASURED_DEFINITION_STATUSES or definition_status == DEFINITION_NOT_RECORDED
+        if unmeasured and source != "none":
             notes[-1] += f"; {NOT_A_MEASUREMENT}"
     if source != "harness_trace" and correlation_id and trace_missing_after_sec is not None:
         notes.append(f"trace_missing_after={trace_missing_after_sec:.0f}s")

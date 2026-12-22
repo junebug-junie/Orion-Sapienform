@@ -89,7 +89,17 @@ def test_a_turn_that_could_not_read_the_definition_is_marked_not_a_measurement(s
 
 
 def test_an_old_or_healthy_definition_read_is_still_a_measurement() -> None:
-    old = build_row(**_COMMON, self_definition_version=115, self_definition_status="old")
+    entry = {"self_definition_version": 115, "self_definition_entry_id": "self-definition:x"}
+    old = build_row(**_COMMON, **entry, self_definition_status="old")
     assert "self_definition_status=old" in old.notes and scores_are_measurement(old.notes)
-    healthy = build_row(**_COMMON, self_definition_version=115)
+    healthy = build_row(**_COMMON, **entry)
     assert "self_definition_status" not in (healthy.notes or "") and scores_are_measurement(healthy.notes)
+
+
+def test_an_answer_with_no_definition_entry_and_no_status_is_not_a_measurement() -> None:
+    """An empty lane, or a governor that predates the status: nobody can say the definition was read
+    (Orion's review of PR #5692, Q1 and Q5)."""
+    row = build_row(**_COMMON, self_definition_version=115)
+    assert "self_definition_status=not_recorded" in row.notes and not scores_are_measurement(row.notes)
+    unanswered = build_row(**{**_COMMON, "http_text": ""}, self_definition_version=115)
+    assert "not_recorded" not in unanswered.notes and not scores_are_measurement(unanswered.notes)

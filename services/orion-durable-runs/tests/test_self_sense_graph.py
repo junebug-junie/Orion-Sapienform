@@ -134,6 +134,8 @@ def test_publish_copies_the_definition_the_turn_hydrated():
                 "self_definition_status": "cached_after_read_failure",
                 "self_definition_read_error": "unreachable",
             }})
+        else:
+            result = result.model_copy(update={"debug": {"self_definition_entry_id": "self-definition:dispatch"}})
         return result
 
     world._run_turn = _stamped
@@ -147,7 +149,7 @@ def test_publish_copies_the_definition_the_turn_hydrated():
     assert "self_definition_moved_mid_eval" in (stamped.notes or "")
     assert "self_definition_status=cached_after_read_failure(unreachable)" in stamped.notes
     assert not scores_are_measurement(stamped.notes) and scores_are_measurement(plain.notes)
-    assert plain.self_definition_entry_id is None
+    assert plain.self_definition_entry_id == "self-definition:dispatch"
     assert "self_definition_moved_mid_eval" not in (plain.notes or "")
 
 

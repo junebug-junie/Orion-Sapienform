@@ -52,6 +52,7 @@ def test_http_text_is_the_fallback_and_labels_land_in_notes() -> None:
         trace_text=None,
         correlation_id="d562b056-22e7-4b45-bbee-a0f313fbd289",
         self_definition_version=None,
+        self_definition_entry_id="self-definition:x",
     )
     assert row.answer_source == "http"
     assert row.self_label_score == 2
@@ -228,4 +229,4 @@ def test_a_degraded_read_goes_from_the_trace_row_to_a_line_with_no_scores() -> N
     marked = mod.build_row(**common, self_definition_status=status, self_definition_read_error=read_error)
     line = mod.score_text(marked)
     assert line.startswith("not scored (") and "read_failed" in line and "_score=" not in line
-    assert mod.score_text(mod.build_row(**common)) == "self_label_score=0 grounded_record_score=0"
+    assert mod.score_text(mod.build_row(**common, self_definition_entry_id="self-definition:x")) == "self_label_score=0 grounded_record_score=0"

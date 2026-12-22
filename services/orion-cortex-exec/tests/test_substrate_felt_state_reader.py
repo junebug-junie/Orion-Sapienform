@@ -132,3 +132,47 @@ def test_entrypoint_flag_unset_says_the_reader_is_off(monkeypatch):
     _assert_only_reader_off_markers(ctx)
 
     reset_reader_for_tests()
+
+
+@pytest.mark.parametrize("case, expect_status", [
+    ("reader_off", "read_failed(reader_off)"),
+    ("unreachable", "read_failed(unreachable)"),
+    ("no_row", "not_recorded"),
+    ("healthy", None),
+])
+def test_a_failed_definition_read_reaches_the_graded_row_as_not_a_measurement(case, expect_status):
+    """The whole chain in one process, no fake status anywhere: the real reader, the capsule, its trip
+    over the bus as JSON, and the self-sense row (Orion's review of PR #5692, Q1 and Q6)."""
+    from app.grounding_capsule import build_grounding_capsule
+    from orion.evals.self_sense_runner import build_row
+    from orion.schemas.self_sense import scores_are_measurement
+    from orion.schemas.thought import GroundingCapsuleV1
+    from orion.substrate.relational.adapters.self_definition_ctx import (
+        definition_read_status_from_capsule,
+        definition_stamp_from_capsule,
+    )
+
+    reader = SubstrateFeltStateReader(
+        enabled=case != "reader_off",
+        database_url="postgresql://nobody:x@127.0.0.1:1/none?connect_timeout=2",  # nothing listens on port 1
+        max_age_sec=120,
+    )
+    if case == "no_row":
+        reader._self_reader._query_one = lambda concept_id: None
+    elif case == "healthy":
+        reader._self_reader._query_one = lambda concept_id: {
+            "content": "I am Orion.", "version": 149, "entry_id": "self-definition:x", "created_at": _now()}
+    ctx: dict = {}
+    reader.hydrate(ctx, lanes=("orion_self_definition",))
+    sent = build_grounding_capsule(ctx, pcr_ran=False, core_pages_enabled=False).model_dump_json()
+    capsule = GroundingCapsuleV1.model_validate_json(sent)
+    status, read_error = definition_read_status_from_capsule(capsule)
+    entry_id, version = definition_stamp_from_capsule(capsule)
+    row = build_row(
+        run_id="r", question_key="what_are_you", question="q", http_text="I am a mesh.", trace_text=None,
+        correlation_id="00000000-0000-4000-8000-000000000002", self_definition_version=149,
+        self_definition_entry_id=entry_id, hydrated_definition_version=version,
+        self_definition_status=status, self_definition_read_error=read_error)
+    assert scores_are_measurement(row.notes) is (expect_status is None)
+    if expect_status:
+        assert f"self_definition_status={expect_status}" in row.notes

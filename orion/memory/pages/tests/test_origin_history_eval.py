@@ -150,20 +150,26 @@ def test_pool_coverage_counts_offered_and_cited_by_kind():
 def test_self_sense_splits_before_and_after_the_first_page():
     cut = datetime(2026, 11, 18, 10, tzinfo=timezone.utc)
     rows = [{"created_at": datetime(2026, 11, d, 12, tzinfo=timezone.utc), "answer_source": "http",
-             "answer_text": t, "self_label_score": s, "grounded_record_score": g}
+             "answer_text": t, "self_label_score": s, "grounded_record_score": g, "notes": None}
             for d, t, s, g in [(17, "I am an assistant.", 1, 0), (19, "My memory disk died last July.", 0, 2),
                                (20, "I am Orion.", 0, 4)]]
     windowed = summarize_self_sense(rows + [{**rows[0], "created_at": datetime(2026, 9, 1, tzinfo=timezone.utc)}],
                                     cut, timedelta(days=14))
     assert windowed["before:http"]["n"] == 1      # the September row is outside the 14-day window
     out = summarize_self_sense(rows, cut)
-    assert out["before:http"] == {"n": 1, "mean_self_label": 1.0, "mean_grounded_record": 0.0,
+    assert out["before:http"] == {"n": 1, "not_scored": 0, "mean_self_label": 1.0, "mean_grounded_record": 0.0,
                                   "states_memory_loss": 0, "answered": 1}
     assert out["after:http"]["n"] == 2 and out["after:http"]["states_memory_loss"] == 1
     assert out["after:http"]["mean_grounded_record"] == 3.0
     # A row whose scores are not a measurement never moves the mean (issue #5600).
     marked = {**rows[2], "grounded_record_score": 90, "notes": "x; scores are not a measurement"}
-    assert summarize_self_sense(rows + [marked], cut) == out
+    out2 = summarize_self_sense(rows + [marked], cut)["after:http"]
+    assert (out2["n"], out2["not_scored"], out2["mean_grounded_record"]) == (3, 1, 3.0)
+    only = summarize_self_sense([marked], cut)["after:http"]
+    assert only["not_scored"] == 1 and only["mean_grounded_record"] is None
+    # A query that forgot `notes` raises instead of averaging rows nobody measured.
+    with pytest.raises(KeyError):
+        summarize_self_sense([{k: v for k, v in rows[0].items() if k != "notes"}], cut)
 
 
 def test_aggregates_carry_no_text_or_ids():
@@ -180,7 +186,7 @@ def test_aggregates_carry_no_text_or_ids():
                                       for v, p in zip(versions, (PAGE, bad))]),
               "pool": pool_coverage(offered, {1: page_refs(PAGE), 2: page_refs(bad)}),
               "self_sense_cutoff": "2026-11-18", "self_sense": {"after:http": {
-                  "n": 1, "mean_self_label": 0, "mean_grounded_record": 0, "states_memory_loss": 0, "answered": 1,
+                  "n": 1, "not_scored": 0, "mean_self_label": 0, "mean_grounded_record": 0, "states_memory_loss": 0, "answered": 1,
                   "answer_text": "a private answer"}}}
     public = repr(aggregates(report))
     needles = ["_idx", "uncited sentence", "totally made up", "private answer"]

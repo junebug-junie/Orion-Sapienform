@@ -20,7 +20,7 @@ The evolving-self design (`docs/superpowers/specs/2026-12-17-orion-evolving-self
 
 ## What this changes
 
-- A self-sense answer from a turn that could not read Orion's definition is marked "scores are not a measurement". Orion's self panel, the run story and the daily letter show its scores as blank.
+- A self-sense answer from a turn that could not read Orion's definition, or that did not record whether it did, is marked "scores are not a measurement". Orion's self panel, the run story and the daily letter show its scores as blank.
 - `scripts/check_lived_block_health.py` counts the turns that ran on a failed read, by cause, and fails when there is one.
 - The three felt-state tests pass and run in CI.
 
@@ -35,7 +35,7 @@ The evolving-self design (`docs/superpowers/specs/2026-12-17-orion-evolving-self
 ## Summary
 
 - The read status and its error now travel from the grounding capsule through the harness run to the self-sense row's `notes`.
-- `read_failed` and `cached_after_read_failure` make a row unmeasured. `old` is noted and still scored.
+- `read_failed` and `cached_after_read_failure` make a row unmeasured. So does an answer with no definition entry and no status (`not_recorded`). `old` is noted and still scored.
 - Every reader asks one function, `scores_are_measurement()` in `orion/schemas/self_sense.py`.
 - The lived block check has a new "definition" section.
 - The felt-state fixture was wrong and the reader was right, so only the test changed.
@@ -81,6 +81,7 @@ orion-harness-governor: 4 passed
 orion-durable-runs self-sense: 8 passed
 orion-cortex-exec felt-state reader: 10 passed
 after the review fixes: hub self-sense and letter 66 passed; orion/orion_day, the lived block check and its Postgres test 220 passed; durable-runs self-sense 8 passed
+after Orion's review, round 1: cortex-exec felt-state, capsule and stance 28 passed; root and orion set 421 passed, 2 skipped; hub self-sense, letter and curiosity 207 passed; durable-runs self-sense 8 passed. The Postgres test for the count's SQL runs in CI only
 orion/curiosity: 1 failure, orion/curiosity/tests/test_finding_bet_deny_set.py, not from this change (issue #5687)
 ```
 
@@ -89,6 +90,7 @@ orion/curiosity: 1 failure, orion/curiosity/tests/test_finding_bet_deny_set.py, 
 ```text
 scripts/check_lived_block_health.py, live and read-only, 2026-12-22 17:53Z, last 24 h:
 234 stance turns, 223 with a definition, 0 degraded. The definition section passes.
+Again at 18:53Z after Orion's review: 240 turns, 229 with a definition, 0 degraded, 0 unexplained, 11 that ended before a capsule was built. Of the 28 turns the self-sense eval scored, all 28 had a definition.
 The check as a whole fails, as it did before: 4 of 7 current gists (needs 5) and 3 turns with no governor report.
 ```
 
@@ -113,6 +115,16 @@ Reviewed by hand by a subagent (it did not run the code-review skill). No high o
 - Finding: a stray word in a lint comment.
   - Fix: removed.
 
+From Orion's review, round 1:
+
+- Finding: a turn whose definition lane came back empty was graded, and an old governor's failed read looked healthy.
+  - Fix: no definition entry and no status is `not_recorded`, and not scored. The check fails on such a turn (`unexplained`).
+  - Evidence: `test_a_failed_definition_read_reaches_the_graded_row_as_not_a_measurement`, which runs the real reader, capsule and grader in one process.
+- Finding: the check counted all stance turns, not the ones that get scored.
+  - Fix: a `graded` count over only those turns.
+- Finding: a query that forgets `notes` showed an unmeasured 0 as a score.
+  - Fix: every reader indexes `notes`, so it raises. `origin_history` now says how many rows it left out (`not_scored`).
+
 ## Restart required
 
 ```text
@@ -122,11 +134,11 @@ orion-harness-governor, orion-hub and orion-durable-runs. Each needs Juniper's y
 ## Risks / concerns
 
 - Severity: low
-- Concern: 11 of the 234 turns carried neither a definition nor a status. Not looked into.
-- Mitigation: the count prints both numbers, so the gap stays visible.
+- Concern: the failed-read path has not run on the live system. It is proven only in one process, in a test.
+- Mitigation: the check counts the first real one. Tracked on issue #5526.
 
 - Severity: low
-- Concern: until all three services are rebuilt, a failed read can be stored as a real score.
+- Concern: until Hub and orion-durable-runs are rebuilt, a failed read can be stored as a real score. With an old governor, only an answer from a cached copy can.
 - Mitigation: rebuild them together.
 
 ## PR link

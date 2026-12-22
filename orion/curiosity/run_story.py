@@ -785,7 +785,7 @@ def _outcome_kind(*, status: str, reach: ReachOut, wrote: int) -> str:
 
 def _measured_score(row: dict[str, Any], key: str) -> Optional[int]:
     """None when the row says its scores are not a measurement (issue #5600)."""
-    if row.get(key) is None or not scores_are_measurement(row.get("notes")):
+    if row.get(key) is None or not scores_are_measurement(row["notes"]):
         return None
     return _as_int(row[key], 0)
 

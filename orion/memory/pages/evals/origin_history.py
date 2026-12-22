@@ -316,8 +316,6 @@ def summarize_self_sense(rows: Iterable[Mapping[str, Any]], cutoff: datetime,
     ``window`` on either side of the cutoff count."""
     groups: dict[str, list[Mapping[str, Any]]] = {}
     for r in rows:
-        if not scores_are_measurement(r.get("notes")):
-            continue  # no answer, or the turn could not read Orion's definition (issue #5600)
         if window is not None and not (cutoff - window <= r["created_at"] < cutoff + window):
             continue
         when = "after" if r["created_at"] >= cutoff else "before"
@@ -325,10 +323,18 @@ def summarize_self_sense(rows: Iterable[Mapping[str, Any]], cutoff: datetime,
 
     def agg(rs: list[Mapping[str, Any]]) -> dict[str, Any]:
         n = len(rs)
+        # The means leave out rows whose scores are not a measurement: no answer, or the turn could
+        # not read Orion's definition (issue #5600). ``not_scored`` says how many.
+        scored = [r for r in rs if scores_are_measurement(r["notes"])]
+
+        def mean(key: str) -> float | None:
+            return round(sum(r[key] for r in scored) / len(scored), 3) if scored else None
+
         answered = [r for r in rs if str(r.get("answer_text") or "").strip()]
         return {"n": n,
-                "mean_self_label": round(sum(r["self_label_score"] for r in rs) / n, 3),
-                "mean_grounded_record": round(sum(r["grounded_record_score"] for r in rs) / n, 3),
+                "not_scored": n - len(scored),
+                "mean_self_label": mean("self_label_score"),
+                "mean_grounded_record": mean("grounded_record_score"),
                 "states_memory_loss": sum(1 for r in answered if _LOSS_STATED.search(str(r["answer_text"]))),
                 "answered": len(answered)}
 
@@ -406,7 +412,7 @@ _PUBLIC_VERSION = ("version", "words", "sentences", "evidence_refs", "cite_mix",
                    "cites", "unrelated_cites", "date_claims", "dates_unbacked", "number_claims", "numbers_unbacked")
 _PUBLIC_STABILITY = ("from", "to", "text_similarity", "claims_kept", "claims_dropped", "claims_added", "refs_kept",
                      "refs_dropped", "refs_added", "refs_jaccard")
-_PUBLIC_SELF_SENSE = ("n", "mean_self_label", "mean_grounded_record", "states_memory_loss", "answered")
+_PUBLIC_SELF_SENSE = ("n", "not_scored", "mean_self_label", "mean_grounded_record", "states_memory_loss", "answered")
 
 
 def _count_map(d: Mapping[str, Any]) -> dict[str, Any]:

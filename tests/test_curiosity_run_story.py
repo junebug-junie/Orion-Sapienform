@@ -300,7 +300,7 @@ def test_a_self_sense_run_comes_from_its_score_rows_alone() -> None:
     rows = RunStoryRows(self_sense=[
         {"run_id": "20260921T174910Z-10faa7", "created_at": _at(i * 300), "question_key": k, "question": q,
          "answer_text": "...", "answer_source": "chat", "self_label_score": 3, "grounded_record_score": 2,
-         "self_definition_version": 24}
+         "self_definition_version": 24, "notes": None}
         for i, (k, q) in enumerate(SELF_SENSE_QUESTIONS)
     ])
     story = build_stories(rows)["20260921T174910Z-10faa7"]
@@ -319,8 +319,8 @@ def test_a_self_sense_run_comes_from_its_score_rows_alone() -> None:
 
 def test_a_self_sense_run_with_fewer_answers_than_questions_is_not_called_complete() -> None:
     rows = RunStoryRows(self_sense=[
-        {"run_id": "half", "created_at": _at(0), "question_key": "a", "question": "?", "self_label_score": 1, "grounded_record_score": 1},
-        {"run_id": "half", "created_at": _at(1), "question_key": "b", "question": "?", "self_label_score": 1, "grounded_record_score": 1},
+        {"run_id": "half", "created_at": _at(0), "question_key": "a", "question": "?", "self_label_score": 1, "grounded_record_score": 1, "notes": None},
+        {"run_id": "half", "created_at": _at(1), "question_key": "b", "question": "?", "self_label_score": 1, "grounded_record_score": 1, "notes": None},
     ])
     assert build_stories(rows)["half"].run.status == "unknown"
 
@@ -333,7 +333,7 @@ def test_a_self_sense_run_does_not_count_answer_source_none_as_answered() -> Non
          "answer_text": "..." if i < 3 else "",
          "answer_source": "http" if i < 3 else "none",
          "self_label_score": 0, "grounded_record_score": 1,
-         "self_definition_version": 24}
+         "self_definition_version": 24, "notes": None}
         for i, (k, q) in enumerate(SELF_SENSE_QUESTIONS)
     ])
     run = build_stories(rows)["partial-none"].run
@@ -346,7 +346,7 @@ def test_a_self_sense_run_does_not_count_answer_source_none_as_answered() -> Non
     all_none_rows = RunStoryRows(self_sense=[
         {"run_id": "all-none", "created_at": _at(i * 300), "question_key": k, "question": q,
          "answer_text": "", "answer_source": "none",
-         "self_label_score": 0, "grounded_record_score": 0, "self_definition_version": 24}
+         "self_label_score": 0, "grounded_record_score": 0, "self_definition_version": 24, "notes": None}
         for i, (k, q) in enumerate(SELF_SENSE_QUESTIONS)
     ])
     empty_run = build_stories(all_none_rows)["all-none"].run

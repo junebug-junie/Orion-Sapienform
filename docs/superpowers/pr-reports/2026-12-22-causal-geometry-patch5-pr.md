@@ -93,7 +93,7 @@ orion-prediction could run a camera-focus experiment or AI Town holds, both star
 ## Tests run
 
 ```text
-full orion-prediction suite, this branch's code inside the running service's image: 808 passed, 9 skipped
+full orion-prediction suite, this branch's code inside the running service's image: 818 passed, 9 skipped
 experience reader and reading hold (orion/temporal_self/tests, test_run_cap_hold): 513 passed; with the durable-runs chronicle test after the second review: 541 passed
 world pulse reading gates in Hub (pipeline, stage 2), before the last two commits, which do not touch them: 123 passed
 ```

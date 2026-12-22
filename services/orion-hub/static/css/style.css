@@ -493,8 +493,9 @@ input[type=range]::-moz-range-thumb {
   object-fit: contain;
   object-position: left;
   border-radius: 0.5rem;
-  cursor: zoom-in;
 }
+.om-orion-picture img.om-orion-picture-zoom { cursor: zoom-in; }
+#chatMessageExpandModalBody .om-orion-picture img { height: 70vh; }
 .om-orion-picture-gone { font-size: 0.75rem; color: rgb(156, 163, 175); }
 
 /* Placeholder shown where a remote image in a reply was refused. */

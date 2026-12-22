@@ -846,8 +846,9 @@ generated text cannot thank Juniper for a picture she never sent.
 `client_meta.attachments = [{origin: "daydream", sha256, caption}]`, and the live frame carries the same
 list. `static/js/orion-picture.js` draws it from `/api/reverie/visual/image/{sha256}`, the permanent
 store. A missing file shows the caption and "picture no longer on disk". Replying from the tray after a
-reload shows it too: `scripts/chat_pictures.py` adds the list to `/api/chat/messages`, and falls back to
-`attach.sha256` for older rows. `client_meta.attach` is a separate fact: whether *Orion* was shown the
+reload shows it too: `scripts/chat_pictures.py` adds the list to `/api/chat/messages`, matched on
+`client_meta.message_id` (the tray's `correlation_id` never equals the chat row's). Messages sent before
+this shipped have no such id and stay without a picture. `client_meta.attach` is a separate fact: whether *Orion* was shown the
 picture on that turn. `ORION_OUTREACH_DAYDREAM_IMAGE=false` turns both off for new messages. Reply text
 still cannot name an image: the allowlist in `chat-markdown.js` is unchanged.
 

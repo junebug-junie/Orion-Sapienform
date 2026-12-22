@@ -227,7 +227,7 @@ If Juniper picks A, rules 1-3 shrink to rule 3 with no `reposted` state.
 9. **What is persisted, and what the UI does when bytes are gone** (rev 2, Orion's review Q4). The
    persisted record is **not** the percept ref. A percept ref carries `frames_expire_at`, and its bytes
    leave the percept store an hour after the last post, so a view rendered from it would rot.
-   `client_meta.attachments` stores `{origin: "daydream", sha256, mime, caption}` only. The UI always
+   `client_meta.attachments` stores `{origin: "daydream", sha256, caption}` only (built 2026-12-22 without `mime`: nothing reads it). The UI always
    builds `/api/reverie/visual/image/{sha256}` from that sha. That route reads the permanent reverie store
    and re-checks the hash (`scripts/reverie_routes.py:373`); `orion/reverie/visual_storage.py` has no
    delete path today. If the route answers 404 (row or file gone), 500 (hash mismatch) or does not load,

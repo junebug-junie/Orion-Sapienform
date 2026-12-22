@@ -128,7 +128,7 @@ def test_append_message_actually_builds_and_wires_the_expand_button() -> None:
     with the whole Expand block deleted."""
     js = _js()
     body = _slice(js, "function appendMessage(", "function collectConversationTurnsUpTo")
-    assert "openChatMessageExpandModal(sender, [attachmentStrip, body], displayText)" in body
+    assert "openChatMessageExpandModal(sender, [attachmentStrip, body, expandedPicture], displayText)" in body
     assert "expandBtn.addEventListener('click'" in body
 
 

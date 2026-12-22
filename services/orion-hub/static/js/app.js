@@ -3763,7 +3763,10 @@ let chatTurnTimer = null;
     );
     chatMessageExpandModalBody.innerHTML = '';
     // Clone so the live transcript nodes keep their own listeners and position.
-    nodes.forEach((node) => chatMessageExpandModalBody.appendChild(node.cloneNode(true)));
+    // A function builds a fresh node, for content whose own listeners must work here.
+    nodes.forEach((node) => chatMessageExpandModalBody.appendChild(
+      typeof node === 'function' ? node() : node.cloneNode(true),
+    ));
     chatMessageExpandModalRoot.classList.remove('hidden');
     chatMessageExpandModalRoot.setAttribute('aria-hidden', 'false');
     syncDebugModalScrollLock();
@@ -8216,6 +8219,8 @@ let chatTurnTimer = null;
     const orionPicture = sender === 'Orion' && window.OrionPicture
       ? window.OrionPicture.buildFigures(meta, openImageLightbox) : null;
     if (orionPicture) div.appendChild(orionPicture);
+    // No click there: the picture is already large, and the lightbox opens behind that window.
+    const expandedPicture = orionPicture ? () => window.OrionPicture.buildFigures(meta) : null;
     const prov = meta.outreachProvenance || meta.outreach_provenance || null;
     if (prov && typeof prov === 'object' && (prov.prompt_text || prov.promptText)) {
       const details = document.createElement('details');
@@ -8250,7 +8255,7 @@ let chatTurnTimer = null;
         // header is not (the modal has its own title), and neither are the
         // trace/feedback action rows -- cloned buttons would be dead controls.
         expandBtn.addEventListener('click', () =>
-          openChatMessageExpandModal(sender, [attachmentStrip, body, orionPicture], displayText),
+          openChatMessageExpandModal(sender, [attachmentStrip, body, expandedPicture], displayText),
         );
         msgActions.appendChild(expandBtn);
       }

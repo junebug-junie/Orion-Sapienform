@@ -5,8 +5,11 @@ A message about a daydream carries ``client_meta.attachments``:
 from the hash (``/api/reverie/visual/image/{sha256}``, the permanent reverie store). No URL is
 stored and none comes from model text.
 
+The tray finds the row by ``client_meta.message_id``. Its ``correlation_id`` cannot do it: orion-notify's
+persistence envelope gets a new one, so it never equals the chat row's (0 of 439 live rows, 2026-12-22).
+Hub's database role cannot read ``chat_message``, the only other table with both ids.
+
 ``client_meta.attach`` is a different record: whether *Orion* was shown the picture on that turn.
-Rows written before this module have only that one, so the reader falls back to its hash.
 """
 
 from __future__ import annotations
@@ -22,9 +25,9 @@ ORIGIN = "daydream"
 _SHA = re.compile(r"^[0-9a-f]{64}$")
 
 _META_SQL = """
-SELECT correlation_id, client_meta
+SELECT client_meta->>'message_id' AS message_id, client_meta
 FROM chat_history_log
-WHERE correlation_id = ANY(:ids)
+WHERE client_meta->>'message_id' = ANY(:ids)
 """
 
 
@@ -52,11 +55,7 @@ def pictures_from_meta(meta: Any) -> List[Dict[str, str]]:
             picture = daydream_picture(item.get("sha256"), item.get("caption"))
             if picture:
                 found.append(picture)
-    if found:
-        return found
-    attach = meta.get("attach")
-    old = daydream_picture(attach.get("sha256")) if isinstance(attach, dict) else None
-    return [old] if old else []
+    return found
 
 
 def _fetch_meta(ids: Sequence[str]) -> List[Dict[str, Any]]:
@@ -67,6 +66,7 @@ def _fetch_meta(ids: Sequence[str]) -> List[Dict[str, Any]]:
     if engine is None:
         return []
     with engine.connect() as conn:
+        conn.execute(text("SET LOCAL statement_timeout = 3000"))  # a slow read must not hold the tray
         return [dict(r) for r in conn.execute(text(_META_SQL), {"ids": list(ids)}).mappings()]
 
 
@@ -74,7 +74,7 @@ def add_pictures(messages: Any, *, fetch: Optional[Callable[[Sequence[str]], Lis
     """Put ``attachments`` on the tray's messages. A failed lookup leaves the messages as they were."""
     if not isinstance(messages, list):
         return messages
-    ids = sorted({str(m["correlation_id"]) for m in messages if isinstance(m, dict) and m.get("correlation_id")})
+    ids = sorted({str(m["message_id"]) for m in messages if isinstance(m, dict) and m.get("message_id")})
     if not ids:
         return messages
     try:
@@ -82,9 +82,9 @@ def add_pictures(messages: Any, *, fetch: Optional[Callable[[Sequence[str]], Lis
     except Exception as exc:  # noqa: BLE001 -- the message matters more than its picture
         logger.warning("chat_pictures_lookup_failed messages=%d err=%s", len(ids), exc)
         return messages
-    by_id = {str(r.get("correlation_id")): pictures_from_meta(r.get("client_meta")) for r in rows}
+    by_id = {str(r.get("message_id")): pictures_from_meta(r.get("client_meta")) for r in rows}
     return [
-        {**m, "attachments": by_id[str(m.get("correlation_id"))]}
-        if isinstance(m, dict) and by_id.get(str(m.get("correlation_id"))) else m
+        {**m, "attachments": by_id[str(m.get("message_id"))]}
+        if isinstance(m, dict) and by_id.get(str(m.get("message_id"))) else m
         for m in messages
     ]

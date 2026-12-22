@@ -3710,11 +3710,8 @@ class EndogenousOutreach:
         if self.daydream_image and _sending_daydream(chosen_topic, topics, ctx):
             from scripts.chat_pictures import daydream_picture
 
-            _age, caption, newest_sha = _daydream_parts(ctx.daydream)
-            topic_sha = str(getattr(chosen_topic, "artifact_sha256", "") or "")
-            # The newest caption belongs to the newest painting only.
-            same = not topic_sha or topic_sha == newest_sha
-            show_juniper = daydream_picture(topic_sha or newest_sha, caption if same else "")
+            _age, caption, sha = _daydream_parts(ctx.daydream)  # the topic was built from this same read
+            show_juniper = daydream_picture(sha, caption)
         picture_generate = None
         sending = frame is not None and _sending_daydream(chosen_topic, topics, ctx)
         if sending and shown:
@@ -4381,6 +4378,9 @@ class EndogenousOutreach:
                 client_meta["outreach_provenance"] = dict(provenance)
             if meta_extra:
                 client_meta = {**dict(meta_extra), **client_meta}
+            if client_meta.get("attachments"):
+                # The tray finds this row again by message id (scripts/chat_pictures.py).
+                client_meta["message_id"] = message_id
             env = build_chat_history_envelope(
                 content=text,
                 role="assistant",

@@ -23,10 +23,12 @@
     figure.className = 'om-orion-picture';
     const img = document.createElement('img');
     img.alt = caption || "A picture from Orion's daydream";
-    img.title = 'Click to view full size';
-    img.addEventListener('click', () => {
-      if (onOpen) onOpen({ src, sha256: ref.sha256, filename: caption || "Orion's daydream" });
-    });
+    if (onOpen) {
+      img.className = 'om-orion-picture-zoom';
+      img.title = 'Click to view full size';
+      img.addEventListener('click', () =>
+        onOpen({ src, sha256: ref.sha256, filename: caption || "Orion's daydream" }));
+    }
     // Never a broken-image icon: say what is missing, in words.
     img.addEventListener('error', () => {
       const gone = document.createElement('figcaption');

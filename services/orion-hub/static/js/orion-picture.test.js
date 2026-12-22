@@ -31,6 +31,13 @@ test('a click opens the full picture from the same address', { skip: !JSDOM }, (
   assert.equal(opened[0].src, '/api/reverie/visual/image/' + SHA);
 });
 
+test('with nothing to open, the picture does not look clickable', { skip: !JSDOM }, () => {
+  const { api } = load();
+  const img = api.buildFigures({ attachments: [REF] }).querySelector('img');
+  assert.equal(img.title, '');
+  assert.equal(img.className, '');
+});
+
 test('a missing file becomes words, never a broken image', { skip: !JSDOM }, () => {
   const { dom, api } = load();
   const box = api.buildFigures({ attachments: [REF] });

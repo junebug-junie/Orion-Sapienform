@@ -40,12 +40,13 @@ from orion.schemas.reading_resonance import READING_RESONANCE_WORKFLOW, ReadingR
 from app.reading_resonance_store import persist_resonance
 from app.journal_compose_graph import build_journal_compose_graph, finish_detail as journal_compose_finish_detail
 from app.harness_smoke_graph import (
-    build_consult_turn_graph, build_harness_smoke_graph, build_intention_carry_graph, consult_turn_finish_detail,
-    intention_carry_finish_detail, intention_carry_view, build_session_roundup_graph,
-    session_roundup_finish_detail,
+    build_chat_turn_graph, build_consult_turn_graph, build_harness_smoke_graph, build_intention_carry_graph,
+    chat_turn_finish_detail, consult_turn_finish_detail, intention_carry_finish_detail, intention_carry_view,
+    build_session_roundup_graph, session_roundup_finish_detail,
     finish_detail as harness_smoke_finish_detail,
 )
 from app.harness_step import harness_step_correlation_id
+from orion.schemas.chat_turn_run import CHAT_ORION_TURN_STEP_KEY, CHAT_ORION_TURN_WORKFLOW
 from orion.schemas.consult_turn_run import CONSULT_ORION_TURN_STEP_KEY, CONSULT_ORION_TURN_WORKFLOW
 from orion.schemas.intention import INTENTION_CARRY_STEP_KEY, INTENTION_CARRY_WORKFLOW
 from orion.schemas.session_roundup_run import SESSION_ROUNDUP_STEP_KEY, SESSION_ROUNDUP_WORKFLOW
@@ -149,6 +150,8 @@ WORK_NODES = {READING_RESONANCE_WORKFLOW: {"judge"}, DEFAULT_WORKFLOW: {"run_sta
               INTENTION_CARRY_WORKFLOW: {"harness_step"},
               # Orion's hourly read of the messages coding sessions sent: the same single-step graph.
               SESSION_ROUNDUP_WORKFLOW: {"harness_step"},
+              # Juniper's Hub chat turns: the same single-step graph at interactive priority.
+              CHAT_ORION_TURN_WORKFLOW: {"harness_step"},
               # One harness turn (plus verify_receipt) under the hold; precheck and finish need none.
               PR_FIELD_NOTE_WORKFLOW: {"field_note"},
               # One harness turn per step (five hops, then the cross-read), each under the run's one hold;
@@ -163,6 +166,7 @@ HARNESS_STEP_WORKFLOWS = {HARNESS_ECHO_SMOKE_WORKFLOW: HARNESS_ECHO_SMOKE_STEP_K
                           CONSULT_ORION_TURN_WORKFLOW: CONSULT_ORION_TURN_STEP_KEY,
                           INTENTION_CARRY_WORKFLOW: INTENTION_CARRY_STEP_KEY,
                           SESSION_ROUNDUP_WORKFLOW: SESSION_ROUNDUP_STEP_KEY,
+                          CHAT_ORION_TURN_WORKFLOW: CHAT_ORION_TURN_STEP_KEY,
                           DREAM_DAY_WORKFLOW: DREAM_DAY_STEP_KEY}
 # Workflows of several harness steps on that seam: workflow -> (state -> the step key not yet done).
 HARNESS_MULTI_STEP_WORKFLOWS = {REMINISCENCE_WORKFLOW: pending_step}
@@ -192,6 +196,10 @@ MAX_CONCURRENT_DRIVERS = 4
 # free (live 2026-12-06). Cap matches that Hub default so concurrent round-ups can ask the pool and
 # spread across agent / agent-gpu2 / lent chat. Distill and the day letter share the same slots.
 MAX_CONCURRENT_SYSTEM_DRIVERS = 3
+# "interactive" runs (durable chat turns) are outside both background and system caps and rank
+# ahead of system (right after urgent), so ordinary chat never waits behind curiosity or round-ups
+# before asking the GPU pool.
+MAX_CONCURRENT_INTERACTIVE_DRIVERS = 4
 # Which pool refusals fail the run is decided in one place: ``pool_hold.refusal_is_terminal``.
 # Any other unavailable (dead-lettered after expiries during a durable-runs outage, an abort) is
 # the hold's own history, not the run's: end it and ask again under a new request id. A refusal
@@ -337,6 +345,9 @@ class AdmissionRuntime:
             # Session threads: Orion's hourly round-up turn (orion/schemas/session_roundup_run.py).
             SESSION_ROUNDUP_WORKFLOW: build_session_roundup_graph(
                 lambda request: runner._run_turn(request), admission_deps, runner._checkpointer),
+            # Durable chat turns: Juniper's Hub chat turns (orion/schemas/chat_turn_run.py).
+            CHAT_ORION_TURN_WORKFLOW: build_chat_turn_graph(
+                lambda request: runner._run_turn(request), admission_deps, runner._checkpointer),
             # PR field notes Patch 2: the same seam, plus a code receipt check against Orion's ledger.
             PR_FIELD_NOTE_WORKFLOW: build_pr_field_note_graph(
                 lambda request: runner._run_turn(request), admission_deps, runner._checkpointer,
@@ -387,6 +398,7 @@ class AdmissionRuntime:
         self.graph = self.graphs[DEFAULT_WORKFLOW]
         self.active: dict[str, asyncio.Task] = {}
         self._urgent_drivers: set[str] = set()   # the runs in ``active`` driven as urgent
+        self._interactive_drivers: set[str] = set()  # the runs in ``active`` driven as interactive priority
         self._system_drivers: set[str] = set()   # the runs in ``active`` driven as system priority
         self._wake = asyncio.Event()
         # Checkpoints whose uncommitted step this replica already resumed once (issue #4816).
@@ -462,6 +474,8 @@ class AdmissionRuntime:
             return intention_carry_finish_detail(state)
         if workflow == SESSION_ROUNDUP_WORKFLOW:
             return session_roundup_finish_detail(state)
+        if workflow == CHAT_ORION_TURN_WORKFLOW:
+            return chat_turn_finish_detail(state)
         if workflow == PR_FIELD_NOTE_WORKFLOW:
             return pr_field_note_finish_detail(state)
         if workflow == PR_REVIEW_BRIEF_WORKFLOW:
@@ -1062,7 +1076,7 @@ class AdmissionRuntime:
         elif state.get("workflow") in (REVERIE_VISUAL_WORKFLOW, DREAM_CARRY_WORKFLOW, SELF_SENSE_WORKFLOW,
                                        HARNESS_ECHO_SMOKE_WORKFLOW, PR_FIELD_NOTE_WORKFLOW, REMINISCENCE_WORKFLOW,
                                        CONSULT_ORION_TURN_WORKFLOW, INTENTION_CARRY_WORKFLOW, SESSION_ROUNDUP_WORKFLOW,
-                                       ORION_DAY_WORKFLOW, DREAM_DAY_WORKFLOW) \
+                                       CHAT_ORION_TURN_WORKFLOW, ORION_DAY_WORKFLOW, DREAM_DAY_WORKFLOW) \
                 and state.get("step_correlation_id"):
             # The step's own turn identity, on the event log BEFORE the turn runs: a turn that hangs
             # or a worker that dies mid-step is still traceable by it (self-sense: the question's).
@@ -1913,16 +1927,26 @@ class AdmissionRuntime:
         except Exception:  # noqa: BLE001 -- Door-A upkeep must not stop the run loop
             logger.exception("durable_outreach_hold_upkeep_failed")
         rows = await self.store.list_pending()
+        if not hasattr(self, "_interactive_drivers"):
+            self._interactive_drivers = set()
         urgent = {row["run_id"] for row in rows if _priority(row) == "urgent"}
         urgent_cap = int(self.holds.cfg.defaults.urgent_max_concurrent) if urgent else 0
         if urgent_cap <= 0:
             urgent = set()   # rollback switch: the pool treats urgent as background, and so do we
-        system = {row["run_id"] for row in rows if _priority(row) == "system"} - urgent
-        # Urgent first, then system (stable otherwise): an urgent run must not wait behind long
-        # background turns before it even asks the pool, so it is exempt from
-        # MAX_CONCURRENT_DRIVERS, capped instead at the pool's own urgent_max_concurrent. A system
-        # run is exempt the same way, capped at MAX_CONCURRENT_SYSTEM_DRIVERS.
-        for row in sorted(rows, key=lambda r: (r["run_id"] not in urgent, r["run_id"] not in system)):
+        interactive = {row["run_id"] for row in rows if _priority(row) == "interactive"} - urgent
+        system = {row["run_id"] for row in rows if _priority(row) == "system"} - urgent - interactive
+        # Urgent first, then interactive (Juniper's chat turns), then system (stable otherwise):
+        # urgent, interactive and system runs are each exempt from MAX_CONCURRENT_DRIVERS so
+        # ordinary chat never waits behind background curiosity or system round-ups before asking
+        # the GPU pool.
+        for row in sorted(
+            rows,
+            key=lambda r: (
+                r["run_id"] not in urgent,
+                r["run_id"] not in interactive,
+                r["run_id"] not in system,
+            ),
+        ):
             run_id = row["run_id"]
             if run_id in self.active:
                 if row.get("control"):
@@ -1935,20 +1959,28 @@ class AdmissionRuntime:
             if run_id in urgent:
                 if len(self._urgent_drivers & self.active.keys()) >= urgent_cap:
                     continue
+            elif run_id in interactive:
+                if len(self._interactive_drivers & self.active.keys()) >= MAX_CONCURRENT_INTERACTIVE_DRIVERS:
+                    continue
             elif run_id in system:
                 if len(self._system_drivers & self.active.keys()) >= MAX_CONCURRENT_SYSTEM_DRIVERS:
                     continue
-            elif len(self.active.keys() - self._urgent_drivers - self._system_drivers) >= MAX_CONCURRENT_DRIVERS:
+            elif len(
+                self.active.keys() - self._urgent_drivers - self._interactive_drivers - self._system_drivers
+            ) >= MAX_CONCURRENT_DRIVERS:
                 break
             task = asyncio.create_task(self._drive(row), name=f"admitted-{run_id}")
             self.active[run_id] = task
             if run_id in urgent:
                 self._urgent_drivers.add(run_id)
+            elif run_id in interactive:
+                self._interactive_drivers.add(run_id)
             elif run_id in system:
                 self._system_drivers.add(run_id)
             def finished(t, key=run_id):
                 self.active.pop(key, None)
                 self._urgent_drivers.discard(key)
+                self._interactive_drivers.discard(key)
                 self._system_drivers.discard(key)
                 if not t.cancelled() and t.exception():
                     logger.error("durable_driver_failed run=%s error=%s", key, t.exception())

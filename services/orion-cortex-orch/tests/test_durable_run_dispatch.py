@@ -233,3 +233,52 @@ def test_admission_forwards_a_dream_carry_run_from_orion_dream():
     assert result.metadata["durable_run"]["workflow"] == "dream.carry"
     forwarded = DurableRunRequestV1.model_validate(bus.rpc_request.await_args.args[1].payload)
     assert forwarded.brief.sleep.material == ["metacog: a thing"]
+
+
+def test_admission_forwards_a_chat_orion_turn_run():
+    """chat.orion_turn (Hub durable chat turn) rides the same cortex admission seam."""
+    from orion.schemas.chat_turn_run import CHAT_ORION_TURN_WORKFLOW, chat_turn_run_id
+    from orion.schemas.durable_run import DurableRunRequestV1
+
+    chat_corr = "7dcc3944-29bb-5d8f-915f-90f4e6968d47"
+    run_id = chat_turn_run_id(chat_corr)
+    payload = {
+        "run_id": run_id,
+        "workflow": CHAT_ORION_TURN_WORKFLOW,
+        "correlation_id": chat_corr,
+        "brief": {
+            "chat": CHAT_ORION_TURN_WORKFLOW,
+            "chat_correlation_id": chat_corr,
+            "session_id": "sess-1",
+            "message": "How are you holding up?",
+            "mode": "orion",
+            "timeout_sec": 900.0,
+        },
+        "admission": {
+            "resource": "llm.route.chat",
+            "preferred_lane": "chat",
+            "priority": "interactive",
+        },
+    }
+    bus = _admission_bus(
+        {
+            "run_id": run_id,
+            "status": "waiting_resource",
+            "workflow_kind": CHAT_ORION_TURN_WORKFLOW,
+            "requested_resource": "llm.route.chat",
+        }
+    )
+    result = asyncio.run(
+        dispatch_durable_run(
+            bus=bus,
+            source=ServiceRef(name="orion-cortex-orch"),
+            req=_req({"durable_run": payload}),
+            correlation_id=chat_corr,
+            admission_enabled=True,
+        )
+    )
+    assert result.ok and result.status == "accepted" and result.verb == f"durable:{CHAT_ORION_TURN_WORKFLOW}"
+    assert result.metadata["durable_run"]["workflow"] == CHAT_ORION_TURN_WORKFLOW
+    forwarded = DurableRunRequestV1.model_validate(bus.rpc_request.await_args.args[1].payload)
+    assert forwarded.brief.chat_correlation_id == chat_corr
+    assert forwarded.admission.priority == "interactive"

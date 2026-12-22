@@ -813,6 +813,7 @@ async def startup_event():
                 focus_enabled=settings.HUB_CURIOSITY_FOCUS_ENABLED,
                 kickoff_via_cortex=settings.HUB_CURIOSITY_KICKOFF_VIA_CORTEX,
                 durable_admission_enabled=settings.HUB_CURIOSITY_DURABLE_ADMISSION_ENABLED,
+                chat_durable_enabled=settings.HUB_CHAT_DURABLE_ENABLED,
                 max_queued_investigations=settings.HUB_CURIOSITY_MAX_QUEUED_INVESTIGATIONS,
                 # Door-A's release-outreach call goes to the same orion-durable-runs the
                 # reading loop submits to (one service, one base URL).

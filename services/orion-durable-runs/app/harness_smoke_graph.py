@@ -49,6 +49,9 @@ from orion.schemas.intention import (
 from orion.schemas.session_roundup_run import (
     SESSION_ROUNDUP_STEP_KEY, SESSION_ROUNDUP_TAG, SessionRoundupBriefV1,
 )
+from orion.schemas.chat_turn_run import (
+    CHAT_ORION_TURN_STEP_KEY, CHAT_ORION_TURN_TAG, ChatOrionTurnBriefV1,
+)
 from orion.schemas.harness_step_run import (
     HARNESS_ECHO_SMOKE_SESSION_ID, HARNESS_ECHO_SMOKE_STEP_KEY, HARNESS_ECHO_SMOKE_TAG, HarnessEchoSmokeBriefV1,
 )
@@ -68,6 +71,9 @@ UNFINISHED_DRAFT_CODE = "unfinished_draft"
 # itself cannot write to GitHub: its Bash hook refuses every GitHub write in round-up turns
 # (orion/fcc/mesh_edge_hook.py --gh-read-only, set by orion/harness/runner.py). Issue #4127.
 SESSION_ROUNDUP_IN_FLIGHT_RESENDS = 2
+# chat.orion_turn: Hub's persist_as="chat" writes are idempotent on chat_correlation_id, so a Hub
+# restart mid-reply re-sends the RPC without spending an attempt.
+CHAT_IN_FLIGHT_RESENDS = 2
 CUT_SHORT_CONTINUE_NOTE = (
     "Your earlier attempt at this turn was cut short before you finished (time ran out). This is a new "
     "session: you do not have that attempt's tool results. What it found is below. Do not redo checks it "
@@ -187,6 +193,14 @@ def session_roundup_finish_detail(state: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def chat_turn_finish_detail(state: dict[str, Any]) -> dict[str, Any]:
+    """chat.orion_turn's finish detail. Carries chat_correlation_id and session_id for Hub delivery."""
+    out = _finish_detail(state, line="chat_orion_turn", step_key=CHAT_ORION_TURN_STEP_KEY)
+    brief = state.get("brief") or {}
+    out.update({k: brief.get(k) for k in ("chat_correlation_id", "session_id")})
+    return out
+
+
 def _smoke_step(brief: HarnessEchoSmokeBriefV1) -> dict[str, Any]:
     return {"prompt": brief.prompt, "source_tag": HARNESS_ECHO_SMOKE_TAG, "session_id": HARNESS_ECHO_SMOKE_SESSION_ID}
 
@@ -212,6 +226,39 @@ def _session_roundup_step(brief: SessionRoundupBriefV1) -> dict[str, Any]:
     # Orion's checkout, so the prompt carries its text). One session per round, named by Hub.
     return {"prompt": brief.prompt, "source_tag": f"{SESSION_ROUNDUP_TAG}:{brief.roundup_id}",
             "session_id": brief.session_id, "retrieval_query": brief.retrieval_query, "require_lookup": False}
+
+
+def _chat_step(brief: ChatOrionTurnBriefV1) -> dict[str, Any]:
+    # source_tag="chat" -> Hub sets resume_key=f"{run_id}:chat" = f"chat-{chat_correlation_id}:chat".
+    # require_lookup=False: ordinary chat does not require tool lookups. persist_as="chat" runs
+    # Hub's full chat persistence keyed on brief.chat_correlation_id (never the per-attempt id).
+    return {
+        "prompt": brief.message,
+        "source_tag": CHAT_ORION_TURN_TAG,
+        "session_id": brief.session_id,
+        "fcc_model_label": brief.fcc_model_label,
+        "require_lookup": False,
+        "persist_as": "chat",
+        "chat_correlation_id": brief.chat_correlation_id,
+        "chat_mode": brief.mode,
+        "chat_client_meta": brief.client_meta,
+        "chat_attachments": list(brief.attachments) if brief.attachments else None,
+        "chat_user_id": brief.user_id,
+        "chat_surface_context": brief.surface_context,
+        "chat_utterance_origin": brief.utterance_origin,
+        "chat_turn_origin": brief.turn_origin,
+        "chat_history_source": brief.chat_history_source,
+        "chat_caller_outside_docker": brief.caller_outside_docker,
+    }
+
+
+def build_chat_turn_graph(run_turn: RunTurn, admission: AdmissionDeps, checkpointer: Any):
+    """chat.orion_turn: one Juniper Hub chat turn on the shared single-step harness graph.
+    Retries failed and cut-short attempts (carrying findings forward while preserving Juniper's
+    original message for persistence); re-sends without spending an attempt if Hub restarts mid-reply."""
+    return build_single_step_harness_graph(run_turn, admission, checkpointer, step_key=CHAT_ORION_TURN_STEP_KEY,
+                                           brief_model=ChatOrionTurnBriefV1, step_args=_chat_step,
+                                           retry_cut_short=True, in_flight_resends=CHAT_IN_FLIGHT_RESENDS)
 
 
 def build_session_roundup_graph(run_turn: RunTurn, admission: AdmissionDeps, checkpointer: Any):
@@ -275,6 +322,10 @@ def build_single_step_harness_graph(run_turn: RunTurn, admission: AdmissionDeps,
         turn_meta = {"turn_correlation_id": correlation_id, "step_key": step_key}
         args = dict(step_args(brief))
         if retry_cut_short and state.get("cut_short_text"):
+            if args.get("persist_as") == "chat" and not args.get("chat_user_message"):
+                # Keep Juniper's original message separate so Hub persists what she said rather than
+                # the cut-short continuation preamble.
+                args["chat_user_message"] = args["prompt"]
             args["prompt"] = carry_prompt(state["cut_short_text"], args["prompt"])
 
         async def operation(held: dict[str, Any]) -> dict[str, Any]:

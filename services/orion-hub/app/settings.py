@@ -1301,6 +1301,12 @@ class Settings(BaseSettings):
     HUB_CURIOSITY_DURABLE_ADMISSION_ENABLED: bool = Field(
         default=True, alias="HUB_CURIOSITY_DURABLE_ADMISSION_ENABLED"
     )
+    # Durable chat turns (docs/superpowers/specs/2026-11-25-durable-chat-turns-design.md):
+    # Patch 1 ships the chat.orion_turn durable workflow + Hub persist_as="chat" seam behind this
+    # flag (default false until Patch 2 wires browser reconnect and switches chat ingress over).
+    HUB_CHAT_DURABLE_ENABLED: bool = Field(
+        default=False, alias="HUB_CHAT_DURABLE_ENABLED"
+    )
     # Hold new investigation briefs while this many earlier ones still wait for
     # a GPU hold (briefs are frozen at admission). 0 = no cap.
     HUB_CURIOSITY_MAX_QUEUED_INVESTIGATIONS: int = Field(

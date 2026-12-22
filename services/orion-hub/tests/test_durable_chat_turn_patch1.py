@@ -1,0 +1,508 @@
+"""Durable chat turns Patch 1 tests: Hub persist_as="chat", idempotent writes, and submit retries.
+
+Design: docs/superpowers/specs/2026-11-25-durable-chat-turns-design.md.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+HUB_ROOT = Path(__file__).resolve().parents[1]
+if str(HUB_ROOT) not in sys.path:
+    sys.path.insert(0, str(HUB_ROOT))
+
+from orion.core.bus.bus_schemas import AttachmentRefV1, BaseEnvelope, ServiceRef
+from orion.core.bus.codec import OrionCodec
+from orion.grammar.promise_view import PromiseView
+from orion.hub import turn_orchestrator
+from orion.hub.durable_chat_submit import (
+    build_durable_chat_run_request,
+    chat_turn_preferred_lane,
+    submit_durable_chat_turn,
+)
+from orion.schemas.chat_turn_run import (
+    CHAT_ORION_TURN_TAG,
+    CHAT_ORION_TURN_WORKFLOW,
+    ChatOrionTurnBriefV1,
+    chat_turn_run_id,
+)
+from orion.schemas.cortex.contracts import CortexClientResult
+from orion.schemas.durable_run import CuriosityTurnRequestV1
+from orion.schemas.harness_finalize import FinalizeReflectionV1, HarnessRunV1
+
+
+class _FakeRedis:
+    """Minimal async Redis SET NX EX + DELETE double shared across simulated Hub restarts."""
+
+    def __init__(self) -> None:
+        self.keys: dict[str, str] = {}
+
+    async def set(self, key: str, value: str, *, nx: bool = False, ex: int | None = None):
+        if nx and key in self.keys:
+            return None
+        self.keys[key] = value
+        return True
+
+    async def delete(self, key: str) -> int:
+        return 1 if self.keys.pop(key, None) is not None else 0
+
+
+class _FakeBus:
+    def __init__(self, redis: _FakeRedis | None = None) -> None:
+        self.redis = redis
+        self.codec = OrionCodec()
+        self.published: list[tuple[str, Any]] = []
+
+    async def publish(self, channel: str, envelope: Any) -> None:
+        self.published.append((channel, envelope))
+
+
+def _make_run(text: str = "Here is my reply.") -> HarnessRunV1:
+    reflection = FinalizeReflectionV1(
+        correlation_id="attempt-1",
+        thought_event_id="th-1",
+        substrate_appraisal_id="sub-1",
+        draft_hash="deadbeef",
+        tone="direct",
+        strain_refs=[],
+        alignment_verdict="aligned",
+        strain_unresolved=False,
+        imperative="be direct",
+        alignment_notes=["checked"],
+    )
+    return HarnessRunV1(
+        run_id="hrun-1",
+        correlation_id="attempt-1",
+        session_id="sess-1",
+        mode="orion",
+        step_count=1,
+        grounding_status="grounded",
+        compliance_verdict="completed",
+        finalize_ran=True,
+        final_text=text,
+        reflection=reflection,
+    )
+
+
+def _make_curiosity(*, chat_durable_enabled: bool) -> Any:
+    from scripts.curiosity_investigation import CuriosityInvestigation
+
+    ci = CuriosityInvestigation(
+        enabled=False,
+        tick_interval_sec=300.0,
+        min_cooldown_sec=0.0,
+        daily_cap=5,
+        timeout_sec=300.0,
+        session_id="orion_curiosity",
+        pool_provider=lambda: None,
+        source_ref=ServiceRef(name="hub", version="0.4.0", node="athena"),
+        chat_durable_enabled=chat_durable_enabled,
+    )
+    ci._bus = _FakeBus()
+    return ci
+
+
+@pytest.mark.asyncio
+async def test_persist_as_chat_is_refused_when_hub_chat_durable_disabled(monkeypatch):
+    ci = _make_curiosity(chat_durable_enabled=False)
+    gen = AsyncMock(return_value=("should not run", {}))
+    monkeypatch.setattr(ci, "_generate", gen)
+
+    req = CuriosityTurnRequestV1(
+        run_id=chat_turn_run_id("chat-c1"),
+        correlation_id="attempt-1",
+        prompt="Hello Orion",
+        timeout_sec=300.0,
+        session_id="sess-1",
+        source_tag=CHAT_ORION_TURN_TAG,
+        require_lookup=False,
+        persist_as="chat",
+        chat_correlation_id="chat-c1",
+    )
+    result = await ci._turn_result_for(req, hold_lock=False)
+    assert result.ok is False
+    assert result.error == "chat_durable_disabled"
+    gen.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_persist_as_absent_keeps_no_write_on_unified_turn(monkeypatch):
+    ci = _make_curiosity(chat_durable_enabled=True)
+    captured: dict[str, Any] = {}
+
+    async def _fake_execute(**kwargs):
+        captured.update(kwargs)
+        return [{"type": "final", "llm_response": "Curiosity notes.", "harness_step_count": 4}]
+
+    monkeypatch.setattr(turn_orchestrator, "execute_unified_turn", _fake_execute)
+    text, _debug = await ci._generate(
+        "Investigate something.",
+        "corr-curiosity-1",
+        source="curiosity",
+        require_lookup=True,
+    )
+    assert text == "Curiosity notes."
+    assert captured["payload"]["no_write"] is True
+    assert captured["utterance_origin"] == "orion"
+    assert "persist_correlation_id" not in captured
+
+
+@pytest.mark.asyncio
+async def test_persist_as_chat_wires_chat_metadata_continuity_and_persist_id(monkeypatch):
+    ci = _make_curiosity(chat_durable_enabled=True)
+    captured: dict[str, Any] = {}
+
+    async def _fake_execute(**kwargs):
+        captured.update(kwargs)
+        return [{"type": "final", "llm_response": "Real chat reply.", "harness_step_count": 1}]
+
+    monkeypatch.setattr(turn_orchestrator, "execute_unified_turn", _fake_execute)
+    monkeypatch.setattr(
+        ci,
+        "_build_chat_continuity_messages",
+        AsyncMock(return_value=[{"role": "user", "content": "earlier"}]),
+    )
+    att = AttachmentRefV1(
+        sha256="c" * 64,
+        mime="image/png",
+        bytes=512,
+        source_url="http://100.92.216.81:8080/api/chat/attachments/att-7",
+        filename="img.png",
+    )
+    req = CuriosityTurnRequestV1(
+        run_id=chat_turn_run_id("chat-c2"),
+        correlation_id="attempt-2-corr",
+        prompt="[Cut short carry]\nOriginal question",
+        timeout_sec=300.0,
+        session_id="sess-juniper",
+        source_tag=CHAT_ORION_TURN_TAG,
+        require_lookup=False,
+        persist_as="chat",
+        chat_correlation_id="chat-c2",
+        chat_mode="agent",
+        chat_client_meta={"in_reply_to": "m-1"},
+        chat_attachments=[att],
+        chat_user_id="juniper",
+        chat_surface_context={"surface": "hub_chat"},
+        chat_utterance_origin="juniper",
+        chat_turn_origin="typed",
+        chat_history_source="hub_orion",
+        chat_caller_outside_docker=True,
+        chat_user_message="Original question",
+        fcc_model_label="llamacpp:agent",
+    )
+    res = await ci._turn_result_for(req, hold_lock=False)
+    assert res.ok is True
+    assert res.text == "Real chat reply."
+    assert "no_write" not in captured["payload"]
+    assert captured["payload"]["mode"] == "agent"
+    assert captured["payload"]["user_id"] == "juniper"
+    assert captured["payload"]["surface_context"] == {"surface": "hub_chat"}
+    assert captured["payload"]["attachments"][0]["sha256"] == "c" * 64
+    assert captured["payload"]["fcc_model_label"] == "llamacpp:agent"
+    assert captured["payload"]["resume_key"] == f"{chat_turn_run_id('chat-c2')}:chat"
+    assert captured["correlation_id"] == "attempt-2-corr"
+    assert captured["persist_correlation_id"] == "chat-c2"
+    assert captured["stored_user_message"] == "Original question"
+    assert captured["utterance_origin"] == "juniper"
+    assert captured["client_meta"] == {"in_reply_to": "m-1"}
+    assert captured["turn_origin"] == "typed"
+    assert captured["caller_outside_docker"] is True
+    assert captured["continuity_messages"] == [{"role": "user", "content": "earlier"}]
+
+
+@pytest.mark.asyncio
+async def test_idempotent_writes_across_retries_and_simulated_hub_restart(monkeypatch, caplog):
+    """Patch 1 exit gate: replaying persistence for the same chat_correlation_id (even after a
+    simulated Hub restart with a fresh bus sharing Redis) writes one chat_history_log id, one
+    chat_turn envelope, one reply say act, and one promise act publish."""
+    import scripts.chat_history as chat_history_mod
+
+    redis = _FakeRedis()
+    chat_corr = "8f138a84-9520-4abc-8def-0123456789ab"
+    run = _make_run("I will check the logs tonight.")
+
+    history_calls: list[list[Any]] = []
+    turn_calls: list[Any] = []
+    grammar_events: list[Any] = []
+    promise_calls: list[str] = []
+
+    async def _rec_history(bus, envs):
+        history_calls.append(list(envs))
+
+    async def _rec_turn(bus, env):
+        turn_calls.append(env)
+
+    async def _rec_grammar(bus, event, *, source_name="orion-hub"):
+        grammar_events.append(event)
+
+    async def _rec_promises(bus, *, correlation_id, **kwargs):
+        promise_calls.append(correlation_id)
+        return {"opened": 1, "kept": 0}
+
+    monkeypatch.setattr(chat_history_mod, "publish_chat_history", _rec_history)
+    monkeypatch.setattr(chat_history_mod, "publish_chat_turn", _rec_turn)
+    monkeypatch.setattr("orion.grammar.publish.publish_grammar_event", _rec_grammar)
+    monkeypatch.setattr("orion.hub.promise_ledger.publish_promise_acts", _rec_promises)
+
+    # Attempt 1 on Hub process #1
+    bus1 = _FakeBus(redis=redis)
+    with caplog.at_level(logging.INFO):
+        await turn_orchestrator._publish_unified_turn_chat_history(
+            bus=bus1,
+            correlation_id="attempt-1-corr",
+            persist_correlation_id=chat_corr,
+            stored_user_message="Can you check the logs?",
+            session_id="sess-1",
+            user_message="[Cut short carry]\nCan you check the logs?",
+            response_text=run.final_text,
+            payload={"mode": "orion", "user_id": "juniper"},
+            run=run,
+            source_label="hub_orion",
+            promise_view=PromiseView(),
+        )
+        if turn_orchestrator._PROMISE_ACT_TASKS:
+            await asyncio.gather(*list(turn_orchestrator._PROMISE_ACT_TASKS))
+
+        # Attempt 2 on a brand-new Hub process (fresh bus instance, same Redis)
+        bus2 = _FakeBus(redis=redis)
+        await turn_orchestrator._publish_unified_turn_chat_history(
+            bus=bus2,
+            correlation_id="attempt-2-corr",
+            persist_correlation_id=chat_corr,
+            stored_user_message="Can you check the logs?",
+            session_id="sess-1",
+            user_message="[Cut short carry]\nCan you check the logs?",
+            response_text=run.final_text,
+            payload={"mode": "orion", "user_id": "juniper"},
+            run=run,
+            source_label="hub_orion",
+            promise_view=PromiseView(),
+        )
+        if turn_orchestrator._PROMISE_ACT_TASKS:
+            await asyncio.gather(*list(turn_orchestrator._PROMISE_ACT_TASKS))
+
+    # chat_history_log envelopes always key on chat_corr (sql-writer upserts one row) and store
+    # Juniper's original message, not the retry preamble.
+    assert len(history_calls) == 2
+    for pair in history_calls:
+        user_env, asst_env = pair
+        assert str(user_env.correlation_id) == chat_corr
+        assert str(asst_env.correlation_id) == chat_corr
+        assert user_env.payload.message_id == f"{chat_corr}:user"
+        assert asst_env.payload.message_id == f"{chat_corr}:assistant"
+        assert user_env.payload.content == "Can you check the logs?"
+
+    # One chat_turn envelope, one reply say act, one promise-acts publish.
+    assert len(turn_calls) == 1
+    assert str(turn_calls[0].correlation_id) == chat_corr
+    assert turn_calls[0].payload.turn_id == chat_corr
+    assert turn_calls[0].payload.prompt == "Can you check the logs?"
+    assert len(grammar_events) == 1
+    assert grammar_events[0].correlation_id == chat_corr
+    assert promise_calls == [chat_corr]
+    assert any(
+        f"promise_ledger corr={chat_corr} outcome=skipped reason=already_done" in r.getMessage()
+        for r in caplog.records
+    )
+
+
+@pytest.mark.asyncio
+async def test_tts_idempotency_across_same_process_and_hub_restart():
+    from scripts import websocket_handler as ws
+
+    redis = _FakeRedis()
+    bus1 = _FakeBus(redis=redis)
+    bus2 = _FakeBus(redis=redis)
+    client = MagicMock()
+    client.speak = AsyncMock(
+        return_value=SimpleNamespace(
+            audio_b64="AAAA",
+            content_type="audio/wav",
+            duration_sec=0.5,
+            metadata={},
+        )
+    )
+    q = asyncio.Queue()
+
+    first = ws.dispatch_tts_reply(
+        text="Hello Juniper.",
+        disable_tts=False,
+        tts_client=client,
+        tts_q=q,
+        correlation_id="chat-tts-1",
+        session_id="sess-1",
+        lane="orion",
+        bus=bus1,
+    )
+    assert first is True
+    # Second dispatch in the same process is skipped immediately.
+    second = ws.dispatch_tts_reply(
+        text="Hello Juniper.",
+        disable_tts=False,
+        tts_client=client,
+        tts_q=q,
+        correlation_id="chat-tts-1",
+        session_id="sess-1",
+        lane="orion",
+        bus=bus1,
+    )
+    assert second is False
+    if ws._TTS_DISPATCH_INFLIGHT:
+        await asyncio.gather(*list(ws._TTS_DISPATCH_INFLIGHT))
+    assert client.speak.await_count == 1
+
+    # Simulated Hub restart (new bus2 sharing Redis): Redis guard blocks duplicate synthesis.
+    third = ws.dispatch_tts_reply(
+        text="Hello Juniper.",
+        disable_tts=False,
+        tts_client=client,
+        tts_q=q,
+        correlation_id="chat-tts-1",
+        session_id="sess-1",
+        lane="orion",
+        bus=bus2,
+    )
+    assert third is True
+    if ws._TTS_DISPATCH_INFLIGHT:
+        await asyncio.gather(*list(ws._TTS_DISPATCH_INFLIGHT))
+    assert client.speak.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_tts_claim_released_when_first_chunk_fails_so_retry_can_speak():
+    from scripts import websocket_handler as ws
+
+    redis = _FakeRedis()
+    bus = _FakeBus(redis=redis)
+    q = asyncio.Queue()
+
+    failing_client = MagicMock()
+    failing_client.speak = AsyncMock(side_effect=RuntimeError("tts down"))
+    assert ws.dispatch_tts_reply(
+        text="Try again.",
+        disable_tts=False,
+        tts_client=failing_client,
+        tts_q=q,
+        correlation_id="chat-tts-fail",
+        session_id="sess-1",
+        lane="orion",
+        bus=bus,
+    )
+    if ws._TTS_DISPATCH_INFLIGHT:
+        await asyncio.gather(*list(ws._TTS_DISPATCH_INFLIGHT))
+
+    ok_client = MagicMock()
+    ok_client.speak = AsyncMock(
+        return_value=SimpleNamespace(
+            audio_b64="BBBB",
+            content_type="audio/wav",
+            duration_sec=0.5,
+            metadata={},
+        )
+    )
+    assert ws.dispatch_tts_reply(
+        text="Try again.",
+        disable_tts=False,
+        tts_client=ok_client,
+        tts_q=q,
+        correlation_id="chat-tts-fail",
+        session_id="sess-1",
+        lane="orion",
+        bus=bus,
+    )
+    if ws._TTS_DISPATCH_INFLIGHT:
+        await asyncio.gather(*list(ws._TTS_DISPATCH_INFLIGHT))
+    assert ok_client.speak.await_count == 1
+
+
+def test_preferred_lane_and_submit_request_builder():
+    assert chat_turn_preferred_lane(mode="orion", fcc_model_label=None) == "chat"
+    assert chat_turn_preferred_lane(mode="agent", fcc_model_label=None) == "agent"
+    assert chat_turn_preferred_lane(mode="orion", fcc_model_label="llamacpp/deep.thinker.v1") == "deep.thinker.v1"
+
+    brief = ChatOrionTurnBriefV1(
+        chat=CHAT_ORION_TURN_WORKFLOW,
+        chat_correlation_id="corr-99",
+        session_id="sess-1",
+        message="hello",
+        mode="orion",
+        timeout_sec=900.0,
+    )
+    req = build_durable_chat_run_request(brief)
+    assert req.run_id == "chat-corr-99"
+    assert req.workflow == CHAT_ORION_TURN_WORKFLOW
+    assert req.admission is not None
+    assert req.admission.resource == "llm.route.chat"
+    assert req.admission.priority == "interactive"
+
+
+@pytest.mark.asyncio
+async def test_submit_durable_chat_turn_retries_on_cortex_orch_restart_with_identical_payload():
+    codec = OrionCodec()
+    chat_corr = "7dcc3944-29bb-5d8f-915f-90f4e6968d47"
+    brief = ChatOrionTurnBriefV1(
+        chat=CHAT_ORION_TURN_WORKFLOW,
+        chat_correlation_id=chat_corr,
+        session_id="sess-1",
+        message="Are you still there?",
+        timeout_sec=900.0,
+    )
+    sent_payloads: list[dict[str, Any]] = []
+    calls = 0
+
+    class _RetryingBus:
+        def __init__(self) -> None:
+            self.codec = codec
+
+        async def rpc_request(self, channel, envelope, *, reply_channel, timeout_sec):
+            nonlocal calls
+            calls += 1
+            sent_payloads.append(envelope.payload["context"]["metadata"]["durable_run"])
+            if calls == 1:
+                raise TimeoutError("cortex-orch restarting")
+            res = CortexClientResult(
+                ok=True,
+                mode="brain",
+                verb=f"durable:{CHAT_ORION_TURN_WORKFLOW}",
+                status="accepted",
+                correlation_id=chat_corr,
+                metadata={
+                    "durable_run": {
+                        "run_id": chat_turn_run_id(chat_corr),
+                        "status": "waiting_resource",
+                        "workflow": CHAT_ORION_TURN_WORKFLOW,
+                    }
+                },
+            )
+            return {
+                "data": codec.encode(
+                    BaseEnvelope(
+                        kind="cortex.orch.result",
+                        source=ServiceRef(name="orion-cortex-orch"),
+                        correlation_id=envelope.correlation_id,
+                        payload=res.model_dump(mode="json"),
+                    )
+                )
+            }
+
+    outcome = await submit_durable_chat_turn(
+        _RetryingBus(),
+        brief,
+        source=ServiceRef(name="hub", version="0.4.0", node="athena"),
+        max_attempts=3,
+        retry_delay_sec=0.0,
+    )
+    assert outcome["accepted"] is True
+    assert outcome["attempts"] == 2
+    assert outcome["run_id"] == chat_turn_run_id(chat_corr)
+    assert outcome["metadata"]["durable_run"]["status"] == "waiting_resource"
+    assert len(sent_payloads) == 2
+    assert sent_payloads[0] == sent_payloads[1]

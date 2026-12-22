@@ -1,0 +1,368 @@
+"""chat.orion_turn: durable Hub chat turn workflow tests (Patch 1).
+
+Design: docs/superpowers/specs/2026-11-25-durable-chat-turns-design.md.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+pytest.importorskip("langgraph")
+
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
+from pydantic import ValidationError
+
+from app.admitted_graph import AdmissionDeps
+from app.admission_runtime import (
+    HARNESS_STEP_WORKFLOWS,
+    MAX_CONCURRENT_INTERACTIVE_DRIVERS,
+    WORK_NODES,
+    AdmissionRuntime,
+)
+from app.harness_smoke_graph import (
+    CUT_SHORT_CONTINUE_NOTE,
+    CUT_SHORT_ERROR,
+    build_chat_turn_graph,
+    chat_turn_finish_detail,
+)
+from app.harness_step import harness_step_correlation_id
+from app.run_acts import run_act_family
+from orion.core.bus.bus_schemas import AttachmentRefV1
+from orion.schemas.chat_turn_run import (
+    CHAT_ORION_TURN_STEP_KEY,
+    CHAT_ORION_TURN_TAG,
+    CHAT_ORION_TURN_WORKFLOW,
+    ChatOrionTurnBriefV1,
+    chat_turn_run_id,
+)
+from orion.schemas.durable_run import (
+    CuriosityTurnRequestV1,
+    CuriosityTurnResultV1,
+    DurableRunRequestV1,
+)
+from orion.schemas.registry import resolve
+from orion.schemas.resource_admission import ResourceRequirementV1
+from tests.test_harness_smoke_graph import REF, World
+from tests.test_urgent_preemption import bare_runtime
+
+CHAT_CORR = "9f138a84-9520-4abc-8def-0123456789ab"
+RUN_ID = chat_turn_run_id(CHAT_CORR)
+CFG = {"configurable": {"thread_id": RUN_ID}}
+REPLY = "Here is what I found after checking the logs."
+CUT_TEXT = "[Cut short - not a finished answer.] I stopped after 40 steps. Found so far: ..."
+
+
+def _graph(world, saver):
+    return build_chat_turn_graph(
+        world.turn,
+        AdmissionDeps(
+            world.register,
+            world.lease,
+            world.execute,
+            world.release,
+            world.event,
+            now=lambda: world.now,
+            max_attempts=world.max_attempts,
+            retry_base_seconds=10.0,
+        ),
+        saver,
+    )
+
+
+def _initial(*, attachments=None):
+    brief = {
+        "chat": CHAT_ORION_TURN_WORKFLOW,
+        "chat_correlation_id": CHAT_CORR,
+        "session_id": "sess-juniper",
+        "message": "Check what happened to the walkway camera.",
+        "mode": "orion",
+        "fcc_model_label": "llamacpp:chat",
+        "client_meta": {"in_reply_to": "msg-0", "in_reply_to_source": "outreach"},
+        "attachments": attachments or [],
+        "timeout_sec": 900.0,
+        "user_id": "juniper",
+        "surface_context": {"surface": "hub_chat"},
+        "utterance_origin": "juniper",
+        "turn_origin": "typed",
+        "chat_history_source": "hub_orion",
+        "caller_outside_docker": True,
+        "disable_tts": False,
+    }
+    return {
+        "run_id": RUN_ID,
+        "correlation_id": CHAT_CORR,
+        "workflow": CHAT_ORION_TURN_WORKFLOW,
+        "attempt": 0,
+        "admission": {
+            "resource": "llm.route.chat",
+            "preferred_lane": "chat",
+            "priority": "interactive",
+        },
+        "brief": brief,
+    }
+
+
+def test_schema_contract_and_deterministic_run_id():
+    assert RUN_ID == f"chat-{CHAT_CORR}"
+    assert resolve("ChatOrionTurnBriefV1") is ChatOrionTurnBriefV1
+    att = AttachmentRefV1(
+        sha256="a" * 64,
+        mime="image/png",
+        bytes=1234,
+        source_url="http://100.92.216.81:8080/api/chat/attachments/att-1",
+        filename="shot.png",
+    )
+    req = DurableRunRequestV1(
+        run_id=RUN_ID,
+        workflow=CHAT_ORION_TURN_WORKFLOW,
+        correlation_id=CHAT_CORR,
+        brief=ChatOrionTurnBriefV1(
+            chat=CHAT_ORION_TURN_WORKFLOW,
+            chat_correlation_id=CHAT_CORR,
+            session_id="sess-juniper",
+            message="Look at this screenshot.",
+            attachments=[att],
+            timeout_sec=900.0,
+        ),
+        admission=ResourceRequirementV1(
+            resource="llm.route.chat",
+            preferred_lane="chat",
+            priority="interactive",
+        ),
+    )
+    assert req.brief.chat == CHAT_ORION_TURN_WORKFLOW
+    assert req.admission is not None and req.admission.priority == "interactive"
+    assert req.brief.attachments[0].sha256 == "a" * 64
+
+    # Mismatched run_id is rejected so submit retries can never create duplicates.
+    with pytest.raises(ValidationError, match="run_id must be"):
+        DurableRunRequestV1(
+            run_id="chat-other-id",
+            workflow=CHAT_ORION_TURN_WORKFLOW,
+            correlation_id=CHAT_CORR,
+            brief=ChatOrionTurnBriefV1(
+                chat=CHAT_ORION_TURN_WORKFLOW,
+                chat_correlation_id=CHAT_CORR,
+                session_id="sess-juniper",
+                message="hi",
+                timeout_sec=900.0,
+            ),
+            admission=ResourceRequirementV1(
+                resource="llm.route.chat",
+                preferred_lane="chat",
+                priority="interactive",
+            ),
+        )
+
+    # Missing admission is rejected.
+    with pytest.raises(ValidationError, match="require durable resource admission"):
+        DurableRunRequestV1(
+            run_id=RUN_ID,
+            workflow=CHAT_ORION_TURN_WORKFLOW,
+            correlation_id=CHAT_CORR,
+            brief=ChatOrionTurnBriefV1(
+                chat=CHAT_ORION_TURN_WORKFLOW,
+                chat_correlation_id=CHAT_CORR,
+                session_id="sess-juniper",
+                message="hi",
+                timeout_sec=900.0,
+            ),
+        )
+
+
+def test_curiosity_turn_request_omits_unset_chat_fields_on_the_wire():
+    plain = CuriosityTurnRequestV1(
+        run_id="r1",
+        correlation_id="c1",
+        prompt="investigate",
+        timeout_sec=300.0,
+        source_tag="curiosity",
+    )
+    dumped = plain.model_dump(mode="json")
+    assert "persist_as" not in dumped
+    assert "chat_correlation_id" not in dumped
+    assert "chat_attachments" not in dumped
+    assert "chat_user_message" not in dumped
+
+    with pytest.raises(ValidationError, match="chat_correlation_id"):
+        CuriosityTurnRequestV1(
+            run_id="r1",
+            correlation_id="c1",
+            prompt="hi",
+            timeout_sec=300.0,
+            source_tag="chat",
+            persist_as="chat",
+        )
+
+
+def test_chat_turn_graph_passes_persist_as_chat_and_metadata():
+    async def scenario():
+        world, saver = World(replies=[REPLY]), InMemorySaver()
+        world.grant()
+        att = {
+            "sha256": "b" * 64,
+            "mime": "image/jpeg",
+            "bytes": 2048,
+            "source_url": "http://100.92.216.81:8080/api/chat/attachments/att-1",
+            "filename": "cam.jpg",
+        }
+        result = await asyncio.wait_for(_graph(world, saver).ainvoke(_initial(attachments=[att]), CFG), 2)
+        assert result["status"] == "completed"
+        [req] = world.turns
+        assert req.persist_as == "chat"
+        assert req.chat_correlation_id == CHAT_CORR
+        assert req.session_id == "sess-juniper"
+        assert req.source_tag == CHAT_ORION_TURN_TAG
+        assert req.require_lookup is False
+        assert req.chat_mode == "orion"
+        assert req.chat_user_id == "juniper"
+        assert req.chat_surface_context == {"surface": "hub_chat"}
+        assert req.chat_utterance_origin == "juniper"
+        assert req.chat_turn_origin == "typed"
+        assert req.chat_history_source == "hub_orion"
+        assert req.chat_caller_outside_docker is True
+        assert req.chat_user_message is None
+        assert req.chat_attachments is not None and req.chat_attachments[0].sha256 == "b" * 64
+        assert req.gpu_lease.model_dump() == REF
+        assert req.timeout_sec == pytest.approx(870.0)
+        assert result["steps"][CHAT_ORION_TURN_STEP_KEY]["text"] == REPLY
+        detail = chat_turn_finish_detail(result)
+        assert detail["line"] == "chat_orion_turn"
+        assert detail["chat_correlation_id"] == CHAT_CORR
+        assert detail["session_id"] == "sess-juniper"
+
+    asyncio.run(scenario())
+
+
+class CutWorld(World):
+    async def turn(self, req):
+        if self.replies and isinstance(self.replies[0], tuple) and self.replies[0][0] == "cut":
+            self.turns.append(req)
+            _, text = self.replies.pop(0)
+            return CuriosityTurnResultV1(
+                run_id=req.run_id,
+                correlation_id=req.correlation_id,
+                text=text,
+                ok=True,
+                debug={"harness_grounding_status": "fcc_timeout", "fcc_elapsed_sec": 540.0},
+            )
+        return await super().turn(req)
+
+
+async def _resume_after_backoff(world, saver):
+    snap = await _graph(world, saver).aget_state(CFG)
+    assert snap.next == ("retry_wait",)
+    world.now = datetime.fromisoformat(snap.values["retry_at"]) + timedelta(seconds=1)
+    world.grant()
+    return await asyncio.wait_for(_graph(world, saver).ainvoke(Command(resume=True), CFG), 2)
+
+
+def test_cut_short_chat_turn_retries_and_preserves_original_user_message():
+    async def scenario():
+        world, saver = CutWorld(replies=[("cut", CUT_TEXT), REPLY]), InMemorySaver()
+        world.grant()
+        await asyncio.wait_for(_graph(world, saver).ainvoke(_initial(), CFG), 2)
+        snap = await _graph(world, saver).aget_state(CFG)
+        assert CUT_SHORT_ERROR in snap.values["last_error"]
+        assert CHAT_ORION_TURN_STEP_KEY not in (snap.values.get("steps") or {})
+        result = await _resume_after_backoff(world, saver)
+        assert result["status"] == "completed"
+        first, second = world.turns
+        assert first.attempt == 1 and second.attempt == 2
+        assert first.chat_user_message is None
+        assert second.prompt.startswith(CUT_SHORT_CONTINUE_NOTE)
+        assert CUT_TEXT in second.prompt
+        assert second.chat_user_message == "Check what happened to the walkway camera."
+        assert result["steps"][CHAT_ORION_TURN_STEP_KEY]["text"] == REPLY
+
+    asyncio.run(scenario())
+
+
+def test_failed_chat_turn_is_retried_and_completed_step_is_checkpointed():
+    async def scenario():
+        world, saver = World(replies=[("fail", "governor_restarted"), REPLY]), InMemorySaver()
+        world.grant()
+        await asyncio.wait_for(_graph(world, saver).ainvoke(_initial(), CFG), 2)
+        snap = await _graph(world, saver).aget_state(CFG)
+        assert snap.next == ("retry_wait",)
+        result = await _resume_after_backoff(world, saver)
+        assert result["status"] == "completed"
+        assert len(world.turns) == 2
+
+    asyncio.run(scenario())
+
+
+def test_admission_runtime_registers_chat_workflow_and_excludes_act_family():
+    assert WORK_NODES[CHAT_ORION_TURN_WORKFLOW] == {"harness_step"}
+    assert HARNESS_STEP_WORKFLOWS[CHAT_ORION_TURN_WORKFLOW] == CHAT_ORION_TURN_STEP_KEY
+    assert run_act_family({"workflow": CHAT_ORION_TURN_WORKFLOW}) is None
+
+    runtime = object.__new__(AdmissionRuntime)
+    runtime.runner = SimpleNamespace(_publish=AsyncMock(return_value=True), _corr_for_admission=lambda v: v)
+    detail = runtime._finish_detail_for(
+        CHAT_ORION_TURN_WORKFLOW,
+        {
+            "brief": {"chat_correlation_id": CHAT_CORR, "session_id": "sess-juniper"},
+            "steps": {CHAT_ORION_TURN_STEP_KEY: {"text": "ok", "turn_correlation_id": "c-1"}},
+        },
+    )
+    assert detail["line"] == "chat_orion_turn"
+    assert detail["chat_correlation_id"] == CHAT_CORR
+    assert detail["turn_correlation_id"] == "c-1"
+    state = {**_initial(), "lease": dict(REF), "hold_seq": 1}
+    assert harness_step_correlation_id(state, CHAT_ORION_TURN_STEP_KEY)
+
+
+def test_interactive_drivers_outrank_system_and_background_and_have_own_cap():
+    async def scenario():
+        started: list[str] = []
+
+        class _FakeStore:
+            def __init__(self, rows):
+                self._rows = rows
+
+            async def list_pending(self):
+                return list(self._rows)
+
+            async def outreach_holds_pending(self, _max_sec):
+                return []
+
+            async def abandons_pending(self):
+                return []
+
+            async def pending_outbox(self):
+                return []
+
+        now = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+        rows = [
+            {"run_id": "bg-1", "workflow": "curiosity.investigate", "request": {"admission": {"priority": "background"}}, "created_at": now},
+            {"run_id": "sys-1", "workflow": "session_roundup.orion_turn", "request": {"admission": {"priority": "system"}}, "created_at": now},
+            {"run_id": "chat-1", "workflow": CHAT_ORION_TURN_WORKFLOW, "request": {"admission": {"priority": "interactive"}}, "created_at": now},
+            {"run_id": "urg-1", "workflow": "curiosity.investigate", "request": {"admission": {"priority": "urgent"}}, "created_at": now},
+        ]
+
+        from app.admission_runtime import MAX_CONCURRENT_DRIVERS
+
+        holds = SimpleNamespace(cfg=SimpleNamespace(defaults=SimpleNamespace(urgent_max_concurrent=2)))
+        rt = bare_runtime(holds=holds)
+        rt.store = _FakeStore(rows)
+        # Saturate the background driver cap; urgent, interactive, and system must still start.
+        rt.active = {f"already-bg-{i}": object() for i in range(MAX_CONCURRENT_DRIVERS)}
+
+        async def _drive(row):
+            started.append(row["run_id"])
+
+        rt._drive = _drive
+        await rt.reconcile()
+        await asyncio.sleep(0)
+        # Urgent starts first, interactive second, system third; background stays capped.
+        assert started == ["urg-1", "chat-1", "sys-1"]
+        assert MAX_CONCURRENT_INTERACTIVE_DRIVERS >= 2
+
+    asyncio.run(scenario())

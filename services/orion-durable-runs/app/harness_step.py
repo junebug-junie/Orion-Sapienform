@@ -36,7 +36,7 @@ HARD CONSTRAINTS of the Hub path today (read before building a workflow on this 
 from __future__ import annotations
 
 import uuid
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Literal
 
 from app.graph import HARNESS_META_DETAIL_KEYS, _gpu_lease, timed_turn
 from orion.schemas.durable_run import CuriosityTurnRequestV1, CuriosityTurnResultV1
@@ -104,9 +104,22 @@ async def run_harness_step(
     timeout_sec: float,
     source_tag: str,
     session_id: str,
+    fcc_model_label: str | None = None,
     retrieval_query: str | None = None,
     require_lookup: bool | None = None,
     workdir: str | None = None,
+    persist_as: Literal["chat"] | None = None,
+    chat_correlation_id: str | None = None,
+    chat_mode: Literal["orion", "agent"] | None = None,
+    chat_client_meta: dict[str, Any] | None = None,
+    chat_attachments: list[Any] | None = None,
+    chat_user_id: str | None = None,
+    chat_surface_context: dict[str, Any] | None = None,
+    chat_utterance_origin: Literal["juniper", "orion"] | None = None,
+    chat_turn_origin: str | None = None,
+    chat_history_source: str | None = None,
+    chat_caller_outside_docker: bool | None = None,
+    chat_user_message: str | None = None,
 ) -> dict[str, Any]:
     """Run one harness turn under the run's hold; the step's result record.
 
@@ -116,6 +129,7 @@ async def run_harness_step(
         run_id=state["run_id"],
         correlation_id=correlation_id,
         prompt=prompt,
+        fcc_model_label=fcc_model_label,
         timeout_sec=max(1.0, float(timeout_sec)),
         source_tag=source_tag,
         attempt=int(state.get("attempt") or 0) + 1,
@@ -124,6 +138,18 @@ async def run_harness_step(
         retrieval_query=retrieval_query,
         require_lookup=require_lookup,
         workdir=workdir,
+        persist_as=persist_as,
+        chat_correlation_id=chat_correlation_id,
+        chat_mode=chat_mode,
+        chat_client_meta=chat_client_meta,
+        chat_attachments=chat_attachments,
+        chat_user_id=chat_user_id,
+        chat_surface_context=chat_surface_context,
+        chat_utterance_origin=chat_utterance_origin,
+        chat_turn_origin=chat_turn_origin,
+        chat_history_source=chat_history_source,
+        chat_caller_outside_docker=chat_caller_outside_docker,
+        chat_user_message=chat_user_message,
     )
     result, meta = await timed_turn(run_turn, request)
     if result.run_id != request.run_id or result.correlation_id != request.correlation_id:

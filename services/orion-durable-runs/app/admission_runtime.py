@@ -407,6 +407,19 @@ class AdmissionRuntime:
         self._wake = asyncio.Event()
         # Checkpoints whose uncommitted step this replica already resumed once (issue #4816).
         self._step_recovery_tried: dict[str, set[str]] = {}
+        # Same-process non-crash exits (transient _resume_failed retries and operator pause/resume)
+        # do not emit DurableRunStateV1(status="resumed", resumed_from_node=...) on the next tick
+        # (issue #5335). In-memory only so a real worker restart clears both naturally. Retries are
+        # keyed on the run, not its checkpoint: when a lease was held, the next tick's _recover
+        # writes a new checkpoint before the check runs. All three assume ONE replica (README, "One
+        # replica"): another process's pause or retry is not in this memory and would read as a restart.
+        self._local_retries: set[str] = set()
+        # run -> (node, reason, when noticed) of a restart whose trace is not written yet. Kept across a
+        # failed tick: _recover drops the lease, so the next tick could not tell which node the dead
+        # worker was in.
+        self._owed_traces: dict[str, tuple[str, str, datetime]] = {}
+        self._boot_at: datetime = self.now()
+        self._local_paused_runs: set[str] = set()
         self._hints: set[str] = set()           # runs a pool event said something changed for
         self._checked: dict[str, float] = {}    # run -> monotonic time of its last waiting-hold read
         # Door-A: run -> {"lease": ref, "since": datetime, "beat": monotonic of last heartbeat}
@@ -423,6 +436,40 @@ class AdmissionRuntime:
         self._abandons: dict[str, dict[str, Any]] = {}
         self._abandons_loaded_at: float | None = None
         self._abandoning: dict[str, asyncio.Task] = {}
+
+    def _retries(self) -> set[str]:
+        return vars(self).setdefault("_local_retries", set())
+
+    def _owed(self) -> dict[str, tuple[str, str, datetime]]:
+        return vars(self).setdefault("_owed_traces", {})
+
+    def _paused_runs(self) -> set[str]:
+        return vars(self).setdefault("_local_paused_runs", set())
+
+    def _runtime_boot_id(self) -> str:
+        boot_id = vars(self).get("_boot_id")
+        if not boot_id:
+            from uuid import uuid4
+
+            boot_id = uuid4().hex[:12]
+            vars(self)["_boot_id"] = boot_id
+        return boot_id
+
+    def _runtime_boot_at(self) -> datetime:
+        return vars(self).setdefault("_boot_at", self.now())
+
+    @staticmethod
+    def _ckpt_id(snap) -> str:
+        return str(((snap.config or {}).get("configurable") or {}).get("checkpoint_id") or "")
+
+    def _ckpt_key(self, snap, state: dict) -> tuple[str, str]:
+        """(key, source). A checkpoint without an id is not known to be the same one after another
+        restart, so that key names the boot too: a later restart there keeps its own row."""
+        ckpt_id = self._ckpt_id(snap)
+        if ckpt_id:
+            return ckpt_id, "checkpoint"
+        return (f"next:{','.join(snap.next)}:{int(state.get('attempt') or 0)}:{self._runtime_boot_id()}",
+                "next+attempt+boot")
 
     def _carry_grace_sec(self) -> float:
         return float(getattr(self.settings, "dream_carry_finish_grace_sec", DREAM_CARRY_DEFAULT_FINISH_GRACE_SEC))
@@ -1614,6 +1661,9 @@ class AdmissionRuntime:
         async with self.claim(run_id) as acquired:
             if not acquired:
                 return
+            # Before this drive writes anything: an event of this run between the boot and this moment
+            # means this process already worked on it, so a restart row would be false (restart_census.sql).
+            noticed_at = self.now()
             await self.store.touch(run_id)
             row = await self.store.get_run(run_id)
             if row.get("terminal"):
@@ -1623,6 +1673,7 @@ class AdmissionRuntime:
             graph = self._graph_for(workflow)
             cfg = self.config(run_id)
             snap = await graph.aget_state(cfg)
+            had_checkpoint = bool(snap.values)
             if not snap.values:
                 state = {
                     "run_id": run_id,
@@ -1636,6 +1687,8 @@ class AdmissionRuntime:
                 }
                 # Persist initial checkpoint before dispatch. Inbox recovers a
                 # death before this point; graph recovers a death after it.
+                # This process created the run: if the next read fails, the next tick is a retry.
+                self._retries().add(run_id)
                 await graph.aupdate_state(cfg, state, as_node=START)
                 snap = await graph.aget_state(cfg)
             state = dict(snap.values)
@@ -1647,7 +1700,10 @@ class AdmissionRuntime:
             if row.get("control") == "paused":
                 await self.release(state, "paused")
                 return
+            same_process = run_id in self._paused_runs() or run_id in self._retries()
             if snap.next and state.get("lease"):
+                if not same_process:
+                    self._owed().setdefault(run_id, (snap.next[0], "worker_recovery", noticed_at))
                 await self._recover(graph, cfg, workflow, state, snap)
                 snap = await graph.aget_state(cfg)
                 state = dict(snap.values)
@@ -1670,7 +1726,7 @@ class AdmissionRuntime:
                     # No node left, but no end status (live 2026-12-09, issue #4816: status "retrying").
                     # The record of what the checkpoint held goes in the run's history first, so the
                     # cause stays readable after this tick rewrites it (Orion, PR #4855 r3 Q1).
-                    checkpoint_id = snap.config["configurable"].get("checkpoint_id", "")
+                    checkpoint_id = self._ckpt_id(snap)
                     detail = {"status": status, "checkpoint_id": checkpoint_id,
                               "step_tasks": [t.name for t in snap.tasks],
                               "attempt": state.get("attempt"), "retry_at": state.get("retry_at"),
@@ -1680,7 +1736,6 @@ class AdmissionRuntime:
                         # was not (a PoolTimeout at commit). LangGraph shows such a task in tasks, not in
                         # next. Resuming applies the saved writes without re-running the node and moves on
                         # (to retry_wait, live). Tried once per checkpoint: no progress means it is failed.
-                        self._step_recovery_tried.setdefault(run_id, set()).add(checkpoint_id)
                         logger.warning("durable_graph_step_uncommitted run=%s status=%s tasks=%s", run_id, status,
                                        detail["step_tasks"])
                         await self.event(state, "run.step_uncommitted_resumed", detail)
@@ -1698,7 +1753,8 @@ class AdmissionRuntime:
                     return
             try:
                 resume = None
-                if any(t.interrupts for t in snap.tasks):
+                has_interrupt = any(t.interrupts for t in snap.tasks)
+                if has_interrupt:
                     if snap.next == ("resource_wait",) and not self._carry_past_deadline(workflow, state) \
                             and not await self._hold_ready(run_id, state):
                         return
@@ -1712,7 +1768,49 @@ class AdmissionRuntime:
                         # A child poll is not a lifecycle fact; neither is an economy re-bid (its
                         # run.economy_held / run.economy_admitted events are the record).
                         await self.event(state, "run.resumed", {"node": snap.next[0]})
+                # Record a durable resume trace (issue #5335) whenever an admitted run resumes from a
+                # saved checkpoint after a restart/crash (killed mid-step with a lease, killed between
+                # two non-interrupt steps, or uncommitted checkpoint recovery). Routine interrupt waits
+                # (resource_wait / retry_wait / image_wait), same-process _resume_failed retries, and
+                # same-process operator pause/resume cycles are excluded.
+                ckpt_id = self._ckpt_id(snap)
+                ckpt_key, ckpt_source = self._ckpt_key(snap, state)
+                if not same_process:
+                    if uncommitted:
+                        self._owed().setdefault(run_id, (snap.tasks[0].name, "step_uncommitted", noticed_at))
+                    elif had_checkpoint and snap.next and not has_interrupt:
+                        self._owed().setdefault(run_id, (snap.next[0], "checkpoint_restart", noticed_at))
+                self._paused_runs().discard(run_id)
+                if run_id in self._owed():
+                    resumed_from_node, reason, first_noticed = self._owed()[run_id]
+                    boot_id = self._runtime_boot_id()
+                    await self.store.record_event(
+                        run_id,
+                        "run.resumed",
+                        {
+                            "node": resumed_from_node,
+                            "resumed_from_node": resumed_from_node,
+                            "checkpoint_id": ckpt_id,
+                            "checkpoint_id_source": ckpt_source,
+                            "boot_id": boot_id,
+                            "boot_at": self._runtime_boot_at().isoformat(),
+                            "noticed_at": first_noticed.isoformat(),
+                            "reason": reason,
+                            # Was the dead worker doing the run's model work, or only between steps?
+                            "work_node": resumed_from_node in WORK_NODES.get(workflow, WORK_NODES[DEFAULT_WORKFLOW]),
+                        },
+                        event_id=f"{run_id}:resumed:{ckpt_key}",
+                    )
+                    self._owed().pop(run_id, None)
+                    logger.info(
+                        "durable_run_checkpoint_resumed run=%s workflow=%s resumed_from_node=%s ckpt=%s boot_id=%s",
+                        run_id, workflow, resumed_from_node, ckpt_key, boot_id,
+                    )
+                if uncommitted:
+                    # Marked only now: a failed write above must not use up the one try.
+                    self._step_recovery_tried.setdefault(run_id, set()).add(ckpt_id)
                 async for update in graph.astream(resume, cfg, stream_mode="updates", durability="sync"):
+                    self._retries().discard(run_id)
                     snap = await graph.aget_state(cfg)
                     state = dict(snap.values)
                     for node, delta in update.items():
@@ -1723,14 +1821,16 @@ class AdmissionRuntime:
                             continue  # Atomic terminal projection owns terminal lifecycle facts.
                         if node in ("resource_request", "resource_wait") and _economy_held(state):
                             continue  # still held by the economy: one hold cycle, no status rows
-                        checkpoint = snap.config["configurable"].get("checkpoint_id", "")
+                        checkpoint = self._ckpt_id(snap)
                         await self.store.record_event(run_id, "run."+status, {"node": node},
                             event_id=f"{run_id}:{checkpoint}:{node}:{status}")
                     if state.get("status") in TERMINAL and not snap.next:
                         await self._terminal(run_id, state["status"], state, workflow=workflow)
             except asyncio.CancelledError:
                 raise
-            except RunControlPending:
+            except RunControlPending as exc:
+                if str(exc) == "paused":
+                    self._paused_runs().add(run_id)
                 return
             except WorkflowDeadline:
                 released = await self.release(state, "workflow_deadline")
@@ -1741,10 +1841,13 @@ class AdmissionRuntime:
                 # -- and never forever: N failures at the same checkpoint (no
                 # progress in between) fail the run with the error attached.
                 logger.exception("durable_checkpoint_resume_failed run=%s", run_id)
+                # The next tick is this process trying again, not a restart. A restart row that could
+                # not be written stays in _owed_traces and goes out then.
+                self._retries().add(run_id)
                 await self._resume_failed(run_id, graph, cfg, snap, state, exc, workflow)
 
     async def _resume_failed(self, run_id, graph, cfg, snap, state, exc, workflow):
-        checkpoint_id = snap.config["configurable"].get("checkpoint_id", "")
+        checkpoint_id = self._ckpt_id(snap)
         error = f"{type(exc).__name__}: {exc}"[:400]
         await self.event(state, "run.checkpoint_resume_failed",
                          {"node": list(snap.next), "checkpoint_id": checkpoint_id, "error": error})
@@ -1797,6 +1900,9 @@ class AdmissionRuntime:
         if actual is not None:
             self._hints.discard(run_id)
             self._checked.pop(run_id, None)
+            self._retries().discard(run_id)
+            self._owed().pop(run_id, None)
+            self._paused_runs().discard(run_id)
         if wf == READING_RESONANCE_WORKFLOW and actual in TERMINAL:
             await self.runner._reading_resonance_lifecycle(
                 ReadingResonanceRunBriefV1.model_validate(state["brief"]),
@@ -2000,8 +2106,14 @@ class AdmissionRuntime:
         await self._publish_outbox()
 
     async def _publish_outbox(self) -> None:
+        # Preserve per-run causal order on partial publish failures: if an earlier event for a run
+        # (e.g. run.resumed) fails to publish, do not overtake it with a later event (e.g. run.completed)
+        # for the same run_id in the same drain pass.
+        failed_runs: set[str] = set()
         for raw in await self.store.pending_outbox():
             event = ResourceEventV1.model_validate(raw)
+            if event.run_id in failed_runs:
+                continue
             terminal = event.event.removeprefix("run.")
             if terminal in TERMINAL_STATE_NODE and event.entry_id == f"{event.run_id}:terminal:{terminal}":
                 # Every admitted terminal (completed, failed, cancelled) is also a DurableRunStateV1:
@@ -2015,10 +2127,40 @@ class AdmissionRuntime:
                     detail=event.detail)
                 if not await self.runner._publish(self.settings.state_channel, DURABLE_RUN_STATE_KIND, state_event,
                         self.runner._corr_for_admission(event.correlation_id)):
+                    failed_runs.add(event.run_id)
+                    continue
+            elif event.event == "run.resumed" and event.detail.get("resumed_from_node"):
+                # Issue #5335: mirror checkpoint-restart / recovery resumes onto orion:durable:run:state
+                # so substrate_durable_run_state records resumed_from_node (at-least-once; sql-writer
+                # dedupes on entry_id).
+                row = await self.store.get_run(event.run_id)
+                workflow = ((row or {}).get("request") or {}).get("workflow") or DEFAULT_WORKFLOW
+                resumed_node = str(event.detail["resumed_from_node"])
+                state_event = DurableRunStateV1(
+                    entry_id=event.entry_id + ":state",
+                    run_id=event.run_id,
+                    workflow=workflow,
+                    thread_id=event.thread_id,
+                    node=resumed_node,
+                    status="resumed",
+                    resumed_from_node=resumed_node,
+                    correlation_id=event.correlation_id,
+                    generated_at=event.generated_at,
+                    detail=event.detail,
+                )
+                if not await self.runner._publish(
+                    self.settings.state_channel,
+                    DURABLE_RUN_STATE_KIND,
+                    state_event,
+                    self.runner._corr_for_admission(event.correlation_id),
+                ):
+                    failed_runs.add(event.run_id)
                     continue
             if await self.runner._publish(RESOURCE_EVENT_CHANNEL, RESOURCE_EVENT_KIND, event,
                     self.runner._corr_for_admission(event.correlation_id)):
                 await self.store.ack_outbox(event.entry_id)
+            else:
+                failed_runs.add(event.run_id)
 
     async def wakeup(self, event):
         # Another replica's lifecycle fact: a hint to look again, never a grant.
@@ -2044,6 +2186,14 @@ class AdmissionRuntime:
         if row.get("terminal") or row.get("control") == "cancelled":
             return await self.status(run_id)
         await self.store.set_control(run_id, {"pause": "paused", "cancel": "cancelled", "resume": None}[action])
+        if action == "pause" or (action == "resume" and row.get("control") == "paused"):
+            # On resume too: a pause taken before a restart is not in this process's memory, and the run
+            # was stopped by the operator, not by the dead worker.
+            self._paused_runs().add(run_id)
+        elif action == "cancel":
+            self._paused_runs().discard(run_id)
+            self._retries().discard(run_id)
+            self._owed().pop(run_id, None)
         if action in {"pause", "cancel"}:
             if run_id in self.active:
                 self.active[run_id].cancel()

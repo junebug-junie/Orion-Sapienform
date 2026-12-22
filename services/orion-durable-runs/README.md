@@ -628,6 +628,21 @@ acked only after both publishes, deduped by sql-writer). Before this only
 `completed` was, so a waiter such as cortex-exec's self-study reflect never saw an
 admitted failure end the run.
 
+### Restart rows (issue #5335, 2026-12-22)
+
+An admitted run that continues from its saved checkpoint after a restart gets one `resumed` row
+(`resumed_from_node`, `entry_id = <run>:resumed:<checkpoint>:state`). There is one row per checkpoint: a
+second restart before the run moves on adds none, and the row keeps the first boot. Its `detail` says which boot wrote it
+(`boot_id`, `boot_at`), when the restart was noticed (`noticed_at`), why (`reason`), and whether the dead
+worker was inside the run's model work (`work_node`). Ordinary wakes, retries and pause/resume get none.
+`scripts/restart_census.sql` checks those rows per boot and says what passes.
+
+**One replica.** This service runs as exactly one process. Compose pins it: a fixed `container_name` and host
+port. The claim lock keeps two processes off the same run, but what counts as a retry, a pause or an owed
+restart row lives in process memory (`_local_retries`, `_local_paused_runs`, `_owed_traces`), as do the
+driver caps. A second replica would write restart rows for the other's retries and pauses, and could hide a
+real one. Move those to Postgres before adding one. The census would show most of it as `false_rows`.
+
 ### Session round-up runs (`session_roundup.orion_turn`, 2026-11-15)
 
 Orion's hourly read of the messages coding sessions sent (Hub: `scripts/session_roundup_loop.py`, design

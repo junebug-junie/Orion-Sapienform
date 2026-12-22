@@ -47,8 +47,10 @@ BIOMETRICS_DERIVED_BUS_CHANNELS = frozenset({"orion:telemetry:biometrics", "orio
 # - orion:spark:signal (issue #5650): orion-equilibrium-service sends 5,736 of its 11,475 messages a
 #   day and also sends orion:equilibrium:snapshot, so its own clock read as body and mind together.
 # - orion:signals:* (issue #5674): orion-signal-gateway's copies of other traffic, counted as one
-#   channel. 90% camera, 0.9% orion-biometrics (240,000 messages sampled over 24 h). It was filed as
-#   mind, and any step in it moves the number until the 14-day profile catches up.
+#   channel. 90% camera, 0.9% orion-biometrics (49,657 signals in a 240,000-message bus sample over
+#   24 h). It was filed as mind, and any step in it moves the number until the 14-day profile catches up.
+# orion:grammar:event stays in as mind, though orion-biometrics sends 56% of it: leaving it out did not
+# lower the number (median z 2.80 without, 2.52 with; issue #5674).
 TWO_SIDED_BUS_CHANNELS = frozenset({"bus:orion:spark:signal", "bus:orion:signals:*"})
 
 

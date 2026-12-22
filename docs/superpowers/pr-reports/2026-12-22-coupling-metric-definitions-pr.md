@@ -78,6 +78,8 @@ None.
 
 ```text
 tests/test_coupling_metric_definitions.py: 18 passed
+coupling, structure, channel, link and producer tests with the signals change: 119 passed
+Hub causal geometry page and API tests: 42 passed
 coupling, channel, producer, lineage and drift test files together (before the review fixes): 167 passed, 15 failed. 13 were a mistake in the new
   test, since fixed. The other 2 are in tests/test_metric_lineage.py and fail the same way without this change:
   test_every_registry_resolves_nonempty, test_prediction_error_blast_radius_includes_endogenous_curiosity
@@ -99,6 +101,15 @@ No image built. The field-digester image copies all of orion/, so the new file i
 
 ## Review findings fixed
 
+- Finding: the README said every scored row has the note, and that rows with the same note can be compared.
+  - Fix: rows from before issue #5650 have none, and the channel set must match too.
+  - Evidence: `services/orion-field-digester/README.md`
+- Finding: `orion:grammar:event` also carries body and mind messages, and nothing said why it stays in.
+  - Fix: the reason is in the rules file: leaving it out did not lower the number.
+  - Evidence: issue #5674
+- Finding: the replay script does not leave these channels out, and no text said so.
+  - Fix: stated in the live code. The replay is unchanged, so its "provisional" verdict rests on the older channel set.
+  - Evidence: `orion/substrate/whole_body_structure_live.py`
 - Finding (Orion): the `body:` prefix that decides what counts as body was typed into the code, so changing it would not show.
   - Fix: `BODY_CHANNEL_PREFIX` in the rules file, used by the loader, both numbers and the pair labels.
   - Evidence: a test case changes it and both records move
@@ -116,7 +127,7 @@ No image built. The field-digester image copies all of orion/, so the new file i
   - Evidence: `orion/metrics/coupling_rules.py`
 - Finding: the claim about issue #5674 was too broad.
   - Fix: narrowed. Leaving the pooled channel out would show. Changing how it is pooled would not.
-  - Evidence: "Related tickets" above
+  - Evidence: "What this does not do" above
 - Finding: smaller gaps in the wording, and the note on a missing number was too narrow.
   - Fix: covered buckets, constants, log counts, partial buckets, UTC hours and athena are named; the missing-number note is complete.
   - Evidence: the lock file

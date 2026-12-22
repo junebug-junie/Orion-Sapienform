@@ -195,7 +195,8 @@ def body_mind_coupling(
 ) -> tuple[FeatureReading | None, str | None]:
     """Cross-group total correlation, body vs mind, over the whole-body block.
 
-    Channels sent by both sides (``TWO_SIDED_BUS_CHANNELS``) are left out before the copy merge."""
+    Channels that carry both sides' messages (``TWO_SIDED_BUS_CHANNELS``) are left out before the copy merge.
+    The Patch 2 replay (scripts/whole_body_structure_replay.py) does not leave them out, so its number is not this one."""
     present = _present_in_window(res_span, window)
     sel = [
         int(j) for j in wbs.select_channels(res_span)

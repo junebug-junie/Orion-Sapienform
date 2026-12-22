@@ -153,8 +153,9 @@ Only the features the Patch 2 replay gate kept are published
   `channel_set_hash`; do not compare across it.
   `orion:signals:*` is left out too (issue #5674): it is the signal gateway's copy of other traffic, 90%
   camera and 0.9% orion-biometrics, and it was filed as mind. That lowers the number again (median z 2.99
-  to 2.35, observed 2.80 to 2.62, 8 hours sampled over a day). Every scored row has a note that starts
-  "body_mind_coupling leaves out" and names the channels: rows with the same note can be compared.
+  to 2.35, observed 2.80 to 2.62, 8 hours sampled over a day). Every body-mind number scored
+  since issue #5650 has a note that starts "body_mind_coupling leaves out" and names the channels; earlier rows
+  have none. Compare rows only when the note and `channel_set_hash` both match.
   Layer 1 keeps both channels: it has no body and mind sides to blur, and each of its pairs is labelled.
 
 Layer 1 (`causal_geometry_snapshots`, once a day) uses the same check to drop `same_trail` pairs

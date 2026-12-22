@@ -5446,13 +5446,18 @@ class CuriosityInvestigation:
         shown_day_correction_ids: Optional[Sequence[str]] = None,
     ) -> bool:
         """Mirror a ``self.now`` answer and fill in how its sitting ended (issue #5678)."""
-        end = await self._store_self_now_definition(
-            definition,
-            run_id=run_id,
-            correlation_id=correlation_id,
-            rendered_prior_run_id=rendered_prior_run_id,
-            shown_day_correction_ids=shown_day_correction_ids,
-        )
+        try:
+            end = await self._store_self_now_definition(
+                definition,
+                run_id=run_id,
+                correlation_id=correlation_id,
+                rendered_prior_run_id=rendered_prior_run_id,
+                shown_day_correction_ids=shown_day_correction_ids,
+            )
+        except Exception as exc:
+            # Without this the row would read as "never finished", and Orion did answer.
+            await self._record_self_now_sitting_end(run_id, refused(f"crashed: {type(exc).__name__}"))
+            raise
         await self._record_self_now_sitting_end(run_id, end)
         return end.outcome in (STORED, REAFFIRMED)
 

@@ -18,6 +18,13 @@ on:
       - "services/orion-sql-db/manual_migration_curiosity_self_question_door_v1.sql"
       - "scripts/self_question_door_backfill.py"
       - "tests/test_self_question_door_*.py"
+      - "orion/curiosity/self_now_gather.py"
+      - "orion/curiosity/self_now_sitting.py"
+      - "orion/curiosity/tests/test_self_now_gather.py"
+      - "scripts/check_self_now_gate.py"
+      - "tests/test_check_self_now_gate.py"
+      - "services/orion-hub/tests/test_self_now_sitting*.py"
+      - "services/orion-sql-db/manual_migration_self_now_sitting_v1.sql"
       - "scripts/analysis/self_question_door_report.py"
       - ".github/workflows/self-question-door-tests.yml"
   push:
@@ -64,11 +71,14 @@ jobs:
         run: |
           python -m pytest -q -p no:cacheprovider orion/curiosity/tests/test_self_question_pool.py \
             orion/curiosity/tests/test_register.py tests/test_self_question_door_backfill.py \
-            tests/test_self_question_door_report.py
+            tests/test_self_question_door_report.py tests/test_check_self_now_gate.py \
+            orion/curiosity/tests/test_self_now_gather.py
           cd services/orion-hub
           python -m pytest -q -p no:cacheprovider \
             tests/test_self_question_door.py \
             tests/test_self_question_door_pg.py \
+            tests/test_self_now_sitting.py \
+            tests/test_self_now_sitting_pg.py \
             tests/test_self_monitor_questions.py \
             tests/test_curiosity_self_question_persistence.py \
             tests/test_curiosity_finding_register.py \

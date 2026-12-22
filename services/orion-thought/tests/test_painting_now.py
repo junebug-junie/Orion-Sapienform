@@ -6,6 +6,7 @@ reach the diffusion prompt.
 """
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -51,17 +52,20 @@ def _wire(monkeypatch, *, read, closes: list, enabled: bool = True, interpret: b
     monkeypatch.setattr(vc, "load_episode_memory_seed", lambda **kw: None)
     monkeypatch.setattr(vc, "load_latest_memory_crystallization", lambda **kw: None)
     fetched: list = []
+    cue_acts: list = []
 
     async def fake_fetch(timeout_sec, *, organ, run_ref=None, correlation_id=""):
         fetched.append((organ, run_ref))
         return read
 
-    async def fake_post(shown_id, cites, citing_ref, timeout_sec, *, correlation_id=""):
+    async def fake_post(shown_id, cites, citing_ref, timeout_sec, *, correlation_id="", citing_act_id=None):
         closes.append((shown_id, list(cites), citing_ref))
+        cue_acts.append(citing_act_id)
         return {"uses": [{"event_id": c} for c in cites]}
 
     monkeypatch.setattr(cue, "fetch_now_bounded", fake_fetch)
     monkeypatch.setattr(cue, "post_now_use", fake_post)
+    monkeypatch.setattr(cue, "test_posted_acts", cue_acts, raising=False)
     return vc, cue, fetched
 
 
@@ -70,12 +74,13 @@ async def test_the_interpret_call_sees_the_now_and_its_cites_are_closed_and_stri
     from app.temporal_self_cue import NowRead
 
     closes: list = []
-    vc, _cue, fetched = _wire(monkeypatch, read=NowRead(reason="ok", now=_now("camera:e1", "dream:e2")), closes=closes)
+    vc, cue, fetched = _wire(monkeypatch, read=NowRead(reason="ok", now=_now("camera:e1", "dream:e2")), closes=closes)
     cortex = _Cortex("A lantern over black water by an office window [experience:camera:e1] [experience:bogus]")
 
     plan = await vc.compute_visual_plan(AsyncMock(), chain_id="chain-1", cortex_client=cortex)
     assert closes == []   # planning never posts: only the plan that will be painted closes its read
-    await vc.close_plan_now(plan, "chain-1")
+    await vc.close_plan_now(plan, "chain-1", act_id="act_00000000000000000000beef")
+    assert cue.test_posted_acts == ["act_00000000000000000000beef"]  # the painting's act reaches the post (#5591)
 
     assert fetched == [("painting", "visual_run:chain-1")]
     shown_to_model = cortex.calls[0].context["orion_now"]
@@ -182,3 +187,23 @@ def test_the_template_shows_the_now_only_when_there_is_one():
     assert "WHAT YOUR OTHER ORGANS LIVED" not in tpl.render(**base, orion_now=None)
     shown = tpl.render(**base, orion_now="- [experience:camera:e1] office visit (camera, 5 min ago)")
     assert "WHAT YOUR OTHER ORGANS LIVED" in shown and "[experience:camera:e1]" in shown
+
+
+@pytest.mark.asyncio
+async def test_the_post_carries_the_act_beside_the_ref(monkeypatch):
+    import httpx
+
+    from app import temporal_self_cue as cue
+
+    sent: list = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"uses": []})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(answer)))
+    await cue.post_now_use("shown-1", ["camera:e1"], "visual_run:c", 2.0, citing_act_id="act_00000000000000000000beef")
+    await cue.post_now_use("shown-1", ["camera:e1"], "visual_run:c", 2.0)
+    assert sent[0]["citing_ref"] == "visual_run:c" and sent[0]["citing_act_id"] == "act_00000000000000000000beef"
+    assert "citing_act_id" not in sent[1]

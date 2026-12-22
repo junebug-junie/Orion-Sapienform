@@ -95,6 +95,7 @@ MIGRATIONS = (
     REPO / "services/orion-sql-db/manual_migration_vision_office_session_v1.sql",
     # Orion's now (integration patch 1): salience / surprise_nats columns, experience_shown / _use.
     REPO / "services/orion-sql-db/manual_migration_experience_now_v1.sql",
+    REPO / "services/orion-sql-db/manual_migration_experience_use_citing_act_v1.sql",
     # #3498: a read moves its organ's cursor only once closed (experience_shown.closed_at).
     REPO / "services/orion-sql-db/manual_migration_experience_shown_closed_v1.sql",
     # Issue #5155: links, working context, and which reads were shuffled, pinned or held.

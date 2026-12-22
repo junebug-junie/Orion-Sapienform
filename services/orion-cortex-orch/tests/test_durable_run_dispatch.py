@@ -258,6 +258,7 @@ def test_admission_forwards_a_chat_orion_turn_run():
             "resource": "llm.route.chat",
             "preferred_lane": "chat",
             "priority": "interactive",
+            "deadline_at": "2026-12-22T12:00:00Z",
         },
     }
     bus = _admission_bus(

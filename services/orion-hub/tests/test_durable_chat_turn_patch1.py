@@ -10,6 +10,7 @@ import logging
 from uuid import uuid4
 import sys
 from pathlib import Path
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -612,7 +613,9 @@ def test_preferred_lane_and_submit_request_builder():
         mode="orion",
         timeout_sec=900.0,
     )
-    req = build_durable_chat_run_request(brief)
+    deadline = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
+    req = build_durable_chat_run_request(brief, deadline_at=deadline)
+    assert req.admission.deadline_at == deadline
     assert req.run_id == "chat-00000000-0000-4000-8000-000000000099"
     assert req.workflow == CHAT_ORION_TURN_WORKFLOW
     assert req.admission is not None
@@ -673,6 +676,7 @@ async def test_submit_durable_chat_turn_retries_on_cortex_orch_restart_with_iden
         _RetryingBus(),
         brief,
         source=ServiceRef(name="hub", version="0.4.0", node="athena"),
+        deadline_at=datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc),
         max_attempts=3,
         retry_delay_sec=0.0,
     )

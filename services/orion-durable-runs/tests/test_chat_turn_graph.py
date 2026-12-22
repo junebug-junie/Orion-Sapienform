@@ -136,6 +136,7 @@ def test_schema_contract_and_deterministic_run_id():
             resource="llm.route.chat",
             preferred_lane="chat",
             priority="interactive",
+            deadline_at=datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc),
         ),
     )
     assert req.brief.chat == CHAT_ORION_TURN_WORKFLOW
@@ -161,6 +162,12 @@ def test_schema_contract_and_deterministic_run_id():
                 priority="interactive",
             ),
         )
+
+    # No deadline is rejected: a run that never gets a GPU would wait forever.
+    no_deadline = req.model_dump(mode="json")
+    no_deadline["admission"]["deadline_at"] = None
+    with pytest.raises(ValidationError, match="require admission.deadline_at"):
+        DurableRunRequestV1.model_validate(no_deadline)
 
     # Missing admission is rejected.
     with pytest.raises(ValidationError, match="require durable resource admission"):
@@ -557,6 +564,21 @@ def test_a_withheld_cut_short_reply_survives_a_deadline_that_passes_while_the_ru
         world.now += timedelta(seconds=5000)
         await rt._drive(row)
         _assert_kept(rt, (await _graph(world, saver).aget_state(CFG)).values)
+
+    asyncio.run(scenario())
+
+
+def test_a_chat_run_that_never_gets_a_gpu_ends_at_its_deadline():
+    async def scenario():
+        world, saver = World(replies=[REPLY]), InMemorySaver()
+        initial = _initial()
+        initial["admission"]["deadline_at"] = (world.now + timedelta(seconds=600)).isoformat()
+        await asyncio.wait_for(_graph(world, saver).ainvoke(initial, CFG), 2)    # never granted
+        rt, row = _driver(world, saver, initial)
+        world.now += timedelta(seconds=601)
+        await rt._drive(row)
+        assert rt._terminal.call_args.args[1] == "failed" and world.turns == []
+        assert (await _graph(world, saver).aget_state(CFG)).values["last_error"] == "workflow_deadline"
 
     asyncio.run(scenario())
 

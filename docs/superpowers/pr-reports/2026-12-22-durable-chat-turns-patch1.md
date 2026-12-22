@@ -158,7 +158,15 @@ Orion's second review (six questions) led to these changes; a fourth subagent re
 - Hub trusted the request's own fields before saving as chat. It now also needs a live GPU hold that belongs to that chat run, which the GPU pool confirms.
 - `run.accepted` now records the run's workflow and priority, and `run.listener_wait` records the attempts already spent. Orion's read role can read both.
 
+Orion's third review (three questions) led to these changes:
+
+- A chat run could be accepted with no deadline and then wait for a GPU forever. `admission.deadline_at` is now required for `chat.orion_turn`. Patch 2 still picks the value (issue #5664).
+- The round-up re-send is now rehearsed over real pub/sub code with an in-memory Redis: Hub takes the request, dies, and the run is re-sent with no attempt spent (`test_hub_dying_mid_roundup_on_a_real_bus_is_resent_and_leaves_a_readable_row`). On the live system it stays UNVERIFIED.
+- Tests: durable-runs 1515 passed, 280 skipped, 2 failed. Both failures are timing tests, run at a host load above 100; both files pass on a rerun (61 passed).
+
 ## Restart required
+
+Just before the deploy, count pending runs by kind, because runs accepted earlier carry no priority. Rolling back the accept flag means changing `HUB_CHAT_DURABLE_ENABLED` to `false` in `services/orion-hub/.env` and recreating the Hub container.
 
 Five services, in this order, after the merge and only with Juniper's yes: orion-sql-writer, orion-hub, orion-actions, orion-cortex-orch, orion-durable-runs. Restarting Hub cuts off any chat turn in progress.
 

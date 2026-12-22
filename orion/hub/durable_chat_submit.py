@@ -59,7 +59,7 @@ def chat_turn_admission(
     mode: str,
     fcc_model_label: str | None = None,
     *,
-    deadline_at: datetime | None = None,
+    deadline_at: datetime,
 ) -> ResourceRequirementV1:
     """Interactive-priority admission requirement for a durable chat turn."""
     lane = chat_turn_preferred_lane(mode, fcc_model_label)
@@ -74,7 +74,7 @@ def chat_turn_admission(
 def build_durable_chat_run_request(
     brief: ChatOrionTurnBriefV1,
     *,
-    deadline_at: datetime | None = None,
+    deadline_at: datetime,
 ) -> DurableRunRequestV1:
     """Build the deterministic ``DurableRunRequestV1`` for one chat message."""
     return DurableRunRequestV1(
@@ -93,13 +93,16 @@ async def submit_durable_chat_turn(
     source: ServiceRef,
     cortex_request_channel: str = DEFAULT_CORTEX_REQUEST_CHANNEL,
     cortex_result_prefix: str = DEFAULT_CORTEX_RESULT_PREFIX,
-    deadline_at: datetime | None = None,
+    deadline_at: datetime,
     max_attempts: int = DEFAULT_SUBMIT_MAX_ATTEMPTS,
     retry_delay_sec: float = DEFAULT_SUBMIT_RETRY_DELAY_SEC,
     rpc_timeout_sec: float = DEFAULT_SUBMIT_RPC_TIMEOUT_SEC,
     sleep_fn: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> dict[str, Any]:
     """Submit ``brief`` through cortex-orch's durable front door, retrying on restart.
+
+    ``deadline_at`` ends the run even if it never gets a GPU. Take it from the message's own time, never from
+    the clock at submit: a re-submit is the same run, and the first submission's deadline stays.
 
     Built once before the retry loop so every retry sends the exact same ``run_id`` and identical
     serialized request dict (idempotent at durable-runs).

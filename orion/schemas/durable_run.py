@@ -337,6 +337,9 @@ class DurableRunRequestV1(BaseModel):
             expected_run_id = chat_turn_run_id(self.brief.chat_correlation_id)
             if self.run_id != expected_run_id:
                 raise ValueError(f"chat.orion_turn run_id must be {expected_run_id}")
+            if self.admission is not None and self.admission.deadline_at is None:
+                # Nothing else ends a run that is accepted but never granted a GPU hold.
+                raise ValueError("chat.orion_turn runs require admission.deadline_at")
         if self.workflow in (CHAT_ORION_TURN_WORKFLOW, DREAM_DAY_WORKFLOW, SESSION_ROUNDUP_WORKFLOW, INTENTION_CARRY_WORKFLOW, CONSULT_ORION_TURN_WORKFLOW, READING_RESONANCE_WORKFLOW, REMINISCENCE_WORKFLOW, PR_FIELD_NOTE_WORKFLOW, PR_REVIEW_BRIEF_WORKFLOW, HARNESS_ECHO_SMOKE_WORKFLOW, CURIOSITY_COMPACTION_WORKFLOW, READING_WORKFLOW, REVERIE_VISUAL_WORKFLOW, COMPACTOR_DIGEST_WORKFLOW, JOURNAL_COMPOSE_WORKFLOW, ORION_DAY_WORKFLOW, MEMORY_EPISODE_DISTILL_WORKFLOW, DREAM_CARRY_WORKFLOW) and self.admission is None:
             raise ValueError(f"{self.workflow} runs require durable resource admission")
         return self

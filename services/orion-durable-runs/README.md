@@ -679,7 +679,8 @@ completes with that labelled text and `cut_short=cut_short_unsaved`, also when t
 waiting, resume failures: `AdmissionRuntime._fail_run`). The Patch 2 delivery must save that text, but only after
 checking that no reply is saved for the chat id: a Hub can save a later reply and die before answering. Deploy order: orion-sql-writer, orion-hub,
 orion-actions, orion-cortex-orch, then this service; the Hub submit (Patch 2) comes last. Hub refuses a chat turn
-without a live GPU hold held by that run. `run.accepted` in `durable_resource_events` carries `workflow` and
+without a live GPU hold held by that run. `admission.deadline_at` is required: it is the only thing that ends a chat
+run that is accepted but never gets a GPU. `run.accepted` in `durable_resource_events` carries `workflow` and
 `priority`, so pending runs can be counted by priority without reading `request`.
 
 ### Intention carry runs (`intention.carry`, 2026-11-13, choice-as-EFE Step -1)

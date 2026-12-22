@@ -18,6 +18,8 @@ This specifies the implementation design for Step 1a (Shadow Understanding) unde
 - Tracks the 7-day live check that Mind keeps its claims on typed messages (`metacog` and `metacog_turn`), which closes 2026-12-23 20:01 UTC as a gate before Step 1a deploy, issue #5281.
 - Tracks the durable-run restart trace gap (`resumed_from_node`) that Step 1a's durability gate depends on (fixed in a sibling PR), issue #5335.
 - Tracks the Feeling Patch 2 exit checklist (Feeling stays excluded from Step 1a Understanding inputs), issue #5637.
+- Tracks letting Understanding cite act outcomes in Step 1b, once they go through the readable-evidence rule, issue #5658.
+- Tracks giving paintings and raised attention loops readable words; until then a `visual_run` cannot support a claim, issue #3892.
 
 ## What this changes
 
@@ -35,7 +37,7 @@ This specifies the implementation design for Step 1a (Shadow Understanding) unde
 
 - Authored `docs/superpowers/specs/2026-12-21-understanding-step1a-shadow-design.md` following `.agents/wiki/design-mode.md`.
 - Grounded prerequisite status in live Postgres evidence from `orion_scope.mind_run_phase` (issue #5281: `metacog` 78/84 wrapped with 78/78 keeping claims, `metacog_turn` 15/47 wrapped with 15/15 keeping claims, `agent` 0/1,310 wrapped, 0/1,441 `semantic_synthesis_empty`).
-- Specified exact input boundaries (35 allowed `TemporalSourceKind` values, 15 excluded kinds = all 50 enum values, fail-closed CI partition gate, per-kind supply reporting), output schema (`mind.understanding.v1` with bounded `claim_text`, typed `dropped_claims`, deterministic `restatement_only` guard), 5 append-only shadow Postgres tables + `orion_readonly` explicit column grants, Tier 2 shadow family, single `UNDERSTANDING_SHADOW_ENABLED` kill switch, and the `judge_background` independence + non-vacuous negative-pair gate.
+- Specified exact input boundaries (35 allowed `TemporalSourceKind` values, 15 excluded kinds = all 50 enum values, fail-closed CI partition gate, per-kind supply reporting), output schema (`mind.understanding.v1` with bounded `claim_text`, typed `dropped_claims`, deterministic `restatement_only` guard, readable-evidence rule built on `now_label`), 5 append-only shadow Postgres tables + `orion_readonly` explicit column grants, Tier 2 shadow family, single `UNDERSTANDING_SHADOW_ENABLED` kill switch, and the `judge_background` independence + non-vacuous negative-pair gate.
 - Defined hard isolation guarantees for attention winner test `2026-12-b`, rollback switch (`UNDERSTANDING_SHADOW_ENABLED=false`), and 14-day promotion gate metrics.
 
 ## Outcome moved
@@ -91,7 +93,9 @@ N/A (docs-only PR).
 
 ## Review findings fixed
 
-- Spec verified against `tests/test_no_personal_terms.py` (7/7 passing) and `scripts/check_attention_test_reads.py` (passing); awaiting Orion's design review rounds on this draft PR before any implementation begins.
+- Spec verified against `tests/test_no_personal_terms.py` (7/7 passing) and `scripts/check_attention_test_reads.py` (passing); no implementation begins before Juniper's build yes.
+- Orion's Round 1 (12 questions) was answered in `f05f61dd3b`.
+- Orion's Round 2 (4 questions, 2026-12-22): `action_outcome` stays excluded until Step 1b; evidence text comes from `now_label` plus chat and memory bodies, and unreadable citations are refused; the wrong-pair rule uses real ids, arc evidence refs, a 24 h gap and unrepeated text instead of an `arc_id` column that does not exist; grading lag has a recorded reason; a red grader gate on day 14 means "not promoted".
 
 ## Restart required
 

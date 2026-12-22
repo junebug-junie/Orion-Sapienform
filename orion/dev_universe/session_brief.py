@@ -5,6 +5,10 @@ Hub ``GET /api/session-threads`` for Orion's question rounds. Missing files are
 named in the brief (``session: missing``, ``snapshot: missing``). Hub failure
 is the word ``unavailable``. An empty thread list is ``no thread``. A draft
 pull request counts with the open ones. The CLI does not raise.
+
+``next`` names the session this one handed off to, from the coordination log
+(``log.jsonl``), with the command that opens it. It follows later handoffs too,
+so the answer is the newest session in the line, not one that has also ended.
 """
 
 from __future__ import annotations
@@ -12,6 +16,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
+import subprocess
 import sys
 import time
 import urllib.request
@@ -19,6 +25,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote
 
+from orion.dev_universe.control.log import EventLog
 from orion.dev_universe.snapshot import DEFAULT_PROJECTS_ROOT, DEFAULT_STATE_DIR
 from orion.session_threads.core import MAX_QUESTION_ROUNDS_PER_THREAD, question_rounds_used
 
@@ -32,6 +39,7 @@ DEFAULT_HUB_URL = "http://localhost:8080"
 
 HubGet = Callable[[str, float], dict[str, Any]]
 Clock = Callable[[], float]
+TmuxAlive = Callable[[str], bool]
 
 
 def project_dir_name(cwd: str) -> str:
@@ -285,6 +293,78 @@ def orion_rounds_for_pr(pr: int, *, hub_get: HubGet, timeout: float, now: Clock 
         return "unavailable"
 
 
+def tmux_alive(name: str) -> bool:
+    """True when a tmux server with this name still holds its session."""
+    try:
+        proc = subprocess.run(["tmux", "-L", name, "has-session"], stdin=subprocess.DEVNULL,
+                              capture_output=True, timeout=1)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return proc.returncode == 0
+
+
+def next_session(session_id: str, events: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The newest session in this one's line of handoffs, or None when it never handed off.
+
+    ``{tmux, session_id, folder, hops}``. A session that handed off twice (it was
+    resumed) counts its last handoff. ``tmux`` is None when the log has no spawn row.
+    """
+    last_spawn: dict[str, str] = {}
+    spawned: dict[str, dict[str, Any]] = {}
+    bound: dict[str, str] = {}
+    for event in events:
+        kind, spawn_id = event.get("kind"), event.get("spawn_id")
+        if not isinstance(spawn_id, str) or not spawn_id:
+            continue
+        if kind == "handoff" and isinstance(event.get("from_session"), str):
+            last_spawn[event["from_session"]] = spawn_id
+        elif kind == "spawned":
+            spawned.setdefault(spawn_id, event)
+        elif kind == "session_bound" and isinstance(event.get("session_id"), str):
+            bound.setdefault(spawn_id, event["session_id"])
+    current: str | None = session_id
+    seen: set[str] = set()
+    found: dict[str, Any] | None = None
+    while current and current not in seen and current in last_spawn:
+        seen.add(current)
+        spawn_id = last_spawn[current]
+        row = spawned.get(spawn_id) or {}
+        current = bound.get(spawn_id)
+        found = {"tmux": _safe_tmux(row.get("tmux") or ""), "session_id": _safe_session_id(current or ""),
+                 "folder": _norm(row.get("folder")), "hops": len(seen)}
+    return found
+
+
+def next_session_lines(
+    session_id: str | None,
+    *,
+    state: Path | str | None = None,
+    ended_dir: Path | str,
+    alive: TmuxAlive = tmux_alive,
+) -> list[str]:
+    """What to print about the next session. Empty when this session did not hand off."""
+    if not session_id:
+        return []
+    log = EventLog(state)
+    if not log.path.is_file():
+        return ["next session: unknown (no handoff log)"]
+    found = next_session(session_id, log.all())
+    if found is None:
+        return []
+    tmux, sid, folder = found["tmux"], found["session_id"], found["folder"]
+    later = f", {found['hops']} handoffs on" if found["hops"] > 1 else ""
+    if tmux and alive(tmux):
+        if (Path(ended_dir) / f"{tmux}.showing").exists():
+            return [f"next session: {tmux} (ended{later}; open it and press r to resume)",
+                    f"  tmux -L {tmux} attach"]
+        return [f"next session: {tmux} (running{later})", f"  tmux -L {tmux} attach"]
+    name = tmux or "name not logged"
+    if sid:
+        go = f"cd {shlex.quote(folder)} && " if folder else ""
+        return [f"next session: {name} (closed{later}; this resumes it)", f"  {go}claude --resume {sid}"]
+    return [f"next session: {name} (closed{later}; its session id was not logged)"]
+
+
 def _review_rounds(
     open_nums: list[int],
     *,
@@ -347,13 +427,18 @@ def format_brief(
     session_missing: bool = False,
     snapshot_note: str | None = None,
     snapshot_built_at: str | None = None,
+    next_lines: list[str] | None = None,
 ) -> str:
     """Full exit brief. Open and draft PRs get Orion review rounds.
 
     ``snapshot_note`` is ``missing`` or ``no-row``. ``snapshot_built_at`` is the
-    snapshot file's ``built_at`` when it loaded.
+    snapshot file's ``built_at`` when it loaded. ``next_lines`` go first, because
+    the pane cuts a long brief from the bottom.
     """
     lines: list[str] = []
+    if next_lines:
+        lines.extend(next_lines)
+        lines.append("")
     if session_missing:
         lines.append("session: missing")
     built = _norm(snapshot_built_at)
@@ -512,6 +597,8 @@ def write_brief_file(
     snapshot_path: Path | str,
     projects_root: Path | str,
     hub_get: HubGet | None = None,
+    state: Path | str | None = None,
+    alive: TmuxAlive = tmux_alive,
 ) -> Path | None:
     """Write ``ended/<tmux>.brief.txt`` whenever that tmux name's ended row exists.
 
@@ -559,6 +646,7 @@ def write_brief_file(
         session_missing=safe_sid is None,
         snapshot_note=snapshot_note,
         snapshot_built_at=built_at,
+        next_lines=next_session_lines(safe_sid, state=state, ended_dir=directory, alive=alive),
     )
     if not text.endswith("\n"):
         text += "\n"
@@ -591,7 +679,17 @@ def _main(argv: list[str] | None) -> int:
     write_p.add_argument("--snapshot", type=Path, default=DEFAULT_SNAPSHOT_PATH)
     write_p.add_argument("--projects-root", type=Path, default=DEFAULT_PROJECTS_ROOT)
 
+    next_p = sub.add_parser("next", help="print the session this one handed off to, if any")
+    next_p.add_argument("--tmux", required=True)
+    next_p.add_argument("--ended-dir", type=Path, required=True)
+
     args = parser.parse_args(argv)
+    if args.cmd == "next":
+        name = _safe_tmux(args.tmux)
+        sid = _safe_session_id(_parse_ended(args.ended_dir / f"{name}.txt").get("session") or "") if name else None
+        for line in next_session_lines(sid, ended_dir=args.ended_dir):
+            print(line)
+        return 0
     if args.cmd == "list-label":
         line1, line2 = list_label_lines(
             session_id=args.session,

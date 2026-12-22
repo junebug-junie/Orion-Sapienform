@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from orion.dev_universe import session_brief as brief
+from orion.dev_universe.control.log import EventLog
 from orion.session_threads.core import MAX_QUESTION_ROUNDS_PER_THREAD
 
 REPO = Path(__file__).resolve().parents[3]
@@ -546,3 +547,65 @@ def test_caps_match_the_plan():
     assert brief.MAX_BRIEF_FILES == 12
     assert brief.MAX_HUB_PRS == 5
     assert brief.HUB_BUDGET_S == pytest.approx(2.0)
+
+
+def _handoff(log, src: str, spawn: str, tmux: str | None, dst: str | None, folder: str = "/work/sky") -> None:
+    if tmux:
+        log.append("spawned", actor=f"session:{src}", authority_class="coordinate", spawn_id=spawn,
+                   tmux=tmux, folder=folder)
+    log.append("handoff", actor=f"session:{src}", authority_class="coordinate", spawn_id=spawn, from_session=src)
+    if dst:
+        log.append("session_bound", actor="hook", authority_class="observe", spawn_id=spawn, session_id=dst)
+
+
+def _next(tmp_path, sid="a", running=()):
+    return brief.next_session_lines(sid, state=tmp_path, ended_dir=tmp_path / "ended", alive=lambda n: n in running)
+
+
+def test_next_session_names_the_running_successor(tmp_path):
+    _handoff(EventLog(tmp_path), "a", "sp-1", "cc-b", "b")
+    assert _next(tmp_path, running={"cc-b"}) == ["next session: cc-b (running)", "  tmux -L cc-b attach"]
+
+
+def test_next_session_follows_later_handoffs_to_the_newest(tmp_path):
+    log = EventLog(tmp_path)
+    _handoff(log, "a", "sp-1", "cc-b", "b")
+    _handoff(log, "b", "sp-2", "cc-c", "c")
+    assert _next(tmp_path, running={"cc-b", "cc-c"}) == [
+        "next session: cc-c (running, 2 handoffs on)", "  tmux -L cc-c attach"]
+
+
+def test_next_session_uses_the_last_handoff_of_a_resumed_session_and_survives_a_loop(tmp_path):
+    log = EventLog(tmp_path)
+    _handoff(log, "a", "sp-1", "cc-old", "old")
+    _handoff(log, "a", "sp-2", "cc-b", "b")
+    assert _next(tmp_path, running={"cc-old", "cc-b"})[0] == "next session: cc-b (running)"
+    _handoff(log, "b", "sp-3", "cc-a", "a")
+    assert _next(tmp_path, running={"cc-a"})[0].startswith("next session: cc-a (running")
+
+
+def test_next_session_that_has_ended_says_how_to_reopen_it(tmp_path):
+    _handoff(EventLog(tmp_path), "a", "sp-1", "cc-b", "b", folder="/work/my sky")
+    assert _next(tmp_path) == ["next session: cc-b (closed; this resumes it)",
+                               "  cd '/work/my sky' && claude --resume b"]
+    (tmp_path / "ended").mkdir()
+    (tmp_path / "ended" / "cc-b.showing").touch()
+    assert _next(tmp_path, running={"cc-b"}) == [
+        "next session: cc-b (ended; open it and press r to resume)", "  tmux -L cc-b attach"]
+
+
+def test_next_session_says_nothing_without_a_handoff_and_says_so_when_it_cannot_know(tmp_path):
+    assert _next(tmp_path) == ["next session: unknown (no handoff log)"]
+    _handoff(EventLog(tmp_path), "z", "sp-1", None, None)
+    assert _next(tmp_path) == []
+    assert _next(tmp_path, sid="z") == ["next session: name not logged (closed; its session id was not logged)"]
+
+
+def test_brief_starts_with_the_next_session(tmp_path):
+    _handoff(EventLog(tmp_path), "a", "sp-1", "cc-b", "b")
+    ended = tmp_path / "ended"
+    ended.mkdir()
+    (ended / "cc-a.txt").write_text("session=a\ncwd=/work/sky\nstatus=0\n", encoding="utf-8")
+    dest = brief.write_brief_file(tmux="cc-a", ended_dir=ended, snapshot_path=tmp_path / "no.json",
+                                  projects_root=tmp_path, state=tmp_path, alive=lambda n: True)
+    assert dest.read_text().startswith("next session: cc-b (running)\n  tmux -L cc-b attach\n\n")

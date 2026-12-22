@@ -3,6 +3,7 @@
 #   claude_tmux_hook.sh track <session> <pane_pid>      # session-created, runs in the background
 #   claude_tmux_hook.sh ended <session> <pane> <status> # pane-died
 #   claude_tmux_hook.sh show-brief <session>            # respawned pane: print the brief, read one key
+#   claude_tmux_hook.sh next <session>                  # your terminal, after Enter: the session it handed off to
 # "track" copies Claude's session id from ~/.claude/sessions/<pid>.json while it runs, because
 # Claude deletes that file when it exits. "ended" then saves the id, folder, time and exit
 # status, and asks the session-brief helper for ended/<name>.brief.txt. It renames the
@@ -67,6 +68,17 @@ __orion_cc_write_ended() {
   mv "$dir/$name.txt.tmp" "$dir/$name.txt"
 }
 
+# Leaving clears the brief off the screen, so the next session's name is printed once more in
+# the terminal underneath. detach-client -E makes each attached client run this as it leaves,
+# so it works for a plain "tmux -L <name> attach" too, not only for the claude function.
+__orion_cc_print_next() {
+  local repo
+  repo=$(__orion_cc_repo_resolve) || return 0
+  [ -n "$repo" ] && [ -d "$repo/orion" ] || return 0
+  PYTHONPATH="$repo" timeout 3 python3 -m orion.dev_universe.session_brief next \
+    --tmux "$1" --ended-dir "$dir" 2>/dev/null || true
+}
+
 field() {  # field <json file> <key>: a top-level string value, without needing jq
   sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$1" | head -1
 }
@@ -121,6 +133,10 @@ __orion_cc_show_brief() {
     printf 'resume=1\n' > "$dir/$name.resume.tmp" && mv "$dir/$name.resume.tmp" "$dir/$name.resume"
   fi
   rm -f "$dir/$name.showing"
+  if [ "$resume_now" != 1 ]; then
+    tmux -L "$name" detach-client -s "$name" \
+      -E "ORION_CC_ENDED_DIR=$(printf %q "$dir") $(printf %q "$0") next $name" 2>/dev/null || true
+  fi
   tmux -L "$name" kill-session || true
 }
 
@@ -180,6 +196,13 @@ case "${1:-}" in
       ""|*[!A-Za-z0-9_-]*) exit 0 ;;
     esac
     __orion_cc_show_brief "$name"
+    ;;
+  next)
+    name="${2:-}"
+    case "$name" in
+      ""|*[!A-Za-z0-9_-]*) exit 0 ;;
+    esac
+    __orion_cc_print_next "$name"
     ;;
   resume)
     name="${2:-}"

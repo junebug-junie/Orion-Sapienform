@@ -180,7 +180,8 @@ total, behind the heat guard. Memory consolidation and Orion's games stay out.
 - Topic building is a poor subject today. It starts twice a day, often close together, and used little GPU
   time: 2,376 slot-seconds in 7 days, over 12 acts with a recorded cost, about 200 each. Hub asks for it
   once every 24 hours, so a refused start loses that day's run. A pause would have to delay the queued
-  run inside topic-foundry, never refuse it. One result would take well over a week.
+  run inside topic-foundry, never refuse it. One result would take well over a week. **Dropped, Juniper 2026-12-22:**
+  about six minutes of GPU time a day is too little for an experiment to measure. The queue refuses this family.
 
 **What gets built first:**
 
@@ -237,7 +238,7 @@ upper limit on what reading costs, not a clear drop.
 normal day. Each run stores its starts per block in order, so this can be checked. Some reads outlive the 15 dropped
 minutes (21% do), so about 0.1 active read stays in an OFF block and the answer reads a little low. GPU watts leave out CPU, memory and fans.
 
-**Not built, with the reason:** topic building (above); upgrading the matching Layer 1 row. No published row can match: circe's
+**Not built, with the reason:** topic building (dropped, above); upgrading the matching Layer 1 row. No published row can match: circe's
 watts are not a Layer 1 channel, and no lead starts at a switch. It would be code that never runs.
 
 ### Integration rung (Φ*)

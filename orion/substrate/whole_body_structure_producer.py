@@ -26,6 +26,7 @@ from typing import Any, Dict
 
 import numpy as np
 
+from orion.metrics.coupling_rules import BODY_CHANNEL_PREFIX, LOAD_DAYS, TWO_SIDED_BUS_CHANNELS
 from orion.schemas.causal_geometry import (
     STRUCTURE_PUBLISHED_DEGRADED_KEY,
     StructureFeatureV1,
@@ -36,16 +37,12 @@ from orion.schemas.causal_geometry import (
 from orion.substrate import whole_body_structure as wbs
 from orion.substrate import whole_body_structure_live as live
 from orion.substrate.causal_geometry_bus_publish import publish_structure
-from orion.substrate.causal_geometry_channels import TWO_SIDED_BUS_CHANNELS, bucket_index, load
+from orion.substrate.causal_geometry_channels import bucket_index, load
 from orion.substrate.causal_geometry_engine import DEFAULT_BIOMETRICS_NODE
 from orion.substrate.causal_geometry_links import LINK_UNKNOWN, ChannelLinks, load_links_twice
 
 logger = logging.getLogger(__name__)
 
-# The body block draws its shifted copies from every row with body surprise, as the replay's
-# 30-day body-only block did (copies ~19 h apart for 16 channels). A 7-day span would put them
-# ~4.6 h apart, raise the chance level and read real body structure as chance (review finding).
-LOAD_DAYS = 30
 STRUCTURE_SEED = 3290  # replay seed; each hour offsets it by its bucket so draws differ hour to hour
 # Wall-clock cap for one cycle (load ~15 s, math ~seconds), enforced by the worker's wait_for.
 # A timed-out thread keeps running (to_thread cannot cancel it) and may later overwrite the
@@ -60,8 +57,9 @@ BACKLOG_RETRY_HOURS = 6
 LINK_BUDGET_SEC = 120.0
 # On every body-mind row, so a reader of the series can see where the level stepped down (issue #5650).
 LEFT_OUT_NOTE = (
-    "body_mind_coupling leaves out " + ", ".join(sorted(TWO_SIDED_BUS_CHANNELS)) + ", sent by a body and a mind "
-    "service (issue #5650). Scored rows without this note count it and read higher: do not compare across the change"
+    "body_mind_coupling leaves out " + ", ".join(sorted(TWO_SIDED_BUS_CHANNELS)) + ", which carry both body and mind "
+    "messages (issue #5650, issue #5674). A scored row without exactly this note counts other channels: do not compare "
+    "across the change"
 )
 
 
@@ -190,7 +188,7 @@ def window_closed(raw: np.ndarray, names: list[str], idx: np.ndarray, window_end
     hit = np.flatnonzero(idx == last)
     if not hit.size:
         return False
-    for prefix in ("bus:", "body:"):
+    for prefix in ("bus:", BODY_CHANNEL_PREFIX):
         cols = [j for j, n in enumerate(names) if n.startswith(prefix)]
         if not cols or not np.isfinite(raw[hit[0], cols]).any():
             return False
@@ -205,7 +203,7 @@ def window_missing_buckets(
     b_end = bucket_index(window_end)
     rows = (idx >= b_end - window) & (idx < b_end)
     out: dict[str, int] = {}
-    for prefix, key in (("bus:", "meta:window_bus_buckets_missing"), ("body:", "meta:window_body_buckets_missing")):
+    for prefix, key in (("bus:", "meta:window_bus_buckets_missing"), (BODY_CHANNEL_PREFIX, "meta:window_body_buckets_missing")):
         cols = [j for j, n in enumerate(names) if n.startswith(prefix)]
         present = int(np.isfinite(raw[rows][:, cols]).any(axis=1).sum()) if cols and rows.any() else 0
         out[key] = window - present
@@ -275,7 +273,7 @@ def build_structure(
         rng = np.random.default_rng(seed + b_end)
         # Body block: every row with any body surprise up to the window end (replay _body_block).
         before = idx < b_end
-        body_cols = [j for j, n in enumerate(names) if n.startswith("body:")]
+        body_cols = [j for j, n in enumerate(names) if n.startswith(BODY_CHANNEL_PREFIX)]
         has_body = before & (np.isfinite(res[:, body_cols]).any(axis=1) if body_cols else False)
         rows = np.flatnonzero(has_body)
         res_body = res[rows.min():int(np.flatnonzero(before).max()) + 1] if rows.size else res[:0]

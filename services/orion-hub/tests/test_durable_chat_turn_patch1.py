@@ -98,7 +98,43 @@ def _make_run(text: str = "Here is my reply.") -> HarnessRunV1:
     )
 
 
-def _make_curiosity(*, chat_durable_enabled: bool) -> Any:
+def _path_row(path: str) -> dict[str, Any]:
+    return {"path": path, "session_id": "sess-1", "fresh": True, "answered_by_another": False}
+
+
+class _PathPool:
+    """chat_turn_path as the Hub code sees it. The SQL itself is tested in test_chat_turn_path_pg.py."""
+
+    def __init__(self, *, begun: Any = 1, row: Any = None, taken: Any = 1, error: Exception | None = None) -> None:
+        self.begun, self.row, self.taken, self.error = begun, row, taken, error
+        self.asked: list[tuple] = []
+
+    def acquire(self):
+        return self
+
+    async def __aenter__(self):
+        if self.error is not None:
+            raise self.error
+        return self
+
+    async def __aexit__(self, *_exc):
+        return False
+
+    async def execute(self, _sql, *args):
+        self.asked.append(("claim", *args))
+
+    async def fetchrow(self, _sql, *_args):
+        return self.row
+
+    async def fetchval(self, sql, *args):
+        kind = "take_over" if "taken_live_at" in sql else "begin"
+        self.asked.append((kind, *args))
+        if kind == "take_over" and isinstance(self.taken, Exception):
+            raise self.taken
+        return self.taken if kind == "take_over" else self.begun
+
+
+def _make_curiosity(*, chat_durable_enabled: bool, pool: Any = None) -> Any:
     from scripts.curiosity_investigation import CuriosityInvestigation
 
     ci = CuriosityInvestigation(
@@ -108,7 +144,7 @@ def _make_curiosity(*, chat_durable_enabled: bool) -> Any:
         daily_cap=5,
         timeout_sec=300.0,
         session_id="orion_curiosity",
-        pool_provider=lambda: None,
+        pool_provider=lambda: pool,
         source_ref=ServiceRef(name="hub", version="0.4.0", node="athena"),
         chat_durable_enabled=chat_durable_enabled,
     )
@@ -240,8 +276,50 @@ async def test_a_retrys_stance_judges_junipers_message_and_sees_it_once(monkeypa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("pool, reason", [
+    (None, "chat_message_path_unreadable"),
+    (_PathPool(error=ConnectionError("db down")), "chat_message_path_unreadable"),
+    (_PathPool(begun=None), "chat_message_unknown"),
+    (_PathPool(begun=None, row=_path_row("live")), "chat_message_given_to_live"),
+])
+async def test_a_durable_turn_that_does_not_hold_its_message_never_runs(monkeypatch, pool, reason):
+    """Issue #5683. Not even when Hub still has a good result for it in memory."""
+    ci, chat_corr = _make_curiosity(chat_durable_enabled=True, pool=_PathPool()), str(uuid4())
+    gen = AsyncMock(return_value=("a reply", {}))
+    monkeypatch.setattr(ci, "_generate", gen)
+    monkeypatch.setattr(ci, "_build_chat_continuity_messages", AsyncMock(return_value=[]))
+    monkeypatch.setattr("scripts.curiosity_investigation.validate_hold_ref", AsyncMock())
+    req = CuriosityTurnRequestV1(
+        run_id=chat_turn_run_id(chat_corr), correlation_id="attempt-1", prompt="Hello", timeout_sec=300.0,
+        session_id="sess-1", source_tag=CHAT_ORION_TURN_TAG, persist_as="chat", chat_correlation_id=chat_corr,
+        gpu_lease=_hold(chat_corr))
+    assert (await ci._turn_result_for(req, hold_lock=False)).ok is True
+    ci._pool_provider = lambda: pool
+    res = await ci._turn_result_for(req, hold_lock=False)
+    assert (res.ok, res.error, res.text) == (False, reason, "")
+    assert gen.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_a_forged_turn_never_marks_a_message_as_begun(monkeypatch):
+    """Marked as begun, live chat could no longer answer it."""
+    pool = _PathPool()
+    ci, chat_corr = _make_curiosity(chat_durable_enabled=True, pool=pool), str(uuid4())
+    monkeypatch.setattr("orion.gpu_pool.client.lease_status",
+                        AsyncMock(return_value=SimpleNamespace(status="released", reason=None, grant=None)))
+    req = CuriosityTurnRequestV1(
+        run_id=chat_turn_run_id(chat_corr), correlation_id="attempt-1", prompt="Hello", timeout_sec=300.0,
+        session_id="sess-1", source_tag=CHAT_ORION_TURN_TAG, persist_as="chat", chat_correlation_id=chat_corr,
+        gpu_lease=_hold(chat_corr))
+    with pytest.raises(ValueError, match="gpu lease rejected"):
+        await ci._turn_result_for(req, hold_lock=False)
+    assert pool.asked == []
+
+
+@pytest.mark.asyncio
 async def test_persist_as_chat_wires_chat_metadata_continuity_and_persist_id(monkeypatch):
-    ci = _make_curiosity(chat_durable_enabled=True)
+    pool = _PathPool()
+    ci = _make_curiosity(chat_durable_enabled=True, pool=pool)
     captured: dict[str, Any] = {}
 
     async def _fake_execute(**kwargs):
@@ -282,6 +360,7 @@ async def test_persist_as_chat_wires_chat_metadata_continuity_and_persist_id(mon
         chat_caller_outside_docker=True,
         chat_user_message="Original question",
         chat_retry_remains=True,
+        attempt=2,
         gpu_lease=_hold("00000000-0000-4000-8000-000000000002"),
     )
     monkeypatch.setattr("scripts.curiosity_investigation.validate_hold_ref", AsyncMock())
@@ -301,6 +380,8 @@ async def test_persist_as_chat_wires_chat_metadata_continuity_and_persist_id(mon
     assert captured["persist_correlation_id"] == "00000000-0000-4000-8000-000000000002"
     assert captured["stored_user_message"] == "Original question"
     assert captured["chat_retry_remains"] is True
+    assert captured["persist_attempt"] == 2
+    assert pool.asked[0][:3] == ("begin", "00000000-0000-4000-8000-000000000002", "sess-juniper")
     assert captured["utterance_origin"] == "juniper"
     assert captured["client_meta"] == {"in_reply_to": "m-1"}
     assert captured["turn_origin"] == "typed"
@@ -674,6 +755,7 @@ async def test_submit_durable_chat_turn_retries_on_cortex_orch_restart_with_iden
 
     outcome = await submit_durable_chat_turn(
         _RetryingBus(),
+        _PathPool(row=_path_row("durable")),
         brief,
         source=ServiceRef(name="hub", version="0.4.0", node="athena"),
         deadline_at=datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc),
@@ -681,6 +763,7 @@ async def test_submit_durable_chat_turn_retries_on_cortex_orch_restart_with_iden
         retry_delay_sec=0.0,
     )
     assert outcome["accepted"] is True
+    assert outcome["live_may_answer"] is False
     assert outcome["attempts"] == 2
     assert outcome["run_id"] == chat_turn_run_id(chat_corr)
     assert outcome["metadata"]["durable_run"]["status"] == "waiting_resource"
@@ -891,3 +974,49 @@ async def test_claims_on_a_real_redis():
     finally:
         await client.delete(key)
         await client.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case, bus_up, pool, live_may_answer, sends", [
+    ("no bus: nothing was sent", False, _PathPool(), True, 0),
+    ("the claim failed: nothing was sent", True, _PathPool(error=ConnectionError("db down")), True, 0),
+    ("another path holds it", True, _PathPool(row=_path_row("live")), False, 0),
+    ("no receipt, live takes it", True, _PathPool(row=_path_row("durable")), True, 2),
+    ("no receipt, the turn began", True,
+     _PathPool(row=_path_row("durable"), taken=None), False, 2),
+    ("no receipt, the database can not say", True,
+     _PathPool(row=_path_row("durable"), taken=ConnectionError("db down")), False, 2),
+])
+async def test_a_failed_submit_says_whether_live_chat_may_answer(case, bus_up, pool, live_may_answer, sends):
+    class _Silent:
+        codec, sent = OrionCodec(), 0
+
+        async def rpc_request(self, *_a, **_kw):
+            self.sent += 1
+            raise TimeoutError("no receipt")
+
+    bus = _Silent() if bus_up else None
+    brief = ChatOrionTurnBriefV1(chat=CHAT_ORION_TURN_WORKFLOW, chat_correlation_id=str(uuid4()),
+                                 session_id="sess-1", message="hello", timeout_sec=900.0)
+    out = await submit_durable_chat_turn(
+        bus, pool, brief, source=ServiceRef(name="hub", version="0.4.0", node="athena"),
+        deadline_at=datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc), max_attempts=2, retry_delay_sec=0.0)
+    assert (out["accepted"], out["live_may_answer"]) == (False, live_may_answer), case
+    assert (bus.sent if bus else 0) == sends
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("durable", [True, False])
+async def test_every_saved_event_names_the_run_that_wrote_it(monkeypatch, durable):
+    """orion-sql-writer decides from these two fields. Live chat sends neither."""
+    import scripts.chat_history as chat_history_mod
+
+    monkeypatch.setattr(chat_history_mod.settings, "PUBLISH_CHAT_HISTORY_LOG", True)
+    bus, chat_corr, run = _FlakyBus(redis=_FakeRedis(), error=None), str(uuid4()), _make_run("The logs are clean.")
+    extra = {"persist_correlation_id": chat_corr, "persist_attempt": 3} if durable else {}
+    await turn_orchestrator._publish_unified_turn_chat_history(
+        bus=bus, correlation_id=chat_corr, session_id="sess-1", user_message="Check?",
+        response_text=run.final_text, payload={"mode": "orion"}, run=run, source_label="test", **extra)
+    sent = [e.payload for e in bus.sent if e.kind in ("chat.history.message.v1", "chat.history")]
+    want = (chat_turn_run_id(chat_corr), 3) if durable else (None, None)
+    assert len(sent) == 3 and {(p.reply_run_id, p.reply_attempt) for p in sent} == {want}

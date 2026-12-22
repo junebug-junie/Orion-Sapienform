@@ -33,6 +33,10 @@ from orion.evals.self_sense import (
     self_label_score,
 )
 from orion.schemas.self_sense import (
+    DEFINITION_NOT_RECORDED,
+    DEFINITION_TRACE_NOT_READ,
+    NOT_A_MEASUREMENT,
+    UNMEASURED_DEFINITION_STATUSES,
     KIND_SELF_SENSE_EVAL_WRITE,
     SelfSenseEvalV1,
     build_entry_id,
@@ -111,17 +115,6 @@ def _optional_int(value: Any) -> int | None:
         return None
 
 
-def hydrated_definition_from_artifact(artifact: dict[str, Any] | None) -> tuple[str | None, int | None]:
-    """(entry_id, version) the turn wrote onto its run artifact at hydration.
-
-    Missing or blank is (None, None). Score time reads this. It does not
-    look up whichever definition is current now."""
-    if not isinstance(artifact, dict):
-        return None, None
-    entry_id = str(artifact.get("self_definition_entry_id") or "").strip() or None
-    return entry_id, _optional_int(artifact.get("self_definition_hydrated_version"))
-
-
 def is_uuid(value: str | None) -> bool:
     if not value:
         return False
@@ -147,6 +140,8 @@ def build_row(
     self_definition_entry_id: str | None = None,
     hydrated_definition_version: int | None = None,
     empty_reason: str | None = None,
+    self_definition_status: str | None = None,
+    self_definition_read_error: str | None = None,
 ) -> SelfSenseEvalV1:
     """Pick the answer source (trace beats HTTP; empty is 'none'), score it,
     and build the row. Pure: no network, no database.
@@ -170,12 +165,26 @@ def build_row(
     grounded = grounded_records(answer)
     notes: list[str] = []
     if source == "none":
+        # It can hold a raw exception. "; " separates notes, and `not_scored_reason` splits on it.
+        empty_reason = str(empty_reason or "").replace(";", ",")
         if empty_reason and empty_reason.startswith("skipped_insufficient_time"):
-            notes.append(f"question_not_asked={empty_reason}; scores are not a measurement")
+            notes.append(f"question_not_asked={empty_reason}; {NOT_A_MEASUREMENT}")
         elif empty_reason:
-            notes.append(f"question_interrupted={empty_reason}; scores are not a measurement")
+            notes.append(f"question_interrupted={empty_reason}; {NOT_A_MEASUREMENT}")
         else:
-            notes.append("answer_empty_from_both_sources; scores are not a measurement")
+            notes.append(f"answer_empty_from_both_sources; {NOT_A_MEASUREMENT}")
+    definition_status = str(self_definition_status or "").strip()
+    if not definition_status and source != "none" and not str(self_definition_entry_id or "").strip():
+        definition_status = DEFINITION_NOT_RECORDED
+    if definition_status:
+        # The turn could not read Orion's definition, or answered from a cached copy after a failed
+        # read: its scores are marked. An "old" definition was read, so it is noted and still counts.
+        why = str(self_definition_read_error or "").strip()
+        notes.append(f"self_definition_status={definition_status}" + (f"({why})" if why else ""))
+        unmeasured = definition_status in UNMEASURED_DEFINITION_STATUSES or definition_status in (
+            DEFINITION_NOT_RECORDED, DEFINITION_TRACE_NOT_READ)
+        if unmeasured and source != "none":
+            notes[-1] += f"; {NOT_A_MEASUREMENT}"
     if source != "harness_trace" and correlation_id and trace_missing_after_sec is not None:
         notes.append(f"trace_missing_after={trace_missing_after_sec:.0f}s")
     if motor_steps is not None:

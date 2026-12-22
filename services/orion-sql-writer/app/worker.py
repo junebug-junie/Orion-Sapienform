@@ -14,7 +14,7 @@ import uuid
 from collections import deque
 from copy import deepcopy
 from datetime import date, datetime, timezone
-from typing import Any, Dict, Iterable, Optional, Tuple, Type
+from typing import Any, Dict, Iterable, Mapping, Optional, Tuple, Type
 
 from sqlalchemy import func, inspect, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -1638,6 +1638,61 @@ def _safe_set(obj: Any, field: str, value: Any) -> None:
         setattr(obj, field, value)
 
 
+def _reply_verdict(sess: Any, model_cls: type, values: Mapping[str, Any]) -> str:
+    """May this write touch the saved chat row? One message gets one reply (issue #5683).
+
+    ``refused``: the row already holds a reply that another writer produced (live chat, or another durable
+    run), or a later attempt of the same run did. ``replaces``: this run replaces its own earlier text. The attempt
+    number can be equal: a GPU take-back runs the turn again without spending an attempt. Between two texts with an
+    equal number the last event to arrive wins, which can be the older one (issue #5656).
+    ``ok``: anything else. Live chat over live chat is NULL against NULL, so it is always ``ok``.
+
+    The caller holds ``_lock_chat_history_row`` for this id, so the answer stays true until it commits.
+    """
+    row = sess.query(model_cls.response, model_cls.reply_run_id, model_cls.reply_attempt).filter(
+        model_cls.id == values["id"]).first()
+    if row is None or not str(row[0] or "").strip():
+        return "ok"
+    run_id, attempt = values.get("reply_run_id") or None, int(values.get("reply_attempt") or 0)
+    saved_run_id, saved_attempt = row[1] or None, int(row[2] or 0)
+    if saved_run_id != run_id or (run_id and attempt < saved_attempt):
+        logger.warning(
+            "chat_reply_refused id=%s saved_by=%s saved_attempt=%s refused_writer=%s refused_attempt=%s",
+            values["id"], saved_run_id or "live", saved_attempt, run_id or "live", attempt)
+        return "refused"
+    text_now = str(values.get("response") or "").strip()
+    if run_id and text_now and (attempt > saved_attempt or text_now != str(row[0]).strip()):
+        logger.info("chat_reply_replaced id=%s run=%s attempt=%s -> %s",
+                    values["id"], run_id, saved_attempt, attempt)
+        return "replaces"
+    return "ok"
+
+
+def _drop_replaced_thought(sess: Any, model_cls: type, row_id: Any) -> None:
+    """The saved thought belongs to the text being replaced. Merging only fills or keeps it, so clear it first."""
+    sess.execute(update(model_cls).where(model_cls.id == row_id).values(thought_process=None))
+
+
+def _message_reply_refused(sess: Any, data: Mapping[str, Any], content: Any) -> bool:
+    """``_reply_verdict`` again, right before the reply's chat_message row is merged, in the merge's own transaction.
+
+    ``_ensure_chat_history_from_message`` commits in its own session, so its lock is gone by now: a later attempt or
+    another writer may have saved since, or it may have failed and answered nothing. The lock taken here is held until
+    the caller commits. When the check itself fails, a durable reply raises (the event goes to the fallback log), and
+    a live one is written as it always was."""
+    values = {"id": str(data.get("correlation_id")), "client_meta": data.get("client_meta"), "response": content,
+              "reply_run_id": data.get("reply_run_id"), "reply_attempt": data.get("reply_attempt")}
+    try:
+        _lock_chat_history_row(sess, values["id"])
+        return _reply_verdict(sess, _resolve_chat_history_model_cls(sess, values), values) == "refused"
+    except Exception:
+        sess.rollback()
+        if values["reply_run_id"]:
+            raise
+        logger.warning("chat_reply_check_failed id=%s", values["id"], exc_info=True)
+        return False
+
+
 def _ensure_chat_history_from_message(
     correlation_id: str,
     session_id: str | None,
@@ -1648,8 +1703,13 @@ def _ensure_chat_history_from_message(
     client_meta: Any,
     model: str | None = None,
     speaker: str | None = None,
-) -> None:
+    reply_run_id: str | None = None,
+    reply_attempt: int | None = None,
+) -> bool:
     """Merge a single chat message into its turn's chat_history_log row.
+
+    False: another writer's reply is saved there (``_reply_verdict``), so nothing was written and the
+    caller must not write its chat_message row either. True otherwise.
 
     Runs in its OWN session, deliberately. This used to share the caller's
     session with the ``chat_message`` write, which meant a conflict raised here
@@ -1659,8 +1719,10 @@ def _ensure_chat_history_from_message(
     never be able to take the message itself down with it.
     """
     if not correlation_id:
-        return
+        return True
     rid = str(correlation_id)
+    writer = {"id": rid, "reply_run_id": reply_run_id, "reply_attempt": reply_attempt,
+              "response": content if role == "assistant" else None}
 
     values: dict[str, Any] = {"id": rid, "correlation_id": rid}
     # Only the half this message actually carries. The other half stays absent
@@ -1669,6 +1731,11 @@ def _ensure_chat_history_from_message(
         values["prompt"] = content
     elif role == "assistant":
         values["response"] = content
+        # Stamped only with the reply itself: a user line that named the run could make a refused run look
+        # like the writer of a live reply.
+        if reply_run_id:
+            values["reply_run_id"] = reply_run_id
+            values["reply_attempt"] = reply_attempt
         # `model`/`speaker` were already present on ChatHistoryMessageV1 and
         # already reaching this function's caller (room_claude_relay sets
         # `model`, everything sets `speaker`) but were silently dropped here --
@@ -1680,7 +1747,7 @@ def _ensure_chat_history_from_message(
         if response_identity:
             values["response_identity"] = response_identity
     else:
-        return
+        return True
     if session_id:
         values["session_id"] = str(session_id)
     if memory_status:
@@ -1700,8 +1767,17 @@ def _ensure_chat_history_from_message(
         # wrote. Reproduces the old per-field `if not existing.<col>` guards.
         _lock_chat_history_row(own_sess, values["id"])
         model_cls = _resolve_chat_history_model_cls(own_sess, values)
-        upsert_chat_history_row(own_sess, values, incoming_wins=False, model_cls=model_cls)
+        verdict = _reply_verdict(own_sess, model_cls, writer)
+        if verdict == "refused":
+            own_sess.rollback()
+            return False
+        # A run's new text replaces its own earlier text here too, or the row and the chat_message row
+        # could end on different texts.
+        if verdict == "replaces":
+            _drop_replaced_thought(own_sess, model_cls, rid)
+        upsert_chat_history_row(own_sess, values, incoming_wins=verdict == "replaces", model_cls=model_cls)
         own_sess.commit()
+        return True
     except Exception:
         own_sess.rollback()
         raise
@@ -2023,6 +2099,7 @@ def _write_row(sql_model_cls, data: dict) -> bool:
                 _debug_snippet(filtered_data.get("thought_process")),
             )
         if sql_model_cls is ChatHistoryLogSQL:
+            own_thought = _normalized_text(filtered_data.get("thought_process"))
             preserved_thought = _chat_history_thought_for_merge(sess, filtered_data, data)
             if preserved_thought:
                 filtered_data["thought_process"] = preserved_thought
@@ -2126,7 +2203,7 @@ def _write_row(sql_model_cls, data: dict) -> bool:
                 memory_status = data.get("memory_status")
                 memory_tier = data.get("memory_tier")
                 if corr_id and role in ("user", "assistant") and isinstance(content, str) and content.strip():
-                    _ensure_chat_history_from_message(
+                    accepted = _ensure_chat_history_from_message(
                         correlation_id=str(corr_id),
                         session_id=str(session_id) if session_id else None,
                         role=role,
@@ -2136,11 +2213,20 @@ def _write_row(sql_model_cls, data: dict) -> bool:
                         client_meta=client_meta,
                         model=data.get("model"),
                         speaker=data.get("speaker"),
+                        reply_run_id=data.get("reply_run_id"),
+                        reply_attempt=data.get("reply_attempt"),
                     )
+                    if not accepted:
+                        # The merge below replaces by message id: it would swap the text Juniper saw.
+                        return False
             except Exception as ex:
                 # Its own session now, so this really is contained: the
                 # chat_message write below still commits.
                 logger.warning(f"Failed to upsert chat_history_log from chat_message: {ex}")
+            if data.get("correlation_id") and str(filtered_data.get("role") or "").lower() == "assistant":
+                if _message_reply_refused(sess, data, filtered_data.get("content")):
+                    sess.rollback()
+                    return False
 
         if sql_model_cls is ChatGptMessageSQL:
             existing_meta = filtered_data.get("meta") or {}
@@ -2245,6 +2331,17 @@ def _write_row(sql_model_cls, data: dict) -> bool:
                 # source IS NULL and exactly one of prompt/response.
                 _lock_chat_history_row(sess, filtered_data["id"])
                 model_cls = _resolve_chat_history_model_cls(sess, filtered_data)
+                verdict = _reply_verdict(sess, model_cls, filtered_data)
+                if verdict == "refused":
+                    sess.rollback()
+                    return False
+                if verdict == "replaces":
+                    _drop_replaced_thought(sess, model_cls, filtered_data["id"])
+                    filtered_data["thought_process"] = own_thought    # not the replaced text's
+                if not str(filtered_data.get("response") or "").strip():
+                    # No reply in this event, so it must not name a writer for one saved later.
+                    filtered_data.pop("reply_run_id", None)
+                    filtered_data.pop("reply_attempt", None)
                 upsert_chat_history_row(sess, filtered_data, model_cls=model_cls)
                 sess.commit()
                 return True
@@ -2514,7 +2611,7 @@ async def _write(
     except Exception as e:
         logger.error(f"Failed to write to primary table: {e}")
         raise
-    # _write_row returns False only for an idempotent duplicate skip.
+    # _write_row returns False for an idempotent duplicate skip, or a chat reply refused by _reply_verdict.
     write_health.mark_written(bool(written), getattr(sql_model_cls, "__tablename__", None))
     return written
 
@@ -3097,6 +3194,7 @@ async def _handle_envelope_body(env: BaseEnvelope, *, bus: Any | None = None) ->
         extra_sql_fields["correlation_id"] = str(env.correlation_id)
     if env.kind != "chat.history.spark_meta.patch.v1":
         payload = env.payload if isinstance(env.payload, dict) else {}
+    reasoning_trace_row: dict[str, Any] | None = None    # written once the turn row is accepted
     if env.kind == "chat.history":
         rt = payload.get("reasoning_trace")
         if isinstance(rt, dict):
@@ -3107,10 +3205,16 @@ async def _handle_envelope_body(env: BaseEnvelope, *, bus: Any | None = None) ->
             trace_payload.setdefault("trace_role", "reasoning")
             trace_payload.setdefault("trace_stage", "post_answer")
             trace_payload.setdefault("model", (payload.get("spark_meta") or {}).get("model") or "unknown")
-            try:
-                await _write(MetacognitiveTraceSQL, MetacognitiveTraceV1, trace_payload, {})
-            except Exception as exc:
-                logger.warning("Failed to persist reasoning_trace from chat.history corr=%s err=%s", env.correlation_id, exc)
+            reasoning_trace_row = trace_payload
+
+    async def _persist_reasoning_trace() -> None:
+        if reasoning_trace_row is None:
+            return
+        try:
+            await _write(MetacognitiveTraceSQL, MetacognitiveTraceV1, reasoning_trace_row, {})
+        except Exception as exc:
+            logger.warning("Failed to persist reasoning_trace from chat.history corr=%s err=%s", env.correlation_id, exc)
+
     trace_id = payload.get("trace_id") or payload.get("traceId")
     if trace_id:
         extra_sql_fields["trace_id"] = str(trace_id)
@@ -3533,6 +3637,7 @@ async def _handle_envelope_body(env: BaseEnvelope, *, bus: Any | None = None) ->
                     )
             if write_ok:
                 await _persist_evidence_units()
+                await _persist_reasoning_trace()
 
             # Post-commit safety: emit only after _write() has returned success.
             if env.kind == JOURNAL_WRITE_KIND and write_ok and bus is not None and settings.sql_writer_emit_journal_created:
@@ -3651,7 +3756,10 @@ async def _handle_envelope_body(env: BaseEnvelope, *, bus: Any | None = None) ->
             written_label = env.kind
             if schema_model is ChatGptLogTurnV1:
                 written_label = "ChatGptLogTurnV1"
-            logger.info(f"Written {written_label} -> {sql_model.__tablename__}")
+            if write_ok is False and env.kind in ("chat.history", "chat.history.message.v1"):
+                logger.info(f"Not written {written_label} -> {sql_model.__tablename__} (refused or duplicate)")
+            else:
+                logger.info(f"Written {written_label} -> {sql_model.__tablename__}")
             if (
                 write_ok
                 and bus is not None
@@ -3664,6 +3772,7 @@ async def _handle_envelope_body(env: BaseEnvelope, *, bus: Any | None = None) ->
 
         except Exception as e:
             logger.exception(f"Error writing {env.kind} to {sql_model.__tablename__}, falling back.")
+            await _persist_reasoning_trace()
             fallback_payload = env.payload
             if sql_model is JuniperMultimodalAffectSQL and isinstance(fallback_payload, dict):
                 # _write_row()'s column-filter is what keeps transcript out

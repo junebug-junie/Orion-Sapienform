@@ -50,6 +50,10 @@ class ChatHistoryMessageV1(BaseModel):
     memory_tier: Optional[MemoryTier] = None
     memory_reason: Optional[str] = None
     client_meta: Optional[Dict[str, Any]] = None
+    # Which durable run wrote this reply, and on which attempt (issue #5683). None: live chat wrote it.
+    # orion-sql-writer refuses to replace a saved reply that another writer produced.
+    reply_run_id: Optional[str] = None
+    reply_attempt: Optional[int] = None
 
     def to_document(
         self,
@@ -159,6 +163,10 @@ class ChatHistoryTurnV1(BaseModel):
         default=None,
         description="car_clock | car_voice | typed; None when the lane does not stamp",
     )
+    # Which durable run wrote this reply, and on which attempt (issue #5683). None: live chat wrote it.
+    # orion-sql-writer refuses to replace a saved reply that another writer produced.
+    reply_run_id: Optional[str] = None
+    reply_attempt: Optional[int] = None
 
 
 class ChatHistoryTurnEnvelope(Envelope[ChatHistoryTurnV1]):

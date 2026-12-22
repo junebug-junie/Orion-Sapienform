@@ -17,8 +17,8 @@ For the page-load summary line, a live 40-turn consult and a session thread, it 
 For a brief, it checks that a click in its words, and in its opened conversation, folds that text,
 leaves the line in view and keeps the answer buttons.
 
-It also measures, without failing on it, what a chat message that lands right after a fold does to
-the folded line's place (app.js scrolls the thread to the bottom on every message; issue #4953).
+It also checks that nothing which lands in chat moves the text she is reading when she has scrolled
+up, and that chat still follows when she is at the bottom (chat-scroll.js; issue #4953).
 
 Run (needs the `playwright` Python package and a Chromium for it; Tailwind comes from its CDN):
 
@@ -29,9 +29,15 @@ Exit 0 on pass, 1 on any failed check.
 
 from __future__ import annotations
 
+import http.server
 import json
 import mimetypes
+import os
+import struct
 import sys
+import threading
+import time
+import zlib
 from pathlib import Path
 
 HUB = Path(__file__).resolve().parents[1]
@@ -54,11 +60,66 @@ def _turns(prefix: str) -> list:
     ]
 
 
+def slow_picture_url() -> str:
+    """A 400x500 PNG that stops halfway for 1.5 s: the page knows its height long before it has loaded."""
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+
+    rows = b"".join(b"\0" + os.urandom(400 * 3) for _ in range(500))
+    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 400, 500, 8, 2, 0, 0, 0))
+           + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+    class Slow(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(png)))
+            self.end_headers()
+            self.wfile.write(png[: len(png) // 2])
+            self.wfile.flush()
+            time.sleep(1.5)
+            self.wfile.write(png[len(png) // 2:])
+
+        def log_message(self, *args) -> None:
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Slow)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return f"http://127.0.0.1:{server.server_address[1]}/slow.png"
+
+
+# Reports every write to the chat thread's scroll, however it is spelled, that page code makes outside
+# chat-scroll.js, a fold's line (keepLineInView) and Reply (replyToOrionMessage). This check's own writes
+# have no page file on their stack.
+TRAP = """(() => {
+  const thread = () => document.getElementById('conversation');
+  function look() {
+    const stack = new Error().stack.split('\\n');
+    const from = stack.find(l => l.includes('hub.smoke'));
+    if (from && !/chat-scroll\\.js|keepLineInView|replyToOrionMessage/.test(from)) console.error('CHAT-JUMP ' + from.trim());
+  }
+  const top = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop');
+  Object.defineProperty(Element.prototype, 'scrollTop', { ...top,
+    set(v) { if (this === thread()) look(); top.set.call(this, v); } });
+  for (const name of ['scroll', 'scrollTo', 'scrollBy', 'scrollIntoView']) {
+    const real = Element.prototype[name];
+    Element.prototype[name] = function (...a) {
+      const t = thread();
+      if (t && (name === 'scrollIntoView' ? t.contains(this) : this === t)) look();
+      return real.apply(this, a);
+    };
+  }
+})()"""
+
+
 def run() -> int:
     from playwright.sync_api import sync_playwright
 
+    # Newer Chromium refuses to let this page, which is not https, load the slow picture from 127.0.0.1.
+    local_ok = ["--disable-features=LocalNetworkAccessChecks"]
     failures: list = []
     index_html = render_index()
+    slow_picture = slow_picture_url()
 
     def check(cond: bool, label: str) -> None:
         print(("PASS " if cond else "FAIL ") + label)
@@ -76,6 +137,12 @@ def run() -> int:
         path_only = path.split("?", 1)[0]
         if path_only in ("/", "/index.html"):
             return route.fulfill(status=200, body=index_html, content_type="text/html")
+        if path_only == "/api/chat/attachments/smoke-slow":
+            return route.continue_(url=slow_picture)
+        if path_only == "/api/chat/attachments/smoke-late":
+            time.sleep(0.3)   # after the message is on the page
+            return route.fulfill(status=200, content_type="image/svg+xml",
+                                 body='<svg xmlns="http://www.w3.org/2000/svg" width="400" height="500"><rect width="400" height="500"/></svg>')
         if path_only.startswith("/static/"):
             file = HUB / path_only.lstrip("/")
             if file.is_file():
@@ -86,6 +153,8 @@ def run() -> int:
             body = {"consults": [{"consult_id": "s1", "status": "answered", "answer": "by design",
                                   "question": "why does the lease stall?", "created_at": "2026-12-09T01:00:00Z"}]}
             return route.fulfill(status=200, body=json.dumps(body), content_type="application/json")
+        if path_only == "/api/consults/mid1":
+            return late.append(route)   # answered by the check, once she has opened it
         if path_only == "/api/consults/s1":
             return route.fulfill(status=200, body=json.dumps({"turns": _turns("Summary")}),
                                  content_type="application/json")
@@ -96,6 +165,10 @@ def run() -> int:
             return route.fulfill(status=200, body="{}", content_type="application/json")
         if path_only == "/api/session-threads" and threads_down["on"]:
             return route.fulfill(status=503, body="")
+        if path_only == "/api/session-threads" and many_threads["on"]:
+            return route.fulfill(status=200, content_type="application/json", body=json.dumps({"threads": [
+                {"thread_id": f"m{i}", "title": f"feat: review {i}", "session_name": "wt-a", "status": "asked",
+                 "updated_at": f"2026-12-09T01:00:{i:02d}Z"} for i in range(40)]}))
         if path_only == "/api/session-threads":
             return route.fulfill(status=200, content_type="application/json", body=json.dumps({"threads": [
                 {"thread_id": "t1", "title": "feat: a long review", "session_name": "wt-a", "status": "asked",
@@ -111,12 +184,21 @@ def run() -> int:
 
     sockets: list = []
     posts: list = []
+    late: list = []
     threads_down = {"on": False}
+    many_threads = {"on": False}
 
     with sync_playwright() as p:
-        browser = p.chromium.launch()
+        browser = p.chromium.launch(args=local_ok)
         page = browser.new_page(viewport={"width": 1440, "height": 1000})
         errors: list = []
+        jumps: list = []
+
+        def trap(pg) -> None:
+            pg.add_init_script(TRAP)
+            pg.on("console", lambda m: jumps.append(m.text) if m.text.startswith("CHAT-JUMP") else None)
+
+        trap(page)
         page.on("pageerror", lambda exc: errors.append(str(exc)))
         page.route_web_socket("**/ws", lambda ws: sockets.append(ws))
         page.route("**/*", handle)
@@ -333,7 +415,7 @@ def run() -> int:
         threads_down["on"] = False
 
         load()
-        # Measured, not asserted: a chat message right after a fold (issue #4953).
+        # A chat message right after a fold leaves the folded line where it is (issue #4953).
         root, line_sel, detail_sel = '#conversation [data-role="consult-chain"]', "[data-consult-preview]", "[data-consult-detail]"
         page.evaluate("([root, s]) => document.querySelector(root).querySelector(s).scrollIntoView({block: 'start'})", [root, line_sel])
         if not page.evaluate(geo, [root, line_sel, detail_sel])["open"]:
@@ -344,13 +426,353 @@ def run() -> int:
         s = page.evaluate(geo, [root, line_sel, detail_sel])
         page.mouse.click(s["point"]["x"], s["point"]["y"])
         page.wait_for_timeout(100)
+        # Chat below the folded line, so she is not at the bottom of the thread after the fold.
         before = page.evaluate(geo, [root, line_sel, detail_sel])
         say("A chat message that lands right after the fold. " + "Plain chat text. " * 10)
         page.wait_for_timeout(300)
         after = page.evaluate(geo, [root, line_sel, detail_sel])
-        print(f"INFO chat message after a fold: folded line in view before={before['inView']} (top {before['lineTop']:.0f}), "
-              f"after={after['inView']} (top {after['lineTop']:.0f}, thread height {after['height']:.0f})")
+        check(before["inView"] and after["inView"] and abs(after["lineTop"] - before["lineTop"]) <= 2,
+              f"chat message after a fold: the folded line stays put (top {before['lineTop']:.0f} -> {after['lineTop']:.0f})")
 
+        # Everything that lands in chat: scrolled up, the text she reads does not move; at the bottom, chat follows.
+        gap = "() => { const c = document.getElementById('conversation'); return Math.round(c.scrollHeight - c.scrollTop - c.clientHeight); }"
+        mark = """() => { const c = document.getElementById('conversation'); const top = c.getBoundingClientRect().top;
+            window.readRow = Array.from(c.children).find(n => n.getBoundingClientRect().top >= top + 5); }"""
+        row_top = "() => Math.round(window.readRow.getBoundingClientRect().top)"
+        long = "Plain chat text. " * 60
+        step = {"type": "assistant", "message": {"content": [{"type": "text", "text": "Looking at it."}]}}
+
+        def final(corr: str) -> None:
+            frame({"type": "final", "kind": "final", "correlation_id": corr, "llm_response": "The answer. " + long, "mode": "orion"})
+
+        arrivals = [
+            ("a chat message", lambda n: say(f"{n} arrives. " + long)),
+            ("a live harness step", lambda n: [frame({"kind": "claude_step", "correlation_id": f"live{n}", "step": step}) for _ in range(6)]),
+            ("the reply after its steps", lambda n: final(f"live{n}")),
+            ("a draft preview", lambda n: frame({"type": "draft_preview", "correlation_id": f"d{n}", "draft_text": "A draft. " + long})),
+            ("the reply that replaces the draft", lambda n: final(f"d{n}")),
+            ("a consult turn", lambda n: frame({"kind": "consult_turn", "consult_id": "c1", "speaker": "Orion", "turn_no": 41 + n,
+                                                "llm_response": "One more turn."})),
+            ("a brief", lambda n: frame({"kind": "consult_brief", "consult_id": f"late{n}", "llm_response": "A brief. " + long})),
+            ("Orion's turn in a session thread", lambda n: frame({"kind": "session_thread_turn", "thread_id": "t1", "title": "feat: a long review",
+                                                                  "status": "asked", "speaker": "orion", "turn_id": f"late{n}", "text": "Why?"})),
+        ]
+        load()
+        for i in range(12):
+            say(f"Row {i}. " + "Plain chat text. " * 20)
+        page.wait_for_timeout(300)
+        check(page.evaluate(gap) <= 1, f"page load and first messages end at the bottom (gap {page.evaluate(gap)})")
+        for n, up in enumerate((True, False)):
+            for name, send in arrivals:
+                page.evaluate("(up) => { const c = document.getElementById('conversation'); c.scrollTop = up ? c.scrollHeight * 0.45 : c.scrollHeight; }", up)
+                page.wait_for_timeout(100)
+                page.evaluate(mark)
+                was = page.evaluate(row_top) if up else 0
+                send(n)
+                page.wait_for_timeout(250)
+                if up:
+                    now = page.evaluate(row_top)
+                    check(abs(now - was) <= 2 and page.evaluate(gap) > 40, f"scrolled up: {name} does not move her text ({was} -> {now})")
+                else:
+                    check(page.evaluate(gap) <= 1, f"at the bottom: {name} is followed (gap {page.evaluate(gap)})")
+
+        # Reading inside an open consult when its next turn arrives: the consult is not pulled out from under her.
+        chain = '#conversation [data-role="consult-chain"]'
+        say("Below the consult. " + long)
+        page.locator(chain).evaluate("e => e.scrollIntoView({block: 'start'})")
+        if not page.locator("[data-consult-detail]").is_visible():
+            page.locator("[data-consult-preview]").click()
+        page.evaluate("() => { document.getElementById('conversation').scrollTop += 900; }")
+        page.wait_for_timeout(150)
+        page.evaluate("""() => { const c = document.getElementById('conversation').getBoundingClientRect();
+            window.readRow = Array.from(document.querySelectorAll('[data-consult-detail] > div')).find(n => n.getBoundingClientRect().top >= c.top + 40); }""")
+        was = page.evaluate(row_top)
+        frame({"kind": "consult_turn", "consult_id": "c1", "speaker": "Claude", "turn_no": 90, "llm_response": "A turn while she reads."})
+        page.wait_for_timeout(250)
+        now = page.evaluate(row_top)
+        check(abs(now - was) <= 2, f"reading inside a consult: its next turn does not move her text ({was} -> {now})")
+
+        # Her own message goes to the bottom from anywhere.
+        page.evaluate("() => { document.getElementById('conversation').scrollTop = 200; }")
+        page.locator("#chatInput").fill("My own words.")
+        page.locator("#sendButton").click()
+        page.locator('#conversation [data-role="user"]').last.wait_for()
+        page.wait_for_timeout(200)
+        check(page.evaluate(gap) <= 1, f"her own message goes to the bottom (gap {page.evaluate(gap)})")
+
+        # Another Hub tab hides the chat while a message lands. The rule holds when she comes back.
+        for up in (False, True):
+            page.evaluate("(up) => { const c = document.getElementById('conversation'); c.scrollTop = up ? 300 : c.scrollHeight; }", up)
+            page.wait_for_timeout(100)
+            page.evaluate(mark)
+            top = page.evaluate("() => document.getElementById('conversation').scrollTop")
+            page.evaluate("() => { location.hash = '#service-logs'; }")
+            page.locator("#conversation").wait_for(state="hidden")
+            say(f"While away {up}. " + long)
+            page.wait_for_timeout(200)
+            page.evaluate("() => { location.hash = '#hub'; }")
+            page.locator("#conversation").wait_for(state="visible")
+            page.wait_for_timeout(200)
+            back = page.evaluate("() => document.getElementById('conversation').scrollTop")
+            g = page.evaluate(gap)
+            check(abs(back - top) <= 2 if up else g <= 1,
+                  f"back from another tab, {'scrolled up: same place' if up else 'at the bottom: the new message is in view'} (top {top:.0f} -> {back:.0f}, gap {g})")
+
+        # A picture has no height until it loads. Chat stays at the bottom after it does.
+        page.evaluate("() => { const c = document.getElementById('conversation'); c.scrollTop = c.scrollHeight; }")
+        frame({"kind": "orion_paint", "correlation_id": "p1", "llm_response": "Painted.\n\n![painted](/api/chat/attachments/smoke-late)"})
+        page.wait_for_function("() => Array.from(document.querySelectorAll('#conversation img')).some(i => i.complete && i.naturalHeight > 0)")
+        page.wait_for_timeout(200)
+        check(page.evaluate(gap) <= 1, f"at the bottom: a picture that loads late is followed (gap {page.evaluate(gap)})")
+
+        # The composer takes height as she types a long message.
+        page.evaluate("() => { const c = document.getElementById('conversation'); c.scrollTop = c.scrollHeight; }")
+        page.wait_for_timeout(100)
+        tall = page.evaluate("() => document.getElementById('conversation').clientHeight")
+        page.evaluate("() => { document.getElementById('chatInput').style.height = '260px'; }")
+        page.wait_for_timeout(200)
+        less = page.evaluate("() => document.getElementById('conversation').clientHeight")
+        check(less < tall - 40 and page.evaluate(gap) <= 1,
+              f"at the bottom: a taller composer keeps the bottom in view (thread {tall} -> {less} px, gap {page.evaluate(gap)})")
+
+        def fresh() -> None:
+            page.set_viewport_size({"width": 1440, "height": 1000})
+            load()
+            for i in range(12):
+                say(f"Row {i}. " + "Plain chat text. " * 20)
+            page.wait_for_timeout(300)
+
+        scroll_top = "() => Math.round(document.getElementById('conversation').scrollTop)"
+
+        # A narrower window rewraps the text taller. Chat stays at the bottom and still follows.
+        fresh()
+        page.set_viewport_size({"width": 1000, "height": 1000})
+        page.wait_for_timeout(300)
+        g = page.evaluate(gap)
+        say("After the resize. " + long)
+        page.wait_for_timeout(200)
+        check(g <= 1 and page.evaluate(gap) <= 1, f"at the bottom: a narrower window keeps the bottom and chat still follows (gap {g}, then {page.evaluate(gap)})")
+
+        # Reading an open page-load summary when that consult goes live: the summary is not taken away.
+        for name, live in (("turn", {"kind": "consult_turn", "speaker": "Claude", "turn_no": 41}), ("brief", {"kind": "consult_brief"})):
+            fresh()
+            summary = page.locator('#conversation [data-role="consult-summary"]')
+            summary.evaluate("e => e.scrollIntoView({block: 'start'})")
+            summary.locator("button").first.click()
+            page.wait_for_timeout(400)
+            page.evaluate("() => { document.getElementById('conversation').scrollTop += 900; }")
+            page.wait_for_timeout(150)
+            page.evaluate("""() => { const c = document.getElementById('conversation').getBoundingClientRect();
+                window.readRow = Array.from(document.querySelectorAll('[data-role="consult-summary"] > div > div')).find(n => n.getBoundingClientRect().top >= c.top + 40); }""")
+            was = page.evaluate(row_top)
+            frame({**live, "consult_id": "s1", "llm_response": "News while she reads."})
+            page.wait_for_timeout(300)
+            now = page.evaluate(row_top)
+            landed = page.locator(f'#conversation > [data-role="consult-{"chain" if name == "turn" else "brief"}"][data-consult-id="s1"]').count()
+            check(page.evaluate("() => window.readRow.isConnected") and abs(now - was) <= 2 and landed == 1,
+                  f"reading a page-load summary: its live {name} does not take it away ({was} -> {now}, live rows {landed})")
+            if name == "turn":
+                page.evaluate("() => { const c = document.getElementById('conversation'); c.scrollTop = c.scrollHeight; }")
+                page.wait_for_timeout(100)
+                frame({**live, "consult_id": "s1", "turn_no": 42, "llm_response": "The next turn."})
+                page.wait_for_timeout(200)
+                check(summary.count() == 0, "a page-load summary she has left goes at the consult's next live turn")
+
+        # That consult goes live, and harness steps land, while another Hub tab hides chat.
+        for up in (False, True):
+            fresh()
+            page.evaluate("(up) => { const c = document.getElementById('conversation'); c.scrollTop = up ? 300 : c.scrollHeight; }", up)
+            page.wait_for_timeout(100)
+            page.evaluate("() => { location.hash = '#service-logs'; }")
+            page.locator("#conversation").wait_for(state="hidden")
+            turn = {"kind": "consult_turn", "speaker": "Claude", "consult_id": "s1"}
+            frame({**turn, "turn_no": 41, "llm_response": "News while she is away."})
+            for _ in range(3):
+                frame({"kind": "claude_step", "correlation_id": "away", "step": step})
+            page.wait_for_timeout(200)
+            page.evaluate("() => { location.hash = '#hub'; }")
+            page.locator("#conversation").wait_for(state="visible")
+            page.wait_for_timeout(200)
+            steps = page.locator("#claude-live-away .agent-live-trace__step").count()
+            check(steps == 3, f"harness steps that land while another tab hides chat are all there on return ({steps} of 3)")
+            head = page.locator("#claude-live-away .agent-live-trace__heading").inner_text()
+            check(head.lower().endswith("3 steps"), f"the harness card counts the rows it shows ({head!r})")
+            kept = page.locator('#conversation [data-role="consult-summary"]').count()
+            if up:
+                page.evaluate("() => { const c = document.getElementById('conversation'); c.scrollTop = c.scrollHeight; }")
+                page.wait_for_timeout(100)
+                frame({**turn, "turn_no": 42, "llm_response": "The next turn."})
+                page.wait_for_timeout(200)
+            left = page.locator('#conversation [data-role="consult-summary"]').count()
+            check(kept == int(up) and left == 0,
+                  f"a consult goes live behind another tab, {'scrolled up: its old summary goes at the next turn' if up else 'at the bottom: its old summary is gone on return'} ({kept}, then {left})")
+
+        # She opens a thread at the bottom and reads from its top. A late picture or a tab switch must not carry her to the end.
+        for name in ("a late picture", "a message while another tab was open"):
+            fresh()
+            frame({"kind": "session_thread_turn", "thread_id": "t1", "title": "feat: a long review", "status": "asked",
+                   "speaker": "orion", "turn_id": "z1", "text": "Why?"})
+            page.wait_for_timeout(200)
+            page.locator('#conversation [data-role="session-thread"] button').first.click()
+            page.wait_for_timeout(500)
+            top = page.evaluate(scroll_top)
+            if name == "a late picture":
+                frame({"kind": "orion_paint", "correlation_id": "p2", "llm_response": "Painted.\n\n![painted](/api/chat/attachments/smoke-late)"})
+                page.wait_for_function("() => Array.from(document.querySelectorAll('#conversation img')).some(i => i.complete && i.naturalHeight > 0)")
+            else:
+                page.evaluate("() => { location.hash = '#service-logs'; }")
+                page.locator("#conversation").wait_for(state="hidden")
+                say("While away. " + long)
+                page.wait_for_timeout(200)
+                page.evaluate("() => { location.hash = '#hub'; }")
+                page.locator("#conversation").wait_for(state="visible")
+            page.wait_for_timeout(300)
+            now, g = page.evaluate(scroll_top), page.evaluate(gap)
+            check(abs(now - top) <= 2 and g > 1000, f"reading a thread she opened at the bottom: {name} does not move her (top {top} -> {now}, gap {g})")
+
+        # A review she asked for opens by itself and its turns load after it. Chat follows them.
+        fresh()
+        frame({"kind": "session_thread_turn", "thread_id": "t1", "title": "feat: a long review", "status": "asked", "speaker": "orion",
+               "turn_id": "z2", "text": "Why?", "meta": {"open_in_chat": True}})
+        page.wait_for_function("() => document.querySelectorAll('[data-role=\"session-thread-turn\"]').length >= 40")
+        page.wait_for_timeout(200)
+        g = page.evaluate(gap)
+        say("After the review. " + long)
+        page.wait_for_timeout(200)
+        check(g <= 1 and page.evaluate(gap) <= 1, f"at the bottom: a review she asked for is followed, and so is the next message (gap {g}, then {page.evaluate(gap)})")
+
+        # Something happens while a picture is halfway: it has its height but has not loaded.
+        for name in ("a live harness step", "a click in the chat"):
+            fresh()
+            frame({"kind": "orion_paint", "correlation_id": "p3", "llm_response": "Painted.\n\n![painted](/api/chat/attachments/smoke-slow)"})
+            page.wait_for_function("() => { window.pic = document.querySelector('#conversation img'); return window.pic && window.pic.naturalHeight === 500; }")
+            # Off the bottom, because the picture took its height, and not by her doing.
+            halfway = page.evaluate("() => !window.pic.complete") and page.evaluate(gap) > 40
+            if name == "a click in the chat":
+                page.evaluate("() => document.querySelector('#conversation').lastElementChild.click()")
+            else:
+                frame({"kind": "claude_step", "correlation_id": "slow", "step": step})
+            page.wait_for_function("() => window.pic.complete")
+            page.wait_for_timeout(200)
+            g = page.evaluate(gap)
+            say("After the picture. " + long)
+            page.wait_for_timeout(200)
+            check(halfway and g <= 1 and page.evaluate(gap) <= 1,
+                  f"at the bottom: {name} while a picture is halfway does not stop chat following (gap {g}, then {page.evaluate(gap)})")
+
+        def last_chain() -> None:
+            # A row each time she is at the bottom puts the live consult at the end of the thread.
+            fresh()
+            frame({"kind": "consult_turn", "consult_id": "c1", "speaker": "Orion", "turn_no": TURNS + 1, "llm_response": "The newest turn."})
+            page.wait_for_timeout(300)
+
+        line = page.locator("[data-consult-preview]")
+
+        # She opens the consult at the bottom and folds it again. She is back at the bottom, so chat follows.
+        for name in ("another tab", "a taller composer"):
+            last_chain()
+            line.click()
+            page.wait_for_timeout(700)   # past the double-click guard
+            opened = page.evaluate(gap)
+            line.click()
+            page.wait_for_timeout(300)
+            closed = page.evaluate(gap)
+            if name == "another tab":
+                page.evaluate("() => { location.hash = '#service-logs'; }")
+                page.locator("#conversation").wait_for(state="hidden")
+                say("While away. " + long)
+                page.wait_for_timeout(200)
+                page.evaluate("() => { location.hash = '#hub'; }")
+                page.locator("#conversation").wait_for(state="visible")
+            else:
+                page.evaluate("() => { document.getElementById('chatInput').style.height = '260px'; }")
+                page.wait_for_timeout(200)
+                say("After the composer. " + long)
+            page.wait_for_timeout(300)
+            check(opened > 1000 and closed <= 1 and page.evaluate(gap) <= 1,
+                  f"a consult opened and folded at the bottom, then {name}: chat still follows (gap {opened}, {closed}, then {page.evaluate(gap)})")
+
+        # A live step handled in the same moment as the click that opens the consult.
+        last_chain()
+        top = page.evaluate(scroll_top)
+        page.evaluate("""(step) => { document.querySelector('[data-consult-preview]').click(); window.appendLiveClaudeStep('same', step); }""", step)
+        page.wait_for_timeout(300)
+        check(page.evaluate(gap) > 1000 and abs(page.evaluate(scroll_top) - top) <= 2,
+              f"a live step in the same moment as her click does not carry her past what she opened (top {top} -> {page.evaluate(scroll_top)})")
+
+        # She opens a consult joined midway before its earlier turns are in, in a chat short enough to fit.
+        page.set_viewport_size({"width": 1440, "height": 1000})
+        sockets.clear()
+        page.goto("http://hub.smoke/")
+        page.wait_for_selector('#conversation [data-role="consult-summary"]', timeout=20000)
+        page.wait_for_timeout(1000)
+        frame({"kind": "consult_turn", "consult_id": "mid1", "speaker": "Claude", "turn_no": TURNS + 1, "llm_response": "The newest turn."})
+        line.wait_for()
+        line.click()
+        page.wait_for_timeout(200)
+        fits = page.evaluate(gap)
+        late.pop().fulfill(status=200, body=json.dumps({"turns": _turns("Mid")}), content_type="application/json")
+        page.wait_for_function("() => document.querySelectorAll('[data-consult-detail] [data-role=\"consult\"]').length > 40")
+        page.wait_for_timeout(200)
+        top = page.evaluate(scroll_top)
+        say("The next message. " + long)
+        page.wait_for_timeout(300)
+        check(fits == 0 and page.evaluate(gap) > 1000 and abs(page.evaluate(scroll_top) - top) <= 2,
+              f"a consult she opened before its earlier turns came: the next message does not carry her to its end (top {top} -> {page.evaluate(scroll_top)})")
+
+        # More page-load threads than fit: the page opens at the newest.
+        many_threads["on"] = True
+        page.goto("http://hub.smoke/")
+        page.wait_for_function("() => document.querySelectorAll('[data-role=\"session-thread\"]').length === 40")
+        page.wait_for_timeout(300)
+        tall = page.evaluate("() => { const c = document.getElementById('conversation'); return c.scrollHeight - c.clientHeight; }")
+        check(tall > 200 and page.evaluate(gap) <= 1, f"page load with 40 threads opens at the newest (thread overflows by {tall} px, gap {page.evaluate(gap)})")
+
+        # Headless Chromium hides scrollbars. With real ones, opening a consult in a short chat brings one in,
+        # which narrows the thread. She must stay at the top of what she opened.
+        many_threads["on"] = False
+        wide = p.chromium.launch(args=local_ok, ignore_default_args=["--hide-scrollbars"])
+        page = wide.new_page(viewport={"width": 1440, "height": 1000})
+        trap(page)
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        # The resize and the click's own look race. Hold the look back, so the resize always comes first.
+        page.add_init_script("const later = window.setTimeout; window.setTimeout = (f, ms, ...a) => later(f, ms || 80, ...a);")
+        page.route_web_socket("**/ws", lambda ws: sockets.append(ws))
+        page.route("**/*", handle)
+        sockets.clear()
+        page.goto("http://hub.smoke/")
+        page.wait_for_selector('#conversation [data-role="consult-summary"]', timeout=20000)
+        page.wait_for_timeout(1000)
+        for t in _turns("Live"):
+            frame({"kind": "consult_turn", "consult_id": "c1", "speaker": t["speaker"], "turn_no": t["turn_no"], "llm_response": t["text"]})
+        page.wait_for_timeout(300)
+        width = "() => document.getElementById('conversation').clientWidth"
+        w, g = page.evaluate(width), page.evaluate(gap)
+        page.locator("[data-consult-preview]").click()
+        page.wait_for_timeout(300)
+        check(g == 0 and page.evaluate(width) < w and page.evaluate(scroll_top) == 0,
+              f"opening a consult in a short chat: the scrollbar it brings does not move her (width {w} -> {page.evaluate(width)}, top {page.evaluate(scroll_top)})")
+        wide.close()
+
+        # Without chat-scroll.js her message to Orion never leaves the page. The page must say so, not just keep it in the box.
+        page = browser.new_page(viewport={"width": 1440, "height": 1000})
+        sent: list = []
+        page.route_web_socket("**/ws", lambda ws: ws.on_message(lambda m: sent.append(str(m))))
+        page.route("**/*", handle)
+        page.route("**/chat-scroll.js*", lambda route: route.fulfill(status=404, body=""))
+        page.goto("http://hub.smoke/")
+        page.wait_for_selector("#conversation", state="visible", timeout=20000)
+        page.wait_for_timeout(1000)
+        page.fill("#chatInput", "zebra")
+        page.press("#chatInput", "Enter")
+        page.wait_for_timeout(500)
+        page.evaluate("() => { document.getElementById('clearButton').click(); }")   # Clear empties the thread, not the notice
+        notice = page.locator('[data-role="chat-broken"]')
+        shown = notice.inner_text() if notice.is_visible() else ""
+        check("Reload the page" in shown and page.input_value("#chatInput") == "zebra" and not any("zebra" in m for m in sent),
+              f"chat-scroll.js did not load: chat says to reload, and her words stay in the box ({shown[:60]!r})")
+
+        check(not jumps, f"only chat-scroll.js and her own fold or Reply scroll the chat ({len(jumps)} others: {sorted(set(jumps))[:3]})")
         check(not errors, f"no page errors ({errors[:2]})")
         browser.close()
 

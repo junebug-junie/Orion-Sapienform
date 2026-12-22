@@ -38,20 +38,19 @@ import warnings
 
 import numpy as np
 
+from orion.metrics.coupling_rules import (
+    BODY_CHANNEL_PREFIX,
+    LEVEL_CHANNELS,
+    N_NULL,
+    SPAN_DAYS,
+    TWO_SIDED_BUS_CHANNELS,
+    WINDOW_BUCKETS,
+    WINDOW_MIN_PRESENCE,
+)
 from orion.substrate import whole_body_structure as wbs
-from orion.substrate.causal_geometry_channels import TWO_SIDED_BUS_CHANNELS
 from orion.substrate.causal_geometry_links import is_pooled, members_by_name
 
-WINDOW_BUCKETS = wbs.BUCKETS_PER_DAY  # 24 h of 5-minute buckets
-SPAN_DAYS = 7  # channel rule and shifted null draw from the last 7 days of surprise
-N_NULL = 20  # same as the Patch 2 replay
 TOP_PAIRS = 10  # body x mind pairs named per hour (issue #4869)
-# Live-only rule: a channel must be present in 75% of the scored 24 h window. The span rule (90%)
-# is the replay's; this one only stops an outage of 6 h or more in the last day from reading as
-# "decoupled". It is looser than 90% because the bus mirror marks some buckets partial every day
-# (28 of 288 on 2026-12-09, which put every bus channel at 89.6%).
-WINDOW_MIN_PRESENCE = 0.75
-LEVEL_CHANNELS = ("world:cooling_watts",)
 
 
 @dataclass(frozen=True)
@@ -94,7 +93,7 @@ class FeatureReading:
 
 def is_active(raw_col: np.ndarray, name: str) -> bool:
     """Replay rule: a count channel is nonzero in >= 90% of covered buckets. Levels pass."""
-    if name.startswith("body:") or name in LEVEL_CHANNELS:
+    if name.startswith(BODY_CHANNEL_PREFIX) or name in LEVEL_CHANNELS:
         return True
     covered = raw_col[np.isfinite(raw_col)]
     return covered.size > 0 and float(np.mean(covered != 0)) >= wbs.MIN_PRESENCE
@@ -144,7 +143,7 @@ def body_coupling(
     rng: np.random.Generator,
 ) -> tuple[FeatureReading | None, str | None]:
     """Total correlation of the body pressures. Returns (reading, reason it is None)."""
-    cols = [j for j, n in enumerate(names) if n.startswith("body:")]
+    cols = [j for j, n in enumerate(names) if n.startswith(BODY_CHANNEL_PREFIX)]
     if len(cols) < 2:
         return None, "body_coupling: fewer than 2 body channels loaded"
     xb = res_span[:, cols]
@@ -196,7 +195,8 @@ def body_mind_coupling(
 ) -> tuple[FeatureReading | None, str | None]:
     """Cross-group total correlation, body vs mind, over the whole-body block.
 
-    Channels sent by both sides (``TWO_SIDED_BUS_CHANNELS``) are left out before the copy merge."""
+    Channels that carry both sides' messages (``TWO_SIDED_BUS_CHANNELS``) are left out before the copy merge.
+    The Patch 2 replay (scripts/whole_body_structure_replay.py) does not leave them out, so its number is not this one."""
     present = _present_in_window(res_span, window)
     sel = [
         int(j) for j in wbs.select_channels(res_span)

@@ -16,6 +16,7 @@ from typing import Any
 
 import numpy as np
 
+from orion.metrics.coupling_rules import BIOMETRICS_DERIVED_BUS_CHANNELS, BODY_BUS_PREFIX, BODY_CHANNEL_PREFIX, COUNT_SOURCES
 from orion.substrate.causal_geometry_engine import (
     BUCKET_SECONDS,
     ChannelSeries,
@@ -30,25 +31,9 @@ from orion.substrate.whole_body_structure import (
     tod_residuals,
 )
 
-# Bus channels whose payload orion-biometrics computes from body sensors alone, so they are body,
-# not mind, though their names do not start with "orion:biometrics" (Orion's review of PR #4846):
-# - orion:telemetry:biometrics: TELEMETRY_PUBLISH_CHANNEL, services/orion-biometrics/app/settings.py
-# - orion:spark:signal: SPARK_SIGNAL_CHANNEL; intensity = the cluster "strain" composite,
-#   services/orion-biometrics/app/main.py (the SparkSignalV1 after the cluster publish). Only half
-#   of it: see TWO_SIDED_BUS_CHANNELS.
-# Live 12-09, filing them as mind put one organ on both sides of body-mind coupling.
-BIOMETRICS_DERIVED_BUS_CHANNELS = frozenset({"orion:telemetry:biometrics", "orion:spark:signal"})
-
-# Channels (as loaded, with the bus: prefix) that body-mind coupling leaves out, because a body
-# service and a mind service both send them. orion-equilibrium-service sends 5,736 of the 11,475
-# orion:spark:signal messages a day and also sends orion:equilibrium:snapshot, so its own clock read
-# as body and mind moving together (issue #5650, Juniper's choice 2026-12-22). Layer 1 keeps them.
-TWO_SIDED_BUS_CHANNELS = frozenset({"bus:orion:spark:signal"})
-
-
 def bus_channel_group(channel: str) -> str:
     """Body when orion-biometrics computes the channel from body sensors, else mind."""
-    if channel.startswith("orion:biometrics") or channel in BIOMETRICS_DERIVED_BUS_CHANNELS:
+    if channel.startswith(BODY_BUS_PREFIX) or channel in BIOMETRICS_DERIVED_BUS_CHANNELS:
         return "body"
     return "mind"
 
@@ -141,7 +126,7 @@ def load(
         for ts, pressures in rows:
             for k, v in (pressures or {}).items():
                 if isinstance(v, (int, float)) and not isinstance(v, bool):
-                    add(f"body:{k}", "body", bucket_index(ts), float(v))
+                    add(f"{BODY_CHANNEL_PREFIX}{k}", "body", bucket_index(ts), float(v))
 
         cur.execute(SQL_BUS_ROLLUP, (since,))
         rows = cur.fetchall()
@@ -158,25 +143,25 @@ def load(
             for k in bus_names:
                 add(f"bus:{k}", bus_channel_group(k), b, float(np.log1p(c.get(k, 0))))
 
-        def counts_query(sql: str, label: str, grp: str, name_fn: Any) -> None:
+        def counts_query(sql: str, label: str, name_fn: Any) -> None:
             cur.execute(sql, (since,))
             rows = cur.fetchall()
             rows_seen[label] = len(rows)
             for row in rows:
-                add(name_fn(row), grp, bucket_index(row[0]), 1.0, count=True)
+                add(name_fn(row), COUNT_SOURCES[label], bucket_index(row[0]), 1.0, count=True)
 
-        counts_query(SQL_SALIENCE, "attention_salience_trace", "mind", lambda r: "mind:salience_traces")
-        counts_query(SQL_GRAMMAR_ACTS, "grammar_acts", "mind", lambda r: f"mind:act:{r[1]}")
-        counts_query(SQL_TURNS, "cockpit_turn_sighting", "mind", lambda r: "mind:turns")
-        counts_query(SQL_CURIOSITY, "curiosity_run_outcomes", "mind", lambda r: "mind:curiosity_runs")
-        counts_query(SQL_CHAT_USER, "chat_message(user)", "world", lambda r: "world:juniper_messages")
-        counts_query(SQL_VISION, "vision_events", "world", lambda r: f"world:vision:{r[1]}:{r[2]}")
+        counts_query(SQL_SALIENCE, "attention_salience_trace", lambda r: "mind:salience_traces")
+        counts_query(SQL_GRAMMAR_ACTS, "grammar_acts", lambda r: f"mind:act:{r[1]}")
+        counts_query(SQL_TURNS, "cockpit_turn_sighting", lambda r: "mind:turns")
+        counts_query(SQL_CURIOSITY, "curiosity_run_outcomes", lambda r: "mind:curiosity_runs")
+        counts_query(SQL_CHAT_USER, "chat_message(user)", lambda r: "world:juniper_messages")
+        counts_query(SQL_VISION, "vision_events", lambda r: f"world:vision:{r[1]}:{r[2]}")
 
         cur.execute(SQL_HUB_BEATS, (since,))
         rows = cur.fetchall()
         rows_seen["hub_attention_minute"] = len(rows)
         for ts, beats in rows:
-            add("world:hub_attention_beats", "world", bucket_index(ts), float(beats or 0), count=True)
+            add("world:hub_attention_beats", COUNT_SOURCES["hub_attention_minute"], bucket_index(ts), float(beats or 0), count=True)
 
         cur.execute(SQL_COOLING, (since,))
         rows = cur.fetchall()

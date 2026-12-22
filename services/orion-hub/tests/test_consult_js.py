@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 JS = Path(__file__).resolve().parents[1] / "static" / "js" / "consult.js"
+SCROLL_JS = JS.with_name("chat-scroll.js")
 
 FAKE_DOM = r"""
 function el(tag) {
@@ -66,7 +67,7 @@ def _node(body: str):
     node = shutil.which("node")
     if not node:
         pytest.skip("node not available")
-    script = (FAKE_DOM + f"require({json.dumps(str(JS))}); const api = globalThis.OrionConsult;\n"
+    script = (FAKE_DOM + f"require({json.dumps(str(SCROLL_JS))}); require({json.dumps(str(JS))}); const api = globalThis.OrionConsult;\n"
               + "(async () => { const out = await (async () => {" + body + "})();"
               + " process.stdout.write(JSON.stringify(out)); })();")
     proc = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30, check=False)

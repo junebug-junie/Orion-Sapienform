@@ -187,7 +187,8 @@ SELF_INQUIRY_PG_TABLES: tuple[tuple[str, str], ...] = (
         "self_sense_eval_log",
         "scores of your own chat self-descriptions: self_label_score (assistant/"
         "chatbot vocabulary, target 0), grounded_record_score (how many real "
-        "records you named), the full question and your actual answer text",
+        "records you named), the full question and your actual answer text; a row whose "
+        "notes say 'scores are not a measurement' was not graded",
     ),
 )
 

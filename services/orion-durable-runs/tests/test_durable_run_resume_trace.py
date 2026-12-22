@@ -172,7 +172,7 @@ def _make_runtime(
     rt.active = {}
     rt._wake = asyncio.Event()
     rt._step_recovery_tried = {}
-    rt._local_retry_ckpts = {}
+    rt._local_retries = set()
     rt._local_paused_runs = set()
     rt._hints = set()
     rt._checked = {}
@@ -213,7 +213,7 @@ def _make_runtime(
     rt.config = lambda run_id: {"configurable": {"thread_id": run_id}}
 
     async def _terminal(run_id: str, status: str, state: dict, *, workflow: str = "curiosity.investigate") -> None:
-        rt._local_retry_ckpts.pop(run_id, None)
+        rt._local_retries.discard(run_id)
         rt._local_paused_runs.discard(run_id)
         await store.finish_projection(run_id, status, {"workflow": workflow, "step2_done": bool(state.get("step2_done"))})
 
@@ -724,7 +724,7 @@ def test_empty_checkpoint_id_still_suppresses_same_process_retry_and_stamps_boot
                         values={"run_id": req["run_id"], "correlation_id": req["correlation_id"], "status": "completed", "step2_done": True},
                         next=(),
                         tasks=(),
-                        config={"configurable": {"checkpoint_id": ""}},
+                        config={},   # no "configurable" at all: a missing key must not raise inside _drive
                     )
                 return SimpleNamespace(
                     values={"run_id": req["run_id"], "correlation_id": req["correlation_id"], "status": "running", "attempt": 1},
@@ -745,7 +745,7 @@ def test_empty_checkpoint_id_still_suppresses_same_process_retry_and_stamps_boot
         # First tick: pre-existing checkpoint with empty checkpoint_id resumes (1 resumed row with fallback key + boot_id)
         # and then fails transiently in step2 -> _resume_failed records fallback ckpt_key.
         await rt._drive(await store.get_run(req["run_id"]))
-        # Second tick in the SAME process: suppressed by _local_retry_ckpts even with empty checkpoint_id!
+        # Second tick in the SAME process: suppressed by _local_retries even with empty checkpoint_id!
         await rt._drive(await store.get_run(req["run_id"]))
         await rt._publish_outbox()
 
@@ -753,5 +753,59 @@ def test_empty_checkpoint_id_still_suppresses_same_process_retry_and_stamps_boot
         assert [s.status for s in states] == ["resumed", "completed"]
         assert states[0].entry_id == f"{req['run_id']}:resumed:next:step2:1:state"
         assert states[0].detail["boot_id"] == rt._runtime_boot_id()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("workflow, work_node, include_retry_wait",
+                         [("curiosity.investigate", "harness_turn", True), ("reading.turn", "reading_turn", False)])
+def test_failure_under_a_lease_is_a_retry_and_an_unwritten_restart_trace_is_still_owed(
+        workflow: str, work_node: str, include_retry_wait: bool):
+    """1. A PoolTimeout while the checkpoint names a lease: the next tick runs _recover in the SAME
+    process, on a new checkpoint. That is a retry, not a restart -> no resumed row.
+    2. A real restart whose trace write itself fails: the next tick still writes the one row."""
+
+    async def scenario():
+        store, calls = _FakeStore(), {}
+        graph = _work_node_graph(InMemorySaver(), work_node=work_node, include_retry_wait=include_retry_wait,
+                                 calls=calls)
+        rt, runner = _make_runtime(store, {workflow: graph})
+        real, fail_on = store.record_event, ["resource_wait"]
+
+        async def flaky(run_id, event, detail, *, event_id=None):
+            if fail_on and detail.get("node") == fail_on[0]:
+                fail_on.pop()
+                raise RuntimeError("PoolTimeout")
+            return await real(run_id, event, detail, event_id=event_id)
+
+        store.record_event = flaky
+        req = _req("run-timeout-under-lease", workflow=workflow)
+        await store.submit(req)
+        await rt._drive(await store.get_run(req["run_id"]))
+        assert not fail_on and (await graph.aget_state(rt.config(req["run_id"]))).values["lease"]
+        await rt._drive(await store.get_run(req["run_id"]))
+        await rt._publish_outbox()
+        assert [m.status for _, k, m in runner.published if k == DURABLE_RUN_STATE_KIND] == ["completed"]
+
+        # 2. Killed mid-work, restarted, and the restart's own trace write fails once.
+        saver, entered, hold = InMemorySaver(), asyncio.Event(), asyncio.Event()
+        kw = dict(work_node=work_node, include_retry_wait=include_retry_wait, calls={})
+        rt1, _ = _make_runtime(store, {workflow: _work_node_graph(saver, entered_work=entered, hold_work=hold, **kw)})
+        req = _req("run-trace-write-fails", workflow=workflow)
+        await store.submit(req)
+        task = asyncio.create_task(rt1._drive(await store.get_run(req["run_id"])))
+        await asyncio.wait_for(entered.wait(), timeout=2.0)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        rt2, runner2 = _make_runtime(store, {workflow: _work_node_graph(saver, **kw)})
+        fail_on.append(work_node)
+        await rt2._drive(await store.get_run(req["run_id"]))
+        assert not fail_on
+        await rt2._drive(await store.get_run(req["run_id"]))
+        await rt2._publish_outbox()
+        rows = [m for _, k, m in runner2.published if k == DURABLE_RUN_STATE_KIND and m.run_id == req["run_id"]]
+        assert [r.status for r in rows] == ["resumed", "completed"]
+        # The lease went with the first attempt's _recover, so the row names where the run went back to.
+        assert rows[0].detail["reason"] == "checkpoint_restart" and rows[0].resumed_from_node
 
     asyncio.run(scenario())

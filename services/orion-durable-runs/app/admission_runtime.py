@@ -393,8 +393,10 @@ class AdmissionRuntime:
         self._step_recovery_tried: dict[str, set[str]] = {}
         # Same-process non-crash exits (transient _resume_failed retries and operator pause/resume)
         # do not emit DurableRunStateV1(status="resumed", resumed_from_node=...) on the next tick
-        # (issue #5335). In-memory only so a real worker restart clears both naturally.
-        self._local_retry_ckpts: dict[str, str] = {}
+        # (issue #5335). In-memory only so a real worker restart clears both naturally. Retries are
+        # keyed on the run, not its checkpoint: when a lease was held, the next tick's _recover
+        # writes a new checkpoint before the check runs.
+        self._local_retries: set[str] = set()
         self._local_paused_runs: set[str] = set()
         self._hints: set[str] = set()           # runs a pool event said something changed for
         self._checked: dict[str, float] = {}    # run -> monotonic time of its last waiting-hold read
@@ -413,8 +415,8 @@ class AdmissionRuntime:
         self._abandons_loaded_at: float | None = None
         self._abandoning: dict[str, asyncio.Task] = {}
 
-    def _retry_ckpts(self) -> dict[str, str]:
-        return vars(self).setdefault("_local_retry_ckpts", {})
+    def _retries(self) -> set[str]:
+        return vars(self).setdefault("_local_retries", set())
 
     def _paused_runs(self) -> set[str]:
         return vars(self).setdefault("_local_paused_runs", set())
@@ -429,8 +431,12 @@ class AdmissionRuntime:
         return boot_id
 
     @staticmethod
-    def _ckpt_key(snap, state: dict) -> str:
-        ckpt_id = str(snap.config["configurable"].get("checkpoint_id") or "")
+    def _ckpt_id(snap) -> str:
+        return str(((snap.config or {}).get("configurable") or {}).get("checkpoint_id") or "")
+
+    @classmethod
+    def _ckpt_key(cls, snap, state: dict) -> str:
+        ckpt_id = cls._ckpt_id(snap)
         if ckpt_id:
             return ckpt_id
         return f"next:{','.join(snap.next)}:{int(state.get('attempt') or 0)}"
@@ -1667,7 +1673,7 @@ class AdmissionRuntime:
                     # No node left, but no end status (live 2026-12-09, issue #4816: status "retrying").
                     # The record of what the checkpoint held goes in the run's history first, so the
                     # cause stays readable after this tick rewrites it (Orion, PR #4855 r3 Q1).
-                    checkpoint_id = snap.config["configurable"].get("checkpoint_id", "")
+                    checkpoint_id = self._ckpt_id(snap)
                     detail = {"status": status, "checkpoint_id": checkpoint_id,
                               "step_tasks": [t.name for t in snap.tasks],
                               "attempt": state.get("attempt"), "retry_at": state.get("retry_at"),
@@ -1698,6 +1704,8 @@ class AdmissionRuntime:
                 if not uncommitted:
                     await self._terminal(run_id, status, state, workflow=workflow)
                     return
+            resumed_from_node: str | None = None
+            trace_saved = False
             try:
                 resume = None
                 has_interrupt = any(t.interrupts for t in snap.tasks)
@@ -1720,10 +1728,9 @@ class AdmissionRuntime:
                 # two non-interrupt steps, or uncommitted checkpoint recovery). Routine interrupt waits
                 # (resource_wait / retry_wait / image_wait), same-process _resume_failed retries, and
                 # same-process operator pause/resume cycles are excluded.
-                ckpt_id = snap.config["configurable"].get("checkpoint_id", "")
+                ckpt_id = self._ckpt_id(snap)
                 ckpt_key = self._ckpt_key(snap, state)
-                was_local_retry = bool(self._retry_ckpts().get(run_id) == ckpt_key)
-                resumed_from_node: str | None = None
+                was_local_retry = run_id in self._retries()
                 if not was_local_pause and not was_local_retry:
                     if recovered_node is not None:
                         resumed_from_node = recovered_node
@@ -1747,12 +1754,13 @@ class AdmissionRuntime:
                         },
                         event_id=f"{run_id}:resumed:{ckpt_key}",
                     )
+                    trace_saved = True
                     logger.info(
                         "durable_run_checkpoint_resumed run=%s workflow=%s resumed_from_node=%s ckpt=%s boot_id=%s",
                         run_id, workflow, resumed_from_node, ckpt_key, boot_id,
                     )
                 async for update in graph.astream(resume, cfg, stream_mode="updates", durability="sync"):
-                    self._retry_ckpts().pop(run_id, None)
+                    self._retries().discard(run_id)
                     snap = await graph.aget_state(cfg)
                     state = dict(snap.values)
                     for node, delta in update.items():
@@ -1763,7 +1771,7 @@ class AdmissionRuntime:
                             continue  # Atomic terminal projection owns terminal lifecycle facts.
                         if node in ("resource_request", "resource_wait") and _economy_held(state):
                             continue  # still held by the economy: one hold cycle, no status rows
-                        checkpoint = snap.config["configurable"].get("checkpoint_id", "")
+                        checkpoint = self._ckpt_id(snap)
                         await self.store.record_event(run_id, "run."+status, {"node": node},
                             event_id=f"{run_id}:{checkpoint}:{node}:{status}")
                     if state.get("status") in TERMINAL and not snap.next:
@@ -1786,15 +1794,17 @@ class AdmissionRuntime:
                 # -- and never forever: N failures at the same checkpoint (no
                 # progress in between) fail the run with the error attached.
                 logger.exception("durable_checkpoint_resume_failed run=%s", run_id)
+                # The next tick is this process trying again, not a restart -- unless this tick WAS the
+                # restart and its trace could not be written: then the next tick still owes the row.
+                if resumed_from_node is None or trace_saved:
+                    self._retries().add(run_id)
                 await self._resume_failed(run_id, graph, cfg, snap, state, exc, workflow)
 
     async def _resume_failed(self, run_id, graph, cfg, snap, state, exc, workflow):
-        checkpoint_id = snap.config["configurable"].get("checkpoint_id", "")
+        checkpoint_id = self._ckpt_id(snap)
         error = f"{type(exc).__name__}: {exc}"[:400]
         await self.event(state, "run.checkpoint_resume_failed",
                          {"node": list(snap.next), "checkpoint_id": checkpoint_id, "error": error})
-        ckpt_key = self._ckpt_key(snap, state)
-        self._retry_ckpts()[run_id] = ckpt_key
         if not snap.next:
             # The graph already finished; only its projection failed. Never
             # rewrite a finished graph -- the next tick retries the projection.
@@ -1847,7 +1857,7 @@ class AdmissionRuntime:
         if actual is not None:
             self._hints.discard(run_id)
             self._checked.pop(run_id, None)
-            self._retry_ckpts().pop(run_id, None)
+            self._retries().discard(run_id)
             self._paused_runs().discard(run_id)
         if wf == READING_RESONANCE_WORKFLOW and actual in TERMINAL:
             await self.runner._reading_resonance_lifecycle(
@@ -2116,7 +2126,7 @@ class AdmissionRuntime:
             self._paused_runs().add(run_id)
         elif action == "cancel":
             self._paused_runs().discard(run_id)
-            self._retry_ckpts().pop(run_id, None)
+            self._retries().discard(run_id)
         if action in {"pause", "cancel"}:
             if run_id in self.active:
                 self.active[run_id].cancel()

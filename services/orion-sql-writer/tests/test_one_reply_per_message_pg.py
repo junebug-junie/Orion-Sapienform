@@ -184,6 +184,31 @@ def test_a_replay_under_the_same_attempt_number_keeps_row_and_message_equal(chat
     assert chat.saved() == ("two", "chat-c1", 1, ["two"])
 
 
+@pytest.mark.parametrize("attempt", [1, 2])
+@pytest.mark.parametrize("message_first", [True, False])
+@pytest.mark.parametrize("thought", ["thought two", None])
+def test_a_replaced_reply_does_not_keep_the_old_replys_thought(chat, attempt, message_first, thought):
+    from sqlalchemy import text
+
+    chat.turn("one", {**_run(1), "thought_process": "thought one"})
+    if message_first:
+        chat.message("assistant", "two", _run(attempt))
+    chat.turn("two", {**_run(attempt), "thought_process": thought})
+    chat.message("assistant", "two", _run(attempt))
+    with chat.engine.connect() as conn:
+        row = conn.execute(text(f'SELECT response, thought_process FROM "{chat.table}"')).one()
+    assert tuple(row) == ("two", thought)
+
+
+def test_live_over_live_keeps_the_first_thought(chat):
+    from sqlalchemy import text
+
+    chat.turn("one", {"thought_process": "thought one"})
+    chat.turn("two", {"thought_process": "thought two"})
+    with chat.engine.connect() as conn:
+        assert conn.execute(text(f'SELECT thought_process FROM "{chat.table}"')).scalar_one() == "thought one"
+
+
 def test_a_turn_with_no_reply_does_not_name_the_writer_of_a_later_one(chat):
     chat.turn("", _run(1))
     assert chat.turn("live reply", LIVE) is True

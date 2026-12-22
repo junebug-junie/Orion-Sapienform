@@ -1643,7 +1643,8 @@ def _reply_verdict(sess: Any, model_cls: type, values: Mapping[str, Any]) -> str
 
     ``refused``: the row already holds a reply that another writer produced (live chat, or another durable
     run), or a later attempt of the same run did. ``replaces``: this run replaces its own earlier text. The attempt
-    number can be equal: a GPU take-back runs the turn again without spending an attempt.
+    number can be equal: a GPU take-back runs the turn again without spending an attempt. Between two texts with an
+    equal number the last event to arrive wins, which can be the older one (issue #5656).
     ``ok``: anything else. Live chat over live chat is NULL against NULL, so it is always ``ok``.
 
     The caller holds ``_lock_chat_history_row`` for this id, so the answer stays true until it commits.
@@ -1665,6 +1666,11 @@ def _reply_verdict(sess: Any, model_cls: type, values: Mapping[str, Any]) -> str
                     values["id"], run_id, saved_attempt, attempt)
         return "replaces"
     return "ok"
+
+
+def _drop_replaced_thought(sess: Any, model_cls: type, row_id: Any) -> None:
+    """The saved thought belongs to the text being replaced. Merging only fills or keeps it, so clear it first."""
+    sess.execute(update(model_cls).where(model_cls.id == row_id).values(thought_process=None))
 
 
 def _message_reply_refused(sess: Any, data: Mapping[str, Any], content: Any) -> bool:
@@ -1767,6 +1773,8 @@ def _ensure_chat_history_from_message(
             return False
         # A run's new text replaces its own earlier text here too, or the row and the chat_message row
         # could end on different texts.
+        if verdict == "replaces":
+            _drop_replaced_thought(own_sess, model_cls, rid)
         upsert_chat_history_row(own_sess, values, incoming_wins=verdict == "replaces", model_cls=model_cls)
         own_sess.commit()
         return True
@@ -2091,6 +2099,7 @@ def _write_row(sql_model_cls, data: dict) -> bool:
                 _debug_snippet(filtered_data.get("thought_process")),
             )
         if sql_model_cls is ChatHistoryLogSQL:
+            own_thought = _normalized_text(filtered_data.get("thought_process"))
             preserved_thought = _chat_history_thought_for_merge(sess, filtered_data, data)
             if preserved_thought:
                 filtered_data["thought_process"] = preserved_thought
@@ -2322,9 +2331,13 @@ def _write_row(sql_model_cls, data: dict) -> bool:
                 # source IS NULL and exactly one of prompt/response.
                 _lock_chat_history_row(sess, filtered_data["id"])
                 model_cls = _resolve_chat_history_model_cls(sess, filtered_data)
-                if _reply_verdict(sess, model_cls, filtered_data) == "refused":
+                verdict = _reply_verdict(sess, model_cls, filtered_data)
+                if verdict == "refused":
                     sess.rollback()
                     return False
+                if verdict == "replaces":
+                    _drop_replaced_thought(sess, model_cls, filtered_data["id"])
+                    filtered_data["thought_process"] = own_thought    # not the replaced text's
                 if not str(filtered_data.get("response") or "").strip():
                     # No reply in this event, so it must not name a writer for one saved later.
                     filtered_data.pop("reply_run_id", None)

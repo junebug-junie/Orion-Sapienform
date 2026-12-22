@@ -52,7 +52,7 @@ Fixes #5596
 
 ## Outcome moved
 
-Before: 0 of the trial's facts could be read back after a deploy. After: every sitting that starts leaves a row, whatever happens next. Live proof is owed after the deploy.
+Before: 0 of the trial's facts could be read back after a deploy. After: every sitting that starts leaves a row, unless that first write fails, which Hub logs. Live proof is owed after the deploy.
 
 ## Current architecture
 
@@ -153,4 +153,4 @@ Then the normal Hub deploy. The deploy also applies the migration by itself. If 
 
 ## PR link
 
-Added after opening.
+PR #5695: https://github.com/junebug-junie/Orion-Sapienform/pull/5695

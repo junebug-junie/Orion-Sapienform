@@ -134,7 +134,8 @@ class StructurePairV1(BaseModel):
 
     `r` is the plain correlation of their surprise. `link` says whether message traffic alone could
     explain it: `same_trail` (both carry the same correlation ids), `same_publisher` (one service
-    publishes a real share of both), `none` (both sides were tested, neither holds), `unknown`
+    publishes a real share of both), `sensor_service` (a sensor level against a channel orion-biometrics,
+    which reads the sensors, also sends: a warning, not an explanation), `none` (both sides were tested, neither holds), `unknown`
     (the link read failed, or one side is read from a table with no publisher or ids).
     `wildcard` is True when either side pools several channels (`orion:signals:*`, not `reply:*`): a new member
     joining it steps the count up, and that reads as surprise until the 14-day profile catches up.
@@ -145,7 +146,7 @@ class StructurePairV1(BaseModel):
     body: str
     mind: str
     r: float = Field(ge=-1.0, le=1.0)
-    link: Literal["same_trail", "same_publisher", "none", "unknown"]
+    link: Literal["same_trail", "same_publisher", "sensor_service", "none", "unknown"]
     wildcard: bool = False
 
 

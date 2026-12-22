@@ -40,7 +40,7 @@ from orion.schemas.causal_geometry import (
     CausalGeometrySnapshotV1,
     CausalGeometrySnapshotV2,
 )
-from orion.substrate.causal_geometry_links import LINK_SAME_TRAIL, ChannelLinks
+from orion.substrate.causal_geometry_links import LINK_SAME_PUBLISHER, LINK_SAME_TRAIL, ChannelLinks
 
 logger = logging.getLogger(__name__)
 
@@ -729,16 +729,18 @@ def rank_scored_pairs(pair_results: Sequence[PairResult]) -> List[PairResult]:
     return scored
 
 
-def same_trail_pairs(
+def linked_pairs(
     pair_results: Sequence[PairResult], links: ChannelLinks, members: Mapping[str, Sequence[str]]
-) -> Set[Tuple[str, str]]:
-    """Pairs that carry the same correlation ids: one job seen twice, not a lead (issue #4869)."""
-    return {
-        (r.channel_a, r.channel_b)
+) -> Dict[Tuple[str, str], str]:
+    """Pairs tied by message traffic -> how (issue #4869). ``same_trail``: they carry the same correlation ids,
+    one job seen twice, not a lead."""
+    found = {
+        (r.channel_a, r.channel_b): links.link(
+            members.get(r.channel_a, [r.channel_a]), members.get(r.channel_b, [r.channel_b])
+        )
         for r in pair_results
-        if links.link(members.get(r.channel_a, [r.channel_a]), members.get(r.channel_b, [r.channel_b]))
-        == LINK_SAME_TRAIL
     }
+    return {pair: how for pair, how in found.items() if how}
 
 
 def build_edges_v2(
@@ -1112,7 +1114,8 @@ def build_snapshot_v2(
         apply_fdr=False,
         deadline_monotonic=deadline_monotonic,
     )
-    plumbing = same_trail_pairs(pair_results, links, members or {}) if links is not None else set()
+    linked = linked_pairs(pair_results, links, members or {}) if links is not None else {}
+    plumbing = {pair for pair, how in linked.items() if how == LINK_SAME_TRAIL}
     edges = build_edges_v2(
         pair_results, window_start=window_start, window_end=window_end, top_n=top_n, exclude=plumbing
     )
@@ -1130,6 +1133,12 @@ def build_snapshot_v2(
             f"same-trail pairs (both channels carry the same correlation ids) removed: "
             f"{sum(p in plumbing for p in ranked)} of {len(ranked)} scored, "
             f"{sum(p in plumbing for p in ranked[:top_n])} of the top {min(top_n, len(ranked))} before the cut."
+        )
+        kept = [p for p in ranked if p not in plumbing][:top_n]
+        notes.append(
+            f"same-sender pairs (one service sends at least a quarter of both channels) are kept: "
+            f"{sum(linked.get(p) == LINK_SAME_PUBLISHER for p in kept)} of the {len(kept)} rows here. "
+            f"One service's clock or outage can move both."
         )
     if table_row_counts:
         before = table_row_counts.get("meta:channels_before_copy_merge")

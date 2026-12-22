@@ -35,7 +35,7 @@ from orion.substrate.causal_geometry_engine import (
     build_snapshot_v2,
     load_field_topology,
 )
-from orion.substrate.causal_geometry_links import load_links
+from orion.substrate.causal_geometry_links import load_links_twice
 from orion.substrate.field_topology_learned_store import FieldTopologyLearnedWeightsStore
 from orion.substrate.field_topology_plasticity import (
     MIN_MEANINGFUL_DELTA,
@@ -134,7 +134,7 @@ def run_causal_geometry_production_cycle(
             postgres_uri, window_start, moment, biometrics_node=biometrics_node
         )
         try:
-            links = load_links(postgres_uri, window_start, moment)
+            links = load_links_twice(postgres_uri, window_start, moment)
         except Exception as exc:  # publish unfiltered; the snapshot's note says so
             logger.warning("causal_geometry_link_read_failed: %s", exc)
             links = None

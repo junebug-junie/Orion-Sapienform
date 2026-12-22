@@ -139,6 +139,8 @@ Only the features the Patch 2 replay gate kept are published
   - `same_trail`: the messages of the jobs both channels share would alone give a correlation of 0.25
     or more.
   - `same_publisher`: one service sends at least a quarter of both.
+  - `sensor_service`: a sensor level against a channel that orion-biometrics, which reads the sensors, also
+    sends (a quarter or more). A warning: nothing is cut for it.
   - `none`: tested and not found, or one side is a sensor level (`body:*`), which no message explains.
   - `unknown`: the link read failed, or a side is read from a table with no ids and no sender. A
     failed read is not retried, so that hour stays `unknown`.

@@ -20,7 +20,7 @@ BASE_TS = datetime(2026, 7, 1, tzinfo=timezone.utc)
 
 @pytest.fixture(autouse=True)
 def _no_database(monkeypatch):
-    monkeypatch.setattr(producer_module, "load_links", lambda *a, **k: ChannelLinks())
+    monkeypatch.setattr(producer_module, "load_links_twice", lambda *a, **k: ChannelLinks())
 
 
 def _points_for(values: np.ndarray, bucket_seconds: int = BUCKET_SECONDS) -> List[Tuple[datetime, float]]:
@@ -326,7 +326,7 @@ def test_same_trail_pair_is_not_published_as_a_lead(monkeypatch) -> None:
     monkeypatch.setattr(producer_module, "publish_snapshot", mock_publish)
 
     def cycle(load):
-        monkeypatch.setattr(producer_module, "load_links", load)
+        monkeypatch.setattr(producer_module, "load_links_twice", load)
         producer_module.run_causal_geometry_production_cycle(
             postgres_uri="postgresql://unused/unused", topology_path="/unused/path.yaml",
             field_edges=_field_edges(), store=FieldTopologyLearnedWeightsStore(), bus_url="redis://unused/0",
@@ -339,6 +339,7 @@ def test_same_trail_pair_is_not_published_as_a_lead(monkeypatch) -> None:
     plumbing = frozenset(("bus:req", "bus:reply(+1 copies)"))
     assert len(filtered) == 2 and plumbing not in filtered
     assert any("removed: 1 of 3 scored, 1 of the top 3" in n for n in notes)
+    assert any("are kept: 0 of the 2 rows here" in n for n in notes)
 
     def boom(*a, **k):
         raise RuntimeError("db down")

@@ -21,7 +21,8 @@ only about the rarer channel is wrong: a rare channel whose every id passes thro
 50. Any cut from 0.1 to 0.25 takes the same ones from the top 50.
 
 A ``body:*`` channel is a sensor level, not a message count, so no traffic explains it and it is never
-linked.
+linked. But orion-biometrics, which reads the levels, also sends channels (56% of ``orion:grammar:event``), and
+what it sends can depend on what it read. ``classify`` calls that pair ``sensor_service``: a warning, not a cut.
 
 ``bus_tract`` only holds paths that cross two or more organs, so a channel that never crosses has
 no trail and can only be linked by publisher.
@@ -29,14 +30,18 @@ no trail and can only be linked by publisher.
 from __future__ import annotations
 
 import json
+import logging
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
 from math import sqrt
 from typing import Iterable, Mapping, Sequence
 
+logger = logging.getLogger(__name__)
+
 LINK_SAME_TRAIL = "same_trail"
 LINK_SAME_PUBLISHER = "same_publisher"
+LINK_SENSOR_SERVICE = "sensor_service"
 LINK_NONE = "none"
 LINK_UNKNOWN = "unknown"
 
@@ -48,6 +53,8 @@ TRAIL_MIN_IDS = 10
 # orion-biometrics and half orion-equilibrium-service (5739 and 5736 messages a day), so a
 # "more than half" rule would miss the pair it forms with orion:equilibrium:snapshot.
 PUBLISHER_SHARE_MIN = 0.25
+# orion-biometrics, as the rollup names it: it reads every body:* level and also sends some mind channels.
+SENSOR_ORGAN = "biometrics"
 
 TURNS_CHANNEL = "mind:turns"
 
@@ -69,7 +76,7 @@ SELECT DISTINCT correlation_id FROM cockpit_turn_sighting WHERE ts >= %(start)s 
 SQL_PUBLISHERS = """
 SELECT 'bus:' || (e.p->>'channel'), e.p->>'organ', sum((e.p->>'count')::bigint)
 FROM bus_traffic_rollup_5m r, jsonb_array_elements(r.publishes) AS e(p)
-WHERE r.bucket_start >= %(start)s AND r.bucket_start < %(end)s AND NOT r.partial
+WHERE r.bucket_start >= %(start)s AND r.bucket_start < %(end)s
 GROUP BY 1, 2
 """
 
@@ -132,8 +139,10 @@ class ChannelLinks:
             return found
         if self == ChannelLinks():
             return LINK_UNKNOWN  # nothing was read
-        if any(all(m.startswith("body:") for m in side) for side in (a_members, b_members)):
-            return LINK_NONE
+        for side, other in ((a_members, b_members), (b_members, a_members)):
+            if all(m.startswith("body:") for m in side):
+                sent = any(self.publisher_share.get(m, {}).get(SENSOR_ORGAN, 0) >= PUBLISHER_SHARE_MIN for m in other)
+                return LINK_SENSOR_SERVICE if sent else LINK_NONE
         return LINK_NONE if self._testable(a_members) and self._testable(b_members) else LINK_UNKNOWN
 
 
@@ -188,7 +197,7 @@ def links_from_rows(
     for a, b, ids, n_a, n_b in trails:
         shared[(min(a, b), max(a, b))] = int(ids)
         messages[(a, b)], messages[(b, a)] = int(n_a), int(n_b)
-        if a == b:  # the rollup skips partial buckets, and mind:turns is not in it
+        if a == b:  # a partial bucket can miss messages, and mind:turns is not in the rollup
             totals[a] = max(totals.get(a, 0), int(n_a))
     share = {
         ch: {o: n / sent[ch] for o, n in by.items()} for ch, by in counts.items() if sent[ch] > 0
@@ -224,6 +233,16 @@ def load_links(uri: str, window_start: datetime, window_end: datetime) -> Channe
     if not trails or not publishers:
         raise RuntimeError(f"no rows to link by: {len(trails)} trail pairs, {len(publishers)} publisher rows")
     return links_from_rows(trails, publishers)
+
+
+def load_links_twice(uri: str, window_start: datetime, window_end: datetime) -> ChannelLinks:
+    """``load_links``, tried once more if it fails. For the daily table, where one failed read would leave request/reply
+    traffic in the leads for a whole day. The second read finds the pages the first one brought into memory."""
+    try:
+        return load_links(uri, window_start, window_end)
+    except Exception as exc:
+        logger.warning("causal_geometry_link_read_retry: %s", exc)
+        return load_links(uri, window_start, window_end)
 
 
 def members_by_name(names: Sequence[str], groups: Sequence[Sequence[str]]) -> dict[str, list[str]]:

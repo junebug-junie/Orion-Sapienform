@@ -87,8 +87,11 @@ def test_a_small_share_of_a_busy_channel_is_not_one_publisher():
 def test_a_sensor_level_is_never_explained_by_message_traffic():
     """Review of PR #5651: body:cpu is a pressure level, so a shared sender says nothing about it."""
     L = _links((), [("bus:orion:biometrics:summary", "biometrics", 10), ("bus:orion:grammar:event", "biometrics", 10)])
-    for other in (["body:fan"], ["bus:orion:biometrics:summary"], ["bus:orion:grammar:event"], ["mind:act:journal"]):
+    for other in (["body:fan"], ["mind:act:journal"]):
         assert L.classify(["body:cpu"], other) == links.LINK_NONE
+    # The service that reads the sensor also sends this channel: said, but not a link, so Layer 1 cuts nothing for it.
+    for a, b in ((["body:cpu"], ["bus:orion:grammar:event"]), (["bus:orion:grammar:event"], ["body:cpu"])):
+        assert L.classify(a, b) == links.LINK_SENSOR_SERVICE and L.link(a, b) is None
     # Copy-merged with a bus channel: only the bus member is tested.
     assert L.link(["body:cpu", "bus:orion:biometrics:summary"], ["bus:orion:grammar:event"]) == links.LINK_SAME_PUBLISHER
     assert L.link(["body:cpu"], ["body:gpu", "bus:orion:grammar:event"]) is None
@@ -115,3 +118,45 @@ def test_an_empty_read_raises_instead_of_saying_nothing_is_linked(monkeypatch):
     with pytest.raises(RuntimeError, match="no rows to link by"):
         links.load_links("postgresql://unused", None, None)
     conn.close.assert_called_once()
+
+
+def test_a_failed_read_is_tried_once_more(monkeypatch):
+    import pytest
+
+    answers = [RuntimeError("timeout"), "links"]
+
+    def load(*_a):
+        got = answers.pop(0)
+        if isinstance(got, Exception):
+            raise got
+        return got
+
+    monkeypatch.setattr(links, "load_links", load)
+    assert links.load_links_twice("x", None, None) == "links"
+    answers[:] = [RuntimeError("timeout"), RuntimeError("timeout again")]
+    with pytest.raises(RuntimeError, match="again"):
+        links.load_links_twice("x", None, None)
+
+
+def test_the_loader_and_the_links_give_a_channel_the_same_name(monkeypatch):
+    """Review of PR #5651: with two spellings of one channel every pair reads as unlinked, and CI stays green."""
+    from datetime import datetime, timedelta, timezone
+    from unittest.mock import MagicMock
+
+    import psycopg2
+
+    from orion.substrate import causal_geometry_channels as channels
+
+    start = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    conn = MagicMock()
+    cur = conn.cursor.return_value
+    cur.execute.side_effect = lambda sql, args=None: setattr(cur, "sql", sql)
+    cur.fetchall.side_effect = lambda: (
+        [(start, {"orion:a": 3, "orion:b": 3}, False)] if cur.sql == channels.SQL_BUS_ROLLUP
+        else [(start, "turn-1")] if cur.sql == channels.SQL_TURNS else []
+    )
+    monkeypatch.setattr(psycopg2, "connect", lambda uri: conn)
+    _x, loaded, _group, _idx, _rows = channels.load("x", start, until=start + timedelta(minutes=10))
+    trails = links.trail_rows([("turn-1", '["orion:a", "orion:b"]')], turn_ids=["turn-1"])
+    assert {name for row in trails for name in row[:2]} == set(loaded) == {"bus:orion:a", "bus:orion:b", "mind:turns"}
+    assert "'bus:' ||" in links.SQL_PUBLISHERS  # the third reader builds the same prefix in SQL

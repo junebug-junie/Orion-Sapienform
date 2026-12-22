@@ -336,7 +336,7 @@ def test_hour_names_pairs_with_their_traffic_link(monkeypatch):
     got = {(p.body == cluster, p.mind, p.link) for p in pairs}
     want = {
         (True, "bus:orion:a", "none"), (True, "bus:orion:b", "same_publisher"), (True, "mind:salience_traces", "unknown"),
-        (False, "bus:orion:a", "none"), (False, "bus:orion:b", "none"), (False, "mind:salience_traces", "none"),
+        (False, "bus:orion:a", "none"), (False, "bus:orion:b", "sensor_service"), (False, "mind:salience_traces", "none"),
     }
     assert got == want
     assert row.body_coupling.top_pairs is None
@@ -358,3 +358,13 @@ def test_failed_link_read_still_publishes_and_says_unknown(monkeypatch):
     assert any("pair links unknown" in n for n in row.notes) and "secret" not in str(row.notes)
     from orion.schemas.causal_geometry import structure_row_degraded
     assert not structure_row_degraded(row.source_row_counts, row.notes)  # the numbers are still whole
+
+
+def test_every_body_mind_row_says_which_channel_is_left_out():
+    """The series steps down when this ships (median z 4.43 to 2.88), with no change in Orion (review of PR #5651)."""
+    from orion.schemas.causal_geometry import structure_row_degraded
+
+    raw, names, group, idx = _levels()
+    row = prod.build_structure(raw, names, group, idx, window_end=END, source_row_counts={})
+    assert [n for n in row.notes if "bus:orion:spark:signal" in n and "#5650" in n]
+    assert not structure_row_degraded(row.source_row_counts, row.notes)

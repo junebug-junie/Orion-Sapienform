@@ -4,7 +4,7 @@ Orion's page that shows body and mind moving together gives one number, and nobo
 
 ## The broader arc
 
-The causal geometry redesign (`docs/superpowers/specs/2026-11-11-causal-geometry-redesign.md`, tracked in issue #3291). It aims to measure how the parts of Orion move together, then test the best leads by experiment. The next step, Patch 5, uses the daily table to help choose experiments, so the table has to stop listing plumbing first.
+The causal geometry redesign (`docs/superpowers/specs/2026-11-11-causal-geometry-redesign.md`, tracked in issue #3291). It aims to measure how the parts of Orion move together, then test the best leads by experiment. Patch 5 (PR #5666) runs the first experiments. It does not pick them from this table yet, because no lead in it starts at something Orion can switch. A later step can, so the table has to stop listing plumbing first.
 
 ## What came before
 
@@ -19,8 +19,8 @@ The causal geometry redesign (`docs/superpowers/specs/2026-11-11-causal-geometry
 
 ## What this changes
 
-- The Hub causal geometry page lists the 10 strongest body and mind pairs for the newest hour that has them. Each says whether message traffic alone explains it: same messages, same sender, no traffic link found, or not tested.
-- The body and mind number no longer counts `orion:spark:signal`, which a body service and a mind service both send. The number reads lower from now on.
+- The Hub causal geometry page lists the 10 strongest body and mind pairs for the newest hour that has them. Each says whether message traffic alone explains it: same messages, same sender, sent by the service that reads the sensor, no traffic link found, or not tested.
+- The body and mind number no longer counts `orion:spark:signal`, which a body service and a mind service both send. The number reads lower from now on, and a note on every row says so.
 - The daily table drops pairs whose shared messages alone would explain them, before it keeps its top 50, so other pairs get those places. A note on every snapshot says how many were dropped.
 
 ## What this does not do
@@ -37,7 +37,7 @@ The causal geometry redesign (`docs/superpowers/specs/2026-11-11-causal-geometry
 - `body_mind_coupling` rows carry `top_pairs` (at most 10: body, mind, r, link, wildcard).
 - Layer 1 drops `same_trail` pairs before the top 50 cut. The false-discovery value (BH q) still covers every scored pair, so dropping some does not flatter the rest.
 - `orion:spark:signal` is left out of `body_mind_coupling` (`TWO_SIDED_BUS_CHANNELS`). Layer 1 keeps it.
-- If the link read fails, both cycles still publish: Layer 2 pairs say `unknown`, Layer 1 is unfiltered, and a note says so.
+- The daily table tries a failed link read once more. If the link read still fails, both cycles still publish: Layer 2 pairs say `unknown`, Layer 1 is unfiltered, and a note says so.
 - Three test files that CI did not run are now in the workflow.
 
 ## Outcome moved
@@ -52,6 +52,8 @@ Live runs of both real cycles on 2026-12-22, 05:00 to 05:39Z, database read only
 
 - Layer 1 removed 361 of 27,966 scored pairs and took 289 s of its 1,800 s cap. The link read takes 5 to 13 s of that, up to about 70 s with a cold cache.
 - Layer 2 for the 24 h ending 05:00Z: z 3.16, 18 body and 37 mind channels. Its strongest pairs are fan (r 0.72) and swap (r 0.57), each with the pooled channel `orion:signals:*`.
+- A second week, ending 2026-12-18 17:00Z (it shares about 3.6 days with the newest one): 364 of 27,966 pairs removed, 46 of the top 50. The week ending 2026-12-22 07:00Z: 385 of 28,203 and 49 of the top 50. In both, any cut from 0.1 to 0.25 takes the same number of the top 50. Message trails start on 2026-12-11, so there is no older week.
+- 3 or 4 of the 50 rows that stay share a sender. A note on each snapshot gives the number.
 - Taking `orion:spark:signal` out moves the median z over 24 sampled hours from 4.43 to 2.88.
 
 ## Current architecture
@@ -91,7 +93,7 @@ None.
 ## Tests run
 
 ```text
-links, channels, producers, Layer 2, schema and report tests: 114 passed after the review fixes
+all causal geometry, Layer 2, schema and report tests: 159 passed after Orion's first review
 Hub page: 13 passed
 before the review fixes: Hub page and API 40, field-digester workers 16, sql-writer shapes 20 passed
 scripts/check_definition_drift.py: 768 metric definitions, 0 changed
@@ -100,7 +102,8 @@ scripts/check_definition_drift.py: 768 metric definitions, 0 changed
 ## Evals run
 
 ```text
-No eval harness exists for this. The live run above is the check on real data.
+make causal-geometry-channel-census (live database, run by hand): now exits 1 when no real pair shares a trail.
+Run 2026-12-22 08:07Z: same_trail=359 same_publisher=661 none=12346 unknown=1169
 ```
 
 ## Docker/build/smoke checks
@@ -144,7 +147,7 @@ Order matters: the two readers first, then the producer. Each needs Juniper's ye
 
 - Severity: medium
 - Concern: the body and mind number drops when this deploys, with no change in Orion.
-- Mitigation: the README says so and `channel_set_hash` changes. Nothing reads the number to decide.
+- Mitigation: every row carries a note, the README says so and `channel_set_hash` changes. Nothing reads the number to decide.
 
 - Severity: low
 - Concern: channels read from tables, such as `mind:act:*`, have no message ids here, so their pairs with bus channels say `unknown` and stay in the Layer 1 table. Several of the new top 12 are of this kind, such as `chat_stance:belief:write` with `mind:salience_traces`.

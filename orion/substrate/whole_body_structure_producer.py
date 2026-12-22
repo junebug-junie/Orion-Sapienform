@@ -36,7 +36,7 @@ from orion.schemas.causal_geometry import (
 from orion.substrate import whole_body_structure as wbs
 from orion.substrate import whole_body_structure_live as live
 from orion.substrate.causal_geometry_bus_publish import publish_structure
-from orion.substrate.causal_geometry_channels import bucket_index, load
+from orion.substrate.causal_geometry_channels import TWO_SIDED_BUS_CHANNELS, bucket_index, load
 from orion.substrate.causal_geometry_engine import DEFAULT_BIOMETRICS_NODE
 from orion.substrate.causal_geometry_links import LINK_UNKNOWN, ChannelLinks, load_links
 
@@ -56,6 +56,11 @@ BACKLOG_HOURS = 48
 # A hour that stayed degraded is not loaded again until this many hours have passed.
 # One permanently bad hour used to reload 30 days on every cycle.
 BACKLOG_RETRY_HOURS = 6
+# On every body-mind row, so a reader of the series can see where the level stepped down (issue #5650).
+LEFT_OUT_NOTE = (
+    "body_mind_coupling leaves out " + ", ".join(sorted(TWO_SIDED_BUS_CHANNELS)) + ", sent by a body and a mind "
+    "service (issue #5650). Rows without this note count it and read higher: do not compare across the change"
+)
 
 
 def hour_floor(ts: datetime) -> datetime:
@@ -291,6 +296,7 @@ def build_structure(
             )
             if r_bm is not None:
                 body_mind = _feature(r_bm, "keep_provisional_display_only", links)
+                notes.append(LEFT_OUT_NOTE)
             elif why:
                 notes.append(why)
     else:

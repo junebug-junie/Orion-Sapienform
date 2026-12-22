@@ -8,12 +8,17 @@ Not in CI (needs live Postgres). After deploying field-digester + sql-writer:
 
 Prints source row counts, kept channels by prefix (body/bus/mind/world), and
 channels dropped for missingness or constancy. Does not run pairwise scoring.
+
+Then runs the message-link read (issue #4869) on the same window and exits 1 when no kept pair
+shares a message trail: request and reply pairs always do, so none means the read or a channel name broke.
 """
 from __future__ import annotations
 
 import os
 import sys
+from collections import Counter
 from datetime import datetime, timedelta, timezone
+from itertools import combinations
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -22,6 +27,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from orion.substrate.causal_geometry_channels import fetch_surprise_channels  # noqa: E402
 from orion.substrate.causal_geometry_engine import DEFAULT_WINDOW_HOURS  # noqa: E402
+from orion.substrate.causal_geometry_links import LINK_SAME_TRAIL, load_links  # noqa: E402
 
 
 def _postgres_uri() -> str:
@@ -40,7 +46,7 @@ def main() -> int:
     uri = _postgres_uri()
     window_end = datetime.now(timezone.utc)
     window_start = window_end - timedelta(hours=DEFAULT_WINDOW_HOURS)
-    channels, counts, _members = fetch_surprise_channels(uri, window_start, window_end)
+    channels, counts, members = fetch_surprise_channels(uri, window_start, window_end)
     print(f"window_start={window_start.isoformat()} window_end={window_end.isoformat()}")
     print("source_rows:")
     for key in sorted(k for k in counts if not str(k).startswith("meta:")):
@@ -75,6 +81,13 @@ def main() -> int:
         f"{counts.get('meta:channels_after_copy_merge', 0)} groups="
         f"{counts.get('meta:copy_groups_merged', 0)}"
     )
+    links = load_links(uri, window_start, window_end)
+    bus = [n for n in channels if any(m.startswith("bus:") for m in members[n])]
+    found = Counter(links.classify(members[a], members[b]) for a, b in combinations(bus, 2))
+    print("bus_pair_links: " + " ".join(f"{k}={n}" for k, n in sorted(found.items())))
+    if not found[LINK_SAME_TRAIL]:
+        print("FAIL: no pair shares a message trail; the link read or the channel names are broken", file=sys.stderr)
+        return 1
     return 0
 
 

@@ -314,6 +314,7 @@
   const PAIR_LINK_TEXT = {
     same_trail: 'same messages',
     same_publisher: 'same sender',
+    sensor_service: 'sent by the sensor service',
     none: 'no traffic link found',
     unknown: 'not tested',
   };

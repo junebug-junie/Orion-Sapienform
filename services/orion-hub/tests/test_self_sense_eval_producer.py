@@ -188,3 +188,44 @@ def test_who_matters_without_ledger_is_not_a_failed_measurement() -> None:
         lived_answers=[],
     )
     assert "lived_ledger=n/a" in (row.notes or "")
+
+
+def test_a_degraded_read_goes_from_the_trace_row_to_a_line_with_no_scores() -> None:
+    """Issue #5600: the host eval reads the status off the trace, marks the row and prints no score."""
+    import sqlalchemy as sa
+
+    mod = _load_runner()
+    artifact = {"final_text": " I am Orion. ", "self_definition_status": "read_failed",
+                "self_definition_read_error": "unreachable"}
+    keys = re.findall(r"AS (\w+)", mod.FINAL_TEXT_SQL)
+
+    class _Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def execute(self, stmt, params):
+            assert isinstance(stmt, sa.TextClause) and params == {"corr": "c1"}
+            return self
+
+        def mappings(self):
+            return self
+
+        def fetchone(self):
+            return {k: artifact.get(k) for k in keys}
+
+    class _Engine:
+        def connect(self):
+            return _Conn()
+
+    text, entry, version, status, read_error = mod.read_final_text(_Engine(), "c1", wait_sec=0)
+    assert (text, entry, version, status, read_error) == ("I am Orion.", None, None, "read_failed", "unreachable")
+
+    common = dict(run_id="r", question_key="what_are_you", question="q", http_text="", trace_text=text,
+                  correlation_id="c1", self_definition_version=1)
+    marked = mod.build_row(**common, self_definition_status=status, self_definition_read_error=read_error)
+    line = mod.score_text(marked)
+    assert line.startswith("not scored (") and "read_failed" in line and "_score=" not in line
+    assert mod.score_text(mod.build_row(**common)) == "self_label_score=0 grounded_record_score=0"

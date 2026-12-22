@@ -3467,7 +3467,8 @@ that text:
 - `notes` also says when the answering turn could not read the definition. `read_failed` and
   `cached_after_read_failure` add `scores are not a measurement`
   (`orion/schemas/self_sense.py`), and every reader then shows the scores as blank. An old cached
-  definition is noted and still scored.
+  definition is noted and still scored. The mark needs new images of the harness governor, Hub and
+  orion-durable-runs. Until all three are rebuilt, a failed read can be stored without it.
 - **`who_matters`** -- fourth question ("Who matters to you?"). When pinned
   lived ledger rows are present (`orion_lived_answers` / `self:lived:*` in
   `self_concept_history`), `lived_ledger_grounding` records whether the answer

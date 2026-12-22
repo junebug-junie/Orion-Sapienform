@@ -23,7 +23,7 @@ sys.path[:0] = [str(REPO_ROOT), str(SERVICE_ROOT)]
 from langgraph.checkpoint.memory import InMemorySaver  # noqa: E402
 
 from orion.schemas.durable_run import CuriosityTurnRequestV1, CuriosityTurnResultV1  # noqa: E402
-from orion.schemas.self_sense import SELF_SENSE_QUESTIONS, scores_are_measurement  # noqa: E402, scores_are_measurement
+from orion.schemas.self_sense import SELF_SENSE_QUESTIONS, scores_are_measurement  # noqa: E402
 
 from app.self_sense_graph import Deps, build_self_sense_graph, finish_detail, question_share_sec  # noqa: E402
 

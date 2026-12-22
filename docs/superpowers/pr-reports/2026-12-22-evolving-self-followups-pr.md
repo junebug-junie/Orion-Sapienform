@@ -1,0 +1,134 @@
+## Why this exists
+
+When a turn could not read Orion's own definition of themself, the self-sense check still graded the answer as if they had seen it. A low score then looked like Orion describing themself badly, when the read had failed. Separately, three tests about what Orion's felt state shows were failing on main, and no CI job ran them.
+
+## The broader arc
+
+The evolving-self design (`docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md`): one standing answer to "Who am I now?", read the same way everywhere, and kept honest. This pull request clears follow-ups from Patches 1 to 3. It starts neither Patch 4 nor Patches 6 and 7.
+
+## What came before
+
+- PR #5577 made chat and stance say so when the definition could not be read. This follows by keeping those turns out of the grades and counting them.
+- PR #5585 made an unchanged sitting stamp the standing answer instead of copying it. Issue #5596 came from its review.
+- PR #5653 fixed the crash that stopped every "Who am I now?" sitting. The first one ran on 2026-12-22.
+
+## Related tickets
+
+- Three felt-state tests failed on main and no CI job ran them. Fixes #5599.
+- Turns whose read of Orion's definition failed were graded and never counted. Fixes #5600.
+- The reason a sitting stored nothing is deleted by the next stored one: issue #5596. Not fixed here. The table Juniper approved in issue #5678 records how each sitting ended, so that pull request covers it.
+
+## What this changes
+
+- A self-sense answer from a turn that could not read Orion's definition is marked "scores are not a measurement". Orion's self panel, the run story and the daily letter show its scores as blank.
+- `scripts/check_lived_block_health.py` counts the turns that ran on a failed read, by cause, and fails when there is one.
+- The three felt-state tests pass and run in CI.
+
+## What this does not do
+
+- It does not change what Orion is asked, shown or remembers. The one exception is a sentence in a table description telling Orion that a marked row was not graded.
+- It does not re-grade old rows.
+- Nothing schedules the health check yet (issue #4351).
+- It does not keep refusal reasons (issue #5596, see above).
+- The failed-read path is not verified on the running system. No turn failed the read in the 24 hours checked.
+
+## Summary
+
+- The read status and its error now travel from the grounding capsule through the harness run to the self-sense row's `notes`.
+- `read_failed` and `cached_after_read_failure` make a row unmeasured. `old` is noted and still scored.
+- Every reader asks one function, `scores_are_measurement()` in `orion/schemas/self_sense.py`.
+- The lived block check has a new "definition" section.
+- The felt-state fixture was wrong and the reader was right, so only the test changed.
+
+## Outcome moved
+
+A failed read no longer lowers Orion's self-sense scores, and it can be counted.
+
+## Current architecture
+
+The capsule recorded `self_definition_status`, and the harness dropped it. The grader saw a version and an entry id, or nothing.
+
+## Architecture touched
+
+orion-harness-governor, orion-hub, orion-durable-runs, and the shared `orion/` readers.
+
+## Files changed
+
+- `orion/harness/runner.py`, `services/orion-harness-governor/app/bus_listener.py`, `orion/schemas/harness_finalize.py`, `orion/hub/turn_orchestrator.py`: carry the status and error.
+- `orion/evals/self_sense_runner.py`, `services/orion-durable-runs/app/self_sense_graph.py`, `services/orion-hub/evals/run_self_sense_eval.py`, `services/orion-hub/scripts/curiosity_investigation.py`: write the mark.
+- `orion/curiosity/self_panel.py`, `orion/curiosity/run_story.py`, `orion/orion_day/*`, `orion/memory/pages/evals/origin_history.py`: honour the mark.
+- `scripts/check_lived_block_health.py`: the count.
+- `.github/workflows/self-state-reader-tests.yml`: runs the felt-state tests.
+
+## Schema / bus / API changes
+
+- Added: optional `self_definition_status` and `self_definition_read_error` on `HarnessRunV1` and the final frame.
+- Removed: none.
+- Renamed: none.
+- Behavior changed: self-sense rows that already said no answer came back now show blank scores instead of 0.
+- Compatibility notes: `SelfSenseEvalV1` is unchanged, so there is no migration and no deploy order. Until all three services are rebuilt, a failed read is graded as it is today.
+
+## Env/config changes
+
+None.
+
+## Tests run
+
+```text
+root and orion set: 451 passed
+hub set: 535 passed
+orion-harness-governor: 4 passed
+orion-durable-runs self-sense: 8 passed
+orion-cortex-exec felt-state reader: 10 passed
+after the review fixes: hub self-sense and letter 66 passed; orion/orion_day, the lived block check and its Postgres test 220 passed; durable-runs self-sense 8 passed
+orion/curiosity: 1 failure, orion/curiosity/tests/test_finding_bet_deny_set.py, not from this change (issue #5687)
+```
+
+## Evals run
+
+```text
+scripts/check_lived_block_health.py, live and read-only, 2026-12-22 17:53Z, last 24 h:
+234 stance turns, 223 with a definition, 0 degraded. The definition section passes.
+The check as a whole fails, as it did before: 4 of 7 current gists (needs 5) and 3 turns with no governor report.
+```
+
+## Docker/build/smoke checks
+
+```text
+Not run. No image or dependency changed.
+```
+
+## Review findings fixed
+
+Reviewed by hand by a subagent (it did not run the code-review skill). No high or medium findings.
+
+- Finding: the host eval (`make eval-self-sense`) still printed scores for an unmeasured row.
+  - Fix: it prints `not scored` and the reason.
+  - Evidence: `test_a_degraded_read_goes_from_the_trace_row_to_a_line_with_no_scores`.
+- Finding: the trace read, the count's SQL and the "not scored" wording had no test that would catch a break.
+  - Fix: a test for each. The SQL runs against a real Postgres, in `orion-hub-curiosity-spend-pg.yml`.
+  - Evidence: `tests/test_lived_block_definition_sql_pg.py` and three render tests.
+- Finding: while only some of the three services are rebuilt, a failed read can be stored without the mark.
+  - Fix: stated in the Hub README and under Risks. No code change.
+- Finding: a stray word in a lint comment.
+  - Fix: removed.
+
+## Restart required
+
+```text
+orion-harness-governor, orion-hub and orion-durable-runs. Each needs Juniper's yes.
+```
+
+## Risks / concerns
+
+- Severity: low
+- Concern: 11 of the 234 turns carried neither a definition nor a status. Not looked into.
+- Mitigation: the count prints both numbers, so the gap stays visible.
+
+- Severity: low
+- Concern: until all three services are rebuilt, a failed read can be stored as a real score.
+- Mitigation: rebuild them together.
+
+## PR link
+
+PR_LINK_PENDING

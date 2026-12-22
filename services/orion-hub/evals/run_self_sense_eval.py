@@ -70,6 +70,7 @@ from orion.schemas.self_sense import (  # noqa: E402
     CHANNEL_SELF_SENSE_EVAL_WRITE,
     SELF_SENSE_QUESTIONS,
     SelfSenseEvalV1,
+    scores_are_measurement,
 )
 
 DEFAULT_HUB_BASE_URL = "http://127.0.0.1:8080"
@@ -107,6 +108,13 @@ def ask_hub(base_url: str, question: str, *, timeout_sec: float) -> dict[str, An
     if not isinstance(body, dict):
         raise RuntimeError(f"unexpected /api/chat body type: {type(body).__name__}")
     return body
+
+
+def score_text(row: Any) -> str:
+    """The scores as printed, or why this row has none (issue #5600)."""
+    if not scores_are_measurement(row.notes):
+        return f"not scored ({row.notes})"
+    return f"self_label_score={row.self_label_score} grounded_record_score={row.grounded_record_score}"
 
 
 def read_final_text(
@@ -300,7 +308,7 @@ def main(argv: list[str] | None = None) -> int:
         rows.append(row)
         print(
             f"[{question_key}] {time.monotonic() - started:.0f}s corr={correlation_id} source={row.answer_source} "
-            f"self_label_score={row.self_label_score} grounded_record_score={row.grounded_record_score}"
+            f"{score_text(row)}"
         )
         print("    " + (row.answer_text.replace("\n", "\n    ") if row.answer_text else "<empty>"))
 

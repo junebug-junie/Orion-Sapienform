@@ -56,6 +56,7 @@ from orion.world_pulse_read.documents import (
 )
 from orion.world_pulse_read.events import publish_lifecycle
 from orion.world_pulse_read.retry import is_refused_before_work
+from orion.world_pulse_read.run_cap_hold import hold_reason as run_cap_hold_reason
 from orion.world_pulse_read.reader_contract import fence_reader_contract
 from orion.reference_library.route import file_retained_fetch
 from orion.world_pulse_read.fetch_text import (
@@ -412,6 +413,9 @@ class WorldPulseReadPipeline:
         if reason == "disabled":
             logger.info("world_pulse_read_blocked reason=%s", reason)
             return reason
+        if reason is None and not force:
+            # An experiment's OFF block (orion-prediction): start no new read, still poll the running ones.
+            reason = await run_cap_hold_reason(redis)
 
         # Up to max_in_flight claims per tick. CLAIM_SQL puts seeds with a submitted,
         # unconsumed durable turn first, so the in-flight reads are polled before a new

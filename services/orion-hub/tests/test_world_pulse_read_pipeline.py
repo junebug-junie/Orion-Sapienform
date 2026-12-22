@@ -1593,3 +1593,33 @@ def test_short_real_page_still_counts(monkeypatch: pytest.MonkeyPatch) -> None:
     assert row["status"] == "done"
     (evidence,) = row["handoff_json"]["read_evidence"]
     assert evidence["content_chars"] == 202
+
+
+def test_an_experiment_hold_starts_no_new_read_but_polls_running_ones(monkeypatch) -> None:
+    """Issue #3291, Patch 5: an OFF block claims active seeds only; an operator's forced tick goes through."""
+    import scripts.world_pulse_read_pipeline as mod
+
+    from orion.world_pulse_read.run_cap_hold import HOLD_REASON
+
+    asked: list[bool] = []
+    held = {"reason": HOLD_REASON}
+
+    async def _claim(conn, *, active_only=False, exclude=()):
+        asked.append(active_only)
+        return None
+
+    async def _hold(redis):
+        return held["reason"]
+
+    monkeypatch.setattr(mod, "claim_next_seed", _claim)
+    monkeypatch.setattr(mod, "run_cap_hold_reason", _hold)
+    pipe = _pipeline(_FakeBus(), _FakeConn(), InMemorySubstrateGraphStore())
+    assert asyncio.run(pipe.tick()) == HOLD_REASON
+    assert asked and all(asked)
+    asked.clear()
+    asyncio.run(pipe.tick(force=True))
+    assert asked[0] is False
+    asked.clear()
+    held["reason"] = None
+    asyncio.run(pipe.tick())
+    assert asked[0] is False

@@ -1622,3 +1622,33 @@ def test_stage2_shows_no_list_when_the_chain_is_full() -> None:
     asyncio.run(_ready_stage2(conn2))
     asyncio.run(pipe2.tick(force=True))
     assert asked and "NEXT READ LINKS" not in prompts2[0] and _choice_rows(bus2) == []
+
+
+def test_an_experiment_hold_starts_no_new_read_but_polls_running_ones(monkeypatch) -> None:
+    """Issue #3291, Patch 5: an OFF block claims active seeds only; an operator's forced tick goes through."""
+    import scripts.world_pulse_read_stage2 as mod
+
+    from orion.world_pulse_read.run_cap_hold import HOLD_REASON
+
+    asked: list[bool] = []
+    held = {"reason": HOLD_REASON}
+
+    async def _claim(conn, *, active_only=False, exclude=()):
+        asked.append(active_only)
+        return None
+
+    async def _hold(redis):
+        return held["reason"]
+
+    monkeypatch.setattr(mod, "claim_next_stage2_seed", _claim)
+    monkeypatch.setattr(mod, "run_cap_hold_reason", _hold)
+    pipe = _pipeline(_FakeBus(), _FakeConn())
+    assert asyncio.run(pipe.tick()) == HOLD_REASON
+    assert asked and all(asked)
+    asked.clear()
+    asyncio.run(pipe.tick(force=True))
+    assert asked[0] is False
+    asked.clear()
+    held["reason"] = None
+    asyncio.run(pipe.tick())
+    assert asked[0] is False

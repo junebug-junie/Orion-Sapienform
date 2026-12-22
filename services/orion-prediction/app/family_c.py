@@ -144,7 +144,8 @@ def rows_from_experiment(exp: Mapping[str, Any], blocks: Sequence[Mapping[str, A
         hist = col[(col.index >= first - pd.Timedelta(days=PROFILE_DAYS)) & (col.index < first)]
         win = col[(col.index >= first) & (col.index < last)]
         profile = _profile_for(hist, win, grain_min)
-        est = analyze_switchback(win, list(blocks), burn, grain_min, profile, n_perm=n_perm, seed=0)
+        est = analyze_switchback(win, list(blocks), burn, grain_min, profile, n_perm=n_perm, seed=0,
+                                 design=exp["design"])
         d = est.details
         rows.append(EffectRow(
             actuator=str(exp["action"]), target=str(target), unit=units.get(target),

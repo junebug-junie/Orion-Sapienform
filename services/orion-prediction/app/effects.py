@@ -221,7 +221,7 @@ class Effects:
         history = self._series(spec, hist_start, first)
         profile = time_of_day_profile(history.dropna(), spec.grain_min) if history.notna().any() else None
         series = self._series(spec, first, last)
-        est = analyze_switchback(series, blocks, exp["burn_in_min"], spec.grain_min, profile)
+        est = analyze_switchback(series, blocks, exp["burn_in_min"], spec.grain_min, profile, design=exp["design"])
         if est.effect is not None:
             self.store.set_experiment_status(experiment_id, "analyzed")
         return self.store.insert_effect({"action": exp["action"], "series_id": spec.series_id,

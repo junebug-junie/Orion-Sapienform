@@ -226,19 +226,26 @@ def intervention_effect(series: pd.Series, model: Forecaster, start: datetime, e
 # 3. switchback experiments
 # --------------------------------------------------------------------------------------------
 
-def design_switchback(start_at: datetime, block_min: int, n_blocks: int, seed: int | None = None) -> dict:
+def design_switchback(start_at: datetime, block_min: int, n_blocks: int, seed: int | None = None,
+                      max_off_run: int | None = None) -> dict:
+    """``max_off_run``: never more than this many OFF blocks in a row. The analysis must be given the same limit
+    (``analyze_switchback``), so the design records it."""
     if n_blocks < 2 * MIN_BLOCKS_PER_ARM or n_blocks % 2:
         raise CausalError(f"n_blocks must be even and >= {2 * MIN_BLOCKS_PER_ARM}")
     if block_min < 5:
         raise CausalError("block_min must be >= 5")
     seed = int(seed if seed is not None else uuid.uuid4().int % (2 ** 31))
-    arms = np.array(["on"] * (n_blocks // 2) + ["off"] * (n_blocks // 2))
-    np.random.default_rng(seed).shuffle(arms)
+    if max_off_run is None:
+        arms = np.array(["on"] * (n_blocks // 2) + ["off"] * (n_blocks // 2))
+        np.random.default_rng(seed).shuffle(arms)
+    else:
+        arms = draw_arm_sequence(n_blocks, max_off_run, np.random.default_rng(seed))
     start = start_at.astimezone(timezone.utc)
     blocks = [{"index": i, "arm": str(a), "start": (start + timedelta(minutes=i * block_min)).isoformat(),
                "end": (start + timedelta(minutes=(i + 1) * block_min)).isoformat()}
               for i, a in enumerate(arms)]
-    return {"seed": seed, "block_min": block_min, "n_blocks": n_blocks, "blocks": blocks}
+    out = {"seed": seed, "block_min": block_min, "n_blocks": n_blocks, "blocks": blocks}
+    return out if max_off_run is None else {**out, "max_off_run": int(max_off_run)}
 
 
 def time_of_day_profile(history: pd.Series, grain_min: int) -> pd.Series:
@@ -248,7 +255,11 @@ def time_of_day_profile(history: pd.Series, grain_min: int) -> pd.Series:
 
 
 def analyze_switchback(series: pd.Series, blocks: Sequence[dict], burn_in_min: int, grain_min: int,
-                       profile: pd.Series | None = None, n_perm: int = 10000, seed: int = 0) -> EffectEstimate:
+                       profile: pd.Series | None = None, n_perm: int = 10000, seed: int = 0,
+                       design: dict | None = None) -> EffectEstimate:
+    """``design``: the experiment's own design. When it limited OFF blocks in a row (``max_off_run``), the p-value
+    redraws whole arm sequences under that limit, by block ``index``; a free shuffle would count sequences the
+    design could never have drawn."""
     from scipy import stats
 
     adj = series
@@ -277,15 +288,25 @@ def analyze_switchback(series: pd.Series, blocks: Sequence[dict], burn_in_min: i
     se = math.sqrt(va + vb)
     dof = (va + vb) ** 2 / ((va ** 2) / (len(on) - 1) + (vb ** 2) / (len(off) - 1)) if se > 0 else len(on) + len(off) - 2
     t = float(stats.t.ppf(0.975, dof))
-    pooled = np.concatenate([on, off])
-    rng = np.random.default_rng(seed)
-    hits = 0
-    for _ in range(n_perm):
-        perm = rng.permutation(pooled)
-        hits += abs(perm[:len(on)].mean() - perm[len(on):].mean()) >= abs(diff) - 1e-12
     details.update({"se": se, "dof": dof, "n_on": len(on), "n_off": len(off)})
-    return EffectEstimate("experimental_effect", diff, diff - t * se, diff + t * se,
-                          (hits + 1) / (n_perm + 1), len(on) + len(off), details)
+    max_off = (design or {}).get("max_off_run")
+    if max_off is not None:
+        n = int(design["n_blocks"])
+        draws = redraws(["run"], lambda _s, rng: draw_arm_sequence(n, int(max_off), rng), n_perm, seed)
+        e = _perm_estimates({"run": [b["mean"] for b in per_block]}, {"run": [int(b["index"]) for b in per_block]},
+                            draws["on"], n_perm)
+        e = e[np.isfinite(e)]
+        p = (int(np.sum(np.abs(e) >= abs(diff) - 1e-12)) + 1) / (len(e) + 1)
+        details.update({"max_off_run": int(max_off), "n_perm": int(len(e))})
+    else:
+        pooled = np.concatenate([on, off])
+        rng = np.random.default_rng(seed)
+        hits = 0
+        for _ in range(n_perm):
+            perm = rng.permutation(pooled)
+            hits += abs(perm[:len(on)].mean() - perm[len(on):].mean()) >= abs(diff) - 1e-12
+        p = (hits + 1) / (n_perm + 1)
+    return EffectEstimate("experimental_effect", diff, diff - t * se, diff + t * se, p, len(on) + len(off), details)
 
 
 # --------------------------------------------------------------------------------------------

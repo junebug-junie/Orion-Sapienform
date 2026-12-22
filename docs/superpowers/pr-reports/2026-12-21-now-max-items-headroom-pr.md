@@ -121,10 +121,18 @@ Not yet deployed or smoke-tested on live containers (`UNVERIFIED` live until mer
   - Fix: Bound `le=NOW_MAX_ITEMS` in `settings.py`, updated stale docs/eval fixture, and documented the `test_dream_carry_now_eval.py` budget check on issue #5637 before `TEMPORAL_SELF_NOW_MAX_ITEMS` is ever raised to `32`.
   - Evidence: `run_prime_frame_eval.py` passes (all checks PASS); 768/768 + 18/18 tests pass.
 
+## Orion Round 3 review (keep-up run, 2026-12-22)
+
+- Q1 footer after the flip: the now body now carries `max_items` (the cap it was cut to). `build_now` sets it; `coerce_temporal_now` sets it to the reader's own ceiling when it cuts. Prime prints it; with no field (older server) it prints 24. Wording during `2026-12-b` is unchanged. Tests: organ-cap-only drop at 32 says "32 in all"; a body without the field says "24 in all".
+- Q2 offline replays: `build_now`'s default is now `NOW_DEFAULT_MAX_ITEMS` (24, the served cap), not the 32 ceiling, so the four offline reads match live with no per-call change. The durable-runs setting defaults to the same constant.
+- Q3 over-long now: it does not blank. `tests/test_now_over_long_reader.py` feeds 40 items: coerce keeps 32 and counts 8 more in `dropped_by_total_cap`; Prime's frame shows 32 lines and its "N more" line counts the 8 it cut. The schema comment that said "an older reader blanks a longer now" was wrong since 2026-12-09 (commit 3afc8527ac) and is corrected.
+- Q4 live gate: not built here; ticketed.
+- Q5 seat census: 24 organs registered, all with kinds; 23 emit into the now today, Feeling is shadow-only.
+
 ## Restart required
 
 Reader-first rollout order (every `TemporalNowV1` consumer before ever raising `TEMPORAL_SELF_NOW_MAX_ITEMS` above `24` after `2026-12-b` closes):
-1. `orion-prime` (`orion/prime/`)
+1. `orion-mind` (Prime runs there: `services/orion-mind/app/prime_loop.py` + `orion/prime/thought.py`)
 2. `orion-thought` (`services/orion-thought/app/temporal_self_cue.py`)
 3. `orion-hub` (`services/orion-hub/scripts/curiosity_now.py` & `orion/curiosity/`)
 4. `orion-dream` (`services/orion-dream/app/carry.py`)

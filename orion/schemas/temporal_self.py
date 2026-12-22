@@ -647,12 +647,14 @@ NOW_LABEL_MAX = 200
 # Seats in one now (#4752, raised 24 -> 32 in issue #5637). At least one per emitting organ
 # (config/integration/organs.yaml: 23 active + Feeling Patch 2 + Understanding Step 1b + headroom)
 # plus the NOW_MAX_PINNED (3) rows a reader may pin, so a rare new organ never takes a busy organ's
-# only seat. tests/test_now_seats_per_organ.py fails when an organ is added past this. Raising it:
-# readers (every service that parses TemporalNowV1, max_length below) deploy before durable-runs raises
-# TEMPORAL_SELF_NOW_MAX_ITEMS past 24 (kept at 24 while attention winner test 2026-12-b is open).
-# Ceiling for GET /temporal-self/now (item 1 of issue #5637): raised from 24 to 32 reader-first so
-# every emitting organ gets a seat alongside up to 3 pinned concern rows. Live durable-runs holds
-# TEMPORAL_SELF_NOW_MAX_ITEMS=24 (NOW_DEFAULT_MAX_ITEMS) while attention winner test 2026-12-b is open.
+# only seat. tests/test_now_seats_per_organ.py fails when an organ is added past this.
+# NOW_MAX_ITEMS is the ceiling a reader built from this code accepts; NOW_DEFAULT_MAX_ITEMS is what is served
+# (durable-runs TEMPORAL_SELF_NOW_MAX_ITEMS, and build_now's default, so offline replays match live). Held at 24
+# while attention winner test 2026-12-b is open. A now longer than a reader's NOW_MAX_ITEMS does not blank: readers
+# that parse through coerce_temporal_now (thought, curiosity, reminiscence, dream day, Hub) keep their first
+# NOW_MAX_ITEMS items and count the cut in dropped_by_total_cap; Prime (raw dict, orion/prime/thought.py now_items) keeps
+# its first NOW_MAX_ITEMS too. A Prime image built before PR #5640 does not count that cut in its "N more" line.
+# Raising the served cap: readers deploy first, then NOW_DEFAULT_MAX_ITEMS and .env_example move together.
 NOW_DEFAULT_MAX_ITEMS = 24
 NOW_MAX_ITEMS = 32
 NOW_MAX_PER_ORGAN = 2
@@ -759,6 +761,11 @@ class TemporalNowV1(_Forbid):
     dropped_by_organ_cap: int = 0
     dropped_by_total_cap: int = 0
     unregistered_kinds: list[str] = Field(default_factory=list)  # kinds no organ claims (never shown)
+    # The total cap this now was cut to (PR #5640, Orion R3 Q1): the served cap, or a reader's own NOW_MAX_ITEMS when
+    # coerce_temporal_now cut it shorter. Prime's footer prints it, so "N in all" stays true when the served cap moves.
+    # None: a server built before this field (its cap was NOW_DEFAULT_MAX_ITEMS). No upper bound: a newer server's
+    # larger cap must not blank this reader's now.
+    max_items: int | None = Field(default=None, ge=1)
 
 
 def coerce_temporal_now(raw: Any) -> Optional[TemporalNowV1]:
@@ -796,6 +803,7 @@ def coerce_temporal_now(raw: Any) -> Optional[TemporalNowV1]:
             _logger.info("temporal_now_items_over_cap n=%s cap=%s", len(kept), NOW_MAX_ITEMS)
             # The cut items were recorded and not shown to this reader: count them, so "N more" lines stay true.
             body["dropped_by_total_cap"] = int(body.get("dropped_by_total_cap") or 0) + len(kept) - NOW_MAX_ITEMS
+            body["max_items"] = NOW_MAX_ITEMS  # this reader's cut is the binding cap now
             kept = kept[:NOW_MAX_ITEMS]
         body["items"] = kept
     elif items is not None:

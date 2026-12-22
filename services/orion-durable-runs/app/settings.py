@@ -7,7 +7,7 @@ from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings
 
 from orion.schemas.durable_run import DURABLE_RUN_REQUEST_CHANNEL, DURABLE_RUN_STATE_CHANNEL
-from orion.schemas.temporal_self import NOW_MAX_ITEMS
+from orion.schemas.temporal_self import NOW_DEFAULT_MAX_ITEMS, NOW_MAX_ITEMS
 
 
 class Settings(BaseSettings):
@@ -258,7 +258,7 @@ class Settings(BaseSettings):
     # Server-side cap on items returned by GET /temporal-self/now (bounded by NOW_MAX_ITEMS=32).
     # Held at 24 while attention winner test 2026-12-b is open so Prime's frame stays identical;
     # raise to 32 after readers deploy and test 2026-12-b closes (issue #5637).
-    temporal_self_now_max_items: int = Field(24, ge=1, le=NOW_MAX_ITEMS, alias="TEMPORAL_SELF_NOW_MAX_ITEMS")
+    temporal_self_now_max_items: int = Field(NOW_DEFAULT_MAX_ITEMS, ge=1, le=NOW_MAX_ITEMS, alias="TEMPORAL_SELF_NOW_MAX_ITEMS")
     # The share of now reads shown in random order, after the rows are picked (issue #5155, A7; Juniper 2026-12-15). Only
     # this separates "good ranking" from "read first". 0: every read in the ranked order.
     now_shuffle_share: float = Field(0.1, ge=0.0, le=1.0, alias="NOW_SHUFFLE_SHARE")

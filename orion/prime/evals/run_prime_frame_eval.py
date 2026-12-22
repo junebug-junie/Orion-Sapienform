@@ -262,7 +262,8 @@ def _now_check(
               "surprise_nats": 3.25 if i % 6 == 3 else None} for i in range(count)]
     now = TemporalNowV1.model_validate({"shown_id": "eval-shown", "reader_organ": "prime", "since": inputs.now.isoformat(),
                                         "as_of": inputs.now.isoformat(), "items": items, "candidates": 60,
-                                        "dropped_by_organ_cap": 20, "dropped_by_total_cap": 8}).model_dump(mode="json")
+                                        "dropped_by_organ_cap": 20, "dropped_by_total_cap": 8,
+                                        "max_items": count}).model_dump(mode="json")
     inputs.orion_now = now
     frame = build_frame(state, inputs)
     ids = [i["event_id"] for i in now["items"]]

@@ -727,13 +727,15 @@ def _now_lines(inputs: FrameInputs, state: Optional[PrimeStateV1] = None) -> lis
         return ["(nothing new from the other organs since your last thought)"]
     dropped_organ = int(_num((inputs.orion_now or {}).get("dropped_by_organ_cap")))
     dropped_total = int(_num((inputs.orion_now or {}).get("dropped_by_total_cap")))
-    dropped = dropped_organ + dropped_total
+    raw = (inputs.orion_now or {}).get("items")
+    cut_here = max(0, len(raw) - NOW_MAX_ITEMS) if isinstance(raw, list) else 0  # now_items keeps NOW_MAX_ITEMS
+    dropped = dropped_organ + dropped_total + cut_here
     if dropped > 0:
-        # Preserve the exact live frame wording during attention winner test 2026-12-b (where
-        # durable-runs caps at TEMPORAL_SELF_NOW_MAX_ITEMS=24 = NOW_DEFAULT_MAX_ITEMS) and never
-        # report a cap below NOW_DEFAULT_MAX_ITEMS (e.g. if pins/dedup leave <24 shown lines) or
-        # falsely claim 32 before durable-runs raises its cap.
-        effective_cap = max(NOW_DEFAULT_MAX_ITEMS, len(lines)) if dropped_total > 0 else NOW_DEFAULT_MAX_ITEMS
+        # The cap the server cut this now to (TemporalNowV1.max_items, PR #5640). A server built before that field
+        # served NOW_DEFAULT_MAX_ITEMS (24), so the wording during attention winner test 2026-12-b is unchanged and
+        # stays true for organ-cap-only drops after the served cap moves.
+        served = int(_num((inputs.orion_now or {}).get("max_items")))
+        effective_cap = NOW_MAX_ITEMS if cut_here else (served if served > 0 else NOW_DEFAULT_MAX_ITEMS)
         lines.append(f"({dropped} more were recorded and not shown: at most 2 per organ, {effective_cap} in all)")
     return lines
 

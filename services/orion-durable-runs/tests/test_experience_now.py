@@ -368,6 +368,16 @@ def test_now_route_enforces_temporal_self_now_max_items_cap(routes, monkeypatch)
     assert body_32["dropped_by_total_cap"] > 0
     frame_32 = build_frame(PrimeStateV1(), FrameInputs(now=now, orion_now=body_32))
     assert "at most 2 per organ, 32 in all)" in frame_32
+    assert body_24["max_items"] == 24 and body_32["max_items"] == 32
+
+    # Orion R3 Q1: after the flip, an organ-cap-only drop (the common Prime case) says 32, not 24.
+    organ_only_32 = {**body_32, "items": body_32["items"][:16], "dropped_by_organ_cap": 5, "dropped_by_total_cap": 0}
+    frame_organ_32 = build_frame(PrimeStateV1(), FrameInputs(now=now, orion_now=organ_only_32))
+    assert "(5 more were recorded and not shown: at most 2 per organ, 32 in all)" in frame_organ_32
+    # A server built before max_items (no field) served 24.
+    legacy = {k: v for k, v in organ_only.items() if k != "max_items"}
+    assert "(3 more were recorded and not shown: at most 2 per organ, 24 in all)" in build_frame(
+        PrimeStateV1(), FrameInputs(now=now, orion_now=legacy))
 
 
 

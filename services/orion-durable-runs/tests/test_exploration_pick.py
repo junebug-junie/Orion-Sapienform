@@ -20,7 +20,7 @@ from test_experience_now_postgres import DSN  # noqa: E402
 from test_physiology_bid import _acts, _market, _Pool, _state  # noqa: E402
 
 from app.exploration_pick import ExplorationPicker  # noqa: E402
-from app.prime_presence import activation_now  # noqa: E402
+from app.prime_presence import pick_refusal_now  # noqa: E402
 from orion.core.bus.async_service import RpcNoListener, RpcPublishedToNobody  # noqa: E402
 from orion.exploration.call_budget import InMemoryCallBudget, PostgresCallBudget  # noqa: E402
 from orion.physiology.binding import BINDING_PRODUCERS  # noqa: E402
@@ -40,8 +40,8 @@ def reply(text='{"choice": 2}', *, ok=True, raw=None, served_by="fast-1"):
 
 
 class Rig:
-    def __init__(self, *, share=80, decision=FUNDED, answer=None, market=True, after_bid="gathering"):
-        self.activation, self.after_bid = "gathering", after_bid
+    def __init__(self, *, share=80, decision=FUNDED, answer=None, market=True, after_bid=None):
+        self.prime_no, self.after_bid = None, after_bid     # why Prime's state refuses a pick, before the bid and after it
         self.at, self.bids, self.calls, self.released = T0, [], [], []
         self.budget = None
         self.decision, self.answer = decision, answer if answer is not None else reply()
@@ -49,18 +49,18 @@ class Rig:
         def budget(conn, config):
             self.budget = self.budget or InMemoryCallBudget(config)
             return self.budget
-        self.picker = ExplorationPicker(lambda: "dsn", share, market=lambda: self if market else None, call=self.call, activation=self.read_activation,
+        self.picker = ExplorationPicker(lambda: "dsn", share, market=lambda: self if market else None, call=self.call, prime_no=self.read_prime,
                                         connect=lambda dsn: nullcontext(SimpleNamespace(execute=lambda sql: None)), budget=budget,
                                         now=lambda: self.at)
         self.at = T0 + timedelta(hours=1)
 
     async def bid(self, want):
         self.bids.append(want)
-        self.activation = self.after_bid
+        self.prime_no = self.after_bid
         return self.decision
 
-    async def read_activation(self):
-        return self.activation
+    async def read_prime(self):
+        return self.prime_no
 
     def release(self, want_id):
         self.released.append(want_id)
@@ -93,24 +93,25 @@ def test_a_pick_is_counted_once_and_the_next_one_waits_its_turn():
     assert rig.pick().outcome == "picked" and rig.used() == 2
 
 
-@pytest.mark.parametrize("activation", ["wake", "low_activity", "unread"])
-def test_a_thought_that_begins_while_the_pick_is_admitted_stops_the_call(activation):
-    rig = Rig(after_bid=activation)
+@pytest.mark.parametrize("why", ["prime: wake", "prime: body strained", "prime: unread"])
+def test_a_thought_or_a_strain_that_begins_while_the_pick_is_admitted_stops_the_call(why):
+    rig = Rig(after_bid=why)
     got = rig.pick()
-    assert (got.outcome, got.reason) == ("refused", f"prime: {activation}")
+    assert (got.outcome, got.reason) == ("refused", why)
     assert len(rig.bids) == 1 and rig.calls == [] and rig.used() == 0 and rig.released == [ASK.pick_id]
 
 
-@pytest.mark.parametrize("age_sec, want", [(0, "gathering"), (3600, "low_activity"), (None, "low_activity"), ("down", "unread")])
-def test_the_activation_is_read_as_prime_saved_it_and_an_old_or_missing_one_is_never_gathering(age_sec, want):
+@pytest.mark.parametrize("age_sec, body, want", [(0, "idle", None), (0, "strained", "prime: body strained"), (3600, "idle", "prime: off"),
+                                                 (None, None, "prime: off"), ("down", None, "prime: unread")])
+def test_primes_state_is_read_as_it_was_saved_and_an_old_or_missing_one_is_a_no(age_sec, body, want):
     async def get(key):
         if age_sec == "down":
             raise ConnectionError("redis is down")
         if age_sec is None:
             return None
         at = datetime.now(timezone.utc) - timedelta(seconds=age_sec)
-        return PrimePresenceV1(activation="gathering", since=at, as_of=at, tick_sec=30, epoch="e").model_dump_json()
-    assert asyncio.run(activation_now(lambda: SimpleNamespace(get=get))) == want
+        return PrimePresenceV1(body=body, since=at, as_of=at, tick_sec=30, epoch="e").model_dump_json()
+    assert asyncio.run(pick_refusal_now(lambda: SimpleNamespace(get=get))) == want
 
 
 def test_a_share_of_zero_touches_nothing():

@@ -57,7 +57,8 @@ PICK_WALL_SEC = 150.0               # a look with less wall time left than one m
 START_WORDLESS = "start_wordless: the start has no words"     # true for the whole look, so the look does not read words again
 PICK_REST = timedelta(minutes=5)    # after a refusal no tie is asked about for this long: at a share of 0 each one would cost a read and a call
 
-PresenceNow = Callable[[], Awaitable[tuple[str, str, str]]]
+# Presence, activation, why, and why no model may choose a step now (None: it may).
+PresenceNow = Callable[[], Awaitable[tuple[str, str, str, Optional[str]]]]
 # The saved agenda as it is stored (None: no such key), and why it could not be read.
 AgendaNow = Callable[[], Awaitable[tuple[Optional[str], Optional[str]]]]
 Tell = Callable[[ExplorationFindingV1], Awaitable[None]]
@@ -92,6 +93,7 @@ class Coordinator:
         self.tell, self.told, self.tell_error = tell, 0, None
         self.pick, self.picks = pick, {"picked": 0, "stopped": 0, "refused": 0}
         self.pick_refusals: dict[str, int] = {}     # the word before the colon of each reason -> how often, since boot
+        self.pick_held: dict[str, int] = {}         # ties nobody was asked about because of Prime's state: the whole reason -> how often
         self._pick_after: Optional[datetime] = None
         self.proposer = proposer
         self.clock_kinds, self.organ_of = dict(clock_kinds), organ_of
@@ -119,7 +121,7 @@ class Coordinator:
     async def one_pass(self) -> int:
         """How many looks started."""
         now = self.now()
-        presence, activation, why = await self.presence()
+        presence, activation, why, _ = await self.presence()
         # After a restart, and after a look that could not store its own end.
         back = await self.store.recover(self._running)
         if back:
@@ -489,7 +491,7 @@ class Coordinator:
             await self.store.save_work(work)
             if (self.pick is not None and step.took and len(tied) > 1 and limits.wall_seconds - work.wall_seconds >= PICK_WALL_SEC
                     and not (self._pick_after and self.now() < self._pick_after)
-                    and not any(s.pick and s.pick.reason == START_WORDLESS for s in work.steps_json) and (await self.presence())[1] == rules.PICK_ACTIVATION):
+                    and not any(s.pick and s.pick.reason == START_WORDLESS for s in work.steps_json) and await self._prime_allows_pick()):
                 # The step is stored with code's choice first, so a restart while the model is asked loses nothing.
                 step.pick = await self._ask_model(work.start_ref, tied, eyes)
                 if step.pick.outcome != "refused":
@@ -541,6 +543,12 @@ class Coordinator:
             named_at=await self._named_at(eyes, said.avoid, min(said.avoid.values())) if said.avoid else {},
             opened_at=await self._opened_at(said.prefer),
             too_far=tuple(r for r in near if work.domain == "graph" and (trail.hops(r) or 0) > GRAPH_HOPS))
+
+    async def _prime_allows_pick(self) -> bool:
+        why = (await self.presence())[3]
+        if why is not None:
+            self.pick_held[why] = self.pick_held.get(why, 0) + 1
+        return why is None
 
     async def _ask_model(self, start: str, tied: list[str], eyes: Readers) -> StepPickV1:
         """One of several equally good next steps, or stop. Anything that goes wrong is a refusal, and code's step stands."""
@@ -749,7 +757,7 @@ class Coordinator:
 
     def health(self) -> dict[str, Any]:
         return {**self.last, "running": len(self._running), "starts": len(self.starts), "last_error": self.last_error,
-                "agenda": self._agenda_health(), "model_picks": {**self.picks, "refused_by_reason": dict(self.pick_refusals)}, "findings_told": self.told, "tell_error": self.tell_error,
+                "agenda": self._agenda_health(), "model_picks": {**self.picks, "refused_by_reason": dict(self.pick_refusals), "not_asked": dict(self.pick_held)}, "findings_told": self.told, "tell_error": self.tell_error,
                 "asked_look_error": self.asked_error, "asked_looks_waiting": len(self.asked_waiting),
                 "scout_looks": self.store.looks_error or "ok", "scouts_shadow": self.s.scouts_shadow, "starts_unread": self.readers.starts_unread, "graph": self.readers.graph_state(),
                 "possible_links_error": self.proposer.last_error if self.proposer else None}

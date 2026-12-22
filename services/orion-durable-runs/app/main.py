@@ -932,11 +932,11 @@ async def lifespan(app: FastAPI):
         else:
             logger.info("call_budget_sweeper_not_started reason=MODEL_CALL_SWEEPER_ENABLED=false")
         from app.exploration_pick import ExplorationPicker
-        from app.prime_presence import activation_now
+        from app.prime_presence import pick_refusal_now
 
         exploration_picker = ExplorationPicker(_checkpoint_dsn, _settings.exploration_call_share, market=lambda: market,
                                                call=lambda *a, **kw: runner.verb_payload(*a, **kw),
-                                               activation=lambda: activation_now(lambda: rpc_bus.redis))
+                                               prime_no=lambda: pick_refusal_now(lambda: rpc_bus.redis))
         if _settings.prime_presence_enabled and _settings.orion_bus_enabled:
             from app.prime_presence import PresenceRecorder, SurpriseNudge
 

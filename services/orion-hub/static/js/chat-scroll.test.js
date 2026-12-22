@@ -126,6 +126,35 @@ test('a scrollbar that opening text brings in resizes the thread, and does not c
   assert.equal(el.scrollTop, 0);
 });
 
+test('text she opened and closed again at the bottom leaves chat following', async () => {
+  const el = thread(1000, 700);
+  before(el);
+  for (const px of [2000, -2000]) {
+    el.on.click();
+    el.scrollHeight += px;
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  el.clientHeight = 200;   // the composer grows
+  resized();
+  assert.equal(el.scrollTop, 800);
+  assert.equal(grow(el, 100), 900);
+});
+
+test('news handled before the look at her click or scroll does not carry her down', async () => {
+  const el = thread(1000, 700);
+  before(el);
+  el.on.click();
+  el.scrollHeight += 2000;
+  assert.equal(grow(el, 100), 700);
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(grow(el, 100), 700);
+
+  const up = thread(1000, 700);
+  before(up);
+  up.scrollTop = 400;   // no scroll event yet
+  assert.equal(grow(up, 100), 400);
+});
+
 test('a new width that rewraps the text taller keeps the bottom in view, unless she scrolled up', () => {
   for (const [top, want] of [[700, 950], [200, 200]]) {
     const el = thread(1000, top);

@@ -91,6 +91,8 @@ def slow_picture_url() -> str:
 def run() -> int:
     from playwright.sync_api import sync_playwright
 
+    # Newer Chromium refuses to let this page, which is not https, load the slow picture from 127.0.0.1.
+    local_ok = ["--disable-features=LocalNetworkAccessChecks"]
     failures: list = []
     index_html = render_index()
     slow_picture = slow_picture_url()
@@ -127,6 +129,8 @@ def run() -> int:
             body = {"consults": [{"consult_id": "s1", "status": "answered", "answer": "by design",
                                   "question": "why does the lease stall?", "created_at": "2026-12-09T01:00:00Z"}]}
             return route.fulfill(status=200, body=json.dumps(body), content_type="application/json")
+        if path_only == "/api/consults/mid1":
+            return late.append(route)   # answered by the check, once she has opened it
         if path_only == "/api/consults/s1":
             return route.fulfill(status=200, body=json.dumps({"turns": _turns("Summary")}),
                                  content_type="application/json")
@@ -156,11 +160,12 @@ def run() -> int:
 
     sockets: list = []
     posts: list = []
+    late: list = []
     threads_down = {"on": False}
     many_threads = {"on": False}
 
     with sync_playwright() as p:
-        browser = p.chromium.launch()
+        browser = p.chromium.launch(args=local_ok)
         page = browser.new_page(viewport={"width": 1440, "height": 1000})
         errors: list = []
         page.on("pageerror", lambda exc: errors.append(str(exc)))
@@ -595,6 +600,66 @@ def run() -> int:
             check(halfway and g <= 1 and page.evaluate(gap) <= 1,
                   f"at the bottom: {name} while a picture is halfway does not stop chat following (gap {g}, then {page.evaluate(gap)})")
 
+        def last_chain() -> None:
+            # A row each time she is at the bottom puts the live consult at the end of the thread.
+            fresh()
+            frame({"kind": "consult_turn", "consult_id": "c1", "speaker": "Orion", "turn_no": TURNS + 1, "llm_response": "The newest turn."})
+            page.wait_for_timeout(300)
+
+        line = page.locator("[data-consult-preview]")
+
+        # She opens the consult at the bottom and folds it again. She is back at the bottom, so chat follows.
+        for name in ("another tab", "a taller composer"):
+            last_chain()
+            line.click()
+            page.wait_for_timeout(700)   # past the double-click guard
+            opened = page.evaluate(gap)
+            line.click()
+            page.wait_for_timeout(300)
+            closed = page.evaluate(gap)
+            if name == "another tab":
+                page.evaluate("() => { location.hash = '#service-logs'; }")
+                page.locator("#conversation").wait_for(state="hidden")
+                say("While away. " + long)
+                page.wait_for_timeout(200)
+                page.evaluate("() => { location.hash = '#hub'; }")
+                page.locator("#conversation").wait_for(state="visible")
+            else:
+                page.evaluate("() => { document.getElementById('chatInput').style.height = '260px'; }")
+                page.wait_for_timeout(200)
+                say("After the composer. " + long)
+            page.wait_for_timeout(300)
+            check(opened > 1000 and closed <= 1 and page.evaluate(gap) <= 1,
+                  f"a consult opened and folded at the bottom, then {name}: chat still follows (gap {opened}, {closed}, then {page.evaluate(gap)})")
+
+        # A live step handled in the same moment as the click that opens the consult.
+        last_chain()
+        top = page.evaluate(scroll_top)
+        page.evaluate("""(step) => { document.querySelector('[data-consult-preview]').click(); window.appendLiveClaudeStep('same', step); }""", step)
+        page.wait_for_timeout(300)
+        check(page.evaluate(gap) > 1000 and abs(page.evaluate(scroll_top) - top) <= 2,
+              f"a live step in the same moment as her click does not carry her past what she opened (top {top} -> {page.evaluate(scroll_top)})")
+
+        # She opens a consult joined midway before its earlier turns are in, in a chat short enough to fit.
+        page.set_viewport_size({"width": 1440, "height": 1000})
+        sockets.clear()
+        page.goto("http://hub.smoke/")
+        page.wait_for_selector('#conversation [data-role="consult-summary"]', timeout=20000)
+        page.wait_for_timeout(1000)
+        frame({"kind": "consult_turn", "consult_id": "mid1", "speaker": "Claude", "turn_no": TURNS + 1, "llm_response": "The newest turn."})
+        line.wait_for()
+        line.click()
+        page.wait_for_timeout(200)
+        fits = page.evaluate(gap)
+        late.pop().fulfill(status=200, body=json.dumps({"turns": _turns("Mid")}), content_type="application/json")
+        page.wait_for_function("() => document.querySelectorAll('[data-consult-detail] [data-role=\"consult\"]').length > 40")
+        page.wait_for_timeout(200)
+        top = page.evaluate(scroll_top)
+        say("The next message. " + long)
+        page.wait_for_timeout(300)
+        check(fits == 0 and page.evaluate(gap) > 1000 and abs(page.evaluate(scroll_top) - top) <= 2,
+              f"a consult she opened before its earlier turns came: the next message does not carry her to its end (top {top} -> {page.evaluate(scroll_top)})")
+
         # More page-load threads than fit: the page opens at the newest.
         many_threads["on"] = True
         page.goto("http://hub.smoke/")
@@ -606,7 +671,7 @@ def run() -> int:
         # Headless Chromium hides scrollbars. With real ones, opening a consult in a short chat brings one in,
         # which narrows the thread. She must stay at the top of what she opened.
         many_threads["on"] = False
-        wide = p.chromium.launch(ignore_default_args=["--hide-scrollbars"])
+        wide = p.chromium.launch(args=local_ok, ignore_default_args=["--hide-scrollbars"])
         page = wide.new_page(viewport={"width": 1440, "height": 1000})
         page.on("pageerror", lambda exc: errors.append(str(exc)))
         # The resize and the click's own look race. Hold the look back, so the resize always comes first.

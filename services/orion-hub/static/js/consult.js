@@ -376,6 +376,8 @@
         added++;
       });
       refreshPreview(chain);
+      // She opened it before these turns came: she reads from the top, not the bottom.
+      if (added && detail.style.display !== "none") global.OrionChatScroll.measure(conversation(doc));
       return added;
     } catch (_e) {
       return 0;

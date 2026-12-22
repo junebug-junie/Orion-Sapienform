@@ -72,7 +72,7 @@ node --test static/js/chat-scroll.test.js   (services/orion-hub)
 15 passed
 pytest tests/test_consult_js.py tests/test_session_threads_js.py tests/test_agent_claude_trace_js.py
        tests/test_hub_ui_layout_pass.py tests/test_draft_first_display.py tests/test_paint_notice.py
-146 passed   (run before the second review's fixes, which touch only the browser check)
+146 passed
 ```
 
 ## Evals run
@@ -133,4 +133,4 @@ No restart required.
 
 ## PR link
 
-pending
+https://github.com/junebug-junie/Orion-Sapienform/pull/5734

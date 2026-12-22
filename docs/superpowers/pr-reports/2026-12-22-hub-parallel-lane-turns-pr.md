@@ -1,0 +1,178 @@
+## Why this exists
+
+When Juniper sends Orion a long question, her next message waits until that answer is finished, even when it would run on a different GPU. Hub read one message, ran the whole turn, and only then read the next. The harness governor behind it could already run several turns at once.
+
+## The broader arc
+
+No broader arc found for turns side by side. I searched the design specs and five phrases in the issue list. The nearest design is durable chat turns, `docs/superpowers/specs/2026-11-25-durable-chat-turns-design.md`, which is about a reply surviving a restart. This does not do that work. Juniper approved this design in chat on 2026-12-22.
+
+## What came before
+
+- PR #2055 gave the page one turn timer. This gives each running message its own.
+- PR #2132 opened the Cockpit while a turn runs. This opens the one that belongs to each message.
+- PR #5088 let a laptop turn read the phone chat. This keeps that shared history and makes room for more of it.
+- PR #5657 built durable chat turns, not yet switched on for chat. This does not depend on it.
+
+## Related tickets
+
+- When two replies land close together, a "yes" from Juniper to an offer in the older one is not recorded as a promise. Opened from this review and not fixed here: issue #5712.
+
+## What this changes
+
+For Juniper:
+
+- A chat turn and a deep turn can run at the same time from one page. So can an agent turn. Two messages for the same model still run in order, so daily chat works as before.
+- Each running message shows its own clock, Stop and Cockpit. Stop ends only that message.
+- One click switches between Orion with Chat and Agent with Deep.
+- Two spoken replies never mix. One plays to its end, then the other.
+
+For Orion:
+
+- All turns share one history, in time order. Juniper's messages carry no thread tag, by her choice.
+- A message that another turn is still answering says so, so Orion does not answer it twice. A reply that landed late says which message it answers.
+- Orion sees the last 12 messages instead of 8.
+
+Not verified on the running system. Nothing here is deployed.
+
+## What this does not do
+
+- It does not make a reply survive a Hub or governor restart.
+- It does not run two turns for the same model at once.
+- Compute `agent-deep` has no lane of its own, so it still queues with chat. "Deep" here means `deep.thinker.v1`.
+- A Quick or Story turn cannot be stopped once it runs. The page says so.
+- Deep needs hecate to be on. This does not turn it on.
+
+## Summary
+
+- Hub has one reader per page and one worker per compute lane (`turn_lanes.py`).
+- Stop names a turn. With no name it stops every turn on that page, including messages still waiting.
+- The page tracks every unfinished message (`turn-tracker.js`) instead of one "in flight" flag.
+- When the page leaves, running turns finish and save their reply. Messages still waiting are dropped.
+- The recent-message limit goes from 8 to 12, with two new optional marks on each message.
+- One switch, `HUB_PARALLEL_LANE_TURNS_ENABLED`, on by default.
+
+## Outcome moved
+
+Workflow step: a chat message no longer waits for a deep or agent turn. Shown by tests through the real socket code, not on the live system. For scale: of her 119 chat turns in 14 days, 9 began within 3 seconds of the one before ending, which fits a message that had been waiting.
+
+## Current architecture
+
+`websocket_handler.py` awaited each turn inside its read loop. One `active_turn` per connection held what Stop could reach, and one `idle` frame ended everything on the page. The governor already ran chat and agent on separate loops, with a separate lock for deep.
+
+## Architecture touched
+
+- orion-hub: socket loop, stop route, history, outreach "busy" count, car clock gate, chat page.
+- orion-harness-governor: the shared schema and the prompt text it builds from recent messages.
+
+## Files changed
+
+37 files and this report. That is past the usual 20. Splitting it (governor side first, then Hub) was offered to Juniper and had no answer, so it is one draft, as she first approved. It can still be split.
+
+- `services/orion-hub/scripts/turn_lanes.py`: new. Order, count, stop, and what happens when the page leaves.
+- `services/orion-hub/scripts/websocket_handler.py`: the reader hands messages to lanes; the turn code runs per lane. Much of its diff is moved lines.
+- `services/orion-hub/scripts/api_routes.py`, `turn_cancel.py`: stop one turn; the unused disconnect-cancel helper is gone.
+- `services/orion-hub/scripts/chat_history_rehydrate.py`, `cortex_request_builder.py`, `explore_talk.py`: the marks on history lines, and the car's quiet clock.
+- `services/orion-hub/static/js/turn-tracker.js`, `app.js`, `static/css/style.css`, `templates/index.html`: the page.
+- `services/orion-hub/app/settings.py`, `.env_example`: the switch.
+- `orion/schemas/harness_finalize.py`, `pre_turn_appraisal.py`, `orion/substrate/appraisal/turn_window.py`, `orion/harness/prefix.py`: the 12 messages and the two marks.
+- `orion/hub/turn_orchestrator.py`: one comment line.
+- `services/orion-harness-governor/README.md`: the new limit.
+- `services/orion-hub/evals/turn_lanes_browser.py`: new browser check.
+- Tests: new `test_turn_lanes.py`, `test_turn_tracker_js.py`, `turn-tracker.test.js`; the rest are updates to existing tests.
+
+## Schema / bus / API changes
+
+- Added: `TurnWindowMessageV1.still_answering` and `.answers`, both optional. A `turn_closed` socket frame, one per message. `client_turn_id` on messages from the page. `correlation_id` and `client_turn_id`, both optional, on `POST /api/chat/turn/cancel`, and `stopped` (a count) in its answer.
+- Removed: none on the bus.
+- Renamed: none.
+- Behavior changed: `HARNESS_RECENT_TURNS_MAX` is 12, was 8. The pre-turn appraisal's own window stays at 8.
+- Compatibility notes: an old governor refuses a list longer than 8, and refuses the two new marks. So the governor deploys before Hub. The marks are left off the wire when unset. Old pages, the car and the game page send no `client_turn_id` and still work.
+
+## Env/config changes
+
+- Added keys: `HUB_PARALLEL_LANE_TURNS_ENABLED=true` (orion-hub).
+- Removed keys: none.
+- Renamed keys: none.
+- `.env_example` updated: yes.
+- local `.env` synced with `python3 scripts/sync_local_env_from_example.py --all-keys orion-hub`, and `--check` exits 0: yes. Hub reads it at its next restart.
+- skipped keys requiring operator action: none.
+
+## Tests run
+
+```text
+orion-hub, full suite, from the service folder: 6510 passed, 325 skipped, 2 failed
+  1. test_check_async_routes_not_blocking::test_the_real_repo_is_clean
+     fails only when pytest starts in the service folder; passes from the repo root
+  2. test_orion_unified_turn_tts::test_orion_tts_trigger_sits_between_the_affect_post_leg_and_continue
+     allowed 950 characters before the branch ends; now it checks the order itself.
+     That file and test_turn_lanes.py after the change: 43 passed. It fails when the branch end is removed.
+     The full suite was not run again after this test-only edit.
+orion/harness, orion/schemas, orion/substrate/appraisal and the async-route test, from the repo root: 1409 passed
+Hub page unit tests (node): 549 passed, 84 skipped (they need jsdom, which CI installs)
+21 of the static gate scripts, and 127 gate tests: passed. The rest of that workflow is left to CI.
+```
+
+## Evals run
+
+```text
+services/orion-hub/evals/turn_lanes_browser.py (the real page in Chromium): 39 passed, 0 failed
+  Not covered: the line shown when a voice message is dropped.
+No model or judge eval was run. The prompt gains two short marks and up to four more messages;
+tests check the text Orion reads, not how Orion answers it.
+```
+
+## Docker/build/smoke checks
+
+```text
+Not run. No image was built and nothing was deployed.
+```
+
+## Review findings fixed
+
+Two subagent reviews, one of the server half and one of the page half. No blocker. Each server fix has a test that fails with the fix removed.
+
+- Finding: two open turns were both saved as Juniper's answer to one unprompted message from Orion.
+  - Fix: only the first one is (`ConnectionLanes.first_to_answer`).
+  - Evidence: `test_turn_lanes.py`.
+- Finding: a Quick, Story or voice reply was lost when the page left.
+  - Fix: every send in a turn goes through `TurnSocket`, which drops frames once the page is gone and lets the turn finish.
+  - Evidence: `test_turn_lanes.py`.
+- Finding: Stop on "review PR #N" said stopped while the review claim still ran.
+  - Fix: Stop reports only what it stopped.
+  - Evidence: `test_turn_lanes.py`.
+- Finding: a Stop that came too late was labelled "stopped" beside the full reply.
+  - Fix: a turn with a full reply is not called stopped. My first version of this moved the code four speech tests look at; the last full run caught it, and the check now runs after speech.
+  - Evidence: `test_turn_lanes.py`, `test_orion_unified_turn_tts.py`.
+- Finding: the car's quiet clock could restart during her turn.
+  - Fix: it waits until no message is unfinished.
+  - Evidence: `test_turn_lanes.py`.
+- Finding: on the page, the status stuck on "Speaking...", a failed message looked answered, a missing deep route still changed Mode, and a dropped voice message said nothing.
+  - Fix: all four, in `app.js`.
+  - Evidence: the browser check, except the voice message line, which has no check.
+
+Not fixed: issue #5712, above. "Only the newest reply can be accepted" is a chosen rule, and promises are still in shadow.
+
+## Restart required
+
+Two services, governor first, after the merge and only with Juniper's yes. Restarting either one cuts off any turn in progress.
+
+```bash
+ORION_DEPLOY_ASK="<services, what stops, how long>" scripts/safe_docker_build.sh orion-harness-governor up -d --build
+ORION_DEPLOY_ASK="<services, what stops, how long>" scripts/safe_docker_build.sh orion-hub up -d --build
+```
+
+A `git pull` on the primary checkout rebuilds both by itself. Its order must be checked first, or the governor deployed on its own before Hub.
+
+## Risks / concerns
+
+- Severity: medium. Concern: if Hub runs before the new governor, a turn with 9 or more recent messages is refused. Mitigation: deploy order above.
+- Severity: medium. Concern: chat and deep turns really side by side are UNVERIFIED. Mitigation: after the deploy, with hecate on, send one of each and look at both turns' GPU grants.
+- Severity: low. Concern: the switch turns off only the side-by-side part. The 12 messages, `turn_closed` frames, the new Stop, and what happens when a page leaves all stay. Mitigation: undoing those needs a revert, Hub first and then the governor.
+- Severity: low. Concern: two spoken turns that overlap can lose one of the camera readings taken around a turn, because there is one camera slot. Mitigation: none here; dropping and logging is that module's written rule. Found by reading, not run.
+- Severity: low. Concern: while one turn answers an unprompted message from Orion, a second turn is still told that message has no answer yet. That is true at that moment. Found by reading, not run.
+- Severity: low. Concern: three open pull requests touch the same files. PR #5693 changes the chat page; the reviewer found a clean merge. PR #5691 and PR #5692 change `turn_orchestrator.py`, where this changes one comment. Mitigation: whichever merges later re-runs the Hub tests.
+- Issues opened: issue #5712. Issues closed: none.
+
+## PR link
+
+Added when the pull request opens.

@@ -13,7 +13,8 @@
   // pinned to the top of the thread while the consult is open. A click on it,
   // or a click in the open text, folds the chain at once. A drag selects text
   // and does not fold it.
-  // A brief waiting for her answer stays open. Hub chat keeps no history
+  // A brief waiting for her answer starts open; its words and its conversation
+  // fold the same way, and its buttons stay. Hub chat keeps no history
   // across a reload, so on page load GET /api/consults?recent_hours=48 brings
   // back: every brief still waiting for her answer (in full, with its
   // buttons), and every other consult touched in the last 48 h as ONE
@@ -36,7 +37,8 @@
   const shownSummaries = new Set();
   const RECENT_HOURS = 48;
   const DISCUSSING = "You asked to discuss this first. You can still answer Yes or No here.";
-  const PREVIEW_CLASS = "consult-chain-pin text-xs font-semibold";
+  const FOLD_HINT = "Click the text or the top line to fold. Drag to copy.";
+  const PREVIEW_CLASS = "consult-chain-pin block w-full text-left text-xs font-semibold";
 
   function conversation(doc) {
     return (doc || global.document).getElementById("conversation");
@@ -214,6 +216,8 @@
       down = null;
       root.consultPointer = null;
       if (e && e.detail > 1) return;
+      // Shift+click extends a selection she dragged. It is not a fold.
+      if (e && e.shiftKey) return;
       if (pointerMoved(start, e)) return;
       const inBody = detail.style.display !== "none" && e && e.target &&
         typeof detail.contains === "function" && detail.contains(e.target);
@@ -222,6 +226,32 @@
       markFold(e);
       keepLineInView(conversation(doc), line);
     });
+  }
+
+  // A line and the text under it: a click on the line opens or folds it, a click
+  // in the open text folds it. Used by page-load summaries, briefs, a brief's
+  // conversation, and session threads (session-threads.js). onOpen runs on each open.
+  function foldable(root, line, detail, doc, onOpen) {
+    line.addEventListener("click", function (e) {
+      // The 2nd click of a double-click is not a new open or fold, as on a live chain's line.
+      // A drag selects the line's words and does not open or fold it. The pointer
+      // is cleared here so a later Enter or Space (clientX 0, no new press) is
+      // not compared with the last mouse press and dropped as a drag.
+      const start = root.consultPointer;
+      root.consultPointer = null;
+      if (e && e.detail > 1) return undefined;
+      if (pointerMoved(start, e)) return undefined;
+      if (detail.style.display !== "none") {
+        detail.style.display = "none";
+        markFold(e);
+        keepLineInView(conversation(doc), line);
+        return undefined;
+      }
+      detail.style.display = "";
+      return onOpen ? onOpen() : undefined;
+    });
+    // The line keeps its own handler, so foldFromBody gets no onLine.
+    foldFromBody(root, line, detail, doc, null);
   }
 
   function renderTurn(frame, doc, fetchFn) {
@@ -247,10 +277,11 @@
     if (!chain) {
       chain = doc.createElement("div");
       chain.className = "mb-3 pl-3 border-l-2 border-slate-600 cursor-pointer";
-      chain.title = "Click the text or the top line to fold. Drag to copy.";
+      chain.title = FOLD_HINT;
       chain.dataset.role = "consult-chain";
       chain.dataset.consultId = consultId;
-      const preview = doc.createElement("div");
+      const preview = doc.createElement("button");   // a button, so Enter opens and folds it too
+      preview.type = "button";
       // consult-chain-pin (style.css) keeps the line at the top of the thread
       // while its own chain scrolls past, so a long consult does not make her
       // scroll back up to find the close line. A folded chain is one line
@@ -464,9 +495,24 @@
     div.className = "mb-4 p-3 rounded border border-amber-500/60 bg-slate-800/60";
     div.dataset.role = "consult-brief";
     div.dataset.consultId = consultId;
-    div.appendChild(label(doc, "Orion & Claude → Juniper", "text-amber-300"));
+    // The brief's words fold to their top line. The buttons sit outside, so a
+    // folded brief can still be answered. The wrapper ends the pin with the words.
+    const words = doc.createElement("div");
+    words.className = "cursor-pointer";
+    words.title = FOLD_HINT;
+    const first = firstSentence(text);
+    const top = button(doc, "Orion & Claude → Juniper" + (first ? " · " + first : ""), null);
+    top.className = "consult-chain-pin consult-brief-pin block w-full text-left text-xs font-semibold text-amber-300";
+    top.dataset.briefLine = consultId;
+    const detail = doc.createElement("div");
+    detail.dataset.briefDetail = consultId;
+    detail.appendChild(body(doc, text));
+    words.appendChild(top);
+    words.appendChild(detail);
+    foldable(words, top, detail, doc, null);
+    div.appendChild(words);
+    // Outside the wrapper: inside it, the pinned line covers the ref after a fold.
     div.appendChild(refLine(doc, consultId));
-    div.appendChild(body(doc, text));
 
     const status = doc.createElement("div");
     status.className = "text-xs text-slate-400 mt-2";
@@ -552,22 +598,35 @@
 
     const transcript = doc.createElement("div");
     transcript.className = "mt-2";
+    // Once loaded, the conversation has its own line that opens and folds it, so
+    // the button goes. The line stays after she answers and the buttons are gone.
     const show = button(doc, "Show the conversation", async function () {
-      if (transcript.childNodes.length) {
-        transcript.textContent = "";
-        show.textContent = "Show the conversation";
-        return;
-      }
-      const resp = await fetchFn("/api/consults/" + encodeURIComponent(consultId));
-      const data = resp.ok ? await resp.json() : null;
-      (data && data.turns || []).forEach(function (t) {
+      show.disabled = true;
+      let turns = null;   // null: the load failed. An empty list is a real state: no turns stored.
+      try {
+        const resp = await fetchFn("/api/consults/" + encodeURIComponent(consultId));
+        const data = resp.ok ? await resp.json() : null;
+        turns = data ? data.turns || [] : null;
+      } catch (_e) { turns = null; }
+      show.disabled = false;
+      if (!turns) { show.textContent = "Show the conversation (could not load it, try again)"; return; }
+      if (!turns.length) { show.textContent = "Show the conversation (no turns stored for this consult)"; return; }
+      show.remove();
+      transcript.title = FOLD_HINT;
+      const line = button(doc, "Conversation · " + turns.length + (turns.length === 1 ? " turn" : " turns"), null);
+      line.className = "consult-chain-pin consult-brief-pin block w-full text-left text-xs text-slate-300 hover:text-white";
+      const talk = doc.createElement("div");
+      talk.className = "cursor-pointer";
+      transcript.appendChild(line);
+      transcript.appendChild(talk);
+      foldable(transcript, line, talk, doc, null);
+      turns.forEach(function (t) {
         const row = doc.createElement("div");
         row.className = "mt-2 pl-3 border-l-2 border-slate-600";
         row.appendChild(label(doc, t.speaker, t.speaker === "Claude" ? "text-amber-300" : "text-green-300"));
         row.appendChild(body(doc, t.text || t.error || ""));
-        transcript.appendChild(row);
+        talk.appendChild(row);
       });
-      show.textContent = "Hide the conversation";
     });
     actions.appendChild(show);
 
@@ -626,7 +685,7 @@
     shownSummaries.add(consultId);
     const div = doc.createElement("div");
     div.className = "mb-2 pl-3 border-l-2 border-slate-700";
-    div.title = "Click the text or the top line to fold. Drag to copy.";
+    div.title = FOLD_HINT;
     div.dataset.role = "consult-summary";
     div.dataset.consultId = consultId;
     const question = String(c.question || "").replace(/\s+/g, " ");
@@ -638,22 +697,7 @@
     const detail = doc.createElement("div");
     detail.style.display = "none";
     let loaded = false;
-    line.addEventListener("click", async function (e) {
-      // The 2nd click of a double-click is not a new open or fold, as on a live chain's line.
-      // A drag selects the line's words and does not open or fold it. The pointer
-      // is cleared here so a later Enter or Space (clientX 0, no new press) is
-      // not compared with the last mouse press and dropped as a drag.
-      const start = div.consultPointer;
-      div.consultPointer = null;
-      if (e && e.detail > 1) return;
-      if (pointerMoved(start, e)) return;
-      if (detail.style.display !== "none") {
-        detail.style.display = "none";
-        markFold(e);
-        keepLineInView(conversation(doc), line);
-        return;
-      }
-      detail.style.display = "";
+    foldable(div, line, detail, doc, async function () {
       if (loaded) return;
       loaded = true;
       detail.appendChild(refLine(doc, consultId));
@@ -676,8 +720,6 @@
     });
     div.appendChild(line);
     div.appendChild(detail);
-    // A click in the open text folds it, as in a live chain. The line keeps its own handler.
-    foldFromBody(div, line, detail, doc, null);
     container.appendChild(div);
     return div;
   }
@@ -709,7 +751,7 @@
   }
 
   global.OrionConsult = { onFrame: onFrame, renderTurn: renderTurn, renderBrief: renderBrief, renderSummary: renderSummary,
-    statusText: statusText, refText: refText, loadRecentConsults: loadRecentConsults };
+    statusText: statusText, refText: refText, foldable: foldable, loadRecentConsults: loadRecentConsults };
   if (global.document && global.document.addEventListener) {
     global.document.addEventListener("DOMContentLoaded", function () { loadRecentConsults(); });
   }

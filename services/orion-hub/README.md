@@ -360,7 +360,8 @@ reaches Juniper, as one brief. Design: `docs/superpowers/specs/2026-11-11-consul
 - **In Hub chat**, live turns of one consult fold into a single line (who spoke last, how many
   turns, the first sentence). That line stays pinned to the top of the thread. A click on it, or a
   click in the open text, folds the chain at once. A drag selects text and does not fold it. Each new turn
-  moves the line to the bottom of the thread, and replaces that consult's page-load summary line. A brief waiting for her answer stays open. On page load, every brief
+  moves the line to the bottom of the thread, and replaces that consult's page-load summary line. A brief waiting for her answer starts open. A click in its words, or in its loaded
+  conversation, folds that text to its line; the answer buttons stay. Session threads fold the same way. On page load, every brief
   still waiting comes back in full, and every other consult touched in the last 48 h is one
   collapsed line with its status (failures say why); a click opens the status and the turns. That line pins
   and folds the same way: a click on it, or in its open text, folds it.

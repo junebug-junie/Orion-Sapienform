@@ -6,7 +6,9 @@
   // spec). Hub holds it and answers with a RECEIPT at once; Orion reads every
   // held thread together once an hour and comes back with questions.
   //
-  // One collapsed line per thread: title, sender session, status. A click
+  // One collapsed line per thread: title, sender session, status. The line pins
+  // to the top while its open text scrolls, and a click anywhere in that text
+  // folds it (consult.js foldable, loaded before this file). A click on the line
   // opens its turns, each under one of three labels: "Session", "Hub receipt"
   // (Hub's own words: never shown as Orion's) and "Orion". Turns arrive live
   // on the chat socket as kind "session_thread_turn"; Hub chat keeps no history
@@ -116,6 +118,32 @@
     }
   }
 
+  // A failure is said above the chat, once per page: this lane is how Orion and the
+  // coding sessions talk, so an empty list must not pass for "no threads". It sits
+  // outside the scrolling thread, so new messages cannot push it out of view.
+  function sayBroken(doc, why) {
+    const container = conversation(doc);
+    const box = container && container.parentNode;
+    if (!box || Array.prototype.some.call(box.children || [], function (n) {
+      return n.dataset && n.dataset.role === "session-thread-error";
+    })) return;
+    const el = label(doc, why, "text-red-300 mb-2");
+    el.dataset.role = "session-thread-error";
+    box.insertBefore(el, container);
+  }
+
+  const NO_FOLD = "Session threads could not load: consult.js is missing or old. Reload the page to try again.";
+  // Live turns can still arrive after this, but the older threads stay missing until a
+  // reload. The words hold in both cases, so nothing has to clear them.
+  function listFailed(why) {
+    return "Session threads from the last " + RECENT_HOURS + " hours could not load: " + why +
+      ". New ones still show here as they arrive. Reload the page to get the rest.";
+  }
+
+  function foldReady() {
+    return !!(global.OrionConsult && typeof global.OrionConsult.foldable === "function");
+  }
+
   // The collapsed line for one thread; created once, updated after.
   function renderThread(t, doc, fetchFn) {
     doc = doc || global.document;
@@ -135,14 +163,14 @@
     div.dataset.threadId = threadId;
     const line = doc.createElement("button");
     line.type = "button";
-    line.className = "text-left text-xs text-slate-400 hover:text-slate-200";
+    line.className = "consult-chain-pin block w-full text-left text-xs text-slate-400 hover:text-slate-200";
     const detail = doc.createElement("div");
+    detail.className = "cursor-pointer";
+    detail.title = "Click the text or the top line to fold. Drag to copy.";
     detail.style.display = "none";
     entry = { div: div, line: line, detail: detail, thread: Object.assign({}, t), loaded: false, turnIds: new Set() };
     line.textContent = lineText(entry.thread);
-    line.addEventListener("click", async function () {
-      if (detail.style.display !== "none") { detail.style.display = "none"; return; }
-      detail.style.display = "";
+    global.OrionConsult.foldable(div, line, detail, doc, async function () {
       if (!entry.loaded) await loadTurns(entry, doc, fetchFn);
     });
     div.appendChild(line);
@@ -156,6 +184,7 @@
   function onFrame(frame, doc, fetchFn) {
     if (!frame || typeof frame !== "object" || frame.kind !== "session_thread_turn") return null;
     doc = doc || global.document;
+    if (!foldReady()) { sayBroken(doc, NO_FOLD); return null; }
     const div = renderThread({ thread_id: frame.thread_id, title: frame.title, status: frame.status,
       session_name: frame.session_name, pr_number: frame.pr_number }, doc, fetchFn);
     const entry = rows.get(String(frame.thread_id || ""));
@@ -180,16 +209,19 @@
   // Oldest first, so the newest ends up at the bottom like the rest of chat.
   async function loadRecent(fetchFn, doc) {
     fetchFn = fetchFn || global.fetch.bind(global);
+    doc = doc || global.document;
+    if (!foldReady()) { sayBroken(doc, NO_FOLD); return 0; }
     try {
       const resp = await fetchFn("/api/session-threads?hours=" + RECENT_HOURS + "&limit=100");
-      if (!resp.ok) return 0;
+      if (!resp.ok) { sayBroken(doc, listFailed("Hub answered " + resp.status)); return 0; }
       const data = await resp.json();
       const list = (data && data.threads) || [];
       list.slice().sort(function (a, b) { return String(a.updated_at || "").localeCompare(String(b.updated_at || "")); })
         .forEach(function (t) { renderThread(t, doc, fetchFn); });
-      scroll(conversation(doc || global.document));
+      scroll(conversation(doc));
       return list.length;
-    } catch (_e) {
+    } catch (e) {
+      sayBroken(doc, listFailed(String((e && e.message) || e)));
       return 0;
     }
   }

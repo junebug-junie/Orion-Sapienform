@@ -39,11 +39,11 @@ from orion.dev_economics.claude_code_ingest import _is_real_typed_human_turn
 from orion.dev_universe.snapshot import _EDIT_TOOLS, _resolve, worktree_of
 
 BUDGETS = {"design": 4, "build": 7, "unknown": 5, "prime": 10}
-# Under the point where a working session compacts (363,801 at the lowest, transcripts of 2026-12-08 to 12-22),
+# Under the point where a working session compacts (362,864 at the lowest, transcripts of 2026-12-08 to 12-22),
 # with room to finish a step and write the handoff page. Of 161 handoffs, the median went 30,000 tokens past the
 # limit first and the 90th percentile 66,000; two went past 114,000, and would compact first from here.
-# It was 160,000, set under the lowest compaction seen (200,242). Every compaction below 363,801 with a known
-# cause came after about 54 minutes idle. At 160,000 the median successor made its first edit at about 117,000.
+# It was 160,000, set under the lowest compaction seen (200,242). Every compaction below 362,864
+# came after about 54 minutes idle. At 160,000 the median successor made its first edit at about 117,000.
 # Two cases compact with no context note: a session past 200,000 but under this limit that sits idle that long
 # (common), and a model with a true 200,000 window (about 167,000).
 CONTEXT_LIMIT_TOKENS = 250_000

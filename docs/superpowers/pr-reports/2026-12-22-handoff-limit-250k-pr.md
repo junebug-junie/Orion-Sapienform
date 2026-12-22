@@ -38,7 +38,8 @@ Coding tools only. A session is told to hand off at 250,000 tokens of context, n
 
 Room for work per session. Measured in transcripts from the last 7 to 8 days:
 
-- Working sessions compacted at 363,801 tokens or more. Every lower compaction with a known gap (201,192 and up) came after about 54 minutes idle. Three compactions have no earlier message in their file, so their cause is unknown.
+- Working sessions compacted at 362,864 tokens or more. Every lower compaction (201,192 and up) came after about 54 minutes idle.
+- Since 2026-12-16, 29 idle compactions fell between 200,000 and 250,000 tokens. 22 of those sessions had already handed off. Under the new limit such a session gets no context note first.
 - A successor starts at about 41,000 tokens. The median successor made its first edit at about 117,000.
 - About two thirds of the first files a successor opened (median) were files its predecessor had already opened.
 - A rough cost model puts 250,000 between 20% cheaper and 4% dearer than 160,000 for the same work, depending on how much is re-read.
@@ -55,12 +56,13 @@ The one constant. The hook and the control plane both import it.
 
 - `orion/dev_universe/control/budget.py`: the limit, and why
 - `orion/dev_universe/tests/test_control_budget.py`, `test_control_server.py`: the new number, with room checked against the lowest working compaction
+- `orion/dev_universe/evals/run_handoff_eval.py`, `tests/test_handoff_eval.py`: mean context tokens per kind of session
 - `orion/dev_universe/README.md`, `.agents/wiki/workflow.md`, `docs/superpowers/specs/2026-12-02-claude-prime-universe-design.md`: the new number
 
 ## Schema / bus / API changes
 
 - Added / removed / renamed: none
-- Behavior changed: the note comes later. `context_share` on a context-triggered handoff now reads about 0.25, where it read 0.8 or more, because the guessed window is 1,000,000 past 200,000 tokens. It triggers nothing, but `mean_context_share` in `run_handoff_eval.py` does not compare across this change.
+- Behavior changed: the note comes later. `context_share` on a context-triggered handoff now reads about 0.25, where it read 0.8 or more, because the guessed window is 1,000,000 past 200,000 tokens. It triggers nothing, but `mean_context_share` in `run_handoff_eval.py` does not compare across this change, so the eval now also prints `mean_context_tokens`. After the control plane restarts, a handoff from an older worktree between 160,000 and 250,000 tokens is recorded with its true token count but a blank `reason`, because the control plane judges it by its own limit.
 - Compatibility notes: saved session state needs no migration.
 
 ## Env/config changes
@@ -71,12 +73,18 @@ None.
 
 ```text
 pytest -q orion/dev_universe/tests
-313 passed in 72.47s (0:01:12)
+313 passed in 74.51s (0:01:14)
 ```
 
 ## Evals run
 
-`run_handoff_eval.py` was not run. It scores handoffs that already happened, so it says nothing about the new limit until some exist.
+The count to compare after the deploy, `run_handoff_eval.py --compactions-since 2026-12-16T18:00:00Z`, under the old limit:
+
+```text
+{"compactions": 32, "sessions": 26, "untold": 3, "untold_sessions": 2}
+```
+
+It says nothing about the new limit until sessions have run on it.
 
 ## Docker/build/smoke checks
 
@@ -88,7 +96,7 @@ None. No service image contains this.
   - Fix: the comment gives those figures, and the test uses the 90th percentile.
   - Evidence: 161 handoffs since 2026-12-16 18:00Z.
 - Finding: the test named an idle compaction (363,988) as the lowest working one.
-  - Fix: 363,801.
+  - Fix: the review gave 363,801. Orion then asked about three compactions with no known cause. They are copies of lines in other transcripts: two were idle and one, at 362,864, was a working session. The test uses 362,864.
   - Evidence: compaction lines in the transcripts.
 - Finding: the comment capped idle compactions at 310,000; they reach 365,762.
   - Fix: reworded.

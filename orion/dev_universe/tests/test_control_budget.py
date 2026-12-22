@@ -230,9 +230,9 @@ def test_hook_is_silent_when_the_control_plane_does_not_answer(tmp_path):
 
 def test_context_limit_is_a_token_count_below_compaction(tmp_path):
     """Issue #5229: at 60% of a guessed window the limit jumped from 120,000 to 600,000 once a
-    session passed 200,000, and a working session compacts before that (lowest seen: 363,801).
+    session passed 200,000, and a working session compacts before that (lowest seen: 362,864).
     9 in 10 sessions handed off within 66,500 tokens of the limit, so it leaves that much room."""
-    assert budget.CONTEXT_LIMIT_TOKENS + 66_500 < 363_801
+    assert budget.CONTEXT_LIMIT_TOKENS + 66_500 < 362_864
     for tokens, over in ((160_000, False), (249_000, False), (250_000, True), (367_562, True)):
         t = tmp_path / f"{tokens}.jsonl"
         _write(t, [_user("one"), _assistant(tokens=tokens)])

@@ -100,6 +100,8 @@ def summary(items: list[dict[str, Any]]) -> dict[str, Any]:
         out[kind] = {"handoffs": len(rs), "with_transcript": sum(1 for r in rs if r["transcript"]),
                      "mean_prompts": _mean([r["prompts"] for r in rs]),
                      "with_context_tokens": sum(1 for r in rs if r["context_tokens"]),
+                     # Compare tokens, not the share: the guessed window jumps from 200,000 to 1,000,000.
+                     "mean_context_tokens": _mean([r["context_tokens"] for r in rs]),
                      "mean_context_share": _mean([r["context_share"] for r in rs]),
                      "mean_before_first_edit": _mean(edited),
                      "median_before_first_edit": statistics.median(edited) if edited else None,

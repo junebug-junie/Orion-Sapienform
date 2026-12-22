@@ -69,7 +69,7 @@ def test_handoff_eval_reports_rework_per_kind(tmp_path):
     assert "design prompts=4 context_tokens=None share=0.2 of None successor=s3 before_first_edit=none" in text
     assert "successor=s5-gone before_first_edit=no transcript" in text
     summary = json.loads(text[text.index("{"):])
-    assert summary["build"] == {"handoffs": 2, "with_transcript": 2, "mean_prompts": 6.5, "with_context_tokens": 0, "mean_context_share": 0.465,
+    assert summary["build"] == {"handoffs": 2, "with_transcript": 2, "mean_prompts": 6.5, "with_context_tokens": 0, "mean_context_tokens": None, "mean_context_share": 0.465,
                                 "mean_before_first_edit": 1.0, "median_before_first_edit": 1.0, "never_edited": 0}
     assert summary["design"]["handoffs"] == 2 and summary["design"]["never_edited"] == 1
     assert summary["design"]["mean_before_first_edit"] is None

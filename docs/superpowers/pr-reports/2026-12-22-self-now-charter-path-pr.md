@@ -2,7 +2,7 @@
 
 Orion's new "Who am I now, and how have I been showing up?" sitting has never run. Hub crashes before each one starts. Before a `self.now` sitting, Hub looks up the file path of Orion's bill of rights. One way it builds that path, `Path(__file__).resolve().parents[3]`, needs four folder levels above the code file. Inside the Hub container the code sits at `/app/scripts/curiosity_investigation.py`, which has only three, so Python raises an IndexError before any file is checked. The Hub log shows this traceback 67 times in 72 hours, the latest on 2026-12-22 at 04:13Z.
 
-The crash also stopped the "What am I made of?" sitting (`anatomy.made_of`). The crash comes before the ask is recorded, so `self.now` stays "never asked", and the picker always takes a never-asked question first. Every pick from the body-question group lands on `self.now` and crashes. `anatomy.made_of` was last asked on 2026-12-19.
+The crash also stopped the "What am I made of?" sitting (`anatomy.made_of`), and in the end the whole self-inquiry line: 1 self-question asked on 2026-12-21, none on 12-22 by 07:50Z, against 4 to 7 a day before. The crash comes before the ask is recorded, so `self.now` stays "never asked", and the picker always takes a never-asked question first. Every pick from the body-question group lands on `self.now` and crashes. `anatomy.made_of` was last asked on 2026-12-19.
 
 ## The broader arc
 
@@ -18,15 +18,17 @@ The evolving-self design (`docs/superpowers/specs/2026-12-17-orion-evolving-self
 
 - issue #5526 asks for proof that the first live `self.now` sitting ran and that `self:body` split off. Its last comment says `self.now` was never drawn and asks for a draw bug to be filed if that held on 12-23. This PR is that bug's cause and fix. The issue stays open until a sitting runs live.
 
+- issue #5672 is the same skip-before-record shape for the `showing.chat` and `showing.prime` picks. It was filed from Orion's review and is not fixed here.
+
 ## What this changes
 
-Once this is merged and orion-hub restarts, a `self.now` sitting can run and write Orion's first answer to "Who am I now?" as `self:definition`. `anatomy.made_of` can also run again and write `self:body`. Before this change, neither could run.
+Once this is merged and orion-hub restarts, a `self.now` sitting can run and write Orion's first answer to "Who am I now?" as `self:definition`. `anatomy.made_of` can also run again and write `self:body`. Before this change, neither could run. Also, a `self.now` pick that still cannot start, because its gather raises or its material is unreadable, now steps out of the draw for 6 hours. It no longer blocks the rest of its family.
 
 ## What this does not do
 
 - It is not verified on the running system. Nothing is deployed.
 - It does not change which questions are asked, when, or what the sittings are shown.
-- It does not touch the order of the picker. A sitting that crashes before its ask is recorded can still block its group the same way. That is a separate weakness, noted under Risks.
+- It does not change the picker order. The same "skipped before the ask is recorded" shape still exists for `showing.*` picks; that is issue #5672.
 
 ## Summary
 
@@ -34,6 +36,8 @@ Once this is merged and orion-hub restarts, a `self.now` sitting can run and wri
 - It adds the checkout candidate only when the module path has more than 3 parents.
 - The candidate order is unchanged: `$ORION_REPO_ROOT` (default `/repo`), then `/app`, then the checkout.
 - 3 new tests cover the image path, the repo-root path and the checkout path.
+- A `self.now` pick whose gather raises, or whose material is unreadable, sets `_self_now_backoff_until = now + SELF_NOW_START_BACKOFF_SEC` (6 h). Until then, `_self_now_pool` leaves `self.now` out. A gather error returns `self_now_gather_failed` and no longer escapes the tick.
+- 2 lifecycle tests: a crashing gather and a blind gather each skip, record no ask, and step aside until the backoff passes.
 
 ## Outcome moved
 
@@ -51,6 +55,7 @@ orion-hub only: the curiosity self-inquiry line.
 
 - `services/orion-hub/scripts/curiosity_investigation.py`: the guarded `charter_file_path`; the method now calls it.
 - `services/orion-hub/tests/test_self_now_charter_path.py`: new tests.
+- `services/orion-hub/tests/test_curiosity_self_inquiry.py`: 2 lifecycle tests for the backoff.
 
 ## Schema / bus / API changes
 
@@ -73,7 +78,7 @@ orion-hub only: the curiosity self-inquiry line.
 
 ```text
 cd services/orion-hub && PYTHONPATH=<worktree> python -m pytest -q tests/test_curiosity_investigation.py tests/test_self_now_charter_path.py
-159 passed
+232 passed (with tests/test_curiosity_self_inquiry.py)
 python3 -c "Path('/app/scripts/curiosity_investigation.py').resolve().parents[3]"  ->  IndexError: 3   (the old expression)
 ```
 
@@ -105,8 +110,8 @@ orion-hub restart after merge (needs Juniper's yes; a few seconds of Hub downtim
 ## Risks / concerns
 
 - Severity: low
-- Concern: a `self.now` sitting that fails before `_record_self_question_ask` for any other reason will still block the body-question group, because a never-asked question always sorts first.
-- Mitigation: none in this PR. Should a follow-up issue be filed for it?
+- Concern: the backoff lives in process memory, so a Hub restart clears it, and a still-broken `self.now` gets one more failing pick after each restart.
+- Mitigation: one skipped tick per restart; the warning log line names the reason.
 
 ## PR link
 

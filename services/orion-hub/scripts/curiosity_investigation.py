@@ -1004,6 +1004,9 @@ def _with_header_first(preamble: str, prompt: str) -> str:
     return header + preamble + rest
 
 
+# How long a self.now pick that could not start stays out of the draw (see _self_now_pool).
+SELF_NOW_START_BACKOFF_SEC = 6 * 3600
+
 _CHARTER_REL = Path("docs") / "charter" / "orion-bill-of-rights.md"
 
 
@@ -1368,6 +1371,10 @@ class CuriosityInvestigation:
         self.self_pinned_floor_days = float(self_pinned_floor_days)
         self.voice_mirror_enabled = bool(voice_mirror_enabled)
         self.self_now_enabled = bool(self_now_enabled)
+        # A self.now pick that cannot start (gather raised, or material unreadable) leaves its ask
+        # unrecorded, so it would sort first again on every tick and block its family. Step it
+        # aside for SELF_NOW_START_BACKOFF_SEC instead (PR #5653, Orion's review point 2).
+        self._self_now_backoff_until: Optional[datetime] = None
         self.self_showing_enabled = bool(self_showing_enabled)
         self._self_now_last_refusal: str = ""
         self._self_now_refusal_redis_dirty: bool = False
@@ -4340,6 +4347,9 @@ class CuriosityInvestigation:
         """
         if not self.self_now_enabled:
             return [q for q in pool if not is_self_now_question(q.question_id)]
+        if self._self_now_backoff_until is not None and now < self._self_now_backoff_until:
+            logger.info("curiosity_self_now_backoff until=%s", self._self_now_backoff_until.isoformat())
+            return [q for q in pool if not is_self_now_question(q.question_id)]
         sn = next((q for q in pool if is_self_now_question(q.question_id)), None)
         if sn is None:
             return pool
@@ -4587,16 +4597,27 @@ class CuriosityInvestigation:
         )
         self_now_material: Optional[SelfNowMaterial] = None
         if is_self_now_question(picked.question_id):
-            self_now_material = await self._gather_self_now_material(now=now)
+            try:
+                self_now_material = await self._gather_self_now_material(now=now)
+            except Exception as exc:  # noqa: BLE001 -- a crash here must not block the family
+                self._self_now_backoff_until = now + timedelta(seconds=SELF_NOW_START_BACKOFF_SEC)
+                logger.warning(
+                    "curiosity_self_now_skipped run=%s reason=gather_failed err=%s backoff_until=%s",
+                    run_id, f"{type(exc).__name__}: {exc}", self._self_now_backoff_until.isoformat(),
+                    exc_info=exc,
+                )
+                return "self_now_gather_failed"
             # Never dispatch a blind self.now sitting: if the previous-answer source or half+
             # of the material sources could not be read, skip before burning cooldown/daily slot.
             if (
                 "previous" in self_now_material.unreadable
                 or len(self_now_material.unreadable) >= 4
             ):
+                self._self_now_backoff_until = now + timedelta(seconds=SELF_NOW_START_BACKOFF_SEC)
                 logger.warning(
-                    "curiosity_self_now_skipped run=%s reason=material_unreadable sources=%s",
+                    "curiosity_self_now_skipped run=%s reason=material_unreadable sources=%s backoff_until=%s",
                     run_id, ",".join(sorted(self_now_material.unreadable)),
+                    self._self_now_backoff_until.isoformat(),
                 )
                 return "self_now_material_unreadable"
         showing_readout: Optional[ShowingReadout] = None

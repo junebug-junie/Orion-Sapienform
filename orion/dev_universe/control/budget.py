@@ -11,7 +11,7 @@ It hands off at its prompt budget or when context passes CONTEXT_LIMIT_TOKENS, w
 comes first. Context use is the last assistant message's input + cache_creation + cache_read
 tokens. The limit is a token count, not a share of the window, because the window is a guess:
 a session past 200,000 tokens is assumed to have 1,000,000, and 60% of that is past the point
-where Claude Code compacts (about 200,000 to 381,000 tokens, issue #5229).
+where a working session compacts (about 363,000 to 381,000 tokens, issue #5229).
 
 context_share and window are still reported, as facts about a handoff. They trigger nothing.
 The window is 1,000,000 when the model id ends in "[1m]" or the session already went past
@@ -39,9 +39,13 @@ from orion.dev_economics.claude_code_ingest import _is_real_typed_human_turn
 from orion.dev_universe.snapshot import _EDIT_TOOLS, _resolve, worktree_of
 
 BUDGETS = {"design": 4, "build": 7, "unknown": 5, "prime": 10}
-# Under the lowest automatic compaction seen (200,242, 2026-12-01), with room to finish a step and write the
-# handoff page. Also under the line of a true 200,000 window (about 167,000).
-CONTEXT_LIMIT_TOKENS = 160_000
+# Under the point where a working session compacts (about 367,000, transcripts of 2026-12-16 to 12-22), with
+# room to finish a step and write the handoff page (sessions went up to about 60,000 past the limit first).
+# It was 160,000, set under the lowest compaction seen (200,242). Those low ones, 200,000 to 310,000, come only
+# after a session sat idle for about 54 minutes. At 160,000 a successor had about 45,000 tokens left after it had
+# read its way in. Two cases compact with no note: a session idle that long between 200,000 and this limit, and
+# a model with a true 200,000 window (about 167,000; no interactive session here runs one).
+CONTEXT_LIMIT_TOKENS = 250_000
 # Between tool calls, say it again only after the context moved this much.
 TOOL_NUDGE_STEP_TOKENS = 20_000
 # This many replies in a row without a token count means the transcript format changed, not one odd reply.

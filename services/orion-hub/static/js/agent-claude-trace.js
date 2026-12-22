@@ -1,5 +1,4 @@
 (function (global) {
-  const _stepCounts = new Map();   // correlation id -> steps seen; the rows themselves live only in the panel
   // Correlation ids whose card was already pinned to a message; late steps must not resurrect an inline card.
   const _finalizedTraces = new Set();
   const LIVE_ANCHOR_ID = 'conversation';
@@ -185,8 +184,6 @@
 
   function appendLiveClaudeStep(correlationId, step, doc) {
     if (!correlationId || !step || _finalizedTraces.has(correlationId)) return;
-    const count = (_stepCounts.get(correlationId) || 0) + 1;
-    _stepCounts.set(correlationId, count);
     const anchor = resolveAnchor(doc);
     if (!anchor) return;
     const place = global.OrionChatScroll.before(anchor);   // before the panel is added
@@ -200,12 +197,12 @@
     row.className = risk === 'critical' || risk === 'warn'
       ? 'agent-live-trace__step agent-live-trace__step--context-risk'
       : 'agent-live-trace__step';
-    row.textContent = `#${count - 1} ${summarizeStep(step)}`;
+    row.textContent = `#${host.children.length} ${summarizeStep(step)}`;
     host.appendChild(row);
     stepsPlace.settle();
     const heading = panel.querySelector('.agent-live-trace__heading');
     if (heading) {
-      heading.textContent = formatHarnessHeading(count, true);
+      heading.textContent = formatHarnessHeading(host.children.length, true);
     }
     place.settle();
   }
@@ -224,7 +221,7 @@
 
     const heading = panel.querySelector('.agent-live-trace__heading');
     if (heading) {
-      heading.textContent = formatHarnessHeading(_stepCounts.get(correlationId) || 0, false);
+      heading.textContent = formatHarnessHeading(panel.querySelectorAll('.agent-live-trace__step').length, false);
     }
 
     // With a message to pin to, the card leaves the transcript: the caller

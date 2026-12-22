@@ -57,7 +57,7 @@ Hub's chat page scripts only. `index.html` loads `chat-scroll.js` before the fou
 - `services/orion-hub/static/js/app.js`: messages, draft previews, the reply that replaces a draft, and the notice when `chat-scroll.js` did not load.
 - `services/orion-hub/static/js/consult.js`: consult turns, briefs, summaries.
 - `services/orion-hub/static/js/session-threads.js`: session threads and reviews she asked for.
-- `services/orion-hub/static/js/agent-claude-trace.js`: live harness steps. It also kept every step's full text until a reload and never read it back; it now keeps a count.
+- `services/orion-hub/static/js/agent-claude-trace.js`: live harness steps. It also kept every step's full text until a reload and never read it back; the step count now comes from the rows on the card.
 - `services/orion-hub/templates/index.html`: loads the new script.
 - `services/orion-hub/tests/test_consult_js.py`, `test_session_threads_js.py`: load the new script; check the order and the ban on direct jumps.
 - `services/orion-hub/evals/consult_fold_browser.py`: the real-browser checks.
@@ -89,12 +89,12 @@ pytest tests/test_consult_js.py tests/test_session_threads_js.py tests/test_agen
 
 ```text
 python services/orion-hub/evals/consult_fold_browser.py   (headless Chromium, mocked API and socket)
-ok: all 100 checks passed (Chromium 161, the version CI installs)
-Firefox, from a scratch copy, before the 100th check was added: 98 passed, 1 failed. The failed one needs a scrollbar that takes width;
+ok: all 103 checks passed (Chromium 161, the version CI installs)
+Firefox, from a scratch copy, before the last 4 checks were added: 98 passed, 1 failed. The failed one needs a scrollbar that takes width;
 Firefox's does not, so the case never arose. She stayed at the top there too.
 
 The same check with one rule broken on purpose, in a scratch copy each time. These ran on the final
-chat code, before the last 7 checks were added:
+chat code, before the last 10 checks were added:
 always follow (the old rule)                         17 failed
 never follow                                         14 failed
 summary removed while she reads it                    2 failed
@@ -149,13 +149,19 @@ None run. No image, compose or dependency change.
   - Evidence: a jump added to draft-revision.js in a scratch copy fails the test.
 - Finding (Orion's second review): the ban on direct jumps missed `scrollIntoView`, `+=` and a height kept in a variable.
   - Fix: in the five page files that name the chat thread, the test allows only four scroll lines, each after Juniper's own click. A new file that names the thread fails it.
-  - Evidence: in a scratch copy, each of the three forms fails the test, and so does a fifth writer. Two gaps remain: a file that is handed the thread without naming it, and rare spellings such as `c["scrollTop"]`.
+  - Evidence: in a scratch copy, each of the three forms fails the test, and so does a fifth writer. Two gaps in this test: a file that is handed the thread without naming it, and rare spellings such as `c["scrollTop"]`. The next review's browser trap covers both.
 - Finding (Orion's second review): what happens when `chat-scroll.js` is missing. Her message was not sent, stayed in the box, and nothing said why.
   - Fix: a line above the chat says to reload before sending anything. It stays when she presses Clear.
   - Evidence: new browser check with that file blocked.
 - Finding (review of that fix): the first notice sat inside the chat, so Clear removed it. It also said nothing can be sent, but a message to Claude does go out unseen, and by the code so does voice.
   - Fix: moved it above the chat and changed the words. Those two paths are not blocked.
   - Evidence: the same browser check now presses Clear before it looks.
+- Finding (Orion's third review): the harness card's step count could be higher than the rows on it.
+  - Fix: the count is the rows on the card.
+  - Evidence: with the thread missing for two steps, the card said "3 steps" over one row. It now says "1 step". A browser check compares the two.
+- Finding (Orion's third review): the text test cannot see a file that is handed the thread, or a rare spelling.
+  - Fix: the browser check now traps every scroll of the chat thread and fails on any that `chat-scroll.js`, a fold or Reply did not make. It sees only code the check runs, so the text test stays.
+  - Evidence: `container["scrollTop"] = h` and `Object.assign` in `draft-revision.js`, in scratch copies: both fail, and the message names the file and line.
 - Finding: page-load threads and the composer's height had no browser check.
   - Fix: one check each.
   - Evidence: the composer check fails with the rule removed. The page-load check no longer does (see the table above).
@@ -170,7 +176,7 @@ that service. That is a deploy and needs Juniper's yes. It cuts off any reply in
 
 ## Risks / concerns
 
-- Severity: low
+- Severity: low in Chromium and Firefox; medium if Juniper uses Safari, until it is tested there. She has been asked which browser she uses.
 - Concern: when a row above her is removed or moves, her text stays still only because the browser holds it (scroll anchoring). This was seen in Chromium and Firefox. Safari was not tested.
 - Mitigation: rows on her screen are never moved or removed. In a browser without anchoring, a row above her could still shift her text by its own height.
 - Severity: low

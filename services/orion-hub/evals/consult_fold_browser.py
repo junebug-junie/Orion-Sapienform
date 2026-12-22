@@ -88,6 +88,30 @@ def slow_picture_url() -> str:
     return f"http://127.0.0.1:{server.server_address[1]}/slow.png"
 
 
+# Reports every write to the chat thread's scroll, however it is spelled, that page code makes outside
+# chat-scroll.js, a fold's line (keepLineInView) and Reply (replyToOrionMessage). This check's own writes
+# have no page file on their stack.
+TRAP = """(() => {
+  const thread = () => document.getElementById('conversation');
+  function look() {
+    const stack = new Error().stack.split('\\n');
+    const from = stack.find(l => l.includes('hub.smoke'));
+    if (from && !/chat-scroll\\.js|keepLineInView|replyToOrionMessage/.test(from)) console.error('CHAT-JUMP ' + from.trim());
+  }
+  const top = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop');
+  Object.defineProperty(Element.prototype, 'scrollTop', { ...top,
+    set(v) { if (this === thread()) look(); top.set.call(this, v); } });
+  for (const name of ['scroll', 'scrollTo', 'scrollBy', 'scrollIntoView']) {
+    const real = Element.prototype[name];
+    Element.prototype[name] = function (...a) {
+      const t = thread();
+      if (t && (name === 'scrollIntoView' ? t.contains(this) : this === t)) look();
+      return real.apply(this, a);
+    };
+  }
+})()"""
+
+
 def run() -> int:
     from playwright.sync_api import sync_playwright
 
@@ -168,6 +192,13 @@ def run() -> int:
         browser = p.chromium.launch(args=local_ok)
         page = browser.new_page(viewport={"width": 1440, "height": 1000})
         errors: list = []
+        jumps: list = []
+
+        def trap(pg) -> None:
+            pg.add_init_script(TRAP)
+            pg.on("console", lambda m: jumps.append(m.text) if m.text.startswith("CHAT-JUMP") else None)
+
+        trap(page)
         page.on("pageerror", lambda exc: errors.append(str(exc)))
         page.route_web_socket("**/ws", lambda ws: sockets.append(ws))
         page.route("**/*", handle)
@@ -564,6 +595,8 @@ def run() -> int:
             page.wait_for_timeout(200)
             steps = page.locator("#claude-live-away .agent-live-trace__step").count()
             check(steps == 3, f"harness steps that land while another tab hides chat are all there on return ({steps} of 3)")
+            head = page.locator("#claude-live-away .agent-live-trace__heading").inner_text()
+            check(head.lower().endswith("3 steps"), f"the harness card counts the rows it shows ({head!r})")
             kept = page.locator('#conversation [data-role="consult-summary"]').count()
             if up:
                 page.evaluate("() => { const c = document.getElementById('conversation'); c.scrollTop = c.scrollHeight; }")
@@ -700,6 +733,7 @@ def run() -> int:
         many_threads["on"] = False
         wide = p.chromium.launch(args=local_ok, ignore_default_args=["--hide-scrollbars"])
         page = wide.new_page(viewport={"width": 1440, "height": 1000})
+        trap(page)
         page.on("pageerror", lambda exc: errors.append(str(exc)))
         # The resize and the click's own look race. Hold the look back, so the resize always comes first.
         page.add_init_script("const later = window.setTimeout; window.setTimeout = (f, ms, ...a) => later(f, ms || 80, ...a);")
@@ -738,6 +772,7 @@ def run() -> int:
         check("Reload the page" in shown and page.input_value("#chatInput") == "zebra" and not any("zebra" in m for m in sent),
               f"chat-scroll.js did not load: chat says to reload, and her words stay in the box ({shown[:60]!r})")
 
+        check(not jumps, f"only chat-scroll.js and her own fold or Reply scroll the chat ({len(jumps)} others: {sorted(set(jumps))[:3]})")
         check(not errors, f"no page errors ({errors[:2]})")
         browser.close()
 

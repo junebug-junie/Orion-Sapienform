@@ -501,6 +501,22 @@ def test_story_prose_renders_whole_not_clipped(tmp_path) -> None:
     assert "…" not in s
 
 
+def test_an_unscored_self_sense_answer_says_why_and_shows_no_dash(tmp_path) -> None:
+    """Orion's review of PR #5692, round 3: a blank score with no reason reads as a bug or as a zero."""
+    item = {"at": NOW_MS, "offset_sec": 1.0, "kind": "self_sense_answer", "question_key": "q", "answer_text": "a",
+            "answer_source": "http", "self_label_score": None, "grounded_record_score": None}
+    run = {**_run(), "line": "self_sense_eval", "self_sense": {
+        "questions_answered": 4, "questions_scored": 3, "questions_recorded": 4, "questions_expected": 4}}
+    story = {"available": True, "found": True, "run": run, "readings_available": False, "journal_body": "",
+             "summary": {}, "timeline": [
+                 {**item, "not_scored": "self_definition_status=read_failed(<b>unreachable</b>)"},
+                 {**item, "self_label_score": 0, "grounded_record_score": 4, "not_scored": ""}]}
+    s = _render({"story": story}, tmp_path)["story"]
+    assert "not scored: self_definition_status=read_failed(&lt;b&gt;unreachable&lt;/b&gt;) · http" in s
+    assert s.count("self-label") == 1 and "self-label 0 · grounded 4 · http" in s
+    assert "3 of 4 questions scored" in s, "an answered question with no measured score is not a scored one"
+
+
 def test_contractor_brief_summaries_render_whole(tmp_path) -> None:
     atlas = _atlas(peer_briefs=[
         {"brief_id": "a", "help_id": "h", "run_id": "r1", "peer": "claude", "status": "ok",

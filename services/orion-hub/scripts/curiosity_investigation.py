@@ -6908,6 +6908,8 @@ class CuriosityInvestigation:
                 motor_steps=(debug or {}).get("harness_step_count"),
                 self_definition_entry_id=(debug or {}).get("self_definition_entry_id"),
                 hydrated_definition_version=(debug or {}).get("self_definition_hydrated_version"),
+                self_definition_status=(debug or {}).get("self_definition_status"),
+                self_definition_read_error=(debug or {}).get("self_definition_read_error"),
             )
             if self._bus is None:
                 failed += 1
@@ -7342,6 +7344,10 @@ class CuriosityInvestigation:
             debug["self_definition_entry_id"] = final.get("self_definition_entry_id")
         if final.get("self_definition_hydrated_version") is not None:
             debug["self_definition_hydrated_version"] = final.get("self_definition_hydrated_version")
+        # Present only when the read of it was degraded, so a grader can leave the turn out (issue #5600).
+        for key in ("self_definition_status", "self_definition_read_error"):
+            if final.get(key):
+                debug[key] = final.get(key)
         return text, debug
 
     # --- the second turn ---------------------------------------------------

@@ -2172,11 +2172,15 @@ def test_the_definition_stamp_rides_the_final_frame_into_turn_debug():
         "harness_step_count": 4,
         "self_definition_entry_id": "self-definition:abc",
         "self_definition_hydrated_version": 116,
+        "self_definition_status": "read_failed",
+        "self_definition_read_error": "permission_denied",
     }]
     (text, debug), _ = _drive_real_generate(frames)
     assert text == "I chose they/them."
     assert debug["self_definition_entry_id"] == "self-definition:abc"
     assert debug["self_definition_hydrated_version"] == 116
+    assert debug["self_definition_status"] == "read_failed"
+    assert debug["self_definition_read_error"] == "permission_denied"
 
 
 def test_a_frame_without_a_definition_stamp_does_not_invent_one():
@@ -2184,6 +2188,7 @@ def test_a_frame_without_a_definition_stamp_does_not_invent_one():
     (_, debug), _ = _drive_real_generate(frames)
     assert "self_definition_entry_id" not in debug
     assert "self_definition_hydrated_version" not in debug
+    assert "self_definition_status" not in debug
 
 
 # --- which GPU lane Orion's own time runs on -------------------------------

@@ -6,6 +6,7 @@ from orion.substrate.relational.adapters.self_definition_ctx import (
     CTX_KEY,
     NODE_ID,
     SNAPSHOT_SOURCE,
+    definition_read_status_from_capsule,
     definition_stamp_from_capsule,
     hydrated_definition_stamp,
     map_self_definition_ctx_to_substrate,
@@ -67,6 +68,17 @@ def test_the_capsule_stamp_is_what_the_turn_record_copies() -> None:
 
     assert definition_stamp_from_capsule(_Capsule()) == ("self-definition:abc", 116)
     assert definition_stamp_from_capsule(None) == (None, None)
+
+
+def test_the_read_status_is_copied_and_absent_on_a_healthy_read() -> None:
+    def capsule(**prov):
+        return type("_Capsule", (), {"provenance": prov})()
+
+    assert definition_read_status_from_capsule(
+        capsule(self_definition_status="read_failed", self_definition_read_error="unreachable")
+    ) == ("read_failed", "unreachable")
+    assert definition_read_status_from_capsule(capsule(self_definition={"entry_id": "e1"})) == (None, None)
+    assert definition_read_status_from_capsule(None) == (None, None)
 
 
 def test_datetime_created_at_is_accepted() -> None:

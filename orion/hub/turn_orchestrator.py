@@ -611,6 +611,10 @@ def _success_frames(
         final_frame["self_definition_entry_id"] = run.self_definition_entry_id
     if run.self_definition_hydrated_version is not None:
         final_frame["self_definition_hydrated_version"] = run.self_definition_hydrated_version
+    if run.self_definition_status:
+        final_frame["self_definition_status"] = run.self_definition_status
+    if run.self_definition_read_error:
+        final_frame["self_definition_read_error"] = run.self_definition_read_error
     if run.source_fetches is not None:
         # Tool-trace evidence of which sources this turn actually fetched
         # (SourceFetchEvidenceV1). Absent from the frame when the governor

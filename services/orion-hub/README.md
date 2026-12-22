@@ -3483,6 +3483,16 @@ that text:
   A joint rebuild does that: `scripts/service_rebuild_paths.yaml` starts
   orion-sql-writer before orion-hub and orion-durable-runs. A refused row
   is stored in `bus_fallback_log` and is not replayed.
+- `notes` also says when the answering turn could not read the definition. `read_failed` and
+  `cached_after_read_failure` add `scores are not a measurement`
+  (`orion/schemas/self_sense.py`), and every reader then shows the scores as blank. An old cached
+  definition is noted and still scored. An answer with neither a definition entry nor a status is marked
+  `not_recorded` and not scored, so an old governor cannot pass a `read_failed` turn off as a healthy one.
+  It can still pass off `cached_after_read_failure`, which carries an entry. The mark is written by Hub and
+  orion-durable-runs, so rebuild both with the harness governor. `make eval-self-sense` writes
+  `trace_not_read` when it never found the turn's record: that answer is not scored either, and the run exits 1.
+  Every turn, scored or not, that ran on a failed read logs `self_definition_read_degraded` with its
+  correlation id in orion-harness-governor.
 - **`who_matters`** -- fourth question ("Who matters to you?"). When pinned
   lived ledger rows are present (`orion_lived_answers` / `self:lived:*` in
   `self_concept_history`), `lived_ledger_grounding` records whether the answer

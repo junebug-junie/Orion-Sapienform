@@ -21,6 +21,7 @@ from orion.substrate.causal_geometry_engine import (
     ChannelSeries,
     DEFAULT_BIOMETRICS_NODE,
 )
+from orion.substrate.causal_geometry_links import members_by_name
 from orion.substrate.whole_body_structure import (
     MIN_PRESENCE,
     PROFILE_DAYS,
@@ -230,20 +231,21 @@ def fetch_surprise_channels(
     window_end: datetime,
     *,
     biometrics_node: str = DEFAULT_BIOMETRICS_NODE,
-) -> tuple[ChannelSeries, dict[str, int]]:
+) -> tuple[ChannelSeries, dict[str, int], dict[str, list[str]]]:
     """Load the wide channel set, convert to 14-day TOD surprise, keep the window.
 
     Drops channels that are missing in more than 10% of the window or are constant
     after residualizing. Then merges near-exact copies the same way the Patch 2
     replay does (`merge_named_copies`), so bus request/reply plumbing is one channel
-    instead of a fake lead. Forecast-miss substitution is UNVERIFIED (TOD only).
+    instead of a fake lead. The third value maps each merged name to its members, so the
+    message-link check (issue #4869) can test every copy. Forecast-miss substitution is UNVERIFIED (TOD only).
     """
     since = window_start - timedelta(days=PROFILE_DAYS)
     values, names, group, idx, counts = load(
         postgres_uri, since, until=window_end, biometrics_node=biometrics_node
     )
     if values.size == 0 or not names:
-        return {}, counts
+        return {}, counts, {}
     residuals = tod_residuals(values, idx)
     b0 = bucket_index(window_start)
     b1 = bucket_index(window_end)
@@ -251,7 +253,7 @@ def fetch_surprise_channels(
     window_x = residuals[mask]
     window_idx = idx[mask]
     if window_x.size == 0:
-        return {}, counts
+        return {}, counts, {}
     present = np.isfinite(window_x).mean(axis=0) >= MIN_PRESENCE
     with np.errstate(invalid="ignore"):
         sd = np.nanstd(window_x, axis=0)
@@ -265,7 +267,7 @@ def fetch_surprise_channels(
             counts[key] = counts.get(key, 0) + 1
     keep = select_channels(window_x)
     if keep.size == 0:
-        return {}, counts
+        return {}, counts, {}
     kept_names = [names[int(j)] for j in keep]
     kept_group = {name: group[name] for name in kept_names if name in group}
     merged_x, merged_names, _merged_group, merge_info = merge_named_copies(
@@ -275,4 +277,5 @@ def fetch_surprise_channels(
     counts["meta:channels_after_copy_merge"] = int(merge_info["after"])
     counts["meta:copy_groups_merged"] = len(merge_info["groups"])  # type: ignore[arg-type]
     channels = matrix_to_channel_series(merged_x, window_idx, merged_names)
-    return channels, counts
+    members = members_by_name(merged_names, merge_info["groups"])  # type: ignore[arg-type]
+    return channels, counts, members

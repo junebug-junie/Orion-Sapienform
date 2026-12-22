@@ -310,6 +310,35 @@
     return [fmtNum(feature.z, 2), drawsBeaten(feature), feature.channels ?? null];
   }
 
+  // What message traffic says about a pair (issue #4869). Only the first two explain the number away.
+  const PAIR_LINK_TEXT = {
+    same_trail: 'same messages',
+    same_publisher: 'same sender',
+    none: 'no traffic link found',
+    unknown: 'not tested',
+  };
+
+  // The strongest body x mind pairs of the newest hour that names any.
+  function renderTopPairs(target, rows) {
+    const row = rows.find((r) => Array.isArray(r?.body_mind_coupling?.top_pairs));
+    if (!row) return;
+    const heading = document.createElement('div');
+    heading.className = 'text-xs font-medium text-gray-300 mb-1';
+    heading.textContent = `Strongest body-mind pairs, 24 h ending ${row.window_end ?? '—'}`;
+    target.appendChild(heading);
+    const { table, tbody } = buildTable(['body channel', 'mind channel', 'r', 'traffic link', 'pooled channel']);
+    for (const pair of row.body_mind_coupling.top_pairs) {
+      const explained = pair?.link === 'same_trail' || pair?.link === 'same_publisher';
+      appendRow(
+        tbody,
+        [pair?.body, pair?.mind, fmtNum(pair?.r, 2), PAIR_LINK_TEXT[pair?.link] ?? pair?.link, pair?.wildcard ? 'yes' : null],
+        explained ? 'border-b border-gray-800 text-gray-500' : 'border-b border-gray-800 text-gray-300',
+      );
+    }
+    table.className += ' mb-3';
+    target.appendChild(table);
+  }
+
   // Layer 2 rows (Patch 4): one per hour, newest first. A missing feature shows as a dash, and
   // the row's notes say why (too little data, a group with no channels).
   function renderStructure(target, payload) {
@@ -332,6 +361,7 @@
       target.appendChild(empty);
       return;
     }
+    renderTopPairs(target, data);
     const { table, tbody } = buildTable([
       'window_end', 'body z', 'body draws beaten', 'body ch',
       'body-mind z (provisional)', 'body-mind draws beaten', 'whole-body ch', 'notes',

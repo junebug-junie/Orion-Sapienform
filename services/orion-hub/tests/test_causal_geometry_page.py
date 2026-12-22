@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -207,3 +210,44 @@ def test_causal_geometry_page_renders_the_hourly_structure_panel() -> None:
     assert "not comparable" in html
     # Orion's round 3: hours scored on a different channel set are marked.
     assert "function channelSetChanges" in js and "channel set changed" in js
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not available in this environment")
+def test_structure_panel_names_the_strongest_pairs_of_the_newest_hour_that_has_them() -> None:
+    """Issue #4869. Runs the real bundle against a small fake page."""
+    pairs = [
+        {"body": "bus:orion:spark:signal", "mind": "bus:orion:equilibrium:snapshot", "r": 0.82, "link": "same_publisher", "wildcard": False},
+        {"body": "body:fan", "mind": "bus:orion:signals:*", "r": 0.51, "link": "none", "wildcard": True},
+        {"body": "body:cpu", "mind": "mind:salience_traces", "r": -0.4, "link": "unknown", "wildcard": False},
+    ]
+    feature = {"z": 4.4, "p_real": 1.0, "n_null": 20, "channels": 9}
+    rows = [
+        {"window_end": "H2", "body_mind_coupling": None, "notes": []},
+        {"window_end": "H1", "body_mind_coupling": {**feature, "top_pairs": pairs}, "notes": []},
+        {"window_end": "H0", "body_mind_coupling": feature, "notes": []},
+    ]
+    harness = """
+    const el = () => ({ kids: [], className: '', _t: '', classList: { add() {}, remove() {}, toggle() {} },
+      set textContent(v) { this._t = v; this.kids = []; }, get textContent() { return this._t; },
+      appendChild(c) { this.kids.push(c); return c; }, addEventListener() {} });
+    const els = {};
+    global.document = { visibilityState: 'visible', addEventListener() {}, createElement: el,
+      getElementById: (id) => (els[id] ??= el()) };
+    global.window = { addEventListener() {} };
+    global.setInterval = () => 1;
+    global.fetch = async (path) => ({ ok: true, json: async () => ({ source: {}, data: path.includes('/structure') ? ROWS : [] }) });
+    SCRIPT
+    const flat = (n) => [n._t, ...n.kids.flatMap(flat)].filter(Boolean);
+    setTimeout(() => console.log(JSON.stringify(flat(els.causalGeometryStructure))), 50);
+    """
+    script = (HUB_ROOT / "static" / "js" / "causal-geometry.js").read_text(encoding="utf-8")
+    code = harness.replace("ROWS", json.dumps(rows)).replace("SCRIPT", script)
+    done = subprocess.run(["node", "-e", code], capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    shown = json.loads(done.stdout.strip().splitlines()[-1])
+    assert "Strongest body-mind pairs, 24 h ending H1" in shown
+    at = shown.index("bus:orion:spark:signal")
+    assert shown[at:at + 5] == ["bus:orion:spark:signal", "bus:orion:equilibrium:snapshot", "0.82", "same sender", "—"]
+    assert ["bus:orion:signals:*", "0.51", "no traffic link found", "yes"] == shown[at + 6:at + 10]
+    assert "not tested" in shown
+    assert "H2" in shown and "H0" in shown  # the hourly table still renders under it

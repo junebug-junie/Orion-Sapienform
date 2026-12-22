@@ -40,7 +40,7 @@ def main() -> int:
     uri = _postgres_uri()
     window_end = datetime.now(timezone.utc)
     window_start = window_end - timedelta(hours=DEFAULT_WINDOW_HOURS)
-    channels, counts = fetch_surprise_channels(uri, window_start, window_end)
+    channels, counts, _members = fetch_surprise_channels(uri, window_start, window_end)
     print(f"window_start={window_start.isoformat()} window_end={window_end.isoformat()}")
     print("source_rows:")
     for key in sorted(k for k in counts if not str(k).startswith("meta:")):

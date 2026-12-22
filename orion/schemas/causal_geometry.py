@@ -129,6 +129,26 @@ CAUSAL_GEOMETRY_SNAPSHOT_SQL_COLUMNS: tuple[str, ...] = (
 WHOLE_BODY_STRUCTURE_KIND_V1 = "causal.geometry.structure.v1"
 
 
+class StructurePairV1(BaseModel):
+    """One body channel and one mind channel that moved together in the scored 24 h (issue #4869).
+
+    `r` is the plain correlation of their surprise. `link` says whether message traffic alone could
+    explain it: `same_trail` (both carry the same correlation ids), `same_publisher` (one service
+    publishes a real share of both), `none` (both sides were tested, neither holds), `unknown`
+    (the link read failed, or one side is read from a table with no publisher or ids).
+    `wildcard` is True when either side pools several channels (`orion:signals:*`): a new member
+    joining it steps the count up, and that reads as surprise until the 14-day profile catches up.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    body: str
+    mind: str
+    r: float = Field(ge=-1.0, le=1.0)
+    link: Literal["same_trail", "same_publisher", "none", "unknown"]
+    wildcard: bool = False
+
+
 class StructureFeatureV1(BaseModel):
     """One Layer 2 feature for one 24 h window, against its shifted null.
 
@@ -153,14 +173,16 @@ class StructureFeatureV1(BaseModel):
     # Hash of the merged channel names scored this hour. The set is re-selected hourly, so two
     # hours with different hashes are different measurements (Orion's review of PR #4846).
     channel_set_hash: str | None = None
+    # body_mind_coupling only: the strongest body x mind pairs by |r|, at most 10. None on
+    # body_coupling and on rows stored before issue #4869.
+    top_pairs: list[StructurePairV1] | None = Field(default=None, max_length=10)
 
 
 class WholeBodyStructureV1(BaseModel):
     """Hourly Layer 2 row: only the features the Patch 2 gate kept.
 
     Kept: `body_coupling` (body pressures only; 30-day replay passed beat-null and rest) and
-    `body_mind_coupling` (whole body; provisional, display only until its spark-signal link is
-    traced). Held or dropped features (whole-body coupling, O-information, effective modes,
+    `body_mind_coupling` (whole body; provisional, display only). Held or dropped features (whole-body coupling, O-information, effective modes,
     leading share, drift) are not published. A feature is None when its block had too little
     data; `insufficient_data` is True when both are None.
     """

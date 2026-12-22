@@ -58,3 +58,24 @@ def test_body_pressures_are_tied_to_their_own_bus_channel_but_not_to_each_other(
     assert L.link(["body:cpu"], ["bus:orion:biometrics:summary"]) == links.LINK_SAME_TRAIL
     assert L.link(["body:cpu"], ["bus:orion:biometrics:cluster"]) == links.LINK_SAME_PUBLISHER
     assert L.link(["body:gpu_mem"], ["bus:orion:exec:request:VisionHostService"]) is None
+
+
+def test_none_is_said_only_when_both_sides_could_be_tested():
+    L = _links([("bus:a", "bus:a", 100)], [("bus:b", "svc", 5)])
+    assert L.classify(["bus:a"], ["bus:b"]) == links.LINK_NONE
+    assert L.classify(["bus:a"], ["mind:act:journal"]) == links.LINK_UNKNOWN  # table-read: no ids, no sender
+    assert links.ChannelLinks().classify(["bus:a"], ["bus:b"]) == links.LINK_UNKNOWN
+
+
+def test_an_empty_read_raises_instead_of_saying_nothing_is_linked(monkeypatch):
+    from unittest.mock import MagicMock
+
+    import psycopg2
+    import pytest
+
+    conn = MagicMock()
+    conn.cursor.return_value.fetchall.side_effect = [[], [("bus:a", "svc", 1)]]
+    monkeypatch.setattr(psycopg2, "connect", lambda uri: conn)
+    with pytest.raises(RuntimeError, match="no rows to link by"):
+        links.load_links("postgresql://unused", None, None)
+    conn.close.assert_called_once()

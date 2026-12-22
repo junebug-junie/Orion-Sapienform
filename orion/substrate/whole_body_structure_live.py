@@ -39,16 +39,33 @@ import warnings
 import numpy as np
 
 from orion.substrate import whole_body_structure as wbs
+from orion.substrate.causal_geometry_links import members_by_name
 
 WINDOW_BUCKETS = wbs.BUCKETS_PER_DAY  # 24 h of 5-minute buckets
 SPAN_DAYS = 7  # channel rule and shifted null draw from the last 7 days of surprise
 N_NULL = 20  # same as the Patch 2 replay
+TOP_PAIRS = 10  # body x mind pairs named per hour (issue #4869)
 # Live-only rule: a channel must be present in 75% of the scored 24 h window. The span rule (90%)
 # is the replay's; this one only stops an outage of 6 h or more in the last day from reading as
 # "decoupled". It is looser than 90% because the bus mirror marks some buckets partial every day
 # (28 of 288 on 2026-12-09, which put every bus channel at 89.6%).
 WINDOW_MIN_PRESENCE = 0.75
 LEVEL_CHANNELS = ("world:cooling_watts",)
+
+
+@dataclass(frozen=True)
+class PairReading:
+    """One body x mind pair in the scored window. Members are the copies behind a merged name."""
+
+    body: str
+    mind: str
+    r: float
+    body_members: tuple[str, ...]
+    mind_members: tuple[str, ...]
+
+    @property
+    def wildcard(self) -> bool:
+        return any("*" in m for m in (*self.body_members, *self.mind_members))
 
 
 @dataclass(frozen=True)
@@ -59,6 +76,7 @@ class FeatureReading:
     channels: int
     channels_by_group: dict[str, int] = field(default_factory=dict)
     channel_set_hash: str | None = None
+    top_pairs: tuple[PairReading, ...] | None = None
 
     @property
     def null_mean(self) -> float:
@@ -146,6 +164,25 @@ def body_coupling(
     ), None
 
 
+def top_body_mind_pairs(
+    window_x: np.ndarray,
+    names: Sequence[str],
+    body: Sequence[int],
+    mind: Sequence[int],
+    groups: Sequence[Sequence[str]],
+    *,
+    top: int = TOP_PAIRS,
+) -> tuple[PairReading, ...]:
+    """The body x mind pairs with the largest |r| in the scored window, strongest first."""
+    r = wbs.correlation(window_x)
+    members = members_by_name(names, groups)
+    ranked = sorted(((i, j) for i in body for j in mind), key=lambda p: (-abs(r[p]), names[p[0]], names[p[1]]))
+    return tuple(
+        PairReading(names[i], names[j], float(r[i, j]), tuple(members[names[i]]), tuple(members[names[j]]))
+        for i, j in ranked[:top]
+    )
+
+
 def body_mind_coupling(
     raw_span: np.ndarray,
     res_span: np.ndarray,
@@ -165,7 +202,7 @@ def body_mind_coupling(
     if len(sel) < 2:
         return None, "body_mind_coupling: fewer than 2 channels pass the channel rules (90% of the span, 75% of the window, active counts)"
     sel_names = [names[j] for j in sel]
-    merged, mnames, mgroup, _ = _merge(res_span[:, sel], sel_names, {n: group[n] for n in sel_names})
+    merged, mnames, mgroup, merge_info = _merge(res_span[:, sel], sel_names, {n: group[n] for n in sel_names})
     body = [i for i, n in enumerate(mnames) if mgroup.get(n) == "body"]
     mind = [i for i, n in enumerate(mnames) if mgroup.get(n) == "mind"]
     if not body or not mind:
@@ -184,4 +221,5 @@ def body_mind_coupling(
     return FeatureReading(
         obs, null, gap, merged.shape[1], {"body": len(body), "mind": len(mind), "world": world},
         channel_set_hash(mnames),
+        top_body_mind_pairs(merged[-window:], mnames, body, mind, merge_info["groups"]),
     ), None

@@ -26,6 +26,8 @@ from typing import Iterable, Mapping, Sequence
 
 LINK_SAME_TRAIL = "same_trail"
 LINK_SAME_PUBLISHER = "same_publisher"
+LINK_NONE = "none"
+LINK_UNKNOWN = "unknown"
 
 # Share of the rarer channel's correlation ids that also carry the other channel.
 TRAIL_SHARE_MIN = 0.5
@@ -107,6 +109,24 @@ class ChannelLinks:
         return None
 
 
+    def _testable(self, members: Sequence[str]) -> bool:
+        names = {BODY_BUS_CHANNEL if m.startswith("body:") else m for m in members}
+        return any(
+            self.publisher_share.get(n) or self.shared_ids.get((n, n), 0) >= TRAIL_MIN_IDS for n in names
+        )
+
+    def classify(self, a_members: Sequence[str], b_members: Sequence[str]) -> str:
+        """``link``, but never a silent None: ``none`` only when both sides could be tested.
+
+        A channel read from a table (``mind:act:*``, ``mind:salience_traces``) has no publisher and
+        no ids here, so its pairs are ``unknown``, not ``none``.
+        """
+        found = self.link(a_members, b_members)
+        if found:
+            return found
+        return LINK_NONE if self._testable(a_members) and self._testable(b_members) else LINK_UNKNOWN
+
+
 def links_from_rows(
     trail_rows: Iterable[tuple[str, str, int]], publisher_rows: Iterable[tuple[str, str, int]]
 ) -> ChannelLinks:
@@ -126,7 +146,9 @@ def links_from_rows(
 
 
 def load_links(uri: str, window_start: datetime, window_end: datetime) -> ChannelLinks:
-    """Read one window's links. Raises on a database error; the caller says links are unknown."""
+    """Read one window's links. Raises on a database error, or when either source has no rows for
+    the window (an outage, or before 2026-12-11). The caller then says links are unknown, because
+    an empty read would look like "no pair is linked"."""
     import psycopg2
 
     conn = psycopg2.connect(uri)
@@ -140,6 +162,8 @@ def load_links(uri: str, window_start: datetime, window_end: datetime) -> Channe
         publishers = cur.fetchall()
     finally:
         conn.close()
+    if not trails or not publishers:
+        raise RuntimeError(f"no rows to link by: {len(trails)} trail pairs, {len(publishers)} publisher rows")
     return links_from_rows(trails, publishers)
 
 

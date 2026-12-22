@@ -133,8 +133,20 @@ Only the features the Patch 2 replay gate kept are published
 (`docs/superpowers/evidence/2026-11-24-whole-body-structure-replay/report.md`):
 
 - `body_coupling`: how much the body pressures move together, above chance. Kept.
-- `body_mind_coupling`: how tied mind traffic is to body state. Provisional and display only:
-  its strongest pair may be one source read twice (bus body telemetry and the spark signal).
+- `body_mind_coupling`: how tied mind traffic is to body state. Provisional and display only.
+  Since issue #4869 it also names its 10 strongest body x mind pairs (`top_pairs`), each with its
+  correlation and a `link` that says whether message traffic alone explains it: `same_trail` (both
+  channels carry the same correlation ids), `same_publisher` (one service sends at least a quarter of
+  both), `none`, or `unknown` (the link read failed, or a side is read from a table with no ids and no
+  sender). `wildcard` marks a channel that pools several (`orion:signals:*`): a new member raises
+  its count, and that reads as surprise for up to 14 days. The coupling value itself is not filtered.
+  Known defect: `orion:spark:signal` is filed as body, but orion-equilibrium-service sends half of
+  it, so one service sits on both sides. The pair shows as `same_publisher`.
+
+Layer 1 (`causal_geometry_snapshots`, once a day) uses the same check to drop `same_trail` pairs
+before it keeps its top 50, because a request and its reply are one job, not a lead. BH q still covers
+every scored pair. A note on each snapshot says how many were dropped, or that the link read failed and
+nothing was. The rules are in `orion/substrate/causal_geometry_links.py`.
 
 Each feature carries the observed value (nats), the null mean and spread, z, and P(real) (share of
 shifted copies it beats). Nothing reads these to decide yet. Settings:

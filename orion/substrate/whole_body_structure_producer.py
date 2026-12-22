@@ -29,6 +29,7 @@ import numpy as np
 from orion.schemas.causal_geometry import (
     STRUCTURE_PUBLISHED_DEGRADED_KEY,
     StructureFeatureV1,
+    StructurePairV1,
     WholeBodyStructureV1,
     structure_row_degraded,
 )
@@ -37,6 +38,7 @@ from orion.substrate import whole_body_structure_live as live
 from orion.substrate.causal_geometry_bus_publish import publish_structure
 from orion.substrate.causal_geometry_channels import bucket_index, load
 from orion.substrate.causal_geometry_engine import DEFAULT_BIOMETRICS_NODE
+from orion.substrate.causal_geometry_links import LINK_UNKNOWN, ChannelLinks, load_links
 
 logger = logging.getLogger(__name__)
 
@@ -203,7 +205,24 @@ def window_missing_buckets(
     return out
 
 
-def _feature(reading: live.FeatureReading, verdict: str) -> StructureFeatureV1:
+def _pairs(reading: live.FeatureReading, links: ChannelLinks | None) -> list[StructurePairV1] | None:
+    if reading.top_pairs is None:
+        return None
+    return [
+        StructurePairV1(
+            body=p.body,
+            mind=p.mind,
+            r=round(p.r, 4),
+            link=LINK_UNKNOWN if links is None else links.classify(p.body_members, p.mind_members),  # type: ignore[arg-type]
+            wildcard=p.wildcard,
+        )
+        for p in reading.top_pairs
+    ]
+
+
+def _feature(
+    reading: live.FeatureReading, verdict: str, links: ChannelLinks | None = None
+) -> StructureFeatureV1:
     z, p = reading.z_and_p_real()
     return StructureFeatureV1(
         observed=round(reading.observed, 6),
@@ -217,6 +236,7 @@ def _feature(reading: live.FeatureReading, verdict: str) -> StructureFeatureV1:
         channels_by_group=reading.channels_by_group,
         gate_verdict=verdict,  # type: ignore[arg-type]
         channel_set_hash=reading.channel_set_hash,
+        top_pairs=_pairs(reading, links),
     )
 
 
@@ -232,8 +252,11 @@ def build_structure(
     span_days: int = live.SPAN_DAYS,
     n_null: int = live.N_NULL,
     seed: int = STRUCTURE_SEED,
+    links: ChannelLinks | None = None,
 ) -> WholeBodyStructureV1:
-    """Pure: loaded levels -> one WholeBodyStructureV1 for the 24 h ending at ``window_end``."""
+    """Pure: loaded levels -> one WholeBodyStructureV1 for the 24 h ending at ``window_end``.
+
+    Without ``links`` the named pairs are still published, each marked ``unknown``."""
     window = live.WINDOW_BUCKETS
     b_end = bucket_index(window_end)  # exclusive: the bucket that starts at window_end
     window_start = window_end - timedelta(minutes=5 * window)
@@ -267,7 +290,7 @@ def build_structure(
                 raw_span, res_span, names, group, window=window, n_null=n_null, rng=rng
             )
             if r_bm is not None:
-                body_mind = _feature(r_bm, "keep_provisional_display_only")
+                body_mind = _feature(r_bm, "keep_provisional_display_only", links)
             elif why:
                 notes.append(why)
     else:
@@ -319,8 +342,16 @@ def run_structure_cycle(
                     "structure_id": None, "published": False,
                     "elapsed_seconds": round(time.monotonic() - started, 3)}
         missing = window_missing_buckets(raw, names, idx, window_end, live.WINDOW_BUCKETS)
+        links, link_error = None, None
+        try:
+            links = load_links(postgres_uri, window_end - timedelta(minutes=5 * live.WINDOW_BUCKETS), window_end)
+        except Exception as exc:  # the row is still worth storing; its pairs say "unknown"
+            logger.warning("whole_body_structure_link_read_failed: %s", exc)
+            link_error = type(exc).__name__
         row = build_structure(raw, names, group, idx, window_end=window_end,
-                              source_row_counts={**counts, **missing})
+                              source_row_counts={**counts, **missing}, links=links)
+        if link_error:
+            row.notes.append(f"body_mind_coupling: could not read message links ({link_error}); pair links unknown")
         if not closed:
             row.notes.append(
                 "window's last bucket was never stored (bus or body); scored on what was there: "

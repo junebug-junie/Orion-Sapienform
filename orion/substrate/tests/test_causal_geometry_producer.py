@@ -12,9 +12,15 @@ import pytest
 import orion.substrate.causal_geometry_producer as producer_module
 from orion.schemas.field_state import FieldEdgeV1
 from orion.substrate.causal_geometry_engine import BUCKET_SECONDS
+from orion.substrate.causal_geometry_links import ChannelLinks, links_from_rows
 from orion.substrate.field_topology_learned_store import FieldTopologyLearnedWeightsStore
 
 BASE_TS = datetime(2026, 7, 1, tzinfo=timezone.utc)
+
+
+@pytest.fixture(autouse=True)
+def _no_database(monkeypatch):
+    monkeypatch.setattr(producer_module, "load_links", lambda *a, **k: ChannelLinks())
 
 
 def _points_for(values: np.ndarray, bucket_seconds: int = BUCKET_SECONDS) -> List[Tuple[datetime, float]]:
@@ -79,7 +85,7 @@ def _run(
         monkeypatch.setattr(
             producer_module,
             "fetch_surprise_channels",
-            lambda *a, **k: (channels if channels is not None else _divergent_channels(), {}),
+            lambda *a, **k: (channels if channels is not None else _divergent_channels(), {}, {}),
         )
     monkeypatch.setattr(
         producer_module, "load_field_topology", lambda *a, **k: (topology if topology is not None else _fixture_topology())
@@ -223,7 +229,7 @@ def test_invalidated_generation_skips_publish(monkeypatch) -> None:
 
     def _fetch(*args, **kwargs):
         producer_module.invalidate_in_flight_measurement()
-        return _divergent_channels(), {}
+        return _divergent_channels(), {}, {}
 
     monkeypatch.setattr(producer_module, "fetch_surprise_channels", _fetch)
     monkeypatch.setattr(producer_module, "load_field_topology", lambda *a, **k: _fixture_topology())
@@ -301,3 +307,44 @@ def test_module_never_imports_patch_applier() -> None:
         if isinstance(node, ast.Import):
             for alias in node.names:
                 assert alias.name != "orion.substrate.mutation_apply"
+
+
+def test_same_trail_pair_is_not_published_as_a_lead(monkeypatch) -> None:
+    """Issue #4869: a request and its reply are one job, not one channel leading another."""
+    rng = np.random.default_rng(5)
+    req = rng.normal(size=200)
+    channels = {
+        "bus:req": _points_for(req),
+        "bus:reply(+1 copies)": _points_for(req + rng.normal(scale=0.3, size=200)),
+        "body:cpu": _points_for(req + rng.normal(scale=0.8, size=200)),
+    }
+    members = {"bus:reply(+1 copies)": ["bus:reply", "bus:reply2"]}
+    links = links_from_rows([("bus:req", "bus:req", 50), ("bus:reply2", "bus:reply2", 50), ("bus:reply2", "bus:req", 50)], [])
+    mock_publish = MagicMock(return_value={"ok": True, "error": None})
+    monkeypatch.setattr(producer_module, "fetch_surprise_channels", lambda *a, **k: (channels, {}, members))
+    monkeypatch.setattr(producer_module, "load_field_topology", lambda *a, **k: _fixture_topology())
+    monkeypatch.setattr(producer_module, "publish_snapshot", mock_publish)
+
+    def cycle(load):
+        monkeypatch.setattr(producer_module, "load_links", load)
+        producer_module.run_causal_geometry_production_cycle(
+            postgres_uri="postgresql://unused/unused", topology_path="/unused/path.yaml",
+            field_edges=_field_edges(), store=FieldTopologyLearnedWeightsStore(), bus_url="redis://unused/0",
+            now=BASE_TS + timedelta(seconds=250 * BUCKET_SECONDS),
+        )
+        snap = mock_publish.call_args.kwargs["snapshot"]
+        return {frozenset((e.source_id, e.target_id)): e for e in snap.edges}, snap.notes
+
+    filtered, notes = cycle(lambda *a, **k: links)
+    plumbing = frozenset(("bus:req", "bus:reply(+1 copies)"))
+    assert len(filtered) == 2 and plumbing not in filtered
+    assert any("removed: 1 of 3 scored, 1 of the top 3" in n for n in notes)
+
+    def boom(*a, **k):
+        raise RuntimeError("db down")
+
+    unfiltered, notes = cycle(boom)
+    assert len(unfiltered) == 3 and plumbing in unfiltered
+    assert any("NOT removed" in n for n in notes)
+    # BH q is over the full family either way, so filtering cannot make a survivor look stronger.
+    assert all(filtered[k].bh_q == unfiltered[k].bh_q for k in filtered)

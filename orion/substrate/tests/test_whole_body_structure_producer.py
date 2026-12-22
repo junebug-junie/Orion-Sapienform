@@ -4,12 +4,19 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 import numpy as np
+import pytest
 
 from orion.schemas.causal_geometry import WholeBodyStructureV1
 from orion.substrate import whole_body_structure_producer as prod
 from orion.substrate.causal_geometry_channels import bucket_index
+from orion.substrate.causal_geometry_links import ChannelLinks
 
 END = datetime(2026, 12, 9, 9, 0, tzinfo=timezone.utc)
+
+
+@pytest.fixture(autouse=True)
+def _no_database(monkeypatch):
+    monkeypatch.setattr(prod, "load_links", lambda uri, start, end: ChannelLinks())
 
 
 def _levels(days=21, seed=0):
@@ -302,3 +309,46 @@ def test_degraded_hour_records_how_much_is_missing(monkeypatch):
     assert row.source_row_counts["meta:window_bus_buckets_missing"] == 36
     assert row.source_row_counts["meta:window_body_buckets_missing"] == 0
     assert any("36 bus and 0 body buckets of 288 missing" in n for n in row.notes)
+
+
+def _links_for(names):
+    from orion.substrate.causal_geometry_links import links_from_rows
+
+    return links_from_rows(
+        [("bus:orion:a", "bus:orion:a", 50)],
+        [("bus:orion:a", "svc", 9), ("bus:orion:b", "biometrics", 9), ("bus:orion:biometrics:summary", "biometrics", 9)],
+    )
+
+
+def test_hour_names_pairs_with_their_traffic_link(monkeypatch):
+    raw, names, group, idx = _levels()
+    published = _patch_load(monkeypatch, raw, names, group, idx)
+    asked = []
+    monkeypatch.setattr(prod, "load_links", lambda uri, start, end: asked.append((start, end)) or _links_for(names))
+    prod.run_structure_cycle(postgres_uri="x", bus_url="y", now=END + timedelta(minutes=2))
+    assert asked == [(END - timedelta(hours=24), END)]  # the scored window, not the 30-day load
+    row = published[0]["structure"]
+    pairs = row.body_mind_coupling.top_pairs
+    assert 0 < len(pairs) <= 10
+    assert {p.link for p in pairs if p.mind == "bus:orion:b"} == {"same_publisher"}
+    assert {p.link for p in pairs if p.mind == "bus:orion:a"} == {"none"}
+    assert {p.link for p in pairs if p.mind == "mind:salience_traces"} <= {"unknown"}
+    assert row.body_coupling.top_pairs is None
+    assert not any("pair links unknown" in n for n in row.notes)
+
+
+def test_failed_link_read_still_publishes_and_says_unknown(monkeypatch):
+    raw, names, group, idx = _levels()
+    published = _patch_load(monkeypatch, raw, names, group, idx)
+
+    def boom(*a):
+        raise RuntimeError("postgresql://secret")
+
+    monkeypatch.setattr(prod, "load_links", boom)
+    out = prod.run_structure_cycle(postgres_uri="x", bus_url="y", now=END + timedelta(minutes=2))
+    row = published[0]["structure"]
+    assert out["published"]
+    assert {p.link for p in row.body_mind_coupling.top_pairs} == {"unknown"}
+    assert any("pair links unknown" in n for n in row.notes) and "secret" not in str(row.notes)
+    from orion.schemas.causal_geometry import structure_row_degraded
+    assert not structure_row_degraded(row.source_row_counts, row.notes)  # the numbers are still whole

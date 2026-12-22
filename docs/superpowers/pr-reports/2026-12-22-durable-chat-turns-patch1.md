@@ -146,4 +146,4 @@ ORION_DEPLOY_ASK="<her yes>" git -C /mnt/scripts/Orion-Sapienform pull --ff-only
 
 ## PR link
 
-Not opened yet.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5657

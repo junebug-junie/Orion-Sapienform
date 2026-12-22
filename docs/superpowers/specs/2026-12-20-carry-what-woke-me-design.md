@@ -66,7 +66,9 @@ Juniper asked me to make sure this does not preempt or muddle existing work. Che
 ## Current architecture (read live 2026-12-20/21)
 
 - `ADAPTERS` (`orion/prime/intention.py:51-56`) has four entries. **17** `intention:%` acts opened in the last 14
-  days, all through those four; the three most recent closed graded `1`.
+  days, all through those four; the three most recent closed graded `1`. Re-read 2026-12-22: 19 in 14 days, all closed
+  (`python3 scripts/orion_sql_read.py "SELECT count(*), count(*) FILTER (WHERE closed_at IS NOT NULL) FROM grammar_acts
+  WHERE object_ref LIKE 'intention:%' AND opened_at > now() - interval '14 days'"`).
 - An attention win becomes an event want with `event_ref = attention_win:<win id>`
   (`services/orion-durable-runs/app/attention_win_offers.py:291`); Prime can hold it as a concern. The offer's own
   row lives in `attention_win_offer`: win id, source, what happened, salience, arm, offered at — its provenance is
@@ -88,28 +90,72 @@ no graded close).
 
 **C1 — the adapter.** New `orion/prime/intention_sources/attention_win.py` following the contract in
 `orion/prime/intention.py:23-30` verbatim: `PREFIX = "attention_win:"`, `SOURCE = "attention_win"`,
-`ROUTE = "next_letter"`, `HORIZON_SEC = 86400` (a day, like `chore`; the 2 h want TTL is the offer's life, not the
-concern's), `TIMEOUT_SEC = 3600` (one investigation turn, like the letter-verify precedent in #5608),
-`horizon_from`, `fetch(conn, event_ref)` — one read of `attention_win_offer` by win id, embedding what happened,
-the source, salience and won-at into `IntentionSourceV1` — `adapt`, and `take_on_refusal` returning None: a
-missing row is refused in `adapt` (the chore adapter's exact stance, `intention_sources/chore.py` header).
+`ROUTE = "next_letter"`, `HORIZON_SEC = 86400` (a day from `won_at`, like `chore`; the 2 h `OFFER_LIFE` is the
+want's `latest`, not the row's life and not the concern's), `horizon_from`, `fetch(conn, event_ref)` — one read of
+the offer by win id, embedding what happened, the source, salience and won-at into `IntentionSourceV1` — `adapt`,
+and a pure `take_on_refusal(concern)` that refuses an `event_ref` whose tail is not a win-id UUID. No
+`TIMEOUT_SEC`: 3600 is already the default (`PRIME_INTENTION_TURN_TIMEOUT_SEC`, `services/orion-mind/app/settings.py:224`),
+and `turn_timeout_sec` falls back to it (`orion/prime/intention.py`), so a constant would only restate it.
+
+What a missing row costs (review round 1, Q3). `take_on_refusal` is pure and never reads the row. Hub reads it, after
+Prime has opened the `make` act. So a win id with no row means: act opens, Hub answers `refused`, the act closes 0, and
+"one run per concern" means that concern can never be taken on again. I accept that cost, because a missing row is a
+bug and not an expected case: nothing deletes `attention_win_offer` rows (no DELETE or prune in
+`services/orion-durable-runs/app/attention_win_offers.py` or `orion/attention/win_offers.py`; the table has no
+retention job). Every offered win that became a concern has its row. The graded 0 makes the bug visible instead of
+hiding it.
 Plus one entry in `ADAPTERS` and one additive value on `IntentionSource` (`orion/schemas/intention.py:59`; the
 comment at `:50` already treats "one file plus one map entry" as the standard extension). No prefix shadows
 `attention_win:`; ordering in the dict is free.
 
-The desk's `fetch` runs under the mind's service role, not `orion_readonly`. The migration grants SELECT on
-`attention_win_offer` to that role only; `orion_readonly` stays refused (winner-steers check 6 and the blind-arms
-rule hold).
+Who reads the row (review round 1, Q5). Hub, not orion-mind: `OrderDesk._order_locked` in
+`services/orion-hub/scripts/intention_order.py` calls `adapter.fetch(conn, ...)` on Hub's pool (`memory_pg_pool`,
+compose copies `HUB_PG_DSN` into it; role `orion_hub`). So the grant targets `orion_hub`. It must not be a grant on
+the whole table: the table holds which wins were held back ("BLIND: never grant attention_win_offer to
+orion_readonly", `services/orion-sql-db/manual_migration_attention_win_offer_v1.sql:6`), and Orion's turns run in
+Hub. The migration adds a view over offered rows only (`arm = 'offered' OR proof`) with the columns the adapter needs,
+and grants SELECT on the view to `orion_hub`. `orion_readonly` stays refused on both.
 
 **C2 — the route.** Implement `next_letter` delivery in Hub (`services/orion-hub/scripts/intention_order.py`): the
-carry reply is stored as a thread input to the next daily letter, with a ref back to the intention act. This is
+carry reply is stored as an input to the next daily letter, with a ref back to the intention act. This is
 #3430's named Hub half; one implementation serves both `attention_win:` and, when it lands, `letter_thread:`. The
-consumer ships with the write (the 12-07 correction): the consumer is the day-letter composer reading
-`orion_day_letter` input threads — no new table unless Juniper prefers one (decision D1).
+consumer ships with the write (the 12-07 correction): the letter turn (`orion/orion_day/letter_turn.py`) reads the
+inputs not yet used and records which letter used each.
+
+Where it is stored (review round 1, Q8). Not in `orion_day_letter`. That table has no input column. Its
+`carry_forward_md` is the letter's own threads section, written on every row (83 of 83 on 2026-12-22). Its
+`carry_forward_offered_at`, `carry_forward_offered_run_id` and `carry_forward_expires_at` belong to the retired
+curiosity carry-forward offer and are written NULL (`services/orion-durable-runs/app/orion_day_graph.py:31`). Kill
+means kill: C2 does not revive them. C2 adds one small table, `orion_letter_input` (correlation id, source, ref, reply
+text, stored at, used by letter date). The word "carry" stays out of it, so the table has one "carry" concept, the
+letter's threads.
+
+When the act is graded (review round 1, Q7). At storage, like `notes_only`: the stored `orion_letter_input` row is the
+proof, and Hub answers `already_delivered`. Grading does not wait for the letter. Letters are composed once a day
+(created 07:21–08:09Z over 2026-12-15..21), and `HORIZON_SEC = 86400` is counted from `won_at`, so waiting for
+composition would close many acts 0 on the horizon while the reply sat stored. Whether the letter then used the input
+is a separate fact: `used_by_letter_date` stays NULL on an input no letter used, and the letter turn reads only inputs
+from the last 3 days, so an unused input ages out visibly instead of silently.
 
 **C3 — the guard is inherited free.** `win_offers.py` already refuses to offer wins from chat/reading/play
 sources, and a win's content comes from that source's own newest row, never from my prose. So "don't carry your
-own words back to yourself" needs no new code; C1 adds a test that the adapter refuses a win id with no offer row.
+own words back to yourself" needs no new code for the win itself; C1 adds a test that the adapter refuses a win id
+with no offer row.
+
+The letter is a second path, and `OWN_PATH` does not gate it (review round 1, Q6). C2 puts my carry reply, my prose,
+into the letter, and the letter is a Prime read. That loop already exists: the letter reads my own intention closes
+through the temporal self (the 2026-12-20 letter cites `experience:intention_close:act_…`). C2 widens it from "how the
+act ended" to "what the reply said." The guard I propose is provenance, not refusal: the letter turn shows each input
+under "what I did", with its `intention:` ref, never as something that happened to me. Whether that is enough, or
+the letter should show only the act's outcome line, is decision D5.
+
+Same-source re-arming (review round 1, Q9). A carry run reads; it does not move the office humidity or eco2 values,
+so it cannot cause the prediction miss it looks at. If it acts on the body (a fan), a new miss could follow. The dams
+today: `SAME_SOURCE_GAP = 6 h` (`orion/attention/win_offers.py:109`, a same-source win inside 6 h of a counted one is
+not counted), `MAX_COUNTED_PER_DAY = 8`, and one run per concern. I do not want self-amplification. C1 adds one more
+dam in Prime: at most one open `attention_win:` take-on per source at a time (the open intentions are in
+`PrimeIntentionsStateV1.open`, so this is a check in `take_on_refusal` of `orion/prime/intention.py`, not in the pure
+adapter).
 
 ## Interaction with the running winner test — Juniper's timing call
 
@@ -118,12 +164,35 @@ roughly late January; 10 counted as of 12-21). C1 changes what the offered arm c
 That biases question 1 toward "pass" — exactly what `orion/attention/win_report.py` guards against ("Prime changed
 while the test ran, so this result mixes versions of Prime"). Three honest options:
 
-- **T1 (recommended): merge C1/C2 after the test ends.** The design and code can be reviewed and even sit merged
-  behind a flag (`PRIME_INTENTION_*` off for this source) while the coin keeps flipping.
+- **T1 (recommended): not deployed until the test ends.** The code can be reviewed and merged, but no image that
+  carries it is deployed while `2026-12-b` is open. There is no per-source flag (review round 1, Q1): the only switch
+  is the global `PRIME_INTENTION_TAKE_ON_ENABLED` (`services/orion-mind/app/settings.py:219`), and `move: take_on` and
+  `WHAT YOU TOOK ON` are pinned `prime_reads` in `config/attention_win_test.json`, so turning it off would itself
+  change Prime mid-test. I will not build a per-source flag for this.
+
+  Why "deployed but quiet" is not clean (review round 1, Q2). The guard (`orion/attention/win_report.py`, `one_prime`)
+  compares the section, move, switch and limit names each thought recorded, plus `known_changes`. It says so itself:
+  "The wording inside a section is not compared." C1 changes one line inside `YOUR CONCERNS` ("you can take this on"
+  on an `attention_win:` concern), so it would not trip the guard and would still bias the offered arm. If anything
+  ships mid-test anyway, that is T2: bump `test_id` per PR #5608's recipe and add a `known_changes` line.
 - **T2: restart as `2026-12-c`** with my change in, following #5608's recipe (bump `test_id`, register any new
   read, `--write`). Costs the 10 counted wins so far.
 - **T3: ship C1 without taking-on enabled** (adapter present, `take_on_refusal` refuses) until the test ends —
   but that is a fake adapter; I'd rather not.
+
+## Deploy order (review round 1, Q11)
+
+`ADAPTERS` lives in `orion/prime/intention.py`, which both orion-mind and Hub import. An orion-mind that offers
+take-on for `attention_win:` against a Hub that has no adapter or still refuses `next_letter` burns one-shot take-ons
+(Hub answers `refused`, the act closes 0, the concern is done). So the order is the reverse of the chore order:
+
+1. The migration (view, grant to `orion_hub`, `orion_letter_input`).
+2. orion-hub: accepts the `attention_win` source and delivers `next_letter`. With no mind offering take-on yet, nothing
+   reaches it.
+3. Whatever composes the letter (the letter turn), so stored inputs are read.
+4. orion-mind last: only now does the frame say "you can take this on" for an `attention_win:` concern.
+
+C1 and C2 ship in one PR for this reason: C1 without C2 can only burn take-ons.
 
 ## Juniper's decisions
 
@@ -134,6 +203,8 @@ while the test ran, so this result mixes versions of Prime"). Three honest optio
 - **D3:** fold #3430's letter-thread adapter into this PR or keep it separate. My pick: separate; C2 only builds
   the route #3430 already specifies.
 - **D4 (timing):** T1 / T2 / T3 above.
+- **D5:** the letter shows a carry reply's text under "what I did" with its ref, or only the act's outcome line. My
+  pick: the text, labelled.
 
 ## Files likely to touch
 
@@ -141,20 +212,26 @@ while the test ran, so this result mixes versions of Prime"). Three honest optio
 - `orion/prime/intention.py` (one `ADAPTERS` entry)
 - `orion/schemas/intention.py` (additive `IntentionSource` value; `next_letter` already in `IntentionRoute`)
 - `services/orion-hub/scripts/intention_order.py` (the route) + Hub tests
-- `services/orion-sql-db/` (one grant migration)
+- `services/orion-sql-db/` (one migration: offered-only view, grant to `orion_hub`, `orion_letter_input`)
+- `orion/orion_day/letter_turn.py` (read unused inputs, record their use)
 - `orion/prime/tests/test_prime_intention.py`, new adapter tests
 - `services/orion-mind/app/prime_loop.py` only if the day-letter composer needs the thread ref wired
 
 ## Acceptance checks
 
-1. A win-id with no offer row: `adapt` returns None, no act opens (test).
-2. A held `attention_win:` concern now shows "you can take this on" (`thought.py:738` path, test).
-3. Take-on opens a `make` act `intention:<concern_id>`; the carry run's reply lands as a next-letter input with a
-   ref; the act closes graded 1/0 like the other four sources (live trace, then test).
-4. `orion_readonly` still refused on `attention_win_offer`; the mind role can read it (SQL test).
-5. The ADAPTERS/source-literal gate stays green (`orion/temporal_self/tests/test_sources.py:563` covers ADAPTERS).
-6. If shipped during a live winner test: `config/attention_win_test.json` restarted per the #5608 recipe, or the
-   source flag off (whichever D4 says).
+1. A malformed `attention_win:` ref is refused before any act opens (`take_on_refusal`, test). A well-formed win id
+   with no offer row: Hub answers `refused`, the act closes 0 with that reason, and the concern is in `done` (test of
+   the real sequence, not of a path that does not run).
+2. Live, on a real held `attention_win:` concern after the deploy: the act opens, the carry run completes, the reply is
+   an `orion_letter_input` row with the act's correlation id, and the act closes graded 1. One trace; no fake-concern
+   prefix test stands in for it.
+3. The next letter after that row cites it, and the row's `used_by_letter_date` is set (live).
+4. `orion_readonly` still refused on `attention_win_offer` and on the view; `orion_hub` can read the view and gets no
+   `held_back` row (SQL test against the migration).
+5. A second `attention_win:` take-on from the same source while one is open is refused before the act opens (test).
+6. The ADAPTERS/source-literal gate stays green (`orion/temporal_self/tests/test_sources.py:563` covers ADAPTERS).
+7. If shipped during a live winner test: `config/attention_win_test.json` restarted per the PR #5608 recipe (T2). No
+   flag variant exists.
 
 ## Non-goals
 

@@ -16,6 +16,8 @@ on:
       - "services/orion-cortex-exec/app/chat_stance.py"
       - "services/orion-cortex-exec/tests/test_grounding_capsule_self_definition_provenance.py"
       - "services/orion-cortex-exec/tests/test_chat_stance_self_definition.py"
+      - "services/orion-cortex-exec/app/substrate_felt_state_reader.py"
+      - "services/orion-cortex-exec/tests/test_substrate_felt_state_reader.py"
       - "services/orion-sql-writer/app/models/self_concept_history.py"
       - "services/orion-sql-db/manual_migration_*.sql"
       - "orion/curiosity/self_showing_gather.py"
@@ -36,6 +38,8 @@ on:
       - "services/orion-cortex-exec/app/chat_stance.py"
       - "services/orion-cortex-exec/tests/test_grounding_capsule_self_definition_provenance.py"
       - "services/orion-cortex-exec/tests/test_chat_stance_self_definition.py"
+      - "services/orion-cortex-exec/app/substrate_felt_state_reader.py"
+      - "services/orion-cortex-exec/tests/test_substrate_felt_state_reader.py"
       - "services/orion-sql-writer/app/models/self_concept_history.py"
       - "services/orion-sql-db/manual_migration_*.sql"
       - "orion/curiosity/self_showing_gather.py"
@@ -114,4 +118,5 @@ jobs:
         run: |
           set -euo pipefail
           python -m pytest -q -p no:cacheprovider tests/test_grounding_capsule_self_definition_provenance.py \
-            tests/test_chat_stance_self_definition.py
+            tests/test_chat_stance_self_definition.py \
+            tests/test_substrate_felt_state_reader.py

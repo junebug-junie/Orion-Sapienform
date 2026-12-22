@@ -2253,6 +2253,9 @@ async def _publish_unified_turn_chat_history(
         "harness_grounding_status": run.grounding_status,
         "chat_route": CHAT_ROUTE_UNIFIED_TURN_HARNESS,
     }
+    if persist_correlation_id and stored_user_message is not None:
+        # Set only on a retry of a cut-short reply: this text was written on top of one Juniper never saw.
+        spark_meta["continued_from_cut_short"] = True
     if isinstance(conversation_phase, dict) and conversation_phase.get("phase_change"):
         spark_meta["conversation_phase"] = dict(conversation_phase)
 
@@ -2332,6 +2335,9 @@ async def _publish_unified_turn_chat_history(
         await publish_chat_turn(bus, env_turn)
     elif await chat_turn_effect_done(bus, effect=EFFECT_CHAT_TURN, chat_correlation_id=persist_id):
         logger.info("unified_turn chat_history_skipped_already_done corr=%s", persist_id)
+        # The saved reply is an earlier attempt's. This one is never shown, so it must not open promises.
+        _log_promise_ledger_skip(promise_view, persist_id, "reply_already_saved")
+        promise_view = None
     else:
         # A publish error fails the attempt: a run must not complete with an unsaved reply.
         await publish_chat_history(bus, envelopes, raise_on_error=True)
@@ -2366,6 +2372,7 @@ async def _publish_unified_turn_chat_history(
         session_id=session,
         source_label=source_label,
         client_meta=client_meta,
+        durable=bool(persist_correlation_id),
     )
     if promise_view is not None:
         task = asyncio.create_task(_publish_promise_acts(
@@ -2376,6 +2383,7 @@ async def _publish_unified_turn_chat_history(
             client_meta=client_meta,
             reflection=run.reflection,
             promise_view=promise_view,
+            durable=bool(persist_correlation_id),
         ), name=f"promise-acts-{persist_id}")
         _PROMISE_ACT_TASKS.add(task)
         task.add_done_callback(_PROMISE_ACT_TASKS.discard)
@@ -2389,6 +2397,7 @@ async def _publish_reply_say_act(
     session_id: str | None,
     source_label: str,
     client_meta: Mapping[str, Any] | None,
+    durable: bool = False,
 ) -> bool:
     """Act ledger (rung 2): Orion's chat reply to Juniper is a ``say`` act.
 
@@ -2397,12 +2406,14 @@ async def _publish_reply_say_act(
     closes it from chat_history_log (this turn's own row excluded by
     correlation id). Only Juniper's own hub turns: other chat_history sources
     and unsolicited rows are not replies to her. Best-effort, never raises.
-    Gated by HUB_ACT_LEDGER_ENABLED.
+    Gated by HUB_ACT_LEDGER_ENABLED. ``durable`` (chat.orion_turn): the turn can be sent again, so it is
+    marked done AFTER the publish. A Hub killed in between opens the act twice, and the ledger keeps the
+    first open of an act id; claimed first, the act would be lost. Live chat never touches the claims.
     """
     from orion.hub.chat_turn_idempotency import (
         EFFECT_REPLY_SAY_ACT,
+        chat_turn_effect_done,
         claim_chat_turn_effect,
-        release_chat_turn_effect,
     )
     from scripts.settings import settings as hub_settings
 
@@ -2412,7 +2423,7 @@ async def _publish_reply_say_act(
         return False
     if str((client_meta or {}).get("unsolicited") or "").lower() == "true" or (client_meta or {}).get("unsolicited") is True:
         return False
-    if not await claim_chat_turn_effect(bus, effect=EFFECT_REPLY_SAY_ACT, chat_correlation_id=correlation_id):
+    if durable and await chat_turn_effect_done(bus, effect=EFFECT_REPLY_SAY_ACT, chat_correlation_id=correlation_id):
         logger.info("reply_say_act_skipped_already_done corr=%s", correlation_id)
         return False
     try:
@@ -2442,12 +2453,10 @@ async def _publish_reply_say_act(
             session_id=session_id,
         )
         await publish_grammar_event(bus, event, source_name="orion-hub")
+        if durable:
+            await claim_chat_turn_effect(bus, effect=EFFECT_REPLY_SAY_ACT, chat_correlation_id=correlation_id)
         return True
-    except asyncio.CancelledError:
-        await release_chat_turn_effect(bus, effect=EFFECT_REPLY_SAY_ACT, chat_correlation_id=correlation_id)
-        raise
     except Exception as exc:  # noqa: BLE001 -- the reply is already delivered; the act is a trace
-        await release_chat_turn_effect(bus, effect=EFFECT_REPLY_SAY_ACT, chat_correlation_id=correlation_id)
         logger.warning("reply_say_act_publish_failed corr=%s error=%s", correlation_id, exc)
         return False
 
@@ -2534,6 +2543,7 @@ async def _publish_promise_acts(
     client_meta: Mapping[str, Any] | None,
     reflection: Any,
     promise_view: Any = None,
+    durable: bool = False,
 ) -> dict[str, int] | None:
     """Intention ledger D2 (shadow until #3531): the promise acts of the reply Juniper just got.
 
@@ -2544,7 +2554,7 @@ async def _publish_promise_acts(
     act per firm promise in this reply and one per earlier offer this message accepted; closes each
     promise the judge marked kept with a delivering quote (orion/hub/promise_ledger.py). Best-effort,
     never raises. Runs as a background task, so the reply never waits on it. Gated by
-    HUB_PROMISE_LEDGER_ENABLED and HUB_ACT_LEDGER_ENABLED.
+    HUB_PROMISE_LEDGER_ENABLED and HUB_ACT_LEDGER_ENABLED. ``durable``: as in ``_publish_reply_say_act``.
     """
     from scripts.settings import settings as hub_settings
 
@@ -2570,11 +2580,11 @@ async def _publish_promise_acts(
         return None
     from orion.hub.chat_turn_idempotency import (
         EFFECT_PROMISE_ACTS,
+        chat_turn_effect_done,
         claim_chat_turn_effect,
-        release_chat_turn_effect,
     )
 
-    if not await claim_chat_turn_effect(bus, effect=EFFECT_PROMISE_ACTS, chat_correlation_id=correlation_id):
+    if durable and await chat_turn_effect_done(bus, effect=EFFECT_PROMISE_ACTS, chat_correlation_id=correlation_id):
         logger.info("promise_ledger corr=%s outcome=skipped reason=already_done", correlation_id)
         return None
     try:
@@ -2585,14 +2595,10 @@ async def _publish_promise_acts(
         counts = await publish_promise_acts(bus, correlation_id=str(correlation_id), session_id=session_id,
                                             reflection=reflection, prior_offers=list(promise_view.offers),
                                             open_promises=[(p.id, p.quote) for p in promise_view.open_promises])
-        if counts.get("failed") and not counts.get("published"):
-            await release_chat_turn_effect(bus, effect=EFFECT_PROMISE_ACTS, chat_correlation_id=correlation_id)
+        if durable and not counts.get("failed"):
+            await claim_chat_turn_effect(bus, effect=EFFECT_PROMISE_ACTS, chat_correlation_id=correlation_id)
         return counts
-    except asyncio.CancelledError:    # Hub is stopping: the re-sent turn must be able to open them
-        await release_chat_turn_effect(bus, effect=EFFECT_PROMISE_ACTS, chat_correlation_id=correlation_id)
-        raise
     except Exception as exc:  # noqa: BLE001 -- a background trace; never fails the turn
-        await release_chat_turn_effect(bus, effect=EFFECT_PROMISE_ACTS, chat_correlation_id=correlation_id)
         logger.warning("promise_acts_failed corr=%s error=%s", correlation_id, exc)
         logger.info("promise_ledger corr=%s outcome=failed reason=%s", correlation_id, type(exc).__name__)
         return None

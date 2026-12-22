@@ -318,7 +318,7 @@ async def test_idempotent_writes_across_retries_and_simulated_hub_restart(monkey
     assert grammar_events[0].correlation_id == chat_corr
     assert promise_calls == [chat_corr]
     assert any(
-        f"promise_ledger corr={chat_corr} outcome=skipped reason=already_done" in r.getMessage()
+        f"promise_ledger corr={chat_corr} outcome=skipped reason=reply_already_saved" in r.getMessage()
         for r in caplog.records
     )
 
@@ -646,6 +646,8 @@ async def test_a_failed_or_cancelled_save_fails_the_attempt_and_the_retry_saves(
     await _persist(retry, chat_corr)
     kinds = [getattr(e, "kind", None) for e in retry.sent]
     assert kinds.count("chat.history.message.v1") == 2 and kinds.count("chat.history") == 1
+    turn = next(e for e in retry.sent if e.kind == "chat.history")
+    assert "continued_from_cut_short" in str(turn.payload)    # the saved row says it follows an unseen attempt
     again = _FlakyBus(redis=redis, error=None)
     await _persist(again, chat_corr)
     assert again.sent == []
@@ -670,20 +672,106 @@ async def test_a_disconnected_bus_never_makes_a_claim_raise():
 
 
 @pytest.mark.asyncio
-async def test_promise_acts_cancelled_by_a_hub_shutdown_can_be_opened_by_the_resent_turn(monkeypatch):
-    calls: list[str] = []
+async def test_a_resent_turn_never_opens_promises_from_a_reply_nobody_saw(monkeypatch):
+    """Hub saved reply 1 and died. Reply 2 is not saved, so its promises were never made to Juniper."""
+    from orion.hub import chat_turn_idempotency as idem
 
-    async def _publish(bus, *, correlation_id, **_kw):
-        calls.append(correlation_id)
+    monkeypatch.setattr("orion.grammar.publish.publish_grammar_event", AsyncMock())
+    promises = AsyncMock(return_value={"published": 1, "failed": 0})
+    monkeypatch.setattr("orion.hub.promise_ledger.publish_promise_acts", promises)
+    chat_corr, run = str(uuid4()), _make_run("Reply 2: I will also check the camera.")
+    run = run.model_copy(update={"reflection": SimpleNamespace(imperative="", alignment_notes=[])})
+    for saved_before in (False, True):
+        bus = _FlakyBus(redis=_FakeRedis(), error=None)
+        if saved_before:
+            await idem.claim_chat_turn_effect(bus, effect=idem.EFFECT_CHAT_TURN, chat_correlation_id=chat_corr)
+        promises.reset_mock()
+        await turn_orchestrator._publish_unified_turn_chat_history(
+            bus=bus, correlation_id="attempt", persist_correlation_id=chat_corr, session_id="sess-1",
+            user_message="Check?", response_text=run.final_text, payload={"mode": "orion"}, run=run,
+            source_label="hub_orion", promise_view=SimpleNamespace(offers=[], open_promises=[]))
+        await asyncio.gather(*list(turn_orchestrator._PROMISE_ACT_TASKS))
+        assert promises.await_count == (0 if saved_before else 1)
+
+
+_ACT_KW = dict(session_id="sess-1", source_label="hub_orion", client_meta=None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("effect", ["say", "promise"])
+async def test_an_act_is_marked_done_only_after_it_is_published(monkeypatch, effect):
+    """Hub killed mid-publish (nothing runs to give a claim back): the re-sent turn must still open the act.
+    The act ledger keeps the first open of an act id, so a second open is harmless; a lost one is not."""
+    calls: list[str] = []
+    redis, chat_corr = _FakeRedis(), str(uuid4())
+
+    async def _publish(*_a, **_kw):
+        calls.append(effect)
+        assert redis.keys == {}    # a kill here leaves no claim behind
         if len(calls) == 1:
             raise asyncio.CancelledError()
         return {"published": 1, "failed": 0}
 
-    monkeypatch.setattr("orion.hub.promise_ledger.publish_promise_acts", _publish)
-    bus, chat_corr = _FakeBus(redis=_FakeRedis()), str(uuid4())
-    kw = dict(correlation_id=chat_corr, session_id="sess-1", source_label="hub_orion", client_meta=None,
-              reflection=object(), promise_view=SimpleNamespace(offers=[], open_promises=[]))
+    if effect == "say":
+        monkeypatch.setattr("orion.grammar.publish.publish_grammar_event", _publish)
+        run = lambda: turn_orchestrator._publish_reply_say_act(    # noqa: E731
+            _FakeBus(redis=redis), correlation_id=chat_corr, durable=True, **_ACT_KW)
+    else:
+        monkeypatch.setattr("orion.hub.promise_ledger.publish_promise_acts", _publish)
+        run = lambda: turn_orchestrator._publish_promise_acts(    # noqa: E731
+            _FakeBus(redis=redis), correlation_id=chat_corr, durable=True, reflection=object(),
+            promise_view=SimpleNamespace(offers=[], open_promises=[]), **_ACT_KW)
     with pytest.raises(asyncio.CancelledError):
-        await turn_orchestrator._publish_promise_acts(bus, **kw)
-    assert await turn_orchestrator._publish_promise_acts(bus, **kw) == {"published": 1, "failed": 0}
-    assert calls == [chat_corr, chat_corr]
+        await run()
+    assert await run()
+    assert not await run()    # done: the third delivery opens nothing
+    assert len(calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_live_chat_never_touches_the_claims(monkeypatch):
+    """Patch 1 adds no Redis call to the chat Juniper uses today."""
+    from scripts import websocket_handler as ws
+
+    class _NoRedis:
+        def __getattr__(self, name):
+            raise AssertionError(f"live chat called redis.{name}")
+
+    monkeypatch.setattr("orion.grammar.publish.publish_grammar_event", AsyncMock())
+    monkeypatch.setattr("orion.hub.promise_ledger.publish_promise_acts", AsyncMock(return_value={"published": 1}))
+    bus, corr = _FakeBus(redis=_NoRedis()), str(uuid4())
+    assert await turn_orchestrator._publish_reply_say_act(bus, correlation_id=corr, **_ACT_KW)
+    assert await turn_orchestrator._publish_promise_acts(
+        bus, correlation_id=corr, reflection=object(), promise_view=SimpleNamespace(offers=[], open_promises=[]), **_ACT_KW)
+    import ast, inspect
+    calls = [n for n in ast.walk(ast.parse(inspect.getsource(ws)))
+             if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "dispatch_tts_reply"]
+    assert calls and not [c for c in calls if any(k.arg == "bus" for k in c.keywords)]
+
+
+@pytest.mark.asyncio
+async def test_claims_on_a_real_redis():
+    """``SET NX EX`` and its release on a real server when ORION_TEST_REDIS_URL is set, else on fakeredis."""
+    import os
+
+    from orion.hub import chat_turn_idempotency as idem
+
+    url = os.environ.get("ORION_TEST_REDIS_URL")
+    if url:
+        import redis.asyncio as aioredis
+        client = aioredis.from_url(url)
+    else:
+        client = pytest.importorskip("fakeredis").FakeAsyncRedis()
+    kw = {"effect": idem.EFFECT_CHAT_TURN, "chat_correlation_id": str(uuid4())}
+    key = idem.idempotency_redis_key(kw["effect"], kw["chat_correlation_id"])
+    try:
+        assert await idem.claim_chat_turn_effect_redis(_FakeBus(redis=client), **kw) is True
+        assert 0 < await client.ttl(key) <= idem.DEFAULT_TTL_SEC
+        assert await idem.claim_chat_turn_effect_redis(_FakeBus(redis=client), **kw) is False
+        assert await idem.chat_turn_effect_done(_FakeBus(redis=client), **kw) is True    # another Hub process
+        await idem.release_chat_turn_effect(_FakeBus(redis=client), **kw)
+        assert await client.exists(key) == 0
+        assert await idem.claim_chat_turn_effect(_FakeBus(redis=client), **kw) is True
+    finally:
+        await client.delete(key)
+        await client.aclose()

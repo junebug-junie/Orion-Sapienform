@@ -203,6 +203,51 @@ def test_curiosity_turn_request_omits_unset_chat_fields_on_the_wire():
         )
 
 
+@pytest.mark.parametrize("change", [{"run_id": "session-roundup-1"}, {"source_tag": "session_roundup:r1"}])
+def test_only_the_chat_run_of_that_message_may_write_chat_rows(change):
+    """A round-up, consult or curiosity run must never save as Juniper's chat (Orion, PR #5657 question 1)."""
+    chat_corr = "00000000-0000-4000-8000-000000000001"
+    ok = {"run_id": f"chat-{chat_corr}", "correlation_id": "c1", "prompt": "hi", "timeout_sec": 300.0,
+          "source_tag": "chat", "persist_as": "chat", "chat_correlation_id": chat_corr}
+    CuriosityTurnRequestV1(**ok)
+    with pytest.raises(ValidationError, match="only for the chat.orion_turn run"):
+        CuriosityTurnRequestV1(**{**ok, **change})
+
+
+def test_a_chat_retry_is_told_juniper_never_saw_the_cut_attempt():
+    async def scenario():
+        world, saver = CutWorld(replies=[("cut", CUT_TEXT), REPLY]), InMemorySaver()
+        initial = await _parked_with_a_withheld_cut_short_reply(world, saver)
+        world.now += timedelta(seconds=600)
+        world.grant()
+        for _ in range(4):
+            if len(world.turns) > 1:
+                break
+            await asyncio.wait_for(_graph(world, saver).ainvoke(Command(resume=True), CFG), 2)
+        retry = world.turns[1]
+        assert "Juniper has not seen any of it" in retry.prompt and CUT_TEXT in retry.prompt
+        assert retry.chat_user_message == initial["brief"]["message"]
+
+    asyncio.run(scenario())
+
+
+def test_a_full_pending_page_is_logged_once_with_the_priorities(caplog):
+    async def scenario():
+        rt = bare_runtime(None)
+        rows = [{"run_id": f"chat-{i}", "control": "paused", "request": {"admission": {"priority": "interactive"}}}
+                for i in range(100)]
+        rt.store = SimpleNamespace(list_pending=AsyncMock(return_value=rows), pending_outbox=AsyncMock(return_value=[]),
+                                   outreach_holds_pending=AsyncMock(return_value=[]),
+                                   abandons_pending=AsyncMock(return_value=[]))
+        await rt.reconcile()
+        await rt.reconcile()
+
+    with caplog.at_level("WARNING"):
+        asyncio.run(scenario())
+    lines = [r.getMessage() for r in caplog.records if "durable_pending_page_full" in r.getMessage()]
+    assert len(lines) == 1 and "'interactive': 100" in lines[0]
+
+
 def test_chat_turn_graph_passes_persist_as_chat_and_metadata():
     async def scenario():
         world, saver = World(replies=[REPLY]), InMemorySaver()

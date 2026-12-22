@@ -112,6 +112,7 @@ from orion.durable_runs.registry_store import (
     ABANDON_ACKED_EVENT,
     ABANDON_GIVE_UP_SEC,
     ABANDON_PENDING_EVENT,
+    PENDING_PAGE,
     DurableRunRegistryStore,
 )
 from orion.gpu_pool.client import DURABLE_RUN_HOLDER_PREFIX, durable_run_holder
@@ -264,6 +265,8 @@ def _in_place(reason: str | None) -> bool:
 
 
 class AdmissionRuntime:
+    _pending_page_full = False    # whether the last tick's pending page was full (reconcile)
+
     def __init__(self, settings, runner, pool, *, store=None, clock=None, holds=None, market_getter=None,
                  lock_pool=None):
         self.settings, self.runner, self.pool = settings, runner, pool
@@ -1933,6 +1936,11 @@ class AdmissionRuntime:
         except Exception:  # noqa: BLE001 -- Door-A upkeep must not stop the run loop
             logger.exception("durable_outreach_hold_upkeep_failed")
         rows = await self.store.list_pending()
+        if (full := len(rows) >= PENDING_PAGE) != self._pending_page_full:    # logged when it changes, not every tick
+            self._pending_page_full = full
+            by_priority = {p: sum((_priority(r) or "background") == p for r in rows)
+                           for p in ("urgent", "interactive", "system", "background")}
+            logger.warning("durable_pending_page_full full=%s limit=%s by_priority=%s", full, PENDING_PAGE, by_priority)
         urgent = {row["run_id"] for row in rows if _priority(row) == "urgent"}
         urgent_cap = int(self.holds.cfg.defaults.urgent_max_concurrent) if urgent else 0
         if urgent_cap <= 0:

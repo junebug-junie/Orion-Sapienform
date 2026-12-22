@@ -73,7 +73,8 @@ The branch touches more than 20 files. I kept it whole because the schema, the r
 - Added: workflow value `chat.orion_turn`, `ChatOrionTurnBriefV1`, a new allowed admission priority `interactive`, and optional `persist_as` / `chat_*` fields on `CuriosityTurnRequestV1`.
 - Removed: none.
 - Renamed: none.
-- Behavior changed: round-up re-send (above). Hub's reply act, promise acts and speech now claim the message id in Redis first; a Redis outage falls back to a local claim.
+- Behavior changed: round-up re-send (above). Durable turns only: the saved reply, reply act and promise acts are marked done in Redis after they are published. Live chat makes no such call.
+- `persist_as="chat"` is refused unless the request is the `chat.orion_turn` run of that same message.
 - Compatibility notes: unset fields are left off the wire, so existing callers send the same bytes. Readers deploy before orion-durable-runs.
 - No new table and no new table writer.
 
@@ -100,6 +101,10 @@ Static gates (orion-static-gates.yml): 56 of 56 run passed.
 CI on this pull request first failed one gpu-pool test, which still said a durable run may not ask for
 `interactive` priority. That suite was not in the local runs above. The pool already supported `interactive`, so the
 test now accepts it and still refuses the pool-only priorities (`perception`, `starved`).
+
+After Orion's first review, at the code that answers it: durable-runs 1503 passed, 275 skipped; orion-hub and gpu-pool
+together from the repo root 7231 passed, 321 skipped. The promise fix from the third review came after that run; its test
+file was re-run and passed.
 
 Some of the skipped tests need Postgres. The two changed queries were checked on live Postgres, read-only: the history filter returned 57 rows without it and 56 with it, dropping only the named turn. The new sort was run on sample rows (urgent, chat, then the rest), not on the real table, which the read role cannot see.
 
@@ -129,9 +134,19 @@ Two subagent reviews. The first covered the whole branch, the second its fixes. 
   - Fix: `kept_cut_short` in the graph and `AdmissionRuntime._fail_run` in the driver.
   - Evidence: four tests in `test_chat_turn_graph.py`; the three newest go red without the fix.
 - Finding: promise acts cancelled by a Hub shutdown kept their claim for 7 days.
-  - Fix: the claim is given back.
-  - Evidence: `test_promise_acts_cancelled_by_a_hub_shutdown_can_be_opened_by_the_resent_turn`.
+  - Fix: acts are now marked done only after they are published, so a killed Hub leaves no claim either.
+  - Evidence: `test_an_act_is_marked_done_only_after_it_is_published`.
 - Smaller fixes: chat ids must be UUIDs, a disconnected bus cannot break a claim, and durable chat gets the same reading tools as live chat.
+
+Orion's first review (nine questions) led to these changes; a third subagent review covered them:
+
+- Any run could have asked Hub to save as chat. Now only the chat run of that message can.
+- Live chat went through the new Redis claims for no reason. It no longer does (`test_live_chat_never_touches_the_claims`).
+- An act was marked done before it was published, so a killed Hub could lose it for 7 days. The order is reversed; the act ledger keeps the first open of an act.
+- A retry of a cut-short reply is told Juniper never saw the first part, and the saved row is marked `continued_from_cut_short`.
+- A full page of 100 pending runs is logged with counts by priority (`durable_pending_page_full`).
+- From the subagent: a re-sent turn could open promises from a reply nobody saw. It no longer does.
+- The claims were run against a real Redis 7 server in a throwaway container: passed.
 
 ## Restart required
 
@@ -143,7 +158,6 @@ ORION_DEPLOY_ASK="<her yes>" git -C /mnt/scripts/Orion-Sapienform pull --ff-only
 
 ## Risks / concerns
 
-- Severity: medium. Concern: Hub's live speech, reply act and promise acts now pass through a Redis claim. Mitigation: each live turn has a fresh id, and an unreachable bus falls back to a local claim; tested.
 - Severity: medium. Concern: the driver's failure exits were merged into one helper that every durable workflow uses. Mitigation: other workflows get the same status, error and state as before; the full suite passes.
 - Severity: low today, blocks Patch 2. Concern: issue #5655 and issue #5656.
 - Issues opened: issue #5655, issue #5656. Issues closed: none.

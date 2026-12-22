@@ -25,6 +25,8 @@ from psycopg.types.json import Jsonb
 from orion.schemas.resource_admission import ResourceEventV1
 
 ADMISSION_LOCK = 741853219
+# Pending runs read per driver tick. A run past it is not driven that tick (reconcile logs a full page).
+PENDING_PAGE = 100
 # ResourceRequirementV1 fields a resubmit may change without being a different request:
 # * the ones only the deleted broker read (spec: accepted and ignored until producers stop sending
 #   them in PR 4.6, because the model is extra="forbid");
@@ -127,7 +129,7 @@ class DurableRunRegistryStore:
         async with self.pool.connection() as conn:
             return await (await conn.execute("SELECT * FROM durable_admission_runs WHERE run_id=%s", (run_id,))).fetchone()
 
-    async def list_pending(self, limit: int = 100) -> list[dict[str, Any]]:
+    async def list_pending(self, limit: int = PENDING_PAGE) -> list[dict[str, Any]]:
         # Urgent, then interactive (chat) runs page first, so a long backlog can never push one past the LIMIT.
         # COALESCE: a row without admission/priority is background (NULL would sort first under DESC).
         async with self.pool.connection() as conn:

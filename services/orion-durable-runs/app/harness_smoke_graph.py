@@ -103,6 +103,12 @@ def continue_prompt(carried: str, prompt: str) -> str:
     return f"{CUT_SHORT_CONTINUE_NOTE}\n\n{carried}\n\n--- The turn ---\n{prompt}"
 
 
+def chat_continue_prompt(carried: str, prompt: str) -> str:
+    """Hub saved nothing for the cut attempt and Juniper never saw it, so the reply must not lean on it."""
+    return (f"{CUT_SHORT_CONTINUE_NOTE} Juniper has not seen any of it: your reply must make sense on its own."
+            f"\n\n{carried}\n\n--- The turn ---\n{prompt}")
+
+
 def roundup_continue_prompt(carried: str, prompt: str) -> str:
     """A round-up retry: the round's prompt as Hub built it, then the earlier attempts' findings INSIDE the round's
     data fence (read back from the prompt), quoted -- Orion's drafts quote session text, which must never read as
@@ -280,7 +286,7 @@ def build_chat_turn_graph(run_turn: RunTurn, admission: AdmissionDeps, checkpoin
     return build_single_step_harness_graph(run_turn, admission, checkpointer, step_key=CHAT_ORION_TURN_STEP_KEY,
                                            brief_model=ChatOrionTurnBriefV1, step_args=_chat_step,
                                            retry_cut_short=True, in_flight_resends=CHAT_IN_FLIGHT_RESENDS,
-                                           keep_cut_on_failure=True)
+                                           carry_prompt=chat_continue_prompt, keep_cut_on_failure=True)
 
 
 def build_session_roundup_graph(run_turn: RunTurn, admission: AdmissionDeps, checkpointer: Any):

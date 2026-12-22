@@ -615,9 +615,10 @@ def dispatch_tts_reply(
     has_real_text = bool(text and text.strip())
     will_tts = bool(has_real_text and extra_gate and not disable_tts and tts_client)
     skipped_already_done = False
-    tts_owner = bus if bus is not None else tts_client
-    if will_tts and not claim_chat_turn_effect_local(
-        tts_owner,
+    # ``bus`` is passed only for a turn that can be delivered twice (durable chat, Patch 2): speech is then
+    # claimed once per chat id. Live chat passes none and never touches the claims.
+    if bus is not None and will_tts and not claim_chat_turn_effect_local(
+        bus,
         effect=EFFECT_TTS,
         chat_correlation_id=correlation_id,
     ):
@@ -848,10 +849,8 @@ async def run_tts_remote(
         EFFECT_TTS,
         claim_chat_turn_effect_redis,
         release_chat_turn_effect,
-        release_chat_turn_effect_local,
     )
 
-    tts_owner = bus if bus is not None else tts_client
     if bus is not None:
         redis_claimed = await claim_chat_turn_effect_redis(
             bus,
@@ -909,8 +908,6 @@ async def run_tts_remote(
                 if index == 0:
                     if bus is not None:
                         await release_chat_turn_effect(bus, effect=EFFECT_TTS, chat_correlation_id=correlation_id)
-                    else:
-                        release_chat_turn_effect_local(tts_owner, effect=EFFECT_TTS, chat_correlation_id=correlation_id)
                 msg["text"] = chunk
                 await queue.put(msg)
                 return
@@ -918,8 +915,6 @@ async def run_tts_remote(
     except Exception:
         if bus is not None:
             await release_chat_turn_effect(bus, effect=EFFECT_TTS, chat_correlation_id=correlation_id)
-        else:
-            release_chat_turn_effect_local(tts_owner, effect=EFFECT_TTS, chat_correlation_id=correlation_id)
         raise
 
 
@@ -1778,7 +1773,6 @@ async def websocket_endpoint(websocket: WebSocket):
                         correlation_id=trace_id,
                         session_id=session_id,
                         lane=client_mode,
-                        bus=bus,
                     )
                     explore_talk.note_car_turn_dispatch(connection_id, _orion_will_tts, correlation_id=trace_id)
                 # Orion's reply joins history (see append_live_assistant_reply).
@@ -2536,7 +2530,6 @@ async def websocket_endpoint(websocket: WebSocket):
                 lane="classic",
                 extra_gate=not workflow_metadata_only,
                 log_extra={"workflow_metadata_only": workflow_metadata_only},
-                bus=bus,
             )
             explore_talk.note_car_turn_dispatch(
                 connection_id, will_tts, correlation_id=trace_id
@@ -2709,7 +2702,6 @@ async def run_car_clock_line(
             correlation_id=correlation_id,
             session_id=session_id,
             lane="car_clock",
-            bus=bus,
         )
         # Review round 3 (Q1): register the line the moment it is dispatched.
         # If the car process dies before reporting even one chunk, the socket

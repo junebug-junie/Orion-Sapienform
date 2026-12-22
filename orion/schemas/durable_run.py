@@ -36,7 +36,7 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 from orion.core.bus.bus_schemas import AttachmentRefV1
-from orion.schemas.chat_turn_run import CHAT_ORION_TURN_WORKFLOW, ChatOrionTurnBriefV1, chat_turn_run_id
+from orion.schemas.chat_turn_run import CHAT_ORION_TURN_TAG, CHAT_ORION_TURN_WORKFLOW, ChatOrionTurnBriefV1, chat_turn_run_id
 from orion.schemas.compactor_digest_run import COMPACTOR_DIGEST_WORKFLOW, CompactorDigestRunBriefV1
 from orion.schemas.curiosity_focus import CuriosityFocusAnchorV1
 from orion.schemas.curiosity_urgent import CuriosityUrgentSeedV1
@@ -463,6 +463,10 @@ class CuriosityTurnRequestV1(BaseModel):
                 raise ValueError("persist_as='chat' requires a non-empty chat_correlation_id")
             UUID(cleaned)    # as ChatOrionTurnBriefV1
             self.chat_correlation_id = cleaned
+            # Only a chat.orion_turn run may write Juniper's chat rows. Its request model fixes this run id,
+            # so a round-up, consult or curiosity run can never carry it.
+            if self.run_id != chat_turn_run_id(cleaned) or self.source_tag != CHAT_ORION_TURN_TAG:
+                raise ValueError("persist_as='chat' is only for the chat.orion_turn run of this chat_correlation_id")
         return self
 
     @model_serializer(mode="wrap")

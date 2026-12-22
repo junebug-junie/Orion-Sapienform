@@ -33,7 +33,9 @@ def test_recent_turns_accepts_up_to_the_cap() -> None:
         for i in range(HARNESS_RECENT_TURNS_MAX)
     ]
     req = _build_request(recent_turns=turns)
-    assert len(req.recent_turns) == HARNESS_RECENT_TURNS_MAX
+    # Written out on purpose: Hub sends up to 12, and a governor with a lower
+    # limit refuses the whole turn, not just the extra messages.
+    assert len(req.recent_turns) == HARNESS_RECENT_TURNS_MAX == 12
 
 
 def test_recent_turns_rejects_more_than_the_cap() -> None:

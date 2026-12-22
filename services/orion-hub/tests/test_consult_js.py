@@ -46,7 +46,8 @@ const doc = {createElement: el, getElementById: (id) => id === "conversation" ? 
   addEventListener(k, f) { (this._listeners[k] = this._listeners[k] || []).push(f); },
 };
 function all(n, out) { out = out || []; out.push(n); n.children.forEach(c => all(c, out)); return out; }
-function buttons() { return all(conv).filter(n => n.tag === "button"); }
+// A brief's fold line is a button too, but not one of its answer buttons.
+function buttons() { return all(conv).filter(n => n.tag === "button" && !n.dataset.briefLine); }
 function byText(t) { return buttons().find(b => b.textContent.startsWith(t)); }
 const posts = [];
 const fetchFn = async (url, init) => {
@@ -131,6 +132,20 @@ def test_a_click_in_a_briefs_words_folds_them_and_keeps_the_buttons():
       return [before, line.textContent, folded, buttons().length, detail.style.display];
     """)
     assert got == ["", "Orion & Claude → Juniper · Fix the lease.", "none", 5, ""]
+
+
+def test_a_shift_click_extends_a_selection_and_does_not_fold():
+    got = _node("""
+      const words = api.renderBrief("c3", "Fix the lease.", doc, fetchFn).children[0], detail = words.children[1];
+      const text = all(detail).find(n => n.textContent === "Fix the lease.");
+      words.handlers.click({detail: 1, target: text, shiftKey: true});
+      return detail.style.display || "";
+    """)
+    assert got == ""
+
+
+def test_an_empty_brief_has_no_dangling_separator():
+    assert _node('return api.renderBrief("c3", "", doc, fetchFn).children[0].children[0].textContent;') == "Orion & Claude → Juniper"
 
 
 def test_a_click_in_a_briefs_conversation_folds_it_to_a_line_that_outlives_the_buttons():

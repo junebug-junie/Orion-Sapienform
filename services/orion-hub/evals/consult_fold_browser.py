@@ -264,6 +264,19 @@ def run() -> int:
 
         in_view = """(e) => { const c = document.getElementById('conversation').getBoundingClientRect();
             const r = e.getBoundingClientRect(); return r.bottom > c.top && r.top < c.bottom; }"""
+        # The pin inside the card: at the thread's top edge, with no text showing in a strip above it.
+        pin = """(sel) => { const c = document.getElementById('conversation').getBoundingClientRect();
+            const l = document.querySelector(sel); const r = l.getBoundingClientRect();
+            const at = document.elementFromPoint(r.left + 40, c.top + 3);
+            return {top: r.top - c.top, first: at === l, at: at && at.tagName + '.' + at.className}; }"""
+        # scrollIntoView moved the thread's top under Hub's fixed header; put the whole thread in the window.
+        page.evaluate("() => document.getElementById('conversation').scrollIntoView({block: 'center'})")
+        p1 = page.evaluate(pin, "[data-brief-line]")
+        page.evaluate("() => { document.getElementById('conversation').scrollTop += 300; }")
+        page.wait_for_timeout(100)
+        p2 = page.evaluate(pin, "[data-brief-line]")
+        check(abs(p1["top"]) <= 2 and abs(p2["top"]) <= 2 and p1["first"] and p2["first"],
+              f"brief: its line stays pinned while its words scroll, nothing above it ({p1}, {p2})")
         click_mid_thread()
         check(not page.locator("[data-brief-detail]").is_visible(), "brief: a click in its words folds them")
         check(page.locator("[data-brief-line]").evaluate(in_view), "brief: its line is in view after the fold")
@@ -276,9 +289,15 @@ def run() -> int:
         talk.evaluate("e => e.scrollIntoView({block: 'start'})")
         page.evaluate("() => { document.getElementById('conversation').scrollTop += 600; }")
         page.wait_for_timeout(150)
+        top = talk.evaluate("e => e.getBoundingClientRect().top - document.getElementById('conversation').getBoundingClientRect().top")
+        check(abs(top) <= 2, f"brief conversation: its line stays pinned while it scrolls (top {top:.0f})")
         click_mid_thread()
         check(not talk.locator("xpath=following-sibling::div").is_visible(), "brief conversation: a click in its text folds it")
         check(talk.evaluate(in_view), "brief conversation: its line is in view after the fold")
+
+        page.locator("[data-brief-line]").focus()
+        page.keyboard.press("Enter")
+        check(page.locator("[data-brief-detail]").is_visible(), "brief: Enter on its line opens it")
 
         load()
         # Measured, not asserted: a chat message right after a fold (issue #4953).

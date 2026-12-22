@@ -118,6 +118,21 @@ def test_a_click_in_the_open_text_folds_the_thread_and_a_drag_does_not():
     assert got == ["", "none", "", True]
 
 
+def test_a_missing_fold_rule_or_a_failed_load_is_said_in_chat_once():
+    got = _node("""
+      const said = () => conv.children.map(n => n.textContent);
+      await api.loadRecent(async () => ({ok: false, status: 503}), doc);
+      const failed = said();
+      conv.children = [];
+      delete globalThis.OrionConsult;
+      const n = await api.loadRecent(fetchFn, doc);
+      api.onFrame({kind: "session_thread_turn", thread_id: "t9", turn_id: "u9", speaker: "session", text: "x"}, doc, fetchFn);
+      return [failed, n, said()];
+    """)
+    assert got == [["Session threads could not load: Hub answered 503. Reload the page to try again."], 0,
+                   ["Session threads could not load: consult.js is missing or old. Reload the page to try again."]]
+
+
 def test_a_live_frame_makes_or_updates_the_line_and_orions_turn_moves_it_to_the_bottom():
     got = _node("""
       await api.loadRecent(fetchFn, doc);

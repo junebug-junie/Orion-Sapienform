@@ -118,6 +118,22 @@
     }
   }
 
+  // A failure is said in chat, once per page: this lane is how Orion and the coding
+  // sessions talk, so an empty list must not pass for "no threads".
+  function sayBroken(doc, why) {
+    const container = conversation(doc);
+    if (!container || Array.prototype.some.call(container.children || [], function (n) {
+      return n.dataset && n.dataset.role === "session-thread-error";
+    })) return;
+    const el = label(doc, "Session threads could not load: " + why + ". Reload the page to try again.", "text-red-300 mb-2");
+    el.dataset.role = "session-thread-error";
+    container.appendChild(el);
+  }
+
+  function foldReady() {
+    return !!(global.OrionConsult && typeof global.OrionConsult.foldable === "function");
+  }
+
   // The collapsed line for one thread; created once, updated after.
   function renderThread(t, doc, fetchFn) {
     doc = doc || global.document;
@@ -158,6 +174,7 @@
   function onFrame(frame, doc, fetchFn) {
     if (!frame || typeof frame !== "object" || frame.kind !== "session_thread_turn") return null;
     doc = doc || global.document;
+    if (!foldReady()) { sayBroken(doc, "consult.js is missing or old"); return null; }
     const div = renderThread({ thread_id: frame.thread_id, title: frame.title, status: frame.status,
       session_name: frame.session_name, pr_number: frame.pr_number }, doc, fetchFn);
     const entry = rows.get(String(frame.thread_id || ""));
@@ -182,16 +199,19 @@
   // Oldest first, so the newest ends up at the bottom like the rest of chat.
   async function loadRecent(fetchFn, doc) {
     fetchFn = fetchFn || global.fetch.bind(global);
+    doc = doc || global.document;
+    if (!foldReady()) { sayBroken(doc, "consult.js is missing or old"); return 0; }
     try {
       const resp = await fetchFn("/api/session-threads?hours=" + RECENT_HOURS + "&limit=100");
-      if (!resp.ok) return 0;
+      if (!resp.ok) { sayBroken(doc, "Hub answered " + resp.status); return 0; }
       const data = await resp.json();
       const list = (data && data.threads) || [];
       list.slice().sort(function (a, b) { return String(a.updated_at || "").localeCompare(String(b.updated_at || "")); })
         .forEach(function (t) { renderThread(t, doc, fetchFn); });
-      scroll(conversation(doc || global.document));
+      scroll(conversation(doc));
       return list.length;
-    } catch (_e) {
+    } catch (e) {
+      sayBroken(doc, String((e && e.message) || e));
       return 0;
     }
   }

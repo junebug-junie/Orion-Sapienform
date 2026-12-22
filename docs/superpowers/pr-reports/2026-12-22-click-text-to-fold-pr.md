@@ -26,7 +26,7 @@ In Hub chat, a click anywhere in the open text of a session thread folds it. The
 
 ## What this does not do
 
-It does not stop the jump to the bottom on a new message. It does not change other expandable boxes in chat, such as "why I spoke". It has not been verified on the running Hub.
+It does not stop the jump to the bottom on a new message. It does not change other expandable boxes in chat, such as "why I spoke". It is not on the running Hub, and nobody has clicked it in Juniper's own browser.
 
 ## Summary
 
@@ -34,7 +34,8 @@ It does not stop the jump to the bottom on a new message. It does not change oth
 - A session thread's line is pinned, and a click in its text folds it.
 - A brief starts open. Its words fold to a line with the first sentence. The ref id and buttons sit outside the fold.
 - "Show the conversation" is replaced, once loaded, by a "Conversation · N turns" line that opens and folds it. That line stays after she answers. A failed load keeps the button and says so.
-- The consult page tests now run in CI.
+- The fold lines are buttons, so Enter works on all of them. Shift+click does not fold.
+- If `consult.js` is missing or old, or the thread list cannot load, chat says "Session threads could not load" instead of showing nothing.
 
 ## Outcome moved
 
@@ -46,17 +47,16 @@ Live consults and page-load summaries already folded from their text. Session th
 
 ## Architecture touched
 
-Hub's chat page scripts and stylesheet, and one CI workflow. `session-threads.js` now depends on `consult.js`, which the page loads first; a test checks that order.
+Hub's chat page scripts and stylesheet. `session-threads.js` now depends on `consult.js`, which the page loads first; a test checks that order.
 
 ## Files changed
 
 - `services/orion-hub/static/js/consult.js`: the shared rule; briefs and their conversation fold.
 - `services/orion-hub/static/js/session-threads.js`: threads use the shared rule.
 - `services/orion-hub/static/css/style.css`: pinned line colour inside a brief's card.
-- `services/orion-hub/tests/test_consult_js.py`, `test_session_threads_js.py`: the new clicks, the drag, the failed load, the load order.
+- `services/orion-hub/tests/test_consult_js.py`, `test_session_threads_js.py`: the new clicks, the drag, shift+click, the failed loads, a missing fold rule, the load order.
 - `services/orion-hub/evals/consult_fold_browser.py`: session thread and brief checks in a real browser.
 - `services/orion-hub/README.md`: the rule in words.
-- `.github/workflows/session-threads-tests.yml`: also runs on `consult.js` changes, and runs its tests.
 
 ## Schema / bus / API changes
 
@@ -74,7 +74,7 @@ None. No `.env_example` changed.
 
 ```text
 pytest tests/test_consult_js.py tests/test_session_threads_js.py   (services/orion-hub)
-66 passed
+69 passed
 ```
 
 ## Evals run
@@ -83,6 +83,10 @@ pytest tests/test_consult_js.py tests/test_session_threads_js.py   (services/ori
 python services/orion-hub/evals/consult_fold_browser.py   (Playwright 1.49.1, headless Chromium, mocked API and socket)
 ok: every check passed
 With keepLineInView disabled: 5 failed, including both new brief "line is in view" checks, so those checks do guard it.
+Also run once against the live Hub's own data (this branch's two scripts and stylesheet swapped into the live page
+in headless Chromium, writes blocked, chat socket not connected): 42 real threads and 11 real consults loaded;
+3 long threads (1,596 to 9,192 px tall) and 3 long consults (13,796 to 16,492 px) each pinned, folded on a text
+click, and kept their line in view. No brief was waiting, so a real brief was not tried.
 INFO: a chat message right after a fold still scrolls the folded line out of view (issue #4953)
 ```
 
@@ -98,8 +102,12 @@ None run. No image, compose or dependency change.
 - Finding: the two brief "line is in view" checks passed even with the code they guard removed.
   - Fix: chat messages now sit below the brief in the check.
   - Evidence: both fail with that code disabled, and pass with it.
-- Finding: no workflow ran `test_consult_js.py`.
-  - Fix: added to the session threads workflow.
+- Finding (Orion, round 1): the code review said no workflow ran `test_consult_js.py`. That was wrong: the Hub full suite runs the whole folder.
+  - Fix: the workflow change is reverted.
+- Finding (Orion, round 1): a missing `consult.js` would leave the thread list silently empty.
+  - Fix: chat shows one red line, with a test.
+- Finding (Orion, round 1): Enter did not work on a brief's line; shift+click folded; an empty brief left a dangling separator; nothing proved the pin inside a brief's card.
+  - Fix: all four, each with a test or browser check.
 
 ## Restart required
 
@@ -116,4 +124,4 @@ They arrive with a pull on that checkout, which counts as a deploy and needs Jun
 
 ## PR link
 
-See the pull request for branch `fix/click-text-to-fold`.
+PR #5665: https://github.com/junebug-junie/Orion-Sapienform/pull/5665

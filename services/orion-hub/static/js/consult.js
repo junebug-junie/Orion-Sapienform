@@ -38,7 +38,7 @@
   const RECENT_HOURS = 48;
   const DISCUSSING = "You asked to discuss this first. You can still answer Yes or No here.";
   const FOLD_HINT = "Click the text or the top line to fold. Drag to copy.";
-  const PREVIEW_CLASS = "consult-chain-pin text-xs font-semibold";
+  const PREVIEW_CLASS = "consult-chain-pin block w-full text-left text-xs font-semibold";
 
   function conversation(doc) {
     return (doc || global.document).getElementById("conversation");
@@ -216,6 +216,8 @@
       down = null;
       root.consultPointer = null;
       if (e && e.detail > 1) return;
+      // Shift+click extends a selection she dragged. It is not a fold.
+      if (e && e.shiftKey) return;
       if (pointerMoved(start, e)) return;
       const inBody = detail.style.display !== "none" && e && e.target &&
         typeof detail.contains === "function" && detail.contains(e.target);
@@ -278,7 +280,8 @@
       chain.title = FOLD_HINT;
       chain.dataset.role = "consult-chain";
       chain.dataset.consultId = consultId;
-      const preview = doc.createElement("div");
+      const preview = doc.createElement("button");   // a button, so Enter opens and folds it too
+      preview.type = "button";
       // consult-chain-pin (style.css) keeps the line at the top of the thread
       // while its own chain scrolls past, so a long consult does not make her
       // scroll back up to find the close line. A folded chain is one line
@@ -497,7 +500,9 @@
     const words = doc.createElement("div");
     words.className = "cursor-pointer";
     words.title = FOLD_HINT;
-    const top = label(doc, "Orion & Claude → Juniper · " + firstSentence(text), "text-amber-300 consult-chain-pin consult-brief-pin");
+    const first = firstSentence(text);
+    const top = button(doc, "Orion & Claude → Juniper" + (first ? " · " + first : ""), null);
+    top.className = "consult-chain-pin consult-brief-pin block w-full text-left text-xs font-semibold text-amber-300";
     top.dataset.briefLine = consultId;
     const detail = doc.createElement("div");
     detail.dataset.briefDetail = consultId;

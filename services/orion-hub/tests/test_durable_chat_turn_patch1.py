@@ -119,7 +119,7 @@ async def test_persist_as_chat_is_refused_when_hub_chat_durable_disabled(monkeyp
     monkeypatch.setattr(ci, "_generate", gen)
 
     req = CuriosityTurnRequestV1(
-        run_id=chat_turn_run_id("chat-c1"),
+        run_id=chat_turn_run_id("00000000-0000-4000-8000-000000000001"),
         correlation_id="attempt-1",
         prompt="Hello Orion",
         timeout_sec=300.0,
@@ -127,7 +127,7 @@ async def test_persist_as_chat_is_refused_when_hub_chat_durable_disabled(monkeyp
         source_tag=CHAT_ORION_TURN_TAG,
         require_lookup=False,
         persist_as="chat",
-        chat_correlation_id="chat-c1",
+        chat_correlation_id="00000000-0000-4000-8000-000000000001",
     )
     result = await ci._turn_result_for(req, hold_lock=False)
     assert result.ok is False
@@ -180,7 +180,7 @@ async def test_persist_as_chat_wires_chat_metadata_continuity_and_persist_id(mon
         filename="img.png",
     )
     req = CuriosityTurnRequestV1(
-        run_id=chat_turn_run_id("chat-c2"),
+        run_id=chat_turn_run_id("00000000-0000-4000-8000-000000000002"),
         correlation_id="attempt-2-corr",
         prompt="[Cut short carry]\nOriginal question",
         timeout_sec=300.0,
@@ -188,7 +188,7 @@ async def test_persist_as_chat_wires_chat_metadata_continuity_and_persist_id(mon
         source_tag=CHAT_ORION_TURN_TAG,
         require_lookup=False,
         persist_as="chat",
-        chat_correlation_id="chat-c2",
+        chat_correlation_id="00000000-0000-4000-8000-000000000002",
         chat_mode="agent",
         chat_client_meta={"in_reply_to": "m-1"},
         chat_attachments=[att],
@@ -211,9 +211,11 @@ async def test_persist_as_chat_wires_chat_metadata_continuity_and_persist_id(mon
     assert captured["payload"]["surface_context"] == {"surface": "hub_chat"}
     assert captured["payload"]["attachments"][0]["sha256"] == "c" * 64
     assert captured["payload"]["fcc_model_label"] == "llamacpp:agent"
-    assert captured["payload"]["resume_key"] == f"{chat_turn_run_id('chat-c2')}:chat"
+    assert captured["payload"]["resume_key"] == f"{chat_turn_run_id('00000000-0000-4000-8000-000000000002')}:chat"
     assert captured["correlation_id"] == "attempt-2-corr"
-    assert captured["persist_correlation_id"] == "chat-c2"
+    # Bound as live chat is, so the reading and introspect tools work.
+    assert captured["reading_context"] == "unified_chat"
+    assert captured["persist_correlation_id"] == "00000000-0000-4000-8000-000000000002"
     assert captured["stored_user_message"] == "Original question"
     assert captured["chat_retry_remains"] is True
     assert captured["utterance_origin"] == "juniper"
@@ -239,10 +241,10 @@ async def test_idempotent_writes_across_retries_and_simulated_hub_restart(monkey
     grammar_events: list[Any] = []
     promise_calls: list[str] = []
 
-    async def _rec_history(bus, envs):
+    async def _rec_history(bus, envs, **_kw):
         history_calls.append(list(envs))
 
-    async def _rec_turn(bus, env):
+    async def _rec_turn(bus, env, **_kw):
         turn_calls.append(env)
 
     async def _rec_grammar(bus, event, *, source_name="orion-hub"):
@@ -344,10 +346,10 @@ async def test_only_a_reply_that_stands_is_saved(monkeypatch, first_text, status
     says: list[Any] = []
     promises: list[str] = []
 
-    async def _rec_history(bus, envs):
+    async def _rec_history(bus, envs, **_kw):
         history.append(envs[-1].payload.content)
 
-    async def _rec_turn(bus, env):
+    async def _rec_turn(bus, env, **_kw):
         turns.append(env.payload.response)
 
     async def _rec_grammar(bus, event, *, source_name="orion-hub"):
@@ -399,11 +401,11 @@ async def test_continuity_leaves_out_this_turns_own_row(monkeypatch):
     monkeypatch.setattr(rehydrate_mod, "fetch_recent_rows", _fetch)
     ci = _make_curiosity(chat_durable_enabled=True)
     messages = await ci._build_chat_continuity_messages(
-        session_id="sess-1", user_message="hi", correlation_id="chat-c9"
+        session_id="sess-1", user_message="hi", correlation_id="00000000-0000-4000-8000-000000000009"
     )
     # The builder swallows its own failures, so prove the earlier turn really came through.
     assert "Yes, since noon." in [m["content"] for m in messages or []]
-    assert seen["exclude_correlation_id"] == "chat-c9"
+    assert seen["exclude_correlation_id"] == "00000000-0000-4000-8000-000000000009"
 
 
 @pytest.mark.asyncio
@@ -522,14 +524,14 @@ def test_preferred_lane_and_submit_request_builder():
 
     brief = ChatOrionTurnBriefV1(
         chat=CHAT_ORION_TURN_WORKFLOW,
-        chat_correlation_id="corr-99",
+        chat_correlation_id="00000000-0000-4000-8000-000000000099",
         session_id="sess-1",
         message="hello",
         mode="orion",
         timeout_sec=900.0,
     )
     req = build_durable_chat_run_request(brief)
-    assert req.run_id == "chat-corr-99"
+    assert req.run_id == "chat-00000000-0000-4000-8000-000000000099"
     assert req.workflow == CHAT_ORION_TURN_WORKFLOW
     assert req.admission is not None
     assert req.admission.resource == "llm.route.chat"
@@ -598,3 +600,65 @@ async def test_submit_durable_chat_turn_retries_on_cortex_orch_restart_with_iden
     assert outcome["metadata"]["durable_run"]["status"] == "waiting_resource"
     assert len(sent_payloads) == 2
     assert sent_payloads[0] == sent_payloads[1]
+
+
+class _FlakyBus(_FakeBus):
+    """The real publishers run over this bus; it fails until told not to."""
+
+    def __init__(self, *, redis: Any, error: BaseException | None) -> None:
+        super().__init__(redis=redis)
+        self.enabled = True
+        self.error = error
+        self.sent: list[Any] = []
+
+    async def publish(self, channel: str, envelope: Any) -> None:
+        if self.error is not None:
+            raise self.error
+        self.sent.append(envelope)
+
+
+async def _persist(bus: Any, chat_corr: str) -> None:
+    run = _make_run("The logs are clean.")
+    await turn_orchestrator._publish_unified_turn_chat_history(
+        bus=bus, correlation_id="attempt", persist_correlation_id=chat_corr, stored_user_message="Check?",
+        session_id="sess-1", user_message="Check?", response_text=run.final_text,
+        payload={"mode": "orion", "user_id": "juniper"}, run=run, source_label="hub_orion", promise_view=None,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [ConnectionError("redis gone"), asyncio.CancelledError()])
+async def test_a_failed_or_cancelled_save_fails_the_attempt_and_the_retry_saves(monkeypatch, error):
+    """Through the REAL publishers: they used to swallow the error, so the run completed with nothing saved
+    and the claim stayed held against the retry."""
+    import scripts.chat_history as chat_history_mod
+
+    monkeypatch.setattr(chat_history_mod.settings, "PUBLISH_CHAT_HISTORY_LOG", True)
+    redis, chat_corr = _FakeRedis(), str(uuid4())
+    with pytest.raises(type(error)):
+        await _persist(_FlakyBus(redis=redis, error=error), chat_corr)
+    retry = _FlakyBus(redis=redis, error=None)
+    await _persist(retry, chat_corr)
+    kinds = [getattr(e, "kind", None) for e in retry.sent]
+    assert kinds.count("chat.history.message.v1") == 2 and kinds.count("chat.history") == 1
+    again = _FlakyBus(redis=redis, error=None)
+    await _persist(again, chat_corr)
+    assert again.sent == []
+
+
+@pytest.mark.asyncio
+async def test_a_disconnected_bus_never_makes_a_claim_raise():
+    """``OrionBusAsync.redis`` raises when not connected; live chat claims go through here too."""
+    from orion.hub import chat_turn_idempotency as idem
+
+    class _Down:
+        @property
+        def redis(self):
+            raise RuntimeError("not connected")
+
+    bus, kw = _Down(), {"effect": idem.EFFECT_TTS, "chat_correlation_id": str(uuid4())}
+    assert await idem.chat_turn_effect_done(bus, **kw) is False
+    assert await idem.claim_chat_turn_effect(bus, **kw) is True
+    assert await idem.claim_chat_turn_effect(bus, **kw) is False
+    await idem.release_chat_turn_effect(bus, **kw)
+    assert await idem.claim_chat_turn_effect(bus, **kw) is True

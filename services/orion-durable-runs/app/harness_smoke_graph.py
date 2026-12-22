@@ -65,6 +65,9 @@ CUT_SHORT_CARRY_MAX_CHARS = 16000
 # A step kept from a failed turn's unfinished draft (carry_drafts, last attempt): Hub reads ``cut_short`` and the label.
 CUT_SHORT_LABEL = "[Cut short - not a finished answer.]"
 UNFINISHED_DRAFT_CODE = "unfinished_draft"
+# chat.orion_turn: a cut-short reply was held back for a retry, and no later attempt answered. Hub saved
+# nothing, so this record is the only copy: whoever delivers the run must save it.
+CUT_SHORT_UNSAVED_CODE = "cut_short_unsaved"
 # session_roundup.orion_turn: a turn whose Hub vanished mid-reply (a Hub redeploy) is re-sent at most this many
 # times, no attempt spent (admitted_graph.listener_wait, LOST_IN_FLIGHT). Duplicate-safe: nothing leaves Hub
 # until Hub applies a COMPLETED run (PR comments are posted only in session_roundup_loop._apply), and the turn
@@ -261,7 +264,8 @@ def build_chat_turn_graph(run_turn: RunTurn, admission: AdmissionDeps, checkpoin
     original message for persistence); re-sends without spending an attempt if Hub restarts mid-reply."""
     return build_single_step_harness_graph(run_turn, admission, checkpointer, step_key=CHAT_ORION_TURN_STEP_KEY,
                                            brief_model=ChatOrionTurnBriefV1, step_args=_chat_step,
-                                           retry_cut_short=True, in_flight_resends=CHAT_IN_FLIGHT_RESENDS)
+                                           retry_cut_short=True, in_flight_resends=CHAT_IN_FLIGHT_RESENDS,
+                                           keep_cut_on_failure=True)
 
 
 def build_session_roundup_graph(run_turn: RunTurn, admission: AdmissionDeps, checkpointer: Any):
@@ -300,7 +304,7 @@ def build_intention_carry_graph(run_turn: RunTurn, admission: AdmissionDeps, che
 def build_single_step_harness_graph(run_turn: RunTurn, admission: AdmissionDeps, checkpointer: Any, *,
                                     step_key: str, brief_model: Any, step_args: Any, retry_cut_short: bool = False,
                                     in_flight_resends: int = 0, carry_prompt: Any = continue_prompt,
-                                    carry_drafts: bool = False):
+                                    carry_drafts: bool = False, keep_cut_on_failure: bool = False):
     """One admitted run, one harness turn: the graph harness.echo_smoke and consult.orion_turn share.
     ``step_args(brief)`` gives the turn's prompt, source_tag, session_id and optional
     retrieval_query / require_lookup / workdir. ``retry_cut_short``: see the module docstring.
@@ -308,7 +312,9 @@ def build_single_step_harness_graph(run_turn: RunTurn, admission: AdmissionDeps,
     re-sent that many times per run without spending an attempt (``admitted_graph.listener_wait``).
     ``carry_prompt(carried, prompt)``: how a retry's prompt carries the earlier attempts' findings.
     ``carry_drafts`` (round-ups): a failed turn's unfinished draft is carried like a cut-short reply, and on the
-    last attempt it is kept as the step's cut-short text, so it is carried on to the threads' next round."""
+    last attempt it is kept as the step's cut-short text, so it is carried on to the threads' next round.
+    ``keep_cut_on_failure`` (chat): a run that would fail while holding a cut-short reply completes with that
+    labelled text instead, however it failed (attempts spent, deadline, take-back limit)."""
     from langgraph.graph import END, START, StateGraph
 
     resource_request, resource_wait, after_wait = resource_nodes(admission)
@@ -409,6 +415,13 @@ def build_single_step_harness_graph(run_turn: RunTurn, admission: AdmissionDeps,
 
     async def failed(state: HarnessSmokeState) -> dict:
         released = await admission.release(dict(state), "failed")
+        carried = str(state.get("cut_short_text") or "").strip() if keep_cut_on_failure else ""
+        if carried and step_key not in (state.get("steps") or {}):
+            text = f"{CUT_SHORT_LABEL}\n{carried}"
+            record = {"step_key": step_key, "text": text, "final_len": len(text), "debug": {},
+                      "turn_correlation_id": (state.get("harness_turn_meta") or {}).get("turn_correlation_id"),
+                      "attempts": int(state.get("attempt") or 0), "cut_short": CUT_SHORT_UNSAVED_CODE}
+            return {**released, "steps": {**(state.get("steps") or {}), step_key: record}, "status": "completed"}
         return {**released, "status": "failed"}
 
     def after_step(state: HarnessSmokeState) -> str:

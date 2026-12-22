@@ -7110,7 +7110,9 @@ class CuriosityInvestigation:
             # A consult turn (consult.orion_turn), day letter (orion_day.letter), session round-up,
             # or durable chat turn is not a curiosity run: no reading tool framed as one, and no
             # read later told "a curiosity run of yours queued".
-            "reading_context": "curiosity" if parent_run_id and not is_non_curiosity_turn_source(source) else None,
+            # A durable chat turn is bound as live chat is, so its reading and introspect tools work.
+            "reading_context": "unified_chat" if chat_persist else (
+                "curiosity" if parent_run_id and not is_non_curiosity_turn_source(source) else None),
             "reading_parent_run_id": None if is_non_curiosity_turn_source(source) else parent_run_id,
             "bus": self._bus,
             "correlation_id": correlation_id,
@@ -8010,7 +8012,7 @@ class CuriosityInvestigation:
                     generate_kwargs["fcc_model_label"] = f"{FCC_LLAMACPP_MODEL_PREFIX}{GPU_LEASE_ROUTE}"
                     generate_kwargs["timeout_sec"] = max(1.0, request.timeout_sec - (time.monotonic() - received))
                     generate_kwargs["gpu_lease"] = request.gpu_lease
-                elif request.fcc_model_label:
+                elif chat_persist and request.fcc_model_label:
                     generate_kwargs["fcc_model_label"] = request.fcc_model_label
                 if request.urgent is not None:
                     generate_kwargs["urgent"] = True

@@ -28,6 +28,7 @@ from app.admission_runtime import (
 from app.harness_smoke_graph import (
     CUT_SHORT_CONTINUE_NOTE,
     CUT_SHORT_ERROR,
+    CUT_SHORT_UNSAVED_CODE,
     build_chat_turn_graph,
     chat_turn_finish_detail,
 )
@@ -398,3 +399,63 @@ def test_interactive_drivers_outrank_system_and_background_and_have_own_cap():
         assert MAX_CONCURRENT_INTERACTIVE_DRIVERS >= 2
 
     asyncio.run(scenario())
+
+
+def test_hub_vanishing_mid_reply_is_resent_through_the_real_runner():
+    """``Runner._run_turn`` hands back ok=False "rpc:RpcNoListener", not an exception. A fake turn that raises
+    the exception hid that the re-send never fired."""
+    from orion.core.bus.async_service import RpcNoListener
+    from tests.test_runner_turn_contract import runner_for, turn_request
+
+    async def scenario():
+        world, saver = World(replies=[REPLY], max_attempts=1), InMemorySaver()
+        runner, bus = runner_for(turn_request())
+        bus.rpc_request = AsyncMock(side_effect=RpcNoListener("gone while awaiting its reply"))
+        answer, first = world.turn, []
+
+        async def turn(req):
+            if not first:
+                first.append(req)
+                return await runner._run_turn(req)
+            return await answer(req)
+
+        world.turn = turn
+        world.grant()
+        parked = await asyncio.wait_for(_graph(world, saver).ainvoke(_initial(), CFG), 2)
+        assert parked["listener_in_flight_resends"] == 1 and int(parked.get("attempt") or 0) == 0
+        result = await _resume_after_backoff(world, saver)
+        assert result["status"] == "completed"
+        assert result["steps"][CHAT_ORION_TURN_STEP_KEY]["text"] == REPLY
+
+    asyncio.run(scenario())
+
+
+def test_a_withheld_cut_short_reply_survives_when_every_later_attempt_fails():
+    async def scenario():
+        world = CutWorld(replies=[("cut", CUT_TEXT), ("fail", "boom"), ("fail", "boom")])
+        world.max_attempts = 3
+        saver = InMemorySaver()
+        world.grant()
+        await asyncio.wait_for(_graph(world, saver).ainvoke(_initial(), CFG), 2)
+        await _resume_after_backoff(world, saver)
+        result = await _resume_after_backoff(world, saver)
+        assert result["status"] == "completed"
+        step = result["steps"][CHAT_ORION_TURN_STEP_KEY]
+        assert CUT_TEXT in step["text"] and step["cut_short"] == CUT_SHORT_UNSAVED_CODE
+
+    asyncio.run(scenario())
+
+
+def test_a_chat_run_with_nothing_to_keep_still_fails():
+    async def scenario():
+        world, saver = World(replies=[("fail", "boom")], max_attempts=1), InMemorySaver()
+        world.grant()
+        result = await asyncio.wait_for(_graph(world, saver).ainvoke(_initial(), CFG), 2)
+        assert result["status"] == "failed" and not result.get("steps")
+
+    asyncio.run(scenario())
+
+
+def test_a_chat_id_that_is_not_a_uuid_is_refused_before_any_gpu():
+    with pytest.raises(ValidationError):
+        ChatOrionTurnBriefV1.model_validate({**_initial()["brief"], "chat_correlation_id": "chat-c1"})

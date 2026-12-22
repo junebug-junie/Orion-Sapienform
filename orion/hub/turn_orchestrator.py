@@ -2230,7 +2230,6 @@ async def _publish_unified_turn_chat_history(
         EFFECT_CHAT_TURN,
         chat_turn_effect_done,
         claim_chat_turn_effect,
-        release_chat_turn_effect,
     )
     from scripts.chat_history import (
         build_chat_history_envelope,
@@ -2309,39 +2308,35 @@ async def _publish_unified_turn_chat_history(
             client_meta=dict(client_meta) if client_meta else None,
         )
     )
-    # A re-sent durable turn (Hub died after saving, before replying) writes different words. Keep the
-    # first saved reply, so the history row and the turn envelope never disagree.
-    if persist_correlation_id and await chat_turn_effect_done(
-        bus, effect=EFFECT_CHAT_TURN, chat_correlation_id=persist_id
-    ):
+    env_turn = build_chat_turn_envelope(
+        prompt=stored_prompt,
+        response=response_text,
+        session_id=session,
+        correlation_id=persist_id,
+        user_id=str(user_id) if user_id else None,
+        response_identity=fcc_model_label,
+        source_label=source_label,
+        spark_meta=spark_meta,
+        turn_id=persist_id,
+        memory_status="accepted",
+        memory_tier="ephemeral",
+        reasoning_trace=reasoning_trace,
+        thinking_source="orion_unified_turn",
+        turn_origin=turn_origin,
+    )
+    # A durable turn (persist_correlation_id) can be sent again after Hub died or a publish failed. It is
+    # marked done only AFTER both publishes, so a failed or cancelled one is written by the retry, never
+    # lost. Once done, the first saved reply stays: the history row and the turn envelope never disagree.
+    if not persist_correlation_id:
+        await publish_chat_history(bus, envelopes)
+        await publish_chat_turn(bus, env_turn)
+    elif await chat_turn_effect_done(bus, effect=EFFECT_CHAT_TURN, chat_correlation_id=persist_id):
         logger.info("unified_turn chat_history_skipped_already_done corr=%s", persist_id)
     else:
-        await publish_chat_history(bus, envelopes)
-
-    if await claim_chat_turn_effect(bus, effect=EFFECT_CHAT_TURN, chat_correlation_id=persist_id):
-        env_turn = build_chat_turn_envelope(
-            prompt=stored_prompt,
-            response=response_text,
-            session_id=session,
-            correlation_id=persist_id,
-            user_id=str(user_id) if user_id else None,
-            response_identity=fcc_model_label,
-            source_label=source_label,
-            spark_meta=spark_meta,
-            turn_id=persist_id,
-            memory_status="accepted",
-            memory_tier="ephemeral",
-            reasoning_trace=reasoning_trace,
-            thinking_source="orion_unified_turn",
-            turn_origin=turn_origin,
-        )
-        try:
-            await publish_chat_turn(bus, env_turn)
-        except Exception:
-            await release_chat_turn_effect(bus, effect=EFFECT_CHAT_TURN, chat_correlation_id=persist_id)
-            raise
-    else:
-        logger.info("unified_turn chat_turn_skipped_already_done corr=%s", persist_id)
+        # A publish error fails the attempt: a run must not complete with an unsaved reply.
+        await publish_chat_history(bus, envelopes, raise_on_error=True)
+        await publish_chat_turn(bus, env_turn, raise_on_error=True)
+        await claim_chat_turn_effect(bus, effect=EFFECT_CHAT_TURN, chat_correlation_id=persist_id)
 
     # 2026-08-14: the third, raw-dict legacy publish to `chat_history_channel`
     # was deleted here (the WS twin of the one in
@@ -2448,6 +2443,9 @@ async def _publish_reply_say_act(
         )
         await publish_grammar_event(bus, event, source_name="orion-hub")
         return True
+    except asyncio.CancelledError:
+        await release_chat_turn_effect(bus, effect=EFFECT_REPLY_SAY_ACT, chat_correlation_id=correlation_id)
+        raise
     except Exception as exc:  # noqa: BLE001 -- the reply is already delivered; the act is a trace
         await release_chat_turn_effect(bus, effect=EFFECT_REPLY_SAY_ACT, chat_correlation_id=correlation_id)
         logger.warning("reply_say_act_publish_failed corr=%s error=%s", correlation_id, exc)
@@ -2584,9 +2582,12 @@ async def _publish_promise_acts(
 
         # The offers the judge was shown come from the same pre-turn read: one read, so an accepted
         # quote always maps to the ref the judge saw.
-        return await publish_promise_acts(bus, correlation_id=str(correlation_id), session_id=session_id,
-                                          reflection=reflection, prior_offers=list(promise_view.offers),
-                                          open_promises=[(p.id, p.quote) for p in promise_view.open_promises])
+        counts = await publish_promise_acts(bus, correlation_id=str(correlation_id), session_id=session_id,
+                                            reflection=reflection, prior_offers=list(promise_view.offers),
+                                            open_promises=[(p.id, p.quote) for p in promise_view.open_promises])
+        if counts.get("failed") and not counts.get("published"):
+            await release_chat_turn_effect(bus, effect=EFFECT_PROMISE_ACTS, chat_correlation_id=correlation_id)
+        return counts
     except Exception as exc:  # noqa: BLE001 -- a background trace; never fails the turn
         await release_chat_turn_effect(bus, effect=EFFECT_PROMISE_ACTS, chat_correlation_id=correlation_id)
         logger.warning("promise_acts_failed corr=%s error=%s", correlation_id, exc)

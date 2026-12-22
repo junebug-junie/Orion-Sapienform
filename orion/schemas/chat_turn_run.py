@@ -20,6 +20,7 @@ orion-durable-runs; Hub submits last behind ``HUB_CHAT_DURABLE_ENABLED``.
 from __future__ import annotations
 
 from typing import Any, Literal, Optional
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -75,3 +76,9 @@ class ChatOrionTurnBriefV1(BaseModel):
         if not cleaned:
             raise ValueError("identifier must not be blank")
         return cleaned
+
+    @field_validator("chat_correlation_id")
+    @classmethod
+    def _uuid_id(cls, value: str) -> str:
+        UUID(value)    # the saved-chat envelopes need one: refuse before a GPU is spent, not after
+        return value

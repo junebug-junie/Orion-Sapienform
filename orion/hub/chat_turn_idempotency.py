@@ -50,6 +50,15 @@ def _clean_id(chat_correlation_id: Any) -> str:
     return "" if cleaned == "-" else cleaned
 
 
+def _redis_of(bus: Any) -> Any:
+    """``bus.redis``, or None. The property RAISES on a bus that is not connected; a claim must then fall
+    back to the local cache, never fail the turn."""
+    try:
+        return getattr(bus, "redis", None)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _bucket_for(owner: Any) -> OrderedDict[tuple[str, str], float] | None:
     if owner is None:
         return None
@@ -135,7 +144,7 @@ async def claim_chat_turn_effect_redis(
     cid = _clean_id(chat_correlation_id)
     if not cid or bus is None:
         return None
-    redis = getattr(bus, "redis", None)
+    redis = _redis_of(bus)
     setter = getattr(redis, "set", None) if redis is not None else None
     if not callable(setter):
         return None
@@ -196,7 +205,7 @@ async def chat_turn_effect_done(bus: Any, *, effect: str, chat_correlation_id: A
     bucket = _bucket_for(bus)
     if bucket is not None and _prune_and_has(bucket, (effect, cid), time.monotonic()):
         return True
-    getter = getattr(getattr(bus, "redis", None), "get", None)
+    getter = getattr(_redis_of(bus), "get", None)
     if not callable(getter):
         return False
     try:
@@ -217,7 +226,7 @@ async def release_chat_turn_effect(
     if not cid:
         return
     release_chat_turn_effect_local(bus, effect=effect, chat_correlation_id=cid)
-    redis = getattr(bus, "redis", None) if bus is not None else None
+    redis = _redis_of(bus)
     deleter = getattr(redis, "delete", None) if redis is not None else None
     if not callable(deleter):
         return

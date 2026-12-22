@@ -586,6 +586,17 @@ Debug: `GET /api/debug/session-threads` (last tick, next round-up time, `work_mi
   `python3 scripts/session_roundup_recon.py recon` (exit 1 on an alert). `... seats` prints, per day, how long
   other agent-lane durable runs waited for a GPU and how many seat-hours round-ups held.
 
+### 4.0c Durable chat turns (`HUB_CHAT_DURABLE_ENABLED`, Patch 1: live chat does not use it yet)
+
+orion-durable-runs can ask Hub to run a chat turn with `persist_as="chat"` (`scripts/curiosity_investigation.py`).
+Hub then runs the full chat turn with history and saves it under the message's own id, never the attempt's.
+Retries must not write twice, so each write has a "done for this id" key
+(`orion/hub/chat_turn_idempotency.py`, Redis, 7 days). The saved reply is marked done only after both publishes, and
+a failed save fails the attempt. The reply act, promise acts and speech claim their key first. A cut-short reply that will be
+retried, and error text, are not saved. The affect capture around a turn fires in the browser socket handler,
+outside this path, so a retry does not repeat it. `HUB_CHAT_DURABLE_ENABLED=false` makes Hub refuse such a turn.
+The submit helper is `orion/hub/durable_chat_submit.py`; nothing calls it until Patch 2 switches chat over.
+
 ### 4.1 Endogenous outreach — Orion speaks first
 
 `scripts/endogenous_outreach.py`. The only path by which Hub emits chat text

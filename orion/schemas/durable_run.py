@@ -32,7 +32,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from typing import Any, Literal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 from orion.core.bus.bus_schemas import AttachmentRefV1
@@ -461,6 +461,7 @@ class CuriosityTurnRequestV1(BaseModel):
             cleaned = str(self.chat_correlation_id or "").strip()
             if not cleaned:
                 raise ValueError("persist_as='chat' requires a non-empty chat_correlation_id")
+            UUID(cleaned)    # as ChatOrionTurnBriefV1
             self.chat_correlation_id = cleaned
         return self
 

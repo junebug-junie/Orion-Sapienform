@@ -278,12 +278,15 @@ def build_chat_history_envelope(
 
 
 async def publish_chat_history(
-    bus, envelopes: Iterable[ChatHistoryMessageEnvelope]
+    bus, envelopes: Iterable[ChatHistoryMessageEnvelope], *, raise_on_error: bool = False
 ) -> None:
     """
     Publish one or more chat history envelopes to the configured channel.
+    Best-effort, unless ``raise_on_error`` (durable chat turns: an unsaved reply must fail the attempt).
     """
     if not bus or not getattr(bus, "enabled", False):
+        if raise_on_error:
+            raise RuntimeError("chat_history_bus_disabled")
         return
     if not settings.PUBLISH_CHAT_HISTORY_LOG:
         return
@@ -312,6 +315,8 @@ async def publish_chat_history(
             await bus.publish(channel, env)
         except Exception as e:
             logger.warning("Failed to publish chat history: %s", e, exc_info=True)
+            if raise_on_error:
+                raise
 
 def build_chat_turn_envelope(
     *,
@@ -435,9 +440,12 @@ async def _ensure_conversation_phase(turn_payload: Any) -> None:
         logger.debug("conversation_phase_stamp_attach_failed", exc_info=True)
 
 
-async def publish_chat_turn(bus, env: ChatHistoryTurnEnvelope) -> None:
-    """Publish a turn-level chat history envelope to the configured turn channel."""
+async def publish_chat_turn(bus, env: ChatHistoryTurnEnvelope, *, raise_on_error: bool = False) -> None:
+    """Publish a turn-level chat history envelope to the configured turn channel.
+    ``raise_on_error``: as ``publish_chat_history``."""
     if not bus or not getattr(bus, "enabled", False):
+        if raise_on_error:
+            raise RuntimeError("chat_history_bus_disabled")
         return
     if not settings.PUBLISH_CHAT_HISTORY_LOG:
         return
@@ -596,6 +604,8 @@ async def publish_chat_turn(bus, env: ChatHistoryTurnEnvelope) -> None:
         await bus.publish(channel, env)
     except Exception as e:
         logger.warning("Failed to publish chat turn history: %s", e, exc_info=True)
+        if raise_on_error:
+            raise
 
 
 async def publish_social_room_turn(

@@ -39,6 +39,7 @@ import uuid
 from typing import Any, Awaitable, Callable, Literal
 
 from app.graph import HARNESS_META_DETAIL_KEYS, _gpu_lease, timed_turn
+from orion.core.bus.async_service import RpcNoListener
 from orion.schemas.durable_run import CuriosityTurnRequestV1, CuriosityTurnResultV1
 
 RunTurn = Callable[[CuriosityTurnRequestV1], Awaitable[CuriosityTurnResultV1]]
@@ -160,8 +161,11 @@ async def run_harness_step(
     debug = result.debug if isinstance(result.debug, dict) else {}
     if not result.ok or not text.strip():
         failed = HarnessTurnNotRun if (not result.ok and result.error in TURN_NOT_RUN_ERRORS) else HarnessStepFailed
+        # The runner turns a Hub that vanished mid-reply into this error string. Put the type back on the
+        # chain so ``listener_wait`` can re-send it for graphs that opted in; others spend an attempt as before.
+        lost = RpcNoListener(result.error) if not result.ok and result.error == "rpc:RpcNoListener" else None
         raise failed(f"harness_step_failed:{step_key}:{str(result.error or 'empty_generation')[:300]}",
-                     partial_draft=str(debug.get("partial_draft") or "")[:PARTIAL_DRAFT_MAX_CHARS])
+                     partial_draft=str(debug.get("partial_draft") or "")[:PARTIAL_DRAFT_MAX_CHARS]) from lost
     return {
         "step_key": step_key,
         "text": text,

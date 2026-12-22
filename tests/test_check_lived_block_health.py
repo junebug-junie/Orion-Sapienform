@@ -134,6 +134,9 @@ def test_definition_tally_fails_on_a_failed_read_and_on_an_empty_window_but_not_
     assert not out["pass"] and out["unexplained"] == 1 and out["answered"]["unexplained"] == 1
     assert not health.tally_definition([(False, None, None, False, "defer", False, False)])["pass"]
     assert not health.tally_definition([])["pass"]
+    # Two capsules in one turn: the first one's status is read, so the other could hide a failed read.
+    out = health.tally_definition(healthy + [(True, None, None, 2, "proceed", False, False)])
+    assert out["ambiguous"] == 1 and out["unexplained"] == 0 and not out["pass"]
 
 
 def test_a_turn_that_answered_without_a_capsule_or_lost_its_definition_later_fails():

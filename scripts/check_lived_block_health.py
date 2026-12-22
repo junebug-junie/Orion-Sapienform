@@ -28,7 +28,8 @@ Orion's review of PR #4326 asked for a check that complains on its own, not a de
    not score them. ``old`` is counted and does not fail. Also fails on a turn that went on to answer
    with neither a definition nor a status (``unexplained``), and when no turn carries a definition,
    since that window proves nothing. ``no_capsule`` counts turns with no capsule: a stance timeout or
-   a deferral is not failed, a turn that proceeded or was answered is ``unexplained``. ``answered`` is
+   a deferral is not failed, a turn that proceeded or was answered is ``unexplained``. ``ambiguous`` counts
+   turns that carry more than one, and fails: only the first one's status is read. ``answered`` is
    the same count over only the self-sense questions that got an answer, scored or not. Its
    ``not_recorded`` is rows the grader stored as ``not_recorded``, and fails: the turn may have had
    the definition and a service after cortex-exec lost it. A row whose turn left no stance record here
@@ -85,7 +86,7 @@ DEFINITION_SQL = """
 SELECT jsonb_path_exists(raw, 'strict $.**.provenance.self_definition') AS has_definition,
        jsonb_path_query_first(raw, 'strict $.**.provenance.self_definition_status') #>> '{}' AS status,
        jsonb_path_query_first(raw, 'strict $.**.provenance.self_definition_read_error') #>> '{}' AS read_error,
-       jsonb_path_exists(raw, 'strict $.**.provenance') AS has_capsule,
+       jsonb_array_length(jsonb_path_query_array(raw, 'strict $.**.provenance')) AS capsules,
        raw->>'disposition' AS disposition,
        EXISTS (SELECT 1 FROM self_sense_eval_log e
                WHERE e.correlation_id = s.correlation_id AND e.answer_source <> 'none') AS answered,
@@ -98,20 +99,21 @@ WHERE stage = 'stance_decision'
 """
 
 
-def tally_definition(rows: Iterable[tuple[bool, str | None, str | None, bool, str | None, bool, bool]]) -> dict[str, Any]:
+def tally_definition(rows: Iterable[tuple[bool, str | None, str | None, int, str | None, bool, bool]]) -> dict[str, Any]:
     """``rows``: DEFINITION_SQL's columns, one row per turn. No status is a healthy read when the turn
     carries a definition. Without one it is unexplained, unless the turn ended before it could answer."""
     from orion.schemas.self_sense import UNMEASURED_DEFINITION_STATUSES
 
-    turns = with_definition = degraded = no_capsule = unexplained = 0
+    turns = with_definition = degraded = no_capsule = unexplained = ambiguous = 0
     answered = {"turns": 0, "with_definition": 0, "degraded": 0, "unexplained": 0, "not_recorded": 0}
     statuses: dict[str, int] = {}
     errors: dict[str, int] = {}
-    for has_definition, status, read_error, has_capsule, disposition, is_answered, not_recorded in rows:
+    for has_definition, status, read_error, capsules, disposition, is_answered, not_recorded in rows:
         turns += 1
         with_definition += int(bool(has_definition))
-        no_capsule += int(not has_capsule)
-        spoke = has_capsule or is_answered or disposition == "proceed"
+        no_capsule += int(not capsules)
+        ambiguous += int(capsules > 1)
+        spoke = capsules or is_answered or disposition == "proceed"
         no_reason = int(bool(spoke) and not has_definition and not status)
         unexplained += no_reason
         if is_answered:
@@ -126,9 +128,9 @@ def tally_definition(rows: Iterable[tuple[bool, str | None, str | None, bool, st
             degraded += 1
             errors[read_error or "-"] = errors.get(read_error or "-", 0) + 1
     return {"turns": turns, "with_definition": with_definition, "degraded": degraded,
-            "unexplained": unexplained, "no_capsule": no_capsule, "answered": answered,
+            "unexplained": unexplained, "no_capsule": no_capsule, "ambiguous": ambiguous, "answered": answered,
             "statuses": dict(sorted(statuses.items())), "read_errors": dict(sorted(errors.items())),
-            "pass": (degraded == 0 and unexplained == 0 and answered["not_recorded"] == 0
+            "pass": (degraded == 0 and unexplained == 0 and ambiguous == 0 and answered["not_recorded"] == 0
                      and with_definition > 0)}
 
 

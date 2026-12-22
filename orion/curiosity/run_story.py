@@ -60,7 +60,7 @@ from uuid import NAMESPACE_URL, uuid5
 from orion.curiosity.journal import OUTREACH_TAG
 from orion.curiosity.self_inquiry import LINE_INVESTIGATE, LINE_SELF_INQUIRY
 from orion.curiosity.worldview import _as_bool, _as_float, _as_int, hop_order_key
-from orion.schemas.self_sense import SELF_SENSE_QUESTIONS, scores_are_measurement
+from orion.schemas.self_sense import SELF_SENSE_QUESTIONS, not_scored_reason, scores_are_measurement
 
 logger = logging.getLogger("orion.curiosity.run_story")
 
@@ -1230,6 +1230,7 @@ def build_stories(rows: RunStoryRows) -> dict[str, RunStory]:
                 "answer_source": _text(s.get("answer_source"), 60),
                 "self_label_score": _measured_score(s, "self_label_score"),
                 "grounded_record_score": _measured_score(s, "grounded_record_score"),
+                "not_scored": _text(not_scored_reason(s["notes"]), 300),
             }))
 
         journals = sorted(slot["journals"], key=lambda r: _ms(r.get("created_at")) or 0)

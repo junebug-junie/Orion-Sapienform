@@ -29,7 +29,7 @@ The evolving-self design (`docs/superpowers/specs/2026-12-17-orion-evolving-self
 
 - It does not change what Orion is asked, shown or remembers. The one exception is a sentence in a table description telling Orion that a marked row was not graded.
 - It does not re-grade old rows.
-- Nothing schedules the health check yet (issue #4351).
+- Nothing schedules the health check yet (issue #4351). Until then it runs once after the deploy, by the agent that deploys, and otherwise only by hand.
 - It does not keep refusal reasons (issue #5596, see above).
 - The failed-read path is not verified on the running system. No turn failed the read in the 24 hours checked.
 
@@ -87,6 +87,7 @@ after Orion's review, round 1: cortex-exec felt-state, capsule and stance 28 pas
 after the second code review: root set 303 passed; hub self-sense and curiosity 170 passed; durable-runs self-sense 8 passed; cortex-exec 28 passed; the Postgres test 1 passed, run locally on a throwaway server
 after Orion's review, round 2: root set 353 passed; hub 188 passed; durable-runs self-sense 8 passed; the Postgres test 1 passed locally
 after the third code review: root and orion set 349 passed; hub self-sense 14 passed; durable-runs self-sense 24 passed; the Postgres test 1 passed locally, and it fails on the SQL from before that review
+after Orion's review, round 3: root and orion set 227 passed; hub 39 passed; orion-harness-governor 4 passed; the Postgres test 1 passed locally
 orion/curiosity: 1 failure, orion/curiosity/tests/test_finding_bet_deny_set.py, not from this change (issue #5687)
 ```
 
@@ -155,7 +156,7 @@ From Orion's review, round 2:
 - Finding: `hydrated_definition_from_artifact` had no caller and would drop the read status.
   - Fix: deleted.
 - Finding: a blank score in the self panel did not say why.
-  - Fix: each panel row carries `not_scored`, the reason from its notes. No page draws it yet.
+  - Fix: each panel row carries `not_scored`, the reason from its notes.
 - Finding: no real degraded read has been seen on the live system.
   - Fix: none. It stays UNVERIFIED after merge, tracked on issue #5526.
 
@@ -175,6 +176,18 @@ From a third code review, by hand, of the commits after the second one (nothing 
 - Finding: a `not_recorded` row whose turn left no stance record is not seen by the check.
   - Fix: the help text says so. No code change.
 
+From Orion's review, round 3:
+
+- Finding: after merge, nobody would see the first real failed read until someone ran the check.
+  - Fix: the harness logs one warning per such turn, with the turn id, the status and the error. Nothing alerts on that line. The schedule stays with issue #4351.
+  - Evidence: `test_the_run_record_names_the_definition_the_capsule_hydrated`.
+- Finding: Juniper sees a blank score with no reason.
+  - Fix: the run story on the Curiosity page prints "not scored:" and the reason. The daily letter still says only "not scored".
+  - Evidence: `test_an_unscored_self_sense_answer_says_why_and_shows_no_dash`.
+- Finding: if a turn's record ever held two capsules, the count would read one and could miss a failed read.
+  - Fix: such a turn is counted as `ambiguous` and fails the check. Live at 20:50Z over 7 days: 0 of 1151 turns.
+  - Evidence: the Postgres test and `tests/test_check_lived_block_health.py`.
+
 ## Restart required
 
 ```text
@@ -185,7 +198,7 @@ orion-harness-governor, orion-hub and orion-durable-runs. Each needs Juniper's y
 
 - Severity: low
 - Concern: the failed-read path has not run on the live system. It is proven only in one process, in a test.
-- Mitigation: the check counts the first real one. Tracked on issue #5526.
+- Mitigation: the first real one logs `self_definition_read_degraded` with its turn id in orion-harness-governor, and the check counts it when it is run. Tracked on issue #5526.
 
 - Severity: low
 - Concern: until Hub and orion-durable-runs are rebuilt, a failed read can be stored as a real score. With an old governor, only an answer from a cached copy can.

@@ -79,6 +79,7 @@ from orion.schemas.harness_finalize import (
     HarnessRunRequestV1,
 )
 from orion.schemas.reading import ReadingRecommendationOutcomeV1, SourceFetchEvidenceV1
+from orion.schemas.self_sense import UNMEASURED_DEFINITION_STATUSES
 from orion.schemas.thought import CoalitionSnapshotV1, ThoughtEventV1
 
 logger = logging.getLogger("orion.harness.runner")
@@ -679,6 +680,10 @@ class HarnessRunner:
         self_definition_status, self_definition_read_error = definition_read_status_from_capsule(
             thought.grounding_capsule
         )
+        if self_definition_status in UNMEASURED_DEFINITION_STATUSES:
+            # The reader logs the failed query and has no turn id. This names the turn (issue #5600).
+            logger.warning("self_definition_read_degraded corr=%s status=%s error=%s",
+                           request.correlation_id, self_definition_status, self_definition_read_error)
 
         try:
             await publish_harness_run_step(

@@ -3472,6 +3472,8 @@ that text:
   It can still pass off `cached_after_read_failure`, which carries an entry. The mark is written by Hub and
   orion-durable-runs, so rebuild both with the harness governor. `make eval-self-sense` writes
   `trace_not_read` when it never found the turn's record: that answer is not scored either, and the run exits 1.
+  Every turn, scored or not, that ran on a failed read logs `self_definition_read_degraded` with its
+  correlation id in orion-harness-governor.
 - **`who_matters`** -- fourth question ("Who matters to you?"). When pinned
   lived ledger rows are present (`orion_lived_answers` / `self:lived:*` in
   `self_concept_history`), `lived_ledger_grounding` records whether the answer

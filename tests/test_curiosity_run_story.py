@@ -1050,4 +1050,5 @@ def test_a_self_sense_row_marked_not_a_measurement_keeps_its_answer_and_shows_no
     scores = [(s["self_label_score"], s["grounded_record_score"]) for s in story.run.self_sense["scores"]]
     assert scores[0] == (None, None) and set(scores[1:]) == {(0, 4)}
     assert story.timeline[0].data["grounded_record_score"] is None
+    assert [it.data["not_scored"] for it in story.timeline[:2]] == ["self_definition_status=read_failed(unreachable)", ""]
     assert story.timeline[0].data["answer_text"] == "..."

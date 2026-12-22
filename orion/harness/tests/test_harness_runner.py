@@ -82,7 +82,7 @@ async def test_harness_runner_collects_grammar_receipts_and_draft() -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_run_record_names_the_definition_the_capsule_hydrated() -> None:
+async def test_the_run_record_names_the_definition_the_capsule_hydrated(caplog) -> None:
     from orion.harness.tests.test_core_page_relationship_block import make_grounding_capsule
 
     capsule = make_grounding_capsule().model_copy(update={
@@ -103,6 +103,7 @@ async def test_the_run_record_names_the_definition_the_capsule_hydrated() -> Non
     assert result.self_definition_hydrated_version == 116
     assert result.self_definition_status == "cached_after_read_failure"
     assert result.self_definition_read_error == "unreachable"
+    assert "self_definition_read_degraded corr=c-def status=cached_after_read_failure error=unreachable" in caplog.text
 
 
 @pytest.mark.asyncio

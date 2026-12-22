@@ -33,6 +33,7 @@ def test_definition_sql_reads_the_status_at_any_depth() -> None:
         {"provenance": {}},
         {"disposition": "stance_timeout"},
         {"disposition": "proceed"},
+        {"provenance": {"self_definition": definition}, "echo": {"provenance": {"self_definition_status": "old"}}},
     ]
     engine = sa.create_engine(PG)
     try:
@@ -60,6 +61,6 @@ def test_definition_sql_reads_the_status_at_any_depth() -> None:
     finally:
         engine.dispose()
     assert health.tally_definition(rows) == {
-        "turns": 6, "with_definition": 2, "degraded": 1, "unexplained": 2, "no_capsule": 2,
-        "answered": {"turns": 2, "with_definition": 1, "degraded": 1, "unexplained": 0, "not_recorded": 1}, "statuses": {"old": 1, "read_failed": 1},
+        "turns": 7, "with_definition": 3, "degraded": 1, "unexplained": 2, "no_capsule": 2, "ambiguous": 1,
+        "answered": {"turns": 2, "with_definition": 1, "degraded": 1, "unexplained": 0, "not_recorded": 1}, "statuses": {"old": 2, "read_failed": 1},
         "read_errors": {"unreachable": 1}, "pass": False}

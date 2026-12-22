@@ -197,10 +197,10 @@ def test_real_postgres_pass_asks_the_run_registry_and_prunes_old_refusals() -> N
             "live run past 4 h": plan("running", timedelta(hours=6)),
             "unknown run, young": plan("never-seen-new", timedelta(hours=1)),
         }
-        one_shot = store.reserve_call("replicant", band=2, now=NOW - timedelta(minutes=32), caller_ref="died")
-        in_flight = store.reserve_call("replicant", band=2, now=NOW - timedelta(minutes=5), caller_ref="busy")
-        assert store.reserve_call("explorer", band=2, now=NOW - timedelta(days=8), caller_ref="old").allowed is False
-        assert store.reserve_call("explorer", band=2, now=NOW, caller_ref="new").allowed is False
+        one_shot = store.reserve_call("replicant", band=2, now=NOW - timedelta(minutes=32), caller_ref="run:died")
+        in_flight = store.reserve_call("replicant", band=2, now=NOW - timedelta(minutes=5), caller_ref="run:busy")
+        assert store.reserve_call("explorer", band=2, now=NOW - timedelta(days=8), caller_ref="run:old").allowed is False
+        assert store.reserve_call("explorer", band=2, now=NOW, caller_ref="run:new").allowed is False
 
         report = sweeper.run_once(DSN, connect=connect, now=NOW)
 
@@ -210,7 +210,7 @@ def test_real_postgres_pass_asks_the_run_registry_and_prunes_old_refusals() -> N
         assert {k: state[v] for k, v in given_back.items()} == dict.fromkeys(given_back, "refunded")
         assert {k: state[v] for k, v in kept.items()} == dict.fromkeys(kept, "reserved")
         assert (state[one_shot.call_id], state[in_flight.call_id]) == ("refunded", "reserved")
-        assert conn.execute("SELECT caller_ref FROM model_call_budget_refusal").fetchall() == [("new",)]
+        assert conn.execute("SELECT caller_ref FROM model_call_budget_refusal").fetchall() == [("run:new",)]
         assert sweeper.run_once(DSN, connect=connect, now=NOW)["refunded"] == 0
 
 
@@ -240,7 +240,7 @@ def test_real_postgres_a_pass_with_the_service_grants_counts_a_sent_call_of_a_li
         sent, waiting = store.reserve_planned_calls(
             "replicant", band=3, count=2, now=sent_at, plan_batch_id="running").call_ids
         assert store.claim_hourly_slot(sent, sent_at).allowed and store.mark_dispatched(sent, sent_at)
-        for age, ref in ((timedelta(days=8), "old"), (timedelta(0), "new")):
+        for age, ref in ((timedelta(days=8), "run:old"), (timedelta(0), "run:new")):
             assert store.reserve_call("explorer", band=2, now=NOW - age, caller_ref=ref).allowed is False
 
         @contextmanager
@@ -255,14 +255,14 @@ def test_real_postgres_a_pass_with_the_service_grants_counts_a_sent_call_of_a_li
                           "held_too_long_refunded": 0, "sent_counted": 1, "refusals_pruned": 1, "prune_error": None}
         rows = conn.execute("SELECT call_id, status, refund_reason FROM model_call_budget_event").fetchall()
         assert sorted(rows) == sorted([(sent, "consumed", "swept_sent"), (waiting, "reserved", None)])
-        assert conn.execute("SELECT caller_ref FROM model_call_budget_refusal").fetchall() == [("new",)]
+        assert conn.execute("SELECT caller_ref FROM model_call_budget_refusal").fetchall() == [("run:new",)]
 
 
 @needs_postgres
 def test_real_postgres_a_prune_that_fails_does_not_undo_the_sweep() -> None:
     with counter_db() as (conn, connect):
         store = PostgresCallBudget(conn, CallBudgetConfig())
-        lost = store.reserve_call("replicant", band=2, now=NOW - timedelta(minutes=32), caller_ref="died")
+        lost = store.reserve_call("replicant", band=2, now=NOW - timedelta(minutes=32), caller_ref="run:died")
         conn.execute("DROP TABLE model_call_budget_refusal")
         report = sweeper.run_once(DSN, connect=connect, now=NOW)
         assert report["refunded"] == 1 and report["refusals_pruned"] is None

@@ -74,7 +74,8 @@ Rules enforced here:
   - Refused work, not retries (issue #5620): a call that keeps asking adds to ``attempts`` on one row
     per piece of work, op, reason, share and UTC clock hour. ``work_key`` is ``caller_ref``, else
     ``plan_batch_id``, else ``call_id``, else the row's own id. So ``caller_ref`` must name the piece of work (a run id), never
-    the service: two jobs that share a ``caller_ref`` count as one.
+    the service: two jobs that share a ``caller_ref`` count as one. The reserve functions raise unless it reads
+    ``<kind>:<id>``; only a planned batch that gives its ``plan_batch_id`` may leave it out.
   - ``prune_refusals(...)`` deletes rows older than ``REFUSAL_RETENTION`` and always keeps the newest.
   - ``BudgetSnapshot`` and ``orion_scope.model_call_budget_status`` expose
     ``exploration_share_effective`` (latest stamped share; ``None``/``NULL`` before any caller
@@ -246,6 +247,19 @@ def validate_use_kind(use_kind: str) -> UseKind:
             f"are excluded from the 600/24h counter); got {use_kind!r}"
         )
     return use_kind  # type: ignore[return-value]
+
+
+def validate_caller_ref(caller_ref: Optional[str]) -> str:
+    """The piece of work a call is for, as ``<kind>:<id>`` (``explorer:<pick id>``). Raises on anything else.
+
+    A bare service name would merge the refusals of unrelated work into one row, and no name at all would
+    count every retry of one piece of work as new work (issue #5619). A constant id still passes: the live
+    rows of ``model_call_budget_refusal`` show that, not this check.
+    """
+    kind, sep, ident = caller_ref.partition(":") if isinstance(caller_ref, str) else ("", "", "")
+    if not sep or not kind.strip() or not ident.strip():
+        raise ValueError(f"caller_ref must read '<kind>:<id>' and name one piece of work; got {caller_ref!r}")
+    return caller_ref
 
 
 def band_group_for(band: int) -> BandGroup:
@@ -906,6 +920,7 @@ class InMemoryCallBudget:
     ) -> ReservationResult:
         """Reserve one model call and claim its hourly slot atomically."""
         validated_use = validate_use_kind(use_kind)
+        validate_caller_ref(caller_ref)
         group = band_group_for(band)
         utc_now = _require_aware_utc(now, "now")
         snap = self.snapshot(utc_now)
@@ -962,6 +977,8 @@ class InMemoryCallBudget:
         model call so daytime work waits cleanly when the 15/hour cap is full.
         """
         validated_use = validate_use_kind(use_kind)
+        if caller_ref is not None or plan_batch_id is None:  # a run id already names the work
+            validate_caller_ref(caller_ref)
         group = band_group_for(band)
         if isinstance(count, bool) or not isinstance(count, int) or count <= 0:
             raise ValueError(f"count must be a positive integer; got {count!r}")
@@ -1925,6 +1942,7 @@ class PostgresCallBudget:
         call_id: Optional[str] = None,
     ) -> ReservationResult:
         validated_use = validate_use_kind(use_kind)
+        validate_caller_ref(caller_ref)
         group = band_group_for(band)
         utc_now = _require_aware_utc(now, "now")
         with self.conn.transaction():
@@ -1975,6 +1993,8 @@ class PostgresCallBudget:
         plan_batch_id: Optional[str] = None,
     ) -> ReservationResult:
         validated_use = validate_use_kind(use_kind)
+        if caller_ref is not None or plan_batch_id is None:  # a run id already names the work
+            validate_caller_ref(caller_ref)
         group = band_group_for(band)
         if isinstance(count, bool) or not isinstance(count, int) or count <= 0:
             raise ValueError(f"count must be a positive integer; got {count!r}")

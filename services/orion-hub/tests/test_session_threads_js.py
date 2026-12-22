@@ -30,6 +30,8 @@ function el(tag) {
   return node;
 }
 const conv = el("div");
+const card = el("div"); card.children.push(conv); conv.parentNode = card;
+card.insertBefore = (c, ref) => { card.children.splice(card.children.indexOf(ref), 0, c); return c; };
 const doc = {createElement: el, getElementById: (id) => id === "conversation" ? conv : null};
 function all(n, out) { out = out || []; out.push(n); n.children.forEach(c => all(c, out)); return out; }
 function lines() { return conv.children.filter(n => n.dataset.role === "session-thread").map(n => n.children[0].textContent); }
@@ -118,12 +120,12 @@ def test_a_click_in_the_open_text_folds_the_thread_and_a_drag_does_not():
     assert got == ["", "none", "", True]
 
 
-def test_a_missing_fold_rule_or_a_failed_load_is_said_in_chat_once():
+def test_a_missing_fold_rule_or_a_failed_load_is_said_above_the_chat_once():
     got = _node("""
-      const said = () => conv.children.map(n => n.textContent);
+      const said = () => card.children.filter(n => n !== conv).map(n => n.textContent);
       await api.loadRecent(async () => ({ok: false, status: 503}), doc);
       const failed = said();
-      conv.children = [];
+      card.children = [conv];
       delete globalThis.OrionConsult;
       const n = await api.loadRecent(fetchFn, doc);
       api.onFrame({kind: "session_thread_turn", thread_id: "t9", turn_id: "u9", speaker: "session", text: "x"}, doc, fetchFn);

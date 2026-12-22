@@ -174,6 +174,16 @@ def test_a_conversation_that_does_not_load_keeps_its_button():
     assert got == ["Show the conversation (could not load it, try again)", False]
 
 
+def test_a_conversation_with_no_stored_turns_is_not_called_a_failure():
+    got = _node("""
+      api.renderBrief("c3", "b", doc, async () => ({ok: true, json: async () => ({turns: []})}));
+      const show = byText("Show the conversation");
+      await show.handlers.click();
+      return show.textContent;
+    """)
+    assert got == "Show the conversation (no turns stored for this consult)"
+
+
 def test_live_turns_of_one_consult_fold_into_one_line_and_a_click_opens_the_chain():
     got = _node("""
       globalThis.document = doc;

@@ -35,7 +35,7 @@ It does not stop the jump to the bottom on a new message. It does not change oth
 - A brief starts open. Its words fold to a line with the first sentence. The ref id and buttons sit outside the fold.
 - "Show the conversation" is replaced, once loaded, by a "Conversation · N turns" line that opens and folds it. That line stays after she answers. A failed load keeps the button and says so.
 - The fold lines are buttons, so Enter works on all of them. Shift+click does not fold.
-- If `consult.js` is missing or old, or the thread list cannot load, chat says "Session threads could not load" instead of showing nothing.
+- If `consult.js` is missing or old, or the thread list cannot load, chat says "Session threads could not load" instead of showing nothing. The notice sits above the chat, so new messages cannot scroll it away.
 
 ## Outcome moved
 
@@ -74,7 +74,7 @@ None. No `.env_example` changed.
 
 ```text
 pytest tests/test_consult_js.py tests/test_session_threads_js.py   (services/orion-hub)
-69 passed
+70 passed
 ```
 
 ## Evals run
@@ -86,7 +86,7 @@ With keepLineInView disabled: 5 failed, including both new brief "line is in vie
 Also run once against the live Hub's own data (this branch's two scripts and stylesheet swapped into the live page
 in headless Chromium, writes blocked, chat socket not connected): 42 real threads and 11 real consults loaded;
 3 long threads (1,596 to 9,192 px tall) and 3 long consults (13,796 to 16,492 px) each pinned, folded on a text
-click, and kept their line in view. No brief was waiting, so a real brief was not tried.
+click, and kept their line in view. No brief was waiting, so a real brief was not tried, and answering a real brief with this layout is untested.
 INFO: a chat message right after a fold still scrolls the folded line out of view (issue #4953)
 ```
 
@@ -104,6 +104,8 @@ None run. No image, compose or dependency change.
   - Evidence: both fail with that code disabled, and pass with it.
 - Finding (Orion, round 1): the code review said no workflow ran `test_consult_js.py`. That was wrong: the Hub full suite runs the whole folder.
   - Fix: the workflow change is reverted.
+- Finding (Orion, round 2): an empty but successful conversation load was reported as a failure; the red notice could scroll away; nothing answered a brief through the page.
+  - Fix: the two loads read differently; the notice moved above the chat; the browser check posts Yes from an open brief and No from a folded one (mocked API).
 - Finding (Orion, round 1): a missing `consult.js` would leave the thread list silently empty.
   - Fix: chat shows one red line, with a test.
 - Finding (Orion, round 1): Enter did not work on a brief's line; shift+click folded; an empty brief left a dangling separator; nothing proved the pin inside a brief's card.

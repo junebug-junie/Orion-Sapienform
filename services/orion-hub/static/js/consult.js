@@ -602,14 +602,15 @@
     // the button goes. The line stays after she answers and the buttons are gone.
     const show = button(doc, "Show the conversation", async function () {
       show.disabled = true;
-      let turns = [];
+      let turns = null;   // null: the load failed. An empty list is a real state: no turns stored.
       try {
         const resp = await fetchFn("/api/consults/" + encodeURIComponent(consultId));
         const data = resp.ok ? await resp.json() : null;
-        turns = (data && data.turns) || [];
-      } catch (_e) { turns = []; }
+        turns = data ? data.turns || [] : null;
+      } catch (_e) { turns = null; }
       show.disabled = false;
-      if (!turns.length) { show.textContent = "Show the conversation (could not load it, try again)"; return; }
+      if (!turns) { show.textContent = "Show the conversation (could not load it, try again)"; return; }
+      if (!turns.length) { show.textContent = "Show the conversation (no turns stored for this consult)"; return; }
       show.remove();
       transcript.title = FOLD_HINT;
       const line = button(doc, "Conversation · " + turns.length + (turns.length === 1 ? " turn" : " turns"), null);

@@ -91,6 +91,11 @@ def run() -> int:
                                  content_type="application/json")
         if path_only == "/api/consults/b1":
             return route.fulfill(status=200, body=json.dumps({"turns": _turns("Brief")}), content_type="application/json")
+        if request.method == "POST" and path_only.startswith("/api/consults/"):
+            posts.append((path_only, request.post_data_json))
+            return route.fulfill(status=200, body="{}", content_type="application/json")
+        if path_only == "/api/session-threads" and threads_down["on"]:
+            return route.fulfill(status=503, body="")
         if path_only == "/api/session-threads":
             return route.fulfill(status=200, content_type="application/json", body=json.dumps({"threads": [
                 {"thread_id": "t1", "title": "feat: a long review", "session_name": "wt-a", "status": "asked",
@@ -105,6 +110,8 @@ def run() -> int:
         return route.fulfill(status=404, body="")
 
     sockets: list = []
+    posts: list = []
+    threads_down = {"on": False}
 
     with sync_playwright() as p:
         browser = p.chromium.launch()
@@ -298,6 +305,32 @@ def run() -> int:
         page.locator("[data-brief-line]").focus()
         page.keyboard.press("Enter")
         check(page.locator("[data-brief-detail]").is_visible(), "brief: Enter on its line opens it")
+
+        # Her answer lands from an open brief and from a folded one (mocked API: no real consult is answered).
+        page.get_by_role("button", name="Yes", exact=True).click()
+        page.wait_for_timeout(200)
+        frame({"kind": "consult_brief", "consult_id": "b2", "llm_response": "Second brief. " + "Words of it. " * 200})
+        page.wait_for_selector('[data-brief-line="b2"]')
+        page.locator('[data-brief-line="b2"]').click()
+        check(not page.locator('[data-brief-detail="b2"]').is_visible(), "brief: a click on its line folds it")
+        page.get_by_role("button", name="No", exact=True).click()
+        page.wait_for_timeout(200)
+        want = [("/api/consults/b1/decision", {"decision": "yes", "reason": None}),
+                ("/api/consults/b2/decision", {"decision": "no", "reason": None})]
+        check(posts == want, f"brief: Yes from an open brief and No from a folded one are posted ({posts})")
+
+        # The thread list fails: the notice sits above the chat and stays while messages arrive.
+        threads_down["on"] = True
+        load()
+        for i in range(12):
+            say(f"Chat bubble later {i}. " + "Plain chat text. " * 10)
+        page.wait_for_timeout(300)
+        notice = page.locator('[data-role="session-thread-error"]')
+        check(notice.count() == 1 and notice.evaluate("""e => { const r = e.getBoundingClientRect();
+            const c = document.getElementById('conversation').getBoundingClientRect();
+            return r.height > 0 && r.bottom <= c.top + 1 && !e.closest('#conversation'); }"""),
+              "session threads down: the notice stays above the chat after 12 new messages")
+        threads_down["on"] = False
 
         load()
         # Measured, not asserted: a chat message right after a fold (issue #4953).

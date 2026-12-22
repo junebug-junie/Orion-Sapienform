@@ -118,16 +118,18 @@
     }
   }
 
-  // A failure is said in chat, once per page: this lane is how Orion and the coding
-  // sessions talk, so an empty list must not pass for "no threads".
+  // A failure is said above the chat, once per page: this lane is how Orion and the
+  // coding sessions talk, so an empty list must not pass for "no threads". It sits
+  // outside the scrolling thread, so new messages cannot push it out of view.
   function sayBroken(doc, why) {
     const container = conversation(doc);
-    if (!container || Array.prototype.some.call(container.children || [], function (n) {
+    const box = container && container.parentNode;
+    if (!box || Array.prototype.some.call(box.children || [], function (n) {
       return n.dataset && n.dataset.role === "session-thread-error";
     })) return;
     const el = label(doc, "Session threads could not load: " + why + ". Reload the page to try again.", "text-red-300 mb-2");
     el.dataset.role = "session-thread-error";
-    container.appendChild(el);
+    box.insertBefore(el, container);
   }
 
   function foldReady() {

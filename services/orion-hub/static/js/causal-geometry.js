@@ -381,7 +381,7 @@
     if (leftOut) {
       const line = document.createElement('div');
       line.className = 'text-[11px] text-gray-400 mb-2';
-      line.textContent = `${leftOut}. Rows from before the change say "counts spark:signal".`;
+      line.textContent = `${leftOut}. Rows from before a change say "counts other channels".`;
       target.appendChild(line);
     }
     const { table, tbody } = buildTable([
@@ -394,7 +394,7 @@
       const [mz, mp, mch] = featureCells(row?.body_mind_coupling);
       const changed = channelSetChanges(row, data[i + 1]);
       const rowNotes = Array.isArray(row?.notes) ? row.notes : [];
-      if (leftOut && row?.body_mind_coupling && !rowNotes.some(isLeftOut)) changed.push('counts spark:signal');
+      if (leftOut && row?.body_mind_coupling && !rowNotes.includes(leftOut)) changed.push('counts other channels');
       const notes = [...changed, ...rowNotes.filter((n) => !isLeftOut(n))].join('; ') || null;
       appendRow(
         tbody,

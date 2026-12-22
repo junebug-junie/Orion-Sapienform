@@ -57,8 +57,9 @@ BACKLOG_RETRY_HOURS = 6
 LINK_BUDGET_SEC = 120.0
 # On every body-mind row, so a reader of the series can see where the level stepped down (issue #5650).
 LEFT_OUT_NOTE = (
-    "body_mind_coupling leaves out " + ", ".join(sorted(TWO_SIDED_BUS_CHANNELS)) + ", sent by a body and a mind "
-    "service (issue #5650). Scored rows without this note count it and read higher: do not compare across the change"
+    "body_mind_coupling leaves out " + ", ".join(sorted(TWO_SIDED_BUS_CHANNELS)) + ", which carry both body and mind "
+    "messages (issue #5650, issue #5674). A scored row without exactly this note counts other channels: do not compare "
+    "across the change"
 )
 
 

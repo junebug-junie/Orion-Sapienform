@@ -233,7 +233,8 @@ def test_structure_panel_names_the_strongest_pairs_of_the_newest_hour_that_has_t
     rows = [
         {"window_end": "H2", "body_mind_coupling": None, "notes": []},
         {"window_end": "H1", "body_mind_coupling": {**feature, "top_pairs": pairs}, "notes": [LEFT_OUT, "a warning"]},
-        {"window_end": "H0", "body_mind_coupling": feature, "notes": []},
+        {"window_end": "H0", "body_mind_coupling": feature, "notes": ["body_mind_coupling leaves out bus:orion:spark:signal (older rule)"]},
+        {"window_end": "H-1", "body_mind_coupling": feature, "notes": []},
     ]
     harness = """
     const el = () => ({ kids: [], className: '', _t: '', classList: { add() {}, remove() {}, toggle() {} },
@@ -262,7 +263,9 @@ def test_structure_panel_names_the_strongest_pairs_of_the_newest_hour_that_has_t
     assert cells["BH q"] == "0.01" and cells["claim_kind"] == "observed_lead" and cells["n_samples"] == "7"
     # Shown once above the table, not on every row; an older scored row is marked instead.
     assert sum(LEFT_OUT in s for s in shown) == 1 and "a warning" in shown
-    assert "counts spark:signal" in shown[shown.index("H0"):] and "counts spark:signal" not in shown[shown.index("H1"):shown.index("H0")]
+    marked = [any("counts other channels" == s for s in shown[shown.index(a):b and shown.index(b)])
+              for a, b in (("H1", "H0"), ("H0", "H-1"), ("H-1", None))]
+    assert marked == [False, True, True]  # the rule in force, the rule before it, and no rule at all
     assert "Strongest body-mind pairs, 24 h ending H1" in shown
     at = shown.index("bus:orion:spark:signal")
     assert shown[at:at + 5] == ["bus:orion:spark:signal", "bus:orion:equilibrium:snapshot", "0.82", "same sender", "—"]

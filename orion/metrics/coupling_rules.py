@@ -42,11 +42,14 @@ BODY_BUS_PREFIX = "orion:biometrics"
 # Live 12-09, filing them as mind put one organ on both sides of body-mind coupling.
 BIOMETRICS_DERIVED_BUS_CHANNELS = frozenset({"orion:telemetry:biometrics", "orion:spark:signal"})
 
-# Channels (as loaded, with the bus: prefix) that body-mind coupling leaves out, because a body
-# service and a mind service both send them. orion-equilibrium-service sends 5,736 of the 11,475
-# orion:spark:signal messages a day and also sends orion:equilibrium:snapshot, so its own clock read
-# as body and mind moving together (issue #5650, Juniper's choice 2026-12-22). Layer 1 keeps them.
-TWO_SIDED_BUS_CHANNELS = frozenset({"bus:orion:spark:signal"})
+# Channels (as loaded, with the bus: prefix) that body-mind coupling leaves out, because each carries
+# both body and mind messages. Juniper's choices, 2026-12-22. Layer 1 keeps them.
+# - orion:spark:signal (issue #5650): orion-equilibrium-service sends 5,736 of its 11,475 messages a
+#   day and also sends orion:equilibrium:snapshot, so its own clock read as body and mind together.
+# - orion:signals:* (issue #5674): orion-signal-gateway's copies of other traffic, counted as one
+#   channel. 90% camera, 0.9% orion-biometrics (240,000 messages sampled over 24 h). It was filed as
+#   mind, and any step in it moves the number until the 14-day profile catches up.
+TWO_SIDED_BUS_CHANNELS = frozenset({"bus:orion:spark:signal", "bus:orion:signals:*"})
 
 
 def coupling_definitions() -> dict[str, str]:
@@ -68,10 +71,10 @@ def coupling_definitions() -> dict[str, str]:
             "How much the body group and the mind group move together: Gaussian mutual information in nats. "
             f"Body: {BODY_CHANNEL_PREFIX}* channels, bus channels starting with {BODY_BUS_PREFIX}, and "
             f"{', '.join(sorted(BIOMETRICS_DERIVED_BUS_CHANNELS))}, except those left out below. Mind: every other bus "
-            "channel and the cognition counts. Names the bus catalog pools, such as orion:signals:*, count as one "
+            "channel and the cognition counts. Names the bus catalog pools, such as orion:vision:reply:*, count as one "
             "channel. World channels are on neither side, but they enter the copy merge and the shifted copies. A merged "
             "copy takes the group of its alphabetically first member. "
-            f"Left out, because a body and a mind service both send them: {', '.join(sorted(TWO_SIDED_BUS_CHANNELS))}. "
+            f"Left out, because they carry both body and mind messages: {', '.join(sorted(TWO_SIDED_BUS_CHANNELS))}. "
             f"A count channel must be nonzero in {MIN_PRESENCE:.0%} of its covered buckets; {BODY_CHANNEL_PREFIX}* and "
             f"{', '.join(LEVEL_CHANNELS)} are levels and need not. Span: {SPAN_DAYS} days. {surprise}"
         ),

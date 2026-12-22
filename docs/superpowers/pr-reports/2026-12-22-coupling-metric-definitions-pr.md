@@ -2,6 +2,8 @@
 
 When someone changes what a metric means, a check is supposed to flag it. PR #5651 changed what Orion's body-mind number counts, and the check reported 0 changes, because neither coupling number was on its list. Orion found this while reviewing that pull request.
 
+The body-mind number also counted a pooled signals channel as "mind". 90% of that channel is camera traffic, and some of it is body readings.
+
 ## The broader arc
 
 The causal geometry arc (issue #3291) asks which parts of Orion's body and mind move together, and which cause which. Its second layer stores two numbers every hour: how much the body moves as one, and how much body and mind move together.
@@ -15,17 +17,20 @@ The causal geometry arc (issue #3291) asks which parts of Orion's body and mind 
 
 - The two numbers have no definition record: Fixes #5681 (issue #5681).
 - The arc's tracking ticket: issue #3291.
-- Whether the pooled signals channel should count is still open: issue #5674. Leaving that channel out through the shared rule would now show here. Changing how it is pooled would not.
+- The pooled signals channel moves the body-mind number: Fixes #5674 (issue #5674). Juniper chose to leave it out, 2026-12-22.
 
 ## What this changes
 
 - Both numbers are on the list of recorded definitions.
 - Changing a rule they use, such as which channels count or how long the window is, turns the check red until the change is written down.
+- The body-mind number no longer counts the pooled signals channel. It reads lower from now on: a typical score of 2.35 instead of 2.99.
+- The Hub page marks each older row that counted other channels.
+- The design now records that topic building will not be paused for experiments (Juniper, 2026-12-22).
 - The rules now live in one file. The hourly job computes with them, and the record is written from them.
 
 ## What this does not do
 
-- It does not change either number. Every value moved as it was.
+- It does not change the body number, and it does not rescore older body-mind rows.
 - It does not catch a change of formula, query or bus pooling. The record's text has to be edited by hand for that, and the file says so.
 
 ## Summary
@@ -48,6 +53,8 @@ The metric registry, and where the hourly structure job reads its constants.
 
 ## Files changed
 
+- `services/orion-hub/static/js/causal-geometry.js`: marks rows scored under another rule
+- `services/orion-field-digester/README.md`, the causal geometry design
 - `orion/metrics/coupling_rules.py`: rules and definition text
 - `orion/metrics/lineage.py`: the two records
 - `orion/substrate/whole_body_structure.py`, `whole_body_structure_live.py`, `whole_body_structure_producer.py`, `causal_geometry_channels.py`, `causal_geometry_links.py`: import the rules
@@ -60,8 +67,8 @@ The metric registry, and where the hourly structure job reads its constants.
 - Added: none
 - Removed: none
 - Renamed: none
-- Behavior changed: none at run time
-- Compatibility notes: none
+- Behavior changed: `body_mind_coupling` leaves out `orion:signals:*`; its `channel_set_hash` and row note change
+- Compatibility notes: do not compare body-mind rows across the change; the row note tells them apart
 
 ## Env/config changes
 
@@ -80,7 +87,8 @@ check_definition_drift --gate, check_metric_lineage --gate, --prompt-semantics: 
 ## Evals run
 
 ```text
-None. No number changes.
+Live data, read only, 8 hours sampled over the 24 h to 2026-12-22 18:00Z, same code with and without the channel:
+  median z 2.99 -> 2.35, median observed 2.80 -> 2.62, 1 channel fewer in each hour
 ```
 
 ## Docker/build/smoke checks
@@ -118,12 +126,17 @@ No image built. The field-digester image copies all of orion/, so the new file i
 
 ## Restart required
 
-```text
-None needed for the check. orion-field-digester picks the moved constants up at its next rebuild, with the same values.
+```bash
+# with Juniper's yes, from the primary checkout after the merge. The digester writes the number; Hub only shows the new row mark.
+scripts/safe_docker_build.sh orion-field-digester up -d --build
+scripts/safe_docker_build.sh orion-hub up -d --build
 ```
 
 ## Risks / concerns
 
+- Severity: low
+  - Concern: the body-mind number steps down at the deploy, with no change in Orion.
+  - Mitigation: every new row names what is left out, and the page marks the rest.
 - Severity: low
   - Concern: two tests in `tests/test_metric_lineage.py` already fail on main, and no CI job runs that file.
   - Mitigation: named here; not caused or fixed by this change.

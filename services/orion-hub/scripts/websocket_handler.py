@@ -576,6 +576,7 @@ def dispatch_tts_reply(
     lane: str,
     extra_gate: bool = True,
     log_extra: Optional[dict] = None,
+    bus: Any = None,
 ) -> bool:
     """Shared TTS gate + fire-and-forget dispatch, used by BOTH the classic
     lane and the orion (unified-turn) lane.
@@ -599,6 +600,11 @@ def dispatch_tts_reply(
     lane's own tts_debug payload branch needs this to decide whether to
     tell the browser "no voice reply is coming."
     """
+    from orion.hub.chat_turn_idempotency import (
+        EFFECT_TTS,
+        claim_chat_turn_effect_local,
+    )
+
     # .strip() truthiness, not bare truthiness: a whitespace-only string is
     # non-empty (Python truthy) but is not real text to speak. Caught by
     # this module's own tests while unifying the two lanes' gates -- the
@@ -608,6 +614,16 @@ def dispatch_tts_reply(
     # since they now share this one gate.
     has_real_text = bool(text and text.strip())
     will_tts = bool(has_real_text and extra_gate and not disable_tts and tts_client)
+    skipped_already_done = False
+    # ``bus`` is passed only for a turn that can be delivered twice (durable chat, Patch 2): speech is then
+    # claimed once per chat id. Live chat passes none and never touches the claims.
+    if bus is not None and will_tts and not claim_chat_turn_effect_local(
+        bus,
+        effect=EFFECT_TTS,
+        chat_correlation_id=correlation_id,
+    ):
+        will_tts = False
+        skipped_already_done = True
     log_fields = {
         "corr": correlation_id,
         "sid": session_id,
@@ -617,6 +633,8 @@ def dispatch_tts_reply(
         "will_tts": will_tts,
         "lane": lane,
     }
+    if skipped_already_done:
+        log_fields["skipped"] = "already_done"
     if log_extra:
         log_fields.update(log_extra)
     logger.info(
@@ -628,7 +646,7 @@ def dispatch_tts_reply(
     task = asyncio.create_task(
         run_tts_remote(
             text, tts_client, tts_q,
-            correlation_id=correlation_id, session_id=session_id,
+            correlation_id=correlation_id, session_id=session_id, bus=bus,
         )
     )
     _TTS_DISPATCH_INFLIGHT.add(task)
@@ -813,6 +831,7 @@ async def run_tts_remote(
     *,
     correlation_id: str = "-",
     session_id: str = "-",
+    bus: Any = None,
 ):
     """Synthesize `text` and push audio onto `queue` for the browser.
 
@@ -826,6 +845,22 @@ async def run_tts_remote(
     Set HUB_TTS_STREAM_ENABLED=false to fall back to one synthesis of the
     whole reply (the pre-2026-09-02 behavior).
     """
+    from orion.hub.chat_turn_idempotency import (
+        EFFECT_TTS,
+        claim_chat_turn_effect_redis,
+        release_chat_turn_effect,
+    )
+
+    if bus is not None:
+        redis_claimed = await claim_chat_turn_effect_redis(
+            bus,
+            effect=EFFECT_TTS,
+            chat_correlation_id=correlation_id,
+        )
+        if redis_claimed is False:
+            logger.info("voice.tts.skipped_already_done corr=%s sid=%s", correlation_id, session_id)
+            return
+
     chunks: list[str] = []
     if getattr(settings, "HUB_TTS_STREAM_ENABLED", True):
         chunks = chunk_text_for_speech(
@@ -840,39 +875,47 @@ async def run_tts_remote(
         chunks = [text]
 
     total = len(chunks)
-    for index, chunk in enumerate(chunks):
-        result = await synthesize_tts_reply(
-            chunk,
-            tts_client,
-            timeout_sec=float(settings.HUB_TTS_TIMEOUT_SEC),
-            lane="ws",
-            correlation_id=correlation_id,
-            session_id=session_id,
-            chunk_index=index,
-            chunk_total=total,
-        )
-        if not result:
-            return
-        msg = {**result, "state": "speaking" if "audio_response" in result else "idle"}
-        # Chunk position rides the frame so a device report can say WHICH part
-        # of the reply it covers (review round 3: one spoken reply is several
-        # chunks, and per-chunk rows alone cannot answer "did she hear the
-        # whole line"). The browser ignores unknown keys; talk_client echoes
-        # both back in playback_done. An older client that does not echo them
-        # leaves Hub writing per-chunk rows with no position -- same as before,
-        # just without a line verdict.
-        msg["chunk_index"] = index
-        msg["chunk_total"] = total
-        if "tts_error" in result:
-            # Stop the stream rather than skipping ahead. Playing chunk 3
-            # after chunk 2 failed would speak a reply with a hole in the
-            # middle and no indication anything was dropped -- worse than
-            # stopping, because it is silently wrong rather than visibly
-            # short. The browser surfaces tts_error as a warning line.
-            msg["text"] = chunk
+    try:
+        for index, chunk in enumerate(chunks):
+            result = await synthesize_tts_reply(
+                chunk,
+                tts_client,
+                timeout_sec=float(settings.HUB_TTS_TIMEOUT_SEC),
+                lane="ws",
+                correlation_id=correlation_id,
+                session_id=session_id,
+                chunk_index=index,
+                chunk_total=total,
+            )
+            if not result:
+                return
+            msg = {**result, "state": "speaking" if "audio_response" in result else "idle"}
+            # Chunk position rides the frame so a device report can say WHICH part
+            # of the reply it covers (review round 3: one spoken reply is several
+            # chunks, and per-chunk rows alone cannot answer "did she hear the
+            # whole line"). The browser ignores unknown keys; talk_client echoes
+            # both back in playback_done. An older client that does not echo them
+            # leaves Hub writing per-chunk rows with no position -- same as before,
+            # just without a line verdict.
+            msg["chunk_index"] = index
+            msg["chunk_total"] = total
+            if "tts_error" in result:
+                # Stop the stream rather than skipping ahead. Playing chunk 3
+                # after chunk 2 failed would speak a reply with a hole in the
+                # middle and no indication anything was dropped -- worse than
+                # stopping, because it is silently wrong rather than visibly
+                # short. The browser surfaces tts_error as a warning line.
+                if index == 0:
+                    if bus is not None:
+                        await release_chat_turn_effect(bus, effect=EFFECT_TTS, chat_correlation_id=correlation_id)
+                msg["text"] = chunk
+                await queue.put(msg)
+                return
             await queue.put(msg)
-            return
-        await queue.put(msg)
+    except Exception:
+        if bus is not None:
+            await release_chat_turn_effect(bus, effect=EFFECT_TTS, chat_correlation_id=correlation_id)
+        raise
 
 
 async def websocket_endpoint(websocket: WebSocket):

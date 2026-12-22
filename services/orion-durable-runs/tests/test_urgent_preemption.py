@@ -341,6 +341,7 @@ def bare_runtime(holds, store=None):
     rt._outreach_loaded_at = None
     rt._abandons, rt._abandons_loaded_at, rt._abandoning = {}, None, {}
     rt._urgent_drivers = set()
+    rt._interactive_drivers = set()
     rt._system_drivers = set()
     return rt
 

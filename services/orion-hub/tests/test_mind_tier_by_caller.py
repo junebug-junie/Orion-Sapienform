@@ -57,7 +57,9 @@ EXPECTED_ORIGIN = {
     # Orion through turn_origin=car_clock (sql-writer _memory_turn_initiator).
     ("services/orion-hub/scripts/websocket_handler.py", "run_car_clock_line", "run_unified_turn"): [None],
     ("services/orion-hub/scripts/websocket_handler.py", "websocket_endpoint", "build_chat_request"): ["if:juniper|else:None"],
-    ("services/orion-hub/scripts/curiosity_investigation.py", "_generate", "execute_unified_turn"): ["orion"],
+    # Orion's own runs are "orion". A durable chat turn passes on who typed it (ChatOrionTurnBriefV1).
+    ("services/orion-hub/scripts/curiosity_investigation.py", "_generate", "execute_unified_turn"): [
+        "if:chat_utterance_origin|else:orion"],
     ("services/orion-hub/scripts/reading_turn_listener.py", "_execute", "execute_unified_turn"): [None],
     ("services/orion-hub/scripts/endogenous_outreach.py", "_attempt_unified_turn", "execute_unified_turn"): [None],
     ("services/orion-hub/scripts/collapse_mirror_chat_reply.py", "_run_chat_lane_turn", "execute_unified_turn"): [None],
@@ -87,8 +89,10 @@ def _origin_literal(node: ast.Call) -> object:
             if isinstance(kw.value, ast.Constant):
                 return kw.value.value
             v = kw.value
-            if isinstance(v, ast.IfExp) and isinstance(v.body, ast.Constant) and isinstance(v.orelse, ast.Constant):
-                return f"if:{v.body.value}|else:{v.orelse.value}"
+            if isinstance(v, ast.IfExp) and isinstance(v.orelse, ast.Constant):
+                # A non-literal "if" side is reported by its expression, so it is pinned too.
+                body = v.body.value if isinstance(v.body, ast.Constant) else ast.unparse(v.body)
+                return f"if:{body}|else:{v.orelse.value}"
             return "<non-literal>"
     return None
 

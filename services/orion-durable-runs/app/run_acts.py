@@ -195,7 +195,9 @@ def run_act_family(state: dict[str, Any]) -> RunActFamily | None:
       code-only upkeep too: Hub already stored the fence, and this run only writes the dig line.
       It opens no act and bids nothing. orion_day.letter opens
       no run act here: Prime opens and closes its ``make`` act itself (actor prime; living Prime
-      #3224 Part 3). temporal_self / physiology / personality / situation are timer threads, not durable runs.
+      #3224 Part 3). chat.orion_turn opens no run act here: Hub's own ``_publish_reply_say_act``
+      already opens the ``hub.chat_reply`` ``say`` act keyed on ``chat_correlation_id``.
+      temporal_self / physiology / personality / situation are timer threads, not durable runs.
     """
     workflow = state.get("workflow") or CURIOSITY_WORKFLOW
     brief = state.get("brief") if isinstance(state.get("brief"), dict) else {}

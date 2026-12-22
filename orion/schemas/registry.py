@@ -919,6 +919,7 @@ from orion.schemas.journal_compose_run import JournalComposeRunBriefV1
 from orion.schemas.harness_step_run import HarnessEchoSmokeBriefV1
 from orion.schemas.consult_turn_run import ConsultOrionTurnBriefV1
 from orion.schemas.session_roundup_run import SessionRoundupBriefV1
+from orion.schemas.chat_turn_run import ChatOrionTurnBriefV1
 from orion.schemas.intention import (
     IntentionCarryBriefV1, IntentionDeliverResultV1, IntentionDeliverV1, IntentionOrderResultV1, IntentionOrderV1,
     IntentionSourceV1,
@@ -1193,6 +1194,9 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     # Session threads (orion/schemas/session_roundup_run.py): the hourly round-up run's brief (nested in
     # DurableRunRequestV1; Hub's round-up loop is the only producer).
     "SessionRoundupBriefV1": SessionRoundupBriefV1,
+    # Durable chat turns (orion/schemas/chat_turn_run.py): one Juniper chat turn brief (nested in
+    # DurableRunRequestV1; Hub submits through cortex-orch behind HUB_CHAT_DURABLE_ENABLED).
+    "ChatOrionTurnBriefV1": ChatOrionTurnBriefV1,
     # Intentions Prime takes on (orion/schemas/intention.py): the carry run's brief (nested in DurableRunRequestV1),
     # Prime's order and delivery calls to Hub and Hub's answers (HTTP, not bus kinds), and an adapter's output.
     "IntentionCarryBriefV1": IntentionCarryBriefV1,

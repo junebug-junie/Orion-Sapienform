@@ -4,3 +4,4 @@
 SQLAlchemy==2.0.43
 # Reading resonance persistence tests use the Hub SQL client against isolated Postgres.
 asyncpg>=0.29,<1
+fakeredis>=2.23,<3

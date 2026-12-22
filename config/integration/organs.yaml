@@ -198,7 +198,7 @@ organs:
     stance_workflows: [chat, consult_orion_turn, session_roundup, endogenous_outreach]
     temporal_sources: [chat_turn, hub_browse]
     families: [hub.chat_reply, hub.outreach, durable.consult_orion_turn, durable.session_roundup, turn]
-    workflows: [consult.orion_turn, session_roundup.orion_turn]
+    workflows: [consult.orion_turn, session_roundup.orion_turn, chat.orion_turn]
     # Chat-driven PR review claim (PR #4729): cortex-orch publishes; Hub session round-up claims a PR thread.
     channels: ["orion:session_threads:review_claim:request"]
     reads_now: null

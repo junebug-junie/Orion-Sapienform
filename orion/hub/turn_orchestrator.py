@@ -29,7 +29,7 @@ from orion.hub.cockpit_emit import (
     timeline_complete_frame,
 )
 from orion.hub.turn_request import build_orion_turn_request
-from orion.harness.cut_short import GOVERNOR_RESTART_CUT_CODE, GOVERNOR_RESTART_CUT_TEXT
+from orion.harness.cut_short import GOVERNOR_RESTART_CUT_CODE, GOVERNOR_RESTART_CUT_TEXT, is_cut_short_code
 from orion.schemas.context_exec import ContextExecPermissionV1
 from orion.gpu_pool.placement import discovered_role, placement_from_lease
 from orion.situational.context import build_situation_for_ctx, hub_settings_to_runtime_namespace
@@ -1248,6 +1248,9 @@ async def _execute_unified_turn_body(
     stance_view_message: str | None = None,
     turn_origin: str | None = None,
     picture_origin_trusted: bool = False,
+    persist_correlation_id: str | None = None,
+    stored_user_message: str | None = None,
+    chat_retry_remains: bool = False,
 ) -> list[dict[str, Any]]:
     """Orion capability: unified Hub chat turn.
 
@@ -1308,16 +1311,19 @@ async def _execute_unified_turn_body(
         # work-class route once here so no caller's chat label can send a chat-class attach.
         resolved_fcc_model_label = f"{FCC_LLAMACPP_MODEL_PREFIX}{GPU_LEASE_ROUTE}"
 
+    # What Juniper said. On a durable chat retry of a cut-short reply, ``user_message`` also carries the retry note
+    # and Orion's own cut text: that must never be read as her words (her tone, her word count).
+    heard_message = user_message if stored_user_message is None else stored_user_message
     if emit_observation_fn is not None:
         try:
-            emit_observation_fn(surface_text=user_message, source_id=session_id or "anonymous")
+            emit_observation_fn(surface_text=heard_message, source_id=session_id or "anonymous")
         except Exception:
             logger.debug("emit_observation hook failed corr=%s", correlation_id, exc_info=True)
     else:
         try:
             from orion.mind.substrate_emit import emit_observation
 
-            emit_observation(surface_text=user_message, source_id=session_id or "anonymous")
+            emit_observation(surface_text=heard_message, source_id=session_id or "anonymous")
         except Exception:
             logger.debug("emit_observation failed corr=%s", correlation_id, exc_info=True)
 
@@ -1358,7 +1364,7 @@ async def _execute_unified_turn_body(
         bus=bus,
         correlation_id=correlation_id,
         session_id=session_id,
-        user_message=user_message,
+        user_message=heard_message,
         continuity_messages=continuity_messages,
         settings=cfg,
         gpu_lease=turn_gpu_lease,
@@ -1457,7 +1463,7 @@ async def _execute_unified_turn_body(
     if history_only:
         last = history_only[-1]
         last_content = str(last.get("content") or "").strip() if isinstance(last, dict) else None
-        if last_content is not None and last_content == user_message.strip():
+        if last_content is not None and last_content == heard_message.strip():
             history_only = history_only[:-1]
     recent_turns = build_turn_window(
         history_only, max_turns=HARNESS_RECENT_TURNS_MAX, keep_timestamps=True
@@ -1467,7 +1473,7 @@ async def _execute_unified_turn_body(
     # stance_inputs["harness_user_message"] below also takes the stance view:
     # every stance_inputs key is rendered into the stance prompt, and the full
     # message is exactly what a stance view leaves out.
-    stance_view = (stance_view_message or "").strip()
+    stance_view = (stance_view_message or stored_user_message or "").strip()    # a chat retry: judge her message
     stance_user_message = appraisal or stance_view or user_message
     stance_inputs: dict[str, Any] = {"user_message": stance_user_message}
     if utterance_origin in ("juniper", "orion"):
@@ -1632,7 +1638,7 @@ async def _execute_unified_turn_body(
             bus=bus,
             correlation_id=correlation_id,
             session_id=session_id,
-            user_message=user_message,
+            user_message=heard_message,
             repair_bundle=repair_bundle,
             stance_disposition="stance_timeout",
             stance_disposition_reasons=[timeout_reason],
@@ -1679,7 +1685,7 @@ async def _execute_unified_turn_body(
             bus=bus,
             correlation_id=correlation_id,
             session_id=session_id,
-            user_message=user_message,
+            user_message=heard_message,
             repair_bundle=repair_bundle,
             stance_disposition=thought.disposition,
             stance_disposition_reasons=thought.disposition_reasons,
@@ -1698,7 +1704,7 @@ async def _execute_unified_turn_body(
         bus=bus,
         correlation_id=correlation_id,
         session_id=session_id,
-        user_message=user_message,
+        user_message=heard_message,
         repair_bundle=repair_bundle,
         stance_disposition=thought.disposition,
         stance_disposition_reasons=thought.disposition_reasons,
@@ -1715,7 +1721,7 @@ async def _execute_unified_turn_body(
     prime_task = asyncio.create_task(_build_prime_block(bus, settings=cfg, correlation_id=correlation_id))
     situation_bundle = await _build_situation_prompt_fragment(
         session_id=session_id,
-        user_message=user_message,
+        user_message=heard_message,
         payload=payload,
         settings=cfg,
         correlation_id=correlation_id,
@@ -2070,6 +2076,9 @@ async def _execute_unified_turn_body(
             conversation_phase=situation_bundle.get("conversation_phase"),
             promise_view=promise_view,
             turn_origin=turn_origin,
+            persist_correlation_id=persist_correlation_id,
+            stored_user_message=stored_user_message,
+            chat_retry_remains=chat_retry_remains,
         )
         degraded_frame = {
             "type": "turn_degraded",
@@ -2108,6 +2117,9 @@ async def _execute_unified_turn_body(
         conversation_phase=situation_bundle.get("conversation_phase"),
         promise_view=promise_view,
         turn_origin=turn_origin,
+        persist_correlation_id=persist_correlation_id,
+        stored_user_message=stored_user_message,
+        chat_retry_remains=chat_retry_remains,
     )
     await _finish_cockpit(run, success=True)
     return _with_staged_count(_success_frames(
@@ -2117,6 +2129,24 @@ async def _execute_unified_turn_body(
         mode_tag=mode_tag,
         retain_fetch_text=reading_only,
     ), staged_attachments if staging_attempted else None)
+
+
+def _durable_chat_withhold_reason(run: HarnessRunV1, text: str, *, retry_remains: bool) -> str | None:
+    """Why a durable chat attempt's text must not be saved as the reply, else None.
+
+    Hub saves inside the attempt, before durable-runs judges it. Text the caller rejects outright
+    (``CuriosityInvestigation._generate``: context overflow, error-shaped) is never a reply. A
+    cut-short reply is saved only when no retry is left: otherwise the retry's finished reply would
+    find its effects already claimed by the cut one."""
+    from orion.cognition.cortex_payload_extract import looks_like_error_text
+
+    if is_context_overflow_text(text):
+        return "context_overflow"
+    if looks_like_error_text(text):
+        return "error_shaped_text"
+    if retry_remains and is_cut_short_code(run.grounding_status):
+        return "cut_short_will_retry"
+    return None
 
 
 async def _publish_unified_turn_chat_history(
@@ -2134,6 +2164,9 @@ async def _publish_unified_turn_chat_history(
     conversation_phase: dict[str, Any] | None = None,
     promise_view: Any = None,
     turn_origin: str | None = None,
+    persist_correlation_id: str | None = None,
+    stored_user_message: str | None = None,
+    chat_retry_remains: bool = False,
 ) -> None:
     """Orion capability: unified-turn persistence after successful handoff.
 
@@ -2156,6 +2189,13 @@ async def _publish_unified_turn_chat_history(
     sql-writer merges user+assistant into one `chat_history_log` row and only
     writes `client_meta` when the event carries one.
 
+    ``persist_correlation_id`` (durable chat turns): when a durable chat turn
+    runs under a per-attempt ``correlation_id``, all persisted chat rows, turn
+    envelopes, and ledger acts still key on the single ``chat_correlation_id``
+    so retries stay idempotent. ``stored_user_message`` preserves Juniper's
+    original text when a cut-short retry wraps ``user_message`` with a retry
+    preamble. ``chat_retry_remains``: see ``_durable_chat_withhold_reason``.
+
     Persists the finalized turn only after the governor returned final text:
     chat-history envelopes (so sql-writer lands chat_history_log rows) and a
     chat-turn envelope, honoring no_write. When earlier phases fail none of
@@ -2173,16 +2213,27 @@ async def _publish_unified_turn_chat_history(
     (services/orion-vector-host/app/tissue_feed.py) in-process, so no
     separate candidate event is needed anymore.
     """
+    persist_id = str(persist_correlation_id or correlation_id).strip() or correlation_id
     early = ("no_bus" if bus is None
              else "no_write" if (payload.get("no_write") or payload.get("x_no_write"))
              else "empty_reply" if not str(response_text or "").strip() else None)
+    if early is None and persist_correlation_id:
+        early = _durable_chat_withhold_reason(run, str(response_text), retry_remains=chat_retry_remains)
+        if early is not None:
+            logger.info("durable_chat_reply_withheld corr=%s attempt_corr=%s reason=%s",
+                        persist_id, correlation_id, early)
     if early is not None:
         # The turn got a promise view (it logged ``promise_view``) but is not persisted, so no promise
         # act can open: still one ``promise_ledger`` line (live 2026-11-17: a no_write eval turn,
         # d449db8c, left a view line and no ledger line).
-        _log_promise_ledger_skip(promise_view, correlation_id, early)
+        _log_promise_ledger_skip(promise_view, persist_id, early)
         return
 
+    from orion.hub.chat_turn_idempotency import (
+        EFFECT_CHAT_TURN,
+        chat_turn_effect_done,
+        claim_chat_turn_effect,
+    )
     from scripts.chat_history import (
         build_chat_history_envelope,
         build_chat_turn_envelope,
@@ -2205,6 +2256,9 @@ async def _publish_unified_turn_chat_history(
         "harness_grounding_status": run.grounding_status,
         "chat_route": CHAT_ROUTE_UNIFIED_TURN_HARNESS,
     }
+    if persist_correlation_id and stored_user_message is not None:
+        # Set only on a retry of a cut-short reply: this text was written on top of one Juniper never saw.
+        spark_meta["continued_from_cut_short"] = True
     if isinstance(conversation_phase, dict) and conversation_phase.get("phase_change"):
         spark_meta["conversation_phase"] = dict(conversation_phase)
 
@@ -2220,7 +2274,7 @@ async def _publish_unified_turn_chat_history(
                 "trace_role": "reflection",
                 "trace_stage": "post_answer",
                 "content": reflection_text,
-                "correlation_id": correlation_id,
+                "correlation_id": persist_id,
                 "session_id": session,
             }
 
@@ -2228,18 +2282,19 @@ async def _publish_unified_turn_chat_history(
     # it as the user half. The spoken reply is the assistant half. The model
     # still received the instruction as this turn's user_message.
     clock_line = turn_origin == "car_clock"
-    stored_prompt = "" if clock_line else user_message
+    persisted_user_message = user_message if stored_user_message is None else stored_user_message
+    stored_prompt = "" if clock_line else persisted_user_message
     envelopes = []
     if not clock_line:
         envelopes.append(
             build_chat_history_envelope(
-                content=user_message,
+                content=persisted_user_message,
                 role="user",
                 session_id=session,
-                correlation_id=correlation_id,
+                correlation_id=persist_id,
                 speaker=str(user_id or "user"),
                 tags=[mode_tag],
-                message_id=f"{correlation_id}:user",
+                message_id=f"{persist_id}:user",
                 memory_status="accepted",
                 memory_tier="ephemeral",
                 client_meta=dict(client_meta) if client_meta else None,
@@ -2250,34 +2305,47 @@ async def _publish_unified_turn_chat_history(
             content=response_text,
             role="assistant",
             session_id=session,
-            correlation_id=correlation_id,
+            correlation_id=persist_id,
             speaker=hub_settings.SERVICE_NAME,
             model=fcc_model_label,
             tags=[mode_tag],
-            message_id=f"{correlation_id}:assistant",
+            message_id=f"{persist_id}:assistant",
             reasoning_trace=reasoning_trace,
             client_meta=dict(client_meta) if client_meta else None,
         )
     )
-    await publish_chat_history(bus, envelopes)
-
     env_turn = build_chat_turn_envelope(
         prompt=stored_prompt,
         response=response_text,
         session_id=session,
-        correlation_id=correlation_id,
+        correlation_id=persist_id,
         user_id=str(user_id) if user_id else None,
         response_identity=fcc_model_label,
         source_label=source_label,
         spark_meta=spark_meta,
-        turn_id=correlation_id,
+        turn_id=persist_id,
         memory_status="accepted",
         memory_tier="ephemeral",
         reasoning_trace=reasoning_trace,
         thinking_source="orion_unified_turn",
         turn_origin=turn_origin,
     )
-    await publish_chat_turn(bus, env_turn)
+    # A durable turn (persist_correlation_id) can be sent again after Hub died or a publish failed. It is
+    # marked done only AFTER both publishes, so a failed or cancelled one is written by the retry, never
+    # lost. Once done, the first saved reply stays: the history row and the turn envelope never disagree.
+    if not persist_correlation_id:
+        await publish_chat_history(bus, envelopes)
+        await publish_chat_turn(bus, env_turn)
+    elif await chat_turn_effect_done(bus, effect=EFFECT_CHAT_TURN, chat_correlation_id=persist_id):
+        logger.info("unified_turn chat_history_skipped_already_done corr=%s", persist_id)
+        # The saved reply is an earlier attempt's. This one is never shown, so it must not open promises.
+        _log_promise_ledger_skip(promise_view, persist_id, "reply_already_saved")
+        promise_view = None
+    else:
+        # A publish error fails the attempt: a run must not complete with an unsaved reply.
+        await publish_chat_history(bus, envelopes, raise_on_error=True)
+        await publish_chat_turn(bus, env_turn, raise_on_error=True)
+        await claim_chat_turn_effect(bus, effect=EFFECT_CHAT_TURN, chat_correlation_id=persist_id)
 
     # 2026-08-14: the third, raw-dict legacy publish to `chat_history_channel`
     # was deleted here (the WS twin of the one in
@@ -2297,27 +2365,29 @@ async def _publish_unified_turn_chat_history(
 
     logger.info(
         "unified_turn chat_history published corr=%s session=%s source=%s",
-        correlation_id,
+        persist_id,
         session,
         source_label,
     )
     await _publish_reply_say_act(
         bus,
-        correlation_id=correlation_id,
+        correlation_id=persist_id,
         session_id=session,
         source_label=source_label,
         client_meta=client_meta,
+        durable=bool(persist_correlation_id),
     )
     if promise_view is not None:
         task = asyncio.create_task(_publish_promise_acts(
             bus,
-            correlation_id=correlation_id,
+            correlation_id=persist_id,
             session_id=session,
             source_label=source_label,
             client_meta=client_meta,
             reflection=run.reflection,
             promise_view=promise_view,
-        ), name=f"promise-acts-{correlation_id}")
+            durable=bool(persist_correlation_id),
+        ), name=f"promise-acts-{persist_id}")
         _PROMISE_ACT_TASKS.add(task)
         task.add_done_callback(_PROMISE_ACT_TASKS.discard)
         _promise_turn_mark("logged")  # the task logs this turn's one promise_ledger line
@@ -2330,6 +2400,7 @@ async def _publish_reply_say_act(
     session_id: str | None,
     source_label: str,
     client_meta: Mapping[str, Any] | None,
+    durable: bool = False,
 ) -> bool:
     """Act ledger (rung 2): Orion's chat reply to Juniper is a ``say`` act.
 
@@ -2338,8 +2409,15 @@ async def _publish_reply_say_act(
     closes it from chat_history_log (this turn's own row excluded by
     correlation id). Only Juniper's own hub turns: other chat_history sources
     and unsolicited rows are not replies to her. Best-effort, never raises.
-    Gated by HUB_ACT_LEDGER_ENABLED.
+    Gated by HUB_ACT_LEDGER_ENABLED. ``durable`` (chat.orion_turn): the turn can be sent again, so it is
+    marked done AFTER the publish. A Hub killed in between opens the act twice, and the ledger keeps the
+    first open of an act id; claimed first, the act would be lost. Live chat never touches the claims.
     """
+    from orion.hub.chat_turn_idempotency import (
+        EFFECT_REPLY_SAY_ACT,
+        chat_turn_effect_done,
+        claim_chat_turn_effect,
+    )
     from scripts.settings import settings as hub_settings
 
     if not bool(getattr(hub_settings, "HUB_ACT_LEDGER_ENABLED", True)):
@@ -2347,6 +2425,9 @@ async def _publish_reply_say_act(
     if bus is None or source_label != "hub_orion":
         return False
     if str((client_meta or {}).get("unsolicited") or "").lower() == "true" or (client_meta or {}).get("unsolicited") is True:
+        return False
+    if durable and await chat_turn_effect_done(bus, effect=EFFECT_REPLY_SAY_ACT, chat_correlation_id=correlation_id):
+        logger.info("reply_say_act_skipped_already_done corr=%s", correlation_id)
         return False
     try:
         from orion.grammar.acts import (
@@ -2375,6 +2456,8 @@ async def _publish_reply_say_act(
             session_id=session_id,
         )
         await publish_grammar_event(bus, event, source_name="orion-hub")
+        if durable:
+            await claim_chat_turn_effect(bus, effect=EFFECT_REPLY_SAY_ACT, chat_correlation_id=correlation_id)
         return True
     except Exception as exc:  # noqa: BLE001 -- the reply is already delivered; the act is a trace
         logger.warning("reply_say_act_publish_failed corr=%s error=%s", correlation_id, exc)
@@ -2463,6 +2546,7 @@ async def _publish_promise_acts(
     client_meta: Mapping[str, Any] | None,
     reflection: Any,
     promise_view: Any = None,
+    durable: bool = False,
 ) -> dict[str, int] | None:
     """Intention ledger D2 (shadow until #3531): the promise acts of the reply Juniper just got.
 
@@ -2473,7 +2557,7 @@ async def _publish_promise_acts(
     act per firm promise in this reply and one per earlier offer this message accepted; closes each
     promise the judge marked kept with a delivering quote (orion/hub/promise_ledger.py). Best-effort,
     never raises. Runs as a background task, so the reply never waits on it. Gated by
-    HUB_PROMISE_LEDGER_ENABLED and HUB_ACT_LEDGER_ENABLED.
+    HUB_PROMISE_LEDGER_ENABLED and HUB_ACT_LEDGER_ENABLED. ``durable``: as in ``_publish_reply_say_act``.
     """
     from scripts.settings import settings as hub_settings
 
@@ -2497,14 +2581,26 @@ async def _publish_promise_acts(
         # says why, so "skipped" and "never ran" are told apart.
         logger.info("promise_ledger corr=%s outcome=skipped reason=%s", correlation_id, skip)
         return None
+    from orion.hub.chat_turn_idempotency import (
+        EFFECT_PROMISE_ACTS,
+        chat_turn_effect_done,
+        claim_chat_turn_effect,
+    )
+
+    if durable and await chat_turn_effect_done(bus, effect=EFFECT_PROMISE_ACTS, chat_correlation_id=correlation_id):
+        logger.info("promise_ledger corr=%s outcome=skipped reason=already_done", correlation_id)
+        return None
     try:
         from orion.hub.promise_ledger import publish_promise_acts
 
         # The offers the judge was shown come from the same pre-turn read: one read, so an accepted
         # quote always maps to the ref the judge saw.
-        return await publish_promise_acts(bus, correlation_id=str(correlation_id), session_id=session_id,
-                                          reflection=reflection, prior_offers=list(promise_view.offers),
-                                          open_promises=[(p.id, p.quote) for p in promise_view.open_promises])
+        counts = await publish_promise_acts(bus, correlation_id=str(correlation_id), session_id=session_id,
+                                            reflection=reflection, prior_offers=list(promise_view.offers),
+                                            open_promises=[(p.id, p.quote) for p in promise_view.open_promises])
+        if durable and not counts.get("failed"):
+            await claim_chat_turn_effect(bus, effect=EFFECT_PROMISE_ACTS, chat_correlation_id=correlation_id)
+        return counts
     except Exception as exc:  # noqa: BLE001 -- a background trace; never fails the turn
         logger.warning("promise_acts_failed corr=%s error=%s", correlation_id, exc)
         logger.info("promise_ledger corr=%s outcome=failed reason=%s", correlation_id, type(exc).__name__)

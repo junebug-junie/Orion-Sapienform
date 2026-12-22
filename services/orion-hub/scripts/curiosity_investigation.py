@@ -387,6 +387,7 @@ from orion.schemas.durable_run import (
 )
 from orion.curiosity.urgent_prompt import build_urgent_prompt
 from orion.schemas.curiosity_urgent import CuriosityUrgentSeedV1
+from orion.schemas.chat_turn_run import CHAT_ORION_TURN_TAG
 from orion.schemas.orion_day import ORION_DAY_LETTER_SOURCE_TAG
 from orion.schemas.session_roundup_run import SESSION_ROUNDUP_TAG
 from orion.schemas.curiosity_focus import FOCUS_QUESTION_MAX_CHARS, CuriosityFocusAnchorV1
@@ -404,10 +405,16 @@ logger = logging.getLogger("orion-hub.curiosity_investigation")
 
 
 # Durable turns served on this seam that are NOT curiosity runs: a consult reply to Claude
-# (consult.orion_turn, source "consult_orion_turn:<turn>") and Prime's day letter
-# (orion_day.letter, living Prime Part 3), and the hourly session round-up (session_roundup.orion_turn,
-# source "session_roundup:<round>"). Their reads are not framed as a curiosity run's.
-NON_CURIOSITY_TURN_SOURCES: tuple[str, ...] = ("consult_orion_turn", ORION_DAY_LETTER_SOURCE_TAG, SESSION_ROUNDUP_TAG)
+# (consult.orion_turn, source "consult_orion_turn:<turn>"), Prime's day letter
+# (orion_day.letter, living Prime Part 3), the hourly session round-up (session_roundup.orion_turn,
+# source "session_roundup:<round>"), and durable Hub chat turns (chat.orion_turn, source "chat").
+# Their reads are not framed as a curiosity run's.
+NON_CURIOSITY_TURN_SOURCES: tuple[str, ...] = (
+    "consult_orion_turn",
+    ORION_DAY_LETTER_SOURCE_TAG,
+    SESSION_ROUNDUP_TAG,
+    CHAT_ORION_TURN_TAG,
+)
 
 
 def is_non_curiosity_turn_source(source: Any) -> bool:
@@ -1195,6 +1202,8 @@ class CuriosityInvestigation:
         urgent_turn_timeout_sec: float = 900.0,
         urgent_timeout_sec: float = 1200.0,
         held_turn_finalize_reserve_sec: float = 0.0,
+        # --- durable chat turns (HUB_CHAT_DURABLE_ENABLED) -------------------
+        chat_durable_enabled: bool = False,
     ) -> None:
         # Durable runs: when on, `_investigate` builds the same prompt and
         # hands the run to cortex instead of running the turn here; the
@@ -1202,6 +1211,7 @@ class CuriosityInvestigation:
         # reports completion on `orion:durable:run:state` (outreach stays here).
         self.kickoff_via_cortex = bool(kickoff_via_cortex)
         self.durable_admission_enabled = bool(durable_admission_enabled)
+        self.chat_durable_enabled = bool(chat_durable_enabled)
         self.max_queued_investigations = max(0, int(max_queued_investigations))
         if self.durable_admission_enabled and not self.kickoff_via_cortex:
             raise ValueError("durable admission requires kickoff_via_cortex")
@@ -6969,6 +6979,64 @@ class CuriosityInvestigation:
 
     # --- the turn ----------------------------------------------------------
 
+    async def _build_chat_continuity_messages(
+        self,
+        *,
+        session_id: str,
+        user_message: str,
+        correlation_id: str,
+    ) -> list[dict[str, Any]] | None:
+        """Rehydrate session history + cross-chat blend for a durable chat turn.
+
+        Fail-open to None when Hub settings or Postgres history are unavailable (e.g. unit tests
+        or cold startup) so a durable chat turn still executes rather than crashing before the
+        motor runs.
+        """
+        try:
+            from scripts.chat_history_rehydrate import blend_history_with_other_chats, rehydrate_history
+            from scripts.cortex_request_builder import build_continuity_messages
+            from scripts.settings import settings as hub_settings
+
+            turns = int(getattr(hub_settings, "HUB_CONTEXT_TURNS", 10))
+            max_age_hours = float(getattr(hub_settings, "HUB_HISTORY_REHYDRATE_MAX_AGE_HOURS", 48.0))
+            history: list[dict[str, Any]] = []
+            await rehydrate_history(
+                history,
+                session_id=session_id,
+                # A re-sent turn must not read its own saved reply as an earlier turn.
+                exclude_correlation_id=correlation_id,
+                max_turns=turns,
+                max_age_hours=max_age_hours,
+                enabled=bool(getattr(hub_settings, "HUB_HISTORY_REHYDRATE_ENABLED", True)),
+                side_exchange_max=int(getattr(hub_settings, "HUB_HISTORY_SIDE_EXCHANGE_MAX", 3) or 0),
+                side_exchange_trim_chars=int(
+                    getattr(hub_settings, "HUB_HISTORY_SIDE_EXCHANGE_TRIM_CHARS", 300)
+                ),
+            )
+            history.append({"role": "user", "content": user_message})
+            turn_history = await blend_history_with_other_chats(
+                history,
+                session_id=session_id,
+                max_turns=turns,
+                max_age_hours=max_age_hours,
+                enabled=bool(getattr(hub_settings, "HUB_HISTORY_ALL_CHATS_ENABLED", False)),
+                correlation_id=correlation_id,
+            )
+            return build_continuity_messages(
+                history=turn_history,
+                latest_user_prompt=user_message,
+                turns=turns,
+                keep_timestamps=True,
+            )
+        except Exception as exc:  # noqa: BLE001 -- fail-open to cold continuity
+            logger.warning(
+                "durable_chat_continuity_failed session=%s corr=%s err=%s",
+                session_id,
+                correlation_id,
+                exc,
+            )
+            return None
+
     async def _generate(
         self,
         prompt: str,
@@ -6985,6 +7053,20 @@ class CuriosityInvestigation:
         resume_key: str | None = None,
         curiosity_focus: CuriosityFocusAnchorV1 | None = None,
         workdir: str | None = None,
+        persist_as: str | None = None,
+        chat_correlation_id: str | None = None,
+        chat_mode: str | None = None,
+        chat_client_meta: Mapping[str, Any] | None = None,
+        chat_attachments: Sequence[Any] | None = None,
+        chat_user_id: str | None = None,
+        chat_surface_context: Mapping[str, Any] | None = None,
+        chat_utterance_origin: str | None = None,
+        chat_turn_origin: str | None = None,
+        chat_history_source: str | None = None,
+        chat_caller_outside_docker: bool | None = None,
+        chat_user_message: str | None = None,
+        chat_retry_remains: bool | None = None,
+        continuity_messages: list[dict[str, Any]] | None = None,
     ) -> Tuple[str, dict]:
         """Real unified-turn generation. Returns ("", debug) on any failure,
         defer, or degraded run -- same "never fabricate, silence over a false
@@ -7030,7 +7112,31 @@ class CuriosityInvestigation:
 
         started = time.monotonic()
         turn_timeout = self.timeout_sec if timeout_sec is None else timeout_sec
-        payload = _turn_payload(source, fcc_model_label or self._fcc_model_label)
+        chat_persist = persist_as == "chat"
+        if chat_persist:
+            # Durable chat turn (docs/superpowers/specs/2026-11-25-durable-chat-turns-design.md):
+            # persists as a real chat turn under chat_correlation_id instead of no_write.
+            payload: dict[str, Any] = {
+                "mode": str(chat_mode or "orion").strip().lower() or "orion",
+                "source": source,
+            }
+            if fcc_model_label:
+                payload["fcc_model_label"] = fcc_model_label
+            if chat_user_id:
+                payload["user_id"] = chat_user_id
+            if chat_surface_context:
+                payload["surface_context"] = dict(chat_surface_context)
+            if chat_attachments:
+                payload["attachments"] = [
+                    a.model_dump(mode="json") if hasattr(a, "model_dump") else dict(a)
+                    for a in chat_attachments
+                ]
+            if chat_history_source:
+                payload["chat_history_source"] = chat_history_source
+            if chat_turn_origin:
+                payload["turn_origin"] = chat_turn_origin
+        else:
+            payload = _turn_payload(source, fcc_model_label or self._fcc_model_label)
         if curiosity_focus is not None:
             # The focus this run took: the governor anchors it in the system prompt
             # (orion/harness/task_anchor.py::build_focus_anchor).
@@ -7060,66 +7166,81 @@ class CuriosityInvestigation:
             if self.held_turn_finalize_reserve_sec > 0:
                 payload["harness_finalize_reserve_sec"] = self.held_turn_finalize_reserve_sec
         appraisal = None
-        if parent_run_id and source in (INVESTIGATION_TAG, SELF_INQUIRY_TAG):
+        if not chat_persist and parent_run_id and source in (INVESTIGATION_TAG, SELF_INQUIRY_TAG):
             appraisal = self._mind_appraisal_by_run_id.get(parent_run_id)
             # Hop notes + refused_budget PeerBrief for role-teach progress.
             # Queue score is read inside turn_orchestrator from FieldState
             # (official digester meter — no Hub EWMA). Each hint fails open.
             await self._attach_role_teach_progress_hints(payload, parent_run_id)
         turn_retrieval_query = cap_retrieval_query(retrieval_query)
+        turn_kwargs: dict[str, Any] = {
+            # A consult turn (consult.orion_turn), day letter (orion_day.letter), session round-up,
+            # or durable chat turn is not a curiosity run: no reading tool framed as one, and no
+            # read later told "a curiosity run of yours queued".
+            # A durable chat turn is bound as live chat is, so its reading and introspect tools work.
+            "reading_context": "unified_chat" if chat_persist else (
+                "curiosity" if parent_run_id and not is_non_curiosity_turn_source(source) else None),
+            "reading_parent_run_id": None if is_non_curiosity_turn_source(source) else parent_run_id,
+            "bus": self._bus,
+            "correlation_id": correlation_id,
+            "session_id": session_id or self.session_id,
+            "user_message": prompt,
+            "mind_appraisal_text": appraisal,
+            "retrieval_query": turn_retrieval_query,
+            # no_write (every turn but a durable chat turn): the journal entry below is the
+            # sole persistence path, so this does not also land as an untagged chat row.
+            # `fcc_model_label` is branch 1 of
+            # `turn_orchestrator._resolve_fcc_model_label` -- an
+            # explicit label wins outright, so this steers the LANE
+            # without touching `mode`. That matters: `mode_tag` is not
+            # cosmetic, it tags the chat_history_log row and rides into
+            # HarnessRunRequestV1.mode, and this loop's turns are
+            # Orion-mode turns that happen to run elsewhere, not Hub
+            # Agent-mode turns. Omitted entirely when unresolved, so
+            # `.get()` sees no key rather than an empty string.
+            "payload": payload,
+            "continuity_messages": continuity_messages if chat_persist else None,
+            "harness_rpc_bus": self._harness_rpc_bus or self._bus,
+            # THE RELAY IS PASSED, THE QUEUE IS NOT, and that pairing is
+            # the whole point. `turn_orchestrator` builds its
+            # `liveness_check` from the RELAY alone; the queue is only
+            # for fanning steps out to a watching browser, which an
+            # unattended loop has none of. `_dispatch_step` records
+            # `_last_seen[cid]` BEFORE any queue fan-out, so liveness
+            # works with no queue registered.
+            #
+            # Passing None here -- copied from endogenous_outreach, which
+            # still does -- made `liveness_check` None, and
+            # `_liveness_alive` returns False for that. So Hub's
+            # DELIBERATELY SOFT governor RPC ceiling
+            # (HUB_HARNESS_GOVERNOR_RPC_TIMEOUT_SEC, extendable to a hard
+            # HUB_HARNESS_GOVERNOR_RPC_MAX_WAIT_SEC while the turn is
+            # visibly stepping) was effectively HARD for every curiosity
+            # run. The one mechanism built to stop a long, genuinely
+            # working turn being killed was unreachable by construction.
+            "harness_step_relay": (
+                self._step_relay_provider() if self._step_relay_provider else None
+            ),
+            "harness_step_queue": None,
+            "urgent": urgent,
+        }
+        if workdir:
+            # Project-step carry: the governor uses this as the FCC cwd. None keeps the env workspace.
+            turn_kwargs["workspace"] = workdir
+        if chat_persist:
+            turn_kwargs["client_meta"] = dict(chat_client_meta) if chat_client_meta else None
+            turn_kwargs["turn_origin"] = chat_turn_origin
+            turn_kwargs["caller_outside_docker"] = bool(chat_caller_outside_docker)
+            turn_kwargs["persist_correlation_id"] = chat_correlation_id
+            turn_kwargs["chat_retry_remains"] = bool(chat_retry_remains)
+            if chat_user_message is not None:
+                turn_kwargs["stored_user_message"] = chat_user_message
         try:
             frames = await asyncio.wait_for(
                 execute_unified_turn(
-                    # A consult turn (consult.orion_turn) or the day letter (orion_day.letter) is not a
-                    # curiosity run: no reading tool framed as one, and no read later told "a curiosity
-                    # run of yours queued".
-                    reading_context="curiosity" if parent_run_id and not is_non_curiosity_turn_source(source) else None,
-                    reading_parent_run_id=None if is_non_curiosity_turn_source(source) else parent_run_id,
-                    bus=self._bus,
-                    correlation_id=correlation_id,
-                    session_id=session_id or self.session_id,
-                    user_message=prompt,
-                    utterance_origin="orion",
-                    mind_appraisal_text=appraisal,
-                    retrieval_query=turn_retrieval_query,
-                    # no_write: the journal entry below is the sole persistence
-                    # path, so this does not also land as an untagged chat row.
-                    # `fcc_model_label` is branch 1 of
-                    # `turn_orchestrator._resolve_fcc_model_label` -- an
-                    # explicit label wins outright, so this steers the LANE
-                    # without touching `mode`. That matters: `mode_tag` is not
-                    # cosmetic, it tags the chat_history_log row and rides into
-                    # HarnessRunRequestV1.mode, and this loop's turns are
-                    # Orion-mode turns that happen to run elsewhere, not Hub
-                    # Agent-mode turns. Omitted entirely when unresolved, so
-                    # `.get()` sees no key rather than an empty string.
-                    payload=payload,
-                    continuity_messages=None,
-                    harness_rpc_bus=self._harness_rpc_bus or self._bus,
-                    # THE RELAY IS PASSED, THE QUEUE IS NOT, and that pairing is
-                    # the whole point. `turn_orchestrator` builds its
-                    # `liveness_check` from the RELAY alone; the queue is only
-                    # for fanning steps out to a watching browser, which an
-                    # unattended loop has none of. `_dispatch_step` records
-                    # `_last_seen[cid]` BEFORE any queue fan-out, so liveness
-                    # works with no queue registered.
-                    #
-                    # Passing None here -- copied from endogenous_outreach, which
-                    # still does -- made `liveness_check` None, and
-                    # `_liveness_alive` returns False for that. So Hub's
-                    # DELIBERATELY SOFT governor RPC ceiling
-                    # (HUB_HARNESS_GOVERNOR_RPC_TIMEOUT_SEC, extendable to a hard
-                    # HUB_HARNESS_GOVERNOR_RPC_MAX_WAIT_SEC while the turn is
-                    # visibly stepping) was effectively HARD for every curiosity
-                    # run. The one mechanism built to stop a long, genuinely
-                    # working turn being killed was unreachable by construction.
-                    harness_step_relay=(
-                        self._step_relay_provider() if self._step_relay_provider else None
-                    ),
-                    harness_step_queue=None,
-                    urgent=urgent,
-                    # Project-step carry: the governor uses this as the FCC cwd. None keeps the env workspace.
-                    **({"workspace": workdir} if workdir else {}),
+                    # Spelled out here, not in turn_kwargs: tests/test_mind_tier_by_caller.py reads it.
+                    utterance_origin=chat_utterance_origin if chat_persist else "orion",
+                    **turn_kwargs,
                 ),
                 timeout=turn_timeout,
             )
@@ -7802,7 +7923,7 @@ class CuriosityInvestigation:
         )
         try:
             result = await self._turn_result_for(
-                request, hold_lock=request.gpu_lease is None
+                request, hold_lock=(request.gpu_lease is None and request.persist_as != "chat")
             )
         except Exception as exc:
             # A stale fence is a prompt refusal, not a full inference RPC wait.
@@ -7886,6 +8007,30 @@ class CuriosityInvestigation:
         # durable-runs' attempt timer is already running: a held turn's limit counts from
         # receipt, not from when `_generate` starts (hold fence, prompt read, lock wait).
         received = now
+        chat_persist = request.persist_as == "chat"
+        if chat_persist and not self.chat_durable_enabled:
+            logger.warning(
+                "durable_chat_turn_refused_disabled run=%s corr=%s chat_corr=%s",
+                request.run_id,
+                request.correlation_id,
+                request.chat_correlation_id,
+            )
+            return CuriosityTurnResultV1(
+                run_id=request.run_id,
+                correlation_id=request.correlation_id,
+                ok=False,
+                error="chat_durable_disabled",
+            )
+        if chat_persist and request.gpu_lease is None:
+            # The pool vouches for the run: its hold must be live and held by this chat run (checked just below).
+            # A request with no hold never came from an admitted chat.orion_turn run, so nothing is saved for it.
+            logger.warning("durable_chat_turn_refused_no_hold run=%s corr=%s", request.run_id, request.correlation_id)
+            return CuriosityTurnResultV1(
+                run_id=request.run_id,
+                correlation_id=request.correlation_id,
+                ok=False,
+                error="chat_durable_no_gpu_hold",
+            )
         key = f"{request.run_id}:{request.correlation_id}"
         if request.gpu_lease is not None:
             # Stage 4: the pool is the fence. Refuse a hold that is gone, re-granted (stale
@@ -7910,38 +8055,73 @@ class CuriosityInvestigation:
         future: asyncio.Future = asyncio.get_running_loop().create_future()
         self._turn_inflight[key] = future
 
-        measured = self._measured_turn(request.source_tag)
-        investigation = request.source_tag == INVESTIGATION_TAG
+        measured = (not chat_persist) and self._measured_turn(request.source_tag)
+        investigation = (not chat_persist) and request.source_tag == INVESTIGATION_TAG
 
         async def _run_turn() -> CuriosityTurnResultV1:
             turn_started_at = datetime.now(timezone.utc)
             try:
                 if measured:
                     await self._spend_turn_started(request.run_id)
-                prompt = await self._prompt_for_attempt(request)
-                text, debug = await self._generate(
-                    prompt, request.correlation_id, source=request.source_tag,
-                    parent_run_id=request.run_id,
+                prompt = request.prompt if chat_persist else await self._prompt_for_attempt(request)
+                continuity_messages = None
+                if chat_persist and request.session_id:
+                    continuity_messages = await self._build_chat_continuity_messages(
+                        session_id=request.session_id,
+                        user_message=request.chat_user_message or request.prompt,
+                        correlation_id=request.chat_correlation_id or request.correlation_id,
+                    )
+                generate_kwargs: dict[str, Any] = {
+                    "source": request.source_tag,
+                    "parent_run_id": request.run_id,
                     # Durable-run turns can name an explicit session (e.g.
-                    # self_sense_eval's shared clean session) -- `_generate`
-                    # already falls back to `self.session_id` when this is
-                    # None, same as every other caller.
-                    session_id=request.session_id,
-                    # A hold's role (e.g. agent-gpu2) is not a route: FCC names the hold's
-                    # work-class route and the gateway attaches every call to the hold.
-                    **({"fcc_model_label": f"{FCC_LLAMACPP_MODEL_PREFIX}{GPU_LEASE_ROUTE}",
-                        "timeout_sec": max(1.0, request.timeout_sec - (time.monotonic() - received))}
-                       if request.gpu_lease is not None else {}),
-                    **({"gpu_lease": request.gpu_lease} if request.gpu_lease is not None else {}),
-                    **({"urgent": True} if request.urgent is not None else {}),
-                    **({"retrieval_query": request.retrieval_query} if request.retrieval_query else {}),
-                    **({"curiosity_focus": request.focus} if request.focus is not None else {}),
-                    # A writing-only durable step (consult.orion_turn) says so; None keeps the gate.
-                    **({"require_lookup": request.require_lookup} if request.require_lookup is not None else {}),
-                    **({"workdir": request.workdir} if request.workdir else {}),
+                    # self_sense_eval's shared clean session or durable chat's
+                    # browser session) -- `_generate` already falls back to
+                    # `self.session_id` when this is None.
+                    "session_id": request.session_id,
                     # Stable across attempts, leases and restarts; the purpose keeps two
                     # different turns of one run from sharing a session.
-                    resume_key=f"{request.run_id}:{request.source_tag}",
+                    "resume_key": f"{request.run_id}:{request.source_tag}",
+                }
+                if request.gpu_lease is not None:
+                    # A hold's role (e.g. agent-gpu2) is not a route: FCC names the hold's
+                    # work-class route and the gateway attaches every call to the hold.
+                    generate_kwargs["fcc_model_label"] = f"{FCC_LLAMACPP_MODEL_PREFIX}{GPU_LEASE_ROUTE}"
+                    generate_kwargs["timeout_sec"] = max(1.0, request.timeout_sec - (time.monotonic() - received))
+                    generate_kwargs["gpu_lease"] = request.gpu_lease
+                elif chat_persist and request.fcc_model_label:
+                    generate_kwargs["fcc_model_label"] = request.fcc_model_label
+                if request.urgent is not None:
+                    generate_kwargs["urgent"] = True
+                if request.retrieval_query:
+                    generate_kwargs["retrieval_query"] = request.retrieval_query
+                if request.focus is not None:
+                    generate_kwargs["curiosity_focus"] = request.focus
+                if request.require_lookup is not None:
+                    # A writing-only durable step (consult.orion_turn, chat.orion_turn) says so;
+                    # None keeps the lookup gate.
+                    generate_kwargs["require_lookup"] = request.require_lookup
+                if request.workdir:
+                    generate_kwargs["workdir"] = request.workdir
+                if chat_persist:
+                    generate_kwargs.update(
+                        persist_as="chat",
+                        chat_correlation_id=request.chat_correlation_id,
+                        chat_mode=request.chat_mode,
+                        chat_client_meta=request.chat_client_meta,
+                        chat_attachments=request.chat_attachments,
+                        chat_user_id=request.chat_user_id,
+                        chat_surface_context=request.chat_surface_context,
+                        chat_utterance_origin=request.chat_utterance_origin,
+                        chat_turn_origin=request.chat_turn_origin,
+                        chat_history_source=request.chat_history_source,
+                        chat_caller_outside_docker=request.chat_caller_outside_docker,
+                        chat_user_message=request.chat_user_message,
+                        chat_retry_remains=request.chat_retry_remains,
+                        continuity_messages=continuity_messages,
+                    )
+                text, debug = await self._generate(
+                    prompt, request.correlation_id, **generate_kwargs
                 )
                 if measured:
                     await self._spend_turn_ended(request.run_id, turn_ok=bool(text))
@@ -7950,7 +8130,7 @@ class CuriosityInvestigation:
                     # A retry of this run may still record it: the run's end state settles the rest.
                     await self._stamp_consult_beliefs(request.run_id, release_missing=False)
                     await self._stamp_focus(request.run_id, turn_ok=bool(text))
-                if text and request.source_tag in (SELF_INQUIRY_TAG, INVESTIGATION_TAG):
+                if not chat_persist and text and request.source_tag in (SELF_INQUIRY_TAG, INVESTIGATION_TAG):
                     # After the spend/focus stamps: the hop is not part of the
                     # investigation's measured spend. Ends before the turn's limit.
                     await self._fit_run_answers_quietly(
@@ -7960,10 +8140,11 @@ class CuriosityInvestigation:
                         gpu_lease=request.gpu_lease,
                         deadline=received + request.timeout_sec,
                     )
-                # After the fit hop, in the background: the turn result never waits on the judge.
-                self._schedule_finding_register(request.run_id, request.source_tag, text, turn_started_at)
-                self._schedule_finding_bet(request.run_id, request.source_tag)
-                self._schedule_now_cites(request.run_id, request.source_tag, text)
+                if not chat_persist:
+                    # After the fit hop, in the background: the turn result never waits on the judge.
+                    self._schedule_finding_register(request.run_id, request.source_tag, text, turn_started_at)
+                    self._schedule_finding_bet(request.run_id, request.source_tag)
+                    self._schedule_now_cites(request.run_id, request.source_tag, text)
                 return CuriosityTurnResultV1(
                     run_id=request.run_id,
                     correlation_id=request.correlation_id,

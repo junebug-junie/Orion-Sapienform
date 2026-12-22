@@ -1301,6 +1301,12 @@ class Settings(BaseSettings):
     HUB_CURIOSITY_DURABLE_ADMISSION_ENABLED: bool = Field(
         default=True, alias="HUB_CURIOSITY_DURABLE_ADMISSION_ENABLED"
     )
+    # Durable chat turns (docs/superpowers/specs/2026-11-25-durable-chat-turns-design.md):
+    # lets Hub run a chat.orion_turn durable turn (persist_as="chat"). Nothing submits one until
+    # Patch 2 switches chat ingress over. False: Hub refuses such a turn.
+    HUB_CHAT_DURABLE_ENABLED: bool = Field(
+        default=True, alias="HUB_CHAT_DURABLE_ENABLED"
+    )
     # Hold new investigation briefs while this many earlier ones still wait for
     # a GPU hold (briefs are frozen at admission). 0 = no cap.
     HUB_CURIOSITY_MAX_QUEUED_INVESTIGATIONS: int = Field(

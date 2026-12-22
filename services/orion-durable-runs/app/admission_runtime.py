@@ -397,6 +397,9 @@ class AdmissionRuntime:
         # keyed on the run, not its checkpoint: when a lease was held, the next tick's _recover
         # writes a new checkpoint before the check runs.
         self._local_retries: set[str] = set()
+        # run -> (node, reason) of a restart whose trace is not written yet. Kept across a failed tick:
+        # _recover drops the lease, so the next tick could not tell which node the dead worker was in.
+        self._owed_traces: dict[str, tuple[str, str]] = {}
         self._local_paused_runs: set[str] = set()
         self._hints: set[str] = set()           # runs a pool event said something changed for
         self._checked: dict[str, float] = {}    # run -> monotonic time of its last waiting-hold read
@@ -417,6 +420,9 @@ class AdmissionRuntime:
 
     def _retries(self) -> set[str]:
         return vars(self).setdefault("_local_retries", set())
+
+    def _owed(self) -> dict[str, tuple[str, str]]:
+        return vars(self).setdefault("_owed_traces", {})
 
     def _paused_runs(self) -> set[str]:
         return vars(self).setdefault("_local_paused_runs", set())
@@ -1633,6 +1639,8 @@ class AdmissionRuntime:
                 }
                 # Persist initial checkpoint before dispatch. Inbox recovers a
                 # death before this point; graph recovers a death after it.
+                # This process created the run: if the next read fails, the next tick is a retry.
+                self._retries().add(run_id)
                 await graph.aupdate_state(cfg, state, as_node=START)
                 snap = await graph.aget_state(cfg)
             state = dict(snap.values)
@@ -1644,11 +1652,10 @@ class AdmissionRuntime:
             if row.get("control") == "paused":
                 await self.release(state, "paused")
                 return
-            was_local_pause = run_id in self._paused_runs()
-            self._paused_runs().discard(run_id)
-            recovered_node: str | None = None
+            same_process = run_id in self._paused_runs() or run_id in self._retries()
             if snap.next and state.get("lease"):
-                recovered_node = snap.next[0]
+                if not same_process:
+                    self._owed().setdefault(run_id, (snap.next[0], "worker_recovery"))
                 await self._recover(graph, cfg, workflow, state, snap)
                 snap = await graph.aget_state(cfg)
                 state = dict(snap.values)
@@ -1683,7 +1690,6 @@ class AdmissionRuntime:
                         # was not (a PoolTimeout at commit). LangGraph shows such a task in tasks, not in
                         # next. Resuming applies the saved writes without re-running the node and moves on
                         # (to retry_wait, live). Tried once per checkpoint: no progress means it is failed.
-                        self._step_recovery_tried.setdefault(run_id, set()).add(checkpoint_id)
                         logger.warning("durable_graph_step_uncommitted run=%s status=%s tasks=%s", run_id, status,
                                        detail["step_tasks"])
                         await self.event(state, "run.step_uncommitted_resumed", detail)
@@ -1704,8 +1710,6 @@ class AdmissionRuntime:
                 if not uncommitted:
                     await self._terminal(run_id, status, state, workflow=workflow)
                     return
-            resumed_from_node: str | None = None
-            trace_saved = False
             try:
                 resume = None
                 has_interrupt = any(t.interrupts for t in snap.tasks)
@@ -1730,15 +1734,14 @@ class AdmissionRuntime:
                 # same-process operator pause/resume cycles are excluded.
                 ckpt_id = self._ckpt_id(snap)
                 ckpt_key = self._ckpt_key(snap, state)
-                was_local_retry = run_id in self._retries()
-                if not was_local_pause and not was_local_retry:
-                    if recovered_node is not None:
-                        resumed_from_node = recovered_node
-                    elif uncommitted and snap.tasks:
-                        resumed_from_node = snap.tasks[0].name
+                if not same_process:
+                    if uncommitted:
+                        self._owed().setdefault(run_id, (snap.tasks[0].name, "step_uncommitted"))
                     elif had_checkpoint and snap.next and not has_interrupt:
-                        resumed_from_node = snap.next[0]
-                if resumed_from_node is not None:
+                        self._owed().setdefault(run_id, (snap.next[0], "checkpoint_restart"))
+                self._paused_runs().discard(run_id)
+                if run_id in self._owed():
+                    resumed_from_node, reason = self._owed()[run_id]
                     boot_id = self._runtime_boot_id()
                     await self.store.record_event(
                         run_id,
@@ -1748,17 +1751,18 @@ class AdmissionRuntime:
                             "resumed_from_node": resumed_from_node,
                             "checkpoint_id": ckpt_id,
                             "boot_id": boot_id,
-                            "reason": "worker_recovery" if recovered_node is not None else (
-                                "step_uncommitted" if uncommitted else "checkpoint_restart"
-                            ),
+                            "reason": reason,
                         },
                         event_id=f"{run_id}:resumed:{ckpt_key}",
                     )
-                    trace_saved = True
+                    self._owed().pop(run_id, None)
                     logger.info(
                         "durable_run_checkpoint_resumed run=%s workflow=%s resumed_from_node=%s ckpt=%s boot_id=%s",
                         run_id, workflow, resumed_from_node, ckpt_key, boot_id,
                     )
+                if uncommitted:
+                    # Marked only now: a failed write above must not use up the one try.
+                    self._step_recovery_tried.setdefault(run_id, set()).add(ckpt_id)
                 async for update in graph.astream(resume, cfg, stream_mode="updates", durability="sync"):
                     self._retries().discard(run_id)
                     snap = await graph.aget_state(cfg)
@@ -1794,10 +1798,9 @@ class AdmissionRuntime:
                 # -- and never forever: N failures at the same checkpoint (no
                 # progress in between) fail the run with the error attached.
                 logger.exception("durable_checkpoint_resume_failed run=%s", run_id)
-                # The next tick is this process trying again, not a restart -- unless this tick WAS the
-                # restart and its trace could not be written: then the next tick still owes the row.
-                if resumed_from_node is None or trace_saved:
-                    self._retries().add(run_id)
+                # The next tick is this process trying again, not a restart. A restart row that could
+                # not be written stays in _owed_traces and goes out then.
+                self._retries().add(run_id)
                 await self._resume_failed(run_id, graph, cfg, snap, state, exc, workflow)
 
     async def _resume_failed(self, run_id, graph, cfg, snap, state, exc, workflow):
@@ -1858,6 +1861,7 @@ class AdmissionRuntime:
             self._hints.discard(run_id)
             self._checked.pop(run_id, None)
             self._retries().discard(run_id)
+            self._owed().pop(run_id, None)
             self._paused_runs().discard(run_id)
         if wf == READING_RESONANCE_WORKFLOW and actual in TERMINAL:
             await self.runner._reading_resonance_lifecycle(
@@ -2127,6 +2131,7 @@ class AdmissionRuntime:
         elif action == "cancel":
             self._paused_runs().discard(run_id)
             self._retries().discard(run_id)
+            self._owed().pop(run_id, None)
         if action in {"pause", "cancel"}:
             if run_id in self.active:
                 self.active[run_id].cancel()

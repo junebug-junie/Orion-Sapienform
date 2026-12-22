@@ -805,7 +805,109 @@ def test_failure_under_a_lease_is_a_retry_and_an_unwritten_restart_trace_is_stil
         await rt2._publish_outbox()
         rows = [m for _, k, m in runner2.published if k == DURABLE_RUN_STATE_KIND and m.run_id == req["run_id"]]
         assert [r.status for r in rows] == ["resumed", "completed"]
-        # The lease went with the first attempt's _recover, so the row names where the run went back to.
-        assert rows[0].detail["reason"] == "checkpoint_restart" and rows[0].resumed_from_node
+        # _recover dropped the lease on the first attempt; the owed row still names the dead node.
+        assert (rows[0].resumed_from_node, rows[0].detail["reason"]) == (work_node, "worker_recovery")
+
+    asyncio.run(scenario())
+
+
+def test_a_failed_trace_write_does_not_use_up_the_one_uncommitted_step_recovery():
+    """The recovery of an uncommitted step is tried once per checkpoint. A PoolTimeout on the trace write
+    comes before the try, so it must not count as one: the run used to end graph_ended_nonterminal."""
+
+    async def scenario():
+        store, req, ran = _FakeStore(), _req("run-uncommitted-write-fails"), []
+        await store.submit(req)
+
+        class _Graph:
+            async def aget_state(self, _cfg):
+                done = bool(ran)
+                return SimpleNamespace(
+                    values={"run_id": req["run_id"], "correlation_id": req["correlation_id"], "attempt": 1,
+                            "status": "completed" if done else "retrying"},
+                    next=(), tasks=() if done else (SimpleNamespace(name="harness_turn", interrupts=()),),
+                    config={"configurable": {"checkpoint_id": "c2" if done else "c1"}})
+
+            async def aupdate_state(self, *_a, **_kw):
+                return None
+
+            async def astream(self, *_a, **_kw):
+                ran.append(1)
+                yield {"harness_turn": {}}
+
+        rt, runner = _make_runtime(store, _Graph())
+        real, fail = store.record_event, [True]
+
+        async def flaky(run_id, event, detail, *, event_id=None):
+            if fail and detail.get("resumed_from_node"):
+                fail.pop()
+                raise RuntimeError("PoolTimeout")
+            return await real(run_id, event, detail, event_id=event_id)
+
+        store.record_event = flaky
+        await rt._drive(await store.get_run(req["run_id"]))
+        await rt._drive(await store.get_run(req["run_id"]))
+        await rt._publish_outbox()
+        rows = [m for _, k, m in runner.published if k == DURABLE_RUN_STATE_KIND]
+        assert not fail and ran == [1]
+        assert [r.status for r in rows] == ["resumed", "completed"]
+        assert (rows[0].resumed_from_node, rows[0].detail["reason"]) == ("harness_turn", "step_uncommitted")
+
+    asyncio.run(scenario())
+
+
+def test_reads_that_fail_before_the_graph_runs_do_not_look_like_a_restart():
+    """Two reads sit outside _drive's try: the one after a new run's first checkpoint, and the ones around
+    _recover when an operator resumes a paused run. Either failing makes the next tick a retry."""
+
+    async def scenario():
+        # A brand-new run: its first checkpoint is saved, then the read of it fails.
+        store = _FakeStore()
+        graph = _two_step_graph(InMemorySaver(), {"step1": 0, "step2": 0})
+        rt, runner = _make_runtime(store, graph)
+        req = _req("run-fresh-read-fails")
+        await store.submit(req)
+        real_get, reads = graph.aget_state, []
+
+        async def flaky_get(cfg):
+            reads.append(1)
+            if len(reads) == 2:
+                raise RuntimeError("PoolTimeout")
+            return await real_get(cfg)
+
+        graph.aget_state = flaky_get
+        with pytest.raises(RuntimeError):
+            await rt._drive(await store.get_run(req["run_id"]))
+        await rt._drive(await store.get_run(req["run_id"]))
+        await rt._publish_outbox()
+        assert [m.status for _, k, m in runner.published if k == DURABLE_RUN_STATE_KIND] == ["completed"]
+
+        # Paused mid-turn, resumed by the operator, and _recover fails once.
+        entered, hold = asyncio.Event(), asyncio.Event()
+        graph = _work_node_graph(InMemorySaver(), work_node="harness_turn", include_retry_wait=True, calls={},
+                                 entered_work=entered, hold_work=hold)
+        rt, runner = _make_runtime(store, graph)
+        req = _req("run-pause-recover-fails")
+        await store.submit(req)
+        task = asyncio.create_task(rt._drive(await store.get_run(req["run_id"])))
+        await asyncio.wait_for(entered.wait(), timeout=2.0)
+        rt._paused_runs().add(req["run_id"])
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        hold.set()
+        real_recover, fail = rt._recover, [True]
+
+        async def flaky_recover(*args):
+            if fail:
+                fail.pop()
+                raise RuntimeError("PoolTimeout")
+            return await real_recover(*args)
+
+        rt._recover = flaky_recover
+        with pytest.raises(RuntimeError):
+            await rt._drive(await store.get_run(req["run_id"]))
+        await rt._drive(await store.get_run(req["run_id"]))
+        await rt._publish_outbox()
+        assert [m.status for _, k, m in runner.published if k == DURABLE_RUN_STATE_KIND] == ["completed"]
 
     asyncio.run(scenario())

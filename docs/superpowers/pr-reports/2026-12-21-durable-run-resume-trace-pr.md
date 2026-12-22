@@ -32,7 +32,7 @@ This closes the durability observability prerequisite (issue #5335) for Mind's S
 ## Summary
 
 - Updated `AdmissionRuntime._drive()` in `services/orion-durable-runs/app/admission_runtime.py` to detect genuine crash/restart checkpoint resumes (`worker_recovery` via `_recover`, `step_uncommitted`, or `checkpoint_restart`) and record an idempotent `run.resumed` event keyed on `f"{run_id}:resumed:{ckpt_id}"` with `resumed_from_node` in `detail`.
-- Added in-memory `_local_retry_ckpts` and `_local_paused_runs` guards (accessed lazily via `_retry_ckpts()` / `_paused_runs()` for `object.__new__` test compatibility) so same-process `_resume_failed` transient retries and operator `pause`/`resume` cycles do not emit false restart rows, while a real process restart clears them naturally.
+- Added in-memory `_local_retries` and `_local_paused_runs` guards, plus `_owed_traces` (a restart row that could not be written yet, kept with the node the dead worker was in), so same-process `_resume_failed` transient retries and operator `pause`/`resume` cycles do not emit false restart rows, while a real process restart clears them naturally.
 - Updated `AdmissionRuntime._publish_outbox()` to mirror `run.resumed` events with `resumed_from_node` onto `orion:durable:run:state` as `DurableRunStateV1(status="resumed", resumed_from_node=...)` and added per-run `failed_runs` gating so a later terminal event never overtakes an unacked `resumed` event on partial publish failure.
 - Added comprehensive in-memory tests in `services/orion-durable-runs/tests/test_durable_run_resume_trace.py` covering kill-between-steps, fresh/routine-interrupt non-emission (`resource_wait`, `retry_wait`, `image_wait`), real `WORK_NODES` `_recover` on both `DEFAULT_WORKFLOW` (`harness_turn` -> `as_node="retry_wait"`) and non-default (`reading.turn` `reading_turn` -> `as_node="resource_request"`) with valid hold refs, `step_uncommitted`, same-process `_resume_failed` / `pause`/`resume` suppression, and `_publish_outbox()` per-run partial-failure ordering.
 
@@ -52,7 +52,9 @@ Before this patch, `AdmissionRuntime._publish_outbox()` only published `DurableR
 ## Files changed
 
 - `services/orion-durable-runs/app/admission_runtime.py`: emits idempotent `run.resumed` with `resumed_from_node` on genuine checkpoint restarts, suppresses same-process `_resume_failed` and operator `pause`/`resume` false positives, mirrors to `orion:durable:run:state`, and enforces per-run outbox ordering on partial publish failure.
-- `services/orion-durable-runs/tests/test_durable_run_resume_trace.py`: 7 in-memory tests covering every resume, suppression, recovery, and outbox-ordering path.
+- `services/orion-durable-runs/tests/test_durable_run_resume_trace.py`: 12 in-memory tests covering every resume, suppression, recovery, and outbox-ordering path.
+- `services/orion-durable-runs/tests/test_durable_run_resume_trace_postgres.py`: 3 tests on the real workflow graphs, `AsyncPostgresSaver`, the real registry store and the in-process GPU pool (run in CI with a Postgres DSN).
+- `services/orion-durable-runs/tests/test_dream_carry_graph.py`: pins that the real dream carry graph holds no lease at an `image_wait` interrupt.
 
 ## Schema / bus / API changes
 
@@ -73,14 +75,13 @@ Before this patch, `AdmissionRuntime._publish_outbox()` only published `DurableR
 
 ## Tests run
 
+Local throwaway Postgres 16, both DSNs set, branch merged with `origin/main`:
+
 ```text
-PYTHONPATH=.:services/orion-durable-runs .venv/bin/pytest -q services/orion-durable-runs/tests/test_durable_run_resume_trace.py
--> 7 passed in 1.8s
+cd services/orion-durable-runs && python -m pytest tests -q -p no:cacheprovider
+-> 1771 passed, 1 skipped in 218s
 
-PYTHONPATH=.:services/orion-durable-runs .venv/bin/pytest -q $(grep -l "admission_runtime\|AdmissionRuntime" services/orion-durable-runs/tests/*.py)
--> 581 passed, 95 skipped in 21.26s (95 skipped require external Postgres DSN)
-
-.venv/bin/python3 scripts/check_attention_test_reads.py --base origin/main
+python scripts/check_attention_test_reads.py --base origin/main
 -> ok: test 2026-12-b, open=True, Prime reads 49 named things
 ```
 
@@ -95,7 +96,7 @@ Not yet deployed or verified on live `orion-durable-runs` (`UNVERIFIED` live unt
 ## Review findings fixed
 
 - Finding (MAJOR-1): Same-process transient retries (`_resume_failed`) and operator `control("pause")` -> `control("resume")` could emit false `status="resumed"` rows, and `_recover` + `_resume_failed` on the same checkpoint `C_rec` could emit a second `resumed` row under a different node name.
-  - Fix: Added in-memory `_local_retry_ckpts` and `_local_paused_runs` guards (lazily initialized for `object.__new__` test doubles) to suppress same-process retries and operator pause/resume, and keyed `event_id` strictly on `f"{run_id}:resumed:{ckpt_id}"`.
+  - Fix (retry guard replaced in round 2, see below): Added in-memory `_local_retry_ckpts` and `_local_paused_runs` guards (lazily initialized for `object.__new__` test doubles) to suppress same-process retries and operator pause/resume, and keyed `event_id` strictly on `f"{run_id}:resumed:{ckpt_id}"`.
   - Evidence: `test_same_process_resume_failed_and_operator_pause_resume_do_not_emit_fake_restart` passes all 3 cases.
 - Finding (MAJOR-2): `_publish_outbox()` continued draining later events for the same `run_id` when `run.resumed` failed to publish, allowing `run.completed` to arrive before `run.resumed` and flip Hub `RuntimeActivity.active` back to `True`.
   - Fix: Added per-run `failed_runs` tracking in `_publish_outbox()` so any failed publish (on either `state_channel` or `RESOURCE_EVENT_CHANNEL`) holds subsequent events for that `run_id` until the next drain.
@@ -103,6 +104,18 @@ Not yet deployed or verified on live `orion-durable-runs` (`UNVERIFIED` live unt
 - Finding (MAJOR-3): Initial Test 3 used a non-`WORK_NODES` node (`step2`) and an incomplete hold ref without `holder`, missing `_recover`'s real `WORK_NODES` branch, `step_uncommitted`, `retry_wait`/`image_wait` wakes, and outbox failure ordering.
   - Fix: Rewrote and expanded `test_durable_run_resume_trace.py` to exercise real `WORK_NODES` graphs for both `DEFAULT_WORKFLOW` (`harness_turn` -> `as_node="retry_wait"`) and non-default (`reading.turn` `reading_turn` -> `as_node="resource_request"`) with valid hold refs, asserting `_cancel_harness` and `turn_fence == 1`, plus tests for `step_uncommitted`, `retry_wait`/`image_wait`, `_resume_failed`/`pause`/`resume`, and outbox ordering.
   - Evidence: All 7 tests in `test_durable_run_resume_trace.py` pass alongside the full `admission_runtime` unit suite.
+
+- Finding (round 2, stand-in session): a PoolTimeout while the checkpoint names a lease made the next tick, in the same process, run `_recover` onto a new checkpoint. The retry guard compared checkpoint ids, missed, and wrote a false `worker_recovery` row. Live, about 27 such failures in 30 days sat on work nodes (`harness_step` 18, `reading_turn` 7, `harness_turn` 2).
+  - Fix: the guard is keyed on the run.
+  - Evidence: `test_a_pool_timeout_under_a_hold_is_not_a_restart` failed on the old code and passes now.
+- Finding (round 2 code review): a failed trace write used up the one uncommitted-step recovery and failed the run; a failed write lost the dead worker's node name; reads that fail outside the `try` looked like restarts.
+  - Fix: the recovery is marked tried just before the graph runs; `_owed_traces` keeps node and reason until the row is written; a new run is marked as this process's own, and the pause marker is dropped only once the trace is decided.
+  - Evidence: four test cases that fail on commit `dce95608fb` and pass now.
+- Finding (Orion round 2): `config["configurable"]` was indexed directly. All five reads now go through `_ckpt_id()`, which returns "" for a missing key.
+
+## Live check before issue #5335 closes
+
+One restart sample, then a 24 hour census (queries and pass rule are on issue #5335). `UNVERIFIED` until deployed.
 
 ## Restart required
 

@@ -31,8 +31,8 @@ Orion's review of PR #4326 asked for a check that complains on its own, not a de
    a deferral is not failed, a turn that proceeded or was answered is ``unexplained``. ``answered`` is
    the same count over only the self-sense questions that got an answer, scored or not. Its
    ``not_recorded`` is rows the grader stored as ``not_recorded``, and fails: the turn may have had
-   the definition and a service after cortex-exec lost it. Turns from before 2026-12-19 carry no
-   definition stamp, so an ``--hours`` window that reaches them fails as ``unexplained``.
+   the definition and a service after cortex-exec lost it. Turns from before the first stamped one
+   (2026-12-18 16:42 UTC) are left out: they carry no definition stamp, whatever they read.
 5. The row cited by Orion's pronouns line still holds their words, from that day (PR #5260).
 
 Exit 0 healthy, 1 unhealthy, 2 the database could not be read.
@@ -76,7 +76,9 @@ WHERE s.stage = 'motor_boot' AND s.producer = 'orion-hub'
 """
 
 
-# The capsule sits at a different depth per producer, so the path is recursive (issue #5600).
+# The capsule sits at a different depth per producer, so the path is recursive (issue #5600). The fixed
+# time is when the stamp first shipped, a past event. It needs no upkeep: every turn since carries it, and
+# an image rolled back to before it should fail this check.
 DEFINITION_SQL = """
 SELECT jsonb_path_exists(raw, 'strict $.**.provenance.self_definition') AS has_definition,
        jsonb_path_query_first(raw, 'strict $.**.provenance.self_definition_status') #>> '{}' AS status,
@@ -89,7 +91,8 @@ SELECT jsonb_path_exists(raw, 'strict $.**.provenance.self_definition') AS has_d
                WHERE e.correlation_id = s.correlation_id AND e.answer_source <> 'none'
                  AND strpos(e.notes, 'self_definition_status=not_recorded') > 0) AS not_recorded
 FROM cockpit_turn_sighting s
-WHERE stage = 'stance_decision' AND created_at > now() - make_interval(hours => :hours)
+WHERE stage = 'stance_decision'
+  AND created_at > GREATEST(now() - make_interval(hours => :hours), timestamptz '2026-12-18 16:42+00')
 """
 
 

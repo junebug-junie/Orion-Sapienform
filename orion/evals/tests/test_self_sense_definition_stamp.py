@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from orion.evals.self_sense_runner import build_row, hydrated_definition_from_artifact
+from orion.evals.self_sense_runner import build_row
 from orion.schemas.self_sense import SelfSenseEvalV1, scores_are_measurement
 
 _COMMON = dict(
@@ -18,13 +18,11 @@ _COMMON = dict(
 
 
 def test_the_row_stamps_the_turns_entry_and_notes_a_mid_eval_move() -> None:
-    artifact = {"self_definition_entry_id": "self-definition:later", "self_definition_hydrated_version": "116"}
-    entry_id, version = hydrated_definition_from_artifact(artifact)
     row = build_row(
         **_COMMON,
         self_definition_version=115,
-        self_definition_entry_id=entry_id,
-        hydrated_definition_version=version,
+        self_definition_entry_id="self-definition:later",
+        hydrated_definition_version="116",
     )
     assert row.self_definition_entry_id == "self-definition:later"
     assert row.self_definition_version == 115
@@ -54,8 +52,6 @@ def test_a_matching_version_stamps_the_entry_without_the_move_note() -> None:
 
 
 def test_a_missing_stamp_leaves_the_entry_unset() -> None:
-    assert hydrated_definition_from_artifact(None) == (None, None)
-    assert hydrated_definition_from_artifact({"final_text": "hi"}) == (None, None)
     row = build_row(**_COMMON, self_definition_version=115)
     assert row.self_definition_entry_id is None
     assert "self_definition_entry_id" not in row.model_dump(mode="json")

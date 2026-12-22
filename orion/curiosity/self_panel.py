@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Optional
 
-from orion.schemas.self_sense import scores_are_measurement
+from orion.schemas.self_sense import not_scored_reason, scores_are_measurement
 
 # Keep in sync with orion/curiosity/self_inquiry.py -- not imported from there
 # to avoid this Postgres-only module depending on that module's graph/Cypher
@@ -90,6 +90,8 @@ class SelfSenseEvalRow:
     self_label_score: Optional[int]
     grounded_record_score: Optional[int]
     answer_source: str
+    # Why the two scores are blank, so a blank is not read as "no eval ran". None on a scored row.
+    not_scored: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -217,6 +219,7 @@ async def read_self_panel(pool: Any) -> SelfPanelView:
             self_label_score=_measured_score(r, "self_label_score"),
             grounded_record_score=_measured_score(r, "grounded_record_score"),
             answer_source=str(r["answer_source"] or ""),
+            not_scored=not_scored_reason(r["notes"]),
         )
         for r in eval_rows
     ]
@@ -280,6 +283,7 @@ def to_payload(view: SelfPanelView) -> dict[str, Any]:
                 "self_label_score": e.self_label_score,
                 "grounded_record_score": e.grounded_record_score,
                 "answer_source": e.answer_source,
+                "not_scored": e.not_scored,
             }
             for e in view.latest_eval
         ],

@@ -50,7 +50,11 @@ def test_definition_sql_reads_the_status_at_any_depth() -> None:
                                  "('t2', 'none', :lost)"),
                          {"lost": f"motor_steps=9; self_definition_status={DEFINITION_NOT_RECORDED}; x"})
             conn.execute(sa.text("INSERT INTO cockpit_turn_sighting (stage, raw) VALUES ('other', '{}')"))
-            rows = [tuple(r) for r in conn.execute(sa.text(health.DEFINITION_SQL), {"hours": 24})]
+            # From before the stamp shipped: a capsule and no entry, which says nothing about its read.
+            conn.execute(sa.text("INSERT INTO cockpit_turn_sighting (correlation_id, stage, created_at, raw) VALUES "
+                                 "('old', 'stance_decision', '2026-12-18 12:00+00', CAST(:r AS jsonb))"),
+                         {"r": json.dumps({"provenance": {}, "disposition": "proceed"})})
+            rows = [tuple(r) for r in conn.execute(sa.text(health.DEFINITION_SQL), {"hours": 24 * 3650})]
     finally:
         engine.dispose()
     assert health.tally_definition(rows) == {

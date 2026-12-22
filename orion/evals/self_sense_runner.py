@@ -115,17 +115,6 @@ def _optional_int(value: Any) -> int | None:
         return None
 
 
-def hydrated_definition_from_artifact(artifact: dict[str, Any] | None) -> tuple[str | None, int | None]:
-    """(entry_id, version) the turn wrote onto its run artifact at hydration.
-
-    Missing or blank is (None, None). Score time reads this. It does not
-    look up whichever definition is current now."""
-    if not isinstance(artifact, dict):
-        return None, None
-    entry_id = str(artifact.get("self_definition_entry_id") or "").strip() or None
-    return entry_id, _optional_int(artifact.get("self_definition_hydrated_version"))
-
-
 def is_uuid(value: str | None) -> bool:
     if not value:
         return False

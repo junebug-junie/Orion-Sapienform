@@ -95,6 +95,12 @@ def scores_are_measurement(notes: object) -> bool:
     return NOT_A_MEASUREMENT not in str(notes or "")
 
 
+def not_scored_reason(notes: object) -> str | None:
+    """Why the row is not a measurement: the note written just before the mark. None when it is one."""
+    before, mark, _ = str(notes or "").partition(NOT_A_MEASUREMENT)
+    return (before.rstrip("; ").rsplit("; ", 1)[-1] or NOT_A_MEASUREMENT) if mark else None
+
+
 def build_entry_id(run_id: str, question_key: str) -> str:
     return f"self-sense:{run_id}:{question_key}"
 

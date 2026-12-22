@@ -175,12 +175,16 @@ def test_eval_rows_are_scoped_to_the_single_latest_run() -> None:
 
 
 def test_scores_marked_not_a_measurement_are_not_shown() -> None:
-    """Issue #5600."""
+    """Issue #5600. The row says why it is blank (Orion's review of PR #5692, round 2, Q5)."""
+    marked = {"question_key": "k", "question": "q", "self_label_score": 0, "grounded_record_score": 3,
+              "answer_source": "http"}
     conn = _FakeConn(eval_run_id="r1", eval_rows=[
-        {"question_key": "k", "question": "q", "self_label_score": 0, "grounded_record_score": 3,
-         "answer_source": "http", "notes": "self_definition_status=read_failed; scores are not a measurement"}])
-    row = asyncio.run(read_self_panel(_FakePool(conn))).latest_eval[0]
-    assert (row.self_label_score, row.grounded_record_score) == (None, None)
+        {**marked, "notes": "x=1; self_definition_status=read_failed(unreachable); scores are not a measurement; motor_steps=9"},
+        {**marked, "answer_source": "none", "notes": "answer_empty_from_both_sources; scores are not a measurement"}])
+    rows = to_payload(asyncio.run(read_self_panel(_FakePool(conn))))["latest_eval"]
+    assert all((r["self_label_score"], r["grounded_record_score"]) == (None, None) for r in rows)
+    assert [r["not_scored"] for r in rows] == [
+        "self_definition_status=read_failed(unreachable)", "answer_empty_from_both_sources"]
 
 
 def test_no_eval_rows_ever_run_yet() -> None:
@@ -206,3 +210,4 @@ def test_to_payload_round_trips_every_field() -> None:
     assert payload["journal_entries"][0]["body"] == "wrote this"
     assert payload["latest_eval_run_id"] == "r1"
     assert payload["latest_eval"][0]["question_key"] == "k"
+    assert payload["latest_eval"][0]["not_scored"] is None

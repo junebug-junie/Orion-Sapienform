@@ -83,6 +83,7 @@ orion-cortex-exec felt-state reader: 10 passed
 after the review fixes: hub self-sense and letter 66 passed; orion/orion_day, the lived block check and its Postgres test 220 passed; durable-runs self-sense 8 passed
 after Orion's review, round 1: cortex-exec felt-state, capsule and stance 28 passed; root and orion set 421 passed, 2 skipped; hub self-sense, letter and curiosity 207 passed; durable-runs self-sense 8 passed. The Postgres test for the count's SQL runs in CI only
 after the second code review: root set 303 passed; hub self-sense and curiosity 170 passed; durable-runs self-sense 8 passed; cortex-exec 28 passed; the Postgres test 1 passed, run locally on a throwaway server
+after Orion's review, round 2: root set 353 passed; hub 188 passed; durable-runs self-sense 8 passed; the Postgres test 1 passed locally
 orion/curiosity: 1 failure, orion/curiosity/tests/test_finding_bet_deny_set.py, not from this change (issue #5687)
 ```
 
@@ -138,11 +139,22 @@ From a second code review, by hand, of the commit that answered Orion's round 1 
 - Finding: the `graded` count covered answered turns, not scored ones.
   - Fix: renamed `answered`, and it now shows its own `unexplained`.
 - Finding: a window reaching before 2026-12-19 always fails, because those turns carry no definition stamp.
-  - Fix: stated in the script's help text.
+  - Fix: the count starts at the first stamped turn, 2026-12-18 16:42 UTC (corrected after Orion's round 2).
 - Finding: CI did not run two of the test files, or run the reader tests when two files they depend on change.
   - Fix: added to `self-state-reader-tests.yml`.
 - Finding: three sentences in this report and one test note claimed too much.
   - Fix: corrected.
+
+From Orion's review, round 2:
+
+- Finding: the start of the definition stamp was only stated in help text, and a day off. A 7-day window failed on history alone.
+  - Fix: the SQL starts at the first stamped turn. Live at 19:58Z over 7 days: 1137 turns, 1117 with a definition, 0 unexplained, and the section passes.
+- Finding: `hydrated_definition_from_artifact` had no caller and would drop the read status.
+  - Fix: deleted.
+- Finding: a blank score in the self panel did not say why.
+  - Fix: each panel row carries `not_scored`, the reason from its notes. No page draws it yet.
+- Finding: no real degraded read has been seen on the live system.
+  - Fix: none. It stays UNVERIFIED after merge, tracked on issue #5526.
 
 ## Restart required
 

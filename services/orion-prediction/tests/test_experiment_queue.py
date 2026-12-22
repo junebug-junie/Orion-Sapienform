@@ -1,0 +1,227 @@
+"""The experiment queue (app/experiment_queue.py): what it starts, when it stays quiet, and that a no is final."""
+from __future__ import annotations
+
+import asyncio
+from datetime import timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from app import run_cap
+from app.causal import CausalError
+from app.experiment_queue import DAY_KEY, ExperimentQueue, QueueConfig, load_config
+from app.experiment_runner import LOCK_KEY, TOWN_HOLD_SCHEDULE_KEY, RunnerRefused, _ts
+from app.series import load_registry
+from tests.test_engine import fast_zoo  # noqa: F401  (fixture)
+from tests.test_experiment_runner import _direct
+from tests.test_run_cap_experiment import ACTION, KEY, _run, _world
+
+ROOT = Path(__file__).resolve().parents[3]
+FILE = ROOT / "config/prediction/experiment_queue.v1.yaml"
+
+
+def _cfg(**top):
+    # The test clock starts at 00:01 UTC: a UTC window around it.
+    cand = {"action": ACTION, "series_id": "test.watts", "block_min": 40, "n_blocks": 8, "burn_in_min": 15,
+            "max_off_run": 2, "start_window": ["00:00", "00:40"], "daily_load_slot_seconds": 1000, "precision": 20,
+            **top.pop("cand", {})}
+    return QueueConfig.model_validate({"version": 1, "timezone": "UTC", "max_per_day": 2, "tick_sec": 60,
+                                       "guard_series_id": "test.temp", "max_result_age_days": 90,
+                                       "misses_before_wait": 3, "wait_days": 7, "candidates": [cand], **top})
+
+
+class Market:
+    def __init__(self, *answers):
+        self.answers, self.wants, self.released = list(answers), [], []
+
+    def bid(self, want):
+        self.wants.append(want)
+        a = self.answers.pop(0) if self.answers else "funded"
+        if a is None:
+            return None
+        outcome, reason = ("funded", "net_positive") if a == "funded" else ("deferred", a)
+        return SimpleNamespace(outcome=outcome, reason=reason)
+
+    def release(self, want_id):
+        self.released.append(want_id)
+
+
+def _queue(*answers, cfg=None, resting=frozenset(), guard=True, **world):
+    runner, fx, store, redis, clock, *_ = _world(**world)
+    store.experiments = lambda status=None, limit=500: sorted(
+        (e for e in store.exps.values() if status in (None, e["status"])), key=lambda e: e["created_at"], reverse=True)
+    fx.guard = lambda spec: {"safe": guard, "reason": "ok" if guard else "too likely to overheat"}
+    m = Market(*answers)
+    q = ExperimentQueue(fx, runner, redis, cfg or _cfg(), bid=m.bid, release=m.release, resting=lambda: resting,
+                        to_thread=_direct)
+    return q, m, runner, store, redis, clock
+
+
+def _past(store, clock, days, usable=True, half=30.0, effect=40.0, status="analyzed"):
+    at, eid = clock() - timedelta(days=days), f"old-{days}"
+    store.exps[eid] = {"experiment_id": eid, "action": ACTION, "series_id": "test.watts", "created_at": at,
+                       "status": status, "design": {"n_blocks": 8, "blocks": []}}
+    if usable:
+        store.effect_rows.append({"action": ACTION, "series_id": "test.watts", "experiment_id": eid, "effect": effect,
+                                  "ci_lo": effect - half, "ci_hi": effect + half, "p_value": 0.1, "n": 8,
+                                  "estimate_id": f"r{days}", "claim_kind": "experimental_effect", "created_at": at,
+                                  "details": {"estimator": run_cap.ESTIMATOR, "manipulation": {"verdict": "passed"}}})
+
+
+def test_a_funded_run_starts_finishes_and_gives_its_reservation_back():
+    q, m, runner, store, redis, clock = _queue("funded")
+
+    async def go():
+        assert await q.tick() == f"started {ACTION}"
+        assert await q.tick() == "an experiment is running" and not m.released
+        await runner._task
+        await q.tick()
+        clock.t = clock.t.replace(hour=0, minute=10)   # the same morning again: not twice in a day
+        return await q.tick()
+
+    assert "ran today" in asyncio.run(go())
+    (exp,) = store.exps.values()
+    assert exp["status"] == "analyzed" and len(store.effect_rows) == 1 and exp["design"]["max_off_run"] == 2
+    (want,) = m.wants
+    assert want.family == "prediction.experiment" and m.released == [want.want_id] and KEY not in redis.data
+
+
+@pytest.mark.parametrize("world, tick_says", [
+    ({"guard": False}, "heat guard says no"), ({"resting": frozenset({"c"})}, "c is resting"),
+    ({"cfg": _cfg(cand={"start_window": ["05:00", "06:00"]})}, "outside every start window")])
+def test_it_does_not_even_ask_when_it_could_not_run(world, tick_says):
+    q, m, _, store, *_ = _queue(**world)
+    assert tick_says in asyncio.run(q.tick()) and not m.wants and not store.exps
+
+
+@pytest.mark.parametrize("key", [TOWN_HOLD_SCHEDULE_KEY, LOCK_KEY])
+def test_it_stays_out_of_the_way_of_another_experiment(key):
+    q, m, _, _, redis, _ = _queue()
+    asyncio.run(redis.set(key, "x"))
+    assert "another experiment" in asyncio.run(q.tick()) and not m.wants
+
+
+def test_a_no_ends_the_day_even_after_a_restart_and_the_next_day_asks_again():
+    q, m, runner, store, redis, clock = _queue("price", "price")
+
+    async def go():
+        assert "not funded (price)" in await q.tick()
+        q2 = ExperimentQueue(q.effects, runner, redis, q.cfg, bid=m.bid, release=m.release, to_thread=_direct)
+        clock.t += timedelta(minutes=5)
+        assert "no more today" in await q2.tick() and len(m.wants) == 1
+        clock.t += timedelta(days=1, minutes=-5)
+        await q2.tick()
+
+    asyncio.run(go())
+    assert len(m.wants) == 2 and not store.exps and DAY_KEY in redis.data
+
+
+def test_no_answer_is_asked_again_with_the_same_want():
+    q, m, runner, store, *_ = _queue(None, "physiology_unavailable", "funded")
+
+    async def go():
+        notes = [await q.tick() for _ in range(3)]
+        await runner.shutdown("test over")
+        return notes
+
+    notes = asyncio.run(go())
+    assert "no answer" in notes[0] and "no answer" in notes[1] and notes[2].startswith("started")
+    assert len({w.want_id for w in m.wants}) == 1
+
+
+def test_a_funded_run_that_cannot_start_releases_and_ends_the_day():
+    q, m, runner, *_ = _queue("funded")
+
+    async def refuse(*a, **k):
+        raise RunnerRefused(409, "another runner holds the lock")
+
+    runner.start = refuse
+    assert "could not start" in asyncio.run(q.tick()) and m.released == [m.wants[0].want_id]
+
+
+def test_two_rows_today_are_the_whole_day_whoever_made_them():
+    q, m, _, store, _, clock = _queue()
+    for i in range(2):
+        store.exps[str(i)] = {"experiment_id": str(i), "action": "vision.focus:walkway", "series_id": "test.temp",
+                              "created_at": clock(), "status": "cancelled", "design": {}}
+    assert "2 experiments today already" in asyncio.run(q.tick()) and not m.wants
+
+
+def test_it_stops_when_the_answer_is_good_enough_and_starts_again_when_it_is_old():
+    q, m, _, store, _, clock = _queue()
+    for d in (1, 2):
+        _past(store, clock, d)                    # two of +-30 pool to +-21: not there yet
+    (r,) = q.rank(clock())
+    assert r["skip"] is None and r["result"]["half_width"] == pytest.approx(30 / 2 ** 0.5) and r["uncertainty"] < 0.6
+    _past(store, clock, 3)                        # three pool to +-17
+    assert "known well enough" in q.rank(clock())[0]["skip"]
+    assert q.rank(clock() + timedelta(days=100))[0]["uncertainty"] == 1.0
+    best = q.effects.best_effect(ACTION, "test.watts")
+    assert best["n"] == 3 and best["effect"] == pytest.approx(40) and best["ci_hi"] == pytest.approx(40 + 30 / 3 ** 0.5)
+    assert "with reading running as normal, test.watts is +40.0" in best["summary"]
+
+
+def test_three_runs_with_nothing_usable_wait_a_week():
+    q, _, _, store, _, clock = _queue()
+    for d in (1, 2):
+        _past(store, clock, d, usable=False, status="cancelled")
+    assert q.rank(clock())[0]["skip"] is None
+    _past(store, clock, 3, usable=False)
+    assert "3 runs in a row" in q.rank(clock())[0]["skip"]
+    assert q.rank(clock() + timedelta(days=6))[0]["skip"] is None   # 7 days after the newest one
+
+
+def test_a_run_a_restart_left_waiting_for_the_ledger_is_analyzed_once():
+    q, m, runner, store, redis, clock = _queue()
+
+    async def go():
+        await _run(runner)
+        (exp,) = store.exps.values()
+        store.effect_rows.clear()
+        exp["status"] = "designed"                # as a restart in the 15-minute wait leaves it
+        end = _ts(exp["design"]["blocks"][-1]["end"])
+        clock.t = end + timedelta(minutes=5)
+        await q.tick()
+        assert not store.effect_rows
+        clock.t = end + timedelta(minutes=16)
+        await q.tick()
+        await q.tick()
+        return exp
+
+    exp = asyncio.run(go())
+    assert exp["status"] == "analyzed" and len(store.effect_rows) == 1 and not m.wants
+
+
+def test_stopping_the_service_gives_the_reservation_back():
+    q, m, runner, *_ = _queue("funded")
+
+    async def go():
+        await q.tick()
+        await q.stop()
+        await runner.shutdown("service shutting down")
+
+    asyncio.run(go())
+    assert m.released == [m.wants[0].want_id]
+
+
+def test_the_shipped_file_is_what_juniper_approved():
+    cfg = load_config(FILE)
+    assert cfg.max_per_day <= 2 and {c.action for c in cfg.candidates} == {"run_cap:hub.world_pulse_read"}
+    reg = load_registry(ROOT / "config/prediction/series.v1.yaml")
+    assert reg.get(cfg.guard_series_id).threshold("experiment_guard") is not None
+    for c in cfg.candidates:
+        assert "causal-effects" in reg.get(c.series_id).consumers
+
+
+@pytest.mark.parametrize("change, why", [
+    ({"max_per_day": 3}, "less than or equal to 2"), ({"cand": {"action": "run_cap:topic_foundry.run"}}, "not approved"),
+    ({"cand": {"action": "run_cap:aitown.session"}}, "not approved"), ({"cand": {"start_window": [370, 410]}}, "quoted")])
+def test_the_file_cannot_widen_what_was_approved(change, why):
+    with pytest.raises(ValueError, match=why):
+        _cfg(**change)
+
+
+def test_an_unknown_series_stops_the_queue_at_boot():
+    with pytest.raises(CausalError):
+        _queue(cfg=_cfg(cand={"series_id": "nope"}))

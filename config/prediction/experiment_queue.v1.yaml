@@ -1,0 +1,23 @@
+# Experiments orion-prediction may start by itself (services/orion-prediction/app/experiment_queue.py).
+# Juniper's yes, 2026-12-22 (issue #3291): world pulse reading may be paused for experiments, at most two experiments
+# a day in total, behind the cabinet heat guard. A family she has not approved is refused when this file loads.
+version: 1
+timezone: America/Denver
+max_per_day: 2                       # every experiment row of the day counts, an operator's and a cancelled one too
+tick_sec: 120
+guard_series_id: athena.cabinet_temp_c
+max_result_age_days: 90              # an older result no longer counts as known
+misses_before_wait: 3                # this many runs in a row with no usable result...
+wait_days: 7                         # ...then wait this long before the next try
+candidates:
+  - action: run_cap:hub.world_pulse_read
+    # Total GPU watts on circe: all of reading's lanes run there. Replayed on 1 to 21 December mornings with nothing
+    # held, one run resolves about +-85 W here and about +-145 W on the whole chassis.
+    series_id: circe.gpu_watts_total
+    block_min: 40
+    n_blocks: 8
+    burn_in_min: 15                  # a read already running finishes (554 to 830 s on average)
+    max_off_run: 2
+    start_window: ["06:10", "06:50"] # local; the run ends by about 12:15, inside reading's busy hours
+    daily_load_slot_seconds: 59700   # GPU slot-seconds a day, 7 days to 2026-12-22
+    precision: 20                    # W, half-width of the pooled 95% interval; about 12 usable mornings

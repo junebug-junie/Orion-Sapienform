@@ -106,6 +106,15 @@ readers:
   - module: services/orion-prediction/app/town_hold.py
     role: bidder
     reason: "Family C Experiment 1 (#3482): the experiment's own binding bid (prediction.experiment) decides whether a block runs; its stop rules also refuse a decision while strain is latched (data quality: the heat reflex sheds the town's background leases, so an arm would be contaminated). Gates only the experiment, never the town."
+  - module: services/orion-prediction/app/experiment_queue.py
+    role: bidder
+    reason: "the experiment queue (issue #3291): its binding bid (prediction.experiment) decides whether a whole experiment starts; it reads the market's no-answer reasons only. Gates only the experiment, never the family it holds."
+  - module: services/orion-prediction/app/experiment_runner.py
+    role: bidder
+    reason: "reads the run-cap override bounds (config/physiology/run_cap_overrides.yaml) to refuse a hold longer than the family allows; reads no regulation, thermal or price state itself."
+  - module: orion/world_pulse_read/run_cap_hold.py
+    role: bidder
+    reason: "obeys the run-cap override at world pulse reading's two start gates: a time-limited, TTL-bounded hold of new reads set by an orion-prediction experiment; reads no regulation, thermal or price state itself."
   - module: services/orion-embodiment/app/town_sessions.py
     role: bidder
     reason: "obeys the run-cap override (orion/physiology/run_cap_override.py) at the town's start gate: a time-limited, TTL-bounded hold of new AI Town starts set by the Family C experiment runner; reads no regulation, thermal or price state itself."

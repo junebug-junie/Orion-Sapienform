@@ -1396,9 +1396,14 @@ def replica_thought(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
     )
 
 
+# One stored row = one finished run: a town-hold run's pooled nights, or one run-cap morning (orion-prediction
+# app/run_cap.py). services/orion-durable-runs/app/temporal_self_sources.py reads the same two.
+EXPERIMENT_RESULT_ESTIMATORS = ("family_c_pooled_run", "run_cap_switchback")
+
+
 def experiment_result(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """One finished randomised experiment run: orion-prediction's pooled result row
-    (``prediction_effect_estimate``, ``details.estimator = family_c_pooled_run``). Time: created_at, when the run
+    (``prediction_effect_estimate``, ``details.estimator`` in ``EXPERIMENT_RESULT_ESTIMATORS``). Time: created_at, when the run
     was analysed. Label: the run's own summary ("I held my AI Town sessions at random ... GPU3 +x W, tier-1 calls
     +y s slower"). ``effect_z``: |estimate| / SE of the primary outcome, the salience magnitude (a clear effect is
     more notable than a null; z does not drift with age). related_refs: the run's night experiments."""
@@ -1408,7 +1413,7 @@ def experiment_result(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV
             details = json.loads(details)
         except ValueError:
             return None
-    if details.get("estimator") != "family_c_pooled_run":
+    if details.get("estimator") not in EXPERIMENT_RESULT_ESTIMATORS:
         return None
     z = _finite(details.get("effect_z"))
     targets = details.get("targets") or {}
@@ -1422,7 +1427,8 @@ def experiment_result(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV
         payload={"action": row.get("action"), "series_id": row.get("series_id"),
                  "effect": _finite(row.get("effect")), "ci_lo": _finite(row.get("ci_lo")),
                  "ci_hi": _finite(row.get("ci_hi")), "p_value": _finite(row.get("p_value")),
-                 "effect_z": None if z is None else abs(z), "nights": len(details.get("nights") or []),
+                 "effect_z": None if z is None else abs(z),
+                 "nights": len(details["nights"]) if details.get("nights") is not None else None,
                  "tier1_hold_s": _finite(lane.get("estimate")), "run_id": details.get("run_id")},
     )
 

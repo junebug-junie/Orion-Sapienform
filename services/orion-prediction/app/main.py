@@ -41,6 +41,7 @@ from app.engine import Engine
 from app.event_pair import MIN_A_EVENTS, EventPairRefused
 from app.heat_balance import HeatBalanceRefused
 from app import learning_progress as lp
+from app.experiment_queue import ExperimentQueue, load_config as load_queue_config
 from app.experiment_runner import ExperimentRunner, RouterProbe, RunnerRefused, recover as recover_experiments
 from app.family_a import GROUPS
 from app.family_a_live import FamilyALive
@@ -82,6 +83,8 @@ _presence_moved = asyncio.Event()
 _last_settle: dict[str, Any] = {"at": None, "ok": None, "error": None}
 runner: ExperimentRunner | None = None
 town_hold: TownHoldRunner | None = None   # Family C Experiment 1 (app/town_hold.py)
+experiment_queue: ExperimentQueue | None = None   # starts experiments by itself (app/experiment_queue.py)
+_queue_error: str | None = None
 _runner_redis: Any = None
 _store: PostgresStore | None = None
 _bus: OrionBusAsync | None = None
@@ -353,6 +356,7 @@ async def _tick_forever() -> None:
 async def lifespan(app: FastAPI):
     global street_rhythm, scouts
     global finding_bets
+    global experiment_queue, _queue_error
     global engine, effects, action_bets, turn_self_bets, reachable, act_chain, bill_forecast, family_a, effect_table, runner, town_hold, _runner_redis, _store, _bus, _rest
     heartbeat = HeartbeatOnly(ChassisConfig(
         service_name=_settings.service_name, service_version=_settings.service_version,
@@ -473,6 +477,15 @@ async def lifespan(app: FastAPI):
                     logger.warning("town_hold_schedule_resumed")
             except Exception as exc:  # noqa: BLE001
                 logger.warning("town_hold_resume_failed %s: %s", type(exc).__name__, exc)
+        if _settings.experiment_queue_enabled:
+            try:   # a bad queue file stops the queue only (logged, in /health), never the service
+                experiment_queue = ExperimentQueue(effects, runner, _runner_redis,
+                                                   load_queue_config(_settings.experiment_queue_path),
+                                                   resting=_rest.refresh_sync)
+                experiment_queue.start()
+            except Exception as exc:  # noqa: BLE001
+                _queue_error = f"not started: {type(exc).__name__}: {exc}"[:300]
+                logger.error("experiment_queue_not_started %s: %s", type(exc).__name__, exc)
     _stop.clear()
     if _settings.enabled:
         _tasks.append(asyncio.create_task(_tick_forever()))
@@ -496,6 +509,8 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         _stop.set()
+        if experiment_queue is not None:   # first, so it cannot start a run while the runner stops
+            await experiment_queue.stop()
         if town_hold is not None:   # the night is cancelled; the schedule stays and resumes at boot
             await town_hold.shutdown("service shutting down", clear_schedule=False)
         if runner is not None:
@@ -596,6 +611,8 @@ async def health() -> dict[str, Any]:
                               "counts": dict(street_rhythm.counts) if street_rhythm else {},
                               "last_pass": street_rhythm.last if street_rhythm else {}},
             "experiment_runner": runner.status() if runner else {"enabled": False},
+            "experiment_queue": {"enabled": _settings.experiment_queue_enabled, "error": _queue_error,
+                                 **(_jsonable({"last": experiment_queue.last}) if experiment_queue else {})},
             "town_hold": ({"running": town_hold.running(), "schedule": town_hold.schedule,
                            "night": town_hold.night.public() if town_hold.night else None}
                           if town_hold else {"enabled": False})}
@@ -886,7 +903,8 @@ def _runner() -> ExperimentRunner:
 
 @app.post("/experiments/run")
 async def post_run(body: RunBody) -> dict[str, Any]:
-    """Refuses (409) unless GET /experiments/guard passes and no other run is active. Never auto-starts."""
+    """Refuses (409) unless GET /experiments/guard passes and no other run is active. Takes vision.focus only;
+    the experiment queue starts the run-cap experiments."""
     r = _runner()
     try:
         out = await r.start(body.action, body.series_id, body.block_min, body.n_blocks, body.burn_in_min,
@@ -901,6 +919,16 @@ async def post_run(body: RunBody) -> dict[str, Any]:
 @app.get("/experiments/runner")
 async def get_runner() -> dict[str, Any]:
     return _jsonable(_runner().status())
+
+
+@app.get("/experiments/queue")
+async def get_experiment_queue() -> dict[str, Any]:
+    """What the queue would run next and why, and what its last tick did. Read-only."""
+    _ready()
+    if experiment_queue is None:
+        raise HTTPException(503, _queue_error or "the experiment queue is off (PREDICTION_EXPERIMENT_QUEUE_ENABLED or "
+                                                 "PREDICTION_EXPERIMENT_RUNNER_ENABLED is false)")
+    return _jsonable(await experiment_queue.status())
 
 
 @app.post("/experiments/runner/abort")

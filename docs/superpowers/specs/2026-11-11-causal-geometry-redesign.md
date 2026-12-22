@@ -186,24 +186,45 @@ total, behind the heat guard. Memory consolidation and Orion's games stay out.
 
 1. A queue file (`config/prediction/experiment_queue.v1.yaml`). Each candidate names its action, its
    outcome series, block shape, local start window, daily load, and the precision worth paying for.
-2. A queue loop in orion-prediction. Order = uncertainty times consequence. Uncertainty is the pooled
-   interval half-width over that precision; no result yet counts as fully uncertain. A candidate that
-   is already precise enough is not run again until its result is old.
+2. A queue loop in orion-prediction. Order = uncertainty times daily GPU load. Uncertainty is
+   h / (h + precision), where h is the pooled 95% half-width of the usable results; no result yet
+   counts as 1. A candidate that is already precise enough is not run again until its results are 90
+   days old. Three runs in a row with no usable result wait 7 days. A Layer 1 lead ranks nothing yet,
+   because none starts at a switch.
 3. The top candidate inside its window places one `prediction.experiment` bid. Only `funded` starts
-   it. Two starts a day in total, counted from `prediction_experiment` rows, so a restart cannot
+   it. A refusal ends the day, also across a restart; no answer is asked again next tick. One run a day
+   per candidate. Two starts a day in total, counted from `prediction_experiment` rows, so a restart cannot
    reset the count. Town-hold runs count too.
 4. `ExperimentRunner` learns a second actuator, `run_cap:<family>`. For vision focus the ON arm holds
    the key. For a run cap the OFF arm holds it. The heat guard still reads the cabinet, while the
-   outcome is a different series (`circe.chassis_watts`). No more than two OFF blocks in a row, and
+   outcome is a different series (`circe.gpu_watts_total`, see below). No more than two OFF blocks in a row, and
    the analysis must redraw its permutations under that same limit.
 5. Reading obeys the hold at both of its start gates (stage 1 and stage 2). A read already running
    finishes, which is why the first 15 minutes of each 40-minute block are dropped. An operator's
    forced read goes through.
-6. The manipulation check counts reads opened per arm from the act ledger.
+6. The manipulation check counts reads started per arm in the act ledger, 15 minutes after the last
+   block (rows arrive up to 748 s late). ON minus OFF must be above 0 at 95%. One start inside an OFF
+   block proves nothing: the ledger dates a read when its run began work, so one queued earlier can
+   start there.
 7. A finished run is stored as `experimental_effect` and reaches Orion as an `experiment_result`
    experience. Today that reader accepts only `family_c_pooled_run`, so it has to change too.
 
-**Not built, with the reason:** upgrading the matching Layer 1 row. No published row can match: circe's
+**How much one morning can tell (replayed 2026-12-22 on 1 to 21 December mornings, nothing held):**
+
+| Outcome | One run, 95% half-width | Mornings for +-20 W |
+|---|---|---|
+| `circe.chassis_watts` | about 145 W | about 39 |
+| `circe.gpu_watts_total` | about 85 W | about 11 to 14 |
+
+So the outcome is circe's total GPU watts, where all of reading's lanes run, and the precision is 20 W.
+The first idea, 10 W on the chassis, would have taken more than 150 mornings. Pooled over 7 or 14 runs,
+the 95% interval missed zero about 6% of the time. On those mornings, one more active read went with
+about +20 W of GPU power (a correlation, not the experiment's answer).
+
+**Limits:** held reads catch up in the next ON block, so ON minus OFF overstates what reading costs on a
+normal day. GPU watts leave out CPU, memory and fans.
+
+**Not built, with the reason:** topic building (above); upgrading the matching Layer 1 row. No published row can match: circe's
 watts are not a Layer 1 channel, and no lead starts at a switch. It would be code that never runs.
 
 ### Integration rung (Φ*)

@@ -28,7 +28,7 @@ from app.events import breaks_between
 from app.frame import covariate_series, mask_windows, to_grain, training_slice
 from app.heat_balance import HEAT_BALANCE, HeatBalanceRefused, fit_heat_per_watt, predict_heat, store_fit
 from app.models import build_models, split_seasonalities
-from app.run_cap import LEDGER_SETTLE, result_details, start_check, subject_of, usable
+from app.run_cap import LEDGER_SETTLE, pooled, result_details, start_check, subject_of, usable
 from app.series import SeriesSpec
 
 ITS_MODEL = "mstl_ets"
@@ -344,6 +344,16 @@ class Effects:
         rows = [r for r in self.store.effects(action, series_id) if r["effect"] is not None
                 and (subject_of(action) is None or usable(r))]   # a hold that did not work measured nothing
         exp = [r for r in rows if r["claim_kind"] == "experimental_effect"]
+        subject = subject_of(action)
+        if exp and subject is not None:   # one morning is a wide interval: the answer is all the runs together
+            p = pooled(exp)
+            return {"action": action, "series_id": series_id, "unit": spec.unit, "claim_kind": "experimental_effect",
+                    "effect": p["effect"], "ci_lo": p["ci_lo"], "ci_hi": p["ci_hi"],
+                    "p_value": exp[0]["p_value"] if len(exp) == 1 else None, "n": len(exp),
+                    "estimate_ids": [str(r["estimate_id"]) for r in exp],
+                    "summary": (f"{len(exp)} randomised run(s): with {subject.normal}, {series_id} is "
+                                f"{p['effect']:+.1f} {spec.unit} (95% {p['ci_lo']:+.1f}..{p['ci_hi']:+.1f}) against "
+                                f"holding {subject.starts}")}
         if exp:
             r = exp[0]
             out = {"action": action, "series_id": series_id, "unit": spec.unit, "claim_kind": "experimental_effect",

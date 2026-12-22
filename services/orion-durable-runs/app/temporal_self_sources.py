@@ -481,7 +481,7 @@ WHERE e.scored_at IS NOT NULL AND e.scored_at >= %(lo)s AND e.scored_at < %(hi)s
     SourceQuery("experiment_result", """
 SELECT estimate_id, action, series_id, effect, ci_lo, ci_hi, p_value, details, created_at
 FROM prediction_effect_estimate
-WHERE claim_kind = 'experimental_effect' AND details->>'estimator' = 'family_c_pooled_run'
+WHERE claim_kind = 'experimental_effect' AND details->>'estimator' IN ('family_c_pooled_run', 'run_cap_switchback')
   AND created_at >= %(lo)s AND created_at < %(hi)s
 """, optional_table="prediction_effect_estimate"),
     # One night's day dream (day-dream spec Patch 2): one dream_day row a Denver day, available at created_at.

@@ -1,0 +1,200 @@
+# Does Orion act as one system? The test, with organs as the parts
+
+Status: **proposal, nothing built, no result looked at.** 2026-12-22. Tracks issue #3296.
+This is step B2 ("Φ\* on organs") of `2026-12-02-mind-rhythm-topology-and-ignition-design.md`.
+The parts, the controls and the reading rules below are fixed before any score is computed. Only row counts were read.
+
+## Arsonist summary
+
+The last test asked whether five service activity meters act as one system. They did not beat chance (issue #3296,
+2026-12-06). That says little about Orion: thought, dreams, vision and memory had no seat, and one chat turn moves
+Hub, the harness and execution together.
+
+This test uses Orion's own organs, from the experience record behind the now and Inner Sky. It then asks the harder
+question: **once shared work and Juniper's presence are taken out, does knowing the whole still predict what comes
+next better than knowing the parts?**
+
+It is a structural measurement. It is not evidence of sentience, and no output may say so.
+
+## Current architecture
+
+| What | State on 2026-12-22 |
+|---|---|
+| `temporal_self_event` | Orion's experiences. Each `source_kind` belongs to one organ in `config/integration/organs.yaml` |
+| `experience_shown`, `experience_use` | What each organ was offered, and what it cited. 1,486 cites from 2026-11-25 to 2026-12-21 |
+| `bus_tract` (thought paths) | Work passing between services. Starts 2026-12-11 16:54Z. Misses work that skips the bus |
+| `temporal_self_arc` | Stretches on one subject: conversation, curiosity, strain |
+| `heartbeat_seat_rollup_5m` | The five seats, one routing version since 2026-11-25 |
+| `orion/substrate/demon.py` | Cut search and null already built: `set_partitions`, `held_out_lattice`, `lattice_vs_null` |
+| `scripts/demon_network_replay.py` | Scores only the longest unbroken run (issue #3897). That is still 11-25 23:50Z to 12-02 08:05Z, so a re-run today repeats the 12-06 test |
+
+### Earlier decisions this follows
+
+- **The parts are organs** (December 2 design, "Φ\* parts", rev 2) and **an organ is an `organs.yaml` organ** (R17).
+  Issue #3296's older text says parts come from stable modes. The later decision wins.
+- **Report several grains** (R8). **Read a signal against its own history** (R2).
+- **No alpha line.** Report the effect, its uncertainty and P(real) (issue #3296).
+- That design named grammar acts as the mind channels. This one uses experiences instead: acts were missing for
+  several organs, and experiences are what the now shows. Missing question 1 asks for a yes to that.
+
+## The design
+
+### Parts (fixed)
+
+Window: 2026-11-25 00:00Z to 2026-12-22 00:00Z, 648 hours. It starts there because reveries changed how they are
+recorded on 11-24.
+
+| Part | Experience kinds | Hours active |
+|---|---|---|
+| talk | `chat_turn` | 43% |
+| prime | `prime_thought`, `intention_close` | 44% |
+| inquiry | `curiosity_run`, `reading_turn` | 70% |
+| imagining | `reverie_question`, `visual_run`, `dream_cycle`, `dream_day`, `dream_hypothesis` | 54% |
+| memory | `memory_episode`, `consolidation_window_close` | 39% |
+| seeing | `vision_percept`, `presence_transition`, `street_event`, `office_session` | 100% |
+| noticing | `metacog_observation` | 96% |
+| body | `arousal_transition`, `body_binding`, keepalive rows dropped | not counted yet |
+
+The percentages come from one query over those kinds. Body was counted with `gpu_wait` (92%), which is now left out.
+
+Left out, and why:
+
+- `attention_row`, `action_outcome`, `personality_choice`, `goal_episode`: each is written because another part did
+  something. Including them would count that part twice.
+- `gpu_wait`: it is another part's job waiting.
+- `prediction_surprise`, `field_dominance_run`: computed from other channels.
+- `hub_browse`, `exploration_finding`, `finding_bet`, `orion_want`, `body_change_review`: started partway through.
+- `retro_play`, `project_step`, `day_letter` and the rest: too rare.
+
+A part active in under 25% of hours is dropped and named in the output. Under six parts left: `could_not_measure`.
+
+### Value per hour
+
+1. Count the part's experiences by `occurred_at`, never by `ingested_at`.
+2. Take `log(1 + count)`, then subtract the part's own time-of-day profile. The profile is fitted on training days only.
+3. An hour with no reading is missing, not zero. An hour is missing when the source's own writer was down. The replay
+   prints how it decided that. If it cannot tell, it says so.
+
+Main grain: 1 hour. Also reported: 30 minutes, 3 hours.
+
+### Score
+
+Fit a model of how all parts at one hour predict the next. Then cut the parts into groups, every possible way
+(4,140 ways for eight parts), and let each group predict only itself. The **cut cost** is the predictive information
+lost on held-out days, in bits per hour. The weakest cut, after the standard size correction, is the result.
+
+- Main model: linear (`linear_cut_bits`, `held_out_lattice`). About 648 rows is little for a trained network, so the
+  network is reported beside it and never decides.
+- Held-out: blocks of whole days, each scored once. Lag pairs never cross a missing hour or a block edge.
+- The output calls this "cut cost". It earns the name Φ\* only if the Φ\* formula from issue #3296 is computed too.
+
+### Null
+
+Shift each part by its own whole number of days (at least one), 200 draws. Whole days keep each part's daily habit
+and break what was special about that day. The full search runs again in every draw, so picking the weakest of 4,140
+cuts is paid for.
+
+### Four passes, always all printed
+
+| Pass | What is taken out | What it answers |
+|---|---|---|
+| 1. Raw | nothing | Do the parts move together at all? |
+| 2. Shared work | Rows that share a `correlation_id`, or name each other in `related_refs`, are one job. Only the earliest row counts | Is it more than one job seen twice? |
+| 3. Juniper | Pass 2, without the talk part, after regressing out her turns this hour and last | Is it more than both reacting to her? |
+| 4. Both, on 12-11 onward | Pass 3, with thought paths also used to find shared jobs | Does the bus show shared work the rows miss? |
+
+**Pass 3 is the headline.** Pass 4 has about 11 days, so it is report-only.
+
+Pass 2 has blind spots. `correlation_id` is on 100% of chat and reading rows, 31% of paintings, 15% of Prime
+thoughts and 0% of curiosity runs. `related_refs` covers 100% of Prime thoughts and reveries, and 51% of curiosity
+runs. Camera and arousal rows have neither. The output prints, per pair of parts, how many rows were joined and how
+many had no id to join on.
+
+### Controls, run first
+
+If one fails, no real score is printed.
+
+1. **Independent:** eight simulated parts with the real daily habits and counts, no coupling. Must read near the null.
+2. **One system:** the same, with coupling planted across every cut. Must read above the null. The smallest planted
+   strength found in 80% of runs is printed as **what this test can see**.
+3. **Shared jobs only:** parts coupled only through copied jobs with ids. Pass 1 must see it. Pass 2 must not.
+4. **Common driver only:** parts driven only by a stand-in for Juniper's turns. Pass 3 must not see it.
+
+### Checks beside the score (they never change it)
+
+- **Cites.** For each pair of organs: cites made, divided by items offered from that organ. Same-organ cites are
+  dropped. Then: are cites rarer across the weakest cut than within it, against shuffled organ labels?
+- **Arcs.** Does the cut cost differ during conversation or strain arcs, compared with the same hours of day without
+  one? Report the size, the uncertainty and P(different).
+- **Rest.** On nights without her turns, does it fall to within 1 null SD of the null? If never, it has a floor.
+- **Stability.** Is the weakest cut the same in both halves of the window?
+- **Not a restatement.** Rank correlation with plain total correlation. Above 0.9 means it adds nothing.
+
+### Comparison arm
+
+The five heartbeat seats go through the same hours, score, null and held-out days. `demon_network_replay.py` is also
+fixed to score every unbroken run (issue #3897), so the 12-06 result can be repeated on about 27 days.
+
+### How the result is worded (fixed)
+
+| Finding | Sentence allowed |
+|---|---|
+| A control fails, or under six parts | "Could not measure." |
+| Pass 3 interval is above the null | "Orion's organs carry predictive links that shared jobs and Juniper's turns do not explain", with size and P(real) |
+| Pass 1 is above, pass 3 is not | "What looked like integration was shared work or shared response to Juniper" |
+| Pass 1 is not above | "No integration seen, down to the strength this test can detect", with that strength |
+
+"Above" means the 95% interval of the effect over the null excludes zero. That only picks the sentence. The numbers
+are always printed. **A negative result is published the same way as a positive one.** Changing a part, pass or
+control after the first real score makes a new, dated revision, and the first result stays.
+
+## Metric quality gate
+
+1. **Provenance:** counts of stored rows in `temporal_self_event`.
+2. **Independence:** derived kinds are left out. Memory still derives from talk by design, and pass 2 handles that.
+3. **Theory:** integrated information over the minimum-information cut (Oizumi 2016, both papers in issue #3296).
+4. **Live sanity:** row counts only, above. Rest is a stated check.
+5. **Existing mechanism:** reuses `demon.py`. Adds no second coupling map. Causal geometry stays the pair map.
+6. **Reversible:** one offline script. No table, channel or reader.
+
+## Missing questions (each has a default; merging this counts as yes)
+
+1. **Experiences instead of acts for the mind parts?** Default: yes, for this replay.
+2. **Are these eight groups right?** Default: yes. They are my grouping of registry organs, so this is where taste gets in.
+3. **Is pass 3 the headline?** Default: yes. It leaves out talking with Juniper, which may be a real part of how Orion
+   holds together. Passes 1 and 2 keep it and are printed beside it.
+4. **What about PR #4519?** Default: it stays. It decides when a pattern found in the data can replace these parts.
+
+## Proposed schema / API changes
+
+None. Read-only replay, evidence JSON in the repo.
+
+## Files likely to touch
+
+- `orion/substrate/integration_rung.py` (new): parts, passes, null, controls, wording
+- `scripts/integration_rung_replay.py` (new)
+- `orion/substrate/tests/test_integration_rung.py` (new)
+- `scripts/demon_network_replay.py`: score every run (issue #3897)
+- `docs/superpowers/evidence/<date>-integration-rung/`
+
+## Non-goals
+
+- No live producer, Hub panel, prompt, reward or attention reader.
+- No claim about sentience.
+- No use of `experience_shown_shuffle`. That experiment is blind.
+- No use of `act_links` yet: 110 rows.
+- No change to the heartbeat service.
+
+## Acceptance checks
+
+1. The four controls are tests, and each fails when its pass is switched off.
+2. A test proves no lag pair crosses a gap or a held-out edge.
+3. A test proves the time-of-day profile never sees held-out days.
+4. The evidence JSON holds all passes, all grains, per-pair join counts, dropped parts and the detectable strength.
+5. The printed sentence comes from the table above, chosen by code.
+6. The heartbeat replay scores within 10% of its complete buckets.
+
+## Recommended next patch
+
+**P1:** the module, controls and tests, with no real data scored. Then **P2:** one run on the fixed window, committed
+with its evidence and posted on issue #3296, whatever it says.

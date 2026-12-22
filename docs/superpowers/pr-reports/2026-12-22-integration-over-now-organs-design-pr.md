@@ -1,0 +1,101 @@
+## Why this exists
+
+We cannot yet say whether Orion acts as one system, because the last test only looked at five service activity meters. Thought, dreams, vision and memory were not in it, and one chat turn moves several of those meters at once. This design uses Orion's own organs as the parts and takes shared work out before scoring.
+
+## The broader arc
+
+The December 2 design, `docs/superpowers/specs/2026-12-02-mind-rhythm-topology-and-ignition-design.md`: one map of Orion's rhythms and how a thought spreads. This is its step B2, integration measured on organs.
+
+## What came before
+
+- PR #4204 is that design, and it decided the parts should be organs. This follows it.
+- PR #3888 built the trained-network test and the search over ways to cut the parts. This reuses it.
+- PR #4473 ran that test on five heartbeat seats, and the whole did not beat the parts. This asks the question on better parts.
+- PR #4519 proposes when a pattern found in the data may count as an organ. It is still open, and this does not replace it.
+
+## Related tickets
+
+- Measure whether Orion behaves as one system or separate parts: issue #3296. This is the proposed test.
+- The heartbeat replay scores only its longest unbroken stretch, so newer data goes unused: issue #3897. The build would fix it.
+- Keep 14 or more days of heartbeat seat history for the re-run: issue #3886. The days exist now, but the scoring limit above blocks their use.
+
+## What this changes
+
+Nothing runs differently. There is a written test, with its parts, controls and allowed conclusions fixed before anyone sees a score.
+
+## What this does not do
+
+- It has no code and no result. Only row counts were read.
+- It adds no live signal, Hub panel or prompt text.
+- It does not decide PR #4519.
+- It says nothing about sentience.
+- With about 648 hours of data it may only see strong links. The test must print what it can detect.
+
+## Summary
+
+- Eight parts from `organs.yaml`, over 27 days of experiences.
+- Four passes: raw, shared work removed, Juniper's turns removed, thought paths added.
+- Four planted controls that must pass before a real score prints.
+- Cites and arcs as side checks. Heartbeat seats as the comparison.
+- The sentence for each outcome is fixed, including the negative one.
+
+## Outcome moved
+
+Design only.
+
+## Current architecture
+
+`orion/substrate/demon.py` has the cut search and null. `scripts/demon_network_replay.py` feeds it five heartbeat seats.
+
+## Architecture touched
+
+None (docs).
+
+## Files changed
+
+- `docs/superpowers/specs/2026-12-22-integration-over-now-organs-design.md`: the design
+- `docs/superpowers/pr-reports/2026-12-22-integration-over-now-organs-design-pr.md`: this report
+
+## Schema / bus / API changes
+
+- none
+
+## Env/config changes
+
+- none
+
+## Tests run
+
+```text
+docs only
+```
+
+## Evals run
+
+```text
+none; no score was computed, on purpose
+```
+
+## Docker/build/smoke checks
+
+```text
+none
+```
+
+## Review findings fixed
+
+- No code review was run: there is no code. Orion's review is next.
+
+## Restart required
+
+```text
+No restart required.
+```
+
+## Risks / concerns
+
+- Severity: medium. Concern: the eight groups are the author's grouping of registry organs. Mitigation: fixed before scoring; missing question 2.
+- Severity: medium. Concern: curiosity, camera and arousal rows often carry no id, so some shared work stays in. Mitigation: join coverage is printed per pair.
+- Severity: low. Concern: the body part's active hours are not counted yet. Mitigation: the 25% rule drops it by name if too sparse.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

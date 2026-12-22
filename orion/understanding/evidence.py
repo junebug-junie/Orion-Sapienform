@@ -49,7 +49,9 @@ EVIDENCE_RULES: dict[str, EvidenceRule] = {
     "curiosity_run": _BODY,  # curiosity_run_outcomes.per_prior (holds no arm)
     "finding_bet": _LABEL,
     "replica_thought": _LABEL,
-    "exploration_finding": _LABEL,  # its template carries only an id
+    # "memory_episode:<id> and chat_turn:<id> are joined through referent:<id>": all 223 labels of the last 14 days were
+    # ids and joining words (2026-12-22), and a claim about an id would be a guess, as with a reading's bare URL.
+    "exploration_finding": _NONE,
     "reading_turn": _BODY,  # Orion's journal entry about the reading; the label is often a bare URL
     "reverie_question": _LABEL,
     "dream_day": _LABEL,
@@ -93,9 +95,10 @@ EXCLUDED_KINDS: frozenset[str] = frozenset({
 })
 
 # A blank stored label on one of these loses the event's words, so the first blank row raises the alert. No stored
-# row of any of them was blank on 2026-12-22 (all history). reading_turn needs its body as well.
+# row of any of them was blank on 2026-12-22 (all history). reading_turn needs its body as well, and an
+# exploration_finding cannot be cited yet but its label is still all it has.
 LABEL_DEPENDENT_KINDS: frozenset[str] = frozenset(
-    {k for k, r in EVIDENCE_RULES.items() if r.source == "label"} | {"reading_turn"})
+    {k for k, r in EVIDENCE_RULES.items() if r.source == "label"} | {"reading_turn", "exploration_finding"})
 
 
 @dataclass(frozen=True)

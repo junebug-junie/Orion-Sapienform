@@ -1,0 +1,63 @@
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+from orion.integration.organs import load_organs
+from orion.understanding.gather import READER_ORGAN, gather, with_reader
+from orion.understanding.sql import bodies_by_event, body_params
+
+NOW = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
+UUID = "cd239b59-1fd0-5ec2-bc17-a61fdc05ea5c"
+
+
+def ev(event_id, kind="prime_thought", label="the fan order is late again", minutes=60, **extra):
+    return {"event_id": event_id, "source_kind": kind, "occurred_at": NOW - timedelta(minutes=minutes), "label": label,
+            "verdict": None, "payload_json": {}, "source_ref": event_id, "correlation_id": None, "subject_ref": None,
+            "related_refs": [], "salience": None, "surprise_nats": None, **extra}
+
+
+def run(rows, bodies=None, **kw):
+    return gather(rows, bodies or {}, since=NOW - timedelta(days=1), as_of=NOW, run_ref="r1", registry=load_organs(), **kw)
+
+
+def test_unreadable_and_excluded_rows_take_no_seat():
+    rows = [ev("newest", "chat_turn", "", minutes=1), ev("older", "chat_turn", "", minutes=9), ev("gpu", "gpu_wait", "waited"),
+            ev("window", "consolidation_window_close", "memory window closed")]
+    got = run(rows, {"older": {"prompt": "is the fan here?", "response": "not yet"}})
+    assert [e.event_id for e in got.events] == ["older"] and "is the fan here?" in got.events[0].text
+    assert got.seen_by_kind == {"chat_turn": 2, "consolidation_window_close": 1}
+    assert got.unreadable_by_kind == {"chat_turn": 1, "consolidation_window_close": 1}
+    assert got.gathered_by_kind == {"chat_turn": 1}
+
+
+def test_a_busy_kind_cannot_fill_the_picture():
+    rows = [ev(f"f{i}", "prediction_surprise", f"cabinet forecast number {i}", minutes=i) for i in range(50)]
+    got = run([*rows, ev("thought"), ev("dream", "dream_day", "a quiet workshop")])
+    assert got.gathered_by_kind == {"prediction_surprise": 2, "prime_thought": 1, "dream_day": 1}
+
+
+def test_an_event_about_a_held_concern_comes_first():
+    rows = [ev("fresh", "dream_day", "a quiet workshop", minutes=1), ev("old", minutes=600)]
+    got = run(rows, held=["old"])
+    assert got.events[0].event_id == "old" and got.events[0].held_refs == ("old",)
+
+
+def test_a_lost_label_is_reported_and_a_window_with_nothing_is_empty():
+    assert run([ev("blank", label="")]).label_lost_by_kind == {"prime_thought": 1}
+    assert run([]).events == ()
+
+
+def test_the_reader_is_added_to_a_copy_and_hides_no_kind():
+    registry = load_organs()
+    copy = with_reader(registry)
+    assert READER_ORGAN in copy.organs and copy.organ_of == registry.organ_of
+    assert with_reader(copy) is copy
+
+
+def test_bodies_are_found_by_each_kinds_own_ref():
+    rows = [ev("m", "memory_episode", source_ref=UUID), ev("bad", "memory_episode", source_ref="not-a-uuid"),
+            ev("r", "reading_turn", source_ref="act_1", correlation_id="corr-1"), ev("c", "chat_turn", source_ref="t1")]
+    assert body_params("memory_episode", rows) == {"refs": [UUID, "not-a-uuid"], "uuids": [UUID]}
+    assert body_params("reading_turn", rows)["refs"] == ["corr-1"]
+    got = bodies_by_event(rows, {"memory_episode": [{"ref": UUID, "statement": "s"}], "reading_turn": [{"ref": "corr-1", "body": "b"}]})
+    assert sorted(got) == ["m", "r"] and got["r"]["body"] == "b"

@@ -101,6 +101,14 @@ def test_the_real_file_on_the_real_table_and_the_live_check_that_guards_it() -> 
                 cur.execute("UPDATE public.personality_choice SET alternatives = %s WHERE choice_id = '3'", (json.dumps(bad),))
                 assert verdict_after() == reason
                 cur.execute("ROLLBACK TO SAVEPOINT bad")
+            # Live size on 2026-12-22 (3,105 choices, 25,467 options). A self-join over the options ran past 120 s there, so
+            # the check gave no verdict for days (issue #5584). It takes about 5 s with lag().
+            cur.execute("INSERT INTO public.personality_choice (choice_id, lane, occurred_at, chosen, alternatives, declined_all, "
+                        "situation, written_by, correlation_id) SELECT 'n' || i, 'curiosity', now(), %s, %s, false, '{}', 'bus', "
+                        "'turn-n' || i FROM generate_series(1, 3200) i",
+                        (json.dumps(pick), json.dumps(ranked([{"key": k, "text": k} for k in "hgfedcba"]))))
+            cur.execute("SET LOCAL statement_timeout = '40s'")
+            assert verdict_after() == "ok"
     finally:
         conn.rollback()
         conn.close()

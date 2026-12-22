@@ -19,6 +19,7 @@ from orion.projects.hecate_session import (
     needs_hecate_flag,
     other_agent_deep_leases,
     plan_has_next_step,
+    resolve_config_path,
 )
 from orion.rest_mode.state import observe_heartbeats, request_wake, set_status
 from orion.schemas.orion_project_session import HecateSessionConfigV1, OrionProjectSessionV1
@@ -44,6 +45,19 @@ def _session(**kw) -> OrionProjectSessionV1:
     )
     base.update(kw)
     return OrionProjectSessionV1(**base)
+
+
+def test_missing_container_config_path_falls_back_to_the_repo_file():
+    missing = "/app/config/projects/hecate_sessions.yaml"
+    assert resolve_config_path(missing) == DEFAULT_CONFIG_PATH
+    cfg = load_config(missing)
+    assert cfg.max_sessions_per_window == 3
+
+
+def test_a_missing_custom_config_path_still_fails():
+    missing = "/tmp/hecate_sessions_does_not_exist.yaml"
+    with pytest.raises(FileNotFoundError, match="hecate_sessions_does_not_exist"):
+        resolve_config_path(missing)
 
 
 def test_real_config_file_matches_spec_limits():

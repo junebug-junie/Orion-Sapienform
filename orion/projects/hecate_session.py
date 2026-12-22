@@ -43,9 +43,27 @@ _EMPTY_NEXT_STEP_RE = re.compile(
 )
 
 
+_CONTAINER_CONFIG_PATH = Path("/app/config/projects/hecate_sessions.yaml")
+
+
+def resolve_config_path(path: Optional[Path | str] = None) -> Path:
+    """Find the session limits file in the container image or the repo checkout.
+
+    Settings default to ``/app/config/projects/hecate_sessions.yaml`` (the image
+    copy). Tests and a host checkout have the same file at ``DEFAULT_CONFIG_PATH``.
+    Any other missing path still fails.
+    """
+    given = Path(path) if path is not None else DEFAULT_CONFIG_PATH
+    if given.is_file():
+        return given
+    if given == _CONTAINER_CONFIG_PATH and DEFAULT_CONFIG_PATH.is_file():
+        return DEFAULT_CONFIG_PATH
+    raise FileNotFoundError(given)
+
+
 def load_config(path: Optional[Path | str] = None) -> HecateSessionConfigV1:
     """Load the single Hecate session limits config file."""
-    target = Path(path) if path is not None else DEFAULT_CONFIG_PATH
+    target = resolve_config_path(path)
     raw = yaml.safe_load(target.read_text(encoding="utf-8")) or {}
     return HecateSessionConfigV1.model_validate(raw)
 

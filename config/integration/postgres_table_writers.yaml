@@ -317,6 +317,7 @@ services:
     - public.attention_salience_trace
     - public.cabinet_ambient_spike
     - public.chat_history_log
+    - public.closet_env_sample
     - public.curiosity_finding_bet
     - public.curiosity_focus_request
     - public.curiosity_offer_decisions
@@ -401,14 +402,6 @@ services:
       at: orion/body_atlas/sources.py:SQL_REDUCERS
       why: the body atlas runs its queries through ReadOnlyPsql, which logs in as orion_readonly
         (tests/test_sql_grant_scan.py checks that)
-    - table: public.orion_project_idea
-      at: orion/prime/project_choice.py:IDEAS_SQL
-      why: needs_reader calls horizon_for, which holds the choosing adapter. That tick never
-        runs this query. Prime reads it on the mind role (shared_writers on this table).
-    - table: public.orion_project_idea
-      at: orion/dig/project_shelf.py:TURN_CHANGED_IDEA_SQL
-      why: the same reach. The physiology tick does not ask whether a turn changed an idea.
-        Hub reads that row on its own SELECT.
     - table: public.orion_project_choice
       at: orion/prime/intention_sources/project_choice.py:LAST_SHOWN_SQL
       why: the same reach. The physiology tick does not read the last choice. Hub reads it.
@@ -550,6 +543,17 @@ services:
     - name: public.orion_project_session
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-durable-runs/app/project_session_store.py
+      shared_writers:
+      - service: orion-hub
+        privileges: [SELECT]
+        select_only:
+          why: Hub reads recent hecate sessions to build the choosing turn. durable-runs is the only writer.
+        ref: orion/prime/intention_sources/project_choice.py
+      - service: orion-mind
+        privileges: [SELECT]
+        select_only:
+          why: Prime reaches the choosing-turn adapter, which reads recent hecate sessions. durable-runs is the only writer.
+        ref: orion/prime/intention_sources/project_choice.py
     - name: public.personality_choice
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/personality_store.py
@@ -888,13 +892,14 @@ services:
     # - orion/grammar/query.py (via services/orion-hub/scripts/grammar_atlas_routes.py): grammar_atoms,
     #   grammar_compactions, grammar_edges, grammar_projections, grammar_temporal_hops, grammar_traces
     # - orion/sky_trail/relations.py SCOPED_VIEWS (inner_sky_routes.py and curiosity_investigation.py
-    #   SELF_INQUIRY_GRANTS_SQL): all 21 orion_scope.* views (also grants USAGE ON SCHEMA orion_scope)
+    #   SELF_INQUIRY_GRANTS_SQL): all 24 orion_scope.* views (also grants USAGE ON SCHEMA orion_scope)
     # - orion/curiosity/self_inquiry.py SELF_INQUIRY_PG_TABLES (_read_self_ledger): chat_stance_belief_log,
     #   self_knowledge_items, substrate_reverie_chain, substrate_reverie_thought
     # - orion/prediction/signal_history_sql.py (node_history_introspect_listener.py): substrate_node_signal_history
     # - services/orion-hub/scripts/substrate_biometrics_routes.py: substrate_node_biometrics_projection
     # durable_run_workflow is a public view.
     reads:
+    - orion_scope.act_links
     - orion_scope.attention_loop_outcome
     - orion_scope.cockpit_turn_sighting
     - orion_scope.dream_day
@@ -906,6 +911,8 @@ services:
     - orion_scope.memory_concept_relation_decisions
     - orion_scope.memory_crystallizations
     - orion_scope.mind_run_phase
+    - orion_scope.model_call_budget_event
+    - orion_scope.model_call_budget_status
     - orion_scope.orion_day_correction
     - orion_scope.personality_choice
     - orion_scope.personality_evidence
@@ -1995,6 +2002,11 @@ services:
         select_only:
           why: Prime's tick reads unstarted ideas to decide whether a choosing turn is due. sql-writer is the only insert.
         ref: orion/prime/project_choice.py
+      - service: orion-durable-runs
+        privileges: [SELECT]
+        select_only:
+          why: durable-runs reaches the project-step adapter, which reads needs_hecate from the idea row. sql-writer is the only insert.
+        ref: orion/prime/intention_sources/project_step.py
     - name: public.orion_project_choice
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/models/orion_project_shelf.py

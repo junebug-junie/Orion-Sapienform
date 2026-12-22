@@ -133,6 +133,15 @@ python3 scripts/check_env_key_single_source.py -> OK
 python3 scripts/check_integration_seam.py -> OK
 python3 scripts/check_cortex_routing.py -> ok
 python3 scripts/check_postgres_table_writers.py -> ok
+
+CI repair on this branch (local, after GitHub failed head f150bb62d1):
+PYTHONPATH=. .venv/bin/python -m pytest tests/scripts/test_schema_skew_discovery.py::test_every_unresolved_candidate_is_declared orion/projects/tests/test_hecate_session.py orion/projects/tests/test_hecate_session_wiring.py tests/test_d1_swing1_role_sql.py tests/test_d1_swing3_role_sql.py tests/test_d1_swing4_role_sql.py tests/test_sql_grant_scan.py tests/test_check_postgres_table_writers.py -q
+-> 183 passed
+
+durable-runs personality lifespan tests that failed CI:
+-> 4 passed
+
+python3 scripts/sync_local_env_from_example.py --check -> ok
 ```
 
 ## Evals run
@@ -173,6 +182,9 @@ No container build or live deploy run (requires Juniper's approval).
 - Finding: Thermal refusal did not persist a refused row with `heat_verdict`, `orion-durable-runs/docker-compose.yml` did not mount `/mnt/orion-fcc/projects:ro`, and `dig project` `USAGE` omitted `sessions`.
   - Fix: Persisted `end_reason="refused"` with `heat_verdict` on thermal refusal, added `/mnt/orion-fcc/projects:ro` mount in compose, and added `project sessions` to `USAGE`.
   - Evidence: `services/orion-durable-runs/tests/test_project_session_loop.py` (`test_thermal_refusal_persists_refused_row`), `services/orion-durable-runs/docker-compose.yml`, `orion/dig/project.py`.
+- Finding: GitHub CI on head `f150bb62d1` failed Static repo gates (`HecateSessionConfigV1` undeclared), apply (`orion_durable_runs` missing `orion_project_session` grants; `orion_sql_writer` missing `act_links` because the role file lagged the registry), and durable-runs lifespan tests (`FileNotFoundError` for `/app/config/projects/hecate_sessions.yaml`). After those, Static repo gates would also fail Hub `orion_scope.act_links` / model-call-budget scoped-view grants that main already lacked.
+  - Fix: Declared the config schema in `DECLARED_WRITERS`, regenerated the role SQL from the writer registry, recorded Hub/mind/durable-runs session reads, and let a missing container config path fall back only to the repo file.
+  - Evidence: GitHub job logs for Static repo gates, apply, and durable-runs; local 183 passed on the grant/session gates; 4 passed on the lifespan tests.
 
 ## Restart required
 
@@ -200,4 +212,4 @@ docker compose -f services/orion-hub/docker-compose.yml up -d --build
 
 ## PR link
 
-(Pending draft PR creation.)
+https://github.com/junebug-junie/Orion-Sapienform/pull/5587

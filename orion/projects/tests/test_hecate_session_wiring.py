@@ -29,6 +29,9 @@ def test_migration_v7_and_grants_exist():
     rw_grant = (REPO_ROOT / "scripts/sql/2026-12-20_grant_orion_durable_runs_project_session.sql").read_text(encoding="utf-8")
     assert "TO orion_durable_runs" in rw_grant
     assert "TO orion_hub" in rw_grant
+    assert "TO orion_mind" in rw_grant
+    assert "GRANT SELECT ON public.closet_env_sample TO orion_durable_runs" in rw_grant
+    assert "GRANT SELECT ON public.orion_project_idea TO orion_durable_runs" in rw_grant
 
 
 def test_project_step_adapt_sets_needs_hecate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

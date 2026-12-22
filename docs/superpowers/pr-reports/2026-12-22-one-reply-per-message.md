@@ -75,7 +75,7 @@ The branch touches 26 files. I kept it whole because the claim, the refusal at H
 - Renamed: none.
 - Behavior changed: the save check and the reasoning trace order, above.
 - Compatibility notes: live chat leaves both fields empty. An older orion-sql-writer drops them silently, so it deploys first.
-- `orion_readonly` should be able to read `chat_turn_path` through the database's default grants (ids, path and times, no message text). UNVERIFIED on the live database.
+- Orion cannot read `chat_turn_path` when it lands: the live database has no default grant for new tables. `scripts/sql/2026-12-22_grant_orion_readonly_chat_turn_path.sql` opens five named columns (message id, path, three times; no message text). It waits for Juniper's yes (issue #5698). The two new columns on `chat_history_log` are readable at once, because Orion's grant covers that whole table.
 
 ## Env/config changes
 
@@ -155,6 +155,12 @@ Second review:
 - Finding: when the GPU is taken back, the turn runs again under the same attempt number. If the older text arrives last, it wins in the history row.
   - Accepted, not fixed. Hub has to die between publishing and marking the reply done. Written in the code and added to issue #5656, which removes the second model run that causes it.
 
+Orion's first review (nine questions) led to these changes:
+
+- The report wrongly said Orion could read the new table by default. Corrected, with a grant file and a test on real Postgres (`test_orion_readonly_chat_turn_path_grant_sql.py`).
+- A change to Hub's refusal codes alone did not run the orion-durable-runs tests. It does now.
+- A refusal at the save, and a message nobody answered, leave only log lines or an unexplained row. Filed as issue #5699, to settle before the switch.
+
 ## Restart required
 
 **One step by hand.** Hub logs in to Postgres as `orion_hub`, and that role needs a grant on the new table. Hub's deploy is refused until the role file is applied again. This is a production write, so it needs Juniper's yes. The table must exist first.
@@ -170,7 +176,7 @@ cat scripts/sql/2026-12-11_create_role_orion_hub.sql | docker exec -u postgres -
 - Severity: medium. Concern: every live chat reply now passes a new check at the save. Mitigation: live over live is never refused, and if the check itself fails on a live message, that message is still written. The second review ran 720 simultaneous live writes per table with no error, hang or refusal.
 - Severity: medium. Concern: without the migration, live turn rows go to the fallback log. Mitigation: the deploy gate refuses both services until it is applied.
 - Severity: low. Concern: when the check fails on a durable reply, it goes to the fallback log and not to the chat row. Mitigation: chosen on purpose, because writing it could replace another reply.
-- Issues opened: none. Issues closed: Fixes #5683.
+- Issues opened: issue #5698 (grant), issue #5699 (nothing stored says why), issue #5700 (check after the deploy). Issues closed: Fixes #5683.
 
 ## PR link
 

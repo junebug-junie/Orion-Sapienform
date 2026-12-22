@@ -56,6 +56,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any, Awaitable, Callable, Optional, TypedDict
 
+from orion.grammar.durable_run_acts import durable_run_act_id
 from orion.memory.episode.supersede import CHECK_MAX_TOKENS as SUPERSEDE_CHECK_MAX_TOKENS
 from orion.schemas.gpu_pool import GpuLeaseRefV1
 
@@ -170,8 +171,8 @@ class DreamDayDeps:
     known_referents: Callable[[], Awaitable[list[str]]]
     # (row fields, ValidationResult, model_route, **persist_kw) -> stored-day outcome dict.
     persist: Callable[..., Awaitable[dict[str, Any]]]
-    # (shown_id, cites, citing_ref) -> the use endpoint's result (ExperienceUseResultV1 json).
-    record_cites: Callable[[str, list[str], str], Awaitable[dict[str, Any]]]
+    # (shown_id, cites, citing_ref, citing_act_id=) -> the use endpoint's result (ExperienceUseResultV1 json).
+    record_cites: Callable[..., Awaitable[dict[str, Any]]]
     # The grounding gate's model call: (prompt, held state, timeout_sec) -> {"text", "finish_reason"} on the run's
     # own hold (DREAM_DAY_ROUTE, the local lane). None = the gate is off (DREAM_DAY_GROUNDING_GATE_ENABLED=false).
     judge: Optional[Callable[[str, dict[str, Any], float], Awaitable[dict[str, Any]]]] = None
@@ -756,7 +757,8 @@ def build_dream_day_graph(deps: DreamDayDeps, admission: AdmissionDeps, checkpoi
         # organ's cursor moves past it and the read counts as "read, cited nothing" rather than "never closed".
         if material.now_shown_id and not state.get("now_closed"):
             try:
-                res = await deps.record_cites(material.now_shown_id, cites, f"dream_day:{brief.day.isoformat()}")
+                res = await deps.record_cites(material.now_shown_id, cites, f"dream_day:{brief.day.isoformat()}",
+                                              citing_act_id=durable_run_act_id("dream_day", state["run_id"]))
                 update["cites"] = {"sent": len(cites), "used": len(res.get("uses") or []),
                                    "not_shown": len(res.get("rejected_not_shown") or []),
                                    "over_cap": len(res.get("rejected_over_cap") or [])}

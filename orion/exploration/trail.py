@@ -135,13 +135,21 @@ class Trail:
 
     def next_step(self, visits: Mapping[str, int], *, skip: Iterable[str] = ()) -> Optional[str]:
         """The best option of everything seen so far that this work has not opened."""
+        best = self.tied(visits, skip=skip)
+        return best[0] if best else None
+
+    def tied(self, visits: Mapping[str, int], *, skip: Iterable[str] = ()) -> list[str]:
+        """Every option as good as the best one. More than one: only the alphabet separates them, and the first is what code takes."""
         gone = set(self.opened) | set(skip) | {self.start}
         refs = {r for x in self.links for r in (x.a, x.b)} - gone
         seen = [ExplorationOptionV1(ref=r, links=self.routes(r), visits=visits.get(r, 0)) for r in refs if not self.is_hub(r)]
         seen = [o for o in seen if o.links > 0]
         seen += [ExplorationOptionV1(ref=r, links=0, visits=visits.get(r, 0), via="time")
                  for r in self.same_time if r not in gone and r not in refs]
-        return min(seen, key=_best_first).ref if seen else None
+        if not seen:
+            return []
+        top = min(_best_first(o)[:2] for o in seen)
+        return sorted(o.ref for o in seen if _best_first(o)[:2] == top)
 
 
 def _best_first(o: ExplorationOptionV1) -> tuple:

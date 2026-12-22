@@ -2117,9 +2117,8 @@ def test_self_now_that_cannot_start_steps_aside_so_its_family_keeps_running(monk
     Before PR #5653 the error escaped the tick and self.now sorted first again on every tick."""
     from datetime import timedelta
     from orion.curiosity.self_question_pool import SelfQuestion
-    from scripts.curiosity_investigation import SELF_NOW_START_BACKOFF_SEC, CuriosityInvestigation
+    from scripts.curiosity_investigation import SELF_QUESTION_START_BACKOFF_SEC
 
-    real_pool = CuriosityInvestigation._self_now_pool
     bus = _FakeBus()
     loop = _self_loop(bus, reader=_DefinitionReader(), conn=_GrantConn(), self_now_enabled=True)
     sn = SelfQuestion("self.now", "Who am I now?", "anatomy", True, "juniper", "open", 0, None, words_by="orion")
@@ -2148,21 +2147,20 @@ def test_self_now_that_cannot_start_steps_aside_so_its_family_keeps_running(monk
     assert ask_recorded == []
     assert loop._self_done_today == 0
 
-    # The next draws, inside the backoff, leave self.now out without touching Postgres.
-    soon = now + timedelta(seconds=SELF_NOW_START_BACKOFF_SEC - 60)
-    assert [q.question_id for q in asyncio.run(real_pool(loop, [sn, anat], now=soon))] == ["anatomy.made_of"]
+    # The next draws, inside the backoff, leave self.now out.
+    soon = now + timedelta(seconds=SELF_QUESTION_START_BACKOFF_SEC - 60)
+    assert [q.question_id for q in asyncio.run(loop._drop_stepped_aside([sn, anat], now=soon))] == ["anatomy.made_of"]
     # After the backoff, self.now is offered again (never asked, no prior version).
-    later = now + timedelta(seconds=SELF_NOW_START_BACKOFF_SEC + 60)
-    assert [q.question_id for q in asyncio.run(real_pool(loop, [sn, anat], now=later))] == ["self.now", "anatomy.made_of"]
+    later = now + timedelta(seconds=SELF_QUESTION_START_BACKOFF_SEC + 60)
+    assert [q.question_id for q in asyncio.run(loop._drop_stepped_aside([sn, anat], now=later))] == ["self.now", "anatomy.made_of"]
 
 
 def test_blind_self_now_material_also_steps_aside(monkeypatch) -> None:
     from datetime import timedelta
     from orion.curiosity.self_now import SelfNowMaterial
     from orion.curiosity.self_question_pool import SelfQuestion
-    from scripts.curiosity_investigation import CuriosityInvestigation
+    from scripts.curiosity_investigation import SELF_QUESTION_BLIND_BACKOFF_SEC
 
-    real_pool = CuriosityInvestigation._self_now_pool
     loop = _self_loop(_FakeBus(), reader=_DefinitionReader(), conn=_GrantConn(), self_now_enabled=True)
     sn = SelfQuestion("self.now", "Who am I now?", "anatomy", True, "juniper", "open", 0, None, words_by="orion")
 
@@ -2176,16 +2174,17 @@ def test_blind_self_now_material_also_steps_aside(monkeypatch) -> None:
     monkeypatch.setattr(type(loop), "_gather_self_now_material", _blind_gather)
     now = datetime(2026, 12, 22, 4, 0, tzinfo=timezone.utc)
     assert asyncio.run(loop._self_inquire(now=now, run_id=RUN, correlation_id="c", done_today=0)) == "self_now_material_unreadable"
-    from scripts.curiosity_investigation import SELF_NOW_BLIND_BACKOFF_SEC
     # A blind-source skip waits short: out of the draw inside the window, back after it.
-    assert [q.question_id for q in asyncio.run(real_pool(loop, [sn], now=now + timedelta(seconds=SELF_NOW_BLIND_BACKOFF_SEC - 60)))] == []
-    assert [q.question_id for q in asyncio.run(real_pool(loop, [sn], now=now + timedelta(seconds=SELF_NOW_BLIND_BACKOFF_SEC + 60)))] == ["self.now"]
+    soon = now + timedelta(seconds=SELF_QUESTION_BLIND_BACKOFF_SEC - 60)
+    later = now + timedelta(seconds=SELF_QUESTION_BLIND_BACKOFF_SEC + 60)
+    assert asyncio.run(loop._drop_stepped_aside([sn], now=soon)) == []
+    assert asyncio.run(loop._drop_stepped_aside([sn], now=later)) == [sn]
 
 
 def test_self_now_backoff_survives_a_hub_restart_through_redis() -> None:
     from datetime import timedelta
     from orion.curiosity.self_question_pool import SelfQuestion
-    from scripts.curiosity_investigation import _SELF_NOW_BACKOFF_KEY, SELF_NOW_START_BACKOFF_SEC
+    from scripts.curiosity_investigation import _SELF_QUESTION_BACKOFF_PREFIX, SELF_QUESTION_START_BACKOFF_SEC
 
     class _Redis:
         def __init__(self):
@@ -2202,11 +2201,11 @@ def test_self_now_backoff_survives_a_hub_restart_through_redis() -> None:
     bus.redis = _Redis()
     now = datetime(2026, 12, 22, 4, 0, tzinfo=timezone.utc)
     first = _self_loop(bus, reader=_DefinitionReader(), conn=_GrantConn(), self_now_enabled=True)
-    asyncio.run(first._set_self_now_backoff(now, SELF_NOW_START_BACKOFF_SEC))
-    assert bus.redis.ttl[_SELF_NOW_BACKOFF_KEY] == SELF_NOW_START_BACKOFF_SEC
+    sn = SelfQuestion("self.now", "Who am I now?", "anatomy", True, "juniper", "open", 0, None, words_by="orion")
+    anat = SelfQuestion("anatomy.made_of", STANDING_QUESTION, "anatomy", True, "juniper", "open", 1, now, words_by="juniper")
+    asyncio.run(first._step_self_question_aside(sn, now=now, seconds=SELF_QUESTION_START_BACKOFF_SEC, reason="r"))
+    assert bus.redis.ttl[_SELF_QUESTION_BACKOFF_PREFIX + "self.now"] == SELF_QUESTION_START_BACKOFF_SEC
 
     # A fresh process (restart) holds nothing in memory but reads the step-aside from Redis.
     second = _self_loop(bus, reader=_DefinitionReader(), conn=_GrantConn(), self_now_enabled=True)
-    sn = SelfQuestion("self.now", "Who am I now?", "anatomy", True, "juniper", "open", 0, None, words_by="orion")
-    anat = SelfQuestion("anatomy.made_of", STANDING_QUESTION, "anatomy", True, "juniper", "open", 1, now, words_by="juniper")
-    assert [q.question_id for q in asyncio.run(second._self_now_pool([sn, anat], now=now + timedelta(hours=1)))] == ["anatomy.made_of"]
+    assert [q.question_id for q in asyncio.run(second._drop_stepped_aside([sn, anat], now=now + timedelta(hours=1)))] == ["anatomy.made_of"]

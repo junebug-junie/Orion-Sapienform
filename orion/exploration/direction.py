@@ -111,14 +111,21 @@ def next_step(trail: Trail, visits: Mapping[str, int], direction: Direction, *, 
               opened_at: Mapping[str, datetime], domain_of: Callable[[str], str], skip: Iterable[str] = ()) -> Optional[str]:
     """Where this look goes next. ``opened_at``: ref -> when a look last opened it, or tried to. With no direction this is
     ``Trail.next_step``."""
+    best = next_tied(trail, visits, direction, named_at=named_at, opened_at=opened_at, domain_of=domain_of, skip=skip)
+    return best[0] if best else None
+
+
+def next_tied(trail: Trail, visits: Mapping[str, int], direction: Direction, *, named_at: Mapping[str, Optional[datetime]],
+              opened_at: Mapping[str, datetime], domain_of: Callable[[str], str], skip: Iterable[str] = ()) -> list[str]:
+    """What code would take first, then the options only the alphabet puts behind it. A thing an answer says to take first has no rival."""
     skip = set(skip)
     for ref in _pending(direction, opened_at):
         if ref not in trail.opened and ref not in skip and direction.allows(domain_of(ref)):
-            return ref
+            return [ref]
     outside = set()
     if direction.domains:
         outside = {r for r in {*(r for x in trail.links for r in (x.a, x.b)), *trail.same_time} if not direction.allows(domain_of(r))}
-    return trail.next_step(visits, skip=skip | _avoided(direction, named_at) | outside)
+    return trail.tied(visits, skip=skip | _avoided(direction, named_at) | outside)
 
 
 def allowed_options(options: Sequence[ExplorationOptionV1], direction: Direction, *, named_at: Mapping[str, Optional[datetime]],
@@ -165,5 +172,5 @@ def set_aside_findings(agenda: Optional[PrimeAgendaV1]) -> frozenset[str]:
     return frozenset(f for d in (agenda.directions if agenda else ()) if d.action == "set_aside" for f in d.finding_ids)
 
 
-__all__ = ["AgendaRead", "Direction", "allowed_options", "allowed_starts", "direction_for", "look_names", "next_step", "preferred_start",
+__all__ = ["AgendaRead", "Direction", "allowed_options", "allowed_starts", "direction_for", "look_names", "next_step", "next_tied", "preferred_start",
            "read_agenda", "set_aside_findings"]

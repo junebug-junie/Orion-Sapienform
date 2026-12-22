@@ -5320,6 +5320,8 @@ BRAIN_REPLY_CONTEXT_SKIP_VERBS = frozenset(
         # would change the classify logprobs and the topic JSON.
         "memory_turn_classify",
         "topic_foundry_extract",
+        # An explorer's model pick (issue #5619): a start and a list of options, from metadata.
+        "explore_next_step",
     }
 )
 

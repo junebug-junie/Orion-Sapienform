@@ -153,3 +153,25 @@ def test_care_funded_only_when_care_alone_made_the_net_positive():
     assert care_funded("funded", "net_positive", 0.05, floor) is False
     assert care_funded("funded", "net_positive", 0.05, ["personality:funded_without_care=0"]) is True
     assert care_funded("deferred", "price", 0.05, ["personality:funded_without_care=0"]) is False
+
+
+def test_match_uncapped_names_the_same_winner_as_best_tendency():
+    import random
+
+    rng = random.Random(7)
+    ts = [pv.Tendency(f"t{k}", "", pv.unit([rng.gauss(0, 1) for _ in range(DIM)]), rng.uniform(0, 40), 0.1)
+          for k in range(6)]
+    ts.append(pv.Tendency("short", "", pv.unit([1.0, 1.0]), 1e6))          # another embedding length
+    ts.append(pv.Tendency("twin", "", ts[0].direction, ts[0].weight))      # a tie: the first one wins
+    vecs = [[rng.gauss(0, 1) for _ in range(DIM)] for _ in range(300)]
+    vecs += [[-x for x in ts[0].direction], [0.0] * DIM, [math.nan] * DIM, [2.0, 1.0], list(ts[0].direction)]
+
+    def one(v):
+        best, _c, score = pv.best_tendency(v, ts, with_cap=False)
+        return best.disposition_id if best is not None and score > 0 else None
+
+    want = [one(v) for v in vecs]
+    assert pv.match_uncapped(vecs, ts) == want
+    assert None in want and "short" in want and len(set(want)) > 5         # every branch is really compared
+    assert pv.match_uncapped(vecs, []) == [None] * len(vecs)
+    assert pv.match_uncapped([], ts) == []

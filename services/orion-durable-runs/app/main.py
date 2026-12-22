@@ -315,7 +315,7 @@ async def _open_claim_lock_pool():
 
 
 def _sweep_saver(saver: Any) -> Any:
-    """A second saver over the SAME connection pool, for the resume sweep's full listing only.
+    """A second saver over the SAME connection pool, for the resume sweep's reads only.
 
     LangGraph's AsyncPostgresSaver (3.1.2, aio.py `_cursor`) takes one asyncio.Lock per saver for every call,
     and `alist` keeps it until the listing ends. Live 2026-12-02: the sweep's `alist(None)` over 84.5k
@@ -2490,10 +2490,6 @@ async def personality_arms(days: int = PERSONALITY_ARM_WINDOW_DAYS):
 async def unfinished() -> dict[str, Any]:
     if runner is None:
         return {"threads": []}
-    if runner.sweep_listing:
-        # The listing shares the sweep's saver lock: queueing here waits minutes and then delays the next sweep.
-        # Fail fast instead (Orion, PR #4268 r3 Q6).
-        raise HTTPException(status_code=503, detail="resume sweep is listing checkpoints; try again in a few minutes")
     threads = await runner.unfinished_threads()
     return {
         "threads": [

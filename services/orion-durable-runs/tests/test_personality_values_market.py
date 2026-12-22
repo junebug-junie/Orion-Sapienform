@@ -302,3 +302,34 @@ def test_the_runaway_guard_window_covers_seven_complete_days_at_any_time_of_day(
         rows.append(_choice_row(d, at=at, chosen_text="street a", alt_texts=("street b", "street c", "pipeline")))
     v = _values(_Pool(tendencies=[_tendency_row()], choices=rows))
     assert "t-street" in asyncio.run(v.refresh(now)).caps
+
+
+def test_a_refresh_at_live_size_does_not_freeze_the_event_loop():
+    """Issue #5219: 5.6k shown options against 18 tendencies held the loop for 9-12 s on every refresh."""
+    import random
+    import time
+
+    rng = random.Random(5219)
+    dim, words = 1024, 1500
+    vecs = {f"option {i}": [rng.gauss(0, 1) for _ in range(dim)] for i in range(words)}
+
+    async def embed(_doc, text):
+        return vecs[text]
+
+    tendencies = [{"disposition_id": f"t{k}", "label": "", "centroid": [rng.gauss(0, 1) for _ in range(dim)],
+                   "weight": 10.0} for k in range(18)]
+    choices = [_choice_row(i, at=NOW - timedelta(hours=1), chosen_text=f"option {i % words}",
+                           alt_texts=(f"option {(i + 1) % words}",)) for i in range(2800)]
+    v = _values(_Pool(tendencies=tendencies, choices=choices), embed=embed)
+
+    async def longest_stall():
+        worst, done = 0.0, asyncio.create_task(v.refresh(NOW))
+        while not done.done():
+            t0 = time.perf_counter()
+            await asyncio.sleep(0)
+            worst = max(worst, time.perf_counter() - t0)
+        return worst, done.result()
+
+    worst, snap = asyncio.run(longest_stall())
+    assert snap.shown_options == 5600 and snap.guard_embed_failed == 0 and snap.shown_matched > 0
+    assert worst < 2.0, f"the refresh held the event loop for {worst:.1f} s"

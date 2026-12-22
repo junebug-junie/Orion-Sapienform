@@ -216,19 +216,18 @@ class PersonalityValues:
         recent = [s for s in shown if s.occurred_at >= since]
         texts = list(dict.fromkeys(t for s in recent for t in s.texts))[:GUARD_MAX_TEXTS]
         vecs = await self._embed_many(texts)
+        # One match per distinct text, all at once: a per-option Python loop here froze the event loop for
+        # 9-12 s on 5.6k shown options (issue #5219).
+        read = [t for t in texts if vecs.get(t) is not None]
+        matched = dict(zip(read, pv.match_uncapped([vecs[t] for t in read], snap.tendencies)))
         entries = []
         failed = 0
         for s in recent:
             d = s.occurred_at.astimezone(timezone.utc).date()
             for t in s.texts:
-                v = vecs.get(t)
-                tid = None
-                if v is None:
+                if t not in matched:
                     failed += 1
-                else:
-                    best, _c, score = pv.best_tendency(v, snap.tendencies, with_cap=False)
-                    tid = best.disposition_id if best is not None and score > 0 else None
-                entries.append((d, tid))
+                entries.append((d, matched.get(t)))
         snap.shown_options = len(entries)
         snap.shown_matched = sum(1 for _d, tid in entries if tid)
         snap.guard_embed_failed = failed

@@ -1,0 +1,131 @@
+"""The resume sweep reads one checkpoint per thread, and only for threads that moved since the last sweep.
+
+Live 2026-12-22 (issue #5219): the sweep listed every checkpoint of every thread (125k rows, with blobs and
+writes) and decoded them on the event loop. The whole service froze for ~19 s about every 4 minutes.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+
+pytest.importorskip("langgraph")
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+SERVICE_ROOT = Path(__file__).resolve().parents[1]
+TESTS = Path(__file__).resolve().parent
+sys.path[:0] = [str(REPO_ROOT), str(SERVICE_ROOT), str(TESTS)]
+
+from langgraph.checkpoint.memory import InMemorySaver  # noqa: E402
+
+from test_curiosity_graph_resume import _World, _request, _swap_fake_graph  # noqa: E402
+
+DSN = os.getenv("ORION_ADMISSION_TEST_DSN")
+
+
+def _runner(monkeypatch, saver, world, sweep_saver=None):
+    monkeypatch.setenv("POSTGRES_URI", "postgresql://unused/unused")
+    monkeypatch.setenv("ORION_BUS_ENABLED", "false")
+    import app.settings as settings_mod
+    settings_mod._settings = None
+    from app.runner import DurableRunner
+
+    runner = DurableRunner(settings_mod.get_settings(), bus=None, checkpointer=saver, sweep_checkpointer=sweep_saver)
+    _swap_fake_graph(runner, world.deps(), saver)
+    return runner
+
+
+def _count_reads(saver) -> list[str]:
+    reads: list[str] = []
+    real = saver.aget_tuple
+
+    async def counted(config):
+        reads.append(config["configurable"]["thread_id"])
+        return await real(config)
+
+    saver.aget_tuple = counted
+    return reads
+
+
+async def _run(runner, run_id) -> None:
+    await runner.start_run(_request(run_id))
+    await asyncio.gather(*runner._active.values(), return_exceptions=True)
+
+
+async def _check_sweeps(runner, reads, world) -> None:
+    await _run(runner, "run-stuck")            # its journal fails once: unfinished at that node
+    await _run(runner, "run-done")
+    reads.clear()
+    first = await runner.unfinished_threads()
+    assert [(t, n, w) for t, n, _ts, w in first] == [("run-stuck", "journal", "curiosity.investigate")]
+    assert first[0][2] is not None             # the checkpoint's own time: the age rule needs it
+    assert sorted(reads) == ["run-done", "run-stuck"]      # one read per thread, not one per checkpoint
+
+    reads.clear()
+    assert await runner.unfinished_threads() == first      # still reported from what is remembered
+    assert reads == []                                     # and nothing that stood still is read again
+
+    counts = await runner.resume_unfinished()
+    await asyncio.gather(*runner._active.values(), return_exceptions=True)
+    assert counts["resumed"] == 1 and world.calls.count("turn:1") == 2   # one turn per run, none re-issued
+    reads.clear()
+    assert await runner.unfinished_threads() == []         # it moved to its end, and the sweep saw that
+    assert reads == ["run-stuck"]
+
+
+def test_a_sweep_reads_each_thread_once_and_again_only_when_it_moves(monkeypatch) -> None:
+    async def scenario():
+        main, sweep = InMemorySaver(), InMemorySaver()
+        sweep.storage, sweep.writes, sweep.blobs = main.storage, main.writes, main.blobs
+        world = _World(fail_journal_once=True)
+        runner = _runner(monkeypatch, main, world, sweep)
+        await _check_sweeps(runner, _count_reads(sweep), world)
+        await main.adelete_thread("run-done")              # pruned: forgotten, not kept forever
+        await runner.unfinished_threads()
+        assert set(runner._sweep_heads) == {"run-stuck"}
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.skipif(not DSN, reason="isolated ORION_ADMISSION_TEST_DSN required")
+def test_on_postgres_the_sweep_never_lists_every_checkpoint(monkeypatch) -> None:
+    pytest.importorskip("langgraph.checkpoint.postgres")
+    from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+    from psycopg import AsyncConnection
+    from psycopg.rows import dict_row
+    from psycopg_pool import AsyncConnectionPool
+
+    import app.main as main_mod
+
+    async def scenario():
+        schema = "sweep_test_" + uuid4().hex[:10]
+        async with await AsyncConnection.connect(DSN, autocommit=True) as conn:
+            await conn.execute(f'CREATE SCHEMA "{schema}"')
+        try:
+            async with AsyncConnectionPool(DSN, min_size=1, max_size=4, open=False, kwargs={
+                    "autocommit": True, "prepare_threshold": 0, "row_factory": dict_row,
+                    "options": f"-c search_path={schema}"}) as pool:
+                main = AsyncPostgresSaver(pool)
+                await main.setup()
+                sweep = main_mod._sweep_saver(main)
+
+                def listed(*_a, **_k):
+                    raise AssertionError("the sweep listed every checkpoint of every thread")
+
+                sweep.alist = main.alist = listed
+                world = _World(fail_journal_once=True)
+                runner = _runner(monkeypatch, main, world, sweep)
+                await _check_sweeps(runner, _count_reads(sweep), world)
+                async with pool.connection() as conn:
+                    n = (await (await conn.execute("SELECT count(*) AS n FROM checkpoints")).fetchone())["n"]
+                assert n > 4                               # each thread really had a history to skip
+        finally:
+            async with await AsyncConnection.connect(DSN, autocommit=True) as conn:
+                await conn.execute(f'DROP SCHEMA "{schema}" CASCADE')
+
+    asyncio.run(scenario())

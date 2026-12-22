@@ -411,6 +411,9 @@ services:
     - table: public.orion_project_choice
       at: orion/prime/intention_sources/project_choice.py:LAST_SHOWN_SQL
       why: the same reach. The physiology tick does not read the last choice. Hub reads it.
+    - table: public.attention_win_offered
+      at: orion/prime/intention_sources/attention_win.py:FETCH_SQL
+      why: the same reach. Only Hub reads the offered win, when it orders the carry.
     tables:
     - name: public.act_links
       privileges: [INSERT, UPDATE, DELETE, SELECT]
@@ -555,9 +558,6 @@ services:
       - service: orion-hub
         privileges: [UPDATE, SELECT]
         ref: services/orion-hub/scripts/orion_day_mailer.py
-    - name: public.orion_letter_input
-      privileges: [INSERT, SELECT]
-      ref: services/orion-hub/scripts/intention_order.py
     - name: public.orion_project_session
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-durable-runs/app/project_session_store.py
@@ -1224,6 +1224,14 @@ services:
     - name: public.orion_day_correction
       privileges: [INSERT, UPDATE, SELECT]
       ref: orion/orion_day/corrections.py
+    - name: public.orion_letter_input
+      privileges: [INSERT, SELECT]
+      ref: services/orion-hub/scripts/intention_order.py
+      primary_basis: direct code write
+      shared_writers:
+      - service: orion-durable-runs
+        privileges: [UPDATE, SELECT]
+        ref: services/orion-durable-runs/app/orion_day_store.py
     - name: public.orion_paint_notice
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-hub/scripts/paint_routes.py
@@ -1537,6 +1545,10 @@ services:
     - public.orion_project_choice
     - public.substrate_attention_self_model
     - public.temporal_self_event
+    scan_exempt:
+    - table: public.attention_win_offered
+      at: orion/prime/intention_sources/attention_win.py:FETCH_SQL
+      why: Prime imports the adapter for its horizon and its refusal. Only Hub calls fetch, when it orders the carry.
     tables: []
   orion-pageindex:
     writer: false

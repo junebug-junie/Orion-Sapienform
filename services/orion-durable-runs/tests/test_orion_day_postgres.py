@@ -46,9 +46,13 @@ def attach_letter_io(rt, gpu):
     rt.runner._publish_journal = publish_journal
 
 
+INPUT_MIGRATION = MIGRATION.with_name("manual_migration_orion_letter_input_v1.sql")
+
+
 async def migrate(pool):
     async with pool.connection() as conn:
         await conn.execute(MIGRATION.read_text(), prepare=False)
+        await conn.execute(INPUT_MIGRATION.read_text(), prepare=False)
 
 
 def request_for(attempt: int):
@@ -163,6 +167,37 @@ def test_restart_mid_turn_replays_the_letter_turn_and_persists_once():
         assert row["note_md"] == NOTE.strip()
         await rt.close()
         await rt2.close()
+    asyncio.run(with_database(scenario))
+
+
+def test_only_the_letter_that_wins_its_day_marks_the_inputs_it_was_shown():
+    """Real SQL: the day's window, a losing run that marks nothing, and the winner marking exactly its own ids."""
+    async def scenario(pool, saver, store):
+        await migrate(pool)
+        from app.orion_day_store import LETTER_INPUTS_MAX, persist_letter, read_letter_inputs
+
+        end = make_brief().window_end
+        async with pool.connection() as conn:
+            for cid, at in (("old", end - timedelta(days=3, seconds=1)), ("first", end - timedelta(days=2)),
+                            ("last", end - timedelta(seconds=1)), ("tomorrow", end)):
+                await conn.execute("INSERT INTO orion_letter_input (correlation_id, source, ref, reply_text, stored_at) "
+                                   "VALUES (%s, 'attention_win', 'intention:x', 'r', %s)", (cid, at))
+        assert [r["correlation_id"] for r in await read_letter_inputs(pool, end)] == ["first", "last"]
+        assert LETTER_INPUTS_MAX >= 2
+
+        def row(run_id):
+            b = make_brief()
+            return {"letter_date": b.letter_date, "run_id": run_id, "window_start": b.window_start, "window_end": end,
+                    "note_md": NOTE, "carry_forward_md": CARRY, "material": {}, "sources": {}, "journal_entry_id": "j",
+                    "created_at": end, "carry_forward_expires_at": None}
+
+        assert (await persist_letter(pool, row("winner"), ["first"]))["run_id"] == "winner"
+        assert (await persist_letter(pool, row("loser"), ["last"]))["run_id"] == "winner"
+        assert [r["correlation_id"] for r in await read_letter_inputs(pool, end)] == ["last"]
+        async with pool.connection() as conn:
+            used = await (await conn.execute("SELECT correlation_id FROM orion_letter_input "
+                                             "WHERE used_by_letter_date = %s", (date(2026, 9, 29),))).fetchall()
+        assert [r["correlation_id"] for r in used] == ["first"]
     asyncio.run(with_database(scenario))
 
 

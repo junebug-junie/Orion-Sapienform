@@ -360,7 +360,10 @@ reaches Juniper, as one brief. Design: `docs/superpowers/specs/2026-11-11-consul
 - **In Hub chat**, live turns of one consult fold into a single line (who spoke last, how many
   turns, the first sentence). That line stays pinned to the top of the thread. A click on it, or a
   click in the open text, folds the chain at once. A drag selects text and does not fold it. Each new turn
-  moves the line to the bottom of the thread, and replaces that consult's page-load summary line. A brief waiting for her answer starts open. A click in its words, or in its loaded
+  moves the line to the bottom of the thread, and replaces that consult's page-load summary line. Anything
+  that lands in chat scrolls the thread only if she was within 40 px of its bottom (`static/js/chat-scroll.js`);
+  scrolled up, her place holds, and a consult, summary or session thread she has on screen is not moved or removed.
+  Her own message always goes to the bottom. A brief waiting for her answer starts open. A click in its words, or in its loaded
   conversation, folds that text to its line; the answer buttons stay. Session threads fold the same way. On page load, every brief
   still waiting comes back in full, and every other consult touched in the last 48 h is one
   collapsed line with its status (failures say why); a click opens the status and the turns. That line pins
@@ -5523,7 +5526,7 @@ and [native service setup](../orion-retro/README.md) for catalog import and veri
 
 ### Reading resonance after Stage 2
 
-Hub freezes recent completed readings with retrieved worldview, memory, graph and open-thread evidence, then submits `reading.resonance` to durable-runs. It reconciles the six-hour completion/submission gap without blocking the Stage 2 tick. Requests retain their original packet, retrieval basis and deadline across retries. A missing store is a logged failure, not an empty successful judgment.
+Hub freezes recent completed readings with retrieved worldview, memory, graph and open-thread evidence, then submits `reading.resonance` to durable-runs. It reconciles the six-hour completion/submission gap without blocking the Stage 2 tick. Requests retain their original packet, retrieval basis and deadline across retries. A missing store is a logged failure, not an empty successful judgment. Open threads of the last 60 days are embedded once into the Chroma collection `orion_reading_open_threads` (200 per read, newest first) and a read scores only the nearest (200 per query text); `resonance_open_threads_not_indexed_yet` says how many cannot be offered yet. A belief or question with no id is dropped and logged (`resonance_prior_dropped`, `resonance_self_question_mint_dropped`).
 
 `HUB_READING_RESONANCE_ENABLED` controls new requests; in-flight durable runs finish. `HUB_READING_RESONANCE_SHARE_ENABLED=false` is the default because the historical replay failed share quality. Accepted notes and shares feed the daily letter after current citation hydration. When explicitly enabled, shares retain the existing attention budget/human gates plus normal cooldown, one per root thread per local day, seven-day citation-set dedupe and `HUB_READING_RESONANCE_DAILY_MAX` (12). Strain evidence reopens at most two priors for later tests; resonance does not change belief confidence. The lane defaults to `agent`, output budget to 900 tokens.
 

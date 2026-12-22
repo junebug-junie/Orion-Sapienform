@@ -33,6 +33,10 @@ class SearchUnavailableError(RuntimeError):
     """The embedder, index, or configuration could not answer; the result is unknown."""
 
 
+class IndexNotBuiltError(SearchUnavailableError):
+    """The index answered, and holds nothing yet. A caller may treat that as "no hits so far"."""
+
+
 @dataclass(frozen=True)
 class SearchConfig:
     chroma_url: str
@@ -148,7 +152,7 @@ async def nearest(
     """
     coll = await _collection(client, cfg)
     if coll is None:
-        raise SearchUnavailableError(f"search index {cfg.collection} not built yet")
+        raise IndexNotBuiltError(f"search index {cfg.collection} not built yet")
     query: dict[str, Any] = {"query_embeddings": [vector], "n_results": n, "include": ["distances"]}
     if where:
         query["where"] = where
@@ -166,7 +170,7 @@ async def nearest(
     # nothing means no vectors: unbuilt, not "no match". A filtered one may
     # legitimately match nothing, so ask whether the collection holds anything.
     if not scored and (not where or await _count(client, cfg, coll) == 0):
-        raise SearchUnavailableError(f"search index {cfg.collection} is empty")
+        raise IndexNotBuiltError(f"search index {cfg.collection} is empty")
     return sorted(scored, key=lambda s: -s[1])
 
 

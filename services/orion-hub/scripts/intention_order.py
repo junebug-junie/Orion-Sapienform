@@ -98,6 +98,7 @@ from orion.dig.project_now import read_project_now
 from orion.prime.intention import MIN_RUN_ROOM_SEC, adapter_for, carry_prompt
 from orion.prime.intention_sources import project_choice as project_choice_adapter
 from orion.prime.intention_sources import project_step as project_step_adapter
+from orion.projects.hecate_session import plan_has_next_step
 from orion.prime.intention_sources.chore import record_orion_rank
 from orion.schemas.intention import (
     INTENTION_CARRY_STEP_KEY,
@@ -121,6 +122,9 @@ _TERMINAL_RUN_EVENTS = frozenset({"run.completed", "run.failed", "run.abandon_ac
 
 DETAIL_MAX_CHARS = 500
 DOOR = "intention"
+# A hecate session's 150-minute step cutoff is much tighter than MIN_RUN_ROOM_SEC (7200 s).
+# Require at least IntentionOrderV1's minimum 60 s timeout before the cutoff; clamp timeout_sec to fit.
+MIN_HECATE_STEP_ROOM_SEC = 60.0
 
 
 # undefined_column, undefined_table, insufficient_privilege
@@ -317,7 +321,8 @@ class IntentionDesk:
                  durable_runs_url: str = "", now_reader: Callable[..., Any] | None = None,
                  chore_redis_provider: Callable[[], Any] | None = None,
                  notify_provider: Callable[[], Any] | None = None,
-                 chore_event_writer: Callable[..., bool] | None = None) -> None:
+                 chore_event_writer: Callable[..., bool] | None = None,
+                 session_starter: Callable[..., Any] | None = None) -> None:
         self._pool_provider = pool_provider
         self.durable = durable
         self._outreach_provider = outreach_provider
@@ -327,6 +332,7 @@ class IntentionDesk:
         self._chore_redis_provider = chore_redis_provider
         self._notify_provider = notify_provider
         self._chore_event_writer = chore_event_writer
+        self._session_starter = session_starter
         self._locks: dict[str, asyncio.Lock] = {}
         # run_id -> the ``published`` answer already given (no second send or write in this process).
         self._published: dict[str, IntentionDeliverResultV1] = {}
@@ -401,6 +407,36 @@ class IntentionDesk:
         if src.source == "chore":
             read_chore_now(self._durable_runs_url, issue=int(src.route_target or 0),
                            citing_ref=f"correlation:{order.correlation_id}")
+        hecate_session_id: Optional[str] = None
+        if src.source == "project_step" and src.needs_hecate:
+            pid = _project_id_from_quote(src.quote_ref) or project_step_adapter.project_id(order.event_ref)
+            sess_res = await self._start_hecate_session(order, pid)
+            sess_status = str(sess_res.get("status") or "unavailable")
+            sess_detail = sess_res.get("detail")
+            if sess_status == "refused":
+                return self._result(order, "refused", src=src, detail=sess_detail or "hecate session refused")
+            if sess_status == "unavailable":
+                return self._result(order, "unavailable", src=src, detail=sess_detail or "hecate session unavailable")
+            hecate_session_id = str(sess_res.get("session_id") or "") or None
+            sess_state = str(sess_res.get("state") or "")
+            if sess_state != "running":
+                return self._result(
+                    order, "unavailable", src=src,
+                    detail=f"hecate session {hecate_session_id or '-'} is {sess_state or 'waking'}; "
+                           "waiting for hecate heartbeat and agent-deep readiness",
+                )
+            cutoff = _parse_ts(sess_res.get("step_cutoff_at"))
+            if cutoff is not None:
+                remaining_sec = (cutoff - self._clock()).total_seconds()
+                if remaining_sec < MIN_HECATE_STEP_ROOM_SEC:
+                    return self._result(
+                        order, "refused", src=src,
+                        detail=f"hecate session {hecate_session_id} past 150-minute step cutoff",
+                    )
+                if cutoff < src.horizon_at:
+                    src = src.model_copy(update={"horizon_at": cutoff})
+                if remaining_sec < order.timeout_sec:
+                    order = order.model_copy(update={"timeout_sec": max(MIN_HECATE_STEP_ROOM_SEC, remaining_sec)})
         head_before, head_ok = self._remember_project_step(order, src)
         lived = self._read_project_now(order, src)
         if src.source == "project_step":
@@ -441,6 +477,8 @@ class IntentionDesk:
             return self._result(order, "refused", detail=f"http_{status}: {body}")
         logger.info("intention_submitted run=%s corr=%s source=%s horizon=%s route=%s", order.run_id,
                     order.correlation_id, src.source, src.horizon_at.isoformat(), src.route)
+        if hecate_session_id:
+            await self._attach_hecate_session_run(hecate_session_id, order.run_id)
         if src.source == "chore":
             await self._record_chore_rank(order)
         return self._result(order, "submitted", src=src)
@@ -459,6 +497,86 @@ class IntentionDesk:
         if "detail" in kw and kw["detail"]:
             kw["detail"] = _clip(kw["detail"])
         return IntentionDeliverResultV1(concern_id=req.concern_id, status=status, **kw)
+
+    async def _start_hecate_session(self, order: IntentionOrderV1, project_id: str) -> dict[str, Any]:
+        """Check weekly budget + strict cabinet heat and open/reuse a hecate session in durable-runs."""
+        payload = {
+            "project_id": project_id,
+            "concern_id": order.concern_id,
+            "correlation_id": order.correlation_id,
+        }
+        if self._session_starter is not None:
+            res = await self._session_starter(payload)
+            return dict(res) if isinstance(res, Mapping) else {"status": "unavailable", "detail": "invalid response"}
+        if not self._durable_runs_url:
+            return {"status": "unavailable", "detail": "durable_runs_url_unset"}
+        import json as _json
+        from urllib.error import HTTPError, URLError
+        from urllib.request import Request, urlopen
+
+        def _post() -> dict[str, Any]:
+            url = f"{self._durable_runs_url.rstrip('/')}/project-sessions/start"
+            req = Request(url, data=_json.dumps(payload).encode("utf-8"),
+                          headers={"Content-Type": "application/json"}, method="POST")
+            try:
+                with urlopen(req, timeout=10.0) as resp:
+                    return _json.loads(resp.read().decode("utf-8"))
+            except HTTPError as exc:
+                body = exc.read().decode("utf-8", errors="replace")[:300]
+                # 404/422 can occur during rolling deploys before durable-runs exposes the new route/schema.
+                status = "refused" if (400 <= exc.code < 500 and exc.code not in (404, 422)) else "unavailable"
+                return {"status": status, "detail": f"http_{exc.code}: {body}"}
+            except (URLError, OSError, ValueError) as exc:
+                return {"status": "unavailable", "detail": f"project_session_start: {type(exc).__name__}: {exc}"}
+
+        return await asyncio.to_thread(_post)
+
+    async def _attach_hecate_session_run(self, session_id: str, run_id: str) -> None:
+        """Attach ``run_id`` to the session after durable-runs accepted the step."""
+        if not self._durable_runs_url or self._session_starter is not None:
+            return
+        import json as _json
+        from urllib.error import HTTPError, URLError
+        from urllib.request import Request, urlopen
+
+        def _post() -> None:
+            url = f"{self._durable_runs_url.rstrip('/')}/project-sessions/{session_id}/attach-run"
+            req = Request(url, data=_json.dumps({"run_id": run_id}).encode("utf-8"),
+                          headers={"Content-Type": "application/json"}, method="POST")
+            try:
+                with urlopen(req, timeout=5.0):
+                    pass
+            except (HTTPError, URLError, OSError) as exc:
+                logger.warning("project_session_attach_run_failed session=%s run=%s err=%s",
+                               session_id, run_id, type(exc).__name__)
+
+        await asyncio.to_thread(_post)
+
+    async def _report_hecate_plan_status(self, project_id: str, workdir: str) -> None:
+        """Tell durable-runs when ``PLAN.md`` has no next step so any active hecate session closes."""
+        if not self._durable_runs_url or not workdir:
+            return
+        plan_status, plan_text = read_plan(workdir)
+        if plan_status not in ("ok", "too_long"):
+            return
+        if plan_has_next_step(plan_text):
+            return
+        import json as _json
+        from urllib.error import HTTPError, URLError
+        from urllib.request import Request, urlopen
+
+        def _post() -> None:
+            url = f"{self._durable_runs_url.rstrip('/')}/project-sessions/project/{project_id}/plan-status"
+            req = Request(url, data=_json.dumps({"plan_has_next_step": False}).encode("utf-8"),
+                          headers={"Content-Type": "application/json"}, method="POST")
+            try:
+                with urlopen(req, timeout=5.0):
+                    pass
+            except (HTTPError, URLError, OSError) as exc:
+                logger.warning("project_session_plan_status_failed project=%s err=%s",
+                               project_id, type(exc).__name__)
+
+        await asyncio.to_thread(_post)
 
     def _remember_project_step(self, order: IntentionOrderV1,
                                src: IntentionSourceV1) -> tuple[Optional[str], Optional[bool]]:
@@ -904,6 +1022,8 @@ class IntentionDesk:
                 return self._deliver_result(req, "failed", detail=detail)
             return self._deliver_result(req, "unavailable", detail=detail)
         produced = int(existing.produced) == 1
+        if workdir:
+            await self._report_hecate_plan_status(pid, workdir)
         # The step's own note (the commit subject, or why the credit was refused) rides the
         # detail so Prime's intention close carries the same words the experience row holds.
         note_s = " ".join(str(existing.note or "").split())
@@ -1004,7 +1124,8 @@ def build_carry_request(order: IntentionOrderV1, src: IntentionSourceV1, *,
         # and a shed that names only background can drop it. A chore keeps system. A promise and a
         # project step stay background.
         admission=ResourceRequirementV1(
-            preferred_lane="agent", resource="llm.route.agent",
+            preferred_lane="agent-deep" if (src.source == "project_step" and src.needs_hecate) else "agent",
+            resource="llm.route.agent-deep" if (src.source == "project_step" and src.needs_hecate) else "llm.route.agent",
             priority="system" if src.source == "chore" else "background",
             deadline_at=src.horizon_at),
     )

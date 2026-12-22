@@ -361,6 +361,12 @@ SELECT event_id, occurred_at, payload_json FROM temporal_self_event
 WHERE source_kind = 'faculty_status_changed' AND source_table = 'self_monitor'
   AND occurred_at >= %(lo)s AND occurred_at < %(hi)s
 """),
+    # Feeling Patch 1 shadow node: budgeted feeling_transition rows written by app/feeling_store.py.
+    SourceQuery("feeling_transition", """
+SELECT event_id, occurred_at, payload_json FROM temporal_self_event
+WHERE source_kind = 'feeling_transition' AND source_table = 'feeling'
+  AND occurred_at >= %(lo)s AND occurred_at < %(hi)s
+"""),
     # Orion plays Zelda (section F): one finished Retro session per row (orion-hub writes it at
     # session end). Available when WRITTEN (the later of ended_at and created_at;
     # arcs.event_available_at): a person's sitting (kind human_play) ends at its last button press and

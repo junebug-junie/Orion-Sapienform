@@ -15,6 +15,8 @@ on:
       - 'tests/test_blind_experiment_arms_sql.py'
       - 'tests/test_orion_readonly_sky_trail_grants_sql.py'
       - 'tests/test_orion_readonly_blind_and_sky_sources_sql.py'
+      - 'orion/exploration/call_budget.py'
+      - 'orion/exploration/tests/test_call_budget.py'
       - 'tests/test_orion_readonly_turn_record_arm_blind_sql.py'
       - 'tests/test_orion_readonly_mind_run_phase_grant_sql.py'
       - 'tests/test_orion_readonly_personality_choice_grant_sql.py'
@@ -69,7 +71,7 @@ jobs:
           python-version: "3.12"
           cache: "on"
           cache-dependency-path: .github/workflows/orion-readonly-blind-guard.yml
-      - run: pip install pytest psycopg2-binary pydantic pyyaml
+      - run: pip install pytest psycopg2-binary "psycopg[binary]" pydantic pyyaml
       - uses: ./.github/actions/save-orion-pip-cache
         if: github.event_name != 'pull_request'
         with:
@@ -105,6 +107,9 @@ jobs:
       # Schema fingerprints and per-node prediction-error history: SELECT-only grants (issues #5524, #4354).
       - name: Fingerprints and PE history grants against real Postgres
         run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_fingerprints_and_pe_history_grant_sql.py
+      # The model-call counter: v1 and v2 migrations, both views, and reserve/refuse/sweep on real SQL (PR #5581).
+      - name: Model-call budget counter against real Postgres
+        run: python -m pytest -q -rs -p no:cacheprovider orion/exploration/tests/test_call_budget.py
       # Between deploys: the log line, the grant wrapper, and the session-start text (issue #4921). No database.
       - name: Blind gate between deploys, grant wrapper, session start
         run: python -m pytest -q -p no:cacheprovider tests/test_orion_readonly_blind_between_deploys.py tests/test_apply_orion_readonly_grant.py tests/test_session_start_readonly_grants.py

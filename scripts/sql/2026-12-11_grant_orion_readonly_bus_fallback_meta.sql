@@ -67,10 +67,10 @@
 -- Census re-run (numbers age). The watcher only counts. It does not stop new rows. If its thread
 -- dies, last_count stays at the last number while refusals keep arriving. Nothing alerts when
 -- last_evaluated_at goes stale. Reading that timestamp is the only watchdog (issue #5015).
---   docker exec orion-athena-sql-db psql -U postgres -d conjourney -c "SELECT count(*), count(DISTINCT kind), max(created_at_ts) FROM bus_fallback_log"
+--   docker exec -u postgres orion-athena-sql-db psql -U postgres -d conjourney -c "SELECT count(*), count(DISTINCT kind), max(created_at_ts) FROM bus_fallback_log"
 --
 -- Apply (from the host, primary checkout on main):
---   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-11_grant_orion_readonly_bus_fallback_meta.sql
+--   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-11_grant_orion_readonly_bus_fallback_meta.sql
 --
 -- Verify (as postgres; expect t, f, f, t):
 --   SELECT has_table_privilege('orion_readonly', 'public.bus_fallback_log_meta', 'SELECT'),

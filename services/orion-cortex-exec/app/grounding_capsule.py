@@ -341,6 +341,11 @@ def build_grounding_capsule(
             if isinstance(ctx.get("continuity_authorship"), dict)
             else {}
         ),
+        **(
+            {"felt_state_read_failures": dict(ctx["felt_state_read_failures"])}
+            if isinstance(ctx.get("felt_state_read_failures"), dict) and ctx["felt_state_read_failures"]
+            else {}
+        ),
     }
     # The definition this turn hydrated. Absent when the lane was empty, so an
     # old reader of provenance sees no new key on those turns.

@@ -114,6 +114,6 @@ def test_detail_values_stay_scalar():
 
 
 def test_file_carries_the_hand_apply_check_and_undo_commands():
-    assert "docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1" in SQL
+    assert "docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1" in SQL
     assert "has_table_privilege('orion_readonly', 'public.physiology_state', 'SELECT')" in SQL
     assert "REVOKE SELECT ON public.physiology_state FROM orion_readonly;" in SQL

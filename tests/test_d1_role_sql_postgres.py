@@ -195,3 +195,35 @@ def test_the_drift_check_sees_a_grant_on_a_view(server) -> None:
 
     rows = server.q(LIVE_GRANTS_SQL, (["orion_durable_runs"],))
     assert ("orion_durable_runs", "public.durable_run_workflow", "SELECT") in rows
+
+
+def test_probe_reads_connects_as_service_role_and_catches_42501(server, checkout, capsys) -> None:
+    """Issue #5573: --probe-reads executes SELECT 1 LIMIT 1 as the service role against real Postgres."""
+    service = "orion-cortex-exec"
+    role = ROLES[service]
+
+    def probe_connect(_dsn: str):
+        conn = server.connect(user=role, password=PASSWORD)
+        conn.set_session(readonly=True, autocommit=True)
+        return conn
+
+    capsys.readouterr()
+    assert run(service, checkout, connect=server.connect, probe_reads=True, probe_connect=probe_connect) == 0
+    out, err = capsys.readouterr()
+    assert "read probe passed on all" in out and err == "" and PASSWORD not in out + err
+
+    # Revoke SELECT on one relation directly and confirm probe_service_reads catches 42501 as the role itself.
+    from scripts.check_service_role_ready import probe_service_reads
+
+    target = "public.substrate_episode_summaries"
+    server.q(f"REVOKE SELECT ON {target} FROM {role}")
+    try:
+        sconn = probe_connect("")
+        try:
+            failures, probed = probe_service_reads(sconn, REG, service)
+        finally:
+            sconn.close()
+        assert probed >= 1
+        assert any(target in item and "42501" in item for item in failures), failures
+    finally:
+        server.q(f"GRANT SELECT ON {target} TO {role}")

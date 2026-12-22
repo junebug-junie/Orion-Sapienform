@@ -91,6 +91,8 @@ services:
       - JOURNAL_SESSION_ID=${JOURNAL_SESSION_ID:-orion}
       - JOURNAL_USER_ID=${JOURNAL_USER_ID:-juniper}
       - JOURNAL_AUTHOR=${JOURNAL_AUTHOR:-orion}
+      # Retired key (zero code references); blank so a stale line in services/orion-spark-concept-induction/.env cannot enter the container.
+      - CONCEPT_CHAT_PG_DSN=
     volumes:
       - ${ORION_DATA_ROOT:-/mnt/graphdb}/orion/concepts:/data
       - ${HOME}/.fcc:/root/.fcc:ro

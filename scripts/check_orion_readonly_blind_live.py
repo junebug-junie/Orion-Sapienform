@@ -103,7 +103,13 @@ GRANT_FILES = (ROOT / "scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_
                # Who answered a camera naming card, without the pictures (issues #5374, #5488).
                ROOT / "scripts/sql/2026-12-18_grant_orion_readonly_vision_naming.sql",
                # Orion's own letter corrections, named columns only (issue #5519).
-               ROOT / "scripts/sql/2026-12-19_grant_orion_readonly_orion_day_correction.sql")
+               ROOT / "scripts/sql/2026-12-19_grant_orion_readonly_orion_day_correction.sql",
+               # Act-to-act causal links, fail-closed against orion_scope.grammar_acts (issue #5566).
+               ROOT / "scripts/sql/2026-12-20_grant_orion_readonly_act_links.sql",
+               # Schema fingerprints and per-node prediction-error history (issues #5524, #4354, #5553).
+               ROOT / "scripts/sql/2026-12-20_grant_orion_readonly_fingerprints_and_pe_history.sql",
+               # Shared model-call budget views (issues #5159, #5575).
+               ROOT / "scripts/sql/2026-12-20_grant_orion_readonly_model_call_budget.sql")
 # Copy-paste apply. The turn-record file is checked forward (GRANT_FILES) but left out of this line:
 # it revokes the public turn tables, and running it before Hub is on the new grant check blocks every
 # self-inquiry run. Issue #4958 owns that apply: deploy Hub, then that file, then this gate.
@@ -129,6 +135,41 @@ SELECT c.table_schema || '.' || c.table_name || '.' || c.column_name
 """
 DEFAULT_ACL_SQL = ("SELECT count(*) FROM pg_default_acl WHERE defaclnamespace IN (0, 'public'::regnamespace) "
                    "AND defaclacl::text LIKE '%orion_readonly=%'")
+# Issue #5366: orion_readonly must carry a positive statement_timeout (effective in the current
+# database, including per-database overrides over cluster-wide defaults) so a runaway read cannot
+# hold snapshots or CPU indefinitely.
+ROLE_TIMEOUT_SQL = (
+    "SELECT cfg FROM pg_db_role_setting s, unnest(coalesce(s.setconfig, ARRAY[]::text[])) cfg "
+    "WHERE s.setrole = 'orion_readonly'::regrole "
+    "AND s.setdatabase IN (0, (SELECT oid FROM pg_database WHERE datname = current_database())) "
+    "AND starts_with(cfg, 'statement_timeout=') "
+    "ORDER BY s.setdatabase DESC LIMIT 1 -- #statement_timeout"
+)
+_TIMEOUT_UNIT_MS = {
+    "us": 1e-3,
+    "ms": 1.0,
+    "s": 1000.0,
+    "min": 60_000.0,
+    "h": 3_600_000.0,
+    "d": 86_400_000.0,
+}
+_TIMEOUT_VALUE_RE = re.compile(
+    r"^\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*(us|ms|s|min|h|d)?\s*$",
+    re.I,
+)
+
+
+def _parse_timeout_ms(raw: str) -> float | None:
+    """Parse a Postgres statement_timeout value into milliseconds, or None when invalid."""
+    m = _TIMEOUT_VALUE_RE.match(raw.strip().strip("'\""))
+    if not m:
+        return None
+    try:
+        num = float(m.group(1))
+    except ValueError:
+        return None
+    unit = (m.group(2) or "ms").lower()
+    return num * _TIMEOUT_UNIT_MS[unit]
 READABLE_SQL = ("SELECT n.nspname || '.' || c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
                 "WHERE n.nspname IN ('public', 'orion_scope') AND c.relkind IN ('r', 'v', 'm', 'p') "
                 "AND has_table_privilege('orion_readonly', c.oid, 'SELECT') ORDER BY 1")
@@ -769,6 +810,19 @@ def problems(read: Callable[[str], list[str]] = _psql, run_section: Callable[...
     named = named_anywhere() if named is None else named
     out += [("unnamed_grant", f"orion_readonly can read {r}, but no grant file names it")
             for r in sorted(readable - named - PUBLIC_BY_EXTENSION)]
+    timeout_rows = read(ROLE_TIMEOUT_SQL)
+    has_timeout = False
+    for row in timeout_rows:
+        if row.startswith("statement_timeout="):
+            ms = _parse_timeout_ms(row.split("=", 1)[1])
+            if ms is not None and ms >= 1.0:
+                has_timeout = True
+                break
+    if not has_timeout:
+        got = timeout_rows[0] if timeout_rows else "unset"
+        out.append(("no_statement_timeout",
+                    f"orion_readonly has no positive statement_timeout ({got}); apply "
+                    "scripts/sql/2026-12-20_set_orion_readonly_statement_timeout.sql"))
     # The fallback view's text is plain, so the JSON arm sweep never sees it. kind is a bare
     # string any publisher sets, and correlation_id is stored as text. Once the view is readable,
     # a body marker in error, kind, or correlation_id, a null created_at_ts, a value over the

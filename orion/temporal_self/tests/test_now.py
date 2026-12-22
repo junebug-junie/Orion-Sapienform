@@ -68,7 +68,7 @@ def test_new_kinds_never_fold_into_an_arc():
                                        "personality_choice", "goal_episode", "project_step", "rhythm_measure",
                                        "hub_browse", "room_arrival", "finding_bet", "orion_want",
                                        "replica_thought", "body_change_review", "rest_transition",
-                                       "exploration_finding", "chore"}
+                                       "exploration_finding", "chore", "feeling_transition"}
     for k in S.EXPERIENCE_ONLY_KINDS:
         assert k not in PROCESS_KINDS and k not in CONTEXT_KINDS and k not in CONSTRAINT_KINDS
 
@@ -100,12 +100,31 @@ def test_experience_only_tables_are_exactly_the_new_kinds_tables():
     # chore does too: a hub_browse id is not a chore, so the shared base row would return None.
     chore_row = {**base, "event_id": "chore:2026-12-18:7:offered",
                  "payload_json": {"verdict": "offered", "issue": 7, "day": "2026-12-18"}}
+    # feeling_transition reads its own prefix + FeelingTransitionV1 payload (Patch 1 shadow).
+    feeling_row = {
+        **base,
+        "event_id": "feeling_transition:feeling_tx:onset:2026-12-21T12:00:00+00:00",
+        "payload_json": {
+            "transition_id": "feeling_tx:onset:2026-12-21T12:00:00+00:00",
+            "kind": "onset",
+            "valence": -0.35,
+            "activation": 0.62,
+            "mixed": False,
+            "events_today": 1,
+            "causes": ["need_rising:horizon"],
+            "evidence_refs": ["physiology_state:t1"],
+            "arousal_age_sec": 12.0,
+            "arousal_read_failures_today": 0,
+        },
+    }
 
     def _row(kind: str) -> dict:
         if kind == "rest_transition":
             return rest
         if kind == "chore":
             return chore_row
+        if kind == "feeling_transition":
+            return feeling_row
         return base
 
     tables = {S.ADAPTERS[k](_row(k)).source_table for k in S.EXPERIENCE_ONLY_KINDS}
@@ -119,6 +138,65 @@ def test_now_models_are_registered():
     for name in ("TemporalNowV1", "TemporalNowItemV1", "ExperienceCitesV1", "ExperienceUseResultV1",
                  "ExperienceUseRateV1"):
         assert resolve(name).__name__ == name
+
+
+def test_feeling_transition_now_render_never_emits_quadrant_region_words():
+    """Patch 1 prompt-render gate: orion/temporal_self/now.py must never render quadrant region words
+    ('settled', 'energized', 'low_energy', 'tense', 'neutral') for feeling_transition rows — even if
+    a raw label or stray payload key attempts to smuggle one in."""
+    from orion.schemas.feeling import FeelingTransitionKind, QuadrantRegion
+
+    banned_words = set(get_args(QuadrantRegion)) - {"mixed", "unknown"}
+    assert banned_words == {"settled", "energized", "low_energy", "tense", "neutral"}
+
+    for kind in get_args(FeelingTransitionKind):
+        for valence, activation in ((0.45, 0.70), (0.45, 0.20), (-0.45, 0.70), (-0.45, 0.20), (0.0, 0.10)):
+            payload = {
+                "kind": kind,
+                "valence": valence,
+                "activation": activation,
+                "causes": ["need_rising:horizon", "tense", "low_energy", "embodied_strained"],
+                "region": "tense",  # adversarial stray key must never be rendered
+            }
+            rendered = now_label(
+                "feeling_transition",
+                label="adversarial tense settled energized low_energy neutral label",
+                verdict="tense",  # adversarial verdict must never be appended
+                payload=payload,
+            )
+            low = rendered.lower()
+            assert not [w for w in banned_words if w in low], (kind, rendered)
+            assert f"valence={valence:+.2f}" in rendered
+            assert f"activation={activation:.2f}" in rendered
+
+    # Adversarial payload["kind"] carrying a banned region word must fall back to "shift".
+    bad_kind_rendered = now_label(
+        "feeling_transition",
+        label="",
+        verdict="settled",
+        payload={"kind": "settled", "valence": 0.3, "activation": 0.2, "causes": ["neutral_zone"]},
+    )
+    assert not [w for w in banned_words if w in bad_kind_rendered.lower()]
+    assert bad_kind_rendered.startswith("feeling shift:")
+
+    # Also verify full build_now() serialization carries zero banned region words.
+    cand = row(
+        "feeling_transition:feeling_tx:onset:2026-12-21T12:00:00+00:00",
+        "feeling_transition",
+        label="adversarial tense label",
+        verdict="tense",
+        payload={
+            "kind": "onset",
+            "valence": -0.42,
+            "activation": 0.68,
+            "causes": ["need_rising:horizon", "energized"],
+            "region": "tense",
+        },
+    )
+    now = build_now([cand], "prime", since=T - timedelta(hours=1), as_of=T, shown_id="s-feel", registry=REG)
+    assert len(now.items) == 1
+    dumped = now.model_dump_json().lower()
+    assert not [w for w in banned_words if w in dumped]
 
 
 # --------------------------------------------------------------------------- salience

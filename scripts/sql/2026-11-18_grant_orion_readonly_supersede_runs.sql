@@ -8,7 +8,7 @@
 -- Same privacy boundary as scripts/sql/2026-11-17_grant_orion_readonly_supersede_events.sql.
 -- GRANT is not on the post-pull auto-apply allowlist. Apply by hand after
 -- services/orion-sql-db/manual_migration_episode_memory_temporal_v1.sql:
---   docker exec orion-athena-sql-db psql -U postgres -d conjourney -c "GRANT SELECT ON public.memory_supersede_run, public.memory_supersede_eval_run TO orion_readonly;"
+--   docker exec -u postgres orion-athena-sql-db psql -U postgres -d conjourney -c "GRANT SELECT ON public.memory_supersede_run, public.memory_supersede_eval_run TO orion_readonly;"
 
 BEGIN;
 

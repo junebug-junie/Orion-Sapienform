@@ -664,3 +664,65 @@ def test_read_role_rides_from_the_row_onto_the_ctx_payload() -> None:
     ctx: dict = {}
     reader.hydrate_ctx(ctx, surface="chat", now=now)
     assert ctx["orion_self_definition"]["read_role"] == "orion_hub"
+
+
+def test_self_state_package_and_formatters_import_without_sqlalchemy() -> None:
+    """Services without SQLAlchemy (e.g. orion-harness-governor) import the formatters."""
+    import os
+    import subprocess
+    import sys
+
+    script = f"""
+import sys
+
+class _BlockSQLAlchemy:
+    def find_spec(self, fullname, path, target=None):
+        if fullname == "sqlalchemy" or fullname.startswith("sqlalchemy."):
+            raise ModuleNotFoundError(f"No module named {{fullname!r}}", name=fullname)
+        return None
+
+sys.meta_path.insert(0, _BlockSQLAlchemy())
+sys.modules["sqlalchemy"] = None
+
+import orion.self_state as pkg
+import orion.self_state.formatting as fmt
+assert "orion.self_state.reader" not in sys.modules
+import orion.self_state.reader as rdr
+
+def_rec = pkg.SelfRecord(
+    concept_id="self:definition",
+    text="I am Orion.",
+    version=2,
+    entry_id="d2",
+    written_at="2026-12-20T00:00:00+00:00",
+)
+def_line = fmt.format_definition_line(def_rec)
+assert def_line is not None and "I am Orion." in def_line
+rec = pkg.SelfRecord(
+    concept_id="self:showing:chat",
+    text="Brief and direct.",
+    version=1,
+    entry_id="s1",
+    written_at="2026-12-20T00:00:00+00:00",
+)
+assert fmt.format_showing_lines(rec)[1] == "Brief and direct."
+assert rdr.format_body_pointer_line(
+    pkg.SelfRecord(
+        concept_id="self:body",
+        text="",
+        version=3,
+        entry_id="b3",
+        written_at="2026-12-20T00:00:00+00:00",
+    )
+) == "What I am made of (self:body, v3, written 2026-12-20): read the full record in {SELF_BODY_WHERE_TO_READ}."
+"""
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(REPO)
+    res = subprocess.run(
+        [sys.executable, "-P", "-c", script],
+        cwd=str(REPO),
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 0, f"stdout={res.stdout}\nstderr={res.stderr}"

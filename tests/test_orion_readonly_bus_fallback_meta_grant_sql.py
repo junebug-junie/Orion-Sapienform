@@ -107,10 +107,10 @@ def test_no_write_privilege_and_not_an_auto_applied_migration():
 
 
 def test_file_carries_one_apply_line_plus_undo_and_verify():
-    apply = [ln for ln in SQL.splitlines() if "docker exec -i" in ln]
+    apply = [ln for ln in SQL.splitlines() if "docker exec -u postgres -i" in ln]
     assert len(apply) == 1, "one line, so it can be pasted"
     assert apply[0].strip() == (
-        "--   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney "
+        "--   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney "
         f"-v ON_ERROR_STOP=1 < scripts/sql/{NAME}"
     )
     assert "Hand-applied. Not a migration" in SQL

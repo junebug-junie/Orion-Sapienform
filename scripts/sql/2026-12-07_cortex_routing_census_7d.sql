@@ -56,7 +56,7 @@
 -- it, DROP it first. New columns go at the end.
 --
 -- Apply (from the host, as postgres, so postgres owns the view):
---   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 \
+--   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 \
 --     < scripts/sql/2026-12-07_cortex_routing_census_7d.sql
 --
 -- Orion reads it (search_path is orion_scope, public):

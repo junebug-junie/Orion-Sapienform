@@ -130,6 +130,12 @@ from orion.schemas.agenda import (
 from orion.schemas.exploration import ExplorationFindingV1, ExplorationWorkV1, LinkCandidateV1, WorkChainV1
 from orion.schemas.scout import ScoutLookV1, ScoutRegionBaselineV1
 from orion.schemas.regulation import REGULATION_STATE_KIND, RegulationStateV1
+from orion.schemas.feeling import (
+    FEELING_FRAME_KIND,
+    FEELING_TRANSITION_KIND,
+    FeelingFrameV1,
+    FeelingTransitionV1,
+)
 from orion.schemas.rest_mode import RestModeStateV1
 from orion.schemas.self_monitor import (
     FACULTY_RECORD_KIND,
@@ -1770,6 +1776,10 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     # Regulation state (Temporal Self rev 4 R3, 2026-10-10). Redis orion:regulation:latest and
     # GET /regulation/state only; no bus channel until a bus consumer exists. Also in SCHEMA_REGISTRY.
     "RegulationStateV1": RegulationStateV1,
+    # Feeling appraisal & core-affect readout (2026-12-21, Patch 0 offline primitives + replay).
+    # No bus channel in Patch 0; Patch 1 adds Redis orion:feeling:latest and temporal_self_event transitions.
+    "FeelingFrameV1": FeelingFrameV1,
+    "FeelingTransitionV1": FeelingTransitionV1,
     # Rest mode (2026-12-15): Redis orion:mesh:rest_mode only, read by every alarm; no bus channel.
     "RestModeStateV1": RestModeStateV1,
     # Prime's presence (issue #5156): the event goes on orion:prime:presence; the value and the switch are Redis only.
@@ -2609,6 +2619,9 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "OrionProjectIdeaV1": SchemaRegistration(model=OrionProjectIdeaV1, kind=ORION_PROJECT_IDEA_KIND),
     "OrionProjectChoiceV1": SchemaRegistration(model=OrionProjectChoiceV1, kind=ORION_PROJECT_CHOICE_KIND),
     "OrionWantEventV1": SchemaRegistration(model=OrionWantEventV1, kind=ORION_WANT_KIND),
+    # Feeling Patch 0 (2026-12-21): offline appraisal + core-affect readout contracts. No bus channel yet.
+    "FeelingFrameV1": SchemaRegistration(model=FeelingFrameV1, kind=FEELING_FRAME_KIND),
+    "FeelingTransitionV1": SchemaRegistration(model=FeelingTransitionV1, kind=FEELING_TRANSITION_KIND),
 }
 
 

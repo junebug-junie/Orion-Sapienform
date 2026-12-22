@@ -20,6 +20,7 @@ import pandas as pd
 
 ACTION_PREFIX = "run_cap:"
 ESTIMATOR = "run_cap_switchback"
+ESTIMATOR_ANSWER = "run_cap_answer"   # the one row that ends a series of runs: all of them together
 KNOB = "hold_starts"
 PASSED, NOT_SHOWN = "passed", "not_shown"
 # An act's row reaches the ledger after it starts: at most 748 s late from 10 to 21 December 2026. Counting starts
@@ -132,7 +133,46 @@ def pooled(rows: Sequence[Mapping[str, Any]]) -> dict | None:
     se = np.array([float(r["details"]["se"]) for r in rows])
     dof = sum(float(r["details"]["dof"]) for r in rows)
     k, effect = len(rows), float(x.mean())
-    h = float(stats.t.ppf(0.975, dof) * np.sqrt(np.sum(se ** 2)) / k)
+    s = float(np.sqrt(np.sum(se ** 2)) / k)
+    h = float(stats.t.ppf(0.975, dof)) * s
     if k >= 3:
-        h = max(h, float(stats.t.ppf(0.975, k - 1) * x.std(ddof=1) / np.sqrt(k)))
-    return {"effect": effect, "half_width": h, "ci_lo": effect - h, "ci_hi": effect + h, "runs": k}
+        s2 = float(x.std(ddof=1) / np.sqrt(k))
+        h2 = float(stats.t.ppf(0.975, k - 1)) * s2
+        if h2 > h:
+            s, h = s2, h2
+    return {"effect": effect, "se": s, "half_width": h, "ci_lo": effect - h, "ci_hi": effect + h, "runs": k}
+
+
+def answer_row(action: str, series_id: str, unit: str, known: Mapping[str, Any] | None, experiment_ids: Sequence[str],
+               *, answered: bool, tries: int, shape: Mapping[str, Any], precision: float, max_runs: int) -> dict:
+    """The end of a series, as one stored result and so one experience for Orion: the pooled answer, or that the tries
+    ran out first. ``usable`` never counts it as a run. Its shape, precision and max_runs say which question it closed."""
+    subject = subject_of(action)
+    head = (f"Experiment finished after {known['runs']} usable mornings" if answered
+            else f"Experiment stopped after {tries} tries, before a precise answer")
+    if known is None:
+        summary = f"{head}: no morning showed that {subject.starts} were really held, so it says nothing about the cost."
+    else:
+        ci = f"(95% {known['ci_lo']:+.1f}..{known['ci_hi']:+.1f})"
+        if known["ci_lo"] > 0 or known["ci_hi"] < 0:
+            summary = f"{head}: {series_id} was {known['effect']:+.1f} {unit} {ci} with {subject.normal}, against holding it."
+        else:
+            summary = (f"{head}: no clear change in {series_id} from {subject.normal}. "
+                       f"Best guess {known['effect']:+.1f} {unit} {ci}.")
+    k = known or {}
+    return {"action": action, "series_id": series_id, "claim_kind": "experimental_effect", "effect": k.get("effect"),
+            "ci_lo": k.get("ci_lo"), "ci_hi": k.get("ci_hi"), "p_value": None, "n": k.get("runs", 0),
+            "details": {"estimator": ESTIMATOR_ANSWER, "outcome": "answered" if answered else "stopped", "tries": tries,
+                        "shape": dict(shape), "precision": precision, "max_runs": max_runs,
+                        "effect_z": k["effect"] / k["se"] if k.get("se") else None,
+                        "manipulation": {"verdict": PASSED if known else NOT_SHOWN},
+                        "experiment_ids": list(experiment_ids), "summary": summary}}
+
+
+def closes(row: Mapping[str, Any], shape: Mapping[str, Any], precision: float, max_runs: int) -> bool:
+    """Does this stored answer end the question as the queue file asks it now? A finer precision, more tries or another
+    block shape in that reviewed file asks a new one. Time alone never does."""
+    d = row.get("details") or {}
+    if d.get("estimator") != ESTIMATOR_ANSWER or d.get("shape") != shape:
+        return False
+    return d["precision"] <= precision if d["outcome"] == "answered" else d["max_runs"] >= max_runs

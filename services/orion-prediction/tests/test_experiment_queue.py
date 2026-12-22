@@ -26,7 +26,7 @@ FILE = ROOT / "config/prediction/experiment_queue.v1.yaml"
 def _cfg(**top):
     # The test clock starts at 00:01 UTC: a UTC window around it.
     cand = {"action": ACTION, "series_id": "test.watts", "block_min": 40, "n_blocks": 8, "burn_in_min": 15,
-            "max_off_run": 2, "start_window": ["00:00", "00:40"], "daily_load_slot_seconds": 1000, "precision": 20,
+            "max_off_run": 2, "start_window": ["00:00", "00:40"], "daily_load_slot_seconds": 1000, "precision": 20, "max_runs": 30,
             **top.pop("cand", {})}
     return QueueConfig.model_validate({"version": 1, "timezone": "UTC", "max_per_day": 2, "tick_sec": 60,
                                        "guard_series_id": "test.temp", "max_result_age_days": 90,
@@ -70,7 +70,8 @@ def _queue(*answers, cfg=None, resting=frozenset(), guard=True, **world):
 def _past(store, clock, days, usable=True, half=30.0, effect=40.0, status="analyzed", block_min=40):
     at, eid = clock() - timedelta(days=days), f"old-{days}"
     store.exps[eid] = {"experiment_id": eid, "action": ACTION, "series_id": "test.watts", "created_at": at,
-                       "status": status, "design": {"n_blocks": 8, "blocks": []}}
+                       "status": status, "burn_in_min": 15,
+                       "design": {"n_blocks": 8, "blocks": [], "block_min": block_min, "max_off_run": 2}}
     if usable:
         store.effect_rows.append({"action": ACTION, "series_id": "test.watts", "experiment_id": eid, "effect": effect,
                                   "ci_lo": effect - half, "ci_hi": effect + half, "p_value": 0.1, "n": 8,
@@ -172,6 +173,66 @@ def test_it_stops_when_the_answer_is_good_enough_and_starts_again_when_it_is_old
     best = q.effects.best_effect(ACTION, "test.watts")
     assert best["n"] == 3 and best["effect"] == pytest.approx(40) and best["ci_hi"] == pytest.approx(57.35, abs=0.1)
     assert "with reading running as normal, test.watts is +40.0" in best["summary"]
+
+
+def test_one_quiet_morning_cannot_close_the_question():
+    q, _, _, store, _, clock = _queue()
+    for d in (1, 2):
+        _past(store, clock, d, half=5.0)
+        assert q.rank(clock())[0]["ends"] is None and q.rank(clock())[0]["skip"] is None
+    _past(store, clock, 3, half=5.0)
+    assert q.rank(clock())[0]["ends"] == "answered"
+
+
+def test_a_series_ends_with_one_answer_for_orion_and_stays_closed():
+    from orion.temporal_self.sources import experiment_result
+
+    q, m, _, store, _, clock = _queue()
+    for d in (1, 2, 3):
+        _past(store, clock, d, half=35.0)
+    asyncio.run(q.tick())
+    asyncio.run(q.tick())
+    (row,) = [r for r in store.effect_rows if r["details"]["estimator"] == run_cap.ESTIMATOR_ANSWER]
+    told = experiment_result({"estimate_id": "a", **row})
+    assert told.label == row["details"]["summary"] and "finished after 3 usable mornings: test.watts was +40.0" in told.label
+    assert told.payload["effect"] == pytest.approx(40) and told.payload["effect_z"] > 2 and len(told.related_refs) == 3
+    assert not m.wants and q.effects.best_effect(ACTION, "test.watts")["n"] == 3   # the answer is not a fourth run
+    old = clock() + timedelta(days=100)
+    assert "closed (answered)" in q.rank(old)[0]["skip"] and q.rank(old)[0]["ends"] is None
+    q.cfg = _cfg(cand={"precision": 10})          # a finer question in the reviewed file is a new one
+    assert q.rank(clock())[0]["skip"] is None
+    q.cfg = _cfg(cand={"precision": 25})
+    assert "closed" in q.rank(clock())[0]["skip"]
+
+
+@pytest.mark.parametrize("usable, says", [(True, "no clear change"), (False, "no morning showed")])
+def test_a_series_that_never_gets_precise_stops_and_says_so(usable, says):
+    from orion.temporal_self.sources import experiment_result
+
+    q, m, _, store, _, clock = _queue(cfg=_cfg(cand={"max_runs": 4}, misses_before_wait=9))
+    for d in (0, 1, 2, 3):
+        _past(store, clock, d, usable=usable, half=300.0)
+    asyncio.run(q.tick())
+    assert not [r for r in store.effect_rows if r["details"]["estimator"] == run_cap.ESTIMATOR_ANSWER]   # today's may be late
+    clock.t += timedelta(days=1)
+    asyncio.run(q.tick())
+    asyncio.run(q.tick())
+    (row,) = [r for r in store.effect_rows if r["details"]["estimator"] == run_cap.ESTIMATOR_ANSWER]
+    told = experiment_result({"estimate_id": "a", **row})
+    assert "stopped after 4 tries" in told.label and says in told.label and told.label == row["details"]["summary"]
+    assert (told.payload["effect_z"] is None) == (not usable) and not m.wants
+    assert "closed (stopped)" in q.rank(clock())[0]["skip"]
+    q.cfg = _cfg(cand={"max_runs": 8}, misses_before_wait=9)
+    assert q.rank(clock())[0]["skip"] is None
+
+
+def test_the_longest_final_answer_fits_what_orion_sees():
+    known = {"effect": -123.4, "se": 60.0, "ci_lo": -223.4, "ci_hi": 123.4, "runs": 30}
+    for k in (None, known, {**known, "ci_hi": -23.4}):
+        for answered in ((False,) if k is None else (True, False)):
+            row = run_cap.answer_row("run_cap:hub.world_pulse_read", "circe.gpu_watts_total", "W", k, [], answered=answered,
+                                     tries=30, shape={}, precision=20, max_runs=30)
+            assert len(row["details"]["summary"]) <= 200, row["details"]["summary"]
 
 
 def test_runs_that_disagree_or_had_another_block_shape_do_not_count_as_a_good_answer():

@@ -188,8 +188,8 @@ total, behind the heat guard. Memory consolidation and Orion's games stay out.
    outcome series, block shape, local start window, daily load, and the precision worth paying for.
 2. A queue loop in orion-prediction. Order = uncertainty times daily GPU load. Uncertainty is
    h / (h + precision), where h is the pooled 95% half-width of the usable results; no result yet
-   counts as 1. A candidate that is already precise enough is not run again until its results are 90
-   days old. Three runs in a row with no usable result wait 7 days. A Layer 1 lead ranks nothing yet,
+   counts as 1. A series ends when at least three runs together are precise enough, or after 30 tries (`max_runs`).
+   Its one final answer is stored and told to Orion, and only a change to the queue file asks again. Three runs in a row with no usable result wait 7 days. A Layer 1 lead ranks nothing yet,
    because none starts at a switch.
 3. The top candidate inside its window places one `prediction.experiment` bid. Only `funded` starts
    it. A refusal ends the day, also across a restart; no answer is asked again next tick. One run a day
@@ -226,8 +226,9 @@ about 14 mornings (11 to 17) and misses zero 2 to 3% of the time; the weighted v
 **What we expect to find:** about +23 W if held reads are lost, about +30 W if they all start in the next ON block.
 On those mornings one more active read went with +22 W (95% 7 to 38, a correlation that already includes other work
 filling a freed seat), and a hold takes about 1.03 to 1.35 active reads out of the measured part of an OFF block
-(`evals/run_run_cap_expected_effect_replay.py`). At +-20 W, a true 23 W is told from zero in about 61% of finished
-series, 30 W in about 84%, 20 W in half. The queue stops on precision, so a smaller effect still ends in an answer: an
+(`evals/run_run_cap_expected_effect_replay.py`). That slope is fragile: with blocks starting 10 minutes earlier, the same
+mornings give +12 W per read (95% -1 to 25; found by Orion). So read the prediction as +12 to +30 W. At +-20 W, a true
+15 W is told from zero in about 32% of finished series, 20 W in 53%, 23 W in 65%, 30 W in 90%. The queue stops on precision, so a smaller effect still ends in an answer: an
 upper limit on what reading costs, not a clear drop.
 
 **Limits:** held reads may catch up in a later ON block, and then ON minus OFF overstates what reading costs on a

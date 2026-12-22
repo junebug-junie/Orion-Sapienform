@@ -233,7 +233,8 @@ with and without closet heat (paired test), these slopes, and the daily residual
 reads, for four random 40-minute blocks out of eight, starting between 06:15 and 06:55 Denver time, to measure what reading costs in
 GPU watts on circe. Rules: at most two experiments a day in total, one a day per candidate, the cabinet heat guard, and
 a funded `prediction.experiment` bid. A deferral by the body economy (price or sated) ends the
-day, also when only the want ledger has it. The queue stops once the pooled answer is within 20 W (about 14 usable mornings), and waits 7 days after 3 runs in a
+day, also when only the want ledger has it. The queue stops for good once at least 3 runs together are within 20 W (about 14 usable
+mornings), or after 30 tries; it stores that final answer once, and only a change to the queue file asks again. It waits 7 days after 3 runs in a
 row with no usable result. Each result becomes one
 `experiment_result` experience for Orion. `GET /experiments/queue` shows what it would run next and why;
 `POST /experiments/runner/abort` stops a run (the queue does not start another that day);

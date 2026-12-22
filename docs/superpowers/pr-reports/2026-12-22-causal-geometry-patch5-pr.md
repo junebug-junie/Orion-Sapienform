@@ -93,8 +93,8 @@ orion-prediction could run a camera-focus experiment or AI Town holds, both star
 ## Tests run
 
 ```text
-full orion-prediction suite, this branch's code inside the running service's image: 803 passed, 9 skipped
-experience reader and reading hold (orion/temporal_self/tests, test_run_cap_hold): 513 passed
+full orion-prediction suite, this branch's code inside the running service's image: 808 passed, 9 skipped
+experience reader and reading hold (orion/temporal_self/tests, test_run_cap_hold): 513 passed; with the durable-runs chronicle test after the second review: 541 passed
 world pulse reading gates in Hub (pipeline, stage 2), before the last two commits, which do not touch them: 123 passed
 ```
 
@@ -102,7 +102,9 @@ world pulse reading gates in Hub (pipeline, stage 2), before the last two commit
 
 ```text
 evals/run_run_cap_precision_replay_eval.py on 21 December mornings with nothing held:
-  missed zero 2.4%; runs needed 11 / 14 / 17 (p10 / p50 / p90); one run's half-width 82 W
+  missed zero 2.3%; runs needed 11 / 14 / 17 (p10 / p50 / p90); one run's half-width 82 W
+  a true 15 / 20 / 23 / 30 W is told from zero in 32 / 53 / 65 / 90% of series
+  with every run 1.2 times as wide (99 W): 16 / 18 / 22 runs, missed zero 2.6%
 ```
 
 ```text
@@ -110,6 +112,7 @@ evals/run_run_cap_hold_check_replay_eval.py on the same mornings (median 33 read
   the check says the hold worked: perfect hold 99.1%, half-obeyed hold 30.2%, no hold 2.2%
 evals/run_run_cap_expected_effect_replay.py:
   one more active read went with +22 W (95% 7 to 38); expect +23 W if held reads are lost, +30 W if they catch up
+  the slope is fragile: with blocks 10 minutes earlier it is +12 W (95% -1 to 25), so expect +12 to +30 W
 ```
 
 These evals need files of recorded watts and read starts that are not in the repo, so CI does not run them.
@@ -167,7 +170,7 @@ From Orion's review of PR #5666:
   - Fix: the meaning comes first, and a run whose hold was not shown gives no watts.
   - Evidence: `test_the_part_of_the_summary_orion_sees_first_carries_its_meaning`
 - Finding: no expected effect was stated.
-  - Fix: the spec now predicts +23 to +30 W, from a correlation. A true 23 W is told from zero in about 61% of finished series.
+  - Fix: the spec now predicts +23 to +30 W, from a correlation. A true 23 W is told from zero in about 65% of finished series.
   - Evidence: `evals/run_run_cap_expected_effect_replay.py`
 
 From the second code review, on d596179468 (done by hand; the reviewer could not load the code review skill):
@@ -187,6 +190,18 @@ From the second code review, on d596179468 (done by hand; the reviewer could not
 - Finding: the expected-effect eval printed "nan" instead of stopping when it could read no acts. Found while rerunning it.
   - Fix: it stops and says so.
   - Evidence: `evals/run_run_cap_expected_effect_replay.py`
+
+From Orion's second review of PR #5666:
+
+- Finding: no stored answer ended a series, so Orion would get about 14 single mornings and never the conclusion.
+  - Fix: one `run_cap_answer` row, told to Orion as an experience, when the series is precise enough or runs out of tries.
+  - Evidence: `test_a_series_ends_with_one_answer_for_orion_and_stays_closed`, `test_a_series_that_never_gets_precise_stops_and_says_so`
+- Finding: the series had no ceiling and would have started again by itself about every 90 days.
+  - Fix: at most 30 tries (`max_runs`), and an ended series opens again only when the reviewed queue file changes.
+  - Evidence: the same two tests
+- Finding: one quiet morning could have ended the series. Found while fixing the above.
+  - Fix: an answer needs at least 3 runs.
+  - Evidence: `test_one_quiet_morning_cannot_close_the_question`
 
 ## Restart required
 
@@ -208,6 +223,9 @@ The queue may start its first experiment at the next 06:10 Denver after orion-pr
 - Severity: medium
   - Concern: all 81 past experiment bids were funded, so a refusal has never been seen live.
   - Mitigation: tests cover it; the first live refusal should be checked.
+- Severity: medium
+  - Concern: if the true effect is near 15 W, about two series in three end with "no clear change" and a range.
+  - Mitigation: the final answer gives the range. A finer precision is a change to the queue file and costs more mornings.
 - Severity: low
   - Concern: a hold that only half works passes the check on about 30% of mornings, and that run would then show too small an effect.
   - Mitigation: the starts per block are stored with every run, so it can be seen afterwards.

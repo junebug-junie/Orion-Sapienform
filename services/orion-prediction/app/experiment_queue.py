@@ -6,7 +6,8 @@ only on ``funded``. The market has no "refused": it defers (price or sated; this
 deferral ends the day and is not asked again, which is stricter than ``bind_verdict``. No answer is asked again next tick.
 
 Limits: ``max_per_day`` experiment rows a local day (never over 2, Juniper 2026-12-22), one run a day per candidate, the
-heat guard, and only families in ``run_cap.SUBJECTS``. It reads sensors, stored results and the market, never Orion's
+heat guard, and only families in ``run_cap.SUBJECTS``. A series ends once, precise enough or after ``max_runs`` tries: that
+answer is stored as one result, and only a change to the queue file opens the question again. It reads sensors, stored results and the market, never Orion's
 experience: an arm or a start that depended on Orion's state would no longer be randomised (config/integration/organs.yaml).
 
 Layer 1 leads do not rank anything yet: none of them starts at something Orion can switch.
@@ -28,7 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from app.causal import CausalError
 from app.experiment_runner import ACTIVE_KEY, LOCK_KEY, TOWN_HOLD_SCHEDULE_KEY, RunnerRefused
-from app.run_cap import LEDGER_SETTLE, SUBJECTS, pooled, shape, subject_of, usable
+from app.run_cap import LEDGER_SETTLE, SUBJECTS, answer_row, closes, pooled, shape, subject_of, usable
 from app.town_hold import EXP_FAMILY, PRODUCER, default_release
 from orion.physiology.binding import NO_ANSWER_REASONS
 
@@ -37,6 +38,7 @@ logger = logging.getLogger("orion-prediction.experiment_queue")
 DAY_KEY = "orion:prediction:experiment:queue:day_over"   # a refusal outlives a restart: {"day", "reason"}
 FINISH_WITHIN = timedelta(days=2)
 HISTORY = 200
+MIN_RUNS = 3   # an answer closes the question for good, and how much runs differ is first seen at three (run_cap.pooled)
 BID_TIMEOUT_SEC = 5.0   # one bid a day, off the event loop: wait for the answer rather than miss a no
 
 
@@ -58,6 +60,7 @@ class Candidate(BaseModel):
     start_window: tuple[time, time]
     daily_load_slot_seconds: float = Field(gt=0)
     precision: float = Field(gt=0)
+    max_runs: int = Field(ge=1, le=60)
 
     @field_validator("start_window", mode="before")
     @classmethod
@@ -162,6 +165,7 @@ class ExperimentQueue:
             return "an experiment is running"
         await self._release()
         await self._finish(now)
+        await self._conclude(now)
         if not any(self._open(c, now) for c in self.cfg.candidates):
             return "outside every start window"
         over = await self._day_over(now)
@@ -251,6 +255,19 @@ class ExperimentQueue:
         doc = json.loads(raw) if raw else {}
         return doc.get("reason") if doc.get("day") == today else None
 
+    async def _conclude(self, now: datetime) -> None:
+        """Store the one row that ends a series. ``rank`` sees it from then on, so it is written once."""
+        for r in await self._to_thread(self.rank, now):
+            if r["ends"] is None:
+                continue
+            c: Candidate = r["candidate"]
+            row = answer_row(c.action, c.series_id, self.effects.outcome_spec(c.series_id).unit, r["result"],
+                             r["experiment_ids"], answered=r["ends"] == "answered", tries=r["tries"],
+                             shape=shape(c.block_min, c.burn_in_min, c.max_off_run), precision=c.precision,
+                             max_runs=c.max_runs)
+            await self._to_thread(self.effects.store.insert_effect, row)
+            logger.warning("experiment_queue_series_ended %s", row["details"]["summary"])
+
     # --- the order -------------------------------------------------------------------------------
     def rank(self, now: datetime) -> list[dict]:
         """Every candidate, best first. ``skip``: why it cannot start now (None = it can)."""
@@ -260,29 +277,44 @@ class ExperimentQueue:
         return sorted(out, key=lambda r: -r["priority"])
 
     def _judge(self, c: Candidate, now: datetime, recent: list[dict], today: list[dict]) -> dict:
-        rows = [r for r in self.effects.store.effects(c.action, c.series_id) if usable(r)]
+        stored = self.effects.store.effects(c.action, c.series_id)
+        rows = [r for r in stored if usable(r)]
         same = shape(c.block_min, c.burn_in_min, c.max_off_run)   # another block shape answers another question
-        known = pooled([r for r in rows if r["details"].get("shape") == same
-                        and usable(r, now, timedelta(days=self.cfg.max_result_age_days))])
+        counted = [r for r in rows if r["details"].get("shape") == same
+                   and usable(r, now, timedelta(days=self.cfg.max_result_age_days))]
+        known = pooled(counted)
         half = known["half_width"] if known else None
         unsure = 1.0 if half is None else half / (half + c.precision)
         mine = [e for e in recent if (e["action"], e["series_id"]) == (c.action, c.series_id)]
         measured = {str(r["experiment_id"]) for r in rows}
         misses = next((i for i, e in enumerate(mine) if str(e["experiment_id"]) in measured), len(mine))
-        skip = None
-        if len(today) >= self.cfg.max_per_day:
+        tries = [e for e in mine if shape(e["design"].get("block_min"), e.get("burn_in_min"),
+                                          e["design"].get("max_off_run")) == same]
+        closed = next((r for r in stored if closes(r, same, c.precision, c.max_runs)), None)
+        enough = known is not None and known["runs"] >= MIN_RUNS and half <= c.precision
+        ends = skip = None
+        if closed is None and enough:
+            ends = "answered"
+        elif closed is None and len(tries) >= c.max_runs and tries[0] not in today:   # the last one may still get its result
+            ends = "stopped"
+        if closed is not None:
+            skip = f"this question is closed ({closed['details']['outcome']})"
+        elif len(today) >= self.cfg.max_per_day:
             skip = f"{len(today)} experiments today already"
         elif any(e in today for e in mine):
             skip = "ran today"
-        elif half is not None and half <= c.precision:
+        elif enough:
             skip = f"known well enough (+-{half:.0f})"
+        elif len(tries) >= c.max_runs:
+            skip = f"{len(tries)} tries, the most allowed"
         elif (misses >= self.cfg.misses_before_wait
               and now - _dt(mine[0]["created_at"]) < timedelta(days=self.cfg.wait_days)):
             skip = f"{misses} runs in a row gave no usable result; waiting {self.cfg.wait_days:g} days"
         elif not self._open(c, now):
             skip = "outside its start window"
         return {"candidate": c, "action": c.action, "series_id": c.series_id, "result": known, "uncertainty": unsure,
-                "priority": unsure * c.daily_load_slot_seconds, "misses_in_a_row": misses, "skip": skip}
+                "priority": unsure * c.daily_load_slot_seconds, "misses_in_a_row": misses, "skip": skip,
+                "tries": len(tries), "ends": ends, "experiment_ids": [str(r["experiment_id"]) for r in counted]}
 
     # --- a finished run without its analysis --------------------------------------------------------
     async def _finish(self, now: datetime) -> None:

@@ -6,7 +6,7 @@ timezone: America/Denver
 max_per_day: 2                       # every experiment row of the day counts, an operator's and a cancelled one too
 tick_sec: 120
 guard_series_id: athena.cabinet_temp_c
-max_result_age_days: 90              # an older result no longer counts as known
+max_result_age_days: 90              # an older run no longer counts toward an answer; a stored answer stays closed
 misses_before_wait: 3                # this many runs in a row with no usable result...
 wait_days: 7                         # ...then wait this long before the next try
 candidates:
@@ -21,3 +21,4 @@ candidates:
     start_window: ["06:10", "06:50"] # local; blocks run from 06:15-06:55 to 11:35-12:15, inside reading's busy hours
     daily_load_slot_seconds: 59700   # GPU slot-seconds a day, 7 days to 2026-12-22
     precision: 20                    # W, half-width of the pooled 95% interval; about 14 usable mornings (11 to 17)
+    max_runs: 30                     # tries in all, failed ones too; then the series ends without a precise answer

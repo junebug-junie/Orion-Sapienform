@@ -97,6 +97,10 @@ Static gates (orion-static-gates.yml): 56 of 56 run passed.
   Not run: hub frontend node tests and the watchdog escalation step (install steps). No JS changed.
 ```
 
+CI on this pull request first failed one gpu-pool test, which still said a durable run may not ask for
+`interactive` priority. That suite was not in the local runs above. The pool already supported `interactive`, so the
+test now accepts it and still refuses the pool-only priorities (`perception`, `starved`).
+
 Some of the skipped tests need Postgres. The two changed queries were checked on live Postgres, read-only: the history filter returned 57 rows without it and 56 with it, dropping only the named turn. The new sort was run on sample rows (urgent, chat, then the rest), not on the real table, which the read role cannot see.
 
 ## Evals run

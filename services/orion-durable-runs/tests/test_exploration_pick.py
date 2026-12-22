@@ -3,16 +3,25 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from app.exploration_pick import ExplorationPicker
-from orion.exploration.call_budget import InMemoryCallBudget
-from orion.physiology.binding import BINDING_PRODUCERS
-from orion.schemas.exploration import ExplorationPickRequestV1
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from test_call_budget_sweeper import _durable_runs_grants, counter_db, needs_postgres  # noqa: E402
+from test_experience_now_postgres import DSN  # noqa: E402
+from test_physiology_bid import _acts, _market, _Pool, _state  # noqa: E402
+
+from app.exploration_pick import ExplorationPicker  # noqa: E402
+from orion.exploration.call_budget import InMemoryCallBudget, PostgresCallBudget  # noqa: E402
+from orion.physiology.binding import BINDING_PRODUCERS  # noqa: E402
+from orion.schemas.exploration import ExplorationPickRequestV1  # noqa: E402
+from orion.schemas.physiology import PhysiologyConstraintReadingV1  # noqa: E402
 
 T0 = datetime(2026, 12, 22, 3, tzinfo=timezone.utc)
 ASK = ExplorationPickRequestV1(pick_id="a" * 32, start={"ref": "memory_episode:s", "kind": "memory", "label": "start"},
@@ -34,7 +43,7 @@ class Rig:
         def budget(conn, config):
             self.budget = self.budget or InMemoryCallBudget(config)
             return self.budget
-        self.picker = ExplorationPicker("dsn", share, market=lambda: self if market else None, call=self.call,
+        self.picker = ExplorationPicker(lambda: "dsn", share, market=lambda: self if market else None, call=self.call,
                                         connect=lambda dsn: nullcontext(SimpleNamespace(execute=lambda sql: None)), budget=budget,
                                         now=lambda: self.at)
         self.at = T0 + timedelta(hours=1)
@@ -104,3 +113,78 @@ def test_an_unusable_answer_is_a_counted_refusal(text):
 
 def test_zero_is_stop():
     assert Rig(answer=reply('{"choice": 0}')).pick().outcome == "stopped"
+
+
+# --- the real market, with the live families.yaml ----------------------------------------------------------------
+
+
+def body_with_fast_lane(at, price):
+    state = _state(at)
+    state.constraints.append(PhysiologyConstraintReadingV1(
+        constraint="lane:fast", unit="slot_s", level=600.0, budget=3600.0, budget_kind="capacity",
+        detail={"slots": 1, "window_sec": 3600.0, "deferrable_queued": 0, "deferrable_waiting_sec": 0.0},
+        price={"value": price, "ceiling": 1.0, "bind_state": "slack" if price == 0 else "binding", "horizon_sec": 3600.0, "why": ""}))
+    return state.model_dump_json()
+
+
+@pytest.mark.parametrize("price, outcome", [(0.0, "picked"), (1.0, "refused")])
+def test_the_real_market_funds_the_first_pick_after_its_wait_unless_the_lane_costs_more(price, outcome):
+    """hub.retro_commentary once ranked 0 on every bid (367 of 367 deferred). This one must be worth something when it bids."""
+    rig, decisions = Rig(), []
+    rig.at = T0 + timedelta(minutes=18)
+    market = _market(body_with_fast_lane(rig.at, price), _Pool(acts=_acts()), [])
+
+    async def bid(want):
+        decisions.append(await market.bid(want, rig.at))
+        return decisions[-1]
+    rig.bid = bid
+    got = rig.pick()
+    assert got.outcome == outcome, (got.reason, decisions[-1].why)
+    assert decisions[0].value_rank == pytest.approx(0.632, abs=0.001)
+    assert (decisions[-1].net > 0) == (price == 0), decisions[-1].why
+    assert rig.used() == (1 if outcome == "picked" else 0)
+
+
+# --- the real counter --------------------------------------------------------------------------------------------
+
+
+@needs_postgres
+def test_real_postgres_as_the_service_a_pick_is_one_row_and_a_no_gives_the_place_back():
+    with counter_db() as (conn, connect):
+        schema = conn.execute("SELECT current_schema()").fetchone()[0]
+        conn.execute("DO $$ BEGIN CREATE ROLE orion_durable_runs; EXCEPTION WHEN duplicate_object THEN NULL; END $$")
+        for sql in (f"GRANT USAGE ON SCHEMA {schema} TO orion_durable_runs", *_durable_runs_grants(schema)):
+            conn.execute(sql)
+
+        class AsTheService:
+            """The picker enters and leaves this by hand, in worker threads, like its own connection."""
+            def __init__(self, dsn):
+                self.cm = connect(DSN)
+
+            def __enter__(self):
+                own = self.cm.__enter__()
+                own.execute("SET ROLE orion_durable_runs")
+                return own
+
+            def __exit__(self, *exc):
+                return self.cm.__exit__(*exc)
+
+        def rig(share, **kw):
+            made = Rig(share=share, **kw)
+            made.picker._connect, made.picker._budget = AsTheService, PostgresCallBudget
+            made.at = T0 + timedelta(days=1)
+            return made
+
+        def rows():
+            return conn.execute("SELECT use_kind, band, status, refund_reason, caller_ref FROM model_call_budget_event ORDER BY status DESC").fetchall()
+
+        assert rig(1, decision=None).pick().reason == "body: no_answer"
+        assert rows() == [("explorer", 2, "refunded", "body: no_answer", f"explorer:{ASK.pick_id}")]
+        first = rig(1)
+        assert first.pick().outcome == "picked"
+        assert [r[2:4] for r in rows()] == [("refunded", "body: no_answer"), ("consumed", None)]
+        # A second process has its own clock, so only the counter stands between it and one call too many.
+        second = rig(1)
+        second.at += timedelta(minutes=1)
+        assert second.pick().outcome == "refused" and not second.calls and not second.bids
+        assert len(rows()) == 2

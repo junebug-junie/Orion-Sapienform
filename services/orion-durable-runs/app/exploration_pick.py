@@ -56,7 +56,7 @@ def read_choice(text: str, n: int) -> int:
 
 
 class ExplorationPicker:
-    def __init__(self, dsn: str, share: int, *, market: Callable[[], Any], call: Call,
+    def __init__(self, dsn: Callable[[], str], share: int, *, market: Callable[[], Any], call: Call,
                  connect: Callable[[str], AbstractContextManager[Any]] = _connect,
                  budget: Callable[..., Any] = PostgresCallBudget,
                  now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> None:
@@ -94,7 +94,7 @@ class ExplorationPicker:
         async with self._one:
             self._not_before = now + timedelta(seconds=RETRY_AFTER_SEC)
             try:
-                with_conn = self._connect(self.dsn)
+                with_conn = self._connect(self.dsn())
                 conn = await asyncio.to_thread(with_conn.__enter__)
             except Exception as exc:  # noqa: BLE001 -- no counter, no call
                 return no(f"counter_unavailable: {type(exc).__name__}")

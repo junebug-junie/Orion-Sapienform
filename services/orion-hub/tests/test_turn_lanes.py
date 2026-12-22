@@ -1,0 +1,426 @@
+"""One chat turn per compute lane at once, through the real websocket_endpoint (scripts/turn_lanes.py).
+
+The model is a stub that holds each turn open until the test lets it go, so "at the same time" is a fact the
+test controls and not a race it hopes to win.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from fastapi import WebSocketDisconnect
+from starlette.websockets import WebSocketState
+
+for _key, _val in {
+    "CHANNEL_VOICE_TRANSCRIPT": "orion:voice:transcript",
+    "CHANNEL_VOICE_LLM": "orion:voice:llm",
+    "CHANNEL_VOICE_TTS": "orion:voice:tts",
+    "CHANNEL_COLLAPSE_INTAKE": "orion:collapse:intake",
+    "CHANNEL_COLLAPSE_TRIAGE": "orion:collapse:triage",
+}.items():
+    os.environ.setdefault(_key, _val)
+
+import scripts.websocket_handler as wh  # noqa: E402
+
+CHAT, DEEP = "chat", "deep.thinker.v1"
+
+
+def _msg(text: str, route: str = CHAT, **extra: Any) -> dict:
+    """What the page sends: Mode Orion for chat, Mode Agent with a Compute choice for the rest."""
+    lane = {"mode": "orion"} if route == CHAT else {"mode": "agent", "llm_route": route}
+    return {"text_input": text, "client_turn_id": text, "session_id": "sid-lanes", "no_write": True,
+            "disable_tts": True, **lane, **extra}
+
+
+class _Page:
+    """A browser tab: send() when it likes, leave() when it likes."""
+
+    def __init__(self) -> None:
+        self._inbound: asyncio.Queue = asyncio.Queue()
+        self.frames: list[dict] = []
+        self.client_state = WebSocketState.CONNECTED
+        self.headers: dict = {}
+        self.client = SimpleNamespace(host="127.0.0.1", port=9000)
+
+    async def accept(self) -> None: ...
+    async def close(self, code: int = 1000) -> None: ...
+
+    async def receive_text(self) -> str:
+        raw = await self._inbound.get()
+        if raw is None:
+            self.client_state = WebSocketState.DISCONNECTED
+            raise WebSocketDisconnect()
+        return raw
+
+    async def send_json(self, payload: dict) -> None:
+        if self.client_state != WebSocketState.CONNECTED:
+            raise RuntimeError('Cannot call "send" once a close message has been sent.')
+        self.frames.append(payload)
+
+    def send(self, payload: dict) -> None:
+        self._inbound.put_nowait(json.dumps(payload))
+
+    def leave(self) -> None:
+        self._inbound.put_nowait(None)
+
+    def closed(self) -> list[str]:
+        return [f["client_turn_id"] for f in self.frames if f.get("kind") == "turn_closed"]
+
+    @property
+    def connection_id(self) -> str:
+        return next(f["connection_id"] for f in self.frames if f.get("type") == "connection_ready")
+
+
+class _Model:
+    """Stands in for run_unified_turn. A turn runs until finish(); what it saw is kept."""
+
+    def __init__(self) -> None:
+        self.started: list[str] = []
+        self.saw: dict[str, list[dict]] = {}
+        self.finished: list[str] = []
+        self.corr: dict[str, str] = {}
+        self._end: dict[str, asyncio.Future] = {}
+
+    async def __call__(self, websocket, *, user_message, correlation_id, continuity_messages, **_kw):
+        self.started.append(user_message)
+        self.saw[user_message] = continuity_messages
+        self.corr[user_message] = correlation_id
+        self._end[user_message] = asyncio.get_running_loop().create_future()
+        reply = await self._end[user_message]
+        frames = [{"type": "final", "correlation_id": correlation_id, "llm_response": reply}] if reply else []
+        for frame in frames:
+            await websocket.send_json(frame)
+        self.finished.append(user_message)
+        return frames
+
+    def finish(self, text: str, reply: str = "") -> None:
+        self._end[text].set_result(reply)
+
+    def crash(self, text: str) -> None:
+        self._end[text].set_exception(ValueError("model fell over"))
+
+
+async def _until(what, timeout: float = 5.0) -> None:
+    async def _poll() -> None:
+        while not what():
+            await asyncio.sleep(0.005)
+    await asyncio.wait_for(_poll(), timeout)
+
+
+async def _quiet() -> None:
+    """Long enough for anything that is going to start to have started."""
+    await asyncio.sleep(0.1)
+
+
+@pytest.fixture
+def hub(monkeypatch):
+    import orion.hub.turn_orchestrator as orch
+    import scripts.main as hub_main
+
+    for name in ("bus", "tts_client", "biometrics_cache", "notification_cache", "harness_step_relay", "rpc_bus",
+                 "presence_state", "endogenous_outreach", "room_claude_relay"):
+        monkeypatch.setattr(hub_main, name, None, raising=False)
+    monkeypatch.setattr(hub_main, "cortex_client", object(), raising=False)
+    for name, value in {"ORION_UNIFIED_TURN_ENABLED": True, "ORION_HARNESS_GOVERNOR_ENABLED": True,
+                        "HUB_CONTEXT_TURNS": 10, "HUB_PARALLEL_LANE_TURNS_ENABLED": True}.items():
+        monkeypatch.setattr(wh.settings, name, value, raising=False)
+    monkeypatch.setattr(wh.chat_turn_affect, "fire", lambda **_k: None)
+    model = _Model()
+    monkeypatch.setattr(orch, "run_unified_turn", model)
+    wh._ACTIVE_TURNS_BY_CONNECTION.clear()
+
+    def run(scenario) -> None:
+        async def _main() -> None:
+            page = _Page()
+            socket = asyncio.create_task(wh.websocket_endpoint(page))
+            try:
+                await scenario(page, model)
+            finally:
+                page.leave()  # first, so that ending the open turns cannot start a waiting one
+                await _until(lambda: page.client_state == WebSocketState.DISCONNECTED)
+                await asyncio.sleep(0)
+                for end in model._end.values():
+                    if not end.done():
+                        end.set_result("")
+                await asyncio.wait_for(socket, 5)
+            assert wh._ACTIVE_TURNS_BY_CONNECTION == {}, "the connection is forgotten once its turns are over"
+        asyncio.run(_main())
+
+    run.main = hub_main
+    return run
+
+
+def _lines(messages: list[dict]) -> list[tuple[str, str]]:
+    return [(m["role"], m["content"]) for m in messages if m["role"] != "system"]
+
+
+def _item(messages: list[dict], content: str) -> dict:
+    return next(m for m in messages if m["content"] == content)
+
+
+def test_a_chat_turn_and_a_deep_turn_run_at_once(hub):
+    async def scenario(page, model):
+        page.send(_msg("think hard", DEEP))
+        await _until(lambda: model.started == ["think hard"])
+        page.send(_msg("hi"))
+        await _until(lambda: model.started == ["think hard", "hi"])
+        model.finish("hi", "hello")
+        await _until(lambda: page.closed() == ["hi"])
+        assert model.finished == ["hi"], "the deep turn is still running"
+        closed = next(f for f in page.frames if f.get("kind") == "turn_closed")
+        assert closed["correlation_id"] == model.corr["hi"] and closed["stopped"] is False
+        started = {f["client_turn_id"]: f["correlation_id"] for f in page.frames if f.get("kind") == "turn_started"}
+        assert started == model.corr
+        model.finish("think hard", "42")
+        await _until(lambda: page.closed() == ["hi", "think hard"])
+    hub(scenario)
+
+
+def test_two_messages_on_one_lane_run_in_order_and_the_second_sees_the_first_reply(hub):
+    async def scenario(page, model):
+        page.send(_msg("one"))
+        page.send(_msg("two"))
+        await _until(lambda: model.started == ["one"])
+        await _quiet()
+        assert model.started == ["one"]
+        model.finish("one", "first reply")
+        await _until(lambda: model.started == ["one", "two"])
+        assert _lines(model.saw["two"]) == [("user", "one"), ("assistant", "first reply"), ("user", "two")]
+        assert not any(k in m for m in model.saw["two"] for k in ("still_answering", "answers"))
+    hub(scenario)
+
+
+def test_the_switch_off_puts_every_message_in_one_line(hub, monkeypatch):
+    monkeypatch.setattr(wh.settings, "HUB_PARALLEL_LANE_TURNS_ENABLED", False, raising=False)
+
+    async def scenario(page, model):
+        page.send(_msg("think hard", DEEP))
+        page.send(_msg("hi"))
+        await _until(lambda: model.started == ["think hard"])
+        await _quiet()
+        assert model.started == ["think hard"]
+    hub(scenario)
+
+
+@pytest.mark.parametrize("ending", ["finish", "crash"])
+def test_the_other_turn_sees_the_mark_only_while_her_message_is_open(hub, ending):
+    async def scenario(page, model):
+        page.send(_msg("think hard", DEEP))
+        await _until(lambda: "think hard" in model.started)
+        page.send(_msg("hi"))
+        await _until(lambda: "hi" in model.started)
+        assert _item(model.saw["hi"], "think hard")["still_answering"] is True
+        assert "still_answering" not in _item(model.saw["hi"], "hi"), "her own message is not marked for its own turn"
+        getattr(model, ending)("think hard")
+        await _until(lambda: "think hard" in page.closed())
+        model.finish("hi", "hello")
+        await _until(lambda: "hi" in page.closed())
+        page.send(_msg("later"))
+        await _until(lambda: "later" in model.started)
+        assert not any(m.get("still_answering") for m in model.saw["later"])
+    hub(scenario)
+
+
+def test_a_late_reply_says_which_message_it_answers(hub):
+    async def scenario(page, model):
+        page.send(_msg("think hard", DEEP))
+        await _until(lambda: "think hard" in model.started)
+        page.send(_msg("hi"))
+        await _until(lambda: "hi" in model.started)
+        model.finish("hi", "hello")
+        await _until(lambda: page.closed() == ["hi"])
+        model.finish("think hard", "42")
+        await _until(lambda: page.closed() == ["hi", "think hard"])
+        page.send(_msg("later"))
+        await _until(lambda: "later" in model.started)
+        saw = model.saw["later"]
+        assert _lines(saw) == [("user", "think hard"), ("user", "hi"), ("assistant", "hello"), ("assistant", "42"),
+                               ("user", "later")]
+        assert _item(saw, "42")["answers"] == "think hard"
+        assert "answers" not in _item(saw, "hello"), "it sits right under its own message"
+    hub(scenario)
+
+
+def test_a_reply_that_lands_while_her_message_is_being_prepared_does_not_double_it(hub, monkeypatch):
+    """turn_orchestrator takes her message out of the recent block only when it is the LAST item."""
+    waiting, go_on = [], asyncio.Event()
+
+    async def slow_blend(history, **_kw):
+        if history[-1]["content"] == "hi":
+            waiting.append(1)
+            await go_on.wait()
+        return history
+
+    monkeypatch.setattr(wh, "blend_history_with_other_chats", slow_blend)
+
+    async def scenario(page, model):
+        page.send(_msg("think hard", DEEP))
+        await _until(lambda: "think hard" in model.started)
+        page.send(_msg("hi"))
+        await _until(lambda: waiting)
+        model.finish("think hard", "42")
+        await _until(lambda: page.closed() == ["think hard"])
+        go_on.set()
+        await _until(lambda: "hi" in model.started)
+        assert _lines(model.saw["hi"])[-1] == ("user", "hi")
+        assert [c for _r, c in _lines(model.saw["hi"])].count("hi") == 1
+    hub(scenario)
+
+
+def test_stop_ends_its_own_turn_and_a_waiting_message_never_starts(hub, monkeypatch):
+    cancelled = []
+
+    async def scenario(page, model):
+        async def fake_cancel(*, correlation_id, **_kw):
+            cancelled.append(correlation_id)
+            model.finish(next(t for t, c in model.corr.items() if c == correlation_id))
+        monkeypatch.setattr(wh, "cancel_in_flight_turn", fake_cancel)
+
+        page.send(_msg("think hard", DEEP))
+        page.send(_msg("hi"))
+        page.send(_msg("wait for me"))
+        await _until(lambda: len(model.started) == 2)
+        await _until(lambda: wh._ACTIVE_TURNS_BY_CONNECTION[page.connection_id].lanes[CHAT].waiting)
+        for turn in ("wait for me", "hi"):
+            await wh.cancel_turns_for_connection(page.connection_id, bus=None, client_turn_id=turn)
+        await _until(lambda: page.closed() == ["wait for me", "hi"])
+        await _quiet()
+        assert cancelled == [model.corr["hi"]]
+        assert sorted(model.started) == ["hi", "think hard"] and "think hard" not in page.closed()
+        # What she took back is not in the conversation.
+        page.send(_msg("later"))
+        await _until(lambda: "later" in model.started)
+        assert "wait for me" not in [c for _r, c in _lines(model.saw["later"])]
+    hub(scenario)
+
+
+def test_one_turn_that_crashes_leaves_the_other_running_and_its_lane_usable(hub):
+    async def scenario(page, model):
+        page.send(_msg("think hard", DEEP))
+        page.send(_msg("hi"))
+        await _until(lambda: len(model.started) == 2)
+        model.crash("hi")
+        await _until(lambda: page.closed() == ["hi"])
+        error = next(f for f in page.frames if f.get("type") == "turn_error")
+        assert error["correlation_id"] == model.corr["hi"]
+        page.send(_msg("again"))
+        await _until(lambda: "again" in model.started)
+        model.finish("think hard", "42")
+        await _until(lambda: "think hard" in page.closed())
+        assert any(f.get("llm_response") == "42" for f in page.frames)
+    hub(scenario)
+
+
+def test_a_page_that_leaves_lets_running_turns_finish_and_drops_waiting_ones(hub, monkeypatch):
+    kept = []
+    real = wh.append_live_assistant_reply
+    monkeypatch.setattr(wh, "append_live_assistant_reply",
+                        lambda history, text, **kw: kept.append(text) or real(history, text, **kw))
+
+    async def no_cancel(**_kw):
+        raise AssertionError("a page that leaves must not cancel a turn")
+    monkeypatch.setattr(wh, "cancel_in_flight_turn", no_cancel)
+
+    async def scenario(page, model):
+        page.send(_msg("think hard", DEEP))
+        page.send(_msg("hi"))
+        page.send(_msg("wait for me"))
+        await _until(lambda: len(model.started) == 2)
+        page.leave()
+        await _until(lambda: page.client_state == WebSocketState.DISCONNECTED)
+        await _quiet()
+        model.finish("hi", "hello")
+        model.finish("think hard", "42")
+        await _until(lambda: len(kept) == 2)
+        assert sorted(kept) == ["42", "hello"]
+        assert sorted(model.finished) == ["hi", "think hard"]
+    hub(scenario)
+
+
+def test_outreach_stays_quiet_until_every_lane_is_done(hub, monkeypatch):
+    busy = []
+
+    class _Outreach:
+        def register_connection(self, _cid, _queue, active_turn): self.active_turn = active_turn
+        def unregister_connection(self, _cid): ...
+        def note_session(self, _cid, _sid): ...
+        def note_busy(self, _cid): busy.append(True)
+        def note_idle(self, _cid): busy.append(False)
+
+    outreach = _Outreach()
+    monkeypatch.setattr(hub.main, "endogenous_outreach", outreach, raising=False)
+
+    async def scenario(page, model):
+        page.send(_msg("think hard", DEEP))
+        page.send(_msg("hi"))
+        await _until(lambda: len(model.started) == 2)
+        assert outreach.active_turn.get("correlation_id") in model.corr.values()
+        model.finish("hi", "hello")
+        await _until(lambda: page.closed() == ["hi"])
+        assert busy[-1] is True, "the deep turn is still running"
+        page.send({"type": "session_hello", "session_id": "sid-lanes"})
+        await _quiet()
+        assert busy[-1] is True, "a frame that starts no turn does not mark a busy socket idle"
+        assert outreach.active_turn.get("correlation_id") == model.corr["think hard"]
+        model.finish("think hard", "42")
+        await _until(lambda: len(page.closed()) == 2)
+        assert busy[-1] is False
+        assert outreach.active_turn.get("correlation_id") is None
+    hub(scenario)
+
+
+def test_two_spoken_replies_do_not_mix(monkeypatch):
+    async def fake_synth(chunk, _client, **_kw):
+        await asyncio.sleep(0)
+        return {"audio_response": chunk}
+
+    monkeypatch.setattr(wh, "synthesize_tts_reply", fake_synth)
+    monkeypatch.setattr(wh, "chunk_text_for_speech", lambda text, **_kw: text.split())
+
+    async def main() -> list[str]:
+        queue: asyncio.Queue = asyncio.Queue()
+        await asyncio.gather(wh.run_tts_remote("a1 a2 a3", None, queue), wh.run_tts_remote("b1 b2 b3", None, queue))
+        return [queue.get_nowait()["audio_response"] for _ in range(queue.qsize())]
+
+    assert asyncio.run(main()) == ["a1", "a2", "a3", "b1", "b2", "b3"]
+
+
+def test_a_refresh_on_a_real_server_lets_the_turn_finish(hub):
+    """uvicorn and a real client, because the fake page above decides for itself what a close looks like."""
+    uvicorn = pytest.importorskip("uvicorn")
+    websockets = pytest.importorskip("websockets")
+    from fastapi import FastAPI
+
+    import orion.hub.turn_orchestrator as orch
+
+    model = orch.run_unified_turn
+    app = FastAPI()
+    app.add_api_websocket_route("/ws", wh.websocket_endpoint)
+
+    async def main() -> None:
+        server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="error", lifespan="off"))
+        serving = asyncio.create_task(server.serve())
+        try:
+            await _until(lambda: server.started)
+            port = server.servers[0].sockets[0].getsockname()[1]
+            async with websockets.connect(f"ws://127.0.0.1:{port}/ws") as page:
+                await page.send(json.dumps(_msg("think hard", DEEP)))
+                await page.send(json.dumps(_msg("hi")))
+                await page.send(json.dumps(_msg("wait for me")))
+                await _until(lambda: len(model.started) == 2)
+            await _quiet()
+            assert len(wh._ACTIVE_TURNS_BY_CONNECTION) == 1, "the connection lives until its turns are over"
+            model.finish("hi", "hello")
+            model.finish("think hard", "42")
+            await _until(lambda: not wh._ACTIVE_TURNS_BY_CONNECTION)
+            assert sorted(model.finished) == ["hi", "think hard"]
+            assert "wait for me" not in model.started
+        finally:
+            server.should_exit = True
+            await serving
+
+    asyncio.run(main())

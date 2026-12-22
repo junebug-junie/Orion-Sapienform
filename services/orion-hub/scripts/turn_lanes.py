@@ -60,6 +60,9 @@ class LaneMessage:
     history_item: Optional[Dict[str, Any]] = None
     stopped: bool = False
     closed: bool = False
+    # False once it runs in a way Hub cannot end (a Quick or Story turn, or a turn whose reply is already
+    # here). Still waiting for its lane, it can always be taken back.
+    can_stop: bool = True
 
 
 @dataclass(eq=False)
@@ -107,12 +110,12 @@ class ConnectionLanes:
     def idle(self) -> bool:
         return self._unfinished == 0
 
-    def submit(self, lane_name: str, data: Dict[str, Any]) -> None:
+    def submit(self, lane_name: str, data: Dict[str, Any], *, can_stop: bool = True) -> None:
         lane = self.lanes.get(lane_name)
         if lane is None:
             lane = self.lanes[lane_name] = Lane(lane_name)
         self._unfinished += 1
-        lane.waiting.append(LaneMessage(data=data, client_turn_id=client_turn_id_of(data)))
+        lane.waiting.append(LaneMessage(data=data, client_turn_id=client_turn_id_of(data), can_stop=can_stop))
         lane.wake.set()
         if lane.task is None:
             lane.task = asyncio.create_task(self._work(lane), name=f"hub-lane-{lane_name}")
@@ -140,7 +143,7 @@ class ConnectionLanes:
         client_turn_id: Optional[str] = None,
     ) -> List[LaneMessage]:
         """Stop one turn by either id, or every turn of this connection when neither is given. A message
-        still waiting never starts."""
+        still waiting never starts. Returns only what was really stopped."""
 
         def wanted(message: LaneMessage) -> bool:
             if not correlation_id and not client_turn_id:
@@ -157,7 +160,7 @@ class ConnectionLanes:
                 lane.waiting.remove(message)
                 message.stopped = True
                 stopped.append(message)
-            if lane.current is not None and wanted(lane.current):
+            if lane.current is not None and lane.current.can_stop and wanted(lane.current):
                 lane.current.stopped = True
                 stopped.append(lane.current)
         for message in stopped:

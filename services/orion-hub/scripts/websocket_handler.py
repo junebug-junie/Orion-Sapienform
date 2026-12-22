@@ -1588,6 +1588,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 finally:
                     active_turn["correlation_id"] = None
                     active_turn["kind"] = None
+                    message.can_stop = False
                     # Affect bracket, leg 2 of 2 -- in `finally`, not after
                     # it, so a turn that ERRORS still gets its closing read.
                     # An exchange that went wrong is exactly the one whose
@@ -2634,6 +2635,8 @@ async def websocket_endpoint(websocket: WebSocket):
                     parallel_enabled=bool(getattr(settings, "HUB_PARALLEL_LANE_TURNS_ENABLED", True)),
                 ),
                 data,
+                can_stop=bool(settings.ORION_UNIFIED_TURN_ENABLED)
+                and str(data.get("mode") or "").strip().lower() in ("orion", "agent"),
             )
 
     except WebSocketDisconnect:

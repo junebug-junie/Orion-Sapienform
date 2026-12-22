@@ -57,6 +57,10 @@ class Settings(BaseSettings):
     # (aligned 2026-10-10, scripts/check_settings_defaults.py --example-drift). false = the pool still
     # receives and shows shed signals (orion-hardware-watch cooling incidents) but blocks nothing.
     shed_enabled: bool = Field(True, alias="GPU_POOL_SHED_ENABLED")
+    # Car session yield (docs/superpowers/specs/2026-12-18-body-session-gpu-yield.md).
+    # true: while a body session is live, sheddable holds let go of the GPU and pick up when it ends.
+    # false is the rollback: long jobs keep the GPU during a live car session. Chat is never yielded.
+    body_session_yield: bool = Field(True, alias="GPU_POOL_BODY_SESSION_YIELD")
     # Attention patch 3b (docs/superpowers/specs/2026-11-07-attention-patch3-market-decides-design.md,
     # section 1, decided 2026-11-10): the background class is served by the body-economy net its lease
     # request carries, not arrival time. A later want goes first only when its net + aging beats the

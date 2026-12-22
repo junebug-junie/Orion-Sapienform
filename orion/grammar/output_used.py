@@ -51,6 +51,14 @@ USED_ARC_NOTE = "used: another organ cited this act's experience via arc-spread"
 USED_DOWNSTREAM_NOTE = "used: a later record cited this act's output"
 UNUSED_NOTE = "unused: output was observable, no other organ used it before horizon"
 UNOBSERVABLE_NOTE = f"{VOID_NOTE_PREFIX}unobservable no link path to see a use (censored, not graded)"
+# issue #4295 option B (adapted): listed actors' only working use path is still chat stance /
+# arc cites. A 24 h reply-base-rate cut never fires (her rate over any full day stays high), so the
+# honest quiet-window void is "no Juniper chat turn started in the act's open window" — same spirit
+# as promise voids and goal-episode quiet hours. Never graded.
+CHAT_QUIET_VOID_NOTE = (
+    f"{VOID_NOTE_PREFIX}juniper_quiet no chat turn in use window "
+    "(censored, not graded; issue #4295)"
+)
 NO_OUTPUT_NOTE = "no_output: producer reported nothing made"
 
 # use_path values returned by DUE_OUTPUT_USED_SQL / stored on UseEvidence
@@ -118,8 +126,12 @@ def _used_stem(use_path: Optional[str]) -> str:
 
 
 def output_used_grade(evidence: UseEvidence, *, horizon_at: datetime, now: datetime,
-                      grace_sec: float) -> Optional[ActOutcomeV1]:
-    """The close for an open ``output_used`` act, or None while it should stay open."""
+                      grace_sec: float, juniper_chat_in_window: Optional[bool] = None) -> Optional[ActOutcomeV1]:
+    """The close for an open ``output_used`` act, or None while it should stay open.
+
+    ``juniper_chat_in_window``: when False and the close would be unused, void instead (issue #4295).
+    None leaves the unused path unchanged (unit tests / callers that do not load chat history).
+    """
     if evidence.first_use_at is not None and evidence.first_use_at <= horizon_at:
         site = f" ({evidence.use_site})" if evidence.use_site else ""
         stem = _used_stem(evidence.use_path)
@@ -128,6 +140,9 @@ def output_used_grade(evidence: UseEvidence, *, horizon_at: datetime, now: datet
     if (now - horizon_at).total_seconds() < grace_sec:
         return None
     if evidence.observable:
+        if juniper_chat_in_window is False:
+            return ActOutcomeV1(value=0.0, observed_at=horizon_at, source="expired",
+                                note=CHAT_QUIET_VOID_NOTE)
         return ActOutcomeV1(value=0.0, observed_at=horizon_at, source="expired", note=UNUSED_NOTE)
     return ActOutcomeV1(value=0.0, observed_at=horizon_at, source="expired", note=UNOBSERVABLE_NOTE)
 
@@ -159,7 +174,7 @@ DUE_OUTPUT_USED_SQL = text(
          WHERE a.closed_at IS NULL AND a.signal_id = 'output_used'
     )
     SELECT a.act_id, a.level, a.actor, a.verb, a.signal_id, a.direction, a.horizon_sec, a.expect_basis,
-           a.opened_at, a.due_at, a.correlation_id,
+           a.opened_at, a.start_at, a.due_at, a.correlation_id,
            u.first_use_at, u.use_site, u.use_path,
            (EXISTS (SELECT 1 FROM temporal_self_event e JOIN kinds k ON k.kind = e.source_kind
                      WHERE a.correlation_id IS NOT NULL AND e.correlation_id = a.correlation_id

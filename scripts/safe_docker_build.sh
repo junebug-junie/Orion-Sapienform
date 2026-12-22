@@ -1,5 +1,5 @@
 #!/bin/sh
-# Before editing or running: read docs/agent-contract/docker-deploy.md (deploy gates, migration gate, chat drain, sandbox sync, kill switches) and CLAUDE.md section 8.
+# Before editing or running: read .agents/wiki/deployments.md (deploy gates, migration gate, sandbox sync, kill switches).
 # safe_docker_build.sh — wrapper around `docker compose` that requires live
 # deployments to run from the clean, synchronized primary `main` checkout.
 #
@@ -82,6 +82,37 @@ for arg in "$@"; do
     fi
 done
 
+# --- 2.0. A Claude session needs Juniper's yes ------------------------------
+# scripts/hooks/deploy_permission_gate.py shows Juniper the yes/no prompt; it
+# requires ORION_DEPLOY_ASK in front of the command. If that is missing here,
+# the deploy was started from somewhere the hook could not read, so nobody asked.
+# Hub and cortex do not set CLAUDECODE. A terminal means a person typed it: a tmux
+# started by a Claude session passes CLAUDECODE on to Juniper's own shell.
+if [ -n "${CLAUDECODE:-}" ] && [ -z "${ORION_DEPLOY_ASK:-}" ] && [ ! -t 0 ] && [ ! -t 1 ] && [ ! -t 2 ] && [ "${ORION_SAFE_BUILD_PREFLIGHT_ONLY:-}" != "1" ]; then
+    for arg in "$@"; do
+        case "$arg" in
+            up|restart|start|stop|down|kill|rm|create|pause|unpause|scale|watch)
+                echo "safe_docker_build.sh: REFUSING '$arg' for $SERVICE: this is a Claude session and Juniper was not asked." >&2
+                echo "Claude: tell Juniper what this interrupts, then run it directly with ORION_DEPLOY_ASK=\"<that>\" in front. Juniper gets a yes/no prompt. If nobody is at the keyboard, leave it undone and say so on the pull request or on an issue labelled needs-juniper." >&2
+                python3 "$(dirname "$0")/hooks/deploy_permission_gate.py" --record-refusal "safe_docker_build.sh $SERVICE $*" 2>/dev/null || true
+                exit 1 ;;
+        esac
+    done
+fi
+# The variable is set, but only the hook turns it into a question. No hook = nobody asked.
+if [ -n "${CLAUDECODE:-}" ] && [ -n "${ORION_DEPLOY_ASK:-}" ] && [ ! -t 0 ] && [ ! -t 1 ] && [ ! -t 2 ] && [ "${ORION_SAFE_BUILD_PREFLIGHT_ONLY:-}" != "1" ]; then
+    for arg in "$@"; do
+        case "$arg" in
+            up|restart|start|stop|down|kill|rm|create|pause|unpause|scale|watch)
+                python3 "$(dirname "$0")/install_deploy_permission_gate.py" --registered 2>/dev/null && break
+                echo "safe_docker_build.sh: REFUSING '$arg' for $SERVICE: the hook that asks Juniper is not installed for this account, so nobody was asked." >&2
+                echo "Claude: leave it undone and tell Juniper. The fix is python3 scripts/install_deploy_permission_gate.py; a deploy from Juniper's own terminal also installs it." >&2
+                python3 "$(dirname "$0")/hooks/deploy_permission_gate.py" --record-refusal "safe_docker_build.sh $SERVICE $* (no hook installed)" 2>/dev/null || true
+                exit 1 ;;
+        esac
+    done
+fi
+
 if [ "$IS_DEPLOY" = "1" ]; then
     if [ "$IS_SHARED_CHECKOUT" != "1" ]; then
         PRIMARY_ROOT=$(git worktree list --porcelain 2>/dev/null | awk '
@@ -150,35 +181,6 @@ if [ ! -f "services/$SERVICE/$COMPOSE_FILE_NAME" ]; then
     echo "Expected path does not exist. Check the service name and that you are" >&2
     echo "running this from the repo root." >&2
     exit 1
-fi
-
-# --- 2.5. Best-effort collision-visibility heartbeat ------------------------
-# Advisory only, never blocks the build: this repo has had a real incident
-# of concurrent agents stepping on each other's docker deploys (see header),
-# and separately, live sessions have reported real collisions from multiple
-# concurrent agents working similar topics. Announce the action on the
-# shared host-local agent board (scripts/agent_board.py) before running it,
-# so a concurrent session's `agent_board.py checkin` sees it. Every call
-# through this wrapper heartbeats, not just build/up -- config/logs/ps calls
-# are cheap to announce too and the wrapper has no reliable way to tell
-# which subcommands are read-only vs mutating across arbitrary compose args.
-#
-# Resolve agent_board.py relative to THIS script's own location, not the
-# caller's cwd/git-toplevel -- this wrapper can be invoked via a relative
-# path or from a subdirectory, and cwd is not guaranteed to be the repo root
-# even in normal use. `$0`'s directory is always this repo's scripts/, where
-# agent_board.py lives as a sibling file.
-_SCRIPT_DIR_FOR_BOARD=$(cd "$(dirname "$0")" && pwd)
-if [ -f "$_SCRIPT_DIR_FOR_BOARD/agent_board.py" ] && command -v python3 >/dev/null 2>&1; then
-    if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then
-        python3 "$_SCRIPT_DIR_FOR_BOARD/agent_board.py" heartbeat \
-            --summary "docker compose $* for services/$SERVICE/$COMPOSE_FILE_NAME" \
-            --task "deploy:$SERVICE" --session-id "$CLAUDE_CODE_SESSION_ID" >/dev/null 2>&1 || true
-    else
-        python3 "$_SCRIPT_DIR_FOR_BOARD/agent_board.py" heartbeat \
-            --summary "docker compose $* for services/$SERVICE/$COMPOSE_FILE_NAME" \
-            --task "deploy:$SERVICE" >/dev/null 2>&1 || true
-    fi
 fi
 
 # --- 2b. Refuse to ship a service whose live .env is behind its contract ---
@@ -267,9 +269,37 @@ if [ "$_GATE_UP" = "1" ] && [ -f "scripts/check_sql_migrations_applied.py" ]; th
     fi
 fi
 
-# Check-only: every refusal above ran (deploy pin, migration gate); stop before
-# compose. rebuild_services_from_git_diff.sh asks this before it waits for chat
-# turns to drain, so it never waits for an `up` that would be refused.
+# --- 2d. Refuse to bring up a service whose limited Postgres role is not ready.
+# The migration gate only reads services/orion-sql-db/*.sql and only confirms
+# tables, columns, indexes, and sequences. A REQUIRED-BY header on
+# scripts/sql/*_create_role_*.sql would not hold this `up`: CREATE ROLE is
+# none of those objects, and the file is a hand-applied production write. This
+# check reads the service .env and the live role: that it can log in, and that it
+# holds every privilege the registry lists. It runs before compose, so a refusal
+# leaves the running container up.
+if [ "$_GATE_UP" = "1" ] && [ -f "scripts/check_service_role_ready.py" ]; then
+    if [ "${ORION_ALLOW_ROLE_NOT_READY:-}" = "1" ]; then
+        echo "safe_docker_build.sh: ORION_ALLOW_ROLE_NOT_READY=1 -- SKIPPING the role gate for $SERVICE." >&2
+    else
+        _ROLE_PY=python3
+        _ROLE_CD=$(git rev-parse --git-common-dir 2>/dev/null || true)
+        if [ -x .venv/bin/python ]; then
+            _ROLE_PY=.venv/bin/python
+        elif [ -n "$_ROLE_CD" ] && [ -x "$_ROLE_CD/../.venv/bin/python" ]; then
+            _ROLE_PY="$_ROLE_CD/../.venv/bin/python"
+        fi
+        _ROLE_RC=0
+        "$_ROLE_PY" scripts/check_service_role_ready.py --service "$SERVICE" || _ROLE_RC=$?
+        if [ "$_ROLE_RC" != "0" ]; then
+            echo "REFUSING to bring up $SERVICE: its Postgres role is not ready (see above)." >&2
+            echo "Deliberate exception: ORION_ALLOW_ROLE_NOT_READY=1 scripts/safe_docker_build.sh $SERVICE ..." >&2
+            exit 1
+        fi
+    fi
+fi
+
+# Check-only: every refusal above ran (deploy pin, migration gate, role gate); stop before
+# compose. For asking whether an `up` would be allowed without running it.
 if [ "${ORION_SAFE_BUILD_PREFLIGHT_ONLY:-}" = "1" ]; then
     echo "safe_docker_build.sh: preflight only ($SERVICE $*): allowed" >&2
     exit 0
@@ -388,6 +418,113 @@ EOF
     unset _orion_dropped _orion_dropped_n _orion_env_file _orion_env_key _orion_env_line
 fi
 
+# --- 2.5. Best-effort collision-visibility heartbeat ------------------------
+# Advisory only, never blocks the build: this repo has had a real incident
+# of concurrent agents stepping on each other's docker deploys (see header),
+# and separately, live sessions have reported real collisions from multiple
+# concurrent agents working similar topics. Announce the action on the
+# shared host-local agent board (scripts/agent_board.py) before running it,
+# so a concurrent session's `agent_board.py checkin` sees it. Every call
+# through this wrapper heartbeats, not just build/up -- config/logs/ps calls
+# are cheap to announce too and the wrapper has no reliable way to tell
+# which subcommands are read-only vs mutating across arbitrary compose args.
+#
+# Resolve agent_board.py relative to THIS script's own location, not the
+# caller's cwd/git-toplevel -- this wrapper can be invoked via a relative
+# path or from a subdirectory, and cwd is not guaranteed to be the repo root
+# even in normal use. `$0`'s directory is always this repo's scripts/, where
+# agent_board.py lives as a sibling file.
+# Written last, after every refusal check and the preflight exit, so a board "up" line means compose was run
+# (scripts/check_rebuild_log.py compares those lines with Juniper's recorded yes).
+_SCRIPT_DIR_FOR_BOARD=$(cd "$(dirname "$0")" && pwd)
+if [ -f "$_SCRIPT_DIR_FOR_BOARD/agent_board.py" ] && command -v python3 >/dev/null 2>&1; then
+    if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then
+        python3 "$_SCRIPT_DIR_FOR_BOARD/agent_board.py" heartbeat \
+            --summary "docker compose $* for services/$SERVICE/$COMPOSE_FILE_NAME" \
+            --task "deploy:$SERVICE" --session-id "$CLAUDE_CODE_SESSION_ID" >/dev/null 2>&1 || true
+    else
+        python3 "$_SCRIPT_DIR_FOR_BOARD/agent_board.py" heartbeat \
+            --summary "docker compose $* for services/$SERVICE/$COMPOSE_FILE_NAME" \
+            --task "deploy:$SERVICE" >/dev/null 2>&1 || true
+    fi
+fi
+
+# Cover checkout .env files before these containers are created. Turns run as
+# root, so a mode bit does not hide those files. Fail closed: a checkout we
+# cannot list must not start with the secrets still readable. These four are
+# the containers whose checkout bind a turn can read. mesh-guardian and the
+# gpu lane read services/*/.env to run compose, so they stay uncovered. The
+# generated file is gitignored.
+_secret_mounts=""
+# Only the main compose file. A variant file that does not define the service
+# would gain that service from the override, so the cover stays on the file
+# that has it.
+_cover_service=0
+case "$SERVICE" in
+    orion-harness-governor|orion-mind|orion-durable-runs|orion-cocreation-signals)
+        _cover_service=1
+        ;;
+esac
+if [ "$_cover_service" = 1 ] && [ "$COMPOSE_FILE_NAME" = "docker-compose.yml" ]; then
+    if [ -z "${HOME:-}" ]; then
+        echo "safe_docker_build.sh: REFUSING $SERVICE: HOME is unset, so the secret-file cover has nowhere to live." >&2
+        exit 1
+    fi
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo "safe_docker_build.sh: REFUSING $SERVICE: python3 is missing, so secret files would stay readable." >&2
+        exit 1
+    fi
+    _secret_mounts="services/$SERVICE/docker-compose.secret-mounts.yml"
+    python3 "$_SCRIPT_DIR_FOR_BOARD/harness_secret_mounts.py" \
+        --service "$SERVICE" \
+        --env-file .env \
+        --env-file "services/$SERVICE/.env" \
+        --out "$_secret_mounts" \
+        --blank "${HOME}/.orion/harness-secret-blank"
+fi
+
+if [ -n "$_secret_mounts" ]; then
+    _cover_check=0
+    for _arg in "$@"; do
+        if [ "$_arg" = "up" ]; then
+            _cover_check=1
+        fi
+    done
+    if [ "$_cover_check" = "1" ]; then
+        docker compose \
+            --env-file .env \
+            --env-file "services/$SERVICE/.env" \
+            -f "services/$SERVICE/$COMPOSE_FILE_NAME" \
+            -f "$_secret_mounts" \
+            "$@"
+        _rc=$?
+        if [ "$_rc" -ne 0 ]; then
+            exit "$_rc"
+        fi
+        _compose_key=$(python3 "$_SCRIPT_DIR_FOR_BOARD/harness_secret_mounts.py" \
+            --service "$SERVICE" --print-compose-key) || exit 1
+        _cid=$(docker compose \
+            --env-file .env \
+            --env-file "services/$SERVICE/.env" \
+            -f "services/$SERVICE/$COMPOSE_FILE_NAME" \
+            -f "$_secret_mounts" \
+            ps -q "$_compose_key")
+        if [ -z "$_cid" ]; then
+            echo "safe_docker_build.sh: REFUSING: $SERVICE is up but its container id is missing, so the secret-file cover was not checked." >&2
+            exit 1
+        fi
+        docker inspect -f '{{range .Mounts}}{{.Destination}}{{"\n"}}{{end}}' "$_cid" \
+            | python3 "$_SCRIPT_DIR_FOR_BOARD/harness_secret_mounts.py" \
+                --check-covered --out "$_secret_mounts"
+        exit $?
+    fi
+exec docker compose \
+    --env-file .env \
+    --env-file "services/$SERVICE/.env" \
+    -f "services/$SERVICE/$COMPOSE_FILE_NAME" \
+    -f "$_secret_mounts" \
+    "$@"
+fi
 exec docker compose \
     --env-file .env \
     --env-file "services/$SERVICE/.env" \

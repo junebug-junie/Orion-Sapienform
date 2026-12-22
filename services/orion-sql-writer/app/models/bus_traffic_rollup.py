@@ -45,6 +45,10 @@ class BusTrafficRollupSQL(Base):
     message_count = Column(Integer, nullable=False)
     channel_counts = Column(_JSONSafe, nullable=False)
     hops = Column(_JSONSafe, nullable=False)
+    # Organ+channel publish counts. Empty on rows written before this column existed.
+    publishes = Column(_JSONSafe, nullable=False, default=list)
     decode_failures = Column(Integer, nullable=False)
+    tracts_dropped = Column(Integer, nullable=False, default=0)
+    self_published = Column(Integer, nullable=False, default=0)
     # Mirror was not listening for part of the bucket: an undercount, excluded by readers.
     partial = Column(Boolean, nullable=False, default=False)

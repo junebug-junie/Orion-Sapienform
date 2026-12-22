@@ -42,6 +42,8 @@ outcome fell inside) or ``broken``. Void rows never count toward a grade:
                             ``stop_reason`` is a known harness cancel (Juniper's stop, a client disconnect,
                             durable-runs stopping the attempt on a GPU recall, worker recovery; see
                             orion/harness/stop_reason.py). Not Orion failing, so not a failed turn.
+    host_resting            the turn could not run and Orion's model host was powered down on purpose while it tried
+                            (rest mode, orion/rest_mode). Planned, so not a failed turn either.
     ungradeable_bad_record  the bet or the turn record is not a JSON object (one bad row must not stall
                             every later pass, so it settles void instead of raising)
     expired_unsettled       no turn record EXPIRY after the bet
@@ -71,6 +73,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Iterable
 
+from orion.curiosity.finding_bet import independence_key, one_per_observable_thread_day
 from orion.prediction.grading import grade, sorting_score
 from orion.harness.cut_short import CUT_SHORT_MARKER
 from orion.harness.stop_reason import is_outside_stop
@@ -82,6 +85,7 @@ EXPIRY = timedelta(hours=6)
 LOOKBACK = timedelta(days=30)   # bets older than this are never settled (they predate A1 anyway)
 PENDING_LIMIT = 2000            # bets read per settle pass
 QUESTION_TAIL = 300
+REST_WINDOW = timedelta(hours=1)  # a failed turn is blamed on a rest only if one overlapped its first hour
 MIN_REPORTED = 50               # no grade below this many settled bets in a cell (= grading.MIN_GRADED)
 VERDICT_ROWS = 20000
 # The live grade reads bets placed in this window. Rolling, so a prompt change ages its old bets out:
@@ -154,12 +158,14 @@ def observe(artifact: dict | None) -> tuple[str | None, dict]:
 
 
 def settle(bet: dict, artifact: dict | None, now: datetime,
-           references: dict[str, float | None] | None = None) -> list[dict] | None:
+           references: dict[str, float | None] | None = None,
+           rested: Callable[[datetime, datetime], bool] | None = None) -> list[dict] | None:
     """Rows for one turn's bet, or None while it may still settle (no record yet, not expired).
 
     ``bet``: correlation_id, session_id, created_at (aware), self_prediction (dict).
     ``references``: size faculty -> the caller's usual size before this bet (SizeHistory.reference);
-    missing or None -> the relative faculties are void ``ungradeable_no_reference``."""
+    missing or None -> the relative faculties are void ``ungradeable_no_reference``.
+    ``rested(start, end)``: was Orion's model host resting in that span? None: rest is not consulted."""
     references = references or {}
     pred = bet.get("self_prediction") or {}
     void, obs = observe(artifact)
@@ -169,6 +175,9 @@ def settle(bet: dict, artifact: dict | None, now: datetime,
         if now - bet["created_at"] < EXPIRY:
             return None
         void = "expired_unsettled"
+    if (void == "failed_to_execute" and rested is not None
+            and rested(bet["created_at"], min(now, bet["created_at"] + REST_WINDOW))):
+        void = "host_resting"
     coverage = _num(pred.get("coverage")) or 0.8
     base = {"correlation_id": bet["correlation_id"], "caller": caller_of(bet.get("session_id")),
             "placed_at": bet["created_at"], "settled_at": now, "coverage": coverage}
@@ -294,9 +303,38 @@ def grade_faculty(faculty: str, rows: list[dict]) -> dict:
     return out
 
 
+FINDING_FACULTY = "curiosity.finding"   # orion/curiosity/finding_bet.FACULTY
+
+
+def finding_summary(rows: Iterable[dict]) -> dict:
+    """Curiosity finding bets (swing A), reported apart from the turn faculties: counts by status and void reason,
+    and for graded bets the hit rate, the mean stated chance, and the Brier score. Never mixed into a turn grade."""
+    rows = [r for r in rows if r.get("faculty") == FINDING_FACULTY]
+    counts: dict[str, int] = defaultdict(int)
+    for r in rows:
+        counts[r["void_reason"].split(":")[0] if r.get("status") == "void" and r.get("void_reason")
+               else r["status"]] += 1
+    graded = [r for r in rows if r.get("status") in ("happened", "not_happened") and r.get("stated_p") is not None]
+    n_graded_all = len(graded)
+    # Calibration independence (Orion review pt 10): one bet per (query, thread, day), newest first.
+    graded = one_per_observable_thread_day(
+        sorted(graded, key=lambda r: r["placed_at"], reverse=True),
+        lambda r: independence_key(r.get("observable") or r["bet_id"], r.get("thread") or r["correlation_id"],
+                                   r["placed_at"]))
+    out: dict = {"faculty": FINDING_FACULTY, "n_rows": len(rows), "counts": dict(counts),
+                 "n_graded_all": n_graded_all, "n_graded": len(graded)}
+    if graded:
+        hits = [1.0 if r["status"] == "happened" else 0.0 for r in graded]
+        ps = [float(r["stated_p"]) for r in graded]
+        out.update(hit_rate=sum(hits) / len(hits), mean_stated_p=sum(ps) / len(ps),
+                   brier=sum((p - h) ** 2 for p, h in zip(ps, hits)) / len(hits))
+    return out
+
+
 def live_summary(rows: Iterable[dict]) -> dict:
-    """Per faculty: overall grade, per-caller grades, and the status counts (void reasons included)."""
-    rows = list(rows)
+    """Per turn faculty: overall grade, per-caller grades, and the status counts (void reasons included). Finding
+    bets are dropped here (``n_rows`` counts turn rows only); ``finding_summary`` reports them."""
+    rows = [r for r in rows if r.get("faculty") != FINDING_FACULTY]
     out: dict = {"n_rows": len(rows), "faculties": {}}
     for faculty in FACULTIES:
         fr = [r for r in rows if r["faculty"] == faculty]
@@ -317,8 +355,10 @@ class TurnSelfBets:
     """Settle pass + live summary over a store (app/store.py PostgresStore or a fake)."""
 
     def __init__(self, store, clock: Callable[[], datetime] | None = None, *, verdict_ttl_sec: float = 60.0,
-                 monotonic: Callable[[], float] = time.monotonic, surprise_events_enabled: bool = False):
+                 monotonic: Callable[[], float] = time.monotonic, surprise_events_enabled: bool = False,
+                 rested: Callable[[datetime, datetime], bool] | None = None):
         self.store = store
+        self.rested = rested
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.verdict_ttl_sec = verdict_ttl_sec
         self._mono = monotonic
@@ -341,7 +381,7 @@ class TurnSelfBets:
         for bet in pending:   # oldest first, so a turn settled in this pass is history for later ones
             caller = caller_of(bet.get("session_id"))
             refs = {f: history.reference(caller, f, bet["created_at"]) for f in SIZE_FACULTIES}
-            settled = settle(bet, bet.get("run_artifact"), now, refs)
+            settled = settle(bet, bet.get("run_artifact"), now, refs, self.rested)
             if settled is None:
                 waiting += 1
                 continue
@@ -412,6 +452,8 @@ class TurnSelfBets:
             return self._live[1]
         start = since or self.clock() - LIVE_WINDOW
         out = live_summary(self.store.turn_self_bets(since=start, limit=VERDICT_ROWS))
+        finder = getattr(self.store, "finding_bets_settled", None)
+        out["finding_bets"] = finding_summary(finder(since=start) if finder else ())
         out.update(since=start, last_pass=self.last_pass)
         if since is None:
             self._live = (now, out)

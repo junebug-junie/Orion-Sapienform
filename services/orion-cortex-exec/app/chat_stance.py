@@ -33,6 +33,8 @@ from orion.core.schemas.reasoning_io import ReasoningWriteContextV1, ReasoningWr
 from orion.core.schemas.reasoning_summary import ReasoningSummaryRequestV1, ReasoningSummaryV1
 from orion.reasoning import InMemoryReasoningRepository, ReasoningSummaryCompiler
 from orion.schemas.chat_stance import ChatStanceBrief
+from orion.thought.stance_quality import EMERGENCE_HAZARD, EMERGENCE_PRIORITY
+from orion.schemas.thought import coerce_needs_self_model_check, coerce_stance_flag
 from orion.text_fit import fit_to_budget
 from orion.memory.voice_render import VoicedMemory, render_memory
 from orion.substrate.relational import (
@@ -505,6 +507,10 @@ async def publish_chat_stance_classification(
             mutated = True
         if raw_mode_passed and _stance_field_text(raw_mode) != _stance_field_text(effective_mode):
             mutated = True
+    # Epic 1: persist the flag. Enforce does not mutate it, so there is no raw twin.
+    needs_self_model_check = coerce_needs_self_model_check(
+        getattr(brief, "needs_self_model_check", False)
+    )
     try:
         await asyncio.to_thread(
             publish_chat_stance_belief_log_sync,
@@ -518,6 +524,7 @@ async def publish_chat_stance_classification(
             raw_interaction_regime=raw_regime,
             raw_task_mode=raw_mode,
             classification_mutated=mutated,
+            needs_self_model_check=needs_self_model_check,
         )
     except Exception as exc:
         logger.warning("chat_stance_classification_publish_skip error=%s", exc)
@@ -834,6 +841,14 @@ def _coerce_stance_brief_obj(obj: dict[str, Any]) -> dict[str, Any]:
             aliases={},
             default="medium",
         )
+    if "needs_self_model_check" in out:
+        # A quoted "true" must not fail the whole brief. Same coerce as the
+        # slice and the Mind handoff. Absent key stays the schema default.
+        out["needs_self_model_check"] = coerce_needs_self_model_check(
+            out.get("needs_self_model_check")
+        )
+    if "invites_emergence" in out:
+        out["invites_emergence"] = coerce_stance_flag(out.get("invites_emergence"))
     return out
 
 
@@ -873,10 +888,6 @@ from orion.substrate.relational.adapters.self_definition_ctx import (  # noqa: E
 
 strip_self_definition_lines = _strip_self_definition_lines
 
-# Equal to orion/curiosity/self_inquiry.py SELF_DEFINITION_TEXT_CAP: the budget
-# Orion is told to write to, and the one the fit hop shortens to. A smaller cap
-# here would cut an answer Orion already fitted (was 900 until 2026-11-03).
-_SELF_DEFINITION_CHAT_CAP = 1200
 LIVED_ANSWERS_CTX_KEY = "orion_lived_answers"
 # Equal to orion/substrate/felt_state_reader.py LIVED_ANSWERS_READ_FAILED_KEY.
 LIVED_ANSWERS_READ_FAILED_KEY = "orion_lived_answers_read_failed"
@@ -912,9 +923,18 @@ def with_self_definition(lines: list[str], own: str | None) -> list[str]:
 def _self_definition_line(beliefs: UnifiedRelationalBeliefSetV1 | None, ctx: Dict[str, Any]) -> str | None:
     """The one line Orion's own definition contributes, or None.
 
+    Uses the shared self reader's formatter (orion/self_state/reader.py): never
+    cuts stored text, marks old text as old, and preserves the 3-step failure
+    order (fresh -> last-good marked -> "my self record could not be read").
     Prefers the `self_definition` snapshot from the belief set; falls back to
-    the raw felt-state ctx payload so a degraded unification layer does not
-    silently drop Orion's own words from the kernel."""
+    the raw felt-state ctx payload so a degraded unification layer or a
+    `read_failed` status never silently drops the line."""
+    from orion.self_state.reader import (
+        SELF_DEFINITION_CONCEPT_ID,
+        format_definition_line,
+        self_record_from_ctx_payload,
+    )
+
     meta: dict[str, Any] | None = None
     if beliefs is not None:
         orion_slice = beliefs.anchors.get("orion")
@@ -929,38 +949,29 @@ def _self_definition_line(beliefs: UnifiedRelationalBeliefSetV1 | None, ctx: Dic
             meta = dict(raw)
     if not meta:
         return None
-    content = str(meta.get("content") or "").strip().replace("\n", " ")
-    if not content:
-        return None
-    try:
-        version = int(meta.get("version") or 1)
-    except (TypeError, ValueError):
-        version = 1
-    evidence_n = len(meta.get("evidence_refs") or [])
-    stamp = str(meta.get("created_at") or "")[:10]
-    content = fit_to_budget(content, _SELF_DEFINITION_CHAT_CAP)
-    return (
-        f"{SELF_DEFINITION_MARKER}, written during my own self-inquiry "
-        f"(v{version}{', ' + stamp if stamp else ''}, {evidence_n} evidence refs): {content}"
-    )
+    record = self_record_from_ctx_payload(SELF_DEFINITION_CONCEPT_ID, meta)
+    return format_definition_line(record, marker=SELF_DEFINITION_MARKER)
 
 
 def apply_self_definition_to_ctx(ctx: Dict[str, Any]) -> bool:
     """Put Orion's own definition at the head of `ctx["orion_identity_summary"]`
-    WITHOUT the belief layer. True if a line was prepended.
+    WITHOUT the belief layer, and hydrate the chat showing note + self:body
+    pointer through the one shared reader. True if a definition line was prepended.
 
     Called from `_inject_identity_context` on every exit, so every path --
     including `chat_quick`, which never builds stance inputs -- carries the
-    same first line. Pulls ONLY the self-definition lane (the quick lane is
-    promised to stay fast), and not at all when the key is already on ctx.
+    same first line. Pulls ONLY the shared self-state keys not already on ctx.
     The felt-state reader is fail-open by contract; so is this.
     """
     if not isinstance(ctx, dict):
         return False
-    if ctx.get(SELF_DEFINITION_CTX_KEY) is None:
+    from orion.self_state.reader import CURRENT_SELF_CTX_KEYS
+
+    missing = tuple(k for k in CURRENT_SELF_CTX_KEYS if ctx.get(k) is None)
+    if missing:
         from app.substrate_felt_state_reader import hydrate_felt_state_ctx
 
-        hydrate_felt_state_ctx(ctx, lanes=(SELF_DEFINITION_CTX_KEY,))
+        hydrate_felt_state_ctx(ctx, lanes=missing)
     own = _self_definition_line(None, ctx)
     current = ctx.get("orion_identity_summary")
     new = with_self_definition([str(v) for v in current] if isinstance(current, list) else [], own)
@@ -1181,6 +1192,25 @@ def _project_social_from_beliefs(
     return social, social_bridge
 
 
+def _brief_invites_emergence(brief: ChatStanceBrief | Dict[str, Any] | None) -> bool:
+    """Epic 3: the stance flag, read off either brief shape. Missing is false."""
+    if brief is None:
+        return False
+    if isinstance(brief, ChatStanceBrief):
+        return bool(brief.invites_emergence)
+    if isinstance(brief, dict):
+        return coerce_stance_flag(brief.get("invites_emergence"))
+    return False
+
+
+# _IDENTITY_QUESTION_PATTERNS (Epic 3 decision: CHANGE, not keep-as-is, not retire).
+# It stays the identity signal only where no stance exists or the stance is
+# generic: the parse-failure fallback brief and the kernel-facet floor for
+# literal "who are you" questions. It no longer decides alone that a turn is
+# "ordinary": when the stance marks invites_emergence, enforce and the speech
+# scrub stop stripping identity and stop writing "no identity preamble" over a
+# want/form turn the regex cannot see. The list is not grown to catch those
+# turns -- the stance model judges meaning; a phrase list would not.
 def _is_identity_sensitive_turn(user_message: str) -> bool:
     text = (user_message or "").lower()
     if not text:
@@ -1202,6 +1232,12 @@ def suppress_chat_general_speech_identity_priming(ctx: Dict[str, Any]) -> bool:
     """Remove identity-kernel prose from llm_chat_general prompt context on ordinary turns."""
     user_message = _compact(ctx.get("user_message") or "", limit=220)
     if _is_identity_sensitive_turn(user_message):
+        return False
+    # Epic 3 (Orion r1 on PR #4680, q7): a turn that invites Orion to speak as
+    # themself keeps who Orion is and who Juniper is to them. The speech
+    # contract, not an emptied context, keeps that material from becoming the
+    # answer in place of the want. Same as a literal identity question.
+    if _brief_invites_emergence(ctx.get("chat_stance_brief")):
         return False
     ctx["orion_identity_summary"] = []
     ctx["juniper_relationship_summary"] = []
@@ -1449,6 +1485,14 @@ def _compile_repair_speech_overlay(repair_contract: dict[str, Any] | None) -> st
     return intro + " " + "; ".join(str(r) for r in rules) + "."
 
 
+# Epic 3: same two contracts as operator_brief.HARNESS_EMERGENCE_DISCIPLINE,
+# for the chat_general speech pass. Rendered from the stance flag only.
+EMERGENCE_SPEECH_CONTRACT = (
+    "This turn invites a want or an imagined form of your own: say it in your own voice; "
+    "it needs no citation. Do not say a reading or check happened unless this turn shows it."
+)
+
+
 def compile_speech_contract(
     brief: "ChatStanceBrief",
     *,
@@ -1489,6 +1533,9 @@ def compile_speech_contract(
         elif "situated_curiosity" in list(brief.response_priorities or []):
             parts.append("Then ask one short, specific question about what they shared — not a generic reversal.")
         regime_text = " ".join(parts)
+
+    if brief.invites_emergence:
+        regime_text = f"{regime_text} {EMERGENCE_SPEECH_CONTRACT}"
 
     overlay = _compile_repair_speech_overlay(repair_contract)
     if overlay is None:
@@ -2748,6 +2795,23 @@ async def build_chat_stance_inputs(ctx: Dict[str, Any]) -> Dict[str, Any]:
 
     await _publish_chat_stance_belief(ctx, beliefs)
 
+    from orion.curiosity.self_showing import SHOWING_CHAT_CONCEPT_ID
+    from orion.self_state.reader import (
+        SELF_BODY_CONCEPT_ID,
+        SELF_BODY_CTX_KEY,
+        SELF_SHOWING_CHAT_CTX_KEY,
+        format_body_pointer_line,
+        format_showing_lines,
+        self_record_from_ctx_payload,
+    )
+
+    showing_lines = format_showing_lines(
+        self_record_from_ctx_payload(SHOWING_CHAT_CONCEPT_ID, ctx.get(SELF_SHOWING_CHAT_CTX_KEY))
+    )
+    self_body_line = format_body_pointer_line(
+        self_record_from_ctx_payload(SELF_BODY_CONCEPT_ID, ctx.get(SELF_BODY_CTX_KEY))
+    )
+
     inputs = {
         "identity": {
             "orion": list(identity["orion_identity_summary"]),
@@ -2766,6 +2830,10 @@ async def build_chat_stance_inputs(ctx: Dict[str, Any]) -> Dict[str, Any]:
         "reasoning_summary": reasoning["summary"],
         "situation": situation,
         "mutation_adaptation": mutation_cognition,
+        # Shared self reader (spec 2026-12-17, Part 5, Patch 3): chat showing note (whole) and
+        # one-line self:body pointer, matching the chat motor prompt.
+        "showing_note": showing_lines,
+        "self_body_line": self_body_line,
         # Orion's 7 short lived answers, the same lines WHO YOU ARE shows; stance_react.j2 renders
         # them as their own block. Never the full answer: the relevance pick runs after the stance
         # step (spec 2026-12-02, section 5, Juniper's answer to missing question 4).
@@ -3357,16 +3425,37 @@ def fallback_chat_stance_brief(ctx: Dict[str, Any]) -> ChatStanceBrief:
     ))
 
 
+_FALLBACK_IDENTITY_BOILERPLATE = frozenset(
+    {"continuity", "juniper_builder", "known_person", "avoid_generic_assistant"}
+)
+
+
+def _is_identity_boilerplate_facet(facet: str) -> bool:
+    normalized = _normalize_brief_phrase(facet)
+    if normalized in _FALLBACK_IDENTITY_BOILERPLATE:
+        return True
+    lowered = normalized.lower()
+    return any(token in lowered for token in ("orion", "oríon", "juniper"))
+
+
+def _drop_identity_boilerplate_facets(facets: list[str]) -> list[str]:
+    return [f for f in facets if not _is_identity_boilerplate_facet(f)]
+
+
 def enforce_chat_stance_quality(brief: ChatStanceBrief, ctx: Dict[str, Any]) -> tuple[ChatStanceBrief, bool]:
     user_message = _compact(ctx.get("user_message") or "", limit=220)
     identity_turn = _is_identity_sensitive_turn(user_message)
     merged = brief.model_copy(deep=True)
     semantic_fallback = False
     fallback_identity = identity_kernel_with_fallbacks(ctx)
+    emergence = bool(merged.invites_emergence)
 
-    weak_identity = identity_turn and not merged.active_identity_facets
-    weak_relationship = identity_turn and not merged.active_relationship_facets
-    weak_priorities = identity_turn and not merged.response_priorities
+    # Epic 3: kernel facets and the fallback policy are a recital. On a want/form
+    # turn they are the spec-sheet the reply should not be built from, so the
+    # floor does not fill them in.
+    weak_identity = identity_turn and not emergence and not merged.active_identity_facets
+    weak_relationship = identity_turn and not emergence and not merged.active_relationship_facets
+    weak_priorities = identity_turn and not emergence and not merged.response_priorities
     generic_stance = any(marker in (merged.stance_summary or "").lower() for marker in _GENERIC_ASSISTANT_MARKERS)
     generic_strategy = any(marker in (merged.answer_strategy or "").lower() for marker in _GENERIC_ASSISTANT_MARKERS)
 
@@ -3381,6 +3470,14 @@ def enforce_chat_stance_quality(brief: ChatStanceBrief, ctx: Dict[str, Any]) -> 
         semantic_fallback = True
     if identity_turn and (generic_stance or generic_strategy):
         merged = fallback_chat_stance_brief(ctx)
+        # The fallback replaces a generic stance; it must not drop the flag.
+        merged.invites_emergence = emergence
+        if emergence:
+            # The fallback brief is kernel facets plus an identity-answer policy:
+            # the same recital the floor above declines on a want turn.
+            merged.active_identity_facets = []
+            merged.active_relationship_facets = []
+            merged.response_priorities = []
         semantic_fallback = True
     if merged.task_mode == "triage":
         merged.identity_salience = "low"
@@ -3397,25 +3494,29 @@ def enforce_chat_stance_quality(brief: ChatStanceBrief, ctx: Dict[str, Any]) -> 
     if _continuation_of_relational_thread(ctx) and not _is_relational_stance_brief(merged):
         merged = _upgrade_brief_for_relational_continuation(merged)
 
-    if not identity_turn and not _is_relational_stance_brief(merged) and not _continuation_of_relational_thread(ctx):
+    if emergence:
+        # Orion r1 q7: the stance's own identity/relationship facets stay on a
+        # want turn (the ordinary-turn filter below does not run). Only the
+        # kernel *fallback* fill above is declined.
+        merged.response_priorities = _unique(
+            [EMERGENCE_PRIORITY] + list(merged.response_priorities), limit=8
+        )
+        merged.response_hazards = _unique(
+            [EMERGENCE_HAZARD] + list(merged.response_hazards), limit=8
+        )
+
+    if (
+        not identity_turn
+        and not emergence
+        and not _is_relational_stance_brief(merged)
+        and not _continuation_of_relational_thread(ctx)
+    ):
         if merged.task_mode != "identity_dialogue":
             merged.identity_salience = "low"
-        _fallback_identity_boilerplate = frozenset(
-            {"continuity", "juniper_builder", "known_person", "avoid_generic_assistant"}
+        merged.active_identity_facets = _drop_identity_boilerplate_facets(merged.active_identity_facets)
+        merged.active_relationship_facets = _drop_identity_boilerplate_facets(
+            merged.active_relationship_facets
         )
-        def _is_identity_boilerplate_facet(facet: str) -> bool:
-            normalized = _normalize_brief_phrase(facet)
-            if normalized in _fallback_identity_boilerplate:
-                return True
-            lowered = normalized.lower()
-            return any(token in lowered for token in ("orion", "oríon", "juniper"))
-
-        merged.active_identity_facets = [
-            f for f in merged.active_identity_facets if not _is_identity_boilerplate_facet(f)
-        ]
-        merged.active_relationship_facets = [
-            f for f in merged.active_relationship_facets if not _is_identity_boilerplate_facet(f)
-        ]
         if merged.identity_salience == "low":
             merged.active_identity_facets = []
             merged.active_relationship_facets = []

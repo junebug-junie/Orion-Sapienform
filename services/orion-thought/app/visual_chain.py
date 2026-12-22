@@ -1313,25 +1313,33 @@ def build_resource_deferred_chain(
 def build_production_chain(
     chain_id: str, plan: VisualPlan, *, artifact_sha256: str, description: str | None,
     thermal_gate: dict | None, run_request: dict | None, now_fn: Any = _now,
+    asked_turn: str | None = None,
 ) -> ReverieVisualChainV1:
     # Only advance continuity on a real, non-empty description -- a failed
     # re-observation forwards `continuity_fallback` (the previous
     # prior_description unchanged on a normal run, or None on a reset run
     # -- see compute_visual_plan) rather than propagating a stale value on a
     # reset run or losing continuity entirely on a normal one.
+    # An asked picture keeps the caption in `description` and does not become
+    # the next clock prompt: prior_description stays empty, and chain_json
+    # marks asked_turn so the continuity reader and last-success query skip it.
+    chain_json = {
+        **plan.chain_fields(),
+        "thermal_gate": thermal_gate, "run_request": run_request,
+        "artifact_sha256": artifact_sha256,
+        "production_receipt": None,
+        "description": description,
+    }
+    if asked_turn:
+        chain_json["asked_turn"] = True
+        chain_json["turn_correlation_id"] = asked_turn
     return ReverieVisualChainV1(
         chain_id=chain_id,
         created_at=now_fn(),
         terminal_reason="max_steps",
         context_selection=plan.context_selection,
-        prior_description=description or plan.continuity_fallback,
-        chain_json={
-            **plan.chain_fields(),
-            "thermal_gate": thermal_gate, "run_request": run_request,
-            "artifact_sha256": artifact_sha256,
-            "production_receipt": None,
-            "description": description,
-        },
+        prior_description=None if asked_turn else (description or plan.continuity_fallback),
+        chain_json=chain_json,
     )
 
 
@@ -1456,6 +1464,7 @@ async def _run_visual_chain_body(
         return chain
 
     try:
+        # This run-once route opens no act (acts open in visual_steps.py), so the chain id is the lease's turn.
         png_bytes = await generate_visual_bytes(plan.prompt, correlation_id=chain_id, bus=bus)
     except DiffusionResourceDeferred as exc:
         chain = build_resource_deferred_chain(

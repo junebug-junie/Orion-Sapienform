@@ -1,6 +1,9 @@
 # services/orion-sql-writer/app/worker.py
 from __future__ import annotations
 
+from orion.schemas.town_sim import TownSimPredictionScoreV1, TownSimSceneResolvedV1, TownSimStoredV1
+from orion.schemas.physical_body import PhysicalBodyOutcomeV1, PhysicalBodyStateV1
+
 import asyncio
 import concurrent.futures
 import json
@@ -11,7 +14,7 @@ import uuid
 from collections import deque
 from copy import deepcopy
 from datetime import date, datetime, timezone
-from typing import Any, Dict, Iterable, Optional, Tuple, Type
+from typing import Any, Dict, Iterable, Mapping, Optional, Tuple, Type
 
 from sqlalchemy import func, inspect, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -22,6 +25,10 @@ from pydantic import BaseModel
 from app.settings import settings
 from app.db import get_session, remove_session, session_factory
 from app.models import (
+    TownSimSceneSQL,
+    TownSimPredictionSQL,
+    EmbodiedActionSQL,
+    EmbodiedBodyEventSQL,
     BiometricsTelemetry,
     BiometricsClusterSQL,
     PowerIntentSettledSQL,
@@ -41,6 +48,9 @@ from app.models import (
     BiometricsInductionSQL,
     CausalGeometrySnapshotSQL,
     BusTrafficRollupSQL,
+    BusTractSQL,
+    MindAtlasWindowSQL,
+    WholeBodyStructureSQL,
     HeartbeatSeatRollupSQL,
     FieldGoalEpisodeSQL,
     ChatHistoryLogSQL,
@@ -81,6 +91,9 @@ from app.models import (
     OrionDockerCallSQL,
     OrionHostReachCensusSQL,
     OrionProjectSQL,
+    OrionProjectIdeaSQL,
+    OrionProjectChoiceSQL,
+    OrionWantEventSQL,
     OrionTurnStepSQL,
     ClaudeToolCallLogSQL,
     LlmCallUsageSQL,
@@ -129,6 +142,7 @@ from app.models import (
     CockpitTurnSightingSQL,
 )
 from app.harness_turn_trace_persist import upsert_harness_turn_trace
+from app import physical_body_persist
 from app.cockpit_turn_sighting_persist import append_cockpit_hop
 from orion.autonomy.models import ActionOutcomeEmitV1
 from orion.evidence_index import build_evidence_units
@@ -147,8 +161,14 @@ from app.models.orion_record import (
     orion_turn_step_row,
 )
 from app.models.orion_project import orion_project_row, prepare_project_write
+from app.models.orion_project_shelf import (
+    orion_project_choice_row, orion_project_idea_row, prepare_idea_write,
+)
+from app.models.orion_want import orion_want_event_row
 from orion.schemas.docker_door import DockerDoorCallV1, HostReachCensusV1
 from orion.schemas.orion_project import OrionProjectV1
+from orion.schemas.orion_project_shelf import OrionProjectChoiceV1, OrionProjectIdeaV1
+from orion.schemas.orion_want import OrionWantEventV1
 from orion.schemas.harness_finalize import HarnessRunStepV1
 from orion.schemas.physiology_want import WantDecisionV1
 from orion.schemas.llm_call_usage import LlmCallUsageV1
@@ -177,7 +197,7 @@ from orion.schemas.doc_semantic_drift import DocSemanticDriftV1
 from orion.schemas.affective_state import JuniperAffectiveStateV1
 from orion.schemas.affectgpt import JuniperMultimodalAffectV1
 
-from app.route_coverage import log_route_coverage
+from app.route_coverage import log_route_coverage, log_unknown_route_targets
 
 # Shared schemas
 from orion.schemas.collapse_mirror import CollapseMirrorEntry, CollapseMirrorStoredV1
@@ -206,8 +226,15 @@ from orion.schemas.telemetry.biometrics import (
     BiometricsInductionV1,
     BiometricsClusterV1,
 )
-from orion.schemas.causal_geometry import CausalGeometrySnapshotV1
-from orion.schemas.bus_traffic import BusTrafficRollupV1
+from orion.schemas.causal_geometry import (
+    CausalGeometrySnapshotV1,
+    CausalGeometrySnapshotV2,
+    WholeBodyStructureV1,
+)
+from orion.schemas.bus_traffic import BUS_TRACT_BATCH_KIND, BusTractBatchV1, BusTrafficRollupV1
+from orion.schemas.mind_atlas import MIND_ATLAS_BATCH_KIND, MindAtlasBatchV1
+from app.tract_persist import write_tract_batch
+from app.mind_atlas_persist import write_mind_atlas_batch
 from orion.schemas.heartbeat_seat_rollup import HeartbeatSeatRollupV1
 from orion.schemas.field_goal import FieldGoalProvenanceV1
 from orion.schemas.telemetry.dream import DreamRequest, DreamResultV1
@@ -292,6 +319,7 @@ VISION_CROP_OBSERVATION_KIND = "vision.crop.observation.v1"
 SOCIAL_TURN_STORED_KIND = "social.turn.stored.v1"
 INSERT_ONLY_MODELS = {
     JournalEntrySQL,
+    OrionWantEventSQL,  # issue #4693: a change or drop is a new row, never an update
     GpuPoolEventSQL,
     GpuPoolStateSQL,
     PhysiologyStateSQL,
@@ -316,6 +344,7 @@ INSERT_ONLY_MODELS = {
     MindRunSQL,
     CausalGeometrySnapshotSQL,
     BusTrafficRollupSQL,
+    WholeBodyStructureSQL,
     HeartbeatSeatRollupSQL,
     EquilibriumServiceTransitionSQL,
     VisionUnresolvedSQL,
@@ -530,6 +559,12 @@ def _legacy_action(kind: str, mode: str, legacy_kinds: set[str]) -> str:
 
 # Map: route_key -> (SQLAlchemy model, Pydantic schema model)
 MODEL_MAP: Dict[str, Tuple[Type[Any], Optional[Type[BaseModel]]]] = {
+    "TownSimSceneSQL": (TownSimSceneSQL, TownSimSceneResolvedV1),
+    "TownSimPredictionSQL": (TownSimPredictionSQL, TownSimPredictionScoreV1),
+    # Body car Phase 4: written by app/physical_body_persist.py (inline branch in
+    # _handle_envelope_body), listed here so route coverage and write-family see them.
+    "EmbodiedActionSQL": (EmbodiedActionSQL, PhysicalBodyOutcomeV1),
+    "EmbodiedBodyEventSQL": (EmbodiedBodyEventSQL, PhysicalBodyStateV1),
     "CollapseMirror": (CollapseMirror, CollapseMirrorEntry),
     "MetacogEntry": (MetacogEntry, MetacogEntryV1),
     "RepairPressureAppraisalLog": (RepairPressureAppraisalLog, RepairPressureAppraisalV1),
@@ -561,7 +596,14 @@ MODEL_MAP: Dict[str, Tuple[Type[Any], Optional[Type[BaseModel]]]] = {
     "EnergyImporterStatusSQL": (EnergyImporterStatusSQL, EnergyImporterStatusV1),
     "BiometricsInductionSQL": (BiometricsInductionSQL, BiometricsInductionV1),
     "CausalGeometrySnapshotSQL": (CausalGeometrySnapshotSQL, CausalGeometrySnapshotV1),
+    "CausalGeometrySnapshotV2SQL": (CausalGeometrySnapshotSQL, CausalGeometrySnapshotV2),
     "BusTrafficRollupSQL": (BusTrafficRollupSQL, BusTrafficRollupV1),
+    # The batch is not one row. handle_envelope fans it out and returns
+    # before this map is used. The map entry keeps the kind routable.
+    "BusTractSQL": (BusTractSQL, BusTractBatchV1),
+    # One message, three shapes. handle_envelope fans it out before this map.
+    "MindAtlasWindowSQL": (MindAtlasWindowSQL, MindAtlasBatchV1),
+    "WholeBodyStructureSQL": (WholeBodyStructureSQL, WholeBodyStructureV1),
     "HeartbeatSeatRollupSQL": (HeartbeatSeatRollupSQL, HeartbeatSeatRollupV1),
     # Not a generic _write_row model: folded into episodes by app/field_goal_episode.py.
     "FieldGoalEpisodeSQL": (FieldGoalEpisodeSQL, FieldGoalProvenanceV1),
@@ -597,6 +639,9 @@ MODEL_MAP: Dict[str, Tuple[Type[Any], Optional[Type[BaseModel]]]] = {
     "OrionTurnStepSQL": (OrionTurnStepSQL, HarnessRunStepV1),
     "OrionHostReachCensusSQL": (OrionHostReachCensusSQL, HostReachCensusV1),
     "OrionProjectSQL": (OrionProjectSQL, OrionProjectV1),
+    "OrionProjectIdeaSQL": (OrionProjectIdeaSQL, OrionProjectIdeaV1),
+    "OrionProjectChoiceSQL": (OrionProjectChoiceSQL, OrionProjectChoiceV1),
+    "OrionWantEventSQL": (OrionWantEventSQL, OrionWantEventV1),
     "ClaudeToolCallLogSQL": (ClaudeToolCallLogSQL, ClaudeToolCallV1),
     "LlmCallUsageSQL": (LlmCallUsageSQL, LlmCallUsageV1),
     "TransportBaselineHourlySQL": (TransportBaselineHourlySQL, TransportBaselineHourlyV1),
@@ -1593,6 +1638,61 @@ def _safe_set(obj: Any, field: str, value: Any) -> None:
         setattr(obj, field, value)
 
 
+def _reply_verdict(sess: Any, model_cls: type, values: Mapping[str, Any]) -> str:
+    """May this write touch the saved chat row? One message gets one reply (issue #5683).
+
+    ``refused``: the row already holds a reply that another writer produced (live chat, or another durable
+    run), or a later attempt of the same run did. ``replaces``: this run replaces its own earlier text. The attempt
+    number can be equal: a GPU take-back runs the turn again without spending an attempt. Between two texts with an
+    equal number the last event to arrive wins, which can be the older one (issue #5656).
+    ``ok``: anything else. Live chat over live chat is NULL against NULL, so it is always ``ok``.
+
+    The caller holds ``_lock_chat_history_row`` for this id, so the answer stays true until it commits.
+    """
+    row = sess.query(model_cls.response, model_cls.reply_run_id, model_cls.reply_attempt).filter(
+        model_cls.id == values["id"]).first()
+    if row is None or not str(row[0] or "").strip():
+        return "ok"
+    run_id, attempt = values.get("reply_run_id") or None, int(values.get("reply_attempt") or 0)
+    saved_run_id, saved_attempt = row[1] or None, int(row[2] or 0)
+    if saved_run_id != run_id or (run_id and attempt < saved_attempt):
+        logger.warning(
+            "chat_reply_refused id=%s saved_by=%s saved_attempt=%s refused_writer=%s refused_attempt=%s",
+            values["id"], saved_run_id or "live", saved_attempt, run_id or "live", attempt)
+        return "refused"
+    text_now = str(values.get("response") or "").strip()
+    if run_id and text_now and (attempt > saved_attempt or text_now != str(row[0]).strip()):
+        logger.info("chat_reply_replaced id=%s run=%s attempt=%s -> %s",
+                    values["id"], run_id, saved_attempt, attempt)
+        return "replaces"
+    return "ok"
+
+
+def _drop_replaced_thought(sess: Any, model_cls: type, row_id: Any) -> None:
+    """The saved thought belongs to the text being replaced. Merging only fills or keeps it, so clear it first."""
+    sess.execute(update(model_cls).where(model_cls.id == row_id).values(thought_process=None))
+
+
+def _message_reply_refused(sess: Any, data: Mapping[str, Any], content: Any) -> bool:
+    """``_reply_verdict`` again, right before the reply's chat_message row is merged, in the merge's own transaction.
+
+    ``_ensure_chat_history_from_message`` commits in its own session, so its lock is gone by now: a later attempt or
+    another writer may have saved since, or it may have failed and answered nothing. The lock taken here is held until
+    the caller commits. When the check itself fails, a durable reply raises (the event goes to the fallback log), and
+    a live one is written as it always was."""
+    values = {"id": str(data.get("correlation_id")), "client_meta": data.get("client_meta"), "response": content,
+              "reply_run_id": data.get("reply_run_id"), "reply_attempt": data.get("reply_attempt")}
+    try:
+        _lock_chat_history_row(sess, values["id"])
+        return _reply_verdict(sess, _resolve_chat_history_model_cls(sess, values), values) == "refused"
+    except Exception:
+        sess.rollback()
+        if values["reply_run_id"]:
+            raise
+        logger.warning("chat_reply_check_failed id=%s", values["id"], exc_info=True)
+        return False
+
+
 def _ensure_chat_history_from_message(
     correlation_id: str,
     session_id: str | None,
@@ -1603,8 +1703,13 @@ def _ensure_chat_history_from_message(
     client_meta: Any,
     model: str | None = None,
     speaker: str | None = None,
-) -> None:
+    reply_run_id: str | None = None,
+    reply_attempt: int | None = None,
+) -> bool:
     """Merge a single chat message into its turn's chat_history_log row.
+
+    False: another writer's reply is saved there (``_reply_verdict``), so nothing was written and the
+    caller must not write its chat_message row either. True otherwise.
 
     Runs in its OWN session, deliberately. This used to share the caller's
     session with the ``chat_message`` write, which meant a conflict raised here
@@ -1614,8 +1719,10 @@ def _ensure_chat_history_from_message(
     never be able to take the message itself down with it.
     """
     if not correlation_id:
-        return
+        return True
     rid = str(correlation_id)
+    writer = {"id": rid, "reply_run_id": reply_run_id, "reply_attempt": reply_attempt,
+              "response": content if role == "assistant" else None}
 
     values: dict[str, Any] = {"id": rid, "correlation_id": rid}
     # Only the half this message actually carries. The other half stays absent
@@ -1624,6 +1731,11 @@ def _ensure_chat_history_from_message(
         values["prompt"] = content
     elif role == "assistant":
         values["response"] = content
+        # Stamped only with the reply itself: a user line that named the run could make a refused run look
+        # like the writer of a live reply.
+        if reply_run_id:
+            values["reply_run_id"] = reply_run_id
+            values["reply_attempt"] = reply_attempt
         # `model`/`speaker` were already present on ChatHistoryMessageV1 and
         # already reaching this function's caller (room_claude_relay sets
         # `model`, everything sets `speaker`) but were silently dropped here --
@@ -1635,7 +1747,7 @@ def _ensure_chat_history_from_message(
         if response_identity:
             values["response_identity"] = response_identity
     else:
-        return
+        return True
     if session_id:
         values["session_id"] = str(session_id)
     if memory_status:
@@ -1655,8 +1767,17 @@ def _ensure_chat_history_from_message(
         # wrote. Reproduces the old per-field `if not existing.<col>` guards.
         _lock_chat_history_row(own_sess, values["id"])
         model_cls = _resolve_chat_history_model_cls(own_sess, values)
-        upsert_chat_history_row(own_sess, values, incoming_wins=False, model_cls=model_cls)
+        verdict = _reply_verdict(own_sess, model_cls, writer)
+        if verdict == "refused":
+            own_sess.rollback()
+            return False
+        # A run's new text replaces its own earlier text here too, or the row and the chat_message row
+        # could end on different texts.
+        if verdict == "replaces":
+            _drop_replaced_thought(own_sess, model_cls, rid)
+        upsert_chat_history_row(own_sess, values, incoming_wins=verdict == "replaces", model_cls=model_cls)
         own_sess.commit()
+        return True
     except Exception:
         own_sess.rollback()
         raise
@@ -1856,11 +1977,91 @@ def set_vision_events_stream_id_ready(ready: bool) -> None:
     _VISION_EVENTS_STREAM_ID_READY = bool(ready)
 
 
+# Set at boot after information_schema. Until chat_history_log.turn_origin
+# exists, the key is stripped from that table's writes. The turn still lands.
+# The stamp is the only thing omitted. Same for the AI Town mirror. Default
+# false: a missed boot check drops the stamp rather than losing the turn.
+_CHAT_HISTORY_TURN_ORIGIN_READY = False
+_AITOWN_CHAT_TURN_ORIGIN_READY = False
+
+
+def set_chat_turn_origin_ready(*, chat: bool, town: bool) -> None:
+    global _CHAT_HISTORY_TURN_ORIGIN_READY, _AITOWN_CHAT_TURN_ORIGIN_READY
+    _CHAT_HISTORY_TURN_ORIGIN_READY = bool(chat)
+    _AITOWN_CHAT_TURN_ORIGIN_READY = bool(town)
+
+
+def omit_unready_turn_origin(sql_model_cls: type, data: dict) -> dict:
+    """Copy data and drop turn_origin when that table's column is not there yet."""
+    out = dict(data)
+    if sql_model_cls is ChatHistoryLogSQL and not _CHAT_HISTORY_TURN_ORIGIN_READY:
+        out.pop("turn_origin", None)
+    elif sql_model_cls is AitownChatHistoryLogSQL and not _AITOWN_CHAT_TURN_ORIGIN_READY:
+        out.pop("turn_origin", None)
+    return out
+
+
+def _replace_degraded_structure(sess, data: dict) -> bool:
+    """One clean row may replace a degraded Layer 2 hour. Any failure leaves the stored row."""
+    try:
+        from app.models.whole_body_structure import replace_degraded_structure_row
+
+        replaced = replace_degraded_structure_row(sess, data)
+    except Exception:
+        sess.rollback()
+        logger.warning("whole_body_structure_replace_failed", exc_info=True)
+        return False
+    if replaced:
+        logger.info("whole_body_structure_degraded_replaced structure_id=%s", data.get("structure_id"))
+    return replaced
+
+
+def _row_kwargs(sql_model_cls, write_data: dict) -> dict:
+    """Map a payload onto ORM attribute names.
+
+    ``metadata_ = Column("metadata")`` keeps ``column.key`` as ``metadata`` and
+    the attribute key as ``metadata_``. A payload key ``metadata`` then matches
+    neither, and the generic loop drops the dict. The same drop hits
+    ``metadata_json`` and ``meta``.
+
+    ``metadata_`` and ``metadata_json`` get the dict back on every model that
+    uses that attribute. ``meta`` is not one rule: ``ChatGptMessageSQL`` nests
+    the dict under ``message_metadata`` later in ``_write_row``, and
+    ``ChatMessageSQL`` has no ``metadata`` field on its schema. The three
+    ChatGPT tables that publish ``metadata`` and have no later copy get it here.
+    """
+    mapper = inspect(sql_model_cls)
+    col_key_by_name = {col.name: col.key for col in mapper.columns}
+    valid_keys = set(attr.key for attr in mapper.attrs)
+    filtered: dict = {}
+    for key, value in write_data.items():
+        mapped = col_key_by_name.get(key, key)
+        if mapped in valid_keys:
+            filtered[mapped] = value
+    payload_meta = write_data.get("metadata")
+    if isinstance(payload_meta, dict):
+        copied = _json_sanitize(deepcopy(payload_meta))
+        for attr in ("metadata_", "metadata_json"):
+            if attr in valid_keys and attr not in filtered:
+                filtered[attr] = copied
+        if (
+            sql_model_cls in (
+                ChatGptConversationSQL,
+                ChatGptDerivedExampleSQL,
+                ChatGptImportRunSQL,
+            )
+            and "meta" in valid_keys
+            and "meta" not in filtered
+        ):
+            filtered["meta"] = copied
+    return filtered
+
+
 def _write_row(sql_model_cls, data: dict) -> bool:
     sess = get_session()
     try:
         mapper = inspect(sql_model_cls)
-        write_data = dict(data)
+        write_data = omit_unready_turn_origin(sql_model_cls, data)
         if sql_model_cls is VisionEventSQL and not _VISION_EVENTS_STREAM_ID_READY:
             write_data.pop("stream_id", None)
         if sql_model_cls is NotificationRequestDB:
@@ -1874,14 +2075,8 @@ def _write_row(sql_model_cls, data: dict) -> bool:
         if sql_model_cls is ClosetEnvSampleSQL:
             write_data = _normalize_closet_env_sample_payload(write_data)
 
-        col_key_by_name = {col.name: col.key for col in mapper.columns}
         valid_keys = set(attr.key for attr in mapper.attrs)
-
-        filtered_data: dict = {}
-        for k, v in write_data.items():
-            kk = col_key_by_name.get(k, k)
-            if kk in valid_keys:
-                filtered_data[kk] = v
+        filtered_data = _row_kwargs(sql_model_cls, write_data)
 
         # Ensure we never insert NULL primary keys when upstream omits them.
         if "telemetry_id" in valid_keys and not filtered_data.get("telemetry_id"):
@@ -1904,6 +2099,7 @@ def _write_row(sql_model_cls, data: dict) -> bool:
                 _debug_snippet(filtered_data.get("thought_process")),
             )
         if sql_model_cls is ChatHistoryLogSQL:
+            own_thought = _normalized_text(filtered_data.get("thought_process"))
             preserved_thought = _chat_history_thought_for_merge(sess, filtered_data, data)
             if preserved_thought:
                 filtered_data["thought_process"] = preserved_thought
@@ -2007,7 +2203,7 @@ def _write_row(sql_model_cls, data: dict) -> bool:
                 memory_status = data.get("memory_status")
                 memory_tier = data.get("memory_tier")
                 if corr_id and role in ("user", "assistant") and isinstance(content, str) and content.strip():
-                    _ensure_chat_history_from_message(
+                    accepted = _ensure_chat_history_from_message(
                         correlation_id=str(corr_id),
                         session_id=str(session_id) if session_id else None,
                         role=role,
@@ -2017,11 +2213,20 @@ def _write_row(sql_model_cls, data: dict) -> bool:
                         client_meta=client_meta,
                         model=data.get("model"),
                         speaker=data.get("speaker"),
+                        reply_run_id=data.get("reply_run_id"),
+                        reply_attempt=data.get("reply_attempt"),
                     )
+                    if not accepted:
+                        # The merge below replaces by message id: it would swap the text Juniper saw.
+                        return False
             except Exception as ex:
                 # Its own session now, so this really is contained: the
                 # chat_message write below still commits.
                 logger.warning(f"Failed to upsert chat_history_log from chat_message: {ex}")
+            if data.get("correlation_id") and str(filtered_data.get("role") or "").lower() == "assistant":
+                if _message_reply_refused(sess, data, filtered_data.get("content")):
+                    sess.rollback()
+                    return False
 
         if sql_model_cls is ChatGptMessageSQL:
             existing_meta = filtered_data.get("meta") or {}
@@ -2051,14 +2256,59 @@ def _write_row(sql_model_cls, data: dict) -> bool:
             try:
                 sess.add(sql_model_cls(**filtered_data))
                 sess.commit()
+                if sql_model_cls is CausalGeometrySnapshotSQL:
+                    try:
+                        from app.models.causal_geometry_snapshot import (
+                            SNAPSHOT_RETENTION_KEEP,
+                            prune_old_snapshots,
+                        )
+
+                        deleted = prune_old_snapshots(sess)
+                        if deleted:
+                            sess.commit()
+                            logger.info(
+                                "causal_geometry_snapshots_pruned deleted=%s keep=%s",
+                                deleted,
+                                SNAPSHOT_RETENTION_KEEP,
+                            )
+                    except Exception:
+                        sess.rollback()
+                        logger.warning(
+                            "causal_geometry_snapshots_prune_failed",
+                            exc_info=True,
+                        )
+                elif sql_model_cls is WholeBodyStructureSQL:
+                    try:
+                        from app.models.whole_body_structure import (
+                            STRUCTURE_RETENTION_DAYS,
+                            prune_old_structure_rows,
+                        )
+
+                        deleted = prune_old_structure_rows(sess)
+                        if deleted:
+                            sess.commit()
+                            logger.info(
+                                "whole_body_structure_pruned deleted=%s keep_days=%s",
+                                deleted,
+                                STRUCTURE_RETENTION_DAYS,
+                            )
+                    except Exception:
+                        sess.rollback()
+                        logger.warning("whole_body_structure_prune_failed", exc_info=True)
                 return True
             except IntegrityError as e:
                 sess.rollback()
-                if hasattr(e.orig, 'pgcode') and e.orig.pgcode == '23505':
-                    logger.info(f"Duplicate entry for {sql_model_cls.__tablename__}, skipping (append-only idempotent write).")
-                    return False
-                if "unique constraint" in str(e).lower() or "duplicate key" in str(e).lower():
-                    logger.info(f"Duplicate entry for {sql_model_cls.__tablename__}, skipping (append-only idempotent write).")
+                duplicate = (
+                    (hasattr(e.orig, "pgcode") and e.orig.pgcode == "23505")
+                    or "unique constraint" in str(e).lower()
+                    or "duplicate key" in str(e).lower()
+                )
+                if duplicate:
+                    if sql_model_cls is WholeBodyStructureSQL and _replace_degraded_structure(sess, filtered_data):
+                        return True
+                    logger.info(
+                        f"Duplicate entry for {sql_model_cls.__tablename__}, skipping (append-only idempotent write)."
+                    )
                     return False
                 raise
 
@@ -2066,6 +2316,9 @@ def _write_row(sql_model_cls, data: dict) -> bool:
             # Live open is the bus event, not PsqlStore.insert. Assign the slot here,
             # under the same advisory lock, before the merge writes the row.
             filtered_data = prepare_project_write(sess, filtered_data)
+        elif sql_model_cls is OrionProjectIdeaSQL:
+            # A redelivered idea or scope event is empty where a later start filled the row.
+            filtered_data = prepare_idea_write(sess, filtered_data)
 
         try:
             if sql_model_cls is ChatHistoryLogSQL:
@@ -2078,6 +2331,17 @@ def _write_row(sql_model_cls, data: dict) -> bool:
                 # source IS NULL and exactly one of prompt/response.
                 _lock_chat_history_row(sess, filtered_data["id"])
                 model_cls = _resolve_chat_history_model_cls(sess, filtered_data)
+                verdict = _reply_verdict(sess, model_cls, filtered_data)
+                if verdict == "refused":
+                    sess.rollback()
+                    return False
+                if verdict == "replaces":
+                    _drop_replaced_thought(sess, model_cls, filtered_data["id"])
+                    filtered_data["thought_process"] = own_thought    # not the replaced text's
+                if not str(filtered_data.get("response") or "").strip():
+                    # No reply in this event, so it must not name a writer for one saved later.
+                    filtered_data.pop("reply_run_id", None)
+                    filtered_data.pop("reply_attempt", None)
                 upsert_chat_history_row(sess, filtered_data, model_cls=model_cls)
                 sess.commit()
                 return True
@@ -2323,6 +2587,9 @@ async def _write(
                 orion_turn_step_row(obj) if sql_model_cls is OrionTurnStepSQL else
                 orion_host_reach_census_row(obj) if sql_model_cls is OrionHostReachCensusSQL else
                 orion_project_row(obj) if sql_model_cls is OrionProjectSQL else
+                orion_project_idea_row(obj) if sql_model_cls is OrionProjectIdeaSQL else
+                orion_project_choice_row(obj) if sql_model_cls is OrionProjectChoiceSQL else
+                orion_want_event_row(obj) if sql_model_cls is OrionWantEventSQL else
                 obj.model_dump() if hasattr(obj, "model_dump") else obj.dict())
         # Cockpit markers (step_index < 0) are not durable audit rows.
         if sql_model_cls is OrionTurnStepSQL and data is None:
@@ -2344,7 +2611,7 @@ async def _write(
     except Exception as e:
         logger.error(f"Failed to write to primary table: {e}")
         raise
-    # _write_row returns False only for an idempotent duplicate skip.
+    # _write_row returns False for an idempotent duplicate skip, or a chat reply refused by _reply_verdict.
     write_health.mark_written(bool(written), getattr(sql_model_cls, "__tablename__", None))
     return written
 
@@ -2528,11 +2795,13 @@ def _chat_source_platform(client_meta: Any) -> str | None:
     return str(platform) if platform else None
 
 
-def _memory_turn_initiator(prompt: str, client_meta: Any) -> str | None:
+def _memory_turn_initiator(prompt: str, client_meta: Any, turn_origin: str | None = None) -> str | None:
     """Who opened a turn, or None when the turn is not memory: "juniper" when she wrote a
-    prompt; "orion" only for Orion's own outreach (client_meta.unsolicited, the flag the
-    outreach path writes). Other prompt-less rows -- e.g. Claude speaking in the room
-    (client_meta.room_claude, 18 live rows) -- stay out of memory, as before 2026-10-09.
+    prompt; "orion" for a car clock line (turn_origin car_clock) and for Orion's own
+    outreach (client_meta.unsolicited). Other prompt-less rows -- e.g. Claude speaking
+    in the room (client_meta.room_claude, 18 live rows) -- stay out of memory, as before
+    2026-10-09. A clock line is checked before the prompt, so its instruction is never
+    counted as something Juniper wrote.
 
     A room_claude row is never memory, even with a prompt (2026-11-12): Hub now keeps
     Juniper's @claude prompt in client_meta.room_claude.prompt, and a side exchange with
@@ -2545,6 +2814,8 @@ def _memory_turn_initiator(prompt: str, client_meta: Any) -> str | None:
             meta = None
     if isinstance(meta, dict) and meta.get("room_claude"):
         return None
+    if str(turn_origin or "").strip() == "car_clock":
+        return "orion"
     if prompt:
         return "juniper"
     if isinstance(client_meta, dict) and client_meta.get("unsolicited") is True:
@@ -2584,7 +2855,9 @@ def _fetch_chat_turn_for_memory_emit(corr_id: str) -> dict | None:
             return None
         prompt = str(getattr(row, "prompt", "") or "").strip()
         response = str(getattr(row, "response", "") or "").strip()
-        initiated_by = _memory_turn_initiator(prompt, getattr(row, "client_meta", None))
+        initiated_by = _memory_turn_initiator(
+            prompt, getattr(row, "client_meta", None), getattr(row, "turn_origin", None)
+        )
         if not response or initiated_by is None:
             return None
         spark_meta = getattr(row, "spark_meta", None)
@@ -2774,6 +3047,80 @@ async def _handle_envelope_body(env: BaseEnvelope, *, bus: Any | None = None) ->
     route_key = settings.route_map.get(env.kind)
     payload = env.payload if isinstance(env.payload, dict) else {}
 
+    # Thought-path batch: many segments, one message. The generic row path
+    # would try to store the batch as one bus_tract row and fail.
+    if env.kind == BUS_TRACT_BATCH_KIND:
+        try:
+            await asyncio.to_thread(write_tract_batch, payload)
+        except Exception as exc:
+            logger.exception("bus tract batch write failed")
+            await asyncio.to_thread(
+                _write_fallback,
+                env.kind,
+                str(env.correlation_id or ""),
+                payload,
+                str(exc),
+            )
+        return
+
+    if env.kind == MIND_ATLAS_BATCH_KIND:
+        try:
+            await asyncio.to_thread(write_mind_atlas_batch, payload)
+        except Exception as exc:
+            logger.exception("mind atlas batch write failed")
+            await asyncio.to_thread(
+                _write_fallback,
+                env.kind,
+                str(env.correlation_id or ""),
+                payload,
+                str(exc),
+            )
+        return
+
+    # Body car Phase 4: store, then ack the Pi on orion:physical_body:stored (also on conflict).
+    # Every physical_body.* kind lands here, so an unknown one is dead-lettered and acked as
+    # rejected instead of falling to the silent "Unknown kind" path.
+    if physical_body_persist.is_physical_body_kind(env.kind):
+        await physical_body_persist.handle_physical_body_envelope(
+            env,
+            bus=bus,
+            service=ServiceRef(name=settings.service_name, version=settings.service_version, node=settings.node_name),
+            dead_letter=_write_fallback,
+            mark_written=write_health.mark_written,
+            mark_failed=write_health.mark_failed,
+        )
+        return
+
+    if env.kind in {"town.sim.scene.resolved.v1", "town.sim.prediction.scored.v1"}:
+        if not route_key or route_key not in MODEL_MAP:
+            raise RuntimeError(f"town sim kind {env.kind} missing from MODEL_MAP/route_map")
+        sql_model, schema_cls = MODEL_MAP[route_key]
+        row = schema_cls.model_validate(payload).model_dump(mode="json")
+        await _write(sql_model, schema_cls, row, {}, kind=env.kind)
+        if bus is not None:
+            # Outbox keys on bare scene_id/target_id (not worldId:id).
+            # Acking with payload.id would never match and residual rows
+            # would crowd pendingOutbox forever (Orion PR #4560 r1).
+            event_id = (
+                str(row.get("scene_id") or "")
+                if env.kind == "town.sim.scene.resolved.v1"
+                else str(row.get("target_id") or "")
+            )
+            await bus.publish(
+                "orion:town:sim:stored",
+                BaseEnvelope(
+                    kind="town.sim.stored.v1",
+                    source=ServiceRef(name="orion-sql-writer"),
+                    payload=TownSimStoredV1(
+                        world_id=str(row.get("world_id") or ""),
+                        event_id=event_id,
+                        record_kind=env.kind,  # type: ignore[arg-type]
+                    ).model_dump(mode="json"),
+                ),
+            )
+        return
+
+
     if env.kind == "chat.history.spark_meta.patch.v1":
         await asyncio.to_thread(_apply_spark_meta_patch, payload)
         return
@@ -2847,6 +3194,7 @@ async def _handle_envelope_body(env: BaseEnvelope, *, bus: Any | None = None) ->
         extra_sql_fields["correlation_id"] = str(env.correlation_id)
     if env.kind != "chat.history.spark_meta.patch.v1":
         payload = env.payload if isinstance(env.payload, dict) else {}
+    reasoning_trace_row: dict[str, Any] | None = None    # written once the turn row is accepted
     if env.kind == "chat.history":
         rt = payload.get("reasoning_trace")
         if isinstance(rt, dict):
@@ -2857,10 +3205,16 @@ async def _handle_envelope_body(env: BaseEnvelope, *, bus: Any | None = None) ->
             trace_payload.setdefault("trace_role", "reasoning")
             trace_payload.setdefault("trace_stage", "post_answer")
             trace_payload.setdefault("model", (payload.get("spark_meta") or {}).get("model") or "unknown")
-            try:
-                await _write(MetacognitiveTraceSQL, MetacognitiveTraceV1, trace_payload, {})
-            except Exception as exc:
-                logger.warning("Failed to persist reasoning_trace from chat.history corr=%s err=%s", env.correlation_id, exc)
+            reasoning_trace_row = trace_payload
+
+    async def _persist_reasoning_trace() -> None:
+        if reasoning_trace_row is None:
+            return
+        try:
+            await _write(MetacognitiveTraceSQL, MetacognitiveTraceV1, reasoning_trace_row, {})
+        except Exception as exc:
+            logger.warning("Failed to persist reasoning_trace from chat.history corr=%s err=%s", env.correlation_id, exc)
+
     trace_id = payload.get("trace_id") or payload.get("traceId")
     if trace_id:
         extra_sql_fields["trace_id"] = str(trace_id)
@@ -3283,6 +3637,7 @@ async def _handle_envelope_body(env: BaseEnvelope, *, bus: Any | None = None) ->
                     )
             if write_ok:
                 await _persist_evidence_units()
+                await _persist_reasoning_trace()
 
             # Post-commit safety: emit only after _write() has returned success.
             if env.kind == JOURNAL_WRITE_KIND and write_ok and bus is not None and settings.sql_writer_emit_journal_created:
@@ -3365,7 +3720,9 @@ async def _handle_envelope_body(env: BaseEnvelope, *, bus: Any | None = None) ->
                     corr = str(env.correlation_id or extra_sql_fields.get("correlation_id") or "")
                     prompt = str(data_to_process.get("prompt") or "").strip()
                     response = str(data_to_process.get("response") or "").strip()
-                    initiated_by = _memory_turn_initiator(prompt, payload.get("client_meta"))
+                    initiated_by = _memory_turn_initiator(
+                        prompt, payload.get("client_meta"), data_to_process.get("turn_origin")
+                    )
                     if corr and response and initiated_by is not None:
                         await _emit_memory_turn_from_envelope_once(
                             bus,
@@ -3399,7 +3756,10 @@ async def _handle_envelope_body(env: BaseEnvelope, *, bus: Any | None = None) ->
             written_label = env.kind
             if schema_model is ChatGptLogTurnV1:
                 written_label = "ChatGptLogTurnV1"
-            logger.info(f"Written {written_label} -> {sql_model.__tablename__}")
+            if write_ok is False and env.kind in ("chat.history", "chat.history.message.v1"):
+                logger.info(f"Not written {written_label} -> {sql_model.__tablename__} (refused or duplicate)")
+            else:
+                logger.info(f"Written {written_label} -> {sql_model.__tablename__}")
             if (
                 write_ok
                 and bus is not None
@@ -3412,6 +3772,7 @@ async def _handle_envelope_body(env: BaseEnvelope, *, bus: Any | None = None) ->
 
         except Exception as e:
             logger.exception(f"Error writing {env.kind} to {sql_model.__tablename__}, falling back.")
+            await _persist_reasoning_trace()
             fallback_payload = env.payload
             if sql_model is JuniperMultimodalAffectSQL and isinstance(fallback_payload, dict):
                 # _write_row()'s column-filter is what keeps transcript out
@@ -3441,7 +3802,18 @@ def build_hunter() -> Hunter:
     # event to bus_fallback_log while the service looks perfectly healthy.
     # Happened twice on 2026-08-13/14 -- see app/route_coverage.py for why
     # this is a log line and not a hard failure.
-    log_route_coverage(patterns, settings.route_map)
+    if settings.route_map_degraded:
+        # A mangled env map falls back to DEFAULT_ROUTE_MAP. Coverage against
+        # that fallback would look fine while every live override is gone.
+        logger.error(
+            "sql_writer_route_map_degraded skipping route coverage and unknown-target "
+            "checks; fix SQL_WRITER_ROUTE_MAP_JSON (compose ${} often strips JSON quotes)"
+        )
+    else:
+        log_route_coverage(patterns, settings.route_map)
+        # A route whose class is not in this image (a live map ahead of the code)
+        # takes the same fallback path as a missing route. Log it at startup.
+        log_unknown_route_targets(settings.route_map, set(MODEL_MAP))
     holder: dict[str, Any] = {}
 
     async def _handler(env: BaseEnvelope) -> None:

@@ -5,7 +5,7 @@ import asyncio
 import json
 import sys
 import time
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -130,6 +130,17 @@ async def test_refuse_still_sent_when_writer_fails(tmp_path: Path) -> None:
     body = json.loads(health.split(b"\r\n\r\n", 1)[1])
     assert body["failed_writes"] >= 1 and body["bus"] == "down"
     assert any(p[1] == "docker.door.fault.v1" for p in published)
+
+
+def test_fault_is_published_on_a_freshly_booted_host(tmp_path: Path, monkeypatch) -> None:
+    # time.monotonic() counts from boot. Starting the limit at 0 hid every fault in the first minute.
+    monkeypatch.setattr("app.door.time.monotonic", lambda: 5.0)
+    published: list[tuple] = []
+    door = Door(socket_path="/dev/null", record=Record(tmp_path, seal=lambda _fd: True),
+                allowed_callers=(), publish=lambda *a: published.append(a) or True)
+    door._note_write_failure()
+    door._note_write_failure()
+    assert [p[1] for p in published] == ["docker.door.fault.v1"]
 
 
 def test_record_steps_flattens_harness_step(tmp_path: Path) -> None:
@@ -407,3 +418,267 @@ def test_retention_rebuilds_truncated_gz(tmp_path: Path) -> None:
     assert gz.exists() and not plain.exists()
     import gzip
     assert gzip.open(gz, "rb").read() == b'{"ts":"good"}\n'
+
+
+def test_all_turns_on_every_rule_and_each_has_plain_words() -> None:
+    from app.tripwires import PLAIN, RULES
+
+    assert notify_rules_from_env("all") == set(RULES)
+    assert set(PLAIN) == set(RULES)
+
+
+def test_cards_send_the_first_hit_at_once_and_group_the_rest() -> None:
+    from app.tripwires import Cards
+
+    sent: list[str] = []
+    cards = Cards(send=lambda _u, _t, msg, _rule, _id: sent.append(msg) or True)
+    cards("u", "t", "first", "dangerous_exec")
+    assert cards.flush("u", "t", now=0.0) == ["dangerous_exec"]
+    for i in range(92):
+        cards("u", "t", f"hit {i}", "dangerous_exec")
+    assert cards.flush("u", "t", now=60.0) == []
+    assert cards.flush("u", "t", now=3600.0) == ["dangerous_exec"]
+    assert len(sent) == 2
+    assert "92 times" in sent[1] and "hit 4" in sent[1] and "hit 5" not in sent[1]
+
+
+def test_a_failed_card_survives_a_restart_and_keeps_its_id(tmp_path: Path) -> None:
+    from app.tripwires import Cards
+
+    ids: list[str] = []
+    path = tmp_path / ".tripwire_cards.json"
+    cards = Cards(path, send=lambda *a: ids.append(a[4]) or False)
+    cards("u", "t", "x", "dangerous_exec")
+    assert cards.flush("u", "t", now=0.0) == []
+    after = Cards(path, send=lambda *a: ids.append(a[4]) or True)
+    assert after.flush("u", "t", now=60.0) == ["dangerous_exec"]
+    assert ids[0] == ids[1] and ids[0]
+    # The send time is kept too, so a restart does not start the hour again.
+    again = Cards(path, send=lambda *_a: True)
+    again("u", "t", "y", "dangerous_exec")
+    assert again.flush("u", "t", now=120.0) == []
+
+
+@pytest.mark.parametrize("cmd", [
+    ["psql", "-U", "postgres", "-c", "ALTER ROLE a PASSWORD 'hunter2'"],
+    ["sh", "-c", "PGPASSWORD=\"hunter2\" psql -U postgres"],
+    ["psql", "-U", "postgres", "--password", "hunter2"],
+    ["sh", "-c", "env; curl -H 'Authorization: Bearer hunter2' postgresql+asyncpg://u:hunter2@h"],
+])
+def test_a_card_never_carries_the_command(tmp_path: Path, cmd: list[str]) -> None:
+    from app.tripwires import Cards, hit_line
+
+    row = {"decision": "allow", "method": "POST", "path": "/build?buildargs=hunter2", "exec_cmd": cmd,
+           "call_id": "c1", "claimed_turn": "t1"}
+    path = tmp_path / "cards.json"
+    cards = Cards(path)
+    cards("u", "t", hit_line(row), "dangerous_exec")
+    cards.save()
+    assert "hunter2" not in path.read_text(encoding="utf-8") and "call=c1" in hit_line(row)
+
+
+def test_rows_written_while_down_are_read_after_a_restart(tmp_path: Path) -> None:
+    from app.tripwires import resume_seen, save_cursor, scan
+
+    day = date(2026, 12, 14)
+    path = tmp_path / f"docker-{day}.jsonl"
+    old = {"ts": "2026-12-14T01:00:00Z", "decision": "refuse"}
+    path.write_text(json.dumps(old) + "\n", encoding="utf-8")
+    seen: set[str] = set()
+    scan(record_dir=tmp_path, day=day, seen=seen, known_turns=set(), turn_running=False)
+    save_cursor(tmp_path, day, seen)
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(old) + "\n")
+    resumed = resume_seen(tmp_path, day)
+    assert resumed == seen and resume_seen(tmp_path, date(2026, 12, 15)) is None
+    hits = scan(record_dir=tmp_path, day=day, seen=resumed, known_turns=set(), turn_running=True)
+    # The late row is refused, and is not blamed on the turn that happens to run now.
+    assert [r for r, _ in hits] == ["refused", "late_no_turn_id"]
+
+
+def test_rows_written_while_down_across_midnight_are_read(tmp_path: Path) -> None:
+    from app.tripwires import Cards, catch_up, resume_seen, save_cursor, scan
+
+    def rows(day: str, n: int) -> None:
+        (tmp_path / f"docker-{day}.jsonl").write_text(
+            (json.dumps({"ts": f"{day}T05:00:00Z", "decision": "refuse"}) + "\n") * n, encoding="utf-8")
+
+    today, cards = date(2026, 12, 14), Cards()
+    args = (tmp_path, today, date(2026, 12, 1), {"refused"}, "u", "t", cards)
+    rows("2026-12-14", 2)
+    assert catch_up(*args) == (set(), True)  # first run ever: today is read from its first line
+    # Stopped on the 12th after one of two lines; the 13th was missed whole.
+    rows("2026-12-12", 2)
+    rows("2026-12-13", 3)
+    save_cursor(tmp_path, date(2026, 12, 12), {"docker-2026-12-12.jsonl:0"})
+    seen, skipped = catch_up(*args)
+    assert (seen, skipped) == (set(), False) and cards.queue["refused"]["count"] == 1 + 3
+    assert len(scan(record_dir=tmp_path, day=today, seen=seen, known_turns=set(), turn_running=False)) == 4
+    # A second start does not read the finished days again.
+    assert resume_seen(tmp_path, today) == set()
+    catch_up(*args)
+    assert cards.queue["refused"]["count"] == 4
+
+
+def test_the_last_minute_before_midnight_is_not_judged_as_late(tmp_path: Path) -> None:
+    from app.tripwires import Cards, _tick_day
+
+    turn = "8c0c1a20-9a9f-45b1-9aa0-1af6d1f7a6f3"
+    (tmp_path / "docker-2026-12-14.jsonl").write_text("".join(json.dumps(r) + "\n" for r in (
+        {"ts": "2026-12-14T23:59:40Z", "decision": "allow", "claimed_turn": turn},
+        {"ts": "2026-12-14T23:59:50Z", "decision": "allow"})), encoding="utf-8")
+    counts: dict = {}
+    _tick_day(tmp_path, date(2026, 12, 14), set(), counts, date(2026, 12, 1), set(), "u", "t", Cards(),
+              now=datetime(2026, 12, 15, 0, 0, 30, tzinfo=timezone.utc))
+    assert counts == {"no_header_while_turn": 1}
+
+
+def test_a_crash_while_catching_up_does_not_double_anything(tmp_path: Path) -> None:
+    from app.tripwires import Cards, catch_up, load_counts, save_cursor
+
+    class Dies(Cards):
+        def __call__(self, *a):
+            super().__call__(*a)
+            if self.queue["refused"]["count"] == 3:  # in the middle of the second day
+                raise KeyboardInterrupt
+            return True
+
+    for day in ("2026-12-12", "2026-12-13"):
+        (tmp_path / f"docker-{day}.jsonl").write_text(
+            (json.dumps({"ts": f"{day}T05:00:00Z", "decision": "refuse"}) + "\n") * 2, encoding="utf-8")
+    save_cursor(tmp_path, date(2026, 12, 12), set())
+    path = tmp_path / ".tripwire_cards.json"
+    args = (tmp_path, date(2026, 12, 14), date(2026, 12, 1), {"refused"}, "u", "t")
+    with pytest.raises(KeyboardInterrupt):
+        catch_up(*args, Dies(path))
+    after = Cards(path)
+    catch_up(*args, after)
+    assert after.queue["refused"]["count"] == 4
+    for day in ("2026-12-12", "2026-12-13"):
+        assert load_counts(tmp_path / f"tripwire-counts-{day}.json")["refused"] == 2
+
+
+def test_a_card_says_when_and_the_log_has_its_id(caplog) -> None:
+    from app.tripwires import Cards, hit_line
+
+    sent: list[tuple] = []
+    cards = Cards(send=lambda _u, _t, msg, _rule, card_id: sent.append((msg, card_id)) or True)
+    for ts in ("2026-12-14T09:30:00Z", "2026-12-12T05:00:00Z"):
+        cards("u", "t", hit_line({"ts": ts, "decision": "refuse", "method": "POST", "path": "/x"}), "refused")
+    with caplog.at_level("INFO"):
+        cards.flush("u", "t", now=0.0)
+    text, card_id = sent[0]
+    assert "2 times, 2026-12-12 05:00 UTC to 2026-12-14 09:30 UTC." in text
+    assert f"attention_id={card_id}" in caplog.text
+
+
+def test_text_the_caller_writes_cannot_carry_a_token_into_a_card() -> None:
+    from app.tripwires import hit_line
+
+    fake = "abcd" * 9
+    for row in ({"path": f"/containers/{fake}/restart"}, {"container": fake}, {"claimed_turn": fake},
+                {"path": f"/x?t={fake}"}, {"reason": f"mount:/mnt/{fake}"}):
+        assert fake not in hit_line({"decision": "refuse", "method": "POST", **row})
+    line = hit_line({"decision": "refuse", "method": "POST", "path": "/containers/orion-athena-hub/restart",
+                     "claimed_turn": "8c0c1a20-9a9f-45b1-9aa0-1af6d1f7a6f3"})
+    assert "/containers/orion-athena-hub/restart" in line and "turn=8c0c1a20-" in line
+
+
+def test_the_last_rows_of_a_day_are_read_after_midnight(tmp_path: Path) -> None:
+    from app.tripwires import Cards, _tick_day
+
+    day = date(2026, 12, 14)
+    (tmp_path / f"docker-{day}.jsonl").write_text(
+        json.dumps({"ts": "2026-12-14T23:59:50Z", "decision": "refuse"}) + "\n", encoding="utf-8")
+    cards, counts = Cards(), {"refused": 2}
+    _tick_day(tmp_path, day, set(), counts, date(2026, 12, 1), {"refused"}, "u", "t", cards,
+              now=datetime(2026, 12, 15, 1, 0, tzinfo=timezone.utc))
+    assert counts["refused"] == 3 and cards.queue["refused"]["count"] == 1
+    assert counts["late_no_turn_id"] == 1 and "late_no_turn_id" not in cards.queue
+    saved = json.loads((tmp_path / f"tripwire-counts-{day}.json").read_text(encoding="utf-8"))
+    assert saved["counts"]["refused"] == 3
+
+
+def test_notice_is_a_valid_pending_attention_request(monkeypatch) -> None:
+    """The old notice went to /notify on a port nothing listened on, in a shape with no card."""
+    from app import tripwires
+    from orion.schemas.notify import ChatAttentionRequest
+
+    seen: dict = {}
+
+    class _Resp:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+    def fake_urlopen(req, timeout):
+        seen.update(url=req.full_url, body=json.loads(req.data))
+        return _Resp()
+
+    monkeypatch.setattr(tripwires.urllib.request, "urlopen", fake_urlopen)
+    assert tripwires.send_notice("http://orion-athena-notify:7140", "", "hello", "refused", "7f1d4ac2-9f52-4c65-bf0b-0f1f6a0f7a11")
+    assert seen["url"] == "http://orion-athena-notify:7140/attention/request"
+    card = ChatAttentionRequest.model_validate(seen["body"])
+    assert card.require_ack and card.severity == "warning" and card.message == "hello"
+    assert str(card.attention_id) == "7f1d4ac2-9f52-4c65-bf0b-0f1f6a0f7a11"
+
+
+def test_shipped_config_points_at_the_port_notify_listens_on() -> None:
+    root = Path(__file__).resolve().parents[2]
+    door = (root / "orion-docker-door/.env_example").read_text(encoding="utf-8")
+    compose = (root / "orion-docker-door/docker-compose.yml").read_text(encoding="utf-8")
+    port = next(line.split("=")[1] for line in
+                (root / "orion-notify/.env_example").read_text(encoding="utf-8").splitlines()
+                if line.startswith("PORT="))
+    assert f"ORION_NOTIFY_URL=http://orion-athena-notify:{port}\n" in door
+    assert f"http://orion-athena-notify:{port}}}" in compose
+    assert "DOCKER_DOOR_TRIPWIRE_NOTIFY_RULES=all\n" in door
+
+
+def test_census_audit_row_does_not_trigger_no_header_while_turn(tmp_path: Path) -> None:
+    from app.census import write_census_socket_audit
+    from app.tripwires import Cards, _tick_day, read_jsonl, scan
+
+    write_census_socket_audit(
+        folder=tmp_path,
+        run_id="run-1",
+        inspect_ok=15,
+        inspect_fail=0,
+        reaching=15,
+        publish=lambda *_a, **_kw: True,
+    )
+    files = list(tmp_path.glob("docker-*.jsonl"))
+    assert len(files) == 1
+    day = date.fromisoformat(files[0].stem.removeprefix("docker-"))
+    rows = read_jsonl(files[0])
+    assert len(rows) == 1
+
+    # Internal CENSUS audit row must not fire no_header_while_turn during a live turn.
+    assert classify_docker_row(rows[0], known_turns={"real"}, turn_running=True) == []
+
+    # Daily tick counts census_rows_skipped without queuing a card, even with notify_rules=all.
+    cards, counts = Cards(), {}
+    _tick_day(tmp_path, day, set(), counts, date(2026, 12, 1),
+              notify_rules_from_env("all"), "u", "t", cards)
+    assert counts.get("census_rows_skipped") == 1
+    assert "no_header_while_turn" not in counts
+    assert cards.queue == {}
+
+    # A network caller cannot bypass no_header_while_turn by sending method=CENSUS.
+    spoofed = {**rows[0], "caller_ip": "172.18.0.5"}
+    assert "no_header_while_turn" in classify_docker_row(spoofed, known_turns={"real"}, turn_running=True)
+
+    # Reading the census audit row late (after a restart) counts census_rows_skipped, not late_no_turn_id,
+    # while a spoofed network row with method=CENSUS still counts as late_no_turn_id.
+    later = datetime.now(timezone.utc) + timedelta(hours=1)
+    assert [r for r, _ in scan(record_dir=tmp_path, day=day, seen=set(), known_turns={"real"},
+                               turn_running=True, now=later)] == ["census_rows_skipped"]
+    with files[0].open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(spoofed) + "\n")
+    late_hits = scan(record_dir=tmp_path, day=day, seen=set(), known_turns={"real"},
+                     turn_running=True, now=later)
+    assert [rule for rule, _ in late_hits] == ["census_rows_skipped", "late_no_turn_id"]

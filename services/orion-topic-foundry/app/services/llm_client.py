@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import re
@@ -8,14 +9,28 @@ from threading import Thread, local
 from typing import Any, Dict, Optional
 from uuid import uuid4
 
+from orion.cognition.cortex_payload_extract import (
+    cortex_exec_failure_detail,
+    gateway_chat_fields_from_cortex_payload,
+)
 from orion.core.bus.async_service import OrionBusAsync
-from orion.core.bus.bus_schemas import BaseEnvelope, ChatRequestPayload, ChatResultPayload, LLMMessage, ServiceRef
+from orion.core.bus.bus_schemas import BaseEnvelope, ChatResultPayload, LLMMessage, ServiceRef
 from orion.gpu_pool.shed_backoff import ShedBackoff, gateway_error_reason, gateway_shed_refusal
+from orion.schemas.cortex.contracts import CortexClientContext, CortexClientRequest, RecallDirective
 
 from app.settings import settings
 
 
 logger = logging.getLogger("topic-foundry.llm")
+
+# The training run's act correlation id while _run_training works (app/services/training.py sets it),
+# sent as the gateway's lease turn id (options["gateway_lease_turn_id"], issue #4740), so the run's
+# `maintain` act is charged the GPU leases of every LLM call the run makes. Each call keeps its own
+# envelope id (act_emit.py: one shared envelope id was rejected for the bus mirror's hop baselines).
+# None outside a run (a manual enrichment pass, a probe): the lease carries the envelope id as before.
+RUN_LEASE_TURN: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("topic_foundry_run_lease_turn",
+                                                                                default=None)
+LEASE_TURN_OPTION = "gateway_lease_turn_id"
 
 
 def _run_blocking(coro):
@@ -118,11 +133,16 @@ class TopicFoundryLLMClient:
                 user_prompt=user_prompt,
                 temperature=temperature,
                 max_tokens=max_tokens,
+                lease_turn_id=RUN_LEASE_TURN.get(),
             )
         except Exception as exc:  # noqa: BLE001
             self._shed_backoff.abandon(shed_key, token=probe)
             logger.warning("LLM request failed: %s", exc)
-            self._fail(f"transport_error:{type(exc).__name__}")
+            message = str(exc)
+            if message.startswith("cortex_fail:"):
+                self._fail(message[:240])
+            else:
+                self._fail(f"transport_error:{type(exc).__name__}")
             return None
         except BaseException:
             self._shed_backoff.abandon(shed_key, token=probe)
@@ -176,42 +196,63 @@ class TopicFoundryLLMClient:
         user_prompt: str,
         temperature: float,
         max_tokens: Optional[int],
+        lease_turn_id: Optional[str] = None,
     ) -> ChatResultPayload:
         async def _call() -> ChatResultPayload:
             bus = OrionBusAsync(url=settings.orion_bus_url, enabled=settings.orion_bus_enabled)
             await bus.connect()
             try:
                 correlation_id = str(uuid4())
-                reply_channel = f"{settings.topic_foundry_llm_reply_prefix}:{correlation_id}"
+                reply_channel = f"{settings.topic_foundry_cortex_result_prefix}:{correlation_id}"
+                # The gateway's upstream read timeout defaults to READ_TIMEOUT_SEC (700s)
+                # unless told otherwise, so without this it kept generating for up to
+                # 700s after this RPC gave up at timeout_sec -- confirmed 2026-09-05 as
+                # the feedback loop behind a 20-minute gateway backlog. Same field
+                # orion-mind and orion-cortex-exec already send.
                 options: Dict[str, Any] = {
                     "temperature": temperature,
                     "return_json": True,
-                    # The gateway's upstream read timeout defaults to READ_TIMEOUT_SEC (700s)
-                    # unless told otherwise, so without this it kept generating for up to
-                    # 700s after this RPC gave up at timeout_sec -- confirmed 2026-09-05 as
-                    # the feedback loop behind a 20-minute gateway backlog. Same field
-                    # orion-mind and orion-cortex-exec already send.
+                    "execution_lane": "background",
+                    "caller_messages_verbatim": True,
+                    "skip_brain_reply_context": True,
+                    "skip_unified_beliefs": True,
+                    "skip_autonomy_context": True,
+                    "skip_chat_stance_inputs": True,
+                    "no_write": True,
                     "gateway_read_timeout_sec": float(settings.topic_foundry_llm_timeout_secs),
                 }
+                route = settings.topic_foundry_llm_bus_route
+                if route:
+                    options["llm_route"] = route
                 if max_tokens is not None:
                     options["max_tokens"] = max_tokens
-                payload = ChatRequestPayload(
-                    messages=[
-                        LLMMessage(role="system", content=system_prompt),
-                        LLMMessage(role="user", content=user_prompt),
-                    ],
-                    route=settings.topic_foundry_llm_bus_route or None,
+                if lease_turn_id:
+                    options[LEASE_TURN_OPTION] = lease_turn_id
+                payload = CortexClientRequest(
+                    mode="brain",
+                    route_intent="none",
+                    verb="topic_foundry_extract",
+                    packs=[],
                     options=options,
+                    recall=RecallDirective(enabled=False),
+                    context=CortexClientContext(
+                        messages=[
+                            LLMMessage(role="system", content=system_prompt),
+                            LLMMessage(role="user", content=user_prompt),
+                        ],
+                        trace_id=correlation_id,
+                        metadata={"purpose": "topic_foundry"},
+                    ),
                 )
                 env = BaseEnvelope(
-                    kind="llm.chat.request",
+                    kind="cortex.orch.request",
                     source=self._service_ref,
                     correlation_id=correlation_id,
                     reply_to=reply_channel,
                     payload=payload.model_dump(mode="json"),
                 )
                 msg = await bus.rpc_request(
-                    settings.topic_foundry_llm_intake_channel,
+                    settings.topic_foundry_cortex_request_channel,
                     env,
                     reply_channel=reply_channel,
                     timeout_sec=settings.topic_foundry_llm_timeout_secs,
@@ -219,7 +260,17 @@ class TopicFoundryLLMClient:
                 decoded = bus.codec.decode(msg.get("data"))
                 if not decoded.ok:
                     raise RuntimeError(f"LLM bus decode failed: {decoded.error}")
-                return ChatResultPayload.model_validate(decoded.envelope.payload)
+                body = decoded.envelope.payload
+                if isinstance(body, str):
+                    body = json.loads(body)
+                if not isinstance(body, dict):
+                    raise RuntimeError("topic foundry cortex reply was not an object")
+                fields = gateway_chat_fields_from_cortex_payload(body)
+                if not fields["content"] and not fields["raw"]:
+                    detail = cortex_exec_failure_detail(body)
+                    if detail:
+                        raise RuntimeError(f"cortex_fail:{detail}")
+                return ChatResultPayload(content=fields["content"] or None, raw=fields["raw"])
             finally:
                 await bus.close()
 

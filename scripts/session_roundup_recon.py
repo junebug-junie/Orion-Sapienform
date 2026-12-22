@@ -39,13 +39,13 @@ sys.path.insert(0, str(ROOT))
 from orion.session_threads import core  # noqa: E402
 from orion.schemas.consult_turn_run import CONSULT_ORION_TURN_WORKFLOW as CONSULT_WORKFLOW  # noqa: E402
 
-DEFAULT_PSQL = "docker exec -i orion-athena-sql-db psql -U postgres -d conjourney"
+DEFAULT_PSQL = "docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney"
 # The run deadline Hub uses. The recon's bounds come from it through core.recon_bounds, the function Hub's own hourly
 # recon calls, so the script and Hub cannot disagree (Orion, #4141 r2 Q2). Read in this order: --run-deadline-sec,
 # this env key, the live Hub container's env, services/orion-hub/.env, its .env_example, Hub's settings default.
 RUN_DEADLINE_KEY = "HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC"
 HUB_CONTAINER = "orion-athena-hub"
-HUB_SETTINGS_DEFAULT_SEC = 18000.0   # services/orion-hub/app/settings.py; tests/scripts/test_session_roundup_recon.py pins it
+HUB_SETTINGS_DEFAULT_SEC = 27000.0   # services/orion-hub/app/settings.py; tests/scripts/test_session_roundup_recon.py pins it
 
 
 def _env_file_value(path: Path, key: str):
@@ -69,9 +69,10 @@ def _container_value(key: str):
     return out.stdout.strip() if out.returncode == 0 and out.stdout.strip() else None
 
 
-def hub_run_deadline(environ=None, container=_container_value):
+def hub_run_deadline(environ=None, container=None):
     """(run deadline seconds, where it came from). The first source that has a number wins."""
     env = os.environ if environ is None else environ
+    container = container or _container_value   # looked up per call, so a test can replace it
     hub = ROOT / "services" / "orion-hub"
     for source, read in ((f"env {RUN_DEADLINE_KEY}", lambda: env.get(RUN_DEADLINE_KEY)),
                          (f"container {HUB_CONTAINER}", lambda: container(RUN_DEADLINE_KEY)),

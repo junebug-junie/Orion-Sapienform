@@ -143,13 +143,25 @@ def set_deployment_env(name: str, value: Optional[str]) -> None:
         raise AitownClientError(f"Convex unreachable: {exc.reason}") from exc
 
 
-def join_player(*, name: str, character: str, description: str, world_id: Optional[str] = None) -> Any:
-    """Spawn a named, externally-driven player (no town-AI agent) via the ``join`` input."""
-    return send_input(
-        name="join",
-        args={"name": name, "character": character, "description": description},
-        world_id=world_id,
-    )
+def join_player(
+    *,
+    name: str,
+    character: str,
+    description: str,
+    world_id: Optional[str] = None,
+    token_identifier: Optional[str] = None,
+) -> Any:
+    """Spawn a named, externally-driven player (no town-AI agent) via the ``join`` input.
+
+    Passes ``tokenIdentifier`` so Convex marks the player ``human`` (required for
+    live-turn scene hooks: ``townNpcMessage`` skips when either side is human).
+    Defaults the token to ``name`` when the caller omits it.
+    """
+    token = (token_identifier if token_identifier is not None else name).strip()
+    args = {"name": name, "character": character, "description": description}
+    if token:
+        args["tokenIdentifier"] = token
+    return send_input(name="join", args=args, world_id=world_id)
 
 
 def _world_snapshot(world_id: Optional[str] = None) -> Dict[str, Any]:

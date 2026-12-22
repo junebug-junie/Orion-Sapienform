@@ -228,7 +228,20 @@ of the window's hours -- then the same GET returns its slope with no code change
 `evals/run_air_path_eval.py --days 30` (read-only) re-checks lead/lag, the one-hour cabinet forecast
 with and without closet heat (paired test), these slopes, and the daily residual (stuck-air watch).
 
-**One dispatcher exists: `POST /experiments/run`** (`app/experiment_runner.py`, 2026-10-29). It
+**The experiment queue starts experiments by itself** (`app/experiment_queue.py`,
+`config/prediction/experiment_queue.v1.yaml`, 2026-12-22, issue #3291). Today it holds one thing: new world pulse
+reads, for four random 40-minute blocks out of eight, starting between 06:15 and 06:55 Denver time, to measure what reading costs in
+GPU watts on circe. Rules: at most two experiments a day in total, one a day per candidate, the cabinet heat guard, and
+a funded `prediction.experiment` bid. A deferral by the body economy (price or sated) ends the
+day, also when only the want ledger has it. The queue stops for good once at least 3 runs together are within 20 W (about 14 usable
+mornings), or after 30 tries; it stores that final answer once, and only a change to the queue file asks again (another block
+length or limit, a finer precision after an answer, more tries or a coarser precision after a stop; not the number of blocks). It waits 7 days after 3 runs in a
+row with no usable result. Each result becomes one
+`experiment_result` experience for Orion. `GET /experiments/queue` shows what it would run next and why;
+`POST /experiments/runner/abort` stops a run (the queue does not start another that day);
+`PREDICTION_EXPERIMENT_QUEUE_ENABLED=false` turns it off.
+
+**An operator can start one with `POST /experiments/run`** (`app/experiment_runner.py`, 2026-10-29). It
 performs `vision.focus:<stream_id>` only: during ON blocks it holds Redis key
 `orion:vision:experiment:<stream_id> = on` (TTL `PREDICTION_EXPERIMENT_OVERRIDE_TTL_SEC`, refreshed
 every tick), and the vision frame router forces that stream's triggered tier. OFF blocks are normal
@@ -244,7 +257,7 @@ operation. Body defaults: `series_id=athena.cabinet_temp_c`, `block_min=20`, `n_
   ON-minus-OFF `athena.gpu_watts_total`, `athena.chassis_watts`, `circe.chassis_watts`, and the
   router's triggered fraction per arm (verdict `tier_raised`, `no_lever_off_arm_already_triggered`
   or `override_never_took_effect`).
-- Never auto-starts. On boot, a run the last process left half-done is marked `cancelled` and its
+- On boot, a run the last process left half-done is marked `cancelled` and its
   key deleted; a hard kill leaves focus on for at most the TTL.
 - `GET /experiments/runner` shows the live run; `POST /experiments/runner/abort` stops it.
   `PREDICTION_EXPERIMENT_RUNNER_ENABLED=false` turns the endpoint off.
@@ -327,6 +340,17 @@ rate are graded beside it. Graded per local day against a recency-weighted
 base rate, for all hours and cold hours (no message in the prior 3 h), as a loss gap, its standard
 error and `prob_better` -- no alpha. Table `prediction_reachable_forecast`. Flag
 `PREDICTION_REACHABLE_ENABLED`. No consumer and no bus event yet.
+
+`GET /reachable` also returns `silent_tracker` (#3926): how many of the last 14 days' hour origins
+had a Juniper Hub `chat_message` in `[h-15m, h-5m)` but no `hub_attention_minute` in that window.
+The reachable loop (every 60s, `PREDICTION_REACHABLE_ENABLED`) refreshes that count once an hour and
+puts it on `/health` under `reachable.last_pass.silent_tracker`. `status=silent_tracker` only when
+`message_hours` is at least 20 and `silent_rate` is at least 0.15. Fewer message hours is
+`thin_sample` (counts, no alarm). One miss under that share stays `ok`, because the browser only
+beats while the page is visible, focused, and had input in the last 120s. The payload prints
+`message_hours`, `attention_minutes` across the checked windows, and `silent_origins` (each silent
+hour's message count and attention-minute count). It is not a forecast input. It does not see Hub
+write-error logs.
 
 Replay 07-31..11-10 (`evals/run_reachable_replay_eval.py`): 26 % lower loss than base overall
 (P 0.95), tied with the state model; cold hours about level with base (P 0.25); somewhat timid at the top.
@@ -461,6 +485,44 @@ cabinet 15 min -0.072 +-0.167, office 5 min -0.032 +-0.099, office 15 min -0.050
 80 % coverage 0.79-0.85. This is what let the bus event ship.
 `evals/run_surprise_node_replay_eval.py --hours 72` replays the event gate and the substrate fold
 over live rows: what the two nodes would have read.
+
+## Organ sentinels (`app/scouts/`, issue #5157, shadow)
+
+A sentinel notices when one of Orion's organs goes quiet, or writes far more or less than it normally does. A region is one kind of
+event in Orion's chronicle (`temporal_self_event`). Plain code, no model. Design:
+`docs/superpowers/specs/2026-12-15-mesh-sentinels-design.md`.
+
+About every 24 minutes the loop makes one look, at most 60 a day:
+
+1. **Pick** (`schedule.py`). Any region that would otherwise go 24 h without a look goes first. Otherwise the best
+   `expected surprise * reach / read seconds`. One scored pick in five ignores reach. Reach is 1 for every region for now.
+2. **Forecast** (`forecast.py`), from the latest 28 days outside any change already found, and store it in `scout_look`. A silence
+   is judged by its length in whole hours. A count is judged only when the 6 h window holds rows, by time of day.
+3. **Read** (`reads.py`), one bounded SQL as `orion_readonly`. The window ends before now by the time in which 95 % of that kind's rows
+   arrive, and later rows are left out of the past too.
+4. **Grade**. `stable`, `changed` (one in ten, after the charge `ln(60)`, the looks a day), `unavailable` (the read failed, never
+   `stable`), or `inconclusive` with its reason. `quiet_too_early` on a stable look means silent now, but not yet long enough to
+   tell: `silence_visible_h` says how long that takes. A silence that has changed stays `changed` until a row comes.
+5. **Say whose doing it was** (`grading.py`). `independent` is true, false or unknown: false when an act Prime or Juniper decided on
+   has a stored path to what was graded, unknown when it cannot be traced.
+
+- **Weekly check**. Each region is tested against its own forecast on 56 windows the fit did not use, so it needs 42 days of rows (about
+  2026-12-27). Before that, and after a failed check, a look is `inconclusive` (`calibration_not_run`, `not_calibrated`) and has no
+  surprise. The result travels in `forecast_json.calibration`.
+- **Prime's presence**. Off, or not saved for 3 ticks (`orion:prime:presence:latest`): no look starts.
+- **Shadow**. A look never leaves `scout_look`. Its reader, orion-explorer, has the switch (`SCOUTS_SHADOW`, there): no finding while true.
+- **Endpoints**. `GET /scouts/census?hours=6`, `GET /scouts/regions` (never reach, the arm or a score: they are hidden while the
+  comparison of modes runs), `POST /scouts/regions/{id}/accept` with `{"accepted_by": "...", "ended": false}`: what the region does
+  now is its new normal, or it has ended (an ended region can be accepted again). Kinds that nothing writes any more are listed in
+  `config/prediction/scout_sources.yaml` (`retired`) and never looked at. `traced` keeps two shares apart: looks with a particular act to
+  check, and how many of those were traced; and looks with none, where `independent` only means there was nothing to check.
+  `acts_not_read` counts looks whose acts could not be read. The half mark of the hunger road counts only the looks with an act to check.
+  `failed_checks` says how many weekly checks a region has failed in a row, and since when. `regions_unread` says why the list of regions is
+  old. `/health` `scouts` holds the last look.
+- **Kill switch** `SCOUTS_ENABLED=false`. Tables: `services/orion-sql-db/manual_migration_scout_look_v1.sql`, then
+  `scripts/sql/2026-12-16_grant_orion_prediction_scouts.sql` and `scripts/sql/2026-12-16_grant_orion_readonly_scouts.sql`.
+- **Eval** (reads only): `PREDICTION_PG_DSN=... python evals/run_sentinel_replay_eval.py` says how many past windows the fitted
+  forecast calls ordinary, region by region.
 
 ## Street rhythm surprise (`app/street_rhythm.py`, 2026-11-25, shadow)
 
@@ -662,7 +724,8 @@ unchanged. The list is balanced and never has 3 OFF in a row.
   computed per block from `gpu_pool_leases` and Kev's appraisals: `lane.fast.tier1_hold_s` (primary),
   `lane.fast.grant_wait_s`, `lane.fast.grant_wait_p95_s`, `lane.kev.latency_ms_p50`.
 - **After the last night** the runner stores ONE result row (`prediction_effect_estimate`, estimator
-  `family_c_pooled_run`); orion-durable-runs turns it into Orion's experience `experiment_result`.
+  `family_c_pooled_run`); orion-durable-runs turns it into Orion's experience `experiment_result`. A run whose
+  manipulation check did not pass tells Orion no number, and no answer or effect table uses it.
   `POST /experiments/town-hold/{run_id}/result` re-does it.
 - Evals: `evals/run_town_hold_synthetic_eval.py` (CI), `evals/run_town_hold_replay_eval.py` (Patch 0, live
   read-only: per-block spread and MDE), `evals/run_town_hold_dry_run_eval.py` (live read-only: tonight's plan).
@@ -747,3 +810,7 @@ POSTGRES_URI=... PYTHONPATH=../..:. python evals/run_event_pair_live_eval.py  # 
 POSTGRES_URI=... PYTHONPATH=../..:. python evals/run_act_chain_replay_eval.py [--since 2026-10-23]  # family B act chain, read-only, ~3 s
 python evals/export_cabinet_fixture.py --until <iso>                     # refresh the fixture
 ```
+
+## Rest mode
+
+A turn bet that overlaps circe's rest is voided. Joint surprise is not published for a forecast that spans circe or hecate going to rest or waking (`events_dropped_host_resting`); the scored row is kept. The `room` group, and forecasts inside a settled rest, are told as usual. The rest record is the Redis key `orion:mesh:rest_mode`; an unreadable one reads as awake. Design: `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`.

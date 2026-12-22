@@ -34,7 +34,7 @@
 --   * #3685: the curiosity arm is a sha256 of the run id (orion/curiosity/value.py draw_offer_arm), and the run id,
 --     the formula and the propensities are all visible to Orion. Needs Juniper's decision.
 --   * #3680: a turn can reach Postgres as superuser through the harness governor's docker socket
---     (`docker exec orion-athena-sql-db psql -U postgres`, local trust).
+--     (`docker exec -u postgres orion-athena-sql-db psql -U postgres`, local trust).
 --   * Row order: dream hypotheses were stored dream arm first, then control, with one occurred_at per cycle, so
 --     scan order told the arm for rows written before this PR (43 of 44 mixed cycles, checked 2026-11-18).
 --     orion-durable-runs now stores each window in event_id order (window_event_rows). Old rows keep their order
@@ -45,7 +45,7 @@
 -- 2026-11-16_grant_orion_readonly_organ_roundup.sql while this is in force: it reopens the leak.
 --
 -- Apply (from the host, primary checkout on main):
---   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-11-18_blind_experiment_arms_orion_readonly.sql
+--   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-11-18_blind_experiment_arms_orion_readonly.sql
 --
 -- If a later migration adds a column to temporal_self_event, add it to the view below and re-apply
 -- (tests/test_blind_experiment_arms_sql.py fails until you do).

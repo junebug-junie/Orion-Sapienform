@@ -19,6 +19,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Optional
 
+from orion.schemas.self_sense import not_scored_reason, scores_are_measurement
+
 # Keep in sync with orion/curiosity/self_inquiry.py -- not imported from there
 # to avoid this Postgres-only module depending on that module's graph/Cypher
 # surface for one string constant.
@@ -88,6 +90,8 @@ class SelfSenseEvalRow:
     self_label_score: Optional[int]
     grounded_record_score: Optional[int]
     answer_source: str
+    # Why the two scores are blank, so a blank is not read as "no eval ran". None on a scored row.
+    not_scored: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -123,7 +127,7 @@ class SelfPanelView:
 _HISTORY_SQL = (
     "SELECT version, created_at, content, evidence_refs, produced_by "
     "FROM self_concept_history WHERE concept_id = $1 "
-    "ORDER BY created_at DESC LIMIT $2"
+    "ORDER BY (change_note IS NOT NULL) DESC, created_at DESC LIMIT $2"
 )
 _LIVED_ANSWERS_SQL = (
     "SELECT concept_id, version, created_at, content, evidence_refs, produced_by "
@@ -160,9 +164,16 @@ _LATEST_EVAL_RUN_SQL = (
     "SELECT run_id FROM self_sense_eval_log ORDER BY created_at DESC LIMIT 1"
 )
 _EVAL_ROWS_SQL = (
-    "SELECT question_key, question, self_label_score, grounded_record_score, answer_source "
+    "SELECT question_key, question, self_label_score, grounded_record_score, answer_source, notes "
     "FROM self_sense_eval_log WHERE run_id = $1 ORDER BY created_at ASC LIMIT $2"
 )
+
+
+def _measured_score(row: Any, key: str) -> Optional[int]:
+    """None when the row says its scores are not a measurement (issue #5600)."""
+    if row[key] is None or not scores_are_measurement(row["notes"]):
+        return None
+    return int(row[key])
 
 
 async def read_self_panel(pool: Any) -> SelfPanelView:
@@ -205,11 +216,10 @@ async def read_self_panel(pool: Any) -> SelfPanelView:
         SelfSenseEvalRow(
             question_key=str(r["question_key"] or ""),
             question=str(r["question"] or ""),
-            self_label_score=(int(r["self_label_score"]) if r["self_label_score"] is not None else None),
-            grounded_record_score=(
-                int(r["grounded_record_score"]) if r["grounded_record_score"] is not None else None
-            ),
+            self_label_score=_measured_score(r, "self_label_score"),
+            grounded_record_score=_measured_score(r, "grounded_record_score"),
             answer_source=str(r["answer_source"] or ""),
+            not_scored=not_scored_reason(r["notes"]),
         )
         for r in eval_rows
     ]
@@ -273,6 +283,7 @@ def to_payload(view: SelfPanelView) -> dict[str, Any]:
                 "self_label_score": e.self_label_score,
                 "grounded_record_score": e.grounded_record_score,
                 "answer_source": e.answer_source,
+                "not_scored": e.not_scored,
             }
             for e in view.latest_eval
         ],

@@ -29,6 +29,7 @@ from orion.gpu_pool.config import PoolConfig, load_pool_config
 from orion.schemas.gpu_pool import GpuLeaseRefV1, GpuLeaseReplyV1
 from orion.schemas.gpu_pool import (  # re-exported for the graphs
     BACKGROUND_MAX_HOLD as BACKGROUND_MAX_HOLD,
+    BODY_SESSION as BODY_SESSION,
     URGENT_PREEMPT as URGENT_PREEMPT,
 )
 
@@ -43,6 +44,7 @@ HELD = frozenset({"granted", "recall"})
 WAITING = frozenset({"queued", "backlogged"})
 # URGENT_PREEMPT (imported above): the reason on a queued reply for a hold the pool paused for an
 # urgent run. It went back in line in its original place; the node replays, not a failed attempt.
+# BODY_SESSION: the same shape, for a hold that stepped aside for a live car session. Not urgent.
 
 
 # --- Which pool refusals end a run, and which only mean "the pool cannot answer right now" ------

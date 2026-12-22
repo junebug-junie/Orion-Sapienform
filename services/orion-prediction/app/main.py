@@ -23,12 +23,15 @@ from psycopg.errors import QueryCanceled
 from pydantic import AwareDatetime, BaseModel, Field
 
 from orion.core.bus.async_service import OrionBusAsync
+from orion.rest_mode.store import RestReader
 from orion.core.bus.bus_schemas import ServiceRef
 from orion.core.bus.bus_service_chassis import ChassisConfig, HeartbeatOnly
 
 from app.action_bets import ActionBets, ConflictError, WorldModelShadow
 from app.turn_self_bets import TurnSelfBets
+from app.finding_bets import FindingBets
 from app.reachable import Reachable
+from app.scouts.schedule import Scouts
 from app.street_rhythm import StreetRhythmLive
 from app.act_chain import ActChain
 from app.bill_forecast import BillForecast
@@ -38,7 +41,9 @@ from app.engine import Engine
 from app.event_pair import MIN_A_EVENTS, EventPairRefused
 from app.heat_balance import HeatBalanceRefused
 from app import learning_progress as lp
+from app.experiment_queue import ExperimentQueue, load_config as load_queue_config
 from app.experiment_runner import ExperimentRunner, RouterProbe, RunnerRefused, recover as recover_experiments
+from app.family_a import GROUPS
 from app.family_a_live import FamilyALive
 from app.family_c import EffectTable
 from app.series import load_registry
@@ -46,6 +51,7 @@ from app.town_hold import EmbodimentProbe, TownHoldConfig, TownHoldRefused, Town
 from app.settings import get_settings
 from app.store import PostgresStore
 from orion.energy.tariff import load_tariff
+from orion.rest_mode.state import RESTABLE_HOSTS
 from orion.schemas.prediction import ActionBetPlaceV1, ActionBetQuoteRequestV1, ActionBetQuoteV1, ActionBetSettleV1, ActionBetV1
 
 _settings = get_settings()
@@ -56,6 +62,9 @@ engine: Engine | None = None
 effects: Effects | None = None
 action_bets: ActionBets | None = None
 turn_self_bets: TurnSelfBets | None = None
+# Curiosity finding bets (app/finding_bets.py): graded in the turn self-bet settle loop, same table.
+finding_bets: FindingBets | None = None
+_last_finding: dict = {"at": None, "ok": None, "error": None}
 reachable: Reachable | None = None
 _last_reachable: dict[str, Any] = {"at": None, "ok": None, "error": None}
 act_chain: ActChain | None = None
@@ -68,12 +77,18 @@ _blas_limit: list[Any] = []   # keeps the process-wide BLAS thread limit object 
 _last_family_a: dict[str, Any] = {"at": None, "ok": None, "error": None}
 street_rhythm: StreetRhythmLive | None = None   # app/street_rhythm.py, read-only
 _last_street_rhythm: dict[str, Any] = {"at": None, "ok": None, "error": None}
+scouts: Scouts | None = None   # organ sentinels (app/scouts/, issue #5157)
+_last_scout: dict[str, Any] = {"at": None, "ok": None, "error": None, "presence": None, "last_look": None}
+_presence_moved = asyncio.Event()
 _last_settle: dict[str, Any] = {"at": None, "ok": None, "error": None}
 runner: ExperimentRunner | None = None
 town_hold: TownHoldRunner | None = None   # Family C Experiment 1 (app/town_hold.py)
+experiment_queue: ExperimentQueue | None = None   # starts experiments by itself (app/experiment_queue.py)
+_queue_error: str | None = None
 _runner_redis: Any = None
 _store: PostgresStore | None = None
 _bus: OrionBusAsync | None = None
+_rest: RestReader | None = None   # rest mode (orion/rest_mode): hosts powered down on purpose
 _tasks: list[asyncio.Task] = []
 _chassis: list[Any] = []
 _stop = asyncio.Event()
@@ -112,6 +127,17 @@ async def _publish_joint_surprise() -> int:
     """Publish the family A joint-group events queued by the last tick (app/family_a_live.py). Never raises;
     a failed publish drops that event (the stored row is the record) and keeps going."""
     pending = family_a.take_pending_events()
+    if _rest is not None and pending:
+        # Shutting a machine down on purpose, or waking it, misses every forecast of its watts and heat at once. The
+        # scored row stays the record; only the surprise is not told. A group with no reading of such a machine (room)
+        # still tells, and so does a forecast made and met inside a settled rest.
+        untouched = {g for g in GROUPS if not any(
+            i.group == g and i.source.node in RESTABLE_HOSTS for i in family_a.cfg.inputs)}
+        kept = [r for r in pending if r["group"] in untouched
+                or not await asyncio.to_thread(_rest.rest_changed, r["origin_ts"], r["target_ts"])]
+        family_a.state.counts["events_dropped_host_resting"] = (
+            family_a.state.counts.get("events_dropped_host_resting", 0) + len(pending) - len(kept))
+        pending = kept
     if not pending:
         return 0
     if _bus is None or not _settings.publish_enabled:
@@ -196,6 +222,14 @@ async def _settle_self_bets_forever() -> None:
         except Exception as exc:  # noqa: BLE001 -- one bad pass must not stop the loop
             _last_settle.update(at=datetime.now(timezone.utc), ok=False, error=f"{type(exc).__name__}: {exc}"[:300])
             logger.exception("turn_self_bets_settle_failed")
+        if finding_bets is not None:
+            try:   # its own try: a finding-bet failure never costs the turn bets, nor the reverse
+                await asyncio.to_thread(finding_bets.settle_pending)
+                _last_finding.update(at=datetime.now(timezone.utc), ok=True, error=None)
+            except Exception as exc:  # noqa: BLE001
+                _last_finding.update(at=datetime.now(timezone.utc), ok=False,
+                                     error=f"{type(exc).__name__}: {exc}"[:300])
+                logger.exception("finding_bets_settle_failed")
         try:
             await asyncio.wait_for(_stop.wait(), timeout=_settings.turn_self_bets_settle_sec)
         except asyncio.TimeoutError:
@@ -228,6 +262,44 @@ async def _reachable_forever() -> None:
             await asyncio.wait_for(_stop.wait(), timeout=60.0)
         except asyncio.TimeoutError:
             pass
+
+
+async def _scouts_forever() -> None:
+    """Organ sentinels: about once a minute, and at once when Prime's presence moves, make at most one look. Presence is read from
+    its stored state each time, and the message only says to look now. Nothing readable there counts as off."""
+    from orion.schemas.presence import PRIME_PRESENCE_KEY, parse_presence, presence_now
+
+    while not _stop.is_set():
+        _presence_moved.clear()
+        try:
+            now = datetime.now(timezone.utc)
+            raw = await asyncio.wait_for(_bus.redis.get(PRIME_PRESENCE_KEY), timeout=2.0)
+            presence, _, why = presence_now(parse_presence(raw), now)
+            look = await asyncio.to_thread(scouts.step, presence == "present")
+            _last_scout.update(at=now, ok=True, error=None, presence=f"{presence} ({why})")
+            if look is not None:
+                _last_scout["last_look"] = {"region_id": look.region_id, "at": look.forecast_at, "status": look.status,
+                                            "reason": look.reason}
+        except Exception as exc:  # noqa: BLE001 -- one bad pass must not stop the loop
+            _last_scout.update(at=datetime.now(timezone.utc), ok=False, error=f"{type(exc).__name__}: {exc}"[:300])
+            logger.exception("scouts_step_failed")
+        try:
+            await asyncio.wait_for(_presence_moved.wait(), timeout=60.0)
+        except asyncio.TimeoutError:
+            pass
+
+
+async def _presence_listen_forever() -> None:
+    from orion.schemas.presence import PRIME_PRESENCE_CHANNEL
+
+    while not _stop.is_set():
+        try:
+            async with _bus.subscribe(PRIME_PRESENCE_CHANNEL) as pubsub:
+                async for _ in _bus.iter_messages(pubsub):
+                    _presence_moved.set()
+        except Exception as exc:  # noqa: BLE001 -- the loop above looks once a minute without it
+            logger.warning("presence_listen_failed %s: %s", type(exc).__name__, exc)
+        await asyncio.sleep(5.0)
 
 
 async def _bill_forecast_forever() -> None:
@@ -282,8 +354,10 @@ async def _tick_forever() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global street_rhythm
-    global engine, effects, action_bets, turn_self_bets, reachable, act_chain, bill_forecast, family_a, effect_table, runner, town_hold, _runner_redis, _store, _bus
+    global street_rhythm, scouts
+    global finding_bets
+    global experiment_queue, _queue_error
+    global engine, effects, action_bets, turn_self_bets, reachable, act_chain, bill_forecast, family_a, effect_table, runner, town_hold, _runner_redis, _store, _bus, _rest
     heartbeat = HeartbeatOnly(ChassisConfig(
         service_name=_settings.service_name, service_version=_settings.service_version,
         node_name=_settings.node_name, bus_url=_settings.orion_bus_url, bus_enabled=_settings.orion_bus_enabled,
@@ -291,10 +365,17 @@ async def lifespan(app: FastAPI):
     await heartbeat.start_background()
     _chassis.append(heartbeat)
     registry = load_registry(_settings.series_path)
-    _store = PostgresStore(_settings.postgres_uri)
+    from orion.postgres.dsn import require_nonempty, with_application_name
+
+    _store = PostgresStore(with_application_name(
+        require_nonempty(_settings.postgres_uri, "PREDICTION_PG_DSN", "orion_prediction"),
+        "orion-prediction",
+    ))
     await asyncio.to_thread(_store.check_schema)
+    await asyncio.to_thread(_store.require_login_role, "orion_prediction")
     _bus = OrionBusAsync(url=_settings.orion_bus_url, enabled=_settings.orion_bus_enabled)
     await _bus.connect()
+    _rest = RestReader(_settings.orion_bus_url)
     engine = Engine(registry, _store, backtest_windows=_settings.backtest_windows,
                     backtest_step_min=_settings.backtest_step_min,
                     select_interval_sec=_settings.select_interval_sec, settle_sec=_settings.settle_sec,
@@ -311,7 +392,9 @@ async def lifespan(app: FastAPI):
     effects = Effects(engine)
     action_bets = ActionBets(_store, shadow=(WorldModelShadow(_settings.world_model_weights)
                                              if _settings.world_model_shadow_enabled else None))
-    turn_self_bets = TurnSelfBets(_store, surprise_events_enabled=_settings.turn_surprise_events_enabled)
+    turn_self_bets = TurnSelfBets(_store, surprise_events_enabled=_settings.turn_surprise_events_enabled,
+                                  rested=_rest.llm_rested)
+    finding_bets = FindingBets(_store)
     reachable = Reachable(_store)
     act_chain = ActChain(_store)
     if _settings.bill_forecast_enabled:
@@ -349,6 +432,20 @@ async def lifespan(app: FastAPI):
             _last_family_a.update(at=datetime.now(timezone.utc), ok=False,
                                   error=f"not started: {type(exc).__name__}: {exc}"[:300])
             logger.error("family_a_not_started %s: %s", type(exc).__name__, exc)
+    if _settings.scouts_enabled:
+        # A missing table stops the sentinels only (logged, in /health), never the forecasts.
+        try:
+            from app.scouts.grading import Provenance
+            from app.scouts.reads import ChronicleReader
+            from app.scouts.sentinel import OrganSentinel
+            from app.scouts.store import TABLES as SCOUT_TABLES, ScoutStore
+
+            await asyncio.to_thread(_store.check_schema, SCOUT_TABLES)
+            ledger, reader = ScoutStore(_store), ChronicleReader(_settings.postgres_uri)
+            scouts = Scouts(ledger, reader, OrganSentinel(ledger, reader, Provenance()))
+        except Exception as exc:  # noqa: BLE001
+            _last_scout.update(at=datetime.now(timezone.utc), ok=False, error=f"not started: {type(exc).__name__}: {exc}"[:300])
+            logger.error("scouts_not_started %s: %s", type(exc).__name__, exc)
     logger.info("prediction_ready enabled=%s publish=%s targets=%s", _settings.enabled, _settings.publish_enabled,
                 [s.series_id for s in registry.targets()])
     if _settings.experiment_runner_enabled:
@@ -380,6 +477,15 @@ async def lifespan(app: FastAPI):
                     logger.warning("town_hold_schedule_resumed")
             except Exception as exc:  # noqa: BLE001
                 logger.warning("town_hold_resume_failed %s: %s", type(exc).__name__, exc)
+        if _settings.experiment_queue_enabled:
+            try:   # a bad queue file stops the queue only (logged, in /health), never the service
+                experiment_queue = ExperimentQueue(effects, runner, _runner_redis,
+                                                   load_queue_config(_settings.experiment_queue_path),
+                                                   resting=_rest.refresh_sync)
+                experiment_queue.start()
+            except Exception as exc:  # noqa: BLE001
+                _queue_error = f"not started: {type(exc).__name__}: {exc}"[:300]
+                logger.error("experiment_queue_not_started %s: %s", type(exc).__name__, exc)
     _stop.clear()
     if _settings.enabled:
         _tasks.append(asyncio.create_task(_tick_forever()))
@@ -393,6 +499,9 @@ async def lifespan(app: FastAPI):
         _tasks.append(asyncio.create_task(_bill_forecast_forever()))
     if family_a is not None:
         _tasks.append(asyncio.create_task(_family_a_forever()))
+    if scouts is not None:
+        # extend, not "+=": assigning to the name makes it local to this function, and every start then fails
+        _tasks.extend([asyncio.create_task(_scouts_forever()), asyncio.create_task(_presence_listen_forever())])
     if _settings.street_rhythm_events_enabled:
         street_rhythm = StreetRhythmLive(_store)
         _tasks.append(asyncio.create_task(_street_rhythm_forever()))
@@ -400,6 +509,8 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         _stop.set()
+        if experiment_queue is not None:   # first, so it cannot start a run while the runner stops
+            await experiment_queue.stop()
         if town_hold is not None:   # the night is cancelled; the schedule stays and resumes at boot
             await town_hold.shutdown("service shutting down", clear_schedule=False)
         if runner is not None:
@@ -484,7 +595,9 @@ async def health() -> dict[str, Any]:
                                "turn_surprise": {
                                    "enabled": _settings.turn_surprise_events_enabled,
                                    "counts": dict(turn_self_bets.surprise_counts) if turn_self_bets else {},
-                                   "last_error": turn_self_bets.last_surprise_error if turn_self_bets else None}},
+                                   "last_error": turn_self_bets.last_surprise_error if turn_self_bets else None},
+                               "finding_bets": {**_jsonable(_last_finding),
+                                                "last_pass": _jsonable(finding_bets.last_pass if finding_bets else {})}},
             "reachable": {"enabled": _settings.reachable_enabled, **_jsonable(_last_reachable),
                           "last_pass": _jsonable(reachable.last_pass if reachable else {})},
             "act_chain": {"enabled": _settings.act_chain_enabled, **_jsonable(_last_act_chain),
@@ -493,13 +606,48 @@ async def health() -> dict[str, Any]:
                               "last_pass": _jsonable(bill_forecast.last_pass if bill_forecast else {})},
             "family_a": {"enabled": _settings.family_a_enabled, **_jsonable(_last_family_a),
                          **(family_a.health() if family_a else {})},
+            "scouts": {"enabled": _settings.scouts_enabled, "regions_unread": scouts.kinds_error if scouts else None, **_jsonable(_last_scout)},
             "street_rhythm": {"enabled": _settings.street_rhythm_events_enabled, **_jsonable(_last_street_rhythm),
                               "counts": dict(street_rhythm.counts) if street_rhythm else {},
                               "last_pass": street_rhythm.last if street_rhythm else {}},
             "experiment_runner": runner.status() if runner else {"enabled": False},
+            "experiment_queue": {"enabled": _settings.experiment_queue_enabled, "error": _queue_error,
+                                 **(_jsonable({"last": experiment_queue.last}) if experiment_queue else {})},
             "town_hold": ({"running": town_hold.running(), "schedule": town_hold.schedule,
                            "night": town_hold.night.public() if town_hold.night else None}
                           if town_hold else {"enabled": False})}
+
+
+def _scouts_ready() -> Scouts:
+    if scouts is None:
+        raise HTTPException(503, "sentinels off" if not _settings.scouts_enabled else _last_scout["error"] or "starting")
+    return scouts
+
+
+@app.get("/scouts/census")
+async def scouts_census(hours: float = Query(6.0, gt=0, le=720)) -> dict[str, Any]:
+    """What the sentinels found: each region's newest look of the last hours, by status. Quiet but too early to tell is counted
+    apart from steady, and a region that failed its weekly check apart from one that could not be read."""
+    return _jsonable(await asyncio.to_thread(_scouts_ready().census, hours))
+
+
+@app.get("/scouts/regions")
+async def scouts_regions() -> dict[str, Any]:
+    """Each region and its last look. Never how it was picked: that is hidden while the comparison of modes runs."""
+    return _jsonable(await asyncio.to_thread(_scouts_ready().regions))
+
+
+class ScoutAcceptV1(BaseModel):
+    accepted_by: str = Field(min_length=1, max_length=80)
+    ended: bool = False   # true: the region has ended and leaves the list. false: what it does now is its new normal.
+
+
+@app.post("/scouts/regions/{region_id}/accept")
+async def scouts_accept(region_id: str, body: ScoutAcceptV1) -> dict[str, Any]:
+    out = await asyncio.to_thread(_scouts_ready().accept, region_id, body.accepted_by, body.ended)
+    if out is None:
+        raise HTTPException(404, "no such region")
+    return _jsonable(out.model_dump())
 
 
 async def _action_bets_health() -> dict[str, Any]:
@@ -755,7 +903,8 @@ def _runner() -> ExperimentRunner:
 
 @app.post("/experiments/run")
 async def post_run(body: RunBody) -> dict[str, Any]:
-    """Refuses (409) unless GET /experiments/guard passes and no other run is active. Never auto-starts."""
+    """Refuses (409) unless GET /experiments/guard passes and no other run is active. Takes vision.focus only;
+    the experiment queue starts the run-cap experiments."""
     r = _runner()
     try:
         out = await r.start(body.action, body.series_id, body.block_min, body.n_blocks, body.burn_in_min,
@@ -770,6 +919,16 @@ async def post_run(body: RunBody) -> dict[str, Any]:
 @app.get("/experiments/runner")
 async def get_runner() -> dict[str, Any]:
     return _jsonable(_runner().status())
+
+
+@app.get("/experiments/queue")
+async def get_experiment_queue() -> dict[str, Any]:
+    """What the queue would run next and why, and what its last tick did. Read-only."""
+    _ready()
+    if experiment_queue is None:
+        raise HTTPException(503, _queue_error or "the experiment queue is off (PREDICTION_EXPERIMENT_QUEUE_ENABLED or "
+                                                 "PREDICTION_EXPERIMENT_RUNNER_ENABLED is false)")
+    return _jsonable(await experiment_queue.status())
 
 
 @app.post("/experiments/runner/abort")
@@ -970,7 +1129,11 @@ async def get_act_chain() -> dict[str, Any]:
 @app.get("/reachable")
 async def get_reachable() -> dict[str, Any]:
     """Juniper reachable: the current hour's forecast and the live grade vs the base rate, overall and
-    for cold hours (no message in the prior 3 h). Spec 2026-11-10-juniper-reachable-forecast-design.md."""
+    for cold hours (no message in the prior 3 h). Also ``silent_tracker`` (#3926): hours with a Hub
+    chat_message in [h-15m, h-5m) but no hub_attention_minute. The alarm speaks only with at least
+    20 message hours and a silent share of 0.15 or more. The same count is refreshed once an hour
+    on the reachable loop and shown under ``/health`` → ``reachable.last_pass.silent_tracker``. Spec
+    2026-11-10-juniper-reachable-forecast-design.md."""
     if reachable is None:
         raise HTTPException(503, "starting")
     try:

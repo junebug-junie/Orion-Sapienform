@@ -1,6 +1,10 @@
 # Causal geometry redesign: structure Orion can see, then test
 
 Status: APPROVED 2026-11-13 (Juniper: "hit it with your recs" -- every default below accepted).
+Patch 4 as built (2026-12-09): Layer 2 publishes only the Patch 2 keep set -- `body_coupling` and
+`body_mind_coupling` (provisional, display only). The panel is on the Hub causal geometry page,
+not the sentience program or attention organ tabs: the features meant for those tabs
+(`leading_mode`, whole-body coupling) were dropped or held by the Patch 2 gate.
 Date: 2026-11-11. Follows the prediction-error suite rebuild (PR #3168) and the p-value floor fix (#3173).
 
 ## Arsonist summary
@@ -159,6 +163,83 @@ near-monotone copy of another (|Spearman| > 0.9).
 - Results write `prediction_effect_estimate` with `claim_kind=experimental_effect`, as today.
   The table reads them back and upgrades the matching row.
 - Things Orion cannot switch (weather, Juniper's arrivals, the AC) stay `observed_lead` forever.
+
+#### Patch 5 design (2026-12-22, issue #3291)
+
+Juniper's yes, 2026-12-22: experiments may briefly pause world pulse reading
+(`hub.world_pulse_read`) and topic building (`topic_foundry.run`), at most two experiments a day in
+total, behind the heat guard. Memory consolidation and Orion's games stay out.
+
+**What live data says (read 2026-12-22):**
+
+- None of the 50 published Layer 1 leads has a source Orion can switch. So the queue is seeded from
+  the switches that exist, and a lead only moves a candidate up the order.
+- World pulse reading is a good first subject. It ran 35 to 67 times a day (12 to 21 December),
+  mostly from 06:00 to 12:00 Denver time, 554 to 830 s a read on average. In 7 days it held about
+  198,000 slot-seconds on `agent-gpu2`, 118,000 on `agent` and 102,000 on `chat`.
+- Topic building is a poor subject today. It starts twice a day, often close together, and used little GPU
+  time: 2,376 slot-seconds in 7 days, over 12 acts with a recorded cost, about 200 each. Hub asks for it
+  once every 24 hours, so a refused start loses that day's run. A pause would have to delay the queued
+  run inside topic-foundry, never refuse it. One result would take well over a week. **Dropped, Juniper 2026-12-22:**
+  about six minutes of GPU time a day is too little for an experiment to measure. The queue refuses this family.
+
+**What gets built first:**
+
+1. A queue file (`config/prediction/experiment_queue.v1.yaml`). Each candidate names its action, its
+   outcome series, block shape, local start window, daily load, and the precision worth paying for.
+2. A queue loop in orion-prediction. Order = uncertainty times daily GPU load. Uncertainty is
+   h / (h + precision), where h is the pooled 95% half-width of the usable results; no result yet
+   counts as 1. A series ends when at least three runs together are precise enough, or after 30 tries (`max_runs`).
+   Its one final answer is stored and told to Orion, and only a change to the queue file asks again: another block
+   shape (not the number of blocks), a finer precision after an answer, more tries or a coarser precision after a stop. A run
+   older than 90 days no longer counts toward the answer, and the answer says how many were left out. Three runs in a row with no usable result wait 7 days. A Layer 1 lead ranks nothing yet,
+   because none starts at a switch.
+3. The top candidate inside its window places one `prediction.experiment` bid. Only `funded` starts
+   it. A refusal ends the day, also across a restart; no answer is asked again next tick. One run a day
+   per candidate. Two starts a day in total, counted from `prediction_experiment` rows, so a restart cannot
+   reset the count. Town-hold runs count too.
+4. `ExperimentRunner` learns a second actuator, `run_cap:<family>`. For vision focus the ON arm holds
+   the key. For a run cap the OFF arm holds it. The heat guard still reads the cabinet, while the
+   outcome is a different series (`circe.gpu_watts_total`, see below). No more than two OFF blocks in a row, and
+   the analysis must redraw its permutations under that same limit.
+5. Reading obeys the hold at both of its start gates (stage 1 and stage 2). A read already running
+   finishes, which is why the first 15 minutes of each 40-minute block are dropped. An operator's
+   forced read goes through.
+6. The manipulation check counts reads started per arm in the act ledger, 15 minutes after the last
+   block (rows arrive up to 748 s late). The OFF blocks' share of all starts must be too low for chance (binomial, under 2.5%). One start inside an OFF
+   block proves nothing: the ledger dates a read when its run began work, so one queued earlier can
+   start there.
+7. A finished run is stored as `experimental_effect` and reaches Orion as an `experiment_result`
+   experience. Today that reader accepts only `family_c_pooled_run`, so it has to change too.
+
+**How much one morning can tell (replayed 2026-12-22 on 1 to 21 December mornings, nothing held):**
+
+| Outcome | One run, 95% half-width | Mornings for +-20 W |
+|---|---|---|
+| `circe.chassis_watts` | about 145 W | about 39 |
+| `circe.gpu_watts_total` | about 85 W | about 11 to 14 |
+
+So the outcome is circe's total GPU watts, where all of reading's lanes run, and the precision is 20 W.
+The first idea, 10 W on the chassis, would have taken more than 150 mornings. The table's mornings weight
+each run by its own precision. Review found that this trusts runs that look quiet by luck, so runs now count
+equally, with the wider of the within-run and between-run intervals. With the queue's own early stop, it takes
+about 14 mornings (11 to 17) and misses zero 2 to 3% of the time; the weighted version missed 6.5%
+(`evals/run_run_cap_precision_replay_eval.py`).
+
+**What we expect to find:** about +23 W if held reads are lost, about +30 W if they all start in the next ON block.
+On those mornings one more active read went with +22 W (95% 7 to 38, a correlation that already includes other work
+filling a freed seat), and a hold takes about 1.03 to 1.35 active reads out of the measured part of an OFF block
+(`evals/run_run_cap_expected_effect_replay.py`). That slope is fragile: with blocks starting 10 minutes earlier, the same
+mornings give +12 W per read (95% -1 to 25; found by Orion). So read the prediction as +12 to +30 W. At +-20 W, a true
+15 W is told from zero in about 32% of finished series, 20 W in 53%, 23 W in 65%, 30 W in 90%. The queue stops on precision, so a smaller effect still ends in an answer: an
+upper limit on what reading costs, not a clear drop.
+
+**Limits:** held reads may catch up in a later ON block, and then ON minus OFF overstates what reading costs on a
+normal day. Each run stores its starts per block in order, so this can be checked. Some reads outlive the 15 dropped
+minutes (21% do), so about 0.1 active read stays in an OFF block and the answer reads a little low. GPU watts leave out CPU, memory and fans.
+
+**Not built, with the reason:** topic building (dropped, above); upgrading the matching Layer 1 row. No published row can match: circe's
+watts are not a Layer 1 channel, and no lead starts at a switch. It would be code that never runs.
 
 ### Integration rung (Φ*)
 

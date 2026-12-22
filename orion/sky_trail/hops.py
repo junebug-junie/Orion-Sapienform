@@ -153,7 +153,7 @@ def source_row(table: str, ref: str, db: SkyDb) -> tuple[Optional[SkyRowV1], lis
     return SkyRowV1(table=table, key=f"{col}={ref}", fields={k: clip_value(v) for k, v in fields.items()}), gaps
 
 
-def corr_hop(corr: Any, event_id: str, db: SkyDb) -> tuple[list[SkyHopV1], list[str]]:
+def corr_hop(corr: Any, event_id: str, db: SkyDb, id_from: Optional[str] = None) -> tuple[list[SkyHopV1], list[str]]:
     if not corr:
         return [], ["no correlation id on this row"]
     gaps: list[str] = []
@@ -169,7 +169,8 @@ def corr_hop(corr: Any, event_id: str, db: SkyDb) -> tuple[list[SkyHopV1], list[
         return [], gaps or [f"correlation id {corr} is on no other experience and no turn stage"]
     return [SkyHopV1(ref=f"corr:{corr}", relation="same correlation",
                      label=f"{n} other experiences and {stages} turn stages share this correlation id",
-                     source="temporal_self_event.correlation_id, cockpit_turn_sighting")], gaps
+                     source=(f"id from {id_from}; counted in temporal_self_event, cockpit_turn_sighting" if id_from
+                             else "temporal_self_event.correlation_id, cockpit_turn_sighting"))], gaps
 
 
 def arc_hop(subject_ref: Any, db: SkyDb) -> tuple[list[SkyHopV1], list[str]]:
@@ -194,7 +195,9 @@ def related_hops(related: Any) -> list[SkyHopV1]:
         text = str(r)
         hint = f" (dig {text.split(':', 1)[0]} {text.split(':', 1)[1]})" if text.split(":", 1)[0] in ("act", "arc") \
             and ":" in text else ""
-        hops.append(SkyHopV1(ref=None, relation="related", label=text + hint, source="temporal_self_event.related_refs"))
+        opens = text.startswith("personality_choice:")  # the same string is a sky ref
+        hops.append(SkyHopV1(ref=text if opens else None, relation="related", label=text + hint,
+                             source="temporal_self_event.related_refs"))
     return hops
 
 
@@ -502,8 +505,91 @@ def gpu_pool_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
     return out
 
 
+_REVIEW_BRIEF_ID = re.compile(r"^rb:\d+:[0-9a-f]{10}$")
+
+
+def _organ_phrase(organs: list[str], organ_map: str | None) -> str:
+    names = ", ".join(organs) if organs else "none named"
+    if organs and organ_map == "write":
+        return f"Organs (from changed files): {names}"
+    if organs and organ_map == "prompt":
+        return f"Organs (from the map I was shown): {names}"
+    return f"Organs: {names}"
+
+
+def _review_names(raw: Any) -> list[str]:
+    if isinstance(raw, Mapping):
+        return [str(k) for k, v in raw.items() if v]
+    if isinstance(raw, list):
+        return [str(x) for x in raw if str(x or "").strip()]
+    return []
+
+
+def body_change_review_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
+    """One written review brief. The experience payload always supplies the plain. The SQL mirror is optional.
+
+    The mirror's primary key is turn_id, and the experience points at the brief id, so the generic hop cannot
+    find the row. A code record says ``code record``. It does not say a body change was noticed.
+    """
+    out = HopResult()
+    payload = ev.get("payload_json") if isinstance(ev.get("payload_json"), Mapping) else {}
+    brief_id = str(payload.get("brief_id") or ev.get("source_ref") or "")
+    pr = payload.get("pr_number")
+    organs = _review_names(payload.get("organ_ids"))
+    flags = _review_names(payload.get("flags"))
+    organ_map = payload.get("organ_map") if payload.get("organ_map") in ("prompt", "write") else None
+    code = str(ev.get("verdict") or "") == "code_record" or not payload.get("has_impact")
+    words = "code record" if code else "impact recorded"
+    organ_phrase = _organ_phrase(organs, organ_map)
+    flag_words = ", ".join(flags) if flags else "none"
+    out.plain.append(f"PR #{pr}: {words}. {organ_phrase}. Flags: {flag_words}.")
+    if brief_id:
+        out.plain.append(f"dig review-brief {brief_id}.")
+    if pr is not None:
+        out.plain.append(f"dig field-note {pr}.")
+    if _REVIEW_BRIEF_ID.fullmatch(brief_id):
+        out.trail.append(SkyHopV1(ref=f"review_brief:{brief_id}", relation="review brief",
+                                  label=brief_id, source="temporal_self_event.payload_json.brief_id"))
+        gaps: list[str] = []
+        mirror = soft_query(
+            db,
+            "SELECT brief_id, pr_number, NULLIF(btrim(payload_json->>'impact'), '') AS impact, "
+            "NULLIF(btrim(payload_json->>'refusal_reason'), '') AS refusal_reason, "
+            "(fence_json IS NOT NULL) AS had_fence "
+            f"FROM {rel('body_change_review_event')} WHERE brief_id = :b LIMIT 1",
+            {"b": brief_id}, gaps)
+        out.gaps.extend(gaps)
+        if not gaps and not mirror:
+            out.gaps.append(f"review brief {brief_id} is not in the SQL mirror")
+        elif mirror and not code:
+            impact = " ".join(str(mirror[0].get("impact") or "").split())
+            if impact:
+                out.plain[0] = f"PR #{pr}: {impact}. {organ_phrase}. Flags: {flag_words}."
+        elif mirror and code:
+            reason = " ".join(str(mirror[0].get("refusal_reason") or "").split())
+            had_fence = mirror[0].get("had_fence")
+            if isinstance(had_fence, str):
+                had_fence = had_fence.strip().lower() in {"t", "true", "1"}
+            else:
+                had_fence = bool(had_fence)
+            if reason:
+                mark = f"a refused claim (reason: {reason})"
+            elif had_fence:
+                mark = "no impact line written"
+            else:
+                mark = "no review fence"
+            out.plain[0] = f"PR #{pr}: {mark}. {organ_phrase}. Flags: {flag_words}."
+    else:
+        out.gaps.append("no review brief id on this experience")
+    trail, cgaps = corr_hop(ev.get("correlation_id"), str(ev.get("event_id") or ""), db)
+    out.trail.extend(trail)
+    out.gaps.extend(cgaps)
+    return out
+
+
 HOPS: dict[str, Hop] = {
     "gpu_pool_events": gpu_pool_hop,
+    "body_change_review_event": body_change_review_hop,
 }
 
 _SNAPSHOT = "built from a live state snapshot (no stored source row); same-correlation and arc hops cover it"
@@ -529,6 +615,11 @@ GENERIC_OK: dict[str, str] = {
     "retro_play": _GENERIC,
     "retro_look": _GENERIC,
     "street_event": _GENERIC,
+    "room_arrival": _GENERIC,
+    "embodied_action": "source row is embodied_action by action_id (requested/applied/timeline/witness); same-correlation and arc hops cover it",
+    "embodied_body_event": "source row is embodied_body_event by event_id (kind, from/to, detail); same-correlation and arc hops cover it",
+    "rest_transition": "the row itself (temporal_self_event) holds the host, the change and who asked",
+    "hub_browse": "Hub browse ping (temporal_self_event); same-correlation and arc hops cover it",
     "body_binding": _SNAPSHOT,
     "faculty_status_changed": _SNAPSHOT,
     "office_session": _GENERIC,
@@ -543,6 +634,13 @@ GENERIC_OK: dict[str, str] = {
     "personality_choice": _GENERIC,
     "goal_episode": _GENERIC,
     "project_step": _GENERIC,
+    "rhythm_measure": _GENERIC,
+    "finding_bet": _GENERIC,
+    "orion_want": _GENERIC,  # issue #4693: one act on one of Orion's wants
+    "replica_thought": _GENERIC,
+    "exploration_finding": "source row is exploration_finding by finding_id (things, evidence_refs, measure); its look is orion_scope.scout_look",
+    "chore": "the row itself (temporal_self_event) holds the issue, the verdict and the act",
+    "feeling_transition": "the row itself (temporal_self_event) holds the FeelingTransitionV1 coordinates, causes, evidence_refs, and arousal freshness audit",
     "reverie_chain": "retired kind (history rows only); generic hop",
     "expectation_verdict": "retired kind (history rows only); generic hop",
 }

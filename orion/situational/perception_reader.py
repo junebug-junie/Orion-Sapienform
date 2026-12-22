@@ -25,6 +25,7 @@ from typing import Any, Mapping, NamedTuple, Sequence
 from sqlalchemy import bindparam, create_engine, text
 
 from orion.situational.street_material import (
+    NOT_CAMERA_CAPTION_SQL,
     REDUCER_EVENT_TYPES_SQL,
     dedupe_street_captions,
     split_caption_sql,
@@ -42,6 +43,8 @@ _ENGINE_URL: str | None = None
 # slow database must degrade to "no percept" rather than delay a reply.
 _QUERY_STATEMENT_TIMEOUT_MS = 1500
 _CONNECT_TIMEOUT_SEC = 3
+DEFAULT_NAMED_SCENE_MAX_AGE_SEC = 1800.0
+DEFAULT_ROOM_SCENE_FRESH_SEC = 900.0
 
 
 def _dsn() -> str:
@@ -93,7 +96,64 @@ def vision_events_legacy_cutoff() -> datetime:
     return ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
 
 
-def _room_percept_stmt():
+def named_scene_max_age_sec() -> float:
+    raw = (os.getenv("ORION_NAMED_SCENE_MAX_AGE_SEC") or "").strip()
+    if not raw:
+        return DEFAULT_NAMED_SCENE_MAX_AGE_SEC
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        logger.warning("bad ORION_NAMED_SCENE_MAX_AGE_SEC=%r; using default", raw)
+        return DEFAULT_NAMED_SCENE_MAX_AGE_SEC
+
+
+def format_named_scene_age_wording(
+    narrative: str,
+    *,
+    observed_at: datetime,
+    now: datetime,
+    max_age_sec: float,
+) -> str:
+    """Past vs now wording for named_scene rows (issue #4537 patch 4)."""
+    if observed_at.tzinfo is None:
+        observed_at = observed_at.replace(tzinfo=timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    age = max(0.0, (now - observed_at).total_seconds())
+    text = str(narrative or "").strip()
+    if age <= max_age_sec:
+        mins = int(age // 60)
+        if mins <= 0:
+            return f"just now: {text}"
+        return f"{mins} min ago: {text}"
+    # Past the hard cutoff: callers should not show these; if they do, date + clock.
+    stamp = observed_at.astimezone(now.tzinfo).strftime("%Y-%m-%d %H:%M")
+    return f"Earlier, on {stamp}: {text}"
+
+
+def _named_scene_stmt():
+    from sqlalchemy import DateTime, Text, bindparam
+
+    # Portable across Postgres (live) and SQLite (unit tests): bind min_created_at
+    # from Python instead of make_interval; grounded flag as JSON text 'true'.
+    # The CAST is required: entities is jsonb live, and Postgres has no LIKE for
+    # jsonb (issue #4901).
+    # Hard cutoff matches ORION_NAMED_SCENE_MAX_AGE_SEC (Orion PR #4627 q3).
+    return (
+        text(
+            "SELECT narrative, created_at FROM vision_events "
+            "WHERE event_type = 'named_scene' AND narrative IS NOT NULL AND narrative <> '' "
+            "AND stream_id IN :stream_ids "
+            "AND CAST(entities AS TEXT) LIKE '%\"grounded\": true%' "
+            "AND created_at > :min_created_at "
+            "ORDER BY created_at DESC LIMIT 1"
+        )
+        .bindparams(bindparam("stream_ids", expanding=True))
+        .columns(narrative=Text, created_at=DateTime(timezone=True))
+    )
+
+
+def _room_percept_stmt(*, described_only: bool = False):
     """Newest narrated row from a ROOM camera.
 
     `vision_events` is shared by every camera: the council narrates the
@@ -105,14 +165,32 @@ def _room_percept_stmt():
     (`vision_events_legacy_cutoff`) -- they all came from the room cameras,
     the only ones that existed then. A NULL row after the cutoff is refused.
 
+    Three kinds of room-camera row are not the room percept (Orion, PR #5160):
+    reducer grades; a `camera_caption`, one frame's caption, which must carry
+    its label and does so on the street line; and a `named_scene`, which only
+    `_named_scene_stmt` may show, after checking its grounding and age.
+
+    `described_only` also skips `person_presence` ("A person was detected on
+    camera.") and rows older than `:fresh_after`. It says only that somebody was
+    there, so it must not hide a scene that is still fresh (Orion, PR #5160
+    round 2). Who is in view has its own source, `fetch_presence_resolved`.
+
     Expanding IN (not `= ANY`) so the same statement runs on SQLite in tests.
     """
     from sqlalchemy import DateTime, Text, bindparam
 
+    described = (
+        "AND COALESCE(event_type, '') <> 'person_presence' AND created_at >= :fresh_after "
+        if described_only
+        else ""
+    )
     return (
         text(
             "SELECT narrative, created_at FROM vision_events "
             "WHERE narrative IS NOT NULL AND narrative <> '' "
+            f"AND {REDUCER_EVENT_TYPES_SQL} AND {NOT_CAMERA_CAPTION_SQL} "
+            "AND COALESCE(event_type, '') <> 'named_scene' "
+            f"{described}"
             "AND (stream_id IN :stream_ids "
             "     OR (stream_id IS NULL AND created_at < :legacy_cutoff)) "
             "ORDER BY created_at DESC LIMIT 1"
@@ -123,7 +201,10 @@ def _room_percept_stmt():
 
 
 def fetch_latest_percept(
-    *, stream_ids: Sequence[str], legacy_cutoff: datetime | None = None
+    *,
+    stream_ids: Sequence[str],
+    legacy_cutoff: datetime | None = None,
+    fresh_sec: float = DEFAULT_ROOM_SCENE_FRESH_SEC,
 ) -> dict[str, Any] | None:
     """Return the newest vision percept, or None if there is none / on any error.
 
@@ -134,20 +215,52 @@ def fetch_latest_percept(
     Returns ``{"scene_summary": str, "observed_at": datetime}``. The caller owns
     the staleness decision -- this returns the newest row regardless of age, so
     the age gate lives in one place (`situation.py`) rather than being split
-    across the reader and the composer.
+    across the reader and the composer. `fresh_sec` is that same gate, passed in
+    only so a fresh scene is preferred over a newer bare person detection.
     """
     engine = _get_engine()
     if engine is None:
         return None
+    now = datetime.now(timezone.utc)
     try:
         with engine.connect() as conn:
             # A sentinel keeps the expanding IN valid when no stream is
             # configured: legacy rows only, never "every camera".
-            ids = [str(s) for s in stream_ids if str(s).strip()] or ["\x00none"]
+            ids = [str(s) for s in stream_ids if str(s).strip()] or ["__no_room_stream__"]
             cutoff = legacy_cutoff or vision_events_legacy_cutoff()
+            max_age = named_scene_max_age_sec()
+            # Never older than the caller's own gate: the caller would refuse such a
+            # named scene, and it would have hidden a fresh room scene meanwhile.
+            min_created = now - timedelta(seconds=min(max_age, fresh_sec))
+            try:
+                scene_row = conn.execute(
+                    _named_scene_stmt(),
+                    {"stream_ids": ids, "min_created_at": min_created},
+                ).first()
+            except Exception as scene_exc:  # noqa: BLE001 -- fall through to room percept
+                logger.warning("situation_named_scene_read_failed err=%s", scene_exc)
+                scene_row = None
+                # Postgres refuses every later statement in a failed transaction,
+                # so without this the room read below fails too (issue #4901).
+                conn.rollback()
+            if scene_row is not None:
+                observed_at = scene_row[1]
+                if observed_at is not None and observed_at.tzinfo is None:
+                    observed_at = observed_at.replace(tzinfo=timezone.utc)
+                summary = format_named_scene_age_wording(
+                    str(scene_row[0]),
+                    observed_at=observed_at or now,
+                    now=now,
+                    max_age_sec=max_age,
+                )
+                return {"scene_summary": summary, "observed_at": observed_at, "named_scene": True}
+            room = {"stream_ids": ids, "legacy_cutoff": cutoff}
             row = conn.execute(
-                _room_percept_stmt(), {"stream_ids": ids, "legacy_cutoff": cutoff}
+                _room_percept_stmt(described_only=True),
+                {**room, "fresh_after": now - timedelta(seconds=fresh_sec)},
             ).first()
+            if row is None:
+                row = conn.execute(_room_percept_stmt(), room).first()
     except Exception as exc:  # noqa: BLE001 -- fail-open by contract
         logger.warning("situation_perception_read_failed err=%s", exc)
         return None

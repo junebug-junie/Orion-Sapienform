@@ -2,7 +2,8 @@
 ``built_at_commit`` tag on an interval, publishes a
 ``CodebaseDeltaV1(domain="graph")`` event only when graphify has actually
 re-run since the last check -- event-triggered off a real content change,
-not a fixed-cadence diff like pr_lifecycle.
+not a fixed-cadence diff like pr_lifecycle. The same graph at a new path
+(a republish) is logged, not sent: it is not an observation of churn.
 
 State (the last-seen ``GraphSnapshotStats``) is caller-owned, kept in-process
 only -- **deliberately not appended to ``snapshot_history.py``'s JSONL log
@@ -120,9 +121,15 @@ async def graph_delta_loop(
                     logger.info("cocreation_graph_delta_cold_start commit_sha=%s", commit_sha)
                 elif commit_sha != last_snapshot.commit_sha or graph_json_path != last_graph_json_path:
                     curr_snapshot = await asyncio.to_thread(_load_snapshot, repo_path, commit_sha, str(graph_json_path.parent))
-                    delta = graph_structural_delta(last_snapshot, curr_snapshot)
-                    published = await _publish(bus, channel, source, delta)
-                    if published:
+                    if curr_snapshot == last_snapshot:
+                        # Same commit, counts and god nodes at a new path: the graph
+                        # was republished, not rebuilt. An event would put a false
+                        # zero-churn sample in the substrate baseline.
+                        logger.info("cocreation_graph_delta_unchanged path=%s", graph_json_path)
+                        last_graph_json_path = graph_json_path
+                    elif await _publish(
+                        bus, channel, source, graph_structural_delta(last_snapshot, curr_snapshot)
+                    ):
                         last_snapshot = curr_snapshot
                         last_graph_json_path = graph_json_path
                     # else: leave last_snapshot unchanged, same reasoning as

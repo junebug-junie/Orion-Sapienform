@@ -53,6 +53,8 @@ Configured via `SQL_WRITER_SUBSCRIBE_CHANNELS` (JSON list).
 
 **Goal episode verdicts (2026-12-01, act consequence bets Patch 2, #3953):** `app/field_goal_verdict.py` runs once a minute (`FIELD_GOAL_VERDICT_INTERVAL_SEC`, 0 disables). For each ended episode of a target in `config/goals/act_targets.yaml` (today only `world:chat` <- `say` acts by `hub.chat_reply` / `hub.outreach`), it reads the acts that opened while the episode held and, once they settle, writes `verdict` (`completed` if one closed with outcome 1, `failed` if none did, `void` if every graded act fell where Juniper's reply base rate for that act's own hour and horizon is under 0.1), `verdict_at`, `acts_n`, `acts_used_n`, `verdict_detail_json`, and the target's discount state `failure_discount_after` (rules in `orion/attention/field_attention/goal_verdict.py`: set after 3 failed non-void verdicts in 14 days, 0.2..0.8; cleared by one completed; halved per 72 h without an episode). The state is replayed in episode-END order on every verdict, so a late verdict for an older episode takes its own place. An episode whose serving act is still open 80 h after it ended closes void ("a serving act never settled"). The goal producer's now cites for the episode are copied into `verdict_detail_json.now_cites`. The verdict never goes to `proposal_status`. Episodes older than 4 days are not graded. Migration: `services/orion-sql-db/manual_migration_field_goal_episode_verdict_v1.sql` (apply before deploying). Replay (read-only): `python services/orion-sql-writer/evals/goal_episode_verdict_replay.py`.
 
+**One saved reply per message (2026-12-22, issue #5683):** `reply_run_id` and `reply_attempt` on `chat_history_log` and `aitown_chat_history_log` say which durable run wrote `response`, and on which attempt (both NULL = live chat). Before a chat write, `_reply_verdict` in `app/worker.py` reads the saved row under the row lock. It refuses the write when the row already holds a reply from another writer (live chat or another run), or from a later attempt of the same run. A refused reply writes no `chat_message` row and no reasoning trace either; the message path checks again in the transaction that writes `chat_message`. If that check itself fails, a durable reply goes to the fallback log and a live one is written. Log lines: `chat_reply_refused` (nothing written), `chat_reply_replaced` (a run replaced its own earlier text) and `chat_reply_check_failed`. Two saves with the same attempt number may replace each other, so the last event to arrive wins. A replaced reply takes its `thought_process` with it. Live chat over live chat is never refused. Migration: `services/orion-sql-db/manual_migration_chat_turn_path_v1.sql` (apply before deploying; an older sql-writer drops the two fields silently).
+
 ### Environment Variables
 Provenance: repo root `.env` (mesh globals: `ORION_BUS_URL`, `PROJECT`, `NET`, …) → service `.env_example` → `docker-compose.yml` → `settings.py`
 
@@ -713,8 +715,16 @@ the individuals tick, after answers apply, while `PERSON_RECORD_ENABLED` (true):
    are ignored. Renames and cleared names revoke links.
 2. Stated pronouns from people.yaml become `person_fact` rows.
 3. Answered `person_fact` asks become `person_fact` rows (her words verbatim).
+   An answer in a category its card may not hold is refused
+   (`person_fact_answer_refused`; the ask row gets
+   `answer_detail.refused`). Then facts already stored in such a category
+   come off the card (`removed_at`, the row stays) and the open question about it
+   is `withdrawn`, with no `answered_at` and the reason in `answer_detail`
+   (`facts_retired`, `asks_retired` in the summary). Today that is
+   sexuality for anyone but the interlocutor (2026-12-17).
 4. New `person_fact` asks ("How do you know X? For example: ...", then
-   pronouns, age, gender, sexuality, ...; `orion/person_model/categories.yaml`)
+   pronouns, age, gender, ...; `orion/person_model/categories.yaml`, which also
+   says which role each category is for; an animal gets its own questions)
    open under their own cap `PERSON_FACT_ASK_DAILY_CAP` (3), one open per
    person, least-asked person first. Pictures (2026-10-23): only up to 3 that
    Juniper herself tied to that person (`orion/person_model/pictures.py`: the
@@ -729,7 +739,11 @@ the individuals tick, after answers apply, while `PERSON_RECORD_ENABLED` (true):
 name are two people until Juniper joins them in the Hub People panel
 (`person.merged_into`, `manual_migration_person_merge_v1.sql`). The planner then
 resolves the joined name to the person kept and moves its clusters; a joined
-person is never asked about. Nothing is joined automatically.
+person is never asked about. Nothing is joined automatically, except names
+`people.yaml` itself joins (`merged_into`) when their rows are first made.
+
+An animal (`role: animal` in people.yaml) is never linked to a camera cluster; a
+person cluster typed with its name is logged as the conflict `animal_name`.
 
 Needs `manual_migration_person_record_v1.sql`; without it the step reports
 `person_record: migration_missing`. Dry run on live data:
@@ -856,7 +870,7 @@ person record (one 8-minute visit on 11-05 was split into 10 records). Each row 
   second person). An unsure score for anyone in the album reads "(maybe)", not "someone I don't know".
   Known limit: a lone stranger reads "Juniper (probably)" -- the prior, said as a guess.
 - **timeline**: the stream's `camera_caption` rows (frame time from `frame_ts:`), opener "The person in the image
-  is" removed, consecutive repeats folded. Council `visual_observation` rows are not activity.
+  is" removed, consecutive repeats folded (`last_at` = the last one). Council `visual_observation` rows are not activity.
 - **label**: "Juniper (probably) in the office: <activities>", at most 300 characters (the Temporal Self arc
   label; orion-durable-runs source `office_session` relabels the office company arc from the final row).
 - **image_refs**: person crop thumbnails of the visit (unknown first); thumbnails are kept forever by the host.
@@ -1287,7 +1301,8 @@ Producers publish `act_opened` / `act_closed` grammar events (`ActV1` on `Gramma
   being off for more than 24 h, since the live loop only looks back 24 h).
 
 Producers today: orion-thought paintings (`make`), hub chat reply (`say`), hub outreach
-(`say`/`ask`), hub world-pulse reading Stage 1 (`look`). Debug surface: `GET /act/ledger?days=7`.
+(`say`/`ask`), hub world-pulse reading Stage 1 (`look`). Debug surface: `GET /act/ledger?days=7`;
+`resting_void` there counts acts set aside because Orion's model host was resting (`days=1` for one day).
 Kill switch: `SQL_WRITER_ACT_LEDGER_ENABLED=false` (events still land in `grammar_events`).
 Eval: `python evals/act_ledger_calibration.py [--live]`.
 
@@ -1335,7 +1350,9 @@ physiology report reads from `grammar_acts.cost_json`:
   Rest is PINNED per host in `config/physiology/rest_body.yaml` (never a rolling percentile: the dojo
   raised athena's rolling floor ~350 W); a host whose `rest_w` exceeds `approved_rest_w` is refused.
   Card idle floor = p05 of the card's own watts over the 24 h before the UTC day (it only weights the
-  split). A host with no chassis meter or no rest (hecate today) falls back to GPU above idle, and
+  split). A host whose own rows carry no `chassis_watts` (hecate) uses the PDU reading athena makes for it
+  (`orion_biometrics_cluster.measurements_by_node`, issue #5232). With neither, or with no rest, it
+  falls back to GPU above idle, and
   `basis.wh` says so for that host. Card -> host and nvidia-smi index come from `config/gpu_pool.yaml`.
 - `wh_gpu_by_host`: the GPU-above-idle part alone (what the old meter charged). The difference is
   the overhead (fans, PSU loss, memory) the act caused. Live circe: whole machine is ~2x GPU.

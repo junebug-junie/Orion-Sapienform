@@ -93,11 +93,19 @@ HIST = {BIO: _history(NOW - timedelta(days=7), NOW), "node:substrate.harness_clo
         "node:substrate.perception": [(NOW, 0.1)]}
 
 
-def _cycle(rollup, reader, now=NOW, history_start=None):
+def _cycle(rollup, reader, now=NOW, history_start=None, rested=None):
     return rollup.run_cycle(
         now=now, reader=reader, history=lambda n: HIST.get(n, []), node_ids=list(HIST),
-        history_start=history_start or (NOW - timedelta(days=7)),
+        history_start=history_start or (NOW - timedelta(days=7)), rested=rested,
     )
+
+
+def test_an_hour_the_model_host_rested_teaches_no_outcome() -> None:
+    first = _cycle(SelfSignalOutcomeRollup(), FakeReader()).hour_rows[0]
+    assert first.outcomes
+    rested = _cycle(SelfSignalOutcomeRollup(), FakeReader(),
+                    rested=lambda start, end: start <= first.hour_start < end).hour_rows[0]
+    assert rested.outcomes == [] and rested.signals == first.signals
 
 
 def test_body_signals_exclude_world_and_placeholders() -> None:

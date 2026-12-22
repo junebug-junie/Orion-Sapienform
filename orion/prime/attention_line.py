@@ -18,6 +18,9 @@ A row older than ``MAX_AGE_SEC`` (10 min, the spec's rule) renders as absent, an
 row dated more than a minute in the future. A row where no loop won says so and shows no confidence number.
 An absent line still names why, so a gap never reads as calm.
 
+What the line named is also stored per thought (``line_facts``, ``PrimeThoughtAttentionV1``): a later report can then say
+which winner a thought was shown, or why it was shown none.
+
 Pure: no I/O, no clock of its own. The read is ``services/orion-mind/app/prime_loop.py`` ``_read_attention_schema``.
 """
 from __future__ import annotations
@@ -25,6 +28,8 @@ from __future__ import annotations
 import math
 from datetime import datetime, timezone
 from typing import Any, Mapping, Optional
+
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 MAX_AGE_SEC = 600.0
 FUTURE_SKEW_SEC = 60.0  # a row dated further ahead than this is clock trouble, not a fresh reading
@@ -99,25 +104,34 @@ def _confidence(model: Mapping[str, Any]) -> str:
     return "confidence unknown (the schema recorded none)"
 
 
+def _unusable(row: Optional[Mapping[str, Any]], *, now: datetime, read_error: Optional[str] = None) -> Optional[str]:
+    """Why this row cannot be shown, or None. The line and the stored facts both ask here, so they cannot disagree."""
+    if read_error:
+        return f"the schema could not be read: {_clip(read_error)}"
+    if not row:
+        return "no schema reading is recorded"
+    model = row.get("self_model_json")
+    if not isinstance(model, Mapping):
+        return "the latest schema reading is unreadable"
+    at = _aware(row.get("generated_at") or model.get("generated_at"))
+    if at is None:
+        return "the latest schema reading has no time"
+    age = (now - at).total_seconds()
+    if age < -FUTURE_SKEW_SEC:
+        return "the latest schema reading is dated in the future"
+    if age > MAX_AGE_SEC:
+        return f"the latest schema reading is {int(age // 60)} min old; older than {int(MAX_AGE_SEC // 60)} min reads as absent"
+    return None
+
+
 def attention_schema_line(row: Optional[Mapping[str, Any]], *, now: datetime,
                           read_error: Optional[str] = None) -> str:
     """The one frame line. ``row``: ``{"generated_at", "self_model_json"}`` (the latest row) or None."""
-    if read_error:
-        return f"(absent: the schema could not be read: {_clip(read_error)})"
-    if not row:
-        return "(absent: no schema reading is recorded)"
-    model = row.get("self_model_json")
-    if not isinstance(model, Mapping):
-        return "(absent: the latest schema reading is unreadable)"
-    at = _aware(row.get("generated_at") or model.get("generated_at"))
-    if at is None:
-        return "(absent: the latest schema reading has no time)"
-    age = (now - at).total_seconds()
-    if age < -FUTURE_SKEW_SEC:
-        return "(absent: the latest schema reading is dated in the future)"
-    if age > MAX_AGE_SEC:
-        return (f"(absent: the latest schema reading is {int(age // 60)} min old; "
-                f"older than {int(MAX_AGE_SEC // 60)} min reads as absent)")
+    why = _unusable(row, now=now, read_error=read_error)
+    if why is not None:
+        return f"(absent: {why})"
+    model = row["self_model_json"]
+    age = (now - _aware(row.get("generated_at") or model.get("generated_at"))).total_seconds()
     reason = str(model.get("attention_reason") or "")
     if reason not in _REASON_WORDS:
         return f"read {max(0, int(age // 60))} min ago: no attention data in either lane; confidence unknown"
@@ -127,3 +141,55 @@ def attention_schema_line(row: Optional[Mapping[str, Any]], *, now: datetime,
         # broadcast's constant for an empty coalition, not a reading. Say nothing was chosen; show no number.
         return f"{read}: {_salient(model)}; no loop won, so nothing was chosen; confidence n/a (nothing won)"
     return f"{read}: {_salient(model)}; {_REASON_WORDS[reason]}; {_confidence(model)}"
+
+
+READS_CAP = 80
+
+
+class PrimeThoughtAttentionV1(BaseModel):
+    """One Prime thought that reached the model (POST /prime/thought-attention on orion-durable-runs): what woke it, which
+    event wants its list showed, which winner its attention line named or why it named none, and whether it did anything."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    thought_id: str = Field(min_length=1, max_length=64)
+    thought_at: AwareDatetime
+    woke_ref: Optional[str] = Field(default=None, max_length=200)  # None: a pending change woke it, not a need
+    event_refs: Optional[list[str]] = Field(default=None, max_length=50)  # None: the list was off or unread, not empty
+    line_loop_id: Optional[str] = Field(default=None, max_length=200)
+    line_label: Optional[str] = Field(default=None, max_length=300)
+    line_absent: Optional[str] = Field(default=None, max_length=300)
+    # A move tried (a refused one counts) or a concern added or dropped. None: the thought never concluded, so unknown.
+    did_something: Optional[bool] = None
+    # What Prime could read (orion/prime/reads.py), sorted. None: not recorded, which is not "nothing changed" (issue #5334).
+    prime_reads: Optional[list[str]] = Field(default=None, min_length=1, max_length=READS_CAP)
+
+    @model_validator(mode="after")
+    def _winner_or_reason(self) -> "PrimeThoughtAttentionV1":
+        if bool(self.line_loop_id) == bool(self.line_absent):
+            raise ValueError("a thought's line names a winner or says why it has none, never both or neither")
+        return self
+
+
+def no_winner(why: str) -> dict[str, Optional[str]]:
+    return {"line_loop_id": None, "line_label": None, "line_absent": why[:300]}
+
+
+def line_facts(row: Optional[Mapping[str, Any]], *, now: datetime,
+               read_error: Optional[str] = None) -> dict[str, Optional[str]]:
+    """What the line built from the same arguments names, for storage. Read from the row and never from the sentence, so
+    rewording the line changes nothing stored. A stale or unreadable row is never stored as a winner the thought saw."""
+    why = _unusable(row, now=now, read_error=read_error)
+    if why is not None:
+        return no_winner(why)
+    model = row["self_model_json"]
+    reason = str(model.get("attention_reason") or "")
+    if reason not in _REASON_WORDS:
+        return no_winner("no attention data in either lane")
+    if reason == "field_salience_only":
+        return no_winner("only field salience was read; no loop was dispatched")
+    loop_id = str(model.get("broadcast_selected_open_loop_id") or "").strip()
+    if not loop_id:
+        return no_winner("nothing won attention")
+    return {"line_loop_id": loop_id[:200], "line_absent": None,
+            "line_label": _clip(model.get("broadcast_selected_description") or "") or None}

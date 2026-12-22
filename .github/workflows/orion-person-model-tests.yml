@@ -12,10 +12,16 @@ on:
       - "orion/schemas/person_model.py"
       - "orion/schemas/registry.py"
       - "config/person_model/**"
+      - "services/orion-harness-governor/Dockerfile"
+      - "services/orion-hub/Dockerfile"
       - "orion/cognition/prompts/stance_react.j2"
       - "orion/cognition/prompts/chat_quick.j2"
       - "services/orion-mind/app/stance_handoff.py"
       - "scripts/run_person_linkage.py"
+      - "scripts/check_own_pronouns_evidence.py"
+      - "scripts/orion_sql_read.py"
+      - "scripts/check_lived_block_health.py"
+      - "tests/test_check_lived_block_health.py"
       - "tests/test_interlocutor_pronouns_in_prompts.py"
       - "tests/test_person_model_schemas_registered.py"
       - ".github/workflows/orion-person-model-tests.yml"
@@ -25,10 +31,16 @@ on:
       - "orion/person_model/**"
       - "orion/schemas/person_model.py"
       - "config/person_model/**"
+      - "services/orion-harness-governor/Dockerfile"
+      - "services/orion-hub/Dockerfile"
       - "orion/cognition/prompts/stance_react.j2"
       - "orion/cognition/prompts/chat_quick.j2"
       - "services/orion-mind/app/stance_handoff.py"
       - "scripts/run_person_linkage.py"
+      - "scripts/check_own_pronouns_evidence.py"
+      - "scripts/orion_sql_read.py"
+      - "scripts/check_lived_block_health.py"
+      - "tests/test_check_lived_block_health.py"
       - "tests/test_interlocutor_pronouns_in_prompts.py"
       - "tests/test_person_model_schemas_registered.py"
 
@@ -38,17 +50,25 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.11"
+          cache: "on"
+          cache-dependency-path: .github/workflows/orion-person-model-tests.yml
       - name: Install
         run: python -m pip install pytest pydantic pyyaml rapidfuzz==3.14.6 jellyfish==1.2.1
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.11"
+          cache-dependency-path: .github/workflows/orion-person-model-tests.yml
       - name: Person model tests
         env:
           PYTHONPATH: ${{ github.workspace }}
         run: |
           python -m pytest -q -p no:cacheprovider orion/person_model/tests \
-            tests/test_interlocutor_pronouns_in_prompts.py tests/test_person_model_schemas_registered.py
+            tests/test_interlocutor_pronouns_in_prompts.py tests/test_person_model_schemas_registered.py \
+            tests/test_check_lived_block_health.py
       - name: Dry-run CLI imports without the extractor stack
         env:
           PYTHONPATH: ${{ github.workspace }}

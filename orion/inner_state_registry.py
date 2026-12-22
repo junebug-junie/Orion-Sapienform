@@ -1068,7 +1068,7 @@ REGISTRY: tuple[InnerStateSignal, ...] = (
             "Persisted log of the per-loop salience stamped on OpenLoopV1 "
             "(orion/substrate/attention/scoring.py:192-200). The same value "
             "reaches the stance prompt through the chat attention frame; the "
-            "trace table itself is read by Hub's attention-loops view."
+            "trace table itself is read by the temporal self and the decay digest."
         ),
         cognition_consumers=(
             "services.orion-cortex-exec.app.chat_stance:build_chat_stance_inputs",
@@ -1675,9 +1675,11 @@ REGISTRY: tuple[InnerStateSignal, ...] = (
             "design: no prices and no reader until Patch B (Budget) and Patch C (Choice). "
             "Heat is read from the regulate step's own cabinet inputs (same source as "
             "regulation.state.v1's S1), so it is NOT independent of arousal's cabinet "
-            "reflex -- a mirror in a different unit, not a new signal. Known overcount: "
-            "lane slot-seconds count a durable-run hold and its child calls (which run in "
-            "the hold's slot) separately, because gpu_pool_events carry no hold_lease_id."
+            "reflex -- a mirror in a different unit, not a new signal. Lane slot-seconds: "
+            "a child call that runs inside a durable-run hold's slot is NOT counted again "
+            "since Patch B1 (orion/physiology/body.py _lease_intervals reads hold_lease_id "
+            "from gpu_pool_leases; warning lane_child_leases_in_hold_slots:<n> counts the "
+            "skips). Ticks before Patch B1 (PR #2911) can hold that double count."
         ),
     ),
     InnerStateSignal(

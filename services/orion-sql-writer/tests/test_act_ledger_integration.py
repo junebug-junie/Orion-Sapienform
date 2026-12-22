@@ -22,7 +22,7 @@ from app.models.grammar_trace import (  # noqa: F401 -- registers the grammar ta
     GrammarTraceSQL,
 )
 from orion.grammar.act_ledger import EXPIRY_GRACE_SEC, resolve_due_acts
-from orion.grammar.acts import act_closed_event, act_opened_event, build_act
+from orion.grammar.acts import PRODUCER_NOTE_MAX, act_closed_event, act_opened_event, build_act
 from orion.grammar.ledger import apply_grammar_trace_batch
 
 pytestmark = pytest.mark.integration
@@ -136,6 +136,46 @@ def test_open_then_producer_close_grades_into_l10(session):
     assert row2["predicted"] == pytest.approx(mean) and row2["predicted_n"] == 1 and row2["cold_start"] is False
 
 
+PRIME_NOTE_CAP = 3967  # PrimeRuntime.note_cap; orion-mind cannot be imported here (both packages are ``app``)
+
+
+def _prime_note(length):
+    """A note as long as asked: Prime's text and the episodes shown, then a wake with more waiting than fits."""
+    from orion.prime.stretch import SHOWN_NOTE_MAX
+    from orion.prime.wake import WAKE_DATA_CAP, WAKE_MARK, change, wake_fields, wake_note
+
+    assert PRIME_NOTE_CAP == 500 + len(" | ") + SHOWN_NOTE_MAX + len(WAKE_MARK) + WAKE_DATA_CAP
+
+    at = datetime.now(timezone.utc)
+    changes = [change("x", code="promise_made", ref=f"act:{i:02d}" + "r" * 180, at=at) for i in range(20)]
+    wake = wake_note(wake_fields(changes))
+    assert WAKE_DATA_CAP - 300 < len(wake)
+    return "w" * (length - len(wake)) + wake
+
+
+@pytest.mark.parametrize("length", [PRIME_NOTE_CAP, PRODUCER_NOTE_MAX])
+@pytest.mark.parametrize("resting", [False, True])
+def test_a_long_prime_note_reaches_the_chronicle_with_why_it_woke(session, monkeypatch, resting, length):
+    """Issue #5321: the ledger kept 500 characters, so the wake data at the note's end never reached the chronicle."""
+    from orion.grammar import act_ledger
+    from orion.temporal_self.sources import prime_thought
+
+    if resting:  # a thought that failed while its body rested: the void word goes in front, and nothing falls off the end
+        monkeypatch.setattr(act_ledger, "_rest_excuses", lambda *a, **k: True)
+    note = _prime_note(length)
+    assert len(note) == length
+    act = build_act(actor="prime", verb="infer", key=f"t-{resting}-{length}", signal_id="artifact_produced", horizon_sec=780.0, basis="b")
+    common = dict(source_service="orion-mind", source_component="prime")
+    apply_grammar_trace_batch(session, [act_opened_event(act, **common)])
+    apply_grammar_trace_batch(session, [act_closed_event(act, produced=not resting, note=note, note_cap=length, **common)])
+    row = dict(_row(session, act.act_id))
+    assert row["outcome_note"].endswith(note)
+    assert row["outcome_note"].startswith("void:") is resting
+    payload = prime_thought(row).payload
+    assert (payload["wake_road"], payload["wake_reason"]) == ("change", "promise_made")
+    assert "wake_unreadable" not in payload and payload["wake_also"]
+
+
 def test_second_close_and_replay_do_not_double_count(session):
     act = _make_act()
     apply_grammar_trace_batch(session, [act_opened_event(act, source_service="orion-thought", source_component="t")])
@@ -147,6 +187,24 @@ def test_second_close_and_replay_do_not_double_count(session):
     assert _row(session, act.act_id)["outcome_value"] == 1.0
     assert session.execute(text("SELECT count(*) FROM substrate_action_outcomes")).scalar() == 1
     assert _posterior(session, "act:make", "thought.painting", "artifact_produced")[1] == 1
+
+
+def test_late_open_keeps_an_arm_the_close_already_stored(session):
+    """Issue #4882. A reply close can land before its open. The open still carries a null arm.
+    That open must not wipe the arm the close stored."""
+    act = build_act(actor="curiosity.replica", verb="infer", key="reply-1", signal_id="artifact_produced",
+                    horizon_sec=3600.0, basis="reply", test_before="holdback:control",
+                    object_ref="curiosity_replica_reply:r1")
+    apply_grammar_trace_batch(session, [act_closed_event(
+        act, produced=True, source_service="orion-mind", source_component="replica",
+        note="answered Prime's focus f1: challenge")])
+    assert _row(session, act.act_id)["test_before"] == "holdback:control"
+    opened = act.model_copy(update={"test_before": None})
+    apply_grammar_trace_batch(session, [act_opened_event(
+        opened, source_service="orion-mind", source_component="replica")])
+    row = _row(session, act.act_id)
+    assert row["opened_at"] is not None
+    assert row["test_before"] == "holdback:control"
 
 
 def test_close_before_open_is_kept_and_open_does_not_rewrite_prediction(session):
@@ -511,6 +569,7 @@ _ENERGY_DDL = """
 CREATE TABLE gpu_pool_events (event_id VARCHAR PRIMARY KEY, generated_at TIMESTAMPTZ NOT NULL,
     event VARCHAR NOT NULL, lease_id VARCHAR, role VARCHAR, cards JSON, turn_correlation_id VARCHAR,
     held_ms DOUBLE PRECISION, work_class VARCHAR);
+CREATE TABLE orion_biometrics_cluster (observed_at TIMESTAMPTZ PRIMARY KEY, measurements_by_node JSONB, measurements_proxied JSONB);
 CREATE TABLE orion_biometrics_summary (id VARCHAR PRIMARY KEY, "timestamp" VARCHAR NOT NULL,
     node VARCHAR, measurements JSONB);
 CREATE TABLE energy_cost_accrued (id BIGSERIAL PRIMARY KEY, interval_start TIMESTAMPTZ NOT NULL,

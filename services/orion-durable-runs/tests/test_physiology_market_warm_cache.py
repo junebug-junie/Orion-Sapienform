@@ -254,10 +254,11 @@ def test_a_bid_older_than_the_snapshot_is_served_fresh_without_a_refresh():
 
 def test_a_hung_refresh_is_abandoned_so_the_next_one_can_run(monkeypatch):
     async def go():
-        monkeypatch.setattr(pm, "REFRESH_TIMEOUT_SEC", 0.2)
         pool = _SlowPool()
         m = _warm_market(pool)
         await _seed(m, pool)
+        # After the seed: a slow CI machine took over 0.2 s for that first, healthy read.
+        monkeypatch.setattr(pm, "REFRESH_TIMEOUT_SEC", 0.2)
         pool.delay = 10.0
         later = NOW + timedelta(seconds=TTL + 1)
         await m.bid(_want(1), later)

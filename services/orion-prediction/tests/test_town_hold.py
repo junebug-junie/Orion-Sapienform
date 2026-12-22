@@ -750,6 +750,33 @@ def test_the_run_result_is_one_row_with_the_experience_payload():
     assert "GPU3" in d["summary"] and "tier-1" in d["summary"]
 
 
+@pytest.mark.parametrize("verdict", ["contaminated", "not_shown"])
+def test_a_run_whose_hold_was_not_shown_to_work_gives_no_number_anywhere(verdict):
+    from app.effects import Effects
+    from app.town_hold import run_result
+    from orion.temporal_self.sources import experiment_result
+
+    store, table = _run_world()
+    if verdict == "contaminated":
+        off = next(r for r in store.ivs if r["arm"] == "off")
+        store.acts.append({"opened_at": off["started_at"] + timedelta(minutes=5),
+                           "closed_at": off["started_at"] + timedelta(minutes=9)})
+    else:
+        store.acts.clear()   # no session in either arm
+    row = run_result(table, store, "run-x")
+    d = row["details"]
+    assert d["manipulation"]["verdict"] == verdict and row["effect"] is not None and d["effect_z"] is None
+    assert "gave no result" in d["summary"][:120] and len(d["summary"]) <= 200 and " W" not in d["summary"]
+    told = experiment_result({"estimate_id": "e1", **row, "created_at": T_NIGHT})
+    assert told.label == d["summary"] and told.verdict == verdict
+    assert not [k for k in ("effect", "ci_lo", "ci_hi", "p_value", "effect_z", "tier1_hold_s") if told.payload[k] is not None]
+    out = table.build()
+    assert out["n_rows"] == 0 and out["experiments"] == [] and len(out["left_out"]) == 10
+    fx = Effects.__new__(Effects)
+    fx.store, fx.outcome_spec = store, lambda sid: SimpleNamespace(unit="W")
+    assert fx.best_effect(ACTION, "circe.gpu3_watts")["claim_kind"] == "none"
+
+
 def test_the_manipulation_check_catches_a_leak():
     from app.family_c import manipulation_summary
 

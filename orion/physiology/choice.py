@@ -19,9 +19,16 @@ What is charged in C1, and what is not (said in every decision's warnings, never
 * ``attention:juniper``: messages (``juniper_msgs``) over the daily cap. Under pacing (2026-11-10)
   the posted price is the per-message threshold x the cap, so the charge is that threshold per
   message, and a price deferral's ``retry_after_sec`` is when the day's allowance relieves it.
-* ``heat``, ``energy``, ``claude``: per-act heat, watt-hours and Claude limit events are NOT
-  measured yet (``wh_by_host``/``claude_limit_events`` are null on every act), so they are listed
-  as ``unpriced:<constraint>`` instead of charged at 0. The spinal heat reflex still applies.
+* ``energy`` (needs-not-cost M5, 2026-12-09): watt-hours are measured per act now (``wh_by_host``, filled on
+  close; ~75% of closed acts, 7 d to 2026-12-08). A family with measured acts is charged
+  ``(Wh / 1000) x tariff / (activity allowance over the price horizon)`` (a fraction of the budget the energy price
+  is posted against) times the posted energy price: the same form as the lane charge. Wh is the p90 of the
+  family's summed ``wh_by_host`` over its 30-day window (``appetite.act_wh``: NULL, and 0.0 on a slot-holding act,
+  are unmeasured). A family with no measured act carries ``unpriced:energy:wh_by_host_unmeasured`` on that decision
+  only. Off (``MarketContext.energy_charge`` False, ORION_PHYSIOLOGY_ENERGY_CHARGE=off): unpriced on every decision.
+* ``heat``, ``claude``: per-act heat (``heat_c_by_host``) and Claude limit events are still not filled on any
+  act, so they are listed as ``unpriced:<constraint>`` instead of charged at 0. Heat is not charged from
+  watt-hours: energy already charges the same watts (no double charge). The spinal heat reflex still applies.
 
 Reservations (Organ 2, replay R6). Each funded bid reserves its cost on the constraints it would
 use. A later bid on a CAPACITY line (a lane, Juniper's cap) is admitted only if
@@ -143,7 +150,39 @@ FLOOR_TIER = 2
 SYNTHETIC_PRODUCERS = frozenset({"deploy-verification", "probe", "replay", "test"})
 MAX_LISTED = 10
 CAPACITY_CONSTRAINTS_PREFIX = (LANE_PREFIX, ATTENTION_JUNIPER)
-UNMEASURED = {HEAT: "wh_by_host", ENERGY: "wh_by_host", CLAUDE: "claude_limit_events"}
+# Per-act cost fields not filled on any act yet (said on every decision; never charged at 0). Energy left this map in
+# needs-not-cost M5: its warning is per family now (a family with no measured wh_by_host act).
+UNMEASURED = {HEAT: "heat_c_by_host", CLAUDE: "claude_limit_events"}
+HOURS_PER_MONTH = 730.0   # the Budget organ's month (orion/physiology/budget.py HOURS_PER_MONTH)
+DEFAULT_ENERGY_HORIZON_SEC = 6 * 3600.0   # the energy price's horizon (budget.DEFAULT_SPECS) when unread
+
+
+def energy_charge_item(reading: Optional[PhysiologyConstraintReadingV1], wh: Optional[float], *, enabled: bool = True
+                       ) -> tuple[Optional[tuple[float, float, Optional[float]]], Optional[str]]:
+    """needs-not-cost M5: (the energy charge item (cost_frac, Wh, None), warning). The cost fraction is the act's
+    dollars over the activity allowance spread over the price's horizon:
+
+        cost_frac = (Wh / 1000) x tariff $/kWh / (allowance $/month x horizon_h / 730)
+
+    so a posted price of 1 charges an act that would spend the whole horizon's share of the allowance a full unit of
+    want-value, as a lane charge does for a whole window of slot time. Unpriced (warning, no item) when the charge
+    is off, the family has no measured act, or the reading has no tariff, no allowance or no price. Never 0."""
+    if not enabled:
+        return None, "unpriced:energy:charge_off"
+    if wh is None:
+        return None, "unpriced:energy:wh_by_host_unmeasured"
+    if reading is None or reading.price is None:
+        return None, "unpriced:energy:no_energy_price"
+    d = reading.detail or {}
+    tariff, allow = d.get("latest_rate_usd_per_kwh"), d.get("activity_allowance_usd")
+    if not isinstance(tariff, (int, float)) or isinstance(tariff, bool) or not math.isfinite(tariff) or tariff < 0:
+        return None, "unpriced:energy:no_tariff"
+    if not isinstance(allow, (int, float)) or isinstance(allow, bool) or not math.isfinite(allow) or allow <= 0:
+        return None, "unpriced:energy:no_activity_allowance"
+    horizon_s = reading.price.horizon_sec or DEFAULT_ENERGY_HORIZON_SEC
+    share = float(allow) * (horizon_s / 3600.0) / HOURS_PER_MONTH
+    usd = float(wh) / 1000.0 * float(tariff)
+    return (usd / share, float(wh), None), None
 
 
 # --- reservations ---------------------------------------------------------------------------------
@@ -317,6 +356,8 @@ class MarketContext:
     # Personality values (rev 4): the family weights WITHOUT source (c), read by the holdback arm. None:
     # the holdback arm reads ``weights`` (no (c) was computed, so both are the same).
     weights_holdback: Optional[Mapping[str, FamilyWeight]] = None
+    # needs-not-cost M5: charge measured energy (ORION_PHYSIOLOGY_ENERGY_CHARGE). False: energy unpriced everywhere.
+    energy_charge: bool = True
 
 
 def tier1_reserved_share(acts: Sequence[ActRecord], families: FamiliesConfig, lane: str, capacity_slot_s: float,
@@ -558,6 +599,10 @@ def decide_priced(want: WantV1, state: Optional[PhysiologyStateV1], ctx: MarketC
             warnings.append(f"unpriced:{k}:{UNMEASURED[k]}_unmeasured")
     if cost.unpriced and "gpu_slot_s_by_lane" in cost.unpriced:
         warnings.append("unpriced:lanes:no_slot_history")
+    energy_item, energy_warn = energy_charge_item(readings.get(ENERGY), cost.scalars.get("wh"),
+                                                  enabled=ctx.energy_charge)
+    if energy_warn:
+        warnings.append(energy_warn)
 
     unloaded: set[str] = set()
 
@@ -627,6 +672,8 @@ def decide_priced(want: WantV1, state: Optional[PhysiologyStateV1], ctx: MarketC
         return max(posted, message_price(juniper_sent_now() / allow) * float(jr.budget))
     if jmsgs and jr is not None and jr.budget:
         base[ATTENTION_JUNIPER] = (jmsgs / jr.budget, jmsgs, jr.budget)
+    if energy_item is not None:
+        base[ENERGY] = energy_item          # not a capacity line: never reserved against, never a veto
     lane_warn: list[str] = []
     for role, slot_s in cost.lane_slot_s.items():                 # fixed placement: every lane charged
         frac, line, warn = lane_frac(role, slot_s)

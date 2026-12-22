@@ -5,7 +5,9 @@ A fixed template over the current ``TemporalSelfFrameV1`` (orion-durable-runs
 ``[arc:<id>]`` it came from; a clause whose data is missing is left out, never filled in.
 
 Render nothing (``text == ""``, with ``skip_reason``) when the frame is missing or invalid, is
-for another local day, or is older than ``max_age_sec``. A fresh frame with no open arc is a
+for another local day, or is older than ``max_age_sec``. A dict that fails
+``TemporalSelfFrameV1`` because one arc or one event ref will not parse drops that
+item and keeps the rest. One bad item does not blank the cue. A fresh frame with no open arc is a
 real rest state and renders as one ("No attention or conversation arc is open right now.").
 A frame warning "broadcast log silent" drops the attention clauses (the record of what Orion
 attends to has stopped) and keeps the rest.
@@ -49,6 +51,7 @@ from pydantic import ValidationError
 from orion.schemas.temporal_self import (
     STANCE_CUE_MAX_CHARS,
     ArcSummaryV1,
+    ExpectationRefV1,
     OpenThreadV1,
     TemporalSelfFrameV1,
     TemporalSelfStanceCueV1,
@@ -371,6 +374,60 @@ def _threads_clause(frame: TemporalSelfFrameV1, limit: int = MAX_THREAD_REFS) ->
     return f"{n} open thread{'s' if n != 1 else ''} from conversation{cited} {refs}.", listed
 
 
+_FRAME_LISTS = {
+    "arcs_today": ArcSummaryV1,
+    "expectations_pending": ExpectationRefV1,
+    "expectations_resolved_today": ExpectationRefV1,
+    "open_threads": OpenThreadV1,
+}
+_FRAME_ONES = {
+    "active_arc": ArcSummaryV1,
+    "previous_arc": ArcSummaryV1,
+}
+
+
+def _parses(model: type, item: Any) -> bool:
+    try:
+        model.model_validate(item)
+    except ValidationError:
+        return False
+    return True
+
+
+def coerce_temporal_frame(raw: dict[str, Any]) -> TemporalSelfFrameV1 | None:
+    """Parse a frame. Skip an item this model cannot parse instead of rejecting the frame.
+
+    ``TemporalSelfFrameV1`` forbids unknown fields and unknown nested values. One
+    bad arc, one bad expectation (an event ref), or a key this build does not
+    know used to make ``model_validate`` throw and blank the cue. Those items
+    are dropped. A body that is still not a frame returns None.
+    """
+
+    try:
+        return TemporalSelfFrameV1.model_validate(raw)
+    except ValidationError:
+        pass
+    cleaned = {key: value for key, value in raw.items() if key in TemporalSelfFrameV1.model_fields}
+    for key, model in _FRAME_LISTS.items():
+        items = cleaned.get(key)
+        if not isinstance(items, list):
+            continue
+        cleaned[key] = [item for item in items if _parses(model, item)]
+    for key, model in _FRAME_ONES.items():
+        item = cleaned.get(key)
+        if item is not None and not _parses(model, item):
+            cleaned[key] = None
+    by_kind = cleaned.get("active_by_kind")
+    if isinstance(by_kind, dict):
+        cleaned["active_by_kind"] = {
+            name: item for name, item in by_kind.items() if _parses(ArcSummaryV1, item)
+        }
+    try:
+        return TemporalSelfFrameV1.model_validate(cleaned)
+    except ValidationError:
+        return None
+
+
 def project_stance_cue(
     frame: TemporalSelfFrameV1 | dict[str, Any] | None,
     now: datetime,
@@ -383,10 +440,12 @@ def project_stance_cue(
     if frame is None:
         return _skip(now, "fetch_failed")
     if not isinstance(frame, TemporalSelfFrameV1):
-        try:
-            frame = TemporalSelfFrameV1.model_validate(frame)
-        except ValidationError:
+        if not isinstance(frame, dict):
             return _skip(now, "invalid_frame")
+        parsed = coerce_temporal_frame(frame)
+        if parsed is None:
+            return _skip(now, "invalid_frame")
+        frame = parsed
     if frame.day_id != day_id_for(now, tz_name):
         return _skip(now, "wrong_day", frame)
     as_of = as_utc(frame.as_of)

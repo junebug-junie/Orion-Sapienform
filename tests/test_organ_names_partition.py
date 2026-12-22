@@ -3,6 +3,7 @@ organ names (rung 3), the capacity claims and capacity sentences (rung 4, design
 ``docs/superpowers/specs/2026-10-30-self-now-capacities-vsm-design.md``, section 6), and the PR
 field notes (``docs/superpowers/specs/2026-11-04-pr-field-notes-design.md``, "Storage and partition"),
 and the portrait lines (rung 5, ``docs/superpowers/specs/2026-11-06-self-portrait-design.md``), and the
+PR review briefs (``docs/superpowers/specs/2026-12-05-code-review-body-change-awareness-design.md``), and the
 daily reminiscence hops and body snapshots (``docs/superpowers/specs/2026-11-07-daily-reminiscence-design.md``:
 this test IS the gate Juniper opens, in a reviewed PR; it is not a config flag).
 
@@ -20,6 +21,10 @@ ALLOWED = ("orion/body_atlas/", "orion/dig/", "tests/test_organ_names_partition.
 # Patch 2): the automatic half writes code records and checks a note turn's save receipt. It hands back
 # ids and booleans, never a note's text (test_the_field_note_writer_never_hands_back_note_text below).
 FIELD_NOTE_WRITER = "services/orion-durable-runs/app/pr_field_note_ledger.py"
+# The named exception for the review-brief ledger ONLY (spec 2026-12-05-code-review-body-change-awareness-design.md,
+# decisions 1 and 21): after Hub submits, this module appends one brief and hands back the brief id and a
+# boolean. The brief's words stay on the dig line and the SQL mirror. They are not a return value.
+REVIEW_BRIEF_WRITER = "services/orion-durable-runs/app/pr_review_brief_ledger.py"
 # The second named exception, for the reminiscence ledger ONLY (design 2026-11-07-daily-reminiscence-design.md,
 # section 6, Patch 2): the daily run picks the week and checks each hop turn's save receipt. Read-only, and it
 # hands back ids, dates, counts and booleans, never a hop's text, refs or claims
@@ -32,6 +37,14 @@ REMINISCENCE_READER = "services/orion-durable-runs/app/reminiscence_ledger.py"
 # judge the saved note; it is called only from app/dream_day_store.py ``resolve_refs`` on the judge's full read
 # (test_the_dream_judge_reader_feeds_only_the_judge below), never the stored evidence quote, recall or memory.
 DREAM_JUDGE_READER = "services/orion-durable-runs/app/dream_day_receipts.py"
+# The fourth named exception, for the reminiscence ledger ONLY and for ONE reader: the daily letter (Juniper approved
+# 2026-12-17: the letter should carry who Orion was, is and is becoming). Read-only, called only by the letter's gather
+# (test_the_letter_reader_feeds_only_the_letter below). Recall and memory still do not read it. The gather copies the day's
+# hops into the letter's row (``orion_day_letter.material.reminiscence``): that saved material is the ONE place outside the
+# ledger where hop text may live. Orion's own reread tool (``orion_day``, part=looking_back) opens it there. The letter search
+# index and Prime's thread refs carry the letter's written words only, never the material.
+LETTER_READER = "orion/orion_day/reminiscence_day.py"
+LETTER_GATHER = "orion/orion_day/gather.py"
 DREAM_JUDGE_STORE = "services/orion-durable-runs/app/dream_day_store.py"
 
 
@@ -76,15 +89,27 @@ def test_only_the_atlas_and_dig_read_the_portrait_ledger():
 
 
 def test_only_the_atlas_and_dig_read_the_reminiscence_ledgers():
-    hits = _readers("reminiscence.jsonl", "reminiscence_body", "body_atlas.reminiscence",
-                    "body_atlas import reminiscence", "reminiscence_path", "reminiscence_body_path")
+    hits = _readers("reminiscence.jsonl", "reminiscence_body", "reminiscence_gaps", "body_atlas.reminiscence",
+                    "body_atlas import reminiscence", "reminiscence_path", "reminiscence_body_path",
+                    "reminiscence_gaps_path")
     assert "orion/body_atlas/reminiscence.py" in hits and "orion/dig/__main__.py" in hits  # the grep really ran
     assert REMINISCENCE_READER in hits  # the exception is real, so this check really covers it
     assert DREAM_JUDGE_READER in hits
-    assert [h for h in hits if not h.startswith(ALLOWED) and h not in (REMINISCENCE_READER, DREAM_JUDGE_READER)] == []
+    assert LETTER_READER in hits
+    assert [h for h in hits if not h.startswith(ALLOWED) and h not in (REMINISCENCE_READER, DREAM_JUDGE_READER, LETTER_READER)] == []
 
 
-LEDGER_MODULES = ("names", "claims", "field_notes", "portrait", "reminiscence", "organ_ids")  # orion.body_atlas.<module> reads a self ledger
+def test_only_the_atlas_and_dig_read_the_pr_review_briefs_ledger():
+    """Body atlas holds the ledger. Dig may read it. Durable-runs has one writer, and it
+    hands back a brief id and a boolean (test_the_review_brief_writer_returns_only_ids_and_booleans)."""
+    hits = _readers("pr_review_briefs", "body_atlas.review_briefs", "body_atlas import review_briefs",
+                    "review_briefs_path")
+    assert "orion/body_atlas/review_briefs.py" in hits  # the grep really ran
+    assert REVIEW_BRIEF_WRITER in hits  # the exception is real, so this check really covers it
+    assert [h for h in hits if not h.startswith(ALLOWED) and h != REVIEW_BRIEF_WRITER] == []
+
+
+LEDGER_MODULES = ("names", "claims", "field_notes", "portrait", "reminiscence", "organ_ids", "review_briefs")  # orion.body_atlas.<module> reads a self ledger
 
 
 def _ledger_imports(tree) -> list[str]:
@@ -122,7 +147,9 @@ def test_no_module_outside_the_atlas_and_dig_imports_a_ledger_module_in_any_form
         found = _ledger_imports(tree)
         if rel == FIELD_NOTE_WRITER:  # may import field_notes, and nothing else of the self ledgers
             found = [m for m in found if m not in ("field_notes", "orion.body_atlas.field_notes")]
-        if rel in (REMINISCENCE_READER, DREAM_JUDGE_READER):  # may import reminiscence, nothing else of the ledgers
+        if rel == REVIEW_BRIEF_WRITER:  # may import review_briefs, and nothing else of the self ledgers
+            found = [m for m in found if m not in ("review_briefs", "orion.body_atlas.review_briefs")]
+        if rel in (REMINISCENCE_READER, DREAM_JUDGE_READER, LETTER_READER):  # may import reminiscence, nothing else of the ledgers
             found = [m for m in found if m not in ("reminiscence", "orion.body_atlas.reminiscence")]
         if found:
             bad.append(rel)
@@ -141,6 +168,26 @@ def test_the_field_note_writer_never_hands_back_note_text():
           and isinstance(c.ops[0], ast.IsNot) and isinstance(c.comparators[0], ast.Constant)
           and c.comparators[0].value is None}
     assert [ast.unparse(u) for u in uses if id(u) not in ok] == []
+
+
+def test_the_review_brief_writer_returns_only_ids_and_booleans():
+    """Every public function of the exception declares an id/boolean-shaped return, and no ``return``
+    hands back a loaded record, a live map, or a dumped brief."""
+    import ast
+
+    allowed = {"bool", "int", "tuple[str, bool]"}
+    tree = ast.parse((_REPO / REVIEW_BRIEF_WRITER).read_text(encoding="utf-8"))
+    public = [f for f in ast.walk(tree) if isinstance(f, ast.FunctionDef) and not f.name.startswith("_")]
+    assert len(public) >= 3  # readable, live_count, write
+    assert {f.name: ast.unparse(f.returns) if f.returns else None for f in public
+            if (ast.unparse(f.returns) if f.returns else None) not in allowed} == {}
+    bad = []
+    for ret in (n for n in ast.walk(tree) if isinstance(n, ast.Return) and n.value is not None):
+        v = ret.value
+        if isinstance(v, ast.Name) or (isinstance(v, ast.Call) and isinstance(v.func, ast.Attribute)
+                                       and v.func.attr in ("load", "live", "model_dump", "model_dump_json")):
+            bad.append(ast.unparse(ret))
+    assert bad == []
 
 
 def test_the_field_note_writer_returns_only_ids_and_booleans():
@@ -222,3 +269,16 @@ def test_the_dream_judge_reader_feeds_only_the_judge():
     assert len(branches) == 1 and uses  # the check really looked at the one use
     inside = {id(x) for x in ast.walk(branches[0])}
     assert all(id(u) in inside for u in uses)
+
+
+def test_the_letter_reader_feeds_only_the_letter():
+    """The fourth exception never writes, never touches a hop's refs or claims, and only the letter's gather calls it."""
+    import ast
+
+    tree = ast.parse((_REPO / LETTER_READER).read_text(encoding="utf-8"))
+    assert [ast.unparse(n) for n in ast.walk(tree)
+            if isinstance(n, ast.Attribute) and n.attr in ("because", "claims", "refs")] == []
+    assert [ast.unparse(n) for n in ast.walk(tree) if isinstance(n, ast.Call)
+            and getattr(n.func, "attr", getattr(n.func, "id", "")) in ("append", "open", "write_text", "write")] == []
+    callers = [h for h in _readers("reminiscence_for_letter") if "/tests/" not in h]
+    assert sorted(callers) == sorted([LETTER_READER, LETTER_GATHER, "tests/test_organ_names_partition.py"])

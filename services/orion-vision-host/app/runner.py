@@ -711,6 +711,17 @@ class VisionRunner:
 
         match_threshold = float(p.params.get("match_threshold", 0.35))
         probable_threshold = float(p.params.get("probable_threshold", 0.55))
+        # Patch 0 junk floor (room-arrival design 2026-11-03 / issue #4537):
+        # drop texture "faces" before gallery scoring so possible/probable
+        # mean a real face again. Defaults match orion.vision.face_junk.
+        from orion.vision.face_junk import (
+            DEFAULT_MIN_DETECT_CONFIDENCE,
+            DEFAULT_MIN_SIDE_PX,
+            is_junk_face,
+        )
+
+        min_detect_confidence = float(p.params.get("min_detect_confidence", DEFAULT_MIN_DETECT_CONFIDENCE))
+        min_face_side_px = float(p.params.get("min_face_side_px", DEFAULT_MIN_SIDE_PX))
         # Reinterpreted from this profile's original design (a candidate
         # gallery size) -- the gallery is now capped at exactly one
         # enrolled subject by contract, so this instead bounds how many
@@ -728,6 +739,7 @@ class VisionRunner:
         faces = mtcnn.extract(img, boxes, None) if boxes is not None else None
         candidates: List[Dict[str, Any]] = []
         kept_boxes: List[List[float]] = []
+        junk_dropped = 0
 
         if faces is not None:
             # keep_all=True (model_manager.py's construction) always stacks
@@ -741,37 +753,61 @@ class VisionRunner:
             # crowded frame in favor of lower-confidence detections that
             # merely came first.
             order = sorted(range(len(probs)), key=lambda i: (probs[i] if probs[i] is not None else -1.0), reverse=True)
-            order = order[:max_faces]
-            faces = faces[order]
-            probs = [probs[i] for i in order]
-            kept_boxes = [[float(v) for v in boxes[i]] for i in order]
-            if device.startswith("cuda"):
-                # Must match the embedder's own resident dtype (now
-                # dtype-aware per the review finding above) -- a plain
-                # fp32 tensor against fp16 weights raises a dtype
-                # mismatch, unlike the fp32-only path this replaces.
-                model_dtype = next(model.parameters()).dtype
-                faces = faces.to(device=device, dtype=model_dtype)
-            with torch.inference_mode():
-                embeddings = model(faces)
-            embeddings_np = embeddings.detach().float().cpu().numpy()
-
-            for i in range(embeddings_np.shape[0]):
-                result = match_embedding(
-                    embeddings_np[i],
-                    gallery_embedding,
-                    subject=enrolled_subject,
-                    match_threshold=match_threshold,
-                    probable_threshold=probable_threshold,
-                )
+            # Apply the junk floor before the max_faces cut so a high-confidence
+            # real face is not displaced by earlier junk detections.
+            kept_order: List[int] = []
+            for i in order:
+                box = boxes[i] if boxes is not None else None
+                box_list = [float(v) for v in box] if box is not None else None
                 detect_prob = probs[i] if i < len(probs) else None
-                candidates.append(
-                    {
-                        **result,
-                        "detect_confidence": round(float(detect_prob), 4) if detect_prob is not None else None,
-                    }
-                )
-        else:
+                if is_junk_face(
+                    detect_confidence=None if detect_prob is None else float(detect_prob),
+                    box_xyxy=box_list,
+                    min_detect_confidence=min_detect_confidence,
+                    min_side_px=min_face_side_px,
+                ):
+                    junk_dropped += 1
+                    continue
+                kept_order.append(i)
+                if len(kept_order) >= max_faces:
+                    break
+            order = kept_order
+            if not order:
+                faces = None
+            else:
+                faces = faces[order]
+                probs = [probs[i] for i in order]
+                kept_boxes = [[float(v) for v in boxes[i]] for i in order]
+            if faces is not None:
+                if device.startswith("cuda"):
+                    # Must match the embedder's own resident dtype (now
+                    # dtype-aware per the review finding above) -- a plain
+                    # fp32 tensor against fp16 weights raises a dtype
+                    # mismatch, unlike the fp32-only path this replaces.
+                    model_dtype = next(model.parameters()).dtype
+                    faces = faces.to(device=device, dtype=model_dtype)
+                with torch.inference_mode():
+                    embeddings = model(faces)
+                embeddings_np = embeddings.detach().float().cpu().numpy()
+
+                for i in range(embeddings_np.shape[0]):
+                    result = match_embedding(
+                        embeddings_np[i],
+                        gallery_embedding,
+                        subject=enrolled_subject,
+                        match_threshold=match_threshold,
+                        probable_threshold=probable_threshold,
+                    )
+                    detect_prob = probs[i] if i < len(probs) else None
+                    candidates.append(
+                        {
+                            **result,
+                            "detect_confidence": round(float(detect_prob), 4) if detect_prob is not None else None,
+                        }
+                    )
+        if junk_dropped:
+            warnings.append(f"junk_faces_dropped:{junk_dropped}")
+        if faces is None and not candidates:
             warnings.append("no_face_detected")
 
         if candidates:

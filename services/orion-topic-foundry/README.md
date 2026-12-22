@@ -100,8 +100,8 @@ every call, so repeat ticks only process segments with no prior enrichment
 - `TOPIC_FOUNDRY_LLM_TIMEOUT_SECS`
 - `TOPIC_FOUNDRY_LLM_MAX_CONCURRENCY`
 - `TOPIC_FOUNDRY_LLM_USE_BUS`
-- `TOPIC_FOUNDRY_LLM_INTAKE_CHANNEL`
-- `TOPIC_FOUNDRY_LLM_REPLY_PREFIX`
+- `TOPIC_FOUNDRY_CORTEX_REQUEST_CHANNEL`
+- `TOPIC_FOUNDRY_CORTEX_RESULT_PREFIX`
 - `TOPIC_FOUNDRY_LLM_ENABLE`
 - `TOPIC_FOUNDRY_TRAIN_DEDUP_COMPLETE_WINDOW_SECS` (default 86400 = 24 h; see "Repeat-work guards")
 - `ORION_BUS_ENABLED`, `ORION_BUS_URL`
@@ -169,7 +169,7 @@ Phase 2 adds optional semantic segmentation and segment enrichment.
 - Enrichment is controlled by `EnrichmentSpec` in `/models` or via `POST /runs/{run_id}/enrich`.
 - LLM enrichment requires setting `TOPIC_FOUNDRY_LLM_ENABLE=true` and the LLM URL/model env vars.
 - If LLM JSON parsing fails, the service falls back to the heuristic enricher.
-- LLM requests prefer the Orion bus (`TOPIC_FOUNDRY_LLM_USE_BUS=true`) and fall back to the HTTP gateway.
+- LLM requests go through cortex on the bus (`TOPIC_FOUNDRY_LLM_USE_BUS=true`, verb `topic_foundry_extract`). With the bus off, the call is skipped.
 
 ### Repeat-work guards (2026-10-30)
 
@@ -244,7 +244,7 @@ Example (truncated, representative):
 - `TOPIC_FOUNDRY_LLM_ENABLE` → `llm_enabled`
 - `TOPIC_FOUNDRY_LLM_USE_BUS` + `ORION_BUS_ENABLED` → `llm_transport` (`bus` vs `http`)
 - `TOPIC_FOUNDRY_LLM_BUS_ROUTE` → `llm_bus_route` and `defaults.llm_bus_route`
-- `TOPIC_FOUNDRY_LLM_INTAKE_CHANNEL`, `TOPIC_FOUNDRY_LLM_REPLY_PREFIX` → bus fields (only emitted when transport is `bus`)
+- `TOPIC_FOUNDRY_CORTEX_REQUEST_CHANNEL`, `TOPIC_FOUNDRY_CORTEX_RESULT_PREFIX` → bus fields (only emitted when transport is `bus`)
 - `TOPIC_FOUNDRY_EMBEDDING_URL` → `defaults.embedding_source_url` and `default_embedding_url`
 - `TOPIC_FOUNDRY_COSINE_IMPL` → `cosine_impl_default`
 - `TOPIC_FOUNDRY_INTROSPECT_SCHEMAS` → `introspection.ok` / `introspection.schemas`
@@ -286,7 +286,8 @@ LLM path is considered usable when:
 1. `TOPIC_FOUNDRY_LLM_ENABLE=true` (feature enabled), and
 2. `TOPIC_FOUNDRY_LLM_USE_BUS=true` and `ORION_BUS_ENABLED=true` (transport resolves to bus).
 
-**GPU heat shed:** a batch makes one LLM call per topic/boundary. When the gateway reply says
+**GPU heat shed:** a batch makes one LLM call per topic/boundary. The call is a cortex verb.
+When the gateway block inside that result says
 the GPU pool is shedding (`raw.details.reason` = `shed:<name>`, e.g. `shed:cabinet_hot`),
 `TopicFoundryLLMClient.request_json` returns `None` for later calls without sending them, for
 30 s doubling to 180 s (or the gateway's `retry_after_sec` if longer); one call per window
@@ -296,10 +297,11 @@ callers fall back exactly as before. Logs: one `gpu_shed_backoff_start` / `gpu_s
 
 **`TOPIC_FOUNDRY_LLM_BUS_ROUTE` is a route *key* into `orion-llm-gateway`'s route table**
 (`LLM_GATEWAY_ROUTE_TABLE_JSON`, e.g. `chat`/`agent`/`metacog`/`quick` — check that gateway's
-own live env for the current real keys, they're operator-configured and can change). It is
-**not** the intake channel name — `TOPIC_FOUNDRY_LLM_INTAKE_CHANNEL` (set separately, below)
-is what carries the literal string `LLMGatewayService` in this repo's convention
-(`orion:exec:request:LLMGatewayService`). A prior version of this example set
+own live env for the current real keys, they're operator-configured and can change). The
+client sends it as `options.llm_route` on cortex verb `topic_foundry_extract`
+(`TOPIC_FOUNDRY_CORTEX_REQUEST_CHANNEL`, default `orion:cortex:request`). It is
+**not** a channel name. The old `TOPIC_FOUNDRY_LLM_INTAKE_CHANNEL` key is unused.
+A prior version of this example set
 `TOPIC_FOUNDRY_LLM_BUS_ROUTE=LLMGatewayService` by mistake — that's the channel-name string
 sitting in the route-key field, which doesn't match any real route table key.
 
@@ -324,16 +326,16 @@ TOPIC_FOUNDRY_LLM_ENABLE=true
 TOPIC_FOUNDRY_LLM_USE_BUS=true
 ORION_BUS_ENABLED=true
 ORION_BUS_URL=redis://<tailnet-redis-host>:6379/0
-TOPIC_FOUNDRY_LLM_BUS_ROUTE=
-TOPIC_FOUNDRY_LLM_INTAKE_CHANNEL=orion:exec:request:LLMGatewayService
-TOPIC_FOUNDRY_LLM_REPLY_PREFIX=orion:llm:reply
+TOPIC_FOUNDRY_LLM_BUS_ROUTE=quick_background
+TOPIC_FOUNDRY_CORTEX_REQUEST_CHANNEL=orion:cortex:request
+TOPIC_FOUNDRY_CORTEX_RESULT_PREFIX=orion:cortex:result
 TOPIC_FOUNDRY_LLM_TIMEOUT_SECS=60
 TOPIC_FOUNDRY_LLM_MAX_CONCURRENCY=4
 ```
 
 Reply correlation:
 - Foundry creates `correlation_id` per request.
-- It sets `reply_to = <TOPIC_FOUNDRY_LLM_REPLY_PREFIX>:<correlation_id>`.
+- It sets `reply_to = <TOPIC_FOUNDRY_CORTEX_RESULT_PREFIX>:<correlation_id>`.
 - RPC response is matched using that reply channel + envelope correlation metadata.
 
 ## Troubleshooting

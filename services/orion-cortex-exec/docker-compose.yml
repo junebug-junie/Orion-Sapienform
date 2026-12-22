@@ -47,7 +47,7 @@ services:
       # above: host side overridable, container side fixed to a path the CLI actually scans.
       - ${ORION_HOST_DOCKER_CLI_PLUGINS_DIR:-/usr/libexec/docker/cli-plugins}:/usr/libexec/docker/cli-plugins:ro
       # NVIDIA: slim image omits nvidia-smi; bind-mount host binary. Needs NVIDIA Container Toolkit + `gpus`
-      # below. On hosts without a GPU stack, comment this line and `gpus`, or point ORION_HOST_NVIDIA_SMI at a
+      # below. On hosts without a GPU stack, comment this line, `gpus` and `runtime: nvidia`, or point ORION_HOST_NVIDIA_SMI at a
       # valid host path.
       - ${ORION_HOST_NVIDIA_SMI:-/usr/bin/nvidia-smi}:/usr/bin/nvidia-smi:ro
       # Read-only host repo mount (2026-08-12, skills.docker.compose_service_bringup.v1): the image only ships a
@@ -66,6 +66,11 @@ services:
       # that skill's block-device access).
       - ${ORION_HOST_DISK_HEALTH_DIR:-/mnt/telemetry/disk_health}:/hostfs/disk_health:ro
     # Expose GPU devices + driver libs into the container for nvidia-smi / NVML (requires nvidia-container-toolkit).
+    # `runtime: nvidia` is what puts the GPU on systemd's device list for this
+    # container. Without it, the next `systemctl daemon-reload` on the host takes
+    # the GPU away while the container keeps running (issue #5345). Gate:
+    # tests/test_compose_gpu_runtime.py.
+    runtime: nvidia
     gpus: all
 
     #volumes:
@@ -144,8 +149,12 @@ services:
       SKILLS_DOCKER_COMPOSE_BRINGUP_HEALTH_POLL_SEC: ${SKILLS_DOCKER_COMPOSE_BRINGUP_HEALTH_POLL_SEC:-60}
       BIOMETRICS_SERVICE_URL: ${BIOMETRICS_SERVICE_URL:-http://orion-athena-biometrics:8100}
       BIOMETRICS_HTTP_TIMEOUT_SEC: ${BIOMETRICS_HTTP_TIMEOUT_SEC:-5}
+      COMMISSION_LOOK_MIND_URL: ${COMMISSION_LOOK_MIND_URL:-http://orion-athena-mind:6611}
+      COMMISSION_LOOK_TIMEOUT_SEC: ${COMMISSION_LOOK_TIMEOUT_SEC:-8}
       ORION_PHYSIOLOGY_REPORT_URL: ${ORION_PHYSIOLOGY_REPORT_URL:-http://orion-athena-durable-runs:8121}
       ORION_PHYSIOLOGY_REPORT_TIMEOUT_SEC: ${ORION_PHYSIOLOGY_REPORT_TIMEOUT_SEC:-10}
+      ORION_BODY_INSPECT_HUB_URL: ${ORION_BODY_INSPECT_HUB_URL:-http://172.18.0.1:8080}
+      ORION_BODY_INSPECT_TIMEOUT_SEC: ${ORION_BODY_INSPECT_TIMEOUT_SEC:-5}
       ORION_SITUATION_RUNTIME_ENABLED: ${ORION_SITUATION_RUNTIME_ENABLED:-true}
       ORION_SITUATION_RUNTIME_ROUTE: ${ORION_SITUATION_RUNTIME_ROUTE:-chat}
       ORION_SITUATION_RUNTIME_TTL_SECONDS: ${ORION_SITUATION_RUNTIME_TTL_SECONDS:-120}
@@ -180,7 +189,12 @@ services:
       ENDOGENOUS_RUNTIME_STORE_PATH: ${ENDOGENOUS_RUNTIME_STORE_PATH:-/tmp/orion_endogenous_runtime_records.jsonl}
       ENDOGENOUS_RUNTIME_STORE_MAX_RECORDS: ${ENDOGENOUS_RUNTIME_STORE_MAX_RECORDS:-2000}
       ENDOGENOUS_RUNTIME_SQL_READ_ENABLED: ${ENDOGENOUS_RUNTIME_SQL_READ_ENABLED:-true}
-      ENDOGENOUS_RUNTIME_SQL_DATABASE_URL: ${ENDOGENOUS_RUNTIME_SQL_DATABASE_URL:-postgresql://postgres:postgres@orion-athena-sql-db:5432/conjourney}
+      # One role, orion_cortex_exec. Every DSN this process opens comes from
+      # CORTEX_EXEC_PG_DSN. Keys left only in env_file would keep a superuser URL.
+      POSTGRES_URI: ${CORTEX_EXEC_PG_DSN:?set CORTEX_EXEC_PG_DSN in services/orion-cortex-exec/.env}
+      ENDOGENOUS_RUNTIME_SQL_DATABASE_URL: ${CORTEX_EXEC_PG_DSN:?set CORTEX_EXEC_PG_DSN in services/orion-cortex-exec/.env}
+      SUBSTRATE_FELT_STATE_DATABASE_URL: ${CORTEX_EXEC_PG_DSN:?set CORTEX_EXEC_PG_DSN in services/orion-cortex-exec/.env}
+      ORION_AUTONOMY_STATE_DB_URL: ${CORTEX_EXEC_PG_DSN:?set CORTEX_EXEC_PG_DSN in services/orion-cortex-exec/.env}
       # Same value as the bind-mount source/target above (not the separate legacy ORION_REPO_ROOT key --
       # see .env_example for the 2026-08-12 rename note).
       ORION_REPO_ROOT: ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}
@@ -199,7 +213,7 @@ services:
       AUTONOMY_SUBJECT_MAX_WORKERS: ${AUTONOMY_SUBJECT_MAX_WORKERS:-2}
       AUTONOMY_GOAL_EXECUTION_ENABLED: ${AUTONOMY_GOAL_EXECUTION_ENABLED:-false}
       ORION_ACTION_OUTCOME_STORE_PATH: ${ORION_ACTION_OUTCOME_STORE_PATH:-/tmp/orion-action-outcomes.json}
-      ORION_ACTION_OUTCOME_DB_URL: ${ORION_ACTION_OUTCOME_DB_URL:-postgresql://postgres:postgres@orion-athena-sql-db:5432/conjourney}
+      ORION_ACTION_OUTCOME_DB_URL: ${CORTEX_EXEC_PG_DSN:?set CORTEX_EXEC_PG_DSN in services/orion-cortex-exec/.env}
       AUTONOMY_SUBQUERY_MAX_WORKERS: ${AUTONOMY_SUBQUERY_MAX_WORKERS:-3}
       AUTONOMY_CHAT_STANCE_SUBQUERY_MAX_WORKERS: ${AUTONOMY_CHAT_STANCE_SUBQUERY_MAX_WORKERS:-1}
       AUTONOMY_DRIVES_QUERY_LIMIT: ${AUTONOMY_DRIVES_QUERY_LIMIT:-80}

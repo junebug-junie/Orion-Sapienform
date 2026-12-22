@@ -18,10 +18,13 @@ failed, Hub refused, the reply could not be stored, Prime let it go, or the hori
 open its concern is kept alive (``keep_taken_on``): Orion settled the whether; the run settles the concern.
 
 Adding a source: one adapter module in orion/prime/intention_sources/ (``PREFIX``, ``SOURCE``, ``HORIZON_SEC``,
-``horizon_from``, ``fetch``, ``adapt``; optionally ``take_on_refusal(concern)``, a pure check Prime runs before the
+``horizon_from``, ``fetch``, ``adapt``; optionally ``order_horizon(ordered_at)``, when the run's deadline counts from the order, and
+``take_on_refusal(concern)``, a pure check Prime runs before the
 act opens, for a concern the adapter already knows Hub will refuse) and one entry in ``ADAPTERS``. Prime, the order route, the workflow and the
-family do not change (acceptance S-1.9). A source whose ROUTE is new (the letter thread's ``next_letter``) also needs
-that route's delivery in Hub (scripts/intention_order.py refuses every route but ``chat_thread`` today).
+family do not change (acceptance S-1.9). A source whose ROUTE is new also needs that route's delivery in Hub
+(``chat_thread``, ``notes_only`` for a project step or a choosing turn, ``chore_pr`` for a chore). A chore does not
+define ``order_horizon``: Hub refuses an order within two hours of ``horizon_at``, so the two-hour budget is
+``TIMEOUT_SEC`` on the order and the horizon stays about a day ahead. ``turn_timeout_sec`` sends that budget.
 
 State lives in its own Redis key (``INTENTIONS_KEY``), apart from ``orion:prime:state``, so an older image still
 loads Prime's state after a rollback. It never holds a promise's quote: the quote reaches only the carry turn's
@@ -39,7 +42,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from orion.grammar.acts import build_act
 from orion.grammar.output_used_families import act_signal_for
 from orion.prime.acts import ACTOR
-from orion.prime.intention_sources import project_step, turn_promise
+from orion.prime.intention_sources import chore, project_choice, project_step, turn_promise
 from orion.prime.state import PrimeConcernV1, PrimeStateV1, close_concern, note_change
 from orion.schemas.grammar import ActV1
 from orion.schemas.intention import IntentionRoute, IntentionSource
@@ -47,7 +50,9 @@ from orion.schemas.intention import IntentionRoute, IntentionSource
 # prefix of a concern's event_ref -> its adapter. One line per source.
 ADAPTERS: dict[str, ModuleType] = {
     turn_promise.PREFIX: turn_promise,
+    project_choice.PREFIX: project_choice,  # before any prefix that could shadow it; project: does not
     project_step.PREFIX: project_step,  # Swing B slice 2: notes_only step in the project folder
+    chore.PREFIX: chore,  # one GitHub issue, route chore_pr; the two hours are TIMEOUT_SEC, not the horizon
 }
 
 INTENTIONS_KEY = "orion:prime:intentions"
@@ -70,7 +75,9 @@ MAKE_BASIS = (
     "its reply on the source's route (chat_thread: a chat_history_log row in the originating session; read from "
     "Hub POST /api/intention/deliver). 0 when the run failed or was cancelled, Hub refused the order, the reply "
     "could not be stored, Prime let the concern go, or the concern's horizon passed (turn promises: promise time + "
-    "72 h). horizon = the concern's horizon + 3600 s"
+    "72 h; project steps: 7 days after the order; a chore: 24 h from the offer). A project step is 1 only when its "
+    "step row closed produced 1. A chore is 1 only when the reply names a pull request; a blocked email is 0. "
+    "horizon = that deadline + 3600 s"
 )
 
 IntentionOutcome = Literal["carried", "not_carried", "let_go", "expired"]
@@ -178,6 +185,23 @@ CARRY_SUBAGENT_HINT = (
     "summary it returns.")
 
 
+def order_horizon_for(concern: PrimeConcernV1, ordered_at: datetime) -> Optional[datetime]:
+    """The deadline of a run ordered at ``ordered_at``. A source with ``order_horizon`` counts from the order
+    (project_step, issue #5258); every other source keeps the concern's own deadline. A chore has no
+    ``order_horizon``: its two hours are the order's timeout, and this deadline stays the concern's 24 h."""
+    from_order = getattr(adapter_for(concern.event_ref), "order_horizon", None)
+    return from_order(ordered_at) if from_order is not None else horizon_for(concern)
+
+
+def turn_timeout_sec(event_ref: Optional[str], default: float) -> float:
+    """A source with ``TIMEOUT_SEC`` (a chore) sends that many seconds. Every other order keeps ``default``
+    (the settings value, itself capped at 3600 so an env bump cannot make every carry two hours)."""
+    specific = getattr(adapter_for(event_ref), "TIMEOUT_SEC", None)
+    if specific is None:
+        return float(default)
+    return float(specific)
+
+
 def carry_prompt(concern_id: str, body: str) -> str:
     """The carry turn's prompt: the concern ref first, so the hand-back settles it when the turn completes
     (orion/prime/handback.py reads ``prime_concern:<id>`` from the PROMPT only). The sub-agent line goes last,
@@ -257,7 +281,7 @@ def take_on(st: PrimeIntentionsStateV1, concern: PrimeConcernV1, *, why: str, th
     op = PrimeIntentionOpenV1(
         concern_id=concern.concern_id, event_ref=concern.event_ref or "", source=adapter.SOURCE, why=why[:600],
         thought_id=thought_id, act_id=act.act_id, act_horizon_sec=horizon_sec, taken_at=now, not_before=not_before,
-        horizon_at=horizon_for(concern), run_id=intention_run_id(concern.concern_id),
+        horizon_at=order_horizon_for(concern, not_before or now), run_id=intention_run_id(concern.concern_id),
         correlation_id=intention_correlation_id(concern.concern_id))
     return st.model_copy(update={"open": [*st.open, op]})
 
@@ -335,7 +359,8 @@ def age_out(state: PrimeStateV1, st: PrimeIntentionsStateV1, now: datetime) -> P
         why = (f"I took it on and it ended {ended[c.concern_id]}" if c.concern_id in ended
                else "already settled" if c.graded == "settled" else "I never took it on")
         state = close_concern(state, c, end="lapsed", now=now, note=f"aged out: its {hours:.0f} h horizon passed; {why}")
-        state = note_change(state, f"a concern aged out at its horizon ({why}): {c.text[:120]!r}")
+        state = note_change(state, f"a concern aged out at its horizon ({why}): {c.text[:120]!r}",
+                            code="concern_lapsed", ref=f"prime_concern:{c.concern_id}", at=now)
     return state.model_copy(update={"concerns": kept})
 
 
@@ -347,6 +372,9 @@ def _age(now: datetime, then: datetime) -> str:
     return f"{secs // 60} min ago" if secs < 7200 else f"{secs // 3600} h ago"
 
 
+FRAME_DETAIL_MAX = 200
+
+
 def frame_lines(st: PrimeIntentionsStateV1, now: datetime) -> list[str]:
     out = []
     for o in st.open:
@@ -356,6 +384,8 @@ def frame_lines(st: PrimeIntentionsStateV1, now: datetime) -> list[str]:
             doing = f"run {o.run_id} {o.run_status or 'ordered'}"
             if o.deliver_status:
                 doing += f", reply {o.deliver_status}"
+                if o.deliver_status == "unavailable" and o.deliver_detail:
+                    doing += f" ({' '.join(o.deliver_detail.split())[:FRAME_DETAIL_MAX]})"
         else:
             doing = f"order not taken yet ({o.order_detail or 'unanswered'})"
         out.append(f"- concern {o.concern_id} ({o.source}), taken on {_age(now, o.taken_at)}: {doing}; horizon "
@@ -369,7 +399,7 @@ __all__ = [
     "ACT_GRACE_SEC", "ADAPTERS", "CHECK_INTERVAL_SEC", "INTENTIONS_KEY", "INTENTION_COMPONENT", "MAKE_BASIS",
     "MAX_UNREAD_READS", "MIN_RUN_ROOM_SEC", "OBJECT_PREFIX", "PrimeIntentionDoneV1", "PrimeIntentionOpenV1", "PrimeIntentionsStateV1",
     "CARRY_SUBAGENT_HINT", "CARRY_SUBAGENT_TYPES", "act_horizon_sec", "adapter_for", "age_out", "can_take_on", "carry_prompt", "find_open", "finish", "frame_lines", "has_adapter",
-    "horizon_for", "keep_taken_on", "make_act", "no_take_on_ids", "open_ids", "order_due", "parse_not_before", "past_horizon", "run_terminal",
+    "horizon_for", "order_horizon_for", "turn_timeout_sec", "keep_taken_on", "make_act", "no_take_on_ids", "open_ids", "order_due", "parse_not_before", "past_horizon", "run_terminal",
     "source_refusal",
     "take_on", "take_on_refusal", "update_open",
 ]

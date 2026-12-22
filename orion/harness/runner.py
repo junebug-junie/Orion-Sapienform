@@ -33,6 +33,12 @@ from orion.harness.fcc_motor import (
     summarize_harness_step,
     text_tool_call,
 )
+from orion.harness.operator_brief import (
+    applies_self_report_tool_scope,
+    invites_emergence_stance,
+    is_self_report_stance,
+    motor_discipline_name,
+)
 from orion.harness.grammar_emit import (
     HarnessGrammarCollector,
     build_harness_grammar_events,
@@ -49,28 +55,31 @@ from orion.gpu_pool.placement import (
 from orion.harness.grammar_publish import publish_harness_step_grammar
 from orion.harness.cut_short import TEXT_TOOL_CALL_CODE, TurnFindings, build_cut_short_draft, is_cut_short_code
 from orion.harness.last_tool_fetch_cache import publish_last_tool_fetch, read_last_tool_fetch
-from orion.harness.attachment_staging import describe_for_prompt
-from orion.substrate.relational.adapters.self_definition_ctx import lived_block_report
-from orion.harness.prefix import compile_harness_prefix, harness_motor_instruction
+from orion.person_model.person import own_pronouns_line, own_pronouns_report
+from orion.substrate.relational.adapters.self_definition_ctx import (
+    definition_read_status_from_capsule,
+    definition_stamp_from_capsule,
+    lived_block_report,
+)
+from orion.harness.prompt_build import build_harness_prompt  # noqa: F401  (re-exported: governor, evals, tests)
 from orion.harness.reading_receipts import (
     ReadingReceiptTracker,
     enforce_reading_receipt_grounding,
 )
 from orion.harness.repair import map_repair_pressure_contract
-from orion.schemas.session_roundup_run import SESSION_ROUNDUP_TAG
+from orion.schemas.session_roundup_run import SESSION_ROUNDUP_TAG, SESSION_ROUNDUP_WORKFLOW
 from orion.harness.step_stream import publish_harness_run_step
 from orion.harness.stop_reason import turn_stop_reason
 from orion.harness.task_anchor import build_focus_anchor, build_task_anchor, compose_task_anchor
 from orion.harness.tool_provenance_audit import detect_tool_provenance_mismatch, fetch_shaped_tool_names
-from orion.schemas.cognition.answer_contract import AnswerContract
 from orion.schemas.harness_finalize import (
     GrammarReceiptV1,
     HarnessDraftMoleculeV1,
     HarnessRepairOverlayV1,
     HarnessRunRequestV1,
 )
-from orion.schemas.pre_turn_appraisal import TurnWindowMessageV1
 from orion.schemas.reading import ReadingRecommendationOutcomeV1, SourceFetchEvidenceV1
+from orion.schemas.self_sense import UNMEASURED_DEFINITION_STATUSES
 from orion.schemas.thought import CoalitionSnapshotV1, ThoughtEventV1
 
 logger = logging.getLogger("orion.harness.runner")
@@ -161,6 +170,21 @@ class HarnessMotorResult:
     # Fetch tool calls that returned usable source content (tool-trace evidence,
     # see SourceFetchEvidenceV1). Empty on every path that never ran the motor.
     source_fetches: list[SourceFetchEvidenceV1] = field(default_factory=list)
+    # Epic 1b: the record-derived former -> current name pairs for this turn. The governor sets
+    # them after the motor runs; its reply gate (bus_listener._gate_claims) rewrites with them.
+    name_aliases: list[Any] = field(default_factory=list)
+    # The self:definition entry the grounding capsule hydrated, copied here when
+    # the prompt is built. None when that turn had no definition. Score time
+    # reads the run artifact; it does not ask which row is current then.
+    self_definition_entry_id: str | None = None
+    self_definition_hydrated_version: int | None = None
+    # Set only when that read was degraded (old | cached_after_read_failure | read_failed).
+    self_definition_status: str | None = None
+    self_definition_read_error: str | None = None
+    # Whether the CLI continued the session this attempt asked to resume.
+    # Shape: session_resume.continuation_record. None when this drive had no
+    # resume key. Chat has none, including a chat reply that resumes a held final.
+    session_continuation: dict[str, Any] | None = None
 
 
 def _default_harness_node_name() -> str:
@@ -180,6 +204,15 @@ def _served_model_from_metadata(meta: object) -> str | None:
         return None
     raw = raw.strip()
     return raw or None
+
+
+def _session_continuation_from_metadata(meta: object) -> dict[str, Any] | None:
+    """The motor's requested-vs-reported session record, or None when this turn named no session."""
+    if not isinstance(meta, dict):
+        return None
+    from orion.harness.session_resume import stored_continuation
+
+    return stored_continuation(meta.get("session_continuation"))
 
 
 def _record_recall_gate_from_debug(
@@ -216,14 +249,94 @@ def is_chat_reply_request(request: Any) -> bool:
     return str(getattr(request, "utterance_origin", None) or "").strip().lower() == "juniper"
 
 
-def is_gh_read_only_request(request: Any) -> bool:
-    """True for a session round-up turn (workflow "session_roundup:<roundup_id>").
+# Hub chat replies are labeled "chat" (turn_workflow_label). None and "" are an
+# older Hub that did not send a label. Anything else is another workflow.
+_SELF_REPORT_CHAT_WORKFLOWS = frozenset({"", "chat"})
 
-    Those turns may not write to GitHub: durable-runs may re-send one (#4127), so a write could
-    land twice, and Hub posts the round-up answer itself (session_roundup_loop._apply).
+
+def is_gh_read_only_request(request: Any) -> bool:
+    """True for a session round-up turn.
+
+    The harness workflow is Hub's source tag ``session_roundup:<roundup_id>``
+    (``_session_roundup_step``). A durable re-send (#4127) uses that same tag.
+    A parallel round is ``session_roundup:session-roundup-<bucket>-rN``. The
+    durable workflow name ``session_roundup.orion_turn`` is the same turn if a
+    caller copies it onto the request. Those turns may not write to GitHub:
+    durable-runs may re-send one (#4127), so a write could land twice, and Hub
+    posts the round-up answer itself (session_roundup_loop._apply).
     """
     workflow = str(getattr(request, "workflow", None) or "").strip()
-    return workflow == SESSION_ROUNDUP_TAG or workflow.startswith(SESSION_ROUNDUP_TAG + ":")
+    if not workflow:
+        return False
+    if workflow == SESSION_ROUNDUP_TAG or workflow.startswith(SESSION_ROUNDUP_TAG + ":"):
+        return True
+    return workflow == SESSION_ROUNDUP_WORKFLOW or workflow.startswith(SESSION_ROUNDUP_WORKFLOW + ":")
+
+
+def self_report_chat_workflow(request: Any) -> bool:
+    """True when this request is a Hub chat reply, not another workflow.
+
+    ``None`` and ``""`` are an older Hub. ``chat`` is what ``turn_workflow_label``
+    stores for a Juniper turn. ``pr_field_note``, ``orion_day_letter``, consult,
+    and a round-up are not in this set.
+    """
+    raw = getattr(request, "workflow", None)
+    if raw is None:
+        return True
+    return str(raw).strip().lower() in _SELF_REPORT_CHAT_WORKFLOWS
+
+
+def self_report_scope_applies(request: Any) -> bool:
+    """True when this turn's tools should narrow to the self-report door.
+
+    Juniper chat reply, relational stance, the flag, not a round-up, and a
+    chat-shaped workflow. Curiosity, day letter, field notes, consult, retro
+    guests, and round-ups stay on today's tools.
+    """
+    thought = getattr(request, "thought_event", None)
+    if thought is None:
+        return False
+    return (
+        applies_self_report_tool_scope(thought)
+        and is_chat_reply_request(request)
+        and not is_gh_read_only_request(request)
+        and self_report_chat_workflow(request)
+    )
+
+
+def stance_contract_artifact_fields(request: Any) -> dict[str, Any]:
+    """Epic 3: the stance contract this turn's motor ran under. Empty without a thought.
+
+    Unlike the Epic 1 keys this is stamped on every turn that has a stance, true
+    or false, so a null key means a governor that predates Epic 3."""
+    thought = getattr(request, "thought_event", None)
+    if thought is None:
+        return {}
+    return {
+        "invites_emergence": invites_emergence_stance(thought),
+        "needs_self_model_check": is_self_report_stance(thought),
+        "motor_discipline": motor_discipline_name(thought),
+        # None passes through: an orion-thought older than this field is "unknown", not False.
+        "invites_emergence_supplied": getattr(
+            getattr(thought, "stance_harness_slice", None), "invites_emergence_supplied", None
+        ),
+    }
+
+
+def self_report_artifact_fields(request: Any) -> dict[str, Any]:
+    """Keys to stamp on the run artifact when this turn is scoped.
+
+    Empty when the turn is not scoped. The count is the allowlist length the
+    spawn pre-approves, so a later query can see the door by correlation_id.
+    """
+    if not self_report_scope_applies(request):
+        return {}
+    from orion.fcc.self_report_tool_hook import self_report_allowed_tools
+
+    return {
+        "self_report_tool_scope": True,
+        "self_report_allowed_tool_count": len(self_report_allowed_tools()),
+    }
 
 
 def _draft_hash(text: str) -> str:
@@ -244,51 +357,6 @@ def resolve_fcc_workspace(override: str | None) -> str | None:
 
     assert_workdir_under_root(Path(override), projects_root())
     return override
-
-
-def build_harness_prompt(
-    *,
-    thought: ThoughtEventV1,
-    user_message: str,
-    repair_overlay: HarnessRepairOverlayV1,
-    answer_contract: AnswerContract | None = None,
-    workspace: str | None = None,
-    prior_tool_fetch_names: list[str] | None = None,
-    attachments: list[Any] | None = None,
-    serving_placement: ServingPlacement | None = None,
-    recent_turns: list[TurnWindowMessageV1] | None = None,
-    situation_prompt_fragment: str | None = None,
-    reading_binding: Any = None,
-    reading_only: bool = False,
-    working_notes_block: str | None = None,
-    prime_block: str | None = None,
-) -> str:
-    prefix = compile_harness_prefix(
-        thought,
-        repair_overlay=repair_overlay,
-        user_message=user_message,
-        answer_contract=answer_contract,
-        workspace=workspace or os.environ.get("HARNESS_FCC_WORKSPACE"),
-        prior_tool_fetch_names=prior_tool_fetch_names,
-        serving_placement=serving_placement,
-        recent_turns=recent_turns,
-        situation_prompt_fragment=situation_prompt_fragment,
-        reading_binding=reading_binding,
-        reading_only=reading_only,
-        working_notes_block=working_notes_block,
-        prime_block=prime_block,
-    )
-    instruction = harness_motor_instruction(
-        thought=thought,
-        answer_contract=answer_contract,
-    )
-    # Appended last so it sits closest to the instruction, and only when there
-    # is something to say -- a text-only turn's prompt is unchanged byte for
-    # byte, which is what keeps this safe for every existing turn.
-    attachment_block = describe_for_prompt(attachments or [])
-    if user_message.strip():
-        return f"{prefix}\n\n{instruction}{attachment_block}"
-    return f"{prefix}{attachment_block}"
 
 
 def build_draft_molecule(
@@ -328,6 +396,7 @@ async def default_fcc_runner(
     resume_key: str | None = None,
     task_anchor: str | None = None,
     gh_read_only: bool = False,
+    self_report_tool_scope: bool = False,
     workspace: str | None = None,
     **_: Any,
 ) -> AsyncIterator[dict[str, Any]]:
@@ -345,6 +414,7 @@ async def default_fcc_runner(
         resume_key=resume_key,
         task_anchor=task_anchor,
         gh_read_only=gh_read_only,
+        self_report_tool_scope=self_report_tool_scope,
         reading_binding=reading_binding,
         reading_only=reading_only,
         prompt=prompt,
@@ -557,6 +627,15 @@ class HarnessRunner:
 
         # Refuse a project folder outside the projects root before the prompt or the motor.
         fcc_workspace = resolve_fcc_workspace(getattr(request, "workspace", None))
+        # Hub already required the reported path to be the file it wrote. This
+        # process is the one that Reads. A path it cannot open stays out of the
+        # prompt. The turn still runs.
+        from orion.harness.attachment_staging import attachments_the_governor_can_open
+
+        governor_attachments = attachments_the_governor_can_open(
+            list(getattr(request, "attachments", None) or []),
+            correlation_id=str(getattr(request, "correlation_id", "") or ""),
+        )
         prompt = build_harness_prompt(
             thought=thought,
             user_message=request.user_message,
@@ -564,7 +643,7 @@ class HarnessRunner:
             answer_contract=request.answer_contract,
             workspace=fcc_workspace if fcc_workspace is not None else os.environ.get("HARNESS_FCC_WORKSPACE"),
             prior_tool_fetch_names=prior_tool_fetch_names,
-            attachments=list(getattr(request, "attachments", None) or []),
+            attachments=governor_attachments,
             serving_placement=serving_placement,
             recent_turns=list(getattr(request, "recent_turns", None) or []),
             situation_prompt_fragment=getattr(request, "situation_prompt_fragment", None),
@@ -586,6 +665,25 @@ class HarnessRunner:
             )
         except Exception:  # noqa: BLE001 -- a report is never worth a failed turn
             logger.warning("lived_block_report_failed corr=%s", request.correlation_id, exc_info=True)
+        # Its own try: a fault here must not cost the gist and skew report above, nor the other way round.
+        try:
+            own = own_pronouns_report(prompt, own_pronouns_line())
+            lived_block = {**(lived_block or {}), **own}
+            if own["own_pronouns"] not in ("in_prompt", "no_identity_block"):
+                logger.error("own_pronouns_not_in_prompt corr=%s status=%s found=%s",
+                             request.correlation_id, own["own_pronouns"], own["own_pronouns_line"])
+        except Exception:  # noqa: BLE001 -- a report is never worth a failed turn
+            logger.error("own_pronouns_report_failed corr=%s", request.correlation_id, exc_info=True)
+        self_definition_entry_id, self_definition_hydrated_version = definition_stamp_from_capsule(
+            thought.grounding_capsule
+        )
+        self_definition_status, self_definition_read_error = definition_read_status_from_capsule(
+            thought.grounding_capsule
+        )
+        if self_definition_status in UNMEASURED_DEFINITION_STATUSES:
+            # The reader logs the failed query and has no turn id. This names the turn (issue #5600).
+            logger.warning("self_definition_read_degraded corr=%s status=%s error=%s",
+                           request.correlation_id, self_definition_status, self_definition_read_error)
 
         try:
             await publish_harness_run_step(
@@ -626,6 +724,7 @@ class HarnessRunner:
         exit_code: int | None = None
         stop_reason: str | None = None
         fcc_served_model: str | None = None
+        session_continuation: dict[str, Any] | None = None
         compliance_verdict = "completed"
         grounding_status = "grounded"
         motor_failed = False
@@ -688,6 +787,11 @@ class HarnessRunner:
                 **({"chat_reply": True} if is_chat_reply_request(request) else {}),
                 # Round-up turns are read-only on GitHub. Passed only when true, as above.
                 **({"gh_read_only": True} if is_gh_read_only_request(request) else {}),
+                # Self-report turns spawn with a narrowed tool list. Passed only
+                # when true, so older custom fcc_runner callables keep working.
+                # Scope is a Juniper chat reply, relational, the flag, not a
+                # round-up, and a chat-shaped workflow.
+                **({"self_report_tool_scope": True} if self_report_scope_applies(request) else {}),
                 # Project-step cwd. Passed only when set, so older custom runners keep working.
                 **({"workspace": fcc_workspace} if fcc_workspace else {}),
                 prompt=prompt,
@@ -779,6 +883,9 @@ class HarnessRunner:
                     seen_served_model = _served_model_from_metadata(meta)
                     if seen_served_model:
                         fcc_served_model = seen_served_model
+                    seen_continuation = _session_continuation_from_metadata(meta)
+                    if seen_continuation is not None:
+                        session_continuation = seen_continuation
                     text_call = (
                         None if getattr(request, "reading_only", False) else text_tool_call(draft_text)
                     )
@@ -826,6 +933,9 @@ class HarnessRunner:
                     seen_served_model = _served_model_from_metadata(err_meta)
                     if seen_served_model:
                         fcc_served_model = seen_served_model
+                    seen_continuation = _session_continuation_from_metadata(err_meta)
+                    if seen_continuation is not None:
+                        session_continuation = seen_continuation
                     # fcc_nonzero_exit carries the real exit code (negative = killed by a
                     # signal, e.g. a Hub cancel's SIGKILL); keep it instead of None.
                     if isinstance(err_meta, dict) and isinstance(err_meta.get("exit_code"), int):
@@ -1015,6 +1125,11 @@ class HarnessRunner:
                 fcc_backend=fcc_backend,
                 reading_receipts=reading_receipts,
                 source_fetches=reading_tracker.source_fetches(),
+                self_definition_entry_id=self_definition_entry_id,
+                self_definition_hydrated_version=self_definition_hydrated_version,
+                self_definition_status=self_definition_status,
+                self_definition_read_error=self_definition_read_error,
+                session_continuation=session_continuation,
             )
 
         await _publish_motor_lifecycle(
@@ -1084,4 +1199,9 @@ class HarnessRunner:
             fcc_backend=fcc_backend,
             reading_receipts=reading_receipts,
             source_fetches=reading_tracker.source_fetches(),
+            self_definition_entry_id=self_definition_entry_id,
+            self_definition_hydrated_version=self_definition_hydrated_version,
+            self_definition_status=self_definition_status,
+            self_definition_read_error=self_definition_read_error,
+            session_continuation=session_continuation,
         )

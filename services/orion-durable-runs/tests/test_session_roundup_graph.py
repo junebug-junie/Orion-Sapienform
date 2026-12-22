@@ -187,6 +187,60 @@ def test_hub_vanishing_mid_turn_is_resent_without_spending_an_attempt():
     asyncio.run(scenario())
 
 
+def test_hub_dying_mid_roundup_on_a_real_bus_is_resent_and_leaves_a_readable_row(monkeypatch):
+    """The whole path over real pub/sub (fakeredis): Hub takes the request and dies, the bus sees no listener, the
+    real runner turns that into its error string, and the graph re-sends. The event is the row Orion reads in
+    durable_resource_events (PR #5657 round 3, question 3)."""
+    fakeredis = pytest.importorskip("fakeredis")
+    from functools import partial
+
+    from app.runner import CURIOSITY_TURN_REQUEST_CHANNEL
+    from orion.core.bus.async_service import OrionBusAsync
+    from tests.test_runner_turn_contract import runner_for, turn_request
+
+    async def scenario():
+        server = fakeredis.FakeServer()
+        bus = OrionBusAsync("redis://unused:6379/0", enforce_catalog=False, track_velocity=False)
+        bus._redis = fakeredis.FakeAsyncRedis(server=server)
+        monkeypatch.setattr(bus, "_create_pubsub_redis", lambda: fakeredis.FakeAsyncRedis(server=server))
+        monkeypatch.setattr(bus, "rpc_request", partial(bus.rpc_request, listener_check_sec=0.05))
+        runner, _ = runner_for(turn_request())
+        runner._bus = bus
+        world, saver, events, received = World(replies=[LONG], max_attempts=1), InMemorySaver(), [], []
+
+        async def event(_state, name, detail, **_kw):
+            events.append((name, detail))
+
+        up = asyncio.Event()
+
+        async def hub_that_dies():
+            async with bus.subscribe(CURIOSITY_TURN_REQUEST_CHANNEL) as pubsub:
+                up.set()
+                async for message in bus.iter_messages(pubsub):
+                    received.append(message)
+                    return
+
+        answer = world.turn
+
+        async def turn(req):
+            return await (answer(req) if received else runner._run_turn(req))
+
+        world.turn, world.event = turn, event
+        world.grant()
+        hub = asyncio.create_task(hub_that_dies())
+        await up.wait()
+        parked = await asyncio.wait_for(_graph(world, saver).ainvoke(_initial(), CFG), 10)
+        await hub
+        assert len(received) == 1 and int(parked.get("attempt") or 0) == 0
+        [detail] = [d for name, d in events if name == "run.listener_wait"]
+        assert detail["case"] == "lost_in_flight" and detail["attempts_spent"] == 0
+        result = await _resume_after_backoff(world, saver)
+        assert result["status"] == "completed"
+        assert result["steps"][SESSION_ROUNDUP_STEP_KEY]["attempts"] == 1
+
+    asyncio.run(scenario())
+
+
 def test_roundup_resends_are_bounded():
     assert SESSION_ROUNDUP_IN_FLIGHT_RESENDS == 2
 

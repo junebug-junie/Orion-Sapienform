@@ -47,6 +47,7 @@ from orion.grammar.evals.act_replay_ran import RAN_JSON_SQL, replay_ran
 from orion.prediction.surprisal import OUTCOME_Q_FLOOR, outcome_surprisal
 from orion.prime.hunger import (
     DAILY_BUDGET,
+    SURPRISE_BAR_FLOOR,
     SURPRISE_BAR_NATS,
     is_held_output_used_act,
     is_own_thought_act,
@@ -130,7 +131,7 @@ def rows_from(acts: Iterable[dict], forecasts: Iterable[dict]) -> list[dict]:
 def simulate(rows: list[dict], start: datetime, end: datetime, *, cap: int = HUNGER_SURPRISES_CAP,
              every: timedelta = READ_EVERY) -> dict[str, Any]:
     """Hunger reads in [start, end]: per read, rows over the bar in (read - 24 h, read], picked by pick_surprises."""
-    over = [r for r in rows if r["surprise_nats"] >= SURPRISE_BAR_NATS]
+    over = [r for r in rows if r["surprise_nats"] >= SURPRISE_BAR_FLOOR]
     times = [r["occurred_at"] for r in over]
     first_pick: dict[str, datetime] = {}
     seen_full_only: dict[str, bool] = {}
@@ -172,7 +173,7 @@ def simulate_wakes(rows: list[dict], start: datetime, end: datetime, *, cap: int
     sight; guard 5 lets each row wake once), while fewer than ``budget`` thoughts started in the last 24 h. One wake
     per read (the read interval equals PRIME_REFRACTORY_SEC, 300 s live). Upper bound: no other need competes for
     the budget, no cite removes a row, and guard 1's halving after a thought that changed nothing is not modelled."""
-    over = [r for r in rows if r["surprise_nats"] >= SURPRISE_BAR_NATS]
+    over = [r for r in rows if r["surprise_nats"] >= SURPRISE_BAR_FLOOR]
     times = [r["occurred_at"] for r in over]
     woke: set[str] = set()
     wakes: list[tuple[datetime, dict]] = []

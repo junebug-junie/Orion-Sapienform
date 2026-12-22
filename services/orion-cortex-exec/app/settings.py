@@ -369,9 +369,17 @@ class Settings(BaseSettings):
     # PageIndex query provenance includes enriched journal trigger/stance/facet metadata.
     journal_pageindex_service_url: str = Field("http://orion-pageindex:8360", alias="JOURNAL_PAGEINDEX_SERVICE_URL")
     biometrics_http_timeout_sec: float = Field(5.0, alias="BIOMETRICS_HTTP_TIMEOUT_SEC")
+    # skills.exploration.commission_look.v1: orion-mind, which keeps Prime's agenda (POST /agenda/looks). Shorter than the 20 s that
+    # orion-mind itself waits for the verb.
+    commission_look_mind_url: str = Field("http://orion-athena-mind:6611", alias="COMMISSION_LOOK_MIND_URL")
+    commission_look_timeout_sec: float = Field(8.0, alias="COMMISSION_LOOK_TIMEOUT_SEC")
     # skills.physiology.state.v1: orion-durable-runs' read-only GET /physiology/report (app-net, port 8121).
     physiology_report_url: str = Field("http://orion-athena-durable-runs:8121", alias="ORION_PHYSIOLOGY_REPORT_URL")
     physiology_report_timeout_sec: float = Field(10.0, alias="ORION_PHYSIOLOGY_REPORT_TIMEOUT_SEC")
+    # skills.body.inspect.v1: Hub GET /api/physical-body/state (+ latest orion-body frame pointer).
+    # Hub runs with network_mode host on athena; from app-net it is the docker bridge gateway.
+    body_inspect_hub_url: str = Field("http://172.18.0.1:8080", alias="ORION_BODY_INSPECT_HUB_URL")
+    body_inspect_timeout_sec: float = Field(5.0, alias="ORION_BODY_INSPECT_TIMEOUT_SEC")
     # skills.perception.look_at_camera.v1 -- reads orion-vision-window's already-
     # projected current-window snapshot (GET /api/vision-window/current). Does
     # NOT trigger a fresh capture; that would need a direct vision-host RPC, out
@@ -449,7 +457,7 @@ class Settings(BaseSettings):
     endogenous_runtime_store_max_records: int = Field(2000, alias="ENDOGENOUS_RUNTIME_STORE_MAX_RECORDS")
     endogenous_runtime_sql_read_enabled: bool = Field(True, alias="ENDOGENOUS_RUNTIME_SQL_READ_ENABLED")
     endogenous_runtime_sql_database_url: str = Field(
-        "postgresql://postgres:postgres@orion-athena-sql-db:5432/conjourney",
+        "postgresql://orion_cortex_exec:@orion-athena-sql-db:5432/conjourney",
         alias="ENDOGENOUS_RUNTIME_SQL_DATABASE_URL",
     )
     # Global RDF / substrate semantic graph (os.getenv in orion.substrate.graphdb_store; mirrored for Hub settings parity)

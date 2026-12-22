@@ -233,3 +233,21 @@ def test_admitted_events_tie_a_call_to_its_hold_without_the_leases_table():
         assert admitted[bare.lease_id]["detail"] == {} and admitted[h.lease_id]["detail"] == {}
         assert rt._admit_detail == {}                                  # popped by its one event
     run(go())
+
+
+def test_one_shot_calls_sharing_an_act_id_never_enter_the_turn_index():
+    # Issue #4740 / PR #4757 (Orion's review, Q1): a topic-foundry run's ~200 calls and a leisure session's
+    # planner calls now share their act's id as turn_correlation_id. They take no hold, so the pool's turn
+    # index never learns that id and no call of theirs is capped, however many share it. Only holds and
+    # their children write the index (app/runtime.py), so this holds while those families take no hold;
+    # live 2026-12-08 no act id of theirs was any lease's turn id before PR #4757.
+    async def go():
+        rt, _ = make()
+        await boot(rt)
+        for i in range(5):
+            c = await rt.acquire(acq("metacog", f"tf-{i}", priority="system",
+                                     turn_correlation_id="retro_self_start:0f8fad5b-d9cb-469f-a165-70867728950e"))
+            assert (await rt.store.lease(c.lease_id))["priority"] == "system"
+            await rt.release(c.lease_id, "ok")
+        assert len(rt._turn_holds) == 0
+    run(go())

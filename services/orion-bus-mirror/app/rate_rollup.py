@@ -21,6 +21,7 @@ from orion.bus.census import normalize_channel_name
 from orion.schemas.bus_traffic import (
     BUS_TRAFFIC_ROLLUP_BUCKET_SEC,
     BusTrafficHopV1,
+    BusTrafficPublishV1,
     BusTrafficRollupV1,
 )
 
@@ -55,6 +56,9 @@ class _Bucket:
     decode_failures: int = 0
     channel_counts: dict[str, int] = field(default_factory=dict)
     hops: dict[tuple[str, str], _HopAgg] = field(default_factory=dict)
+    publishes: dict[tuple[str, str], int] = field(default_factory=dict)
+    tracts_dropped: int = 0
+    self_published: int = 0
 
 
 class TrafficRollupAccumulator:
@@ -136,6 +140,24 @@ class TrafficRollupAccumulator:
         # A wall-clock step backwards can give a negative gap; clamp rather than poison the mean.
         agg.latency_sum_sec += max(float(latency_sec), 0.0)
 
+    def observe_publish(self, organ: str, channel: str, now_epoch: float) -> None:
+        """One message from `organ` on `channel`. Capped like hops."""
+        bucket = self._bucket(now_epoch)
+        key = (organ, channel)
+        if key not in bucket.publishes and len(bucket.publishes) >= self._max_hops:
+            key = (OVERFLOW_ORGAN, OVERFLOW_CHANNEL_KEY)
+        bucket.publishes[key] = bucket.publishes.get(key, 0) + 1
+
+    def add_tracts_dropped(self, count: int, now_epoch: float) -> None:
+        if count <= 0:
+            return
+        self._bucket(now_epoch).tracts_dropped += int(count)
+
+    def observe_self_published(self, now_epoch: float, count: int = 1) -> None:
+        if count <= 0:
+            return
+        self._bucket(now_epoch).self_published += int(count)
+
     def flush_closed(self, now_epoch: float, *, grace_sec: float = 0.0) -> list[BusTrafficRollupV1]:
         """Pop and return every bucket whose end + `grace_sec` is at or before `now_epoch`,
         oldest first. The grace lets an in-flight message stamped just before the boundary
@@ -166,6 +188,10 @@ class TrafficRollupAccumulator:
             )
             for (src, dst), agg in sorted(bucket.hops.items())
         ]
+        publishes = [
+            BusTrafficPublishV1(organ=organ, channel=channel, count=count)
+            for (organ, channel), count in sorted(bucket.publishes.items())
+        ]
         return BusTrafficRollupV1(
             rollup_id=f"{self._node}:{bucket_start.isoformat()}",
             node=self._node,
@@ -174,6 +200,9 @@ class TrafficRollupAccumulator:
             message_count=bucket.message_count,
             channel_counts=dict(sorted(bucket.channel_counts.items())),
             hops=hops,
+            publishes=publishes,
             decode_failures=bucket.decode_failures,
+            tracts_dropped=bucket.tracts_dropped,
+            self_published=bucket.self_published,
             partial=partial,
         )

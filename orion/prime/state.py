@@ -57,6 +57,7 @@ answers "is there anything to think about at all".
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta
 from typing import Any, Literal, Optional
 from uuid import uuid4
@@ -67,6 +68,7 @@ from pydantic import (AwareDatetime, BaseModel, ConfigDict, Field, GetJsonSchema
 # Tries that never reached the model: the loop library's, re-exported here so Prime's callers and tests keep
 # their imports (moved to orion/mindloop/backoff.py on 2026-11-04, unchanged).
 from orion.prime.sitting import PrimeSittingSeenV1
+from orion.prime.wake import PrimeChangeV1, change
 from orion.mindloop.backoff import (  # noqa: F401 -- re-exports
     GATEWAY_NO_SEAT_ERRORS,
     GATEWAY_UPSTREAM_5XX,
@@ -80,6 +82,40 @@ from orion.mindloop.backoff import (  # noqa: F401 -- re-exports
     wants_starved_route,
 )
 from orion.schemas.promise_horizon import PROMISE_HORIZON_SEC
+from orion.schemas.temporal_self import TemporalCatchupV1
+
+# Shared outcome_note prefixes written when a Prime concern closes (issue #5554).
+# One home for all Prime writers (acts.py, thought.py, slots.py, project_concerns.py, state.py)
+# and SQL readers (self_showing_gather.py, self_now_gather.py) so writer wording and SQL filters
+# cannot drift apart silently.
+CONCERN_OUTCOME_SETTLED_PREFIX = "settled:"
+CONCERN_OUTCOME_DROPPED_PREFIX = "dropped unresolved:"
+CONCERN_OUTCOME_DISPLACED_PREFIX = "displaced:"
+CONCERN_OUTCOME_FADED_PREFIX = "faded:"
+CONCERN_OUTCOME_PREFIXES: tuple[str, ...] = (
+    CONCERN_OUTCOME_SETTLED_PREFIX,
+    CONCERN_OUTCOME_DROPPED_PREFIX,
+    CONCERN_OUTCOME_DISPLACED_PREFIX,
+    CONCERN_OUTCOME_FADED_PREFIX,
+)
+# The outcome_note prefix on an intention:% act Prime let go (services/orion-mind/app/prime_loop.py
+# _let_go_dropped). Not a concern outcome (it closes the take-on act, not the concern), so it is not in
+# CONCERN_OUTCOME_PREFIXES; self_now_gather.py counts it with dropped concerns as "let go".
+INTENTION_OUTCOME_LET_GO_PREFIX = "let go:"
+
+# The event_ref prefix of a Prime concern about one of Orion's projects. One home for the three users
+# (orion/prime/project_concerns.py, orion/prime/slots.py, orion/prime/intention_sources/project_step.py); Orion's
+# review of PR #4851 asked for it, since slots.py cannot import project_concerns (import cycle).
+PROJECT_EVENT_PREFIX = "project:"
+# In a project concern's text when the project's newest recorded review said stop (issue #5272). For Prime's frame
+# only: ``choice.option_text`` takes it out, so a verdict never becomes part of a stored choice label.
+# PROJECT_STOP_RE matches what was said, with any date: keep it matching the old words for a day after rewording.
+PROJECT_STOP_RE = re.compile(r" \(my review of [^()]{1,20} said stop; [^()]{1,60}\)")
+
+
+def project_stop_note(reviewed_on: str) -> str:
+    return f" (my review of {reviewed_on} said stop; my own judgement, not checked)"
+
 
 MAX_CONCERNS = 3
 MAX_PENDING_CHANGES = 20
@@ -173,6 +209,56 @@ def is_promise_concern(concern: PrimeConcernV1) -> bool:
     return (concern.event_ref or "").startswith(PROMISE_EVENT_PREFIX)
 
 
+# Which kind of turn made a promise (orion/prime/handback.py ``TurnWho`` and the hand-back's words for each). Moved here
+# from handback.py (issue #3777) so the slot rules read "who" exactly the way the take-on does.
+WHO_WORDS: dict[str, str] = {
+    "chat_juniper": "chat with Juniper",
+    "curiosity": "curiosity run",
+    "consult": "consult with Claude",
+    "letter": "day letter",
+    "intention": "carry turn for something I took on",
+    "play": "game sitting",
+}
+
+# A promise concern's ``text`` opens with this, then the turn's ``WHO_WORDS`` and " (" (``fold_turn_signals``).
+# Since #3785 the concern also carries ``turn_who``; the text read below is only the fallback for a concern saved
+# before that field (in Redis orion:prime:state, up to its 72 h life).
+PROMISE_CONCERN_LEAD = "a promise I made in a "
+
+
+def promise_concern_who(text: str) -> Optional[str]:
+    """Which kind of turn made the promise a concern holds, read back from the text the hand-back (``fold_turn_signals``) wrote
+    (#3772: the take-on must know whether the turn had a chat thread). None when the text is not one the hand-back
+    writes today (e.g. the pre-11-12 "a thread I opened ..." wording). Fallback only: read ``concern_turn_who``."""
+    if not text.startswith(PROMISE_CONCERN_LEAD):
+        return None
+    rest = text[len(PROMISE_CONCERN_LEAD):]
+    return next((who for who, words in WHO_WORDS.items() if rest.startswith(f"{words} (")), None)
+
+
+def concern_turn_who(concern: PrimeConcernV1) -> Optional[str]:
+    """Which kind of turn made a promise concern's promise: the typed ``turn_who`` field (#3785), else the text a
+    concern saved before that field still carries (``promise_concern_who``)."""
+    return concern.turn_who or promise_concern_who(concern.text)
+
+
+# The one kind of turn whose promise has a chat thread to carry a reply back to (orion/prime/intention_sources/
+# turn_promise.py THREAD_WHO; a test pins the two together).
+CARRIED_PROMISE_WHO = "chat_juniper"
+
+
+def promise_never_carried(concern: PrimeConcernV1) -> bool:
+    """A promise concern Prime can never take on (issue #3777): the same reading as the take-on's refusal
+    (orion/prime/intention_sources/turn_promise.py ``take_on_refusal``). The kind of turn is ``concern_turn_who``
+    (the field, else the text). Any kind but a chat with Juniper, an unrecognized kind included, cannot be carried.
+    Unreadable (None) is not judged here (False), as the take-on lets it through. "Cannot be carried" means only that
+    Hub cannot carry it back to a chat; Orion's own next run may still keep it."""
+    if not is_promise_concern(concern):
+        return False
+    who = concern_turn_who(concern)
+    return who is not None and who != CARRIED_PROMISE_WHO
+
+
 def concern_ttl(concern: PrimeConcernV1) -> timedelta:
     """How long ``concern`` lives unkept: 72 h for a promise concern, 24 h for every other."""
     return PROMISE_CONCERN_TTL if is_promise_concern(concern) else CONCERN_TTL
@@ -238,6 +324,22 @@ class PrimeNominationV1(BaseModel):
     queue_error: Optional[str] = None
     # Consecutive settle reads that found this treated focus neither pending nor taken by a run.
     gone_reads: int = 0
+    # Treated only: the curiosity run that took this question (issue #5156), stored as soon as a settle read sees it.
+    # Left out of the saved state when None (same rollback rule as the concern's event_family).
+    run_id: Optional[str] = Field(default=None, max_length=200)
+
+    @classmethod
+    def __get_pydantic_json_schema__(cls, core_schema: Any, handler: GetJsonSchemaHandler) -> Any:
+        if handler.mode == "serialization":
+            return handler({k: v for k, v in core_schema.items() if k != "serialization"})
+        return handler(core_schema)
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_run(self, handler: SerializerFunctionWrapHandler) -> Any:
+        out = handler(self)
+        if out.get("run_id", 0) is None:
+            del out["run_id"]
+        return out
 
 
 class PrimeRegulationOpenV1(BaseModel):
@@ -301,7 +403,11 @@ class PrimeStateV1(BaseModel):
     schema_version: Literal["prime.state.v1"] = "prime.state.v1"
     concerns: list[PrimeConcernV1] = Field(default_factory=list)
     open_nominations: list[PrimeNominationV1] = Field(default_factory=list)
-    pending_changes: list[str] = Field(default_factory=list)
+    # Records since issue #5156 (orion/prime/wake.py); a saved plain sentence still loads. A state that HAS records
+    # cannot be read by an image built before them: rebuild Hub, durable-runs and harness-governor before orion-mind.
+    pending_changes: list[PrimeChangeV1] = Field(default_factory=list)
+    # Changes pushed off the full list since the last thought. Left out of the saved state while 0.
+    pending_dropped: int = Field(default=0, ge=0)
     recent_outcomes: list[str] = Field(default_factory=list)
     concern_record: list[PrimeConcernRecordV1] = Field(default_factory=list)
     # Regulate signals not yet graded (step 3). Default keeps older persisted state loading.
@@ -339,6 +445,10 @@ class PrimeStateV1(BaseModel):
     # a state that HAS it is unreadable to a Hub, orion-durable-runs (dream_day_store) or orion-mind built before it
     # (extra="forbid"): rebuild Hub and durable-runs before orion-mind, the same rule as ``needs``.
     sittings: dict[str, PrimeSittingSeenV1] = Field(default_factory=dict)
+    # Thoughts the agenda started in the last 24 h (issue #5158), counted against their own 8 a day and never against
+    # ``needs.thoughts_at``. Left out of the saved state while empty. A state that HAS it is unreadable to an image built
+    # before it: rebuild Hub, durable-runs and harness-governor before orion-mind. scripts/prime_state_to_plain.py drops it.
+    agenda_thoughts_at: list[AwareDatetime] = Field(default_factory=list)
 
     @classmethod
     def __get_pydantic_json_schema__(cls, core_schema: Any, handler: GetJsonSchemaHandler) -> Any:
@@ -358,6 +468,10 @@ class PrimeStateV1(BaseModel):
             out.pop("waiting", None)
         if not self.sittings:
             out.pop("sittings", None)
+        if not self.pending_dropped:
+            out.pop("pending_dropped", None)
+        if not self.agenda_thoughts_at:
+            out.pop("agenda_thoughts_at", None)
         return out
 
 
@@ -400,6 +514,32 @@ class PrimeConcernsViewV1(BaseModel):
     concerns: list[PrimeConcernViewV1] = Field(default_factory=list, max_length=MAX_CONCERNS)
 
 
+PRIME_STRETCH_KEY = "orion:prime:stretch"
+
+
+class PrimeStretchViewV1(BaseModel):
+    """What Prime publishes about the episodes it has not read yet (orion/temporal_self/catchup.py): how many, and the
+    latest one. Read by the Prime block. Its own key, never a field on the state or the concerns view (both refuse
+    unknown fields, so a new one would blank an older reader). Replaced by each good catch-up read; a failed read
+    leaves it, and a reader treats an old ``as_of`` as absent."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    schema_version: Literal["prime.stretch.view.v1"] = "prime.stretch.view.v1"
+    as_of: AwareDatetime
+    unread: int = Field(default=0, ge=0)
+    latest_id: Optional[str] = None
+    latest_at: Optional[AwareDatetime] = None
+    latest_kind: Optional[str] = None
+
+
+def stretch_view(page: TemporalCatchupV1, *, now: datetime) -> PrimeStretchViewV1:
+    last = page.latest
+    return PrimeStretchViewV1(as_of=now, unread=len(page.episodes) + page.remaining,
+                              latest_id=last.episode_id if last else None, latest_at=last.at if last else None,
+                              latest_kind=last.source_kind if last else None)
+
+
 def concerns_view(state: PrimeStateV1, *, now: datetime) -> PrimeConcernsViewV1:
     """The published view of ``state``'s open concerns (a concern already graded is closed, so left out)."""
     return PrimeConcernsViewV1(
@@ -422,13 +562,19 @@ def _push(items: list[str], text: str, cap: int) -> list[str]:
     return out[-cap:]
 
 
-def note_change(state: PrimeStateV1, text: str) -> PrimeStateV1:
-    return state.model_copy(update={"pending_changes": _push(state.pending_changes, text, MAX_PENDING_CHANGES)})
+def note_change(state: PrimeStateV1, text: str, *, code: str, ref: Optional[str], at: datetime,
+                detail: Optional[str] = None) -> PrimeStateV1:
+    """Something Prime should think about. ``code``: one of orion/prime/wake.py CHANGE_CODES (a test reads every call);
+    ``ref``: the record that caused it."""
+    waiting = [*state.pending_changes, change(text, code=code, ref=ref, at=at, detail=detail)]
+    over = max(0, len(waiting) - MAX_PENDING_CHANGES)
+    return state.model_copy(update={"pending_changes": waiting[over:], "pending_dropped": state.pending_dropped + over})
 
 
-def note_outcome(state: PrimeStateV1, text: str) -> PrimeStateV1:
+def note_outcome(state: PrimeStateV1, text: str, *, code: str, ref: Optional[str], at: datetime,
+                 detail: Optional[str] = None) -> PrimeStateV1:
     """An own act settled: something to think about, and a line for the next frames."""
-    state = note_change(state, text)
+    state = note_change(state, text, code=code, ref=ref, at=at, detail=detail)
     return state.model_copy(update={"recent_outcomes": _push(state.recent_outcomes, text, MAX_RECENT_OUTCOMES)})
 
 
@@ -473,7 +619,7 @@ def track_record(state: PrimeStateV1) -> str:
 def observe(state: PrimeStateV1, snap: PrimeSnapshotV1, now: datetime) -> PrimeStateV1:
     """One tick: record what moved since the last one. Unknown reads change nothing."""
     if state.last_thought_at is None and not state.pending_changes:
-        state = note_change(state, "first wake: I have not thought yet")
+        state = note_change(state, "first wake: I have not thought yet", code="first_wake", ref=None, at=now)
 
     if snap.body_ok and snap.binding is not None and snap.binding != state.seen_binding:
         # Kept only as a record of the last binding set Prime saw (persisted state field). The frame's BODY
@@ -485,8 +631,15 @@ def observe(state: PrimeStateV1, snap: PrimeSnapshotV1, now: datetime) -> PrimeS
         ttl = concern_ttl(concern)
         if now - concern.last_evidence_at > ttl:
             words = _ttl_words(ttl)
-            state = note_change(state, f"concern faded, nothing renewed it for {words}: {concern.text!r}")
-            state = close_concern(state, concern, end="faded", now=now, note=f"faded: nothing renewed it for {words}")
+            state = note_change(state, f"concern faded, nothing renewed it for {words}: {concern.text!r}",
+                                code="concern_faded", ref=f"prime_concern:{concern.concern_id}", at=now)
+            state = close_concern(
+                state,
+                concern,
+                end="faded",
+                now=now,
+                note=f"{CONCERN_OUTCOME_FADED_PREFIX} nothing renewed it for {words}",
+            )
         else:
             kept.append(concern)
     return state.model_copy(update={"concerns": kept})
@@ -530,6 +683,9 @@ __all__ = [
     "ConcernEnd",
     "MAX_CONCERN_RECORD",
     "PRIME_CONCERNS_KEY",
+    "PRIME_STRETCH_KEY",
+    "PrimeStretchViewV1",
+    "stretch_view",
     "PrimeConcernRecordV1",
     "PrimeConcernV1",
     "PrimeConcernViewV1",

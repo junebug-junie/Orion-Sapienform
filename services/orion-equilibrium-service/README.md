@@ -233,7 +233,7 @@ Shipped **disabled**, same standard as `transport`'s (since retired) bus_synapti
 |-----|---------|---------|
 | `EQUILIBRIUM_METACOG_INSIGHT_TRIGGER_ENABLE` | `true` | Master gate for the insight trigger |
 | `EQUILIBRIUM_METACOG_GENERATIVE_POLL_INTERVAL_SEC` | `30` | Shared poll cadence; matches the ~30s tick that writes the rows |
-| `EQUILIBRIUM_METACOG_GENERATIVE_POSTGRES_URI` | `postgresql://postgres:postgres@orion-athena-sql-db:5432/conjourney` | Read-only connection for `substrate_attention_self_model` |
+| `EQUILIBRIUM_METACOG_GENERATIVE_POSTGRES_URI` | empty; compose sets it from `EQUILIBRIUM_SERVICE_PG_DSN` (`orion_equilibrium_service`) | Read-only connection for `substrate_attention_self_model` |
 | `EQUILIBRIUM_METACOG_GENERATIVE_WINDOW_TICKS` | `20` | Trailing rows read per poll; the service takes the max of this and what the insight detector needs, so setting it too low cannot silently disable the gate |
 | `EQUILIBRIUM_METACOG_GENERATIVE_MAX_AGE_SEC` | `120` | Staleness guard: reject a window whose newest row is older than this |
 | `EQUILIBRIUM_METACOG_GENERATIVE_EXPECTED_TICK_SEC` | `30` | Real cadence of the writing tick, used to derive wall-clock span bounds |
@@ -370,3 +370,7 @@ Future stub: equilibrium should print on startup:
 - Publishing to a channel not registered in Titanium channel catalog (enforcer error)
 - Expected services list out of sync with actual compose deploy
 - Window/grace tuning too aggressive → false missing
+
+## Rest mode
+
+A service on a machine Juniper marked as resting reads `resting`, not `down`, and is left out of distress. This service also ends a rest by itself when the machine's heartbeats keep coming. The rest record is the Redis key `orion:mesh:rest_mode`; an unreadable one reads as awake. Design: `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`.

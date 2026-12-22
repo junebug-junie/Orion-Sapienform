@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 import yaml
 
@@ -89,6 +89,15 @@ class NodeCatalog:
                 aliases[str(alias).strip().lower()] = canonical
 
         return cls(profiles=profiles, aliases=aliases, defaults=defaults, retired=retired)
+
+    def with_resting(self, hosts: Iterable[str]) -> "NodeCatalog":
+        """This catalog with ``hosts`` expected offline: powered down on purpose for now (orion/rest_mode). Every
+        rule that already knows "expected offline" (suppress, do not alarm, clear old pressure) then applies."""
+        resting = [h for h in hosts if h in self.profiles]
+        if not resting:
+            return self
+        profiles = {**self.profiles, **{h: replace(self.profiles[h], expected_online=False) for h in resting}}
+        return NodeCatalog(profiles=profiles, aliases=self.aliases, defaults=self.defaults, retired=self.retired)
 
     def is_retired(self, raw_node: str | None) -> bool:
         """True when `raw_node` (canonical id or any alias) names a retired host."""

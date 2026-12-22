@@ -16,6 +16,34 @@ SCRIPT = ROOT / "scripts" / "rebuild_services_from_git_diff.sh"
 _FAKE_CLASSIFIER = """\
 import os, sys
 args = sys.argv[1:]
+if "--predecessor-block" in args:
+    rc = os.environ.get("FAKE_BLOCK_RC", "")
+    if rc:
+        raise SystemExit(int(rc))
+    svc = args[args.index("--predecessor-block") + 1]
+    failed = args[args.index("--failed") + 1:] if "--failed" in args else []
+    mapping = {}
+    for part in os.environ.get("FAKE_BLOCK", "").split(";"):
+        if ":" not in part:
+            continue
+        first, rest = part.split(":", 1)
+        mapping[first] = [x for x in rest.split(",") if x]
+    down = {s for s in failed if s}
+    blocked = {}
+    changed = True
+    while changed:
+        changed = False
+        for first, laters in mapping.items():
+            if first not in down and first not in blocked:
+                continue
+            why = first if first in down else blocked[first]
+            for later in laters:
+                if later not in down and later not in blocked:
+                    blocked[later] = why
+                    changed = True
+    if svc in blocked:
+        print("start_before predecessor %s failed" % blocked[svc])
+    raise SystemExit(0)
 if "--running-profile-services" in args:
     svc = args[args.index("--running-profile-services") + 1]
     skip = {args[i + 1] for i, a in enumerate(args) if a == "--skip-profile"}
@@ -81,10 +109,11 @@ def _run(
     log_checker: bool = False,
     services: tuple[str, ...] = (),
     sandbox_helper: str | None = None,
-    chat_drain_helper: str | None = None,
     readonly_view_helper: str | None = None,
+    census_view_helper: str | None = None,
     env_extra: dict[str, str] | None = None,
     gh_shim: bool = False,
+    permission_hook: bool = False,
 ):
     fake_root = tmp_path / "repo"
     fake_scripts = fake_root / "scripts"
@@ -105,12 +134,17 @@ def _run(
         helper = fake_scripts / "sync_fcc_sandbox_after_deploy.sh"
         helper.write_text(sandbox_helper)
         helper.chmod(0o755)
-    if chat_drain_helper is not None:
-        (fake_scripts / "wait_for_chat_turns_idle.py").write_text(chat_drain_helper)
     if readonly_view_helper is not None:
         (fake_scripts / "check_orion_readonly_view_live.py").write_text(readonly_view_helper)
+    if census_view_helper is not None:
+        (fake_scripts / "check_cortex_census_view_live.py").write_text(census_view_helper)
     if gh_shim:
         for name in ("install_gh_shim.sh", "gh_shim.sh", "github_app_bot.py"):
+            shutil.copy2(ROOT / "scripts" / name, fake_scripts / name)
+
+    if permission_hook:
+        (fake_scripts / "hooks").mkdir()
+        for name in ("install_deploy_permission_gate.py", "hooks/deploy_permission_gate.py"):
             shutil.copy2(ROOT / "scripts" / name, fake_scripts / name)
 
     capture = tmp_path / "safe-build-args.txt"
@@ -118,10 +152,10 @@ def _run(
     safe_build.write_text(
         "#!/bin/sh\n"
         + ("cat >/dev/null\n" if safe_build_reads_stdin else "")
-        + 'if [ "$ORION_SAFE_BUILD_PREFLIGHT_ONLY" = "1" ]; then\n'
-        + '  printf "PREFLIGHT %s\\n" "$*" >> "$REBUILD_TEST_CAPTURE"; exit "${FAKE_PREFLIGHT_RC:-0}"\n'
-        + 'fi\n'
         + "printf '%s\\n' \"$*\" >> \"$REBUILD_TEST_CAPTURE\"\n"
+        + 'for s in ${FAKE_FAIL_SERVICES:-}; do\n'
+        + '  case " $* " in *" $s "*) exit 1;; esac\n'
+        + 'done\n'
         + 'case "$*" in *" build") exit "${FAKE_BUILD_RC:-0}";; esac\n'
         + (safe_build_body or "")
         + f"exit {safe_build_rc}\n"
@@ -163,17 +197,17 @@ def _run(
         env["FAKE_POOL_RC"] = str(pool_rc)
     env["FAKE_BUILD_RC"] = str(build_rc)
     env["FAKE_MIGRATIONS"] = migrations
+    env.pop("FAKE_BLOCK_RC", None)
+    env.pop("FAKE_BLOCK", None)
     # Never append to the operator's real ~/.orion/post_pull_rebuild.log.
     env["ORION_REBUILD_LOG"] = str(tmp_path / "post_pull_rebuild.log")
+    env["ORION_DEPLOY_PERMISSION_LOG"] = str(tmp_path / "deploy_permission.jsonl")
     env.pop("ORION_POST_MERGE_REBUILD", None)
     env.pop("ORION_POST_PULL_SANDBOX_SYNC", None)
     env.pop("ORION_POST_PULL_READONLY_VIEW", None)
+    env.pop("ORION_POST_PULL_CENSUS_VIEW", None)
     # The GH_SHIM step installs into ~/.local/bin by default: off unless a test points it at tmp paths.
     env["ORION_POST_PULL_GH_SHIM"] = "0"
-    # Many tests use orion-hub / orion-harness-governor as stand-in stacks: the chat
-    # drain (build, wait, up --no-build) is on only where a test asks for it.
-    env["ORION_REBUILD_CHAT_DRAIN"] = "1" if chat_drain_helper is not None else "0"
-    env.pop("ORION_REBUILD_CHAT_DRAIN_WAIT_S", None)
     env.update(env_extra or {})
     completed = subprocess.run(
         [str(script), *(extra_args or [])],
@@ -185,6 +219,91 @@ def _run(
     )
     calls = capture.read_text().splitlines() if capture.exists() else []
     return completed, calls
+
+
+def test_a_failed_writer_does_not_start_its_dependents(tmp_path: Path) -> None:
+    completed, calls = _run(
+        tmp_path,
+        plan="orion-sql-writer,build;orion-hub,build;orion-pageindex,build",
+        env_extra={
+            "FAKE_FAIL_SERVICES": "orion-sql-writer",
+            "FAKE_BLOCK": "orion-sql-writer:orion-hub",
+        },
+    )
+    assert completed.returncode != 0, completed.stdout + completed.stderr
+    joined = "\n".join(calls)
+    assert "orion-sql-writer" in joined
+    assert "orion-pageindex" in joined
+    assert "orion-hub" not in joined
+    assert "SKIP orion-hub" in completed.stderr
+
+
+_WRITER_GATE = (
+    'case "$*" in orion-sql-writer*up*) '
+    '[ -f "$REBUILD_TEST_CAPTURE.applied" ] || '
+    '{ echo "refused: migration not applied" >&2; exit 1; } ;; esac\n'
+)
+
+
+def test_a_skipped_dependent_rebuilds_after_the_predecessor_retry_succeeds(
+        tmp_path: Path, monkeypatch) -> None:
+    """The writer fails the deploy gate, Hub and mind are skipped, the deferred
+    migration lands, the writer retry succeeds. They must come up after it, mind
+    after Hub, or the run would exit 0 and sync the sandbox onto old images."""
+    monkeypatch.setenv("FAKE_REQUIRED_BY", "orion-sql-writer")
+    completed, calls = _run(
+        tmp_path,
+        plan="orion-sql-writer,build;orion-hub,build;orion-mind,build",
+        migrations=_MIG,
+        checker=_CHECKER_REPORT,
+        applier=_DEFERRING_APPLIER,
+        safe_build_body=_WRITER_GATE,
+        env_extra={"FAKE_BLOCK": "orion-sql-writer:orion-hub;orion-hub:orion-mind"},
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert calls == [
+        f"APPLY --defer-if-backup {_MIG}",
+        "orion-sql-writer up -d --build",
+        f"APPLY {_MIG}",
+        "orion-sql-writer up -d --build",
+        "orion-hub up -d --build",
+        "orion-mind up -d --build",
+    ], completed.stdout + completed.stderr
+    assert "rebuilding services skipped until a predecessor came back: orion-hub orion-mind" in completed.stdout
+    assert any("RETRY-AFTER-PREDECESSOR services=orion-hub orion-mind" in ln for ln in _log_lines(tmp_path))
+
+
+def test_a_skipped_dependent_stays_down_when_the_predecessor_retry_fails(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("FAKE_REQUIRED_BY", "orion-sql-writer")
+    completed, calls = _run(
+        tmp_path,
+        plan="orion-sql-writer,build;orion-hub,build",
+        migrations=_MIG,
+        checker=_CHECKER_REPORT,
+        applier=_DEFERRING_APPLIER,
+        safe_build_body='case "$*" in orion-sql-writer*up*) exit 1;; esac\n',
+        env_extra={"FAKE_BLOCK": "orion-sql-writer:orion-hub"},
+    )
+    assert completed.returncode != 0, completed.stdout + completed.stderr
+    assert calls == [
+        f"APPLY --defer-if-backup {_MIG}",
+        "orion-sql-writer up -d --build",
+        f"APPLY {_MIG}",
+        "orion-sql-writer up -d --build",
+    ], completed.stdout + completed.stderr
+    assert "orion-hub" not in "\n".join(calls)
+    assert "still skipped: orion-hub" in completed.stderr
+
+
+def test_a_predecessor_check_that_crashes_does_not_start_the_service(tmp_path: Path) -> None:
+    completed, calls = _run(
+        tmp_path,
+        plan="orion-hub,build",
+        env_extra={"FAKE_BLOCK_RC": "1"},
+    )
+    assert completed.returncode != 0, completed.stdout + completed.stderr
+    assert calls == []
+    assert "FAILED orion-hub -- predecessor check exit 1" in completed.stderr
 
 
 def test_analytics_rebuild_selects_analytics_compose_profile(tmp_path: Path) -> None:
@@ -361,7 +480,7 @@ assert "--post-pull-report" in args, args
 for rel in args[args.index("--post-pull-report") + 1:]:
     print("  - " + rel + " (required by: orion-sql-writer, orion-hub)")
     print("      live state: NOT APPLIED -- the services above stay refused by safe_docker_build.sh until it is")
-    print("      apply: docker exec -i orion-athena-sql-db psql -U postgres -d conjourney "
+    print("      apply: docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney "
           "-v ON_ERROR_STOP=1 < " + rel)
 """
 
@@ -379,7 +498,7 @@ def test_migration_only_pull_builds_nothing_and_names_the_apply_command(tmp_path
     out = completed.stdout
     assert f"  - {_MIG} (required by: orion-sql-writer, orion-hub)" in out
     assert "live state: NOT APPLIED" in out
-    assert "apply: docker exec -i orion-athena-sql-db psql" in out
+    assert "apply: docker exec -u postgres -i orion-athena-sql-db psql" in out
     assert "no affected services to rebuild" in out
 
 
@@ -489,6 +608,7 @@ def test_backup_defers_the_apply_until_after_the_other_rebuilds_then_retries_the
     assert "rebuilding the services the deploy gate refused: orion-hub" in completed.stdout
     events = [ln.split(" ", 4)[3] for ln in _log_lines(tmp_path)]
     assert "DEFERRED-APPLY" in events and "RETRY-AFTER-MIGRATION" in events
+    assert any(ln.endswith(" MIGRATION_APPLY deferred") for ln in _log_lines(tmp_path))
     assert _log_lines(tmp_path)[-1].endswith("DONE rebuilt=2 failed=")
 
 
@@ -798,11 +918,11 @@ def test_sigterm_mid_step_logs_abort_with_the_unfinished_services_and_finish_com
         tmp_path, plan=INCIDENT_PLAN, safe_build_body=_kill_parent_during_governor("TERM"), services=INCIDENT_SERVICES
     )
     assert completed.returncode == 143, completed.stdout + completed.stderr
-    assert calls == ["orion-biometrics up -d --build", "orion-harness-governor up -d --build"]
+    assert calls == ["orion-biometrics up -d --build", "orion-harness-governor up -d --build --timeout 30"]
     lines = _log_lines(tmp_path)
     abort = [line for line in lines if " ABORT " in line]
     assert len(abort) == 1, lines
-    assert "reason=SIGTERM in_flight=orion-harness-governor up -d --build" in abort[0]
+    assert "reason=SIGTERM in_flight=orion-harness-governor up -d --build --timeout 30" in abort[0]
     assert "unfinished=orion-harness-governor orion-hub orion-thought " in abort[0]
     finish = "scripts/rebuild_services_from_git_diff.sh --services 'orion-harness-governor orion-hub orion-thought' --recreate 'orion-hub'"
     assert lines[-1].endswith("ABORT-FINISH " + finish), lines
@@ -819,7 +939,7 @@ def test_the_printed_finish_command_rebuilds_exactly_what_was_left(tmp_path: Pat
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr
     assert calls == [
-        "orion-harness-governor up -d --build",
+        "orion-harness-governor up -d --build --timeout 30",
         "orion-hub up -d --build --force-recreate",
         "orion-thought up -d --build",
     ]
@@ -861,7 +981,7 @@ def test_sigkill_leaves_no_end_and_the_next_run_reports_it_once(tmp_path: Path) 
     (tmp_path / "safe-build-args.txt").unlink()
     second, _ = _run(tmp_path, plan="", log_checker=True)
     assert second.returncode == 0, second.stdout + second.stderr
-    assert "died with no END line, during `orion-harness-governor up -d --build`" in second.stderr
+    assert "died with no END line, during `orion-harness-governor up -d --build --timeout 30`" in second.stderr
     assert "--services 'orion-harness-governor orion-hub orion-thought' --recreate 'orion-hub'" in second.stderr
     assert any(" DIED run=" in line for line in _log_lines(tmp_path))
 
@@ -1023,84 +1143,27 @@ def test_turn_in_flight_starts_a_detached_retry_that_logs_itself(tmp_path: Path)
     assert "retry-line" in (tmp_path / "post_pull_rebuild.log").read_text()
 
 
-# A fake chat-drain helper: records that it ran (after the build, before the up)
-# by appending to the same capture file the fake safe_docker_build.sh writes.
-_FAKE_DRAIN = """\
-import os, sys
-with open(os.environ["REBUILD_TEST_CAPTURE"], "a") as fh:
-    fh.write("DRAIN " + " ".join(sys.argv[1:]) + "\\n")
-print("drained waited_s=12")
-"""
-
-
-def test_hub_is_built_then_drained_then_restarted(tmp_path: Path) -> None:
-    """A pull mid-chat must not recreate Hub until no chat turn is in flight."""
-    completed, calls = _run(tmp_path, plan="orion-hub,build", chat_drain_helper=_FAKE_DRAIN)
-    assert completed.returncode == 0, completed.stdout + completed.stderr
-    assert calls == ["orion-hub build", "PREFLIGHT orion-hub up -d --no-build", "DRAIN --wait-s 600",
-                     "orion-hub up -d --no-build"]
-    assert "CHAT_DRAIN orion-hub drained waited_s=12" in completed.stdout
-    assert "CHAT_DRAIN orion-hub drained waited_s=12" in (tmp_path / "post_pull_rebuild.log").read_text()
-
-
-def test_governor_drains_and_keeps_force_recreate(tmp_path: Path) -> None:
-    completed, calls = _run(tmp_path, plan="orion-harness-governor,recreate", chat_drain_helper=_FAKE_DRAIN,
-                            env_extra={"ORION_REBUILD_CHAT_DRAIN_WAIT_S": "30"})
-    assert completed.returncode == 0, completed.stdout + completed.stderr
-    assert calls == ["orion-harness-governor build", "PREFLIGHT orion-harness-governor up -d --no-build",
-                     "DRAIN --wait-s 30",
-                     "orion-harness-governor up -d --no-build --force-recreate"]
-
-
-def test_failed_build_never_waits_or_restarts(tmp_path: Path) -> None:
-    completed, calls = _run(tmp_path, plan="orion-hub,build", build_rc=1, chat_drain_helper=_FAKE_DRAIN)
-    assert calls == ["orion-hub build"]
-    assert "FAILED orion-hub" in completed.stderr
-
-
-def test_missing_drain_helper_still_restarts(tmp_path: Path) -> None:
-    completed, calls = _run(tmp_path, plan="orion-hub,build", env_extra={"ORION_REBUILD_CHAT_DRAIN": "1"})
-    assert completed.returncode == 0, completed.stdout + completed.stderr
-    assert calls == ["orion-hub build", "PREFLIGHT orion-hub up -d --no-build", "orion-hub up -d --no-build"]
-    assert "CHAT_DRAIN orion-hub unknown reason=helper_missing" in completed.stdout
-
-
-def test_drain_kill_switch_keeps_the_plain_up(tmp_path: Path) -> None:
-    completed, calls = _run(tmp_path, plan="orion-hub,build", chat_drain_helper=_FAKE_DRAIN,
-                            env_extra={"ORION_REBUILD_CHAT_DRAIN": "0"})
+def test_hub_restarts_without_waiting_for_chat_turns(tmp_path: Path) -> None:
+    completed, calls = _run(tmp_path, plan="orion-hub,build")
     assert completed.returncode == 0, completed.stdout + completed.stderr
     assert calls == ["orion-hub up -d --build"]
 
 
-def test_other_stacks_never_drain(tmp_path: Path) -> None:
-    completed, calls = _run(tmp_path, plan="orion-vision-retina,build", chat_drain_helper=_FAKE_DRAIN)
-    assert calls == ["orion-vision-retina up -d --build"]
-
-
-def test_dry_run_names_the_chat_drain(tmp_path: Path) -> None:
-    completed, calls = _run(tmp_path, plan="orion-hub,build", extra_args=["--dry-run"],
-                            chat_drain_helper=_FAKE_DRAIN)
+def test_governor_restart_is_bounded_whatever_the_running_container_says(tmp_path: Path) -> None:
+    """2026-12-17: a pull sat 909 s in this step while the old governor waited on an agent turn."""
+    completed, calls = _run(tmp_path, plan="orion-harness-governor,recreate")
     assert completed.returncode == 0, completed.stdout + completed.stderr
-    assert calls == []
-    assert "wait for in-flight chat turns (max 600s)" in completed.stdout
+    assert calls == ["orion-harness-governor up -d --build --timeout 30 --force-recreate"]
 
 
-def test_drain_is_skipped_when_the_up_would_be_refused(tmp_path: Path) -> None:
-    """A deferred migration or a moved deploy pin refuses the `up`: never wait 10 min for it."""
-    completed, calls = _run(tmp_path, plan="orion-hub,build", chat_drain_helper=_FAKE_DRAIN,
-                            env_extra={"FAKE_PREFLIGHT_RC": "1"})
-    assert "DRAIN --wait-s 600" not in calls
-    assert calls[:2] == ["orion-hub build", "PREFLIGHT orion-hub up -d --no-build"]
-    assert "CHAT_DRAIN orion-hub skipped reason=up_would_be_refused rc=1" in completed.stdout
-
-
-def test_drain_is_logged_as_its_own_step(tmp_path: Path) -> None:
-    """A SIGKILL during the wait must leave orion-hub in check_rebuild_log's finish command."""
-    _run(tmp_path, plan="orion-hub,build", chat_drain_helper=_FAKE_DRAIN)
-    log = (tmp_path / "post_pull_rebuild.log").read_text().splitlines()
-    starts = [i for i, l in enumerate(log) if l.endswith("START orion-hub chat-drain")]
-    ends = [i for i, l in enumerate(log) if l.endswith("orion-hub chat-drain") and " END rc=0 " in l]
-    assert len(starts) == 1 and len(ends) == 1 and starts[0] < ends[0]
+def test_sandbox_sync_does_not_hold_the_pull_by_default(tmp_path: Path) -> None:
+    helper = (
+        "#!/bin/sh\n"
+        "printf 'sandbox-helper %s\\n' \"$*\" >> \"$REBUILD_TEST_CAPTURE\"\n"
+        "echo 'ok result=synced'\n"
+    )
+    _, calls = _run(tmp_path, plan="orion-a,build", init_git=True, sandbox_helper=helper)
+    assert "sandbox-helper --wait-s 0" in calls
 
 
 # --- Orion's read-only view after a deploy (Orion's review of #4103, round 3, q1) ---
@@ -1192,6 +1255,37 @@ def test_readonly_view_step_runs_after_the_deferred_migration_pass(tmp_path: Pat
     assert events.index("READONLY_VIEW") > max(i for i, e in enumerate(events) if e == "DEFERRED-APPLY")
 
 
+def test_census_view_step_runs_after_the_readonly_view_step(tmp_path: Path) -> None:
+    """A missing census view is applied on the same pull, and a crash does not fail the run."""
+    completed, calls = _run(
+        tmp_path, plan="", init_git=True,
+        readonly_view_helper=_view_helper("ok columns=26"),
+        census_view_helper=_view_helper("applied ok rows=14"),
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert calls == ["view-helper --deploy", "view-helper --deploy"]
+    log = [ln.split(" ", 3)[3] for ln in _log_lines(tmp_path)]
+    assert "READONLY_VIEW ok columns=26" in log
+    assert "CENSUS_VIEW applied ok rows=14" in log
+    assert log.index("CENSUS_VIEW applied ok rows=14") > log.index("READONLY_VIEW ok columns=26")
+    off, off_calls = _run(
+        tmp_path / "off", plan="", init_git=True,
+        readonly_view_helper=_view_helper("ok columns=26"),
+        census_view_helper=_view_helper("applied ok rows=14"),
+        env_extra={"ORION_POST_PULL_CENSUS_VIEW": "0"},
+    )
+    assert off.returncode == 0, off.stderr
+    assert off_calls == ["view-helper --deploy"]
+    off_log = [ln.split(" ", 3)[3] for ln in _log_lines(tmp_path / "off")]
+    assert "CENSUS_VIEW skipped reason=disabled (ORION_POST_PULL_CENSUS_VIEW=0)" in off_log
+    crashed, _ = _run(tmp_path / "crash", plan="orion-a,build", init_git=True,
+                      readonly_view_helper=_view_helper("ok columns=26"),
+                      census_view_helper=_view_helper("", rc=2))
+    assert crashed.returncode == 0, crashed.stderr
+    crash_log = [ln.split(" ", 3)[3] for ln in _log_lines(tmp_path / "crash")]
+    assert any(ln.startswith("CENSUS_VIEW failed reason=helper_printed_nothing") for ln in crash_log)
+
+
 def test_readonly_view_helper_reads_the_run_log_and_a_missing_helper_fails(tmp_path: Path) -> None:
     """Orion's review of #4236 round 2: the helper gets the run's log path (q4: it holds a second apply after a
     still_wrong), and a missing helper is a failure the stuck-step report can escalate, not a quiet skip (q1)."""
@@ -1275,3 +1369,26 @@ def test_a_failed_gh_shim_install_never_fails_the_run(tmp_path: Path) -> None:
     assert completed.returncode == 0, completed.stderr
     (line,) = _gh_shim_lines(tmp_path)
     assert line.startswith("GH_SHIM failed reason=install_failed err=refused:"), line
+
+
+# --- PERMISSION_HOOK: the deploy run keeps the "ask Juniper" hook installed (Orion's review of PR #5140) ---------
+
+
+def test_deploy_run_installs_the_permission_hook_where_claude_is_used(tmp_path: Path) -> None:
+    home = tmp_path / "claude"
+    env = {"ORION_POST_PULL_PERMISSION_HOOK": "1", "CLAUDE_CONFIG_DIR": str(home)}
+    seen = []
+    for run, setup in (("none", None), ("new", lambda: home.mkdir()), ("again", None),
+                       ("old", lambda: (home / "hooks" / "deploy_permission_gate.py").write_text("old")),
+                       ("broken", lambda: (home / "settings.json").write_text("{not json"))):
+        if setup:
+            setup()
+        (tmp_path / run).mkdir()
+        completed, _ = _run(tmp_path / run, plan="", init_git=True, permission_hook=True, env_extra=env)
+        assert completed.returncode == 0, completed.stderr       # never fails the run
+        log = (tmp_path / run / "post_pull_rebuild.log").read_text().splitlines()
+        seen += [ln.split(" ", 3)[3] for ln in log if " PERMISSION_HOOK " in ln]
+    assert seen[:4] == ["PERMISSION_HOOK skipped reason=no_claude_on_this_host", "PERMISSION_HOOK installed",
+                        "PERMISSION_HOOK ok", "PERMISSION_HOOK installed"]
+    assert seen[4].startswith("PERMISSION_HOOK failed reason=install_failed")
+    assert (home / "settings.json").read_text() == "{not json"

@@ -926,7 +926,7 @@ def clue_inputs(album: Dict[str, Dict[int, List[Crop]]], street: Dict[str, List[
 
 def not_a_person_names(conn) -> FrozenSet[str]:
     """Casefolded labels Juniper marked as not one real person: the display name
-    of every ``person`` row with status ``not_a_person`` and the label of every
+    of every ``person`` row with status ``not_a_person`` or role ``animal``, and the label of every
     camera cluster linked to one (people one-record, PR #2852), minus any name
     an ``active`` person row also carries (a lagging link or a merge never
     turns a real person into a thing). Empty when the person tables are missing
@@ -936,13 +936,13 @@ def not_a_person_names(conn) -> FrozenSet[str]:
     if conn.execute(text("SELECT to_regclass('person') IS NULL OR to_regclass('person_link') IS NULL")).scalar():
         return frozenset()
     rows = conn.execute(text(
-        "SELECT p.display_name FROM person p WHERE p.status = 'not_a_person' "
+        "SELECT p.display_name FROM person p WHERE p.status = 'not_a_person' OR p.role = 'animal' "
         "UNION SELECT i.label FROM person p JOIN person_link l ON l.person_id = p.person_id "
         "AND l.revoked_at IS NULL AND l.source_kind = 'vision_individual' "
         "JOIN vision_individual i ON i.individual_id = l.source_ref "
         "WHERE p.status = 'not_a_person' AND i.label IS NOT NULL")).fetchall()
     active = {r[0].strip().casefold() for r in conn.execute(text(
-        "SELECT display_name FROM person WHERE status <> 'not_a_person'")).fetchall() if r[0]}
+        "SELECT display_name FROM person WHERE status <> 'not_a_person' AND role <> 'animal'")).fetchall() if r[0]}
     return frozenset(n for n in (r[0].strip().casefold() for r in rows if r[0] and r[0].strip())
                      if n not in active)
 
@@ -990,7 +990,7 @@ def load_person_age_bands(conn, now: datetime, max_age_days: float) -> Dict[str,
     was given (a "12" from two years ago reads 14). A name shared by two
     persons with different bands gets no band; an unanswered person who shares
     a display name or cluster label with an answered one inherits that band
-    (the album is keyed by name). ``not_a_person`` rows never give or carry a
+    (the album is keyed by name). ``not_a_person`` rows and animals never give or carry a
     band. Empty when the person tables are missing."""
     from sqlalchemy import text
 
@@ -1009,7 +1009,7 @@ def load_person_age_bands(conn, now: datetime, max_age_days: float) -> Dict[str,
     for rid, value, created in conn.execute(text(
             f"SELECT {root}, f.value_text, f.created_at FROM person_fact f "
             "JOIN person p ON p.person_id = f.person_id WHERE f.category = 'age' AND f.removed_at IS NULL "
-            "AND f.created_at > :since AND p.status <> 'not_a_person' ORDER BY f.created_at DESC"),
+            "AND f.created_at > :since AND p.status <> 'not_a_person' AND p.role <> 'animal' ORDER BY f.created_at DESC"),
             {"since": now - timedelta(days=max_age_days)}).fetchall():
         if rid in root_band:
             continue                  # newest parseable answer per person wins

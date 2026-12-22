@@ -40,7 +40,7 @@ CREATE TABLE memory_crystallizations (crystallization_id uuid PRIMARY KEY, kind 
   created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE self_concept_history (entry_id varchar PRIMARY KEY, created_at timestamptz NOT NULL DEFAULT now(),
   concept_id varchar NOT NULL, version integer NOT NULL, content text NOT NULL, evidence_refs json,
-  produced_by varchar NOT NULL);
+  produced_by varchar NOT NULL, change_note text);
 """
 OLD_CLAIM = uuid.uuid4()   # active, but an active correction points at it (pointer form)
 
@@ -98,11 +98,15 @@ async def _fill(pool, schema: str) -> None:
                                        ("self:definition", "layer3_reflect"),
                                        ("page:juniper", "core_page_fold")], start=1):
             await conn.execute(
-                "INSERT INTO self_concept_history VALUES (%s, %s, %s, %s, %s, '[]', %s)",
+                "INSERT INTO self_concept_history "
+                "(entry_id, created_at, concept_id, version, content, evidence_refs, produced_by) "
+                "VALUES (%s, %s, %s, %s, %s, '[]', %s)",
                 (f"e{i}", OLD + timedelta(minutes=i), cid, i,
                  f"I am Orion, definition {i}." if by == "curiosity_self_inquiry" else f"NOT-MINE-{i}: other row.", by))
         await conn.execute(
-            "INSERT INTO self_concept_history VALUES ('o1', %s, 'page:origin', 1, 'Old page [stance:x].', "
+            "INSERT INTO self_concept_history "
+            "(entry_id, created_at, concept_id, version, content, evidence_refs, produced_by) "
+            "VALUES ('o1', %s, 'page:origin', 1, 'Old page [stance:x].', "
             "'[\"stance:x\"]', 'core_page_fold')", (OLD + timedelta(hours=1),))
 
 

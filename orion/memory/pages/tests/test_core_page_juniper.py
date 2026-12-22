@@ -5,11 +5,11 @@ from datetime import datetime, timezone
 
 import pytest
 
+from orion.memory.pages.guard import pins_for
 from orion.memory.pages.juniper import (
-    CTX_KEY_JUNIPER, PAGE_JUNIPER, PRODUCED_BY, WORD_CAP, PageSource, build_fold_prompt, check_page,
-    core_page_from_payload, current_page_from_row, handle_map, history_row, misgendered_sentences, quoted_spans,
-    render_text,
-    sources_from_rows, split_sentences,
+    CTX_KEY_JUNIPER, NEWEST_SOURCE_SQL, NOT_SELF_SQL, PAGE_JUNIPER, PERSON_FACT_SQL, PRODUCED_BY, WORD_CAP,
+    PageSource, build_fold_prompt, check_page, core_page_from_payload, current_page_from_row, handle_map,
+    history_row, misgendered_sentences, quoted_spans, render_text, sources_from_rows, split_sentences,
 )
 
 T = datetime(2026, 10, 6, tzinfo=timezone.utc)
@@ -35,6 +35,21 @@ EPISODES = [
 
 def _handles():
     return handle_map(sources_from_rows(PEOPLE, EPISODES))
+
+
+def test_a_self_fact_is_not_a_page_source_and_cannot_reage_or_pin():
+    """Orion's pronoun claim is not Juniper's words. Dropped in Python and in both SQL reads."""
+    assert NOT_SELF_SQL in PERSON_FACT_SQL and NOT_SELF_SQL in NEWEST_SOURCE_SQL
+    quote = "I chose they them myself"
+    self_row = {"fact_id": "f-self", "display_name": "Orion", "role": "self", "category": "pronouns",
+                "value_text": quote, "created_at": T}
+    assert sources_from_rows([self_row], []) == []
+    previous = f'Orion wrote "{quote}" and I kept that sentence. [person_fact:f-self]'
+    assert pins_for(previous, sources_from_rows([self_row], [])).pinned == []
+    other = {**self_row, "role": "other", "fact_id": "f-other", "display_name": "Sam"}
+    sources = sources_from_rows([other], [])
+    assert [s.ref for s in sources] == ["person_fact:f-other"]
+    assert pins_for(previous, sources).pinned == [quote]
 
 
 def test_sources_number_people_first_then_memories_oldest_first():
@@ -262,7 +277,7 @@ def test_change_signal_and_read_share_one_episode_predicate():
     from orion.memory.pages.juniper import EPISODE_MEMORY_SQL, EPISODE_SCOPE_SQL, NEWEST_SOURCE_SQL
 
     assert EPISODE_SCOPE_SQL in EPISODE_MEMORY_SQL and EPISODE_SCOPE_SQL in NEWEST_SOURCE_SQL
-    assert "FROM person)" in NEWEST_SOURCE_SQL
+    assert "FROM person p" in NEWEST_SOURCE_SQL and NOT_SELF_SQL in NEWEST_SOURCE_SQL
 
 
 # --- Juniper uses she/her: a page that calls her he/him never ships (issue #3460) ---
@@ -305,6 +320,61 @@ def test_a_number_must_be_in_a_cited_record():
     assert check_page(good, _handles()).ok
     bad = check_page(base + f"Rowan has been her wife for 15 years [{h['person_fact:f-rowan']}].", _handles())
     assert [e.split(":")[0] for e in bad.errors] == ["unbacked_number"]
+
+
+# Kind tokens the twelve check_page producers in fold.py emit today (Orion PR #4540 r3 Q3).
+# Not an enum at runtime — this test is the producer-side assertion so a future non-kind-first
+# string fails here instead of collapsing to malformed_error in memory_page_fold_attempt.
+_FOLD_CHECK_KINDS = {
+    "empty", "leftover_think", "list_or_heading_line", "unbalanced_quote",
+    "cite_without_sentence", "uncited", "unresolvable_cite", "unsupported_quote",
+    "unbacked_number", "misgenders_juniper", "over_cap", "too_thin",
+}
+
+
+def test_fold_check_producers_emit_kind_first_errors():
+    """Every live check_page producer must be kind-first; never land as malformed_error."""
+    from orion.memory.pages.guard_sql import _error_kind, error_kinds
+
+    handles = _handles()
+    h = {s.ref: k for k, s in handles.items()}
+    samples = [
+        check_page("", handles).errors,
+        # Unclosed think tag survives _strip_wrapping (closed pairs are removed first).
+        check_page("<think>plan\n" + GOOD, handles).errors,
+        check_page("# Title\n" + GOOD, handles).errors,
+        check_page('She said "we went to Mars [S2]. ' + GOOD, handles).errors,
+        check_page("[S1]\n" + GOOD, handles).errors,
+        check_page(GOOD + " She loves me.", handles).errors,
+        check_page(GOOD.replace("[S6]", "[S99]"), handles).errors,
+        check_page(GOOD.replace('"my small bright star"', '"the light of my whole life"'), handles).errors,
+        check_page(
+            f"Juniper uses she/her [{h['person_fact:f-pron']}]. Pip is her daughter [{h['person_fact:f-pip']}]. "
+            f"Rowan has been her wife for 15 years [{h['person_fact:f-rowan']}].",
+            handles,
+        ).errors,
+        check_page(
+            'Juniper uses she/her [S1]. Juniper made me and he lives in Millbrook, Vermont [S5]. '
+            'Pip is "my small bright star" [S3].',
+            handles,
+        ).errors,
+        check_page(
+            " ".join(["Juniper builds things"] * 130) + " [S1]. She lives in Millbrook [S5]. Rowan [S2].",
+            handles,
+        ).errors,
+        check_page("Juniper uses she/her [S1].", handles).errors,
+    ]
+    seen: set[str] = set()
+    for errors in samples:
+        assert errors, "fixture produced no errors"
+        for err in errors:
+            kind = _error_kind(err)
+            assert kind != "malformed_error", err
+            assert kind in _FOLD_CHECK_KINDS, f"unknown kind {kind!r} from {err!r}"
+            seen.add(kind)
+        assert "malformed_error" not in error_kinds(errors)
+    # All twelve producers must appear at least once so a removed producer is noticed.
+    assert seen == _FOLD_CHECK_KINDS, f"missing={_FOLD_CHECK_KINDS - seen} extra={seen - _FOLD_CHECK_KINDS}"
 
 
 def test_own_thought_is_not_labelled_as_unconfirmed_fact_about_juniper():

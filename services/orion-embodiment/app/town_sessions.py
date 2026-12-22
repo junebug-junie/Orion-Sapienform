@@ -38,6 +38,8 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from orion.embodiment import town_sessions as ts
 from orion.physiology import run_cap_override as rco
+from orion.rest_mode.state import AITOWN_HOST
+from orion.rest_mode.store import RestReader
 from orion.schemas.aitown_session import (
     AITOWN_SESSION_FAMILY,
     AITownSessionRowV1,
@@ -168,6 +170,7 @@ class TownSessionController:
                  run_cap_bounds: Optional[dict] = None) -> None:
         self.cfg = cfg
         self._redis = redis_getter
+        self._rest = RestReader()
         self._world_id = world_id_getter
         self.town = town or ConvexTown()
         self._bus = bus_getter
@@ -462,6 +465,11 @@ class TownSessionController:
             finally:
                 self.start_in_flight = False
 
+    async def _unreachable(self, act_id: str, gates: dict) -> StartOutcome:
+        """Not an error while the town's host is powered down on purpose: the start is held for the wake."""
+        resting = AITOWN_HOST in await self._rest.refresh(self._redis)
+        return self._refused(act_id, "host_resting" if resting else "town_unreachable", DEFAULT_HOLD_SEC, gates)
+
     async def _start(self, act_id: str, session_id: str) -> StartOutcome:
         rows: Optional[list[AITownSessionRowV1]]
         try:
@@ -477,7 +485,7 @@ class TownSessionController:
         if not self._booted:
             return self._refused(act_id, "ledger_unknown", DEFAULT_HOLD_SEC)
         if self._pending_stop:
-            return self._refused(act_id, "town_unreachable", DEFAULT_HOLD_SEC)
+            return await self._unreachable(act_id, {})
         # The live in-memory sessions are the truth for "open" (the ledger can lag one write).
         live = [r for r in (rows or []) if r.session_id not in {x.session_id for x in (self.orion, self.manual) if x}]
         live += [x for x in (self.orion, self.manual) if x is not None]
@@ -511,7 +519,7 @@ class TownSessionController:
         try:
             running = await asyncio.to_thread(self.town.engine_running, self._world_id())
         except Exception as exc:  # noqa: BLE001
-            return self._refused(act_id, "town_unreachable", DEFAULT_HOLD_SEC, {**gates, "error": type(exc).__name__})
+            return await self._unreachable(act_id, {**gates, "error": type(exc).__name__})
         if running:
             logger.info("aitown_session_refused act_id=%s refusal=manual_session_open (not yet ticked)", act_id)
             return self._refused(act_id, "manual_session_open", None, gates)

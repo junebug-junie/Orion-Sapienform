@@ -90,7 +90,21 @@ def test_recorded_tick_sequences_replay_identically():
     Re-recorded 2026-11-25 (choice-as-EFE Step 2a, the attention schema line): one scenario added, recorded last
     (``attention_schema_fresh_then_stale``: a fresh row shows YOUR ATTENTION SCHEMA's line, a row past 10 min shows
     absent). Every older scenario is byte-identical to the previous golden (checked by script: 0 parts changed). No
-    older scenario turns the line on (the flag is absent from the fake settings)."""
+    older scenario turns the line on (the flag is absent from the fake settings).
+    Re-recorded 2026-12-15 (#5155, one read of the now in ten comes in random order): with ", then one per organ before
+    any organ's second" removed from the now section's header, every part of every scenario equals the previous golden
+    (checked by script; 1 part changed, 0 after mapping: now_section_and_one_cite.llm_calls).
+    Re-recorded 2026-12-16 (#5156, why a thought woke is stored as data): with the close notes' last part
+    (``wake_data:``) removed and each waiting change record mapped back to its sentence, every part of every scenario
+    equals the previous golden (checked by script; only notes and 9 saved states changed).
+    Re-recorded 2026-12-18 (issue #5273, the choosing clock): the only change is a
+    ``save orion:prime:project_choice`` timeline line each time a tick opens project concerns
+    (44 lines across the 21 scenarios). Acts, bids, model calls, saved state and log lines
+    are unchanged.
+    Re-recorded 2026-12-20 (issue #5158, Stage D agenda wake visibility and prompt contract):
+    with step 3's active move list and "One kind of move you have:" mapped back to the old text,
+    every part of every scenario equals the previous golden (checked by script; 1 part changed,
+    0 after mapping: regulate_and_settle.llm_calls)."""
     proc = subprocess.run([sys.executable, "-W", "ignore", str(HERE / "prime_replay_scenarios.py")],
                           capture_output=True, text=True, timeout=120, check=False)
     assert proc.returncode == 0, proc.stderr[-2000:]
@@ -99,6 +113,37 @@ def test_recorded_tick_sequences_replay_identically():
     for name in want:
         for part in want[name]:
             assert got[name][part] == want[name][part], f"{name}.{part} changed"
+
+
+def test_golden_replay_system_prompts_match_exact_prompt_contract():
+    """Enforce the prompt back-mapping check as a test (PR #5548 Q8), not just a docstring comment:
+    every recorded system_prompt in the golden fixture must come from system_prompt(...) with the
+    scenario's exact flags, and mapping the extra-moves header back on regulate_and_settle yields
+    SYSTEM_PROMPT + REGULATE_PROMPT with zero other differences."""
+    from orion.prime.thought import REGULATE_PROMPT, SYSTEM_PROMPT, system_prompt
+
+    want = json.loads(GOLDEN.read_text())
+    expected_prompts = {
+        "regulate_and_settle": system_prompt({"curiosity": ("slow", "quicken")}),
+        "now_section_and_one_cite": system_prompt(None, experiences=True),
+        "organ_challenge_in_frame": system_prompt(None, organ_replies=True),
+        "organ_refusal_settles_question": system_prompt(None, organ_replies=True),
+    }
+    for name, scenario in want.items():
+        expected = expected_prompts.get(name, SYSTEM_PROMPT)
+        for idx, call in enumerate(scenario.get("llm_calls") or []):
+            sp = call["system_prompt"]
+            assert sp == expected, f"{name}.llm_calls[{idx}].system_prompt drifted from prompt contract"
+            if name == "regulate_and_settle":
+                mapped_back = (
+                    sp.replace("3. choose at most one move (curiosity_focus, regulate), or none;",
+                               "3. choose at most one move, or none;", 1)
+                      .replace("One kind of move you have:", "The one move you have today:", 1)
+                )
+                assert mapped_back == SYSTEM_PROMPT + REGULATE_PROMPT
+            else:
+                assert "One kind of move you have:" not in sp
+                assert "The one move you have today:" in sp
 
 
 def test_the_live_persisted_state_loads_and_saves_back_unchanged():
@@ -118,6 +163,7 @@ def test_the_live_persisted_state_loads_and_saves_back_unchanged():
 def test_a_second_instance_beside_prime_keeps_its_own_key_family_and_actor():
     """Two instances on one bus and one Redis (as they will run in orion-mind): neither touches the other."""
     from orion.mindloop.tests.echo_instance import ECHO_KEY, EchoStateV1, echo_runtime
+    from orion.prime.readings import PRIME_READINGS_KEY
     from test_prime_loop import MOVE
 
     bus = Bus()
@@ -126,8 +172,11 @@ def test_a_second_instance_beside_prime_keeps_its_own_key_family_and_actor():
     asyncio.run(prime.tick())
     prime_saved = bus.redis.kv[STATE_KEY]
     asyncio.run(echo.tick())
-    # Prime's published concerns view (orion:prime:concerns) is the only other key: a read-only call, not state.
-    assert set(bus.redis.kv) == {STATE_KEY, ECHO_KEY, PRIME_CONCERNS_KEY} and bus.redis.kv[STATE_KEY] == prime_saved
+    # Prime's other keys: the published concerns view, each thought's words for the daily letter,
+    # and the choosing clock (its own key, not a field of the saved state). Echo does not write it.
+    from orion.prime.project_choice import CHOICE_KEY
+    assert set(bus.redis.kv) == {STATE_KEY, ECHO_KEY, PRIME_CONCERNS_KEY, PRIME_READINGS_KEY, CHOICE_KEY}
+    assert bus.redis.kv[STATE_KEY] == prime_saved
     assert EchoStateV1.model_validate_json(bus.redis.kv[ECHO_KEY]).answers == ["hi"]
     assert [w.family for w in prime.bids] == ["prime"] and [w.family for w in echo.bids] == ["test.echo"]
     actors = [a["actor"] for _, a in bus.acts()]

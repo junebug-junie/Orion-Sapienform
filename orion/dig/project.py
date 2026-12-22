@@ -7,18 +7,27 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 import secrets
+import stat
 import subprocess
+import zlib
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional, Protocol
 from uuid import uuid4
 
+logger = logging.getLogger(__name__)
+
+from orion.dig import project_shelf as shelf
 from orion.dig.record import SOCKET_PATHS, _is_socket
 from orion.schemas.orion_project import ORION_PROJECT_CHANNEL, ORION_PROJECT_KIND, OrionProjectV1
+from orion.schemas.orion_project_shelf import (
+    ORION_PROJECT_CHOICE_CHANNEL, ORION_PROJECT_CHOICE_KIND, ORION_PROJECT_IDEA_CHANNEL, ORION_PROJECT_IDEA_KIND,
+)
 
 DOCKER_DOOR_HOST = "tcp://orion-athena-docker-door:2375"
 MAX_ACTIVE = 3
@@ -29,6 +38,9 @@ ACTIVE_SLOT_LOCK = 4462002
 NO_TRACE_NOTE = "no lasting trace"
 PROJECTS_ROOT_ENV = "ORION_PROJECTS_ROOT"
 DEFAULT_PROJECTS_ROOT = "/mnt/orion-fcc/projects"
+# Every step's prompt repeats both. A why too long for that prompt would open a project that never gets a step.
+TITLE_MAX_CHARS = 200
+WHY_MAX_CHARS = 2000
 ENABLED_ENV = "ORION_DIG_PROJECT_ENABLED"
 PROJECT_ID_RE = re.compile(r"proj_[0-9a-f]{12}")
 GRANT_HINT = "scripts/sql/2026-12-05_grant_orion_readonly_orion_project.sql"
@@ -39,7 +51,17 @@ _PROJECT_SELECT = (
     "last_step_corr, opened_corr FROM orion_project"
 )
 USAGE_OPEN = 'usage: project open "<title>" --why "<why>"'
-USAGE = f"{USAGE_OPEN}\n       project list\n       project close <project_id>"
+USAGE_IDEA = 'usage: project idea "<title>" --why "<why>" [--from <want_id>]'
+USAGE_SCOPE = ("usage: project scope <idea_id> --first \"...\" --done \"...\" --stop \"...\" --hecate \"...\"")
+USAGE_END = 'usage: project end <project_id> --as done|paused|dropped --note "..."'
+USAGE_CHOOSE = ('usage: project choose --pick <idea_id|project_id|nothing> --why "..." '
+                "--by prime|backstop --order <id,id>")
+USAGE = (
+    f"{USAGE_OPEN}\n       project list\n       project steps\n       project close <project_id>\n"
+    f"       {USAGE_IDEA}\n       {USAGE_SCOPE}\n       project start <idea_id>\n"
+    f"       {USAGE_END}\n       {USAGE_CHOOSE}\n       project sessions"
+)
+_SHELF_CMDS = ("idea", "scope", "start", "end", "choose", "choices", "sessions")
 
 
 class ProjectError(ValueError):
@@ -104,6 +126,10 @@ def parse_open_args(args: list[str]) -> tuple[str, str]:
         raise ProjectError("project title is required")
     if not why:
         raise ProjectError("--why is required (Orion's words for why this project exists)")
+    for name, text, cap in (("title", title, TITLE_MAX_CHARS), ("--why", why, WHY_MAX_CHARS)):
+        if len(text) > cap:
+            raise ProjectError(f"refused: {name} is {len(text)} characters, the most is {cap}. "
+                               "Every step's prompt repeats it; put the detail in PLAN.md")
     return title, why
 
 
@@ -111,10 +137,10 @@ def parse_subcommand(args: list[str]) -> tuple[str, list[str]]:
     if not args:
         raise ProjectError(USAGE)
     cmd, tail = args[0], args[1:]
-    if cmd not in ("open", "list", "close"):
+    if cmd not in ("open", "list", "steps", "close", *_SHELF_CMDS):
         raise ProjectError(f"unknown project command {cmd!r}. {USAGE}")
-    if cmd == "list" and tail:
-        raise ProjectError("project list takes no arguments")
+    if cmd in ("list", "steps") and tail:
+        raise ProjectError(f"project {cmd} takes no arguments")
     if cmd == "close" and len(tail) != 1:
         raise ProjectError("usage: project close <project_id>")
     if cmd == "open":
@@ -126,7 +152,9 @@ def _psql_rows(runner: PsqlRunner, sql: str) -> list[dict[str, str]]:
     """Newline-safe project reads: row_to_json lines, not CSV (psql_rows drops blank lines)."""
     from orion.body_atlas.sources import _PSQL_STDERR
 
-    out, code = runner.run(sql, ["-q"])
+    # -A -t: one bare row_to_json line per row. Without them real psql pads each line with a
+    # leading space and a header, and every row was skipped below (dig project list showed 0 rows).
+    out, code = runner.run(sql, ["-q", "-At"])
     if code != 0:
         msg = " ".join(out.split())[:240] or f"psql exit {code}"
         denied = re.search(r"permission denied for (?:table|relation) (\w+)", out)
@@ -212,7 +240,7 @@ def _git_init(workdir: Path) -> None:
     subprocess.run(["git", "init"], cwd=workdir, check=True, capture_output=True, text=True)
 
 
-def _publish_bus(project: OrionProjectV1) -> None:
+def _publish_bus_payload(channel: str, kind: str, payload: dict[str, Any]) -> None:
     from orion.core.bus.async_service import OrionBusAsync
     from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 
@@ -225,21 +253,34 @@ def _publish_bus(project: OrionProjectV1) -> None:
         await bus.connect()
         try:
             envelope = BaseEnvelope(
-                kind=ORION_PROJECT_KIND,
+                kind=kind,
                 source=ServiceRef(name="orion-harness-governor"),
                 correlation_id=uuid4(),
-                payload=project.model_dump(mode="json"),
+                payload=payload,
             )
-            await bus.publish(ORION_PROJECT_CHANNEL, envelope)
+            await bus.publish(channel, envelope)
         finally:
             await bus.close()
 
     asyncio.run(asyncio.wait_for(go(), timeout=PUBLISH_TIMEOUT_SEC))
 
 
+def _publish_model(channel: str, kind: str, model: Any, publish: Optional[Callable[[Any], None]]) -> None:
+    if publish is not None:
+        publish(model)
+        return
+    _publish_bus_payload(channel, kind, model.model_dump(mode="json"))
+
+
+def _publish_bus(project: OrionProjectV1) -> None:
+    _publish_bus_payload(ORION_PROJECT_CHANNEL, ORION_PROJECT_KIND, project.model_dump(mode="json"))
+
+
 def _publish(project: OrionProjectV1, publish: Optional[PublishFn]) -> None:
-    fn = publish or _publish_bus
-    fn(project)
+    if publish is not None:
+        publish(project)
+        return
+    _publish_bus(project)
 
 
 def projects_root(dig_home: Optional[Path] = None) -> Path:
@@ -266,7 +307,8 @@ def assert_workdir_under_root(workdir: Path, root: Path) -> None:
 
 def cmd_open(title: str, why: str, runner: PsqlRunner, dig_home: Path, *,
              publish: Optional[PublishFn] = None, now: Optional[datetime] = None,
-             socket_paths: Optional[Iterable[str]] = None) -> tuple[list[str], dict[str, Any]]:
+             socket_paths: Optional[Iterable[str]] = None,
+             idea_id: Optional[str] = None) -> tuple[list[str], dict[str, Any]]:
     if not enabled():
         raise ProjectError(f"project open is disabled ({ENABLED_ENV}=false)")
     if not wall_up(socket_paths):
@@ -280,10 +322,18 @@ def cmd_open(title: str, why: str, runner: PsqlRunner, dig_home: Path, *,
         )
     opened_at = now or datetime.now(timezone.utc)
     root = projects_root(dig_home)
+    if publish is None and root.resolve() != projects_root().resolve():
+        # The live bus mirror writes the live orion_project table. A temp dig home (smoke runs on
+        # 2026-12-06) passed the folder check but left /tmp workdirs in the live table (issue #4706).
+        raise ProjectError(
+            f"refused: projects root {root} is not the live root {projects_root()} "
+            f"({PROJECTS_ROOT_ENV}); a live open must use the live folder"
+        )
     root.mkdir(parents=True, exist_ok=True)
     opened_corr = turn_correlation_id()
     project = OrionProjectV1(
         title=title, why=why, workdir="", opened_at=opened_at, opened_corr=opened_corr,
+        idea_id=idea_id,
     )
     workdir = root / project.project_id
     if workdir.exists():
@@ -409,8 +459,349 @@ def run(cmd: str, tail: list[str], runner: PsqlRunner, dig_home: Path, **kwargs:
         return cmd_open(title, why, runner, dig_home, **kwargs)
     if cmd == "list":
         return cmd_list(runner, dig_home)
+    if cmd == "steps":
+        return cmd_steps(runner)
     if cmd == "close":
         return cmd_close(tail[0], runner, **kwargs)
+    if cmd in _SHELF_CMDS:
+        return _run_shelf(cmd, tail, runner, dig_home, **kwargs)
+    raise ProjectError(USAGE)
+
+
+def _shelf_rows(runner: PsqlRunner, sql: str) -> list[dict[str, Any]]:
+    """row_to_json rows, keeping lists and nulls (the project reader stringifies both)."""
+    out, code = runner.run(sql, ["-q", "-At"])
+    if code != 0:
+        msg = " ".join(out.split())[:240] or f"psql exit {code}"
+        if "does not exist" in out and "orion_project" in out:
+            raise ProjectError("the shelf is not there yet. The migration has not been applied.")
+        denied = re.search(r"permission denied for (?:table|relation) (\w+)", out)
+        if denied:
+            raise ProjectError(
+                f"needs GRANT SELECT ON {denied.group(1)} TO orion_readonly. "
+                "This change does not add that grant.")
+        raise ProjectError(msg)
+    rows: list[dict[str, Any]] = []
+    for ln in out.splitlines():
+        if ln.startswith("{"):
+            rows.append(json.loads(ln))
+    return rows
+
+
+def _load_shelf(runner: PsqlRunner) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    return (
+        _shelf_rows(runner, shelf.IDEAS_READ_SQL),
+        _shelf_rows(runner, shelf.PROJECTS_READ_SQL),
+        _shelf_rows(runner, shelf.CHOICES_READ_SQL),
+    )
+
+
+def _pick_landed(loaded: tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]],
+                 pick: str, corr: str) -> bool:
+    """True when this turn's start or end is already in the mirror, or the pick does not need one."""
+    ideas, projects, _choices = loaded
+    if shelf.IDEA_ID_RE.fullmatch(pick):
+        idea = next((i for i in ideas if str(i.get("idea_id") or "") == pick), None)
+        return bool(idea and str(idea.get("started_corr") or "") == corr
+                    and str(idea.get("started_project_id") or ""))
+    if shelf.PROJECT_ID_RE.fullmatch(pick):
+        proj = next((p for p in projects if str(p.get("project_id") or "") == pick), None)
+        return bool(proj and str(proj.get("close_corr") or "") == corr)
+    return True
+
+
+def _load_shelf_for_pick(runner: PsqlRunner, pick: str, corr: str,
+                         ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Read the shelf, and wait briefly when this turn's start or end has not landed yet."""
+    import time
+
+    loaded = _load_shelf(runner)
+    if _pick_landed(loaded, pick, corr):
+        return loaded
+    start = time.monotonic()
+    for at_sec in MIRROR_RETRY_AT_SEC[1:]:
+        wait = at_sec - (time.monotonic() - start)
+        if wait > 0:
+            time.sleep(wait)
+        loaded = _load_shelf(runner)
+        if _pick_landed(loaded, pick, corr):
+            return loaded
+    return loaded
+
+
+def _flag_text(tail: list[str], name: str) -> str:
+    if name not in tail:
+        return ""
+    i = tail.index(name)
+    parts: list[str] = []
+    for tok in tail[i + 1:]:
+        if tok.startswith("--"):
+            break
+        parts.append(tok)
+    return " ".join(parts).strip()
+
+
+def _require_enabled(cmd: str) -> None:
+    if not enabled():
+        raise ProjectError(f"project {cmd} is disabled ({ENABLED_ENV}=false)")
+
+
+def _as_shelf(exc: shelf.ShelfError) -> ProjectError:
+    return ProjectError(str(exc))
+
+
+def _active_n(projects: list[dict[str, Any]]) -> int:
+    return sum(1 for p in projects if str(p.get("status") or "") == "active")
+
+
+def _find_idea(ideas: list[dict[str, Any]], idea_id: str) -> dict[str, Any]:
+    if not shelf.IDEA_ID_RE.fullmatch(idea_id):
+        raise ProjectError(f"idea id must match idea_<12 hex>, got {idea_id!r}")
+    idea = next((i for i in ideas if str(i.get("idea_id") or "") == idea_id), None)
+    if idea is None:
+        raise ProjectError(f"no idea {idea_id}")
+    return idea
+
+
+def _dt(value: Any, *, fallback: datetime) -> datetime:
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    text = str(value or "").strip()
+    if not text:
+        return fallback
+    return datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+def _want_exists(runner: PsqlRunner, want_id: str) -> bool:
+    sql = ("SELECT row_to_json(t) FROM ("
+           f"SELECT want_id FROM orion_want_event WHERE want_id = '{want_id}' LIMIT 1) t")
+    try:
+        return bool(_shelf_rows(runner, sql))
+    except ProjectError as exc:
+        if "orion_want_event" in str(exc):
+            raise
+        raise ProjectError(f"could not read orion_want_event: {exc}") from exc
+
+
+def cmd_idea(tail: list[str], runner: PsqlRunner, *, publish: Optional[Callable[[Any], None]] = None,
+             now: Optional[datetime] = None) -> tuple[list[str], dict[str, Any]]:
+    _require_enabled("idea")
+    if "--why" not in tail:
+        raise ProjectError(USAGE_IDEA)
+    why_at = tail.index("--why")
+    title = " ".join(tail[:why_at]).strip()
+    rest = tail[why_at + 1:]
+    want = None
+    if "--from" in rest:
+        at = rest.index("--from")
+        why = " ".join(rest[:at]).strip()
+        if at + 1 >= len(rest) or rest[at + 1].startswith("--"):
+            raise ProjectError(USAGE_IDEA)
+        want = rest[at + 1].strip()
+    else:
+        why = " ".join(rest).strip()
+    ideas, _projects, _choices = _load_shelf(runner)
+    exists = False
+    if want:
+        if not shelf.WANT_ID_RE.fullmatch(want):
+            raise ProjectError(f"--from must be a want id (want_<12 hex>), got {want!r}")
+        exists = _want_exists(runner, want)
+    try:
+        event = shelf.build_idea(
+            ideas, title=title, why=why, want_id=want, want_exists=exists,
+            corr=turn_correlation_id(), now=now or datetime.now(timezone.utc))
+    except shelf.ShelfError as exc:
+        raise _as_shelf(exc) from exc
+    _publish_model(ORION_PROJECT_IDEA_CHANNEL, ORION_PROJECT_IDEA_KIND, event, publish)
+    return [f"idea {event.idea_id}: {event.title}"], event.model_dump(mode="json")
+
+
+def cmd_scope(tail: list[str], runner: PsqlRunner, *, publish: Optional[Callable[[Any], None]] = None,
+              ) -> tuple[list[str], dict[str, Any]]:
+    _require_enabled("scope")
+    if not tail or tail[0].startswith("--"):
+        raise ProjectError(USAGE_SCOPE)
+    ideas, _projects, _choices = _load_shelf(runner)
+    idea = _find_idea(ideas, tail[0])
+    try:
+        event = shelf.apply_scope(
+            idea, first=_flag_text(tail, "--first"), done=_flag_text(tail, "--done"),
+            stop=_flag_text(tail, "--stop"), hecate=_flag_text(tail, "--hecate"),
+            corr=turn_correlation_id())
+    except shelf.ShelfError as exc:
+        raise _as_shelf(exc) from exc
+    _publish_model(ORION_PROJECT_IDEA_CHANNEL, ORION_PROJECT_IDEA_KIND, event, publish)
+    return [f"card {event.idea_id}"], event.model_dump(mode="json")
+
+
+def cmd_start(tail: list[str], runner: PsqlRunner, dig_home: Path, **kwargs: Any) -> tuple[list[str], dict[str, Any]]:
+    _require_enabled("start")
+    if len(tail) != 1:
+        raise ProjectError("usage: project start <idea_id>")
+    ideas, projects, _choices = _load_shelf(runner)
+    idea = _find_idea(ideas, tail[0])
+    if str(idea.get("started_project_id") or "").strip():
+        raise ProjectError(f"idea {idea['idea_id']} already started as {idea['started_project_id']}")
+    if not shelf.card_complete(idea):
+        raise ProjectError(f"idea {idea['idea_id']} needs a card before it can start")
+    already = next((p for p in projects if str(p.get("idea_id") or "") == idea["idea_id"]
+                    and str(p.get("status") or "") != "closed"), None)
+    publish = kwargs.get("publish")
+    if already is None:
+        lines, body = cmd_open(
+            str(idea.get("title") or ""), str(idea.get("why") or ""), runner, dig_home,
+            publish=publish, now=kwargs.get("now"), socket_paths=kwargs.get("socket_paths"),
+            idea_id=str(idea["idea_id"]))
+        project_id = str(body["project_id"])
+        corr = str(body.get("opened_corr") or "")
+    else:
+        project_id = str(already["project_id"])
+        corr = turn_correlation_id()
+        lines, body = [f"idea {idea['idea_id']} already has project {project_id}"], {"project_id": project_id}
+    try:
+        marked = shelf.mark_started(idea, project_id, corr)
+    except shelf.ShelfError as exc:
+        raise _as_shelf(exc) from exc
+    try:
+        _publish_model(ORION_PROJECT_IDEA_CHANNEL, ORION_PROJECT_IDEA_KIND, marked, publish)
+    except Exception as exc:  # noqa: BLE001 -- the project is open; say the idea pointer did not land
+        lines.append(f"UNCONFIRMED: idea {idea['idea_id']} was not marked started ({exc})")
+        body["idea_marked"] = False
+        return lines, body
+    lines.append(f"started from idea {idea['idea_id']}")
+    body["idea_id"] = idea["idea_id"]
+    body["idea_marked"] = True
+    return lines, body
+
+
+def cmd_end(tail: list[str], runner: PsqlRunner, *, publish: Optional[Callable[[Any], None]] = None,
+            now: Optional[datetime] = None) -> tuple[list[str], dict[str, Any]]:
+    _require_enabled("end")
+    if not tail or tail[0].startswith("--"):
+        raise ProjectError(USAGE_END)
+    pid = check_project_id(tail[0])
+    how = _flag_text(tail, "--as")
+    note = _flag_text(tail, "--note")
+    try:
+        status, close_note = shelf.end_fields(how, note)
+    except shelf.ShelfError as exc:
+        raise _as_shelf(exc) from exc
+    _ideas, projects, _choices = _load_shelf(runner)
+    row = next((p for p in projects if str(p.get("project_id") or "") == pid), None)
+    if row is None:
+        raise ProjectError(f"no project {pid}")
+    if str(row.get("status") or "") == "closed":
+        raise ProjectError(f"project {pid} is already closed")
+    at = now or datetime.now(timezone.utc)
+    project = OrionProjectV1(
+        project_id=pid, title=str(row.get("title") or ""), why=str(row.get("why") or ""),
+        status=status, workdir=str(row.get("workdir") or ""),
+        opened_at=_dt(row.get("opened_at"), fallback=at),
+        closed_at=at if status == "closed" else None,
+        last_step_corr="",
+        opened_corr=str(row.get("opened_corr") or ""),
+        idea_id=str(row.get("idea_id") or "") or None,
+        close_note=close_note, close_corr=turn_correlation_id(),
+    )
+    _publish(project, publish)
+    return [f"{how} {pid}: {close_note}"], project.model_dump(mode="json")
+
+
+def cmd_choose(tail: list[str], runner: PsqlRunner, *, publish: Optional[Callable[[Any], None]] = None,
+               now: Optional[datetime] = None) -> tuple[list[str], dict[str, Any]]:
+    _require_enabled("choose")
+    pick = _flag_text(tail, "--pick")
+    corr = turn_correlation_id()
+    ideas, projects, choices = _load_shelf_for_pick(runner, pick, corr)
+    try:
+        event = shelf.build_choice(
+            ideas, projects, choices, pick=pick, why=_flag_text(tail, "--why"),
+            started_by=_flag_text(tail, "--by"), order=_flag_text(tail, "--order"),
+            corr=corr, now=now or datetime.now(timezone.utc),
+            active_n=_active_n(projects))
+    except shelf.ShelfError as exc:
+        raise _as_shelf(exc) from exc
+    if not event.changed:
+        # A card or an end may still be on its way to the mirror. Wait, then trust the rows.
+        import time
+        start = time.monotonic()
+        for at_sec in MIRROR_RETRY_AT_SEC[1:]:
+            wait = at_sec - (time.monotonic() - start)
+            if wait > 0:
+                time.sleep(wait)
+            ideas, projects, choices = _load_shelf(runner)
+            if not shelf.rows_changed(ideas, projects, corr):
+                continue
+            try:
+                event = shelf.build_choice(
+                    ideas, projects, choices, pick=pick, why=_flag_text(tail, "--why"),
+                    started_by=_flag_text(tail, "--by"), order=_flag_text(tail, "--order"),
+                    corr=corr, now=now or datetime.now(timezone.utc),
+                    active_n=_active_n(projects))
+            except shelf.ShelfError:
+                break
+            break
+    _publish_model(ORION_PROJECT_CHOICE_CHANNEL, ORION_PROJECT_CHOICE_KIND, event, publish)
+    changed = "changed" if event.changed else "changed nothing"
+    return [f"chose {event.pick} ({changed})"], event.model_dump(mode="json")
+
+
+def cmd_choices(runner: PsqlRunner) -> tuple[list[str], dict[str, Any]]:
+    """The choosing records, oldest first. This is the read. It does not choose."""
+    _require_enabled("choices")
+    _ideas, _projects, choices = _load_shelf(runner)
+    if not choices:
+        return ["no choices yet"], {"rows": []}
+    lines = [f"{len(choices)} choice(s)"]
+    for row in choices[-10:]:
+        mark = "changed" if row.get("changed") else "changed nothing"
+        lines.append(f"{row.get('pick')} ({mark}): {row.get('reason')}")
+    return lines, {"rows": choices}
+
+
+def cmd_sessions(runner: PsqlRunner) -> tuple[list[str], dict[str, Any]]:
+    """Recent hecate project sessions (oldest first). Read-only."""
+    _require_enabled("sessions")
+    sql = (
+        "SELECT row_to_json(t) FROM ("
+        "SELECT session_id, project_id, state, asked_at, woke_at, woke_source, ready_at, "
+        "end_by, closing_at, shutdown_at, ended_at, woken_by, steps_run, leases_seen, "
+        "heat_verdict, peak_cabinet_temp_c, closet_temp_start_c, closet_temp_peak_c, end_reason "
+        "FROM orion_project_session ORDER BY asked_at ASC) t"
+    )
+    rows = _shelf_rows(runner, sql)
+    if not rows:
+        return ["no hecate sessions yet"], {"rows": []}
+    lines = [f"{len(rows)} hecate session(s)"]
+    for row in rows[-10:]:
+        peak = row.get("peak_cabinet_temp_c")
+        peak_s = f" peak_cab={peak:.1f}C" if peak is not None else ""
+        closet = row.get("closet_temp_peak_c")
+        closet_s = f" peak_closet={closet:.1f}C" if closet is not None else ""
+        lines.append(
+            f"{row.get('session_id')} {row.get('project_id')} [{row.get('state')}] "
+            f"woken_by={row.get('woken_by')} steps={row.get('steps_run')} "
+            f"end={row.get('end_reason') or '-'}{peak_s}{closet_s}"
+        )
+    return lines, {"rows": rows}
+
+
+def _run_shelf(cmd: str, tail: list[str], runner: PsqlRunner, dig_home: Path, **kwargs: Any,
+               ) -> tuple[list[str], dict[str, Any]]:
+    if cmd == "idea":
+        return cmd_idea(tail, runner, publish=kwargs.get("publish"), now=kwargs.get("now"))
+    if cmd == "scope":
+        return cmd_scope(tail, runner, publish=kwargs.get("publish"))
+    if cmd == "start":
+        return cmd_start(tail, runner, dig_home, **kwargs)
+    if cmd == "end":
+        return cmd_end(tail, runner, publish=kwargs.get("publish"), now=kwargs.get("now"))
+    if cmd == "choose":
+        return cmd_choose(tail, runner, publish=kwargs.get("publish"), now=kwargs.get("now"))
+    if cmd == "choices":
+        return cmd_choices(runner)
+    if cmd == "sessions":
+        return cmd_sessions(runner)
     raise ProjectError(USAGE)
 
 
@@ -437,8 +828,25 @@ class StepRow:
     produced: int
     artifact: Optional[str] = None
     note: Optional[str] = None
-    closed_at: Optional[str] = None
+    # Aware UTC. asyncpg (and every future writer) binds this as timestamptz — keep datetime here
+    # so call sites cannot reintroduce ISO-string binds.
+    closed_at: Optional[datetime] = None
     workdir: Optional[str] = None
+    # Migration v5. None on a row closed before it, and whenever the changed names could not be read.
+    plan_updated: Optional[bool] = None
+    review_verdict: Optional[str] = None
+    review_quote: Optional[str] = None
+    review_commits: Optional[tuple[str, ...]] = None
+    review_refused: Optional[str] = None  # why a due review was not recorded
+
+
+@dataclass(frozen=True)
+class StepReview:
+    """One review: either a checked verdict with its quote and commits, or why it was refused."""
+    verdict: Optional[str] = None
+    quote: Optional[str] = None
+    commits: Optional[tuple[str, ...]] = None
+    refused: Optional[str] = None
 
 
 class ProjectStore(Protocol):
@@ -449,9 +857,11 @@ class ProjectStore(Protocol):
     def set_last_step_corr(self, project_id: str, correlation_id: str) -> None: ...
     def record_step(self, project_id: str, correlation_id: str, produced: int,
                     artifact: Optional[str] = None, note: Optional[str] = None,
-                    workdir: Optional[str] = None) -> StepRow: ...
+                    workdir: Optional[str] = None, plan_updated: Optional[bool] = None,
+                    review: Optional[StepReview] = None) -> StepRow: ...
     def step_by_correlation(self, correlation_id: str) -> Optional[StepRow]: ...
     def last_artifact(self, project_id: str) -> Optional[str]: ...
+    def why_and_closed_steps(self, project_id: str) -> Optional[tuple[str, int]]: ...
 
 
 class MemoryStore:
@@ -494,13 +904,14 @@ class MemoryStore:
 
     def record_step(self, project_id: str, correlation_id: str, produced: int,
                     artifact: Optional[str] = None, note: Optional[str] = None,
-                    workdir: Optional[str] = None) -> StepRow:
+                    workdir: Optional[str] = None, plan_updated: Optional[bool] = None,
+                    review: Optional[StepReview] = None) -> StepRow:
         if not any(r.project_id == project_id for r in self.rows):
             raise ProjectError(f"no project {project_id}")
         prior = self.step_by_correlation(correlation_id)
         if prior is not None:
             return prior
-        step = _new_step_row(project_id, correlation_id, produced, artifact, note, workdir)
+        step = _new_step_row(project_id, correlation_id, produced, artifact, note, workdir, plan_updated, review)
         self.steps.append(step)
         self.set_last_step_corr(project_id, correlation_id)
         return step
@@ -514,9 +925,50 @@ class MemoryStore:
                 if s.project_id == project_id and s.produced == 1 and s.artifact]
         return arts[-1] if arts else None
 
+    def why_and_closed_steps(self, project_id: str) -> Optional[tuple[str, int]]:
+        for r in self.rows:
+            if r.project_id == project_id:
+                return r.why, sum(1 for s in self.steps if s.project_id == project_id)
+        return None
+
 
 def _now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def _now_dt() -> datetime:
+    return datetime.now(timezone.utc).replace(microsecond=0)
+
+
+def _require_aware(value: Any, *, field: str = "closed_at") -> datetime:
+    """Refuse naive datetimes — guessing UTC hides a 7h off-by-tz (Orion PR #4526 Q4)."""
+    if not isinstance(value, datetime):
+        raise ProjectError(f"{field} must be datetime, got {type(value).__name__}")
+    if value.tzinfo is None:
+        raise ProjectError(f"{field} must be timezone-aware (refusing naive)")
+    return value
+
+
+def _closed_at_from_db(value: Any) -> Optional[datetime]:
+    """Read path: keep the row usable. Naive values get UTC with a warning (exports strip offsets).
+
+    The write path still uses ``_require_aware`` and refuses naive — that is where a wrong hour
+    would be persisted as confident truth.
+    """
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            logger.warning(
+                "project_step_closed_at_naive_coerced_utc value=%r", value.isoformat())
+            return value.replace(tzinfo=timezone.utc)
+        return value
+    text = str(value).strip().replace("Z", "+00:00")
+    parsed = datetime.fromisoformat(text)
+    if parsed.tzinfo is None:
+        logger.warning("project_step_closed_at_naive_coerced_utc value=%r", text)
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed
 
 
 def _assign_slot(active_n: int, used: set[Optional[int]]) -> int:
@@ -530,9 +982,18 @@ def _assign_slot(active_n: int, used: set[Optional[int]]) -> int:
     return free[0]
 
 
+def _storable(text: Optional[str]) -> Optional[str]:
+    """Text Postgres will take. A refusal quotes a file Orion wrote: a NUL or half a surrogate pair in it would
+    fail the insert, and Prime would send the same delivery again until the deadline."""
+    if text is None:
+        return None
+    return text.replace(chr(0), "").encode("utf-8", errors="replace").decode("utf-8")[:300]
+
+
 def _new_step_row(project_id: str, correlation_id: str, produced: int,
                   artifact: Optional[str], note: Optional[str],
-                  workdir: Optional[str] = None) -> StepRow:
+                  workdir: Optional[str] = None, plan_updated: Optional[bool] = None,
+                  review: Optional[StepReview] = None) -> StepRow:
     if produced not in (0, 1):
         raise ProjectError(f"produced must be 0 or 1, got {produced!r}")
     artifact_s = (artifact or "").strip() or None
@@ -544,6 +1005,7 @@ def _new_step_row(project_id: str, correlation_id: str, produced: int,
     if produced == 0 and not note_s:
         note_s = NO_TRACE_NOTE
     folder = (workdir or "").strip() or None
+    review = review or StepReview()
     return StepRow(
         step_id=f"step_{secrets.token_hex(8)}",
         project_id=project_id,
@@ -551,8 +1013,13 @@ def _new_step_row(project_id: str, correlation_id: str, produced: int,
         produced=produced,
         artifact=artifact_s if produced == 1 else None,
         note=note_s,
-        closed_at=_now(),
+        closed_at=_now_dt(),
         workdir=folder,
+        plan_updated=plan_updated,
+        review_verdict=review.verdict,
+        review_quote=review.quote,
+        review_commits=review.commits,
+        review_refused=_storable(review.refused),
     )
 
 
@@ -604,13 +1071,24 @@ def _git_hardened_env() -> dict[str, str]:
 
 
 def _read_text_capped(path: Path, limit: int) -> Optional[str]:
+    """The file's text, or None when it is unread, too big, or not a plain file.
+
+    O_NONBLOCK: Orion writes these folders, and opening a named pipe would otherwise hang Hub's event loop.
+    """
     try:
-        if path.stat().st_size > limit:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    except (OSError, ValueError):
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
             return None
-        with path.open("r", encoding="utf-8", errors="replace") as fh:
-            return fh.read(limit)
+        with os.fdopen(os.dup(fd), "rb") as fh:
+            return fh.read(limit).decode("utf-8", errors="replace")
     except OSError:
         return None
+    finally:
+        os.close(fd)
 
 
 def _git_dir_of(workdir: Path) -> Optional[Path]:
@@ -642,7 +1120,7 @@ def _git_dir_of(workdir: Path) -> Optional[Path]:
         target = pointer.parent / target
     try:
         target = target.resolve()
-    except OSError:
+    except (OSError, ValueError, RuntimeError):  # a NUL in the path, or a loop of links
         return None
     try:
         return target if target.is_dir() else None
@@ -810,18 +1288,435 @@ def resolve_before_head(captured: Optional[str], last_artifact: Optional[str],
     return None, False
 
 
+# --- commit info from objects (#4707) ---------------------------------------------------------
+
+_COMMIT_OBJ_MAX = 2_000_000
+_COMMIT_SUBJECT_MAX = 500
+# A commit object is a loose zlib object; reading it never runs git, so repo-local hooks,
+# fsmonitor, and protocol helpers stay off, same rule as the HEAD readers above.
+# Three different reasons a credited step's note is not a commit subject, kept apart (Orion r1
+# on PR #4776, q6): the object was not read (packed after gc, missing, or git failed), the
+# commit was read but its message has no subject line, or the clock/window could not be checked.
+_UNTRUSTED_NOTE = "commit unread (packed, missing, or git failed): credited on head change alone"
+NO_SUBJECT_NOTE = "commit read, no subject line"
+WINDOW_UNCHECKED_SUFFIX = " (window unchecked: credited on head change alone)"
+# Which files the commit changed could not be read, so the plan-only rule was not applied.
+FILES_UNREAD_SUFFIX = " (files unread)"
+# The subject is typed by whoever made the commit (a coding session, Juniper), not by Orion.
+# The note quotes it and says where it came from, so it never reads as Orion's own account.
+COMMIT_NOTE_PREFIX = "commit: "
+
+
+def commit_subject_note(subject: str) -> str:
+    """The note for a credited commit: its subject, quoted and labeled as the commit's words."""
+    return f"{COMMIT_NOTE_PREFIX}{json.dumps(subject, ensure_ascii=False)}"
+
+
+def _objects_dir(git_dir: Path) -> Path:
+    """Where this checkout keeps its objects.
+
+    A linked worktree's gitdir (``.git/worktrees/<name>``) has no objects of its own; its
+    ``commondir`` file names the shared git dir, relative to the gitdir. Read it capped.
+    """
+    common = _read_text_capped(git_dir / "commondir", 4096)
+    if common and common.strip():
+        target = Path(common.strip())
+        if not target.is_absolute():
+            target = git_dir / target
+        try:
+            target = target.resolve()
+            if target.is_dir():
+                return target / "objects"
+        except (OSError, ValueError, RuntimeError):
+            pass
+    return git_dir / "objects"
+
+
+def _loose_obj_path(git_dir: Path, sha: str) -> Path:
+    return _objects_dir(git_dir) / sha[:2] / sha[2:]
+
+
+def read_loose_object(git_dir: Path, sha: str) -> Optional[bytes]:
+    """One whole loose object (header included), or None when it is packed, missing, too big or broken.
+
+    Never runs git. Reading packs by hand is out of scope, and a pack read through git would load
+    config from a folder Orion can rewrite, so unread is the honest answer.
+    """
+    try:
+        path = _loose_obj_path(git_dir, sha)
+        if not path.is_file() or path.stat().st_size > _COMMIT_OBJ_MAX:
+            return None
+        with path.open("rb") as fh:
+            data = fh.read(_COMMIT_OBJ_MAX + 1)
+        # max_length bounds the inflate; a small compressed object that blows past the
+        # ceiling is not parsed in pieces — it is unread (same rule as _PACKED_REFS_MAX).
+        deco = zlib.decompressobj()
+        raw = deco.decompress(data, _COMMIT_OBJ_MAX)
+        return raw if deco.eof else None
+    except (OSError, zlib.error, MemoryError):
+        return None
+
+
+def read_commit_info(folder: str, sha: str, *,
+                     run: Callable[..., Any] = subprocess.run) -> Optional[dict[str, Any]]:
+    """``{"subject": str, "committer_at": datetime | None}`` for one commit, or None when unread.
+
+    Loose object first (zlib, no git process). Only when the folder has no ``.git`` metadata
+    does this call git — hardened, like ``git_head_status``. Never raises: an unread commit
+    is None, and the caller decides what to do with that.
+    """
+    sha = (sha or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha):
+        return None
+    try:
+        workdir = Path(folder)
+        git_dir = _git_dir_of(workdir)
+        exists = workdir.is_dir()
+    except OSError:
+        return None
+    if git_dir is not None:
+        raw = read_loose_object(git_dir, sha)
+        return _parse_commit_object(raw) if raw is not None else None
+    if not exists:
+        return None
+    # Not a checkout readable from files: hardened git, same posture as _head_from_git.
+    try:
+        proc = run(
+            ["git", *_GIT_HARDEN, "-C", str(folder), "show", "-s", "--format=%s%n%x00%ct", sha],
+            capture_output=True, text=True, timeout=5, check=False, env=_git_hardened_env(),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if int(getattr(proc, "returncode", 1) or 0) != 0:
+        return None
+    out = str(getattr(proc, "stdout", "") or "").strip()
+    subject, _, epoch = out.partition("\x00")
+    info: dict[str, Any] = {"subject": _clean_subject(subject), "committer_at": _epoch_to_dt(epoch)}
+    return info
+
+
+def _parse_commit_object(raw: bytes) -> Optional[dict[str, Any]]:
+    """The subject and committer time from a decompressed loose commit object."""
+    text = raw.decode("utf-8", errors="replace")
+    nul = text.find("\x00")
+    if nul < 0:
+        return None
+    header_fields = text[:nul].split()
+    if len(header_fields) != 2 or header_fields[0] != "commit" or not header_fields[1].isdigit():
+        return None
+    body = text[nul + 1:]
+    header, _, message = body.partition("\n\n")
+    committer_at = None
+    for line in header.splitlines():
+        if line.startswith("committer "):
+            parts = line.split()
+            if len(parts) >= 4:
+                committer_at = _epoch_to_dt(parts[-2])
+            break
+    subject = ""
+    for line in message.splitlines():
+        if line.strip():
+            subject = line
+            break
+    return {"subject": _clean_subject(subject), "committer_at": committer_at}
+
+
+def _clean_subject(subject: Any) -> str:
+    return " ".join(str(subject or "").split())[:_COMMIT_SUBJECT_MAX]
+
+
+def _epoch_to_dt(value: Any) -> Optional[datetime]:
+    try:
+        return datetime.fromtimestamp(int(str(value).strip()), timezone.utc)
+    except (TypeError, ValueError, OSError, OverflowError):
+        return None
+
+
+# --- run-window credit (#4714) -----------------------------------------------------------------
+
+# Short on purpose. The carry prompt cuts the ledger line (LEDGER_LINE_MAX in Hub's intention_order.py),
+# and the experience label is cut at 300 characters (issue #5000), so the sha and the clock have to sit in front of the window.
+OUT_OF_WINDOW_NOTE = "outside"
+
+
+def _iso_z(at: datetime) -> str:
+    return at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def out_of_window_note(sha: Optional[str], committer_at: datetime,
+                       window_start: datetime, window_end: datetime) -> str:
+    """The refused-credit note, carrying its own evidence (Orion r2 on PR #4776, q2 and q5).
+
+    A produced-0 row has no artifact column to hold the refused commit, and the run window lives
+    in tables Orion's read role cannot read (issue #4171). So the note names the commit, its
+    committer clock, and the window Hub compared it to. Anyone who can read the row and the
+    folder can check the verdict, and a later rule (issue #4800) can re-judge the row.
+    """
+    sha_s = (sha or "").strip()
+    # An empty id must not look like a name. A real close always has the after-HEAD here:
+    # produced 1 requires a non-empty after, and "outside" is only reached from that path.
+    named = sha_s if sha_s else "commit id unread"
+    return (f"{OUT_OF_WINDOW_NOTE}: {named} clocked {_iso_z(committer_at)}; "
+            f"window {_iso_z(window_start)} to {_iso_z(window_end)}")
+# A commit clocked at most this far before the run was created is still this step's: the
+# carry facts can lag object writes by seconds, and a few minutes of skew between the
+# committer clock and the run store is normal. Farther back is another turn's work.
+WINDOW_SLACK_SEC = 900.0
+# The end is the run's terminal event, written by durable-runs (Postgres clock_timestamp())
+# only after the turn finished — after its last commit. Its only error is clock skew between
+# the committer's host and Postgres, so the end gets a small slack, not the start's 15 min:
+# a commit minutes after the run completed is a later turn's work (Orion r1 on PR #4776, q2).
+WINDOW_END_SLACK_SEC = 120.0
+
+
+def credit_commit_in_window(committer_at: Optional[datetime], *, window_start: Optional[datetime],
+                            window_end: Optional[datetime], slack_sec: float = WINDOW_SLACK_SEC,
+                            end_slack_sec: float = WINDOW_END_SLACK_SEC,
+                            ) -> str:
+    """``"credit"`` | ``"outside"`` | ``"unknown"`` for one commit against the step's run window.
+
+    A missing clock or a missing window boundary is ``unknown`` — never assume inside.
+    """
+    if committer_at is None or window_start is None or window_end is None:
+        return "unknown"
+    if (window_start - timedelta(seconds=slack_sec) <= committer_at
+            <= window_end + timedelta(seconds=end_slack_sec)):
+        return "credit"
+    return "outside"
+
+
+def step_close_from_commit(before_head: Optional[str], after_head: Optional[str],
+                           commit_info: Optional[dict[str, Any]], *,
+                           before_known: bool = True,
+                           window_start: Optional[datetime] = None,
+                           window_end: Optional[datetime] = None,
+                           ) -> tuple[int, Optional[str], Optional[str]]:
+    """(produced, artifact, note) with the commit read and the run window checked.
+
+    Same produced/artifact verdict as ``step_close_from_heads``, plus:
+    - a credited commit's note is its subject, quoted and labeled ``commit: "..."`` so another
+      author's words never read as Orion's own account (the label stops being only a hash);
+    - a commit clocked outside the step's run window is not this step's work — produced 0,
+      note ``outside: <sha> clocked <when>; window <start> to <end>``
+      (#4714; the Done-when test pins exactly this);
+    - an unread commit or window still credits the head change but says so in the note.
+    """
+    produced, artifact, base_note = step_close_from_heads(
+        before_head, after_head, before_known=before_known)
+    if produced != 1:
+        return produced, artifact, base_note
+    verdict = credit_commit_in_window(
+        (commit_info or {}).get("committer_at"), window_start=window_start, window_end=window_end)
+    if verdict == "outside":
+        # "outside" is only returned when the clock and both window ends were read.
+        return 0, None, out_of_window_note(
+            after_head, commit_info["committer_at"], window_start, window_end)
+    if commit_info is None:
+        return produced, artifact, _UNTRUSTED_NOTE
+    subject = _clean_subject(commit_info.get("subject"))
+    note = commit_subject_note(subject) if subject else NO_SUBJECT_NOTE
+    if verdict == "unknown":
+        note += WINDOW_UNCHECKED_SUFFIX
+    return produced, artifact, note
+
+
+# --- the plan and the review: which files a step changed ----------------------------------------
+
+PLAN_FILE = "PLAN.md"
+REVIEW_FILE = "REVIEW.json"
+_PLANNING_FILES = frozenset({PLAN_FILE, REVIEW_FILE})
+PLAN_ONLY_NOTE = "plan only"
+REVIEW_ONLY_NOTE = "review only"
+NO_FILES_NOTE = "commit changed no files"
+
+
+@dataclass(frozen=True)
+class StepVerdict:
+    produced: int
+    artifact: Optional[str]
+    note: Optional[str]
+    plan_updated: Optional[bool] = None
+
+
+def judge_step(before_head: Optional[str], after_head: Optional[str], *, before_known: bool = True,
+               commit_info: Optional[dict[str, Any]] = None,
+               window_start: Optional[datetime] = None, window_end: Optional[datetime] = None,
+               changed: Optional[Mapping[str, bool]] = None) -> StepVerdict:
+    """The one close rule, for every writer of a step row.
+
+    First the HEAD and window rules. Then, for a credited commit, the names it changed
+    (``project_plan.changed_names``: top-level name -> is it a file there now). Only the plan or the
+    review changed: produced 0, note ``plan only``, or ``review only`` when the plan did not change; then
+    ``plan_updated`` is True or None, never False, because no work ran ahead of the plan. Nothing changed: produced 0. Other files changed:
+    produced 1, and ``plan_updated`` says whether the plan moved with them. ``changed=None`` means the
+    names could not be read: the HEAD verdict stands, ``plan_updated`` stays None and the note says so. A
+    produced 1 row with neither was closed before this rule existed.
+    """
+    if commit_info is not None or (window_start is not None and window_end is not None):
+        produced, artifact, note = step_close_from_commit(
+            before_head, after_head, commit_info, before_known=before_known,
+            window_start=window_start, window_end=window_end)
+    else:
+        produced, artifact, note = step_close_from_heads(before_head, after_head, before_known=before_known)
+    if produced != 1:
+        return StepVerdict(produced, artifact, note)
+    if changed is None:
+        return StepVerdict(produced, artifact, f"{note or ''}{FILES_UNREAD_SUFFIX}".strip())
+    if not changed:
+        return StepVerdict(0, None, NO_FILES_NOTE)
+    plan_updated = bool(changed.get(PLAN_FILE, False))
+    if set(changed) <= _PLANNING_FILES:
+        note = PLAN_ONLY_NOTE if PLAN_FILE in changed else REVIEW_ONLY_NOTE
+        return StepVerdict(0, None, note, plan_updated or None)
+    return StepVerdict(produced, artifact, note, plan_updated)
+
+
 def close_project_step(store: ProjectStore, project_id: str, correlation_id: str,
                        before_head: Optional[str], after_head: Optional[str],
-                       *, before_known: bool = True, workdir: Optional[str] = None) -> StepRow:
+                       *, before_known: bool = True, workdir: Optional[str] = None,
+                       commit_info: Optional[dict[str, Any]] = None,
+                       window_start: Optional[datetime] = None,
+                       window_end: Optional[datetime] = None,
+                       changed: Optional[Mapping[str, bool]] = None,
+                       review: Optional[StepReview] = None) -> StepRow:
     """Write one ``orion_project_step`` from HEAD before the turn and HEAD after.
 
     Hub's deliver path calls this when an ``intention.carry`` whose source is ``project_step``
     finishes (``notes_only``: no chat ping). The row is the close. ``workdir`` is the folder
     whose HEAD was judged, so the experience row can say which folder the step ran in.
+
+    When ``commit_info`` and the run window are given, the commit is read and credited only
+    inside that window (#4707 subject-as-note, #4714 window credit). Without them the close
+    keeps its old head-compare verdict — the caller says why they were unavailable.
     """
-    produced, artifact, note = step_close_from_heads(
-        before_head, after_head, before_known=before_known)
-    return store.record_step(project_id, correlation_id, produced, artifact, note, workdir=workdir)
+    verdict = judge_step(before_head, after_head, before_known=before_known, commit_info=commit_info,
+                         window_start=window_start, window_end=window_end, changed=changed)
+    return store.record_step(project_id, correlation_id, verdict.produced, verdict.artifact, verdict.note,
+                             workdir=workdir, plan_updated=verdict.plan_updated, review=review)
+
+
+# --- which note is landing (Orion r2 on PR #4776, q4) -------------------------------------------
+
+STEP_NOTE_UNREAD = "commit unread"
+STEP_NOTE_OTHER = "other"
+# Printed even at 0, so a missing kind is a line and not silence. ``other`` is omitted until a row
+# has a note this code does not write.
+CENSUS_KINDS = (
+    "subject quoted",
+    "subject quoted, window unchecked",
+    "no subject line",
+    "no subject line, window unchecked",
+    "commit unread",
+    "commit outside the window",
+    "before head unread",
+    "no lasting trace",
+    "plan only",
+    "review only",
+    "commit changed no files",
+    "empty note",
+)
+# The whole row, so the read also works on a table that has no plan_updated yet (migration v5).
+_STEPS_SQL = "SELECT row_to_json(t) FROM (SELECT * FROM orion_project_step ORDER BY closed_at) t"
+
+
+def files_unread(note: Optional[str]) -> bool:
+    return (note or "").rstrip().endswith(FILES_UNREAD_SUFFIX.strip())
+
+
+def step_note_kind(note: Optional[str]) -> str:
+    """Which close rule wrote this note. ``other`` means a note this code does not write."""
+    text = (note or "").strip()
+    if files_unread(text):
+        text = text[:-len(FILES_UNREAD_SUFFIX.strip())].rstrip()
+    if not text:
+        return "empty note"
+    if text.startswith(OUT_OF_WINDOW_NOTE + ":"):
+        return "commit outside the window"
+    if text == _UNTRUSTED_NOTE:
+        return STEP_NOTE_UNREAD
+    if text == HEAD_UNREAD_NOTE:
+        return "before head unread"
+    if text == NO_TRACE_NOTE:
+        return "no lasting trace"
+    if text in (PLAN_ONLY_NOTE, REVIEW_ONLY_NOTE, NO_FILES_NOTE):
+        return text
+    unchecked = text.endswith(WINDOW_UNCHECKED_SUFFIX)
+    body = text[:-len(WINDOW_UNCHECKED_SUFFIX)] if unchecked else text
+    if body == NO_SUBJECT_NOTE:
+        kind = "no subject line"
+    elif body.startswith(COMMIT_NOTE_PREFIX + '"'):
+        kind = "subject quoted"
+    else:
+        return STEP_NOTE_OTHER
+    return f"{kind}, window unchecked" if unchecked else kind
+
+
+def cmd_steps(runner: PsqlRunner) -> tuple[list[str], dict[str, Any]]:
+    """`project steps`: how many closed steps carry each kind of note, and the newest of each.
+
+    The commit subject is read from loose objects only. After git packs a folder, every close
+    there turns into ``commit unread`` and the window check is skipped. Each row says so, but
+    nothing counted them; this is the count.
+    """
+    try:
+        rows = _psql_rows(runner, _STEPS_SQL)
+    except RuntimeError as exc:
+        raise ProjectError(_readonly_hint(exc)) from exc
+    if not rows:
+        return ["no project steps yet"], {"steps": 0, "kinds": {}}
+    kinds: dict[str, dict[str, Any]] = {
+        kind: {"count": 0, "produced": 0, "newest": "", "step_id": "", "project_id": ""}
+        for kind in CENSUS_KINDS
+    }
+    for row in rows:  # oldest first, so the last one seen is the newest
+        entry = kinds.setdefault(step_note_kind(row.get("note")), {
+            "count": 0, "produced": 0, "newest": "", "step_id": "", "project_id": "",
+        })
+        entry["count"] += 1
+        entry["produced"] += 1 if str(row.get("produced")) == "1" else 0
+        if row.get("closed_at"):
+            entry["newest"] = row.get("closed_at")
+            entry["step_id"] = row.get("step_id") or ""
+            entry["project_id"] = row.get("project_id") or ""
+    lines = [f"{len(rows)} project step(s)"]
+    # ``SELECT *`` names every column, so a missing key means the table is behind this code.
+    v5_missing = "plan_updated" not in rows[-1]
+    for kind, entry in sorted(kinds.items(), key=lambda kv: (-kv[1]["count"], kv[0])):
+        if entry["count"] == 0 and kind == STEP_NOTE_OTHER:
+            continue
+        if entry["count"] == 0:
+            lines.append(f"0 {kind}")
+            continue
+        newest = entry["newest"] or "close time missing"
+        step = entry["step_id"] or "step id missing"
+        project = entry["project_id"] or "project id missing"
+        lines.append(
+            f"{entry['count']} {kind} (produced {entry['produced']}, "
+            f"newest {newest}, {step}, {project})"
+        )
+    made = [row for row in rows if str(row.get("produced")) == "1"]
+    unread = sum(1 for row in made if files_unread(row.get("note")))
+    old_rule = sum(1 for row in made if not row.get("plan_updated") and not files_unread(row.get("note")))
+    lines.append(f"{unread} produced with the changed files unread (a plan-only commit would still count there)")
+    lines.append(f"{old_rule} produced under the old rule, before a plan-only commit stopped counting")
+    reviews: dict[str, dict[str, str]] = {}
+    for row in rows:  # oldest first, so each project keeps its newest recorded review
+        if row.get("review_verdict"):
+            reviews[str(row.get("project_id") or "project id missing")] = {
+                "verdict": str(row["review_verdict"]), "closed_at": str(row.get("closed_at") or "close time missing")}
+    for pid, review in sorted(reviews.items()):
+        lines.append(f"{pid}: your newest review said {review['verdict']} at {review['closed_at']} "
+                     "(your own judgement, not checked)")
+    if v5_missing:
+        lines.append("migration v5 is not applied here: a Hub with this code cannot close any step, so a finished "
+                     "step writes no row and Prime keeps sending the close until its deadline")
+    if kinds.get(STEP_NOTE_UNREAD, {}).get("count"):
+        lines.append("commit unread: Hub could not read the commit (packed after gc, missing, or git failed), "
+                     "so those steps have no subject and no window check")
+    if kinds.get(STEP_NOTE_OTHER, {}).get("count"):
+        lines.append("other: a note this code does not write; read the rows")
+    return lines, {"steps": len(rows), "kinds": kinds, "files_unread": unread, "old_rule": old_rule,
+                   "v5_missing": v5_missing, "reviews": reviews}
 
 
 # --- Postgres store (live) -------------------------------------------------------------------
@@ -846,13 +1741,17 @@ _CLOSE_SQL = (
     "WHERE project_id = %s AND status <> 'closed'"
 )
 _LAST_STEP_SQL = "UPDATE orion_project SET last_step_corr = %s WHERE project_id = %s"
+_STEP_COLS = (
+    "step_id, project_id, correlation_id, produced, artifact, note, closed_at, workdir, "
+    "plan_updated, review_verdict, review_quote, review_commits, review_refused"
+)
 _INSERT_STEP_SQL = (
     "INSERT INTO orion_project_step "
-    "(step_id, project_id, correlation_id, produced, artifact, note, closed_at, workdir) "
-    "VALUES (%s, %s, %s, %s, %s, %s, %s::timestamptz, %s)"
+    f"({_STEP_COLS}) "
+    "VALUES (%s, %s, %s, %s, %s, %s, %s::timestamptz, %s, %s, %s, %s, %s, %s)"
 )
 _STEP_BY_CORR_SQL = (
-    "SELECT step_id, project_id, correlation_id, produced, artifact, note, closed_at, workdir "
+    f"SELECT {_STEP_COLS} "
     "FROM orion_project_step WHERE correlation_id = %s ORDER BY closed_at DESC LIMIT 1"
 )
 _LAST_ARTIFACT_SQL = (
@@ -861,24 +1760,44 @@ _LAST_ARTIFACT_SQL = (
     "ORDER BY closed_at DESC LIMIT 1"
 )
 _PROJECT_EXISTS_SQL = "SELECT 1 FROM orion_project WHERE project_id = %s"
+_WHY_AND_STEPS_SQL = (
+    "SELECT p.why, (SELECT count(*) FROM orion_project_step s WHERE s.project_id = p.project_id) AS closed_steps "
+    "FROM orion_project p WHERE p.project_id = %s"
+)
+
+
+# The newest recorded review, as both readers must see it: the step's prompt (LEDGER_SQL) and Prime's choice
+# (orion/prime/project_concerns.py). step_id settles two steps closed at the same moment.
+def newest_review_sql(column: str, project: str) -> str:
+    return (f"(SELECT r.{column} FROM orion_project_step r WHERE r.project_id = {project} "
+            "AND r.review_verdict IS NOT NULL ORDER BY r.closed_at DESC, r.step_id DESC LIMIT 1)")
+
+
+# The last closed steps of one project, for every step's prompt (Hub). Title and why are already in the prompt, so
+# a row holds only what the step did. The newest is always first. closed_steps counts all of them (the window runs
+# before LIMIT): it says when a review is due. last_verdict is the newest recorded review, however old.
+LEDGER_SQL = f"""
+SELECT s.produced, s.artifact, s.note, s.closed_at, s.plan_updated, s.review_verdict, s.review_refused,
+       count(*) OVER () AS closed_steps,
+       {newest_review_sql("review_verdict", "$1")} AS last_verdict
+FROM orion_project_step s
+WHERE s.project_id = $1
+ORDER BY s.closed_at DESC
+LIMIT 3
+"""
+
+
+def _step_params(step: StepRow) -> tuple[Any, ...]:
+    """The insert's values, in ``_STEP_COLS`` order."""
+    return (step.step_id, step.project_id, step.correlation_id, step.produced, step.artifact, step.note,
+            _require_aware(step.closed_at), step.workdir, step.plan_updated, step.review_verdict,
+            step.review_quote, list(step.review_commits) if step.review_commits is not None else None,
+            step.review_refused)
 
 
 def _step_from_tuple(r: Any) -> StepRow:
-    closed = r[6]
-    if hasattr(closed, "isoformat"):
-        closed_at = closed.isoformat()
-    else:
-        closed_at = str(closed) if closed is not None else None
-    workdir = None
-    if len(r) > 7 and r[7] is not None:
-        workdir = str(r[7])
-    return StepRow(
-        step_id=str(r[0]), project_id=str(r[1]), correlation_id=str(r[2]), produced=int(r[3]),
-        artifact=str(r[4]) if r[4] is not None else None,
-        note=str(r[5]) if r[5] is not None else None,
-        closed_at=closed_at,
-        workdir=workdir,
-    )
+    """A positional row in ``_STEP_COLS`` order. A shorter row leaves the later fields None."""
+    return _step_from_row(dict(zip(_STEP_COLS.split(", "), r)))
 
 
 def is_unique_violation(exc: BaseException) -> bool:
@@ -1006,19 +1925,16 @@ class PsqlStore:
 
     def record_step(self, project_id: str, correlation_id: str, produced: int,
                     artifact: Optional[str] = None, note: Optional[str] = None,
-                    workdir: Optional[str] = None) -> StepRow:
-        step = _new_step_row(project_id, correlation_id, produced, artifact, note, workdir)
+                    workdir: Optional[str] = None, plan_updated: Optional[bool] = None,
+                    review: Optional[StepReview] = None) -> StepRow:
+        step = _new_step_row(project_id, correlation_id, produced, artifact, note, workdir, plan_updated, review)
 
         def _do(conn: Any) -> StepRow:
             with conn.cursor() as cur:
                 cur.execute(_PROJECT_EXISTS_SQL, (project_id,))
                 if cur.fetchone() is None:
                     raise ProjectError(f"no project {project_id}")
-                cur.execute(
-                    _INSERT_STEP_SQL,
-                    (step.step_id, step.project_id, step.correlation_id, step.produced,
-                     step.artifact, step.note, step.closed_at, step.workdir),
-                )
+                cur.execute(_INSERT_STEP_SQL, _step_params(step))
                 cur.execute(_LAST_STEP_SQL, (correlation_id, project_id))
             return step
         try:
@@ -1048,17 +1964,21 @@ class PsqlStore:
                 return str(row[0]) if row and row[0] is not None else None
         return self._run(_do)
 
+    def why_and_closed_steps(self, project_id: str) -> Optional[tuple[str, int]]:
+        def _do(conn: Any) -> Optional[tuple[str, int]]:
+            with conn.cursor() as cur:
+                cur.execute(_WHY_AND_STEPS_SQL, (project_id,))
+                row = cur.fetchone()
+                return (str(row[0] or ""), int(row[1])) if row else None
+        return self._run(_do)
+
 
 def _step_from_row(row: Any) -> StepRow:
     if isinstance(row, Mapping):
-        closed = row.get("closed_at")
-        if hasattr(closed, "isoformat"):
-            closed_at = closed.isoformat()
-        else:
-            closed_at = str(closed) if closed is not None else None
         workdir = row.get("workdir")
         artifact = row.get("artifact")
         note = row.get("note")
+        commits = row.get("review_commits")
         return StepRow(
             step_id=str(row.get("step_id")),
             project_id=str(row.get("project_id")),
@@ -1066,19 +1986,24 @@ def _step_from_row(row: Any) -> StepRow:
             produced=int(row.get("produced") or 0),
             artifact=str(artifact) if artifact is not None else None,
             note=str(note) if note is not None else None,
-            closed_at=closed_at,
+            closed_at=_closed_at_from_db(row.get("closed_at")),
             workdir=str(workdir) if workdir is not None else None,
+            plan_updated=row.get("plan_updated"),
+            review_verdict=row.get("review_verdict"),
+            review_quote=row.get("review_quote"),
+            review_commits=tuple(commits) if commits is not None else None,
+            review_refused=row.get("review_refused"),
         )
     return _step_from_tuple(row)
 
 
 _INSERT_STEP_ASYNC = (
     "INSERT INTO orion_project_step "
-    "(step_id, project_id, correlation_id, produced, artifact, note, closed_at, workdir) "
-    "VALUES ($1, $2, $3, $4, $5, $6, $7::timestamptz, $8)"
+    f"({_STEP_COLS}) "
+    "VALUES ($1, $2, $3, $4, $5, $6, $7::timestamptz, $8, $9, $10, $11, $12, $13)"
 )
 _STEP_BY_CORR_ASYNC = (
-    "SELECT step_id, project_id, correlation_id, produced, artifact, note, closed_at, workdir "
+    f"SELECT {_STEP_COLS} "
     "FROM orion_project_step WHERE correlation_id = $1 ORDER BY closed_at DESC LIMIT 1"
 )
 _LAST_ARTIFACT_ASYNC = (
@@ -1087,6 +2012,7 @@ _LAST_ARTIFACT_ASYNC = (
     "ORDER BY closed_at DESC LIMIT 1"
 )
 _PROJECT_EXISTS_ASYNC = "SELECT 1 FROM orion_project WHERE project_id = $1"
+_WHY_AND_STEPS_ASYNC = _WHY_AND_STEPS_SQL.replace("%s", "$1")
 _LAST_STEP_ASYNC = "UPDATE orion_project SET last_step_corr = $1 WHERE project_id = $2"
 
 
@@ -1116,21 +2042,23 @@ class AsyncpgProjectStore:
             value = row.get("artifact") if isinstance(row, Mapping) else row[0]
             return str(value) if value is not None else None
 
+    async def why_and_closed_steps(self, project_id: str) -> Optional[tuple[str, int]]:
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(_WHY_AND_STEPS_ASYNC, project_id)
+            return (str(row["why"] or ""), int(row["closed_steps"])) if row else None
+
     async def record_step(self, project_id: str, correlation_id: str, produced: int,
                           artifact: Optional[str] = None, note: Optional[str] = None,
-                          workdir: Optional[str] = None) -> StepRow:
-        step = _new_step_row(project_id, correlation_id, produced, artifact, note, workdir)
+                          workdir: Optional[str] = None, plan_updated: Optional[bool] = None,
+                          review: Optional[StepReview] = None) -> StepRow:
+        step = _new_step_row(project_id, correlation_id, produced, artifact, note, workdir, plan_updated, review)
         try:
             async with self._pool.acquire() as conn:
                 async with conn.transaction():
                     found = await conn.fetchval(_PROJECT_EXISTS_ASYNC, project_id)
                     if not found:
                         raise ProjectError(f"no project {project_id}")
-                    await conn.execute(
-                        _INSERT_STEP_ASYNC,
-                        step.step_id, step.project_id, step.correlation_id, step.produced,
-                        step.artifact, step.note, step.closed_at, step.workdir,
-                    )
+                    await conn.execute(_INSERT_STEP_ASYNC, *_step_params(step))
                     await conn.execute(_LAST_STEP_ASYNC, correlation_id, project_id)
             return step
         except ProjectError:

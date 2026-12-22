@@ -14,6 +14,7 @@ from orion.gpu_pool.discovery import Probe, load_profiles
 from orion.gpu_pool.lease_graph import build_lease_graph
 from orion.gpu_pool.tests.test_scheduler import cold
 from orion.schemas.gpu_pool import GpuLeaseRequestV1, GpuPoolControlV1, LlmWorkerAnnounceV1
+from orion.schemas.physical_body import PhysicalBodyLeafV1, PhysicalBodyOrionSessionV1, PhysicalBodyStateV1
 
 # Warm standby off: these tests pin the on-demand actuation engine (load after after_wait_sec,
 # unload when idle). The live warm-standby default is pinned in tests/test_warm_standby_runtime.py.
@@ -688,4 +689,128 @@ def test_a_thread_wedged_by_older_code_heals_on_its_next_event():
         await later(rt, clock, 1)
         assert (await rt.store.lease(r.lease_id))["status"] == "granted"
         assert (await rt.graph.aget_state(cfg)).next == ("wait",)
+    run(go())
+
+
+def _body(at, *, status="live"):
+    obs = lambda: PhysicalBodyLeafV1(availability="observed", observed_at=at, source="t", value={"x": 1})
+    nf = lambda: PhysicalBodyLeafV1(availability="not_fitted", source="atlas")
+    return PhysicalBodyStateV1(
+        event_id="e", observed_at=at, control_mode="SAFE_IDLE", command_owner="none",
+        pi=obs(), uno=obs(), serial=obs(), motor_driver=obs(), battery=nf(), e_stop=nf(),
+        orion_session=PhysicalBodyOrionSessionV1(
+            lease_id="sess", who="juniper", status=status, armed_at=at,
+            live_at=at if status == "live" else None,
+            expires_at=at + timedelta(minutes=15), moves_max=4,
+            ended_reason="stopped" if status == "ended" else None,
+        ),
+    )
+
+
+def test_a_live_car_session_steps_a_background_hold_aside_and_credits_the_deadline():
+    async def go():
+        rt, clock = make()
+        await boot(rt)
+        deadline = clock() + timedelta(seconds=900)
+        bg = await rt.acquire(hold_bg("agent", deadline_at=deadline))
+        assert bg.status == "granted" and bg.grant.role == "agent"
+        rt.note_body_state(_body(clock()), clock())
+        await rt.tick()
+        row = await rt.store.lease(bg.lease_id)
+        assert row["status"] == "recalling" and row["reason"] == "body_session"
+        clock.advance(CFG.defaults.urgent_preempt_grace_sec)
+        await rt.tick()
+        row = await rt.store.lease(bg.lease_id)
+        assert row["status"] == "queued" and row["reason"] == "body_session" and row["attempt"] == 1
+        speech = await rt.acquire(acq("chat", priority="interactive"))
+        assert speech.status == "granted" and speech.grant.role == "chat"
+        parked = await rt.acquire(hold_bg("agent"))
+        assert parked.status == "queued"
+        clock.advance(1)
+        rt.note_body_state(_body(clock(), status="ended"), clock())
+        await rt.tick()
+        row = await rt.store.lease(bg.lease_id)
+        waited = timedelta(seconds=CFG.defaults.urgent_preempt_grace_sec + 1)
+        assert row["deadline_at"] == deadline + waited
+        assert row["status"] == "granted"
+        assert (await rt.store.lease(parked.lease_id))["status"] == "queued"
+    run(go())
+
+
+def test_a_dropped_deadline_credit_is_retried_once_and_not_applied_twice():
+    async def go():
+        rt, clock = make()
+        await boot(rt)
+        deadline = clock() + timedelta(seconds=900)
+        first = await rt.acquire(hold_bg("agent", deadline_at=deadline))
+        rt.note_body_state(_body(clock()), clock())
+        await rt.tick()
+        clock.advance(CFG.defaults.urgent_preempt_grace_sec)
+        await rt.tick()
+        second = await rt.acquire(hold_bg("agent", deadline_at=deadline))
+        assert (await rt.store.lease(second.lease_id))["status"] == "queued"
+        missed_box: dict[str, str] = {}
+        real = rt._resume
+
+        async def wrapped(lease_id, event):
+            if event.get("type") == "extend_deadline" and "id" not in missed_box:
+                missed_box["id"] = lease_id
+                raise RuntimeError("credit dropped")
+            return await real(lease_id, event)
+
+        rt._resume = wrapped
+        clock.advance(1)
+        rt.note_body_state(_body(clock(), status="ended"), clock())
+        await rt.tick()
+        waited = timedelta(seconds=CFG.defaults.urgent_preempt_grace_sec + 1)
+        missed = missed_box["id"]
+        other = first.lease_id if missed == second.lease_id else second.lease_id
+        assert (await rt.store.lease(missed))["deadline_at"] == deadline
+        assert (await rt.store.lease(other))["deadline_at"] == deadline + waited
+        assert rt._body_yield_delta == waited
+        await rt.tick()
+        assert (await rt.store.lease(missed))["deadline_at"] == deadline + waited
+        assert (await rt.store.lease(other))["deadline_at"] == deadline + waited
+        assert rt._body_yield_delta is None
+    run(go())
+
+
+def test_a_deadline_credit_or_yield_mark_emits_no_second_status_event():
+    async def go():
+        rt, clock = make()
+        await boot(rt)
+        deadline = clock() + timedelta(seconds=900)
+        held = await rt.acquire(hold_bg("agent", deadline_at=deadline))
+        waiting = await rt.acquire(hold_bg("agent", deadline_at=deadline))
+        assert held.status == "granted" and waiting.status == "queued"
+        before = len(rt.bus.events())
+        moved = deadline + timedelta(seconds=30)
+        assert await rt._resume(held.lease_id, {"type": "extend_deadline", "deadline_at": moved.isoformat()})
+        assert await rt._resume(waiting.lease_id, {"type": "mark_yield", "reason": "body_session"})
+        assert len(rt.bus.events()) == before
+        row = await rt.store.lease(held.lease_id)
+        assert row["status"] == "granted" and row["deadline_at"] == moved
+        assert (await rt.store.lease(waiting.lease_id))["reason"] == "body_session"
+    run(go())
+
+
+def test_a_flapping_session_recalls_again_and_spends_no_attempt():
+    async def go():
+        rt, clock = make()
+        await boot(rt)
+        deadline = clock() + timedelta(seconds=900)
+        bg = await rt.acquire(hold_bg("agent", deadline_at=deadline))
+        grace = CFG.defaults.urgent_preempt_grace_sec
+        for _ in range(2):
+            rt.note_body_state(_body(clock()), clock())
+            await rt.tick()
+            assert (await rt.store.lease(bg.lease_id))["status"] == "recalling"
+            clock.advance(grace)
+            await rt.tick()
+            assert (await rt.store.lease(bg.lease_id))["status"] == "queued"
+            clock.advance(13)  # the Pi goes quiet past the 12 s freshness bound
+            await rt.tick()
+            row = await rt.store.lease(bg.lease_id)
+            assert row["status"] == "granted" and row["attempt"] == 1 and row["reason"] is None
+        assert row["deadline_at"] > deadline
     run(go())

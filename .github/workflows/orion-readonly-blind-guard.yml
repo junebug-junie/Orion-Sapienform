@@ -7,6 +7,7 @@ on:
   pull_request:
     paths:
       - 'scripts/sql/**'   # any new GRANT to orion_readonly can reopen the arm
+      - 'orion/core/storage/schema_fingerprint.py'
       - 'orion/temporal_self/sources.py'   # defines the stored payload keys
       - 'services/orion-sql-db/manual_migration_*.sql'
       - 'orion/curiosity/value.py'
@@ -14,9 +15,29 @@ on:
       - 'tests/test_blind_experiment_arms_sql.py'
       - 'tests/test_orion_readonly_sky_trail_grants_sql.py'
       - 'tests/test_orion_readonly_blind_and_sky_sources_sql.py'
+      - 'orion/exploration/call_budget.py'
+      - 'orion/exploration/tests/test_call_budget.py'
+      - 'tests/test_orion_readonly_turn_record_arm_blind_sql.py'
+      - 'tests/test_orion_readonly_mind_run_phase_grant_sql.py'
+      - 'tests/test_orion_readonly_personality_choice_grant_sql.py'
+      - 'tests/test_orion_readonly_vision_identity_and_gpu_leases_grant_sql.py'
+      - 'tests/test_orion_readonly_orion_day_correction_grant_sql.py'
+      - 'tests/test_orion_readonly_fingerprints_and_pe_history_grant_sql.py'
+      - 'tests/test_orion_readonly_chat_turn_path_grant_sql.py'
       - 'scripts/check_orion_readonly_blind_live.py'
+      - 'scripts/pg_query_target.py'
+      - 'scripts/apply_orion_readonly_grant.py'
+      - 'scripts/run_orion_readonly_blind_between_deploys.py'
+      - 'scripts/install_orion_readonly_blind_gate_cron.sh'
+      - 'scripts/hooks/session_start_readonly_grants.py'
+      - 'tests/test_apply_orion_readonly_grant.py'
+      - 'tests/test_orion_readonly_blind_between_deploys.py'
+      - 'tests/test_session_start_readonly_grants.py'
       - 'scripts/check_orion_readonly_view_live.py'
       - 'tests/test_orion_readonly_view_deploy_pg.py'
+      - 'tests/test_cortex_routing_census_view_pg.py'
+      - 'scripts/sql/2026-12-07_cortex_routing_census_7d.sql'
+      - 'scripts/check_cortex_census_view_live.py'
       - '.github/workflows/orion-readonly-blind-guard.yml'
   workflow_dispatch:
 permissions:
@@ -46,10 +67,17 @@ jobs:
       BLIND_ARM_GUARD_TEST_POSTGRES_URI: postgresql://postgres:test-only@localhost:5432/blind_arm_guard_test
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
-          python-version: '3.12'
-      - run: pip install pytest psycopg2-binary pydantic
+          python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: .github/workflows/orion-readonly-blind-guard.yml
+      - run: pip install pytest psycopg2-binary "psycopg[binary]" pydantic pyyaml
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: .github/workflows/orion-readonly-blind-guard.yml
       - name: psql client
         run: command -v psql || (sudo apt-get update && sudo apt-get install -y postgresql-client)
       - name: Guard against real Postgres
@@ -61,6 +89,45 @@ jobs:
       # 2026-12-02 blind re-pin and sky-source grants (#4190, #4085, #4123) and its live gate's logic.
       - name: Blind arms and sky-source grant shape
         run: python -m pytest -q -p no:cacheprovider tests/test_orion_readonly_blind_and_sky_sources_sql.py
+      # Which columns count quoted text, and how (#4958, #5192). Its one live-database test skips here.
+      - name: Turn-record blind and quoted-text rules
+        run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_turn_record_arm_blind_sql.py
+      # How Mind's runs went: no claim text, and a run with no steps still shows (issues #5281, #5295).
+      - name: Mind run view shape and rows
+        run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_mind_run_phase_grant_sql.py
+      # Orion's own choices, without the experiment fields.
+      - name: Choice view shape and rows
+        run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_personality_choice_grant_sql.py
+      # Camera-id identity and Orion's GPU queue: views only, the tables closed again (issues #5360, #4286).
+      # The same file holds the camera-naming view (issues #5374, #5488), applied live and checked forward in GRANT_FILES.
+      - name: Vision identity and GPU lease views against real Postgres
+        run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_vision_identity_and_gpu_leases_grant_sql.py
+      # Orion's own letter corrections: named-column view, base table and internal columns closed (issue #5519).
+      - name: Day correction view against real Postgres
+        run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_orion_day_correction_grant_sql.py
+      # Schema fingerprints and per-node prediction-error history: SELECT-only grants (issues #5524, #4354).
+      - name: Fingerprints and PE history grants against real Postgres
+        run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_fingerprints_and_pe_history_grant_sql.py
+      # Which path answered a chat message: six named columns, later ones closed (PR #5691). DROPs the chat
+      # tables, so it gets its own database.
+      - name: Chat turn path grant against real Postgres (must not skip)
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:test-only@localhost:5432/chat_turn_path_grant_test
+        run: |
+          set -o pipefail
+          psql postgresql://postgres:test-only@localhost:5432/postgres -c "CREATE DATABASE chat_turn_path_grant_test"
+          python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_chat_turn_path_grant_sql.py | tee chat_turn_path_grant.out
+          if grep -q "SKIPPED" chat_turn_path_grant.out; then exit 1; fi
+      # The model-call counter: v1 and v2 migrations, both views, and reserve/refuse/sweep on real SQL (PR #5581).
+      - name: Model-call budget counter against real Postgres
+        run: python -m pytest -q -rs -p no:cacheprovider orion/exploration/tests/test_call_budget.py
+      # Between deploys: the log line, the grant wrapper, and the session-start text (issue #4921). No database.
+      - name: Blind gate between deploys, grant wrapper, session start
+        run: python -m pytest -q -p no:cacheprovider tests/test_orion_readonly_blind_between_deploys.py tests/test_apply_orion_readonly_grant.py tests/test_session_start_readonly_grants.py
       # The post-pull view step's real psql path (apply on stdin, column read, SELECT as orion_readonly), #4236.
       - name: Read-only view deploy step against real Postgres
         run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_view_deploy_pg.py
+      # Cortex-routing traffic census (issue #4261). The view is hand-applied; this checks the
+      # share against a hand count on a throwaway database, as orion_readonly.
+      - name: Cortex routing census view against real Postgres
+        run: python -m pytest -q -rsP -p no:cacheprovider tests/test_cortex_routing_census_view_pg.py

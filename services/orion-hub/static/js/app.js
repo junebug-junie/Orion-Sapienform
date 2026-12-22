@@ -216,6 +216,16 @@ document.addEventListener("DOMContentLoaded", () => {
   const interruptButton = document.getElementById('interruptButton');
   const statusDiv = document.getElementById('status');
   const conversationDiv = document.getElementById('conversation');
+  if (conversationDiv && !window.OrionChatScroll) {
+    // chat-scroll.js did not load, and every chat row needs it. A typed message to Orion is drawn before
+    // it is sent, so it never leaves; one to Claude or by voice leaves unseen. Above the thread, so Clear
+    // does not take it away.
+    const broken = document.createElement('p');
+    broken.dataset.role = 'chat-broken';
+    broken.className = 'text-xs text-red-300 mb-2';
+    broken.textContent = 'Part of this page did not load, so chat cannot show messages. Reload the page before you send anything.';
+    conversationDiv.parentNode.insertBefore(broken, conversationDiv);
+  }
   const chatInput = document.getElementById('chatInput');
   // The turn clock chip is created per turn inside the user's message (see startTurnTimer).
 let chatTurnTimer = null;
@@ -288,6 +298,7 @@ let chatTurnTimer = null;
   const recallModeModalBody = document.getElementById('recallModeModalBody');
   const cabinetAudioButton = document.getElementById('cabinetAudioButton');
   const cabinetAudioStatus = document.getElementById('cabinetAudioStatus');
+  const sonificationModalRoot = document.getElementById('sonificationModalRoot');
   const debugPanelOpenModal = document.getElementById('debugPanelOpenModal');
   const debugPanelModalRoot = document.getElementById('debugPanelModalRoot');
   const debugPanelModalBackdrop = document.getElementById('debugPanelModalBackdrop');
@@ -816,6 +827,8 @@ let chatTurnTimer = null;
   const orionEnergyTabButton = document.getElementById("orionEnergyTabButton");
   const orionEnergyPanelEl = document.getElementById("orion-energy");
   const orionEnergyFrame = document.getElementById("orionEnergyFrame");
+  const devSessionsTabButton = document.getElementById("devSessionsTabButton");
+  const devSessionsPanelEl = document.getElementById("dev-sessions");
   const bodyEconomyTabButton = document.getElementById("bodyEconomyTabButton");
   const bodyEconomyPanelEl = document.getElementById("body-economy");
   const bodyEconomyFrame = document.getElementById("bodyEconomyFrame");
@@ -1112,6 +1125,9 @@ let chatTurnTimer = null;
     if (tabKey === "orion-energy" && !orionEnergyPanelEl) {
       effectiveTab = "hub";
     }
+    if (tabKey === "dev-sessions" && !devSessionsPanelEl) {
+      effectiveTab = "hub";
+    }
     if (tabKey === "body-economy" && !bodyEconomyPanelEl) {
       effectiveTab = "hub";
     }
@@ -1151,6 +1167,7 @@ let chatTurnTimer = null;
     const isSubstrateLattice = effectiveTab === "substrate-lattice";
     const isFieldChannelGlossary = effectiveTab === "field-channel-glossary";
     const isOrionEnergy = effectiveTab === "orion-energy";
+    const isDevSessions = effectiveTab === "dev-sessions";
     const isBodyEconomy = effectiveTab === "body-economy";
     const isMind = effectiveTab === "mind";
     const isSignals = effectiveTab === "signals";
@@ -1314,6 +1331,10 @@ let chatTurnTimer = null;
     if (orionEnergyPanelEl) {
       orionEnergyPanelEl.classList.toggle("hidden", !isOrionEnergy);
     }
+    if (devSessionsPanelEl) {
+      devSessionsPanelEl.classList.toggle("hidden", !isDevSessions);
+      window.dispatchEvent(new CustomEvent("hub:dev-sessions-visible", { detail: { visible: isDevSessions } }));
+    }
     if (orionEnergyFrame && isOrionEnergy) {
       const currentSrc = orionEnergyFrame.getAttribute("src");
       orionEnergyFrame.setAttribute("src", currentSrc);
@@ -1448,6 +1469,9 @@ let chatTurnTimer = null;
     }
     if (orionEnergyTabButton) {
       styleTabButton(orionEnergyTabButton, isOrionEnergy);
+    }
+    if (devSessionsTabButton) {
+      styleTabButton(devSessionsTabButton, isDevSessions);
     }
     if (bodyEconomyTabButton) {
       styleTabButton(bodyEconomyTabButton, isBodyEconomy);
@@ -2053,6 +2077,8 @@ let chatTurnTimer = null;
       setActiveTab("field-channel-glossary");
     } else if (h === "#orion-energy" && orionEnergyPanelEl && orionEnergyTabButton) {
       setActiveTab("orion-energy");
+    } else if (h === "#dev-sessions" && devSessionsPanelEl && devSessionsTabButton) {
+      setActiveTab("dev-sessions");
     } else if (h === "#body-economy" && bodyEconomyPanelEl && bodyEconomyTabButton) {
       setActiveTab("body-economy");
     } else if (h === "#memory" && memoryPanel && memoryTabButton) {
@@ -2084,6 +2110,7 @@ let chatTurnTimer = null;
         || h === "#substrate-lattice"
         || h === "#field-channel-glossary"
         || h === "#orion-energy"
+        || h === "#dev-sessions"
         || h === "#body-economy"
         || h === "#memory"
         || h === "#mind"
@@ -3572,6 +3599,7 @@ let chatTurnTimer = null;
       || isModalVisible(autonomyReadinessModalRoot)
       || isModalVisible(debugPanelModalRoot)
       || isModalVisible(recallModeModalRoot)
+      || isModalVisible(sonificationModalRoot)
       || isModalVisible(biometricsModalRoot)
       || isModalVisible(agentTraceModal)
       || isModalVisible(cockpitHudRoot);
@@ -8130,6 +8158,9 @@ let chatTurnTimer = null;
       const corr = memoryGraphCorrelationBase(meta);
       if (corr) backfillLatestUserTurnIdForGraph(conversationDiv, corr);
     }
+    // Her own message always goes to the bottom. Anything else moves the thread
+    // only if she was already there (chat-scroll.js).
+    const place = window.OrionChatScroll.before(conversationDiv, { force: sender === 'You' });
     const div = document.createElement('div');
     // Claude is a third participant, not a system notice: its own colour, and
     // an assistant role so it is not styled like an error banner.
@@ -8239,8 +8270,6 @@ let chatTurnTimer = null;
     if (sender === 'Orion') {
       pinLiveClaudeTraceToMessage(meta, div);
     }
-    conversationDiv.scrollTop = conversationDiv.scrollHeight;
-
     if (sender === 'Orion') {
       const autonomyMeta = { ...meta, replyText: displayText };
       try {
@@ -8380,6 +8409,7 @@ let chatTurnTimer = null;
         console.warn('[Hub] Chat stance debug panel failed', err);
       }
     }
+    place.settle();
     // Returned so a draft-first turn can move the final into the draft's slot
     // (draft-revision.js::settleWithFinal). Existing callers ignore it.
     return div;
@@ -9483,96 +9513,6 @@ let chatTurnTimer = null;
     } catch (err) {
       setSettingsStatus('Save failed', true);
       console.warn('Failed to save notify settings', err);
-    }
-  }
-
-  async function loadCognitiveLoops() {
-    const list = document.getElementById('cognitiveLoopsList');
-    const count = document.getElementById('cognitiveLoopsCount');
-    if (!list) return;
-    try {
-      const resp = await fetch(`${API_BASE_URL}/api/attention/loops?limit=50`);
-      if (!resp.ok) return;
-      const cards = await resp.json();
-      if (count) count.textContent = String(cards.length);
-      list.innerHTML = '';
-      if (!Array.isArray(cards) || cards.length === 0) {
-        const empty = document.createElement('div');
-        empty.className = 'text-xs text-gray-500 italic';
-        empty.textContent = 'No cognitive loops need attention';
-        list.appendChild(empty);
-        return;
-      }
-      cards.forEach((card) => list.appendChild(renderCognitiveLoopCard(card)));
-    } catch (err) {
-      /* best-effort panel */
-    }
-  }
-
-  function renderCognitiveLoopCard(card) {
-    // Chronic-vs-resolvable branching lives in cognitive-loop-card.js (pure,
-    // unit-tested without a DOM harness) -- this function only builds DOM from
-    // that view model. Server also rejects Resolve/Dismiss on a chronic_pressure
-    // loop with 409 (see attention_loops_routes.py); this is the UI half.
-    const vm = window.OrionCognitiveLoopCard.cognitiveLoopCardViewModel(card);
-    const el = document.createElement('div');
-    el.className = `p-2 rounded border ${vm.borderClass} bg-gray-900`;
-    const header = document.createElement('div');
-    header.className = 'flex items-center justify-between gap-2';
-    const title = document.createElement('div');
-    title.className = 'text-xs font-semibold text-purple-200';
-    title.textContent = card.title;
-    header.appendChild(title);
-    if (vm.showChronicBadge) {
-      const badge = document.createElement('span');
-      badge.className = 'text-[9px] px-1.5 py-0.5 rounded-full uppercase bg-amber-900/60 text-amber-300';
-      badge.textContent = 'Sustained pressure';
-      header.appendChild(badge);
-    }
-    const why = document.createElement('div');
-    why.className = 'text-[11px] text-gray-400 mt-1';
-    why.textContent = card.why_it_matters;
-    const feats = document.createElement('div');
-    feats.className = 'text-[10px] text-gray-500 mt-1';
-    feats.textContent = (Array.isArray(card.top_contributing_features) ? card.top_contributing_features : []).join(' \u00b7 ');
-    el.appendChild(header);
-    el.appendChild(why);
-    el.appendChild(feats);
-    if (vm.chronicNoteText) {
-      const note = document.createElement('div');
-      note.className = 'text-[10px] text-amber-500/80 mt-2 italic';
-      note.textContent = vm.chronicNoteText;
-      el.appendChild(note);
-    }
-    if (vm.showActions) {
-      const actions = document.createElement('div');
-      actions.className = 'flex gap-2 mt-2';
-      const resolveBtn = document.createElement('button');
-      resolveBtn.className = 'px-2 py-0.5 text-[10px] rounded bg-green-700 text-white';
-      resolveBtn.textContent = 'Resolve';
-      resolveBtn.onclick = () => closeCognitiveLoop(card.loop_id, 'resolve');
-      const dismissBtn = document.createElement('button');
-      dismissBtn.className = 'px-2 py-0.5 text-[10px] rounded bg-gray-700 text-gray-200';
-      dismissBtn.textContent = 'Dismiss';
-      dismissBtn.onclick = () => closeCognitiveLoop(card.loop_id, 'dismiss');
-      actions.appendChild(resolveBtn);
-      actions.appendChild(dismissBtn);
-      el.appendChild(actions);
-    }
-    return el;
-  }
-
-  async function closeCognitiveLoop(loopId, verdict) {
-    if (!loopId) return;
-    try {
-      await fetch(`${API_BASE_URL}/api/attention/loops/${loopId}/${verdict}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ note: '' }),
-      });
-      loadCognitiveLoops();
-    } catch (err) {
-      /* best-effort */
     }
   }
 
@@ -10716,7 +10656,8 @@ let chatTurnTimer = null;
     const rid = String((entry && entry.id) || HUB_COMPUTE_DEFAULT).toLowerCase();
     const status = (entry && entry.status) || 'unknown';
     const glyph = formatComputeStatusGlyph(status);
-    const statusWord = String(status).toLowerCase() === 'up' ? 'up' : 'down';
+    const normalized = String(status).toLowerCase();
+    const statusWord = normalized === 'up' || normalized === 'resting' ? normalized : 'down';
     const servedBy = (entry && entry.served_by) || '—';
     const backend = (entry && entry.backend) || '—';
     if (selected) {
@@ -10764,13 +10705,23 @@ let chatTurnTimer = null;
     const rid = String(routeId || HUB_COMPUTE_DEFAULT).toLowerCase();
     const entry = (llmRouteCatalog.routes || []).find((r) => String(r.id || '').toLowerCase() === rid);
     if (!entry) return false;
-    return entry.status === 'down' || entry.status === 'not_configured';
+    return entry.status === 'down' || entry.status === 'resting' || entry.status === 'not_configured';
+  }
+
+  // The pool refuses with shed:host_resting while the model's machine is powered down on purpose (Rest mode).
+  function restingTurnText(reason) {
+    return String(reason || '').includes('host_resting')
+      ? 'Orion is resting: a machine this turn needs is powered down on purpose. Wake it from Operator Tools > Rest mode.'
+      : null;
   }
 
   async function confirmDownRouteOrProceed(routeId) {
     const rid = String(routeId || HUB_COMPUTE_DEFAULT).toLowerCase();
     if (!routeStatusIsDown(rid)) return rid;
     const entry = (llmRouteCatalog.routes || []).find((r) => String(r.id || '').toLowerCase() === rid) || { id: rid };
+    if (entry.status === 'resting') {
+      return window.confirm(`Compute lane "${rid}" is resting: its machine was powered down on purpose.\n\nOK = Send anyway\nCancel = Don't send`) ? rid : null;
+    }
     const detail = `${entry.served_by || '—'} / ${entry.backend || '—'}`;
     const useQuick = window.confirm(
       `Selected compute lane "${rid}" is down (${detail}).\n\nOK = Use quick instead\nCancel = more options`
@@ -11901,6 +11852,20 @@ let chatTurnTimer = null;
             }
             return;
           }
+          if (d.kind === 'orion_paint') {
+            // A picture Orion queued earlier in a turn. Same bubble as a reply,
+            // without the outreach flag, so it does not train an outreach belief.
+            const paintText = String(d.llm_response || '').trim();
+            if (paintText) {
+              appendMessage('Orion', paintText, 'text-white', {
+                correlationId: d.correlation_id,
+                messageId: d.message_id || null,
+                turnId: d.turn_correlation_id || d.correlation_id,
+                mode: d.mode || 'orion',
+              });
+            }
+            return;
+          }
           if (d.type === 'draft_preview') {
             // Draft-first (spec L8): show the reply writer's draft now; the
             // final frame for the same turn replaces it in place.
@@ -11910,9 +11875,9 @@ let chatTurnTimer = null;
                 const md = window.ChatMarkdown && typeof window.ChatMarkdown.renderMarkdown === 'function'
                   ? (t) => window.ChatMarkdown.renderMarkdown(t)
                   : null;
-                if (draftApi.showDraft(conversationDiv, d, { renderMarkdown: md })) {
-                  conversationDiv.scrollTop = conversationDiv.scrollHeight;
-                }
+                const place = window.OrionChatScroll.before(conversationDiv);
+                draftApi.showDraft(conversationDiv, d, { renderMarkdown: md });
+                place.settle();
               } catch (err) { console.warn('draft_preview render failed', err); }
             }
             return;
@@ -11929,7 +11894,7 @@ let chatTurnTimer = null;
             if (pendingDraftNode) window.OrionDraftRevision.settleWithoutFinal(pendingDraftNode);
             appendMessage(
               'System',
-              `Turn deferred: ${d.reason || 'stance unavailable'}`,
+              restingTurnText(d.reason) || `Turn deferred: ${d.reason || 'stance unavailable'}`,
               'text-yellow-400',
             );
             return;
@@ -11959,7 +11924,8 @@ let chatTurnTimer = null;
                 partialDraft: true,
               });
             }
-            appendMessage('System', `Turn error${phase}: ${detail}`, 'text-red-400');
+            const restingText = restingTurnText(detail);
+            appendMessage('System', restingText || `Turn error${phase}: ${detail}`, restingText ? 'text-yellow-400' : 'text-red-400');
             return;
           }
           const displayText = resolveAssistantDisplayText(d);
@@ -12008,7 +11974,9 @@ let chatTurnTimer = null;
             });
             if (pendingDraftNode) {
               try {
+                const place = window.OrionChatScroll.before(conversationDiv);
                 window.OrionDraftRevision.settleWithFinal(conversationDiv, pendingDraftNode, finalNode, d);
+                place.settle();
               } catch (err) { console.warn('draft settle failed', err); }
             }
             updateMemoryPanelFromResponse(d);
@@ -12334,6 +12302,10 @@ let chatTurnTimer = null;
     if (outboundAttachments.length) {
       payload.attachments = outboundAttachments;
     }
+    if (opts && opts.historySource) Object.assign(payload, {chat_history_source: opts.historySource, rest_note_id: opts.noteId});
+    if (opts && opts.defaultRecall) {
+      Object.assign(payload, {recall_mode: null, recall_profile: null, recall_profile_explicit: false});
+    }
     applyOrionUnifiedPayloadFields(payload);
     const optFromOpts = opts && opts.options && typeof opts.options === 'object' ? { ...opts.options } : {};
     if (isChatQuickSend) {
@@ -12486,6 +12458,21 @@ let chatTurnTimer = null;
     if (routeComposerToClaude(text)) return;
     await submitExplicitChatText(text);
   }
+
+  // Another panel sends Orion a message (rest-mode.js): the same send as the composer, always through unified chat.
+  // historySource keeps words she did not type out of her own chat history (chat_history_log.source). Her half-typed draft and attachments stay in the composer.
+  window.OrionHubChat = {
+    ready: () => !turnInFlight && Boolean(socket) && socket.readyState === WebSocket.OPEN,
+    say: async (text, historySource, noteId) => {
+      if (!window.OrionHubChat.ready()) throw new Error('chat_not_ready');
+      const draft = chatInput ? chatInput.value : '';
+      const sent = submitExplicitChatText(text, {
+        mode: 'orion', verbs: [], attachments: [], skipRouteDownCheck: true, defaultRecall: true, historySource, noteId,
+      });
+      if (chatInput) chatInput.value = draft;
+      await sent;
+    },
+  };
 
   // --- Audio ---
   function _uint8ToBase64(bytes) {
@@ -13100,7 +13087,6 @@ let chatTurnTimer = null;
       await loadNotifications();
       await loadOrionMessages();
       await loadPendingAttention();
-      loadCognitiveLoops();
       await loadWorldPulseLatest();
       if (notificationFilter) {
         notificationFilter.addEventListener('change', renderNotifications);
@@ -13856,6 +13842,13 @@ let chatTurnTimer = null;
         event.preventDefault();
         setActiveTab("orion-energy");
         history.replaceState(null, "", "#orion-energy");
+      });
+    }
+    if (devSessionsTabButton && devSessionsPanelEl) {
+      devSessionsTabButton.addEventListener("click", (event) => {
+        event.preventDefault();
+        setActiveTab("dev-sessions");
+        history.replaceState(null, "", "#dev-sessions");
       });
     }
     if (bodyEconomyTabButton && bodyEconomyPanelEl) {

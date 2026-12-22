@@ -78,6 +78,22 @@ def test_context_provenance_for_ctx_caches_on_ctx() -> None:
     assert second is first  # cache reused, not recomputed
 
 
+def test_the_capsule_records_the_definition_the_ctx_hydrated() -> None:
+    ctx = {
+        "orion_identity_summary": ["I am Oríon."],
+        "identity_kernel_source": "configured_yaml",
+        "orion_self_definition": {
+            "entry_id": "self-definition:abc",
+            "content": "I am a mesh.",
+            "version": 116,
+        },
+    }
+    capsule = build_grounding_capsule(ctx, pcr_ran=False)
+    assert capsule.provenance["self_definition"] == {"entry_id": "self-definition:abc", "version": 116}
+    bare = build_grounding_capsule({"orion_identity_summary": ["I am Oríon."]}, pcr_ran=False)
+    assert "self_definition" not in bare.provenance
+
+
 def test_build_grounding_capsule_identity_only_when_pcr_missing() -> None:
     ctx = {
         "orion_identity_summary": ["I am Oríon."],
@@ -104,6 +120,17 @@ def test_stance_slice_brief_from_step_text_extracts_mode_and_frame() -> None:
     assert brief["task_mode"] == "reflective_dialogue"
     assert brief["conversation_frame"] == "reflective"
     assert brief["interaction_regime"] == "relational"
+    assert brief["needs_self_model_check"] is False
+
+
+def test_stance_slice_brief_from_step_text_keeps_self_model_flag() -> None:
+    text = (
+        '{"stance_harness_slice":{"task_mode":"identity_dialogue",'
+        '"conversation_frame":"identity_emergence","interaction_regime":"relational",'
+        '"needs_self_model_check":true,"answer_strategy":"check"}}'
+    )
+    brief = stance_slice_brief_from_step_text(text)
+    assert brief["needs_self_model_check"] is True
 
 
 def test_stance_slice_brief_from_step_text_tolerates_garbage() -> None:

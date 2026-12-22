@@ -56,8 +56,14 @@ orion_data_readers:
   orion/recall/profiles/:
     - orion.cognition.recall_query
     - orion.cognition.daily_metacog_budget
+    - orion-recall  # services/orion-recall/app/profiles.py opens these YAMLs itself
   orion/core/storage/sql/graphiti_projection.sql:
     - orion-graphiti-adapter
+  # A .py module, listed for its service names only (added to what the import graph finds): the governor
+  # validates people.yaml with it on the way to Orion's own pronouns line, past orion_import_hops.
+  orion/schemas/person_model.py:
+    - orion-harness-governor
+    - orion-hub
   orion/core/storage/sql/memory_cards.sql:
     - orion.core.storage.memory_cards
     - orion-recall
@@ -113,6 +119,27 @@ service_rebuild_only:
 start_before:
   orion-docker-door:
     - orion-harness-governor
+  # They read Prime's saved state (orion/prime/state.py) and refuse a shape they do not know, so the writer starts last.
+  orion-hub:
+    - orion-mind
+  orion-durable-runs:
+    - orion-mind
+  orion-harness-governor:
+    - orion-mind
+  # These read its thoughts, its agenda or its messages, and must know the Stage D shapes first (issue #5158).
+  orion-explorer:
+    - orion-mind
+  orion-prediction:
+    - orion-mind
+  orion-thought:
+    - orion-mind
+  orion-cortex-exec:
+    - orion-mind
+  # An old writer refuses a wider payload (a new column, a new question key) and
+  # stores it in bus_fallback_log, which is not replayed. Start the writer first.
+  orion-sql-writer:
+    - orion-hub
+    - orion-durable-runs
 
 # Single files at repo root with no runtime docker effect.
 skip_exact:
@@ -151,6 +178,9 @@ orion_package_extra_services:
   # (2026-10-29, whole-body atlas); without this a sandbox change left the harness stale.
   evals: [orion-harness-governor]
   self_inventory.py: [orion-harness-governor]
+  # person.py builds Orion's own pronouns line in WHO YOU ARE (issue #4211). Its path into the images is
+  # orion.harness.prefix and then one package further, which is past orion_import_hops.
+  person_model: [orion-harness-governor, orion-hub]
 
 # Per-host positive allowlists live beside exclude_services.txt:
 #   mesh-utilities/common/include_services_<host>.txt

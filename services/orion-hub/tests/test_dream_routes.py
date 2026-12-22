@@ -1,5 +1,5 @@
 """Operator reads cannot consume offers or turn unavailable evidence into zero."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
@@ -7,6 +7,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from orion.dream.hypotheses import RESTARTED_AT
 from scripts import dream_routes as routes
 
 
@@ -84,8 +85,11 @@ def test_detail_reads_current_offer_state_without_claiming(client, monkeypatch):
 
 
 def test_scorecard_reuses_scoring_and_refuses_unavailable_graph(client, monkeypatch):
+    # A birth time before RESTARTED_AT is not scored. Pin the fixture after the clock
+    # so a later restart does not turn this row into a pre-restart prior.
+    born = (RESTARTED_AT + timedelta(hours=1)).isoformat()
     monkeypatch.setattr(routes, '_rows', lambda *args: [
-        {'hypothesis_id': 'dh-a', 'arm': 'dream', 'created_at': '2026-12-03T00:00:00+00:00'}])
+        {'hypothesis_id': 'dh-a', 'arm': 'dream', 'created_at': born}])
     monkeypatch.setattr(routes, '_prior_rows', lambda: [
         {'formed_from': 'dream_hypothesis:dh-a', 'status': 'supported', 'times_tested': 1}])
     data = client.get('/api/dream/scorecard').json()

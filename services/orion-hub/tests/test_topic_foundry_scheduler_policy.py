@@ -135,8 +135,19 @@ def test_queued_run_holds_vector_host() -> None:
 
 
 def test_training_run_holds_vector_host() -> None:
-    assert run_holds_vector_host({"status": "running", "stage": "training"}) is True
-    assert run_holds_vector_host({"status": "running", "stage": None}) is True
+    from datetime import datetime, timezone
+
+    young = datetime.now(timezone.utc).isoformat()
+    assert run_holds_vector_host({"status": "running", "stage": "training", "created_at": young}) is True
+    assert run_holds_vector_host({"status": "running", "stage": "mill_hold", "created_at": young}) is True
+    assert run_holds_vector_host({"status": "running", "stage": None, "created_at": young}) is True
+
+
+def test_aged_mill_hold_does_not_hold_vector_host() -> None:
+    """Stranded drift hold past mill age must not starve AI Town (Orion R3)."""
+    aged = "2026-01-01T00:00:00+00:00"
+    assert run_holds_vector_host({"status": "running", "stage": "mill_hold", "started_at": aged}) is False
+    assert run_holds_vector_host({"status": "running", "stage": "training", "created_at": aged}) is False
 
 
 def test_enriching_run_does_not_hold_vector_host() -> None:
@@ -155,6 +166,13 @@ def test_aitown_train_allowed_when_census_clear_and_orion_complete() -> None:
     )
     assert ok is True
     assert reason == "ok"
+
+
+def test_aitown_catchup_budget_covers_observed_max_mill_hold() -> None:
+    """Last short catch-up wait is (MAX-1)×900s; must clear the mill age bound."""
+    from scripts.topic_foundry_scheduler_policy import MILL_HOLDER_MAX_AGE_SEC
+
+    assert AITOWN_CATCHUP_DELAY_SEC * (AITOWN_CATCHUP_MAX_ATTEMPTS - 1) >= MILL_HOLDER_MAX_AGE_SEC
 
 
 def test_aitown_train_waits_on_live_vector_host_busy() -> None:

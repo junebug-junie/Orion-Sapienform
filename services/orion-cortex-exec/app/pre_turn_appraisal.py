@@ -71,6 +71,8 @@ async def _llm_probe_call(
         "logprob_probe_mode": "native_completion",
         "max_tokens": 128,
         "purpose": "repair_pressure_probe",
+        # Same name the ledger stores. A held turn rides route=agent; an open turn rides quick_turn.
+        "verb": "repair_pressure_probe",
         "skip_spark_candidate_publish": True,
         "chat_template_kwargs": {"enable_thinking": False},
     }

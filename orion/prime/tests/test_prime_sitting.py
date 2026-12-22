@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from orion.prime import sitting as sw
+from orion.prime.wake import PrimeChangeV1
 from orion.prime.state import PrimeStateV1
 
 T0 = datetime(2026, 11, 24, 20, 0, tzinfo=timezone.utc)
@@ -24,8 +25,8 @@ def test_a_sitting_under_three_minutes_wakes_nothing_and_the_open_wake_fires_onc
     assert named(s) == [] and not s.sittings["S1"].opened_woke
     s = sw.observe_sitting(s, sit(3.5), read_ok=True, now=T0 + timedelta(seconds=90))
     [c] = named(s)
-    assert c.startswith("a game sitting is open: Someone has played A Link to the Past for 3 min")
-    assert c.endswith("(retro_sitting:S1)")
+    assert c.text.startswith("a game sitting is open: Someone has played A Link to the Past for 3 min")
+    assert c.text.endswith("(retro_sitting:S1)")
     for k in range(5):        # later ticks of the same sitting add nothing
         s = sw.observe_sitting(s, sit(5.0 + k), read_ok=True, now=T0 + timedelta(minutes=3 + k))
     assert len(named(s)) == 1
@@ -36,7 +37,7 @@ def test_the_closed_wake_fires_once_when_the_sitting_is_gone_and_only_for_one_pr
     s = s.model_copy(update={"pending_changes": []})          # the open wake was thought about
     s = sw.observe_sitting(s, None, read_ok=True, now=T0 + timedelta(minutes=6))
     [c] = named(s)
-    assert c.startswith("a game sitting ended: Juniper played A Link to the Past for about 10 min")
+    assert c.text.startswith("a game sitting ended: Juniper played A Link to the Past for about 10 min")
     s = s.model_copy(update={"pending_changes": []})
     for k in range(3):
         s = sw.observe_sitting(s, None, read_ok=True, now=T0 + timedelta(minutes=7 + k))
@@ -51,7 +52,7 @@ def test_another_sitting_opening_closes_the_first():
     s = sw.observe_sitting(PrimeStateV1(), sit(10.0), read_ok=True, now=T0)
     s = sw.observe_sitting(s, sit(4.0, sid="S2", title="Crystalis"), read_ok=True, now=T0 + timedelta(minutes=8))
     assert len(named(s, "S1")) == 2 and len(named(s, "S2")) == 1
-    assert any(c.startswith("a game sitting ended:") for c in named(s, "S1"))
+    assert any(c.text.startswith("a game sitting ended:") for c in named(s, "S1"))
 
 
 def test_an_unread_sitting_is_never_a_closed_one():
@@ -77,7 +78,7 @@ def test_at_most_two_thoughts_name_one_sitting():
     assert named(s) == [] and s.sittings["S1"].closed_woke
     # A thought woken by something else does not count against the sitting.
     t = sw.observe_sitting(PrimeStateV1(), sit(1.0, sid="S3"), read_ok=True, now=T0)
-    t = t.model_copy(update={"pending_changes": ["first wake: I have not thought yet"]})
+    t = t.model_copy(update={"pending_changes": [PrimeChangeV1(text="first wake: I have not thought yet")]})
     assert sw.note_sitting_thought(t).sittings["S3"].thoughts == 0
 
 

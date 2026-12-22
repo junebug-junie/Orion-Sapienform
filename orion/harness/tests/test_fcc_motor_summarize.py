@@ -10,7 +10,7 @@ confabulated "no GitHub MCP call succeeded".
 
 from __future__ import annotations
 
-from orion.harness.fcc_motor import summarize_harness_step
+from orion.harness.step_summary import summarize_harness_step
 
 
 def _step(raw: dict) -> dict:

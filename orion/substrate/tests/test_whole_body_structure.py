@@ -150,6 +150,20 @@ def test_correlation_handles_missing_and_constant():
     assert r[2, 0] == 0.0 and r[2, 2] == 1.0
 
 
+def test_merge_named_copies_uses_replay_survivor_name():
+    rng = np.random.default_rng(10)
+    a, b = rng.normal(size=(2, 2000))
+    x = np.stack([a, a + 0.01 * rng.normal(size=2000), b], axis=1)
+    names = ["bus:req", "bus:reply", "mind:turns"]
+    group = {n: "mind" for n in names}
+    merged, new_names, new_group, info = wbs.merge_named_copies(x, names, group)
+    assert merged.shape[1] == 2
+    assert new_names == ["bus:req(+1 copies)", "mind:turns"]
+    assert info["before"] == 3 and info["after"] == 2
+    assert info["groups"] == [["bus:req", "bus:reply"]]
+    assert new_group["bus:req(+1 copies)"] == "mind"
+
+
 def test_merge_copies_groups_plumbing_and_keeps_distinct_channels():
     rng = np.random.default_rng(10)
     a, b = rng.normal(size=(2, 2000))

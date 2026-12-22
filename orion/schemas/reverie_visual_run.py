@@ -62,6 +62,20 @@ def reverie_visual_run_id(dispatch_id: str) -> str:
     return "reverie-visual-" + uuid5(NAMESPACE_URL, f"reverie.visual:{dispatch_id}").hex
 
 
+class TurnPaintV1(BaseModel):
+    """A picture Orion asked for during a turn. Not a dream hop.
+
+    The prompt is already clipped (45 words). Thought paints it verbatim: no continuity, slot
+    rotation, or interpret rewrite. The chain row is marked ``asked_turn`` so the clock does not
+    seed its next picture from this one, and does not treat it as the clock's last success.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    turn_correlation_id: str = Field(min_length=1, max_length=200)
+    prompt: str = Field(min_length=1, max_length=1000)
+
+
 class DreamHopImageV1(BaseModel):
     """A dream image hop (orion/schemas/dream_carry.py): paint ``prompt`` verbatim.
 
@@ -88,11 +102,16 @@ class ReverieVisualRunBriefV1(BaseModel):
     session_id: str | None = None
     # Set only by a dream.carry run for its image hops; None for every waking painting.
     dream_hop: DreamHopImageV1 | None = None
+    # Set only by Hub for a picture Orion asked for during a turn. None for the clock and for dreams.
+    # Deploy thought before Hub: an old thought service refuses a brief that carries this field.
+    turn_paint: TurnPaintV1 | None = None
 
     @model_validator(mode="after")
     def dispatch_identity(self):
         if not self.visual_request.dispatch_id:
             raise ValueError("reverie.visual runs require visual_request.dispatch_id")
+        if self.dream_hop is not None and self.turn_paint is not None:
+            raise ValueError("a run is a dream hop or an asked picture, not both")
         return self
 
 
@@ -111,6 +130,14 @@ class ReverieVisualStepRequestV1(BaseModel):
     gpu_lease: GpuLeaseRefV1 | None = None
     # Copied from the brief on every step of a dream image hop.
     dream_hop: DreamHopImageV1 | None = None
+    # Copied from the brief on every step of a picture Orion asked for during a turn.
+    turn_paint: TurnPaintV1 | None = None
+
+    @model_validator(mode="after")
+    def one_picture_mode(self):
+        if self.dream_hop is not None and self.turn_paint is not None:
+            raise ValueError("a step is a dream hop or an asked picture, not both")
+        return self
 
     @model_validator(mode="after")
     def step_shape(self):
@@ -146,7 +173,8 @@ class ReverieVisualStepResultV1(BaseModel):
     # Seconds to wait before retrying, when thought knows better than the backoff.
     retry_after_sec: float | None = Field(default=None, ge=0)
     execution_receipt: dict[str, Any] | None = None
-    # Caption done of a dream hop only: what thought saw in the painting.
+    # Caption done of a dream hop or an asked picture: what thought saw in the painting.
+    # A clock painting leaves this unset. finish_detail omits the key unless the brief asked for it.
     caption: str | None = None
 
     @model_validator(mode="after")

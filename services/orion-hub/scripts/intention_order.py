@@ -31,9 +31,17 @@ HEAD before the order and HEAD after the run, and answers ``already_delivered`` 
 the proof. A missing ``head_before_ok`` is an unread before-HEAD, not a successful capture. An after-HEAD git error
 does not close the step as "no lasting trace". Before that order, Hub reads ``GET /temporal-self/now?organ=projects``
 and records the use. The now often cites nothing for this project (the organ's own steps are filtered, and only
-``project_step`` emits ``project:<id>``). When that cite list is empty, Hub appends the last 1–3
+``project_step`` emits ``project:<id>``). So Hub always adds the last 1–3
 ``orion_project_step`` rows as "Already lived (project ledger):". A failed now read never refuses the order.
-``next_letter`` is still refused.
+Hub also reads PLAN.md from the project folder (orion/dig/project_plan.py) and shows it, or says plainly that there is
+none. Every 5th step is told to start with a review and leave REVIEW.json. At delivery Hub compares the file names in
+the commits before and after: a step that changed only the plan closes produced=0 ("plan only"), and a step that
+changed work but not the plan is marked, so the next prompt says the plan is behind. A review the prompt asked for is stored only when
+its quote is in the project's why and its commits can be read; otherwise the row says why it was refused.
+``next_letter`` is still refused. ``chore_pr`` reads the carry reply: a pull request URL moves the card to
+review, a ``BLOCKED:`` line sends one email and moves the card to blocked, and anything else leaves the card
+working. A chore order also writes Orion's rank (``record_orion_rank``). A failed rank write does not refuse
+the order.
 """
 
 from __future__ import annotations
@@ -47,20 +55,51 @@ from typing import Any, Callable, Mapping, Optional
 
 from fastapi import APIRouter
 
+from orion.chores.board import ORION_KEY, PROGRESS_KEY, dump_order, order_from_raw
+from orion.chores.now_read import read_chore_now
+from orion.chores.turn import (
+    apply_reply,
+    blocker_email,
+    delivery_detail,
+    denver_day,
+    dump_progress,
+    issue_number,
+    mark_emailed,
+    mark_rank_event,
+    progress_from_raw,
+    read_carry_reply,
+    repo_name,
+    unwritten_taken,
+)
 from orion.dig.project import (
+    LEDGER_SQL,
     PROJECTS_ROOT_ENV,
     AsyncpgProjectStore,
     ProjectError,
+    StepReview,
     close_project_step,
+    judge_step,
     git_head,
     git_head_status,
     projects_root,
+    read_commit_info,
     resolve_before_head,
-    step_close_from_heads,
+)
+from orion.dig.project_plan import (
+    changed_names,
+    plan_block,
+    read_plan,
+    read_review,
+    review_block,
+    review_due,
+    stop_block,
 )
 from orion.dig.project_now import read_project_now
 from orion.prime.intention import MIN_RUN_ROOM_SEC, adapter_for, carry_prompt
+from orion.prime.intention_sources import project_choice as project_choice_adapter
 from orion.prime.intention_sources import project_step as project_step_adapter
+from orion.projects.hecate_session import plan_has_next_step
+from orion.prime.intention_sources.chore import record_orion_rank
 from orion.schemas.intention import (
     INTENTION_CARRY_STEP_KEY,
     INTENTION_CARRY_TAG,
@@ -74,30 +113,66 @@ from orion.schemas.intention import (
     IntentionOrderV1,
     IntentionSourceV1,
 )
+from scripts.chore_events import write_chore_event
 from scripts.orion_day_order import DurableUnavailable
 
 logger = logging.getLogger("orion-hub.intention_order")
+# A run's window ends at its first terminal line (#4714 review: later lines must not stretch it).
+_TERMINAL_RUN_EVENTS = frozenset({"run.completed", "run.failed", "run.abandon_acked"})
 
 DETAIL_MAX_CHARS = 500
 DOOR = "intention"
+# A hecate session's 150-minute step cutoff is much tighter than MIN_RUN_ROOM_SEC (7200 s).
+# Require at least IntentionOrderV1's minimum 60 s timeout before the cutoff; clamp timeout_sec to fit.
+MIN_HECATE_STEP_ROOM_SEC = 60.0
+
+
+# undefined_column, undefined_table, insufficient_privilege
+_REPAIRED_WHILE_WAITING = frozenset({"42703", "42P01", "42501"})
+
+
+def _step_close_is_programming_error(exc: BaseException) -> bool:
+    """Code/bind bugs must fail closed. Outages (pool down, git, network) stay unavailable.
+
+    asyncpg.DataError on a bad closed_at bind is the live case that motivated this split
+    (PR #4526 Q1): unavailable would re-order until the concern horizon.
+    """
+    if isinstance(exc, (TypeError, ValueError, AttributeError)):
+        return True
+    code = str(getattr(exc, "sqlstate", None) or "")
+    # A missing column, missing table or missing grant is repaired by a migration or a GRANT while the step waits,
+    # and the retry then lands the row. Prime asks at most once a minute, until the step's deadline (PR #5271).
+    if code in _REPAIRED_WHILE_WAITING:
+        return False
+    # SQLSTATE class 22: Postgres refused the value itself. Class 42: the statement is wrong. Neither heals by waiting.
+    if code.startswith(("22", "42")):
+        return True
+    # Match by name so tests need no asyncpg import; live Hub raises asyncpg.exceptions.DataError.
+    return type(exc).__name__ in {"DataError", "InterfaceError", "InternalClientError"}
+
+
+def _parse_ts(value: Any) -> Optional[datetime]:
+    """An ISO string or datetime as an aware UTC datetime, or None when unread."""
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 DELIVERED_SQL = "SELECT 1 FROM chat_history_log WHERE correlation_id = $1 AND session_id = $2 LIMIT 1"
 FAILED_RUN = frozenset({"failed", "cancelled", "abandoned"})
 # Outreach reasons that refuse the reply's CONTENT (endogenous_outreach.offer_message): never written into the
 # thread. Every other reason (quiet hours, the cap, recent chat, the economy, strain ...) only means "not now".
 CONTENT_REFUSALS = frozenset({"orion_passed", "named_ungrounded_signal", "empty_generation", "no_why_juniper"})
 _QUOTE_PREFIX = "orion_project:"
-# Last closed steps for one project, when the now cited nothing about it. Title and why come from
-# orion_project; produced, artifact, and note come from the step row.
-# ORDER BY closed_at DESC LIMIT 3: the newest step is always first. salience is null and
-# is not a rank, so anything older than the third row is left out. That is the ledger fallback.
-_LEDGER_SQL = """
-SELECT p.title, p.why, s.produced, s.artifact, s.note
-FROM orion_project_step s
-JOIN orion_project p ON p.project_id = s.project_id
-WHERE s.project_id = $1
-ORDER BY s.closed_at DESC
-LIMIT 3
-"""
+# IntentionCarryBriefV1.prompt allows 20000 characters. The plan may use what the rest of the prompt leaves.
+PROMPT_ROOM = 19500
+# A refused step's note with its window is about 200 characters; 180 cut the window's end off (issue #5000).
+LEDGER_LINE_MAX = 320
 
 
 def _project_id_from_quote(quote_ref: Any) -> str:
@@ -132,26 +207,39 @@ def captured_before_ok(facts: Mapping[str, Any]) -> bool:
 def _ledger_line(row: Any) -> str:
     if not isinstance(row, Mapping):
         return ""
-    title = " ".join(str(row.get("title") or "").split()) or "project"
-    why = " ".join(str(row.get("why") or "").split())
-    head = f"{title} — {why}" if why else title
+    closed = _parse_ts(row.get("closed_at"))
     try:
         produced = int(row.get("produced") or 0)
     except (TypeError, ValueError):
         produced = 0
     artifact = " ".join(str(row.get("artifact") or "").split())
     note = " ".join(str(row.get("note") or "").split())
-    bits = [head, f"produced {produced}"]
+    bits = [f"step closed {closed:%Y-%m-%d %H:%MZ}" if closed else "step closed at an unread time",
+            f"produced {produced}"]
     if artifact:
-        bits.append(f"artifact {artifact}")
+        bits.append(f"artifact {artifact[:12]}")
+    if row.get("plan_updated") is False:
+        bits.append("plan not updated")
+    if row.get("review_verdict"):
+        bits.append(f"your review said {row.get('review_verdict')} (your own judgement, not checked)")
+    elif row.get("review_refused"):
+        bits.append(f"review not recorded: {' '.join(str(row.get('review_refused')).split())[:90]}")
     if note:
         bits.append(note)
     return "; ".join(bits)
 
 
+def _plan_is_behind(rows: Any) -> bool:
+    """The newest step whose changed files were read changed work but not the plan."""
+    for row in rows or []:
+        if isinstance(row.get("plan_updated"), bool):
+            return not row["plan_updated"]
+    return False
+
+
 def lived_source_name(summary: Optional[dict]) -> Optional[str]:
-    """``now_cites`` when the now cited this project, ``ledger`` when the prompt used the
-    step table instead, or None (``none``) when neither was handed. None is omitted on the brief.
+    """``now_cites`` when the now cited this project (the step table is shown as well), ``ledger`` when
+    only the step table had something, or None (``none``) when neither was handed. None is omitted on the brief.
     """
     if not isinstance(summary, dict):
         return None
@@ -170,7 +258,7 @@ def lived_source_name(summary: Optional[dict]) -> Optional[str]:
 
 
 def already_lived_block(summary: Optional[dict]) -> str:
-    """Lines for the carry prompt from a projects-now read, plus the step ledger when cites were empty."""
+    """Lines for the carry prompt from a projects-now read, plus the step ledger."""
     if not isinstance(summary, dict):
         return ""
     lines: list[str] = []
@@ -194,7 +282,7 @@ def already_lived_block(summary: Optional[dict]) -> str:
     for raw in ledger.get("lines") or []:
         text = " ".join(str(raw).split())
         if text:
-            ledger_lines.append(text[:180])
+            ledger_lines.append(text[:LEDGER_LINE_MAX])
     if not ledger_lines:
         return now_part
     body = "\n".join(f"- {line}" for line in ledger_lines[:3])
@@ -230,13 +318,21 @@ class IntentionDesk:
     def __init__(self, *, pool_provider: Callable[[], Any], durable: Any,
                  outreach_provider: Callable[[], Any], clock: Callable[[], datetime] | None = None,
                  project_store: Any = None, head_reader: Callable[[str], Optional[str]] | None = None,
-                 durable_runs_url: str = "", now_reader: Callable[..., Any] | None = None) -> None:
+                 durable_runs_url: str = "", now_reader: Callable[..., Any] | None = None,
+                 chore_redis_provider: Callable[[], Any] | None = None,
+                 notify_provider: Callable[[], Any] | None = None,
+                 chore_event_writer: Callable[..., bool] | None = None,
+                 session_starter: Callable[..., Any] | None = None) -> None:
         self._pool_provider = pool_provider
         self.durable = durable
         self._outreach_provider = outreach_provider
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._durable_runs_url = str(durable_runs_url or "").strip()
         self._now_reader = now_reader or read_project_now
+        self._chore_redis_provider = chore_redis_provider
+        self._notify_provider = notify_provider
+        self._chore_event_writer = chore_event_writer
+        self._session_starter = session_starter
         self._locks: dict[str, asyncio.Lock] = {}
         # run_id -> the ``published`` answer already given (no second send or write in this process).
         self._published: dict[str, IntentionDeliverResultV1] = {}
@@ -282,37 +378,97 @@ class IntentionDesk:
                 row = await adapter.fetch(conn, order.event_ref)
         except Exception as exc:  # noqa: BLE001 -- DB down
             return self._result(order, "unavailable", detail=f"store: {type(exc).__name__}: {exc}")
-        src = adapter.adapt(order.event_ref, row, why=order.why)
+        src = adapter.adapt(order.event_ref, row, why=order.why, now=self._clock())
         if isinstance(src, str):
             return self._result(order, "refused", detail=src)
         try:
             # Before the horizon check: a re-sent order for a run that already exists must follow it (review m3).
-            if await self.durable.get_run(order.run_id) is not None:
+            existing = await self.durable.get_run(order.run_id)
+            if existing is not None:
+                # The run keeps the deadline it was first ordered with: a re-send must not move it.
+                ordered_at = _parse_ts(existing.get("created_at")) if isinstance(existing, Mapping) else None
+                from_order = getattr(adapter, "order_horizon", None)
+                if ordered_at is not None and from_order is not None:
+                    src = src.model_copy(update={"horizon_at": from_order(ordered_at)})
+                elif ordered_at is not None and src.source == "chore":
+                    # A resend must not push the day-long deadline out. This is not order_horizon:
+                    # Prime's act still uses the concern's own 24 h, and the two hours stay the timeout.
+                    pinned = getattr(adapter, "ordered_horizon", None)
+                    if pinned is not None:
+                        src = src.model_copy(update={"horizon_at": pinned(ordered_at)})
+                if src.source == "chore":
+                    await self._record_chore_rank(order)
                 return self._result(order, "exists", src=src)
         except DurableUnavailable as exc:
             return self._result(order, "unavailable", detail=f"durable_runs: {exc}")
         if self._clock() >= src.horizon_at - timedelta(seconds=MIN_RUN_ROOM_SEC):
             return self._result(order, "refused", src=src,
                                 detail=f"the concern's horizon ({src.horizon_at.isoformat()}) leaves no room for a run")
+        if src.source == "chore":
+            read_chore_now(self._durable_runs_url, issue=int(src.route_target or 0),
+                           citing_ref=f"correlation:{order.correlation_id}")
+        hecate_session_id: Optional[str] = None
+        if src.source == "project_step" and src.needs_hecate:
+            pid = _project_id_from_quote(src.quote_ref) or project_step_adapter.project_id(order.event_ref)
+            sess_res = await self._start_hecate_session(order, pid)
+            sess_status = str(sess_res.get("status") or "unavailable")
+            sess_detail = sess_res.get("detail")
+            if sess_status == "refused":
+                return self._result(order, "refused", src=src, detail=sess_detail or "hecate session refused")
+            if sess_status == "unavailable":
+                return self._result(order, "unavailable", src=src, detail=sess_detail or "hecate session unavailable")
+            hecate_session_id = str(sess_res.get("session_id") or "") or None
+            sess_state = str(sess_res.get("state") or "")
+            if sess_state != "running":
+                return self._result(
+                    order, "unavailable", src=src,
+                    detail=f"hecate session {hecate_session_id or '-'} is {sess_state or 'waking'}; "
+                           "waiting for hecate heartbeat and agent-deep readiness",
+                )
+            cutoff = _parse_ts(sess_res.get("step_cutoff_at"))
+            if cutoff is not None:
+                remaining_sec = (cutoff - self._clock()).total_seconds()
+                if remaining_sec < MIN_HECATE_STEP_ROOM_SEC:
+                    return self._result(
+                        order, "refused", src=src,
+                        detail=f"hecate session {hecate_session_id} past 150-minute step cutoff",
+                    )
+                if cutoff < src.horizon_at:
+                    src = src.model_copy(update={"horizon_at": cutoff})
+                if remaining_sec < order.timeout_sec:
+                    order = order.model_copy(update={"timeout_sec": max(MIN_HECATE_STEP_ROOM_SEC, remaining_sec)})
         head_before, head_ok = self._remember_project_step(order, src)
         lived = self._read_project_now(order, src)
         if src.source == "project_step":
             warn_projects_root_mismatch()
-            cites = lived.get("cites") if isinstance(lived, dict) else None
-            if not cites:
-                # The now call above still ran (integration gate). Its cite list is empty because this
-                # organ's own steps are not shown back, and almost nothing else emits project:<id>.
-                pid = _project_id_from_quote(src.quote_ref) or project_step_adapter.project_id(order.event_ref)
-                ledger = await self._project_ledger(pid)
-                base = lived if isinstance(lived, dict) else {"lived": [], "unread": True}
-                lived = {**base, "ledger": ledger}
-        request = build_carry_request(
-            order, src, head_before=head_before, head_before_ok=head_ok, lived=lived)
+            # Always, not only when the now cites nothing: the now hides this organ's own steps.
+            pid = _project_id_from_quote(src.quote_ref) or project_step_adapter.project_id(order.event_ref)
+            ledger = await self._project_ledger(pid)
+            base = lived if isinstance(lived, dict) else {"lived": [], "unread": True}
+            lived = {**base, "ledger": ledger}
+            closed = ledger.get("closed_steps")
+            step = review_due(closed) if closed is not None else None
+            # What this prompt really asked (0 = no review), so the close never marks a step for skipping one.
+            self._carry_facts.setdefault(order.run_id, {})["review_step"] = step or 0
+            review = stop_block(pid) if ledger.get("last_verdict") == "stop" else ""
+            if step is not None:
+                review += review_block(step, pid)
+            src = with_project_context(
+                order, src, lived, plan=read_plan(src.workdir), behind=bool(ledger.get("plan_behind")),
+                review=review)
+        try:
+            request = build_carry_request(
+                order, src, head_before=head_before, head_before_ok=head_ok, lived=lived)
+        except ValueError as exc:
+            # The contract refuses it (a project's why of 17000 characters, say). The same order would fail again.
+            return self._result(order, "refused", detail=f"the order does not fit its contract: {exc}")
         try:
             status, body = await self.durable.submit(request.model_dump(mode="json"))
         except DurableUnavailable as exc:
             return self._result(order, "unavailable", detail=f"durable_runs: {exc}")
         if status == 409:
+            if src.source == "chore":
+                await self._record_chore_rank(order)
             return self._result(order, "exists", src=src, detail=body or "http_409")
         if status >= 500 or status == 422:
             # 422: an orion-durable-runs older than this contract (deploy-order window): try again, never lose it.
@@ -321,6 +477,10 @@ class IntentionDesk:
             return self._result(order, "refused", detail=f"http_{status}: {body}")
         logger.info("intention_submitted run=%s corr=%s source=%s horizon=%s route=%s", order.run_id,
                     order.correlation_id, src.source, src.horizon_at.isoformat(), src.route)
+        if hecate_session_id:
+            await self._attach_hecate_session_run(hecate_session_id, order.run_id)
+        if src.source == "chore":
+            await self._record_chore_rank(order)
         return self._result(order, "submitted", src=src)
 
     # --- delivery ----------------------------------------------------------------------------------------------
@@ -337,6 +497,86 @@ class IntentionDesk:
         if "detail" in kw and kw["detail"]:
             kw["detail"] = _clip(kw["detail"])
         return IntentionDeliverResultV1(concern_id=req.concern_id, status=status, **kw)
+
+    async def _start_hecate_session(self, order: IntentionOrderV1, project_id: str) -> dict[str, Any]:
+        """Check weekly budget + strict cabinet heat and open/reuse a hecate session in durable-runs."""
+        payload = {
+            "project_id": project_id,
+            "concern_id": order.concern_id,
+            "correlation_id": order.correlation_id,
+        }
+        if self._session_starter is not None:
+            res = await self._session_starter(payload)
+            return dict(res) if isinstance(res, Mapping) else {"status": "unavailable", "detail": "invalid response"}
+        if not self._durable_runs_url:
+            return {"status": "unavailable", "detail": "durable_runs_url_unset"}
+        import json as _json
+        from urllib.error import HTTPError, URLError
+        from urllib.request import Request, urlopen
+
+        def _post() -> dict[str, Any]:
+            url = f"{self._durable_runs_url.rstrip('/')}/project-sessions/start"
+            req = Request(url, data=_json.dumps(payload).encode("utf-8"),
+                          headers={"Content-Type": "application/json"}, method="POST")
+            try:
+                with urlopen(req, timeout=10.0) as resp:
+                    return _json.loads(resp.read().decode("utf-8"))
+            except HTTPError as exc:
+                body = exc.read().decode("utf-8", errors="replace")[:300]
+                # 404/422 can occur during rolling deploys before durable-runs exposes the new route/schema.
+                status = "refused" if (400 <= exc.code < 500 and exc.code not in (404, 422)) else "unavailable"
+                return {"status": status, "detail": f"http_{exc.code}: {body}"}
+            except (URLError, OSError, ValueError) as exc:
+                return {"status": "unavailable", "detail": f"project_session_start: {type(exc).__name__}: {exc}"}
+
+        return await asyncio.to_thread(_post)
+
+    async def _attach_hecate_session_run(self, session_id: str, run_id: str) -> None:
+        """Attach ``run_id`` to the session after durable-runs accepted the step."""
+        if not self._durable_runs_url or self._session_starter is not None:
+            return
+        import json as _json
+        from urllib.error import HTTPError, URLError
+        from urllib.request import Request, urlopen
+
+        def _post() -> None:
+            url = f"{self._durable_runs_url.rstrip('/')}/project-sessions/{session_id}/attach-run"
+            req = Request(url, data=_json.dumps({"run_id": run_id}).encode("utf-8"),
+                          headers={"Content-Type": "application/json"}, method="POST")
+            try:
+                with urlopen(req, timeout=5.0):
+                    pass
+            except (HTTPError, URLError, OSError) as exc:
+                logger.warning("project_session_attach_run_failed session=%s run=%s err=%s",
+                               session_id, run_id, type(exc).__name__)
+
+        await asyncio.to_thread(_post)
+
+    async def _report_hecate_plan_status(self, project_id: str, workdir: str) -> None:
+        """Tell durable-runs when ``PLAN.md`` has no next step so any active hecate session closes."""
+        if not self._durable_runs_url or not workdir:
+            return
+        plan_status, plan_text = read_plan(workdir)
+        if plan_status not in ("ok", "too_long"):
+            return
+        if plan_has_next_step(plan_text):
+            return
+        import json as _json
+        from urllib.error import HTTPError, URLError
+        from urllib.request import Request, urlopen
+
+        def _post() -> None:
+            url = f"{self._durable_runs_url.rstrip('/')}/project-sessions/project/{project_id}/plan-status"
+            req = Request(url, data=_json.dumps({"plan_has_next_step": False}).encode("utf-8"),
+                          headers={"Content-Type": "application/json"}, method="POST")
+            try:
+                with urlopen(req, timeout=5.0):
+                    pass
+            except (HTTPError, URLError, OSError) as exc:
+                logger.warning("project_session_plan_status_failed project=%s err=%s",
+                               project_id, type(exc).__name__)
+
+        await asyncio.to_thread(_post)
 
     def _remember_project_step(self, order: IntentionOrderV1,
                                src: IntentionSourceV1) -> tuple[Optional[str], Optional[bool]]:
@@ -425,19 +665,75 @@ class IntentionDesk:
             return "empty", None
         return "ok", head_s
 
+    def _run_window(self, run: Mapping[str, Any]) -> tuple[Optional[datetime], Optional[datetime]]:
+        """(start, end) for the carry's run window, from its own record.
+
+        Start is the run's ``created_at``. End is the first terminal event (completed, failed,
+        abandon acked), so a later line (a delivery receipt, a release) cannot stretch the window
+        over another turn's commit. With no terminal event, end is the newest event; with no
+        readable history, None — an unknown end never assumes a commit is inside. ISO strings
+        are parsed aware; naive stamps are read as UTC.
+        """
+        start = _parse_ts(run.get("created_at"))
+        newest: Optional[datetime] = None
+        terminal: Optional[datetime] = None
+        for event in run.get("history") or []:
+            if not isinstance(event, Mapping):
+                continue
+            at = _parse_ts(event.get("generated_at"))
+            if at is None:
+                continue
+            if newest is None or at > newest:
+                newest = at
+            if event.get("event") in _TERMINAL_RUN_EVENTS and (terminal is None or at < terminal):
+                terminal = at
+        return start, (terminal if terminal is not None else newest)
+
     async def _record_closed_step(self, project_id: str, correlation_id: str,
                                   before: Optional[str], after: Optional[str], *,
-                                  before_known: bool, workdir: str) -> Any:
+                                  before_known: bool, workdir: str,
+                                  commit_info: Optional[dict[str, Any]] = None,
+                                  window: tuple[Optional[datetime], Optional[datetime]] = (None, None),
+                                  review_asked: Optional[int] = None) -> Any:
+        """``review_asked``: the review step the prompt asked for, 0 for none, None when Hub restarted since
+        the order and cannot tell. Then the count of closed steps decides, and a refusal says it is unsure."""
+        changed = changed_names(workdir, before, after) if before_known else None
+        if changed is None and before_known and after and after != (before or ""):
+            logger.warning("project_step_files_unread project=%s before=%s after=%s (packed, missing or too big): "
+                           "a plan-only commit would be credited", project_id, before, after)
+        review, step = None, review_asked
+        if review_asked != 0:
+            facts = await self._why_and_closed_steps(project_id)
+            if facts and review_asked is None:
+                step = review_due(facts[1])
+            if facts and step:
+                review = read_review(workdir, facts[0], step)
+                if review.refused and review_asked is None:
+                    review = StepReview(refused=f"may not have been asked (Hub restarted): {review.refused}")
+        if review is not None:
+            logger.info("project_step_review project=%s step=%s verdict=%s refused=%s",
+                        project_id, step, review.verdict, review.refused)
         if self._project_store is not None:
             return close_project_step(
                 self._project_store, project_id, correlation_id, before, after,
-                before_known=before_known, workdir=workdir)
-        produced, artifact, note = step_close_from_heads(before, after, before_known=before_known)
+                before_known=before_known, workdir=workdir,
+                commit_info=commit_info, window_start=window[0], window_end=window[1],
+                changed=changed, review=review)
+        verdict = judge_step(before, after, before_known=before_known, commit_info=commit_info,
+                             window_start=window[0], window_end=window[1], changed=changed)
         return await self._pool_store().record_step(
-            project_id, correlation_id, produced, artifact, note, workdir=workdir)
+            project_id, correlation_id, verdict.produced, verdict.artifact, verdict.note, workdir=workdir,
+            plan_updated=verdict.plan_updated, review=review)
+
+    async def _why_and_closed_steps(self, project_id: str) -> Optional[tuple[str, int]]:
+        if self._project_store is not None:
+            return self._project_store.why_and_closed_steps(project_id)
+        return await self._pool_store().why_and_closed_steps(project_id)
 
     async def _project_ledger(self, project_id: str) -> dict[str, Any]:
-        """Last 1–3 closed steps for the prompt. Never refuses the order."""
+        """Last 1–3 closed steps for the prompt, how many ever closed, and whether the plan is behind.
+
+        Never refuses the order. ``closed_steps`` is absent when the read failed: no review is asked then."""
         pid = (project_id or "").strip()
         if not pid:
             return {"lines": [], "unread": True}
@@ -446,20 +742,26 @@ class IntentionDesk:
             return {"lines": [], "unread": True}
         try:
             async with pool.acquire() as conn:
-                rows = await conn.fetch(_LEDGER_SQL, pid)
+                rows = await conn.fetch(LEDGER_SQL, pid)
         except Exception as exc:  # noqa: BLE001 -- the step still runs; the prompt says the ledger was unread
             logger.info("project_ledger_unread project=%s err=%s", pid, type(exc).__name__)
             return {"lines": [], "unread": True}
+        # An asyncpg Record is not a Mapping: handed over as it is, every line came out empty.
+        rows = [dict(row) for row in rows or []]
         lines: list[str] = []
-        for row in rows or []:
+        for row in rows:
             text = _ledger_line(row)
             if text:
                 lines.append(text)
             if len(lines) >= 3:
                 break
-        return {"lines": lines, "unread": False}
+        return {"lines": lines, "unread": False, "plan_behind": _plan_is_behind(rows),
+                "closed_steps": int(rows[0].get("closed_steps") or 0) if rows else 0,
+                "last_verdict": rows[0].get("last_verdict") if rows else None}
 
     async def _deliver_locked(self, req: IntentionDeliverV1) -> IntentionDeliverResultV1:
+        if req.route == "chore_pr":
+            return await self._deliver_chore(req)
         if req.route == "notes_only":
             return await self._deliver_notes_only(req)
         if req.route != "chat_thread" or not req.route_target:
@@ -515,6 +817,151 @@ class IntentionDesk:
         return self._remember(req, self._deliver_result(req, "published", pinged=False, ping_reason=reason,
                                                         reply_chars=len(text)))
 
+    def _chore_redis(self) -> Any:
+        if self._chore_redis_provider is None:
+            return None
+        try:
+            return self._chore_redis_provider()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("chore_redis_unread err=%s", type(exc).__name__)
+            return None
+
+    async def _stamp_taken_event(self, progress: dict[str, Any]) -> dict[str, Any]:
+        """Write a taken row the order saved without its event. Delivery does not wait on a board read."""
+        pending = unwritten_taken(progress)
+        if pending is None:
+            return progress
+        wrote = write_chore_event(
+            issue=pending["issue"], verdict="taken", day=pending["day"], occurred_at=self._clock(),
+            act_id=pending["act_id"], writer=self._chore_event_writer)
+        if not wrote:
+            return progress
+        progress = mark_rank_event(progress, pending["issue"], pending["act_id"])
+        redis = self._chore_redis()
+        if redis is None:
+            return progress
+        try:
+            await redis.set(PROGRESS_KEY, dump_progress(progress))
+        except Exception:  # noqa: BLE001 — the next board read tries again
+            logger.warning("chore_taken_event_unwritten issue=%s", pending["issue"], exc_info=True)
+        return progress
+
+    async def _record_chore_rank(self, order: IntentionOrderV1) -> None:
+        """Write Orion's rank after a chore order is accepted. A failure is logged and the order still stands."""
+        issue = issue_number(order.event_ref)
+        if issue is None:
+            return
+        redis = self._chore_redis()
+        if redis is None:
+            logger.warning("chore_rank_unwritten run=%s reason=no_redis", order.run_id)
+            return
+        try:
+            progress = progress_from_raw(await redis.get(PROGRESS_KEY))
+            current = order_from_raw(await redis.get(ORION_KEY))
+            day = denver_day(self._clock())
+            progress, ranked, event = record_orion_rank(
+                progress, current, issue=issue, act_id=order.prime_act_id, day=day)
+            if event is not None:
+                wrote = write_chore_event(
+                    issue=issue, verdict="taken", day=day, occurred_at=self._clock(),
+                    act_id=order.prime_act_id, label=event.get("label"), writer=self._chore_event_writer)
+                if wrote:
+                    progress = mark_rank_event(progress, issue, order.prime_act_id)
+                else:
+                    logger.warning("chore_rank_event_unwritten run=%s issue=%s", order.run_id, issue)
+            await redis.set(ORION_KEY, dump_order(ranked))
+            await redis.set(PROGRESS_KEY, dump_progress(progress))
+        except Exception:  # noqa: BLE001 -- the carry is already ordered
+            logger.warning("chore_rank_unwritten run=%s", order.run_id, exc_info=True)
+
+    async def _email_chore_block(self, issue: int, reason: str, day: str) -> bool:
+        if self._notify_provider is None:
+            return False
+        try:
+            notify = self._notify_provider()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("chore_block_email_unread issue=%s err=%s", issue, type(exc).__name__)
+            return False
+        if notify is None:
+            return False
+        from orion.schemas.notify import NotificationRequest
+
+        request = NotificationRequest(**blocker_email(issue=issue, reason=reason, day=day, repo=repo_name()))
+        try:
+            accepted = await asyncio.to_thread(notify.send, request)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("chore_block_email_failed issue=%s err=%s", issue, type(exc).__name__)
+            return False
+        # Only "sent" means SMTP accepted it. "skipped" is no transport or a
+        # policy decline: nothing left, so Prime must not close the card as emailed.
+        # Notify stores dedupe_key after the send, so it does not stop a retry.
+        if getattr(accepted, "ok", False) and getattr(accepted, "email_status", None) == "sent":
+            return True
+        return False
+
+    async def _deliver_chore(self, req: IntentionDeliverV1) -> IntentionDeliverResultV1:
+        """A pull request, one blocker email, or an unclear ending. No second runner."""
+        try:
+            number = int(req.route_target or 0)
+        except (TypeError, ValueError):
+            number = 0
+        if number <= 0:
+            return self._deliver_result(req, "refused", detail="chore delivery has no issue number")
+        try:
+            run = await self.durable.get_run(req.run_id)
+        except DurableUnavailable as exc:
+            return self._deliver_result(req, "unavailable", detail=f"durable_runs: {exc}")
+        if run is None:
+            return self._deliver_result(req, "failed", detail=f"run {req.run_id} not found")
+        status = str(run.get("status") or "")
+        if status in FAILED_RUN:
+            return self._deliver_result(req, "failed", detail=f"the run ended {status}: {run.get('error') or '-'}")
+        if status != "completed":
+            return self._deliver_result(req, "not_ready", detail=f"run {status or 'unknown'}")
+        step = (run.get("harness_steps") or {}).get(INTENTION_CARRY_STEP_KEY) or {}
+        text = str(step.get("text") or "").strip()
+        if not text:
+            return self._deliver_result(req, "failed", detail="the run completed with no reply text")
+        reply = read_carry_reply(text)
+        redis = self._chore_redis()
+        if redis is None:
+            return self._deliver_result(req, "unavailable", detail="chore_board_unavailable")
+        try:
+            progress = progress_from_raw(await redis.get(PROGRESS_KEY))
+        except Exception as exc:  # noqa: BLE001
+            return self._deliver_result(req, "unavailable", detail=f"chore progress: {type(exc).__name__}")
+        day = denver_day(self._clock())
+        progress = await self._stamp_taken_event(progress)
+        card = (progress.get("cards") or {}).get(str(number)) or {}
+        emailed = bool(card.get("emailed"))
+        if reply.get("kind") == "blocked" and not emailed:
+            if not await self._email_chore_block(number, str(reply.get("reason") or ""), day):
+                return self._deliver_result(req, "unavailable", detail="the blocker email was not sent")
+            emailed = True
+            # Store the flag before the temporal row. A lost event must not send a second email,
+            # and the column stays put so the retry still writes the row.
+            progress = mark_emailed(progress, number)
+            try:
+                await redis.set(PROGRESS_KEY, dump_progress(progress))
+            except Exception as exc:  # noqa: BLE001
+                return self._deliver_result(req, "unavailable", detail=f"chore progress: {type(exc).__name__}")
+        progress, event = apply_reply(progress, number, reply, emailed=emailed)
+        if event is not None:
+            wrote = write_chore_event(
+                issue=number, verdict=str(event["verdict"]), day=day, occurred_at=self._clock(),
+                act_id=event.get("act_id"), pr_url=event.get("pr_url"), label=event.get("label"),
+                writer=self._chore_event_writer)
+            if not wrote:
+                return self._deliver_result(req, "unavailable", detail="the chore event was not stored")
+        try:
+            await redis.set(PROGRESS_KEY, dump_progress(progress))
+        except Exception as exc:  # noqa: BLE001
+            return self._deliver_result(req, "unavailable", detail=f"chore progress: {type(exc).__name__}")
+        detail = delivery_detail(reply, emailed=emailed)
+        pinged = reply.get("kind") == "blocked" and emailed
+        return self._deliver_result(req, "already_delivered", stored=True, pinged=pinged, detail=detail,
+                                    reply_chars=len(text))
+
     async def _deliver_notes_only(self, req: IntentionDeliverV1) -> IntentionDeliverResultV1:
         """project_step only: the step row is the delivery. No outreach, no chat history."""
         try:
@@ -529,6 +976,8 @@ class IntentionDesk:
         if status != "completed":
             return self._deliver_result(req, "not_ready", detail=f"run {status or 'unknown'}")
         facts = _merge_carry(self._carry_facts.get(req.run_id), run.get("carry"))
+        if facts.get("source") == "project_choice":
+            return await self._deliver_project_choice(req)
         if facts.get("source") != "project_step":
             return self._deliver_result(
                 req, "refused",
@@ -550,22 +999,64 @@ class IntentionDesk:
                 before, before_known = resolve_before_head(
                     facts.get("head_before"), await self._last_artifact(pid),
                     captured_ok=captured_before_ok(facts))
+                # #4707/#4714: read the commit Hub is about to credit, and credit it only if
+                # its own committer clock falls inside this run's window. A commit another
+                # turn made in the same folder is not this step's work. An unread commit or
+                # window still closes the step, with the note saying the credit was unverified.
+                commit_info = read_commit_info(workdir, after) if after else None
+                window = self._run_window(run)
                 existing = await self._record_closed_step(
                     pid, req.correlation_id, before, after, before_known=before_known,
-                    workdir=workdir)
+                    workdir=workdir, commit_info=commit_info, window=window,
+                    review_asked=facts.get("review_step"))
         except ProjectError as exc:
             if str(exc) == "postgres_pool_unavailable":
                 return self._deliver_result(req, "unavailable", detail=str(exc))
             return self._deliver_result(req, "failed", detail=str(exc))
-        except Exception as exc:  # noqa: BLE001 -- postgres or git down: Prime asks again
-            return self._deliver_result(req, "unavailable", detail=f"step close: {type(exc).__name__}: {exc}")
+        except Exception as exc:  # noqa: BLE001 -- split: code bugs fail closed; outages retry
+            detail = f"step close: {type(exc).__name__}: {exc}"
+            if _step_close_is_programming_error(exc):
+                # DataError / TypeError from a bad bind is not an outage. Prime must not re-send
+                # forever (unavailable keeps the concern open until the horizon).
+                logger.exception("project_step_close_programming_error corr=%s", req.correlation_id)
+                return self._deliver_result(req, "failed", detail=detail)
+            return self._deliver_result(req, "unavailable", detail=detail)
         produced = int(existing.produced) == 1
+        if workdir:
+            await self._report_hecate_plan_status(pid, workdir)
+        # The step's own note (the commit subject, or why the credit was refused) rides the
+        # detail so Prime's intention close carries the same words the experience row holds.
+        note_s = " ".join(str(existing.note or "").split())
         if produced:
-            detail = f"project step closed produced=1 artifact={existing.artifact}; no chat ping"
+            detail = f"project step closed produced=1 artifact={existing.artifact}"
+            if note_s:
+                detail += f" note={note_s!r}"
+            detail += "; no chat ping"
         else:
-            detail = "project step closed produced=0 (no lasting trace); no chat ping"
+            detail = f"project step closed produced=0 ({note_s or 'no lasting trace'})"
+            detail += "; no chat ping"
         return self._deliver_result(req, "already_delivered", stored=True, pinged=False, step_produced=produced,
                                     detail=detail)
+
+    async def _deliver_project_choice(self, req: IntentionDeliverV1) -> IntentionDeliverResultV1:
+        """The choice row is the delivery. No chat ping. A missing row still reports whether the turn changed one."""
+        pool = self._pool_provider()
+        if pool is None:
+            return self._deliver_result(req, "unavailable", detail="postgres_pool_unavailable")
+        try:
+            async with pool.acquire() as conn:
+                row = await conn.fetchrow(project_choice_adapter.CHOICE_BY_CORR_SQL, req.correlation_id)
+                changed = bool(row["changed"]) if row is not None else False
+                # The row can say changed=false when the mirror had not caught the start yet.
+                # By delivery the rows are the record. A false flag does not win over them.
+                if not changed:
+                    changed = await project_choice_adapter.turn_changed(conn, req.correlation_id)
+        except Exception as exc:  # noqa: BLE001 -- a missing table is retried, never counted as choosing nothing
+            return self._deliver_result(req, "unavailable", detail=f"choice read: {type(exc).__name__}: {exc}")
+        stored = row is not None
+        return self._deliver_result(
+            req, "already_delivered" if stored else "failed", stored=stored, pinged=False,
+            detail=project_choice_adapter.delivery_detail(stored=stored, changed=changed))
 
     def _remember(self, req: IntentionDeliverV1, result: IntentionDeliverResultV1) -> IntentionDeliverResultV1:
         self._published[req.run_id] = result
@@ -595,6 +1086,14 @@ class IntentionDesk:
             await outreach.economy_done(door=DOOR, key=req.concern_id, sent=sent)
 
 
+def with_project_context(order: IntentionOrderV1, src: IntentionSourceV1, lived: Optional[dict], *,
+                         plan: tuple[str, str], behind: bool, review: str) -> IntentionSourceV1:
+    """The step's prompt plus the plan and, when due, the review. The plan takes only the room the rest leaves."""
+    rest = len(carry_prompt(order.concern_id, f"{src.prompt}{already_lived_block(lived)}{review}"))
+    return src.model_copy(update={
+        "prompt": f"{src.prompt}{plan_block(*plan, behind=behind, room=PROMPT_ROOM - rest)}{review}"})
+
+
 def build_carry_request(order: IntentionOrderV1, src: IntentionSourceV1, *,
                         head_before: Optional[str] = None,
                         head_before_ok: Optional[bool] = None,
@@ -621,8 +1120,14 @@ def build_carry_request(order: IntentionOrderV1, src: IntentionSourceV1, *,
             head_before_ok=head_before_ok if src.source == "project_step" else None,
             lived_source=lived_name),
         # The concern's horizon is the run's deadline: the binding family's window ``latest`` (hold end = it - 1800 s).
-        admission=ResourceRequirementV1(preferred_lane="agent", resource="llm.route.agent", priority="background",
-                                        deadline_at=src.horizon_at),
+        # The agent route's own pool priority is system. An explicit background demotes the lease,
+        # and a shed that names only background can drop it. A chore keeps system. A promise and a
+        # project step stay background.
+        admission=ResourceRequirementV1(
+            preferred_lane="agent-deep" if (src.source == "project_step" and src.needs_hecate) else "agent",
+            resource="llm.route.agent-deep" if (src.source == "project_step" and src.needs_hecate) else "llm.route.agent",
+            priority="system" if src.source == "chore" else "background",
+            deadline_at=src.horizon_at),
     )
 
 

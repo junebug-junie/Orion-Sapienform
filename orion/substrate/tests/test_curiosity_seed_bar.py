@@ -261,7 +261,8 @@ def test_staleness_decay_still_applies_before_the_bar() -> None:
 @pytest.mark.parametrize(
     "node_id",
     ["node:substrate.execution", "node:substrate.biometrics", "node:substrate.chat",  # retired
-     "node:substrate.cabinet", "node:substrate.strain", "node:substrate.street"],     # alarms / fenced
+     "node:substrate.cabinet", "node:substrate.strain", "node:substrate.street",
+     "node:substrate.room_arrival"],     # alarms / fenced
 )
 def test_retired_and_alarm_nodes_never_seed(node_id: str) -> None:
     assert _seeded(_node(node_id, 1.0)) == {}

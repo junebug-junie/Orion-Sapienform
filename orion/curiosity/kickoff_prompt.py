@@ -497,6 +497,7 @@ DIG_RECENT_WORK_LINES: tuple[str, ...] = (
     "  Your dig kit, read-only (always `python -P`, so the deployed code answers):",
     "    python -P -m orion.dig field-notes 7   -- what changed in you this week: your notes on each merged PR",
     "    python -P -m orion.dig history 7       -- every PR merged this week, and the commits",
+    "    python -P -m orion.dig library         -- every document Juniper put on the shelf; a hit is not a memory",
     DIG_HELP_FIRST,
 )
 
@@ -1266,7 +1267,7 @@ def _write_section(*, own_graph: str, run_id: str, max_hops: int) -> list[str]:
     ]
 
 
-def _outcome_section(*, run_id: str, focus: bool = False) -> list[str]:
+def _outcome_section(*, run_id: str, focus: bool = False, readable_tables: Sequence[str] = ()) -> list[str]:
     """How a decision made inside the turn crosses back out of it.
 
     Absence is the safe default and is stated as such: a turn that ran out of
@@ -1320,7 +1321,80 @@ def _outcome_section(*, run_id: str, focus: bool = False) -> list[str]:
         "may be in the middle of something. So say WHY it is worth an "
         "interruption, not what to say.",
         "",
+    ] + _finding_bet_section(run_id=run_id, readable_tables=readable_tables)
+
+
+def _finding_bet_section(*, run_id: str, readable_tables: Sequence[str] = ()) -> list[str]:
+    """Swing A (motive from the mesh): a finding ends in a bet on a measurement Orion did not write, or says
+    it has none. Code parses the clause (orion/curiosity/finding_bet.py) and orion-prediction grades it at the
+    deadline by running the query read-only. Nothing is inferred from prose."""
+    return [
+        "A FINDING ENDS IN A BET, OR SAYS IT HAS NONE. If what you found predicts something "
+        "you can check later, write the bet on the same node:",
+        "",
+        f'    MERGE (t:TurnOutcome {{run_id: "{run_id}"}})',
+        "    ON CREATE SET t.written_at = timestamp(), t.continue_line = false",
+        "    SET",
+        '      t.bet_observable = "SELECT ... one read-only query that returns one number",',
+        '      t.bet_expected = "> 5",     // or "< x", "== x", "between a b"',
+        '      t.bet_deadline = "3d",     // a duration from one hour to fourteen days, or an ISO time',
+        "      t.bet_stated_p = <P>,      // replace <P> with YOUR chance that expected holds, a number "
+        "strictly between 0 and 1",
+        '      t.bet_why = "one line tying this bet to the finding"',
+        "",
+        "If the finding predicts nothing you could check, say so instead: "
+        'SET t.no_bet = "why there is nothing to bet on". That is allowed and stored.',
+        "",
+        "How it is graded. At the deadline, code runs your query once, read-only, as the "
+        "role Orion reads with, with a short timeout. No model grades it. Use single quotes "
+        "inside the query; no semicolons, no comments, no writes. The bet is VOID when the "
+        "query reads a table that the curiosity lane, the project or intention lane, the act "
+        "ledger, the bet tables, or your own turn records write: you may not grade your own "
+        "homework. Read only tables Orion's read role can see: a permission error voids the "
+        "bet too, as does any other error or anything but exactly one number. A clause that "
+        "does not parse places no bet.",
+        "",
+    ] + _readable_tables_lines(readable_tables) + [
+        "Why it matters. A right bet at the chance you stated wakes nothing. A confident bet "
+        "that misses is real news about your own understanding, and it reaches Prime as a "
+        "surprise. The arithmetic: a miss costs minus ln(1 - P) nats, and Prime wakes at ln 10, "
+        "about 2.30 nats. So only a miss at P of 0.9 or higher wakes Prime. A miss at 0.8 costs "
+        "1.61 nats and wakes nothing; a hit at 0.8 costs 0.22 nats. Do not raise P to be heard: "
+        "an inflated P that misses is a calibration error on your record. State the chance you "
+        "actually believe, and use a low P when you are unsure.",
+        "",
     ]
+
+
+def _readable_tables_lines(readable_tables: Sequence[str] = ()) -> list[str]:
+    """The tables the grader can read, minus the self-grading ones (orion-hub curiosity_finding_bets
+    .read_readable_tables, Orion review pt 5). Empty when Hub could not read the catalog: then the rule above stands."""
+    tables = [str(t) for t in (readable_tables or ()) if t]
+    if not tables:
+        return []
+    return ["TABLES YOUR BET MAY READ (the read role can see them, and none is your own lane): "
+            + ", ".join(tables) + ".", ""]
+
+
+def _prior_finding_bets_section(prior_finding_bets: Sequence = ()) -> list[str]:
+    """Settled finding bets near this run (orion-hub scripts/curiosity_finding_bets.py): the continued run's
+    own bet and bets of runs whose finding sat nearest the same earlier writing (curiosity_finding_register
+    .nearest_ref), else the most recent ones. Each line: the query, the expected value, and what the world said.
+    The earlier stated chance is not shown: it would anchor the new bet's chance (Orion review pt 10)."""
+    bets = list(prior_finding_bets or ())
+    if not bets:
+        return []
+    kin = any(getattr(b, "kin", False) for b in bets)
+    lines = [
+        "YOUR EARLIER FINDING BETS"
+        + (" ON THIS THREAD" if kin else " (most recent; none yet on this thread)")
+        + ". Graded by code, not by you:",
+        "",
+    ]
+    for b in bets:
+        lines.append(f"  - {b.line()}")
+    lines += ["", "A miss is the one to think about. State the new bet's chance fresh, from what you know now.", ""]
+    return lines
 
 
 def _peer_briefs_section(peer_briefs: Sequence = (), *, run_id: str | None = None) -> list[str]:
@@ -1520,8 +1594,14 @@ def build_kickoff_prompt(
     focus=None,
     consult_outcomes: Sequence = (),
     now=None,
+    prior_finding_bets: Sequence = (),
+    readable_tables: Sequence[str] = (),
 ) -> str:
     """Assemble the whole invitation.
+
+    ``prior_finding_bets`` (orion-hub curiosity_finding_bets.PriorFindingBet): settled finding bets for the
+    thread this run continues (same nearest_ref), else the most recent. Shown on every graph state; the
+    request to state a new bet sits in the outcome section (writable only).
 
     ``now`` (``TemporalNowV1``): Orion's now for the curiosity organ, read at kickoff (integration patch 3,
     ``orion.curiosity.now_section``): other organs' most salient experiences, each citable as
@@ -1625,8 +1705,10 @@ def build_kickoff_prompt(
         if contractor_peer_enabled:
             lines += _role_and_help_section(own_graph=own_graph, run_id=run_id)
             lines += _review_role_section(run_id=run_id)
-        lines += _outcome_section(run_id=run_id, focus=writable and focus is not None)
+        lines += _outcome_section(run_id=run_id, focus=writable and focus is not None,
+                                  readable_tables=readable_tables)
 
+    lines += _prior_finding_bets_section(prior_finding_bets)
     lines.append(_INSTRUCTION)
     text = "\n".join(lines)
     # <RUN_ID> appears inside the Cypher examples so they read as one shape

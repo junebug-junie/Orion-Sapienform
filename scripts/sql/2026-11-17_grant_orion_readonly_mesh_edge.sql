@@ -37,10 +37,10 @@
 -- The REQUIRED-BY line above is the record of who needs it, not an enforced gate.
 --
 -- Apply (from the host):
---   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 \
+--   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 \
 --     < scripts/sql/2026-11-17_grant_orion_readonly_mesh_edge.sql
 -- or the one-line form:
---   docker exec orion-athena-sql-db psql -U postgres -d conjourney -c "GRANT SELECT ON episode_memory, person_fact, person, self_concept_history TO orion_readonly;"
+--   docker exec -u postgres orion-athena-sql-db psql -U postgres -d conjourney -c "GRANT SELECT ON episode_memory, person_fact, person, self_concept_history TO orion_readonly;"
 
 BEGIN;
 

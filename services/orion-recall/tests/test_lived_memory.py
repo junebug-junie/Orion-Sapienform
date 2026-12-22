@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List
 
@@ -53,6 +54,7 @@ def _row(rid: str, text: str, **kw: Any) -> Dict[str, Any]:
     return {"record_id": rid, "purpose": kw.get("purpose", "happened"), "text": text,
             "occurred_at": kw.get("at", NOW - timedelta(days=2)), "importance": kw.get("importance", 0.8),
             "is_correction": kw.get("correction", False), "confirmed": False, "label": kw.get("label"),
+            "role": kw.get("role"), "source_ref": kw.get("source_ref"),
             "created_at": kw.get("at", NOW - timedelta(days=2))}
 
 
@@ -90,6 +92,14 @@ def test_tokenize_drops_stopwords_and_possessives():
 def test_name_tokens_are_capitalized_mid_sentence_or_known_people():
     assert name_tokens("my pup Biscuit had stitches. Then we walked") == {"biscuit"}
     assert name_tokens("talked with robin today", ["Robin Vale"]) == {"robin"}
+
+
+def test_name_tokens_skips_capitalized_contractions_but_keeps_apostrophe_names():
+    assert name_tokens("Sure, I'll let you know... what do you see for your pronouns.") == set()
+    assert name_tokens("Wait, I'm checking; I've seen it and I'd agree") == set()
+    assert name_tokens("Sure, I’ll check, We're ready, Don't stop") == set()
+    assert name_tokens("Sure, I'd've checked and Wouldn't've minded") == set()
+    assert name_tokens("Wait, Robin's pronouns and O'Connor and A'ja") == {"robin", "oconnor", "aja"}
 
 
 def test_bm25_weights_names():
@@ -131,6 +141,268 @@ def test_render_line_names_kind_record_id_and_date():
 def test_person_fact_text_names_who_it_is_about():
     rec = store.record_from_row("person_fact", _row("f1", "she/her", purpose="pronouns", label="Robin Vale"))
     assert rec.text == "Robin Vale, pronouns: she/her"
+
+
+def test_orions_own_pronoun_fact_is_labelled_as_orions_choice():
+    ref = "chat_response:868ed31f-caf6-4706-a757-8e0fa6a3d120"
+    rec = store.record_from_row("person_fact", _row(
+        "f-self", "they/them", purpose="pronouns", label="Orion", role="self", source_ref=ref))
+    assert rec.text == f"Orion (me), pronouns, my own choice (source: {ref}): they/them"
+    assert rec.text != "Orion, pronouns: they/them"
+    assert rec.record_id == "f-self"
+    assert rec.role == "self"
+
+
+def test_own_claim_matches_the_category_not_the_label():
+    from app.lived_memory import own_claim_matches
+    own = store.record_from_row("person_fact", _row(
+        "f-self", "they/them", purpose="pronouns", label="Orion", role="self",
+        source_ref="chat_response:abc"))
+    other = store.record_from_row("person_fact", _row(
+        "f-other", "she/her", purpose="pronouns", label="Juniper", role="interlocutor"))
+    assert own_claim_matches(own, {"pronouns"})
+    assert not own_claim_matches(own, {"they", "them", "own", "choice"})
+    assert not own_claim_matches(other, {"pronouns"})
+
+
+def test_reserve_own_claim_replaces_another_persons_fact_not_an_episode():
+    from app.lived_memory import reserve_own_claim, Scored
+    own = store.record_from_row("person_fact", _row(
+        "f-self", "they/them", purpose="pronouns", label="Orion", role="self",
+        source_ref="chat_response:abc"))
+    others = [
+        Scored(rec=store.record_from_row("person_fact", _row(
+            f"p{i}", "she/her", purpose="pronouns", label=f"Person{i}", role="friend")),
+               fit=0.9, score=1.0)
+        for i in range(4)
+    ]
+    kept = reserve_own_claim(others, own, 0.4, limit=4)
+    assert [s.rec.record_id for s in kept] == ["p0", "p1", "p2", "f-self"]
+    episodes = [Scored(rec=_rec(f"e{i}", "a memory about pronouns"), fit=0.9, score=1.0) for i in range(4)]
+    assert reserve_own_claim(episodes, own, 0.4, limit=4) == episodes
+    short = reserve_own_claim(others[:2], own, 0.4, limit=4)
+    assert [s.rec.record_id for s in short] == ["p0", "p1", "f-self"]
+
+
+def test_a_pronoun_search_keeps_orions_fact_when_shorter_rows_fill_the_cap(no_dense):
+    others = [
+        _row(f"p{i}", "she/her", purpose="pronouns", label=f"Person{i}", role="friend")
+        for i in range(12)
+    ]
+    own = _row("f-self", "they/them", purpose="pronouns", label="Orion", role="self",
+               source_ref="chat_response:abc")
+
+    async def fits(_query, docs):
+        return [2.0 for _ in docs]
+
+    cfg = replace(_cfg(max_lines=4), link_top_k=0)
+    reader = LivedMemoryRecall(FakePool({"person_fact": others + [own]}), cfg, reranker=fits, clock=lambda: NOW)
+    got = asyncio.run(reader.know("pronouns"))
+    assert "f-self" in [s.rec.record_id for s in got.strong]
+    assert got.recall.debug.get("own_claim_reserved") == "person_fact:f-self"
+    assert "person_fact:f-self" not in got.recall.debug.get("candidate_ids", [])
+    missed = asyncio.run(reader.know("lunch"))
+    assert "f-self" not in [s.rec.record_id for s in missed.strong + missed.weak]
+    assert "own_claim_reserved" not in missed.recall.debug
+    from app.lived_memory import trace_of
+    assert trace_of(got.recall.debug)["own_claim_reserved"] == "person_fact:f-self"
+    # The cap was full of other people's facts: the trace names the one replaced.
+    evicted = got.recall.debug.get("own_claim_evicted")
+    assert evicted and evicted.startswith("person_fact:p")
+    assert evicted not in [s.rec.doc_id for s in got.recall.chosen]
+    assert trace_of(got.recall.debug)["own_claim_evicted"] == evicted
+
+
+def test_a_reservation_with_room_evicts_nothing(no_dense):
+    own = _row("f-self", "they/them", purpose="pronouns", label="Orion", role="self",
+               source_ref="chat_response:abc")
+
+    async def fits(_query, docs):
+        return [2.0 for _ in docs]
+
+    cfg = replace(_cfg(max_lines=4), link_top_k=0)
+    reader = LivedMemoryRecall(FakePool({"person_fact": [own]}), cfg, reranker=fits, clock=lambda: NOW)
+    got = asyncio.run(reader.know("pronouns"))
+    assert "f-self" in [s.rec.record_id for s in got.recall.chosen]
+    assert "own_claim_evicted" not in got.recall.debug
+
+
+def test_no_self_fact_is_not_read_as_the_category_not_named(no_dense):
+    others = [_row(f"p{i}", "she/her", purpose="pronouns", label=f"Person{i}", role="friend") for i in range(3)]
+
+    async def fits(_query, docs):
+        return [2.0 for _ in docs]
+
+    cfg = replace(_cfg(max_lines=4), link_top_k=0)
+    reader = LivedMemoryRecall(FakePool({"person_fact": others}), cfg, reranker=fits, clock=lambda: NOW)
+    got = asyncio.run(reader.know("pronouns"))
+    assert got.recall.debug.get("own_claim_blocked") == "no_self_fact"
+    from app.lived_memory import trace_of
+    assert trace_of(got.recall.debug)["own_claim_blocked"] == "no_self_fact"
+    # A query that names no person-fact category says nothing.
+    lunch = asyncio.run(reader.know("lunch"))
+    assert "own_claim_blocked" not in lunch.recall.debug
+
+
+def test_matching_own_claim_names_each_reason_it_could_not_run(no_dense):
+    _pool, _others, reader = _pronoun_reader()
+    assert reader._matching_own_claim("pronouns", lambda _r: True) == "no_lexical_index"
+    asyncio.run(reader.know("pronouns"))  # snapshot loaded
+    hit = reader._matching_own_claim("pronouns", lambda _r: True)
+    assert not isinstance(hit, str) and hit[0].record_id == "f-self"
+    assert reader._matching_own_claim("lunch", lambda _r: True) is None  # category not named
+    assert reader._matching_own_claim("pronouns", lambda r: r.role != "self") == "self_fact_not_allowed"
+    # The category is the purpose; BM25 scores the text. A zero score is its own reason.
+    reader._bm25.scores = lambda toks, weights=None: [0.0 for _ in reader._snapshot]
+    assert reader._matching_own_claim("pronouns", lambda _r: True) == "self_fact_no_lexical_score"
+
+
+def test_an_eviction_stays_named_when_the_reserved_row_is_dropped(no_dense):
+    pool, others, reader = _pronoun_reader()
+    asyncio.run(reader.know("pronouns"))
+    pool.live["person_fact"] = others  # Orion's row removed after the snapshot
+    got = asyncio.run(reader.know("pronouns"))
+    assert got.recall.debug.get("own_claim_blocked") == "recheck_dropped"
+    assert got.recall.debug.get("own_claim_evicted", "").startswith("person_fact:p")
+
+
+def test_a_query_that_names_someone_else_does_not_take_their_slot(no_dense):
+    others = [
+        _row("p-robin" if i == 0 else f"p{i}", "she/her", purpose="pronouns",
+             label="Robin" if i == 0 else f"Person{i}", role="friend")
+        for i in range(12)
+    ]
+    own = _row("f-self", "they/them", purpose="pronouns", label="Orion", role="self",
+               source_ref="chat_response:abc")
+
+    async def fits(_query, docs):
+        return [2.0 for _ in docs]
+
+    cfg = replace(_cfg(max_lines=4), link_top_k=0)
+    reader = LivedMemoryRecall(FakePool({"person_fact": others + [own]}), cfg, reranker=fits, clock=lambda: NOW)
+    got = asyncio.run(reader.know("What are Robin's pronouns"))
+    assert "person_fact:f-self" not in got.recall.debug.get("candidate_ids", [])
+    assert "f-self" not in [s.rec.record_id for s in got.recall.chosen]
+    assert got.recall.debug.get("own_claim_blocked") == "other_person"
+    assert "own_claim_reserved" not in got.recall.debug
+
+
+def test_episodes_filling_the_cap_say_why_the_claim_stayed_out(no_dense):
+    episodes = [_row(f"e{i}", "pronouns came up at lunch") for i in range(4)]
+    own = _row("f-self", "they/them", purpose="pronouns", label="Orion", role="self",
+               source_ref="chat_response:abc")
+
+    async def fits(_query, docs):
+        return [-8.0 if "Orion (me)" in d else 2.0 for d in docs]
+
+    cfg = replace(_cfg(max_lines=4), link_top_k=0)
+    reader = LivedMemoryRecall(
+        FakePool({"episode_memory": episodes, "person_fact": [own]}), cfg, reranker=fits, clock=lambda: NOW)
+    got = asyncio.run(reader.know("pronouns"))
+    assert "f-self" not in [s.rec.record_id for s in got.recall.chosen]
+    assert got.recall.debug.get("own_claim_blocked") == "nothing_evictable"
+    assert got.recall.debug.get("own_claim_cap") == {"episode_memory": 4}
+
+
+def _pronoun_reader(max_lines: int = 4):
+    others = [
+        _row(f"p{i}", "she/her", purpose="pronouns", label=f"Person{i}", role="friend")
+        for i in range(12)
+    ]
+    own = _row("f-self", "they/them", purpose="pronouns", label="Orion", role="self",
+               source_ref="chat_response:abc")
+
+    async def fits(_query, docs):
+        return [2.0 for _ in docs]
+
+    pool = FakePool({"person_fact": others + [own]})
+    cfg = replace(_cfg(max_lines=max_lines), link_top_k=0)
+    return pool, others, LivedMemoryRecall(pool, cfg, reranker=fits, clock=lambda: NOW)
+
+
+@pytest.mark.parametrize("query, cue", [
+    ("what are her pronouns", "her"),
+    ("what are his pronouns", "his"),
+    ("what are my wife's pronouns", "wife's"),
+    ("what are her preferred pronouns", "her"),
+    ("what are my wife's preferred pronouns", "wife's"),
+])
+def test_a_relation_query_with_no_name_does_not_take_their_slot(no_dense, query, cue):
+    _pool, _others, reader = _pronoun_reader()
+    got = asyncio.run(reader.know(query))
+    assert "f-self" not in [s.rec.record_id for s in got.recall.chosen]
+    assert got.recall.debug.get("own_claim_blocked") == "other_person"
+    assert got.recall.debug.get("own_claim_cue") == cue
+    assert "own_claim_reserved" not in got.recall.debug
+
+
+@pytest.mark.parametrize("query", ["what are your pronouns", "what are Orion's pronouns", "what's your pronouns"])
+def test_a_query_about_orion_still_reserves(no_dense, query):
+    _pool, _others, reader = _pronoun_reader()
+    got = asyncio.run(reader.know(query))
+    # "Orion" is a name, so that row may rank on its own; either way it is served.
+    assert "f-self" in [s.rec.record_id for s in got.recall.chosen]
+    assert "own_claim_cue" not in got.recall.debug
+    assert got.recall.debug.get("own_claim_blocked") is None
+
+
+@pytest.mark.parametrize("query", [
+    "Sure, I'll let you know... what do you see for your pronouns.",
+    "Sure, I'll check later. pronouns",
+    "Hey, I'm asking about pronouns",
+])
+def test_a_capitalized_contraction_does_not_block_pronoun_reservation(no_dense, query):
+    """Issue #5496: I'll / I'm after a comma must not be read as another person's name."""
+    _pool, _others, reader = _pronoun_reader()
+    got = asyncio.run(reader.know(query))
+    assert "person_fact:f-self" not in got.recall.debug.get("candidate_ids", [])
+    assert "f-self" in [s.rec.record_id for s in got.recall.chosen]
+    assert got.recall.debug.get("own_claim_blocked") is None
+    assert got.recall.debug.get("own_claim_reserved") == "person_fact:f-self"
+
+
+def test_a_reserved_row_the_serving_gate_drops_is_not_reported_as_reserved(no_dense):
+    pool, others, reader = _pronoun_reader()
+    first = asyncio.run(reader.know("pronouns"))
+    assert first.recall.debug.get("own_claim_reserved") == "person_fact:f-self"
+    pool.live["person_fact"] = others  # removed after the snapshot was read
+    got = asyncio.run(reader.know("pronouns"))
+    assert "f-self" not in [s.rec.record_id for s in got.recall.chosen]
+    assert "own_claim_reserved" not in got.recall.debug
+    assert got.recall.debug.get("own_claim_blocked") == "recheck_dropped"
+    assert got.recall.debug.get("own_claim_dropped") == "person_fact:f-self"
+    from app.lived_memory import trace_of
+    tr = trace_of(got.recall.debug)
+    assert tr["own_claim_blocked"] == "recheck_dropped" and "own_claim_reserved" not in tr
+
+
+def test_a_failed_recheck_is_not_reported_as_a_gate_drop(no_dense):
+    pool, _others, reader = _pronoun_reader()
+    asyncio.run(reader.know("pronouns"))  # snapshot loaded
+
+    async def broken(*_a, **_k):
+        raise ValueError("serving gate down")
+
+    pool.fetch = broken
+    got = asyncio.run(reader.recall("pronouns", min_query_tokens=1, rewrite=False))
+    assert got.chosen == []
+    assert "own_claim_reserved" not in got.debug
+    assert got.debug.get("own_claim_blocked") == "not_served"
+    assert got.debug.get("own_claim_dropped") == "person_fact:f-self"
+
+
+def test_settle_own_claim_keeps_a_row_that_reached_the_turn():
+    from app.lived_memory import Scored, settle_own_claim
+    own = store.record_from_row("person_fact", _row("f-self", "they/them", purpose="pronouns", label="Orion",
+                                                    role="self", source_ref="chat_response:abc"))
+    debug = {"own_claim_reserved": own.doc_id}
+    settle_own_claim(debug, [Scored(rec=own, fit=0.0, score=1.0, lexical=1.0)])
+    assert debug == {"own_claim_reserved": own.doc_id}
+    settle_own_claim(debug, [])
+    assert debug["own_claim_blocked"] == "not_served" and "own_claim_reserved" not in debug
+    debug = {"own_claim_reserved": own.doc_id, "recheck_dropped": [own.doc_id]}
+    settle_own_claim(debug, [])
+    assert debug["own_claim_blocked"] == "recheck_dropped"
 
 
 def test_serving_sql_excludes_superseded_rejected_and_expired_memories():

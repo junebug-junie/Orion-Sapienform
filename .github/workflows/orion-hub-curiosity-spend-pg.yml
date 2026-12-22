@@ -12,6 +12,9 @@ on:
       - "services/orion-hub/tests/test_curiosity_self_inquiry_outcomes_pg.py"
       - "services/orion-sql-db/manual_migration_curiosity_spend_v1.sql"
       - "services/orion-sql-db/manual_migration_curiosity_replica_plan_v1.sql"
+      - "scripts/check_lived_block_health.py"
+      - "orion/schemas/self_sense.py"
+      - "tests/test_lived_block_definition_sql_pg.py"
       - ".github/workflows/orion-hub-curiosity-spend-pg.yml"
   push:
     branches: [main]
@@ -20,6 +23,9 @@ on:
       - "services/orion-hub/tests/test_curiosity_self_inquiry_outcomes_pg.py"
       - "services/orion-sql-db/manual_migration_curiosity_spend_v1.sql"
       - "services/orion-sql-db/manual_migration_curiosity_replica_plan_v1.sql"
+      - "scripts/check_lived_block_health.py"
+      - "orion/schemas/self_sense.py"
+      - "tests/test_lived_block_definition_sql_pg.py"
       - ".github/workflows/orion-hub-curiosity-spend-pg.yml"
 
 concurrency:
@@ -54,9 +60,10 @@ jobs:
           --health-retries 5
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "off"
       - name: Install
         # Same install as orion-hub-full-suite (faster-whisper has no build for this runner).
         run: |
@@ -73,3 +80,11 @@ jobs:
           set -o pipefail
           python -m pytest -q -rs -p no:cacheprovider --timeout=180 tests/test_curiosity_self_inquiry_outcomes_pg.py | tee /tmp/spend_pg.out
           if grep -q "SKIPPED" /tmp/spend_pg.out; then echo "curiosity spend Postgres tests skipped" >&2; exit 1; fi
+      - name: Run the lived block definition count against Postgres (must not skip)
+        env:
+          ORION_TEST_PG_URI: postgresql+psycopg2://postgres:postgres@localhost:5432/conjourney
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          set -o pipefail
+          python -m pytest -q -rs -p no:cacheprovider --timeout=180 tests/test_lived_block_definition_sql_pg.py | tee /tmp/definition_pg.out
+          if grep -q "SKIPPED" /tmp/definition_pg.out; then echo "lived block Postgres test skipped" >&2; exit 1; fi

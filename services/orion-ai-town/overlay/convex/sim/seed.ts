@@ -121,7 +121,10 @@ export const SIM_CAST: Cast = {
       "sim": null
     }
   ],
-  "facts": {},
+  "facts": {
+    "generator.fixed": false,
+    "shipment.cancelled": false
+  },
   "place_stock": {
     "diner": {
       "coffee": 24

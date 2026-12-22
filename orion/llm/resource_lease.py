@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import math
 from typing import Any
 
 from orion.schemas.gpu_pool import GpuLeaseRefV1
@@ -15,6 +16,9 @@ from orion.schemas.gpu_pool import GpuLeaseRefV1
 MAX_LEASE_HEADER_BYTES = 8192
 GPU_LEASE_HEADER = "X-Orion-Gpu-Lease"      # HTTP carrier of GpuLeaseRefV1
 GPU_LEASE_OPTION = "gpu_lease"              # bus carrier: options.gpu_lease
+GATEWAY_POOL_WAIT_OPTION = "gateway_pool_wait_sec"  # bus carrier: options.gateway_pool_wait_sec
+GATEWAY_POOL_WAIT_MAX_SEC = 900.0
+POOL_WAIT_RPC_MARGIN_SEC = 15.0
 # The route a call under a GPU pool hold names when its caller has no route of its own. Placement
 # ignores it (``attach`` runs the call on the hold's role); it only names the work class the pool
 # records for the child, and durable-run holds are agent class (stage 4 spec, Decision 1 rule 1).
@@ -24,6 +28,26 @@ GPU_LEASE_ROUTE = "agent"
 
 class ResourceLeaseRejected(RuntimeError):
     pass
+
+
+def normalize_gpu_lease_ref(raw: Any) -> dict[str, Any] | None:
+    """Validate and JSON-serialize a GPU pool hold ref, or return None when absent."""
+    if raw is None:
+        return None
+    return GpuLeaseRefV1.model_validate(raw).model_dump(mode="json")
+
+
+def normalize_gateway_pool_wait_sec(raw: Any) -> float | None:
+    """Normalize a caller's GPU pool seat wait in seconds (capped at 900 s), or None."""
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(value) or value <= 0:
+        return None
+    return min(value, GATEWAY_POOL_WAIT_MAX_SEC)
 
 
 def held_call_route(

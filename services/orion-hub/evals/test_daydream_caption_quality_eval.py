@@ -39,8 +39,6 @@ def _lane():
 
     return _clean_daydream, _DAYDREAM_DETECTOR_OUTPUT_RE, _DAYDREAM_MAX_AGE_SEC
 
-_DEFAULT_DSN = "postgresql+psycopg2://postgres:postgres@localhost:55432/conjourney"
-
 # Rows are read over a WINDOW, not the lifetime of the table (review finding,
 # 2026-08-28). A lifetime rate cannot detect a later failure: at ~6 rows/hour
 # a 0.85 floor over 299 rows trips after 42 consecutive bad captions (~7h),
@@ -76,7 +74,9 @@ def _rows():
     except ImportError:  # pragma: no cover - environment without sqlalchemy
         pytest.skip("sqlalchemy not installed")
 
-    dsn = os.getenv("DAYDREAM_EVAL_DATABASE_URL", _DEFAULT_DSN)
+    dsn = (os.getenv("DAYDREAM_EVAL_DATABASE_URL") or os.getenv("ORION_READONLY_PG_DSN") or "").strip()
+    if not dsn:
+        pytest.skip("DAYDREAM_EVAL_DATABASE_URL / ORION_READONLY_PG_DSN not set")
     engine = create_engine(dsn)
     try:
         with engine.connect() as conn:

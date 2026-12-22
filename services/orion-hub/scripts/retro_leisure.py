@@ -241,7 +241,17 @@ class LeisureDeps:
     experience: Any = None                        # scripts.retro_experience.ZeldaExperience; None = no bets
 
 
-def default_deps(config) -> LeisureDeps:
+def planner_for(config, act_id: Optional[str] = None) -> Callable[..., Awaitable[dict]]:
+    """plan_zelda bound to this session's play act (issue #4740): every planner call leases the GPU
+    under the act's correlation id (``lease_turn_id``), so the act ledger charges the ``hub.retro_leisure``
+    act its planner leases' slot-seconds and watt-hours. No act id (a session nobody opened an act for):
+    the calls stand alone, as before."""
+    if not act_id:
+        return lambda *a, **k: retro_planner.plan_zelda(config, *a, **k)
+    return lambda *a, **k: retro_planner.plan_zelda(config, *a, lease_turn_id=act_id, **k)
+
+
+def default_deps(config, *, act_id: Optional[str] = None) -> LeisureDeps:
     from scripts.retro_presence import store_for
     store = store_for(config)
     if store is None:
@@ -250,7 +260,7 @@ def default_deps(config) -> LeisureDeps:
     from scripts.retro_experience import ZeldaExperience
     return LeisureDeps(store=store, retro=RetroClient(config),
                        regulation=lambda: read_regulation(store.redis, max_age_sec=max_age),
-                       plan=lambda *a, **k: retro_planner.plan_zelda(config, *a, **k),
+                       plan=planner_for(config, act_id),
                        experience=ZeldaExperience.from_config(config))
 
 
@@ -474,7 +484,7 @@ async def run_leisure_session(config, *, act_id: Optional[str] = None,
     s = _settings(config)
     if not s['enabled']:
         return LeisureOutcome(started=False, refusal='disabled')
-    deps = deps or default_deps(config)
+    deps = deps or default_deps(config, act_id=act_id)
     if _running_here:
         await _journal(deps, 'refused', reason='leisure_already_running', act_id=act_id)
         return LeisureOutcome(started=False, refusal='leisure_already_running')

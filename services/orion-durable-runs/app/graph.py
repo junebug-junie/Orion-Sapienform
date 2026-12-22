@@ -399,9 +399,16 @@ def finish_detail(state: CuriosityRunState) -> dict[str, Any]:
     elif str(brief.get("line") or "") == "self_inquiry":
         # Anatomy self-inquiry writes SelfDefinition; lived writes LivedAnswer.
         family = "anatomy" if state.get("self_definition") else ""
+    rendered_prior = str(brief.get("rendered_prior_run_id") or "").strip()
+    selfdef = state.get("self_definition")
+    self_question_id = (
+        str(brief.get("self_question_id") or "").strip()
+        or (str(selfdef.get("question_id") or "").strip() if isinstance(selfdef, dict) else "")
+    )
+    shown_day_correction_ids = brief.get("shown_day_correction_ids")
     return {
         "line": str(brief.get("line") or "investigate"),
-        "self_definition": state.get("self_definition"),
+        "self_definition": selfdef,
         "lived_answer": lived,
         "self_question_family": family,
         "reach_out": bool(outcome.get("reach_out")),
@@ -418,6 +425,17 @@ def finish_detail(state: CuriosityRunState) -> dict[str, Any]:
         ),
         **harness_meta_detail(state),
         **_urgent_finish_detail(state),
+        # Present only when the prompt showed a previous definition. Absent means
+        # the run showed none, or the runner predates the brief key.
+        **({"rendered_prior_run_id": rendered_prior} if rendered_prior else {}),
+        # Present only when the sitting carried a self-question id (e.g. self.now vs anatomy.made_of).
+        **({"self_question_id": self_question_id} if self_question_id else {}),
+        # Present only when a self.now sitting showed orion_day_correction rows.
+        **(
+            {"shown_day_correction_ids": list(shown_day_correction_ids)}
+            if isinstance(shown_day_correction_ids, list) and shown_day_correction_ids
+            else {}
+        ),
     }
 
 

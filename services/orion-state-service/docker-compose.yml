@@ -36,7 +36,8 @@ services:
       - STATE_CACHE_PREFIX=${STATE_CACHE_PREFIX}
       - PRIMARY_STATE_NODE=${PRIMARY_STATE_NODE}
 
-      - POSTGRES_URI=${POSTGRES_URI}
+      # Own role orion_state_service. Not the root .env POSTGRES_URI (that URL is the superuser).
+      - POSTGRES_URI=${STATE_SERVICE_PG_DSN}
       - SPARK_TELEMETRY_TABLE=${SPARK_TELEMETRY_TABLE}
       - HYDRATE_LIMIT=${HYDRATE_LIMIT}
 

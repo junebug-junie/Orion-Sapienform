@@ -66,8 +66,10 @@ import json
 from datetime import datetime, timezone
 from typing import Any, Mapping, NamedTuple, Optional, Union
 
+from orion.grammar.body_act_build import TRAVERSE_ACTOR, TRAVERSE_VERB
 from orion.grammar.camera_ask_acts import is_juniper_card
 from orion.grammar.promise_acts import is_shadow_signal, is_void_note
+from orion.prime.wake import split_wake
 from orion.schemas.self_monitor import SettledBetV1
 
 Row = Mapping[str, Any]
@@ -163,7 +165,7 @@ def act_outcome(row: Row) -> Optional[str]:
     (censored: the outcome was never observable, so it is no grade at all). Also read by the body economy's
     weights (source (d), ``orion/physiology/weights.py``), so both organs grade an act alike."""
     source = (row.get("outcome_source") or "").strip()
-    note = (row.get("outcome_note") or "").strip()
+    note = split_wake(row.get("outcome_note"))[0].strip()
     if is_void_note(note):
         return None
     value = _float(row.get("outcome_value"))
@@ -184,6 +186,12 @@ def grammar_act(row: Row) -> Union[SettledBetV1, Masked, None]:
     # A void close (orion/grammar/promise_acts.py: censored, the outcome was never observable) and an
     # act on a shadow signal are not bets. collect.py also filters shadow signals in SQL.
     if is_void_note(row.get("outcome_note")) or is_shadow_signal(row.get("signal_id")):
+        return None
+    # Body car traverse acts are SHADOW (orion/grammar/act_ledger.py: ORION_BODY_TRAVERSE_POSTERIOR is off): on the
+    # ledger, learned from by nothing. Without this line a closed motor_applied act would land here as a won bet,
+    # and it is only the Uno acknowledging the setpoint it latched: the command path reporting on itself, not
+    # evidence of motion (Orion's review of PR #4941, question 4). Lifting the SHADOW rule must lift this line too.
+    if str(row.get("actor") or "") == TRAVERSE_ACTOR and str(row.get("verb") or "") == TRAVERSE_VERB:
         return None
     outcome = act_outcome(row)
     source = (row.get("outcome_source") or "").strip()

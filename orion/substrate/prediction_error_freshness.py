@@ -139,6 +139,7 @@ ALARM_LABELS: dict[str, str] = {
     "node:substrate.cabinet": "cabinet warming alarm",
     "node:substrate.strain": "strain news",
     "node:substrate.street": "street event alarm",
+    "node:substrate.room_arrival": "room arrival alarm",
 }
 
 

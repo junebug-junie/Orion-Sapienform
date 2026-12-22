@@ -513,6 +513,26 @@ runs the automatic half.
   orion-hub, orion-actions and orion-cortex-orch before orion-durable-runs.
 - **Off:** `PR_FIELD_NOTES_ENABLED=false` and restart: no poll, no runs, no code records.
 
+### Review briefs become experiences: `body_change_review` (2026-12-09, body-change Patch 3)
+
+`pr.review_brief` (Patch 1) writes Orion's pre-merge review brief to the dig ledger and marks the SQL mirror
+`body_change_review_event` row `written`. There is no separate emit: the chronicle (`app/temporal_self_sources.py`,
+kind `body_change_review`) reads written rows by `written_at`, like every other SQL-backed source. One experience per
+brief, id `body_change_review:rb:<pr>:<hex>`, label `Reviewed body change on PR #N: <impact, first 120 chars>`, or
+`... : code record` when the brief kept no impact words. Related refs: `pr:<n>`, `session_thread:<id>`, `rb:<id>`.
+Experience only (no arc). Organ: memory (`config/integration/organs.yaml`). The read selects the impact field and the
+flags only, never the whole payload.
+
+Read-back: reminiscence hops may cite a brief as `rb:<pr>:<hex>` (`orion/body_atlas/reminiscence.py`, checked
+against the live review-brief ledger), and a field-note `[reflection]` may cite this PR's brief the same way.
+
+Kill switch: `BODY_CHANGE_REVIEW_TEMPORAL_ENABLED=false` (briefs and the mirror still write; no new experience rows).
+
+Deploy order: `TemporalNowItemV1` refuses unknown fields and kinds, so deploy the now's readers (orion-thought,
+orion-hub, orion-mind, orion-prediction) before this service writes the first `body_change_review` event.
+Available time is when the mirror row turned written (`updated_at`), because a retried run passes the ledger's first
+`written_at` back.
+
 ### The day dream: night tick + `dream.day` (2026-11-18, Patch 2a)
 
 Spec: `docs/superpowers/specs/2026-11-17-nightly-day-dream-design.md`, Patch 2 (2a: the plan is stored, not handed to
@@ -539,6 +559,11 @@ run), `app/dream_day_store.py` (reads + the one write), `orion/memory/dream_day.
   `episode_memory` rows with `channel='dream'`; `experience_use` rows citing `dream_day:<day>`.
   Eval: `python3 services/orion-durable-runs/evals/run_dream_day_eval.py [--day D]` (each dream memory beside its refs).
 - **Off.** `DREAM_DAY_ENABLED=false`, restart. Memories are listable/retirable by `run_id` (`channel='dream'`).
+- **Boot check.** When the service builds its graphs it checks that the persist wiring can take every keyword the
+  persist node sends (`check_persist_wiring`, `PERSIST_KW`). On: a failed check stops the boot with
+  `dream.day persist wiring cannot take the persist node's call`. Off: the same finding is the error line
+  `dream_day_persist_wiring_broken`, the service starts, and a new `dream.day` run is refused at submit. A run
+  already queued before the restart still runs and fails at its persist step.
 
 ### Daily reminiscence: overnight tick + `reminiscence.episode` (2026-11-07, design Patch 2)
 
@@ -603,6 +628,21 @@ acked only after both publishes, deduped by sql-writer). Before this only
 `completed` was, so a waiter such as cortex-exec's self-study reflect never saw an
 admitted failure end the run.
 
+### Restart rows (issue #5335, 2026-12-22)
+
+An admitted run that continues from its saved checkpoint after a restart gets one `resumed` row
+(`resumed_from_node`, `entry_id = <run>:resumed:<checkpoint>:state`). There is one row per checkpoint: a
+second restart before the run moves on adds none, and the row keeps the first boot. Its `detail` says which boot wrote it
+(`boot_id`, `boot_at`), when the restart was noticed (`noticed_at`), why (`reason`), and whether the dead
+worker was inside the run's model work (`work_node`). Ordinary wakes, retries and pause/resume get none.
+`scripts/restart_census.sql` checks those rows per boot and says what passes.
+
+**One replica.** This service runs as exactly one process. Compose pins it: a fixed `container_name` and host
+port. The claim lock keeps two processes off the same run, but what counts as a retry, a pause or an owed
+restart row lives in process memory (`_local_retries`, `_local_paused_runs`, `_owed_traces`), as do the
+driver caps. A second replica would write restart rows for the other's retries and pauses, and could hide a
+real one. Move those to Postgres before adding one. The census would show most of it as `false_rows`.
+
 ### Session round-up runs (`session_roundup.orion_turn`, 2026-11-15)
 
 Orion's hourly read of the messages coding sessions sent (Hub: `scripts/session_roundup_loop.py`, design
@@ -618,10 +658,30 @@ earlier attempts found. The last attempt keeps the honest cut-short text; Hub ne
 threads' next round at this run. A turn whose Hub vanished mid-reply (a Hub redeploy, `RpcNoListener` while
 awaiting the reply) is re-sent up to 2 times without spending an attempt (`SESSION_ROUNDUP_IN_FLIGHT_RESENDS`,
 #4127): nothing leaves Hub until it applies a completed run. The run carries an admission deadline (its bucket +
-`HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC`, 5 h); an attempt is up to 72 min (`brief.timeout_sec` <= 7200). Run act: `ask:durable.session_roundup`
+`HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC`, 7.5 h); an attempt is up to 2 h (`brief.timeout_sec` <= 7200). Run act: `ask:durable.session_roundup`
 (`app/run_acts.py`), its own family, tier 2 (design default), shadow bids (not in `BINDING_FAMILIES`).
 Contract: `orion/schemas/session_roundup_run.py`. Deploy order: orion-sql-writer, orion-actions,
 orion-cortex-orch, then orion-durable-runs, then orion-hub last.
+
+### Durable chat turns (`chat.orion_turn`, 2026-12-22, Patch 1: nothing submits one yet)
+
+One of Juniper's Hub chat turns on the same single-step harness graph (`app/harness_smoke_graph.py`
+`build_chat_turn_graph`), so it can retry and survive a Hub or governor restart. Design:
+`docs/superpowers/specs/2026-11-25-durable-chat-turns-design.md`. Contract: `orion/schemas/chat_turn_run.py`.
+Run id `chat-<chat_correlation_id>` (one per message; the schema refuses any other). Admission priority is
+`interactive`: after urgent, before system and background. The turn request carries `persist_as="chat"`, so
+Hub saves the reply under `chat_correlation_id` instead of running with `no_write`. Before each attempt this
+service decides whether a cut-short reply would be retried and sends the answer (`chat_retry_remains`): Hub
+saves nothing for a cut-short reply with a retry left, and the verdict after the turn uses the same answer.
+A turn whose Hub vanished mid-reply is re-sent up to 2 times without spending an attempt
+(`CHAT_IN_FLIGHT_RESENDS`). If a cut-short reply was held back and no later attempt's answer comes back, the run
+completes with that labelled text and `cut_short=cut_short_unsaved`, also when the driver ends it (deadline while
+waiting, resume failures: `AdmissionRuntime._fail_run`). The Patch 2 delivery must save that text, but only after
+checking that no reply is saved for the chat id: a Hub can save a later reply and die before answering. Deploy order: orion-sql-writer, orion-hub,
+orion-actions, orion-cortex-orch, then this service; the Hub submit (Patch 2) comes last. Hub refuses a chat turn
+without a live GPU hold held by that run. `admission.deadline_at` is required: it is the only thing that ends a chat
+run that is accepted but never gets a GPU. `run.accepted` in `durable_resource_events` carries `workflow` and
+`priority`, so pending runs can be counted by priority without reading `request`.
 
 ### Intention carry runs (`intention.carry`, 2026-11-13, choice-as-EFE Step -1)
 
@@ -903,6 +963,12 @@ Not a durable run: it is one LLM call, so it is a tick (`app/core_page_fold.py`)
 - **Reads** (this service's Postgres pool, read-only): `person_fact` joined to `person` (removed facts
   left out), `episode_memory` purpose `about_juniper` plus `happened` rows that name her (rejected and
   superseded rows left out), and the current `page:juniper` row. SQL lives in `orion/memory/pages/juniper.py`.
+- **Removed facts (#5328):** the current page goes into the prompt, so a claim on it can be copied after its
+  fact is gone. A sentence that cites a person fact since removed (or one on a card marked `not_a_person`) is
+  left out first, whole, whatever else it cites. The attempt row then carries `removed_fact_sentences_dropped`,
+  plus `removed_fact_page_all_dropped` when nothing of the page was left. When that read fails, the tick ends
+  `db_unreadable`: no model call, no attempt spent, and the next tick tries again. A claim whose sentence cites
+  only live records cannot be found this way. Dry run: `scripts/core_page_dry_run.py --assume-removed <fact_id>`.
 - **LLM:** one gateway call on `CORE_PAGE_FOLD_ROUTE` (`memory_distill`: the agent seat on gpu1; the gateway
   takes its own pool lease). Thinking off. The fast and metacog lanes are refused in settings.
 - **Check** (`check_page`, deterministic): every sentence carries `[S..]` cites, every cite names a record,
@@ -928,7 +994,9 @@ Not a durable run: it is one LLM call, so it is a tick (`app/core_page_fold.py`)
   folds now at any hour and returns the page and its check without publishing; `dry_run=false` publishes a
   passing page. Offline from the host: `scripts/core_page_dry_run.py --page juniper|origin|lately`.
 - **Health:** `/health` -> `core_page_fold` (page:juniper's last decision, version, check; never the page
-  text) and `core_page_folds` (the same, per page slug).
+  text) and `core_page_folds` (the same, per page slug). From another container, use
+  `http://orion-athena-durable-runs:8121` in place of `http://localhost:8124`. The next tick replaces the error; the
+  host's journal keeps it longer: `journalctl CONTAINER_NAME=orion-athena-durable-runs -g core_page_fold`.
 - **Flattening guard (#3553):** before a page is published, the fold checks it against the previous
   version. A fold that drops a pinned quote of Juniper's words is rejected (`dropped_pinned_quote`). A quote
   is pinned while a record in the fold's sources holds it as her own words (a person fact, a stance, her chat
@@ -958,6 +1026,11 @@ Not a durable run: it is one LLM call, so it is a tick (`app/core_page_fold.py`)
   still says a vetoed claim, the next tick publishes the live page with the vetoed sentences dropped (no model
   call, every other sentence word for word; attempt decision `veto_fallback`, guard detail `veto_fallback: N`).
   Once a Denver day. Refused (`veto_fallback_blocked`) when the drop would empty the page or drop a pinned quote.
+  It also leaves out sentences that cite a removed person fact, counted apart; if the facts cannot be read it
+  publishes nothing (`db_unreadable`) and the next tick tries again. If such a sentence holds a pinned quote, the
+  whole fallback is blocked and the vetoed claim stays up that night: a new version would hide the removal from
+  the next night's change check. Blocked, the page is older than the removal, so it is folded again each night
+  until a version ships. The guard detail counts these sentences as `veto_fallback_removed_facts`.
 - **Off / rollback:** `ORION_CORE_PAGES_ENABLED=false` (here: no fold; cortex-exec: today's RELATIONSHIP).
   Rows are insert-only: to roll back a bad version, publish a copy of the previous one as a new version.
 - **`page:origin` "how I came to be" (issue #3462, 2026-11-19):** the same tick folds a second page
@@ -1203,7 +1276,7 @@ reference kind `arc` in `orion/refs.py`), and outside the chronicle `GET /acts/{
 `/temporal-self/cursors` (per-source last folded row, the read watermark and its lag, late rows in
 the last 24 h; a watermark more than `READ_LAG + 10 ticks` behind is named in `warnings`).
 
-Retention every 6 h: `temporal_self_event` 30 days (this includes the regulate node's
+Retention every 6 h: `temporal_self_event` 180 days (this includes the regulate node's
 `arousal_transition` rows), closed arcs 90 days, days 365 days
 (`TEMPORAL_SELF_{EVENT,ARC,DAY}_RETENTION_DAYS`).
 
@@ -1229,8 +1302,8 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
   (`orion.physiology.event_wants.source_salience`). NULL under 20 past events or for a kind with no
   magnitude. `surprise_nats` is written only where the source carried a real prediction's surprisal.
   Scoring runs off the event loop; a failed history read stores NULL for that window and retries next.
-- `GET /temporal-self/now?organ=<id>[&since=<iso>][&run_ref=<ref>]` -> `TemporalNowV1`: at most 12
-  experiences of other organs ingested since `since` (default: this organ's cursor, the cut-off of its last
+- `GET /temporal-self/now?organ=<id>[&since=<iso>][&run_ref=<ref>]` -> `TemporalNowV1`: at most
+  `min(TEMPORAL_SELF_NOW_MAX_ITEMS, NOW_MAX_ITEMS)` (`NOW_MAX_ITEMS=32` since #5637; `TEMPORAL_SELF_NOW_MAX_ITEMS` defaults to `24` while attention winner test `2026-12-b` is open so Prime's frame stays identical, then flips to `32` after readers deploy and the test closes) experiences of other organs ingested since `since` (default: this organ's cursor, the cut-off of its last
   CLOSED default read, else 24 h; #3498),
   at most 2 per organ, highest salience first (NULL last, newest first on ties). Every call writes one
   `experience_shown` row. The read cuts 120 s below the clock (`ingested_at` is a commit's start time, so a
@@ -1240,12 +1313,28 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
   offered again. Bound: never closed -> a rolling 24 h; stopped closing -> since its last close, at most 30
   days. `&include=<id>,<id>` (at most 3): rows the reader
   shows anyway as a need's content (Prime hunger); pinned first, outside the per-organ cap, so a cite is valid.
+- `POST /prime/thought-attention` <- `PrimeThoughtAttentionV1` (`orion/prime/attention_line.py`): one row per Prime thought in
+  `prime_thought_attention`: the ref that woke it, the event wants its list showed (NULL: off or unread; empty: read and empty), the winner its attention line named or
+  why it named none, and whether it did anything (NULL: the thought never concluded). Records only. Needs
+  `manual_migration_prime_thought_attention_v1.sql`, `manual_migration_prime_thought_attention_reads_v1.sql`, then `scripts/sql/2026-12-16_grant_orion_durable_runs_prime_thought_attention.sql`.
+  Orion's own read: `scripts/sql/2026-12-16_grant_orion_readonly_prime_thought_attention.sql`.
 - `GET /temporal-self/hunger?organ=<id>` -> `TemporalHungerInputsV1` (integration design Part B, Prime hunger;
   drives computed in `orion/prime/hunger.py`): other organs' experiences of the last 24 h whose `surprise_nats` is
   strictly above their own kind's 30-day 90th percentile and that no organ has cited (at most 10, biggest first,
   with the percentile and count), and Juniper's own messages to Orion in Hub (`chat_history_log` source
   `hub_orion`, 30 days) with the last one quoted and its `chat_turn` experience id. Read-only: writes no
   `experience_shown` row. 404 when `TEMPORAL_SELF_NOW_ENABLED=false`. Live 2026-11-16: 82 ms.
+- `GET /temporal-self/catch-up[?run_ref=<ref>]` -> `TemporalCatchupV1`: the finished episodes Prime has not been shown,
+  oldest lived first, at most 12, with the gaps between them (seconds, sensing rows per kind, episodes already read) and
+  how many more wait (`orion/temporal_self/catchup.py` sorts every source kind into episode, sensing or excluded; a test
+  fails on an unsorted kind). Without `run_ref` it only looks (`shown_id` null). With it, one `experience_shown` row under
+  reader key `prime_catchup` (not an organ; its cites are stored as `prime`) holds the listed ids, and closing it through
+  the route below marks exactly those ids read. It never moves the `prime` cursor. A row rewritten since it was read
+  is offered again. The first call ever writes `prime_catchup_floor`: nothing stored before it is offered. An episode
+  not shown within 30 days is never offered again. `scripts/analysis/prime_catchup_backlog.sql` counts those, and what
+  still waits, from stored rows; Orion's read login can run it.
+- `GET /working-context[?at=<time>&limit=<1-50>]` -> `WorkingContextV1`: what is within reach of Orion at that moment,
+  strongest first, with what fed each. Read-only. Any past moment is rebuilt from records stored by then. See below.
 - `POST /temporal-self/now/use` (`ExperienceCitesV1`: `shown_id`, `citing_ref`, `cites`) ->
   `ExperienceUseResultV1`. Cites are checked against the shown row; at most 3 valid ones per shown row,
   across calls (the row is locked while deciding), are stored in `experience_use`; the rest are counted
@@ -1275,8 +1364,114 @@ Tables: `services/orion-sql-db/manual_migration_experience_now_v1.sql` (BEFORE d
 INSERT names the new columns) and `manual_migration_experience_shown_closed_v1.sql` (`closed_at`, #3498; BEFORE
 deploy: the cursor and close SQL name it). Retention: `experience_shown`/`experience_use` follow the event horizon.
 Kill switch: `TEMPORAL_SELF_NOW_ENABLED=false` (both now routes 404; salience and the sources stay).
+
+### Links between experiences and the working context (issue #5155)
+
+Every 15 minutes `app/experience_graph.py` turns records the organs already stored into rows of `experience_edge`: one
+thing joined to another by an exact stored id. Kinds: `cites`, `caused`, `about`. Both ends use the one `kind:id` form
+(`orion/refs.py:canonical_ref`). The organs write nothing extra, so a link can never fail an organ's own write, and
+`observed_at` is when the link could first be known, so a replay of a past moment never sees it early.
+
+| Writer | Reads | Links |
+|---|---|---|
+| `memory` | `episode_memory_referent` | memory -> about -> the named thing |
+| `chat` | `episode_memory_evidence`, checked quotes only | memory -> cites -> chat turn |
+| `reading` | handoff concepts, `parent_run_id` | reading -> about -> its own concept; run -> caused -> reading |
+| `curiosity` | `per_prior`, focus refs | run -> about -> belief or ref |
+| `cites` | Prime's `experience_use` rows | Prime's thought -> cites -> experience |
+| `held` | reverie questions, wants, dreams | question -> caused -> run; want and dream -> cites |
+| `sight` | `vision_office_session`, closed visits only | room sighting -> about -> the visit it was seen in; visit -> cites -> who came and went |
+
+`sight` links no furniture and no names. Nearly every room sighting names the same door, chair, desk and table. A sighting
+outside a visit gets no link, and so does a stored visit that is a cut-down copy of another. So do the
+visits of 2026-11-15 and 11-16: the camera read a pile of boxes as a person (issue #5294). The planned replay of the working
+context never reads these links (`NOT_GRADED` in `orion/working_context/replay.py`): they came after its test was fixed. The
+explorer follows them.
+
+Is it dead, or is it quiet? `GET /health` -> `experience_graph.last.links.sight`, for the last 4 days: `sources` counts visits and
+`read` counts the links they gave. 0 and 0: nobody was seen. Visits and `read` 0: the diary rows are missing, and each pass logs
+`experience_links_starved`. No `sight` entry or `failed`: the writer. Nothing sends an alert.
+
+A match that rests only on a name is never a link. Reading concepts stay inside the reading organ for that reason. The
+first pass of each writer reads 180 days and marks those rows `backfill:<writer>`; rows from later records are `earned`.
+
+The **working context** (`orion/working_context/strength.py`) adds two numbers per thing: how recently and often it was
+used, and how much of one fixed amount of attention reaches it along links from what Orion holds now. It is stored in
+`working_context_snapshot` every 15 minutes and at the start of each Prime thought. **Nothing reads it to decide
+anything.** `WORKING_CONTEXT_STEERS=true` only logs a warning today. The list of things is kept 30 days, what was held 180.
+
+**One read of the now in ten comes in random order** (`NOW_SHUFFLE_SHARE`), so that a later replay can tell "cited because
+it was first" from "cited because it mattered". Same rows; pinned and held rows keep their places. `play`,
+`field_goals` and `projects` are never shuffled: no model chooses their cites. Which reads were shuffled, and the order
+each was shown in, is kept in `experience_shown_shuffle` and is not in the response or the logs. For those reads
+`experience_shown.event_ids` is sorted by id, because the order alone would give a shuffled read away. Orion can read it through `orion_scope.experience_shown_shuffle`, which opens by itself after 100
+usable shuffled reads.
+Deploy the services that write prompts (orion-hub, orion-mind) before this one, and set the share to `0` before rolling
+one of them back: an older prompt promises an order a shuffled read does not have.
+
+| Key | Ships as | Off means |
+|---|---|---|
+| `EXPERIENCE_GRAPH_ENABLED` | `true` | no links, no snapshots, no shuffled reads |
+| `NOW_SHUFFLE_SHARE` | `0.1` | `0`: never shuffled |
+| `WORKING_CONTEXT_STEERS` | `false` | nothing reads it yet |
+
+The tables need `scripts/sql/2026-12-15_grant_orion_durable_runs_experience_graph.sql` (after the migration, before the
+deploy). Without it the loop reports its error in `/health` and no read is shuffled. `scripts/replay_working_context.py`
+counts usable reads; its one grading run is refused before 300 reads over 21 days, and refused a second time. The result
+also says how much rests on backfilled links, and how it looks without the largest organ. A pass is about the pooled
+organs. Prime and reverie are not among them, so it does not allow the context to choose what goes in Prime's thought.
 Eval: `evals/experience_now_live_read.py` (read-only live read: new-source rows, salience distributions
 per kind, Prime's now, the metric's baseline).
+
+### Prime's presence, and the surprise message (issue #5156)
+
+`app/prime_presence.py`, `PRIME_PRESENCE_ENABLED` (ships `true`):
+
+- **History.** orion-mind saves Prime's presence and its recent changes in Redis. This service stores each change once in
+  `prime_presence_event`. A message on `orion:prime:presence` makes it look at once; it also looks every minute, so a lost
+  message loses no row. Redis holds the last 200 changes; when more than that passed while this service was down,
+  some are never stored. `/health` `prime_presence.missed_total` counts them from the rows (gaps in `seq` within an `epoch`).
+  A whole run of changes lost before its first row was stored is not counted.
+- **The switch survives Redis.** Each press in Hub is stored within a minute in `prime_presence_switch` (`click`), also when
+  orion-mind is not running. When Redis comes back older than the last press, or empty, this service puts that switch back and
+  stores a `put_back` row. A newer click always wins. While this service is down too, nothing puts it back.
+- **Off time.** Off by the switch is
+  `reason = 'switched_off'`; a crash or a restart is `stopped_saving`. Count only the first as time switched off.
+- **The message.** After a chronicle commit that stored a surprise hunger counts, it sends the ids once on
+  `orion:temporal_self:surprise`. The commit never waits for it.
+- **The measurement.** `GET /temporal-self/hunger?organ=prime&due=<time>` stores the first read of each surprise in
+  `prime_surprise_read`: when it was saved, when Prime read it, and when Prime would have read it with no message.
+  `scripts/analysis/prime_surprise_wait.sql` compares the two, and holds the rule for taking the message out again.
+
+Needs `services/orion-sql-db/manual_migration_prime_presence_v1.sql`, then
+`scripts/sql/2026-12-16_grant_orion_durable_runs_prime_presence.sql`. Without them `/health` `prime_presence.last_error` says so,
+Redis keeps the last 200 changes, and nothing else is affected.
+
+### Prime's work agenda, as rows (issue #5158)
+
+`app/prime_agenda.py`, `PRIME_AGENDA_RECORDER_ENABLED` (ships `true`). orion-mind keeps the agenda in Redis (`orion:prime:agenda`).
+This service copies each item whose `rev` grew to `prime_agenda_item`: at once after a message on `orion:prime:agenda`, and every
+minute, so a lost message loses nothing. An older `rev` never writes over a newer one. Rows are kept; nothing deletes them.
+
+`/health` `prime_agenda`: `missed_total` counts items that were never stored (gaps in `n` within an `epoch`). `end_unknown_total`
+counts rows that are still open while Redis no longer holds the item: how it ended was never stored. `agenda_held: false` means that
+Redis holds no agenda, so nothing could be copied.
+
+**Findings in the chronicle.** Each finding that came on the agenda is one `exploration_finding` experience: its id and its label. Only
+an unusual change a sentinel saw (a `deviation`) also carries `surprise_kind`, `surprise_nats` and `independent`. Before a window is
+stored, `orion/temporal_self/sentinel_guard.py` refuses a row whose surprise is in an unknown unit, and a finding that says it was
+independent when its look does not show that. The rest of the window is stored; `/health` `temporal_self_chronicle.events_refused`
+says which rows and why. `scripts/check_sentinel_guard_live.py` asks the same of every stored row. No deploy runs it: run it by hand after one that touches
+a writer of the chronicle.
+
+**The hunger road.** `SENTINEL_HUNGER_ROAD` (ships `false`): while it is false, no such finding is in `GET /temporal-self/hunger` or in
+what the relief learner reads. When true, only those with `independent` true are, and the reply says `"sentinel_hunger_road": true`.
+A reply without that field means false. This switch alone opens the needs read, the relief learner and Prime's surprise message here.
+orion-mind has the same setting for its own hunger, and an older orion-mind refuses the new field: deploy its check first, then open both.
+
+Needs `services/orion-sql-db/manual_migration_prime_agenda_v1.sql`, then
+`scripts/sql/2026-12-16_grant_orion_durable_runs_prime_agenda.sql`. Without them `last_error` says so, the chronicle skips the kind,
+and nothing else is affected.
 
 ## Body: the `physiology` node (2026-10-23, body economy Patch A3, no reader yet; prices Patch B2)
 
@@ -1366,6 +1561,31 @@ Known limits (review, 10-27):
   kept for a day for a constraint missing from a tick. Warnings `heat_sensitivity_stale_in_days:<host>:<d>`
   (7 days ahead) and `heat_sensitivity_stale:<host>` say when to refit.
 - `attention:juniper` paces the day only after 6 h of it; before that the use is the count itself.
+
+### Needs, energy charge and relief (2026-12-09, needs-not-cost Patches 1-3)
+
+Design: `docs/superpowers/specs/2026-12-08-needs-not-cost-drive-design.md`.
+
+- **Needs (Patch 1, SHADOW).** Every physiology tick also reads six needs (`orion/physiology/needs.py`,
+  fetched by `app/needs_reader.py`): horizon, surprise, connection, learning, heat, energy. Each is a deficit in
+  0..1, or a code word saying why it was not read. Connection rests at 0.5 of the gap distribution (a usual gap
+  is not a need). Drive D = (sum d^3)^(1/3). Held Prime concerns are counted by origin from `turn_who` and
+  `event_ref` only. Lands on `PhysiologyStateV1.needs`, the `physiology_state.needs` column and
+  `GET /physiology/state`. Nothing decides from it. Off: `ORION_PHYSIOLOGY_NEEDS_ENABLED=false`.
+- **Energy priced against the activity allowance.** With `ORION_PHYSIOLOGY_ENERGY_ACTIVITY_ALLOWANCE_USD` (30)
+  the energy price reads Orion's activity forecast (the bill above the always-on floor) against that allowance.
+- **Energy charge (Patch 2).** `POST /physiology/bid` charges a family (p90 of summed `wh_by_host` per act)
+  x tariff / (allowance share over the price horizon) at the posted energy price. NULL and 0.0 on a
+  slot-holding act are unmeasured. A family with no measured act gets `unpriced:energy:wh_by_host_unmeasured`
+  on that decision. Heat stays unpriced (`heat_c_by_host` is never filled). Off:
+  `ORION_PHYSIOLOGY_ENERGY_CHARGE=off`.
+- **Relief (Patch 3, SHADOW).** Once a day (`ORION_PHYSIOLOGY_RELIEF_INTERVAL_SEC`) `app/relief_store.py`
+  learns, per act family and need, how much more the need drops after an act than in matched windows with
+  no act (`orion/physiology/relief.py`: same lane bind state, 4-hour block, need tercile; shrinkage kappa 30;
+  Benjamini-Hochberg at 10%). Series come from stored needs, or are rebuilt from stored inputs
+  (`orion/physiology/need_history.py`); horizon and learning cannot be rebuilt. Writes `physiology_need_relief`.
+  Debug: `GET /physiology/relief`. Replay: `services/orion-durable-runs/evals/need_relief_replay.py`.
+  Off: `ORION_PHYSIOLOGY_RELIEF_ENABLED=false`.
 
 ### Appetite + Choice: `POST /physiology/bid` (2026-10-27, body economy Patch C1, SHADOW)
 
@@ -1566,6 +1786,53 @@ Attention as the want competition (docs/superpowers/specs/2026-11-04-attention-a
 - **Replay.** `evals/event_wants_replay.py [--live --days 14]`: salience per source, the event rank vs
   the old rank, and how often Prime's frame would have had a funded event.
 
+### Attention winners offered to Prime (2026-12-16, a coin-flip test)
+
+Design: docs/superpowers/specs/2026-12-15-attention-winner-steers-design.md. Reader: `app/attention_win_offers.py`; rules:
+`orion/attention/win_offers.py`; what happened, in words: `app/attention_win_evidence.py`.
+
+1. **A win.** Every `ATTENTION_WIN_OFFERS_TICK_SEC` it reads `substrate_attention_broadcast_log`. One source holding the contest
+   for two rows in a row (at most 15 minutes apart) is a win, judged once. A win first seen more than 15 minutes late (the
+   reader was down) is stored as `seen_late` and never offered; after more than 3 hours down, older wins are not stored.
+2. **Does it count?** Only if an offer could wake Prime now: spacing, at most 8 in 24 hours, Prime's thoughts left, the source
+   not quiet, no want of its own, Prime not switched off, and a stored row saying what happened. Every win gets a row in `attention_win_offer`.
+3. **The coin.** Offered: an event want, family `attention.win`, open for 2 hours, which wakes Prime at once. Held back: only the row.
+   The arm is drawn once and stored.
+4. **The clock** starts only after a first offer, with no coin, is funded and wakes a thought (`prime_thought_attention.woke_ref`)
+   that recorded what it could read. Without that list there is no guard, so there is no clock.
+   It must wake one within 30 minutes: an orion-mind without the `attention.win` rule also wakes on it, but at 90 minutes. So
+   deploy orion-mind first. If no offer wakes Prime in 24 hours the reader stops. Fix the cause, then set a new test id in `config/attention_win_test.json` and deploy.
+5. **The end:** 166 counted wins, or 45 days that count.
+   **Or Prime changed** (issue #5334). Every thought stores what it could read: the headers of its frame, its moves, a few switches and limits
+   (`prime_thought_attention.prime_reads`, made by `orion/prime/reads.py`). The first thought since the clock started sets the list. The first
+   later one with another list ends the test for good (`state=changed`); the log and `/health` `attention_wins.prime_reads` name what was added and removed.
+   The report leaves out wins whose two hours had not passed by then. `unrecorded` there means no thought says what it could read, so
+   a change would not be seen; `unrecorded_thoughts` counts the ones that did not, and the report then says "not known", not "yes". Not compared: the words
+   inside a section, the prompt's wording, timeouts and other small settings, and what wakes Prime by code alone. This
+   service adds its own switches to the list when it stores a thought (`SERVICE_SWITCHES` in `orion/prime/reads.py`). The model behind a route is not part of
+   the guard, because the pool may use another when one is busy; the report lists the models that answered. `evals/attention_win_report.py --guard-check`
+   shows on the live thoughts that a change would fire: it adds one made-up thought inside the query and stores nothing. `known_changes` in
+   `config/attention_win_test.json` holds changes that came before recording began; the report, `--dry-run` and `/health` show them. A change first
+   seen after thoughts that recorded nothing counts from the first of those. The report also counts calls to Prime's model that got no answer. A pull request that changes the list fails `scripts/check_attention_test_reads.py` unless it also sets a new test id
+   in `config/attention_win_test.json`, the only place it is set. A new id restarts the test on deploy: ask Juniper.
+   **What Orion may see** (issue #5339): `attention_test_progress`, one row per test: its state, the counted wins rounded down to tens and moved at
+   most once a day, and whether the guard is recording. `attention_win_offer` stays closed to Orion.
+6. **The result** (issue #5221). Rules: `orion/attention/win_report.py`, fixed while the test ran. Command:
+   `evals/attention_win_report.py`. `--dry-run` is safe at any time: it prints totals and reads no arm. `--final --out <dir>`
+   refuses until the test is over and its last window has closed. It then stores each win's four descriptions
+   (`question2_choices`), grades the moves with one local 27B through cortex (verb `attention_win_match`), and writes the
+   report with the decision the design requires. `grades.json` in that folder keeps every prompt, answer, call count and GPU lease.
+   `--rehearse --out <dir>` runs the whole grading path on made-up moves and reads no table: run it once after that build.
+   If the 27B's GPU seat never comes free, no report is written and nothing is decided: run it again. If the pool asks for the
+   seat back, grading goes on for at most 9 more minutes, less when the pool's own deadline is sooner. Then it stops: run the same
+   command again for the rest. Answers are kept. To use another model, a person
+   names it and its seat: `--grader-model`, `--grader-lane`. The report names the model and the seat. Orion cannot read either file yet: issue #5245. Before `--final`, orion-cortex-exec and orion-cortex-orch must run a build that has that verb.
+
+**Blind.** Orion reads this service's logs and `/health`, so both say only how many wins were seen today, errors by type, and
+whether the clock started or the reader stopped.
+Never grant `attention_win_offer` to `orion_readonly`. Kill: `ATTENTION_WIN_OFFERS_ENABLED=false` + restart.
+Replay: `evals/attention_win_replay.py --live` runs the rules and the lookups on the last 7 days (reads only).
+
 ### The cooling world act: the market decides, the pool acts (2026-11-05, ladder retirement PR 5, BINDING)
 
 Orion's one world act -- "hold back new background GPU work while the cabinet warms" (`shed_background_gpu`)
@@ -1619,7 +1886,7 @@ off answers 503.
 | `claude` | `dev_economics_ledger_log` (Claude Code sessions on athena, not Orion's harness) + the `claude` constraint |
 | `vram[]` | `orion_biometrics_summary.measurements` `gpuN_mem_used_mb`/`gpuN_mem_total_mb`/`gpuN_watts`; card -> roles from `config/gpu_pool.yaml` |
 | `processes[]` | the same newest biometrics row: `container_cpu_watts.<name>`, `container_cpu_watts_small`, `cpu_watts_host_other` (CPU watts above idle, PR #2977); top 12; `cores` is None (not published per container); `watts_at_wall_est` + `overhead_factor`/`overhead_basis` (see "Overhead" below) |
-| `hosts[]` | what is spinning each machine (2026-10-30): the newest fresh biometrics row per host (`chassis_watts` from BMC or wall PDU, `gpu_watts_total`, `cpu_watts_total`, `fan_pct_max`, `gpuN_*`, `container_cpu_watts.*`) against Orion's body at rest. Rest is **pinned and dated**, never rolling (a rolling low would hide new always-on work such as the Zelda dojo): `config/physiology/rest_body.yaml` (`approved_rest_w`, else `rest_w`; path = sibling of `ORION_PHYSIOLOGY_HEAT_SENSITIVITY_PATH`, no new key), else defaults circe 541 W / athena 340 W / hecate 96 W (p05 of 2026-10-01..10-13). `other_w` = chassis − GPU − CPU (fans, PSU loss, memory, disks); each part and card is compared with its own p05 over the same dated window (cards: the trailing 7 days, because per-card watts began 2026-10-29; said in `missing`). `recent_floor_w` = trailing-7-day p05: above the pinned rest means new always-on draw. `usd_per_month_at_this_rate` = above-rest W x 730 h x the newest rate. Per card: `top_holders` = lease-seconds held per holder in the window (`gpu_pool_events.cards`; a durable run is named by its `durable_run_workflow.workflow`; time held, not time computing). `top_containers`: CPU watts above idle, sponsored work (rest_body `sponsored`, today `zelda-dojo-live-*` on athena) shown apart in `sponsored[]`. Container ids (circe's biometrics cannot read its docker root) become names from circe's container census on the `gpu-lane-controller@circe` heartbeat in Redis `equilibrium:state` (read-only). `unattributed_above_rest_w` (and `leased_unmetered_above_rest_w`, the part on GPU leases whose turn has no act) is the average watts of the newest complete hour per host in `orion_energy_attribution_hourly`, labelled by `attribution_hour_start` and `attribution_basis`. That hour lags now by design: the sql-writer writes an hour once it has ended plus 3 min, on a 10-min tick, so the newest `hour_start` is 1 h 3 min to about 2 h 13 min old (live 05:09Z: 03:00, written 05:00:54). Older than 3 h is said as stale, not shown. Asleep hosts are a `missing` reason. The pinned-window part rests are cached in-process for 6 h |
+| `hosts[]` | what is spinning each machine (2026-10-30): the newest fresh biometrics row per host (`chassis_watts` from BMC or wall PDU; for a host whose own row has none, hecate, the PDU reading athena makes for it, taken from `orion_biometrics_cluster` at the moment of that row and said in `missing`, with `daily` from `orion_energy_hourly`, sleep included, and no `recent_floor_w`, `gpu_watts_total`, `cpu_watts_total`, `fan_pct_max`, `gpuN_*`, `container_cpu_watts.*`) against Orion's body at rest. Rest is **pinned and dated**, never rolling (a rolling low would hide new always-on work such as the Zelda dojo): `config/physiology/rest_body.yaml` (`approved_rest_w`, else `rest_w`; path = sibling of `ORION_PHYSIOLOGY_HEAT_SENSITIVITY_PATH`, no new key), else defaults circe 541 W / athena 340 W / hecate 96 W (p05 of 2026-10-01..10-13). `other_w` = chassis − GPU − CPU (fans, PSU loss, memory, disks); each part and card is compared with its own p05 over the same dated window (cards: the trailing 7 days, because per-card watts began 2026-10-29; said in `missing`). `recent_floor_w` = trailing-7-day p05: above the pinned rest means new always-on draw. `usd_per_month_at_this_rate` = above-rest W x 730 h x the newest rate. Per card: `top_holders` = lease-seconds held per holder in the window (`gpu_pool_events.cards`; a durable run is named by its `durable_run_workflow.workflow`; time held, not time computing). `top_containers`: CPU watts above idle, sponsored work (rest_body `sponsored`, today `zelda-dojo-live-*` on athena) shown apart in `sponsored[]`. Container ids (circe's biometrics cannot read its docker root) become names from circe's container census on the `gpu-lane-controller@circe` heartbeat in Redis `equilibrium:state` (read-only). `unattributed_above_rest_w` (and `leased_unmetered_above_rest_w`, the part on GPU leases whose turn has no act) is the average watts of the newest complete hour per host in `orion_energy_attribution_hourly`, labelled by `attribution_hour_start` and `attribution_basis`. That hour lags now by design: the sql-writer writes an hour once it has ended plus 3 min, on a 10-min tick, so the newest `hour_start` is 1 h 3 min to about 2 h 13 min old (live 05:09Z: 03:00, written 05:00:54). Older than 3 h is said as stale, not shown. Asleep hosts are a `missing` reason. The pinned-window part rests are cached in-process for 6 h |
 | `value_per_cost[]` | the market's own family-weight evidence (`Market.family_weights`) |
 | `services` | mesh-guardian `stopped_container` cards in `notify_requests` (no recovery event: a listed service may be up again) |
 
@@ -2085,3 +2352,48 @@ See the dream README and the 2026-10-14 PR report for activation and migration o
 `reading.resonance` accepts `ReadingResonanceRunBriefV1` with frozen evidence and a background resource requirement. The checkpointed graph waits for a GPU hold, makes a tool-free gateway judgment, checks quotes/citations, stores `ReadingResonanceResultV1`, releases the hold and finishes. Invalid output is a terminal rejected receipt. Persistence retries reuse the saved answer; transport attempts are bounded. Hub must have bound the request in `reading_resonance` first; the first completed result wins.
 
 The existing `reading.lifecycle.v1` rail carries resonance start/completion/failure. Apply `manual_migration_reading_resonance.sql` before deployment. Tests in `test_reading_resonance_pg.py` need `TEST_POSTGRES_DSN` pointing to an isolated test database; the runtime image gains no dependency. [Implementation and rollout report](../../docs/superpowers/pr-reports/2026-11-11-reading-resonance-runtime-pr.md).
+
+## Postgres connection pools
+
+The service opens two psycopg pools on `POSTGRES_URI`.
+
+1. The shared pool (`DURABLE_RUNS_CHECKPOINT_POOL_MAX`, default 16) carries checkpoint reads and writes and every store (situation, regulation, self-monitor, physiology, temporal-self, personality). `/health` `checkpoint_pool` shows it.
+2. The claim pool (`DURABLE_RUNS_CLAIM_LOCK_POOL_MAX`, default 32) carries only run claims. A claim takes a session advisory lock and keeps its connection for the whole drive, which includes the run's model turn. Drives are already capped at about 7-9 (4 normal, 3 system, plus urgent drivers), so 32 is spare room. `/health` `claim_lock_pool`: `pool_size - pool_available` is the number of runs being driven now.
+
+Why two: until 2026-12-09 claims used the shared pool of 8. On 2026-12-08 13:00-18:00Z, 7-9 runs were driven at once, every shared connection sat under a claim, and 150 runs failed with `PoolTimeout: couldn't get a connection after 30.00 sec`.
+
+When the claim pool is full, a claim waits `DURABLE_RUNS_CLAIM_LOCK_WAIT_SEC` (default 5), then skips the run for this tick (log `durable_claim_lock_pool_exhausted`). The next reconcile tick drives it. Nothing fails.
+
+A `PoolTimeout` inside a step is parked and replayed (`pool_wait:N/M` in `last_error`, case `pool_timeout` on `run.listener_wait`), but only in a workflow that declares its step duplicate-safe (`in_flight_resends`, today `reading.turn` and `session_roundup`), under that same cap. Other workflows spend an attempt as before.
+
+## Model-call sweeper (issue #5619)
+
+`app/call_budget_sweeper.py`, `MODEL_CALL_SWEEPER_ENABLED` (ships `true`). The shared model-call counter (`orion/exploration/call_budget.py`) holds a slot from the moment a call is reserved. If the caller dies, nobody settles the call and the slot stays used for the day. At boot and every 5 minutes this service gives such slots back (`refunded`, reason `orphaned`), then deletes refusals older than 7 days.
+
+| Reserved call | Given back |
+|---|---|
+| its hour is claimed, not sent | 31 minutes after the claim |
+| sent (`dispatched_at` is set) | never: 31 minutes after the send it is counted as `consumed` with `refund_reason = 'swept_sent'` (no receipt). Only its sender can still give it back, by reporting that no model ran |
+| planned by a run that is over | at the next pass |
+| planned by a run that is still going | not by the sweeper |
+| planned by an id `durable_admission_runs` does not hold | 4 hours after it was reserved |
+
+So a caller passes its durable run id as `plan_batch_id`. A run can plan again under the same id; it should first call `refund_calls` with every id of the earlier plan, because unused calls stay held while the run is live. Calls that were sent stay counted. No caller reserves calls yet, so a pass finds nothing to do.
+
+`/health` `call_budget_sweeper` shows the last pass and the last error. A failed delete shows there too, and does not undo the slots given back. `MODEL_CALL_EXPLORATION_SHARE` (ships `0`, at most `120`) is how many of the 600 daily calls explorers and investigations may use; `/health` shows it as `model_call_exploration_share`.
+
+Needs `manual_migration_model_call_budget_v3.sql` and `scripts/sql/2026-12-22_grant_model_call_budget_refusal_services.sql`.
+
+## Rest mode
+
+Each rest and wake is copied into `temporal_self_event` as `rest_transition`. A job whose deadline passes during a rest still ends `workflow_deadline`. The rest record is the Redis key `orion:mesh:rest_mode`; an unreadable one reads as awake. Design: `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`.
+
+## Feeling shadow node (Patch 1)
+
+Design: `docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md` (Patch 1). Runs as the `feeling` node inside the existing `temporal_self.update` thread (`ingest -> regulate -> physiology -> immune -> self_monitor -> feeling -> chronicle -> done`) on the ~120 s + Juniper chat-turn cadence. No new microservice, no LLM calls, no GPU holds.
+
+- **Canonical live arousal:** reads Redis `orion:regulation:latest` exclusively through `orion/regulation/arousal_read.py` + `orion/regulation/arousal_view.py` (no duplicate age gate, no fallback to a DB `arousal_transition` row when stale/missing/failed). Evidence ref is `arousal_transition:<since>:<level>`.
+- **Freshness audit (Orion Round 3 Q3):** stamps `arousal_age_sec` (`None` when stale/missing/failed) and `arousal_read_failures_today` (local-day count) onto every `FeelingFrameV1` and every persisted `feeling_transition` row in `temporal_self_event`.
+- **Surfaces:** Redis `orion:feeling:latest` (TTL `FEELING_REDIS_TTL_SEC`, default 360 s), `GET /feeling/state` (read-only debug; no quadrant `region` field), `/health` `temporal_self.feeling`, and durable `feeling_transition` rows in `temporal_self_event` (readable by `orion_readonly` through `orion_scope.temporal_self_event` from day one).
+- **Shadow boundary (Patch 1 non-goals):** `feeling_transition` is excluded from `GET /temporal-self/now` (`SHADOW_NOW_EXCLUDED_KINDS`) and Prime catch-up (`EXCLUDED_KINDS`), and no live join touches Attention, Understanding, or Prime until Patch 2 (after attention winner test `2026-12-b` closes and issue #5625 settles the provisional constants).
+- **Rollback:** `FEELING_SHADOW_ENABLED=false` and restart. Budgeted news thresholds are configurable via `FEELING_NEWS_*` keys.

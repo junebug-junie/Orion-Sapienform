@@ -79,6 +79,20 @@ class Settings(BaseSettings):
     # nothing decays at all.
     enable_dynamics_tick: bool = Field(True, alias="SUBSTRATE_DYNAMICS_TICK_ENABLED")
     dynamics_tick_interval_sec: float = Field(30.0, alias="SUBSTRATE_DYNAMICS_TICK_INTERVAL_SEC")
+    # The loop stops waiting for a tick after this long and starts the next one
+    # (issue #5004). The longest gap between completed ticks was 746 s (2026-12-14),
+    # so that tick took at most ~716 s after the 30 s wait.
+    dynamics_tick_timeout_sec: float = Field(
+        1800.0, gt=0, alias="SUBSTRATE_DYNAMICS_TICK_TIMEOUT_SEC"
+    )
+    # Limits on one FalkorDB read/connect by the shared graph store. The slowest
+    # logged query took under 1 s on 2026-12-15.
+    falkor_socket_timeout_sec: float = Field(
+        30.0, gt=0, alias="SUBSTRATE_FALKOR_SOCKET_TIMEOUT_SEC"
+    )
+    falkor_connect_timeout_sec: float = Field(
+        5.0, gt=0, alias="SUBSTRATE_FALKOR_CONNECT_TIMEOUT_SEC"
+    )
     # since_last: decay stored activation only by the time since its last decay
     # (metadata activation_decayed_at). legacy: pre-2026-10-06 compounding decay
     # by full age every tick -- rollback only. Validated in
@@ -222,6 +236,23 @@ class Settings(BaseSettings):
     street_camera_up_max_age_sec: float = Field(
         600.0, gt=0.0, alias="SUBSTRATE_STREET_CAMERA_UP_MAX_AGE_SEC"
     )
+    # Room arrival events -> node:substrate.room_arrival (issue #4537).
+    room_attention_enabled: bool = Field(True, alias="SUBSTRATE_ROOM_ATTENTION_ENABLED")
+    room_events_channel: str = Field(
+        "orion:vision:room:events", alias="SUBSTRATE_ROOM_EVENTS_CHANNEL"
+    )
+    room_attention_tick_interval_sec: float = Field(
+        30.0, gt=0.0, alias="SUBSTRATE_ROOM_ATTENTION_TICK_INTERVAL_SEC"
+    )
+    room_camera_up_max_age_sec: float = Field(
+        180.0, gt=0.0, alias="SUBSTRATE_ROOM_CAMERA_UP_MAX_AGE_SEC"
+    )
+    room_attention_stream_ids: str = Field("cam0", alias="SUBSTRATE_ROOM_ATTENTION_STREAMS")
+    room_arrival_look_enabled: bool = Field(True, alias="SUBSTRATE_ROOM_ARRIVAL_LOOK_ENABLED")
+    room_look_request_channel: str = Field(
+        "orion:vision:room:look:request", alias="SUBSTRATE_ROOM_LOOK_REQUEST_CHANNEL"
+    )
+    attention_world_hub_enabled: bool = Field(True, alias="SUBSTRATE_ATTENTION_WORLD_HUB_ENABLED")
     # Strain news -> the workspace competition (docs/superpowers/specs/2026-10-20-strain-loop-design.md
     # Part 2; orion/regulation/strain_news.py). Reads orion:regulation:latest every tick and writes
     # node:substrate.strain's prediction_error = 1.0 on a strain news event (onset / escalation /
@@ -245,6 +276,11 @@ class Settings(BaseSettings):
     attention_broadcast_interval_sec: float = Field(
         30.0, alias="ORION_ATTENTION_BROADCAST_INTERVAL_SEC"
     )
+    # Same limit for the attention contest. The longest normal gap between rows
+    # was 436 s over the week to 2026-12-15.
+    attention_broadcast_tick_timeout_sec: float = Field(
+        900.0, gt=0, alias="ORION_ATTENTION_BROADCAST_TICK_TIMEOUT_SEC"
+    )
     attention_broadcast_min_salience: float = Field(
         0.05, alias="ORION_ATTENTION_BROADCAST_MIN_SALIENCE"
     )
@@ -255,6 +291,14 @@ class Settings(BaseSettings):
     attention_broadcast_log_retention_hours: float = Field(
         168.0, alias="ORION_ATTENTION_BROADCAST_LOG_RETENTION_HOURS"
     )
+    # Car session hold on the attention broadcast. On: the written row carries
+    # held_open_loop_id, held_node_ids, and held_since, including null when the
+    # hold is clear. Off: those keys are omitted. Ships on (Juniper 2026-12-12)
+    # so a later pull request is not required to enable it. Rebuild Hub from
+    # this commit with substrate-runtime. The message Hub sends to thought
+    # drops the three keys, so an older thought does not fail the turn.
+    # The stamp ceiling lives on sql-writer (ATTENTION_WORLD_BODY_STAMP_MAX_AGE_SEC).
+    attention_world_body_enabled: bool = Field(True, alias="ATTENTION_WORLD_BODY_ENABLED")
     # Prediction-error magnitude history (docs/superpowers/specs/2026-10-02-
     # reverie-prediction-error-magnitude-proposal.md, step 1). When on, the
     # attention-broadcast tick records each node:substrate.* node's
@@ -708,20 +752,6 @@ class Settings(BaseSettings):
     perception_log_only_stream_ids: str = Field(
         "doorbell", alias="SUBSTRATE_PERCEPTION_LOG_ONLY_STREAM_IDS"
     )
-    # Camera scene change scorer (PE retire Patch 3, 2026-11-24; design
-    # docs/superpowers/specs/2026-11-24-pe-retire-perception-and-alarms-design.md rev 4).
-    # rank_v2 (default): two-stage rank (orion/substrate/scene_change.py) -- each frame's raw
-    # 1 - cos ranked against the same stream's last 2 h, the trailing 5 min's smallest p ranked
-    # against the node's own 5-min minima over 24 h; value = max(0, -ln p2 - 1) nats, rows
-    # scale v2 / v2_partial. legacy_z: the old clipped EWMA z (clip(z, 0, 3) / 3), written as
-    # scale v1 -- a rollback only: v1 rows are not read by the contests or curiosity's bar, so
-    # under legacy_z both cameras read insufficient_history and never seed curiosity.
-    # Any other value reads as rank_v2 (logged). Deleted with the legacy z path by cleanup step
-    # 5b after the 7-day eval and #3806.
-    perception_scene_change_scorer: str = Field(
-        "rank_v2", alias="SUBSTRATE_PERCEPTION_SCENE_CHANGE_SCORER"
-    )
-
     # Health monitor -> orion-notify attention alerts. Edge-triggered (fires only
     # on healthy->unhealthy transitions), not polled-and-spammed.
     health_check_interval_sec: float = Field(

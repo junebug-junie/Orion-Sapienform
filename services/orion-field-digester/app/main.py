@@ -32,7 +32,8 @@ def build_heartbeat_chassis() -> HeartbeatOnly:
             bus_url=s.orion_bus_url,
             bus_enabled=s.orion_bus_enabled,
             heartbeat_interval_sec=s.heartbeat_interval_sec,
-        )
+        ),
+        heartbeat_details=worker.causal_geometry_heartbeat_details,
     )
 
 

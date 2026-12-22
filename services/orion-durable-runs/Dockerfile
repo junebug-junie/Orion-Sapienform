@@ -33,6 +33,7 @@ COPY config/physiology/families.yaml /app/config/physiology/families.yaml
 COPY config/grammar/output_used_families.yaml /app/config/grammar/output_used_families.yaml
 # Attention patch 3d: the market's consent gate (acts that are hard to put back, and who agreed).
 COPY config/physiology/consent.yaml /app/config/physiology/consent.yaml
+COPY config/attention_win_test.json /app/config/attention_win_test.json
 # Pinned per-host rest watts: GET /physiology/report hosts/unit_costs measure above this (PR #2992).
 COPY config/physiology/rest_body.yaml /app/config/physiology/rest_body.yaml
 # Orion's now (integration patch 1): the organ registry (which organ each experience belongs to, and
@@ -42,6 +43,8 @@ COPY config/integration/organs.yaml /app/config/integration/organs.yaml
 # load config/rhythm/clocks.yaml beside gpu_pool.yaml. Without this COPY the
 # live container has no /app/config/rhythm and the registry fails to load.
 COPY config/rhythm /app/config/rhythm
+# Hecate project sessions (spec 2026-12-16 section 5, part 3): one config file for all limits.
+COPY config/projects /app/config/projects
 COPY services/orion-durable-runs /app
 
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8121"]

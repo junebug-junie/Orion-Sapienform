@@ -298,11 +298,15 @@ instruments:
         sql: >-
           SELECT count(DISTINCT run_id) FROM substrate_durable_run_state
           WHERE resumed_from_node IS NOT NULL
-        recorded: 2
-        recorded_at: 2026-09-07
+        recorded: 0
+        recorded_at: 2026-12-22
         blocks: O3
         note: >-
-          Acceptance check passed live: run ff8a379217d8 was container-restarted
+          0 on 2026-12-22 does not mean no run resumed: admitted runs, which are
+          all but the situation.update runs in the retained window (since
+          2026-09-23), never wrote this field (issue #5335). Re-read it when that issue closes. Earlier reads:
+          2 on 2026-09-07, 41 on 2026-12-02 (issue #4195), all aged out since.
+          2026-09-07, acceptance check passed live: run ff8a379217d8 was container-restarted
           4.5h into a harness_turn, resumed under the same run_id, and finished
           (journal + finish-detail) 2026-09-07 04:37:29Z after 8 attempts (2 RPC
           timeouts from a missing bus-catalog entry, then legitimate no_final_frame

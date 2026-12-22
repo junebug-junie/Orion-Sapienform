@@ -8,7 +8,9 @@ Fake pool, durable-runs and outreach; no network."""
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from scripts.intention_order import DELIVERED_SQL, IntentionDesk, build_carry_request
 from scripts.orion_day_order import DurableUnavailable
@@ -25,6 +27,25 @@ ROW = {"promised_at": PROMISED, "promises_made": [{"offer": False, "quote": QUOT
        "prompt": "have a look at the PRs", "response": f"Accepted, lightly. {QUOTE}."}
 
 
+class Record:
+    """Like asyncpg's: reads by name, iterates its VALUES, and is not a ``Mapping``."""
+
+    def __init__(self, data):
+        self._data = dict(data)
+
+    def __getitem__(self, key):
+        return self._data[key]
+
+    def __iter__(self):
+        return iter(self._data.values())
+
+    def keys(self):
+        return self._data.keys()
+
+    def get(self, key, default=None):
+        return self._data.get(key, default)
+
+
 class Conn:
     def __init__(self, row, delivered=False):
         self.row, self.delivered, self.calls = row, delivered, []
@@ -39,7 +60,7 @@ class Conn:
 
     async def fetch(self, sql, *args):
         self.calls.append(("fetch", sql, args))
-        return list(getattr(self, "ledger_rows", None) or [])
+        return [Record(r) for r in getattr(self, "ledger_rows", None) or []]
 
     def transaction(self):
         conn = self
@@ -221,6 +242,7 @@ def test_build_carry_request_is_a_valid_durable_request():
     assert src.horizon_at - NOW > timedelta(hours=40)
     # #3354: the carry turn's budget is the order's (3600 s by default), not a generic turn limit.
     assert req.brief.timeout_sec == 3600.0
+    assert req.admission.priority == "background"
     assert build_carry_request(order().model_copy(update={"timeout_sec": 2400.0}), src).brief.timeout_sec == 2400.0
 
 
@@ -387,6 +409,52 @@ def test_notes_only_without_a_project_step_source_is_still_refused():
     assert asyncio.run(d.deliver(nxt)).status == "refused"
 
 
+def test_notes_only_project_choice_reads_the_choice_row():
+    d = desk(run={"status": "completed", "carry": {"source": "project_choice"}}, row={"changed": True})
+    res = asyncio.run(d.deliver(_notes_req()))
+    assert res.status == "already_delivered" and res.stored is True and res.pinged is False
+    assert res.detail == "choice recorded; changed=1"
+
+
+def test_notes_only_project_choice_with_no_row_is_not_a_success():
+    d = desk(run={"status": "completed", "carry": {"source": "project_choice"}}, row=None)
+    res = asyncio.run(d.deliver(_notes_req()))
+    assert res.status == "failed" and res.stored is False
+    assert res.detail == "no choice row; changed=0"
+
+
+def test_notes_only_project_choice_trusts_a_landed_start_over_a_false_flag():
+    class _Conn(Conn):
+        async def fetchrow(self, sql, *args):
+            self.calls.append(("fetchrow", sql, args))
+            if "orion_project_choice" in sql:
+                return Record({"changed": False})
+            return Record({"hit": 1})
+
+    d = desk(run={"status": "completed", "carry": {"source": "project_choice"}}, row=None)
+    d.conn = _Conn(None)
+    d._pool_provider = lambda: Pool(d.conn)
+    res = asyncio.run(d.deliver(_notes_req()))
+    assert res.status == "already_delivered" and res.stored is True
+    assert res.detail == "choice recorded; changed=1"
+
+
+def test_notes_only_project_choice_counts_a_start_when_the_row_is_missing():
+    class _Conn(Conn):
+        async def fetchrow(self, sql, *args):
+            self.calls.append(("fetchrow", sql, args))
+            if "orion_project_choice" in sql:
+                return None
+            return Record({"hit": 1})
+
+    d = desk(run={"status": "completed", "carry": {"source": "project_choice"}}, row=None)
+    d.conn = _Conn(None)
+    d._pool_provider = lambda: Pool(d.conn)
+    res = asyncio.run(d.deliver(_notes_req()))
+    assert res.status == "failed" and res.stored is False
+    assert res.detail == "no choice row; changed=1"
+
+
 def test_order_captures_head_before_the_project_step_is_spawned(monkeypatch, tmp_path):
     monkeypatch.setenv("ORION_DIG_PROJECT_ENABLED", "true")
     monkeypatch.setenv("ORION_PROJECTS_ROOT", str(tmp_path))
@@ -404,6 +472,25 @@ def test_order_captures_head_before_the_project_step_is_spawned(monkeypatch, tmp
     assert brief["head_before_ok"] is True
     assert brief["route"] == "notes_only"
     assert "Already lived (projects now): could not be read." in brief["prompt"]
+
+
+def test_a_project_opened_30_days_ago_still_gets_a_step_and_a_resend_keeps_its_deadline(monkeypatch, tmp_path):
+    """Issue #5258: the deadline was the project's opened_at + 7 days, so Hub refused every later step."""
+    monkeypatch.setenv("ORION_DIG_PROJECT_ENABLED", "true")
+    monkeypatch.setenv("ORION_PROJECTS_ROOT", str(tmp_path))
+    folder = tmp_path / PID
+    folder.mkdir()
+    row = {"project_id": PID, "title": "Ridge", "why": "map the ridge", "status": "active", "workdir": str(folder),
+           "opened_at": NOW - timedelta(days=30), "closed_at": None, "last_step_corr": None}
+    d = desk(row=row)
+    d._head_reader = lambda path: "abc1234"
+    res = asyncio.run(d.order(order(event_ref=f"project:{PID}")))
+    assert res.status == "submitted" and res.horizon_at == NOW + timedelta(days=7)
+    assert d.durable.submitted[0]["brief"]["horizon_at"] == d.durable.submitted[0]["admission"]["deadline_at"]
+    # Prime lost the answer and sends the order again two days later: the run keeps its first deadline.
+    again = desk(row=row, run={"status": "running", "created_at": (NOW - timedelta(days=2)).isoformat()})
+    res = asyncio.run(again.order(order(event_ref=f"project:{PID}")))
+    assert res.status == "exists" and res.horizon_at == NOW + timedelta(days=5)
 
 
 def test_order_marks_an_unreadable_before_head(monkeypatch, tmp_path):
@@ -430,6 +517,230 @@ def test_notes_only_unread_before_head_is_not_credited():
     res = asyncio.run(d.deliver(_notes_req()))
     assert res.stored and res.step_produced is False
     assert store.steps[-1].note == "before head unread"
+
+
+# --- #4707 / #4714: the commit is read, and credited only inside the run's window --------------
+
+_WINDOW_RUN = {
+    "created_at": "2026-12-08T16:00:00+00:00",
+    "history": [{"event": "run.started", "generated_at": "2026-12-08T16:01:00+00:00"},
+                {"event": "run.completed", "generated_at": "2026-12-08T16:30:00+00:00"}],
+}
+
+
+def _patch_desk_global(monkeypatch, name, value):
+    """Patch a name in the module IntentionDesk actually runs in. This suite's conftest clears
+    sys.modules['scripts.*'] before every test, so a string target like
+    "scripts.intention_order.read_commit_info" imports a fresh module the desk never reads."""
+    monkeypatch.setitem(IntentionDesk.deliver.__globals__, name, value)
+
+
+def _carry_windowed() -> dict:
+    run = _carry()
+    run.update(_WINDOW_RUN)
+    return run
+
+
+def test_notes_only_credits_a_commit_inside_the_run_window_with_its_subject(monkeypatch):
+    """#4707 Done-when: a produced=1 row carries the commit subject as its note."""
+    store = _project_store()
+    d = desk(run=_carry_windowed())
+    d._project_store = store
+    d._head_reader = lambda path: "bbb2222"
+    _patch_desk_global(monkeypatch, "read_commit_info",
+        lambda workdir, sha: {"subject": "vision game: three round kinds",
+                              "committer_at": datetime(2026, 12, 8, 16, 12, tzinfo=timezone.utc)},
+    )
+    res = asyncio.run(d.deliver(_notes_req()))
+    assert res.stored and res.step_produced is True
+    step = store.steps[-1]
+    assert step.produced == 1 and step.artifact == "bbb2222"
+    # The subject is quoted and labeled as the commit's words, in the row and in Prime's close.
+    assert step.note == 'commit: "vision game: three round kinds" (files unread)'  # the commits here are made up
+    assert 'commit: "vision game: three round kinds"' in (res.detail or "")
+
+
+def test_notes_only_does_not_credit_a_commit_made_before_the_run(monkeypatch):
+    """#4714 Done-when: a commit made before the run started is not credited to the step."""
+    store = _project_store()
+    d = desk(run=_carry_windowed())
+    d._project_store = store
+    d._head_reader = lambda path: "bbb2222"
+    _patch_desk_global(monkeypatch, "read_commit_info",
+        lambda workdir, sha: {"subject": "another turn's work",
+                              "committer_at": datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)},
+    )
+    res = asyncio.run(d.deliver(_notes_req()))
+    assert res.stored and res.step_produced is False
+    step = store.steps[-1]
+    assert step.produced == 0 and step.artifact is None
+    # The note names the refused commit, its clock and the window, so the row can be checked
+    # without the run tables (issue #4171) and re-judged later (issue #4800).
+    assert step.note == ("outside: bbb2222 clocked 2026-12-08T15:00:00Z; "
+                         "window 2026-12-08T16:00:00Z to 2026-12-08T16:30:00Z")
+    assert step.note in (res.detail or "")
+
+
+def test_notes_only_unread_commit_still_closes_with_an_honest_note(monkeypatch):
+    """A commit Hub cannot read closes the step, but the note says the credit was unverified."""
+    store = _project_store()
+    d = desk(run=_carry_windowed())
+    d._project_store = store
+    d._head_reader = lambda path: "bbb2222"
+    _patch_desk_global(monkeypatch, "read_commit_info", lambda workdir, sha: None)
+    res = asyncio.run(d.deliver(_notes_req()))
+    assert res.stored and res.step_produced is True
+    step = store.steps[-1]
+    assert step.produced == 1 and step.artifact == "bbb2222"
+    # The note says the credit rests on the head change alone — no commit clock was read.
+    assert "credited on head change alone" in (step.note or "")
+
+
+def test_run_window_reads_the_run_record():
+    d = desk(run=_carry())
+    start, end = d._run_window(_WINDOW_RUN)
+    assert start == datetime(2026, 12, 8, 16, 0, tzinfo=timezone.utc)
+    assert end == datetime(2026, 12, 8, 16, 30, tzinfo=timezone.utc)
+    # Live stamps are timestamptz (durable_admission_runs.created_at, durable_resource_events.
+    # generated_at) and arrive as ISO with an offset; a non-UTC offset is converted, not dropped.
+    mt = d._run_window({"created_at": "2026-12-08T09:00:00-07:00",
+                        "history": [{"generated_at": "2026-12-08T09:30:00-07:00"}]})
+    assert mt == (datetime(2026, 12, 8, 16, 0, tzinfo=timezone.utc),
+                  datetime(2026, 12, 8, 16, 30, tzinfo=timezone.utc))
+    # A naive stamp is read as UTC (no producer writes one today; pinned so the choice is visible).
+    assert d._run_window({"created_at": "2026-12-08T16:00:00"})[0] == datetime(
+        2026, 12, 8, 16, 0, tzinfo=timezone.utc)
+    # A run with no timestamps has no window: never assume a commit is inside it.
+    assert d._run_window({"status": "completed"}) == (None, None)
+
+
+def test_run_window_replays_a_captured_live_run_record():
+    """Orion r2 on PR #4776, q3: the window reader against a real ``GET /runs/{id}`` answer.
+
+    The fixture is durable-runs' answer for run intention-621417804fac9c41, captured 2026-12-09.
+    That run is behind the only live step row then (step_6bd466ca3bbf4c0e). Each event's
+    ``detail`` is emptied and keys the reader does not use are dropped; nothing else is changed.
+    """
+    from orion.dig.project import credit_commit_in_window
+    from orion.schemas.resource_admission import ResourceEventV1
+
+    run = json.loads((Path(__file__).parent / "fixtures" / "durable_run_status_project_step.json").read_text())
+    assert run["status"] == "completed" and len(run["history"]) == 12
+    # The stored lines still fit the model the store writes them through (extra="forbid"):
+    # a renamed field fails here, not as a silent "window unchecked" on every step.
+    for event in run["history"]:
+        ResourceEventV1.model_validate(event)
+    start, end = desk(run=_carry())._run_window(run)
+    assert start == datetime(2026, 12, 8, 3, 43, 54, 189385, tzinfo=timezone.utc)
+    assert end == datetime(2026, 12, 8, 4, 30, 19, 656201, tzinfo=timezone.utc)  # its run.completed line
+    # That step's real commit (93b4195f, committer clock read from the folder's loose object)
+    # sits inside the window: the live row would have been credited under this rule.
+    real_commit = datetime(2026, 12, 8, 4, 27, 48, tzinfo=timezone.utc)
+    assert credit_commit_in_window(real_commit, window_start=start, window_end=end) == "credit"
+
+
+def test_run_window_reads_lines_built_the_way_the_run_store_builds_them():
+    """The run store writes each history line as ``ResourceEventV1(...).model_dump(mode="json")``
+    (orion/durable_runs/registry_store.py ``_event``). Built the same way here, so a renamed
+    ``event`` or ``generated_at`` breaks this test."""
+    from orion.schemas.resource_admission import ResourceEventV1
+
+    def stored(event: str, at: datetime) -> dict:
+        return ResourceEventV1.model_validate({
+            "schema_version": "durable.resource.event.v1", "entry_id": f"e:{event}", "event": event,
+            "run_id": "r1", "thread_id": "r1", "correlation_id": CORR,
+            "generated_at": at.isoformat(), "detail": {"session_id": None},
+        }).model_dump(mode="json")
+
+    created = datetime(2026, 12, 8, 16, 0, tzinfo=timezone.utc)
+    done = created + timedelta(minutes=30)
+    run = {"created_at": created.isoformat(),
+           "history": [stored("run.accepted", created), stored("run.started", created + timedelta(minutes=1)),
+                       stored("run.completed", done), stored("run.listener_wait", done + timedelta(hours=1))]}
+    assert desk(run=_carry())._run_window(run) == (created, done)
+
+
+def _deliver_step(store, run, head, correlation_id=CORR):
+    d = desk(run=run)
+    d._project_store = store
+    d._head_reader = lambda path: head
+    req = IntentionDeliverV1(concern_id=CID, run_id=intention_run_id(CID), correlation_id=correlation_id,
+                             route="notes_only")
+    return asyncio.run(d.deliver(req)), store.steps[-1]
+
+
+def _next_day_run(**carry) -> dict:
+    run = _carry(**carry)
+    run.update({"created_at": "2026-12-09T16:00:00+00:00",
+                "history": [{"event": "run.completed", "generated_at": "2026-12-09T16:30:00+00:00"}]})
+    return run
+
+
+_COMMITS = {
+    "bbb2222": {"subject": "another turn's work", "committer_at": datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)},
+    "ccc3333": {"subject": "step B's own work", "committer_at": datetime(2026, 12, 9, 16, 10, tzinfo=timezone.utc)},
+}
+
+
+def _chain_with_a_refused_commit(monkeypatch):
+    """An earlier credited step (aaa1111), then step A refuses bbb2222 as outside its window."""
+    store = _project_store()
+    store.record_step(PID, "corr-earlier", 1, "aaa1111", None, workdir=FOLDER)
+    _patch_desk_global(monkeypatch, "read_commit_info", lambda workdir, sha: _COMMITS.get(sha))
+    _res, step_a = _deliver_step(store, _carry_windowed(), "bbb2222")
+    assert step_a.produced == 0 and step_a.artifact is None
+    # The refused step has no artifact, so the carry chain still points at the older head.
+    assert store.last_artifact(PID) == "aaa1111"
+    return store
+
+
+def test_a_refused_commit_stays_refused_when_the_next_step_falls_back_to_the_last_artifact(monkeypatch):
+    """Orion r2 on PR #4776, q5. Step B's own before-head capture failed, so its before head is
+    the older artifact and HEAD (the refused commit) looks new. The window check still refuses
+    it: the commit is clocked a day before B's run."""
+    store = _chain_with_a_refused_commit(monkeypatch)
+    res, step_b = _deliver_step(store, _next_day_run(head_before=None, head_before_ok=False), "bbb2222", "corr-b")
+    assert res.step_produced is False and step_b.correlation_id == "corr-b"
+    assert step_b.produced == 0 and step_b.artifact is None
+    assert step_b.note.startswith("outside: bbb2222 clocked 2026-12-08T15:00:00Z")
+    assert store.last_artifact(PID) == "aaa1111"
+
+
+def test_a_step_after_a_refused_commit_is_credited_with_its_own_commit_only(monkeypatch):
+    """Same chain, but step B commits. Its row names its own commit and subject; the refused
+    commit under it is named by no credited row."""
+    store = _chain_with_a_refused_commit(monkeypatch)
+    res, step_b = _deliver_step(store, _next_day_run(head_before=None, head_before_ok=False), "ccc3333", "corr-b")
+    assert res.step_produced is True
+    assert step_b.produced == 1 and step_b.artifact == "ccc3333"
+    assert step_b.note == 'commit: "step B\'s own work" (files unread)'
+    assert [s.artifact for s in store.steps if s.produced == 1] == ["aaa1111", "ccc3333"]
+
+
+def test_a_refused_commit_inside_the_next_runs_start_slack_is_credited_through_the_fallback(monkeypatch):
+    """KNOWN WRONG, pinned so it is visible (issue #4840). The refused commit is clocked 10 minutes
+    before step B's run was created, inside the 15 minute start slack. B's before-head capture
+    failed and B committed nothing, yet B is credited with it. When issue #4840 is fixed this
+    flips to produced == 0."""
+    store = _chain_with_a_refused_commit(monkeypatch)
+    _patch_desk_global(monkeypatch, "read_commit_info", lambda workdir, sha: {
+        "subject": "another turn's work", "committer_at": datetime(2026, 12, 9, 15, 50, tzinfo=timezone.utc)})
+    _res, step_b = _deliver_step(store, _next_day_run(head_before=None, head_before_ok=False), "bbb2222", "corr-b")
+    assert step_b.produced == 1 and step_b.artifact == "bbb2222"
+    # With a good capture the same commit is not credited: before == after, no lasting trace.
+    _res, step_c = _deliver_step(store, _next_day_run(head_before="bbb2222"), "bbb2222", "corr-c")
+    assert step_c.produced == 0 and step_c.note == "no lasting trace"
+
+
+def test_run_window_ends_at_the_first_terminal_event_not_a_later_line():
+    # Review finding on PR #4776: a line written after the run finished (a delivery receipt)
+    # must not stretch the window over another turn's commit.
+    d = desk(run=_carry())
+    run = {"created_at": "2026-12-08T16:00:00+00:00",
+           "history": [{"event": "run.started", "generated_at": "2026-12-08T16:01:00+00:00"},
+                       {"event": "run.completed", "generated_at": "2026-12-08T16:30:00+00:00"},
+                       {"event": "run.listener_wait", "generated_at": "2026-12-08T17:45:00+00:00"}]}
+    assert d._run_window(run)[1] == datetime(2026, 12, 8, 16, 30, tzinfo=timezone.utc)
 
 
 def test_order_reads_the_projects_now_before_a_project_step(monkeypatch, tmp_path):
@@ -471,8 +782,8 @@ def test_order_appends_the_step_ledger_when_the_now_cites_nothing(monkeypatch, t
 
     d = desk(row=row, durable_runs_url="http://durable.test:8124", now_reader=fake_now)
     d.conn.ledger_rows = [{
-        "title": "Ridge", "why": "map the ridge", "produced": 1,
-        "artifact": "abc1234", "note": "left a map",
+        "produced": 1, "artifact": "abc1234def56789", "note": "left a map",
+        "closed_at": datetime(2026, 11, 11, 9, 30, tzinfo=timezone.utc), "closed_steps": 1,
     }]
     d._head_reader = lambda path: None
     res = asyncio.run(d.order(order(event_ref=f"project:{PID}")))
@@ -480,12 +791,12 @@ def test_order_appends_the_step_ledger_when_the_now_cites_nothing(monkeypatch, t
     prompt = d.durable.submitted[0]["brief"]["prompt"]
     assert "Already lived (projects now): none." in prompt
     assert "Already lived (project ledger):" in prompt
-    assert "Ridge — map the ridge" in prompt and "produced 1" in prompt
-    assert "artifact abc1234" in prompt and "left a map" in prompt
+    # The title and the why are already in the prompt, so the line spends its room on the step (issue #5000).
+    assert "- step closed 2026-11-11 09:30Z; produced 1; artifact abc1234def56; left a map" in prompt
     assert d.durable.submitted[0]["brief"]["lived_source"] == "ledger"
 
 
-def test_order_skips_the_ledger_when_the_now_already_cited_the_project(monkeypatch, tmp_path):
+def test_order_shows_the_ledger_even_when_the_now_cited_the_project(monkeypatch, tmp_path):
     monkeypatch.setenv("ORION_DIG_PROJECT_ENABLED", "true")
     monkeypatch.setenv("ORION_PROJECTS_ROOT", str(tmp_path))
     folder = tmp_path / PID
@@ -499,14 +810,238 @@ def test_order_skips_the_ledger_when_the_now_already_cited_the_project(monkeypat
                 "lived": ["Ridge: commit abc"], "use_status": 200}
 
     d = desk(row=row, durable_runs_url="http://durable.test:8124", now_reader=fake_now)
+    d.conn.ledger_rows = [{"produced": 1, "artifact": "abc1234", "note": "left a map", "closed_steps": 1}]
     d._head_reader = lambda path: None
     res = asyncio.run(d.order(order(event_ref=f"project:{PID}")))
     assert res.status == "submitted"
     prompt = d.durable.submitted[0]["brief"]["prompt"]
     assert "Ridge: commit abc" in prompt
-    assert "Already lived (project ledger):" not in prompt
+    assert "Already lived (project ledger):" in prompt and "left a map" in prompt
     assert d.durable.submitted[0]["brief"]["lived_source"] == "now_cites"
-    assert not any(call[0] == "fetch" for call in d.conn.calls)
+
+
+def _project_prompt(monkeypatch, tmp_path, *, ledger_rows=(), plan=None, why="map the ridge well"):
+    monkeypatch.setenv("ORION_DIG_PROJECT_ENABLED", "true")
+    monkeypatch.setenv("ORION_PROJECTS_ROOT", str(tmp_path))
+    folder = tmp_path / PID
+    folder.mkdir(exist_ok=True)
+    if plan is not None:
+        (folder / "PLAN.md").write_text(plan)
+    row = {"project_id": PID, "title": "Ridge", "why": why, "status": "active", "workdir": str(folder),
+           "opened_at": datetime(2026, 11, 12, tzinfo=timezone.utc), "closed_at": None, "last_step_corr": None}
+    d = desk(row=row)
+    d.conn.ledger_rows = list(ledger_rows)
+    d._head_reader = lambda path: None
+    res = asyncio.run(d.order(order(event_ref=f"project:{PID}")))
+    assert res.status == "submitted", res.detail
+    return d.durable.submitted[0]["brief"]["prompt"]
+
+
+def _closed(n, **kw):
+    return {"produced": 1, "artifact": "abc1234", "note": "left a map", "closed_steps": n, **kw}
+
+
+def test_step_prompt_shows_the_plan_or_says_there_is_none(monkeypatch, tmp_path):
+    prompt = _project_prompt(monkeypatch, tmp_path)
+    assert "has no PLAN.md yet" in prompt and "also do one piece of the work" in prompt
+    prompt = _project_prompt(monkeypatch, tmp_path, plan="Next step: draw the north face")
+    assert "Next step: draw the north face" in prompt and "has no PLAN.md" not in prompt
+    assert "The plan is behind" not in prompt and "REVIEW.json" not in prompt
+
+
+def test_step_prompt_says_the_plan_is_behind_from_the_newest_step_that_knows(monkeypatch, tmp_path):
+    behind = [_closed(3, plan_updated=None), _closed(3, plan_updated=False), _closed(3, plan_updated=True)]
+    prompt = _project_prompt(monkeypatch, tmp_path, plan="Next: x", ledger_rows=behind)
+    assert "The plan is behind" in prompt and "plan not updated" in prompt
+    caught_up = [_closed(3, plan_updated=True), _closed(3, plan_updated=False)]
+    assert "The plan is behind" not in _project_prompt(monkeypatch, tmp_path, ledger_rows=caught_up)
+
+
+def test_every_5th_step_prompt_asks_for_a_review(monkeypatch, tmp_path):
+    assert "REVIEW.json" not in _project_prompt(monkeypatch, tmp_path, ledger_rows=[_closed(3)])
+    prompt = _project_prompt(monkeypatch, tmp_path, ledger_rows=[_closed(4)])
+    assert '"step": 5' in prompt and f"dig project close {PID}" in prompt
+
+
+def test_a_verdict_is_shown_as_unchecked_and_a_stop_is_repeated_until_it_is_settled(monkeypatch, tmp_path):
+    """PR #5271 review, questions 6 and 7: the ledger line must not read as fact, and a stop must not be lost."""
+    prompt = _project_prompt(monkeypatch, tmp_path, ledger_rows=[
+        _closed(5, review_verdict="on_purpose", last_verdict="on_purpose")])
+    assert "your review said on_purpose (your own judgement, not checked)" in prompt
+    assert "Your last recorded review" not in prompt
+    # The stop is older than the three rows shown.
+    prompt = _project_prompt(monkeypatch, tmp_path, plan="p" * 50000, ledger_rows=[_closed(9, last_verdict="stop")])
+    assert "said stop, and the project is still open" in prompt and "why it goes on" in prompt
+    assert '"step": 10' in prompt and len(prompt) <= 20000
+
+
+def test_unread_changed_files_are_logged_and_marked_on_the_row(tmp_path, caplog):
+    store = _project_store()
+    d = desk(run=_carry(workdir=str(tmp_path)))  # no commits to read in this folder
+    d._project_store = store
+    d._head_reader = lambda path: "bbb2222"
+    with caplog.at_level("WARNING"):
+        assert asyncio.run(d.deliver(_notes_req())).step_produced is True
+    assert store.steps[-1].note.endswith("(files unread)") and store.steps[-1].plan_updated is None
+    assert "project_step_files_unread" in caplog.text
+
+
+def test_a_huge_plan_never_breaks_the_brief_limit(monkeypatch, tmp_path):
+    prompt = _project_prompt(monkeypatch, tmp_path, plan="x" * 50000, why="w" * 12000, ledger_rows=[_closed(4)])
+    assert len(prompt) <= 20000 and "only its start is above" in prompt and '"step": 5' in prompt
+
+
+def test_a_refused_steps_window_end_survives_the_ledger_line():
+    from orion.dig.project import out_of_window_note
+    from scripts.intention_order import _ledger_line, already_lived_block
+
+    at = datetime(2026, 11, 11, 9, 30, tzinfo=timezone.utc)
+    note = out_of_window_note("a" * 40, at, at + timedelta(hours=1), at + timedelta(hours=2))
+    line = _ledger_line({"produced": 0, "note": note, "closed_at": at, "review_refused": "the quote is not in the why"})
+    assert note in already_lived_block({"lived": [], "ledger": {"lines": [line]}})
+
+
+def test_delivery_judges_real_commits_and_stores_the_review(tmp_path):
+    """Real git folder, real delivery path: plan-only closes 0, work without the plan is marked, step 5 is reviewed."""
+    import subprocess
+
+    folder = tmp_path / PID
+    folder.mkdir()
+
+    def git(*args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+                               "-C", str(folder), *args], capture_output=True, text=True, check=True).stdout.strip()
+
+    def commit(**files):
+        for key, text in files.items():
+            (folder / key.replace("__", ".")).write_text(text)
+        git("add", "-A")
+        git("commit", "-q", "-m", "step")
+        return git("rev-parse", "HEAD")
+
+    git("init", "-q")
+    store = _project_store()
+    before = None
+
+    def close(corr, asked=0):
+        run = _carry(workdir=str(folder), head_before=before, head_before_ok=True)
+        d = desk(run=run)
+        d._project_store = store
+        d._carry_facts[intention_run_id(CID)] = {"review_step": asked}
+        res = asyncio.run(d.deliver(_notes_req().model_copy(update={"correlation_id": corr})))
+        assert res.status == "already_delivered", res.detail
+        return store.steps[-1], res
+
+    before_sha = commit(PLAN__md="Next: draw")
+    step, res = close("c1")
+    assert (step.produced, step.note, step.plan_updated) == (0, "plan only", True)
+    assert res.step_produced is False and "plan only" in res.detail
+    before, _ = before_sha, commit(map__py="1")
+    step, _res = close("c2")
+    assert (step.produced, step.plan_updated, step.review_verdict, step.review_refused) == (1, False, None, None)
+    store.record_step(PID, "c3", 0, note="no lasting trace")
+    store.record_step(PID, "c4", 0, note="no lasting trace")
+    before = git("rev-parse", "HEAD")
+    review = {"step": 5, "verdict": "drifted", "quote": "map the ridge well", "commits": [before]}
+    commit(map__py="2", PLAN__md="Next: north", REVIEW__json=json.dumps(review))
+    step, _res = close("c5", asked=5)
+    assert (step.produced, step.plan_updated) == (1, True)
+    assert (step.review_verdict, step.review_quote, step.review_commits) == ("drifted", "map the ridge well", (before,))
+
+
+def _step_5(tmp_path, *, asked):
+    """Closes step 5 with no REVIEW.json in the folder. ``asked``: what Hub remembers of the prompt."""
+    store = _project_store()
+    for n in range(4):
+        store.record_step(PID, f"old{n}", 0, note="no lasting trace")
+    d = desk(run=_carry(workdir=str(tmp_path)))
+    d._project_store = store
+    d._head_reader = lambda path: "bbb2222"
+    if asked is not None:
+        d._carry_facts[intention_run_id(CID)] = {"review_step": asked}
+    assert asyncio.run(d.deliver(_notes_req())).status == "already_delivered"
+    return store.steps[-1]
+
+
+def test_a_step_is_never_marked_for_skipping_a_review_it_was_not_asked_for(tmp_path):
+    assert _step_5(tmp_path, asked=0).review_refused is None
+    assert _step_5(tmp_path, asked=5).review_refused == "REVIEW.json missing"
+    assert _step_5(tmp_path, asked=None).review_refused == (
+        "may not have been asked (Hub restarted): REVIEW.json missing")
+
+
+def _project_desk(monkeypatch, tmp_path, why="map the ridge"):
+    monkeypatch.setenv("ORION_DIG_PROJECT_ENABLED", "true")
+    monkeypatch.setenv("ORION_PROJECTS_ROOT", str(tmp_path))
+    folder = tmp_path / PID
+    folder.mkdir(exist_ok=True)
+    return desk(row={"project_id": PID, "title": "Ridge", "why": why, "status": "active", "workdir": str(folder),
+                     "opened_at": NOW, "closed_at": None, "last_step_corr": None})
+
+
+def test_order_remembers_whether_it_asked_for_a_review(monkeypatch, tmp_path):
+    for closed, step in ((4, 5), (3, 0), (None, 0)):
+        d = _project_desk(monkeypatch, tmp_path)
+        if closed is not None:
+            d.conn.ledger_rows = [_closed(closed)]
+        else:
+            async def down(*_a):
+                raise RuntimeError("down")
+            d.conn.fetch = down
+        assert asyncio.run(d.order(order(event_ref=f"project:{PID}"))).status == "submitted"
+        assert d._carry_facts[intention_run_id(CID)]["review_step"] == step
+
+
+def test_a_why_too_long_for_the_contract_is_refused_not_raised(monkeypatch, tmp_path):
+    d = _project_desk(monkeypatch, tmp_path, why="w" * 19500)
+    res = asyncio.run(d.order(order(event_ref=f"project:{PID}")))
+    assert res.status == "refused" and "contract" in res.detail and d.durable.submitted == []
+
+
+def test_the_pool_close_stores_the_plan_and_the_review(monkeypatch, tmp_path):
+    """Live Hub closes through the asyncpg pool, not a project store: every new column reaches that insert."""
+    from orion.dig.project import _STEP_COLS, StepReview
+
+    class StepConn(Conn):
+        async def fetchrow(self, sql, *args):
+            return {"why": "map the ridge well", "closed_steps": 4} if "closed_steps" in sql else None
+
+        async def fetchval(self, sql, *args):
+            return 1
+
+    conn = StepConn(None)
+    d = desk(run=_carry(workdir=str(tmp_path)))
+    d._pool_provider = lambda: Pool(conn)
+    d._head_reader = lambda path: "bbb2222"
+    d._carry_facts[intention_run_id(CID)] = {"review_step": 5}
+    _patch_desk_global(monkeypatch, "changed_names", lambda *_a: {"map.py": True})
+    _patch_desk_global(monkeypatch, "read_review", lambda folder, why, step: StepReview(
+        "drifted", f"{why}/{step}", ("c" * 40,)))
+    assert asyncio.run(d.deliver(_notes_req())).step_produced is True
+    [args] = [call[2] for call in conn.calls if call[0] == "execute" and "INSERT INTO orion_project_step" in call[1]]
+    row = dict(zip(_STEP_COLS.split(", "), args))
+    assert (row["produced"], row["plan_updated"], row["review_verdict"], row["review_quote"], row["review_commits"],
+            row["review_refused"]) == (1, False, "drifted", "map the ridge well/5", ["c" * 40], None)
+
+
+def test_a_value_postgres_refuses_fails_closed():
+    from scripts.intention_order import _step_close_is_programming_error
+
+    class CharacterNotInRepertoireError(Exception):
+        sqlstate = "22021"
+
+    assert _step_close_is_programming_error(CharacterNotInRepertoireError("invalid byte sequence"))
+
+
+def test_a_missing_migration_or_grant_retries_and_a_wrong_statement_does_not():
+    """Orion's third review of PR #5271: a late migration v5 must still land the step row."""
+    from scripts.intention_order import _step_close_is_programming_error
+
+    def pg(code):
+        return type("PgError", (Exception,), {"sqlstate": code})("x")
+
+    assert [_step_close_is_programming_error(pg(c)) for c in ("42703", "42P01", "42501")] == [False] * 3
+    assert [_step_close_is_programming_error(pg(c)) for c in ("42601", "42804", "42883")] == [True] * 3
 
 
 def test_notes_only_missing_head_before_ok_is_unknown():
@@ -601,3 +1136,51 @@ def test_notes_only_close_uses_the_hub_pool_not_a_mesh_dsn():
     conn.by_corr_reads_return_existing_after = 1
     res2 = asyncio.run(d.deliver(_notes_req()))
     assert res2.status == "already_delivered" and res2.step_produced is True
+
+
+def test_notes_only_data_error_fails_closed_not_unavailable():
+    """asyncpg DataError is a bind bug. failed (not unavailable) so Prime does not re-send
+    until the concern horizon (Orion PR #4526 r3 Q1)."""
+    class DataError(Exception):
+        pass
+
+    store = _project_store()
+    d = desk(run=_carry())
+    d._project_store = store
+    d._head_reader = lambda path: "bbb2222"
+
+    async def boom(*_a, **_k):
+        raise DataError("invalid input for query argument $7: expected datetime got 'str'")
+
+    d._record_closed_step = boom  # type: ignore[method-assign]
+    res = asyncio.run(d.deliver(_notes_req()))
+    assert res.status == "failed"
+    assert "DataError" in (res.detail or "")
+    assert store.steps == []
+
+
+def test_notes_only_outage_stays_unavailable():
+    store = _project_store()
+    d = desk(run=_carry())
+    d._project_store = store
+    d._head_reader = lambda path: "bbb2222"
+
+    async def boom(*_a, **_k):
+        raise OSError("connection reset")
+
+    d._record_closed_step = boom  # type: ignore[method-assign]
+    res = asyncio.run(d.deliver(_notes_req()))
+    assert res.status == "unavailable"
+    assert "OSError" in (res.detail or "")
+
+
+def test_step_close_programming_error_helper():
+    from scripts.intention_order import _step_close_is_programming_error
+
+    class DataError(Exception):
+        pass
+
+    assert _step_close_is_programming_error(DataError("x")) is True
+    assert _step_close_is_programming_error(TypeError("x")) is True
+    assert _step_close_is_programming_error(OSError("x")) is False
+    assert _step_close_is_programming_error(RuntimeError("x")) is False

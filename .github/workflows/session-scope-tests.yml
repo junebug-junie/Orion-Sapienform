@@ -7,7 +7,8 @@ name: session-scope-tests
 #   unified turns record "the user just spoke";
 # - the stance step hands cortex-exec a top-level session_id;
 # - the consolidation retry baselines against the turn just before.
-# No DB, bus or LLM. Deliberately a slim dependency set rather than each
+# - the room scene read works on a real Postgres, jsonb column included (issue #4901).
+# One disposable Postgres; no bus or LLM. Deliberately a slim dependency set rather than each
 # service's full requirements.txt (Hub's pulls faster-whisper and spaCy).
 
 on:
@@ -17,6 +18,8 @@ on:
       - "orion/vision/walkway_rollup.py"  # perception_reader's street line uses its count range
       - "orion/weather/**"
       - "orion/schemas/situation.py"
+      - "orion/schemas/vision.py"  # the named scene payload the room scene read matches
+      - "services/orion-durable-runs/evals/fixtures/temporal_self_source_tables.sql"  # vision_events live shape
       - "orion/hub/turn_orchestrator.py"
       - "services/orion-hub/scripts/main.py"
       - "services/orion-hub/scripts/thought_client.py"
@@ -41,6 +44,8 @@ on:
       - "orion/vision/walkway_rollup.py"  # perception_reader's street line uses its count range
       - "orion/weather/**"
       - "orion/schemas/situation.py"
+      - "orion/schemas/vision.py"  # the named scene payload the room scene read matches
+      - "services/orion-durable-runs/evals/fixtures/temporal_self_source_tables.sql"  # vision_events live shape
       - "orion/hub/turn_orchestrator.py"
       - "services/orion-hub/scripts/main.py"
       - "services/orion-hub/scripts/thought_client.py"
@@ -63,11 +68,34 @@ jobs:
   unit:
     name: Situation stores, stance session, consolidation retry
     runs-on: ubuntu-latest
+    # packages: read lets GITHUB_TOKEN pull the private GHCR postgres copy.
+    permissions:
+      contents: read
+      packages: read
+    services:
+      postgres:
+        image: ghcr.io/junebug-junie/postgres:16  # private GHCR copy of postgres:16 (Docker Hub rate-limits shared runners)
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: conjourney
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.11"
+          cache: "on"
+          cache-dependency-path: requirements-dev.txt
       - name: Install deps
         run: |
           python -m pip install --upgrade pip
@@ -75,8 +103,21 @@ jobs:
           python -m pip install "pydantic>=2.7,<3" "pydantic-settings==2.3.4" \
             "fastapi==0.111.0" "httpx==0.27.0" "SQLAlchemy==2.0.43" "asyncpg==0.29.0" \
             "python-dotenv==1.0.1" "requests==2.32.5" "loguru>=0.7" "pyaml==25.7.0"
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.11"
+          cache-dependency-path: requirements-dev.txt
       - name: orion/situational (store binding gate, conversation phase)
         run: PYTHONPATH=. python -m pytest -q orion/situational/tests
+      - name: orion/situational room scene read on Postgres (must not skip)
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/conjourney
+        run: |
+          set -o pipefail
+          PYTHONPATH=. python -m pytest -q -rs orion/situational/tests/test_perception_reader_pg.py | tee /tmp/situational_pg.out
+          # "N passed in" is the whole summary only when nothing skipped; zero tests already exits 5.
+          grep -Eq '^[0-9]+ passed(, [0-9]+ warnings?)? in ' /tmp/situational_pg.out || { echo "situational Postgres tests did not all run" >&2; exit 1; }
       - name: orion-thought stance session
         working-directory: services/orion-thought
         run: python -m pytest -q tests/test_stance_context_session_id.py

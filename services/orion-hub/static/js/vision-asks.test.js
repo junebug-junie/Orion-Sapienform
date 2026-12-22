@@ -177,6 +177,11 @@ test('a non-string error detail (FastAPI 422 list) is not shown as [object Objec
   assert.equal(asks.errorLine(422, [{ msg: 'x' }]), 'Something went wrong.');
 });
 
+test('an answer to a question Orion took back says it was not kept', () => {
+  assert.equal(asks.errorLine(409, 'ask_not_open:withdrawn'), 'I no longer ask this about them. Your answer was not kept.');
+  assert.match(asks.errorLine(409, 'ask_not_open:answered'), /already answered/);
+});
+
 test('a thumb ask renders an <img> pointing at the Hub thumbnail route', () => {
   const doc = fakeDoc();
   const h = '0f'.repeat(32);

@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from orion.schemas.orion_day import (
+    BodyChangeReviewLetterV1,
     OrionDayCondensationV1,
     OrionDayCorrectionV1,
     OrionDayLlmViewV1,
@@ -57,10 +58,15 @@ REVERIE_PER_CHAIN = 1
 REVERIE_FRAME_CHARS = 400
 MIN_CLIP_CHARS = 400
 
-_REF_RE = re.compile(r"\[((?:curiosity|curiosity_failed|self_sense|reading|reading_journal|dream|dream_offered|"
+_REF_RE = re.compile(r"\[((?:rb|curiosity|curiosity_failed|self_sense|reading|reading_journal|dream|dream_offered|"
                      r"chat_compactor|github_compactor|world_pulse_digest|walkway_day|visual_reverie|reverie|reverie_theme|reverie_question|correction|"
-                     r"arc|day|event|juniper_chat|experience|act|dream_day)"
+                     r"arc|day|event|juniper_chat|experience|act|dream_day|rm|pr|self_definition)"
                      r":[^\]\s]+)\]")
+
+
+def body_review_words(r: BodyChangeReviewLetterV1) -> str:
+    """Orion's own words in a review brief, or "" (a refused claim, an empty impact or a missing fence is not a review)."""
+    return "" if r.code_record else " ".join((r.impact or "").split())
 
 
 def extract_refs(text: str) -> list[str]:
@@ -191,7 +197,8 @@ def _full_text_blocks(material: OrionDayMaterialV1) -> list[tuple[str, list]]:
     if material.self_sense:
         sections.append(("## Self-sense answers", [[
             f"### [self_sense:{a.run_id or 'na'}:{a.question_key}] {a.question}",
-            f"Scores: self-label {a.self_label_score}, grounded-record {a.grounded_record_score}.",
+            ("Not scored." if a.self_label_score is None and a.grounded_record_score is None
+             else f"Scores: self-label {a.self_label_score}, grounded-record {a.grounded_record_score}."),
             _Body(a.answer_text),
         ] for a in material.self_sense]))
 
@@ -442,6 +449,17 @@ def material_ref_records(material: OrionDayMaterialV1) -> dict[str, dict[str, An
         records.setdefault(f"reverie_theme:{c.theme_key or 'unthemed'}", dump(c))
     if material.dream_day is not None and material.dream_day.status == "produced":  # day-dream Patch 3
         records[f"dream_day:{material.dream_day.day.isoformat()}"] = dump(material.dream_day)
+    records |= {r.brief_id: dump(r) for r in material.body_change_reviews}
+    if material.prime_day is not None:
+        records |= {f"act:{x.act_id}": dump(x) for x in (*material.prime_day.thoughts, *material.prime_day.events)}
+    if material.reminiscence is not None:
+        records |= {h.hop_id: dump(h) for h in material.reminiscence.hops}
+    if material.self_description is not None:
+        for v in (material.self_description.before, material.self_description.after):
+            if v is not None:
+                records[f"self_definition:{v.version}"] = dump(v)
+    if material.built is not None:
+        records |= {f"pr:{p.number}": dump(p) for p in material.built.prs}
     if material.organ_roundup is not None:  # integration patch 4: the roundup line that showed each ref
         lines = material.organ_roundup.lines
         for ref in material.organ_roundup.refs:

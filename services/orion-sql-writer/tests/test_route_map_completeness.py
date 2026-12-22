@@ -81,6 +81,33 @@ def _load_sql_writer_channel_kinds() -> set[str]:
     return kinds
 
 
+def test_bad_route_map_logs_once_and_keeps_defaults(caplog) -> None:
+    import logging
+
+    from app.settings import DEFAULT_ROUTE_MAP, Settings
+
+    with caplog.at_level(logging.WARNING, logger="sql-writer.settings"):
+        broken = Settings(SQL_WRITER_ROUTE_MAP_JSON="{")
+        assert broken.route_map == DEFAULT_ROUTE_MAP
+        assert broken.route_map_degraded is True
+        assert broken.route_map == DEFAULT_ROUTE_MAP
+        listed = Settings(SQL_WRITER_ROUTE_MAP_JSON="[]")
+        assert listed.route_map == DEFAULT_ROUTE_MAP
+        assert listed.route_map_degraded is True
+    unreadable = [r for r in caplog.records if "sql_writer_route_map_unreadable" in r.message]
+    not_object = [r for r in caplog.records if "sql_writer_route_map_not_object" in r.message]
+    assert len(unreadable) == 1
+    assert len(not_object) == 1
+    ok = Settings(SQL_WRITER_ROUTE_MAP_JSON="{}")
+    assert ok.route_map_degraded is False
+
+
+def test_default_route_targets_are_known_or_inline() -> None:
+    from app.route_coverage import find_unknown_route_targets
+
+    assert find_unknown_route_targets(DEFAULT_ROUTE_MAP, set(MODEL_MAP)) == []
+
+
 def test_every_default_route_kind_maps_to_model() -> None:
     missing = []
     for kind, model_key in DEFAULT_ROUTE_MAP.items():

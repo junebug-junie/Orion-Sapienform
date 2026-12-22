@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import random
 from datetime import datetime, timedelta, timezone
 from typing import Any, NamedTuple
@@ -207,6 +208,23 @@ def _cursor_lag_seconds(last_created_at: datetime | None) -> float:
     return max(0.0, (datetime.now(timezone.utc) - ts).total_seconds())
 
 
+# A Postgres that vanished mid-query is noticed in about a minute, not the two
+# hours the kernel waits by default. A query that is only slow is left alone.
+_DEAD_PEER_ARGS = {
+    "connect_timeout": 10,
+    "keepalives_idle": 30,
+    "keepalives_interval": 10,
+    "keepalives_count": 3,
+    # Milliseconds. Keepalives are not sent while our own data is still
+    # unacknowledged, so a peer that vanished as we sent needs this one.
+    "tcp_user_timeout": 60000,
+}
+
+
+def dead_peer_connect_args(postgres_uri: str) -> dict[str, int]:
+    return dict(_DEAD_PEER_ARGS) if postgres_uri.startswith("postgres") else {}
+
+
 class BiometricsSubstrateStore:
     def load_cabinet_points(self, *, since: datetime, until: datetime) -> list:
         """athena's cabinet_temp_c readings (orion/autonomy/cabinet_heat.py's shared read)."""
@@ -221,6 +239,7 @@ class BiometricsSubstrateStore:
             pool_pre_ping=True,
             json_serializer=json.dumps,
             json_deserializer=json.loads,
+            connect_args=dead_peer_connect_args(postgres_uri),
         )
 
     def _seed_grammar_cursor_at_tail(
@@ -705,10 +724,21 @@ class BiometricsSubstrateStore:
             payload = json.loads(payload)
         return model.model_validate(payload)
 
-    def _save_projection(self, table: str, projection: Any) -> None:
+    def _save_projection(
+        self,
+        table: str,
+        projection: Any,
+        *,
+        projection_json: dict | None = None,
+        keep_newest: bool = False,
+    ) -> bool:
+        """``keep_newest``: leave the stored row alone when it is newer than this one.
+        False when that happened, so nothing was stored."""
         now = datetime.now(timezone.utc)
+        guard = f"WHERE {table}.generated_at <= EXCLUDED.generated_at" if keep_newest else ""
+        payload = projection.model_dump(mode="json") if projection_json is None else projection_json
         with self._engine.begin() as conn:
-            conn.execute(
+            result = conn.execute(
                 text(
                     f"""
                     INSERT INTO {table} (projection_id, generated_at, projection_json, created_at)
@@ -716,15 +746,32 @@ class BiometricsSubstrateStore:
                     ON CONFLICT (projection_id) DO UPDATE SET
                         generated_at = EXCLUDED.generated_at,
                         projection_json = EXCLUDED.projection_json
+                    {guard}
                     """
                 ),
                 {
                     "projection_id": projection.projection_id,
                     "generated_at": projection.generated_at,
-                    "projection_json": Json(projection.model_dump(mode="json")),
+                    "projection_json": Json(payload),
                     "created_at": now,
                 },
             )
+        if keep_newest and result.rowcount == 0:
+            # One of these is a late write. Many in a row mean the stored row is
+            # dated in the future (a clock jump) and the projection is frozen.
+            logger.warning(
+                "substrate_projection_older_write_skipped table=%s generated_at=%s",
+                table,
+                projection.generated_at,
+            )
+            return False
+        return True
+
+    @staticmethod
+    def _broadcast_json(projection: AttentionBroadcastProjectionV1, *, include_world_body_hold: bool) -> dict:
+        from orion.substrate.world_body_hold import broadcast_row
+
+        return broadcast_row(projection, include_hold=include_world_body_hold)
 
     def load_attention_broadcast(
         self, projection_id: str = "substrate.attention.broadcast.v1"
@@ -735,11 +782,26 @@ class BiometricsSubstrateStore:
             AttentionBroadcastProjectionV1,
         )
 
-    def save_attention_broadcast(self, projection: AttentionBroadcastProjectionV1) -> None:
-        self._save_projection("substrate_attention_broadcast_projection", projection)
+    def save_attention_broadcast(
+        self, projection: AttentionBroadcastProjectionV1, *, include_world_body_hold: bool = False
+    ) -> bool:
+        """False when the stored row is newer and was kept."""
+        return self._save_projection(
+            "substrate_attention_broadcast_projection",
+            projection,
+            projection_json=self._broadcast_json(
+                projection, include_world_body_hold=include_world_body_hold
+            ),
+            # A contest whose save hung can land after a newer one (issue #5004).
+            keep_newest=True,
+        )
 
     def save_attention_broadcast_history(
-        self, projection: AttentionBroadcastProjectionV1, *, retention_hours: float
+        self,
+        projection: AttentionBroadcastProjectionV1,
+        *,
+        retention_hours: float,
+        include_world_body_hold: bool = False,
     ) -> None:
         """Append one broadcast-history row per tick; prunes rows beyond retention.
 
@@ -777,7 +839,11 @@ class BiometricsSubstrateStore:
                 {
                     "log_id": f"broadcast-{digest}",
                     "generated_at": generated_at,
-                    "projection_json": Json(projection.model_dump(mode="json")),
+                    "projection_json": Json(
+                        self._broadcast_json(
+                            projection, include_world_body_hold=include_world_body_hold
+                        )
+                    ),
                     "created_at": now,
                 },
             )
@@ -894,6 +960,54 @@ class BiometricsSubstrateStore:
         if created_at.tzinfo is None:
             created_at = created_at.replace(tzinfo=timezone.utc)
         return (str(row[0]), created_at, str(row[2] or ""))
+
+    def fetch_hub_browse_inputs(self) -> tuple[datetime | None, str | None, str | None]:
+        """Hub browse freshness from substrate_hub_presence.presence_json.
+
+        Returns ``(last_browse_at, browse_path, absent_reason)``. ``last_browse_at`` is
+        reconstructed from ``last_browse_age_sec`` when the row is fresh; ``None`` browse with no
+        absent reason means simply not browsing recently.
+
+        Rows whose ``updated_at`` is older than ``HUB_PRESENCE_STALE_SEC`` (default 1 h)
+        read as absent, not calmly quiet (Orion PR #4627 r2 q6).
+        """
+        stale_sec = float(os.environ.get("HUB_PRESENCE_STALE_SEC", "3600") or 3600)
+        with self._engine.connect() as conn:
+            row = conn.execute(
+                text(
+                    """
+                    SELECT presence_json, updated_at FROM substrate_hub_presence
+                    WHERE presence_id = 'hub' ORDER BY updated_at DESC LIMIT 1
+                    """
+                )
+            ).fetchone()
+        if not row:
+            return None, None, "hub presence row missing"
+        payload = row[0] if isinstance(row[0], dict) else {}
+        if not isinstance(payload, dict):
+            try:
+                import json
+
+                payload = json.loads(row[0] or "{}")
+            except Exception:  # noqa: BLE001
+                return None, None, "hub presence json unreadable"
+        updated_at = row[1]
+        if updated_at.tzinfo is None:
+            updated_at = updated_at.replace(tzinfo=timezone.utc)
+        now = datetime.now(timezone.utc)
+        row_age = (now - updated_at).total_seconds()
+        path = str(payload.get("browse_path") or "").strip() or None
+        if row_age > stale_sec:
+            return None, path, f"hub presence stale ({int(row_age)}s)"
+        age = payload.get("last_browse_age_sec")
+        if age is None:
+            return None, path, None
+        try:
+            age_f = float(age)
+        except (TypeError, ValueError):
+            return None, path, None
+        last_browse_at = updated_at - timedelta(seconds=age_f)
+        return last_browse_at, path, None
 
     def fetch_play_inputs(self, *, now: datetime):
         """world:play (game company patch 4): (sittings or None, the open sitting's watch or None, absent

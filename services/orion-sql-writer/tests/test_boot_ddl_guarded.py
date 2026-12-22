@@ -97,3 +97,18 @@ def test_classification_mutation_boot_literals_match_the_model_constant():
         return " ".join(statement.split())
 
     assert [norm(sql) for sql in calls] == [norm(sql) for sql in CLASSIFICATION_MUTATION_COLUMNS_DDL]
+
+
+def test_needs_self_model_check_boot_literal_matches_the_model_constant():
+    from app.models.chat_stance_belief import NEEDS_SELF_MODEL_CHECK_COLUMN_DDL
+
+    calls = [
+        sql
+        for _, sql in _calls(TREE, lambda f: isinstance(f, ast.Name) and f.id == "ddl")
+        if sql and "needs_self_model_check" in sql
+    ]
+
+    def norm(statement: str) -> str:
+        return " ".join(statement.split())
+
+    assert [norm(sql) for sql in calls] == [norm(sql) for sql in NEEDS_SELF_MODEL_CHECK_COLUMN_DDL]

@@ -113,17 +113,30 @@ def _j(value: Any) -> str:
     return json.dumps(value, default=str, allow_nan=False)
 
 
+# Read only after SET LOCAL ROLE orion_readonly (config/integration/postgres_table_writers.yaml).
+WANT_REFUSAL_SQL = ("SELECT reason FROM public.want_ledger WHERE want_id = %s AND outcome <> 'funded' "
+                    "AND reason <> ALL(%s) ORDER BY decided_at LIMIT 1")
+
+
 class PostgresStore:
     def __init__(self, conninfo: str):
         from psycopg.rows import dict_row
         from psycopg_pool import ConnectionPool
 
+        self._conninfo = conninfo   # finding bets open their own short-lived connection (read_observable)
         self.pool = ConnectionPool(conninfo=conninfo, min_size=1, max_size=3, open=True,
                                    kwargs={"row_factory": dict_row, "autocommit": True,
                                            "application_name": "orion-prediction"})
 
     def close(self) -> None:
         self.pool.close()
+
+    def require_login_role(self, role: str) -> None:
+        from orion.postgres.dsn import require_role
+
+        with self.pool.connection() as conn:
+            row = conn.execute("SELECT current_user").fetchone()
+            require_role(row["current_user"], role)
 
     def _all(self, sql: str, args: Sequence = ()) -> list[dict]:
         with self.pool.connection() as conn:
@@ -298,6 +311,29 @@ class PostgresStore:
             "SELECT act_id, opened_at, closed_at FROM grammar_acts WHERE actor = 'aitown.session' "
             "AND opened_at < %s AND (closed_at IS NULL OR closed_at > %s) ORDER BY opened_at",
             [until, since], EVENT_READ_TIMEOUT_MS)
+
+    def act_starts(self, actor: str, verb: str, since: datetime, until: datetime) -> list[datetime]:
+        """When each act of one actor started, in [since, until)."""
+        rows = self._read_only(
+            "SELECT opened_at FROM grammar_acts WHERE actor = %s AND verb = %s AND opened_at >= %s AND opened_at < %s "
+            "ORDER BY opened_at", [actor, verb, since, until], EVENT_READ_TIMEOUT_MS)
+        return [r["opened_at"] for r in rows]
+
+    def want_refusal(self, want_id: str, no_answer: Sequence[str]) -> str | None:
+        """Why the body economy said no to this want, or None if it never did. ``no_answer``: reasons that mean it
+        could not decide. Read as orion_readonly, so this login needs no grant on another service's ledger."""
+        import psycopg
+        from psycopg.rows import dict_row
+
+        # Its own application_name: SET LOCAL ROLE does not change usename, and the live drift check would take this
+        # session's reads for the service's own.
+        with psycopg.connect(self._conninfo, autocommit=True, row_factory=dict_row, connect_timeout=10,
+                             application_name="orion-prediction-want-refusal") as conn, conn.transaction():
+            conn.execute("SET TRANSACTION READ ONLY")
+            conn.execute(f"SET LOCAL statement_timeout = {int(EVENT_READ_TIMEOUT_MS)}")
+            conn.execute("SET LOCAL ROLE orion_readonly")
+            r = conn.execute(WANT_REFUSAL_SQL, (want_id, list(no_answer))).fetchone()
+        return r["reason"] if r else None
 
     # --- model runs -----------------------------------------------------------------------
     def insert_runs(self, rows: list[dict]) -> None:
@@ -653,22 +689,24 @@ class PostgresStore:
         rows = self._all("SELECT * FROM prediction_experiment WHERE experiment_id = %s", (experiment_id,))
         return rows[0] if rows else None
 
-    def experiments(self, status: str | None = None, limit: int = 500) -> list[dict]:
-        if status:
-            return self._all("SELECT * FROM prediction_experiment WHERE status = %s ORDER BY created_at DESC LIMIT %s",
-                             (status, limit))
-        return self._all("SELECT * FROM prediction_experiment ORDER BY created_at DESC LIMIT %s", (limit,))
+    def experiments(self, status: str | None = None, limit: int = 500, action: str | None = None,
+                    series_id: str | None = None) -> list[dict]:
+        asked = {k: v for k, v in (("status", status), ("action", action), ("series_id", series_id)) if v}
+        where = " WHERE " + " AND ".join(f"{k} = %s" for k in asked) if asked else ""
+        return self._all(f"SELECT * FROM prediction_experiment{where} ORDER BY created_at DESC LIMIT %s",
+                         (*asked.values(), limit))
 
     def set_experiment_status(self, experiment_id: str, status: str) -> None:
         self._all("UPDATE prediction_experiment SET status = %s WHERE experiment_id = %s", (status, experiment_id))
 
     def insert_effect(self, row: dict) -> dict:
+        """A row that brings its own ``estimate_id`` is stored once: a second insert of that id changes nothing."""
         row = {"estimate_id": str(uuid.uuid4()), "created_at": datetime.now(timezone.utc),
                "intervention_id": None, "experiment_id": None, **row}
         self._all(
             "INSERT INTO prediction_effect_estimate (estimate_id, action, series_id, claim_kind, intervention_id, "
             "experiment_id, effect, ci_lo, ci_hi, p_value, n, details, created_at) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s)",
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s) ON CONFLICT (estimate_id) DO NOTHING",
             (row["estimate_id"], row["action"], row["series_id"], row["claim_kind"], row["intervention_id"],
              row["experiment_id"], row["effect"], row["ci_lo"], row["ci_hi"], row["p_value"], row["n"],
              _j(row["details"]), row["created_at"]))
@@ -804,9 +842,87 @@ class PostgresStore:
                          "AND status IN ('happened', 'not_happened') AND stated_p IS NOT NULL AND placed_at >= %s "
                          "ORDER BY placed_at", (caller, list(faculties), since))
 
+    # --- finding bets (app/finding_bets.py; manual_migration_curiosity_finding_bet_v1.sql, Hub's table) -------
+    def pending_finding_bets(self, now: datetime, limit: int) -> list[dict]:
+        """Placed curiosity finding bets whose deadline has passed and that have no graded row yet, oldest
+        deadline first. [] while Hub's table is not migrated."""
+        if not self._all("SELECT to_regclass('curiosity_finding_bet') IS NOT NULL AS present")[0]["present"]:
+            return []
+        return self._all(
+            "SELECT b.run_id, b.placed_at, b.observable, b.expected_op, b.expected_a, b.expected_b, b.deadline, "
+            "b.stated_p FROM curiosity_finding_bet b WHERE b.status = 'placed' AND b.deadline <= %s "
+            "AND NOT EXISTS (SELECT 1 FROM prediction_turn_self_bet s WHERE s.bet_id = 'curiosity.finding:' || b.run_id) "
+            "ORDER BY b.deadline LIMIT %s", (now, limit))
+
+    def read_observable(self, sql: str, timeout_ms: int, refuse) -> tuple[list | None, str | None]:
+        """Run one finding bet's observable as Orion's read role, inside READ ONLY, always rolled back.
+
+        Its own connection, never the pool's, closed after the bet: nothing a query sets on its session can outlive
+        it. ``sql`` is already checked (orion.curiosity.finding_bet.check_observable) and runs only in the wrapped
+        form (finding_bet.wrapped: a subquery with LIMIT 2), sent as a prepared statement, so a second statement is
+        refused by the server twice over. The EXPLAIN plan goes to ``refuse(plan)`` first; a reason stops the run.
+
+        (rows, None) or (None, reason). Raises app.finding_bets.ReadUnavailable when the grader cannot read at all
+        (the role cannot be taken, the connection fails): the bet waits. Any other error is the query's own (the
+        bet is void). Boundary today: the login is the service's own; the session drops to orion_readonly with SET
+        LOCAL ROLE. A dedicated orion_readonly login is the follow-up (PR report, Risks)."""
+        import psycopg
+        from psycopg.rows import dict_row
+
+        from app.finding_bets import ReadUnavailable
+        from orion.curiosity.finding_bet import wrapped
+
+        query = wrapped(sql)
+        try:
+            # Not "orion-prediction". SET LOCAL ROLE does not change usename, so the
+            # drift check would count this bet session as the writer. This name is
+            # listed and not compared, because it is not a service directory.
+            conn = psycopg.connect(self._conninfo, autocommit=True, row_factory=dict_row, connect_timeout=10,
+                                   application_name="orion-prediction-finding-bet")
+        except Exception as exc:  # noqa: BLE001
+            raise ReadUnavailable(f"connect: {type(exc).__name__}: {exc}"[:200]) from exc
+        try:
+            with conn.transaction(force_rollback=True):
+                conn.execute("SET TRANSACTION READ ONLY")
+                conn.execute(f"SET LOCAL statement_timeout = {int(timeout_ms)}")
+                try:
+                    with conn.transaction():   # a savepoint: a refused SET ROLE must not poison the outer block
+                        conn.execute("SET LOCAL ROLE orion_readonly")
+                except Exception as exc:  # noqa: BLE001
+                    raise ReadUnavailable(f"role: {type(exc).__name__}: {exc}"[:200]) from exc
+                plan_row = conn.execute("EXPLAIN (FORMAT JSON) " + query, prepare=True).fetchone()
+                plan = next(iter(plan_row.values())) if isinstance(plan_row, dict) else plan_row
+                reason = refuse(plan)
+                if reason:
+                    return None, reason
+                return list(conn.execute(query, prepare=True).fetchall()), None
+        except psycopg.errors.QueryCanceled:
+            raise   # the statement timeout: the query's own outcome, so the bet is void
+        except (psycopg.OperationalError, psycopg.InterfaceError) as exc:
+            raise ReadUnavailable(f"{type(exc).__name__}: {exc}"[:200]) from exc
+        finally:
+            conn.close()
+
     def turn_self_bets(self, since: datetime, limit: int = 20000) -> list[dict]:
+        """Turn self-bets only: a curiosity finding bet (faculty curiosity.finding) is a bet on the world, read
+        separately by ``finding_bets_settled`` so it never enters a turn aggregate."""
         return self._all(f"SELECT {', '.join(TURN_SELF_BET_COLS)} FROM prediction_turn_self_bet "
-                         "WHERE placed_at >= %s ORDER BY placed_at DESC LIMIT %s", (since, limit))
+                         "WHERE placed_at >= %s AND faculty <> 'curiosity.finding' "
+                         "ORDER BY placed_at DESC LIMIT %s", (since, limit))
+
+    def finding_bets_settled(self, since: datetime, limit: int = 5000) -> list[dict]:
+        """Settled curiosity finding bets placed since ``since``, for their own block in the live summary, with
+        the query and thread (curiosity_finding_register.nearest_ref) that calibration independence keys on."""
+        if not self._all("SELECT to_regclass('public.curiosity_finding_bet') IS NOT NULL "
+                         "AND to_regclass('public.curiosity_finding_register') IS NOT NULL AS ok")[0]["ok"]:
+            return []
+        cols = ", ".join(f"s.{c}" for c in TURN_SELF_BET_COLS)
+        return self._all(f"SELECT {cols}, b.observable, COALESCE(r.nearest_ref, b.run_id) AS thread "
+                         "FROM prediction_turn_self_bet s "
+                         "LEFT JOIN curiosity_finding_bet b ON b.run_id = substr(s.correlation_id, 9) "
+                         "LEFT JOIN curiosity_finding_register r ON r.run_id = b.run_id "
+                         "WHERE s.placed_at >= %s AND s.faculty = 'curiosity.finding' "
+                         "ORDER BY s.placed_at DESC LIMIT %s", (since, limit))
 
     # --- Act chain (app/act_chain.py; read-only, grammar_acts is orion-sql-writer's) ---------------
     def grammar_acts(self, start: datetime, end: datetime) -> list[tuple[datetime, datetime, str]]:

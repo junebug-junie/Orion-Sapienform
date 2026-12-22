@@ -8,9 +8,20 @@ sql_chat_top_k: 6
 sql_since_minutes: 120
 max_per_source: 4
 max_total_items: 6
+# Not the live value: worker.process_recall overrides this with RECALL_CONTINUITY_RENDER_BUDGET
+# (1200) on the PCR continuity phase. Kept for callers that render this profile directly.
 render_budget_tokens: 96
 render_lane: continuity
 render_transcript_user_only: true
+# FalkorDB chat turns are copies of chat_history_log rows (same turn id, text read back from
+# Postgres), which sql_chat already fetches. In this profile they rendered a second time,
+# untagged, past the user-only lean: Juniper's Hub turns 74e983da / beef7d21 / 4cfbce70 on
+# 2026-12-08 showed Orion at 0.95 of the thread. Off here only; other profiles keep falkor.
+# Policy, not an outage trade: falkor_chat text is read from chat_history_log by
+# sql_chat.fetch_chat_turns_by_id, so it can never hold a turn sql_chat lacks, and when Postgres
+# is down both are empty together. Fusion also keys both backends by turn id (fusion.py
+# CHAT_TURN_ID_SOURCES), so turning this back on cannot double a turn.
+enable_falkor_chat: false
 relevance:
   backend_weights:
     sql_chat: 1.0

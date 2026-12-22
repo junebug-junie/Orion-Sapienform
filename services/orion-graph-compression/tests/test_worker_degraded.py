@@ -1,3 +1,5 @@
+import logging
+
 import pytest
 import asyncio
 from unittest.mock import MagicMock, AsyncMock, patch
@@ -20,7 +22,9 @@ def _make_worker(enable=True):
         s.rdf_store_timeout_sec = 5.0
         s.graph_compression_substrate_falkor_enabled = False
         s.graph_compression_episodic_falkor_enabled = False
-        s.llm_gateway_bus_channel = "orion:exec:request:LLMGatewayService"
+        s.cortex_request_channel = "orion:cortex:request"
+        s.cortex_result_prefix = "orion:cortex:result"
+        s.compression_llm_timeout_sec = 120.0
         s.channel_graph_compression_events = "orion:graph:compression:events"
         s.service_name = "orion-graph-compression"
         s.service_version = "0.1.0"
@@ -38,6 +42,18 @@ def test_worker_disabled_skips_tick():
     worker, store, bus = _make_worker(enable=False)
     worker._tick()
     store.drain_stale_queue.assert_not_called()
+
+
+def test_a_resting_model_host_leaves_the_queue_for_the_wake():
+    """A region summarised during a rest would keep its structural stand-in for good."""
+    worker, store, bus = _make_worker(enable=True)
+    worker._rest = MagicMock(refresh_sync=lambda: frozenset({"circe"}))
+    worker._tick()
+    store.drain_stale_queue.assert_not_called()
+    store.drain_stale_queue.return_value = []
+    worker._rest = MagicMock(refresh_sync=lambda: frozenset({"hecate"}))
+    worker._tick()
+    store.drain_stale_queue.assert_called_once()
 
 
 def test_worker_empty_federators_no_crash():
@@ -205,3 +221,56 @@ def test_falkor_federators_unioned_with_sparql_when_flags_on():
         assert captured["triples"] >= set(sparql_triples)
         assert captured["triples"] >= set(falkor_triples)
         store.upsert_artifact.assert_called()
+
+
+def test_all_structural_after_an_llm_attempt_is_warned(caplog):
+    """A tick that asked cortex and stored only structural rows must say so.
+
+    Budget zero is not this case: no attempt was made, so structural is expected.
+    """
+    worker, store, bus = _make_worker(enable=True)
+    worker._loop = object()
+    store.drain_stale_queue.return_value = [
+        {"id": 1, "region_id": None, "scope": "episodic", "reason": "test", "priority": 0}
+    ]
+    triangle = [
+        ("http://A", "http://rel", "http://B"),
+        ("http://B", "http://rel", "http://C"),
+        ("http://C", "http://rel", "http://A"),
+    ]
+
+    def _structural(*_args, **_kwargs):
+        return ("[structural] episodic community cluster: 3 nodes.", "structural")
+
+    with patch("app.worker.EpisodicFederator") as mock_ep, \
+         patch("app.writer.CompressionWriter") as mock_writer, \
+         patch.object(worker, "_summarize_community", side_effect=_structural):
+        mock_ep.return_value.fetch.return_value = triangle
+        mock_writer.return_value.write.return_value = True
+        with caplog.at_level(logging.INFO, logger="orion.graph-compression.worker"):
+            worker._tick()
+
+    assert "compression_summaries_all_structural" in caplog.text
+    assert "summary_kind=structural" in caplog.text
+
+
+def test_budget_zero_structural_is_not_an_llm_failure_warning(caplog):
+    worker, store, bus = _make_worker(enable=True)
+    worker._settings.compression_llm_budget_per_tick = 0
+    worker._loop = object()
+    store.drain_stale_queue.return_value = [
+        {"id": 1, "region_id": None, "scope": "episodic", "reason": "test", "priority": 0}
+    ]
+    triangle = [
+        ("http://A", "http://rel", "http://B"),
+        ("http://B", "http://rel", "http://C"),
+        ("http://C", "http://rel", "http://A"),
+    ]
+    with patch("app.worker.EpisodicFederator") as mock_ep, \
+         patch("app.writer.CompressionWriter") as mock_writer:
+        mock_ep.return_value.fetch.return_value = triangle
+        mock_writer.return_value.write.return_value = True
+        with caplog.at_level(logging.WARNING, logger="orion.graph-compression.worker"):
+            worker._tick()
+
+    assert "compression_summaries_all_structural" not in caplog.text

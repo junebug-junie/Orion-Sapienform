@@ -78,12 +78,14 @@ import hashlib
 import httpx
 import json
 import logging
+import os
 import re
 import time
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from zoneinfo import ZoneInfo
-from typing import Any, Awaitable, Callable, Mapping, Optional, Tuple
+from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence, Tuple
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
@@ -132,6 +134,7 @@ from .curiosity_finding_register import (
     per_prior_list,
     score_and_record,
 )
+from .curiosity_finding_bets import place_finding_bet, read_prior_bets, read_readable_tables
 from .self_question_door import demote_after_finding
 from .curiosity_offer_decisions import (
     load_prior_test_history,
@@ -224,27 +227,57 @@ from orion.curiosity.self_inquiry import (
     parse_gist_check,
     resolve_gist_check,
     OpenLivedQuestion,
+    ANATOMY_QUESTION_ID,
+    SELF_BODY_CONCEPT_ID,
+    SELF_CONCEPT_ID,
+    SELF_NOW_QUESTION_ID,
+    STANDING_QUESTION,
     SelfDefinition,
     build_lived_answer_history_write,
     build_self_definition_history_write,
+    decide_self_now_publish,
+    definition_retest,
+    rendered_definition_run_id,
+    shows_previous_definition,
     accept_fit_text,
     fit_source_hash,
     lived_answer_from_detail,
     lived_concept_id,
     needs_fit,
     with_fit_text,
-    read_latest_self_definition,
+    read_body_self_definition_count,
+    read_latest_body_self_definition,
     read_current_lived_answers,
     valid_question_id,
     read_lived_answer,
     read_lived_answers_for_run,
     read_self_definition,
-    read_self_definition_count,
     read_self_question_mints,
     self_definition_from_detail,
     pinned_floor_overdue,
     read_disposition_naming,
     valid_naming_id,
+)
+from orion.curiosity.self_now import SelfNowMaterial
+from orion.curiosity.self_now_cites import CiteCheckResult, verify_self_now_cites
+from orion.curiosity.self_showing import (
+    SHOWING_NOTE_RENDER_CHARS,
+    ShowingReadout,
+    check_showing_note_length,
+    is_showing_question,
+    showing_note_as_rendered,
+    showing_readout_refs_for_run,
+    showing_surface,
+)
+from orion.curiosity.self_showing_gather import gather_showing_readout
+from orion.curiosity.self_now_gather import (
+    LAST_SELF_NOW_VERSION_SQL,
+    REAFFIRM_SELF_DEFINITION_SQL,
+    SELF_NOW_ENTRY_IDS_SQL,
+    charter_titles,
+    gather_self_now,
+    newest_self_now_material_at,
+    self_now_row_last_checked_at,
 )
 from orion.personality.naming_check import check_naming
 from orion.cognition.recall_query import cap_retrieval_query
@@ -262,12 +295,14 @@ from orion.curiosity.self_question_pool import (
     UPSERT_ASK_SQL,
     UPSERT_MINT_SQL,
     UPSERT_SEED_SQL,
+    is_self_now_question,
     is_voice_question,
     load_seed_questions,
     merge_seed_with_rows,
     rendered_lived_question_ids,
     passes_door,
     pick_question,
+    self_now_eligible,
 )
 from orion.curiosity.outreach_prompt import build_outreach_composition_prompt
 from orion.curiosity.value import (
@@ -335,7 +370,10 @@ from orion.curiosity.journal import (  # moved 2026-09-06; names unchanged for c
     format_evidence,
     format_footprint,
 )
+from orion.hub.chat_turn_path import CHAT_PATH_UNREADABLE, begin_durable_turn
 from orion.hub.runtime_activity import get_runtime_activity
+from orion.rest_mode.state import LLM_HOST
+from orion.rest_mode.store import RestReader
 from orion.schemas.attention_schema import ATTENTION_SCHEMA_CHANNEL, ATTENTION_SCHEMA_KIND, bind_correlation
 from orion.schemas.durable_run import (
     CURIOSITY_TURN_REQUEST_CHANNEL,
@@ -350,6 +388,7 @@ from orion.schemas.durable_run import (
 )
 from orion.curiosity.urgent_prompt import build_urgent_prompt
 from orion.schemas.curiosity_urgent import CuriosityUrgentSeedV1
+from orion.schemas.chat_turn_run import CHAT_ORION_TURN_TAG
 from orion.schemas.orion_day import ORION_DAY_LETTER_SOURCE_TAG
 from orion.schemas.session_roundup_run import SESSION_ROUNDUP_TAG
 from orion.schemas.curiosity_focus import FOCUS_QUESTION_MAX_CHARS, CuriosityFocusAnchorV1
@@ -367,10 +406,16 @@ logger = logging.getLogger("orion-hub.curiosity_investigation")
 
 
 # Durable turns served on this seam that are NOT curiosity runs: a consult reply to Claude
-# (consult.orion_turn, source "consult_orion_turn:<turn>") and Prime's day letter
-# (orion_day.letter, living Prime Part 3), and the hourly session round-up (session_roundup.orion_turn,
-# source "session_roundup:<round>"). Their reads are not framed as a curiosity run's.
-NON_CURIOSITY_TURN_SOURCES: tuple[str, ...] = ("consult_orion_turn", ORION_DAY_LETTER_SOURCE_TAG, SESSION_ROUNDUP_TAG)
+# (consult.orion_turn, source "consult_orion_turn:<turn>"), Prime's day letter
+# (orion_day.letter, living Prime Part 3), the hourly session round-up (session_roundup.orion_turn,
+# source "session_roundup:<round>"), and durable Hub chat turns (chat.orion_turn, source "chat").
+# Their reads are not framed as a curiosity run's.
+NON_CURIOSITY_TURN_SOURCES: tuple[str, ...] = (
+    "consult_orion_turn",
+    ORION_DAY_LETTER_SOURCE_TAG,
+    SESSION_ROUNDUP_TAG,
+    CHAT_ORION_TURN_TAG,
+)
 
 
 def is_non_curiosity_turn_source(source: Any) -> bool:
@@ -522,6 +567,12 @@ LIVED_NEWEST_ROWS_SQL = (
 SELF_CONCEPT_VERSION_SQL = (
     "SELECT COALESCE(MAX(version), 0) + 1 FROM self_concept_history WHERE concept_id = $1"
 )
+PRE_SPLIT_SELF_DEFINITION_VERSION_SQL = (
+    "SELECT MAX(version) FROM self_concept_history "
+    "WHERE concept_id = 'self:definition' AND change_note IS NULL"
+)
+_SELF_NOW_LAST_REFUSAL_KEY = "orion:curiosity:self_now:last_refusal"
+_SELF_NOW_RUN_IDS_KEY = "orion:curiosity:self_now:run_ids"
 PREVIOUS_LIVED_SQL = (
     "SELECT version, created_at, content, evidence_refs "
     "FROM self_concept_history WHERE concept_id = $1 "
@@ -961,6 +1012,33 @@ def _with_header_first(preamble: str, prompt: str) -> str:
     return header + preamble + rest
 
 
+# How long a self.now pick that could not start stays out of the draw (see _self_now_pool).
+# A raised gather is a code fault and waits long; a blind-source skip is often a short outage
+# (the body atlas self-heals in ~10 min) and waits short. Stored in Redis with a TTL so a Hub
+# restart does not clear it (PR #5653, Orion's round 2).
+SELF_NOW_START_BACKOFF_SEC = 6 * 3600
+SELF_NOW_BLIND_BACKOFF_SEC = 30 * 60
+_SELF_NOW_BACKOFF_KEY = "orion:curiosity:self_now:backoff_until"
+
+_CHARTER_REL = Path("docs") / "charter" / "orion-bill-of-rights.md"
+
+
+def charter_file_path(*, module_file: str, repo_root: str = "", app_root: str = "/app") -> Path:
+    """The bill of rights file for ``self.now`` article titles: the first that exists of
+    ``$ORION_REPO_ROOT`` (default ``/repo``), ``/app``, and the checkout this module sits in.
+
+    In the Hub image this module is ``/app/scripts/curiosity_investigation.py``, which has only
+    three parents, so the checkout candidate is added only when the path is deep enough. Indexing
+    ``parents[3]`` unguarded raised IndexError there and killed every ``self.now`` sitting."""
+    candidates = [Path(repo_root or "/repo") / _CHARTER_REL, Path(app_root) / _CHARTER_REL]
+    parents = Path(module_file).resolve().parents
+    if len(parents) > 3:
+        candidates.append(parents[3] / _CHARTER_REL)
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return candidates[0]
+
 class CuriosityInvestigation:
     """Tick loop. Mirrors `EndogenousOutreach`'s lifecycle exactly."""
 
@@ -1068,6 +1146,12 @@ class CuriosityInvestigation:
         # Voice mirror (lived.voice readout). Off for bare constructions (tests); settings ship it on
         # (HUB_CURIOSITY_VOICE_MIRROR_ENABLED). Off parks lived.voice: it is never picked.
         voice_mirror_enabled: bool = False,
+        # Evolving self Patch 1 (self.now). Off for bare constructions (tests); settings ship it on
+        # (HUB_CURIOSITY_SELF_NOW_ENABLED). Off parks self.now: it is never picked.
+        self_now_enabled: bool = False,
+        # Evolving self Patch 2 (showing.chat, showing.prime). Off for bare constructions (tests);
+        # settings ship it on (HUB_CURIOSITY_SELF_SHOWING_ENABLED). Off parks both questions.
+        self_showing_enabled: bool = False,
         sandbox_repo_root: str = "/repo",
         # Naming branch: off here so bare constructions (tests) make no network call;
         # settings ship it on (HUB_CURIOSITY_SELF_NAMING_ENABLED).
@@ -1119,6 +1203,8 @@ class CuriosityInvestigation:
         urgent_turn_timeout_sec: float = 900.0,
         urgent_timeout_sec: float = 1200.0,
         held_turn_finalize_reserve_sec: float = 0.0,
+        # --- durable chat turns (HUB_CHAT_DURABLE_ENABLED) -------------------
+        chat_durable_enabled: bool = False,
     ) -> None:
         # Durable runs: when on, `_investigate` builds the same prompt and
         # hands the run to cortex instead of running the turn here; the
@@ -1126,6 +1212,7 @@ class CuriosityInvestigation:
         # reports completion on `orion:durable:run:state` (outreach stays here).
         self.kickoff_via_cortex = bool(kickoff_via_cortex)
         self.durable_admission_enabled = bool(durable_admission_enabled)
+        self.chat_durable_enabled = bool(chat_durable_enabled)
         self.max_queued_investigations = max(0, int(max_queued_investigations))
         if self.durable_admission_enabled and not self.kickoff_via_cortex:
             raise ValueError("durable admission requires kickoff_via_cortex")
@@ -1299,6 +1386,18 @@ class CuriosityInvestigation:
         self.self_lived_weight = float(self_lived_weight)
         self.self_pinned_floor_days = float(self_pinned_floor_days)
         self.voice_mirror_enabled = bool(voice_mirror_enabled)
+        self.self_now_enabled = bool(self_now_enabled)
+        # A self.now pick that cannot start (gather raised, or material unreadable) leaves its ask
+        # unrecorded, so it would sort first again on every tick and block its family. Step it
+        # aside instead: SELF_NOW_START_BACKOFF_SEC after a raised gather, SELF_NOW_BLIND_BACKOFF_SEC
+        # after unreadable material (PR #5653, Orion's review point 2).
+        self._self_now_backoff_until: Optional[datetime] = None
+        self.self_showing_enabled = bool(self_showing_enabled)
+        self._self_now_last_refusal: str = ""
+        self._self_now_refusal_redis_dirty: bool = False
+        self._self_now_run_ids: set[str] = set()
+        self._self_showing_last_refusal: dict[str, str] = {}
+        self._self_showing_refusal_redis_dirty: set[str] = set()
         self.sandbox_repo_root = str(sandbox_repo_root or "/repo")
         self.self_naming_enabled = bool(self_naming_enabled)
         self.self_naming_daily_cap = int(self_naming_daily_cap)
@@ -1356,6 +1455,7 @@ class CuriosityInvestigation:
         # investigation line -- engaged stretches the cooldown (strain is the bid's call);
         # self-inquiry -- runs only at idle. Unknown/off leaves every gate as it was.
         self.arousal_reader = arousal_reader
+        self._rest = RestReader()
         self.arousal_pacing_enabled = bool(arousal_pacing_enabled)
         self.arousal_engaged_cooldown_multiplier = float(arousal_engaged_cooldown_multiplier)
         self.arousal_self_inquiry_enabled = bool(arousal_self_inquiry_enabled)
@@ -1599,7 +1699,7 @@ class CuriosityInvestigation:
         # Exactly what `build_kickoff_prompt` renders from `material` (it always
         # renders the material section), street captions and day card included.
         material_ids = kickoff_material_ids(material)
-        await record_offer_decision(
+        written = await record_offer_decision(
             self._pool_provider(),
             run_id=run_id,
             arm=arm,
@@ -1617,9 +1717,16 @@ class CuriosityInvestigation:
                 **({"reverie_focus": self.reverie_focus_version} if self.reverie_focus_version else {}),
             },
         )
+        if not written:
+            # The draw has no other record. The arm is not logged: Orion can read these logs.
+            logger.warning("curiosity_offer_row_not_written run=%s -- this run drops out of the order comparison", run_id)
 
     async def _record_self_inquiry_decision(
-        self, run_id: str, *, voice_readout: Optional[VoiceReadout] = None
+        self,
+        run_id: str,
+        *,
+        voice_readout: Optional[VoiceReadout] = None,
+        showing_readout: Optional[ShowingReadout] = None,
     ) -> None:
         """The self-inquiry run's decision row: ``arm = 'self_inquiry'``, nothing offered, propensity 1.0,
         no three-way draw (``arm_propensities`` NULL keeps it out of the three-arm readout). It is what
@@ -1638,10 +1745,15 @@ class CuriosityInvestigation:
             offered=[],
             stale_offered=[],
             material_ids=[],
-            # voice_readout: the numbers Orion was shown (voice mirror). No reply text.
+            # voice_readout / showing_readout: the numbers Orion was shown. No reply text.
             constants={
                 "line": LINE_SELF_INQUIRY,
                 **({"voice_readout": voice_readout.as_constants()} if voice_readout is not None else {}),
+                **(
+                    {"showing_readout": showing_readout.as_constants()}
+                    if showing_readout is not None
+                    else {}
+                ),
             },
         )
 
@@ -1664,6 +1776,50 @@ class CuriosityInvestigation:
         self._register_tasks.add(task)
         task.add_done_callback(self._register_tasks.discard)
         task.add_done_callback(lambda _t: self._register_inflight.discard(run_id))
+
+    def finding_bet_health(self) -> dict[str, int]:
+        """Placement counts since boot, for the hub /health block ``curiosity_finding_bets``."""
+        return dict(self.__dict__.get("_finding_bet_counts") or {"scheduled": 0, "skipped_no_pool": 0})
+
+    def _schedule_finding_bet(self, run_id: str, source_tag: str) -> None:
+        """Place the bet the run stated on its :TurnOutcome, or record no_bet, in the background (swing A,
+        scripts/curiosity_finding_bets.py). Both curiosity lines; never blocks or fails the turn."""
+        if not run_id or source_tag not in (SELF_INQUIRY_TAG, INVESTIGATION_TAG):
+            return
+        counts = self.__dict__.setdefault("_finding_bet_counts", {"scheduled": 0, "skipped_no_pool": 0})
+        provider = getattr(self, "_pool_provider", None)
+        pool = provider() if callable(provider) else None
+        if pool is None:
+            # The run's bet clause stays on its :TurnOutcome but is never placed: say so (Orion review pt 8).
+            counts["skipped_no_pool"] += 1
+            logger.warning("finding_bet_skipped_no_pool run_id=%s source=%s", run_id, source_tag)
+            return
+        counts["scheduled"] += 1
+        line = LINE_SELF_INQUIRY if source_tag == SELF_INQUIRY_TAG else LINE_INVESTIGATE
+        task = asyncio.create_task(place_finding_bet(pool, getattr(self, "_reader", None), run_id, line))
+        tasks = self.__dict__.setdefault("_finding_bet_tasks", set())
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+
+    async def _read_readable_tables(self) -> tuple[str, ...]:
+        """Tables a finding bet may read (cached an hour in curiosity_finding_bets). Never raises."""
+        provider = getattr(self, "_pool_provider", None)
+        pool = provider() if callable(provider) else None
+        try:
+            return await asyncio.wait_for(read_readable_tables(pool), timeout=5.0)
+        except Exception:  # noqa: BLE001
+            return ()
+
+    async def _read_prior_finding_bets(self, view: Any) -> list:
+        """Settled finding bets for this kickoff: the continued thread's, else the most recent. Never raises."""
+        provider = getattr(self, "_pool_provider", None)
+        pool = provider() if callable(provider) else None
+        continuation = getattr(view, "continuation", None)
+        continued = getattr(continuation, "run_id", None) if continuation is not None else None
+        try:
+            return await asyncio.wait_for(read_prior_bets(pool, continued), timeout=5.0)
+        except Exception:  # noqa: BLE001
+            return []
 
     # Orion's now (scripts/curiosity_now.py). Class-level so a loop built without __init__ (tests) reads
     # no now and records no cites, instead of failing.
@@ -1715,8 +1871,14 @@ class CuriosityInvestigation:
             if line == LINE_SELF_INQUIRY:
                 definition = await asyncio.to_thread(read_self_definition, self._reader, run_id)
                 lived = await asyncio.to_thread(read_lived_answers_for_run, self._reader, run_id)
-                if definition is not None and definition.text:
-                    detail["self_definition"] = {"text": definition.text}
+                if definition is not None and (definition.text or definition.still_stands):
+                    sd_detail: dict[str, Any] = {"text": definition.text}
+                    if definition.question_id:
+                        sd_detail["question_id"] = definition.question_id
+                        detail["self_question_id"] = definition.question_id
+                    if definition.still_stands:
+                        sd_detail["still_stands"] = True
+                    detail["self_definition"] = sd_detail
                 elif lived:
                     detail["lived_answer"] = {"question_id": lived[0].question_id, "text": lived[0].text}
             question, question_ref, answer = run_question_and_answer(
@@ -2654,6 +2816,12 @@ class CuriosityInvestigation:
         if self.arousal_reader is not None:
             await self.arousal_reader.refresh(self._bus, now)
 
+        # Every line below needs Orion's model host. While it is powered down on purpose a started run would only sit in
+        # the GPU queue until its deadline and be recorded as a failed one. An operator's forced run still queues.
+        if not force and LLM_HOST in await self._rest.refresh(lambda: self._bus.redis):
+            logger.info("curiosity_investigation_blocked reason=host_resting")
+            return "host_resting"
+
         # The self-inquiry line gets first refusal on every scheduled tick
         # (never on a forced investigation run). It is the rarer line and it
         # shares the lock, so letting the investigation line go first would
@@ -2853,8 +3021,8 @@ class CuriosityInvestigation:
         # curiosity replica writes the top of the order (docs/superpowers/specs/2026-11-04-curiosity-
         # replica-design.md). The arm is drawn BEFORE any plan exists, so every replica-arm run counts
         # as replica, fallback or not (intention to treat).
+        # The offer row below is the only record of the draw.
         draw = draw_offer_arm(
-            run_id,
             value_enabled=self.value_order_enabled,
             value_propensity=self.value_order_propensity,
             replica_enabled=self.replica_arm_enabled,
@@ -2977,6 +3145,8 @@ class CuriosityInvestigation:
             focus=focus,
             consult_outcomes=consult_outcomes,
             now=now_read,
+            prior_finding_bets=await self._read_prior_finding_bets(view),
+            readable_tables=await self._read_readable_tables(),
         )
         logger.info("curiosity_personality_cue run=%s %s", run_id, cue_status(personality_cue))
         if today_fact:
@@ -3090,6 +3260,7 @@ class CuriosityInvestigation:
                 )
                 await self._spend_turn_ended(run_id, turn_ok=bool(text))
                 self._schedule_finding_register(run_id, INVESTIGATION_TAG, text, turn_started_at)
+                self._schedule_finding_bet(run_id, INVESTIGATION_TAG)
                 self._schedule_now_cites(run_id, INVESTIGATION_TAG, text)
                 await self._stamp_corrections(run_id)
                 await self._stamp_consult_beliefs(run_id)
@@ -3608,6 +3779,7 @@ class CuriosityInvestigation:
                         q.family,
                         q.pinned,
                         q.minted_by,
+                        q.words_by,
                     )
         except Exception as exc:  # noqa: BLE001
             logger.warning("curiosity_self_questions_seed_failed err=%s", exc)
@@ -3627,9 +3799,10 @@ class CuriosityInvestigation:
             return []
         # A question the door has not admitted is not offered either: offering it would let a sitting
         # answer it as self-inquiry, which the door exists to prevent.
-        # lived.voice is answered only in its own self-inquiry run, which shows the readout first.
+        # lived.voice and showing.* are answered only in their own self-inquiry run, which shows the readout first.
         open_lived = [q for q in pool if q.family == "lived" and q.status == "open"
                       and not is_voice_question(q.question_id)
+                      and not is_showing_question(q.question_id)
                       and passes_door(q, door_enabled=self.self_question_door_enabled)]
         # Orion mints question ids; one that cannot be spliced into the shown
         # MERGE is dropped here, loudly, rather than shown with no answer.
@@ -3687,6 +3860,7 @@ class CuriosityInvestigation:
                     picked.minted_by,
                     picked.status,
                     now,
+                    picked.words_by,
                 )
         except Exception as exc:  # noqa: BLE001
             logger.warning(
@@ -3834,14 +4008,109 @@ class CuriosityInvestigation:
             logger.warning("curiosity_self_ledger_read_failed err=%s", exc)
         return out
 
+    async def _record_self_now_run_id(self, run_id: str) -> None:
+        """Record every ``self.now`` sitting's run_id at kickoff (before any refusal or finish).
+
+        Used for two guards: (1) excluding refused/unlabeled ``self.now`` graph drafts from
+        ``anatomy.made_of`` priors, and (2) routing a ``self.now`` finish to ``self:definition``
+        even if an older ``orion-durable-runs`` dropped ``self_question_id`` and the node omitted
+        ``s.question_id``.
+        """
+        rid = str(run_id or "").strip()
+        if not rid:
+            return
+        self._self_now_run_ids.add(rid)
+        redis = getattr(self._bus, "redis", None)
+        if redis is not None and hasattr(redis, "sadd"):
+            try:
+                await redis.sadd(_SELF_NOW_RUN_IDS_KEY, rid)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("curiosity_self_now_run_id_record_failed run=%s err=%s", rid, exc)
+
+    async def _is_recorded_self_now_run(self, run_id: str) -> bool:
+        rid = str(run_id or "").strip()
+        if not rid:
+            return False
+        if rid in self._self_now_run_ids:
+            return True
+        redis = getattr(self._bus, "redis", None)
+        if redis is not None and hasattr(redis, "sismember"):
+            try:
+                return bool(await redis.sismember(_SELF_NOW_RUN_IDS_KEY, rid))
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("curiosity_self_now_run_id_check_failed run=%s err=%s", rid, exc)
+        return False
+
+    async def _self_now_excluded_run_ids(self) -> tuple[tuple[str, ...], bool]:
+        """Run ids of every known ``self.now`` sitting (mirrored in Postgres OR kicked off in Redis).
+
+        Returns ``(run_ids, ok)``. If a configured store fails to answer, logs WARNING and returns
+        ``((), False)`` so ``anatomy.made_of`` declines to pick a prior rather than silently
+        dropping the exclusion guard for that kickoff.
+        """
+        ids: set[str] = set(self._self_now_run_ids)
+        redis = getattr(self._bus, "redis", None)
+        if redis is not None and hasattr(redis, "smembers"):
+            try:
+                raw_members = await redis.smembers(_SELF_NOW_RUN_IDS_KEY)
+                for m in raw_members or ():
+                    if isinstance(m, bytes):
+                        m = m.decode("utf-8", errors="replace")
+                    s = str(m or "").strip()
+                    if s:
+                        ids.add(s)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("curiosity_self_now_run_ids_redis_read_failed err=%s", exc)
+                return (), False
+        pool = self._pool_provider()
+        if pool is not None:
+            try:
+                async with pool.acquire() as conn:
+                    rows = await conn.fetch(SELF_NOW_ENTRY_IDS_SQL)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("curiosity_self_now_run_ids_pg_read_failed err=%s", exc)
+                return (), False
+            prefix = "self-definition:"
+            for r in rows or ():
+                eid = str(r.get("entry_id") or "").strip()
+                if eid.startswith(prefix) and len(eid) > len(prefix):
+                    ids.add(eid[len(prefix):])
+                reaff_run = str(r.get("reaffirmed_run_id") or "").strip()
+                if reaff_run:
+                    ids.add(reaff_run)
+                raw_ids = r.get("reaffirmed_run_ids") or ()
+                if isinstance(raw_ids, str):
+                    raw_ids = [part.strip() for part in raw_ids.strip("{}").split(",") if part.strip()]
+                for raw in raw_ids:
+                    rid = str(raw or "").strip()
+                    if rid:
+                        ids.add(rid)
+        return tuple(sorted(ids)), True
+
     async def _read_self_context(self) -> tuple[Optional[SelfDefinition], Optional[int]]:
-        """The latest definition Orion wrote, and how many exist. One thread hop."""
+        """The latest body-map definition Orion wrote, and how many exist. One thread hop.
+
+        Excludes ``self.now`` nodes (by graph properties, mirrored Postgres run_ids, AND
+        kickoff-recorded Redis run_ids covering refused drafts) so ``anatomy.made_of`` never
+        revises a ``self.now`` answer. Declines to pick a prior if the exclusion list could not
+        be built.
+        """
         reader = self._reader
         if reader is None:
             return None, None
+        exclude_run_ids, guard_ok = await self._self_now_excluded_run_ids()
+        if not guard_ok:
+            logger.warning(
+                "curiosity_self_context_skipped reason=self_now_exclusion_unavailable -- "
+                "declining to pick an anatomy.made_of prior without the self.now exclusion list"
+            )
+            return None, None
 
         def _read() -> tuple[Optional[SelfDefinition], Optional[int]]:
-            return read_latest_self_definition(reader), read_self_definition_count(reader)
+            return (
+                read_latest_body_self_definition(reader, exclude_run_ids=exclude_run_ids),
+                read_body_self_definition_count(reader, exclude_run_ids=exclude_run_ids),
+            )
 
         try:
             latest, count = await asyncio.to_thread(_read)
@@ -3862,8 +4131,12 @@ class CuriosityInvestigation:
         try:
             async with pool.acquire() as conn:
                 content = await conn.fetchval(
-                    SELF_CONCEPT_CONTENT_SQL, f"self-definition:{definition.run_id}"
+                    SELF_CONCEPT_CONTENT_SQL, f"self-body:{definition.run_id}"
                 )
+                if not content:
+                    content = await conn.fetchval(
+                        SELF_CONCEPT_CONTENT_SQL, f"self-definition:{definition.run_id}"
+                    )
         except Exception as exc:  # noqa: BLE001
             logger.info("curiosity_self_definition_fit_lookup_failed run=%s err=%s", definition.run_id, exc)
             return definition
@@ -3896,8 +4169,13 @@ class CuriosityInvestigation:
                 current = None
             answer = (current or {}).get(question_id)
             if answer is not None:
+                content = (
+                    showing_note_as_rendered(answer.text)
+                    if is_showing_question(question_id)
+                    else answer.text
+                )
                 return PreviousLivedAnswer(
-                    content=answer.text, evidence=list(answer.evidence), run_id=answer.run_id,
+                    content=content, evidence=list(answer.evidence), run_id=answer.run_id,
                     habits=dict(answer.habits),
                 )
         return await self._read_previous_lived_mirror(question_id)
@@ -3945,6 +4223,8 @@ class CuriosityInvestigation:
             from orion.personality.voice_mirror import voice_note_as_rendered
 
             content = voice_note_as_rendered(content)
+        elif is_showing_question(question_id):
+            content = showing_note_as_rendered(content)
         return PreviousLivedAnswer(content=content, evidence=evidence, run_id=run_id, habits=habits)
 
     def _voice_pool(self, pool: list) -> list:
@@ -3952,6 +4232,265 @@ class CuriosityInvestigation:
         if self.voice_mirror_enabled:
             return pool
         return [q for q in pool if not is_voice_question(q.question_id)]
+
+    def _showing_pool(self, pool: list) -> list:
+        """With self-showing off, showing.chat and showing.prime are parked: never picked."""
+        if self.self_showing_enabled:
+            return pool
+        return [q for q in pool if not is_showing_question(q.question_id)]
+
+    def _showing_refusal_key(self, surface: str) -> str:
+        return f"orion:curiosity:self_showing:last_refusal:{surface}"
+
+    async def _record_showing_refusal(self, surface: str, note: str) -> None:
+        cleaned = str(note or "").strip()
+        self._self_showing_last_refusal[surface] = cleaned
+        redis = getattr(self._bus, "redis", None)
+        if redis is None:
+            self._self_showing_refusal_redis_dirty.add(surface)
+            return
+        try:
+            key = self._showing_refusal_key(surface)
+            if cleaned:
+                await redis.set(key, cleaned, ex=30 * 86400)
+            else:
+                await redis.delete(key)
+            self._self_showing_refusal_redis_dirty.discard(surface)
+        except Exception as exc:  # noqa: BLE001
+            self._self_showing_refusal_redis_dirty.add(surface)
+            logger.warning("curiosity_self_showing_refusal_store_failed surface=%s err=%s", surface, exc)
+
+    async def _read_showing_refusal(self, surface: str) -> str:
+        redis = getattr(self._bus, "redis", None)
+        if redis is not None:
+            try:
+                raw = await redis.get(self._showing_refusal_key(surface))
+                if raw is None:
+                    return (
+                        self._self_showing_last_refusal.get(surface, "")
+                        if surface in self._self_showing_refusal_redis_dirty
+                        else ""
+                    )
+                if isinstance(raw, (bytes, bytearray)):
+                    raw = raw.decode("utf-8", errors="replace")
+                return str(raw).strip()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("curiosity_self_showing_refusal_read_failed surface=%s err=%s", surface, exc)
+        return self._self_showing_last_refusal.get(surface, "")
+
+    async def _gather_showing_readout(self, surface: str, *, now: datetime) -> ShowingReadout:
+        last_refusal = await self._read_showing_refusal(surface)
+        pool = self._pool_provider()
+        if pool is None:
+            return ShowingReadout(
+                surface=surface,
+                now_day=now.astimezone(timezone.utc).date().isoformat(),
+                unreadable={"postgres": "no_pool"},
+                last_refusal_note=last_refusal,
+            )
+        try:
+            async with pool.acquire() as conn:
+                return await gather_showing_readout(
+                    conn.fetch,
+                    surface=surface,
+                    now=now,
+                    last_refusal_note=last_refusal,
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("curiosity_self_showing_readout_failed surface=%s err=%s", surface, exc)
+            detail = str(exc).strip()
+            return ShowingReadout(
+                surface=surface,
+                now_day=now.astimezone(timezone.utc).date().isoformat(),
+                unreadable={"postgres": f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__},
+                last_refusal_note=last_refusal,
+            )
+
+    def _charter_file_path(self) -> Path:
+        """Where Hub reads Orion's bill of rights for ``self.now`` article titles."""
+        return charter_file_path(module_file=__file__, repo_root=os.environ.get("ORION_REPO_ROOT", ""))
+
+    async def _load_self_now_backoff(self) -> None:
+        """Read the step-aside time from Redis when this process holds none (e.g. after a restart)."""
+        if self._self_now_backoff_until is not None:
+            return
+        redis = getattr(self._bus, "redis", None)
+        if redis is None:
+            return
+        try:
+            raw = await redis.get(_SELF_NOW_BACKOFF_KEY)
+            if raw is None:
+                return
+            if isinstance(raw, bytes):
+                raw = raw.decode("utf-8", errors="replace")
+            until = datetime.fromisoformat(str(raw).strip())
+            self._self_now_backoff_until = until if until.tzinfo else until.replace(tzinfo=timezone.utc)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("curiosity_self_now_backoff_read_failed err=%s", exc)
+
+    async def _set_self_now_backoff(self, now: datetime, seconds: int) -> None:
+        self._self_now_backoff_until = now + timedelta(seconds=seconds)
+        redis = getattr(self._bus, "redis", None)
+        if redis is None:
+            return
+        try:
+            await redis.set(_SELF_NOW_BACKOFF_KEY, self._self_now_backoff_until.isoformat(), ex=int(seconds))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("curiosity_self_now_backoff_write_failed err=%s", exc)
+
+    async def _read_self_now_refusal_note(self) -> str:
+        redis = getattr(self._bus, "redis", None)
+        if redis is not None:
+            try:
+                raw = await redis.get(_SELF_NOW_LAST_REFUSAL_KEY)
+                if raw is None:
+                    return self._self_now_last_refusal if self._self_now_refusal_redis_dirty else ""
+                if isinstance(raw, bytes):
+                    raw = raw.decode("utf-8", errors="replace")
+                return str(raw).strip()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("curiosity_self_now_refusal_read_failed err=%s", exc)
+        return self._self_now_last_refusal
+
+    async def _set_self_now_refusal_note(self, note: str) -> None:
+        cleaned = str(note or "").strip()
+        self._self_now_last_refusal = cleaned
+        redis = getattr(self._bus, "redis", None)
+        if redis is None:
+            self._self_now_refusal_redis_dirty = True
+            return
+        try:
+            if cleaned:
+                await redis.set(_SELF_NOW_LAST_REFUSAL_KEY, cleaned)
+            else:
+                await redis.delete(_SELF_NOW_LAST_REFUSAL_KEY)
+            self._self_now_refusal_redis_dirty = False
+        except Exception as exc:  # noqa: BLE001
+            self._self_now_refusal_redis_dirty = True
+            logger.warning("curiosity_self_now_refusal_write_failed err=%s", exc)
+
+    async def _read_last_self_now_version_at(self) -> Optional[datetime]:
+        pool = self._pool_provider()
+        if pool is None:
+            return None
+        try:
+            async with pool.acquire() as conn:
+                rows = await conn.fetch(LAST_SELF_NOW_VERSION_SQL)
+            if not rows:
+                return None
+            return self_now_row_last_checked_at(rows[0])
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("curiosity_self_now_last_version_read_failed err=%s", exc)
+        return None
+
+    async def _self_now_pool(self, pool: list, *, now: datetime) -> list:
+        """Apply Part 1's pick gate to ``self.now`` (spec 2026-12-17, rev 4; narrowed issue #5527).
+
+        Leaves ``self.now`` out of the draw when the switch is off, when its ``last_asked_at``
+        is under 24h old, or when a prior ``self.now`` version exists and no change-meaningful
+        source in ``MATERIAL_FRESHNESS_QUERIES`` is newer than that row's write or reaffirmation.
+        """
+        if not self.self_now_enabled:
+            return [q for q in pool if not is_self_now_question(q.question_id)]
+        await self._load_self_now_backoff()
+        if self._self_now_backoff_until is not None and now < self._self_now_backoff_until:
+            logger.info("curiosity_self_now_backoff until=%s", self._self_now_backoff_until.isoformat())
+            return [q for q in pool if not is_self_now_question(q.question_id)]
+        sn = next((q for q in pool if is_self_now_question(q.question_id)), None)
+        if sn is None:
+            return pool
+        # Cheap 24h cooldown check before hitting Postgres.
+        if not self_now_eligible(sn, now=now, last_version_at=None, newest_material_at=None):
+            return [q for q in pool if not is_self_now_question(q.question_id)]
+        pg_pool = self._pool_provider()
+        if pg_pool is None:
+            return pool
+        try:
+            async with pg_pool.acquire() as conn:
+                rows = await conn.fetch(LAST_SELF_NOW_VERSION_SQL)
+                last_v: Optional[datetime] = (
+                    self_now_row_last_checked_at(rows[0]) if rows else None
+                )
+                newest_m = (
+                    await newest_self_now_material_at(conn.fetch)
+                    if last_v is not None else None
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("curiosity_self_now_eligibility_failed err=%s", exc)
+            return [q for q in pool if not is_self_now_question(q.question_id)]
+        if self_now_eligible(sn, now=now, last_version_at=last_v, newest_material_at=newest_m):
+            return pool
+        logger.info(
+            "curiosity_self_now_skipped_no_new_material last_version=%s newest_material=%s",
+            last_v.isoformat() if last_v else None,
+            newest_m.isoformat() if newest_m else None,
+        )
+        return [q for q in pool if not is_self_now_question(q.question_id)]
+
+    def _degraded_self_now_material(
+        self,
+        *,
+        since: datetime,
+        refusal_note: str,
+        charter_file: Path,
+        charter_shown: str,
+        pg_reason: str,
+    ) -> SelfNowMaterial:
+        unreadable = {
+            k: pg_reason
+            for k in ("previous", "lived", "choices", "took_on", "let_go", "corrections", "origin", "counts")
+        }
+        titles: tuple[str, ...] = ()
+        shown_path = ""
+        try:
+            titles = charter_titles(charter_file.read_text(encoding="utf-8"))
+            shown_path = charter_shown
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("self_now_source_unreadable source=charter err=%s", exc)
+            unreadable["charter"] = type(exc).__name__
+        return SelfNowMaterial(
+            since=since.astimezone(timezone.utc).date().isoformat(),
+            last_refusal_note=refusal_note,
+            charter_titles=titles,
+            charter_path=shown_path,
+            unreadable=unreadable,
+        )
+
+    async def _gather_self_now_material(self, *, now: datetime) -> SelfNowMaterial:
+        last_v = await self._read_last_self_now_version_at()
+        since = last_v if last_v is not None else (now - timedelta(days=7))
+        refusal_note = await self._read_self_now_refusal_note()
+        charter_file = self._charter_file_path()
+        charter_shown = f"{self.sandbox_repo_root.rstrip('/')}/docs/charter/orion-bill-of-rights.md"
+        pg_pool = self._pool_provider()
+        if pg_pool is None:
+            return self._degraded_self_now_material(
+                since=since,
+                refusal_note=refusal_note,
+                charter_file=charter_file,
+                charter_shown=charter_shown,
+                pg_reason="postgres_unavailable",
+            )
+        try:
+            async with pg_pool.acquire() as conn:
+                return await gather_self_now(
+                    conn.fetch,
+                    now=now,
+                    since=since,
+                    previous_question=STANDING_QUESTION,
+                    charter_file=charter_file,
+                    charter_shown_path=charter_shown,
+                    last_refusal_note=refusal_note,
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("curiosity_self_now_gather_pool_failed err=%s", exc)
+            return self._degraded_self_now_material(
+                since=since,
+                refusal_note=refusal_note,
+                charter_file=charter_file,
+                charter_shown=charter_shown,
+                pg_reason=type(exc).__name__,
+            )
 
     async def _build_voice_readout(
         self, *, now: datetime, previous: Optional[PreviousLivedAnswer]
@@ -4079,8 +4618,10 @@ class CuriosityInvestigation:
         senses = await self._read_self_senses()
 
         await self._ensure_self_question_seed()
-        pool = self._voice_pool(
-            merge_seed_with_rows(load_seed_questions(), await self._fetch_self_questions())
+        pool = self._showing_pool(
+            self._voice_pool(
+                merge_seed_with_rows(load_seed_questions(), await self._fetch_self_questions())
+            )
         )
         # Pre-pick branch: one naming sitting instead of a pool question, when durable-runs has a
         # disposition due and Juniper's pinned floor is not overdue (spec section 1).
@@ -4091,6 +4632,7 @@ class CuriosityInvestigation:
                 correlation_id=correlation_id, done_today=done_today,
             )
         recent = await self._read_recent_self_families()
+        pool = await self._self_now_pool(pool, now=now)
         picked = pick_question(
             pool=pool,
             recent_families=recent,
@@ -4099,6 +4641,42 @@ class CuriosityInvestigation:
             now=now,
             door_enabled=self.self_question_door_enabled,
         )
+        self_now_material: Optional[SelfNowMaterial] = None
+        if is_self_now_question(picked.question_id):
+            try:
+                self_now_material = await self._gather_self_now_material(now=now)
+            except Exception as exc:  # noqa: BLE001 -- a crash here must not block the family
+                await self._set_self_now_backoff(now, SELF_NOW_START_BACKOFF_SEC)
+                logger.warning(
+                    "curiosity_self_now_skipped run=%s reason=gather_failed err=%s backoff_until=%s",
+                    run_id, f"{type(exc).__name__}: {exc}", self._self_now_backoff_until.isoformat(),
+                    exc_info=exc,
+                )
+                return "self_now_gather_failed"
+            # Never dispatch a blind self.now sitting: if the previous-answer source or half+
+            # of the material sources could not be read, skip before burning cooldown/daily slot.
+            if (
+                "previous" in self_now_material.unreadable
+                or len(self_now_material.unreadable) >= 4
+            ):
+                await self._set_self_now_backoff(now, SELF_NOW_BLIND_BACKOFF_SEC)
+                logger.warning(
+                    "curiosity_self_now_skipped run=%s reason=material_unreadable sources=%s backoff_until=%s",
+                    run_id, ",".join(sorted(self_now_material.unreadable)),
+                    self._self_now_backoff_until.isoformat(),
+                )
+                return "self_now_material_unreadable"
+        showing_readout: Optional[ShowingReadout] = None
+        if is_showing_question(picked.question_id):
+            surface = showing_surface(picked.question_id)
+            if surface is not None:
+                showing_readout = await self._gather_showing_readout(surface, now=now)
+                if not showing_readout.counts and showing_readout.unreadable:
+                    logger.warning(
+                        "curiosity_self_showing_skipped run=%s surface=%s reason=readout_unreadable sources=%s",
+                        run_id, surface, ",".join(sorted(showing_readout.unreadable)),
+                    )
+                    return "self_showing_readout_unreadable"
         await self._record_self_question_ask(picked, now=now)
         await self._push_recent_self_family(picked.family)
         self._last_self_question = picked
@@ -4116,7 +4694,9 @@ class CuriosityInvestigation:
             # needs the previous note's choices.
             previous_lived = await self._read_previous_lived(picked.question_id, run_id=run_id)
             voice_readout = await self._build_voice_readout(now=now, previous=previous_lived)
-        await self._record_self_inquiry_decision(run_id, voice_readout=voice_readout)
+        await self._record_self_inquiry_decision(
+            run_id, voice_readout=voice_readout, showing_readout=showing_readout
+        )
         # After the decision row, which carries the shown_id (integration patch 3). Started now, awaited
         # just before the prompt, so it overlaps the reads below instead of adding its wait.
         now_task = asyncio.create_task(self._read_now(run_id))
@@ -4136,7 +4716,9 @@ class CuriosityInvestigation:
         peer_briefs = ()
         if self.contractor_peer_enabled:
             peer_briefs = await self._read_peer_briefs_for_nudge()
-        if picked.family == "lived" and not voice:
+        if is_self_now_question(picked.question_id):
+            await self._record_self_now_run_id(run_id)
+        elif picked.family == "lived" and not voice:
             # Other lived questions read here, overlapping now_task.
             previous_lived = await self._read_previous_lived(picked.question_id, run_id=run_id)
         now_read = await now_task
@@ -4161,8 +4743,30 @@ class CuriosityInvestigation:
             senses=senses,
             now=now_read,
             voice_readout=voice_readout,
+            showing_readout=showing_readout,
             current_gists=await self._read_current_gists_for_prompt(run_id),
+            self_now_material=self_now_material,
         )
+        # The run id the previous-definition section actually rendered. For self.now,
+        # item 1 shows the previous self.now row when not on the split; pre-split rows
+        # answered anatomy.made_of and never become prior_entry_id (no_prior split).
+        shown_day_correction_ids: Optional[list[str]] = None
+        if self_now_material is not None:
+            if (
+                not self_now_material.previous_question
+                and self_now_material.previous_entry_id.startswith("self-definition:")
+            ):
+                rendered_prior: Optional[str] = self_now_material.previous_entry_id.removeprefix("self-definition:")
+            else:
+                rendered_prior = None
+            shown_day_correction_ids = list(self_now_material.shown_day_correction_ids) or None
+        else:
+            rendered_prior = rendered_definition_run_id(
+                latest,
+                shows_definition=shows_previous_definition(
+                    graph_enabled=bool(self.graph_enabled), family=picked.family,
+                ),
+            )
         # Claim is unset at kickoff (Orion has not chosen). Continuation note
         # rides on Mind; the SelfDefinition / HelpRequest teach stays on the
         # harness prompt. Same subject builder as world-curiosity.
@@ -4180,6 +4784,9 @@ class CuriosityInvestigation:
         stop, text, debug = await self._run_self_turn(
             run_id=run_id, correlation_id=correlation_id, prompt=prompt, material=material,
             retrieval_query=retrieval_query, previous_stamp=previous_stamp,
+            rendered_prior_run_id=rendered_prior,
+            self_question_id=picked.question_id,
+            shown_day_correction_ids=shown_day_correction_ids,
         )
         if stop is not None:
             return stop or None
@@ -4217,6 +4824,9 @@ class CuriosityInvestigation:
             family=picked.family,
             definition=definition,
             lived_answer=lived_answer,
+            rendered_prior_run_id=rendered_prior,
+            self_question_id=picked.question_id,
+            shown_day_correction_ids=shown_day_correction_ids,
         )
         await self._upsert_orion_minted_questions(run_id)
         write_label = "lived_answer" if picked.family == "lived" else "definition"
@@ -4254,6 +4864,9 @@ class CuriosityInvestigation:
         material: StudyMaterial,
         retrieval_query: Optional[str],
         previous_stamp: Optional[str],
+        rendered_prior_run_id: Optional[str] = None,
+        self_question_id: Optional[str] = None,
+        shown_day_correction_ids: Optional[Sequence[str]] = None,
     ) -> tuple[Optional[str], str, dict]:
         """Run one self-inquiry turn: durable dispatch first, in-process as the fallback.
 
@@ -4269,6 +4882,9 @@ class CuriosityInvestigation:
                     material=material,
                     line=LINE_SELF_INQUIRY,
                     retrieval_query=retrieval_query,
+                    rendered_prior_run_id=rendered_prior_run_id,
+                    self_question_id=self_question_id,
+                    shown_day_correction_ids=shown_day_correction_ids,
                 )
             except asyncio.CancelledError:
                 if not self.durable_admission_enabled:
@@ -4316,6 +4932,7 @@ class CuriosityInvestigation:
                 if measured:
                     await self._spend_turn_ended(run_id, turn_ok=bool(text))
                 self._schedule_finding_register(run_id, SELF_INQUIRY_TAG, text, turn_started_at)
+                self._schedule_finding_bet(run_id, SELF_INQUIRY_TAG)
                 self._schedule_now_cites(run_id, SELF_INQUIRY_TAG, text)
         except asyncio.CancelledError:
             await self._refund_investigation(previous_stamp, LINE_SELF_INQUIRY)
@@ -4619,28 +5236,374 @@ class CuriosityInvestigation:
             )
             return 1
 
+    async def _pre_split_self_definition_version(self) -> Optional[int]:
+        pool = self._pool_provider()
+        if pool is None:
+            return None
+        try:
+            async with pool.acquire() as conn:
+                value = await conn.fetchval(PRE_SPLIT_SELF_DEFINITION_VERSION_SQL)
+            return int(value) if value is not None else None
+        except Exception as exc:  # noqa: BLE001
+            logger.info("curiosity_pre_split_version_lookup_failed err=%s", exc)
+            return None
+
+    async def _verify_self_now_cites(
+        self,
+        evidence: Sequence[str],
+        *,
+        shown_day_correction_ids: Sequence[str],
+        run_id: str,
+        requires_independent_cite: bool,
+    ) -> CiteCheckResult:
+        if not evidence and not requires_independent_cite:
+            return CiteCheckResult()
+        pool = self._pool_provider()
+        if pool is None:
+            if requires_independent_cite or evidence:
+                return CiteCheckResult(
+                    failed_lookups=(("*", "postgres_unavailable"),),
+                )
+            return CiteCheckResult()
+        try:
+            async with pool.acquire() as conn:
+                return await verify_self_now_cites(
+                    evidence,
+                    conn.fetch,
+                    shown_day_correction_ids=shown_day_correction_ids,
+                    run_id=run_id,
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("self_now_cite_pool_failed run=%s err=%s", run_id, exc)
+            return CiteCheckResult(
+                failed_lookups=(("*", f"{type(exc).__name__}: {exc}"),),
+            )
+
+    async def _lookup_self_now_prior(
+        self, rendered_prior_run_id: Optional[str]
+    ) -> tuple[Optional[str], bool, Optional[str], bool]:
+        """Resolve the prior ``self.now`` row without swallowing Postgres errors.
+
+        Returns ``(prior_entry_id, prior_exists, prior_content, lookup_failed)``.
+        A DB error sets ``lookup_failed=True`` so the caller marks ``could_not_be_checked``
+        instead of falling into the split (``no_prior``) branch. When ``rendered_prior_run_id``
+        is empty (e.g. kickoff's ``previous`` read failed), this checks ``LAST_SELF_NOW_VERSION_SQL``
+        so a real split only fires when Postgres confirms no prior ``self.now`` row exists.
+        """
+        rendered = str(rendered_prior_run_id or "").strip()
+        prior_entry_id = f"self-definition:{rendered}" if rendered else None
+        pool = self._pool_provider()
+        if pool is None:
+            return prior_entry_id, False, None, True
+        try:
+            async with pool.acquire() as conn:
+                if prior_entry_id:
+                    exists = bool(await conn.fetchval(SELF_CONCEPT_ENTRY_EXISTS_SQL, prior_entry_id))
+                    if exists:
+                        raw = await conn.fetchval(SELF_CONCEPT_CONTENT_SQL, prior_entry_id)
+                        return prior_entry_id, True, (str(raw) if raw is not None else None), False
+                # Either no rendered prior was sent or the rendered run was never mirrored.
+                # Only treat as the first-ever self.now split when Postgres confirms no self.now row exists.
+                rows = await conn.fetch(LAST_SELF_NOW_VERSION_SQL)
+                if rows:
+                    existing_id = str(rows[0].get("entry_id") or "").strip() or prior_entry_id
+                    return existing_id, True, None, False
+                return prior_entry_id, False, None, False
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "curiosity_self_now_prior_lookup_failed rendered=%s err=%s", rendered, exc
+            )
+            return prior_entry_id, False, None, True
+
+    async def _mirror_self_now_definition(
+        self,
+        definition: SelfDefinition,
+        *,
+        run_id: str,
+        correlation_id: str,
+        rendered_prior_run_id: Optional[str] = None,
+        shown_day_correction_ids: Optional[Sequence[str]] = None,
+    ) -> bool:
+        """Mirror a ``self.now`` ``:SelfDefinition`` to ``self:definition`` (spec parts 1 & 3)."""
+        if definition.text.strip():
+            definition = await self._with_stored_fit(run_id, SELF_FIT_DEFINITION_FIELD, definition)
+        rendered = str(rendered_prior_run_id or "").strip()
+        prior_entry_id, prior_exists, prior_content, prior_lookup_failed = (
+            await self._lookup_self_now_prior(rendered_prior_run_id)
+        )
+        if prior_lookup_failed:
+            logger.warning(
+                "curiosity_self_definition_not_mirrored run=%s question_id=%s "
+                "reason=could_not_be_checked failed=prior_lookup -- draft kept in graph, never marked no_evidence",
+                run_id, SELF_NOW_QUESTION_ID,
+            )
+            await self._set_self_now_refusal_note(
+                "Your last sitting's draft stayed unstored because Hub could not read your earlier "
+                "version from Postgres (could not be checked). The earlier version stayed current."
+            )
+            return False
+        if prior_exists and prior_content is None:
+            logger.info(
+                "curiosity_self_definition_prior_unreadable rendered=%s entry=%s",
+                rendered, prior_entry_id,
+            )
+        elif rendered and not prior_exists:
+            logger.info(
+                "curiosity_self_definition_prior_unmirrored rendered=%s entry=%s",
+                rendered, prior_entry_id,
+            )
+        split_upto_version = (
+            await self._pre_split_self_definition_version()
+            if (not prior_entry_id or not prior_exists)
+            else None
+        )
+        decision = decide_self_now_publish(
+            definition,
+            rendered_prior_entry_id=prior_entry_id,
+            prior_exists=prior_exists,
+            prior_content=prior_content,
+            split_upto_version=split_upto_version,
+        )
+        if not decision.publish:
+            logger.warning(
+                "curiosity_self_definition_not_mirrored run=%s question_id=%s reason=%s",
+                run_id, SELF_NOW_QUESTION_ID, decision.refusal_reason,
+            )
+            if decision.next_sitting_note:
+                await self._set_self_now_refusal_note(decision.next_sitting_note)
+            return False
+        if decision.disagreement:
+            logger.warning(
+                "curiosity_self_now_still_stands_disagreement run=%s -- "
+                "still_stands=true with changed text; evaluating under moved rules",
+                run_id,
+            )
+
+        if decision.reaffirm_in_place:
+            status, stamped = await self._reaffirm_self_now_definition(
+                prior_entry_id=decision.prior_entry_id or "",
+                run_id=run_id,
+                at=datetime.now(timezone.utc),
+            )
+            if status == "superseded":
+                # A newer self.now version already superseded this sitting's rendered prior; leave
+                # the newer row and any refusal note untouched.
+                return False
+            if status != "reaffirmed" or stamped is None:
+                await self._set_self_now_refusal_note(
+                    "Your last sitting reaffirmed your earlier version, but Hub could not stamp "
+                    "the reaffirmation in Postgres (could not be checked). The earlier version "
+                    "stayed current."
+                )
+                return False
+            await self._set_self_now_refusal_note("")
+            logger.info(
+                "curiosity_self_definition_reaffirmed run=%s concept=%s prior=%s version=%s "
+                "reaffirmed_count=%s orion_change_note_chars=%s corr=%s",
+                run_id,
+                SELF_CONCEPT_ID,
+                decision.prior_entry_id or "-",
+                stamped.get("version"),
+                stamped.get("reaffirmed_count"),
+                len(definition.change_note.strip()),
+                correlation_id,
+            )
+            return True
+
+        cite_res = await self._verify_self_now_cites(
+            definition.evidence,
+            shown_day_correction_ids=shown_day_correction_ids or (),
+            run_id=run_id,
+            requires_independent_cite=decision.requires_independent_cite,
+        )
+        if cite_res.check_failed:
+            logger.warning(
+                "curiosity_self_definition_not_mirrored run=%s question_id=%s "
+                "reason=could_not_be_checked failed=%s -- draft kept in graph, never marked no_evidence",
+                run_id, SELF_NOW_QUESTION_ID, len(cite_res.failed_lookups),
+            )
+            await self._set_self_now_refusal_note(
+                "Your last sitting's draft stayed unstored because Hub could not check its cites "
+                "against Postgres (could not be checked). The earlier version stayed current."
+            )
+            return False
+        if decision.requires_independent_cite and not cite_res.has_independent_cite:
+            logger.warning(
+                "curiosity_self_definition_not_mirrored run=%s question_id=%s "
+                "reason=no_independent_cite opened=%s dropped=%s -- draft kept in graph",
+                run_id, SELF_NOW_QUESTION_ID, len(cite_res.opened_cites), len(cite_res.dropped_cites),
+            )
+            if decision.disagreement:
+                note = (
+                    "In your last sitting you set still_stands=true and wrote new text that "
+                    "differed, so Hub checked it under the rules for a moved version; it had no "
+                    "counted kind:id cite that opened as an independent record (not your own "
+                    "prose), so it stayed a draft and the earlier version stayed current."
+                )
+            else:
+                note = (
+                    "Your last sitting's moved draft was not stored because it had no counted "
+                    "kind:id cite that opened as an independent record (not your own prose). "
+                    "It stayed a draft in your graph and the earlier version stayed current."
+                )
+            await self._set_self_now_refusal_note(note)
+            return False
+
+        version = await self._next_self_concept_version(SELF_CONCEPT_ID)
+        row = build_self_definition_history_write(
+            definition,
+            version=version,
+            prior_entry_id=decision.prior_entry_id,
+            retest_outcome=decision.retest_outcome,
+            concept_id=SELF_CONCEPT_ID,
+            content_override=decision.content,
+            evidence_override=cite_res.kept_evidence,
+            change_note=decision.change_note,
+            change_note_by=decision.change_note_by,
+            allow_empty_evidence=(not decision.requires_independent_cite),
+        )
+        if row is None:
+            logger.warning(
+                "curiosity_self_definition_not_mirrored run=%s question_id=%s reason=empty_content",
+                run_id, SELF_NOW_QUESTION_ID,
+            )
+            return False
+        try:
+            await self._bus.publish(
+                SELF_CONCEPT_HISTORY_WRITE_CHANNEL,
+                BaseEnvelope(
+                    kind=SELF_CONCEPT_HISTORY_WRITE_KIND,
+                    source=self._source_ref,
+                    correlation_id=uuid5(NAMESPACE_URL, f"{SELF_INQUIRY_TAG}:{run_id}"),
+                    payload=row.model_dump(mode="json"),
+                ),
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "curiosity_self_definition_publish_failed run=%s", run_id, exc_info=True
+            )
+            return False
+        await self._set_self_now_refusal_note(
+            decision.next_sitting_note if decision.disagreement else ""
+        )
+        logger.info(
+            "curiosity_self_definition_mirrored run=%s concept=%s version=%s chars=%s evidence=%s "
+            "independent_cites=%s revises=%s prior=%s outcome=%s change_note_chars=%s corr=%s",
+            run_id,
+            row.concept_id,
+            row.version,
+            len(row.content),
+            len(row.evidence_refs),
+            len(cite_res.independent_cites),
+            definition.revises or "-",
+            row.prior_entry_id or "-",
+            row.retest_outcome or "-",
+            len(row.change_note or ""),
+            correlation_id,
+        )
+        return True
+
+    async def _reaffirm_self_now_definition(
+        self,
+        *,
+        prior_entry_id: str,
+        run_id: str,
+        at: datetime,
+    ) -> tuple[str, Optional[Mapping[str, Any]]]:
+        """Stamp ``reaffirmed_at`` / ``reaffirmed_count`` / ``reaffirmed_run_id`` on the standing
+        ``self:definition`` row instead of minting a photocopy version (issue #5527).
+
+        Returns ``(status, row)`` where status is ``"reaffirmed"``, ``"superseded"`` (a newer
+        ``self.now`` version superseded ``prior_entry_id``), or ``"failed"`` (DB error or missing).
+        """
+        pool = self._pool_provider()
+        if pool is None or not prior_entry_id:
+            logger.warning(
+                "curiosity_self_definition_reaffirm_failed run=%s prior=%s reason=no_pool_or_prior",
+                run_id, prior_entry_id or "-",
+            )
+            return "failed", None
+        try:
+            async with pool.acquire() as conn:
+                rows = await conn.fetch(REAFFIRM_SELF_DEFINITION_SQL, at, run_id, prior_entry_id)
+                if rows:
+                    return "reaffirmed", rows[0]
+                latest = await conn.fetch(LAST_SELF_NOW_VERSION_SQL)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "curiosity_self_definition_reaffirm_failed run=%s prior=%s err=%s",
+                run_id, prior_entry_id, exc,
+            )
+            return "failed", None
+        newest_id = str(latest[0].get("entry_id") or "").strip() if latest else ""
+        if newest_id and newest_id != prior_entry_id:
+            logger.warning(
+                "curiosity_self_definition_reaffirm_skipped run=%s prior=%s newest=%s "
+                "reason=superseded_by_newer_version",
+                run_id, prior_entry_id, newest_id,
+            )
+            return "superseded", None
+        logger.warning(
+            "curiosity_self_definition_reaffirm_failed run=%s prior=%s reason=prior_row_missing",
+            run_id, prior_entry_id,
+        )
+        return "failed", None
+
     async def _mirror_self_definition(
         self,
         definition: Optional[SelfDefinition],
         *,
         run_id: str,
         correlation_id: str,
+        rendered_prior_run_id: Optional[str] = None,
+        self_question_id: Optional[str] = None,
+        shown_day_correction_ids: Optional[Sequence[str]] = None,
     ) -> bool:
-        """Append the run's `:SelfDefinition` to self_concept_history, or say
-        exactly why not. True only when a row was published.
+        """Append or reaffirm the run's `:SelfDefinition` in self_concept_history, or say
+        exactly why not. True only when a row was published or reaffirmed in place.
 
-        The refusal is deliberate and logged by cause: a run that wrote no
-        definition is `absent`; one that wrote prose with no evidence is
-        `no_evidence`. Neither reaches the store, so what the stance kernel
-        later shows Orion is always something Orion looked for."""
+        ``self.now`` writes ``self:definition`` with ``change_note`` and structured
+        cite checks; ``anatomy.made_of`` (or a definition with no ``question_id``)
+        writes ``self:body`` (spec 2026-12-17, part 1).
+        """
         if self._bus is None:
             return False
         if definition is None:
             logger.info("curiosity_self_definition_not_mirrored run=%s reason=absent", run_id)
             return False
+        effective_qid = (
+            str(self_question_id or "").strip()
+            or str(definition.question_id or "").strip()
+        )
+        if not effective_qid and await self._is_recorded_self_now_run(run_id):
+            effective_qid = SELF_NOW_QUESTION_ID
+        if not effective_qid:
+            effective_qid = ANATOMY_QUESTION_ID
+        if effective_qid == SELF_NOW_QUESTION_ID:
+            return await self._mirror_self_now_definition(
+                definition,
+                run_id=run_id,
+                correlation_id=correlation_id,
+                rendered_prior_run_id=rendered_prior_run_id,
+                shown_day_correction_ids=shown_day_correction_ids,
+            )
         definition = await self._with_stored_fit(run_id, SELF_FIT_DEFINITION_FIELD, definition)
-        version = await self._next_self_concept_version("self:definition")
-        row = build_self_definition_history_write(definition, version=version)
+        version = await self._next_self_concept_version(SELF_BODY_CONCEPT_ID)
+        prior_entry_id = None
+        outcome = None
+        if definition is not None and definition.is_substantive:
+            prior_entry_id, outcome = await self._measure_definition_retest(
+                rendered_run_id=rendered_prior_run_id,
+                content=mirrored_content(definition),
+                concept_id=SELF_BODY_CONCEPT_ID,
+            )
+        row = build_self_definition_history_write(
+            definition,
+            version=version,
+            prior_entry_id=prior_entry_id,
+            retest_outcome=outcome,
+            concept_id=SELF_BODY_CONCEPT_ID,
+        )
         if row is None:
             logger.warning(
                 "curiosity_self_definition_not_mirrored run=%s reason=no_evidence chars=%s -- "
@@ -4665,12 +5628,16 @@ class CuriosityInvestigation:
             )
             return False
         logger.info(
-            "curiosity_self_definition_mirrored run=%s version=%s chars=%s evidence=%s revises=%s corr=%s",
+            "curiosity_self_definition_mirrored run=%s concept=%s version=%s chars=%s evidence=%s "
+            "revises=%s prior=%s outcome=%s corr=%s",
             run_id,
+            row.concept_id,
             row.version,
             len(row.content),
             len(row.evidence_refs),
             definition.revises or "-",
+            row.prior_entry_id or "-",
+            row.retest_outcome or "-",
             correlation_id,
         )
         return True
@@ -4696,6 +5663,38 @@ class CuriosityInvestigation:
                 "curiosity_lived_answer_not_mirrored run=%s reason=voice_only_from_self_inquiry", run_id
             )
             return False
+        if per_question and is_showing_question(answer.question_id):
+            # Showing notes come only from their own self-inquiry run, which showed the counts.
+            logger.info(
+                "curiosity_lived_answer_not_mirrored run=%s reason=showing_only_from_self_inquiry", run_id
+            )
+            return False
+        showing_surf = showing_surface(answer.question_id)
+        if showing_surf is not None:
+            ok_len, char_count = check_showing_note_length(answer.text)
+            if not ok_len:
+                note = (
+                    f"Your last {showing_surf} note was {char_count} characters; the limit is "
+                    f"{SHOWING_NOTE_RENDER_CHARS} characters. It was kept as a draft — please shorten it."
+                )
+                await self._record_showing_refusal(showing_surf, note)
+                logger.warning(
+                    "curiosity_lived_answer_not_mirrored run=%s reason=over_length_limit "
+                    "question_id=%s chars=%s limit=%s",
+                    run_id,
+                    answer.question_id,
+                    char_count,
+                    SHOWING_NOTE_RENDER_CHARS,
+                )
+                return False
+            # A showing_readout ref must name the run that showed the readout; any other is dropped,
+            # and this run's own ref is added (matching voice_readout handling).
+            refs, dropped = showing_readout_refs_for_run(answer.evidence, run_id)
+            if dropped:
+                logger.warning(
+                    "curiosity_showing_readout_ref_dropped run=%s dropped=%s", run_id, dropped
+                )
+            answer = replace(answer, evidence=refs)
         if is_voice_question(answer.question_id):
             # A voice_readout ref must name the run that showed the readout; any other is dropped,
             # and this run's own ref is added (Orion's review of #4325, Q10).
@@ -4705,7 +5704,8 @@ class CuriosityInvestigation:
                     "curiosity_voice_readout_ref_dropped run=%s dropped=%s", run_id, dropped
                 )
             answer = replace(answer, evidence=refs)
-        answer = await self._with_stored_fit(run_id, answer.question_id, answer)
+        if showing_surf is None:
+            answer = await self._with_stored_fit(run_id, answer.question_id, answer)
         version = await self._next_self_concept_version(lived_concept_id(answer.question_id))
         row = build_lived_answer_history_write(answer, version=version, per_question=per_question)
         if row is None:
@@ -4747,6 +5747,9 @@ class CuriosityInvestigation:
             answer.revises or "-",
             correlation_id,
         )
+        if showing_surf is not None:
+            await self._record_showing_refusal(showing_surf, "")
+            return True
         try:
             await self._mirror_lived_gist(
                 answer, answer_entry_id=row.entry_id, run_id=run_id,
@@ -4797,7 +5800,11 @@ class CuriosityInvestigation:
         targets: list[tuple[str, Any]] = []
         if needs_fit(definition) and definition.is_substantive:
             targets.append((SELF_FIT_DEFINITION_FIELD, definition))
-        targets += [(a.question_id, a) for a in lived if needs_fit(a) and a.is_substantive]
+        targets += [
+            (a.question_id, a)
+            for a in lived
+            if needs_fit(a) and a.is_substantive and not is_showing_question(a.question_id)
+        ]
         if len(targets) > SELF_FIT_MAX_PER_RUN:
             logger.info(
                 "curiosity_self_fit_capped run=%s over_budget=%s fitting=%s",
@@ -5568,6 +6575,63 @@ class CuriosityInvestigation:
             "model_label": str((debug or {}).get("fcc_model_label") or ""),
         }
 
+    async def _self_concept_content(self, entry_id: str) -> Optional[str]:
+        """The stored text of one row, or None when it is missing or unreadable."""
+        pool = self._pool_provider()
+        if pool is None:
+            return None
+        try:
+            async with pool.acquire() as conn:
+                value = await conn.fetchval(SELF_CONCEPT_CONTENT_SQL, entry_id)
+            return None if value is None else str(value)
+        except Exception as exc:  # noqa: BLE001
+            logger.info("curiosity_self_concept_content_lookup_failed entry=%s err=%s", entry_id, exc)
+            return None
+
+    async def _measure_definition_retest(
+        self,
+        *,
+        rendered_run_id: Optional[str],
+        content: str,
+        concept_id: str = SELF_CONCEPT_ID,
+    ):
+        """The edge Hub stores. The model's revises field is not read here."""
+        rendered = str(rendered_run_id or "").strip()
+        entry_id = ""
+        exists = False
+        if rendered:
+            candidates = (
+                (f"self-body:{rendered}", f"self-definition:{rendered}")
+                if concept_id == SELF_BODY_CONCEPT_ID
+                else (f"self-definition:{rendered}",)
+            )
+            entry_id = candidates[0]
+            for candidate in candidates:
+                if await self._self_concept_entry_exists(candidate):
+                    entry_id = candidate
+                    exists = True
+                    break
+        prior = await self._self_concept_content(entry_id) if exists else None
+        if exists and prior is None:
+            # The row is there and the text is not. definition_retest keeps the
+            # link and says unreadable, instead of collapsing to no_prior (#5415).
+            logger.info(
+                "curiosity_self_definition_prior_unreadable rendered=%s entry=%s",
+                rendered, entry_id,
+            )
+        elif rendered and not exists:
+            logger.info(
+                "curiosity_self_definition_prior_unmirrored rendered=%s entry=%s",
+                rendered, entry_id,
+            )
+        return definition_retest(
+            content=content,
+            rendered_run_id=rendered or None,
+            prior_exists=exists,
+            prior_content=prior,
+            prior_entry_id_override=entry_id if exists else None,
+        )
+
     async def _self_concept_entry_exists(self, entry_id: str) -> bool:
         """True when this row is already mirrored. False on any read failure:
         the write is keyed on entry_id (primary key), so a repeat is refused
@@ -5618,19 +6682,27 @@ class CuriosityInvestigation:
         family: str,
         definition: Optional[SelfDefinition] = None,
         lived_answer: Optional[LivedAnswer] = None,
+        rendered_prior_run_id: Optional[str] = None,
+        self_question_id: Optional[str] = None,
+        shown_day_correction_ids: Optional[Sequence[str]] = None,
     ) -> bool:
         if family == "lived":
             return await self._mirror_lived_answer(
                 lived_answer, run_id=run_id, correlation_id=correlation_id
             )
         return await self._mirror_self_definition(
-            definition, run_id=run_id, correlation_id=correlation_id
+            definition,
+            run_id=run_id,
+            correlation_id=correlation_id,
+            rendered_prior_run_id=rendered_prior_run_id,
+            self_question_id=self_question_id,
+            shown_day_correction_ids=shown_day_correction_ids,
         )
 
     # --- the self-sense eval line -------------------------------------------
     #
     # orion/evals/self_sense_runner.py / orion/schemas/self_sense.py. The
-    # daily 4-question identity check -- previously only run by hand
+    # daily identity check -- previously only run by hand
     # (`make eval-self-sense`) and dark for 9+ days, which Orion itself
     # flagged in a 2026-09-18 self-description. No graph write, no new grants:
     # this reads `self_concept_history` (already granted) and publishes
@@ -5834,6 +6906,10 @@ class CuriosityInvestigation:
                 self_definition_version=self_definition_version,
                 lived_answers=lived_answers,
                 motor_steps=(debug or {}).get("harness_step_count"),
+                self_definition_entry_id=(debug or {}).get("self_definition_entry_id"),
+                hydrated_definition_version=(debug or {}).get("self_definition_hydrated_version"),
+                self_definition_status=(debug or {}).get("self_definition_status"),
+                self_definition_read_error=(debug or {}).get("self_definition_read_error"),
             )
             if self._bus is None:
                 failed += 1
@@ -5906,6 +6982,64 @@ class CuriosityInvestigation:
 
     # --- the turn ----------------------------------------------------------
 
+    async def _build_chat_continuity_messages(
+        self,
+        *,
+        session_id: str,
+        user_message: str,
+        correlation_id: str,
+    ) -> list[dict[str, Any]] | None:
+        """Rehydrate session history + cross-chat blend for a durable chat turn.
+
+        Fail-open to None when Hub settings or Postgres history are unavailable (e.g. unit tests
+        or cold startup) so a durable chat turn still executes rather than crashing before the
+        motor runs.
+        """
+        try:
+            from scripts.chat_history_rehydrate import blend_history_with_other_chats, rehydrate_history
+            from scripts.cortex_request_builder import build_continuity_messages
+            from scripts.settings import settings as hub_settings
+
+            turns = int(getattr(hub_settings, "HUB_CONTEXT_TURNS", 10))
+            max_age_hours = float(getattr(hub_settings, "HUB_HISTORY_REHYDRATE_MAX_AGE_HOURS", 48.0))
+            history: list[dict[str, Any]] = []
+            await rehydrate_history(
+                history,
+                session_id=session_id,
+                # A re-sent turn must not read its own saved reply as an earlier turn.
+                exclude_correlation_id=correlation_id,
+                max_turns=turns,
+                max_age_hours=max_age_hours,
+                enabled=bool(getattr(hub_settings, "HUB_HISTORY_REHYDRATE_ENABLED", True)),
+                side_exchange_max=int(getattr(hub_settings, "HUB_HISTORY_SIDE_EXCHANGE_MAX", 3) or 0),
+                side_exchange_trim_chars=int(
+                    getattr(hub_settings, "HUB_HISTORY_SIDE_EXCHANGE_TRIM_CHARS", 300)
+                ),
+            )
+            history.append({"role": "user", "content": user_message})
+            turn_history = await blend_history_with_other_chats(
+                history,
+                session_id=session_id,
+                max_turns=turns,
+                max_age_hours=max_age_hours,
+                enabled=bool(getattr(hub_settings, "HUB_HISTORY_ALL_CHATS_ENABLED", False)),
+                correlation_id=correlation_id,
+            )
+            return build_continuity_messages(
+                history=turn_history,
+                latest_user_prompt=user_message,
+                turns=turns,
+                keep_timestamps=True,
+            )
+        except Exception as exc:  # noqa: BLE001 -- fail-open to cold continuity
+            logger.warning(
+                "durable_chat_continuity_failed session=%s corr=%s err=%s",
+                session_id,
+                correlation_id,
+                exc,
+            )
+            return None
+
     async def _generate(
         self,
         prompt: str,
@@ -5922,6 +7056,21 @@ class CuriosityInvestigation:
         resume_key: str | None = None,
         curiosity_focus: CuriosityFocusAnchorV1 | None = None,
         workdir: str | None = None,
+        persist_as: str | None = None,
+        chat_correlation_id: str | None = None,
+        chat_mode: str | None = None,
+        chat_client_meta: Mapping[str, Any] | None = None,
+        chat_attachments: Sequence[Any] | None = None,
+        chat_user_id: str | None = None,
+        chat_surface_context: Mapping[str, Any] | None = None,
+        chat_utterance_origin: str | None = None,
+        chat_turn_origin: str | None = None,
+        chat_history_source: str | None = None,
+        chat_caller_outside_docker: bool | None = None,
+        chat_user_message: str | None = None,
+        chat_retry_remains: bool | None = None,
+        chat_attempt: int | None = None,
+        continuity_messages: list[dict[str, Any]] | None = None,
     ) -> Tuple[str, dict]:
         """Real unified-turn generation. Returns ("", debug) on any failure,
         defer, or degraded run -- same "never fabricate, silence over a false
@@ -5967,7 +7116,31 @@ class CuriosityInvestigation:
 
         started = time.monotonic()
         turn_timeout = self.timeout_sec if timeout_sec is None else timeout_sec
-        payload = _turn_payload(source, fcc_model_label or self._fcc_model_label)
+        chat_persist = persist_as == "chat"
+        if chat_persist:
+            # Durable chat turn (docs/superpowers/specs/2026-11-25-durable-chat-turns-design.md):
+            # persists as a real chat turn under chat_correlation_id instead of no_write.
+            payload: dict[str, Any] = {
+                "mode": str(chat_mode or "orion").strip().lower() or "orion",
+                "source": source,
+            }
+            if fcc_model_label:
+                payload["fcc_model_label"] = fcc_model_label
+            if chat_user_id:
+                payload["user_id"] = chat_user_id
+            if chat_surface_context:
+                payload["surface_context"] = dict(chat_surface_context)
+            if chat_attachments:
+                payload["attachments"] = [
+                    a.model_dump(mode="json") if hasattr(a, "model_dump") else dict(a)
+                    for a in chat_attachments
+                ]
+            if chat_history_source:
+                payload["chat_history_source"] = chat_history_source
+            if chat_turn_origin:
+                payload["turn_origin"] = chat_turn_origin
+        else:
+            payload = _turn_payload(source, fcc_model_label or self._fcc_model_label)
         if curiosity_focus is not None:
             # The focus this run took: the governor anchors it in the system prompt
             # (orion/harness/task_anchor.py::build_focus_anchor).
@@ -5997,66 +7170,82 @@ class CuriosityInvestigation:
             if self.held_turn_finalize_reserve_sec > 0:
                 payload["harness_finalize_reserve_sec"] = self.held_turn_finalize_reserve_sec
         appraisal = None
-        if parent_run_id and source in (INVESTIGATION_TAG, SELF_INQUIRY_TAG):
+        if not chat_persist and parent_run_id and source in (INVESTIGATION_TAG, SELF_INQUIRY_TAG):
             appraisal = self._mind_appraisal_by_run_id.get(parent_run_id)
             # Hop notes + refused_budget PeerBrief for role-teach progress.
             # Queue score is read inside turn_orchestrator from FieldState
             # (official digester meter — no Hub EWMA). Each hint fails open.
             await self._attach_role_teach_progress_hints(payload, parent_run_id)
         turn_retrieval_query = cap_retrieval_query(retrieval_query)
+        turn_kwargs: dict[str, Any] = {
+            # A consult turn (consult.orion_turn), day letter (orion_day.letter), session round-up,
+            # or durable chat turn is not a curiosity run: no reading tool framed as one, and no
+            # read later told "a curiosity run of yours queued".
+            # A durable chat turn is bound as live chat is, so its reading and introspect tools work.
+            "reading_context": "unified_chat" if chat_persist else (
+                "curiosity" if parent_run_id and not is_non_curiosity_turn_source(source) else None),
+            "reading_parent_run_id": None if is_non_curiosity_turn_source(source) else parent_run_id,
+            "bus": self._bus,
+            "correlation_id": correlation_id,
+            "session_id": session_id or self.session_id,
+            "user_message": prompt,
+            "mind_appraisal_text": appraisal,
+            "retrieval_query": turn_retrieval_query,
+            # no_write (every turn but a durable chat turn): the journal entry below is the
+            # sole persistence path, so this does not also land as an untagged chat row.
+            # `fcc_model_label` is branch 1 of
+            # `turn_orchestrator._resolve_fcc_model_label` -- an
+            # explicit label wins outright, so this steers the LANE
+            # without touching `mode`. That matters: `mode_tag` is not
+            # cosmetic, it tags the chat_history_log row and rides into
+            # HarnessRunRequestV1.mode, and this loop's turns are
+            # Orion-mode turns that happen to run elsewhere, not Hub
+            # Agent-mode turns. Omitted entirely when unresolved, so
+            # `.get()` sees no key rather than an empty string.
+            "payload": payload,
+            "continuity_messages": continuity_messages if chat_persist else None,
+            "harness_rpc_bus": self._harness_rpc_bus or self._bus,
+            # THE RELAY IS PASSED, THE QUEUE IS NOT, and that pairing is
+            # the whole point. `turn_orchestrator` builds its
+            # `liveness_check` from the RELAY alone; the queue is only
+            # for fanning steps out to a watching browser, which an
+            # unattended loop has none of. `_dispatch_step` records
+            # `_last_seen[cid]` BEFORE any queue fan-out, so liveness
+            # works with no queue registered.
+            #
+            # Passing None here -- copied from endogenous_outreach, which
+            # still does -- made `liveness_check` None, and
+            # `_liveness_alive` returns False for that. So Hub's
+            # DELIBERATELY SOFT governor RPC ceiling
+            # (HUB_HARNESS_GOVERNOR_RPC_TIMEOUT_SEC, extendable to a hard
+            # HUB_HARNESS_GOVERNOR_RPC_MAX_WAIT_SEC while the turn is
+            # visibly stepping) was effectively HARD for every curiosity
+            # run. The one mechanism built to stop a long, genuinely
+            # working turn being killed was unreachable by construction.
+            "harness_step_relay": (
+                self._step_relay_provider() if self._step_relay_provider else None
+            ),
+            "harness_step_queue": None,
+            "urgent": urgent,
+        }
+        if workdir:
+            # Project-step carry: the governor uses this as the FCC cwd. None keeps the env workspace.
+            turn_kwargs["workspace"] = workdir
+        if chat_persist:
+            turn_kwargs["client_meta"] = dict(chat_client_meta) if chat_client_meta else None
+            turn_kwargs["turn_origin"] = chat_turn_origin
+            turn_kwargs["caller_outside_docker"] = bool(chat_caller_outside_docker)
+            turn_kwargs["persist_correlation_id"] = chat_correlation_id
+            turn_kwargs["chat_retry_remains"] = bool(chat_retry_remains)
+            turn_kwargs["persist_attempt"] = chat_attempt
+            if chat_user_message is not None:
+                turn_kwargs["stored_user_message"] = chat_user_message
         try:
             frames = await asyncio.wait_for(
                 execute_unified_turn(
-                    # A consult turn (consult.orion_turn) or the day letter (orion_day.letter) is not a
-                    # curiosity run: no reading tool framed as one, and no read later told "a curiosity
-                    # run of yours queued".
-                    reading_context="curiosity" if parent_run_id and not is_non_curiosity_turn_source(source) else None,
-                    reading_parent_run_id=None if is_non_curiosity_turn_source(source) else parent_run_id,
-                    bus=self._bus,
-                    correlation_id=correlation_id,
-                    session_id=session_id or self.session_id,
-                    user_message=prompt,
-                    utterance_origin="orion",
-                    mind_appraisal_text=appraisal,
-                    retrieval_query=turn_retrieval_query,
-                    # no_write: the journal entry below is the sole persistence
-                    # path, so this does not also land as an untagged chat row.
-                    # `fcc_model_label` is branch 1 of
-                    # `turn_orchestrator._resolve_fcc_model_label` -- an
-                    # explicit label wins outright, so this steers the LANE
-                    # without touching `mode`. That matters: `mode_tag` is not
-                    # cosmetic, it tags the chat_history_log row and rides into
-                    # HarnessRunRequestV1.mode, and this loop's turns are
-                    # Orion-mode turns that happen to run elsewhere, not Hub
-                    # Agent-mode turns. Omitted entirely when unresolved, so
-                    # `.get()` sees no key rather than an empty string.
-                    payload=payload,
-                    continuity_messages=None,
-                    harness_rpc_bus=self._harness_rpc_bus or self._bus,
-                    # THE RELAY IS PASSED, THE QUEUE IS NOT, and that pairing is
-                    # the whole point. `turn_orchestrator` builds its
-                    # `liveness_check` from the RELAY alone; the queue is only
-                    # for fanning steps out to a watching browser, which an
-                    # unattended loop has none of. `_dispatch_step` records
-                    # `_last_seen[cid]` BEFORE any queue fan-out, so liveness
-                    # works with no queue registered.
-                    #
-                    # Passing None here -- copied from endogenous_outreach, which
-                    # still does -- made `liveness_check` None, and
-                    # `_liveness_alive` returns False for that. So Hub's
-                    # DELIBERATELY SOFT governor RPC ceiling
-                    # (HUB_HARNESS_GOVERNOR_RPC_TIMEOUT_SEC, extendable to a hard
-                    # HUB_HARNESS_GOVERNOR_RPC_MAX_WAIT_SEC while the turn is
-                    # visibly stepping) was effectively HARD for every curiosity
-                    # run. The one mechanism built to stop a long, genuinely
-                    # working turn being killed was unreachable by construction.
-                    harness_step_relay=(
-                        self._step_relay_provider() if self._step_relay_provider else None
-                    ),
-                    harness_step_queue=None,
-                    urgent=urgent,
-                    # Project-step carry: the governor uses this as the FCC cwd. None keeps the env workspace.
-                    **({"workspace": workdir} if workdir else {}),
+                    # Spelled out here, not in turn_kwargs: tests/test_mind_tier_by_caller.py reads it.
+                    utterance_origin=chat_utterance_origin if chat_persist else "orion",
+                    **turn_kwargs,
                 ),
                 timeout=turn_timeout,
             )
@@ -6142,13 +7331,24 @@ class CuriosityInvestigation:
                 "harness_grounding_status": grounding,
                 "elapsed_sec": elapsed,
             }
-        return text, {
+        debug = {
             "elapsed_sec": elapsed,
             "fcc_elapsed_sec": fcc_elapsed,
             "harness_step_count": step_count,
             "harness_grounding_status": grounding,
             "fcc_model_label": final.get("fcc_model_label"),
         }
+        # The same stamp the run artifact stores. Present only when this turn
+        # hydrated a definition, so the eval row can copy it without a later read.
+        if final.get("self_definition_entry_id"):
+            debug["self_definition_entry_id"] = final.get("self_definition_entry_id")
+        if final.get("self_definition_hydrated_version") is not None:
+            debug["self_definition_hydrated_version"] = final.get("self_definition_hydrated_version")
+        # Present only when the read of it was degraded, so a grader can leave the turn out (issue #5600).
+        for key in ("self_definition_status", "self_definition_read_error"):
+            if final.get(key):
+                debug[key] = final.get(key)
+        return text, debug
 
     # --- the second turn ---------------------------------------------------
 
@@ -6480,6 +7680,9 @@ class CuriosityInvestigation:
         retrieval_query: Optional[str] = None,
         focus: Optional[CuriosityFocusAnchorV1] = None,
         operator_forced: bool = False,
+        rendered_prior_run_id: Optional[str] = None,
+        self_question_id: Optional[str] = None,
+        shown_day_correction_ids: Optional[Sequence[str]] = None,
     ) -> CuriosityRunBriefV1:
         # An urgent run is shown no study material: the brief's counts stay zero.
         material_brief = (
@@ -6492,6 +7695,11 @@ class CuriosityInvestigation:
             )
             if material is not None
             else CuriosityMaterialBriefV1()
+        )
+        shown_dc = (
+            [str(x).strip() for x in shown_day_correction_ids if str(x).strip()]
+            if shown_day_correction_ids
+            else None
         )
         return CuriosityRunBriefV1(
             prompt=prompt,
@@ -6506,6 +7714,9 @@ class CuriosityInvestigation:
             retrieval_query=cap_retrieval_query(retrieval_query),
             focus=focus,
             operator_forced=True if operator_forced else None,
+            rendered_prior_run_id=(str(rendered_prior_run_id).strip() or None) if rendered_prior_run_id else None,
+            self_question_id=(str(self_question_id).strip() or None) if self_question_id else None,
+            shown_day_correction_ids=shown_dc or None,
         )
 
     async def _dispatch_via_cortex(
@@ -6589,6 +7800,9 @@ class CuriosityInvestigation:
         retrieval_query: Optional[str] = None,
         focus: Optional[CuriosityFocusAnchorV1] = None,
         operator_forced: bool = False,
+        rendered_prior_run_id: Optional[str] = None,
+        self_question_id: Optional[str] = None,
+        shown_day_correction_ids: Optional[Sequence[str]] = None,
     ) -> bool:
         """Hand the run to cortex. True only when cortex replied `accepted`."""
         if self._bus is None:
@@ -6600,6 +7814,9 @@ class CuriosityInvestigation:
             brief=self._run_brief(
                 prompt=prompt, material=material, line=line, urgent=urgent, timeout_sec=timeout_sec,
                 retrieval_query=retrieval_query, focus=focus, operator_forced=operator_forced,
+                rendered_prior_run_id=rendered_prior_run_id,
+                self_question_id=self_question_id,
+                shown_day_correction_ids=shown_day_correction_ids,
             ),
             admission=(ResourceRequirementV1(
                 preferred_lane=self.llm_route or "agent",
@@ -6633,7 +7850,7 @@ class CuriosityInvestigation:
         if self._bus is None:
             return False
         from orion.evals.self_sense_runner import SESSION_ID as SELF_SENSE_SESSION_ID
-        from orion.schemas.self_sense import SELF_SENSE_QUESTIONS
+        from orion.schemas.self_sense import SELF_SENSE_QUESTIONS, self_sense_run_budget_sec
 
         request = DurableRunRequestV1(
             run_id=run_id,
@@ -6652,9 +7869,15 @@ class CuriosityInvestigation:
                 self_definition_version=self_definition_version,
                 lived_answers=list(lived_answers),
             ),
+            # Size deadline_at to len(questions) * question_share_sec + slack (not raw
+            # timeout_sec) so five shares of 2,210 s (11,050 s + slack) are not cut at
+            # the 8,840 s four-question budget. Issues #5534, #5535.
             admission=(ResourceRequirementV1(
                 preferred_lane=self.llm_route or "agent",
                 resource=f"llm.route.{self.llm_route or 'agent'}",
+                deadline_at=datetime.now(timezone.utc) + timedelta(
+                    seconds=self_sense_run_budget_sec(float(self.timeout_sec), len(SELF_SENSE_QUESTIONS))
+                ),
             ) if self.durable_admission_enabled else None),
         )
         return await self._dispatch_via_cortex(
@@ -6709,7 +7932,7 @@ class CuriosityInvestigation:
         )
         try:
             result = await self._turn_result_for(
-                request, hold_lock=request.gpu_lease is None
+                request, hold_lock=(request.gpu_lease is None and request.persist_as != "chat")
             )
         except Exception as exc:
             # A stale fence is a prompt refusal, not a full inference RPC wait.
@@ -6767,6 +7990,20 @@ class CuriosityInvestigation:
         )
         return _with_header_first(drift + preamble, request.prompt)
 
+    async def _begin_durable_chat(self, request: CuriosityTurnRequestV1) -> str | None:
+        """None when this durable run may answer its message, else the refusal code (issue #5683).
+
+        No database means no answer: running anyway could put a second reply next to a live one."""
+        pool = self._pool_provider()
+        if pool is None:
+            return CHAT_PATH_UNREADABLE
+        try:
+            return await begin_durable_turn(
+                pool, chat_correlation_id=str(request.chat_correlation_id), session_id=str(request.session_id or ""))
+        except Exception:  # noqa: BLE001 -- the run retries; nothing was said
+            logger.warning("durable_chat_path_check_failed run=%s", request.run_id, exc_info=True)
+            return CHAT_PATH_UNREADABLE
+
     async def _turn_result_for(
         self, request: CuriosityTurnRequestV1, *, hold_lock: bool
     ) -> CuriosityTurnResultV1:
@@ -6793,6 +8030,30 @@ class CuriosityInvestigation:
         # durable-runs' attempt timer is already running: a held turn's limit counts from
         # receipt, not from when `_generate` starts (hold fence, prompt read, lock wait).
         received = now
+        chat_persist = request.persist_as == "chat"
+        if chat_persist and not self.chat_durable_enabled:
+            logger.warning(
+                "durable_chat_turn_refused_disabled run=%s corr=%s chat_corr=%s",
+                request.run_id,
+                request.correlation_id,
+                request.chat_correlation_id,
+            )
+            return CuriosityTurnResultV1(
+                run_id=request.run_id,
+                correlation_id=request.correlation_id,
+                ok=False,
+                error="chat_durable_disabled",
+            )
+        if chat_persist and request.gpu_lease is None:
+            # The pool vouches for the run: its hold must be live and held by this chat run (checked just below).
+            # A request with no hold never came from an admitted chat.orion_turn run, so nothing is saved for it.
+            logger.warning("durable_chat_turn_refused_no_hold run=%s corr=%s", request.run_id, request.correlation_id)
+            return CuriosityTurnResultV1(
+                run_id=request.run_id,
+                correlation_id=request.correlation_id,
+                ok=False,
+                error="chat_durable_no_gpu_hold",
+            )
         key = f"{request.run_id}:{request.correlation_id}"
         if request.gpu_lease is not None:
             # Stage 4: the pool is the fence. Refuse a hold that is gone, re-granted (stale
@@ -6806,6 +8067,14 @@ class CuriosityInvestigation:
             except LeaseUnavailable as exc:
                 raise ValueError(f"curiosity gpu lease rejected: {exc.reason}") from exc
             key = f"{key}:hold:{ref.lease_id}:{ref.generation}"
+        if chat_persist:
+            # After the hold, so a forged request can not mark a message as begun and block its live fallback.
+            refused = await self._begin_durable_chat(request)
+            if refused is not None:
+                logger.warning("durable_chat_turn_refused run=%s corr=%s chat_corr=%s reason=%s",
+                               request.run_id, request.correlation_id, request.chat_correlation_id, refused)
+                return CuriosityTurnResultV1(
+                    run_id=request.run_id, correlation_id=request.correlation_id, ok=False, error=refused)
         cached = self._turn_results.get(key)
         if cached is not None and now - cached[1] <= TURN_RESULT_CACHE_SEC and cached[0].ok:
             logger.info("curiosity_turn_request_served_from_cache run=%s attempt=%s", request.run_id, request.attempt)
@@ -6817,38 +8086,74 @@ class CuriosityInvestigation:
         future: asyncio.Future = asyncio.get_running_loop().create_future()
         self._turn_inflight[key] = future
 
-        measured = self._measured_turn(request.source_tag)
-        investigation = request.source_tag == INVESTIGATION_TAG
+        measured = (not chat_persist) and self._measured_turn(request.source_tag)
+        investigation = (not chat_persist) and request.source_tag == INVESTIGATION_TAG
 
         async def _run_turn() -> CuriosityTurnResultV1:
             turn_started_at = datetime.now(timezone.utc)
             try:
                 if measured:
                     await self._spend_turn_started(request.run_id)
-                prompt = await self._prompt_for_attempt(request)
-                text, debug = await self._generate(
-                    prompt, request.correlation_id, source=request.source_tag,
-                    parent_run_id=request.run_id,
+                prompt = request.prompt if chat_persist else await self._prompt_for_attempt(request)
+                continuity_messages = None
+                if chat_persist and request.session_id:
+                    continuity_messages = await self._build_chat_continuity_messages(
+                        session_id=request.session_id,
+                        user_message=request.chat_user_message or request.prompt,
+                        correlation_id=request.chat_correlation_id or request.correlation_id,
+                    )
+                generate_kwargs: dict[str, Any] = {
+                    "source": request.source_tag,
+                    "parent_run_id": request.run_id,
                     # Durable-run turns can name an explicit session (e.g.
-                    # self_sense_eval's shared clean session) -- `_generate`
-                    # already falls back to `self.session_id` when this is
-                    # None, same as every other caller.
-                    session_id=request.session_id,
-                    # A hold's role (e.g. agent-gpu2) is not a route: FCC names the hold's
-                    # work-class route and the gateway attaches every call to the hold.
-                    **({"fcc_model_label": f"{FCC_LLAMACPP_MODEL_PREFIX}{GPU_LEASE_ROUTE}",
-                        "timeout_sec": max(1.0, request.timeout_sec - (time.monotonic() - received))}
-                       if request.gpu_lease is not None else {}),
-                    **({"gpu_lease": request.gpu_lease} if request.gpu_lease is not None else {}),
-                    **({"urgent": True} if request.urgent is not None else {}),
-                    **({"retrieval_query": request.retrieval_query} if request.retrieval_query else {}),
-                    **({"curiosity_focus": request.focus} if request.focus is not None else {}),
-                    # A writing-only durable step (consult.orion_turn) says so; None keeps the gate.
-                    **({"require_lookup": request.require_lookup} if request.require_lookup is not None else {}),
-                    **({"workdir": request.workdir} if request.workdir else {}),
+                    # self_sense_eval's shared clean session or durable chat's
+                    # browser session) -- `_generate` already falls back to
+                    # `self.session_id` when this is None.
+                    "session_id": request.session_id,
                     # Stable across attempts, leases and restarts; the purpose keeps two
                     # different turns of one run from sharing a session.
-                    resume_key=f"{request.run_id}:{request.source_tag}",
+                    "resume_key": f"{request.run_id}:{request.source_tag}",
+                }
+                if request.gpu_lease is not None:
+                    # A hold's role (e.g. agent-gpu2) is not a route: FCC names the hold's
+                    # work-class route and the gateway attaches every call to the hold.
+                    generate_kwargs["fcc_model_label"] = f"{FCC_LLAMACPP_MODEL_PREFIX}{GPU_LEASE_ROUTE}"
+                    generate_kwargs["timeout_sec"] = max(1.0, request.timeout_sec - (time.monotonic() - received))
+                    generate_kwargs["gpu_lease"] = request.gpu_lease
+                elif chat_persist and request.fcc_model_label:
+                    generate_kwargs["fcc_model_label"] = request.fcc_model_label
+                if request.urgent is not None:
+                    generate_kwargs["urgent"] = True
+                if request.retrieval_query:
+                    generate_kwargs["retrieval_query"] = request.retrieval_query
+                if request.focus is not None:
+                    generate_kwargs["curiosity_focus"] = request.focus
+                if request.require_lookup is not None:
+                    # A writing-only durable step (consult.orion_turn, chat.orion_turn) says so;
+                    # None keeps the lookup gate.
+                    generate_kwargs["require_lookup"] = request.require_lookup
+                if request.workdir:
+                    generate_kwargs["workdir"] = request.workdir
+                if chat_persist:
+                    generate_kwargs.update(
+                        persist_as="chat",
+                        chat_correlation_id=request.chat_correlation_id,
+                        chat_mode=request.chat_mode,
+                        chat_client_meta=request.chat_client_meta,
+                        chat_attachments=request.chat_attachments,
+                        chat_user_id=request.chat_user_id,
+                        chat_surface_context=request.chat_surface_context,
+                        chat_utterance_origin=request.chat_utterance_origin,
+                        chat_turn_origin=request.chat_turn_origin,
+                        chat_history_source=request.chat_history_source,
+                        chat_caller_outside_docker=request.chat_caller_outside_docker,
+                        chat_user_message=request.chat_user_message,
+                        chat_retry_remains=request.chat_retry_remains,
+                        chat_attempt=request.attempt,
+                        continuity_messages=continuity_messages,
+                    )
+                text, debug = await self._generate(
+                    prompt, request.correlation_id, **generate_kwargs
                 )
                 if measured:
                     await self._spend_turn_ended(request.run_id, turn_ok=bool(text))
@@ -6857,7 +8162,7 @@ class CuriosityInvestigation:
                     # A retry of this run may still record it: the run's end state settles the rest.
                     await self._stamp_consult_beliefs(request.run_id, release_missing=False)
                     await self._stamp_focus(request.run_id, turn_ok=bool(text))
-                if text and request.source_tag in (SELF_INQUIRY_TAG, INVESTIGATION_TAG):
+                if not chat_persist and text and request.source_tag in (SELF_INQUIRY_TAG, INVESTIGATION_TAG):
                     # After the spend/focus stamps: the hop is not part of the
                     # investigation's measured spend. Ends before the turn's limit.
                     await self._fit_run_answers_quietly(
@@ -6867,9 +8172,11 @@ class CuriosityInvestigation:
                         gpu_lease=request.gpu_lease,
                         deadline=received + request.timeout_sec,
                     )
-                # After the fit hop, in the background: the turn result never waits on the judge.
-                self._schedule_finding_register(request.run_id, request.source_tag, text, turn_started_at)
-                self._schedule_now_cites(request.run_id, request.source_tag, text)
+                if not chat_persist:
+                    # After the fit hop, in the background: the turn result never waits on the judge.
+                    self._schedule_finding_register(request.run_id, request.source_tag, text, turn_started_at)
+                    self._schedule_finding_bet(request.run_id, request.source_tag)
+                    self._schedule_now_cites(request.run_id, request.source_tag, text)
                 return CuriosityTurnResultV1(
                     run_id=request.run_id,
                     correlation_id=request.correlation_id,
@@ -7050,13 +8357,31 @@ class CuriosityInvestigation:
                     lived_answer=lived_answer,
                 )
             else:
+                detail_qid = str(detail.get("self_question_id") or "").strip() or None
                 if definition is None:
                     definition = await self._read_run_self_definition(state.run_id)
+                elif (
+                    detail_qid == SELF_NOW_QUESTION_ID
+                    and not definition.question_id
+                    and not definition.change_note
+                    and not definition.still_stands
+                ):
+                    # An older durable-runs build may omit self.now fields from detail; prefer
+                    # Hub's own graph read when available (same safeguard as lived.voice above).
+                    from_graph = await self._read_run_self_definition(state.run_id)
+                    if from_graph is not None:
+                        definition = from_graph
+                raw_shown_dc = detail.get("shown_day_correction_ids")
                 await self._mirror_self_inquiry_write(
                     run_id=state.run_id,
                     correlation_id=state.correlation_id,
                     family="anatomy",
                     definition=definition,
+                    rendered_prior_run_id=str(detail.get("rendered_prior_run_id") or "").strip() or None,
+                    self_question_id=detail_qid,
+                    shown_day_correction_ids=(
+                        list(raw_shown_dc) if isinstance(raw_shown_dc, list) else None
+                    ),
                 )
             await self._upsert_orion_minted_questions(state.run_id)
         if not detail.get("reach_out"):

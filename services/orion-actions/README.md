@@ -776,3 +776,7 @@ paths (`settle_durable_run`: retry budget, attention, next occurrence). If no te
 the run's admission deadline + 15 min (e.g. orion-actions was down when it was published), the reaper
 fails it as `durable_run_completion_unobserved`; the retry re-dispatches the same window, which finds the
 run by its deterministic id and reports it without re-running any LLM call.
+
+## Rest mode
+
+While circe rests, daily jobs are not tried and spend no attempt. They run on the first tick after the wake if their date is still due. The rest record is the Redis key `orion:mesh:rest_mode`; an unreadable one reads as awake. Design: `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`.

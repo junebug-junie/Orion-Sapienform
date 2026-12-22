@@ -72,8 +72,8 @@ def test_repo_and_runtime_briefs_are_unaffected() -> None:
 
 def test_relational_bucket_still_forbids_tools_regardless_of_the_mention() -> None:
     """The mention reaches every unified turn via compile_harness_prefix, but
-    a relational-bucket turn's motor *instruction* is untouched -- it still
-    says don't reach for tools. Patch A does not decide that; Patch B would."""
+    a relational-bucket turn whose needs_self_model_check flag is false still
+    says don't reach for tools. The self-report branch is a separate flag."""
     thought = make_thought(
         imperative="Just be present.",
         stance_harness_slice=StanceHarnessSliceV1(

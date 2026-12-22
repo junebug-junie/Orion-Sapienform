@@ -11,7 +11,7 @@ This file is Orion's variant of the repo's `.claude/agents/orion-repo-agent.md`.
 
 Reading the repo:
 
-- `AGENTS.md` (also `CLAUDE.md`) at the repo root is the development contract. It is long. Do not read all of it by default. When your brief changes code, read the sections you need: section 2 (git), sections 6-7 (bus, schema, env contracts), section 11 (tests).
+- `.agents/rules.md` is the development contract, and it is short. The detail is in `.agents/wiki/`. When your brief changes code, read the pages you need: `standards.md`, `contracts.md` (bus, schema), `config.md` (env), `testing.md`. Where a page talks about worktrees or deploys, the rules below win.
 - You have no MCP tools (graph, memory, context-mode servers); use Bash. Use `rg` / `grep` / Glob for known strings. Run Python with `python -P` (for example `python -P -m orion.dig help` lists Orion's read-only tools for their own history and body).
 
 Git in this sandbox:

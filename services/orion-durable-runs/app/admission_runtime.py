@@ -23,7 +23,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from contextlib import asynccontextmanager
+from collections import Counter
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -40,12 +41,13 @@ from orion.schemas.reading_resonance import READING_RESONANCE_WORKFLOW, ReadingR
 from app.reading_resonance_store import persist_resonance
 from app.journal_compose_graph import build_journal_compose_graph, finish_detail as journal_compose_finish_detail
 from app.harness_smoke_graph import (
-    build_consult_turn_graph, build_harness_smoke_graph, build_intention_carry_graph, consult_turn_finish_detail,
-    intention_carry_finish_detail, intention_carry_view, build_session_roundup_graph,
-    session_roundup_finish_detail,
+    build_chat_turn_graph, build_consult_turn_graph, build_harness_smoke_graph, build_intention_carry_graph,
+    chat_turn_finish_detail, consult_turn_finish_detail, intention_carry_finish_detail, intention_carry_view,
+    build_session_roundup_graph, kept_cut_short, session_roundup_finish_detail,
     finish_detail as harness_smoke_finish_detail,
 )
 from app.harness_step import harness_step_correlation_id
+from orion.schemas.chat_turn_run import CHAT_ORION_TURN_STEP_KEY, CHAT_ORION_TURN_WORKFLOW
 from orion.schemas.consult_turn_run import CONSULT_ORION_TURN_STEP_KEY, CONSULT_ORION_TURN_WORKFLOW
 from orion.schemas.intention import INTENTION_CARRY_STEP_KEY, INTENTION_CARRY_WORKFLOW
 from orion.schemas.session_roundup_run import SESSION_ROUNDUP_STEP_KEY, SESSION_ROUNDUP_WORKFLOW
@@ -53,11 +55,17 @@ from orion.schemas.harness_step_run import HARNESS_ECHO_SMOKE_STEP_KEY, HARNESS_
 from app.pr_field_note_graph import build_pr_field_note_graph, finish_detail as pr_field_note_finish_detail
 from app.pr_field_note_ledger import FieldNoteLedger
 from orion.schemas.pr_field_note_run import PR_FIELD_NOTE_STEP_KEY, PR_FIELD_NOTE_WORKFLOW
+from app.pr_review_brief_graph import (
+    build_pr_review_brief_graph, finish_detail as pr_review_brief_finish_detail, runtime_deps as pr_review_brief_deps,
+)
+from orion.schemas.pr_review_brief_run import PR_REVIEW_BRIEF_WORKFLOW
 from app.reminiscence_graph import build_reminiscence_graph, finish_detail as reminiscence_finish_detail, pending_step
 from app.reminiscence_ledger import ReminiscenceLedger
 from app.reminiscence_now import ReminiscenceNow
 from orion.schemas.reminiscence_run import REMINISCENCE_WORKFLOW
-from app.dream_day_graph import DreamDayDeps, build_dream_day_graph, finish_detail as dream_day_finish_detail
+from app.dream_day_graph import (
+    DreamDayDeps, build_dream_day_graph, check_persist_wiring, finish_detail as dream_day_finish_detail,
+)
 from orion.schemas.dream_day import DREAM_DAY_STEP_KEY, DREAM_DAY_WORKFLOW
 from app.dream_carry_graph import (
     DEFAULT_CHILD_MAX_ATTEMPTS as DREAM_CARRY_DEFAULT_CHILD_MAX_ATTEMPTS,
@@ -77,9 +85,10 @@ from orion.schemas.journal_compose_run import JOURNAL_COMPOSE_WORKFLOW
 from app.admitted_self_sense_graph import build_admitted_self_sense_graph
 from app.graph import failed_turn_meta, finish_detail, recorded_turn_correlation_id, turn_correlation_id, urgent_detail
 from app.pool_hold import (
-    BACKGROUND_MAX_HOLD, HELD, URGENT_PREEMPT, WAITING as POOL_WAITING, PoolHolds, UnknownRoute,
+    BACKGROUND_MAX_HOLD, BODY_SESSION, HELD, URGENT_PREEMPT, WAITING as POOL_WAITING, PoolHolds, UnknownRoute,
     is_hold_ref, is_pool_trouble, hold_placement, ref_dict, refusal_is_terminal,
 )
+from orion.gpu_pool.body_session import extend_iso_deadline
 from app.run_acts import RunActEmitter
 from app.run_bids import HOLD_EVENT, RELEASE_EVENT, RunBidder
 from app.orion_day_graph import (
@@ -104,6 +113,7 @@ from orion.durable_runs.registry_store import (
     ABANDON_ACKED_EVENT,
     ABANDON_GIVE_UP_SEC,
     ABANDON_PENDING_EVENT,
+    PENDING_PAGE,
     DurableRunRegistryStore,
 )
 from orion.gpu_pool.client import DURABLE_RUN_HOLDER_PREFIX, durable_run_holder
@@ -142,6 +152,8 @@ WORK_NODES = {READING_RESONANCE_WORKFLOW: {"judge"}, DEFAULT_WORKFLOW: {"run_sta
               INTENTION_CARRY_WORKFLOW: {"harness_step"},
               # Orion's hourly read of the messages coding sessions sent: the same single-step graph.
               SESSION_ROUNDUP_WORKFLOW: {"harness_step"},
+              # Juniper's Hub chat turns: the same single-step graph at interactive priority.
+              CHAT_ORION_TURN_WORKFLOW: {"harness_step"},
               # One harness turn (plus verify_receipt) under the hold; precheck and finish need none.
               PR_FIELD_NOTE_WORKFLOW: {"field_note"},
               # One harness turn per step (five hops, then the cross-read), each under the run's one hold;
@@ -156,6 +168,7 @@ HARNESS_STEP_WORKFLOWS = {HARNESS_ECHO_SMOKE_WORKFLOW: HARNESS_ECHO_SMOKE_STEP_K
                           CONSULT_ORION_TURN_WORKFLOW: CONSULT_ORION_TURN_STEP_KEY,
                           INTENTION_CARRY_WORKFLOW: INTENTION_CARRY_STEP_KEY,
                           SESSION_ROUNDUP_WORKFLOW: SESSION_ROUNDUP_STEP_KEY,
+                          CHAT_ORION_TURN_WORKFLOW: CHAT_ORION_TURN_STEP_KEY,
                           DREAM_DAY_WORKFLOW: DREAM_DAY_STEP_KEY}
 # Workflows of several harness steps on that seam: workflow -> (state -> the step key not yet done).
 HARNESS_MULTI_STEP_WORKFLOWS = {REMINISCENCE_WORKFLOW: pending_step}
@@ -185,6 +198,10 @@ MAX_CONCURRENT_DRIVERS = 4
 # free (live 2026-12-06). Cap matches that Hub default so concurrent round-ups can ask the pool and
 # spread across agent / agent-gpu2 / lent chat. Distill and the day letter share the same slots.
 MAX_CONCURRENT_SYSTEM_DRIVERS = 3
+# "interactive" runs (durable chat turns) are outside both background and system caps and rank
+# ahead of system (right after urgent), so ordinary chat never waits behind curiosity or round-ups
+# before asking the GPU pool.
+MAX_CONCURRENT_INTERACTIVE_DRIVERS = 4
 # Which pool refusals fail the run is decided in one place: ``pool_hold.refusal_is_terminal``.
 # Any other unavailable (dead-lettered after expiries during a durable-runs outage, an abort) is
 # the hold's own history, not the run's: end it and ask again under a new request id. A refusal
@@ -227,18 +244,43 @@ def _without_backoff(hold: dict) -> dict:
     return {k: v for k, v in hold.items() if k not in ("retry_at", "refusals")}
 
 
-from app.admitted_graph import LISTENER_WAIT_HOLD_KEY, HoldLost
+def _role_dsn(uri: str) -> str:
+    from orion.postgres.dsn import require_nonempty, with_application_name
 
-# release() reasons of a pool take-back (HoldLost / HoldPreempted): the node goes straight back to
-# resource_wait, so a hold the pool already re-granted is kept for it.
-TAKEBACK_RELEASE_REASONS = frozenset({HoldLost.release_reason, URGENT_PREEMPT})
+    return with_application_name(
+        require_nonempty(uri, "DURABLE_RUNS_PG_DSN", "orion_durable_runs"),
+        "orion-durable-runs",
+    )
+
+
+from app.admitted_graph import LISTENER_WAIT_HOLD_KEY, HoldLost, HoldYielded
+
+# release() reasons of a pool take-back (HoldLost / HoldPreempted / HoldYielded): the node goes
+# straight back to resource_wait, so a hold the pool already re-granted is kept for it.
+TAKEBACK_RELEASE_REASONS = frozenset({HoldLost.release_reason, URGENT_PREEMPT, BODY_SESSION})
+
+
+def _in_place(reason: str | None) -> bool:
+    """A recall the pool re-queued in place: urgent work, or a live car session."""
+    return reason in (URGENT_PREEMPT, BODY_SESSION)
 
 
 class AdmissionRuntime:
-    def __init__(self, settings, runner, pool, *, store=None, clock=None, holds=None, market_getter=None):
+    _pending_page_full = False    # whether the last tick's pending page was full (reconcile)
+
+    def __init__(self, settings, runner, pool, *, store=None, clock=None, holds=None, market_getter=None,
+                 lock_pool=None):
         self.settings, self.runner, self.pool = settings, runner, pool
+        # claim()'s own pool: a claim keeps its connection for the whole drive (a model turn), so it
+        # must never draw from the shared pool. None (tests): claims fall back to the shared pool.
+        self.lock_pool = lock_pool
         self.store = store or DurableRunRegistryStore(pool)
         self.now = clock or (lambda: datetime.now(timezone.utc))
+        # run_id -> yielded_at iso. The graph interrupt drops a waiting update, so the stamp also
+        # lives here and in the run.yielded event. Cleared on the next grant.
+        self._body_yielded: dict[str, str] = {}
+        # Runs whose event log has no open yield. One history read per run, not one per grant.
+        self._body_yield_checked: set[str] = set()
         self.holds = holds or PoolHolds(runner._bus, source=settings.service_name)
         # Body economy A5: want-family runs open an act at their first grant, close it at terminal.
         self.acts = RunActEmitter(
@@ -275,7 +317,7 @@ class AdmissionRuntime:
             REVERIE_VISUAL_WORKFLOW: build_reverie_visual_graph(self._reverie_step, admission_deps, runner._checkpointer),
             # Late-bound (like reading above): the runner's method is read per call.
             CURIOSITY_COMPACTION_WORKFLOW: build_curiosity_compaction_graph(
-                CuriosityCompactionStore(lambda: settings.postgres_uri, driver="psycopg"),
+                CuriosityCompactionStore(lambda: _role_dsn(settings.postgres_uri), driver="psycopg"),
                 lambda *args, **kwargs: runner._call_verb_text(*args, **kwargs),
                 lambda entry: runner._publish_journal(entry), admission_deps, runner._checkpointer),
             COMPACTOR_DIGEST_WORKFLOW: build_compactor_digest_graph(
@@ -307,10 +349,17 @@ class AdmissionRuntime:
             # Session threads: Orion's hourly round-up turn (orion/schemas/session_roundup_run.py).
             SESSION_ROUNDUP_WORKFLOW: build_session_roundup_graph(
                 lambda request: runner._run_turn(request), admission_deps, runner._checkpointer),
+            # Durable chat turns: Juniper's Hub chat turns (orion/schemas/chat_turn_run.py).
+            CHAT_ORION_TURN_WORKFLOW: build_chat_turn_graph(
+                lambda request: runner._run_turn(request), admission_deps, runner._checkpointer),
             # PR field notes Patch 2: the same seam, plus a code receipt check against Orion's ledger.
             PR_FIELD_NOTE_WORKFLOW: build_pr_field_note_graph(
                 lambda request: runner._run_turn(request), admission_deps, runner._checkpointer,
                 ledger=FieldNoteLedger(getattr(settings, "field_note_ledger_dir", "/mnt/orion-fcc/self"))),
+            # Code-review briefs: no harness turn and no pool hold. The node writes the dig line
+            # and the SQL mirror. Admission is stored because POST /runs requires it.
+            PR_REVIEW_BRIEF_WORKFLOW: build_pr_review_brief_graph(
+                admission_deps, runner._checkpointer, deps=pr_review_brief_deps(settings, self.pool)),
             # Daily reminiscence Patch 2: six steps on the same seam, each checked against Orion's ledger.
             REMINISCENCE_WORKFLOW: build_reminiscence_graph(
                 lambda request: runner._run_turn(request), admission_deps, runner._checkpointer,
@@ -318,8 +367,12 @@ class AdmissionRuntime:
                 # Integration patch 7b: the memory organ reads Orion's now in the where_i_am_now hop.
                 now=ReminiscenceNow(enabled=bool(getattr(settings, "reminiscence_now_enabled", True)))),
             # The day dream Patch 2: one turn that reads the closed Denver day; code keeps what it remembers.
-            DREAM_DAY_WORKFLOW: build_dream_day_graph(self._dream_day_deps(runner), admission_deps,
-                                                      runner._checkpointer),
+            DREAM_DAY_WORKFLOW: build_dream_day_graph(
+                self._dream_day_deps(runner), admission_deps, runner._checkpointer,
+                call_llm=lambda prompt, **kw: runner._call_memory_distill_llm(prompt, **kw),
+                link=(lambda result, ask, **kw: self._plan_supersede(result, ask, **kw))
+                if getattr(settings, "memory_supersede_enabled", False) else None,
+                wiring_fatal=bool(getattr(settings, "dream_day_enabled", True))),
             # Bound lazily (like reading's run_turn): resolved on the runner at call time.
             ORION_DAY_WORKFLOW: build_orion_day_graph(OrionDayDeps(
                 run_turn=lambda request: runner._run_turn(request),
@@ -349,8 +402,24 @@ class AdmissionRuntime:
         self.graph = self.graphs[DEFAULT_WORKFLOW]
         self.active: dict[str, asyncio.Task] = {}
         self._urgent_drivers: set[str] = set()   # the runs in ``active`` driven as urgent
+        self._interactive_drivers: set[str] = set()  # the runs in ``active`` driven as interactive priority
         self._system_drivers: set[str] = set()   # the runs in ``active`` driven as system priority
         self._wake = asyncio.Event()
+        # Checkpoints whose uncommitted step this replica already resumed once (issue #4816).
+        self._step_recovery_tried: dict[str, set[str]] = {}
+        # Same-process non-crash exits (transient _resume_failed retries and operator pause/resume)
+        # do not emit DurableRunStateV1(status="resumed", resumed_from_node=...) on the next tick
+        # (issue #5335). In-memory only so a real worker restart clears both naturally. Retries are
+        # keyed on the run, not its checkpoint: when a lease was held, the next tick's _recover
+        # writes a new checkpoint before the check runs. All three assume ONE replica (README, "One
+        # replica"): another process's pause or retry is not in this memory and would read as a restart.
+        self._local_retries: set[str] = set()
+        # run -> (node, reason, when noticed) of a restart whose trace is not written yet. Kept across a
+        # failed tick: _recover drops the lease, so the next tick could not tell which node the dead
+        # worker was in.
+        self._owed_traces: dict[str, tuple[str, str, datetime]] = {}
+        self._boot_at: datetime = self.now()
+        self._local_paused_runs: set[str] = set()
         self._hints: set[str] = set()           # runs a pool event said something changed for
         self._checked: dict[str, float] = {}    # run -> monotonic time of its last waiting-hold read
         # Door-A: run -> {"lease": ref, "since": datetime, "beat": monotonic of last heartbeat}
@@ -367,6 +436,40 @@ class AdmissionRuntime:
         self._abandons: dict[str, dict[str, Any]] = {}
         self._abandons_loaded_at: float | None = None
         self._abandoning: dict[str, asyncio.Task] = {}
+
+    def _retries(self) -> set[str]:
+        return vars(self).setdefault("_local_retries", set())
+
+    def _owed(self) -> dict[str, tuple[str, str, datetime]]:
+        return vars(self).setdefault("_owed_traces", {})
+
+    def _paused_runs(self) -> set[str]:
+        return vars(self).setdefault("_local_paused_runs", set())
+
+    def _runtime_boot_id(self) -> str:
+        boot_id = vars(self).get("_boot_id")
+        if not boot_id:
+            from uuid import uuid4
+
+            boot_id = uuid4().hex[:12]
+            vars(self)["_boot_id"] = boot_id
+        return boot_id
+
+    def _runtime_boot_at(self) -> datetime:
+        return vars(self).setdefault("_boot_at", self.now())
+
+    @staticmethod
+    def _ckpt_id(snap) -> str:
+        return str(((snap.config or {}).get("configurable") or {}).get("checkpoint_id") or "")
+
+    def _ckpt_key(self, snap, state: dict) -> tuple[str, str]:
+        """(key, source). A checkpoint without an id is not known to be the same one after another
+        restart, so that key names the boot too: a later restart there keeps its own row."""
+        ckpt_id = self._ckpt_id(snap)
+        if ckpt_id:
+            return ckpt_id, "checkpoint"
+        return (f"next:{','.join(snap.next)}:{int(state.get('attempt') or 0)}:{self._runtime_boot_id()}",
+                "next+attempt+boot")
 
     def _carry_grace_sec(self) -> float:
         return float(getattr(self.settings, "dream_carry_finish_grace_sec", DREAM_CARRY_DEFAULT_FINISH_GRACE_SEC))
@@ -422,8 +525,12 @@ class AdmissionRuntime:
             return intention_carry_finish_detail(state)
         if workflow == SESSION_ROUNDUP_WORKFLOW:
             return session_roundup_finish_detail(state)
+        if workflow == CHAT_ORION_TURN_WORKFLOW:
+            return chat_turn_finish_detail(state)
         if workflow == PR_FIELD_NOTE_WORKFLOW:
             return pr_field_note_finish_detail(state)
+        if workflow == PR_REVIEW_BRIEF_WORKFLOW:
+            return pr_review_brief_finish_detail(state)
         if workflow == REMINISCENCE_WORKFLOW:
             return reminiscence_finish_detail(state)
         if workflow == DREAM_DAY_WORKFLOW:
@@ -436,7 +543,13 @@ class AdmissionRuntime:
         from app import dream_day_store as store
 
         self_dir = getattr(self.settings, "field_note_ledger_dir", "/mnt/orion-fcc/self")
-        return DreamDayDeps(
+        # The lambda below forwards **kw, so its own signature proves nothing about the store behind it. Check the
+        # store here, when the service builds its graphs: drift fails the boot, not a night's run (PR #4808).
+        # With the day dream switched off (DREAM_DAY_ENABLED=false, the documented rollback) the same drift is an
+        # error line and a refused workflow, not a dead service: ``submit`` reads dream_day_wiring_ok.
+        fatal = bool(getattr(self.settings, "dream_day_enabled", True))
+        store_ok = check_persist_wiring(store.persist_dream_day, leading=1, fatal=fatal)
+        deps = DreamDayDeps(
             run_turn=lambda request: runner._run_turn(request),
             gather=lambda brief, run_id: store.gather_material(
                 self.pool, lambda key: runner._bus.redis.get(key), brief, run_id, now=self.now()),
@@ -448,11 +561,15 @@ class AdmissionRuntime:
                 self.pool, refs, full=True,
                 self_dir=getattr(self.settings, "reminiscence_ledger_dir", "/mnt/orion-fcc/self")),
             known_referents=lambda: store.known_referents(self.pool),
-            persist=lambda fields, result, route: store.persist_dream_day(self.pool, fields, result, route),
+            # Forward supersede_plan / supersede_links (dream_day_graph persist_kw); live TypeError without **kw.
+            persist=lambda fields, result, route, **kw: store.persist_dream_day(
+                self.pool, fields, result, route, **kw),
             record_cites=lambda shown_id, cites, ref: store.record_cites(shown_id, cites, ref),
             judge=self._dream_day_judge(runner)
             if getattr(self.settings, "dream_day_grounding_gate_enabled", True) else None,
         )
+        self.dream_day_wiring_ok = store_ok and check_persist_wiring(deps.persist, fatal=fatal)
+        return deps
 
     def _carry_now_deps(self) -> dict:
         """dream.carry reads Orion's now (#3972): the same read/close the day dream uses (app/dream_day_store.py),
@@ -511,11 +628,12 @@ class AdmissionRuntime:
 
         return await persist_episode(self.pool, **kwargs, referent_policy=self._referent_policy())
 
-    async def _plan_supersede(self, result, ask, *, episode_id=None) -> dict:
+    async def _plan_supersede(self, result, ask, *, episode_id=None, deadline_mono=None) -> dict:
         """Issue #3587: which older live memories this episode's memories correct (checked, not applied).
         Issue #3659: never acts degraded. No meaning index, an index failure, a failed model answer,
         or no passing precision eval for this check version: the plan proposes, holds its links, and
-        logs why; the persist step applies nothing."""
+        logs why; the persist step applies nothing. ``deadline_mono`` (PR #4553 r2) stops new asks
+        when the node's wall-clock budget is spent and keeps already-decided links."""
         from datetime import datetime, timezone
 
         from orion.introspect.semantic_index import SearchConfig
@@ -542,11 +660,12 @@ class AdmissionRuntime:
                                        apply_gate=gate,
                                        # Apply-only switch (#4101/#4147): off = propose and hold, never apply.
                                        apply_switch=(bool(getattr(s, "memory_supersede_apply", False)),
-                                                     "MEMORY_SUPERSEDE_APPLY"))
+                                                     "MEMORY_SUPERSEDE_APPLY"),
+                                       deadline_mono=deadline_mono)
         logger.info("episode_supersede_planned episode_id=%s links=%s held=%s asked=%s check_errors=%s dense=%s "
-                    "apply=%s refused_because=%s", episode_id, len(plan["links"]), len(plan["held_links"]),
-                    plan["asked"], plan["check_errors"], plan["dense"], plan["apply"],
-                    ",".join(plan["refused_because"]) or "-")
+                    "apply=%s refused_because=%s ask_ms=%s", episode_id, len(plan["links"]),
+                    len(plan["held_links"]), plan["asked"], plan["check_errors"], plan["dense"], plan["apply"],
+                    ",".join(plan["refused_because"]) or "-", plan.get("ask_ms"))
         return plan
 
     def _referent_policy(self):
@@ -613,6 +732,10 @@ class AdmissionRuntime:
         if request.workflow == DREAM_CARRY_WORKFLOW and request.admission.deadline_at is None:
             # Text/finish retries never spend attempts: the deadline is the carry's only bound.
             raise ValueError("dream.carry runs require admission.deadline_at")
+        if request.workflow == DREAM_DAY_WORKFLOW and not getattr(self, "dream_day_wiring_ok", True):
+            # Only reachable with DREAM_DAY_ENABLED=false (with it on, the same finding stops the boot).
+            raise ValueError("dream.day is refused: its persist wiring is broken (boot log: "
+                             "dream_day_persist_wiring_broken)")
         payload = request.model_dump(mode="json")
         row = await self.store.submit(payload)
         self._wake.set()
@@ -755,6 +878,102 @@ class AdmissionRuntime:
                 "hold": {"request_id": request_id, "lease_id": hold.get("lease_id"),
                          "retry_at": retry_at, "refusals": refusals}}
 
+    def _yielded_map(self) -> dict[str, str]:
+        found = getattr(self, "_body_yielded", None)
+        if found is None:
+            found = {}
+            self._body_yielded = found
+        return found
+
+    def _yield_checked(self) -> set[str]:
+        found = getattr(self, "_body_yield_checked", None)
+        if found is None:
+            found = set()
+            self._body_yield_checked = found
+        return found
+
+    async def _stored_open_yield(self, run_id: str) -> str | None:
+        """The open run.yielded stamp, if a later run.yield_resumed has not closed it.
+
+        The read asks for those two events by name. A fixed window of every event drops the
+        stamp once a long run writes more rows than the window (a weekly compaction wrote 61
+        in its first 15 minutes). Fake stores without ``history`` return None. A restart then
+        keeps the in-memory stamp only when this process wrote it.
+        """
+        history = getattr(self.store, "history", None)
+        if history is None:
+            return None
+        try:
+            rows = await history(run_id, limit=20, events=("run.yielded", "run.yield_resumed"))
+        except TypeError:
+            # A store that predates the event filter. Still better than a 40-row window.
+            try:
+                rows = await history(run_id, limit=200)
+            except Exception:  # noqa: BLE001 -- a stamp we cannot read is the same as none
+                logger.warning("durable_yield_history_failed run=%s", run_id)
+                return None
+        except Exception:  # noqa: BLE001 -- a stamp we cannot read is the same as none
+            logger.warning("durable_yield_history_failed run=%s", run_id)
+            return None
+        for payload in reversed(rows or []):
+            if not isinstance(payload, dict):
+                continue
+            event = payload.get("event")
+            if event == "run.yield_resumed":
+                return None
+            if event == "run.yielded":
+                return (payload.get("detail") or {}).get("yielded_at")
+        return None
+
+    async def _open_yield(self, state) -> str | None:
+        run_id = state["run_id"]
+        stamped = (state.get("hold") or {}).get("yielded_at") or self._yielded_map().get(run_id)
+        if stamped:
+            return stamped
+        if run_id in self._yield_checked():
+            return None
+        found = await self._stored_open_yield(run_id)
+        if found:
+            self._yielded_map()[run_id] = found
+            return found
+        self._yield_checked().add(run_id)
+        return None
+
+    async def _stamp_yield(self, state, lease_id: str | None) -> str:
+        """First sight of body_session. Later sights keep the same instant."""
+        existing = await self._open_yield(state)
+        if existing:
+            self._yielded_map()[state["run_id"]] = existing
+            return existing
+        stamped = self.now().isoformat()
+        self._yielded_map()[state["run_id"]] = stamped
+        try:
+            await self.store.record_event(state["run_id"], "run.yielded", {
+                "lease_id": lease_id, "reason": BODY_SESSION, "yielded_at": stamped,
+            }, event_id=f"yielded:{lease_id}:{stamped}")
+        except Exception:  # noqa: BLE001 -- the memory stamp still credits this process
+            logger.warning("durable_yield_stamp_failed run=%s lease=%s", state["run_id"], lease_id)
+        return stamped
+
+    async def _clear_yield(self, state) -> dict | None:
+        """On the grant after a yield, add the wait to the admission deadline and close the stamp."""
+        stamped = await self._open_yield(state)
+        if not stamped:
+            return None
+        admission = dict(state.get("admission") or {})
+        deadline = admission.get("deadline_at")
+        if deadline:
+            admission["deadline_at"] = extend_iso_deadline(deadline, stamped, self.now())
+        self._yielded_map().pop(state["run_id"], None)
+        self._yield_checked().add(state["run_id"])
+        try:
+            await self.store.record_event(state["run_id"], "run.yield_resumed", {
+                "yielded_at": stamped, "deadline_at": admission.get("deadline_at"),
+            }, event_id=f"yield_resumed:{state['run_id']}:{stamped}")
+        except Exception:  # noqa: BLE001
+            logger.warning("durable_yield_resume_failed run=%s", state["run_id"])
+        return admission if deadline else None
+
     async def lease(self, state) -> tuple[str, dict]:
         """resource_wait: what the pool says about the run's hold right now."""
         hold = state.get("hold") or {}
@@ -785,16 +1004,27 @@ class AdmissionRuntime:
                 await acts.on_grant(state, granted)
             if (bids := getattr(self, "bids", None)) is not None:
                 bids.on_grant(run_id, self.now())
-            return GRANTED, {"status": "admitted", "lease": ref, "hold": _without_backoff(hold)}
+            resumed = await self._clear_yield(state)
+            granted_update = {"status": "admitted", "lease": ref, "hold": _without_backoff(hold)}
+            granted_update["hold"].pop("yielded_at", None)
+            if resumed is not None:
+                granted_update["admission"] = resumed
+            return GRANTED, granted_update
         if reply.status in POOL_WAITING:
             self._checked[run_id] = time.monotonic()   # just read: the poll fallback starts from here
+            if reply.reason == BODY_SESSION:
+                stamped = await self._stamp_yield(state, hold.get("lease_id"))
+                return WAITING, {**waiting, "hold": {**hold, "yielded_at": stamped}}
             return WAITING, waiting
         if reply.status == "recall":
-            if reply.reason == URGENT_PREEMPT and await self._await_requeue(hold["lease_id"], reply):
-                # Paused for an urgent run and back in line in its original place: wait for it again.
-                await self._record_preempted(state, hold["lease_id"], reply.grant.generation if reply.grant else None,
-                                             reply.grant.role if reply.grant else None, reply)
-                return WAITING, waiting
+            if _in_place(reply.reason) and await self._await_requeue(hold["lease_id"], reply):
+                # Paused in place: urgent work, or a live car session. Wait for the same hold.
+                if reply.reason == URGENT_PREEMPT:
+                    await self._record_preempted(state, hold["lease_id"], reply.grant.generation if reply.grant else None,
+                                                 reply.grant.role if reply.grant else None, reply)
+                    return WAITING, waiting
+                stamped = await self._stamp_yield(state, hold.get("lease_id"))
+                return WAITING, {**waiting, "hold": {**hold, "yielded_at": stamped}}
             # Recalled before the run started: give the seat back now and queue afresh.
             await self._end_hold(state, hold["lease_id"], None, "recalled_before_start")
             return GONE, {**waiting, "hold": None}
@@ -843,6 +1073,7 @@ class AdmissionRuntime:
         """What a mid-node pool answer that is no longer "yours at this generation" means for the node.
 
         * re-queued for an urgent run -> HoldPreempted;
+        * re-queued for a live car session -> HoldYielded;
         * re-queued for any other reason (a recall past its grace: max_hold, owner reclaim, unlend;
           a lost heartbeat), or already re-granted at a newer generation -> HoldLost: same hold,
           the run waits for it again. Not an attempt;
@@ -854,6 +1085,8 @@ class AdmissionRuntime:
         detail = f"{reply.status}" + (f":{reply.reason}" if reply.reason else "")
         if reply.status in POOL_WAITING and reply.reason == URGENT_PREEMPT:
             return HoldPreempted(f"gpu_hold_preempted:{lease['lease_id']}")
+        if reply.status in POOL_WAITING and reply.reason == BODY_SESSION:
+            return HoldYielded(f"gpu_hold_yielded:{lease['lease_id']}")
         if reply.status in POOL_WAITING or reply.status in HELD:
             return HoldLost(f"gpu_hold_lost:{detail}")
         reason = str(reply.reason or reply.status)
@@ -878,7 +1111,10 @@ class AdmissionRuntime:
         beat = await self._beat(lease, state.get("admission"))
         if beat is not None and beat.status == "recall":
             # Already being recalled: never start a long turn on it. Not a failed attempt either way.
-            if beat.reason == URGENT_PREEMPT and await self._await_requeue(lease["lease_id"], beat):
+            if _in_place(beat.reason) and await self._await_requeue(lease["lease_id"], beat):
+                if beat.reason == BODY_SESSION:
+                    await self._stamp_yield(state, lease["lease_id"])
+                    raise HoldYielded(f"gpu_hold_yielded_before_start:{lease['lease_id']}")
                 raise HoldPreempted(f"gpu_hold_preempted_before_start:{lease['lease_id']}")
             # Any other recall (or a pool that never re-queued it): give it back now, queue afresh.
             await self._end_hold(state, lease["lease_id"], lease, "recalled_before_start")
@@ -891,7 +1127,7 @@ class AdmissionRuntime:
         elif state.get("workflow") in (REVERIE_VISUAL_WORKFLOW, DREAM_CARRY_WORKFLOW, SELF_SENSE_WORKFLOW,
                                        HARNESS_ECHO_SMOKE_WORKFLOW, PR_FIELD_NOTE_WORKFLOW, REMINISCENCE_WORKFLOW,
                                        CONSULT_ORION_TURN_WORKFLOW, INTENTION_CARRY_WORKFLOW, SESSION_ROUNDUP_WORKFLOW,
-                                       ORION_DAY_WORKFLOW, DREAM_DAY_WORKFLOW) \
+                                       CHAT_ORION_TURN_WORKFLOW, ORION_DAY_WORKFLOW, DREAM_DAY_WORKFLOW) \
                 and state.get("step_correlation_id"):
             # The step's own turn identity, on the event log BEFORE the turn runs: a turn that hangs
             # or a worker that dies mid-step is still traceable by it (self-sense: the question's).
@@ -902,7 +1138,10 @@ class AdmissionRuntime:
         # one question's share), so one hung step cannot hold the GPU for the whole run's budget.
         timeout = float(state.get("node_timeout_sec") or state["brief"]["timeout_sec"])
         deadline = state["admission"].get("deadline_at")
-        if deadline:
+        # The grant that moves admission.deadline_at has not happened yet. Clamping to the old
+        # one turns a yielded run into an immediate WorkflowDeadline.
+        yielding = await self._open_yield(state) is not None
+        if deadline and not yielding:
             timeout = min(timeout, max(0, (datetime.fromisoformat(deadline)-self.now()).total_seconds()))
         # The reason the harness cancel carries (orion/harness/stop_reason.py). A lost/recalled hold,
         # an operator control or a worker shutdown stops the turn from outside; the attempt's own time
@@ -937,11 +1176,11 @@ class AdmissionRuntime:
                             recalled_max_hold = True
                             break
                         wait = min(PREEMPT_POLL_SEC, steady) \
-                            if beat.status == "recall" and beat.reason == URGENT_PREEMPT \
+                            if beat.status == "recall" and _in_place(beat.reason) \
                             else steady
         except TimeoutError as exc:
             stop_reason = "durable_attempt_timeout"
-            if deadline and self.now() >= datetime.fromisoformat(deadline):
+            if deadline and not yielding and self.now() >= datetime.fromisoformat(deadline):
                 raise WorkflowDeadline("workflow_deadline") from exc
             raise
         finally:
@@ -960,7 +1199,7 @@ class AdmissionRuntime:
                 try:
                     return await self._settled(work, lease, state.get("admission"))
                 except TimeoutError as exc:
-                    if deadline and self.now() >= datetime.fromisoformat(deadline):
+                    if deadline and not yielding and self.now() >= datetime.fromisoformat(deadline):
                         raise WorkflowDeadline("workflow_deadline") from exc
                     raise
             raise HoldRecalled("gpu_hold_recalled_max_hold")
@@ -968,7 +1207,7 @@ class AdmissionRuntime:
         try:
             return await self._settled(work, lease, state.get("admission"))
         except TimeoutError as exc:
-            if deadline and self.now() >= datetime.fromisoformat(deadline):
+            if deadline and not yielding and self.now() >= datetime.fromisoformat(deadline):
                 raise WorkflowDeadline("workflow_deadline") from exc
             raise
 
@@ -997,7 +1236,7 @@ class AdmissionRuntime:
                 reply = None
             if reply is not None and not is_pool_trouble(reply):
                 if reply.status in POOL_WAITING:
-                    return reply.reason == URGENT_PREEMPT
+                    return _in_place(reply.reason)
                 if reply.status != "recall":
                     return False
             left = end - time.monotonic()
@@ -1062,7 +1301,7 @@ class AdmissionRuntime:
         the pool still grants it; a recalled hold is released right here (the boundary its
         clawback grace waits for) and a lost one is ended; either way None. Never waits."""
         deadline = state["admission"].get("deadline_at")
-        if deadline and self.now() >= datetime.fromisoformat(deadline):
+        if deadline and self.now() >= datetime.fromisoformat(deadline) and not await self._open_yield(state):
             raise WorkflowDeadline("workflow_deadline")
         row = await self.store.get_run(state["run_id"])
         if row.get("control"):
@@ -1114,11 +1353,14 @@ class AdmissionRuntime:
                 and reply.status in HELD and reply.grant is not None \
                 and lease is not None and reply.grant.generation != lease["generation"]
             if reply is not None and (reply.status in POOL_WAITING or regranted) and not is_pool_trouble(reply):
+                kept = {**_without_backoff(hold), "lease_id": lease_id}
                 if lease and reply.status in POOL_WAITING and reply.reason == URGENT_PREEMPT:
                     await self._record_preempted(state, lease_id, lease["generation"], lease.get("role"), reply)
+                elif reply.status in POOL_WAITING and reply.reason == BODY_SESSION:
+                    kept["yielded_at"] = await self._stamp_yield(state, lease_id)
                 elif lease:
                     await self._record_lost(state, lease, reply.status, reply.reason)
-                return {"lease": None, "hold": {**_without_backoff(hold), "lease_id": lease_id}}
+                return {"lease": None, "hold": kept}
         await self._end_hold(state, lease_id, lease, reason)
         return {"lease": None, "hold": None}
 
@@ -1341,7 +1583,24 @@ class AdmissionRuntime:
     async def claim(self, run_id):
         # Session advisory locks serialize graph writers across service replicas.
         # Released immediately at an interrupt; no connection waits in a queue.
-        async with self.pool.connection() as conn:
+        # The lock's connection stays checked out for the whole drive (often a model turn), so it
+        # comes from the claim-only pool: held claims never starve checkpoint and store reads.
+        # No lock connection within claim_lock_wait_sec: not acquired, the next tick drives the run.
+        from psycopg_pool import PoolTimeout
+
+        pool = self.lock_pool if self.lock_pool is not None else self.pool
+        wait = float(getattr(self.settings, "claim_lock_wait_sec", 5.0))
+        async with AsyncExitStack() as stack:
+            try:
+                conn = await stack.enter_async_context(pool.connection(timeout=wait))
+            except PoolTimeout:
+                logger.warning("durable_claim_lock_pool_exhausted run=%s wait_sec=%.1f", run_id, wait)
+                conn = None
+            if conn is None:
+                # Outside the except: an error later in the caller's body must not chain to this
+                # PoolTimeout (listener_absence follows __context__ and would call it POOL_TIMEOUT).
+                yield False
+                return
             cursor = await conn.execute("SELECT pg_try_advisory_lock(hashtextextended(%s, 0)) AS acquired", ("orion:durable:"+run_id,))
             acquired = (await cursor.fetchone())["acquired"]
             try:
@@ -1378,11 +1637,33 @@ class AdmissionRuntime:
         released = await self.release(state, "worker_recovery") if held else {"lease": None, "hold": None}
         await graph.aupdate_state(cfg, released)
 
+    async def _fail_run(self, graph, cfg, run_id: str, workflow: str, state: dict, released: dict, error: str, *,
+                        row_must_end: str | None = None) -> None:
+        """End a run the driver gives up on outside the graph (so the graph's ``failed`` node never runs).
+
+        A durable chat turn holding a cut-short reply completes with it instead: Hub was told a retry remained
+        and saved nothing. ``row_must_end``: log this and end the row even when the checkpoint cannot be
+        written; the row then says failed, because the reply is read from the checkpoint."""
+        kept = kept_cut_short(state, CHAT_ORION_TURN_STEP_KEY) if workflow == CHAT_ORION_TURN_WORKFLOW else None
+        update = {**released, "status": "failed", "last_error": error, **(kept or {})}
+        try:
+            await graph.aupdate_state(cfg, update, as_node="failed")
+        except Exception:  # noqa: BLE001 -- the durable row must still go terminal
+            if row_must_end is None:
+                raise
+            logger.exception("%s run=%s", row_must_end, run_id)
+            kept = None
+        await self._terminal(run_id, "completed" if kept else "failed",
+                             {**state, "last_error": error, **(kept or {})}, workflow=workflow)
+
     async def _drive(self, row):
         run_id = row["run_id"]
         async with self.claim(run_id) as acquired:
             if not acquired:
                 return
+            # Before this drive writes anything: an event of this run between the boot and this moment
+            # means this process already worked on it, so a restart row would be false (restart_census.sql).
+            noticed_at = self.now()
             await self.store.touch(run_id)
             row = await self.store.get_run(run_id)
             if row.get("terminal"):
@@ -1392,6 +1673,7 @@ class AdmissionRuntime:
             graph = self._graph_for(workflow)
             cfg = self.config(run_id)
             snap = await graph.aget_state(cfg)
+            had_checkpoint = bool(snap.values)
             if not snap.values:
                 state = {
                     "run_id": run_id,
@@ -1405,6 +1687,8 @@ class AdmissionRuntime:
                 }
                 # Persist initial checkpoint before dispatch. Inbox recovers a
                 # death before this point; graph recovers a death after it.
+                # This process created the run: if the next read fails, the next tick is a retry.
+                self._retries().add(run_id)
                 await graph.aupdate_state(cfg, state, as_node=START)
                 snap = await graph.aget_state(cfg)
             state = dict(snap.values)
@@ -1416,26 +1700,61 @@ class AdmissionRuntime:
             if row.get("control") == "paused":
                 await self.release(state, "paused")
                 return
+            same_process = run_id in self._paused_runs() or run_id in self._retries()
             if snap.next and state.get("lease"):
+                if not same_process:
+                    self._owed().setdefault(run_id, (snap.next[0], "worker_recovery", noticed_at))
                 await self._recover(graph, cfg, workflow, state, snap)
                 snap = await graph.aget_state(cfg)
                 state = dict(snap.values)
             deadline = self._driver_deadline(workflow, state)
-            if deadline and self.now() >= deadline:
+            # Open yield: admission.deadline_at is still the pre-session one. The grant extends it.
+            # Self-sense publish/finish hold no GPU and finish publishing answers already in hand (#5491).
+            if (deadline and self.now() >= deadline
+                    and not (workflow == SELF_SENSE_WORKFLOW and snap.next in (("publish",), ("finish",)))
+                    and not await self._open_yield(state)):
                 released = await self.release(state, "deadline")
                 error = self._deadline_error(workflow)
                 if workflow == DREAM_CARRY_WORKFLOW and state.get("last_error"):
                     error = f"{error}: {state['last_error']}"[:500]
-                await graph.aupdate_state(cfg, {**released, "status": "failed", "last_error": error},
-                                          as_node="failed")
-                await self._terminal(run_id, "failed", {**state, "last_error": error}, workflow=workflow)
+                await self._fail_run(graph, cfg, run_id, workflow, state, released, error)
                 return
+            uncommitted = False
             if not snap.next:
-                await self._terminal(run_id, state.get("status", "failed"), state, workflow=workflow)
-                return
+                status = state.get("status", "failed")
+                if status not in TERMINAL:
+                    # No node left, but no end status (live 2026-12-09, issue #4816: status "retrying").
+                    # The record of what the checkpoint held goes in the run's history first, so the
+                    # cause stays readable after this tick rewrites it (Orion, PR #4855 r3 Q1).
+                    checkpoint_id = self._ckpt_id(snap)
+                    detail = {"status": status, "checkpoint_id": checkpoint_id,
+                              "step_tasks": [t.name for t in snap.tasks],
+                              "attempt": state.get("attempt"), "retry_at": state.get("retry_at"),
+                              "last_error": str(state.get("last_error") or "")[:400]}
+                    if snap.tasks and checkpoint_id not in self._step_recovery_tried.get(run_id, set()):
+                        # The step's node ran and its writes were saved, but the checkpoint after the step
+                        # was not (a PoolTimeout at commit). LangGraph shows such a task in tasks, not in
+                        # next. Resuming applies the saved writes without re-running the node and moves on
+                        # (to retry_wait, live). Tried once per checkpoint: no progress means it is failed.
+                        logger.warning("durable_graph_step_uncommitted run=%s status=%s tasks=%s", run_id, status,
+                                       detail["step_tasks"])
+                        await self.event(state, "run.step_uncommitted_resumed", detail)
+                        uncommitted = True
+                    else:
+                        error = f"graph_ended_nonterminal:{status}"
+                        logger.error("durable_graph_ended_nonterminal run=%s status=%s", run_id, status)
+                        await self.event(state, "run.graph_ended_nonterminal", detail)
+                        released = await self.release(state, "graph_ended_nonterminal")
+                        await self._fail_run(graph, cfg, run_id, workflow, {**state, **released}, released, error,
+                                             row_must_end="durable_graph_ended_nonterminal_update_failed")
+                        return
+                if not uncommitted:
+                    await self._terminal(run_id, status, state, workflow=workflow)
+                    return
             try:
                 resume = None
-                if any(t.interrupts for t in snap.tasks):
+                has_interrupt = any(t.interrupts for t in snap.tasks)
+                if has_interrupt:
                     if snap.next == ("resource_wait",) and not self._carry_past_deadline(workflow, state) \
                             and not await self._hold_ready(run_id, state):
                         return
@@ -1449,7 +1768,49 @@ class AdmissionRuntime:
                         # A child poll is not a lifecycle fact; neither is an economy re-bid (its
                         # run.economy_held / run.economy_admitted events are the record).
                         await self.event(state, "run.resumed", {"node": snap.next[0]})
+                # Record a durable resume trace (issue #5335) whenever an admitted run resumes from a
+                # saved checkpoint after a restart/crash (killed mid-step with a lease, killed between
+                # two non-interrupt steps, or uncommitted checkpoint recovery). Routine interrupt waits
+                # (resource_wait / retry_wait / image_wait), same-process _resume_failed retries, and
+                # same-process operator pause/resume cycles are excluded.
+                ckpt_id = self._ckpt_id(snap)
+                ckpt_key, ckpt_source = self._ckpt_key(snap, state)
+                if not same_process:
+                    if uncommitted:
+                        self._owed().setdefault(run_id, (snap.tasks[0].name, "step_uncommitted", noticed_at))
+                    elif had_checkpoint and snap.next and not has_interrupt:
+                        self._owed().setdefault(run_id, (snap.next[0], "checkpoint_restart", noticed_at))
+                self._paused_runs().discard(run_id)
+                if run_id in self._owed():
+                    resumed_from_node, reason, first_noticed = self._owed()[run_id]
+                    boot_id = self._runtime_boot_id()
+                    await self.store.record_event(
+                        run_id,
+                        "run.resumed",
+                        {
+                            "node": resumed_from_node,
+                            "resumed_from_node": resumed_from_node,
+                            "checkpoint_id": ckpt_id,
+                            "checkpoint_id_source": ckpt_source,
+                            "boot_id": boot_id,
+                            "boot_at": self._runtime_boot_at().isoformat(),
+                            "noticed_at": first_noticed.isoformat(),
+                            "reason": reason,
+                            # Was the dead worker doing the run's model work, or only between steps?
+                            "work_node": resumed_from_node in WORK_NODES.get(workflow, WORK_NODES[DEFAULT_WORKFLOW]),
+                        },
+                        event_id=f"{run_id}:resumed:{ckpt_key}",
+                    )
+                    self._owed().pop(run_id, None)
+                    logger.info(
+                        "durable_run_checkpoint_resumed run=%s workflow=%s resumed_from_node=%s ckpt=%s boot_id=%s",
+                        run_id, workflow, resumed_from_node, ckpt_key, boot_id,
+                    )
+                if uncommitted:
+                    # Marked only now: a failed write above must not use up the one try.
+                    self._step_recovery_tried.setdefault(run_id, set()).add(ckpt_id)
                 async for update in graph.astream(resume, cfg, stream_mode="updates", durability="sync"):
+                    self._retries().discard(run_id)
                     snap = await graph.aget_state(cfg)
                     state = dict(snap.values)
                     for node, delta in update.items():
@@ -1460,31 +1821,33 @@ class AdmissionRuntime:
                             continue  # Atomic terminal projection owns terminal lifecycle facts.
                         if node in ("resource_request", "resource_wait") and _economy_held(state):
                             continue  # still held by the economy: one hold cycle, no status rows
-                        checkpoint = snap.config["configurable"].get("checkpoint_id", "")
+                        checkpoint = self._ckpt_id(snap)
                         await self.store.record_event(run_id, "run."+status, {"node": node},
                             event_id=f"{run_id}:{checkpoint}:{node}:{status}")
                     if state.get("status") in TERMINAL and not snap.next:
                         await self._terminal(run_id, state["status"], state, workflow=workflow)
             except asyncio.CancelledError:
                 raise
-            except RunControlPending:
+            except RunControlPending as exc:
+                if str(exc) == "paused":
+                    self._paused_runs().add(run_id)
                 return
             except WorkflowDeadline:
                 released = await self.release(state, "workflow_deadline")
-                error = self._deadline_error(workflow)
-                await graph.aupdate_state(cfg, {**released, "status": "failed", "last_error": error},
-                                          as_node="failed")
-                await self._terminal(run_id, "failed", {**state, "last_error": error}, workflow=workflow)
+                await self._fail_run(graph, cfg, run_id, workflow, state, released, self._deadline_error(workflow))
             except Exception as exc:
                 # The checkpoint retains the failing node. Reconciliation is
                 # allowed to retry persistence/transport, never an empty result
                 # -- and never forever: N failures at the same checkpoint (no
                 # progress in between) fail the run with the error attached.
                 logger.exception("durable_checkpoint_resume_failed run=%s", run_id)
+                # The next tick is this process trying again, not a restart. A restart row that could
+                # not be written stays in _owed_traces and goes out then.
+                self._retries().add(run_id)
                 await self._resume_failed(run_id, graph, cfg, snap, state, exc, workflow)
 
     async def _resume_failed(self, run_id, graph, cfg, snap, state, exc, workflow):
-        checkpoint_id = snap.config["configurable"].get("checkpoint_id", "")
+        checkpoint_id = self._ckpt_id(snap)
         error = f"{type(exc).__name__}: {exc}"[:400]
         await self.event(state, "run.checkpoint_resume_failed",
                          {"node": list(snap.next), "checkpoint_id": checkpoint_id, "error": error})
@@ -1499,11 +1862,8 @@ class AdmissionRuntime:
         last_error = f"checkpoint_resume_failed: {error} (x{failures} since last progress, at node {','.join(snap.next)})"
         logger.error("durable_checkpoint_resume_abandoned run=%s failures=%s error=%s", run_id, failures, error)
         released = await self.release(state, "checkpoint_resume_failed")
-        try:
-            await graph.aupdate_state(cfg, {**released, "status": "failed", "last_error": last_error}, as_node="failed")
-        except Exception:  # noqa: BLE001 -- the durable row must still go terminal
-            logger.exception("durable_checkpoint_abandon_graph_update_failed run=%s", run_id)
-        await self._terminal(run_id, "failed", {**state, "last_error": last_error}, workflow=workflow)
+        await self._fail_run(graph, cfg, run_id, workflow, state, released, last_error,
+                             row_must_end="durable_checkpoint_abandon_graph_update_failed")
 
     async def _terminal(self, run_id, status, state, *, workflow: str | None = None):
         wf = workflow or state.get("workflow") or DEFAULT_WORKFLOW
@@ -1540,6 +1900,9 @@ class AdmissionRuntime:
         if actual is not None:
             self._hints.discard(run_id)
             self._checked.pop(run_id, None)
+            self._retries().discard(run_id)
+            self._owed().pop(run_id, None)
+            self._paused_runs().discard(run_id)
         if wf == READING_RESONANCE_WORKFLOW and actual in TERMINAL:
             await self.runner._reading_resonance_lifecycle(
                 ReadingResonanceRunBriefV1.model_validate(state["brief"]),
@@ -1597,7 +1960,8 @@ class AdmissionRuntime:
             await self.store.record_event(run_id, ABANDON_PENDING_EVENT, entry, event_id=f"abandon_pending:{run_id}")
         except Exception:  # noqa: BLE001 -- still tried (and retried) from memory; not durable
             logger.exception("reverie_visual_abandon_record_failed run=%s", run_id)
-        return {**entry, "visual_request": brief.get("visual_request"), "dream_hop": brief.get("dream_hop")}
+        return {**entry, "visual_request": brief.get("visual_request"), "dream_hop": brief.get("dream_hop"),
+                "turn_paint": brief.get("turn_paint")}
 
     def _spawn_abandon(self, run_id: str) -> asyncio.Task:
         """At most one abandon RPC in flight per run, off the reconcile loop's critical path."""
@@ -1617,7 +1981,8 @@ class AdmissionRuntime:
             return False
         ok, req = False, None
         try:
-            req = abandon_request(run_id, entry["visual_request"], entry.get("attempt_id"), entry.get("dream_hop"))
+            req = abandon_request(run_id, entry["visual_request"], entry.get("attempt_id"), entry.get("dream_hop"),
+                                  turn_paint=entry.get("turn_paint"))
             ok = await send_abandon(self._reverie_step, req, reason=entry["reason"])
             if ok:
                 await self.store.record_event(run_id, ABANDON_ACKED_EVENT, {
@@ -1655,6 +2020,7 @@ class AdmissionRuntime:
                 self._abandons.setdefault(row["run_id"], {
                     "attempt_id": detail.get("attempt_id"), "reason": detail.get("reason") or "terminal",
                     "visual_request": brief.get("visual_request"), "dream_hop": brief.get("dream_hop"),
+                    "turn_paint": brief.get("turn_paint"),
                     "failures": 0, "due": 0.0,
                     "pending_since": generated_at.timestamp() if isinstance(generated_at, datetime) else time.time()})
             self._abandons_loaded_at = time.monotonic()
@@ -1677,16 +2043,28 @@ class AdmissionRuntime:
         except Exception:  # noqa: BLE001 -- Door-A upkeep must not stop the run loop
             logger.exception("durable_outreach_hold_upkeep_failed")
         rows = await self.store.list_pending()
+        if (full := len(rows) >= PENDING_PAGE) != self._pending_page_full:    # logged when it changes, not every tick
+            self._pending_page_full = full
+            logger.warning("durable_pending_page_full full=%s limit=%s by_priority=%s", full, PENDING_PAGE,
+                           dict(Counter(str(_priority(r)) for r in rows)))
         urgent = {row["run_id"] for row in rows if _priority(row) == "urgent"}
         urgent_cap = int(self.holds.cfg.defaults.urgent_max_concurrent) if urgent else 0
         if urgent_cap <= 0:
             urgent = set()   # rollback switch: the pool treats urgent as background, and so do we
-        system = {row["run_id"] for row in rows if _priority(row) == "system"} - urgent
-        # Urgent first, then system (stable otherwise): an urgent run must not wait behind long
-        # background turns before it even asks the pool, so it is exempt from
-        # MAX_CONCURRENT_DRIVERS, capped instead at the pool's own urgent_max_concurrent. A system
-        # run is exempt the same way, capped at MAX_CONCURRENT_SYSTEM_DRIVERS.
-        for row in sorted(rows, key=lambda r: (r["run_id"] not in urgent, r["run_id"] not in system)):
+        interactive = {row["run_id"] for row in rows if _priority(row) == "interactive"} - urgent
+        system = {row["run_id"] for row in rows if _priority(row) == "system"} - urgent - interactive
+        # Urgent first, then interactive (Juniper's chat turns), then system (stable otherwise):
+        # urgent, interactive and system runs are each exempt from MAX_CONCURRENT_DRIVERS so
+        # ordinary chat never waits behind background curiosity or system round-ups before asking
+        # the GPU pool.
+        for row in sorted(
+            rows,
+            key=lambda r: (
+                r["run_id"] not in urgent,
+                r["run_id"] not in interactive,
+                r["run_id"] not in system,
+            ),
+        ):
             run_id = row["run_id"]
             if run_id in self.active:
                 if row.get("control"):
@@ -1699,20 +2077,28 @@ class AdmissionRuntime:
             if run_id in urgent:
                 if len(self._urgent_drivers & self.active.keys()) >= urgent_cap:
                     continue
+            elif run_id in interactive:
+                if len(self._interactive_drivers & self.active.keys()) >= MAX_CONCURRENT_INTERACTIVE_DRIVERS:
+                    continue
             elif run_id in system:
                 if len(self._system_drivers & self.active.keys()) >= MAX_CONCURRENT_SYSTEM_DRIVERS:
                     continue
-            elif len(self.active.keys() - self._urgent_drivers - self._system_drivers) >= MAX_CONCURRENT_DRIVERS:
+            elif len(
+                self.active.keys() - self._urgent_drivers - self._interactive_drivers - self._system_drivers
+            ) >= MAX_CONCURRENT_DRIVERS:
                 break
             task = asyncio.create_task(self._drive(row), name=f"admitted-{run_id}")
             self.active[run_id] = task
             if run_id in urgent:
                 self._urgent_drivers.add(run_id)
+            elif run_id in interactive:
+                self._interactive_drivers.add(run_id)
             elif run_id in system:
                 self._system_drivers.add(run_id)
             def finished(t, key=run_id):
                 self.active.pop(key, None)
                 self._urgent_drivers.discard(key)
+                self._interactive_drivers.discard(key)
                 self._system_drivers.discard(key)
                 if not t.cancelled() and t.exception():
                     logger.error("durable_driver_failed run=%s error=%s", key, t.exception())
@@ -1720,8 +2106,14 @@ class AdmissionRuntime:
         await self._publish_outbox()
 
     async def _publish_outbox(self) -> None:
+        # Preserve per-run causal order on partial publish failures: if an earlier event for a run
+        # (e.g. run.resumed) fails to publish, do not overtake it with a later event (e.g. run.completed)
+        # for the same run_id in the same drain pass.
+        failed_runs: set[str] = set()
         for raw in await self.store.pending_outbox():
             event = ResourceEventV1.model_validate(raw)
+            if event.run_id in failed_runs:
+                continue
             terminal = event.event.removeprefix("run.")
             if terminal in TERMINAL_STATE_NODE and event.entry_id == f"{event.run_id}:terminal:{terminal}":
                 # Every admitted terminal (completed, failed, cancelled) is also a DurableRunStateV1:
@@ -1735,10 +2127,40 @@ class AdmissionRuntime:
                     detail=event.detail)
                 if not await self.runner._publish(self.settings.state_channel, DURABLE_RUN_STATE_KIND, state_event,
                         self.runner._corr_for_admission(event.correlation_id)):
+                    failed_runs.add(event.run_id)
+                    continue
+            elif event.event == "run.resumed" and event.detail.get("resumed_from_node"):
+                # Issue #5335: mirror checkpoint-restart / recovery resumes onto orion:durable:run:state
+                # so substrate_durable_run_state records resumed_from_node (at-least-once; sql-writer
+                # dedupes on entry_id).
+                row = await self.store.get_run(event.run_id)
+                workflow = ((row or {}).get("request") or {}).get("workflow") or DEFAULT_WORKFLOW
+                resumed_node = str(event.detail["resumed_from_node"])
+                state_event = DurableRunStateV1(
+                    entry_id=event.entry_id + ":state",
+                    run_id=event.run_id,
+                    workflow=workflow,
+                    thread_id=event.thread_id,
+                    node=resumed_node,
+                    status="resumed",
+                    resumed_from_node=resumed_node,
+                    correlation_id=event.correlation_id,
+                    generated_at=event.generated_at,
+                    detail=event.detail,
+                )
+                if not await self.runner._publish(
+                    self.settings.state_channel,
+                    DURABLE_RUN_STATE_KIND,
+                    state_event,
+                    self.runner._corr_for_admission(event.correlation_id),
+                ):
+                    failed_runs.add(event.run_id)
                     continue
             if await self.runner._publish(RESOURCE_EVENT_CHANNEL, RESOURCE_EVENT_KIND, event,
                     self.runner._corr_for_admission(event.correlation_id)):
                 await self.store.ack_outbox(event.entry_id)
+            else:
+                failed_runs.add(event.run_id)
 
     async def wakeup(self, event):
         # Another replica's lifecycle fact: a hint to look again, never a grant.
@@ -1764,6 +2186,14 @@ class AdmissionRuntime:
         if row.get("terminal") or row.get("control") == "cancelled":
             return await self.status(run_id)
         await self.store.set_control(run_id, {"pause": "paused", "cancel": "cancelled", "resume": None}[action])
+        if action == "pause" or (action == "resume" and row.get("control") == "paused"):
+            # On resume too: a pause taken before a restart is not in this process's memory, and the run
+            # was stopped by the operator, not by the dead worker.
+            self._paused_runs().add(run_id)
+        elif action == "cancel":
+            self._paused_runs().discard(run_id)
+            self._retries().discard(run_id)
+            self._owed().pop(run_id, None)
         if action in {"pause", "cancel"}:
             if run_id in self.active:
                 self.active[run_id].cancel()
@@ -1823,7 +2253,10 @@ class AdmissionRuntime:
                     "generate_elapsed_sec": values.get("generate_elapsed_sec"),
                     "visual_elapsed_sec": values.get("visual_elapsed_sec"),
                     "started_at": values.get("started_at"), "finished_at": values.get("finished_at"),
-                    "deadline_at": (row["request"]["admission"] or {}).get("deadline_at")},
+                    "deadline_at": (row["request"]["admission"] or {}).get("deadline_at"),
+                    # Clock status stays without this key. Hub reads it for the notice.
+                    **({"caption": values.get("caption")}
+                       if ((values.get("brief") or {}).get("turn_paint")) else {})},
                     "error": values.get("last_error"),
                     "work_started": await self.store.first_event_at(run_id, "run.started") is not None}
                    if workflow == REVERIE_VISUAL_WORKFLOW else {}),
@@ -1836,6 +2269,10 @@ class AdmissionRuntime:
                 **({"pr_field_note": {"pr_number": (values.get("brief") or {}).get("pr_number"),
                                       "outcome": values.get("outcome"), "note_id": values.get("note_id")}}
                    if workflow == PR_FIELD_NOTE_WORKFLOW else {}),
+                **({"pr_review_brief": {"pr_number": (values.get("brief") or {}).get("pr_number"),
+                                        "turn_id": (values.get("brief") or {}).get("turn_id"),
+                                        "outcome": values.get("outcome"), "brief_id": values.get("brief_id")}}
+                   if workflow == PR_REVIEW_BRIEF_WORKFLOW else {}),
                 **({"reminiscence": {k: (values.get("brief") or {}).get(k) for k in ("episode", "period_start", "period_end")}
                     | {"outcome": values.get("outcome"), "hop_ids": values.get("hop_ids"),
                        "next_step": pending_step(values)}}

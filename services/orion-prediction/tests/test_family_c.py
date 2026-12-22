@@ -270,6 +270,21 @@ def test_effect_table_builds_from_analyzed_experiments_only_and_caches():
         table.rows_for("exp-x")
 
 
+def test_effect_table_leaves_out_a_run_cap_run_whose_hold_was_not_shown_to_work():
+    exp, blocks, frame = _experiment(0.5)
+    exp = {**exp, "action": "run_cap:hub.world_pulse_read", "series_id": "circe.gpu_watts_total"}
+    store = _Store([exp], _logged(exp, blocks))
+    row = {"experiment_id": exp["experiment_id"], "effect": 1.0, "ci_lo": 0.0, "ci_hi": 2.0,
+           "details": {"estimator": "run_cap_switchback", "se": 0.4, "dof": 6.0, "manipulation": {"verdict": "not_shown"}}}
+    store.effects = lambda action, series_id: [row]
+    table = fc.EffectTable(store, lambda s, e: (frame, {}), UNITS, GRAIN, n_perm=200)
+    out = table.build()
+    assert out["n_rows"] == 0 and out["experiments"] == [] and list(out["left_out"]) == [exp["experiment_id"]]
+    row["details"]["manipulation"]["verdict"] = "passed"
+    out = table.build()
+    assert out["n_rows"] == 3 and out["left_out"] == {} and out["errors"] == {}
+
+
 def test_effect_table_refuses_blocks_that_do_not_follow_the_design():
     exp, blocks, frame = _experiment(0.5)
     logged = _logged(exp, blocks)

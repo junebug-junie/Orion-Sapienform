@@ -101,6 +101,7 @@ def guard_summary(row: Mapping[str, Any] | None) -> dict[str, Any] | None:
     return {"flags": list(row.get("flags") or []), "fixed_anchor_version": row.get("fixed_anchor_version"),
             "fixed_anchor_kind": row.get("fixed_anchor_kind"), "anchor_moved": bool(d.get("anchor_moved")),
             "veto_fallback": int(d.get("veto_fallback") or 0),
+            "veto_fallback_removed_facts": int(d.get("veto_fallback_removed_facts") or 0),
             # Her verified words were unreadable at this fold: quote_not_hers could not be judged.
             "her_words_unchecked": bool((d.get("pins") or {}).get("fallback")),
             "shrink_run": d.get("shrink_run"),

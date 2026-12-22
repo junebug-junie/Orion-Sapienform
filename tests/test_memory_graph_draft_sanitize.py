@@ -254,3 +254,23 @@ def test_sanitize_replaces_stale_occurred_at_with_today() -> None:
     cleaned = sanitize_suggest_draft_dict(data)
     assert cleaned["situations"][0]["occurredAt"] == date.today().isoformat()
     assert cleaned["situations"][0]["timeQualitative"] == "today"
+
+
+def test_sanitize_strips_trust_polarity_space() -> None:
+    data = {
+        "ontology_version": "orionmem-2026-05",
+        "utterance_ids": ["t1"],
+        "entities": [],
+        "situations": [],
+        "edges": [],
+        "dispositions": [
+            {
+                "holder_id": "urn:uuid:a0000001-0000-4000-8000-000000000001",
+                "target_id": "urn:uuid:a0000002-0000-4000-8000-000000000002",
+                "trustPolarity": " ambivalent",
+                "description": "padded",
+            }
+        ],
+    }
+    cleaned = sanitize_suggest_draft_dict(data)
+    assert cleaned["dispositions"][0]["trustPolarity"] == "ambivalent"

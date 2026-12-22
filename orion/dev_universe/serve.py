@@ -20,12 +20,21 @@ Before it binds a non-loopback address, the server checks the tailnet: it refuse
 start when any peer belongs to another login or is shared in, or when it cannot tell
 (--allow-foreign-peers overrides). The map is read-only but unauthenticated, and holds
 Juniper's prompts and Claude Code's cost estimates.
+
+It also proxies three reads of the control plane (127.0.0.1:8791): GET /control/tangents,
+/control/digest and /control/events. They need the pairing cookie, like /term, because the
+digest and events carry blocked reasons and logged message text; unpaired gets 401 JSON.
+Only GETs: no route here forwards a POST to the control plane, so nothing reached through
+the map can spawn, type into a session, or resolve a tangent. A down control plane answers
+503 with a reason.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import functools
+import getpass
 import hashlib
 import hmac
 import ipaddress
@@ -39,9 +48,12 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
 
+import aiohttp
 from aiohttp import WSMsgType, web
 
 from orion.dev_universe import live as live_mod
+from orion.dev_universe import resume as resume_mod
+from orion.dev_universe import sessions_table
 from orion.dev_universe import snapshot as snapshot_mod
 from orion.dev_universe import terminal as terminal_mod
 
@@ -51,6 +63,8 @@ STATIC_FILES = {
     "universe.js": "text/javascript",
     "universe-core.js": "text/javascript",
     "terminal.js": "text/javascript",
+    "sessions.js": "text/javascript",
+    "sessions-core.js": "text/javascript",
     # Third-party code is vendored, never loaded from a CDN: these pages share an origin
     # with the terminal websocket, so any script on them could drive a Claude session.
     "vendor/three.module.min.js": "text/javascript",
@@ -65,7 +79,25 @@ COOKIE = "du_key"
 MIN_REFRESH_SECONDS = 15.0
 LIVE_TTL_SECONDS = 3.0
 # How often an open terminal checks that the pairing key has not been rotated.
-KEY_WATCH_SECONDS = 2.0
+KEY_WATCH_SECONDS = 1.0
+# How often the freshness watcher looks for a new or ended session (a poke file, or a
+# transcript folder whose mtime moved), and the least time between two rebuilds it starts.
+WATCH_SECONDS = 2.0
+WATCH_MIN_REBUILD_SECONDS = 4.0
+WATCH_TASK = web.AppKey("watch_task", asyncio.Task)
+# The control plane (orion/dev_universe/control/server.py), loopback only. The map proxies
+# three of its reads and nothing else: no POST ever goes through this server.
+CONTROL_URL = "http://127.0.0.1:8791"
+CONTROL_TIMEOUT_SECONDS = 5.0
+# map path -> (control plane path, query keys passed on). GET /digest on the control plane
+# never moves Prime's cursor (only a POST /events prime_read does), so no flag is needed.
+# Every one needs the pairing cookie (control_read answers 401 without it).
+CONTROL_READS = {
+    "/control/tangents": ("/tangents", ("status",)),
+    "/control/digest": ("/digest", ("since",)),
+    "/control/events": ("/events", ("since",)),
+}
+RESUME_TOKEN_NAME = "@resume"  # never a tmux name (those start with cc-), so the two tokens cannot be swapped
 
 
 class SnapshotCache:
@@ -73,15 +105,92 @@ class SnapshotCache:
         self.state_dir, self.ttl, self.window_days, self.builder = state_dir, ttl, window_days, builder
         self.lock = threading.Lock()
 
-    def get(self, refresh: bool = False) -> bytes:
+        self._parsed: tuple[float, dict] | None = None
+
+    def _get(self, refresh: bool, min_age: float | None) -> tuple[bytes, float]:
         path = self.state_dir / "snapshot.json"
         with self.lock:
             age = (time.time() - path.stat().st_mtime) if path.exists() else None
             stale = age is None or age >= self.ttl
-            forced = refresh and (age is None or age >= MIN_REFRESH_SECONDS)
+            floor = MIN_REFRESH_SECONDS if min_age is None else min_age
+            forced = refresh and (age is None or age >= floor)
             if stale or forced:
                 self.builder(state_dir=self.state_dir, window_days=self.window_days)
-            return path.read_bytes()
+            # Bytes and mtime read under the lock, so a rebuild cannot slip in between.
+            return path.read_bytes(), path.stat().st_mtime
+
+    def get(self, refresh: bool = False, min_age: float | None = None) -> bytes:
+        """The snapshot bytes. Rebuilt when older than ttl, or when refresh is asked and the
+        snapshot is older than min_age (MIN_REFRESH_SECONDS unless given)."""
+        return self._get(refresh, min_age)[0]
+
+    def parsed(self) -> dict:
+        """The snapshot as a dict, parsed once per build."""
+        body, mtime = self._get(False, None)
+        cached = self._parsed
+        if cached is None or cached[0] != mtime:
+            cached = (mtime, json.loads(body))
+            self._parsed = cached
+        return cached[1]
+
+    def built_at(self) -> float | None:
+        try:
+            return (self.state_dir / "snapshot.json").stat().st_mtime
+        except OSError:
+            return None
+
+
+class FreshnessWatch:
+    """Notices a new or ended session without waiting for the snapshot TTL.
+
+    Two cheap signals, both file mtimes: the poke file that the Claude Code SessionStart
+    and SessionEnd hooks touch (scripts/hooks/dev_universe_poke.py), and the transcript
+    folders (a new transcript file or chat folder moves its folder's mtime; Cursor has no
+    hooks, so this is how Cursor chats show up). When the signature changes, the server
+    rebuilds the snapshot; GitHub titles come from a cache, so the rebuild is quick."""
+
+    def __init__(self, poke: Path, folders: Callable[[], list[Path]]):
+        self.poke, self.folders = poke, folders
+        self.last: tuple | None = None
+
+    def signature(self) -> tuple:
+        out = []
+        for p in [self.poke, *self.folders()]:
+            try:
+                out.append((str(p), p.stat().st_mtime_ns))
+            except OSError:
+                out.append((str(p), None))
+        return tuple(out)
+
+    def changed(self) -> bool:
+        sig = self.signature()
+        if self.last is None:
+            self.last = sig
+            return False
+        moved = sig != self.last
+        self.last = sig
+        return moved
+
+
+def read_linger(run=subprocess.run, user: str | None = None) -> bool | None:
+    """True or False from loginctl; None when it cannot be read."""
+    try:
+        out = run(["loginctl", "show-user", user or getpass.getuser(), "-p", "Linger", "--value"],
+                  capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    v = (out.stdout or "").strip().lower()
+    return True if v == "yes" else False if v == "no" else None
+
+
+def watch_folders(projects_root: Path, cursor_root: Path, project_glob: str) -> Callable[[], list[Path]]:
+    """projects_root: ~/.claude/projects. cursor_root: ~/.cursor/projects."""
+    def folders() -> list[Path]:
+        out = [projects_root, cursor_root]  # the roots: a new project folder moves their mtime
+        out += [p for p in projects_root.glob(project_glob) if p.is_dir()] if projects_root.is_dir() else []
+        out += [p / "agent-transcripts" for p in cursor_root.glob(project_glob)] if cursor_root.is_dir() else []
+        return out
+    return folders
 
 
 class LiveCache:
@@ -224,11 +333,22 @@ def is_tailnet_address(host: str) -> bool:
 
 def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str | Callable[[], str], allowed_hosts: set[str],
              allowed_origins: set[str], tmux_exists=live_mod.tmux_exists,
-             bridge=terminal_mod.bridge, attach_log: Callable[[dict], None] | None = None) -> web.Application:
+             bridge=terminal_mod.bridge, attach_log: Callable[[dict], None] | None = None,
+             resumed: Callable[[], dict] = live_mod.tmux_resumed, launcher=resume_mod.launch,
+             folder_exists: Callable[[str], bool] = os.path.isdir,
+             watch: FreshnessWatch | None = None, linger: bool | None = None,
+             control_url: str | None = CONTROL_URL) -> web.Application:
     """allowed_origins: exact scheme://host:port values. A page on another port of the same
     host is same-site to the browser and gets the cookie, so the port must match too.
     key: the pairing key, or a callable that returns the current one (KeyFile.current).
-    attach_log: called with one dict per terminal attach and detach (AttachLog)."""
+    attach_log: called with one dict per terminal attach and detach, and per resume launch (AttachLog).
+    resumed: session id -> cc-* tmux pane started with --resume (live.tmux_resumed).
+    launcher: starts a resume in a new cc-* tmux server (resume.launch).
+    watch: rebuilds the snapshot soon after a session starts or ends (FreshnessWatch).
+    linger: the user's systemd linger setting, read once at start (read_linger); False puts a
+    "stops at logout" note on every Resume row.
+    control_url: the control plane; its GET /tangents, /digest and /events are proxied under
+    /control/. None turns the proxy off (503)."""
     key_of: Callable[[], str] = key if callable(key) else (lambda: key)
     allowed = {h.lower() for h in allowed_hosts}
     origins = {o.lower().rstrip("/") for o in allowed_origins}
@@ -283,7 +403,98 @@ def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str | Callable[
 
     async def live_json(request):
         value = await asyncio.get_running_loop().run_in_executor(None, lives.get)
-        return web.json_response({**value, "paired": paired(request)}, headers={"Cache-Control": "no-store"})
+        # snapshot_built_at lets an open page reload the snapshot as soon as the watcher rebuilt it.
+        return web.json_response({**value, "paired": paired(request), "snapshot_built_at": snapshots.built_at()},
+                                 headers={"Cache-Control": "no-store"})
+
+    def _sessions(q: str, source: str, live_filter: str, limit: int, is_paired: bool, headless: str = "") -> dict:
+        return sessions_table.sessions_payload(
+            snapshots.parsed(), lives.get(), resumed(), q=q, source=source, live_filter=live_filter,
+            headless=headless, linger=linger,
+            limit=limit, paired=is_paired, folder_exists=folder_exists)
+
+    async def sessions_json(request):
+        try:
+            limit = int(request.query.get("limit", sessions_table.DEFAULT_LIMIT))
+        except ValueError:
+            limit = sessions_table.DEFAULT_LIMIT
+        try:
+            body = await asyncio.get_running_loop().run_in_executor(
+                None, _sessions, request.query.get("q", ""), request.query.get("source", ""),
+                request.query.get("live", ""), limit, paired(request), request.query.get("headless", ""))
+        except Exception as exc:  # report the failure, never serve a fake table
+            return web.json_response({"error": str(exc)[:500]}, status=500)
+        return web.json_response(body, headers={"Cache-Control": "no-store"})
+
+    async def sessions_page(request):
+        # Framing is refused: the page has Resume buttons, and a framing page could trick a click.
+        csp = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+               "connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'")
+        return web.Response(body=(STATIC_DIR / "sessions.html").read_bytes(), content_type="text/html", charset="utf-8",
+                            headers={"Cache-Control": "no-store", "Content-Security-Policy": csp})
+
+    async def resume_token(request):
+        # Fetched by the sessions page itself. Another origin cannot read this response (no
+        # CORS), so holding the cookie alone is not enough to start a session.
+        if not paired(request):
+            return web.json_response({"error": "not paired"}, status=403)
+        return web.json_response({"token": term_token(key_of(), RESUME_TOKEN_NAME)}, headers={"Cache-Control": "no-store"})
+
+    launching: set[str] = set()
+
+    async def resume(request):
+        key = key_of()
+        if not paired(request, key):
+            return web.json_response({"error": "This browser is not paired. Open the pairing link once."}, status=403)
+        origin = (request.headers.get("Origin") or "").lower().rstrip("/")
+        if origin not in origins:
+            return web.json_response({"error": "origin not allowed"}, status=403)
+        try:
+            body = await request.json()
+        except (ValueError, UnicodeDecodeError):
+            return web.json_response({"error": "expected JSON"}, status=400)
+        if not isinstance(body, dict) or not check_term_token(key, RESUME_TOKEN_NAME, str(body.get("token") or "")):
+            return web.json_response({"error": "missing or expired page token; reload the page"}, status=403)
+        sid = str(body.get("session_id") or "")
+        if not sessions_table.SESSION_ID_RE.match(sid):
+            return web.json_response({"error": "not a session id"}, status=400)
+        if sid in launching:
+            return web.json_response({"error": "This session is already starting."}, status=409)
+        launching.add(sid)
+        loop = asyncio.get_running_loop()
+        try:
+            def plan():
+                snap = snapshots.parsed()
+                one = {**snap, "sessions": [s for s in snap.get("sessions") or [] if s.get("id") == sid]}
+                # Fresh live state, not the 3-second cache: a double launch is worse than a slow click.
+                rows = sessions_table.build_rows(one, lives.source(), resumed(), folder_exists=folder_exists)
+                return rows[0] if rows else None
+            row = await loop.run_in_executor(None, plan)
+            if row is None:
+                return web.json_response({"error": "No such session in the map's window."}, status=404)
+            if not row["resume"]["available"]:
+                log_attach({"event": "resume_refused", "at": time.time(), "session_id": sid, "source": row["source"],
+                            "headless": row.get("headless"), "why": row["resume"]["why_not"], "remote": request.remote,
+                            "origin": request.headers.get("Origin"),
+                            "user_agent": (request.headers.get("User-Agent") or "")[:200]})
+                return web.json_response({"error": row["resume"]["why_not"], "live": row["live"],
+                                          "shell": row["resume"]["shell"]}, status=409)
+            try:
+                out = await loop.run_in_executor(None, lambda: launcher(row["source"], sid, row["folder"]))
+            except (ValueError, RuntimeError, OSError) as exc:
+                log_attach({"event": "resume_failed", "at": time.time(), "session_id": sid, "source": row["source"],
+                            "folder": row["folder"], "error": str(exc)[:300], "remote": request.remote,
+                            "origin": request.headers.get("Origin"),
+                            "user_agent": (request.headers.get("User-Agent") or "")[:200]})
+                return web.json_response({"error": f"Could not start it: {exc}"}, status=500)
+            log_attach({"event": "resume_launch", "at": time.time(), "session_id": sid, "source": row["source"],
+                        "folder": row["folder"], "tmux": out["tmux"], "scope": out.get("scope"),
+                        "remote": request.remote, "origin": request.headers.get("Origin"),
+                        "user_agent": (request.headers.get("User-Agent") or "")[:200]})
+            lives.at = 0.0  # the next live read shows it running
+            return web.json_response({"tmux": out["tmux"], "term": "/term?s=" + out["tmux"]})
+        finally:
+            launching.discard(sid)
 
     async def pair(request):
         key = key_of()
@@ -380,13 +591,77 @@ def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str | Callable[
                 await ws.close(message=b"session detached")
         return ws
 
+    async def control_read(request):
+        """A read-only GET of the control plane, for a paired browser only. JSON only: /events
+        is asked without SSE."""
+        if not paired(request):
+            return web.json_response({"error": "this browser is not paired; open the pairing link once"},
+                                     status=401, headers={"Cache-Control": "no-store"})
+        upstream_path, keys = CONTROL_READS[request.path]
+        if not control_url:
+            return web.json_response({"error": "control plane proxy is off", "reason": "no control URL"}, status=503)
+        params = {k: request.query[k] for k in keys if k in request.query}
+        url = control_url.rstrip("/") + upstream_path
+        try:
+            timeout = aiohttp.ClientTimeout(total=CONTROL_TIMEOUT_SECONDS)
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with session.get(url, params=params, headers={"Accept": "application/json"}) as resp:
+                    text = await resp.text()
+                    status = resp.status
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
+            return web.json_response({"error": f"the control plane is not answering at {control_url}",
+                                      "reason": (str(exc) or type(exc).__name__)[:300]}, status=503,
+                                     headers={"Cache-Control": "no-store"})
+        try:
+            body = json.loads(text)
+        except ValueError:
+            return web.json_response({"error": "the control plane answered with something that is not JSON",
+                                      "status": status, "reason": text[:300]}, status=502)
+        return web.json_response(body, status=status, headers={"Cache-Control": "no-store"})
+
+    async def watch_loop(app_):
+        loop = asyncio.get_running_loop()
+        last_build = 0.0
+        pending = False
+        while True:
+            await asyncio.sleep(WATCH_SECONDS)
+            try:
+                pending = await loop.run_in_executor(None, watch.changed) or pending
+                if pending and time.time() - last_build >= WATCH_MIN_REBUILD_SECONDS:
+                    last_build = time.time()
+                    await loop.run_in_executor(None, lambda: snapshots.get(refresh=True, min_age=0.0))
+                    pending = False  # only after a good build: a failed one is tried again next tick
+                    lives.at = 0.0
+                    print(f"freshness rebuild: a session started or ended; snapshot rebuilt in "
+                          f"{time.time() - last_build:.1f} s", flush=True)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # a failed rebuild is retried at the next change, never fatal
+                print(f"freshness rebuild failed: {exc}", flush=True)
+
+    async def start_watch(app_):
+        app_[WATCH_TASK] = asyncio.create_task(watch_loop(app_))
+
+    async def stop_watch(app_):
+        app_[WATCH_TASK].cancel()
+        try:
+            await app_[WATCH_TASK]
+        except asyncio.CancelledError:
+            pass
+
     app = web.Application(middlewares=[host_guard])
+    if watch is not None:
+        app.on_startup.append(start_watch)
+        app.on_cleanup.append(stop_watch)
     app.add_routes([
         web.get("/", index), web.get("/index.html", index), web.get("/favicon.ico", favicon),
         web.get("/static/{name}", static_file), web.get("/static/vendor/{name}", vendor_file),
         web.get("/snapshot.json", snapshot_json),
         web.get("/live.json", live_json), web.get("/pair", pair),
         web.get("/term", term_page), web.get("/term/ws", term_ws),
+        web.get("/sessions", sessions_page), web.get("/sessions.json", sessions_json),
+        web.get("/sessions/token", resume_token), web.post("/resume", resume),
+        *[web.get(path, control_read) for path in CONTROL_READS],
     ])
     return app
 
@@ -400,6 +675,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--state-dir", type=Path, default=snapshot_mod.DEFAULT_STATE_DIR)
     ap.add_argument("--allow-host", action="append", default=[],
                     help="extra Host header name to accept, e.g. athena (repeatable)")
+    ap.add_argument("--control-url", default=CONTROL_URL,
+                    help="the control plane whose GET /tangents, /digest and /events the map proxies")
     ap.add_argument("--allow-foreign-peers", action="store_true",
                     help="start on a tailnet address even when a peer belongs to another login, or tailscale cannot be read")
     args = ap.parse_args(argv)
@@ -423,9 +700,15 @@ def main(argv: list[str] | None = None) -> int:
     keys = KeyFile(args.state_dir)
     keys.current()  # make the key file now, so the pairing hint below points at a real file
     hosts = {args.host, "127.0.0.1", "localhost", *args.allow_host}
-    app = make_app(snapshots=SnapshotCache(args.state_dir, args.ttl, args.days), lives=LiveCache(), key=keys.current,
-                   allowed_hosts=hosts, allowed_origins={f"http://{h}:{args.port}" for h in hosts},
-                   attach_log=AttachLog(args.state_dir))
+    # GitHub titles are reused for one TTL, so a rebuild the watcher starts takes seconds, not a minute.
+    builder = functools.partial(snapshot_mod.run, github_max_age=args.ttl)
+    watch = FreshnessWatch(args.state_dir / "poke", watch_folders(snapshot_mod.DEFAULT_PROJECTS_ROOT,
+                                                                  snapshot_mod.DEFAULT_CURSOR_ROOT,
+                                                                  snapshot_mod.DEFAULT_PROJECT_GLOB))
+    app = make_app(snapshots=SnapshotCache(args.state_dir, args.ttl, args.days, builder=builder), lives=LiveCache(),
+                   key=keys.current, allowed_hosts=hosts, allowed_origins={f"http://{h}:{args.port}" for h in hosts},
+                   attach_log=AttachLog(args.state_dir), watch=watch, linger=read_linger(),
+                   control_url=args.control_url)
     print(f"Claude universe on http://{args.host}:{args.port}/  (pair a browser once: "
           f"http://{args.host}:{args.port}/pair?key=<contents of {args.state_dir / 'key'}>)", flush=True)
     web.run_app(app, host=args.host, port=args.port, print=None)

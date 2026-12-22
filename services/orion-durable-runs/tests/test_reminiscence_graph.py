@@ -378,7 +378,10 @@ def test_the_prompts_are_lean_and_spell_out_every_command():
         assert f"reminisce {h} saved <hop_id>" in p and "week 1 of the 71 weeks" in p and "2025-06-24..2025-06-30" in p
     assert "python -P -m orion.dig open 2025-06-30" in prompts["hop:what_it_was"]
     assert "no lived record" in prompts["hop:what_it_was_like"] and "2026-07-23" in prompts["hop:what_it_was_like"]
-    assert "dig portrait" in prompts["hop:where_i_am_now"] and "capacities gaps" in prompts["hop:where_im_going"]
+    assert "dig portrait" in prompts["hop:where_i_am_now"]
+    going = prompts["hop:where_im_going"]
+    assert "gap-diff" in going and "do not re-list every gap" in going
+    assert "capacities gaps" in going  # full list only when no earlier snapshot
     cross = prompts[CROSS_READ_STEP]
     assert "python -P -m orion.dig close 2025-06-30" in cross and CROSS_READ_DONE in cross and "at most 2" in cross
 
@@ -398,6 +401,11 @@ def test_the_week_records_began_reads_dig_days_from_the_first_record():
     p = build_prompt(b, "hop:what_it_was_like")
     assert "python -P -m orion.dig days 2026-07-23 2026-07-27`" in p and "partway through" in p
     assert "outside 2026-07-23..2026-07-27 is refused" in p and "no lived record" not in p
+    # the distilled memories are offered, never required (issue #5290)
+    assert "python -P -m orion.dig days 2026-07-23 2026-07-27 memories`" in p and "[memory episode_memory:<id>]" in p
+    assert "You can finish this hop without opening them" in p and len(p) < 4000
+    early = build_prompt(ReminiscenceRunBriefV1.model_validate(brief()), "hop:what_it_was_like")
+    assert "memor" not in early.split("Do exactly this", 1)[1].replace("Your memory", "")  # refused there, so not offered
 
 
 def test_pending_step_and_the_restart_cancel_id(tmp_path):

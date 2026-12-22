@@ -52,7 +52,7 @@ CREATE INDEX IF NOT EXISTS memory_supersede_eval_run_version_idx
 
 CREATE TABLE IF NOT EXISTS memory_supersede_run (
     run_id TEXT PRIMARY KEY,
-    source TEXT NOT NULL,                 -- distill | pass_dry_run | pass_apply
+    source TEXT NOT NULL,                 -- distill | pass_dry_run | pass_apply | dream_day (no CHECK; comment only)
     episode_id TEXT,
     check_version TEXT NOT NULL,
     started_at TIMESTAMPTZ,

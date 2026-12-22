@@ -76,27 +76,17 @@ async def start_fcc_warm_pool() -> None:
         logger.exception("fcc_warm_pool_start_failed -- chat turns will spawn per turn")
 
 
-def drain_grace_problem() -> str | None:
-    """Docker SIGKILLs at the stop grace period; a drain that cannot fit inside it is silently void."""
-    drain = max(settings.harness_shutdown_drain_sec_chat, settings.harness_shutdown_drain_sec_agent)
-    if drain > 0 and settings.harness_stop_grace_sec < drain + 60:
-        return (
-            f"HARNESS_STOP_GRACE_SEC={settings.harness_stop_grace_sec:g} is shorter than the longest drain "
-            f"({drain:g}s) + 60s: Docker will SIGKILL mid-drain. Raise it or lower HARNESS_SHUTDOWN_DRAIN_SEC_*."
-        )
-    return None
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    problem = drain_grace_problem()
-    if problem:
-        logger.error("governor_drain_exceeds_stop_grace %s", problem)
     logger.info(
         "Starting orion-harness-governor service=%s v=%s port=%s",
         settings.service_name,
         settings.service_version,
         settings.port,
+    )
+    logger.info(
+        "harness_internal_source_fetches_enabled=%s",
+        str(settings.harness_internal_source_fetches_enabled).lower(),
     )
     app.state.bus_stop_event = asyncio.Event()
     # Two independent dispatch loops, same code, one per compute lane -- see
@@ -134,17 +124,14 @@ async def lifespan(app: FastAPI):
     app.state.bus_task_chat = asyncio.create_task(
         run_bus_worker(
             stop_event=app.state.bus_stop_event, lane="chat", bus=app.state.dispatch_bus,
-            drain_sec=settings.harness_shutdown_drain_sec_chat,
         )
     )
     app.state.bus_task_agent = asyncio.create_task(
         run_bus_worker(
             stop_event=app.state.bus_stop_event, lane="agent", bus=app.state.dispatch_bus,
-            drain_sec=settings.harness_shutdown_drain_sec_agent,
         )
     )
-    # Own stop flag: a cancel (durable-runs stopping an attempt) must still reach a turn that is
-    # draining, so this listener stops only after both lanes have finished draining.
+    # Own stop flag: this listener stops only after both lanes have finished.
     app.state.cancel_stop_event = asyncio.Event()
     app.state.cancel_task = asyncio.create_task(run_cancel_worker(app.state.cancel_stop_event))
     # Claude's tools in Hub chat (Patch 1b, app/claude_tools_listener.py): its own bus connection and stop flag.
@@ -178,12 +165,12 @@ async def lifespan(app: FastAPI):
         with suppress(asyncio.CancelledError, Exception):
             await sync_task
     app.state.bus_stop_event.set()
-    # Let the lanes drain (each worker cancels its own leftovers after its budget). The slack
-    # covers the loop noticing the stop flag and the final cancel.
+    # Each lane cancels its running turns at once and tells their callers (5 s at most). 10 s leaves
+    # the warm pool's own stop (up to 15 s) room inside Docker's 30 s grace.
     lanes = {app.state.bus_task_chat, app.state.bus_task_agent}
-    _, pending = await asyncio.wait(
-        lanes, timeout=max(settings.harness_shutdown_drain_sec_chat, settings.harness_shutdown_drain_sec_agent) + 15
-    )
+    _, pending = await asyncio.wait(lanes, timeout=10)
+    if pending:
+        logger.error("governor_lane_stop_timeout lanes=%s budget_sec=10", len(pending))
     for task in pending:
         task.cancel()
         with suppress(asyncio.CancelledError):

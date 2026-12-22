@@ -183,7 +183,7 @@ class DreamCarryState(TypedDict, total=False):
     # (an orion-dream older than #3972 refused the field; hop 0 asked again without it, read never closed).
     now_status: str | None
     now_shown_id: str | None
-    now_candidates: int | None   # experiences in the read's window (the now shows at most 12 of them)
+    now_candidates: int | None   # experiences in the read's window (the now shows at most NOW_MAX_ITEMS of them)
     now_dropped: int | None      # of those, not shown (any cut)
     now_items: list        # DreamDayNowItemV1 dumps, what hop 0 is shown
     now_cites: list        # event ids hop 0 cited, kept to now_items

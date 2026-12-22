@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import logging
 import time
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Literal
 from uuid import uuid4
@@ -58,15 +59,47 @@ class HealthCheck:
     healthy: bool
     severity: Severity
     message: str = ""
+    # Stored with the card, so an outage can be queried afterwards.
+    details: dict[str, object] = field(default_factory=dict)
 
 
-def _check(key: str, *, healthy: bool, severity: Severity, message_if_unhealthy: str) -> HealthCheck:
+def _check(
+    key: str,
+    *,
+    healthy: bool,
+    severity: Severity,
+    message_if_unhealthy: str,
+    details: dict[str, object] | None = None,
+) -> HealthCheck:
     return HealthCheck(
         key=key,
         healthy=healthy,
         severity=severity,
         message=message_if_unhealthy if not healthy else "",
+        details=details or {},
     )
+
+
+GraphLoopStatus = Callable[[], dict[str, dict]]
+
+
+def _graph_loop_checks(status: dict[str, dict]) -> list[HealthCheck]:
+    """The attention contest and the dynamics tick. Both once stopped for 41 hours
+    with nothing but a quiet table to show it (issue #5004)."""
+    return [
+        _check(
+            f"substrate_graph_loop_stalled:{name}",
+            healthy=not loop["stalled"],
+            severity="critical",
+            message_if_unhealthy=(
+                f"substrate-runtime loop '{name}' has produced nothing for "
+                f"{loop['last_progress_age_sec'] / 60:.0f} min "
+                f"({loop['stuck_threads']} hung threads). Look for *_tick_timed_out in its log."
+            ),
+            details={"loop": name, **loop},
+        )
+        for name, loop in status.items()
+    ]
 
 
 def run_checks(store: BiometricsSubstrateStore, settings: Settings) -> list[HealthCheck]:
@@ -191,9 +224,16 @@ class HealthMonitor:
     which will still be unhealthy on recheck.
     """
 
-    def __init__(self, store: BiometricsSubstrateStore, settings: Settings) -> None:
+    def __init__(
+        self,
+        store: BiometricsSubstrateStore,
+        settings: Settings,
+        *,
+        graph_loop_status: GraphLoopStatus | None = None,
+    ) -> None:
         self._store = store
         self._settings = settings
+        self._graph_loop_status = graph_loop_status
         self._client = NotifyClient(
             base_url=settings.notify_base_url,
             api_token=settings.notify_api_token,
@@ -206,8 +246,17 @@ class HealthMonitor:
         # cleared as soon as the key is observed healthy again.
         self._recheck_confirmed: set[str] = set()
 
+    def _graph_checks(self) -> list[HealthCheck]:
+        return _graph_loop_checks(self._graph_loop_status()) if self._graph_loop_status else []
+
     def run_tick(self) -> None:
-        for check in run_checks(self._store, self._settings):
+        # First and on their own: they need no database, and the outage that
+        # stalls a graph loop can also make the database checks below raise.
+        self._handle(self._graph_checks())
+        self._handle(run_checks(self._store, self._settings))
+
+    def _handle(self, checks: list[HealthCheck]) -> None:
+        for check in checks:
             previous = self._last_healthy.get(check.key)
             if check.healthy:
                 self._recheck_confirmed.discard(check.key)
@@ -260,7 +309,9 @@ class HealthMonitor:
         if delay > 0:
             time.sleep(delay)
         try:
-            rechecked = {c.key: c for c in run_checks(self._store, self._settings)}
+            rechecked = {c.key: c for c in self._graph_checks()}
+            if key not in rechecked:
+                rechecked = {c.key: c for c in run_checks(self._store, self._settings)}
         except Exception:
             logger.exception("substrate_runtime_health_recheck_failed key=%s", key)
             # Fail toward alerting, mirroring `_has_open_alert`'s own fail-open
@@ -314,6 +365,7 @@ class HealthMonitor:
                 severity=severity,
                 require_ack=True,
                 context={
+                    **check.details,
                     "source_service": _SOURCE_SERVICE,
                     "reason": check.key,
                     "event_kind": "orion.substrate_runtime.health.attention.v1",

@@ -119,6 +119,71 @@ the mechanical-sawtooth mechanism described above; it does **not** by itself add
 separate fold-batch clamp collapse (see the autonomy retrospective §5b/§6 item 5), which is
 explicitly deferred pending live data on whether tension volume drops enough after this fix alone.
 
+## Causal geometry Layer 2: hourly whole-body structure (2026-12-09, issue #3291 Patch 4)
+
+A few minutes after each hour, `_structure_producer_loop` runs
+`orion/substrate/whole_body_structure_producer.py`. It loads 30 days of 5-minute buckets (the
+same loader Layer 1 uses), turns each channel into surprise (value minus its own hour-of-day
+average over the previous 14 days), and scores the last 24 h against 20 shifted copies. Body
+coupling draws its copies from every day with body surprise (~27 days, as the Patch 2 replay
+did); body-mind coupling draws from the last 7 days. It publishes one `WholeBodyStructureV1` on `orion:causal_geometry:structure`;
+orion-sql-writer stores it in `whole_body_structure_hourly`; Hub shows it on `/causal-geometry`.
+
+Only the features the Patch 2 replay gate kept are published
+(`docs/superpowers/evidence/2026-11-24-whole-body-structure-replay/report.md`):
+
+- `body_coupling`: how much the body pressures move together, above chance. Kept.
+- `body_mind_coupling`: how tied mind traffic is to body state. Provisional and display only.
+  Since issue #4869 it also names its 10 strongest body x mind pairs (`top_pairs`), each with its
+  correlation and a `link` that says whether message traffic alone explains it:
+  - `same_trail`: the messages of the jobs both channels share would alone give a correlation of 0.25
+    or more.
+  - `same_publisher`: one service sends at least a quarter of both.
+  - `sensor_service`: a sensor level against a channel that orion-biometrics, which reads the sensors, also
+    sends (a quarter or more). A warning: nothing is cut for it.
+  - `none`: tested and not found. A sensor level (`body:*`) needs no test, but the channel beside it does.
+  - `unknown`: the link read failed twice, or a side is read from a table with no ids and no sender
+    (`mind:act:*`, `mind:salience_traces`). A failed hour stays `unknown`.
+
+  `wildcard` marks a channel that pools several (`orion:effect:*`): a new member raises its count,
+  and that reads as surprise for up to 14 days. The coupling value itself is not filtered.
+  `orion:spark:signal` is left out of this feature (issue #5650): orion-biometrics and
+  orion-equilibrium-service each send half of it, so one service sat on both sides. Rows from before
+  that change read higher (median z 4.43 against 2.88 over 24 sampled hours) and have a different
+  `channel_set_hash`; do not compare across it.
+  `orion:signals:*` is left out too (issue #5674): it is the signal gateway's copy of other traffic, 90%
+  camera and 0.9% orion-biometrics, and it was filed as mind. That lowers the measured value by
+  about 6% (median observed 2.73 to 2.57, 8 hours sampled over a day). z hardly moves: over 12 seeds its
+  median changes by -0.15 on average (-0.79 to +0.33), because the 20 random draws alone move z by 0.3 to 0.8
+  within one hour (issue #5696). Every body-mind number scored
+  since issue #5650 has a note that starts "body_mind_coupling leaves out" and names the channels; earlier rows
+  have none. Compare rows only when the note and `channel_set_hash` both match.
+  Layer 1 keeps both channels: it has no body and mind sides to blur, and each of its pairs is labelled.
+
+Layer 1 (`causal_geometry_snapshots`, once a day) uses the same check to drop `same_trail` pairs
+before it keeps its top 50, because a request and its reply are one job, not a lead. BH q still covers
+every scored pair. A note on each snapshot says how many were dropped, or that the link read failed and
+nothing was. Each kept row (`CausalGeometryEdgeV2`) carries the same `link` and `wildcard`; `link` is null when
+the read failed. An orion-sql-writer from before these fields rejects the snapshot, so it deploys first. The rules are in `orion/substrate/causal_geometry_links.py`.
+
+Each feature carries the observed value (nats), the null mean and spread, z, and P(real) (share of
+shifted copies it beats). Nothing reads these to decide yet. Settings:
+`CAUSAL_GEOMETRY_STRUCTURE_ENABLED` (default true), `CAUSAL_GEOMETRY_STRUCTURE_INTERVAL_MINUTES`
+(60). The heartbeat's `details.causal_geometry_structure` reports the last cycle.
+
+## Mind atlas reducer (Patch 2, 2026-12-11)
+
+A few minutes after each hour, `_mind_atlas_loop` runs `orion/mind_atlas/cycle.py`.
+It reads the closed hour of bus rollups, model calls, GPU releases, now-reads,
+cites, notify, mind runs, and durable runs. It publishes one batch per window
+on `orion:mind_atlas:batch`. sql-writer stores `mind_atlas_contact`,
+`mind_atlas_window`, and `mind_atlas_concept`, and stamps model calls and GPU
+holds onto `bus_tract`. The 6-hour and 1-day windows publish when those
+boundaries close. Nothing reads these rows to decide. The replay
+(`evals/mind_atlas_replay/run_replay.py`) says whether concept change beats
+noise before a picture is drawn. Settings: `MIND_ATLAS_REDUCER_ENABLED`
+(default true), `MIND_ATLAS_REDUCER_INTERVAL_MINUTES` (60).
+
 ## `capability_provenance` vs. attention salience (Phase 4, 2026-07-12)
 
 `FieldStateV1.capability_provenance` records which edge source contributed the largest weighted amount to each capability channel this tick (`app/digestion/diffusion.py`) — a magnitude-comparison primitive, distinct from `orion-attention-runtime`'s salience scoring (which factors in novelty/urgency/confidence too, threshold-gated). Cross-checked against live data

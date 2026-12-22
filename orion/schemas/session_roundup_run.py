@@ -1,7 +1,7 @@
-"""session_roundup.orion_turn: Orion's periodic read (every 15 min) of the messages coding sessions sent, as one durable run.
+"""session_roundup.orion_turn: Orion's periodic read (every 5 min) of the messages coding sessions sent, as one durable run.
 
 Hub's round-up loop (services/orion-hub/scripts/session_roundup_loop.py) holds every message a coding
-session sends for the bucket. Once a bucket (15 min), when at least one thread is held, it submits runs of this
+session sends for the bucket. Once a bucket (5 min), when at least one thread is held, it submits runs of this
 workflow (at most HUB_SESSION_ROUNDUP_MAX_CONCURRENT in flight): each is one harness turn whose prompt holds as many
 held threads as fit, and whose reply is Orion's questions per thread. No thread is in two rounds at once. Run id ``session-roundup-<utc bucket start, YYYYmmddTHHMM>`` (``-r<k>`` for the bucket's k-th round when
 Hub runs several at once): fixed before submit, so a Hub restart cannot submit twice.
@@ -39,7 +39,7 @@ _RUN_ID_RE = re.compile(r"^session-roundup-(\d{8}T\d{4})(?:-r([2-9]|[1-9]\d+))?$
 
 def session_roundup_run_id(bucket_start: datetime, slot: int = 1) -> str:
     """Deterministic: one durable run per round-up bucket and slot. ``bucket_start`` is the UTC start of the
-    bucket (15 minutes by default) the round belongs to. Slot 1 is the bucket's first round and keeps the old id
+    bucket (5 minutes by default) the round belongs to. Slot 1 is the bucket's first round and keeps the old id
     (``session-roundup-<bucket>``); Hub runs several rounds at once (HUB_SESSION_ROUNDUP_MAX_CONCURRENT), and
     slot k > 1 is ``session-roundup-<bucket>-r<k>``. Hub writes the id on the round's threads before it submits,
     so a restart resubmits the same id and durable-runs keeps the run it has."""
@@ -75,7 +75,8 @@ class SessionRoundupBriefV1(BaseModel):
     session_id: str = Field(min_length=1, max_length=128)
     # What recall searches for: the threads' titles, not the whole prompt.
     retrieval_query: Optional[str] = Field(default=None, max_length=1000)
-    # The step's budget per attempt (the attempt timer and Hub's turn limit derive from it). Up to 2 h: Hub
-    # gives Orion up to an hour of tool-loop time per review, plus warm-up and the finalize reserve (4320 s).
-    # Raising this cap is consumer-first: deploy orion-durable-runs before Hub sends a brief above 3600.
+    # The step's budget per attempt (the attempt timer and Hub's turn limit derive from it). Hub gives
+    # Orion the whole 2 h per review attempt (7200 s, 2026-12-16): about 108 min of tool-loop time, the rest is
+    # warm-up and the finalize reserve. Raising this cap is consumer-first: deploy orion-durable-runs before Hub
+    # sends a brief above 7200.
     timeout_sec: float = Field(ge=60.0, le=7200.0)

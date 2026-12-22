@@ -76,6 +76,13 @@ def build_admitted_self_sense_graph(deps: Deps, admission: AdmissionDeps, checkp
                 {**state, "step_correlation_id": correlation_id, "node_timeout_sec": share}, operation)
         except WorkflowDeadline:
             released = await admission.release(state, "workflow_deadline")
+            existing = state.get("answers") or {}
+            if any(str((a or {}).get("text") or "").strip() for a in existing.values()):
+                # Issue #5491: keep checkpointed answers when the deadline hits mid-run;
+                # record the remaining questions as skipped and publish what we have.
+                update = {**released, "last_error": "workflow_deadline", "last_turn": last_turn,
+                          "attempt": int(state.get("attempt") or 0) + 1}
+                return _give_up(state, update, question_key, correlation_id, skip_rest=True)
             return {**released, "status": "failed", "last_error": "workflow_deadline", "last_turn": last_turn}
         except RunControlPending:
             raise
@@ -160,11 +167,23 @@ def build_admitted_self_sense_graph(deps: Deps, admission: AdmissionDeps, checkp
 
     async def publish(state: SelfSenseRunState) -> dict:
         state = dict(state)
+        guard_released = False
         if admission.guard is not None:
-            # Node boundary: deadline/control, and the hold is let go if the pool recalled it.
-            state["lease"] = await admission.guard(state)
+            # Node boundary: operator control and hold heartbeat, never the deadline -- publish
+            # writes to the bus and holds no GPU, so answers already in hand still publish past
+            # the deadline (issue #5491).
+            no_deadline = {**state, "admission": {**(state.get("admission") or {}), "deadline_at": None}}
+            try:
+                state["lease"] = await admission.guard(no_deadline)
+                guard_released = state["lease"] is None
+            except WorkflowDeadline:
+                # A custom guard that ignores admission.deadline_at still cannot block publish;
+                # release any still-held GPU hold instead of stranding it at the pool.
+                released = await admission.release(state, "workflow_deadline")
+                state.update(released)
+                guard_released = True
         result = await original["publish"](state)
-        if admission.guard is not None and state["lease"] is None:
+        if guard_released:
             result = {**result, "lease": None, "hold": None}   # let go at this boundary: persist it
         return result
 

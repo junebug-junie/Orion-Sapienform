@@ -41,6 +41,12 @@ defaults:
   # Q6 / #4305, system_max_hold_sec (same 9000 s default, independent rollback). A new key here breaks any
   # reader still on older code. Rollback today is a code change: set background_max_hold_sec and/or
   # system_max_hold_sec to None.
+  # H7 (2026-12-08, Juniper): on a role a durable-run hold BORROWS (the lent chat card), the owner's one-off
+  # calls (orion-mind, cortex-exec, Juniper's chat) run in the hold's gaps whatever their priority and go
+  # before the run's next call; they recall the hold only once one has waited owner_gap_wait_sec (30 s).
+  # Owner holds, urgent/operator holds and unlending recall as before. 22 round-up holds were recalled in
+  # seconds on 12-07..12-08. Default lives in orion/gpu_pool/config.py (Defaults.owner_gap_wait_sec), NOT
+  # here yet, for the same reason as above. Rollback today is a code change: set that default to 0 (or None).
   swap_min_residency_sec: 600   # after a seat unloads, its evicted residents stay this long (swap_requested reason=min_residency)
   actuate_ack_sec: 10           # the actuator must answer "accepted" within this, else swap_failed reason=actuator_unreachable
   # Urgent (docs/superpowers/specs/2026-09-28-urgent-curiosity-and-hardware-watch-design.md)

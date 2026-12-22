@@ -10,6 +10,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
+from orion.rhythm.measure import coverage_share, is_partial_coverage
 from orion.rhythm.registry import ClockEntry, load_clock_registry
 from orion.rhythm.store import PgRhythmStore
 
@@ -77,7 +78,32 @@ def clock_payload(
         payload["tick_count"] = row.get("tick_count")
         payload["burst"] = row.get("burst")
         payload["skip_reason"] = row.get("skip_reason")
+        share = row.get("coverage_share")
+        if share is None:
+            share = coverage_share(
+                row.get("source_coverage_sec"), row.get("window_length_sec")
+            )
+        partial = row.get("partial_coverage")
+        if partial is None:
+            partial = is_partial_coverage(
+                row.get("source_coverage_sec"),
+                row.get("window_length_sec"),
+                burst=bool(row.get("burst")),
+                skip_reason=row.get("skip_reason"),
+            )
+        payload["coverage_share"] = share
+        payload["partial_coverage"] = bool(partial)
     return payload
+
+
+def census_emit_enabled() -> bool:
+    """Whether the chronicle may insert ``rhythm_measure``. Read from settings.
+
+    Orion cannot see the host ``.env``. This flag is the surface they can GET.
+    """
+    from app.settings import get_settings
+
+    return bool(get_settings().rhythm_census_emit_enabled)
 
 
 @router.get("/rhythm/clocks")
@@ -86,6 +112,7 @@ async def list_clocks(store: PgRhythmStore = Depends(get_rhythm_store)) -> dict[
     registry = load_clock_registry()
     measures = await store.latest_measures(list(registry.clocks))
     return {
+        "census_emit_enabled": census_emit_enabled(),
         "clocks": [
             clock_payload(entry, measures.get(entry.id))
             for entry in registry.clocks.values()

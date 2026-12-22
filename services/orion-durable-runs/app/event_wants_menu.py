@@ -27,6 +27,8 @@ import json
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping, Optional, Sequence
 
+from orion.attention.win_offers import FAMILY as WIN_FAMILY
+from orion.attention.win_offers import REF_PREFIX as WIN_PREFIX
 from orion.physiology.choice import SYNTHETIC_PRODUCERS
 from orion.physiology.families import FamiliesConfig
 from orion.physiology.personality_values import care_funded, care_promoted_keys, net_without_care
@@ -81,6 +83,9 @@ SITTING_LABELS_SQL = """
 SELECT sitting_id, game_title, game_id, player_stated, started_at, last_input_at FROM retro_sitting
  WHERE sitting_id = ANY(%(ids)s)
 """
+WIN_TABLE_SQL = "SELECT to_regclass('attention_win_offer') IS NOT NULL AS present"
+# Only what happened: never the arm or why a win did not count.
+WIN_LABELS_SQL = "SELECT win_id, what_happened FROM attention_win_offer WHERE win_id = ANY(%(ids)s)"
 # The run's latest finish row (this service's own table): the finding's own words.
 FINISH_LABELS_SQL = """
 SELECT DISTINCT ON (run_id) run_id, detail FROM substrate_durable_run_state
@@ -177,9 +182,14 @@ def menu_from_rows(rows: Sequence[Mapping[str, Any]], *, labels: Mapping[str, st
             decided_at=_ts(r["decided_at"]), expires_at=end, label=labels.get(ref, "")))
         without_care[str(r["want_id"])] = _without_care(r)
     keep.sort(key=lambda w: (-(w.net if w.net is not None else float("-inf")), w.event_ref))
+    # An open attention.win offer stands after the ordinary list, as one line more: it takes no other want's place, so the
+    # list is otherwise the same as for a held-back win. Always there: an offer Prime never sees cannot wake Prime.
+    wins = [w for w in keep if w.family == WIN_FAMILY][:1]
+    funded_open = len(keep)
+    keep = [w for w in keep if w.family != WIN_FAMILY]
     promoted = _care_promoted(keep, without_care, limit)
     shown = [w.model_copy(update={"care_promoted": True}) if w.want_id in promoted else w for w in keep[:limit]]
-    return FundedEventWantsV1(as_of=now, considered=len(rows), funded_open=len(keep), wants=shown)
+    return FundedEventWantsV1(as_of=now, considered=len(rows), funded_open=funded_open, wants=[*shown, *wins])
 
 
 def _without_care(row: Mapping[str, Any]) -> Optional[float]:
@@ -249,6 +259,7 @@ async def read_menu(pool: Any, families: Optional[FamiliesConfig], *, now: datet
         office_ids = sorted({x[len(OFFICE_PREFIX):] for x in refs if x.startswith(OFFICE_PREFIX)})
         run_ids = sorted({x[len(CURIOSITY_PREFIX):] for x in refs if x.startswith(CURIOSITY_PREFIX)})
         sitting_ids = sorted({x[len(SITTING_PREFIX):] for x in refs if x.startswith(SITTING_PREFIX)})
+        win_ids = sorted({x[len(WIN_PREFIX):] for x in refs if x.startswith(WIN_PREFIX)})
         labels: dict[str, str] = {}
         gone: set[str] = set()
         if read_ids:
@@ -283,6 +294,10 @@ async def read_menu(pool: Any, families: Optional[FamiliesConfig], *, now: datet
         if present and present[0]["present"]:
             for r in await (await conn.execute(SITTING_LABELS_SQL, {"ids": sitting_ids})).fetchall():
                 labels[f"{SITTING_PREFIX}{r['sitting_id']}"] = sitting_label(r)
+        present = (await (await conn.execute(WIN_TABLE_SQL)).fetchall()) if win_ids else []
+        if present and present[0]["present"]:
+            for r in await (await conn.execute(WIN_LABELS_SQL, {"ids": win_ids})).fetchall():
+                labels[f"{WIN_PREFIX}{r['win_id']}"] = str(r["what_happened"] or "")[:300]
         if run_ids:
             for r in await (await conn.execute(FINISH_LABELS_SQL, {"ids": run_ids})).fetchall():
                 label = finding_label(r["detail"])

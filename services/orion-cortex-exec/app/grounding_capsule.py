@@ -19,10 +19,19 @@ from orion.personality.voice_mirror import (
     voice_note_page_from_payload,
     voice_note_status,
 )
-from orion.schemas.thought import CorePageV1, GroundingCapsuleV1
+from orion.schemas.thought import CorePageV1, GroundingCapsuleV1, LivedFullAnswerV1, LivedGistV1, SelfRecordV1
+from orion.self_state.reader import (
+    SELF_BODY_CONCEPT_ID,
+    SELF_BODY_CTX_KEY,
+    SELF_DEFINITION_CTX_KEY,
+    SELF_SHOWING_CHAT_CTX_KEY,
+    self_record_from_ctx_payload,
+)
+from orion.curiosity.self_showing import SHOWING_CHAT_CONCEPT_ID
+from orion.substrate.relational.adapters.self_definition_ctx import hydrated_definition_stamp
 from orion.curiosity.self_question_pool import is_voice_question
-from orion.schemas.thought import CorePageV1, GroundingCapsuleV1, LivedFullAnswerV1, LivedGistV1
 from orion.thought.json_extract import extract_first_json_object_text
+from orion.thought.stance_quality import stance_flag_supplied
 
 from .chat_stance import publish_chat_stance_classification
 from .lived_relevance import run_lived_relevance
@@ -44,12 +53,19 @@ def _clean(value: Any) -> str | None:
 
 
 class _HarnessSliceBrief:
-    """Regime and mode from a stance_react slice. publish_chat_stance_classification
-    only reads these two attributes; the full ChatStanceBrief is not on this path."""
+    """Regime, mode, and the self-model flag from a stance_react slice.
+
+    publish_chat_stance_classification reads these attributes. The full
+    ChatStanceBrief is not on this path."""
 
     def __init__(self, data: Dict[str, Any]) -> None:
+        from orion.schemas.thought import coerce_needs_self_model_check
+
         self.interaction_regime = _clean(data.get("interaction_regime"))
         self.task_mode = _clean(data.get("task_mode"))
+        self.needs_self_model_check = coerce_needs_self_model_check(
+            data.get("needs_self_model_check")
+        )
 
 
 def stance_slice_brief_from_step_text(text: str) -> Dict[str, Any]:
@@ -81,10 +97,15 @@ def stance_slice_brief_from_step_text(text: str) -> Dict[str, Any]:
     sl = parsed.get("stance_harness_slice")
     if not isinstance(sl, dict):
         return {}
+    from orion.schemas.thought import coerce_needs_self_model_check, coerce_stance_flag
+
     return {
         "task_mode": str(sl.get("task_mode") or "").strip(),
         "conversation_frame": str(sl.get("conversation_frame") or "").strip(),
         "interaction_regime": str(sl.get("interaction_regime") or "").strip(),
+        "needs_self_model_check": coerce_needs_self_model_check(sl.get("needs_self_model_check")),
+        # Epic 3: the chat-path enforce and speech contract read this off the brief.
+        "invites_emergence": coerce_stance_flag(sl.get("invites_emergence")),
     }
 
 
@@ -275,31 +296,98 @@ def log_lived_answers_turn(correlation_id: str, lived: Dict[str, Any]) -> None:
     )
 
 
+def _self_record_v1(concept_id: str, raw: Any, *, keep_text: bool) -> SelfRecordV1 | None:
+    rec = self_record_from_ctx_payload(concept_id, raw)
+    if rec is None or rec.status in ("absent", "read_failed"):
+        return None
+    if keep_text and not rec.text.strip():
+        return None
+    if not keep_text and rec.version is None and not rec.day and not rec.entry_id:
+        return None
+    return SelfRecordV1(
+        concept_id=rec.concept_id,
+        text=rec.text if keep_text else "",
+        version=rec.version,
+        entry_id=rec.entry_id,
+        written_at=rec.written_at,
+        age_days=rec.age_days,
+        is_old=rec.is_old,
+        status=rec.status,
+        last_read_at=rec.last_read_at,
+        status_note=rec.status_note,
+    )
+
+
 def build_grounding_capsule(
     ctx: Dict[str, Any], *, pcr_ran: bool, core_pages_enabled: bool = False,
     voice_note_enabled: bool = False,
 ) -> GroundingCapsuleV1:
     """Assemble the capsule from identity summaries + PCR digests + lived gists already in ctx."""
     lived_full = lived_full_for_ctx(ctx)
+    showing_note = _self_record_v1(SHOWING_CHAT_CONCEPT_ID, ctx.get(SELF_SHOWING_CHAT_CTX_KEY), keep_text=True)
+    self_body = _self_record_v1(SELF_BODY_CONCEPT_ID, ctx.get(SELF_BODY_CTX_KEY), keep_text=False)
+    provenance: Dict[str, Any] = {
+        "identity_source": str(ctx.get("identity_kernel_source") or "unknown"),
+        "pcr_ran": bool(pcr_ran),
+        # v<N> | absent | stale:<days>d | off -- copied to the motor_boot trace by Hub. v<N> means
+        # "on the capsule"; the prefix skips the whole self block when identity_summary is empty,
+        # so the measurement (Patch 4) reads the header from the prompt itself, not this value.
+        "voice_note": voice_note_status(ctx, enabled=voice_note_enabled),
+        "lived": lived_trace_for_ctx(ctx, lived_full),
+        # Epic 4: who wrote the continuity thread + whether the self-echo bound fired
+        # (orion-recall app/continuity_authorship.py). Absent when phase 1 did not run.
+        **(
+            {"continuity_authorship": dict(ctx["continuity_authorship"])}
+            if isinstance(ctx.get("continuity_authorship"), dict)
+            else {}
+        ),
+        **(
+            {"felt_state_read_failures": dict(ctx["felt_state_read_failures"])}
+            if isinstance(ctx.get("felt_state_read_failures"), dict) and ctx["felt_state_read_failures"]
+            else {}
+        ),
+    }
+    # The definition this turn hydrated. Absent when the lane was empty, so an
+    # old reader of provenance sees no new key on those turns.
+    stamp = hydrated_definition_stamp(ctx)
+    if stamp is not None:
+        provenance["self_definition"] = stamp
+    raw_def = ctx.get(SELF_DEFINITION_CTX_KEY)
+    if isinstance(raw_def, dict) and raw_def.get("status") in ("old", "cached_after_read_failure", "read_failed"):
+        provenance["self_definition_status"] = str(raw_def["status"])
+        if raw_def.get("read_error"):
+            # permission_denied (a grant wall) vs unreachable (an outage), Orion's review of PR #5577 Q7.
+            provenance["self_definition_read_error"] = str(raw_def["read_error"])
+    if isinstance(raw_def, dict) and raw_def.get("read_role"):
+        # Which Postgres role read Orion's self record on this turn (current_user in the same
+        # SELECT): live evidence for issue #5601 (Orion's review of PR #5577, round 3, Q5).
+        provenance["self_definition_read_role"] = str(raw_def["read_role"])
+    if showing_note is not None:
+        provenance["self_showing"] = {
+            "concept_id": showing_note.concept_id,
+            "entry_id": showing_note.entry_id,
+            "version": showing_note.version,
+            "status": showing_note.status,
+        }
+    if self_body is not None:
+        provenance["self_body"] = {
+            "entry_id": self_body.entry_id,
+            "version": self_body.version,
+            "status": self_body.status,
+        }
     return GroundingCapsuleV1(
         core_pages=core_pages_for_ctx(ctx, enabled=core_pages_enabled, voice_note_enabled=voice_note_enabled),
         lived_gists=lived_gists_for_ctx(ctx),
         lived_full=lived_full,
+        showing_note=showing_note,
+        self_body=self_body,
         identity_summary=_str_list(ctx.get("orion_identity_summary")),
         relationship_summary=_str_list(ctx.get("juniper_relationship_summary")),
         response_policy_summary=_str_list(ctx.get("response_policy_summary")),
         continuity_digest=_clean(ctx.get("continuity_digest")),
         belief_digest=_clean(ctx.get("belief_digest")),
         memory_digest=_clean(ctx.get("memory_digest")),
-        provenance={
-            "identity_source": str(ctx.get("identity_kernel_source") or "unknown"),
-            "pcr_ran": bool(pcr_ran),
-            # v<N> | absent | stale:<days>d | off -- copied to the motor_boot trace by Hub. v<N> means
-            # "on the capsule"; the prefix skips the whole self block when identity_summary is empty,
-            # so the measurement (Patch 4) reads the header from the prompt itself, not this value.
-            "voice_note": voice_note_status(ctx, enabled=voice_note_enabled),
-            "lived": lived_trace_for_ctx(ctx, lived_full),
-        },
+        provenance=provenance,
         context_provenance=_rendered_provenance(
             ctx, core_pages_enabled=core_pages_enabled, voice_note_enabled=voice_note_enabled),
     )
@@ -361,6 +449,15 @@ async def assemble_stance_grounding(
     try:
         try:
             ctx["chat_stance_brief"] = stance_slice_brief_from_step_text(stance_step_text)
+            # Epic 3 (Orion r2 on PR #4680, q6): the flag this hop forwards to PCR
+            # and the belief log. supplied=False means the stance text had no key.
+            logger.info(
+                "stance_contract_forwarded corr=%s invites_emergence=%s supplied=%s needs_self_model_check=%s",
+                correlation_id,
+                bool((ctx["chat_stance_brief"] or {}).get("invites_emergence")),
+                stance_flag_supplied(stance_step_text),
+                bool((ctx["chat_stance_brief"] or {}).get("needs_self_model_check")),
+            )
             # Hub unified turns classify in stance_react, then land here.
             # The executor synthesize path is a different route and does not
             # run for these turns, so this is the publish that makes

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -30,7 +31,7 @@ ADMIN_DSN = os.environ.get("ORION_MEMORY_EPISODE_TEST_DATABASE_URL")
 SQL = REPO_ROOT / "services" / "orion-sql-db"
 MIGRATIONS = [SQL / f"manual_migration_{f}.sql" for f in (
     "walkway_camera_v1", "walkway_privacy_v2", "vision_confirm_asks_v1", "vision_ask_names_v1",
-    "vision_person_album_v1", "person_record_v1", "person_merge_v1")]
+    "vision_person_album_v1", "person_record_v1", "person_merge_v1", "vision_motion_story_v1")]
 needs_pg = pytest.mark.skipif(not ADMIN_DSN, reason="ORION_MEMORY_EPISODE_TEST_DATABASE_URL not set")
 JS = HUB_ROOT / "static" / "js" / "people.js"
 THUMB = "ab" * 32
@@ -71,7 +72,10 @@ def test_panel_helpers() -> None:
       api.request("remove-fact", "p1", {{fact_id: "f 1"}}),
       api.request("status", "p1", {{status: "not_a_person"}}),
       api.request("same-as", "p1", {{into: "p2"}}),
-      api.request("same-as", "p1", {{into: ""}})
+      api.request("same-as", "p1", {{into: ""}}),
+      api.seenLine({{role: "animal", days: 0}}), api.seenLine({{role: "animal", days: 1}}),
+      api.statusLine([{{status: "active"}}, {{status: "active"}}, {{status: "active", role: "animal"}}]),
+      api.statusLine([{{status: "active", role: "animal"}}])
     ]""")
     assert got == [
         f"/api/vision/crop-thumbs/{THUMB}", "", "",
@@ -82,6 +86,8 @@ def test_panel_helpers() -> None:
         {"url": "/api/people/p1/status", "body": {"status": "not_a_person"}},
         {"url": "/api/people/p1/same-as", "body": {"into": "p2"}},
         {"url": "/api/people/p1/same-as", "body": {"into": None}},
+        "No camera sighting you confirmed", "You named this animal on camera on 1 day",
+        "Orion knows 2 people and 1 animal by name.", "Orion knows 1 animal by name.",
     ]
 
 
@@ -100,7 +106,12 @@ def _run(body, published=None):
         pool = await asyncpg.create_pool(dsn=ADMIN_DSN.rsplit("/", 1)[0] + f"/{name}", min_size=1, max_size=3)
         try:
             for f in MIGRATIONS:
-                await pool.execute(f.read_text())
+                if "motion_story" not in f.name:
+                    await pool.execute(f.read_text())
+                    continue
+                for st in re.sub(r"--[^\n]*", "", f.read_text()).split(";"):   # CONCURRENTLY: one at a time
+                    if st.strip():
+                        await pool.execute(st)
             app = FastAPI()
             app.include_router(pr.router)
             app.state.memory_pg_pool = pool
@@ -168,7 +179,11 @@ def test_list_shows_people_most_seen_first_without_orion() -> None:
         assert (sam["clusters"], sam["belongings"], sam["days"], sam["image_ref"]) == (2, 1, 6, f"thumb:{THUMB}")
         assert [(f["label"], f["value"]) for f in sam["facts"]] == [("Relationship", "my neighbor")]
         assert r["people"][2]["open_question"] == {"ask_id": "ask-ups", "question": "Who is Parcel van to you?"}
-        assert r["categories"][0] == {"key": "relationship", "label": "Relationship"}
+        # Each card's menu holds only what that card may hold (2026-12-17).
+        menus = {p["name"]: [c["key"] for c in p["categories"]] for p in r["people"]}
+        assert sam["categories"][0] == {"key": "relationship", "label": "Relationship"}
+        assert "sexuality" in menus["Alex"] and "sexuality" not in menus["Sam"] + menus["Parcel van"]
+        assert not any("animal_kind" in m for m in menus.values())
     _run(body)
 
 
@@ -259,3 +274,94 @@ def test_same_person_joins_two_names_moves_facts_and_closes_the_question() -> No
         assert await pool.fetchval("SELECT merged_into FROM person WHERE person_id = 'p-sam2'") is None
     _run(body, published)
     assert [e.ask_id for e in published][:1] == ["ask-sam2"]
+
+
+async def _animals(pool) -> None:
+    await _world(pool)
+    await pool.execute("INSERT INTO person (person_id, display_name, role, merged_into) VALUES "
+                       "('r-dog', 'Biscuit', 'animal', NULL), ('r-dog-old', 'Rusty', 'animal', 'r-dog'), "
+                       "('r-cat', 'Miso', 'animal', NULL)")
+
+
+async def _story(pool, sid: str, started: str) -> None:
+    from datetime import datetime
+
+    await pool.execute("INSERT INTO vision_motion_story (story_id, stream_id, kind, started_at) "
+                       "VALUES ($1, 'walkway', 'dog', $2)", sid, datetime.fromisoformat(started))
+
+
+async def _said(pool, aid: str, sid: str, cluster: str, action: str, name, minute: int, *, via="motion_story",
+                image="ab") -> None:
+    from datetime import datetime, timezone
+
+    await pool.execute(
+        "INSERT INTO orion_ask (ask_id, question, source_kind, source_ref, status, answered_at, created_at, "
+        "answer_detail, image_ref) VALUES ($1, 'q', 'vision_individual', $2, 'answered', $3, $3, $4::jsonb, $5)",
+        aid, cluster, datetime(2026, 12, 1, 12, minute, tzinfo=timezone.utc),
+        json.dumps({"via": via, "story_id": sid, "action": action, "name": name}), f"thumb:{image * 32}")
+
+
+@needs_pg
+def test_an_animals_days_are_only_stories_where_she_named_it() -> None:
+    async def body(pool, client):
+        await _animals(pool)
+        # 03:00 and 08:00 UTC are two Denver days (Nov 30 and Dec 1).
+        for sid, at in (("st1", "2026-12-01T03:00:00+00:00"), ("st2", "2026-12-01T08:00:00+00:00"),
+                        ("st3", "2026-12-01T09:00:00+00:00"), ("st4", "2026-12-05T18:00:00+00:00"),
+                        ("st5", "2026-12-06T18:00:00+00:00"), ("st6", "2026-12-07T18:00:00+00:00")):
+            await _story(pool, sid, at)
+        await _said(pool, "n1", "st1", "d1", "name", "biscuit ", 1, image="11")
+        await _said(pool, "n2", "st2", "d1", "confirm", "Rusty", 2, image="22")        # the earlier name
+        await _said(pool, "n3", "st3", "d2", "someone_else", "Biscuit", 3, image="33")  # same Denver day as st2
+        await _said(pool, "n4a", "st4", "d1", "name", "Biscuit", 4)
+        await _said(pool, "n4b", "st4", "d1", "someone_else", None, 5)                  # she took it back
+        await _said(pool, "n5", "st5", "d1", "unsure", "Biscuit", 6)
+        await _said(pool, "n6", "st6", "d1", "name", "Biscuit", 7, via="card")          # not a story answer
+        await _story(pool, "st7", "2026-12-08T18:00:00+00:00")
+        await _said(pool, "n7", "st7", "sam-2", "confirm", "Biscuit", 8)                # a person with the same name
+        await pool.execute("INSERT INTO vision_individual (individual_id, stream_id, kind, centroid, centroid_n, "
+                           "first_seen_at, last_seen_at, sighting_count, distinct_days, label) VALUES "
+                           "('bike-1', 'walkway', 'bicycle', '{1,0}', 1, now(), now(), 1, 1, 'Biscuit')")
+        await _story(pool, "st8", "2026-12-09T18:00:00+00:00")
+        await _said(pool, "n8", "st8", "bike-1", "name", "Biscuit", 9)                  # a bicycle with the same name
+        people = {p["name"]: p for p in (await client.get("/api/people")).json()["people"]}
+        dog, cat = people["Biscuit"], people["Miso"]
+        assert (dog["role"], dog["days"], dog["last_seen_at"], dog["image_ref"]) == (
+            "animal", 2, "2026-12-01T09:00:00+00:00", "thumb:" + "33" * 32)
+        assert dog["also_called"] == [{"person_id": "r-dog-old", "name": "Rusty"}]
+        assert dog["categories"][0] == {"key": "animal_kind", "label": "Animal kind"}
+        assert "Rusty" not in people
+        # An animal she never named on camera is still on the list.
+        assert (cat["days"], cat["last_seen_at"], cat["image_ref"]) == (0, None, None)
+        assert people["Sam"]["days"] == 6
+    _run(body)
+
+
+@needs_pg
+def test_a_card_refuses_what_it_may_not_hold_and_an_animal_is_never_joined_to_a_person() -> None:
+    async def body(pool, client):
+        await _animals(pool)
+
+        async def add(pid, category):
+            r = await client.post(f"/api/people/{pid}/facts", json={"category": category, "value": "x"})
+            return r.status_code, r.json().get("detail")
+
+        assert await add("p-sam", "sexuality") == (422, "category_not_for_them")
+        assert await add("r-dog", "sexuality") == (422, "category_not_for_them")
+        assert await add("r-dog-old", "gender") == (422, "category_not_for_them")
+        assert await add("p-sam", "animal_kind") == (422, "category_not_for_them")
+        assert (await add("r-you", "sexuality"))[0] == 200
+        assert (await add("r-dog-old", "animal_kind"))[0] == 200
+        # A name joined to the interlocutor's card counts as that card, not as its own role.
+        await pool.execute("INSERT INTO person (person_id, display_name, role, merged_into) "
+                           "VALUES ('p-nick', 'Nick Name', 'other', 'r-you')")
+        assert (await add("p-nick", "goals"))[0] == 200
+        assert (await add("p-nick", "sexuality"))[0] == 200
+        rows = await pool.fetch("SELECT person_id, category FROM person_fact WHERE voice = 'hub_edit'")
+        assert sorted({tuple(r) for r in rows}) == [
+            ("r-dog", "animal_kind"), ("r-you", "goals"), ("r-you", "sexuality")]
+        for one, other in (("p-sam", "r-dog"), ("r-dog", "p-sam")):
+            r = await client.post(f"/api/people/{one}/same-as", json={"into": other})
+            assert (r.status_code, r.json()["detail"]) == (422, "animal_and_person")
+        assert (await client.post("/api/people/r-cat/same-as", json={"into": "r-dog"})).status_code == 200
+    _run(body)

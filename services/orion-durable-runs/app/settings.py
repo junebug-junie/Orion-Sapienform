@@ -7,6 +7,7 @@ from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings
 
 from orion.schemas.durable_run import DURABLE_RUN_REQUEST_CHANNEL, DURABLE_RUN_STATE_CHANNEL
+from orion.schemas.temporal_self import NOW_DEFAULT_MAX_ITEMS, NOW_MAX_ITEMS
 
 
 class Settings(BaseSettings):
@@ -102,6 +103,15 @@ class Settings(BaseSettings):
     # count alone could fail healthy runs in a brief infrastructure outage.
     resume_max_failures: int = Field(10, ge=1, le=1000, alias="DURABLE_RUNS_RESUME_MAX_FAILURES")
     resume_min_failure_span_sec: float = Field(600.0, ge=0.0, alias="DURABLE_RUNS_RESUME_MIN_FAILURE_SPAN_SEC")
+    # Connection pools. The checkpointer pool is shared by checkpoint reads/writes and every store.
+    # Run claims (a session advisory lock held for the whole drive, often a model turn of minutes)
+    # get their own pool, so N active runs can never pin the shared pool. Live 2026-12-08: 7-9
+    # active runs held all 8 shared connections; 150 runs failed with PoolTimeout.
+    checkpoint_pool_max: int = Field(16, ge=2, le=100, alias="DURABLE_RUNS_CHECKPOINT_POOL_MAX")
+    claim_lock_pool_max: int = Field(32, ge=1, le=200, alias="DURABLE_RUNS_CLAIM_LOCK_POOL_MAX")
+    # How long a claim waits for a lock connection. On timeout the run is skipped this tick
+    # (the next reconcile tick drives it), never failed.
+    claim_lock_wait_sec: float = Field(5.0, gt=0.0, le=60.0, alias="DURABLE_RUNS_CLAIM_LOCK_WAIT_SEC")
 
     # cortex-orch's public request channel: the compactor digest and other verb calls the
     # runner makes go here. Same value as cortex-exec's CORTEX_REQUEST_CHANNEL.
@@ -245,6 +255,42 @@ class Settings(BaseSettings):
     # cites, checked against what it was shown; valid ones stored in experience_use). Off: both return
     # 404 and readers keep their current inputs; the tables, salience and the new sources stay.
     temporal_self_now_enabled: bool = Field(True, alias="TEMPORAL_SELF_NOW_ENABLED")
+    # Server-side cap on items returned by GET /temporal-self/now (bounded by NOW_MAX_ITEMS=32).
+    # Held at 24 while attention winner test 2026-12-b is open so Prime's frame stays identical;
+    # raise to 32 after readers deploy and test 2026-12-b closes (issue #5637).
+    temporal_self_now_max_items: int = Field(NOW_DEFAULT_MAX_ITEMS, ge=1, le=NOW_MAX_ITEMS, alias="TEMPORAL_SELF_NOW_MAX_ITEMS")
+    # The share of now reads shown in random order, after the rows are picked (issue #5155, A7; Juniper 2026-12-15). Only
+    # this separates "good ranking" from "read first". 0: every read in the ranked order.
+    now_shuffle_share: float = Field(0.1, ge=0.0, le=1.0, alias="NOW_SHUFFLE_SHARE")
+    # Link writers, the working context and its snapshots, every 15 minutes (app/experience_graph.py). false: no new
+    # links or snapshots, GET /working-context is 404; stored rows stay.
+    experience_graph_enabled: bool = Field(True, alias="EXPERIENCE_GRAPH_ENABLED")
+    # Layer A2 serialized FalkorDB projection into orion_experience (app/experience_graph_falkor.py, issue #5568).
+    # Ships false until lasting-node writers produce pair_count >= 5 and live FalkorDB sync is enabled.
+    experience_graph_falkor_enabled: bool = Field(False, alias="EXPERIENCE_GRAPH_FALKOR_ENABLED")
+    # Layer A4 periodic act_links writer, daily >= 90-day pruner, and blind-gate drop count logger
+    # (app/act_links_sync.py, issue #5567). false: loop does not start; stored rows stay.
+    act_links_sync_enabled: bool = Field(True, alias="ACT_LINKS_SYNC_ENABLED")
+    act_links_retention_days: int = Field(90, ge=90, alias="ACT_LINKS_RETENTION_DAYS")
+    # Give back model calls that were reserved and never settled, and delete refusals older than 7 days, every 5
+    # minutes (app/call_budget_sweeper.py, issue #5619). false: a dead caller's calls use up the day for 24 hours.
+    call_budget_sweeper_enabled: bool = Field(True, alias="MODEL_CALL_SWEEPER_ENABLED")
+    # How many of the 600 daily model calls explorers and investigations may use, 0 to 120. Juniper raises it.
+    # orion/exploration/call_budget.py reads the same key from the environment; this field checks it at boot.
+    exploration_call_share: int = Field(0, ge=0, le=120, alias="MODEL_CALL_EXPLORATION_SHARE")
+    # Prime's presence: store each change orion-mind saves in Redis, tell Prime when the chronicle stored a surprise, and store
+    # how long each surprise waited (app/prime_presence.py, issue #5156). false: none of the three.
+    prime_presence_enabled: bool = Field(True, alias="PRIME_PRESENCE_ENABLED")
+    # Copy each changed item of Prime's work agenda from Redis to prime_agenda_item (app/prime_agenda.py, issue #5158). false: no new
+    # rows, and no finding reaches the chronicle.
+    prime_agenda_recorder_enabled: bool = Field(True, alias="PRIME_AGENDA_RECORDER_ENABLED")
+    # May an unusual change the sentinels saw count as a surprise need of Prime's (orion/prime/hunger.py sentinel_counts)? Off until
+    # Juniper opens it. This one alone opens the needs read, the relief learner and Prime's surprise message here. orion-mind has the same
+    # setting for its own hunger: deploy that first, then open both.
+    sentinel_hunger_road: bool = Field(False, alias="SENTINEL_HUNGER_ROAD")
+    # May the working context choose anything? Stays false until the replay has passed (scripts/replay_working_context.py).
+    # Nothing reads it as a command yet, so true only logs a warning.
+    working_context_steers: bool = Field(False, alias="WORKING_CONTEXT_STEERS")
     # K: consecutive broadcast ticks that open or resume an attention arc (~110 s live). PR #2597 sweep.
     temporal_self_arc_min_ticks: int = Field(3, ge=1, alias="TEMPORAL_SELF_ARC_MIN_TICKS")
     # R: a suspended arc may return within this window, else it closes (PR #2597 sweep: 30, not 180).
@@ -257,7 +303,7 @@ class Settings(BaseSettings):
     temporal_self_read_lag_sec: float = Field(300.0, ge=0.0, alias="TEMPORAL_SELF_READ_LAG_SEC")
     # First boot (no stored state) starts reading at local midnight this many days ago.
     temporal_self_backfill_days: int = Field(1, ge=0, le=6, alias="TEMPORAL_SELF_BACKFILL_DAYS")
-    temporal_self_event_retention_days: int = Field(30, ge=1, alias="TEMPORAL_SELF_EVENT_RETENTION_DAYS")
+    temporal_self_event_retention_days: int = Field(180, ge=1, alias="TEMPORAL_SELF_EVENT_RETENTION_DAYS")
     temporal_self_arc_retention_days: int = Field(90, ge=1, alias="TEMPORAL_SELF_ARC_RETENTION_DAYS")
     temporal_self_day_retention_days: int = Field(365, ge=1, alias="TEMPORAL_SELF_DAY_RETENTION_DAYS")
     # R4 runtime immune sweep (PR #2369 rev 4): an `immune` node after `regulate` that, only while
@@ -280,6 +326,27 @@ class Settings(BaseSettings):
     physiology_energy_monthly_envelope_usd: Optional[float] = Field(
         None, ge=0.0, alias="ORION_PHYSIOLOGY_ENERGY_MONTHLY_ENVELOPE_USD")
     physiology_lane_window_sec: float = Field(3600.0, gt=0.0, alias="ORION_PHYSIOLOGY_LANE_WINDOW_SEC")
+    # needs-not-cost M5 (Juniper 2026-12-08, Q1): dollars a month of ACTIVITY (spend above the always-on body)
+    # Juniper allows. The energy price charges activity against it, and the energy need is activity past it.
+    # 0 (or empty outside compose): the old rule (whole forecast vs the envelope; energy need reads no_allowance).
+    physiology_energy_activity_allowance_usd: Optional[float] = Field(
+        30.0, ge=0.0, alias="ORION_PHYSIOLOGY_ENERGY_ACTIVITY_ALLOWANCE_USD")
+    # needs-not-cost Patch 1 (M1 + M2, SHADOW): each physiology tick also computes the need vector and its drive
+    # (orion/physiology/needs.py) and puts it on PhysiologyStateV1.needs (table column physiology_state.needs).
+    # Nothing decides from it yet. false -> no needs (the field stays None).
+    physiology_needs_enabled: bool = Field(True, alias="ORION_PHYSIOLOGY_NEEDS_ENABLED")
+    # The learning need's source, orion-prediction GET /learning-progress (the same read Prime makes,
+    # services/orion-mind PRIME_PREDICTION_URL). Empty: the learning need reads unread.
+    physiology_prediction_url: str = Field("http://orion-athena-prediction:8132", alias="ORION_PHYSIOLOGY_PREDICTION_URL")
+    # needs-not-cost Patch 2 (M5): charge each want its family's measured energy (p90 of summed wh_by_host over
+    # its last 30 days of acts) at the posted energy price. off -> energy stays unpriced on every decision.
+    # on | off only: a typo (true, ON with a space) fails at boot instead of silently turning the charge off.
+    physiology_energy_charge: Literal["on", "off"] = Field("on", alias="ORION_PHYSIOLOGY_ENERGY_CHARGE")
+    # needs-not-cost Patch 3 (M3, SHADOW): learn each family's relief on each need (orion/physiology/relief.py)
+    # from the stored need history and act closes, once per interval, into table physiology_need_relief.
+    # Debug: GET /physiology/relief. Nothing decides from it yet. false -> no learner (the route reads the table).
+    physiology_relief_enabled: bool = Field(True, alias="ORION_PHYSIOLOGY_RELIEF_ENABLED")
+    physiology_relief_interval_sec: float = Field(86400.0, gt=0.0, alias="ORION_PHYSIOLOGY_RELIEF_INTERVAL_SEC")
     # Leased evals (2026-11-12): operator-class leases (evals) are left out of a lane's level and budget.
     physiology_operator_load_sponsored: bool = Field(True, alias="ORION_PHYSIOLOGY_OPERATOR_LOAD_SPONSORED")
     # Body economy Patch B2 (Organ 2 Budget + Organ 5 strain dial), SHADOW: one price per constraint
@@ -348,9 +415,23 @@ class Settings(BaseSettings):
     # 20% of wants are a binding holdback arm (care 0, no (c)). Embeddings: PERSONALITY_EMBED_URL. "off" -> no
     # read, no term, decided exactly as before (kill switch).
     physiology_personality_values: str = Field("on", alias="PHYSIOLOGY_PERSONALITY_VALUES")
+    # Hecate project sessions (spec 2026-12-16 section 5, part 3): periodic loop checking wake,
+    # readiness, cabinet/closet heat, 150/180-min deadlines, and closing lease checks.
+    hecate_project_sessions_enabled: bool = Field(True, alias="ORION_HECATE_PROJECT_SESSIONS_ENABLED")
+    hecate_project_sessions_tick_sec: float = Field(30.0, gt=0.0, alias="ORION_HECATE_PROJECT_SESSIONS_TICK_SEC")
+    hecate_project_sessions_config_path: str = Field(
+        "/app/config/projects/hecate_sessions.yaml", alias="ORION_HECATE_PROJECT_SESSIONS_CONFIG_PATH")
+    hecate_session_notify_url: str = Field(
+        "http://orion-athena-notify:7140", alias="ORION_HECATE_SESSION_NOTIFY_URL")
+    hecate_session_notify_api_token: str = Field(
+        "", alias="ORION_HECATE_SESSION_NOTIFY_API_TOKEN")
     # The most a bid waits for its want text's embedding; past it, care 0 (reason embed_failed). Cached by text.
     physiology_personality_embed_timeout_sec: float = Field(
         1.0, gt=0.0, le=10.0, alias="PHYSIOLOGY_PERSONALITY_EMBED_TIMEOUT_SEC")
+    # Attention winners offered to Prime, half held back at random (app/attention_win_offers.py; design 2026-12-15). Needs
+    # the market and the database pool. Kill: false + restart. A new test id, in config/attention_win_test.json, starts a new test.
+    attention_win_offers_enabled: bool = Field(True, alias="ATTENTION_WIN_OFFERS_ENABLED")
+    attention_win_offers_tick_sec: float = Field(60.0, ge=10.0, le=600.0, alias="ATTENTION_WIN_OFFERS_TICK_SEC")
     # The cooling world act (2026-11-05, ladder retirement PR 5; app/cooling_act.py). Every tick: when the
     # cabinet is warm and orion.autonomy.self_shed eligibility passes, post an event want (family
     # self_regulate.shed) and OBEY the market: funded -> the 0.5 treated/control draw, the precommitted
@@ -428,13 +509,13 @@ class Settings(BaseSettings):
             raise ValueError(f"CORE_PAGE_FOLD_ROUTE={v!r}: the page fold never runs on the fast or metacog lanes")
         return route
 
-    @field_validator("field_note_not_before")
+    @field_validator("field_note_not_before", "review_brief_not_before")
     @classmethod
     def _not_before_is_utc(cls, v: datetime) -> datetime:
         # An env value with no offset means UTC; every comparison with it is then aware (review 2026-11-04).
         return v if v.tzinfo else v.replace(tzinfo=timezone.utc)
 
-    @field_validator("physiology_energy_monthly_envelope_usd", mode="before")
+    @field_validator("physiology_energy_monthly_envelope_usd", "physiology_energy_activity_allowance_usd", mode="before")
     @classmethod
     def _empty_envelope_is_none(cls, v):
         return None if v is None or (isinstance(v, str) and not v.strip()) else v
@@ -473,6 +554,28 @@ class Settings(BaseSettings):
     # motor 60 s and the first live run timed out (pr-field-note-3104, 2026-11-04). 900 -> 540 s of motor.
     # A cap, not a cost: a typical note ends long before it. tests/test_pr_field_note_budget.py gates it.
     field_note_turn_timeout_sec: float = Field(900.0, ge=60.0, le=3600.0, alias="PR_FIELD_NOTES_TURN_TIMEOUT_SEC")
+    # Code-review body-change briefs, Patch 1. Hub submits pr.review_brief after a parsed answer.
+    # false -> the preview route answers empty and the run writes nothing (rollback: set false, restart).
+    # Default false until the migration is applied and one live round shows the preview log,
+    # one written brief, and one dig line. The writer cutoff is the later of NOT_BEFORE and
+    # REVIEWS_BEGAN_AT (review_cutoff). An earlier env does not backfill. The ledger dir is
+    # the same self mount as the field notes (compose does not add a second mount).
+    review_brief_enabled: bool = Field(True, alias="BODY_CHANGE_REVIEW_BRIEF_ENABLED")
+    review_brief_not_before: datetime = Field(datetime(2026, 12, 6, 0, 0, tzinfo=timezone.utc),
+                                              alias="BODY_CHANGE_REVIEW_NOT_BEFORE")
+    review_brief_ledger_dir: str = Field("/mnt/orion-fcc/self", alias="BODY_CHANGE_REVIEW_LEDGER_DIR")
+    # Patch 3: written briefs become body_change_review experiences (the chronicle reads the SQL mirror).
+    # false -> the brief and the mirror still write, the chronicle reads no new body_change_review rows.
+    body_change_review_temporal_enabled: bool = Field(True, alias="BODY_CHANGE_REVIEW_TEMPORAL_ENABLED")
+    # Deployed main, read-only in this container, so the body map can scan importers. The live atlas
+    # still needs FALKORDB_URI; without it service paths map as atlas_gap, atlas_unavailable is set,
+    # and they carry no organ id.
+    review_brief_now_root: str = Field("/mnt/scripts/Orion-Sapienform", alias="ORION_DIG_NOW_ROOT")
+    # Same FalkorDB the harness governor uses for the live body. No password in this URL.
+    # The atlas reads os.environ, not this field. Compose injects both keys. The preview route
+    # copies them into the process environment when they are missing, so a .env load is enough.
+    falkordb_uri: str = Field("redis://orion-athena-falkordb:6379", alias="FALKORDB_URI")
+    falkordb_bus_graph: str = Field("orion_bus_synapse", alias="FALKORDB_BUS_GRAPH")
     # Daily reminiscence, Patch 2 (docs/superpowers/specs/2026-11-07-daily-reminiscence-design.md, section 6):
     # every REMINISCENCE_POLL_SEC, inside the Denver window [REMINISCENCE_HOUR_LOCAL, REMINISCENCE_END_HOUR_LOCAL),
     # submit one reminiscence.episode run for today (five hop turns and one cross-read turn on the agent
@@ -505,7 +608,8 @@ class Settings(BaseSettings):
     # just closed (one turn on DREAM_DAY_ROUTE that reads the day and writes up to 5 memories, channel 'dream').
     # The window end is the run's admission deadline: a missed night is a missed night. Needs admission
     # (DURABLE_RUNS_ADMISSION_ENABLED). false -> no tick, no runs (rollback: set false, restart; POST
-    # /dream-day/run refuses too).
+    # /dream-day/run refuses too). false also turns the boot-time persist wiring check from a refused boot into an
+    # error line plus refused dream.day runs (app/dream_day_graph.py check_persist_wiring).
     dream_day_enabled: bool = Field(True, alias="DREAM_DAY_ENABLED")
     dream_day_start_hour_local: int = Field(1, ge=0, le=22, alias="DREAM_DAY_START_HOUR_LOCAL")
     dream_day_end_hour_local: int = Field(3, ge=1, le=23, alias="DREAM_DAY_END_HOUR_LOCAL")
@@ -550,6 +654,37 @@ class Settings(BaseSettings):
     # start. GET /rhythm/clocks still reads the registry and any stored rows.
     # Rollback is the same switch (false, restart).
     rhythm_measure_enabled: bool = Field(False, alias="RHYTHM_MEASURE_ENABLED")
+    # Drop rhythm_clock_measure rows whose window ended more than this many days
+    # ago. 30 matches gpu_pool_events. 0 keeps every row. The measure pass deletes.
+    rhythm_measure_retention_days: int = Field(180, ge=0, alias="RHYTHM_MEASURE_RETENTION_DAYS")
+    # Separate from the measure loop. false: the chronicle does not insert
+    # rhythm_measure into temporal_self_event. The measure table can still be
+    # written. Leave this false until the now readers know the census.
+    rhythm_census_emit_enabled: bool = Field(False, alias="RHYTHM_CENSUS_EMIT_ENABLED")
+    # Feeling Patch 1 shadow runtime (docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md).
+    # Runs inside temporal_self.update on the existing ~120 s + chat-turn cadence, caching FeelingFrameV1
+    # in Redis orion:feeling:latest (TTL FEELING_REDIS_TTL_SEC) and persisting budgeted feeling_transition
+    # rows in temporal_self_event. Live joins to Attention/Understanding/Prime remain OFF until Patch 2.
+    # false -> node skipped, GET /feeling/state answers 503, no Redis cache writes, no transition rows.
+    feeling_shadow_enabled: bool = Field(True, alias="FEELING_SHADOW_ENABLED")
+    feeling_redis_ttl_sec: int = Field(360, gt=0, alias="FEELING_REDIS_TTL_SEC")
+    feeling_news_min_gap_sec: float = Field(1800.0, ge=0.0, alias="FEELING_NEWS_MIN_GAP_SEC")
+    feeling_news_max_per_day: int = Field(8, ge=1, le=48, alias="FEELING_NEWS_MAX_PER_DAY")
+    feeling_news_reserved_for_news: int = Field(2, ge=0, le=24, alias="FEELING_NEWS_RESERVED_FOR_NEWS")
+    feeling_news_salient_valence: float = Field(0.30, gt=0.12, le=1.0, alias="FEELING_NEWS_SALIENT_VALENCE")
+    feeling_news_salient_activation: float = Field(0.60, gt=0.30, le=1.0, alias="FEELING_NEWS_SALIENT_ACTIVATION")
+    feeling_news_recovery_hold_sec: float = Field(1200.0, ge=0.0, alias="FEELING_NEWS_RECOVERY_HOLD_SEC")
+    feeling_news_stagnation_reminder_sec: float = Field(
+        14400.0, ge=60.0, alias="FEELING_NEWS_STAGNATION_REMINDER_SEC"
+    )
+
+    @field_validator("feeling_news_reserved_for_news")
+    @classmethod
+    def _feeling_reserved_lt_max_per_day(cls, v: int, info):
+        cap = info.data.get("feeling_news_max_per_day", 8)
+        if v >= cap:
+            raise ValueError("FEELING_NEWS_RESERVED_FOR_NEWS must be strictly less than FEELING_NEWS_MAX_PER_DAY")
+        return v
     request_channel: str = DURABLE_RUN_REQUEST_CHANNEL
     state_channel: str = DURABLE_RUN_STATE_CHANNEL
 

@@ -7,6 +7,7 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -422,10 +423,21 @@ def test_overlapping_resume_claim_starts_claude_once(tmp_path):
     )
     log = tmp_path / "log"
     log.write_text("")
+    release = tmp_path / "release"
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    # Hold both readers inside sed so each has seen resume=1 before either mv.
-    (bin_dir / "sed").write_text('#!/bin/bash\nsleep 0.2\nexec /usr/bin/sed "$@"\n')
+    # Hold the winner inside sed until the other process has tried the lock.
+    # A fixed sleep lost on CI: the second bash started after the first had
+    # already released the lock, so both started Claude.
+    (bin_dir / "sed").write_text(
+        '#!/bin/bash\n'
+        'i=0\n'
+        'while [ ! -f "$RELEASE" ] && [ "$i" -lt 400 ]; do\n'
+        '  sleep 0.05\n'
+        '  i=$((i + 1))\n'
+        'done\n'
+        'exec /usr/bin/sed "$@"\n'
+    )
     (bin_dir / "tmux").write_text('#!/bin/sh\necho "tmux $*" >> "$LOG"\nexit 0\n')
     (bin_dir / "claude").write_text('#!/bin/sh\nprintf "claude %s\\n" "$*" >> "$LOG"\nexit 0\n')
     for tool in ("sed", "tmux", "claude"):
@@ -436,6 +448,7 @@ def test_overlapping_resume_claim_starts_claude_once(tmp_path):
         "LOG": str(log),
         "ORION_CC_ENDED_DIR": str(ended),
         "CLAUDE_NO_TMUX": "1",
+        "RELEASE": str(release),
     }
     procs = []
     for i in (1, 2):
@@ -451,6 +464,11 @@ def test_overlapping_resume_claim_starts_claude_once(tmp_path):
             stderr=subprocess.PIPE,
             text=True,
         ))
+    # The loser returns at once. Release the winner only after that.
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline and all(proc.poll() is None for proc in procs):
+        time.sleep(0.05)
+    release.write_text("1", encoding="utf-8")
     for proc in procs:
         _out, err = proc.communicate(timeout=20)
         assert proc.returncode == 0, err

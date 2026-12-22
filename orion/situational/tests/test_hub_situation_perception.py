@@ -169,7 +169,7 @@ def test_flag_on_puts_the_live_room_narrative_in_the_hub_prompt(monkeypatch) -> 
         (lambda **_: {"scene_summary": "", "observed_at": None}, "unavailable"),
     ],
 )
-def test_stale_or_absent_camera_never_carries_scene_text(monkeypatch, reader, source) -> None:
+def test_stale_or_absent_camera_never_carries_scene_text(monkeypatch, caplog, reader, source) -> None:
     monkeypatch.setattr(situation_mod, "fetch_latest_percept", reader)
     brief, text = _fragment(_hub_ns())
     assert OFF_LINE in text
@@ -177,6 +177,8 @@ def test_stale_or_absent_camera_never_carries_scene_text(monkeypatch, reader, so
     assert brief["perception"]["available"] is False
     assert brief["perception"]["source"] == source
     assert brief["perception"].get("scene_summary") in (None, "")
+    # Only a scene refused for its age logs this, so a failed read cannot pass for a quiet camera.
+    assert ("situation_room_percept_stale age_sec=901 max_age_sec=900" in caplog.text) is (source == "stale")
 
 
 def test_stubbed_reader_raising_is_do_not_infer(monkeypatch) -> None:

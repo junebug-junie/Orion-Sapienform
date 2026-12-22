@@ -401,7 +401,7 @@ tr:last-child td { border-bottom: none; }
       Three kinds of sitting run under one lock, each with its own daily cap.
       <b>World question</b>: tests a belief about the world or the substrate in up to five hops.
       <b>Self question</b>: the same shape, aimed at a standing "what am I" question.
-      <b>Self-sense check</b>: four fixed questions, scored; no investigation.
+      <b>Self-sense check</b>: five fixed questions, scored; no investigation.
       Counts come from the same Redis keys the loop reads.
     </p>
     <div class="tiles" id="tiles"></div>
@@ -889,7 +889,7 @@ function timelineRow(it, run) {
       break;
     case "self_sense_answer":
       what = `<span class="lbl">${esc(it.question || it.question_key)}</span> ` +
-             `<span class="dim">self-label ${it.self_label_score ?? "—"} · grounded ${it.grounded_record_score ?? "—"} · ${esc(it.answer_source)}</span>` +
+             `<span class="dim">${it.not_scored ? `not scored: ${esc(it.not_scored)}` : `self-label ${it.self_label_score ?? "—"} · grounded ${it.grounded_record_score ?? "—"}`} · ${esc(it.answer_source)}</span>` +
              (it.answer_text ? `<div class="txt">${esc(it.answer_text)}</div>` : "");
       break;
     case "self_write": {
@@ -999,8 +999,10 @@ function renderStory(d) {
     ? `<div class="dim" style="font-size:12px;margin-top:8px">harness turn: ${run.harness.elapsed_sec != null ? `${fmtDuration(run.harness.elapsed_sec)} in the harness` : ""}` +
       `${run.harness.turn_correlation_id ? ` · <span class="mono">${esc(run.harness.turn_correlation_id)}</span>` : ""}</div>`
     : `<div class="dim" style="font-size:12px;margin-top:8px">harness timing: not recorded for this run</div>`;
+  const selfSenseEmpty = run.self_sense && run.self_sense.questions_recorded > run.self_sense.questions_answered
+    ? ` (${run.self_sense.questions_recorded - run.self_sense.questions_answered} empty)` : "";
   const selfSense = run.self_sense
-    ? `<div class="dim" style="font-size:12px;margin-top:8px">${run.self_sense.questions_answered} of ${run.self_sense.questions_expected} questions scored` +
+    ? `<div class="dim" style="font-size:12px;margin-top:8px">${run.self_sense.questions_scored} of ${run.self_sense.questions_expected} questions scored${selfSenseEmpty}` +
       `${run.self_sense.self_definition_version ? ` · against self-definition v${run.self_sense.self_definition_version}` : ""}</div>`
     : (run.line === "self_sense_eval" ? `<p class="none">No scores were recorded for this check.</p>` : "");
 

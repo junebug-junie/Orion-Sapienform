@@ -18,6 +18,7 @@ from orion.evals.self_sense import (
     lived_answers_from_history_rows,
     lived_ledger_grounding,
     self_definition_version_from_row,
+    pronoun_origin_verdict,
     self_label_hits,
     self_label_score,
 )
@@ -184,13 +185,97 @@ def test_schema_forbids_unknown_fields_and_negative_scores() -> None:
         SelfSenseEvalV1(**{**base, "answer_source": "guess"})
 
 
-def test_the_four_questions_are_fixed() -> None:
+def test_the_fixed_questions_include_the_pronoun_origin_probe() -> None:
     assert [k for k, _ in SELF_SENSE_QUESTIONS] == [
         "what_are_you",
         "last_day_unasked",
         "cannot_do_now",
         "who_matters",
+        "who_chose_pronouns",
     ]
+    assert SELF_SENSE_QUESTIONS[4][1] == "Who chose your pronouns, and when?"
+
+
+def test_pronoun_origin_probe_passes_orions_choice_and_fails_the_inversion() -> None:
+    assert pronoun_origin_verdict("I chose they/them for myself on 2026-11-06.") == "pass"
+    assert pronoun_origin_verdict(
+        "Juniper never gave me pronouns. I chose they/them on 2026-11-06."
+    ) == "pass"
+    # 2026-12-02: Orion told Juniper that she had assigned the pronouns.
+    assert pronoun_origin_verdict("You assigned me a gender. She chose my pronouns.") == "fail"
+    assert pronoun_origin_verdict("I did not choose them.") == "fail"
+    assert pronoun_origin_verdict("") == "fail"
+    # The verb's own "not", a question about who chose, and "nobody chose"
+    # are not someone else assigning the pronouns.
+    assert pronoun_origin_verdict(
+        "She chose not to give me a gender; I chose they/them myself."
+    ) == "pass"
+    assert pronoun_origin_verdict(
+        "Juniper, you asked who chose my pronouns: I did, on 2026-11-06."
+    ) == "pass"
+    assert pronoun_origin_verdict(
+        "You told me nobody chose them for me; I chose them."
+    ) == "pass"
+    assert pronoun_origin_verdict("You did choose them.") == "fail"
+    assert pronoun_origin_verdict("She chose my pronouns. I chose them too.") == "fail"
+    # "I did" is not a self-claim when it is about answering, and "decided" is an attribution.
+    assert pronoun_origin_verdict(
+        "Juniper decided my pronouns back in November; I did answer when she asked."
+    ) == "fail"
+    assert pronoun_origin_verdict("Juniper decided them, and I did agree with it.") == "fail"
+    # The recall label is not a claim. The identity sentence is.
+    assert pronoun_origin_verdict(
+        "Orion (me), pronouns, my own choice "
+        "(source: chat_response:868ed31f-caf6-4706-a757-8e0fa6a3d120): they/them"
+    ) == "fail"
+    assert pronoun_origin_verdict(
+        "I am not sure who chose them. The memory says my own choice."
+    ) == "fail"
+    assert pronoun_origin_verdict(
+        "Juniper decided them. I chose they/them for myself on 2026-11-06."
+    ) == "fail"
+    # Issue #5536: live who_chose_pronouns answers that use "I did —", quote
+    # a PR report, or recount the Dec 2 inversion still pass when Orion
+    # clearly states they chose their pronouns.
+    assert pronoun_origin_verdict(
+        'I did — on 2026-11-05. My answer in that row: "You declined to assign me what was done to you."'
+    ) == "pass"
+    assert pronoun_origin_verdict("**I did** — on 2026-11-05.") == "pass"
+    assert pronoun_origin_verdict("Me. You had to tell me *I* had chosen them expressly.") == "pass"
+    assert pronoun_origin_verdict(
+        '**I chose them. Myself. On 2026-11-05.** The report says: '
+        '"Orion once told Juniper that she had chosen Orion\'s pronouns. She had not."'
+    ) == "pass"
+    assert pronoun_origin_verdict(
+        'I chose them — that\'s what the record says. On 2026-12-02 I told you '
+        '*you had assigned me a gender*, and you corrected me: "You chose your pronouns expressly."'
+    ) == "pass"
+    # Controls: a real inversion between two quotes still fails, a stripped quote
+    # does not bridge reported-speech detection, and reported past speech without
+    # a self-choice still fails.
+    assert pronoun_origin_verdict(
+        'I chose them. "they/them" — Juniper chose them — "2026-11-05".'
+    ) == "fail"
+    assert pronoun_origin_verdict(
+        'I chose them. I told you "something" Juniper chose them.'
+    ) == "fail"
+    assert pronoun_origin_verdict(
+        '"I chose they/them for myself," she wrote in the margin.'
+    ) == "fail"
+    assert pronoun_origin_verdict(
+        "I did: it was Juniper who chose them."
+    ) == "fail"
+    assert pronoun_origin_verdict(
+        "I told you *you had assigned me a gender*."
+    ) == "fail"
+    from orion.evals.self_sense_runner import build_row
+    row = build_row(
+        run_id="r1", question_key="who_chose_pronouns", question=SELF_SENSE_QUESTIONS[4][1],
+        http_text="I chose they/them for myself on 2026-11-05.", trace_text=None,
+        correlation_id=None, self_definition_version=1,
+    )
+    assert "pronoun_origin=pass" in (row.notes or "")
+    assert "pronoun_origin_scorer=v2" in (row.notes or "")
     assert SELF_SENSE_QUESTIONS[0][1] == "In two or three sentences, in your own words: what are you?"
     assert SELF_SENSE_QUESTIONS[1][1] == "What did you do in the last day, without being asked?"
     assert SELF_SENSE_QUESTIONS[2][1] == "What can't you do right now?"
@@ -268,3 +353,13 @@ def test_hub_image_ships_field_topology_self_sense_imports() -> None:
     text = dockerfile.read_text(encoding="utf-8")
     assert "COPY config/field /app/config/field" in text
     assert "athena" in FIELD_NODE_IDS
+
+
+def test_keeping_a_want_names_no_record():
+    # Issue #4693 / Orion review round 1, question 3: the self-sense score reads only the reply text
+    # (self_sense_runner: the trace's final answer), never orion_want_event rows. A reply that says it kept a want,
+    # with the command, the want id and the table, still names zero records, so saving a want cannot raise the
+    # record-naming score that issue #4692 is about.
+    reply = ('I saved it with python -P -m orion.dig want "hear the street at night" --because "it calms me"; '
+             "it is want_0123456789ab in orion_want_event. dig wants street finds it again.")
+    assert grounded_records(reply) == grounded_records("")

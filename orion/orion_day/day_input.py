@@ -9,6 +9,8 @@ and, later, Prime's end-of-day turn both call it. Deterministic; no model call.
 
 What changed from ``budget.build_llm_view`` (the pile the letter was written from until now), and why:
 
+* **The day itself opens the record** (2026-12-17, ``whole_self.py``): Prime's day in Orion's own words, the day's
+  reminiscence and self-description, then what was built, each pull request with Orion's review of it.
 * **Juniper's conversations get a protected share.** Every turn where Juniper wrote is shown in
   full and is never clipped: it is laid out before any other section takes budget. Orion's
   unsolicited messages to her are listed after, each trimmed (``OUTREACH_CHARS``): she had not
@@ -59,6 +61,7 @@ from orion.orion_day.budget import (
     reading_change_lines,
 )
 from orion.orion_day.gather import DEFAULT_GITHUB_REPO, gather_orion_day
+from orion.orion_day.whole_self import built_section, prime_section, was_and_is_section
 from orion.schemas.orion_day import (
     OrionDayCondensationV1,
     OrionDayLlmViewV1,
@@ -70,21 +73,22 @@ from orion.world_pulse_read.findings import PriorLookup
 
 logger = logging.getLogger(__name__)
 
-DAY_INPUT_BUDGET_TOKENS = 50_000
+DAY_INPUT_BUDGET_TOKENS = 65_000
 OUTREACH_CHARS = 600
 # Curiosity runs and self-sense answers together, before their long bodies are clipped to one shared
 # cap. Live 11-09/11-10: ~100k chars in full, so the day's investigations would be ~65% of the input.
-FULL_TEXT_MAX_CHARS = 60_000
+# 80,000 since 2026-12-17 (Juniper: at least 60,000); the budget above grew with it, so the new opening sections do not
+# take curiosity's room on a day with long conversations.
+FULL_TEXT_MAX_CHARS = 80_000
 REVERIE_MAX_CHARS = 6_000
 REVERIE_FRAME_CHARS = 200
 TAIL_MAX_CHARS = 16_000
 TAIL_ITEM_CHARS = 280
-GITHUB_TAIL_CHARS = 1_500
 VISUAL_TAIL_ITEMS = 6
 
 # Source names in source_chars / source_shares, in digest order. "frame" = header, headings, joins.
-SOURCES = ("frame", "chronology", "temporal_core", "juniper", "dream_day", "roundup", "curiosity", "self_sense", "reveries",
-           "walkway", "world_pulse", "github", "dreams", "visual_reveries", "readings")
+SOURCES = ("frame", "prime_day", "was_and_is", "built", "chronology", "temporal_core", "juniper", "dream_day", "roundup", "curiosity", "self_sense", "reveries",
+           "walkway", "world_pulse", "dreams", "visual_reveries", "readings")
 
 
 # Tail sections the roundup replaces (spec Part A.7, "Where it goes"), each by the organ that carries it. A
@@ -300,11 +304,6 @@ def _tail_sections(material: OrionDayMaterialV1, tz: ZoneInfo) -> list[tuple[str
                                     f"[world_pulse_digest:{w.run_id}] {w.title or 'World pulse'}: "
                                     f"{_clip(w.executive_summary or '', TAIL_ITEM_CHARS)}",
                                     *[f"- {i.title}" for i in w.items]]))
-    if material.github_compactor is not None:
-        g = material.github_compactor
-        out.append(("github", ["## Changes to my code (GitHub digest, trimmed)",
-                               f"[github_compactor:{g.entry_id}] {g.title or 'Repo digest'}: "
-                               f"{_clip(g.body, GITHUB_TAIL_CHARS)}"]))
     dreams = [f"- [dream:{d.id}] {_clip(d.tldr or d.narrative or 'Dream', TAIL_ITEM_CHARS)}" for d in material.dream_narratives]
     dreams += [f"- [dream_offered:{i}] {_clip(h.claim, TAIL_ITEM_CHARS)}"
                for i, h in enumerate(material.dream_hypotheses, start=1)]
@@ -380,6 +379,11 @@ def render_day_input(
     if gaps:
         header += "\n\nSources that could not be read (their sections are missing, not empty): " + "; ".join(gaps)
     parts.append(("frame", header))
+    for source, text in (("prime_day", prime_section(material.prime_day, tz)),
+                         ("was_and_is", was_and_is_section(material.reminiscence, material.self_description)),
+                         ("built", built_section(material.built, material))):
+        if text:
+            parts.append((source, text))
     if material.temporal_day is not None or material.temporal_core is not None:
         parts.append(("frame", "## My day as my own chronology recorded it (closed day; each line names the "
                                "record it came from)"))

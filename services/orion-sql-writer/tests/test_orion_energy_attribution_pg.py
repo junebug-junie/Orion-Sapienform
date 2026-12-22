@@ -41,11 +41,12 @@ def pg(monkeypatch):
 
     engine = create_engine(PG)
     with engine.begin() as conn:
-        for table in ("orion_biometrics_summary", "gpu_pool_events", "grammar_acts",
+        for table in ("orion_biometrics_summary", "orion_biometrics_cluster", "gpu_pool_events", "grammar_acts",
                       "orion_energy_attribution_hourly", "world_pulse_read_seed", "reading_durable_turn"):
             conn.execute(text(f"DROP TABLE IF EXISTS {table}"))
         conn.execute(text('CREATE TABLE orion_biometrics_summary (id VARCHAR PRIMARY KEY, "timestamp" VARCHAR NOT NULL, '
                           "node VARCHAR, measurements JSONB)"))
+        conn.execute(text("CREATE TABLE orion_biometrics_cluster (observed_at TIMESTAMPTZ PRIMARY KEY, measurements_by_node JSONB, measurements_proxied JSONB)"))
         conn.execute(text("CREATE TABLE gpu_pool_events (event_id VARCHAR PRIMARY KEY, generated_at TIMESTAMPTZ NOT NULL, "
                           "event VARCHAR NOT NULL, lease_id VARCHAR, cards JSON, turn_correlation_id VARCHAR, "
                           "held_ms DOUBLE PRECISION, holder VARCHAR, detail JSON, work_class VARCHAR)"))
@@ -186,3 +187,71 @@ def test_a_host_with_no_chassis_reading_is_skipped_and_one_failing_host_does_not
     seen.clear()
     job.run_one_attribution(pg, now=NOW)
     assert "circe" not in seen
+
+
+def _cluster(conn, at, by_node, proxied=True):
+    from sqlalchemy import text
+
+    conn.execute(text("INSERT INTO orion_biometrics_cluster VALUES (:t, CAST(:m AS jsonb), CAST(:p AS jsonb))"),
+                 {"t": at, "m": json.dumps(by_node),
+                  "p": json.dumps({n: ["chassis_watts", "pdu_watts"] if proxied else ["pdu_watts"] for n in by_node})})
+
+
+@pytest.mark.parametrize("awake", [True, False])
+def test_a_host_whose_wall_watts_only_the_pdu_sees_gets_hourly_rows(pg, monkeypatch, awake):
+    """hecate (issue #5232): its own rows never carry chassis_watts; athena reads its PDU outlets into the
+    cluster row. Awake, the split is the normal one; asleep (no own rows), the hour is measured at rest."""
+    from sqlalchemy import text
+
+    from app.orion_energy_attribution import run_one_attribution
+    from orion.grammar import act_energy_fill as fill
+    from orion.physiology.rest_body import parse_rest_body
+
+    rest = parse_rest_body({"version": 1, "hosts": {"hecate": {"rest_w": 96, "approved_rest_w": 96}}})
+    monkeypatch.setattr(fill, "rest_body_config", lambda: (rest, None))
+    monkeypatch.setattr(fill, "_card_locations", lambda: ({"hecate-gpu0": ("hecate", 0)}, None))
+    with pg.begin() as conn:
+        for i in range(-8, 250):
+            _cluster(conn, H0 + timedelta(seconds=15 * i), {"hecate": {"chassis_watts": 396.0 if awake else 96.0}})
+        if awake:
+            for i in range(120):
+                _summary(conn, "hecate", H0.replace(hour=0) - timedelta(hours=2) + timedelta(seconds=30 * i), {"gpu0_watts": 56.0})
+            for i in range(-4, 125):
+                _summary(conn, "hecate", H0 + timedelta(seconds=30 * i),
+                         {"cpu_watts_total": 130.0, "cpu_idle_watts": 80.0, "gpu0_watts": 156.0})
+            _lease(conn, "L1", "hecate-gpu0", H0, H0 + timedelta(minutes=30), "corr-act")
+            conn.execute(text("INSERT INTO grammar_acts (act_id, correlation_id) VALUES ('a1', 'corr-act')"))
+    assert run_one_attribution(pg, now=NOW) >= 1
+    with pg.connect() as conn:
+        r = conn.execute(text("SELECT * FROM orion_energy_attribution_hourly WHERE host = 'hecate' AND hour_start = :h"),
+                         {"h": H0}).one()
+    assert r.rest_wh == pytest.approx(96.0, rel=1e-3)
+    assert r.above_rest_wh == pytest.approx(300.0 if awake else 0.0, rel=1e-3, abs=1e-6)
+    # load 150 W (card 100 + CPU 50), 300 W above rest: the card carries 200 W, for half the hour.
+    assert r.metered_wh == pytest.approx(100.0 if awake else 0.0, rel=1e-3, abs=1e-6)
+
+
+def test_the_hosts_own_meter_wins_over_the_pdu_reading(pg):
+    from orion.grammar import act_energy_fill as fill
+
+    _seed(pg)
+    with pg.begin() as conn:
+        for i in range(0, 240):
+            _cluster(conn, H0 + timedelta(seconds=15 * i), {"circe": {"chassis_watts": 5000.0}})
+        series = fill.read_host_series(conn, "circe", H0, H0 + timedelta(hours=1))
+    assert {w for _, w in series.chassis} == {900.0}
+
+
+def test_a_silent_hosts_replayed_value_is_not_power(pg):
+    """The cluster row keeps repeating a stopped reporter's last own value. It is not marked proxied, so
+    the hour stays unknown (no row), as before."""
+    from sqlalchemy import text
+
+    from app.orion_energy_attribution import run_one_attribution
+
+    with pg.begin() as conn:
+        for i in range(0, 240):
+            _cluster(conn, H0 + timedelta(seconds=15 * i), {"circe": {"chassis_watts": 1127.0}}, proxied=False)
+    run_one_attribution(pg, now=NOW)
+    with pg.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM orion_energy_attribution_hourly")).scalar() == 0

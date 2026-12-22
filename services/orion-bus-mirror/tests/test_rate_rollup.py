@@ -188,3 +188,19 @@ def test_event_round_trips_through_json() -> None:
     [event] = acc.flush_closed(T0 + 300)
     again = BusTrafficRollupV1.model_validate(event.model_dump(mode="json"))
     assert again == event
+
+
+def test_publish_counts_cap_like_hops_and_tract_counters_ride_the_bucket() -> None:
+    acc = _acc(max_hops_per_bucket=1)
+    acc.observe_publish("hub", "orion:a", T0)
+    acc.observe_publish("hub", "orion:a", T0 + 1)
+    acc.observe_publish("mind", "orion:b", T0 + 2)
+    acc.add_tracts_dropped(3, T0)
+    acc.observe_self_published(T0, 2)
+    [event] = acc.flush_closed(T0 + 300)
+    assert [(p.organ, p.channel, p.count) for p in event.publishes] == [
+        ("__overflow__", OVERFLOW_CHANNEL_KEY, 1),
+        ("hub", "orion:a", 2),
+    ]
+    assert event.tracts_dropped == 3
+    assert event.self_published == 2

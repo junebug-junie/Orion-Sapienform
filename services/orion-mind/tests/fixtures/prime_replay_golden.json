@@ -218,7 +218,7 @@
        "level": "deliberate",
        "object_ref": "prime_thought:0000011f00004000",
        "outcome": {
-        "note": "woke: first wake: I have not thought yet | concerns +0 -0 kept 0 | no move",
+        "note": "woke: first wake: I have not thought yet | concerns +0 -0 kept 0 | no move | wake_data: {\"wake_road\":\"change\",\"wake_reason\":\"first_wake\",\"wake_ref\":null,\"wake_also\":[]}",
         "observed_at": "<wallclock>",
         "source": "producer",
         "value": 1.0
@@ -381,7 +381,7 @@
        "level": "deliberate",
        "object_ref": "prime_thought:0000012700004000",
        "outcome": {
-        "note": "woke: something changed | concerns +0 -0 kept 0 | no move",
+        "note": "woke: something changed | concerns +0 -0 kept 0 | no move | wake_data: {\"wake_road\":\"change\",\"wake_reason\":\"unlisted\",\"wake_ref\":null,\"wake_also\":[]}",
         "observed_at": "<wallclock>",
         "source": "producer",
         "value": 1.0
@@ -446,6 +446,7 @@
   "rpcs": [],
   "saved_state": "{\"schema_version\":\"prime.state.v1\",\"concerns\":[],\"open_nominations\":[],\"pending_changes\":[],\"recent_outcomes\":[],\"concern_record\":[],\"open_regulations\":[],\"regulation_rest_until\":{},\"last_thought_at\":\"2026-10-30T12:10:00Z\",\"last_reading\":\"watching\",\"last_thought_id\":\"0000012700004000\",\"thoughts_total\":2,\"seen_active_arc_id\":null,\"seen_binding\":[],\"no_model_streak\":0,\"no_model_tries_total\":0,\"last_try_kind\":\"model\",\"retry_not_before\":null}",
   "timeline": [
+   "save orion:prime:project_choice",
    "save orion:prime:state",
    "save orion:prime:concerns",
    "bid prime",
@@ -455,6 +456,7 @@
    "release",
    "save orion:prime:state",
    "save orion:prime:concerns",
+   "save orion:prime:project_choice",
    "save orion:prime:state",
    "save orion:prime:concerns",
    "bid prime",
@@ -558,11 +560,13 @@
   "published": [],
   "released": [],
   "rpcs": [],
-  "saved_state": "{\"schema_version\":\"prime.state.v1\",\"concerns\":[],\"open_nominations\":[],\"pending_changes\":[\"first wake: I have not thought yet\"],\"recent_outcomes\":[],\"concern_record\":[],\"open_regulations\":[],\"regulation_rest_until\":{},\"last_thought_at\":null,\"last_reading\":\"\",\"thoughts_total\":0,\"seen_active_arc_id\":null,\"seen_binding\":[],\"no_model_streak\":0,\"no_model_tries_total\":0,\"last_try_kind\":null,\"retry_not_before\":null}",
+  "saved_state": "{\"schema_version\":\"prime.state.v1\",\"concerns\":[],\"open_nominations\":[],\"pending_changes\":[{\"text\":\"first wake: I have not thought yet\",\"code\":\"first_wake\",\"ref\":null,\"at\":\"2026-10-30T12:00:00Z\",\"detail\":null}],\"recent_outcomes\":[],\"concern_record\":[],\"open_regulations\":[],\"regulation_rest_until\":{},\"last_thought_at\":null,\"last_reading\":\"\",\"thoughts_total\":0,\"seen_active_arc_id\":null,\"seen_binding\":[],\"no_model_streak\":0,\"no_model_tries_total\":0,\"last_try_kind\":null,\"retry_not_before\":null}",
   "timeline": [
+   "save orion:prime:project_choice",
    "save orion:prime:state",
    "save orion:prime:concerns",
    "bid prime",
+   "save orion:prime:project_choice",
    "save orion:prime:state",
    "save orion:prime:concerns",
    "bid prime"
@@ -869,7 +873,7 @@
        "level": "deliberate",
        "object_ref": "prime_thought:0000000200004000",
        "outcome": {
-        "note": "woke: first wake: I have not thought yet | concerns +1 -0 kept 0 | move curiosity_focus 'What heats the cabinet after 14:00?'",
+        "note": "woke: first wake: I have not thought yet | concerns +1 -0 kept 0 | move curiosity_focus 'What heats the cabinet after 14:00?' | wake_data: {\"wake_road\":\"change\",\"wake_reason\":\"first_wake\",\"wake_ref\":null,\"wake_also\":[]}",
         "observed_at": "<wallclock>",
         "source": "producer",
         "value": 1.0
@@ -1274,7 +1278,7 @@
        "level": "deliberate",
        "object_ref": "prime_thought:0000001700004000",
        "outcome": {
-        "note": "woke: my question 'What heats the cabinet after 14:00?' (act act_91468dbe016e7a35f42061c5): treated focus left Hub's slot with no run taking it (replaced, cleared,... | concerns +1 -0 kept 0 | move curiosity_focus 'What heats the cabinet after 14:00?'",
+        "note": "woke: my question 'What heats the cabinet after 14:00?' (act act_91468dbe016e7a35f42061c5): treated focus left Hub's slot with no run taking it (replaced, cleared,... | concerns +1 -0 kept 0 | move curiosity_focus 'What heats the cabinet after 14:00?' | wake_data: {\"wake_road\":\"change\",\"wake_reason\":\"question_settled\",\"wake_ref\":\"act:act_91468dbe016e7a35f42061c5\",\"wake_detail\":\"no_outcome\",\"wake_also\":[]}",
         "observed_at": "<wallclock>",
         "source": "producer",
         "value": 1.0
@@ -1489,6 +1493,7 @@
   ],
   "saved_state": "{\"schema_version\":\"prime.state.v1\",\"concerns\":[{\"concern_id\":\"0000000600004000\",\"text\":\"afternoon heat\",\"arc_id\":\"arc1\",\"opened_at\":\"2026-10-30T12:00:00Z\",\"last_evidence_at\":\"2026-10-30T12:00:00Z\",\"act_opened_at\":\"2026-10-30T12:00:00Z\",\"graded\":null},{\"concern_id\":\"0000001b00004000\",\"text\":\"afternoon heat\",\"arc_id\":\"arc1\",\"opened_at\":\"2026-10-30T18:40:00Z\",\"last_evidence_at\":\"2026-10-30T18:40:00Z\",\"act_opened_at\":\"2026-10-30T18:40:00Z\",\"graded\":null}],\"open_nominations\":[{\"act_id\":\"act_26a246560006989d35d532da\",\"thought_id\":\"0000001700004000\",\"focus_id\":\"a2dc5818-5ce0-5d03-bd09-c1c61bd00468\",\"question\":\"What heats the cabinet after 14:00?\",\"why\":\"afternoon heat\",\"arm\":\"treated\",\"opened_at\":\"2026-10-30T18:40:00Z\",\"concern_id\":null,\"queued\":true,\"queue_error\":null,\"gone_reads\":0}],\"pending_changes\":[],\"recent_outcomes\":[\"my question 'What heats the cabinet after 14:00?' (act act_91468dbe016e7a35f42061c5): treated focus left Hub's slot with no run taking it (replaced, cleared, expired, or never written)\"],\"concern_record\":[],\"open_regulations\":[],\"regulation_rest_until\":{},\"last_thought_at\":\"2026-10-30T18:40:00Z\",\"last_reading\":\"the cabinet is warming\",\"last_thought_id\":\"0000001700004000\",\"thoughts_total\":2,\"seen_active_arc_id\":null,\"seen_binding\":[],\"no_model_streak\":0,\"no_model_tries_total\":0,\"last_try_kind\":\"model\",\"retry_not_before\":null}",
   "timeline": [
+   "save orion:prime:project_choice",
    "save orion:prime:state",
    "save orion:prime:concerns",
    "bid prime",
@@ -1500,8 +1505,10 @@
    "publish orion:grammar:event act_opened predict",
    "save orion:prime:state",
    "save orion:prime:concerns",
+   "save orion:prime:project_choice",
    "save orion:prime:state",
    "save orion:prime:concerns",
+   "save orion:prime:project_choice",
    "publish orion:grammar:event act_closed ask",
    "save orion:prime:state",
    "save orion:prime:concerns",
@@ -1763,7 +1770,7 @@
        "level": "deliberate",
        "object_ref": "prime_thought:000000bf00004000",
        "outcome": {
-        "note": "woke: first wake: I have not thought yet | concerns +1 -0 kept 0 | move curiosity_focus 'What heats the cabinet after 14:00?'",
+        "note": "woke: first wake: I have not thought yet | concerns +1 -0 kept 0 | move curiosity_focus 'What heats the cabinet after 14:00?' | wake_data: {\"wake_road\":\"change\",\"wake_reason\":\"first_wake\",\"wake_ref\":null,\"wake_also\":[]}",
         "observed_at": "<wallclock>",
         "source": "producer",
         "value": 1.0
@@ -1942,6 +1949,7 @@
   ],
   "saved_state": "{\"schema_version\":\"prime.state.v1\",\"concerns\":[{\"concern_id\":\"000000c300004000\",\"text\":\"afternoon heat\",\"arc_id\":\"arc1\",\"opened_at\":\"2026-10-30T12:00:00Z\",\"last_evidence_at\":\"2026-10-30T12:00:00Z\",\"act_opened_at\":\"2026-10-30T12:00:00Z\",\"graded\":null}],\"open_nominations\":[{\"act_id\":\"act_daf72b94197a92dcfa5ed2de\",\"thought_id\":\"000000bf00004000\",\"focus_id\":\"1643c186-2b00-5f7d-8e52-48a8aee0c42c\",\"question\":\"What heats the cabinet after 14:00?\",\"why\":\"afternoon heat\",\"arm\":\"treated\",\"opened_at\":\"2026-10-30T12:00:00Z\",\"concern_id\":null,\"queued\":true,\"queue_error\":null,\"gone_reads\":1}],\"pending_changes\":[],\"recent_outcomes\":[],\"concern_record\":[],\"open_regulations\":[],\"regulation_rest_until\":{},\"last_thought_at\":\"2026-10-30T12:00:00Z\",\"last_reading\":\"the cabinet is warming\",\"last_thought_id\":\"000000bf00004000\",\"thoughts_total\":1,\"seen_active_arc_id\":null,\"seen_binding\":[],\"no_model_streak\":0,\"no_model_tries_total\":0,\"last_try_kind\":\"model\",\"retry_not_before\":null}",
   "timeline": [
+   "save orion:prime:project_choice",
    "save orion:prime:state",
    "save orion:prime:concerns",
    "bid prime",
@@ -1953,6 +1961,7 @@
    "publish orion:grammar:event act_opened predict",
    "save orion:prime:state",
    "save orion:prime:concerns",
+   "save orion:prime:project_choice",
    "save orion:prime:state",
    "save orion:prime:concerns"
   ]
@@ -1969,16 +1978,19 @@
   "published": [],
   "released": [],
   "rpcs": [],
-  "saved_state": "{\"schema_version\":\"prime.state.v1\",\"concerns\":[],\"open_nominations\":[],\"pending_changes\":[\"first wake: I have not thought yet\"],\"recent_outcomes\":[\"at 12:00 UTC I did not start a thought: my own record says these have been unreliable lately (self-monitor: track_record_failing); one is re-tested every 6 h\"],\"concern_record\":[],\"open_regulations\":[],\"regulation_rest_until\":{},\"last_thought_at\":null,\"last_reading\":\"\",\"thoughts_total\":0,\"seen_active_arc_id\":null,\"seen_binding\":[],\"no_model_streak\":0,\"no_model_tries_total\":0,\"last_try_kind\":null,\"retry_not_before\":null}",
+  "saved_state": "{\"schema_version\":\"prime.state.v1\",\"concerns\":[],\"open_nominations\":[],\"pending_changes\":[{\"text\":\"first wake: I have not thought yet\",\"code\":\"first_wake\",\"ref\":null,\"at\":\"2026-10-30T12:00:00Z\",\"detail\":null}],\"recent_outcomes\":[\"at 12:00 UTC I did not start a thought: my own record says these have been unreliable lately (self-monitor: track_record_failing); one is re-tested every 6 h\"],\"concern_record\":[],\"open_regulations\":[],\"regulation_rest_until\":{},\"last_thought_at\":null,\"last_reading\":\"\",\"thoughts_total\":0,\"seen_active_arc_id\":null,\"seen_binding\":[],\"no_model_streak\":0,\"no_model_tries_total\":0,\"last_try_kind\":null,\"retry_not_before\":null}",
   "timeline": [
+   "save orion:prime:project_choice",
    "save orion:prime:state",
    "save orion:prime:concerns",
    "save orion:prime:state",
    "save orion:prime:concerns",
+   "save orion:prime:project_choice",
    "save orion:prime:state",
    "save orion:prime:concerns",
    "save orion:prime:state",
    "save orion:prime:concerns",
+   "save orion:prime:project_choice",
    "save orion:prime:state",
    "save orion:prime:concerns",
    "save orion:prime:state",
@@ -2233,7 +2245,7 @@
        "level": "deliberate",
        "object_ref": "prime_thought:000000d100004000",
        "outcome": {
-        "note": "woke: first wake: I have not thought yet | concerns +1 -0 kept 0 | move curiosity_focus 'What heats the cabinet after 14:00?'",
+        "note": "woke: first wake: I have not thought yet | concerns +1 -0 kept 0 | move curiosity_focus 'What heats the cabinet after 14:00?' | wake_data: {\"wake_road\":\"change\",\"wake_reason\":\"first_wake\",\"wake_ref\":null,\"wake_also\":[]}",
         "observed_at": "<wallclock>",
         "source": "producer",
         "value": 1.0
@@ -2333,6 +2345,7 @@
   ],
   "saved_state": "{\"schema_version\":\"prime.state.v1\",\"concerns\":[{\"concern_id\":\"000000d500004000\",\"text\":\"afternoon heat\",\"arc_id\":\"arc1\",\"opened_at\":\"2026-10-30T12:00:00Z\",\"last_evidence_at\":\"2026-10-30T12:00:00Z\",\"act_opened_at\":null,\"graded\":null}],\"open_nominations\":[{\"act_id\":\"act_120a9af1144eedb2b2a0f185\",\"thought_id\":\"000000d100004000\",\"focus_id\":\"6f992154-64d4-56ab-a67d-9b7d2e80afb3\",\"question\":\"What heats the cabinet after 14:00?\",\"why\":\"afternoon heat\",\"arm\":\"treated\",\"opened_at\":\"2026-10-30T12:00:00Z\",\"concern_id\":null,\"queued\":true,\"queue_error\":null,\"gone_reads\":1}],\"pending_changes\":[],\"recent_outcomes\":[\"my bet that the concern 'afternoon heat' leads somewhere was not placed: my own record says these have been unreliable lately (self-monitor: track_record_failing); one is re-tested every 6 h\"],\"concern_record\":[],\"open_regulations\":[],\"regulation_rest_until\":{},\"last_thought_at\":\"2026-10-30T12:00:00Z\",\"last_reading\":\"the cabinet is warming\",\"last_thought_id\":\"000000d100004000\",\"thoughts_total\":1,\"seen_active_arc_id\":null,\"seen_binding\":[],\"no_model_streak\":0,\"no_model_tries_total\":0,\"last_try_kind\":\"model\",\"retry_not_before\":null}",
   "timeline": [
+   "save orion:prime:project_choice",
    "save orion:prime:state",
    "save orion:prime:concerns",
    "bid prime",
@@ -2343,8 +2356,10 @@
    "release",
    "save orion:prime:state",
    "save orion:prime:concerns",
+   "save orion:prime:project_choice",
    "save orion:prime:state",
    "save orion:prime:concerns",
+   "save orion:prime:project_choice",
    "save orion:prime:state",
    "save orion:prime:concerns"
   ]
@@ -2596,7 +2611,7 @@
        "level": "deliberate",
        "object_ref": "prime_thought:0000002900004000",
        "outcome": {
-        "note": "woke: first wake: I have not thought yet | concerns +1 -0 kept 0 | move curiosity_focus 'What heats the cabinet after 14:00?'",
+        "note": "woke: first wake: I have not thought yet | concerns +1 -0 kept 0 | move curiosity_focus 'What heats the cabinet after 14:00?' | wake_data: {\"wake_road\":\"change\",\"wake_reason\":\"first_wake\",\"wake_ref\":null,\"wake_also\":[]}",
         "observed_at": "<wallclock>",
         "source": "producer",
         "value": 1.0
@@ -2739,6 +2754,7 @@
   "rpcs": [],
   "saved_state": "{\"schema_version\":\"prime.state.v1\",\"concerns\":[{\"concern_id\":\"0000002d00004000\",\"text\":\"afternoon heat\",\"arc_id\":\"arc1\",\"opened_at\":\"2026-10-30T12:00:00Z\",\"last_evidence_at\":\"2026-10-30T12:00:00Z\",\"act_opened_at\":\"2026-10-30T12:00:00Z\",\"graded\":null}],\"open_nominations\":[{\"act_id\":\"act_b8907b8af669ed0043ec8bdd\",\"thought_id\":\"0000002900004000\",\"focus_id\":\"6a70bb18-21c4-5a53-a725-0d147db71db6\",\"question\":\"What heats the cabinet after 14:00?\",\"why\":\"afternoon heat\",\"arm\":\"control\",\"opened_at\":\"2026-10-30T12:00:00Z\",\"concern_id\":null,\"queued\":null,\"queue_error\":null,\"gone_reads\":0}],\"pending_changes\":[],\"recent_outcomes\":[],\"concern_record\":[],\"open_regulations\":[],\"regulation_rest_until\":{},\"last_thought_at\":\"2026-10-30T12:00:00Z\",\"last_reading\":\"the cabinet is warming\",\"last_thought_id\":\"0000002900004000\",\"thoughts_total\":1,\"seen_active_arc_id\":null,\"seen_binding\":[],\"no_model_streak\":0,\"no_model_tries_total\":0,\"last_try_kind\":\"model\",\"retry_not_before\":null}",
   "timeline": [
+   "save orion:prime:project_choice",
    "save orion:prime:state",
    "save orion:prime:concerns",
    "bid prime",
@@ -2762,8 +2778,9 @@
   "published": [],
   "released": [],
   "rpcs": [],
-  "saved_state": "{\"schema_version\":\"prime.state.v1\",\"concerns\":[],\"open_nominations\":[],\"pending_changes\":[\"first wake: I have not thought yet\"],\"recent_outcomes\":[],\"concern_record\":[],\"open_regulations\":[],\"regulation_rest_until\":{},\"last_thought_at\":null,\"last_reading\":\"\",\"thoughts_total\":0,\"seen_active_arc_id\":null,\"seen_binding\":[],\"no_model_streak\":0,\"no_model_tries_total\":0,\"last_try_kind\":null,\"retry_not_before\":null}",
+  "saved_state": "{\"schema_version\":\"prime.state.v1\",\"concerns\":[],\"open_nominations\":[],\"pending_changes\":[{\"text\":\"first wake: I have not thought yet\",\"code\":\"first_wake\",\"ref\":null,\"at\":\"2026-10-30T12:00:00Z\",\"detail\":null}],\"recent_outcomes\":[],\"concern_record\":[],\"open_regulations\":[],\"regulation_rest_until\":{},\"last_thought_at\":null,\"last_reading\":\"\",\"thoughts_total\":0,\"seen_active_arc_id\":null,\"seen_binding\":[],\"no_model_streak\":0,\"no_model_tries_total\":0,\"last_try_kind\":null,\"retry_not_before\":null}",
   "timeline": [
+   "save orion:prime:project_choice",
    "save orion:prime:state",
    "save orion:prime:concerns"
   ]
@@ -2924,7 +2941,7 @@
        "level": "deliberate",
        "object_ref": "prime_thought:0000008300004000",
        "outcome": {
-        "note": "woke: first wake: I have not thought yet | failed: RuntimeError: llm exploded",
+        "note": "woke: first wake: I have not thought yet | failed: RuntimeError: llm exploded | wake_data: {\"wake_road\":\"change\",\"wake_reason\":\"first_wake\",\"wake_ref\":null,\"wake_also\":[]}",
         "observed_at": "<wallclock>",
         "source": "producer",
         "value": 0.0
@@ -2986,8 +3003,9 @@
    "prime-think-000000820000"
   ],
   "rpcs": [],
-  "saved_state": "{\"schema_version\":\"prime.state.v1\",\"concerns\":[],\"open_nominations\":[],\"pending_changes\":[\"first wake: I have not thought yet\"],\"recent_outcomes\":[],\"concern_record\":[],\"open_regulations\":[],\"regulation_rest_until\":{},\"last_thought_at\":\"2026-10-30T12:00:00Z\",\"last_reading\":\"\",\"thoughts_total\":0,\"seen_active_arc_id\":null,\"seen_binding\":[],\"no_model_streak\":0,\"no_model_tries_total\":0,\"last_try_kind\":\"model\",\"retry_not_before\":null}",
+  "saved_state": "{\"schema_version\":\"prime.state.v1\",\"concerns\":[],\"open_nominations\":[],\"pending_changes\":[{\"text\":\"first wake: I have not thought yet\",\"code\":\"first_wake\",\"ref\":null,\"at\":\"2026-10-30T12:00:00Z\",\"detail\":null}],\"recent_outcomes\":[],\"concern_record\":[],\"open_regulations\":[],\"regulation_rest_until\":{},\"last_thought_at\":\"2026-10-30T12:00:00Z\",\"last_reading\":\"\",\"thoughts_total\":0,\"seen_active_arc_id\":null,\"seen_binding\":[],\"no_model_streak\":0,\"no_model_tries_total\":0,\"last_try_kind\":\"model\",\"retry_not_before\":null}",
   "timeline": [
+   "save orion:prime:project_choice",
    "save orion:prime:state",
    "save orion:prime:concerns",
    "bid prime",
@@ -3050,8 +3068,9 @@
   "published": [],
   "released": [],
   "rpcs": [],
-  "saved_state": "{\"schema_version\":\"prime.state.v1\",\"concerns\":[],\"open_nominations\":[],\"pending_changes\":[\"first wake: I have not thought yet\"],\"recent_outcomes\":[],\"concern_record\":[],\"open_regulations\":[],\"regulation_rest_until\":{},\"last_thought_at\":null,\"last_reading\":\"\",\"thoughts_total\":0,\"seen_active_arc_id\":null,\"seen_binding\":[],\"no_model_streak\":0,\"no_model_tries_total\":0,\"last_try_kind\":null,\"retry_not_before\":null}",
+  "saved_state": "{\"schema_version\":\"prime.state.v1\",\"concerns\":[],\"open_nominations\":[],\"pending_changes\":[{\"text\":\"first wake: I have not thought yet\",\"code\":\"first_wake\",\"ref\":null,\"at\":\"2026-10-30T12:00:00Z\",\"detail\":null}],\"recent_outcomes\":[],\"concern_record\":[],\"open_regulations\":[],\"regulation_rest_until\":{},\"last_thought_at\":null,\"last_reading\":\"\",\"thoughts_total\":0,\"seen_active_arc_id\":null,\"seen_binding\":[],\"no_model_streak\":0,\"no_model_tries_total\":0,\"last_try_kind\":null,\"retry_not_before\":null}",
   "timeline": [
+   "save orion:prime:project_choice",
    "save orion:prime:state",
    "save orion:prime:concerns",
    "bid prime"
@@ -3122,8 +3141,9 @@
    "prime-think-000000780000"
   ],
   "rpcs": [],
-  "saved_state": "{\"schema_version\":\"prime.state.v1\",\"concerns\":[],\"open_nominations\":[],\"pending_changes\":[\"first wake: I have not thought yet\"],\"recent_outcomes\":[\"a try to think at 12:00 UTC never reached the model (no_reply); I tried again\"],\"concern_record\":[],\"open_regulations\":[],\"regulation_rest_until\":{},\"last_thought_at\":null,\"last_reading\":\"\",\"thoughts_total\":0,\"seen_active_arc_id\":null,\"seen_binding\":[],\"no_model_streak\":1,\"no_model_tries_total\":1,\"last_try_kind\":\"no_reply\",\"retry_not_before\":null}",
+  "saved_state": "{\"schema_version\":\"prime.state.v1\",\"concerns\":[],\"open_nominations\":[],\"pending_changes\":[{\"text\":\"first wake: I have not thought yet\",\"code\":\"first_wake\",\"ref\":null,\"at\":\"2026-10-30T12:00:00Z\",\"detail\":null}],\"recent_outcomes\":[\"a try to think at 12:00 UTC never reached the model (no_reply); I tried again\"],\"concern_record\":[],\"open_regulations\":[],\"regulation_rest_until\":{},\"last_thought_at\":null,\"last_reading\":\"\",\"thoughts_total\":0,\"seen_active_arc_id\":null,\"seen_binding\":[],\"no_model_streak\":1,\"no_model_tries_total\":1,\"last_try_kind\":\"no_reply\",\"retry_not_before\":null}",
   "timeline": [
+   "save orion:prime:project_choice",
    "save orion:prime:state",
    "save orion:prime:concerns",
    "bid prime",
@@ -3588,7 +3608,7 @@
        "level": "deliberate",
        "object_ref": "prime_thought:0000005300004000",
        "outcome": {
-        "note": "woke: first wake: I have not thought yet | concerns +1 -0 kept 0 | move curiosity_focus 'What heats the cabinet after 14:00?'",
+        "note": "woke: first wake: I have not thought yet | concerns +1 -0 kept 0 | move curiosity_focus 'What heats the cabinet after 14:00?' | wake_data: {\"wake_road\":\"change\",\"wake_reason\":\"first_wake\",\"wake_ref\":null,\"wake_also\":[]}",
         "observed_at": "<wallclock>",
         "source": "producer",
         "value": 1.0
@@ -3771,6 +3791,7 @@
   ],
   "saved_state": "{\"schema_version\":\"prime.state.v1\",\"concerns\":[{\"concern_id\":\"0000005700004000\",\"text\":\"afternoon heat\",\"arc_id\":\"arc1\",\"opened_at\":\"2026-10-30T12:05:00Z\",\"last_evidence_at\":\"2026-10-30T12:05:00Z\",\"act_opened_at\":\"2026-10-30T12:05:00Z\",\"graded\":null}],\"open_nominations\":[{\"act_id\":\"act_ded584a947d6ecec68350fc9\",\"thought_id\":\"0000005300004000\",\"focus_id\":\"1aa4295a-5e5b-5fa9-9d9f-fdc4a65f3d56\",\"question\":\"What heats the cabinet after 14:00?\",\"why\":\"afternoon heat\",\"arm\":\"treated\",\"opened_at\":\"2026-10-30T12:05:00Z\",\"concern_id\":null,\"queued\":true,\"queue_error\":null,\"gone_reads\":0}],\"pending_changes\":[],\"recent_outcomes\":[\"a try to think at 12:00 UTC never reached the model (no_seat: deadline); I tried again\"],\"concern_record\":[],\"open_regulations\":[],\"regulation_rest_until\":{},\"last_thought_at\":\"2026-10-30T12:05:00Z\",\"last_reading\":\"the cabinet is warming\",\"last_thought_id\":\"0000005300004000\",\"thoughts_total\":1,\"seen_active_arc_id\":null,\"seen_binding\":[],\"no_model_streak\":0,\"no_model_tries_total\":4,\"last_try_kind\":\"model\",\"retry_not_before\":null}",
   "timeline": [
+   "save orion:prime:project_choice",
    "save orion:prime:state",
    "save orion:prime:concerns",
    "bid prime",
@@ -3778,6 +3799,7 @@
    "release",
    "save orion:prime:state",
    "save orion:prime:concerns",
+   "save orion:prime:project_choice",
    "save orion:prime:state",
    "save orion:prime:concerns",
    "bid prime",
@@ -3785,6 +3807,7 @@
    "release",
    "save orion:prime:state",
    "save orion:prime:concerns",
+   "save orion:prime:project_choice",
    "save orion:prime:state",
    "save orion:prime:concerns",
    "bid prime",
@@ -3792,6 +3815,7 @@
    "release",
    "save orion:prime:state",
    "save orion:prime:concerns",
+   "save orion:prime:project_choice",
    "save orion:prime:state",
    "save orion:prime:concerns",
    "bid prime",
@@ -3799,6 +3823,7 @@
    "release",
    "save orion:prime:state",
    "save orion:prime:concerns",
+   "save orion:prime:project_choice",
    "save orion:prime:state",
    "save orion:prime:concerns",
    "bid prime",
@@ -3865,7 +3890,7 @@
     "temperature": 0.4,
     "thinking": false,
     "timeout_sec": 60.0,
-    "user_prompt": "Now: 2026-10-30T12:00:00+00:00\n\nWHAT CHANGED SINCE YOUR LAST THOUGHT:\n- first wake: I have not thought yet\n\nYOUR CONCERNS:\n(none)\n\nHOW YOUR CONCERNS HAVE ENDED:\n(no concern has ended yet)\n\nYOUR LAST READING:\n(none yet)\n\nWHAT HAPPENED TO YOUR EARLIER MOVES:\n(none yet)\n\nQUESTIONS YOU ASKED THAT ARE STILL OPEN:\n(none)\n\nATTENTION (Temporal Self, today):\nday phase: afternoon\nnow: heat (arc_id arc1, kind attention, dwell 0 s)\n- arc_id arc1: attention 'heat', open, returned 0x, last seen age unknown\n\nBODY:\n(read 30 s after the body last measured itself)\nstrain: lane:agent at 0.3\nheat (price 0.05): cabinet 24 C\nenergy: (unavailable: not in the body state)\nlane:chat: (unavailable: not in the body state)\nattention:juniper: (unavailable: not in the body state)\n\nENERGY MONEY:\n(unavailable: HTTPError: HTTP Error 404: not found)\n\nCURIOSITY (whether a question waits for its next run):\nno focus is waiting for the next run\n\nWHAT YOUR ORGANS LIVED SINCE YOUR LAST THOUGHT (other organs; what is about your concerns first, then one per organ before any organ's second; cite the ones you use):\n- [experience:reading_turn:read0] reading 10 min ago: thing 0 happened (salience 0.90; surprise 2.50 nats) refs act:act_0\n- [experience:curiosity_run:run1] curiosity 11 min ago: thing 1 happened (salience 0.80) refs act:act_1\n- [experience:reading_turn:read2] reading 12 min ago: thing 2 happened (salience 0.70) refs act:act_2\n- [experience:curiosity_run:run3] curiosity 13 min ago: thing 3 happened (salience 0.60) refs act:act_3\n- [experience:reading_turn:read4] reading 14 min ago: thing 4 happened (salience 0.50) refs act:act_4"
+    "user_prompt": "Now: 2026-10-30T12:00:00+00:00\n\nWHAT CHANGED SINCE YOUR LAST THOUGHT:\n- first wake: I have not thought yet\n\nYOUR CONCERNS:\n(none)\n\nHOW YOUR CONCERNS HAVE ENDED:\n(no concern has ended yet)\n\nYOUR LAST READING:\n(none yet)\n\nWHAT HAPPENED TO YOUR EARLIER MOVES:\n(none yet)\n\nQUESTIONS YOU ASKED THAT ARE STILL OPEN:\n(none)\n\nATTENTION (Temporal Self, today):\nday phase: afternoon\nnow: heat (arc_id arc1, kind attention, dwell 0 s)\n- arc_id arc1: attention 'heat', open, returned 0x, last seen age unknown\n\nBODY:\n(read 30 s after the body last measured itself)\nstrain: lane:agent at 0.3\nheat (price 0.05): cabinet 24 C\nenergy: (unavailable: not in the body state)\nlane:chat: (unavailable: not in the body state)\nattention:juniper: (unavailable: not in the body state)\n\nENERGY MONEY:\n(unavailable: HTTPError: HTTP Error 404: not found)\n\nCURIOSITY (whether a question waits for its next run):\nno focus is waiting for the next run\n\nWHAT YOUR ORGANS LIVED SINCE YOUR LAST THOUGHT (other organs; what is about your concerns first; cite the ones you use):\n- [experience:reading_turn:read0] reading 10 min ago: thing 0 happened (salience 0.90; surprise 2.50 nats) refs act:act_0\n- [experience:curiosity_run:run1] curiosity 11 min ago: thing 1 happened (salience 0.80) refs act:act_1\n- [experience:reading_turn:read2] reading 12 min ago: thing 2 happened (salience 0.70) refs act:act_2\n- [experience:curiosity_run:run3] curiosity 13 min ago: thing 3 happened (salience 0.60) refs act:act_3\n- [experience:reading_turn:read4] reading 14 min ago: thing 4 happened (salience 0.50) refs act:act_4"
    }
   ],
   "logs": [
@@ -3992,7 +4017,7 @@
        "level": "deliberate",
        "object_ref": "prime_thought:0000011700004000",
        "outcome": {
-        "note": "woke: first wake: I have not thought yet | concerns +0 -0 kept 0 | 1 cite(s) not shown: gpu_wait:not-shown | no move | proposed 1 experience cite(s), now_use stored 1/1 | warnings: experience cite(s) not shown in this frame, not recorded: gpu_wait:not-shown",
+        "note": "woke: first wake: I have not thought yet | concerns +0 -0 kept 0 | 1 cite(s) not shown: gpu_wait:not-shown | no move | proposed 1 experience cite(s), now_use stored 1/1 | warnings: experience cite(s) not shown in this frame, not recorded: gpu_wait:not-shown | wake_data: {\"wake_road\":\"change\",\"wake_reason\":\"first_wake\",\"wake_ref\":null,\"wake_also\":[]}",
         "observed_at": "<wallclock>",
         "source": "producer",
         "value": 1.0
@@ -4056,6 +4081,7 @@
   "rpcs": [],
   "saved_state": "{\"schema_version\":\"prime.state.v1\",\"concerns\":[],\"open_nominations\":[],\"pending_changes\":[],\"recent_outcomes\":[],\"concern_record\":[],\"open_regulations\":[],\"regulation_rest_until\":{},\"last_thought_at\":\"2026-10-30T12:00:00Z\",\"last_reading\":\"the reading was about heat\",\"last_thought_id\":\"0000011700004000\",\"thoughts_total\":1,\"seen_active_arc_id\":null,\"seen_binding\":[],\"no_model_streak\":0,\"no_model_tries_total\":0,\"last_try_kind\":\"model\",\"retry_not_before\":null}",
   "timeline": [
+   "save orion:prime:project_choice",
    "save orion:prime:state",
    "save orion:prime:concerns",
    "bid prime",
@@ -4366,7 +4392,7 @@
        "level": "deliberate",
        "object_ref": "prime_thought:000000e000004000",
        "outcome": {
-        "note": "woke: first wake: I have not thought yet | concerns +1 -0 kept 0 | move curiosity_focus 'What heats the cabinet after 14:00?'",
+        "note": "woke: first wake: I have not thought yet | concerns +1 -0 kept 0 | move curiosity_focus 'What heats the cabinet after 14:00?' | wake_data: {\"wake_road\":\"change\",\"wake_reason\":\"first_wake\",\"wake_ref\":null,\"wake_also\":[]}",
         "observed_at": "<wallclock>",
         "source": "producer",
         "value": 1.0
@@ -4608,7 +4634,7 @@
        "level": "deliberate",
        "object_ref": "prime_thought:000000f200004000",
        "outcome": {
-        "note": "woke: the organ answered | concerns +0 -0 kept 0 | no move",
+        "note": "woke: the organ answered | concerns +0 -0 kept 0 | no move | wake_data: {\"wake_road\":\"change\",\"wake_reason\":\"unlisted\",\"wake_ref\":null,\"wake_also\":[]}",
         "observed_at": "<wallclock>",
         "source": "producer",
         "value": 1.0
@@ -4709,6 +4735,7 @@
   ],
   "saved_state": "{\"schema_version\":\"prime.state.v1\",\"concerns\":[{\"concern_id\":\"000000e400004000\",\"text\":\"afternoon heat\",\"arc_id\":\"arc1\",\"opened_at\":\"2026-10-30T12:00:00Z\",\"last_evidence_at\":\"2026-10-30T12:00:00Z\",\"act_opened_at\":\"2026-10-30T12:00:00Z\",\"graded\":null}],\"open_nominations\":[{\"act_id\":\"act_c167b9e501be31a2e43126ce\",\"thought_id\":\"000000e000004000\",\"focus_id\":\"9a808277-7ae5-5c7d-8eb7-166a182c269d\",\"question\":\"What heats the cabinet after 14:00?\",\"why\":\"afternoon heat\",\"arm\":\"treated\",\"opened_at\":\"2026-10-30T12:00:00Z\",\"concern_id\":null,\"queued\":true,\"queue_error\":null,\"gone_reads\":1}],\"pending_changes\":[],\"recent_outcomes\":[],\"concern_record\":[],\"open_regulations\":[],\"regulation_rest_until\":{},\"last_thought_at\":\"2026-10-30T12:06:00Z\",\"last_reading\":\"the organ answered\",\"last_thought_id\":\"000000f200004000\",\"thoughts_total\":2,\"seen_active_arc_id\":null,\"seen_binding\":[],\"no_model_streak\":0,\"no_model_tries_total\":0,\"last_try_kind\":\"model\",\"retry_not_before\":null}",
   "timeline": [
+   "save orion:prime:project_choice",
    "save orion:prime:state",
    "save orion:prime:concerns",
    "bid prime",
@@ -4720,6 +4747,7 @@
    "publish orion:grammar:event act_opened predict",
    "save orion:prime:state",
    "save orion:prime:concerns",
+   "save orion:prime:project_choice",
    "save orion:prime:state",
    "save orion:prime:concerns",
    "bid prime",
@@ -4729,6 +4757,7 @@
    "release",
    "save orion:prime:state",
    "save orion:prime:concerns",
+   "save orion:prime:project_choice",
    "save orion:prime:state",
    "save orion:prime:concerns"
   ]
@@ -5033,7 +5062,7 @@
        "level": "deliberate",
        "object_ref": "prime_thought:000000fa00004000",
        "outcome": {
-        "note": "woke: first wake: I have not thought yet | concerns +1 -0 kept 0 | move curiosity_focus 'What heats the cabinet after 14:00?'",
+        "note": "woke: first wake: I have not thought yet | concerns +1 -0 kept 0 | move curiosity_focus 'What heats the cabinet after 14:00?' | wake_data: {\"wake_road\":\"change\",\"wake_reason\":\"first_wake\",\"wake_ref\":null,\"wake_also\":[]}",
         "observed_at": "<wallclock>",
         "source": "producer",
         "value": 1.0
@@ -5359,7 +5388,7 @@
        "level": "deliberate",
        "object_ref": "prime_thought:0000010f00004000",
        "outcome": {
-        "note": "woke: the organ answered; my question 'What heats the cabinet after 14:00?' (act act_ff287f242f6746af847cf4fc): refused by curiosity.replica: three runs died on th... | concerns +0 -0 kept 0 | no move",
+        "note": "woke: the organ answered; my question 'What heats the cabinet after 14:00?' (act act_ff287f242f6746af847cf4fc): refused by curiosity.replica: three runs died on th... | concerns +0 -0 kept 0 | no move | wake_data: {\"wake_road\":\"change\",\"wake_reason\":\"unlisted\",\"wake_ref\":null,\"wake_also\":[{\"reason\":\"question_settled\",\"ref\":\"act:act_ff287f242f6746af847cf4fc\",\"detail\":\"refused\"}]}",
         "observed_at": "<wallclock>",
         "source": "producer",
         "value": 1.0
@@ -5460,6 +5489,7 @@
   ],
   "saved_state": "{\"schema_version\":\"prime.state.v1\",\"concerns\":[{\"concern_id\":\"000000fe00004000\",\"text\":\"afternoon heat\",\"arc_id\":\"arc1\",\"opened_at\":\"2026-10-30T12:00:00Z\",\"last_evidence_at\":\"2026-10-30T12:00:00Z\",\"act_opened_at\":\"2026-10-30T12:00:00Z\",\"graded\":null}],\"open_nominations\":[],\"pending_changes\":[],\"recent_outcomes\":[\"my question 'What heats the cabinet after 14:00?' (act act_ff287f242f6746af847cf4fc): refused by curiosity.replica: three runs died on this kind of question\"],\"concern_record\":[],\"open_regulations\":[],\"regulation_rest_until\":{},\"last_thought_at\":\"2026-10-30T12:06:00Z\",\"last_reading\":\"the organ answered\",\"last_thought_id\":\"0000010f00004000\",\"thoughts_total\":2,\"seen_active_arc_id\":null,\"seen_binding\":[],\"no_model_streak\":0,\"no_model_tries_total\":0,\"last_try_kind\":\"model\",\"retry_not_before\":null}",
   "timeline": [
+   "save orion:prime:project_choice",
    "save orion:prime:state",
    "save orion:prime:concerns",
    "bid prime",
@@ -5471,6 +5501,7 @@
    "publish orion:grammar:event act_opened predict",
    "save orion:prime:state",
    "save orion:prime:concerns",
+   "save orion:prime:project_choice",
    "publish orion:grammar:event act_closed ask",
    "save orion:prime:state",
    "save orion:prime:concerns",
@@ -5481,6 +5512,7 @@
    "release",
    "save orion:prime:state",
    "save orion:prime:concerns",
+   "save orion:prime:project_choice",
    "save orion:prime:state",
    "save orion:prime:concerns"
   ]
@@ -5652,7 +5684,7 @@
        "level": "deliberate",
        "object_ref": "prime_thought:0000007b00004000",
        "outcome": {
-        "note": "woke: first wake: I have not thought yet | preempted: a Juniper turn started",
+        "note": "woke: first wake: I have not thought yet | preempted: a Juniper turn started | wake_data: {\"wake_road\":\"change\",\"wake_reason\":\"first_wake\",\"wake_ref\":null,\"wake_also\":[]}",
         "observed_at": "<wallclock>",
         "source": "producer",
         "value": 0.0
@@ -5714,8 +5746,9 @@
    "prime-think-0000007a0000"
   ],
   "rpcs": [],
-  "saved_state": "{\"schema_version\":\"prime.state.v1\",\"concerns\":[],\"open_nominations\":[],\"pending_changes\":[\"first wake: I have not thought yet\"],\"recent_outcomes\":[],\"concern_record\":[],\"open_regulations\":[],\"regulation_rest_until\":{},\"last_thought_at\":\"2026-10-30T12:00:00Z\",\"last_reading\":\"\",\"thoughts_total\":0,\"seen_active_arc_id\":null,\"seen_binding\":[],\"no_model_streak\":0,\"no_model_tries_total\":0,\"last_try_kind\":\"model\",\"retry_not_before\":null}",
+  "saved_state": "{\"schema_version\":\"prime.state.v1\",\"concerns\":[],\"open_nominations\":[],\"pending_changes\":[{\"text\":\"first wake: I have not thought yet\",\"code\":\"first_wake\",\"ref\":null,\"at\":\"2026-10-30T12:00:00Z\",\"detail\":null}],\"recent_outcomes\":[],\"concern_record\":[],\"open_regulations\":[],\"regulation_rest_until\":{},\"last_thought_at\":\"2026-10-30T12:00:00Z\",\"last_reading\":\"\",\"thoughts_total\":0,\"seen_active_arc_id\":null,\"seen_binding\":[],\"no_model_streak\":0,\"no_model_tries_total\":0,\"last_try_kind\":\"model\",\"retry_not_before\":null}",
   "timeline": [
+   "save orion:prime:project_choice",
    "save orion:prime:state",
    "save orion:prime:concerns",
    "bid prime",
@@ -5820,7 +5853,7 @@
     "max_tokens": 700,
     "pool_wait_sec": 600.0,
     "route": "prime",
-    "system_prompt": "You are Orion's slow, between-conversations thinking (\"Prime\"). You are not talking to anyone.\n\nYou hold at most 3 concerns: unfinished things worth keeping in mind. Each thought you:\n1. read what changed and say, briefly, how you read the situation now;\n2. edit your concerns: keep the ones still worth holding (by concern_id), add one that matters, drop one\n   that no longer does, with why. A concern you do not keep fades after a day (a promise: after 3 days);\n3. choose at most one move, or none;\n4. pick the one concern (its concern_id) this thought acts on, or \"none\" when it acts on none of them.\n   A move about a concern picks that concern. Your pick is recorded as your choice among your concerns.\n\nThe one move you have today: ask Orion's curiosity to look into one question in its next regular investigate run.\nCuriosity decides for itself: it may explore your question or set it aside, and you will see which.\nWhile a question of yours is still open (asked, not yet answered), you cannot ask another.\nSome of your questions are held back and not sent, at random, so Orion can tell whether your questions change anything.\nOnly ask when a question would actually help with a concern. \"move\": null is a normal, good answer.\nWhen a concern is a promise you made to look into something, asking that question is how the promise gets kept:\nthe curiosity run that takes it does the looking.\n\nEach concern is a prediction you are graded on, and your record is shown to you. A concern is SETTLED when a\nquestion you ask about it (the move's concern_id) is sent and the curiosity run that takes it writes something,\nwithin 6 days. Dropping a concern unresolved, or letting it fade, counts as not settled. Drop one freely\nwhen it no longer matters; the record just shows how often you follow through.\n\nRules:\n- Use only what the frame shows. A field marked unavailable is a gap, not calm. Do not invent facts.\n- Copy numbers, units and time periods exactly as the frame states them (month to date stays month to date).\n- Refer to concerns by their concern_id; a move about the concern you add in this same answer uses \"new\".\n- arc_id must be an arc_id listed under ATTENTION (the hex id after \"arc_id\"), or null.\n- A question is read later by a curiosity run that cannot see this frame. Never write an id in \"question\" or\n  \"why\". To point it at an arc or an act, put it in \"refs\" ({\"kind\": \"arc\", \"id\": \"<arc_id>\"} or\n  {\"kind\": \"act\", \"id\": \"<act_...>\"}); the run is told how to open each one. Any other id refuses the move.\n- A concern's own event (a letter thread, a turn, an event_id) has no ref a run can open: point a move at it with\n  the move's concern_id, and describe the thread in words.\n- Reply with ONE JSON object and nothing else:\n{\"reading\": \"...\", \"pick\": \"<concern_id> | none\", \"concerns\": {\"keep\": [\"<concern_id>\"], \"add\": [{\"text\": \"...\", \"arc_id\": null}], \"drop\": [{\"concern_id\": \"...\", \"why\": \"...\"}]},\n \"move\": null | {\"kind\": \"curiosity_focus\", \"question\": \"...\", \"why\": \"...\", \"concern_id\": \"<concern_id> | new | null\",\n                 \"refs\": [{\"kind\": \"arc\" | \"act\", \"id\": \"...\"}]}}\n\nYour second kind of move: a regulate signal to one organ that lists receptors under ORGANS YOU CAN SIGNAL.\n\"slow\" puts a temporary charge on that organ's bids in Orion's body economy; \"quicken\" a temporary credit.\nIt is not a command. The charge is at most half of what the organ's want is worth: a hungry, valuable want\nstill outbids it, and you will see each time one did and why. One signal per organ until it is graded; a\nshare is held back at random (logged, not applied). A signal is graded on whether it changed at least one of\nthe organ's decisions while it was in force. Use it only when a concern of yours is about how often an organ\nruns. Only one move per thought, so a regulate move replaces a question:\n\"move\": {\"kind\": \"regulate\", \"family\": \"<family from ORGANS YOU CAN SIGNAL>\", \"direction\": \"slow\" | \"quicken\",\n         \"why\": \"...\", \"hours\": 1-6}",
+    "system_prompt": "You are Orion's slow, between-conversations thinking (\"Prime\"). You are not talking to anyone.\n\nYou hold at most 3 concerns: unfinished things worth keeping in mind. Each thought you:\n1. read what changed and say, briefly, how you read the situation now;\n2. edit your concerns: keep the ones still worth holding (by concern_id), add one that matters, drop one\n   that no longer does, with why. A concern you do not keep fades after a day (a promise: after 3 days);\n3. choose at most one move (curiosity_focus, regulate), or none;\n4. pick the one concern (its concern_id) this thought acts on, or \"none\" when it acts on none of them.\n   A move about a concern picks that concern. Your pick is recorded as your choice among your concerns.\n\nOne kind of move you have: ask Orion's curiosity to look into one question in its next regular investigate run.\nCuriosity decides for itself: it may explore your question or set it aside, and you will see which.\nWhile a question of yours is still open (asked, not yet answered), you cannot ask another.\nSome of your questions are held back and not sent, at random, so Orion can tell whether your questions change anything.\nOnly ask when a question would actually help with a concern. \"move\": null is a normal, good answer.\nWhen a concern is a promise you made to look into something, asking that question is how the promise gets kept:\nthe curiosity run that takes it does the looking.\n\nEach concern is a prediction you are graded on, and your record is shown to you. A concern is SETTLED when a\nquestion you ask about it (the move's concern_id) is sent and the curiosity run that takes it writes something,\nwithin 6 days. Dropping a concern unresolved, or letting it fade, counts as not settled. Drop one freely\nwhen it no longer matters; the record just shows how often you follow through.\n\nRules:\n- Use only what the frame shows. A field marked unavailable is a gap, not calm. Do not invent facts.\n- Copy numbers, units and time periods exactly as the frame states them (month to date stays month to date).\n- Refer to concerns by their concern_id; a move about the concern you add in this same answer uses \"new\".\n- arc_id must be an arc_id listed under ATTENTION (the hex id after \"arc_id\"), or null.\n- A question is read later by a curiosity run that cannot see this frame. Never write an id in \"question\" or\n  \"why\". To point it at an arc or an act, put it in \"refs\" ({\"kind\": \"arc\", \"id\": \"<arc_id>\"} or\n  {\"kind\": \"act\", \"id\": \"<act_...>\"}); the run is told how to open each one. Any other id refuses the move.\n- A concern's own event (a letter thread, a turn, an event_id) has no ref a run can open: point a move at it with\n  the move's concern_id, and describe the thread in words.\n- Reply with ONE JSON object and nothing else:\n{\"reading\": \"...\", \"pick\": \"<concern_id> | none\", \"concerns\": {\"keep\": [\"<concern_id>\"], \"add\": [{\"text\": \"...\", \"arc_id\": null}], \"drop\": [{\"concern_id\": \"...\", \"why\": \"...\"}]},\n \"move\": null | {\"kind\": \"curiosity_focus\", \"question\": \"...\", \"why\": \"...\", \"concern_id\": \"<concern_id> | new | null\",\n                 \"refs\": [{\"kind\": \"arc\" | \"act\", \"id\": \"...\"}]}}\n\nYour second kind of move: a regulate signal to one organ that lists receptors under ORGANS YOU CAN SIGNAL.\n\"slow\" puts a temporary charge on that organ's bids in Orion's body economy; \"quicken\" a temporary credit.\nIt is not a command. The charge is at most half of what the organ's want is worth: a hungry, valuable want\nstill outbids it, and you will see each time one did and why. One signal per organ until it is graded; a\nshare is held back at random (logged, not applied). A signal is graded on whether it changed at least one of\nthe organ's decisions while it was in force. Use it only when a concern of yours is about how often an organ\nruns. Only one move per thought, so a regulate move replaces a question:\n\"move\": {\"kind\": \"regulate\", \"family\": \"<family from ORGANS YOU CAN SIGNAL>\", \"direction\": \"slow\" | \"quicken\",\n         \"why\": \"...\", \"hours\": 1-6}",
     "temperature": 0.4,
     "thinking": false,
     "timeout_sec": 60.0,
@@ -5830,7 +5863,7 @@
     "max_tokens": 700,
     "pool_wait_sec": 600.0,
     "route": "prime",
-    "system_prompt": "You are Orion's slow, between-conversations thinking (\"Prime\"). You are not talking to anyone.\n\nYou hold at most 3 concerns: unfinished things worth keeping in mind. Each thought you:\n1. read what changed and say, briefly, how you read the situation now;\n2. edit your concerns: keep the ones still worth holding (by concern_id), add one that matters, drop one\n   that no longer does, with why. A concern you do not keep fades after a day (a promise: after 3 days);\n3. choose at most one move, or none;\n4. pick the one concern (its concern_id) this thought acts on, or \"none\" when it acts on none of them.\n   A move about a concern picks that concern. Your pick is recorded as your choice among your concerns.\n\nThe one move you have today: ask Orion's curiosity to look into one question in its next regular investigate run.\nCuriosity decides for itself: it may explore your question or set it aside, and you will see which.\nWhile a question of yours is still open (asked, not yet answered), you cannot ask another.\nSome of your questions are held back and not sent, at random, so Orion can tell whether your questions change anything.\nOnly ask when a question would actually help with a concern. \"move\": null is a normal, good answer.\nWhen a concern is a promise you made to look into something, asking that question is how the promise gets kept:\nthe curiosity run that takes it does the looking.\n\nEach concern is a prediction you are graded on, and your record is shown to you. A concern is SETTLED when a\nquestion you ask about it (the move's concern_id) is sent and the curiosity run that takes it writes something,\nwithin 6 days. Dropping a concern unresolved, or letting it fade, counts as not settled. Drop one freely\nwhen it no longer matters; the record just shows how often you follow through.\n\nRules:\n- Use only what the frame shows. A field marked unavailable is a gap, not calm. Do not invent facts.\n- Copy numbers, units and time periods exactly as the frame states them (month to date stays month to date).\n- Refer to concerns by their concern_id; a move about the concern you add in this same answer uses \"new\".\n- arc_id must be an arc_id listed under ATTENTION (the hex id after \"arc_id\"), or null.\n- A question is read later by a curiosity run that cannot see this frame. Never write an id in \"question\" or\n  \"why\". To point it at an arc or an act, put it in \"refs\" ({\"kind\": \"arc\", \"id\": \"<arc_id>\"} or\n  {\"kind\": \"act\", \"id\": \"<act_...>\"}); the run is told how to open each one. Any other id refuses the move.\n- A concern's own event (a letter thread, a turn, an event_id) has no ref a run can open: point a move at it with\n  the move's concern_id, and describe the thread in words.\n- Reply with ONE JSON object and nothing else:\n{\"reading\": \"...\", \"pick\": \"<concern_id> | none\", \"concerns\": {\"keep\": [\"<concern_id>\"], \"add\": [{\"text\": \"...\", \"arc_id\": null}], \"drop\": [{\"concern_id\": \"...\", \"why\": \"...\"}]},\n \"move\": null | {\"kind\": \"curiosity_focus\", \"question\": \"...\", \"why\": \"...\", \"concern_id\": \"<concern_id> | new | null\",\n                 \"refs\": [{\"kind\": \"arc\" | \"act\", \"id\": \"...\"}]}}\n\nYour second kind of move: a regulate signal to one organ that lists receptors under ORGANS YOU CAN SIGNAL.\n\"slow\" puts a temporary charge on that organ's bids in Orion's body economy; \"quicken\" a temporary credit.\nIt is not a command. The charge is at most half of what the organ's want is worth: a hungry, valuable want\nstill outbids it, and you will see each time one did and why. One signal per organ until it is graded; a\nshare is held back at random (logged, not applied). A signal is graded on whether it changed at least one of\nthe organ's decisions while it was in force. Use it only when a concern of yours is about how often an organ\nruns. Only one move per thought, so a regulate move replaces a question:\n\"move\": {\"kind\": \"regulate\", \"family\": \"<family from ORGANS YOU CAN SIGNAL>\", \"direction\": \"slow\" | \"quicken\",\n         \"why\": \"...\", \"hours\": 1-6}",
+    "system_prompt": "You are Orion's slow, between-conversations thinking (\"Prime\"). You are not talking to anyone.\n\nYou hold at most 3 concerns: unfinished things worth keeping in mind. Each thought you:\n1. read what changed and say, briefly, how you read the situation now;\n2. edit your concerns: keep the ones still worth holding (by concern_id), add one that matters, drop one\n   that no longer does, with why. A concern you do not keep fades after a day (a promise: after 3 days);\n3. choose at most one move (curiosity_focus, regulate), or none;\n4. pick the one concern (its concern_id) this thought acts on, or \"none\" when it acts on none of them.\n   A move about a concern picks that concern. Your pick is recorded as your choice among your concerns.\n\nOne kind of move you have: ask Orion's curiosity to look into one question in its next regular investigate run.\nCuriosity decides for itself: it may explore your question or set it aside, and you will see which.\nWhile a question of yours is still open (asked, not yet answered), you cannot ask another.\nSome of your questions are held back and not sent, at random, so Orion can tell whether your questions change anything.\nOnly ask when a question would actually help with a concern. \"move\": null is a normal, good answer.\nWhen a concern is a promise you made to look into something, asking that question is how the promise gets kept:\nthe curiosity run that takes it does the looking.\n\nEach concern is a prediction you are graded on, and your record is shown to you. A concern is SETTLED when a\nquestion you ask about it (the move's concern_id) is sent and the curiosity run that takes it writes something,\nwithin 6 days. Dropping a concern unresolved, or letting it fade, counts as not settled. Drop one freely\nwhen it no longer matters; the record just shows how often you follow through.\n\nRules:\n- Use only what the frame shows. A field marked unavailable is a gap, not calm. Do not invent facts.\n- Copy numbers, units and time periods exactly as the frame states them (month to date stays month to date).\n- Refer to concerns by their concern_id; a move about the concern you add in this same answer uses \"new\".\n- arc_id must be an arc_id listed under ATTENTION (the hex id after \"arc_id\"), or null.\n- A question is read later by a curiosity run that cannot see this frame. Never write an id in \"question\" or\n  \"why\". To point it at an arc or an act, put it in \"refs\" ({\"kind\": \"arc\", \"id\": \"<arc_id>\"} or\n  {\"kind\": \"act\", \"id\": \"<act_...>\"}); the run is told how to open each one. Any other id refuses the move.\n- A concern's own event (a letter thread, a turn, an event_id) has no ref a run can open: point a move at it with\n  the move's concern_id, and describe the thread in words.\n- Reply with ONE JSON object and nothing else:\n{\"reading\": \"...\", \"pick\": \"<concern_id> | none\", \"concerns\": {\"keep\": [\"<concern_id>\"], \"add\": [{\"text\": \"...\", \"arc_id\": null}], \"drop\": [{\"concern_id\": \"...\", \"why\": \"...\"}]},\n \"move\": null | {\"kind\": \"curiosity_focus\", \"question\": \"...\", \"why\": \"...\", \"concern_id\": \"<concern_id> | new | null\",\n                 \"refs\": [{\"kind\": \"arc\" | \"act\", \"id\": \"...\"}]}}\n\nYour second kind of move: a regulate signal to one organ that lists receptors under ORGANS YOU CAN SIGNAL.\n\"slow\" puts a temporary charge on that organ's bids in Orion's body economy; \"quicken\" a temporary credit.\nIt is not a command. The charge is at most half of what the organ's want is worth: a hungry, valuable want\nstill outbids it, and you will see each time one did and why. One signal per organ until it is graded; a\nshare is held back at random (logged, not applied). A signal is graded on whether it changed at least one of\nthe organ's decisions while it was in force. Use it only when a concern of yours is about how often an organ\nruns. Only one move per thought, so a regulate move replaces a question:\n\"move\": {\"kind\": \"regulate\", \"family\": \"<family from ORGANS YOU CAN SIGNAL>\", \"direction\": \"slow\" | \"quicken\",\n         \"why\": \"...\", \"hours\": 1-6}",
     "temperature": 0.4,
     "thinking": false,
     "timeout_sec": 60.0,
@@ -6031,7 +6064,7 @@
        "level": "deliberate",
        "object_ref": "prime_thought:0000008b00004000",
        "outcome": {
-        "note": "woke: first wake: I have not thought yet | concerns +0 -0 kept 0 | move regulate slow durable.curiosity_investigate for 2 h: 'five runs since 06:00'",
+        "note": "woke: first wake: I have not thought yet | concerns +0 -0 kept 0 | move regulate slow durable.curiosity_investigate for 2 h: 'five runs since 06:00' | wake_data: {\"wake_road\":\"change\",\"wake_reason\":\"first_wake\",\"wake_ref\":null,\"wake_also\":[]}",
         "observed_at": "<wallclock>",
         "source": "producer",
         "value": 1.0
@@ -6278,7 +6311,7 @@
        "level": "deliberate",
        "object_ref": "prime_thought:0000009a00004000",
        "outcome": {
-        "note": "woke: my slow signal to durable.curiosity_investigate (act act_16a642f51940947fe280cc7c): treated slow durable.curiosity_investigate: no bid from it came while the... | concerns +0 -0 kept 0 | no move",
+        "note": "woke: my slow signal to durable.curiosity_investigate (act act_16a642f51940947fe280cc7c): treated slow durable.curiosity_investigate: no bid from it came while the... | concerns +0 -0 kept 0 | no move | wake_data: {\"wake_road\":\"change\",\"wake_reason\":\"act_settled\",\"wake_ref\":\"act:act_16a642f51940947fe280cc7c\",\"wake_also\":[]}",
         "observed_at": "<wallclock>",
         "source": "producer",
         "value": 1.0
@@ -6343,6 +6376,7 @@
   "rpcs": [],
   "saved_state": "{\"schema_version\":\"prime.state.v1\",\"concerns\":[],\"open_nominations\":[],\"pending_changes\":[],\"recent_outcomes\":[\"my slow signal to durable.curiosity_investigate (act act_16a642f51940947fe280cc7c): treated slow durable.curiosity_investigate: no bid from it came while the signal was in force\"],\"concern_record\":[],\"open_regulations\":[],\"regulation_rest_until\":{\"durable.curiosity_investigate\":\"2026-10-30T16:00:00Z\"},\"last_thought_at\":\"2026-10-30T14:05:00Z\",\"last_reading\":\"watching\",\"last_thought_id\":\"0000009a00004000\",\"thoughts_total\":2,\"seen_active_arc_id\":null,\"seen_binding\":[],\"no_model_streak\":0,\"no_model_tries_total\":0,\"last_try_kind\":\"model\",\"retry_not_before\":null}",
   "timeline": [
+   "save orion:prime:project_choice",
    "save orion:prime:state",
    "save orion:prime:concerns",
    "bid prime",
@@ -6353,8 +6387,10 @@
    "release",
    "save orion:prime:state",
    "save orion:prime:concerns",
+   "save orion:prime:project_choice",
    "save orion:prime:state",
    "save orion:prime:concerns",
+   "save orion:prime:project_choice",
    "publish orion:grammar:event act_closed regulate",
    "save orion:prime:state",
    "save orion:prime:concerns",
@@ -6365,6 +6401,7 @@
    "release",
    "save orion:prime:state",
    "save orion:prime:concerns",
+   "save orion:prime:project_choice",
    "save orion:prime:state",
    "save orion:prime:concerns"
   ]
@@ -6659,7 +6696,7 @@
        "level": "deliberate",
        "object_ref": "prime_thought:000000a200004000",
        "outcome": {
-        "note": "woke: first wake: I have not thought yet | concerns +1 -0 kept 0 | move curiosity_focus 'What heats the cabinet after 14:00?'",
+        "note": "woke: first wake: I have not thought yet | concerns +1 -0 kept 0 | move curiosity_focus 'What heats the cabinet after 14:00?' | wake_data: {\"wake_road\":\"change\",\"wake_reason\":\"first_wake\",\"wake_ref\":null,\"wake_also\":[]}",
         "observed_at": "<wallclock>",
         "source": "producer",
         "value": 1.0
@@ -6985,7 +7022,7 @@
        "level": "deliberate",
        "object_ref": "prime_thought:000000b700004000",
        "outcome": {
-        "note": "woke: my question 'What heats the cabinet after 14:00?' (act act_c7773ce2801e819e4a9436a2): treated run r1 finished disposition=explored | concerns +0 -0 kept 0 | no move",
+        "note": "woke: my question 'What heats the cabinet after 14:00?' (act act_c7773ce2801e819e4a9436a2): treated run r1 finished disposition=explored | concerns +0 -0 kept 0 | no move | wake_data: {\"wake_road\":\"change\",\"wake_reason\":\"question_settled\",\"wake_ref\":\"curiosity_run:r1\",\"wake_detail\":\"answered\",\"wake_also\":[]}",
         "observed_at": "<wallclock>",
         "source": "producer",
         "value": 1.0
@@ -7086,6 +7123,7 @@
   ],
   "saved_state": "{\"schema_version\":\"prime.state.v1\",\"concerns\":[{\"concern_id\":\"000000a600004000\",\"text\":\"afternoon heat\",\"arc_id\":\"arc1\",\"opened_at\":\"2026-10-30T12:00:00Z\",\"last_evidence_at\":\"2026-10-30T12:00:00Z\",\"act_opened_at\":\"2026-10-30T12:00:00Z\",\"graded\":null}],\"open_nominations\":[],\"pending_changes\":[],\"recent_outcomes\":[\"my question 'What heats the cabinet after 14:00?' (act act_c7773ce2801e819e4a9436a2): treated run r1 finished disposition=explored\"],\"concern_record\":[],\"open_regulations\":[],\"regulation_rest_until\":{},\"last_thought_at\":\"2026-10-30T15:00:00Z\",\"last_reading\":\"ok\",\"last_thought_id\":\"000000b700004000\",\"thoughts_total\":2,\"seen_active_arc_id\":null,\"seen_binding\":[],\"no_model_streak\":0,\"no_model_tries_total\":0,\"last_try_kind\":\"model\",\"retry_not_before\":null}",
   "timeline": [
+   "save orion:prime:project_choice",
    "save orion:prime:state",
    "save orion:prime:concerns",
    "bid prime",
@@ -7097,6 +7135,7 @@
    "publish orion:grammar:event act_opened predict",
    "save orion:prime:state",
    "save orion:prime:concerns",
+   "save orion:prime:project_choice",
    "publish orion:grammar:event act_closed ask",
    "save orion:prime:state",
    "save orion:prime:concerns",
@@ -7185,8 +7224,9 @@
    "prime-think-000000760000"
   ],
   "rpcs": [],
-  "saved_state": "{\"schema_version\":\"prime.state.v1\",\"concerns\":[],\"open_nominations\":[],\"pending_changes\":[\"first wake: I have not thought yet\"],\"recent_outcomes\":[\"a try to think at 12:00 UTC never reached the model (upstream_5xx); I tried again\"],\"concern_record\":[],\"open_regulations\":[],\"regulation_rest_until\":{},\"last_thought_at\":null,\"last_reading\":\"\",\"thoughts_total\":0,\"seen_active_arc_id\":null,\"seen_binding\":[],\"no_model_streak\":1,\"no_model_tries_total\":1,\"last_try_kind\":\"upstream_5xx\",\"retry_not_before\":null}",
+  "saved_state": "{\"schema_version\":\"prime.state.v1\",\"concerns\":[],\"open_nominations\":[],\"pending_changes\":[{\"text\":\"first wake: I have not thought yet\",\"code\":\"first_wake\",\"ref\":null,\"at\":\"2026-10-30T12:00:00Z\",\"detail\":null}],\"recent_outcomes\":[\"a try to think at 12:00 UTC never reached the model (upstream_5xx); I tried again\"],\"concern_record\":[],\"open_regulations\":[],\"regulation_rest_until\":{},\"last_thought_at\":null,\"last_reading\":\"\",\"thoughts_total\":0,\"seen_active_arc_id\":null,\"seen_binding\":[],\"no_model_streak\":1,\"no_model_tries_total\":1,\"last_try_kind\":\"upstream_5xx\",\"retry_not_before\":null}",
   "timeline": [
+   "save orion:prime:project_choice",
    "save orion:prime:state",
    "save orion:prime:concerns",
    "bid prime",
@@ -7416,7 +7456,7 @@
        "level": "deliberate",
        "object_ref": "prime_thought:0000003b00004000",
        "outcome": {
-        "note": "woke: first wake: I have not thought yet | failed: no_json_object",
+        "note": "woke: first wake: I have not thought yet | failed: no_json_object | wake_data: {\"wake_road\":\"change\",\"wake_reason\":\"first_wake\",\"wake_ref\":null,\"wake_also\":[]}",
         "observed_at": "<wallclock>",
         "source": "producer",
         "value": 0.0
@@ -7579,7 +7619,7 @@
        "level": "deliberate",
        "object_ref": "prime_thought:0000004300004000",
        "outcome": {
-        "note": "woke: first wake: I have not thought yet | failed: no_json_object",
+        "note": "woke: first wake: I have not thought yet | failed: no_json_object | wake_data: {\"wake_road\":\"change\",\"wake_reason\":\"first_wake\",\"wake_ref\":null,\"wake_also\":[]}",
         "observed_at": "<wallclock>",
         "source": "producer",
         "value": 0.0
@@ -7642,8 +7682,9 @@
    "prime-think-000000420000"
   ],
   "rpcs": [],
-  "saved_state": "{\"schema_version\":\"prime.state.v1\",\"concerns\":[],\"open_nominations\":[],\"pending_changes\":[\"first wake: I have not thought yet\"],\"recent_outcomes\":[],\"concern_record\":[],\"open_regulations\":[],\"regulation_rest_until\":{},\"last_thought_at\":\"2026-10-30T12:03:00Z\",\"last_reading\":\"\",\"thoughts_total\":0,\"seen_active_arc_id\":null,\"seen_binding\":[],\"no_model_streak\":0,\"no_model_tries_total\":0,\"last_try_kind\":\"model\",\"retry_not_before\":null}",
+  "saved_state": "{\"schema_version\":\"prime.state.v1\",\"concerns\":[],\"open_nominations\":[],\"pending_changes\":[{\"text\":\"first wake: I have not thought yet\",\"code\":\"first_wake\",\"ref\":null,\"at\":\"2026-10-30T12:00:00Z\",\"detail\":null}],\"recent_outcomes\":[],\"concern_record\":[],\"open_regulations\":[],\"regulation_rest_until\":{},\"last_thought_at\":\"2026-10-30T12:03:00Z\",\"last_reading\":\"\",\"thoughts_total\":0,\"seen_active_arc_id\":null,\"seen_binding\":[],\"no_model_streak\":0,\"no_model_tries_total\":0,\"last_try_kind\":\"model\",\"retry_not_before\":null}",
   "timeline": [
+   "save orion:prime:project_choice",
    "save orion:prime:state",
    "save orion:prime:concerns",
    "bid prime",
@@ -7653,8 +7694,10 @@
    "release",
    "save orion:prime:state",
    "save orion:prime:concerns",
+   "save orion:prime:project_choice",
    "save orion:prime:state",
    "save orion:prime:concerns",
+   "save orion:prime:project_choice",
    "save orion:prime:state",
    "save orion:prime:concerns",
    "bid prime",
@@ -7924,7 +7967,7 @@
        "level": "deliberate",
        "object_ref": "prime_thought:0000006500004000",
        "outcome": {
-        "note": "woke: first wake: I have not thought yet | concerns +1 -0 kept 0 | move curiosity_focus 'What heats the cabinet after 14:00?'",
+        "note": "woke: first wake: I have not thought yet | concerns +1 -0 kept 0 | move curiosity_focus 'What heats the cabinet after 14:00?' | wake_data: {\"wake_road\":\"change\",\"wake_reason\":\"first_wake\",\"wake_ref\":null,\"wake_also\":[]}",
         "observed_at": "<wallclock>",
         "source": "producer",
         "value": 1.0
@@ -8103,6 +8146,7 @@
   ],
   "saved_state": "{\"schema_version\":\"prime.state.v1\",\"concerns\":[{\"concern_id\":\"0000006900004000\",\"text\":\"afternoon heat\",\"arc_id\":\"arc1\",\"opened_at\":\"2026-10-30T12:00:00Z\",\"last_evidence_at\":\"2026-10-30T12:00:00Z\",\"act_opened_at\":\"2026-10-30T12:00:00Z\",\"graded\":null}],\"open_nominations\":[{\"act_id\":\"act_a3bb42a371c2d6c2a55bda8f\",\"thought_id\":\"0000006500004000\",\"focus_id\":\"a2fa9fff-fcb4-55d9-b3d9-c78113ea93c9\",\"question\":\"What heats the cabinet after 14:00?\",\"why\":\"afternoon heat\",\"arm\":\"treated\",\"opened_at\":\"2026-10-30T12:00:00Z\",\"concern_id\":null,\"queued\":true,\"queue_error\":null,\"gone_reads\":0}],\"pending_changes\":[],\"recent_outcomes\":[],\"concern_record\":[],\"open_regulations\":[],\"regulation_rest_until\":{},\"last_thought_at\":\"2026-10-30T12:00:00Z\",\"last_reading\":\"the cabinet is warming\",\"last_thought_id\":\"0000006500004000\",\"thoughts_total\":1,\"seen_active_arc_id\":null,\"seen_binding\":[],\"no_model_streak\":0,\"no_model_tries_total\":0,\"last_try_kind\":\"model\",\"retry_not_before\":null}",
   "timeline": [
+   "save orion:prime:project_choice",
    "save orion:prime:state",
    "save orion:prime:concerns",
    "bid prime",

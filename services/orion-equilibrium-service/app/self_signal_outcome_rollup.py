@@ -241,8 +241,11 @@ class SelfSignalOutcomeRollup:
         history: Callable[[str], list[tuple[datetime, float]]],
         node_ids: Iterable[str],
         history_start: datetime | None,
+        rested: Callable[[datetime, datetime], bool] | None = None,
     ) -> CycleResult:
-        """Blocking (call from a thread). Never raises for a read failure: returns ``skipped``."""
+        """Blocking (call from a thread). Never raises for a read failure: returns ``skipped``.
+        ``rested(start, end)``: was Orion's model host resting in that span (orion/rest_mode)? Such an hour keeps its
+        signals but gets no outcomes: its failed turns came from the power-down, not from how the body felt."""
         now = _aware(now)
         try:
             if not self.loaded:
@@ -263,6 +266,8 @@ class SelfSignalOutcomeRollup:
                 per_signal = {sid: classify_signal_hours(sid, history(sid), due) for sid in signals}
                 for h in due:
                     outcomes = list(turns.get(h, [])) + ([rpc[h]] if h in rpc else [])
+                    if rested is not None and rested(h, h + HOUR):
+                        outcomes = []
                     hist_h = 0.0 if history_start is None else max(0.0, (h - _aware(history_start)).total_seconds() / 3600.0)
                     new_rows.append(build_hour_row(
                         h, signals=[per_signal[s][h] for s in signals], outcomes=outcomes,

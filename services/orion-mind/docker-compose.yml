@@ -63,7 +63,7 @@ services:
       PRIME_STARVED_LLM_ROUTE: ${PRIME_STARVED_LLM_ROUTE:-prime_starved}
       PRIME_SEAT_WAIT_SEC: ${PRIME_SEAT_WAIT_SEC:-600}
       PRIME_BID_LANE: ${PRIME_BID_LANE:-chat}
-      PRIME_MAX_TOKENS: ${PRIME_MAX_TOKENS:-700}
+      PRIME_MAX_TOKENS: ${PRIME_MAX_TOKENS:-1800}
       PRIME_LLM_TIMEOUT_SEC: ${PRIME_LLM_TIMEOUT_SEC:-60}
       PRIME_HOLDBACK_FRACTION: ${PRIME_HOLDBACK_FRACTION:-0.2}
       PRIME_DURABLE_RUNS_URL: ${PRIME_DURABLE_RUNS_URL:-http://orion-athena-durable-runs:8121}
@@ -91,15 +91,24 @@ services:
       PRIME_INTENTION_TAKE_ON_ENABLED: ${PRIME_INTENTION_TAKE_ON_ENABLED:-true}
       PRIME_INTENTION_TURN_TIMEOUT_SEC: ${PRIME_INTENTION_TURN_TIMEOUT_SEC:-3600}
       PRIME_SITTING_WAKE_ENABLED: ${PRIME_SITTING_WAKE_ENABLED:-true}
+      PRIME_CATCHUP_ENABLED: ${PRIME_CATCHUP_ENABLED:-true}
+      PRIME_PRESENCE_ENABLED: ${PRIME_PRESENCE_ENABLED:-true}
       PRIME_HUNGER_NEEDS_ENABLED: ${PRIME_HUNGER_NEEDS_ENABLED:-true}
       PRIME_HUNGER_THRESHOLD: ${PRIME_HUNGER_THRESHOLD:-0.5}
       PRIME_HUNGER_DAILY_BUDGET: ${PRIME_HUNGER_DAILY_BUDGET:-24}
       PRIME_HUNGER_READ_SEC: ${PRIME_HUNGER_READ_SEC:-300}
       PRIME_PREDICTION_URL: ${PRIME_PREDICTION_URL-http://orion-athena-prediction:8132}
+      PRIME_EXPLORER_URL: ${PRIME_EXPLORER_URL-http://orion-athena-explorer:8133}
+      AGENDA_WAKES: ${AGENDA_WAKES:-true}
+      AGENDA_DAILY_BUDGET: ${AGENDA_DAILY_BUDGET:-8}
+      AGENDA_ITEM_TTL_HOURS: ${AGENDA_ITEM_TTL_HOURS:-72}
+      SENTINEL_HUNGER_ROAD: ${SENTINEL_HUNGER_ROAD:-false}
       PRIME_PERSONALITY_LINE_ENABLED: ${PRIME_PERSONALITY_LINE_ENABLED:-false}
       # The attention schema line in Prime's frame (orion/prime/attention_line.py); see .env_example.
       PRIME_ATTENTION_SCHEMA_LINE_ENABLED: ${PRIME_ATTENTION_SCHEMA_LINE_ENABLED:-true}
-      PRIME_ATTENTION_SCHEMA_PG_DSN: ${PRIME_ATTENTION_SCHEMA_PG_DSN:-}
+      PRIME_ATTENTION_SCHEMA_PG_DSN: ${MIND_PG_DSN}
+      # Retired key (app/settings.py); blank so a stale line in services/orion-mind/.env cannot enter the container.
+      RECALL_TRANSPORT_PG_DSN: ""
       # Orion's consent to a Claude tool call (app/prime_consent.py); see .env_example.
       PRIME_CONSENT_ENABLED: ${PRIME_CONSENT_ENABLED:-true}
       PRIME_CONSENT_LLM_ROUTE: ${PRIME_CONSENT_LLM_ROUTE:-prime_consent}
@@ -109,7 +118,7 @@ services:
       # Self-monitor E1 act gate on Prime's acts (app/prime_loop.py); see .env_example.
       SELF_MONITOR_ACT_GATE_ENABLED: ${SELF_MONITOR_ACT_GATE_ENABLED:-true}
       SELF_MONITOR_PROBE_INTERVAL_SEC: ${SELF_MONITOR_PROBE_INTERVAL_SEC:-21600}
-      SELF_MONITOR_LEDGER_PG_DSN: ${SELF_MONITOR_LEDGER_PG_DSN:-}
+      SELF_MONITOR_LEDGER_PG_DSN: ${MIND_PG_DSN}
       # The curiosity replica (app/replica_loop.py); see .env_example.
       CURIOSITY_REPLICA_ENABLED: ${CURIOSITY_REPLICA_ENABLED:-true}
       CURIOSITY_REPLICA_TICK_SEC: ${CURIOSITY_REPLICA_TICK_SEC:-15}
@@ -121,7 +130,7 @@ services:
       CURIOSITY_REPLICA_MAX_TOKENS: ${CURIOSITY_REPLICA_MAX_TOKENS:-500}
       CURIOSITY_REPLICA_LLM_TIMEOUT_SEC: ${CURIOSITY_REPLICA_LLM_TIMEOUT_SEC:-40}
       CURIOSITY_REPLICA_HUB_URL: ${CURIOSITY_REPLICA_HUB_URL:-http://100.92.216.81:8080}
-      CURIOSITY_REPLICA_PG_DSN: ${CURIOSITY_REPLICA_PG_DSN:-}
+      CURIOSITY_REPLICA_PG_DSN: ${MIND_PG_DSN}
       CURIOSITY_REPLICA_ANSWERS_ENABLED: ${CURIOSITY_REPLICA_ANSWERS_ENABLED:-true}
       CURIOSITY_REPLICA_REFUSAL_HOLDBACK_FRACTION: ${CURIOSITY_REPLICA_REFUSAL_HOLDBACK_FRACTION:-0.2}
       CURIOSITY_REPLICA_CHALLENGE_HOLDBACK_FRACTION: ${CURIOSITY_REPLICA_CHALLENGE_HOLDBACK_FRACTION:-0.2}
@@ -137,13 +146,19 @@ services:
       # identical gap (see channel_glossary.py's own docstring).
       - ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}:/repo:ro
       - ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}:/mnt/scripts/Orion-Sapienform:ro
+      # Secret files on this checkout (.env and .env.*) are covered at container
+      # create, not by a line here. scripts/safe_docker_build.sh runs
+      # scripts/harness_secret_mounts.py. A read returns nothing. .env_example
+      # stays. A file added after create stays visible until the next create.
     networks:
       app-net:
         aliases:
           - orion-athena-mind
           - orion-mind
     ports:
-      - "${HOST_PORT:-6611}:${PORT:-6611}"
+      # Only this host (Hub runs on its network). Every other caller uses the Docker name, and a container must not get in through
+      # the published port as if it were the host: POST /agenda/{id}/answer speaks for Juniper (app/caller.py).
+      - "127.0.0.1:${HOST_PORT:-6611}:${PORT:-6611}"
     healthcheck:
       test:
         [

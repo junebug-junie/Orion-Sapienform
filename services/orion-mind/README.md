@@ -151,9 +151,82 @@ now read (`include=`), so it can be cited. When a need wakes Prime the bid carri
 `orion.prime.hunger.parse_woke_need`); a
 change-woken one starts `woke: <changes>` as before. Off: no needs, Prime wakes on changes only (the floor is not
 restored). Replay on live data: `orion/prime/evals/run_prime_hunger_replay.py`.
+**The catch-up: what happened, in order (`orion/prime/stretch.py`, `PRIME_CATCHUP_ENABLED`, ships on).** The now below is
+a glance; this is the stretch. Each thought reads durable-runs `GET /temporal-self/catch-up?run_ref=prime_thought:<id>` into
+the frame section WHAT HAPPENED, IN ORDER: the finished episodes Prime has not been shown yet, oldest lived first, at
+most 12, with the gaps between them and what the senses counted there. The thought's act note ends with
+`shown_episodes: <ids>` (that list is the proof of reading), and the read is closed with `POST /temporal-self/now/use`.
+Only a closed read marks episodes read, by id, so closing 12 never skips the 13th; a try that never reached the model
+closes nothing. On every tick Prime also looks (no `run_ref`: nothing is stored) and publishes the unread count and the
+latest beat to Redis `orion:prime:stretch` (`PrimeStretchViewV1`), which the Prime block shows as one
+`[stretch:<id>]` line. Reading never wakes Prime and adds no field to its saved state. A failed read closes nothing and the
+frame says the stretch was not read. Design: `docs/superpowers/specs/2026-12-11-prime-wake-nod-design.md`, patch 1.
+
+**Why a thought woke, as data (`orion/prime/wake.py`, issue #5156).** Each waiting change is a record: its sentence, a code
+from a fixed list, the stored record behind it and a time. A thought's act note ends with `wake_data: {...}`, and the
+`prime_thought` experience carries it as `wake_road` (`hunger`, `change` or `agenda`), `wake_reason`, `wake_ref` and `wake_also` (everything
+else that waited). Hunger goes before a change; the oldest change is the reason. The 24 a day are the `hunger` rows plus
+the `change` rows. A permission answer has no `wake_road`. A call that records a change with no listed code fails
+`orion/prime/tests/test_prime_wake.py`; a reason outside the list is stored as `unlisted`.
+`wake_dropped` counts changes the list of 20 had no room for. `wake_unreadable` means wake data was there and did not read;
+a row with no `wake_` key had none.
+
+**Presence and activation (`orion/prime/presence.py`, `PRIME_PRESENCE_ENABLED`, ships on).** Presence is `off` or `present`.
+Activation is `low_activity`, `gathering` (a relevant event whose stored record no tick has read yet), `wake` (a thought is
+under way). DEEP WORK of the design is not in the code until an investigation can produce it. A thought never changes presence. While the body reads `strained` or
+`unknown`, activation stays at `low_activity`, except for a thought. The reason says which: `body_holds_down` is strained,
+`body_unread` is no usable reading, and each stored change carries the level read (`body`).
+A reading that stops (`body_unread`) or comes back (`body_read`) is stored even when nothing else moved, but not while Prime is off: the row of coming back on carries the level. The value is saved to Redis
+`orion:prime:presence:latest` on every save, and every 15 s while a thought waits or runs, for no longer than one thought may
+take. **A reader must use `orion/schemas/presence.py` `presence_now`: no save for 3 ticks (45 s) means off.**
+`GET /presence` answers that way. Each change goes out on `orion:prime:presence` and is stored by orion-durable-runs in
+`prime_presence_event`.
+
+**The OFF switch** is Juniper's: the Prime button in Hub's Operator Tools (Redis `orion:prime:presence:switch`). The stored
+change says what wrote it (`switched_by`: the door and the client address; Hub has no login) and the reason typed
+(`switched_why`). A lost switch key does not turn Prime back on. Off: a thought
+under way finishes, then Prime starts no thought, orders nothing and lets nothing expire. Turns are still heard; they wait in
+`orion:prime:presence:heard` (400 at most) and are taken in when Prime is back.
+Permission answers for Claude's tools go on. Back on: the time limits of concerns and of work Prime took on move forward by
+the pause. The age of a question sent to curiosity does not move: its run goes on in Hub. The day letter's deadline does not
+move either: a letter whose deadline passes while Prime is off is missed. Back on, each day that got no letter is recorded, and
+the next letter names it.
+
+**Deploy and roll back.** orion-hub, orion-durable-runs and orion-harness-governor read Prime's saved state and refuse a shape
+they do not know. Rebuild those three before orion-mind (`scripts/service_rebuild_paths.yaml` does). To go back to an
+orion-mind from before issue #5156: stop orion-mind, run `scripts/prime_state_to_plain.py --redis-url <url> --apply`, then start the
+old image. Without that step Prime starts empty and loses the concerns it holds.
+
+**The work agenda (issue #5158, `app/prime_agenda.py`, rules in `orion/prime/agenda.py`, on when `PRIME_EXPLORER_URL` is set).** What the
+explorers and sentinels found, grouped into threads that Prime can answer. orion-mind alone writes it: Redis `orion:prime:agenda`
+(`PrimeAgendaV1`), with a nudge on the bus channel of the same name after each change, and a save every minute so that `as_of` shows it is alive.
+
+- **Read.** `GET /exploration/findings` on orion-explorer, at once after `orion:exploration:finding` and every minute, always from 72 h back.
+  What Orion holds comes from orion-durable-runs `GET /working-context`. When that can not be read, Prime's own concerns and open questions count.
+- **An agenda that can not be read is never replaced.** Nothing is admitted, answered or saved, `GET /agenda` answers 503 with the reason, and
+  the frame says so. A value that does not parse stays until someone repairs or removes the key.
+- **Wakes.** Hunger goes first, then a change, then a ripe thread. At most `AGENDA_DAILY_BUDGET` (8) in 24 h on a list of its own. Also held by the
+  5-minute spacing, a Juniper turn, the self-monitor, the body bid, and a strained or unread body. A thread that is held stays ripe and presence
+  stays `gathering`. `AGENDA_WAKES=false`: findings are kept and shown and start nothing.
+- **OFF.** Nothing is read or admitted, and the clocks stop. Juniper's answers still count.
+- **The frame** has WHAT YOUR PROCESSES ARE DOING in every thought (`orion/prime/processes.py`, reads in `app/process_reads.py`). A part that is empty
+  says so, and a part that could not be read says that. The mode of a look is never read.
+- **Answers.** `threads` in Prime's reply: keep, set aside, join, split, accept, each read alone. A bad one becomes a line in the next frame. Two
+  larger moves: `commission_look` and `steer`, both verb `look` in the act ledger. No share of them is held back at random.
+- **`commission_look` runs through cortex** (`skills.exploration.commission_look.v1`). orion-mind waits up to 20 s for orion-cortex-exec, whose verb posts
+  the look back to `POST /agenda/looks`. Only a look this process waits for is taken. No answer in time is not a yes and is not tried again.
+- **Accept** is also told to orion-prediction (`POST /scouts/regions/{id}/accept`), for up to 2 h until it has it.
+- **`POST /agenda/{id}/answer`** is Juniper's: `{action, reason, item_ids, with_thread_id, prefer_refs, avoid_refs, domains}`, where the id is a thread or the
+  `request_id` of a look. Other containers get 403 (`app/caller.py`). Hub runs on the host and reaches it at `http://127.0.0.1:6611`: the port is
+  published on 127.0.0.1 only, so nobody else arrives as the host. 409 says why the rules refuse it.
+
+**Earlier hunger reads.** When orion-durable-runs says on `orion:temporal_self:surprise` that it stored a surprise hunger counts,
+the next tick starts at once and reads hunger. The message carries ids only. Without it, the read happens at its usual time
+(`PRIME_HUNGER_READ_SEC`).
+
 **Orion's now (integration patch 3).** Each thought reads durable-runs `GET /temporal-self/now?organ=prime&since=<last
-thought - 120 s>` into the frame section WHAT YOUR ORGANS LIVED SINCE YOUR LAST THOUGHT (at most 12 experiences of other
-organs, each with `[experience:<id>]`, salience, refs). Prime cites what it used with `refs: [{"kind": "experience",
+thought - 120 s>` into the frame section WHAT YOUR ORGANS LIVED SINCE YOUR LAST THOUGHT (at most 24 experiences of other
+organs, a seat for every organ since #4752, each with `[experience:<id>]`, salience, refs). Prime cites what it used with `refs: [{"kind": "experience",
 "id": ...}]`; at the thought's close the shown cites (at most 3) go to `POST /temporal-self/now/use` with the read's
 `shown_id`. The now off (404, `TEMPORAL_SELF_NOW_ENABLED=false` on durable-runs) or unreachable: no section, and the
 thought goes on. A failed use POST is logged (`prime_now_use_failed`), never a failed thought. Logs: `prime_now_read`,
@@ -272,9 +345,13 @@ concern record), so a restart resumes. Rolling the image back to before step 3 n
 first (the older code refuses unknown keys and would start empty):
 `redis-cli -u redis://100.92.216.81:6379/0 GET orion:prime:state | python3 -c "import json,sys;d=json.load(sys.stdin);[d.pop(k,None) for k in ('open_regulations','regulation_rest_until')];print(json.dumps(d))" | redis-cli -u redis://100.92.216.81:6379/0 -x SET orion:prime:state`.
 
-**Juniper first.** `main.mind_run` marks a positively-marked Juniper turn (`engine.carries_live_turn`). `mind_run` runs
-the synchronous `run_mind` on the event loop, so Prime's tick cannot run during a turn at all (the `active()` check
-keeps that true if `run_mind` ever moves to a thread). A thought whose model call overlapped a turn is discarded
+**Juniper first.** `main.mind_run` marks a positively-marked Juniper turn (`engine.carries_live_turn`). Her
+turns have their own lane: a background Mind run (world-pulse reading, curiosity, PR round-ups) no longer makes them
+wait (issue #5284). Each lane does one run at a time. Every run logs `mind_run_slot lane= waited_ms=` and stores the
+wait as `slot_wait_ms` in `timing_ms_by_phase`. A run whose caller left before it started is not run: it logs
+`mind_run_skipped reason=caller_gone` and the next one starts (issue #5295). One already running is not stopped. `/health` shows `mind_runs_in_progress` per lane: read it before a
+restart, because a run in progress is cut and its turn goes on without Mind. `run_mind` runs in a worker thread, so
+Prime's tick goes on during a turn, and the `active()` check keeps Prime from bidding. A thought whose model call overlapped a turn is discarded
 (`preempted`), and the `background` route keeps a Prime call from starting while Juniper's call holds the slot.
 NOT done: cancelling a model call already generating on the chat lane (the bus RPC has no cancel);
 `PRIME_MAX_TOKENS` bounds that delay (live smoke: ~220 tokens, 3-7 s on the 8B metacog model; lane 0 UNVERIFIED).
@@ -287,6 +364,7 @@ for slack by design.
 | `PRIME_TICK_SEC` | `15` | CPU tick |
 | `PRIME_REFRACTORY_SEC` | `300` | least time between thoughts (at most 12 an hour while E9 is measured) |
 | `PRIME_HUNGER_NEEDS_ENABLED` | `true` | hunger needs wake Prime (off: changes only; the quiet floor is deleted) |
+| `PRIME_CATCHUP_ENABLED` | `true` | each thought shows up to 12 unread episodes in lived order and marks them read; off: no read, no close, no section, no block line |
 | `PRIME_SITTING_WAKE_ENABLED` | `true` | a game sitting wakes Prime when it passes 3 min and when it ends; at most 2 thoughts name one sitting; the frame shows one sitting line (`orion/prime/sitting.py`; reads `orion:retro:sitting` and `orion:retro:watch` on the bus Redis) |
 | `PRIME_ATTENTION_SCHEMA_LINE_ENABLED` | `true` | the frame shows YOUR ATTENTION SCHEMA: one line from the newest `substrate_attention_self_model` row (what is salient, top-down or bottom-up, its confidence or "unknown"); older than 10 min reads as absent (`orion/prime/attention_line.py`); false = no read, no section |
 | `PRIME_ATTENTION_SCHEMA_PG_DSN` | empty | read-only Postgres for that line; empty = the line says the read is not configured |
@@ -294,10 +372,15 @@ for slack by design.
 | `PRIME_HUNGER_DAILY_BUDGET` | `24` | thoughts in any 24 h before only a change wakes Prime |
 | `PRIME_HUNGER_READ_SEC` | `300` | how often surprise and connection are read from durable-runs |
 | `PRIME_PREDICTION_URL` | `http://orion-athena-prediction:8132` | orion-prediction, for the learning need (`GET /learning-progress`, on the hunger clock); empty = off |
+| `PRIME_EXPLORER_URL` | `http://orion-athena-explorer:8133` | orion-explorer, for the work agenda; empty = no agenda, no section in the frame |
+| `AGENDA_WAKES` | `true` | a ripe thread may start a thought |
+| `AGENDA_DAILY_BUDGET` | `8` | thoughts the agenda may start in any 24 h, beside hunger's 24 |
+| `AGENDA_ITEM_TTL_HOURS` | `72` | how long a finding, a kept thread or a commissioned look waits |
+| `SENTINEL_HUNGER_ROAD` | `false` | a sentinel's changes also feed the surprise need, if orion-durable-runs' setting of the same name is true too; a decision for Juniper |
 | `PRIME_SETTLE_INTERVAL_SEC` | `300` | how often open questions are checked against curiosity's runs |
 | `PRIME_LLM_ROUTE` | `prime` | gateway route (config/gpu_pool.yaml) |
 | `PRIME_BID_LANE` | `chat` | lane named in the bid and shown in the frame |
-| `PRIME_MAX_TOKENS` | `700` | answer budget (live smoke: ~220 tokens used) |
+| `PRIME_MAX_TOKENS` | `1800` | answer budget. Without threads to answer: 317 tokens at the middle, 626 at most (439 thoughts, 2026-12). Raised from 700 for the answers to the agenda, at about 80 tokens a second |
 | `PRIME_LLM_TIMEOUT_SEC` | `60` | model call timeout |
 | `PRIME_HOLDBACK_FRACTION` | `0.2` | narrator arm share |
 | `PRIME_DURABLE_RUNS_URL` | `http://orion-athena-durable-runs:8121` | body + attention |
@@ -447,6 +530,13 @@ A `MindRunRequestV1` with `gpu_lease` set (orion-thought copies it from the stan
 A held run's phases each get `MIND_LLM_HELD_TIMEOUT_SEC` (150 s) instead of `MIND_LLM_TIMEOUT_SEC` (60 s). The held seat may be the agent-gpu2 Bonsai-2-27B, which thinks before it answers: on 11-10..12 its served Mind calls took 10-56 s and 18 of 59 hit the 60 s cap. 150 s covers a full 2048-token semantic reply at Bonsai's slow end (~14 tok/s). The run wall (`policy.wall_time_ms_max`, 180 s from orion-thought) still bounds the whole run, so orion-thought's 210 s HTTP wait and Hub's 400 s stance wait are unchanged; a slow first phase leaves later phases less time and they are skipped with `wall_budget_insufficient`.
 
 Held seats invent claim labels (issue #3274, 2026-11-13). The `agent` seat (Strata flash-next) and the `agent-gpu2` seat (Bonsai 27B) return complete semantic claims with real summaries and evidence refs, but they make up `claim_kind` / `anchor` / `recommended_effect` values (`event_claim`, `technical`, `acknowledge`, ...). Until this fix every held semantic phase failed `semantic_schema_invalid` and the run ended `fallback_contract_only`. Two changes in `app/synthesis.py`: the semantic system prompt now lists the allowed values (read from the contract's `Literal` types), and `try_coerce_off_vocab_claim_fields` maps an invented value onto the contract (anchor -> `unknown`, effect -> alias or `no_effect`; kind -> `current_turn_claim` only when a ref cites `current_turn:`, else `situation_claim`). Each coerced claim keeps the original values in `metadata._orion_off_vocab_fields`, and the run notes `normalized_off_vocab_claim_fields`. Nothing else is rescued: a claim without a non-blank `claim_id`/`label`/`summary`/`claim_kind`, with non-dict `metadata`, or with an out-of-range number, still fails `semantic_schema_invalid`, and claims whose evidence refs are not in the pack are still dropped by the guardrail filter. Fixtures: `tests/fixtures/held_semantic_replies_2026-11-13.json`.
+
+The model nests its claims (2026-12-16). Qwen3.5-9B, which serves typed turns, often returns a complete reply one level too deep: `{"semantic_synthesis": [claims]}`, `{"semantic_synthesis": {"claims": [...]}}` or `{"mind": {"semantic_synthesis": [...]}}`. `claims` defaults to `[]` in the contract, so each one read as "nothing to claim" and the work was lost with no error. `unwrap_semantic_root` in `app/synthesis.py` lifts the claims back to the root notes `normalized_from_wrapped_root`, and sets the flag of the same name on the semantic phase telemetry so that recovered runs can be counted; after that the reply passes the same checks as a flat one. Two outcomes that used to look the same are now apart:
+- No `claims` at the root or in one of those wrappers, and not a bare single claim, or zero claims read while claim-shaped items sit under a key the reader does not know: an error, `semantic_schema_invalid:claims_missing:root_keys=<what it sent>`.
+- Notes and suppressed items written beside the wrapper are kept too. Malformed ones are dropped, so they cannot sink the claims.
+- An explicit empty list (`"claims": []`, also inside a wrapper): allowed, `semantic_synthesis_empty` as before. A very short message can have nothing to claim.
+
+Fixtures: `tests/fixtures/wrapped_semantic_replies_2026-12-16.json` (real replies to made-up messages).
 
 The frontier judge runs with thinking off on a held seat (issue #3294, 2026-11-13). The judge is the only Mind phase that ran with thinking on (`MIND_LLM_THINKING_APPRAISAL=true`). On the held seats the reasoning used the whole `MIND_LLM_MAX_TOKENS_APPRAISAL` (3072) budget, and 12 of 13 held runs ended `invalid_handoff`:
 - Bonsai 27B (agent-gpu2) wrote ~9 KB of reasoning; the JSON was cut off (`json_parse_failed`) or never started (`empty_llm_response`).

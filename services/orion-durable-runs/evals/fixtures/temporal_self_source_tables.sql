@@ -11,6 +11,26 @@ CREATE TABLE IF NOT EXISTS curiosity_run_outcomes (run_id text, completed_at tim
 CREATE TABLE IF NOT EXISTS dream_cycle (cycle_id text, trigger text, status text, started_at timestamp with time zone, ended_at timestamp with time zone, pressure double precision, replay_count integer, hypothesis_count integer, no_link_count integer, unparseable_count integer, llm_failures integer, compaction_delta_id text, cycle_json jsonb, enqueued_at timestamp with time zone);
 CREATE TABLE IF NOT EXISTS dream_hypothesis (hypothesis_id text, cycle_id text, arm text, claim text, why text, ref_a text, ref_b text, created_at timestamp with time zone, expires_at timestamp with time zone, offered_at timestamp with time zone, offered_run_id text);
 CREATE TABLE IF NOT EXISTS episode_memory (memory_id uuid, episode_id text, purpose text, voice text, channel text, statement text, occurred_at timestamp with time zone, stakes text, stakes_reason text, confirmation_state text, confirmation_loop_id text, strength real, half_life_days real, last_reinforced_at timestamp with time zone, reinforcement_count integer, due_after timestamp with time zone, expires_at timestamp with time zone, status text, supersedes_memory_id uuid, model_route text, prompt_version text, run_id text, created_at timestamp with time zone, updated_at timestamp with time zone);
+-- memory_episode / dream_day / reading_turn / prime_thought / intention_close all read grammar_acts
+-- (dream stamp join is issue #4514). Columns match the live shape the chronicle selects.
+CREATE TABLE IF NOT EXISTS grammar_acts (
+  act_id text,
+  trace_id text,
+  level text,
+  actor text,
+  verb text,
+  object_ref text,
+  correlation_id text,
+  opened_at timestamp with time zone,
+  outcome_value double precision,
+  outcome_note text,
+  surprise_nats double precision,
+  surprise_kind text,
+  test_before text,
+  closed_at timestamp with time zone,
+  created_at timestamp with time zone,
+  updated_at timestamp with time zone
+);
 CREATE TABLE IF NOT EXISTS field_dominance_run (run_id text, target_id text, target_kind text, started_at timestamp with time zone, ended_at timestamp with time zone, tick_count integer, min_streak_at_run integer, first_source_attention_frame_id text, last_source_attention_frame_id text, left_censored boolean);
 CREATE TABLE IF NOT EXISTS gpu_pool_events (event_id character varying, created_at timestamp with time zone, generated_at timestamp with time zone, event character varying, lease_id character varying, holder character varying, work_class character varying, priority character varying, role character varying, cards json, turn_correlation_id character varying, attempt integer, waited_ms double precision, held_ms double precision, reason character varying, detail json);
 CREATE TABLE IF NOT EXISTS memory_consolidation_windows (memory_window_id text, status text, turn_correlation_ids jsonb, phase_change_at_close text, consolidation_status text, draft_id text, created_at timestamp with time zone, closed_at timestamp with time zone, source_platform text, close_reason text, boundary_score_at_close double precision);
@@ -26,3 +46,22 @@ CREATE TABLE IF NOT EXISTS substrate_attention_schema (entry_id character varyin
 CREATE TABLE IF NOT EXISTS substrate_reverie_chain (chain_id text, created_at timestamp with time zone, theme_key text, terminal_reason text, ema_salience double precision, committed_proposal_id text, chain_json jsonb, stored_at timestamp with time zone);
 CREATE TABLE IF NOT EXISTS substrate_reverie_thought (thought_id text, correlation_id text, created_at timestamp with time zone, salience double precision, interpretation text, thought_json jsonb, stored_at timestamp with time zone, expectation text, expectation_checkable_by timestamp with time zone, expectation_verdict text, expectation_scored_at timestamp with time zone);
 CREATE TABLE IF NOT EXISTS vision_events (event_id character varying, event_type character varying, narrative text, entities jsonb, tags jsonb, confidence double precision, salience double precision, evidence_refs jsonb, correlation_id character varying, created_at timestamp with time zone, stream_id text);
+
+-- rhythm_measure reads the daily clock census (Layer A1). The columns the chronicle selects; live constraints are
+-- in services/orion-sql-db/manual_migration_rhythm_clock_measure_v1.sql and _v2.sql.
+CREATE TABLE IF NOT EXISTS rhythm_clock_measure (
+  clock_id text,
+  window_start timestamp with time zone,
+  window_end timestamp with time zone,
+  window_length_sec double precision,
+  rate_period_sec double precision,
+  median_tick_gap_sec double precision,
+  spread double precision,
+  last_event_phase double precision,
+  load_holds_ge_10m integer,
+  burst boolean,
+  skip_reason text,
+  source_first_tick_at timestamp with time zone,
+  source_coverage_sec double precision,
+  phase_carried_from timestamp with time zone
+);

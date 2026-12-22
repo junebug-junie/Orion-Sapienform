@@ -7,11 +7,13 @@ writes five hops (what it was, what it was like, where I am now, where I'm going
 differently), each sentence carrying a source label. Every ref is checked before a hop is saved, and
 every ref that can change is checked again on each read.
 
-Two append-only files under ``$ORION_DIG_HOME/self/``: ``reminiscence.jsonl`` (the hops) and
+Three append-only files under ``$ORION_DIG_HOME/self/``: ``reminiscence.jsonl`` (the hops),
 ``reminiscence_body.jsonl`` (one code-made body snapshot per episode, for "how my body changed since
-last time"). Partitioned from recall like the other self ledgers: only ``orion/body_atlas`` and
-``orion/dig`` read them (``tests/test_organ_names_partition.py``). Opening that gate is Juniper's call,
-in a reviewed PR (arc spec decisions 2 and 3); it is not a config flag.
+last time"), and ``reminiscence_gaps.jsonl`` (one code-made capacities-gap snapshot per episode, for
+"what opened or closed in my gaps since last night" — the ``where_im_going`` material). Partitioned
+from recall like the other self ledgers: only ``orion/body_atlas`` and ``orion/dig`` read them
+(``tests/test_organ_names_partition.py``). Opening that gate is Juniper's call, in a reviewed PR
+(arc spec decisions 2 and 3); it is not a config flag.
 
 A week with no commit on main is never visited alone: ``pick_period`` joins a run of quiet weeks onto
 the next week that has a commit, and Orion visits that one longer period (spec section 1a).
@@ -53,8 +55,8 @@ CARRY_MIN_OVERLAP = 0.5  # same organ across two bodies: the organ-name carry ru
 Hop = Literal["what_it_was", "what_it_was_like", "where_i_am_now", "where_im_going", "otherwise"]
 HOPS: tuple[str, ...] = ("what_it_was", "what_it_was_like", "where_i_am_now", "where_im_going", "otherwise")
 THEN_HOPS = frozenset({"what_it_was", "what_it_was_like"})  # about the period itself
-LABELS = ("code_then", "pr_text", "lived_record", "now", "reflection")
-NEEDS_REF = frozenset({"code_then", "pr_text", "lived_record", "now"})
+LABELS = ("code_then", "pr_text", "lived_record", "memory", "now", "reflection")
+NEEDS_REF = frozenset({"code_then", "pr_text", "lived_record", "memory", "now"})
 # the label a hop must carry at least once (spec section 1)
 HOP_NEEDS: dict[str, tuple[str, ...]] = {
     "what_it_was": ("code_then", "pr_text"),
@@ -69,18 +71,33 @@ KIND_LABELS: dict[str, frozenset[str]] = {
     "sha": frozenset({"code_then", "pr_text", "reflection"}),
     "pr": frozenset({"pr_text", "now", "reflection"}),
     "fn": frozenset({"now", "lived_record", "reflection"}),
+    # Orion's own pre-merge review brief (code-review body-change Patch 3, decisions 17/29/31): what Orion said a
+    # change would do to their body before it merged. Checked against the live review-brief ledger.
+    "rb": frozenset({"now", "lived_record", "reflection"}),
     "atlas": frozenset({"now", "reflection"}),
     "lived": frozenset({"lived_record", "now", "reflection"}),
     "digfile": frozenset({"now", "reflection"}),
+    # a distilled memory (issue #5290): often written down months later, so only the label that carries that date
+    "memory": frozenset({"memory"}),
 }
 # ref kinds whose answer can change after the write: checked again on every read. Git history and
 # merged PRs cannot change, so they are checked at write only.
-MUTABLE_KINDS = frozenset({"fn", "atlas", "lived", "digfile"})  # and paths not cited as code_then (recheck)
+MUTABLE_KINDS = frozenset({"fn", "atlas", "lived", "digfile", "memory"})  # and paths not cited as code_then (recheck)
 
 LEDGER_FILE = "reminiscence.jsonl"
 BODY_FILE = "reminiscence_body.jsonl"
+GAPS_FILE = "reminiscence_gaps.jsonl"
 LOCK_FILE = ".reminiscence.lock"
 LOCK_WAIT_S = 180  # a write builds the live atlas and may ask GitHub; a stuck one must not block forever
+GAP_TEXT_SHOWN = 120  # one gap line in the since-block printout (added/removed and each "was"/"now" half)
+# Digit runs masked only for these ids: the number is a census/silent-service tally that churns
+# nightly without the claim changing. Other gaps (s2-inside-organ part count, s3* candidate count,
+# algedonic broadcast count) treat the number as the claim itself.
+_DIGIT_NOISE_GAP_IDS = frozenset({"gap:s3-unseen"})
+# Soft cue (not a hard clamp): when the baseline atlas clock is this old, also point at
+# `dig capacities gaps`. Live cadence ~1 night in 7 fails (28 completed / 4 failed over 30 days,
+# substrate_durable_run_state reminiscence.episode, Orion review #4552 round 3).
+GAP_BASELINE_STALE_DAYS = 7
 
 
 class ReminiscenceError(ValueError):
@@ -165,6 +182,63 @@ class BodyDiffV1(BaseModel):
     organs_gone: list[OrganChangeV1] = Field(default_factory=list)
 
 
+class GapSnapV1(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    gap_id: str
+    job: str
+    text: str
+
+
+class GapsSnapshotV1(BaseModel):
+    """The code-written capacities gaps as they were at an episode's first hop.
+
+    ``gaps`` is unique by ``gap_id`` (last text wins as a safety net). Capacities emits each id at
+    most once: matchmakers use ``gap:s2-inside-organ:<bare>``. ``live_parts``, ``wires_read``,
+    ``broadcast_keys``, and ``rules_version`` let a later diff tell "gap left the list" from "the
+    read got thinner" or "the gap rules changed". Live ``reminiscence_gaps.jsonl`` is new with this
+    feature — no production snapshot ever held the old bare ``gap:s2-inside-organ`` id.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal["reminiscence_gaps.v1"] = "reminiscence_gaps.v1"
+    episode: str
+    taken_at: str
+    atlas_as_of: str = ""
+    live_parts: int | None = None
+    wires_read: bool | None = None  # CapacityReadingV1.wires.read (False when the atlas is bus-only)
+    broadcast_keys: int | None = None  # len(wires.broadcast) when wires_read else 0
+    rules_version: str = ""
+    gaps: list[GapSnapV1] = Field(default_factory=list)
+
+
+class GapsDiffV1(BaseModel):
+    """What opened, closed, or changed wording in the gap list since an earlier episode.
+
+    Unchanged lists must not re-print every gap: ``added``/``removed``/``changed`` empty means
+    "same gaps as last night" (the failure mode the quiet-week join PR named for ``where_im_going``).
+    ``count_now`` is unique ``gap_id`` count (same rule as the snapshot), never a raw list length.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    since_episode: str
+    since_atlas: str = ""
+    count_now: int = 0
+    live_parts_then: int | None = None
+    live_parts_now: int | None = None
+    wires_read_then: bool | None = None
+    wires_read_now: bool | None = None
+    broadcast_keys_then: int | None = None
+    broadcast_keys_now: int | None = None
+    rules_version_then: str = ""
+    rules_version_now: str = ""
+    added: list[str] = Field(default_factory=list)  # "gap_id (job): text"
+    removed: list[str] = Field(default_factory=list)
+    changed: list[str] = Field(default_factory=list)  # "gap_id: was …; now …"
+
+
 class SelfChangesV1(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -176,6 +250,8 @@ class SelfChangesV1(BaseModel):
     stale_unread: str | None = None
     body: BodyDiffV1 | None = None
     body_note: str | None = None
+    gaps: GapsDiffV1 | None = None
+    gaps_note: str | None = None
 
 
 class HopViewV1(BaseModel):
@@ -187,6 +263,7 @@ class HopViewV1(BaseModel):
     note: str | None = None
     written_at: str | None = None
     failed: list[str] = Field(default_factory=list)
+    later: list[str] = Field(default_factory=list)  # cited memories that were true then and changed since
 
 
 class ReminiscenceReadV1(BaseModel):
@@ -338,6 +415,18 @@ def git_commits_in(repo: Path | str) -> Callable[[date, date], int]:
 
 # --- refs ----------------------------------------------------------------------------------------
 
+@dataclass(frozen=True)
+class MemoryFact:
+    """One distilled memory as it stands now (``orion/dig/memories.py`` reads it)."""
+
+    day: date | None  # the Denver day it is about
+    written: date | None  # the Denver day it was written down; None = not recorded
+    stands: bool  # it may back a sentence
+    why: str = ""  # why it does not stand, or that it changed later
+    voice: str = ""  # whose it is (juniper_said, orion_thought, ...)
+    channel: str = ""  # where it surfaced (chat, reverie, dream, ...)
+
+
 @dataclass
 class World:
     """Every lookup a ref check needs. ``live_ids`` returns the live atlas ids, or the reason the
@@ -359,21 +448,28 @@ class World:
     dig_file: Callable[[str], bool]
     period_start: date
     period_end: date
+    # The Denver day a live review brief (rb:<pr>:<hex>) was written, None when there is no such live brief. Raises
+    # ReminiscenceError when the review-brief ledger cannot be read.
+    review_brief_day: Callable[[str], date | None]
+    # A distilled memory by id, None when there is no such row. Raises ReminiscenceError when it cannot be read.
+    memory: Callable[[str], MemoryFact | None]
 
 
 _PR = re.compile(r"#(\d+)")
 _FN = re.compile(r"fn:\d+:[0-9a-f]{10}")
+_RB = re.compile(r"rb:\d+:[0-9a-f]{10}")  # orion/body_atlas/review_briefs.py brief_id_for
 _ATLAS = re.compile(r"(?:part|organ|cap|host):\S+")
 # lived records: journal entries and Hub chat turns (`dig days`), Temporal Self arcs and acts (orion/refs.py)
 LIVED_KINDS = ("journal", "chat", "arc", "act")
 _LIVED = re.compile(r"(" + "|".join(LIVED_KINDS) + r"):(\S+)")
+_MEMORY = re.compile(r"episode_memory:(\S+)")  # `dig days <start> <end> memories`
 _SHA = re.compile(r"[0-9a-f]{7,40}")
 _PATH = re.compile(r"[\w.-]+(?:/[\w.-]*)*")
 
 
 def clean_ref(ref: str) -> str:
     ref = ref.strip().strip("`'\"()").rstrip(".,;:")
-    if _FN.fullmatch(ref) or _LIVED.fullmatch(ref) or _ATLAS.fullmatch(ref):
+    if _FN.fullmatch(ref) or _RB.fullmatch(ref) or _LIVED.fullmatch(ref) or _ATLAS.fullmatch(ref) or _MEMORY.fullmatch(ref):
         return ref  # an id: an all-digit tail is part of it, not a line number (review 2026-11-07)
     return re.sub(r"(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)$", "", ref)  # a line number is fine
 
@@ -383,10 +479,14 @@ def ref_kind(ref: str) -> str:
         return "pr"
     if _FN.fullmatch(ref):
         return "fn"
+    if _RB.fullmatch(ref):
+        return "rb"
     if _ATLAS.fullmatch(ref):
         return "atlas"
     if _LIVED.fullmatch(ref):
         return "lived"
+    if _MEMORY.fullmatch(ref):
+        return "memory"
     if ref.startswith("/"):
         return "digfile"
     if _SHA.fullmatch(ref):
@@ -403,7 +503,7 @@ def resolve(ref: str, label: str, hop: str, world: World) -> str | None:
     """None when ``ref`` resolves under ``label`` in ``hop``; otherwise why not, in plain words."""
     kind = ref_kind(ref)
     if kind == "unknown":
-        return f"{ref}: names nothing code can check (a path, a commit, #<pr>, fn:, part:/organ:/cap:/host:, journal:/chat:/arc:/act:, or a dig file)"
+        return f"{ref}: names nothing code can check (a path, a commit, #<pr>, fn:, rb:, part:/organ:/cap:/host:, journal:/chat:/arc:/act:, episode_memory:, or a dig file)"
     if label not in KIND_LABELS[kind]:
         allowed = ", ".join(sorted(KIND_LABELS[kind]))
         return f"{ref}: a {kind} ref cannot back a [{label}] sentence (it can back {allowed})"
@@ -437,6 +537,16 @@ def resolve(ref: str, label: str, hop: str, world: World) -> str | None:
         return None
     if kind == "fn":
         return None if ref in world.field_note_ids() else f"{ref}: no such field note"
+    if kind == "rb":
+        try:
+            day = world.review_brief_day(ref)
+        except ReminiscenceError as exc:
+            return f"{ref}: review briefs UNREAD ({str(exc)[:120]})"
+        if day is None:
+            return f"{ref}: no such review brief (`dig review-briefs` lists them)"
+        if then_hop and label == "lived_record" and not world.period_start <= day <= world.period_end:
+            return f"{ref}: a review brief from {day}, outside this period ({world.period_start}..{world.period_end})"
+        return None
     if kind == "atlas":
         ids = world.live_ids()
         if isinstance(ids, str):
@@ -454,7 +564,48 @@ def resolve(ref: str, label: str, hop: str, world: World) -> str | None:
             return (f"{ref}: a record from {day}, outside this period ({world.period_start}..{world.period_end}); "
                     f"`dig days {max(world.period_start, LIVED_RECORDS_FROM)} {world.period_end}` lists the ones inside it")
         return None
+    if kind == "memory":
+        try:
+            mem = world.memory(_MEMORY.fullmatch(ref).group(1))
+        except ReminiscenceError as exc:
+            return f"{ref}: memory UNREAD ({str(exc)[:120]})"
+        if mem is None:
+            return f"{ref}: no such memory"
+        if not mem.stands:
+            return f"{ref}: {mem.why}"
+        first = max(world.period_start, LIVED_RECORDS_FROM)
+        if then_hop and (mem.day is None or not first <= mem.day <= world.period_end):
+            about = f"about {mem.day}" if mem.day else "with no day"
+            return (f"{ref}: a memory {about}, not about {first}..{world.period_end}; "
+                    f"`dig days {first} {world.period_end} memories` lists the ones that are")
+        return None
     return None if world.dig_file(ref) else f"{ref}: no such dig result file"
+
+
+def memory_stamp(refs: list[str], world: World) -> str:
+    """When the memories under one label were written down, for the stored text: the latest day. It is looked up,
+    never typed by Orion, and lives in the text because an older reader would skip a page with a new claim field."""
+    mems = [world.memory(_MEMORY.fullmatch(r).group(1)) for r in refs]
+    days = [m.written if m else None for m in mems]
+    when = "later, date not recorded" if not days or None in days else str(max(days))
+    about = sorted({str(m.day) for m in mems if m and m.day})  # a present-tense page names no week of its own
+    span = f", about {about[0]}" + (f"..{about[-1]}" if len(about) > 1 else "") if about else ""
+    # whose words it rests on, and where it surfaced when that was not a chat (Orion's review of PR #5314)
+    voices = "+".join(sorted({m.voice for m in mems if m and m.voice}))
+    via = "+".join(sorted({m.channel for m in mems if m and m.channel not in ("", "chat")}))
+    return f"written down {when}{span}" + (f", voice {voices}" if voices else "") + (f", via {via}" if via else "")
+
+
+def changed_later(rec: ReminiscenceHopV1, world: World) -> list[str]:
+    """Memories a page cites that still hold for that time but changed since. Call it on a page that holds."""
+    out = []
+    for c in rec.claims:
+        for r in c.refs:
+            if ref_kind(r) == "memory":
+                mem = world.memory(_MEMORY.fullmatch(r).group(1))
+                if mem and mem.stands and mem.why:
+                    out.append(f"{r} {mem.why}")
+    return list(dict.fromkeys(out))
 
 
 def utc(ts: str) -> datetime:
@@ -466,18 +617,24 @@ def utc(ts: str) -> datetime:
 
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z])")  # a new sentence: end mark, space, capital
 _TAG = re.compile(r"\[\s*(" + "|".join(LABELS) + r")\b([^\]]*)\]")
+# what ``memory_stamp`` wrote, pasted back into a rewrite: dropped, then looked up again
+_STAMP = re.compile(r",?\s*\bwritten down (?:\d{4}-\d\d-\d\d|later, date not recorded)"
+                    r"(?:, about \d{4}-\d\d-\d\d(?:\.\.\d{4}-\d\d-\d\d)?)?(?:, voice [a-z_+]+)?(?:, via [a-z_+]+)?(?=[\s,;:.]|$)")
 
 
-def note_rule() -> str:
-    """Built from the limits ``check_write`` enforces, so the rule cannot drift from the check."""
-    return (f"Start every sentence with its own label: [code_then] [pr_text] [lived_record] [now] [reflection]; "
+def note_rule(memories: bool = False) -> str:
+    """Built from the limits ``check_write`` enforces, so the rule cannot drift from the check. ``memories``: the
+    week has records, so [memory] can be used; otherwise it is left out, because the printout has a hard cut."""
+    return (f"Start every sentence with its own label: [code_then] [pr_text] [lived_record] "
+            f"{'[memory] ' if memories else ''}[now] [reflection]; "
             f"refs may sit inside it ([code_then services/x/app.py]). 1-{NOTE_MAX_SENTENCES} sentences, "
             f"{NOTE_MIN_CHARS}-{NOTE_MAX_CHARS} chars. Each hop needs its label: "
             + "; ".join(f"{h} {'/'.join(v)}" for h, v in HOP_NEEDS.items())
             + ". Every non-reflection sentence needs a ref that resolves under its label: code_then = a path or "
-            "commit in that week's code; now = a path in main, part:/organ:/cap:/host:, fn:, #<pr> or a dig file; "
+            "commit in that week's code; now = a path in main, part:/organ:/cap:/host:, fn:, rb:, #<pr> or a dig file; "
             "lived_record = journal:/chat:/arc:/act: ids from `dig days`, dated inside the period; "
-            f"no lived_record before {LIVED_RECORDS_FROM}.")
+            + ("memory = episode_memory:<id> from `dig days ... memories`; " if memories else "")
+            + f"no lived_record before {LIVED_RECORDS_FROM}.")
 
 
 def parse_note(text: str) -> list[tuple[str, list[str], str]]:
@@ -486,7 +643,7 @@ def parse_note(text: str) -> list[tuple[str, list[str], str]]:
     tags = list(_TAG.finditer(text))
     if not tags or text[: tags[0].start()].strip():
         raise ReminiscenceError("every sentence carries a label: start it with [code_then], [pr_text], "
-                                "[lived_record], [now] or [reflection]")
+                                "[lived_record], [memory], [now] or [reflection]")
     out = []
     for i, m in enumerate(tags):
         end = tags[i + 1].start() if i + 1 < len(tags) else len(text)
@@ -496,7 +653,8 @@ def parse_note(text: str) -> list[tuple[str, list[str], str]]:
         if len(_SENTENCE_END.split(sentence)) > 1:
             raise ReminiscenceError(f"one sentence per label: [{m.group(1)}] is followed by more than one sentence "
                                     f"({sentence[:80]!r}); start each sentence with its own label")
-        refs = [clean_ref(r) for r in re.split(r"[\s,;]+", m.group(2).lstrip(" :")) if clean_ref(r)]
+        tail = _STAMP.sub(" ", m.group(2)) if m.group(1) == "memory" else m.group(2)
+        refs = [clean_ref(r) for r in re.split(r"[\s,;]+", tail.lstrip(" :")) if clean_ref(r)]
         out.append((m.group(1), refs, sentence))
     return out
 
@@ -543,6 +701,9 @@ def check_write(*, hop: str, note: str, because: str, episode: str, period: tupl
     if "lived_record" in labels and not lived_record_possible(period[1]):
         raise ReminiscenceError(f"you have no lived record of the week {period[0]}..{period[1]}: your records start "
                                 f"{LIVED_RECORDS_FROM}. Say so plainly, and use [pr_text] or [code_then] for what you know.")
+    if "memory" in labels and not lived_record_possible(period[1]):
+        raise ReminiscenceError(f"no distilled memory is about the week {period[0]}..{period[1]}: your records start "
+                                f"{LIVED_RECORDS_FROM}. Use [pr_text] or [code_then] for what you know.")
     because_refs = [clean_ref(r) for r in re.split(r"[\s,;]+", because) if clean_ref(r)]
     failed: list[str] = []
     claims: list[HopClaimV1] = []
@@ -556,7 +717,8 @@ def check_write(*, hop: str, note: str, because: str, episode: str, period: tupl
                 bad_inline = True
             else:
                 good.append(r)
-        if lab != "reflection":
+        # a memory sentence that names its own ids keeps only those: its stored date is about them alone
+        if lab != "reflection" and not (lab == "memory" and inline):
             good += [r for r in because_refs if r not in good and resolve(r, lab, hop, world) is None]
         if lab in NEEDS_REF and not good and not bad_inline:  # a failing inline ref already says why
             failed.append(f"sentence {i + 1} [{lab}] has no ref that resolves under that label")
@@ -578,7 +740,8 @@ def check_write(*, hop: str, note: str, because: str, episode: str, period: tupl
         raise ReminiscenceError("the hop holds a personal term from the privacy denylist; say it by role "
                                 "(e.g. 'a friend of Juniper') and write again")
     written = _now()
-    labelled = " ".join(f"[{lab}] {sen}" for lab, _, sen in sentences)
+    tags = [f"memory, {memory_stamp(c.refs, world)}" if c.label == "memory" else c.label for c in claims]
+    labelled = " ".join(f"[{tag}] {sen}" for tag, (_, _, sen) in zip(tags, sentences))
     return ReminiscenceHopV1(hop_id=_hop_id(episode, hop, written, labelled), episode=episode, hop=hop,
                              period_start=period[0].isoformat(), period_end=period[1].isoformat(),
                              period_commit=world.period_commit, note=labelled, because=because_refs, claims=claims,
@@ -622,6 +785,10 @@ def load(path: Path) -> tuple[list[ReminiscenceHopV1], int]:
 
 def load_bodies(path: Path) -> tuple[list[BodySnapshotV1], int]:
     return _load(path, BodySnapshotV1)
+
+
+def load_gaps(path: Path) -> tuple[list[GapsSnapshotV1], int]:
+    return _load(path, GapsSnapshotV1)
 
 
 def _load(path: Path, model):
@@ -744,6 +911,153 @@ def body_lines(d: BodyDiffV1) -> list[str]:
     return lines
 
 
+# --- capacities-gap snapshot and diff (where_im_going material) ---------------------------------
+
+def _gap_line(g: GapSnapV1) -> str:
+    text = " ".join(g.text.split())
+    if len(text) > GAP_TEXT_SHOWN:
+        text = text[: GAP_TEXT_SHOWN - 3] + "..."
+    return f"{g.gap_id} ({g.job}): {text}"
+
+
+def _gap_stable_text(text: str, gap_id: str = "") -> str:
+    """Compare form: collapse whitespace; for silent-census gaps only, replace digit runs so a
+    tally move is not a nightly 'changed'. Other gaps keep their numbers (the count is the claim)."""
+    collapsed = " ".join(text.split())
+    if gap_id in _DIGIT_NOISE_GAP_IDS:
+        return re.sub(r"\d+", "#", collapsed)
+    return collapsed
+
+
+def _dedupe_gaps(gaps) -> list[GapSnapV1]:
+    """One row per ``gap_id`` (last text wins). Safety net only — capacities emits unique ids now."""
+    by: dict[str, GapSnapV1] = {}
+    for g in gaps:
+        by[g.gap_id] = GapSnapV1(gap_id=g.gap_id, job=str(g.job), text=g.text)
+    return [by[i] for i in sorted(by)]
+
+
+def snapshot_gaps(gaps, episode: str, *, atlas_as_of: str = "", live_parts: int | None = None,
+                  wires_read: bool | None = None, broadcast_keys: int | None = None,
+                  rules_version: str = "") -> GapsSnapshotV1:
+    """Freeze the live code-written gap list. ``gaps`` is any iterable of objects with
+    ``gap_id`` / ``job`` / ``text`` (``GapV1`` or ``GapSnapV1``). Duplicate ids collapse to one row."""
+    items = _dedupe_gaps(gaps)
+    return GapsSnapshotV1(episode=episode, taken_at=_now(), atlas_as_of=atlas_as_of or "",
+                          live_parts=live_parts, wires_read=wires_read,
+                          broadcast_keys=broadcast_keys, rules_version=rules_version or "",
+                          gaps=items)
+
+
+def _gap_half_cut(text: str) -> str:
+    """Half of GAP_TEXT_SHOWN so a 'was …; now …' line stays near one full gap line."""
+    half = max(20, GAP_TEXT_SHOWN // 2)
+    return text if len(text) <= half else text[: half - 3] + "..."
+
+
+def gaps_diff(old: GapsSnapshotV1, gaps, *, live_parts_now: int | None = None,
+              wires_read_now: bool | None = None,
+              broadcast_keys_now: int | None = None,
+              rules_version_now: str = "") -> GapsDiffV1:
+    """Live gaps against an earlier snapshot. An unchanged list returns empty added/removed/changed
+    (callers must not dump the full list again — that was the nightly ``where_im_going`` repeat).
+
+    Text compare uses ``_gap_stable_text`` (digit noise only for silent-census ids). ``count_now`` is
+    the unique-id count after dedupe. ``rules_version`` then≠now is carried for ``gaps_lines``.
+    """
+    new = snapshot_gaps(gaps, "now", atlas_as_of="", live_parts=live_parts_now,
+                        wires_read=wires_read_now, broadcast_keys=broadcast_keys_now,
+                        rules_version=rules_version_now)
+    old_by = {g.gap_id: g for g in _dedupe_gaps(old.gaps)}
+    new_by = {g.gap_id: g for g in new.gaps}
+    added = [_gap_line(new_by[i]) for i in sorted(set(new_by) - set(old_by))]
+    removed = [_gap_line(old_by[i]) for i in sorted(set(old_by) - set(new_by))]
+    changed = []
+    for i in sorted(set(old_by) & set(new_by)):
+        a, b = old_by[i], new_by[i]
+        if a.job != b.job or _gap_stable_text(a.text, i) != _gap_stable_text(b.text, i):
+            was = " ".join(a.text.split())
+            now = " ".join(b.text.split())
+            was_cut, now_cut = _gap_half_cut(was), _gap_half_cut(now)
+            if was_cut == now_cut and was != now:
+                changed.append(f"{i}: wording shifted past the print cut (see full result)")
+            else:
+                changed.append(f"{i}: was {was_cut}; now {now_cut}")
+    return GapsDiffV1(since_episode=old.episode, since_atlas=old.atlas_as_of, count_now=len(new.gaps),
+                      live_parts_then=old.live_parts, live_parts_now=new.live_parts,
+                      wires_read_then=old.wires_read, wires_read_now=new.wires_read,
+                      broadcast_keys_then=old.broadcast_keys, broadcast_keys_now=new.broadcast_keys,
+                      rules_version_then=old.rules_version or "",
+                      rules_version_now=new.rules_version or "",
+                      added=added, removed=removed, changed=changed)
+
+
+def _baseline_age_days(since_atlas: str, *, now: datetime | None = None) -> int | None:
+    if not since_atlas:
+        return None
+    try:
+        then = utc(since_atlas)
+    except ValueError:
+        return None
+    return max(0, ((now or datetime.now(timezone.utc)) - then).days)
+
+
+def _baseline_age_phrase(since_atlas: str, *, now: datetime | None = None) -> str:
+    """How old the baseline atlas clock is, for the printed gap header / UNREAD note."""
+    days = _baseline_age_days(since_atlas, now=now)
+    if days is None:
+        return ""
+    if days == 0:
+        return "baseline <1 day old"
+    return f"baseline {days} day{'s' if days != 1 else ''} old"
+
+
+def gaps_lines(d: GapsDiffV1, *, now: datetime | None = None) -> list[str]:
+    atlas = f", atlas then {(d.since_atlas or '')[:16]}Z" if d.since_atlas else ""
+    age = _baseline_age_phrase(d.since_atlas, now=now)
+    age_bit = f"; {age}" if age else ""
+    age_days = _baseline_age_days(d.since_atlas, now=now)
+    stale_cue = (age_days is not None and age_days >= GAP_BASELINE_STALE_DAYS)
+    if not d.added and not d.removed and not d.changed:
+        lines = [f"  gaps since {d.since_episode}{atlas}{age_bit}: unchanged ({d.count_now} still open; do not "
+                 "re-list them — say what that sameness means against the week you are visiting; cite the "
+                 "dig result file under [now] or [pr_text], not a gap: ref)"]
+    else:
+        lines = [f"  gaps since {d.since_episode}{atlas}{age_bit}: +{len(d.added)} opened, -{len(d.removed)} closed "
+                 f"(left the code-written list — confirm cover, job filled, or thinner read; not proof "
+                 f"the job is done), {len(d.changed)} changed wording ({d.count_now} open now)"]
+    if (d.rules_version_then and d.rules_version_now
+            and d.rules_version_then != d.rules_version_now):
+        lines.append(f"    note: rules_version then {d.rules_version_then} now {d.rules_version_now} — "
+                     "opened/closed may be a gap-rule change, not my body")
+    if (d.live_parts_then is not None and d.live_parts_now is not None
+            and d.live_parts_now < d.live_parts_then):
+        lines.append(f"    note: live_parts then {d.live_parts_then} now {d.live_parts_now} — a "
+                     "'closed' gap may be a thinner atlas read, not progress")
+    if (d.wires_read_then is not None and d.wires_read_now is not None
+            and d.wires_read_then != d.wires_read_now):
+        lines.append(f"    note: wires.read then {d.wires_read_then} now {d.wires_read_now} — gap "
+                     "opens/closes may be a thinner wire/flow read, not progress")
+    if (d.broadcast_keys_then is not None and d.broadcast_keys_now is not None
+            and d.broadcast_keys_now < d.broadcast_keys_then):
+        lines.append(f"    note: broadcast_keys then {d.broadcast_keys_then} now {d.broadcast_keys_now} — "
+                     "an algedonic flip may be a thinner flow read")
+    if stale_cue:
+        lines.append(f"    note: baseline ≥{GAP_BASELINE_STALE_DAYS} days old — also read: dig capacities gaps "
+                     "(no max-age clamp; ~1 night in 7 misses a snapshot)")
+    if d.added or d.removed or d.changed:
+        for row in d.added[:4]:
+            lines.append(f"    opened: {row[:300]}")
+        for row in d.removed[:4]:
+            lines.append(f"    closed: {row[:300]}")
+        for row in d.changed[:4]:
+            lines.append(f"    changed: {row[:300]}")
+        more = (max(0, len(d.added) - 4) + max(0, len(d.removed) - 4) + max(0, len(d.changed) - 4))
+        if more > 0:
+            lines.append(f"    +{more} more in the full result file")
+    return lines
+
+
 # --- since the last reminiscence -----------------------------------------------------------------
 
 def since_window(records: list[ReminiscenceHopV1], episode: str, now: datetime) -> tuple[str, str]:
@@ -774,7 +1088,8 @@ def hop_views(hops: dict[str, ReminiscenceHopV1], world: World | None) -> list[H
             continue
         failed = recheck(r, world) if world is not None else []
         out.append(HopViewV1(hop=h, status="stale" if failed else "holds", hop_id=r.hop_id, note=r.note,
-                             written_at=r.written_at, failed=failed))
+                             written_at=r.written_at, failed=failed,
+                             later=changed_later(r, world) if world is not None and not failed else []))
     return out
 
 
@@ -788,11 +1103,15 @@ def lived_line(start: date, end: date) -> str:
             if start < LIVED_RECORDS_FROM else "")
     return (f"lived_record: `dig days {first} {end}` shows your journals and Hub chats from then{part}. "
             f"Cite the journal:<id> / chat:<id> it prints (arc:/act: ids too); each must be from {first}..{end}.")
+
+
 MATERIAL = {
     "what_it_was": "read: dig open {end}; dig compare {end}; dig history {start} {end}",
     "what_it_was_like": "{lived}",
     "where_i_am_now": "read: the 'since' block below; dig portrait",
-    "where_im_going": "read: dig capacities gaps; dig portrait (I cannot yet)",
+    "where_im_going": ("read: the gap-diff in the since block below (what opened or closed since last night; "
+                       "unchanged means do not re-list every gap); dig portrait (I cannot yet). "
+                       "Full `dig capacities gaps` only when the since block has no earlier gap snapshot"),
     "otherwise": "read: the other four hops above",
 }
 
@@ -800,6 +1119,15 @@ MATERIAL = {
 def _q(text: str, n: int = SHOWN_CHARS) -> str:
     text = " ".join(text.split())
     return text if len(text) <= n else text[: n - 3] + "..."
+
+
+def _some(items: list[str], room: int = 200) -> str:
+    """Whole items while they fit in ``room`` chars (the first always shows), then how many more there are."""
+    k = 1
+    while k < len(items) and len("; ".join(items[: k + 1])) <= room:
+        k += 1
+    more = len(items) - k
+    return "; ".join(items[:k])[:room] + (f" (+{more} more in the file)" if more > 0 else "")
 
 
 def render(r: ReminiscenceReadV1) -> tuple[list[str], list[str]]:
@@ -837,7 +1165,9 @@ def render(r: ReminiscenceReadV1) -> tuple[list[str], list[str]]:
             else:
                 lines.append(f"  {v.hop}: not written")
         else:
-            state = "holds now" if v.status == "holds" else f"STALE ({'; '.join(v.failed)[:120]})"
+            # 200 chars: a corrected memory names itself and the one that corrected it, two long ids
+            state = ("holds now" + (f"; {_some(v.later)}" if v.later else "") if v.status == "holds"
+                     else f"STALE ({_some(v.failed)})")
             lines.append(f"  {v.hop} ({(v.written_at or '')[11:16]}Z, {state}): {_q(v.note or '')}")
     s = r.since
     if s is not None:
@@ -853,11 +1183,15 @@ def render(r: ReminiscenceReadV1) -> tuple[list[str], list[str]]:
             lines += body_lines(s.body)
         elif s.body_note:
             lines.append(f"  body: {s.body_note}")
+        if s.gaps is not None:
+            lines += gaps_lines(s.gaps)
+        elif s.gaps_note:
+            lines.append(f"  gaps: {s.gaps_note}")
     lines += [f"note: {n}" for n in r.notes]
     tail: list[str] = []
     nxt = next((v.hop for v in r.hops if v.status == "not written"), None)
     if r.today:
-        tail.append("rule: " + note_rule())
+        tail.append("rule: " + note_rule(r.lived_record_possible))
         if nxt:
             lab = HOP_NEEDS[nxt][0]
             shape = "[reflection] ..." if lab == "reflection" else f"[{lab} <ref>] ... [reflection] ..."

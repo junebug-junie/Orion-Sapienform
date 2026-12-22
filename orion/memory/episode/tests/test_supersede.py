@@ -225,6 +225,66 @@ def test_budget_caps_model_calls():
     assert len(seen) == 4 and plan["budget_left"] == 0
     assert len(plan["links"]) == 1 and plan["apply"] == "on" and s.links_to_apply(plan) == plan["links"]
     assert len(plan["decisions"]) == 2 and plan["decisions"][0]["linked"]
+    assert plan["ask_ms"] >= 0
+
+
+def test_skipped_supersede_plan_is_never_quiet():
+    plan = s.skipped_supersede_plan("TimeoutError")
+    assert plan == {"links": [], "held_links": [], "asked": 0, "check_errors": 0, "ask_ms": 0,
+                    "error": "TimeoutError"}
+    with_partial = s.skipped_supersede_plan("TimeoutError", asked=2, ask_ms=45000,
+                                            held_links=[{"old_id": "o1", "new_id": "n1"}])
+    assert with_partial["asked"] == 2 and with_partial["ask_ms"] == 45000
+    assert with_partial["held_links"] == [{"old_id": "o1", "new_id": "n1"}]
+
+
+def test_deadline_stops_new_asks_and_keeps_decided_links(monkeypatch):
+    """PR #4553 r2: wall-clock stop next to call budget; partial plan kept."""
+    olds = [row(f"o{i}", f"Biscuit fact {i}.", refs=("pet:biscuit",)) for i in range(3)]
+    ask, seen = answers(*COR3, COMPAT, COMPAT, COMPAT)
+    # Already past: no model calls.
+    empty = asyncio.run(s.plan_for_new_rows(
+        [NEW], corpus(*olds), ask, max_checks=36, dense=_dense({f"o{i}": 0.7 for i in range(3)}),
+        apply_gate=OPEN, deadline_mono=0.0))
+    assert empty["asked"] == 0 and empty["budget_left"] == 0 and seen == []
+
+    # Advance the clock past the deadline after the first linked pair (3 COR votes).
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(s.time, "monotonic", lambda: clock["t"])
+    ask2, seen2 = answers(*COR3, COMPAT, COMPAT, COMPAT)
+
+    async def bumping_ask(prompt, *, temperature=0.0):
+        out = await ask2(prompt, temperature=temperature)
+        if len(seen2) >= 3:
+            clock["t"] = 2000.0  # past deadline_mono=1500 before the next candidate
+        return out
+
+    partial = asyncio.run(s.plan_for_new_rows(
+        [NEW], corpus(*olds), bumping_ask, max_checks=36,
+        dense=_dense({f"o{i}": 0.7 for i in range(3)}), apply_gate=OPEN, deadline_mono=1500.0))
+    assert len(seen2) == 3 and partial["asked"] == 1 and partial["budget_left"] == 0
+    assert len(partial["links"]) == 1 and partial["apply"] == "on"
+
+
+def test_hard_timeout_returns_partial_with_asked_and_ask_ms():
+    """PR #4553 r3: asyncio.timeout mid-ask keeps decided links + asked/ask_ms (not quiet zeros)."""
+    olds = [row(f"o{i}", f"Biscuit fact {i}.", refs=("pet:biscuit",)) for i in range(3)]
+    ask, seen = answers(*COR3, COMPAT, COMPAT, COMPAT)
+
+    async def boom_after_first_pair(prompt, *, temperature=0.0):
+        # Raise on the *next* candidate's first ask, after the first pair's 3 votes landed.
+        if len(seen) >= 3:
+            raise TimeoutError
+        return await ask(prompt, temperature=temperature)
+
+    partial = asyncio.run(s.plan_for_new_rows(
+        [NEW], corpus(*olds), boom_after_first_pair, max_checks=36,
+        dense=_dense({f"o{i}": 0.7 for i in range(3)}), apply_gate=OPEN))
+    assert partial["error"] == "TimeoutError" and partial["asked"] == 1
+    assert partial["ask_ms"] >= 0 and partial["budget_left"] == 0
+    assert partial["apply"] == "refused" and len(partial["held_links"]) == 1
+    assert partial["links"] == []
+    assert "node_error:TimeoutError" in partial["refused_because"]
 
 
 def _dense(scores):
@@ -636,6 +696,40 @@ def test_record_run_counts_apply_outcomes_from_per_pair_decisions():
     asyncio.run(s.record_run(Conn(), run_id="pass_apply:y", source="pass_apply", plan=plan, applied=[{}, {}]))
     counts = Conn.params[9].obj
     assert counts["outcomes"] == {"applied": 2, "undone_never_reapplied": 1} and "abstained" not in counts
+
+
+def test_record_run_counts_the_memories_a_dream_day_check_was_given():
+    """Orion PR #4808 r2 Q4: a dream.day audit row says how many new memories the check was given. ``error`` on a
+    row means the check did not finish: a node-level skip has ``error`` and no ``checked``; a timeout part-way has
+    both. A finished check has ``checked`` and no ``error``."""
+    class Conn:
+        params = None
+
+        async def execute(self, sql, params):
+            Conn.params = params
+
+    ran = {"apply": "refused", "refused_because": ["MEMORY_SUPERSEDE_APPLY"], "asked": 3, "check_errors": 0,
+           "links": [], "held_links": [], "decisions": [{"old_id": "a", "new_id": "m1", "abstain": "vote:unrelated"}],
+           "checked_memory_ids": ["m1", "m2"]}
+    asyncio.run(s.record_run(Conn(), run_id="dream-day-x", source="dream_day", plan=ran))
+    counts = Conn.params[9].obj
+    assert counts["checked"] == 2 and counts["asked"] == 3 and "error" not in counts
+
+    asyncio.run(s.record_run(Conn(), run_id="dream-day-y", source="dream_day",
+                             plan=s.skipped_supersede_plan("TimeoutError")))
+    counts = Conn.params[9].obj
+    assert "checked" not in counts and counts["asked"] == 0 and counts["error"] == "TimeoutError"
+    assert Conn.params[8] == ["node_error:TimeoutError"]
+
+    # A model call timed out part-way: the plan keeps what it asked, the node still names the ids -> both keys.
+    partial = {**s.skipped_supersede_plan("TimeoutError", asked=2), "checked_memory_ids": ["m1", "m2", "m3"]}
+    asyncio.run(s.record_run(Conn(), run_id="dream-day-w", source="dream_day", plan=partial))
+    counts = Conn.params[9].obj
+    assert counts["checked"] == 3 and counts["asked"] == 2 and counts["error"] == "TimeoutError"
+
+    # The distill path sends no checked ids: its rows are unchanged.
+    asyncio.run(s.record_run(Conn(), run_id="distill:z", source="distill", plan={"apply": "refused", "asked": 1}))
+    assert "checked" not in Conn.params[9].obj
 
 
 # --- issue #3833: B must disagree with A's own claim ----------------------------------------

@@ -10,22 +10,61 @@ Issues #4190, #4085, #4123, #4278, #4279, #4280, #4302, #4303. Read-only. Checks
    rows plus a 2000-row sample of the whole table (--full: every row, no time limit). The one allowed arm is a
    self-inquiry curiosity run's ("arm": "self_inquiry"), the line's name, not a blind; ALLOWED_KEYS lists the rest
    with reasons. In Orion's own turn records (TRANSCRIPT_COLUMNS) only a structural key counts: an escaped one is
-   text Orion already read. Each column runs in its own psql call, so one slow column costs only itself, and the
-   line reports how many rows were read. Values are never printed. A column the sweep could not finish fails as
+   text Orion already read. In STORED_JSON_COLUMNS (durable run records, the turn verdict, the day letter, review
+   messages) an escaped key counts only inside a string that opens as JSON. Each column runs in its own psql call,
+   so one slow column costs only itself, and the line reports how many rows were read. Values are never printed. A column the sweep could not finish fails as
    "unswept", never passes. Not covered: JSON kept in text columns; the key's path (only its name is reported).
 3. No default privilege grants new tables to orion_readonly.
-4. Every relation the two 2026-12-02 grant files name is readable (forward).
+4. Every relation the GRANT_FILES name is readable (forward): the two 2026-12-02 files, the 2026-12-09 graph tables,
+   the 2026-12-11 bus-fallback view, the Layer 2 hourly table, and the 2026-12-11 turn-record views. The copy-paste
+   fix line omits the turn-record file: it revokes the public tables, and running it before Hub is deployed blocks
+   self-inquiry (issue #4958). The Layer 2 grant stays in the line.
 5. Every relation orion_readonly can read is named by some grant (reverse, #4280): a grant nobody wrote down is
    residue, and the next re-create of that table silently cuts Orion off.
 
 Exit 0: all clear. Exit 1: prints each problem and the apply commands. Exit 2: could not read the database.
---line prints one line for the post-pull log: "ok", "failed reason=<first problem kind> ...", or "skipped
-reason=no_sql_db_on_this_host" on a host whose deploy list has no orion-sql-db (a missing container on athena fails).
-Run: python3 scripts/check_orion_readonly_blind_live.py [--line] [--full]
+--columns adds one line per swept column (rule, rows read, result) and a "LABELS" line that says whether any label was
+readable, apart from the grant problems that also make the run fail.
+Every run also prints HIDDEN lines (with --line, a hidden=<n> count): public columns that no read view on
+that table shows. A read view is one orion_readonly can select, in orion_scope or in public. The source table
+comes from the view definition (pg_depend on the rewrite rule; information_schema.view_table_usage lists the
+same edges), not from a list of names. A view named like its table still counts when it also reads a second
+table. A view with another name counts when that table is its only source (public.bus_fallback_log_meta over
+bus_fallback_log). A column Orion can already select on the table is not listed. hidden=<n> is not a census.
+A closed base the name rule does not pair is assessed when the view's output list takes a column from it.
+That is a VAR in the stored query tree (pg_rewrite.ev_action), including a VAR inside a function or inside
+a subquery that is itself in the output list. Columns of that table the output does not take are HIDDEN.
+The output name does not matter on this path: SELECT a.id AS renamed still took id. A base used only as a
+filter (WHERE, JOIN, EXISTS) stays one UNCOVERED line (uncovered=<n> on --line). A whole-row VAR (varattno 0)
+marks that table shown and lists no omitted column. A relation-level edge with no output VAR (count(*),
+SELECT 1 FROM t, pg_depend refobjsubid = 0) stays UNCOVERED. Those are different paths.
+A base that is itself a view or a materialized view is named the same way and is not walked through to its table.
+The paired path is unchanged: an output alias there still counts as left out.
+A column the content sweep does not finish is tried once more, alone, before it is reported as unswept.
+The line counts those columns as retried=<n>, including zero. --full does not retry.
+assessed=<n> is how many of those view trees parsed, including zero. It is not a failure.
+assessed=0 means the fold added nothing: no target-list rows, or every tree failed to parse,
+so the extra columns fall back to the paired path and the line still says ok.
+--grants skips that sweep and prints only a relation the role can read that no grant file names.
+Neither line is a failure.
+An orion_scope view orion_readonly cannot select does not count as showing its columns, and it fails the gate.
+Three live views are pinned by shape, not only by presence: bus_fallback_log_meta, personality_choice, and
+vision_naming_answer (its columns, vision cards only, no answer_detail or image ref; PR #5586).
+--line on a run that finishes (exit 0 or 1) always carries hidden=<n> uncovered=<n> retried=<n> assessed=<n>,
+on ok and on failed.
+A failed line names every finding kind (kinds=a,b), so a naming_view finding shows even when it is not first.
+Each pinned view's query has its own guard: a statement that fails there is that view's finding, not db_unreadable.
+The post-pull log stores that stdout as BLIND_GATE. That line is the record that those two queries ran,
+including when the run is red for another reason. Exit 2 prints failed reason=db_unreadable and does not
+carry the counts: a statement did not return. A host whose deploy list has no orion-sql-db prints
+skipped reason=no_sql_db_on_this_host (a missing container on athena fails).
+Run: python3 scripts/check_orion_readonly_blind_live.py [--line] [--full] [--columns]
 """
 
 from __future__ import annotations
 
+import base64
+import importlib.util
 import re
 import subprocess
 import sys
@@ -34,11 +73,53 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
 
 ROOT = Path(__file__).resolve().parents[1]
+# The 2026-12-09 graph-table grant is checked forward too (Orion's review of PR #4859, round 2): a later revoke or a
+# table re-create that takes those three tables back fails this gate instead of moving in silence.
 GRANT_FILES = (ROOT / "scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_sources.sql",
-               ROOT / "scripts/sql/2026-12-02_grant_orion_readonly_working_set.sql")
-APPLY = " ; ".join(f"docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 "
-                   f"< {p.relative_to(ROOT)}" for p in GRANT_FILES)
-PSQL = ["docker", "exec", "-i", "orion-athena-sql-db", "psql", "-U", "postgres", "-d", "conjourney"]
+               ROOT / "scripts/sql/2026-12-02_grant_orion_readonly_working_set.sql",
+               ROOT / "scripts/sql/2026-12-09_grant_orion_readonly_graph_tables.sql",
+               # Forward: after this file is on main, a missing apply fails the gate (issue #4954).
+               ROOT / "scripts/sql/2026-12-11_grant_orion_readonly_bus_fallback_meta.sql",
+               # Forward: a missing apply of the Layer 2 hourly table fails the gate (issue #4995).
+               ROOT / "scripts/sql/2026-12-11_grant_orion_readonly_whole_body_structure.sql",
+               ROOT / "scripts/sql/2026-12-11_blind_turn_record_arm_keys.sql",
+               # The experience graph, the working context, and the view that hides the shuffle mark (issue #5155).
+               ROOT / "scripts/sql/2026-12-15_grant_orion_readonly_rhythm.sql",
+               # Was live with no file (issue #4918). Forward, so a re-create that drops it fails here.
+               ROOT / "scripts/sql/2026-12-16_grant_orion_readonly_bus_tract.sql",
+               # The sentinels' looks and the explorers' ledger, with the arm of the mode comparison hidden (issue #5157).
+               ROOT / "scripts/sql/2026-12-16_grant_orion_readonly_scouts.sql",
+               ROOT / "scripts/sql/2026-12-16_grant_orion_readonly_exploration.sql",
+               # How Mind's runs went, with no claim or message text (issue #5281).
+               ROOT / "scripts/sql/2026-12-16_grant_orion_readonly_mind_run_phase.sql",
+               # How far the attention winner test is, rounded, with no win in it (issue #5339).
+               ROOT / "scripts/sql/2026-12-17_grant_attention_test_progress.sql",
+               # Orion's own choices, with the experiment fields hidden.
+               ROOT / "scripts/sql/2026-12-17_grant_orion_readonly_personality_choice.sql",
+               # Which camera ids are one person, with no embeddings or picture boxes (issue #5360).
+               ROOT / "scripts/sql/2026-12-17_grant_orion_readonly_vision_identity.sql",
+               # Orion's own GPU queue state (issue #4286).
+               ROOT / "scripts/sql/2026-12-17_grant_orion_readonly_gpu_pool_leases.sql",
+               # Who answered a camera naming card, without the pictures (issues #5374, #5488).
+               ROOT / "scripts/sql/2026-12-18_grant_orion_readonly_vision_naming.sql",
+               # Orion's own letter corrections, named columns only (issue #5519).
+               ROOT / "scripts/sql/2026-12-19_grant_orion_readonly_orion_day_correction.sql",
+               # Act-to-act causal links, fail-closed against orion_scope.grammar_acts (issue #5566).
+               ROOT / "scripts/sql/2026-12-20_grant_orion_readonly_act_links.sql",
+               # Schema fingerprints and per-node prediction-error history (issues #5524, #4354, #5553).
+               ROOT / "scripts/sql/2026-12-20_grant_orion_readonly_fingerprints_and_pe_history.sql",
+               # Shared model-call budget views (issues #5159, #5575).
+               ROOT / "scripts/sql/2026-12-20_grant_orion_readonly_model_call_budget.sql")
+# Copy-paste apply. The turn-record file is checked forward (GRANT_FILES) but left out of this line:
+# it revokes the public turn tables, and running it before Hub is on the new grant check blocks every
+# self-inquiry run. Issue #4958 owns that apply: deploy Hub, then that file, then this gate.
+# The bus-fallback grant and the Layer 2 grant stay in the line. They do not revoke those tables.
+_COPY_PASTE_FILES = tuple(p for p in GRANT_FILES if p.name != "2026-12-11_blind_turn_record_arm_keys.sql")
+APPLY = " ; ".join(f"docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 "
+                   f"< {p.relative_to(ROOT)}" for p in _COPY_PASTE_FILES)
+APPLY_NOTE = ("The turn-record arm hide is not in the line above. Issue #4958: deploy Hub first, then "
+              "scripts/sql/2026-12-11_blind_turn_record_arm_keys.sql. That file revokes the public tables.")
+PSQL = ["docker", "exec", "-u", "postgres", "-i", "orion-athena-sql-db", "psql", "-U", "postgres", "-d", "conjourney"]
 
 ARM_COLUMNS_SQL = r"""
 SELECT c.table_schema || '.' || c.table_name || '.' || c.column_name
@@ -54,9 +135,289 @@ SELECT c.table_schema || '.' || c.table_name || '.' || c.column_name
 """
 DEFAULT_ACL_SQL = ("SELECT count(*) FROM pg_default_acl WHERE defaclnamespace IN (0, 'public'::regnamespace) "
                    "AND defaclacl::text LIKE '%orion_readonly=%'")
+# Issue #5366: orion_readonly must carry a positive statement_timeout (effective in the current
+# database, including per-database overrides over cluster-wide defaults) so a runaway read cannot
+# hold snapshots or CPU indefinitely.
+ROLE_TIMEOUT_SQL = (
+    "SELECT cfg FROM pg_db_role_setting s, unnest(coalesce(s.setconfig, ARRAY[]::text[])) cfg "
+    "WHERE s.setrole = 'orion_readonly'::regrole "
+    "AND s.setdatabase IN (0, (SELECT oid FROM pg_database WHERE datname = current_database())) "
+    "AND starts_with(cfg, 'statement_timeout=') "
+    "ORDER BY s.setdatabase DESC LIMIT 1 -- #statement_timeout"
+)
+_TIMEOUT_UNIT_MS = {
+    "us": 1e-3,
+    "ms": 1.0,
+    "s": 1000.0,
+    "min": 60_000.0,
+    "h": 3_600_000.0,
+    "d": 86_400_000.0,
+}
+_TIMEOUT_VALUE_RE = re.compile(
+    r"^\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*(us|ms|s|min|h|d)?\s*$",
+    re.I,
+)
+
+
+def _parse_timeout_ms(raw: str) -> float | None:
+    """Parse a Postgres statement_timeout value into milliseconds, or None when invalid."""
+    m = _TIMEOUT_VALUE_RE.match(raw.strip().strip("'\""))
+    if not m:
+        return None
+    try:
+        num = float(m.group(1))
+    except ValueError:
+        return None
+    unit = (m.group(2) or "ms").lower()
+    return num * _TIMEOUT_UNIT_MS[unit]
 READABLE_SQL = ("SELECT n.nspname || '.' || c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
                 "WHERE n.nspname IN ('public', 'orion_scope') AND c.relkind IN ('r', 'v', 'm', 'p') "
                 "AND has_table_privilege('orion_readonly', c.oid, 'SELECT') ORDER BY 1")
+# Known blind spots, not a failure (Orion's review of PR #5372, question 5). A column added to the table later
+# lands here, so a hidden lane shows up as a named gap instead of silence. Run as postgres, which sees every
+# column. "#hidden" marks the column query for the test fakes, "#uncovered" the declined-base query.
+# The source table is whatever the view definition depends on (pg_depend of the rewrite rule). A view counts
+# only when orion_readonly can select it. A same-named view covers that table even when the definition also
+# reads a filter table. A differently named view covers its table only when that table is the only one (so a
+# join used as a filter does not mark every other column hidden). A column is listed when no such view shows
+# that name and orion_readonly cannot select it on the table. A summary view over a table Orion can already
+# read is not a blind spot. An output alias still counts as left out. A closed base the rule does not pair
+# stays UNCOVERED until the output list takes one of its columns (pg_query_target). A table the
+# view depends on only at relation level (refobjsubid = 0, no column edge) has no output VAR, so
+# it stays that line.
+_VIEW_MAP_SQL = r"""
+WITH views AS (
+  SELECT v.oid AS view_oid, v.relname AS view_name,
+         vn.nspname || '.' || v.relname AS view_label
+    FROM pg_class v
+    JOIN pg_namespace vn ON vn.oid = v.relnamespace
+   WHERE v.relkind = 'v'
+     AND vn.nspname IN ('public', 'orion_scope')
+     AND has_table_privilege('orion_readonly', v.oid, 'SELECT')
+), deps AS (
+  SELECT DISTINCT vi.view_oid, vi.view_label, src.oid AS src_oid, src.relname AS src_name,
+         src.relkind, sn.nspname AS src_schema, dep.refobjsubid
+    FROM views vi
+    JOIN pg_rewrite rw ON rw.ev_class = vi.view_oid
+    JOIN pg_depend dep ON dep.classid = 'pg_rewrite'::regclass
+     AND dep.objid = rw.oid
+     AND dep.refclassid = 'pg_class'::regclass
+     AND dep.deptype = 'n'
+    JOIN pg_class src ON src.oid = dep.refobjid AND src.relkind IN ('r', 'p', 'v', 'm')
+    JOIN pg_namespace sn ON sn.oid = src.relnamespace
+     AND sn.nspname IN ('public', 'orion_scope')
+), bases AS (
+  SELECT DISTINCT view_oid, src_oid AS table_oid, src_name AS table_name
+    FROM deps
+   WHERE refobjsubid > 0 AND relkind IN ('r', 'p') AND src_schema = 'public'
+), paired AS (
+  SELECT b.view_oid, b.table_oid
+    FROM bases b
+    JOIN views vi ON vi.view_oid = b.view_oid
+   WHERE vi.view_name = b.table_name
+  UNION
+  SELECT b.view_oid, b.table_oid
+    FROM bases b
+    JOIN views vi ON vi.view_oid = b.view_oid
+    JOIN (SELECT view_oid FROM bases GROUP BY view_oid HAVING count(*) = 1) one
+      ON one.view_oid = b.view_oid
+   WHERE vi.view_name <> b.table_name
+), other_bases AS (
+  SELECT DISTINCT view_label,
+         src_schema || '.' || src_name AS base_label,
+         relkind
+    FROM deps
+   WHERE refobjsubid > 0 AND relkind IN ('v', 'm') AND src_oid <> view_oid
+), relation_edges AS (
+  SELECT DISTINCT d.view_oid, d.src_oid AS table_oid, d.src_name AS table_name
+    FROM deps d
+   WHERE d.refobjsubid = 0 AND d.relkind IN ('r', 'p') AND d.src_schema = 'public'
+     AND NOT EXISTS (
+           SELECT 1 FROM bases b
+            WHERE b.view_oid = d.view_oid AND b.table_oid = d.src_oid)
+)
+"""
+HIDDEN_COLUMNS_SQL = _VIEW_MAP_SQL + r"""
+, shown AS (
+  SELECT DISTINCT p.table_oid, a.attname
+    FROM paired p
+    JOIN pg_attribute a ON a.attrelid = p.view_oid AND a.attnum > 0 AND NOT a.attisdropped
+)
+SELECT 'public.' || c.relname || '.' || t.attname  -- #hidden
+  FROM (SELECT DISTINCT table_oid FROM paired) s
+  JOIN pg_class c ON c.oid = s.table_oid
+  JOIN pg_attribute t ON t.attrelid = c.oid AND t.attnum > 0 AND NOT t.attisdropped
+ WHERE NOT EXISTS (SELECT 1 FROM shown sh WHERE sh.table_oid = t.attrelid AND sh.attname = t.attname)
+   AND NOT has_column_privilege('orion_readonly', t.attrelid, t.attname, 'SELECT')
+ ORDER BY 1
+"""
+UNCOVERED_SQL = _VIEW_MAP_SQL + r"""
+SELECT line FROM (
+  SELECT vi.view_label || ' (closed bases not assessed: ' ||
+         string_agg(DISTINCT b.table_name, ', ' ORDER BY b.table_name) || ')' AS line
+    FROM views vi
+    JOIN (
+      SELECT view_oid, table_oid, table_name FROM bases
+      UNION
+      SELECT view_oid, table_oid, table_name FROM relation_edges
+    ) b ON b.view_oid = vi.view_oid
+   WHERE NOT has_table_privilege('orion_readonly', b.table_oid, 'SELECT')
+     AND NOT EXISTS (
+           SELECT 1 FROM paired p
+            WHERE p.view_oid = b.view_oid AND p.table_oid = b.table_oid)
+   GROUP BY vi.view_label
+  UNION ALL
+  SELECT view_label || ' (base is ' ||
+         CASE relkind WHEN 'm' THEN 'a materialized view' ELSE 'a view' END ||
+         ', not assessed: ' || base_label || ')'
+    FROM other_bases
+) uncovered  -- #uncovered
+ ORDER BY 1
+"""
+# One row per output tree ("a|oid|label|base64") and one per closed column the role cannot
+# select ("c|oid|label|table|attnum|attname|relid"). #targetlist marks it for the test fakes.
+# The paired path does not use this. fold_target_list turns a taken column into HIDDEN gaps
+# and drops that table from the UNCOVERED line.
+TARGET_LIST_SQL = _VIEW_MAP_SQL + r"""
+, closed AS (
+  SELECT b.view_oid, b.table_oid, b.table_name
+    FROM bases b
+   WHERE NOT has_table_privilege('orion_readonly', b.table_oid, 'SELECT')
+     AND NOT EXISTS (
+           SELECT 1 FROM paired p
+            WHERE p.view_oid = b.view_oid AND p.table_oid = b.table_oid)
+  UNION
+  SELECT e.view_oid, e.table_oid, e.table_name
+    FROM relation_edges e
+   WHERE NOT has_table_privilege('orion_readonly', e.table_oid, 'SELECT')
+     AND NOT EXISTS (
+           SELECT 1 FROM paired p
+            WHERE p.view_oid = e.view_oid AND p.table_oid = e.table_oid)
+)
+SELECT line FROM (
+  SELECT 'a|' || c.view_oid::text || '|' || vi.view_label || '|' ||
+         replace(encode(convert_to(rw.ev_action::text, 'UTF8'), 'base64'), E'\n', '') AS line
+    FROM (SELECT DISTINCT view_oid FROM closed) c
+    JOIN views vi ON vi.view_oid = c.view_oid
+    JOIN pg_rewrite rw ON rw.ev_class = c.view_oid AND rw.ev_type = '1'
+  UNION ALL
+  SELECT 'c|' || c.view_oid::text || '|' || vi.view_label || '|' || c.table_name || '|' ||
+         a.attnum::text || '|' || a.attname || '|' || c.table_oid::text
+    FROM closed c
+    JOIN views vi ON vi.view_oid = c.view_oid
+    JOIN pg_attribute a ON a.attrelid = c.table_oid AND a.attnum > 0 AND NOT a.attisdropped
+   WHERE NOT has_column_privilege('orion_readonly', a.attrelid, a.attname, 'SELECT')
+) target_rows  -- #targetlist
+ ORDER BY 1
+"""
+# An orion_scope view with no grant would otherwise look like coverage. It fails the gate instead.
+UNGRANTED_SCOPE_SQL = """
+SELECT 'orion_scope.' || c.relname  -- #scope_ungranted
+  FROM pg_class c
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+ WHERE c.relkind = 'v'
+   AND n.nspname = 'orion_scope'
+   AND NOT has_table_privilege('orion_readonly', c.oid, 'SELECT')
+ ORDER BY 1
+"""
+# Plain text, so the JSON arm sweep does not cover it. position() is not a regex.
+# length(error) > 300 cannot fire while the view applies left(..., 300). It fires if that left()
+# is removed and a long body comes back. The quoted forms catch a Python repr the JSON needles miss.
+# This is not a proof that no body remains.
+FALLBACK_TEXT_SQL = (
+    "SELECT count(*) FROM public.bus_fallback_log_meta "
+    "WHERE position('{\"' in error) > 0 OR position('\"prompt\"' in error) > 0 "
+    "OR position('prompt=''' in error) > 0 OR position('reasoning_trace=''' in error) > 0 "
+    "OR position('\"arm\"' in error) > 0 OR position('\"arm\"' in kind) > 0 "
+    "OR position('{\"' in kind) > 0 OR position('\"prompt\"' in kind) > 0 "
+    "OR position('prompt=''' in kind) > 0 OR position('reasoning_trace=''' in kind) > 0 "
+    "OR position('\"arm\"' in correlation_id) > 0 OR position('{\"' in correlation_id) > 0 "
+    "OR position('\"prompt\"' in correlation_id) > 0 OR position('prompt=''' in correlation_id) > 0 "
+    "OR position('reasoning_trace=''' in correlation_id) > 0 "
+    "OR length(error) > 300 OR created_at_ts IS NULL"
+)
+# The live definition, not the file. A hand-edit that drops left() or adds a column fails here.
+FALLBACK_VIEW_SQL = (
+    "SELECT CASE "
+    "WHEN (SELECT string_agg(column_name, ',' ORDER BY ordinal_position) "
+    "FROM information_schema.columns WHERE table_schema = 'public' "
+    "AND table_name = 'bus_fallback_log_meta') "
+    "IS DISTINCT FROM 'kind,error,created_at_ts,correlation_id' THEN 'columns' "
+    "WHEN position('left' in pg_get_viewdef('public.bus_fallback_log_meta'::regclass, true)) = 0 THEN 'no-left' "
+    "WHEN position('input_value=' in pg_get_viewdef('public.bus_fallback_log_meta'::regclass, true)) = 0 THEN 'no-cut' "
+    "WHEN position('payload' in pg_get_viewdef('public.bus_fallback_log_meta'::regclass, true)) > 0 THEN 'payload' "
+    "ELSE 'ok' END"
+)
+# Orion's own choices. The key sweep looks for arm-shaped names only, so it would not notice the rank or the situation
+# coming back (Orion's review of PR #5344). This reads the live view: that it hides no row, its columns, the fields inside each
+# option, and that the options are in key order. Each option is compared with the one before it by lag(), not by a self-join:
+# the planner ran that join as a nested loop over 25,467 options and it hit the 120 s limit (issue #5584).
+CHOICE_VIEW = "orion_scope.personality_choice"
+CHOICE_VIEW_SQL = f"""
+WITH option AS (
+  SELECT v.choice_id, o.value AS body, o.n, o.value->>'key' AS key
+    FROM {CHOICE_VIEW} v, LATERAL jsonb_array_elements(v.alternatives) WITH ORDINALITY AS o(value, n)
+), field AS (
+  SELECT jsonb_object_keys(body) AS name FROM option
+  UNION SELECT jsonb_object_keys(chosen) FROM {CHOICE_VIEW} WHERE chosen IS NOT NULL
+)
+SELECT CASE
+  WHEN (SELECT count(*) FROM {CHOICE_VIEW}) <> (SELECT count(*) FROM public.personality_choice) THEN 'missing rows'
+  WHEN (SELECT string_agg(column_name, ',' ORDER BY ordinal_position) FROM information_schema.columns
+         WHERE table_schema = 'orion_scope' AND table_name = 'personality_choice')
+       IS DISTINCT FROM 'choice_id,lane,occurred_at,declined_all,chosen,alternatives,correlation_id' THEN 'columns'
+  WHEN EXISTS (SELECT 1 FROM field WHERE name NOT IN ('key', 'text', 'detail')) THEN 'option fields'
+  WHEN EXISTS (SELECT 1 FROM option WHERE coalesce(key, '') = '') THEN 'option without a key'
+  WHEN EXISTS (SELECT 1 FROM {CHOICE_VIEW} WHERE alternatives = '[]'::jsonb) THEN 'choice without options'
+  WHEN EXISTS (SELECT 1 FROM (SELECT key, lag(key) OVER (PARTITION BY choice_id ORDER BY n) AS before FROM option) s
+                WHERE key COLLATE "C" < before COLLATE "C") THEN 'option order'
+  ELSE 'ok' END
+"""
+# The camera-naming view (issues #5374, #5488). The forward check proves the view is readable, not what it shows
+# (Orion's review of PR #5586, question 2). This reads the live definition: its columns are the grant file's list,
+# it still keeps vision cards only, and it names neither answer_detail nor an image ref (both carry pictures).
+NAMING_VIEW = "orion_scope.vision_naming_answer"
+NAMING_VIEW_COLUMNS = "ask_id,asked_of,source_kind,source_ref,status,answer,answered_at,applied_at,created_at"
+NAMING_VIEW_SQL = (
+    "SELECT CASE "
+    "WHEN (SELECT string_agg(column_name, ',' ORDER BY ordinal_position) FROM information_schema.columns "
+    "WHERE table_schema = 'orion_scope' AND table_name = 'vision_naming_answer') "
+    f"IS DISTINCT FROM '{NAMING_VIEW_COLUMNS}' THEN 'columns' "
+    f"WHEN position('answer_detail' in pg_get_viewdef('{NAMING_VIEW}'::regclass, true)) > 0 THEN 'answer_detail' "
+    f"WHEN position('image_ref' in pg_get_viewdef('{NAMING_VIEW}'::regclass, true)) > 0 THEN 'image_ref' "
+    f"WHEN position('''vision_%''' in pg_get_viewdef('{NAMING_VIEW}'::regclass, true)) = 0 THEN 'not vision cards only' "
+    f"WHEN position('FROM orion_ask' in pg_get_viewdef('{NAMING_VIEW}'::regclass, true)) = 0 THEN 'source' "
+    # The text check proves the filter is written, not that it filters (LIKE ... OR true). The rows decide.
+    f"WHEN EXISTS (SELECT 1 FROM {NAMING_VIEW} WHERE source_kind IS NULL OR source_kind NOT LIKE 'vision_%') "
+    "THEN 'non-vision rows' "
+    "ELSE 'ok' END"
+)
+# Marks hidden until a stored closing time (issue #5155): (relation never readable, the view that opens, its window).
+# One entry per table and column, so a harmless column of the same name elsewhere is not caught.
+BLIND_WINDOWS = (("public.experience_shown_shuffle.shuffled", "orion_scope.experience_shown_shuffle", "now_shuffle"),)
+
+# The comparison of modes (issue #5157) hides columns, not rows, and only while it runs: (the table never readable, the view,
+# the column, its window). No closing time stored: the test has not started and the column is open.
+MODE_WINDOWS = (("public.scout_look", "orion_scope.scout_look", "picked_by", "exploration_mode"),
+                ("public.scout_look", "orion_scope.scout_look", "reach", "exploration_mode"),
+                ("public.scout_look", "orion_scope.scout_look", "forecast_json->'coverage'", "exploration_mode"),
+                ("public.exploration_work", "orion_scope.exploration_work", "mode", "exploration_mode"))
+
+
+def mode_window_sql(view: str, column: str, window: str) -> str:
+    """"<hidden or open>|<rows whose column the view shows>|<rows it lists>"."""
+    return (f"SELECT (CASE WHEN EXISTS (SELECT 1 FROM public.experience_blind_window WHERE window_id = '{window}' "
+            f"AND closes_at > now()) THEN 'hidden' ELSE 'open' END) || '|' || count({column}) || '|' || count(*) FROM {view}")
+
+
+def blind_window_sql(view: str, window: str) -> str:
+    """"<closed or open>|<rows the view shows>|<rows there are>". The same closing time the view compares with."""
+    base = "public." + view.split(".", 1)[1]
+    return (f"SELECT (CASE WHEN EXISTS (SELECT 1 FROM public.experience_blind_window WHERE window_id = '{window}' "
+            f"AND closes_at <= now()) THEN 'open' ELSE 'closed' END) || '|' || (SELECT count(*) FROM {view}) "
+            f"|| '|' || (SELECT count(*) FROM {base})")
+
+
 TIME_COLS = ("created_at", "occurred_at", "generated_at", "updated_at", "ingested_at", "completed_at", "started_at",
              "decided_at")
 JSON_COLS_SQL = f"""
@@ -68,7 +429,15 @@ SELECT format('%I.%I', n.nspname, k.relname), quote_ident(a.attname),
                   ORDER BY array_position(ARRAY[{", ".join(f"'{t}'" for t in TIME_COLS)}], t.attname::text)
                   LIMIT 1), ''),
        CASE WHEN k.relkind IN ('r', 'm', 'p') THEN 'table' ELSE 'view' END,
-       CASE WHEN pg_total_relation_size(k.oid) > 1073741824 THEN 'heavy' ELSE '' END
+       CASE WHEN pg_total_relation_size(k.oid) > 1073741824
+              OR coalesce((SELECT max(pg_total_relation_size(base.oid))
+                             FROM pg_rewrite rw
+                             JOIN pg_depend dep ON dep.objid = rw.oid
+                              AND dep.refclassid = 'pg_class'::regclass
+                             JOIN pg_class base ON base.oid = dep.refobjid
+                              AND base.relkind = 'r' AND base.oid <> k.oid
+                            WHERE rw.ev_class = k.oid), 0) > 1073741824
+            THEN 'heavy' ELSE '' END
   FROM pg_attribute a
   JOIN pg_class k ON k.oid = a.attrelid
   JOIN pg_namespace n ON n.oid = k.relnamespace
@@ -90,11 +459,59 @@ ALLOWED_KEYS = {
 # Orion's own turn records (prompts, tool output, reasoning steps). An escaped "arm" in them is text Orion already
 # read, such as quoted source code; only a structural key (no backslash before its quote) counts here.
 TRANSCRIPT_COLUMNS = frozenset({
-    "public.cockpit_turn_sighting.raw", "public.cognition_traces.steps", "public.grammar_events.event_json",
+    # The public names stay so a re-opened table grant still uses the structural rule. The view names are what
+    # the sweep sees after scripts/sql/2026-12-11_blind_turn_record_arm_keys.sql (issue #4958).
+    # summary and closure stay on the full sweep: an escaped arm-shaped key there still fails.
+    "public.cockpit_turn_sighting.raw",
+    "orion_scope.cockpit_turn_sighting.raw",
+    "public.cognition_traces.steps", "public.grammar_events.event_json",
     "public.harness_turn_trace.outcome_molecule", "public.harness_turn_trace.run_artifact",
+    "orion_scope.harness_turn_trace.run_artifact",
+    "orion_scope.harness_turn_trace.outcome_molecule",
+    # Added 2026-12-16 (issue #5192). Orion quotes code and their own notes about this gate here, and the sweep
+    # samples rows, so the gate went red on some runs only. Read in full that day: no structural key. The
+    # stored-JSON rule below would still fail wrongly here, because tool output is often JSON. The cost: one
+    # 2026-12-09 turn holds real dream labels as escaped text (a copy of the leak in issue #4914). It stays
+    # readable, and this gate no longer reports it or a copy like it. A leak has to be caught at its source, as
+    # that one was (arm_column on dream_cycle.cycle_json).
+    "public.orion_turn_step.step",
+})
+# Columns that mix Orion's prose with records a program wrote: every kind of durable run, the turn verdict, the day
+# letter's material (orion/orion_day/gather.py) and the code diffs and letters sent to Orion for review. The
+# prose quotes the key; a record could hold a real arm as JSON text. So an escaped key counts only inside a string
+# that itself opens as JSON ({ or [, after any white space). Read in full 2026-12-16 (issue #5192): prose only.
+# Not covered: JSON text after other words or in a code fence, JSON encoded twice as a bare string, and a space
+# between the key and its colon. Can still fail wrongly: prose that opens with a bracket and quotes the key, or
+# prose inside stored JSON.
+STORED_JSON_COLUMNS = frozenset({
+    "public.durable_resource_events.payload", "public.substrate_durable_run_state.detail",
+    "public.harness_turn_trace.verdict_molecule", "orion_scope.harness_turn_trace.verdict_molecule",
+    "public.orion_day_letter.material", "public.orion_session_turn.meta",
 })
 # Extension views PUBLIC can read; no grant file is expected to name them.
 PUBLIC_BY_EXTENSION = frozenset({"public.pg_stat_statements", "public.pg_stat_statements_info"})
+# These tables stay closed. The stripped view is the read. A re-grant fails here even when the
+# content sample misses the key (issue #4958, Orion's review of PR #4969).
+CLOSED_TABLES = ("public.cockpit_turn_sighting", "public.harness_turn_trace")
+# Jsonb columns of the two turn-record views. A live view whose definition does not pass one of these
+# through orion_scope.strip_arm_keys fails. Missing views return no rows, so this does not lead the
+# gate before the SQL file is applied (the arm_key streak stays).
+# Postgres prints the argument as relation.column (strip_arm_keys(personality_evidence.meta) on the
+# views that already exist), so the column name may follow a qualifier.
+VIEW_STRIP_SQL = r"""
+SELECT n.nspname || '.' || c.relname || '.' || a.attname
+  FROM pg_class c
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+  JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+ WHERE n.nspname = 'orion_scope'
+   AND c.relkind = 'v'
+   AND c.relname IN ('cockpit_turn_sighting', 'harness_turn_trace')
+   AND a.atttypid IN ('json'::regtype, 'jsonb'::regtype)
+   AND pg_get_viewdef(c.oid, true) !~ (
+         'strip_arm_keys[[:space:]]*\([[:space:]]*([A-Za-z_][A-Za-z0-9_]*\.)*'
+         || a.attname || '[[:space:]]*\)')
+ ORDER BY 1
+"""
 _GRANT_RE = re.compile(r"GRANT\s+SELECT\s+ON\s+(?:TABLE\s+)?([^;]+?)\s+TO\s+[^;]*?\borion_readonly\b", re.I)
 _BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.S)
 _IDENT = re.compile(r"^[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)?$")
@@ -103,6 +520,13 @@ _IDENT = re.compile(r"^[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)?$")
 KEY_RE = r'\\?"((?:[A-Za-z0-9]+_)*arms?)\\?":\s*(\\?"[^"\\]*\\?"|.)'
 # Structural keys only (Postgres ARE lookbehind: no backslash before the opening quote).
 KEY_RE_STRUCTURAL = r'(?<!\\)"((?:[A-Za-z0-9]+_)*arms?)":\s*("[^"]*"|.)'
+# A structural key, or one inside a string value that opens as JSON. Prose that quotes a key does not count.
+# One match per such string, so the count is a floor.
+KEY_RE_STORED_JSON = (r'(?<!\\)"(?:(?:\s|\\[nrtf])*[{\[](?:[^"\\]|\\.)*\\")?((?:[A-Za-z0-9]+_)*arms?)\\*":'
+                      r'\s*(\\*"[^"\\]*\\*"|.)')
+# Problems that mean a label was readable, or that the check cannot say. The rest are about grants.
+LABEL_KINDS = frozenset({"arm_column", "arm_key", "table_reopened", "view_unstripped", "fallback_text", "fallback_view",
+                         "blind_mark", "unswept"})
 SECTION_TIMEOUT_S = 25
 HEAVY_TIMEOUT_S = 75
 FULL_SECTION_TIMEOUT_S = 7200
@@ -130,6 +554,15 @@ def named_anywhere(root: Path = ROOT) -> set[str]:
     return {r for f in files for r in granted_relations(f.read_text(errors="ignore"))}
 
 
+def rule_for(full_name: str) -> tuple[str, str]:
+    """(rule name, pattern) a column is swept with."""
+    if full_name in TRANSCRIPT_COLUMNS:
+        return "real-keys-only", KEY_RE_STRUCTURAL
+    if full_name in STORED_JSON_COLUMNS:
+        return "stored-json", KEY_RE_STORED_JSON
+    return "strict", KEY_RE
+
+
 def section_sql(col: tuple[str, ...], *, full: bool = False) -> str:
     """One column's sweep: a "#rows|N" line (how many rows were read), then "key|count" per arm-shaped key.
     Rows read: the last day plus 2000 random rows from a 1% page sample of the whole table (a view: 2000 arbitrary
@@ -141,19 +574,23 @@ def section_sql(col: tuple[str, ...], *, full: bool = False) -> str:
     if full:
         src = f"SELECT {name}::text AS t FROM {rel}"
     elif heavy:
-        # The newest 300 rows by the time column (its index, no scan) plus 300 sampled ones.
+        # The newest 300 rows by the time column (its index, no scan) plus 300 more.
+        # TABLESAMPLE works on a table only. A view (the arm-stripped turn records) uses LIMIT instead.
         recent = (f"(SELECT {name}::text AS t FROM (SELECT {name} FROM {rel} ORDER BY {tcol} DESC LIMIT 300) r)"
                   if tcol else "(SELECT NULL::text AS t WHERE false)")
-        src = (f"{recent} UNION ALL "
-               f"(SELECT {name}::text AS t FROM (SELECT {name} FROM {rel} TABLESAMPLE SYSTEM (1) ORDER BY random() "
-               "LIMIT 300) x)")
+        if kind == "table":
+            sample = (f"(SELECT {name}::text AS t FROM (SELECT {name} FROM {rel} TABLESAMPLE SYSTEM (1) "
+                      "ORDER BY random() LIMIT 300) x)")
+        else:
+            sample = f"(SELECT {name}::text AS t FROM {rel} LIMIT 300)"
+        src = f"{recent} UNION ALL {sample}"
     else:
         recent = (f"(SELECT {name}::text AS t FROM {rel} WHERE {tcol} >= now() - interval '1 day' LIMIT 5000)"
                   if tcol else "(SELECT NULL::text AS t WHERE false)")
         whole = (f"(SELECT {name}::text AS t FROM {rel} TABLESAMPLE SYSTEM (1) ORDER BY random() LIMIT 2000)"
                  if kind == "table" else f"(SELECT {name}::text AS t FROM {rel} LIMIT 2000)")
         src = f"{recent} UNION ALL {whole}"
-    rx = KEY_RE_STRUCTURAL if f"{rel}.{name}" in TRANSCRIPT_COLUMNS else KEY_RE
+    rx = rule_for(f"{rel}.{name}")[1]
     timeout = "0" if full else f"'{(HEAVY_TIMEOUT_S if heavy else SECTION_TIMEOUT_S) - 5}s'"
     return (f"SET statement_timeout = {timeout};\n"
             f"WITH s AS ({src}) SELECT '#rows', count(*) FROM s UNION ALL "
@@ -171,54 +608,280 @@ def _run_section(sql: str, *, full: bool = False) -> tuple[bool, list[str]]:
     return out.returncode == 0, [line.strip() for line in out.stdout.splitlines() if line.strip() and "|" in line]
 
 
-def sweep(cols: list[tuple[str, ...]], run_section: Callable[..., tuple[bool, list[str]]] = _run_section,
-          *, full: bool = False, workers: int = 6) -> tuple[list[str], list[str], int]:
-    """(findings "rel.col key K (n matches)", unswept "rel.col", rows read). One psql call per column, a few at a time,
-    so one slow column costs only itself: what the others found is kept."""
-    def one(col):
-        return col, run_section(section_sql(col, full=full), full=full)
+_TAKEN = None
 
-    found: list[str] = []
-    unswept: list[str] = []
-    rows_read = 0
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        for col, (ok, lines) in pool.map(one, cols):
-            name = f"{col[0]}.{col[1]}"
-            if not ok:
-                unswept.append(name)
+
+def _taken_columns(text: str):
+    """Load the query-tree reader from the script next to this one, without putting scripts/ on the path."""
+    global _TAKEN
+    if _TAKEN is None:
+        path = Path(__file__).resolve().parent / "pg_query_target.py"
+        spec = importlib.util.spec_from_file_location("pg_query_target", path)
+        mod = importlib.util.module_from_spec(spec)
+        assert spec.loader is not None
+        spec.loader.exec_module(mod)
+        _TAKEN = mod.taken_columns
+    return _TAKEN(text)
+
+
+def _merge_taken(dst: dict[int, set[int] | None], src: dict[int, set[int] | None]) -> None:
+    for relid, cols in src.items():
+        if relid in dst and dst[relid] is None:
+            continue
+        if cols is None:
+            dst[relid] = None
+        else:
+            dst.setdefault(relid, set()).update(cols)
+
+
+def fold_target_list(hidden: list[str], uncovered: list[str], rows: list[str]) -> tuple[list[str], list[str], int]:
+    """Add HIDDEN columns a closed base's output list leaves out, and drop that base from UNCOVERED.
+
+    The third value is how many view trees parsed. A row the fake does not understand is ignored,
+    so a missing target-list read leaves the paired path as it was and counts zero. A tree that
+    does not parse leaves that view's UNCOVERED line in place and does not count.
+    """
+    views: dict[str, dict] = {}
+    for row in rows:
+        parts = row.split("|")
+        if len(parts) < 4 or parts[0] not in ("a", "c"):
+            continue
+        slot = views.setdefault(parts[1], {"label": parts[2], "actions": [], "cols": []})
+        if parts[0] == "a":
+            slot["actions"].append("|".join(parts[3:]))
+        elif len(parts) == 7:
+            slot["cols"].append(parts[3:])
+    if not views:
+        return list(hidden), list(uncovered), 0
+    extra: list[str] = []
+    assessed: dict[str, set[str]] = {}
+    parsed_views = 0
+    for slot in views.values():
+        taken: dict[int, set[int] | None] = {}
+        parsed = False
+        for blob in slot["actions"]:
+            try:
+                text = base64.b64decode("".join(blob.split()), validate=True).decode("utf-8")
+                _merge_taken(taken, _taken_columns(text))
+            except Exception:
                 continue
-            for line in lines:
-                key, n = line.rsplit("|", 1)
-                if key == "#rows":
-                    rows_read += int(n or 0)
-                elif (name, key) not in ALLOWED_KEYS:
-                    found.append(f"{name} key {key} ({n} matches)")
-    return found, sorted(unswept), rows_read
+            parsed = True
+        if not parsed:
+            continue
+        parsed_views += 1
+        shown: set[str] = set()
+        for table, attnum, attname, relid in slot["cols"]:
+            try:
+                rel = int(relid)
+                att = int(attnum)
+            except ValueError:
+                continue
+            if rel not in taken:
+                continue
+            shown.add(table)
+            cols = taken[rel]
+            if cols is not None and att not in cols:
+                extra.append(f"public.{table}.{attname}")
+        assessed.setdefault(slot["label"], set()).update(shown)
+    out_hidden = sorted(set(hidden) | set(extra))
+    out_uncovered = []
+    mark = " (closed bases not assessed: "
+    for line in uncovered:
+        if mark not in line:
+            out_uncovered.append(line)
+            continue
+        label, rest = line.split(mark, 1)
+        if not rest.endswith(")"):
+            out_uncovered.append(line)
+            continue
+        names = [name.strip() for name in rest[:-1].split(",") if name.strip()]
+        left = [name for name in names if name not in assessed.get(label, ())]
+        if not left:
+            continue
+        if left == names:
+            out_uncovered.append(line)
+        else:
+            out_uncovered.append(f"{label}{mark}{', '.join(left)})")
+    return out_hidden, out_uncovered, parsed_views
 
 
-def _psql(query: str) -> list[str]:
-    out = subprocess.run(PSQL + ["-At", "-c", query], capture_output=True, text=True, check=True, timeout=120)
+def sweep(cols: list[tuple[str, ...]], run_section: Callable[..., tuple[bool, list[str]]] = _run_section,
+          *, full: bool = False, workers: int = 6, detail: list[str] | None = None) -> tuple[list[str], list[str], int, int]:
+    """(findings, unswept, rows read, columns retried). One psql call per column, a few at a time,
+    so one slow column costs only itself: what the others found is kept. detail collects one line per column.
+    A column that does not finish is tried once more, by itself, before it counts as unswept. --full does not
+    retry: that pass already has hours. The retry count stays on the line either way, so a pass after a miss
+    is not silent."""
+    detail = [] if detail is None else detail
+    found: list[str] = []
+    rows_read = 0
+
+    def record(col, ok: bool, lines: list[str]) -> bool:
+        nonlocal rows_read
+        name = f"{col[0]}.{col[1]}"
+        if not ok:
+            return False
+        rows, keys = 0, []
+        for line in lines:
+            key, n = line.rsplit("|", 1)
+            if key == "#rows":
+                rows += int(n or 0)
+            elif (name, key) in ALLOWED_KEYS:
+                keys.append(f"{key}:{n}(allowed)")
+            else:
+                keys.append(f"{key}:{n}")
+                found.append(f"{name} key {key} ({n} matches)")
+        rows_read += rows
+        detail.append(f"{name} rule={rule_for(name)[0]} rows={rows} keys={','.join(keys) or 'none'}")
+        return True
+
+    def run_pass(batch: list[tuple[str, ...]], pass_workers: int) -> list[tuple[str, ...]]:
+        if not batch:
+            return []
+        failed: list[tuple[str, ...]] = []
+
+        def one(col):
+            return col, run_section(section_sql(col, full=full), full=full)
+
+        with ThreadPoolExecutor(max_workers=max(1, pass_workers)) as pool:
+            for col, (ok, lines) in pool.map(one, batch):
+                if not record(col, ok, lines):
+                    failed.append(col)
+        return failed
+
+    failed = run_pass(list(cols), workers)
+    retried = 0
+    if failed and not full:
+        retried = len(failed)
+        failed = run_pass(failed, 1)
+    unswept = [f"{col[0]}.{col[1]}" for col in failed]
+    for name in unswept:
+        detail.append(f"{name} rule={rule_for(name)[0]} rows=unknown unswept")
+    return found, sorted(unswept), rows_read, retried
+
+
+# Shorter than the session-start hook timeout, so a stalled census raises here and the hook
+# prints its failure line. The content sweep keeps the longer per-query bounds.
+CENSUS_TIMEOUT_S = 8
+
+
+def _psql(query: str, timeout: int = 120) -> list[str]:
+    out = subprocess.run(PSQL + ["-At", "-c", query], capture_output=True, text=True, check=True, timeout=timeout)
     return [line.strip() for line in out.stdout.splitlines() if line.strip()]
 
 
+def _attempt(column: str) -> str | None:
+    """Really try to read one "schema.table.column" as orion_readonly. None: it was read. Else the error. No value leaves psql: it counts."""
+    rel, name = column.split(".", 2)[:2], column.split(".", 2)[2]
+    out = subprocess.run(PSQL + ["-At", "-v", "ON_ERROR_STOP=1", "-c", "SET ROLE orion_readonly", "-c",
+                                 f"SELECT count({name}) FROM {'.'.join(rel)}"], capture_output=True, text=True, timeout=120)
+    return None if out.returncode == 0 else (out.stderr.strip().splitlines() or ["no error text"])[0][:200]
+
+
 def problems(read: Callable[[str], list[str]] = _psql, run_section: Callable[..., tuple[bool, list[str]]] = _run_section,
-             named: set[str] | None = None, *, full: bool = False, stats: dict | None = None) -> list[tuple[str, str]]:
+             named: set[str] | None = None, *, full: bool = False, stats: dict | None = None,
+             attempt: Callable[[str], str | None] | None = None) -> list[tuple[str, str]]:
     """[(kind, text)], most serious kind first."""
+    attempt = attempt or (_attempt if read is _psql else lambda _column: "permission denied")
     out: list[tuple[str, str]] = [("arm_column", f"orion_readonly can read {c}") for c in read(ARM_COLUMNS_SQL)]
     cols = [tuple((r.split("|") + ["", "", "", "", ""])[:5]) for r in read(JSON_COLS_SQL)]
-    found, unswept, rows_read = sweep(cols, run_section, full=full) if cols else ([], [], 0)
+    detail: list[str] = []
+    found, unswept, rows_read, retried = (
+        sweep(cols, run_section, full=full, detail=detail) if cols else ([], [], 0, 0))
     if stats is not None:
-        stats.update(columns=len(cols), rows=rows_read)
+        hidden, uncovered, assessed = fold_target_list(
+            read(HIDDEN_COLUMNS_SQL), read(UNCOVERED_SQL), read(TARGET_LIST_SQL))
+        stats.update(columns=len(cols), rows=rows_read, detail=detail, hidden=hidden, uncovered=uncovered,
+                     retried=retried, assessed=assessed)
     out += [("arm_key", f"orion_readonly can read an arm key: {f}") for f in found]
     if read(DEFAULT_ACL_SQL) != ["0"]:
         out.append(("default_grant", "a default privilege grants every new public table to orion_readonly"))
     readable = set(read(READABLE_SQL))
+    out += [("table_reopened", f"orion_readonly can read {t}; the stripped view is the read")
+            for t in CLOSED_TABLES if t in readable]
+    # After arm_key on purpose. While the public tables still hold keys, that kind stays first.
+    out += [("view_unstripped", f"the live view does not strip {c}") for c in read(VIEW_STRIP_SQL)]
     for f in GRANT_FILES:
         out += [("grant_missing", f"orion_readonly cannot read {r} ({f.name})")
                 for r in granted_relations(f.read_text()) if r not in readable]
+    out += [("scope_view_ungranted",
+             f"orion_readonly cannot read {v}; an ungranted orion_scope view is not coverage. "
+             f"fix: GRANT SELECT ON {v} TO orion_readonly")
+            for v in read(UNGRANTED_SCOPE_SQL)]
     named = named_anywhere() if named is None else named
     out += [("unnamed_grant", f"orion_readonly can read {r}, but no grant file names it")
             for r in sorted(readable - named - PUBLIC_BY_EXTENSION)]
+    timeout_rows = read(ROLE_TIMEOUT_SQL)
+    has_timeout = False
+    for row in timeout_rows:
+        if row.startswith("statement_timeout="):
+            ms = _parse_timeout_ms(row.split("=", 1)[1])
+            if ms is not None and ms >= 1.0:
+                has_timeout = True
+                break
+    if not has_timeout:
+        got = timeout_rows[0] if timeout_rows else "unset"
+        out.append(("no_statement_timeout",
+                    f"orion_readonly has no positive statement_timeout ({got}); apply "
+                    "scripts/sql/2026-12-20_set_orion_readonly_statement_timeout.sql"))
+    # The fallback view's text is plain, so the JSON arm sweep never sees it. kind is a bare
+    # string any publisher sets, and correlation_id is stored as text. Once the view is readable,
+    # a body marker in error, kind, or correlation_id, a null created_at_ts, a value over the
+    # 300-character bound, or a live definition that is not the pinned view fails here. Before
+    # the view exists, grant_missing already fired and these queries are not run.
+    if "public.bus_fallback_log_meta" in readable:
+        leaked = read(FALLBACK_TEXT_SQL)
+        if leaked != ["0"]:
+            out.append(("fallback_text",
+                        "bus_fallback_log_meta holds a body marker, a null time, or an error over 300 characters "
+                        f"(count={leaked[0] if leaked else 'none'})"))
+        defined = read(FALLBACK_VIEW_SQL)
+        if defined != ["ok"]:
+            out.append(("fallback_view",
+                        "the live bus_fallback_log_meta definition is not the pinned view "
+                        f"({defined[0] if defined else 'none'})"))
+    # Each pinned view reads on its own guard (Orion's review of PR #5586, question 1). A statement that
+    # fails here is that view's finding, so a slow personality_choice read (issue #5584) no longer
+    # ends the run as db_unreadable before the naming view is checked.
+    for kind, view, sql in (("choice_view", CHOICE_VIEW, CHOICE_VIEW_SQL), ("naming_view", NAMING_VIEW, NAMING_VIEW_SQL)):
+        if view not in readable:
+            continue
+        try:
+            shape = read(sql)
+        except (subprocess.SubprocessError, OSError) as exc:
+            out.append((kind, f"the live {view} could not be checked ({_failure_text(exc)})"))
+            continue
+        if shape != ["ok"]:
+            out.append((kind, f"the live {view} is not what its grant file says "
+                              f"({shape[0] if shape else 'none'})"))
+    for hidden, view, window in BLIND_WINDOWS:
+        if hidden.rsplit(".", 1)[0] in readable:
+            out.append(("blind_mark", f"orion_readonly can read {hidden}; only {view} may show it, once its window closes"))
+        if view in readable:
+            answer = (read(blind_window_sql(view, window)) or [""])[0].split("|")
+            state, shown, stored = answer if len(answer) == 3 else ("unread", "unknown", "unknown")
+            if state == "unread" or (state == "closed" and shown != "0"):
+                out.append(("blind_mark", f"{view} shows {shown} rows before its window has closed"))
+            elif state == "open" and shown != stored:
+                out.append(("blind_mark", f"{view} still hides rows after its window closed ({shown} of {stored})"))
+    for table, view, column, window in MODE_WINDOWS:
+        if table in readable:
+            out.append(("blind_mark", f"orion_readonly can read {table}.{column}; only {view} may show it"))
+        if view in readable:
+            answer = (read(mode_window_sql(view, column, window)) or [""])[0].split("|")
+            state, shown, stored = answer if len(answer) == 3 else ("unread", "unknown", "unknown")
+            if state == "unread" or (state == "hidden" and shown != "0"):
+                out.append(("blind_mark", f"{view}.{column} shows {shown} values while the comparison of modes runs"))
+            elif state == "open" and shown != stored:
+                out.append(("blind_mark", f"{view}.{column} is hidden though no comparison runs ({shown} of {stored})"))
+    # The privilege functions above are asked about a right. This asks for the rows (Orion's review of PR #5254).
+    for column in sorted({h for h, _, _ in BLIND_WINDOWS} | {f"{t}.{c}" for t, _, c, _ in MODE_WINDOWS}):
+        error = attempt(column)
+        detail.append(f"{column} real select as orion_readonly: {'READ' if error is None else error}")
+        if error is None:
+            out.append(("blind_mark", f"a real select as orion_readonly reads {column}"))
+        elif "permission denied" not in error and "does not exist" not in error:
+            out.append(("blind_mark", f"a real select of {column} gave no clear answer: {error}"))
     # A column the sweep could not finish is not a pass (two same failures in a row reach session start).
     out += [("unswept", f"the content sweep could not finish {u}") for u in unswept]
     return out
@@ -233,11 +896,51 @@ def _host_runs_sql_db() -> bool:
     return this_host_runs_sql_db()
 
 
+def _failure_text(exc: BaseException) -> str:
+    """The database's own first line, not the docker command. A timeout's command string hides the reason."""
+    stderr = getattr(exc, "stderr", None)
+    if isinstance(stderr, bytes):
+        stderr = stderr.decode("utf-8", "replace")
+    if isinstance(stderr, str) and stderr.strip():
+        return stderr.strip().splitlines()[0][:150]
+    # A timeout's text starts with the whole docker command, so the reason never fit (issue #5584).
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return f"timed out after {exc.timeout:g}s"
+    if isinstance(exc, subprocess.CalledProcessError):
+        return f"psql exit {exc.returncode} with no error text"
+    text = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+    return text[:150]
+
+
+def unnamed_grant_texts(read: Callable[[str], list[str]] | None = None, named: set[str] | None = None) -> list[str]:
+    """Relations the role can read that no grant file names. No content sweep.
+
+    The live read gives up at CENSUS_TIMEOUT_S. A caller that passes read keeps its own.
+    """
+    if read is None:
+        read = lambda query: _psql(query, timeout=CENSUS_TIMEOUT_S)
+    readable = set(read(READABLE_SQL))
+    named = named_anywhere() if named is None else named
+    return [f"orion_readonly can read {r}, but no grant file names it"
+            for r in sorted(readable - named - PUBLIC_BY_EXTENSION)]
+
+
 def main(argv: list[str] | None = None, read: Callable[[str], list[str]] = _psql,
          run_section: Callable[..., tuple[bool, list[str]]] = _run_section, named: set[str] | None = None,
          host_runs_sql_db: Callable[[], bool] = _host_runs_sql_db) -> int:
     args = argv if argv is not None else sys.argv[1:]
     line_mode, full = "--line" in args, "--full" in args
+    if "--grants" in args:
+        try:
+            gaps = unnamed_grant_texts(read, named)
+        except (subprocess.SubprocessError, OSError) as exc:
+            print(f"failed reason=db_unreadable {_failure_text(exc)}")
+            return 2
+        if not gaps:
+            print("ok grants")
+            return 0
+        print(f"failed reason=unnamed_grant problems={len(gaps)} first={gaps[0][:160]}")
+        return 1
     if line_mode and not host_runs_sql_db():
         print("skipped reason=no_sql_db_on_this_host")
         return 0
@@ -245,14 +948,30 @@ def main(argv: list[str] | None = None, read: Callable[[str], list[str]] = _psql
         stats: dict = {}
         found = problems(read, run_section, named, full=full, stats=stats)
     except (subprocess.SubprocessError, OSError) as exc:
-        why = str(exc).splitlines()[0][:150] if str(exc) else type(exc).__name__
+        why = _failure_text(exc)
         print(f"failed reason=db_unreadable {why}" if line_mode else f"UNKNOWN could not read the live database: {why}")
         return 2
     if line_mode:
-        cover = f" columns={stats.get('columns', 0)} rows_read={stats.get('rows', 0)}"
+        cover = (f" columns={stats.get('columns', 0)} rows_read={stats.get('rows', 0)}"
+                 f" hidden={len(stats.get('hidden', []))} uncovered={len(stats.get('uncovered', []))}"
+                 f" retried={stats.get('retried', 0)} assessed={stats.get('assessed', 0)}")
         print(f"ok{cover}" if not found
-              else f"failed reason={found[0][0]} problems={len(found)} first={found[0][1][:160]}{cover}")
+              else f"failed reason={found[0][0]} problems={len(found)} kinds={','.join(sorted({k for k, _ in found}))}"
+                   f" first={found[0][1][:160]}{cover}")
         return 1 if found else 0
+    if "--columns" in args:
+        for text in stats.get("detail", []):
+            print(f"COLUMN {text}")
+        # No columns swept is not a clean answer either.
+        bad = [t for kind, t in found if kind in LABEL_KINDS]
+        clean = not bad and stats.get("columns", 0) > 0
+        print(f"LABELS {'clean' if clean else 'NOT clean'}: {len(bad)} label problems, "
+              f"{stats.get('columns', 0)} columns, {stats.get('rows', 0)} rows read")
+    # Not a failure: what the views leave out, so a column added later is a known gap, not silence.
+    for column in stats.get("hidden", []):
+        print(f"HIDDEN {column} (no read view on that table shows it)")
+    for row in stats.get("uncovered", []):
+        print(f"UNCOVERED {row}")
     if not found:
         print("ok orion_readonly: no arm column or arm key readable, no default grant, every grant written down "
               f"({stats.get('columns', 0)} JSON columns, {stats.get('rows', 0)} rows read)")
@@ -260,6 +979,7 @@ def main(argv: list[str] | None = None, read: Callable[[str], list[str]] = _psql
     for _, text in found:
         print(f"FAIL {text}")
     print(f"fix: {APPLY}")
+    print(APPLY_NOTE)
     return 1
 
 

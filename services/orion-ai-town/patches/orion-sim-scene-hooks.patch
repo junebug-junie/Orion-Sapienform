@@ -1,0 +1,153 @@
+--- a/convex/aiTown/agentOperations.ts
++++ b/convex/aiTown/agentOperations.ts
+@@ -1,5 +1,6 @@
+ import { v } from 'convex/values';
+ import { internalAction } from '../_generated/server';
++import { townIsLiveChat, townNpcMessage, townRememberLive } from '../sim/hooks';
+ import { WorldMap, serializedWorldMap } from './worldMap';
+ import { rememberConversation } from '../agent/memory';
+ import { GameId, agentId, conversationId, playerId } from './ids';
+@@ -25,6 +26,42 @@
+     operationId: v.string(),
+   },
+   handler: async (ctx, args) => {
++    try {
++      const data = await ctx.runQuery(internal.agent.memory.loadConversation, {
++        worldId: args.worldId,
++        playerId: args.playerId,
++        conversationId: args.conversationId,
++      });
++      const messages = await ctx.runQuery(internal.agent.memory.loadMessages, {
++        worldId: args.worldId,
++        conversationId: args.conversationId,
++      });
++      const otherIsHuman = !!data.otherPlayer.human;
++      const selfIsHuman = !!data.player.human;
++      if (townIsLiveChat([data.player.name, data.otherPlayer.name], otherIsHuman || selfIsHuman)) {
++        const transcript = messages.map((m: any) => ({
++          speaker: m.author === data.player.id ? data.player.name : data.otherPlayer.name,
++          text: m.text,
++        }));
++        await townRememberLive(ctx, {
++          worldId: args.worldId,
++          conversationId: args.conversationId,
++          participantNames: [data.player.name, data.otherPlayer.name],
++          transcript,
++        });
++      }
++    } catch (err) {
++      console.warn('town live result picker failed', err);
++      try {
++        await ctx.runMutation(internal.sim.scenes.recordHookFallback, {
++          worldId: args.worldId,
++          conversationId: args.conversationId,
++          reason: `live_picker: ${err instanceof Error ? err.message : String(err)}`,
++        });
++      } catch (countErr) {
++        console.warn('town live fallback counter failed', countErr);
++      }
++    }
+     await rememberConversation(
+       ctx,
+       args.worldId,
+@@ -56,6 +93,50 @@
+     messageUuid: v.string(),
+   },
+   handler: async (ctx, args) => {
++    // NPC↔NPC: one scene writer call posts lines at a readable pace.
++    try {
++      const prompt = await ctx.runQuery(internal.agent.conversation.queryPromptData, {
++        worldId: args.worldId,
++        playerId: args.playerId,
++        otherPlayerId: args.otherPlayerId,
++        conversationId: args.conversationId,
++      });
++      const sim = await townNpcMessage(ctx, {
++        worldId: args.worldId,
++        conversationId: args.conversationId,
++        playerId: args.playerId,
++        otherPlayerId: args.otherPlayerId,
++        playerName: prompt.player.name,
++        otherPlayerName: prompt.otherPlayer.name,
++        otherIsHuman: !!prompt.otherPlayer.human,
++        selfIsHuman: !!prompt.player.human,
++      });
++      if (sim) {
++        await ctx.runMutation(internal.aiTown.agent.agentSendMessage, {
++          worldId: args.worldId,
++          conversationId: args.conversationId,
++          agentId: args.agentId,
++          playerId: args.playerId,
++          text: sim.text,
++          messageUuid: args.messageUuid,
++          leaveConversation: sim.leave,
++          operationId: args.operationId,
++          simIndex: sim.index,
++        });
++        return;
++      }
++    } catch (err) {
++      console.warn('town scene writer failed; falling back to line chat', err);
++      try {
++        await ctx.runMutation(internal.sim.scenes.recordHookFallback, {
++          worldId: args.worldId,
++          conversationId: args.conversationId,
++          reason: err instanceof Error ? err.message : String(err),
++        });
++      } catch (countErr) {
++        console.warn('town scene fallback counter failed', countErr);
++      }
++    }
+     let completionFn;
+     switch (args.type) {
+       case 'start':
+--- a/convex/aiTown/agent.ts
++++ b/convex/aiTown/agent.ts
+@@ -1,3 +1,4 @@
++import { applyPosted } from '../sim/scenes';
+ import { ObjectType, v } from 'convex/values';
+ import { GameId, parseGameId } from './ids';
+ import { agentId, conversationId, playerId } from './ids';
+@@ -349,15 +350,35 @@
+     messageUuid: v.string(),
+     leaveConversation: v.boolean(),
+     operationId: v.string(),
++    // Scene-writer cursor: when set, advances simScenes.posted and commits on the last line.
++    simIndex: v.optional(v.number()),
+   },
+   handler: async (ctx, args) => {
+-    await ctx.db.insert('messages', {
+-      conversationId: args.conversationId,
+-      author: args.playerId,
+-      text: args.text,
+-      messageUuid: args.messageUuid,
+-      worldId: args.worldId,
+-    });
++    const duplicate = await ctx.db
++      .query('messages')
++      .withIndex('messageUuid', (q) =>
++        q.eq('conversationId', args.conversationId).eq('messageUuid', args.messageUuid),
++      )
++      .first();
++    if (duplicate) {
++      return;
++    }
++    if (args.text.trim()) {
++      await ctx.db.insert('messages', {
++        conversationId: args.conversationId,
++        author: args.playerId,
++        text: args.text,
++        messageUuid: args.messageUuid,
++        worldId: args.worldId,
++      });
++    }
++    if (args.simIndex !== undefined && args.simIndex >= 0) {
++      await applyPosted(ctx, {
++        worldId: args.worldId,
++        conversationId: args.conversationId,
++        index: args.simIndex,
++      });
++    }
+     await insertInput(ctx, args.worldId, 'agentFinishSendingMessage', {
+       conversationId: args.conversationId,
+       agentId: args.agentId,

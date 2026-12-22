@@ -27,6 +27,7 @@ from app.services.spec_hash import compute_spec_hash
 from app.services.training import enqueue_training
 from app.settings import settings
 from app.storage.repository import (
+    create_event,
     create_run_if_mill_free,
     fetch_dataset,
     fetch_model,
@@ -101,15 +102,36 @@ def train_run_endpoint(payload: RunTrainRequest, background_tasks: BackgroundTas
             holder.get("status"),
             holder.get("stage"),
         )
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "reason": "vector_host_busy",
-                "holding_run_id": str(holder["run_id"]),
-                "status": holder.get("status"),
-                "stage": holder.get("stage"),
-            },
-        )
+        detail = {
+            "reason": "vector_host_busy",
+            "holding_run_id": str(holder["run_id"]),
+            "status": holder.get("status"),
+            "stage": holder.get("stage"),
+        }
+        # Durable refuse for callers that are not Hub's Redis ledger (issue #4517).
+        try:
+            holding_uuid = UUID(str(holder["run_id"]))
+        except (TypeError, ValueError):
+            holding_uuid = None
+        try:
+            create_event(
+                event_id=uuid4(),
+                kind="mill.busy",
+                run_id=holding_uuid,
+                model_id=payload.model_id,
+                drift_id=None,
+                payload={
+                    **detail,
+                    "refused_dataset_id": str(payload.dataset_id),
+                    "refused_spec_hash": spec_hash,
+                },
+                bus_status="disabled",
+                bus_error=None,
+                created_at=utc_now(),
+            )
+        except Exception as exc:  # noqa: BLE001 — refuse path must still 409
+            logger.warning("train_mill_busy_event_failed error=%s", exc)
+        raise HTTPException(status_code=409, detail=detail)
     enqueue_training(background_tasks, run_id, payload, model_row, dataset, spec_hash)
     return RunTrainResponse(run_id=run_id, status=run.status)
 

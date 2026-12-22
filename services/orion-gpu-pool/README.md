@@ -311,6 +311,24 @@ urgent work: it validates pool events against the priority list.
 Nothing sends urgent work yet (Plan 3 adds the trigger). A live pause smoke is **UNVERIFIED**: it
 would pause a real background run, so it waits for Juniper's approval.
 
+## Car session yield
+
+Spec: `docs/superpowers/specs/2026-12-18-body-session-gpu-yield.md`.
+
+While a car session is live, background, system and starved holds let go of the GPU. The pool
+recalls them with reason `body_session`, the same short grace as an urgent pause, and re-queues
+them in place. They do not miss their deadline during the session. When the session ends, that
+wait is added back onto the deadline. A credit that does not land is tried again, and a lease
+already extended is not extended twice. Until it lands, those jobs still do not miss the deadline.
+Chat, urgent, perception and operator leases stay, so
+explore-and-talk can speak. The pool reads `orion:physical_body:state`. It does not command the car.
+
+A state older than 12 seconds, a session that is not `live`, or a session past `expires_at` stops
+the yield on that tick. The pool does not keep yielding for the attention hold's 60 second blip.
+
+**Rollback:** `GPU_POOL_BODY_SESSION_YIELD=false` and restart `orion-gpu-pool`. Long jobs keep the
+GPU during a live session. The default is true.
+
 ## The background queue by value (attention patch 3b)
 
 When two of Orion's own discretionary jobs wait for the same kind of seat, the pool serves the one the
@@ -563,8 +581,12 @@ python services/orion-gpu-pool/evals/run_pool_day_eval.py      # exits 1 on owne
 Every lease verb and the 1 s tick share one lock. `GET /v1/lock-stats` returns, per op, how many
 times it took the lock and its worst wait / hold since the previous call (then resets). A wait or
 hold over 250 ms is also logged as `gpu_pool_slow_lock op=... phases={...}`, with time per phase
-(probe, live_leases, schedule, resume, start_thread, bus_publish, publish_state). On 2026-09-25 the
+(live_leases, schedule, resume, start_thread, bus_publish, publish_state). On 2026-09-25 the
 phases were all database commits, stalled behind Postgres I/O from the substrate reconcile sweeps.
+
+The tick asks every role's port at once and before it takes the lock, so a host that is off delays the
+tick by one probe timeout and delays no lease call. Until 2026-12-15 it asked one role after another
+with the lock held, and every call waited 3 s while hecate was off (issue #4267).
 
 ### vLLM discovery (staged Hecate integration)
 
@@ -585,3 +607,7 @@ the vLLM host as a producer. Default llama.cpp role serialization omits
 
 Existing readers reject unknown role fields: rebuild readers of pool config
 before **activating** a vLLM role. See the [Hecate runbook](../../docs/runbooks/hecate-glm53-vllm.md).
+
+## Rest mode
+
+A role on a resting machine reads `resting`. Work that only a resting machine could do is refused with `shed:host_resting`; held and retryable work keeps its place. A resting machine that still answers keeps serving. The rest record is the Redis key `orion:mesh:rest_mode`; an unreadable one reads as awake. Design: `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`.

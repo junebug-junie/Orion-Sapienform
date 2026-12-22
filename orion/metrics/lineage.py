@@ -454,6 +454,38 @@ def resolve_brain_regions() -> list[MetricNode]:
 
 
 # --------------------------------------------------------------------------
+# whole-body coupling (causal geometry Layer 2, issue #5681)
+# --------------------------------------------------------------------------
+
+
+def resolve_coupling() -> list[MetricNode]:
+    """The two hourly numbers on WholeBodyStructureV1. Their text is built from the constants the
+    producer computes with, so a changed channel rule changes the lock."""
+    from orion.metrics.coupling_rules import coupling_definitions
+
+    return [
+        MetricNode(
+            urn=_urn("coupling", FIELD_DIGESTER, "whole_body_structure", name),
+            surface="coupling",
+            producer_service=FIELD_DIGESTER,
+            name=name,
+            metric_field=name,
+            registry_source="orion/metrics/coupling_rules.py",
+            schema_id="WholeBodyStructureV1",
+            meaning=meaning,
+            declared_consumers=("orion-hub",),
+            notes="Hub causal geometry page; stored hourly in whole_body_structure_hourly. gate_verdict on a row is a fixed trust "
+            "level from the 2026-11-24 replay, scored before any channel was left out; it is not graded per row (issue #4870)",
+            value_kind="level",
+            rest="z near 0: no more coupling than channels shifted apart in time. observed itself never rests at 0.",
+            sparsity="per_tick",
+            absent_means="too few usable channels or rows, or one side empty: the row's notes say why. No row: the cycle failed or has not run.",
+        )
+        for name, meaning in coupling_definitions().items()
+    ]
+
+
+# --------------------------------------------------------------------------
 # graph
 # --------------------------------------------------------------------------
 
@@ -505,6 +537,7 @@ def build_graph() -> MetricGraph:
         resolve_organ_signals,
         resolve_bus_channels,
         resolve_brain_regions,
+        resolve_coupling,
     ):
         for node in resolver():
             graph.nodes.setdefault(node.urn, node)

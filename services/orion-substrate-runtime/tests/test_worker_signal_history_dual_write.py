@@ -65,7 +65,7 @@ def test_all_five_signal_only_with_their_scale(monkeypatch):
 
 
 def test_an_old_scale_camera_row_is_stored_but_never_ranked(monkeypatch):
-    """legacy_z rollback rows are scale v1: written, but kept out of the window and magnitudes
+    """Old clipped-z camera rows are scale v1: written, but kept out of the window and magnitudes
     (readers read current-scale camera rows only)."""
     worker = _make_worker(monkeypatch, history_enabled=True)
     _run_tick(worker, [_node("node:substrate.perception", 0.4, OBSERVED, scale="v1"),

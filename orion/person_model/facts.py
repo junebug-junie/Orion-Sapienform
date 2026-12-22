@@ -37,6 +37,7 @@ STORY_REASON_NOT_THEM_PREFIX = "A sighting that was NOT them: "
 VOICE_CARD_REASON = "card_reason"
 ROLE_INTERLOCUTOR = "interlocutor"
 ROLE_SELF = "self"
+ROLE_ANIMAL = "animal"
 
 
 @dataclass(frozen=True)
@@ -45,6 +46,11 @@ class Category:
     about_other: Optional[str]
     about_you: Optional[str]
     sensitive: bool
+    about_animal: Optional[str] = None
+    only_for: Tuple[str, ...] = ()      # empty = every role
+
+    def allows(self, role: str) -> bool:
+        return not self.only_for or role in self.only_for
 
 
 @lru_cache(maxsize=4)
@@ -53,7 +59,8 @@ def load_categories(path: str = str(CATEGORIES_PATH)) -> Tuple[Category, ...]:
     out = []
     for row in data.get("categories") or []:
         out.append(Category(str(row["key"]), row.get("about_other"), row.get("about_you"),
-                            bool(row.get("sensitive", False))))
+                            bool(row.get("sensitive", False)), row.get("about_animal"),
+                            tuple(str(r) for r in row.get("only_for") or ())))
     keys = [c.key for c in out]
     if len(set(keys)) != len(keys):
         raise ValueError("categories.yaml: duplicate key")
@@ -64,11 +71,21 @@ def category_keys() -> List[str]:
     return [c.key for c in load_categories()]
 
 
+def categories_for(role: str) -> List[str]:
+    """The categories a card of this role may hold, in order."""
+    return [c.key for c in load_categories() if c.allows(role)]
+
+
+def restricted_categories() -> List[Category]:
+    """Categories that only some roles may hold."""
+    return [c for c in load_categories() if c.only_for]
+
+
 def question_text(category: Category, *, name: str, role: str) -> Optional[str]:
     """The question about one person, or None when this category is not asked of them."""
-    if role == ROLE_SELF:
+    if role == ROLE_SELF or not category.allows(role):
         return None
-    template = category.about_you if role == ROLE_INTERLOCUTOR else category.about_other
+    template = {ROLE_INTERLOCUTOR: category.about_you, ROLE_ANIMAL: category.about_animal}.get(role, category.about_other)
     if not template:
         return None
     return template.format(name=" ".join(str(name).split()))
@@ -111,10 +128,13 @@ def fact_id(person_id: str, category: str, voice: str, source_ref: str) -> str:
 
 def stated_pronoun_facts(people: Sequence[PersonRefV1]) -> List[dict]:
     """people.yaml pronouns as facts (voice authored_profile), so every reader
-    gets pronouns from one table. Only stated pronouns; a row without them adds nothing."""
+    gets pronouns from one table. Only stated pronouns; a row without them adds nothing.
+
+    The self row is included. Orion's pronouns are an authored claim, not a
+    question, and ask generation still skips role self (categories never ask it)."""
     out = []
     for p in people:
-        if not p.pronouns or p.role == ROLE_SELF:
+        if not p.pronouns:
             continue
         ref = p.pronouns_evidence[0].source_ref if p.pronouns_evidence else "config/person_model/people.yaml"
         out.append({"fact_id": fact_id(p.node_id, "pronouns", VOICE_AUTHORED, ref), "person_id": p.node_id,

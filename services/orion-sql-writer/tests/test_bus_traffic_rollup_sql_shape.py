@@ -34,6 +34,7 @@ from app.worker import INSERT_ONLY_MODELS, MODEL_MAP  # noqa: E402
 from app.settings import DEFAULT_ROUTE_MAP, Settings  # noqa: E402
 
 MIGRATION = REPO_ROOT / "services/orion-sql-db/manual_migration_bus_traffic_rollup_5m_v1.sql"
+TRACT_MIGRATION = REPO_ROOT / "services/orion-sql-db/manual_migration_mind_atlas_tract_v1.sql"
 START = datetime(2026, 11, 13, 2, 15, tzinfo=timezone.utc)
 END = datetime(2026, 11, 13, 2, 20, tzinfo=timezone.utc)
 
@@ -97,8 +98,14 @@ def test_migration_declares_the_same_columns_and_header() -> None:
     assert text.splitlines()[0] == "-- ORION-MIGRATION-REQUIRED-BY: orion-sql-writer"
     body = re.search(r"CREATE TABLE IF NOT EXISTS bus_traffic_rollup_5m \((.*?)\);", text, re.S).group(1)
     cols = {ln.split()[0] for ln in body.strip().splitlines() if ln.strip()}
-    assert cols == set(BUS_TRAFFIC_ROLLUP_SQL_COLUMNS)
+    alter = TRACT_MIGRATION.read_text()
+    assert alter.splitlines()[0] == "-- ORION-MIGRATION-REQUIRED-BY: orion-sql-writer"
+    added = set(re.findall(r"ADD COLUMN IF NOT EXISTS (\w+)", alter))
+    # The original CREATE does not change a live table. The new columns live
+    # in the later ALTER file. Together they match the model.
+    assert cols | added == set(BUS_TRAFFIC_ROLLUP_SQL_COLUMNS)
     assert "DO $$" not in text and "GRANT" not in text.upper()
+    assert "DO $$" not in alter and "GRANT" not in alter.upper()
 
 
 def test_row_dict_passes_through() -> None:

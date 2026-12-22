@@ -196,13 +196,12 @@ def test_compose_pins_one_card_by_device_ids():
     live = [ln for ln in text.splitlines() if not ln.strip().startswith("#")]
     body = "\n".join(live)
     assert "gpus: all" not in body, "gpus: all exposes every card; NVML and torch index spaces diverge"
-    assert "runtime: nvidia" not in body, "CDI-mode nvidia runtime rejects a PCI bus id in device_ids"
     assert 'device_ids: ["${VISION_HOST_GPU_DEVICE_ID:?' in body, "pin must be required, no default card"
 
 
 def test_env_example_device_keys_are_container_relative():
     env = _env_example()
-    assert env["VISION_HOST_GPU_DEVICE_ID"] == "00000000:D8:00.0"  # athena Tesla T10
+    assert env["VISION_HOST_GPU_DEVICE_ID"] == "GPU-de2040ab-d2ba-98fd-54a5-59b51780af7a"  # athena Tesla T10
     assert env["CUDA_VISIBLE_DEVICES"] == "0"
     assert env["VISION_DEVICES"] == "cuda:0"
     assert env["VISION_DEFAULT_DEVICE"] == "cuda:0"

@@ -186,6 +186,14 @@ def _street_attention_status() -> dict | None:
         return None
 
 
+def _room_attention_status() -> dict | None:
+    try:
+        return worker.room_attention_status()
+    except Exception:  # noqa: BLE001 -- counters must never cost /health
+        logger.warning("room_attention_status_failed", exc_info=True)
+        return None
+
+
 def _prediction_surprise_status() -> dict | None:
     try:
         return worker.prediction_surprise_status()
@@ -225,17 +233,23 @@ async def health() -> dict:
     # A dead bus listener left this process up and "healthy" while chat lost
     # finalize appraisal (2026-10-20), so listener state counts toward ok.
     listeners = subscription_health()
-    ok = bool(snap["ok"]) and listeners["ok"]
+    # The attention contest and dynamics loops stopped for 41 h while this said ok (issue #5004).
+    graph_loops = worker.graph_loop_status()
+    graph_loops_ok = not any(loop["stalled"] for loop in graph_loops.values())
+    ok = bool(snap["ok"]) and listeners["ok"] and graph_loops_ok
     return {
         "status": "ok" if ok else "degraded",
         "ok": ok,
-        "degraded": bool(snap["degraded"]) or not listeners["ok"],
+        "degraded": bool(snap["degraded"]) or not listeners["ok"] or not graph_loops_ok,
         "grammar_ok": snap["ok"],
         "listeners_ok": listeners["ok"],
         "listeners_down": listeners["down"],
         "listeners": listeners["listeners"],
+        "graph_loops_ok": graph_loops_ok,
+        "graph_loops": graph_loops,
         # node:substrate.street gate counters (orion/substrate/street_attention.py).
         "street_attention": _street_attention_status(),
+        "room_attention": _room_attention_status(),
         # node:prediction.room / .body windows (orion/substrate/prediction_surprise.py).
         "prediction_surprise": _prediction_surprise_status(),
         # node:prediction.chat_turn window (orion/substrate/prediction_turn_surprise.py).

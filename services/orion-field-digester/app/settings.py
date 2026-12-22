@@ -120,6 +120,19 @@ class Settings(BaseSettings):
     field_plasticity_producer_window_hours: float = Field(
         168.0, alias="FIELD_PLASTICITY_PRODUCER_WINDOW_HOURS"
     )
+    # Causal geometry Layer 2 (Patch 4, issue #3291): hourly whole-body structure row
+    # (orion/substrate/whole_body_structure_producer.py) on orion:causal_geometry:structure.
+    # Display only; independent of the Layer 1 producer flag above.
+    causal_geometry_structure_enabled: bool = Field(True, alias="CAUSAL_GEOMETRY_STRUCTURE_ENABLED")
+    causal_geometry_structure_interval_minutes: float = Field(
+        60.0, alias="CAUSAL_GEOMETRY_STRUCTURE_INTERVAL_MINUTES"
+    )
+    # Mind atlas Patch 2. Hourly contacts, concepts, and measures from rows
+    # other organs already wrote. Display measurement. It does not read the now.
+    mind_atlas_reducer_enabled: bool = Field(True, alias="MIND_ATLAS_REDUCER_ENABLED")
+    mind_atlas_reducer_interval_minutes: float = Field(
+        60.0, alias="MIND_ATLAS_REDUCER_INTERVAL_MINUTES"
+    )
 
     # Level-aware significance (docs/superpowers/specs/2026-08-16-level-aware-
     # significance-design.md). See app/digestion/significance.py's own

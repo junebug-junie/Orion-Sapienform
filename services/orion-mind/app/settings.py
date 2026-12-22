@@ -142,7 +142,7 @@ class Settings(BaseSettings):
     PRIME_SEAT_WAIT_SEC: float = Field(default=600.0, ge=0.0, le=900.0, alias="PRIME_SEAT_WAIT_SEC")
     # The pool role the bid names (config/physiology/families.yaml family `prime`).
     PRIME_BID_LANE: str = Field(default="chat", alias="PRIME_BID_LANE")
-    PRIME_MAX_TOKENS: int = Field(default=700, gt=0, alias="PRIME_MAX_TOKENS")
+    PRIME_MAX_TOKENS: int = Field(default=1800, gt=0, alias="PRIME_MAX_TOKENS")
     PRIME_LLM_TIMEOUT_SEC: float = Field(default=60.0, gt=0.0, alias="PRIME_LLM_TIMEOUT_SEC")
     # Share of questions held back (logged as acts, never sent): the narrator control arm.
     PRIME_HOLDBACK_FRACTION: float = Field(default=0.2, ge=0.0, le=1.0, alias="PRIME_HOLDBACK_FRACTION")
@@ -217,13 +217,24 @@ class Settings(BaseSettings):
     # (PRIME_HUB_URL); the reply goes back into the originating chat thread. false = no move, no frame section, no
     # order, nothing watched (runs already ordered finish or expire). Shipped ON.
     PRIME_INTENTION_TAKE_ON_ENABLED: bool = Field(default=True, alias="PRIME_INTENTION_TAKE_ON_ENABLED")
-    # The carry turn's budget per attempt (the order's timeout_sec; the run's attempt timer and the FCC motor's limit
-    # derive from it). 3600 (#3354): a dig-style promise on the agent lane needed ~1,757 s of FCC work live.
+    # The carry turn's budget per attempt for a promise or a project step (the order's timeout_sec; the run's
+    # attempt timer and the FCC motor's limit derive from it). 3600 (#3354): a dig-style promise on the agent
+    # lane needed ~1,757 s of FCC work live. A chore does not use this field: its order sends 7200 from the
+    # chore adapter (turn_timeout_sec). The ceiling stays 3600 so an env bump cannot make every carry two hours.
     PRIME_INTENTION_TURN_TIMEOUT_SEC: float = Field(default=3600.0, ge=60.0, le=3600.0,
                                                     alias="PRIME_INTENTION_TURN_TIMEOUT_SEC")
     # Game company patch 4 (orion/prime/sitting.py): a game sitting wakes Prime twice at most (open past 3 min, end),
     # at most 2 thoughts name one sitting, and the frame shows one line while someone plays. false = no wake, no line.
     PRIME_SITTING_WAKE_ENABLED: bool = Field(default=True, alias="PRIME_SITTING_WAKE_ENABLED")
+    # Prime's catch-up (docs/superpowers/specs/2026-12-11-prime-wake-nod-design.md patch 1, orion/prime/stretch.py): the
+    # finished episodes Prime has not read yet, in the order they were lived, at most 12 per thought, read from
+    # durable-runs GET /temporal-self/catch-up. Never wakes Prime. false = no read, no close, no frame section, no
+    # block line; unread episodes stay unread. The design said default off; shipped ON (Juniper, 2026-12-15).
+    PRIME_CATCHUP_ENABLED: bool = Field(default=True, alias="PRIME_CATCHUP_ENABLED")
+    # Presence (OFF, PRESENT) and activation, saved for other processes to read (orion/prime/presence.py, issue #5156), and
+    # the early hunger read when orion-durable-runs says it stored a surprise. This is not Juniper's OFF switch: that is
+    # the Redis key orion:prime:presence:switch, set from Hub. false = nothing saved, the switch is not read, no early read.
+    PRIME_PRESENCE_ENABLED: bool = Field(default=True, alias="PRIME_PRESENCE_ENABLED")
     # Prime hunger (integration design Part B, orion/prime/hunger.py): needs with content (a concern near its horizon,
     # an uncited surprise, Juniper's silence past her usual gap) wake Prime when the strongest damped need reaches
     # PRIME_HUNGER_THRESHOLD, at most PRIME_HUNGER_DAILY_BUDGET thoughts in any 24 h (past that only a change wakes).
@@ -236,6 +247,18 @@ class Settings(BaseSettings):
     PRIME_HUNGER_READ_SEC: float = Field(default=300.0, ge=15.0, alias="PRIME_HUNGER_READ_SEC")
     # orion-prediction base URL for the learning need (GET /learning-progress, choice-as-EFE Step 1). Empty = off.
     PRIME_PREDICTION_URL: str = Field(default="http://orion-athena-prediction:8132", alias="PRIME_PREDICTION_URL")
+    # The work agenda (issue #5158, app/prime_agenda.py). Where the explorers' findings are read (GET /exploration/findings). Empty = the agenda is
+    # off: no read, no section in the frame, no thread, no wake.
+    PRIME_EXPLORER_URL: str = Field(default="http://orion-athena-explorer:8133", alias="PRIME_EXPLORER_URL")
+    # May a ripe thread start a thought? false = findings are still read, grouped and shown, and start nothing.
+    AGENDA_WAKES: bool = Field(default=True, alias="AGENDA_WAKES")
+    # Thoughts the agenda may start in any 24 h, beside PRIME_HUNGER_DAILY_BUDGET and never counted in it.
+    AGENDA_DAILY_BUDGET: int = Field(default=8, ge=0, alias="AGENDA_DAILY_BUDGET")
+    # How long a finding, a kept thread or a look Prime asked for waits before it expires. The clock stops while Prime is OFF.
+    AGENDA_ITEM_TTL_HOURS: float = Field(default=72.0, gt=0.0, alias="AGENDA_ITEM_TTL_HOURS")
+    # Do a sentinel's changes also feed the surprise need (orion/prime/hunger.py surprise_needs)? orion-durable-runs has the same
+    # setting, and both must be true. Ships false: a decision for Juniper.
+    SENTINEL_HUNGER_ROAD: bool = Field(default=False, alias="SENTINEL_HUNGER_ROAD")
     # Personality rev 4 (docs/superpowers/specs/2026-10-16-orion-dynamic-personality-graph-design.md): Prime's
     # thought frame shows at most 2 "tending:" lines (orion/prime/tending.py), read from durable-runs
     # PRIME_DURABLE_RUNS_URL/personality/frame: choice-built tendencies with >= 10 weighted choices. No shadow.

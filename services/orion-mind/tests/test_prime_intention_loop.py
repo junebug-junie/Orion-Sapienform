@@ -11,6 +11,7 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 from orion.prime import intention as it
+from orion.prime.wake import PrimeChangeV1
 from orion.prime.state import PrimeConcernV1, PrimeStateV1
 from orion.schemas.intention import INTENTION_TURN_TIMEOUT_SEC, IntentionDeliverV1, IntentionOrderV1, intention_run_id
 from test_prime_loop import T0, runtime
@@ -145,6 +146,20 @@ def test_the_order_carries_the_carry_turn_budget_from_settings():
     assert order.timeout_sec == 2400.0
 
 
+def test_a_chore_order_is_two_hours_even_when_the_promise_budget_is_shorter():
+    """A chore sends TIMEOUT_SEC. The settings cap stays 3600 and does not shrink this order."""
+    opened = T0 - timedelta(hours=2)
+    chore = PrimeConcernV1(concern_id=CID, text="Taking one a day is strongly encouraged.",
+                           event_ref="chore:4991", opened_at=opened, last_evidence_at=opened)
+    rt = rt_with(take_on())
+    rt.state = PrimeStateV1(concerns=[chore], pending_changes=["a chore was offered"])
+    rt.s = SimpleNamespace(**{**vars(rt.s), "PRIME_INTENTION_TURN_TIMEOUT_SEC": 2400.0})
+    asyncio.run(rt.tick())
+    [order] = rt.orders
+    assert order.event_ref == "chore:4991"
+    assert order.timeout_sec == 7200.0
+
+
 def test_the_settings_default_matches_the_contract_default():
     from app.settings import Settings
 
@@ -166,7 +181,7 @@ def test_dropping_a_concern_taken_on_lets_it_go_and_nothing_is_ordered_or_delive
     asyncio.run(rt.tick())
     rt.llm.answer = {"reading": "Juniper said never mind", "concerns": {"drop": [{"concern_id": CID,
                                                                                   "why": "she said never mind"}]}}
-    rt.state = rt.state.model_copy(update={"pending_changes": ["Juniper wrote"]})
+    rt.state = rt.state.model_copy(update={"pending_changes": [PrimeChangeV1(text="Juniper wrote")]})
     at(rt, 5)
     closed = make_acts(rt.bus)[-1]
     assert closed[0] == "act_closed" and closed[1]["outcome"]["value"] == 0.0
@@ -251,7 +266,7 @@ def test_a_failed_close_publish_retries_only_the_close_never_the_lifecycle():
 
     rt._close = flaky
     rt.llm.answer = {"reading": "never mind", "concerns": {"drop": [{"concern_id": CID, "why": "never mind"}]}}
-    rt.state = rt.state.model_copy(update={"pending_changes": ["Juniper wrote"]})
+    rt.state = rt.state.model_copy(update={"pending_changes": [PrimeChangeV1(text="Juniper wrote")]})
     at(rt, 5)
     assert rt.intentions.open[0].pending_close["outcome"] == "let_go"
     at(rt, 200)   # past not_before: still no order, only the close retried
@@ -267,7 +282,7 @@ def test_dropping_a_concern_its_turn_already_answered_still_delivers_the_reply()
     asyncio.run(rt.tick())
     rt.state, _ = settle_concern(rt.state, CID, arm="treated", produced=True, now=T0, note="answered in carry turn")
     rt.llm.answer = {"reading": "done", "concerns": {"drop": [{"concern_id": CID, "why": "already settled"}]}}
-    rt.state = rt.state.model_copy(update={"pending_changes": ["a carry turn answered my concern"]})
+    rt.state = rt.state.model_copy(update={"pending_changes": [PrimeChangeV1(text="a carry turn answered my concern")]})
     at(rt, 3)
     assert rt.intentions.open[0].detached is True and [k for k, _ in make_acts(rt.bus)] == ["act_opened"]
     rt.pages[RUN] = {"status": "completed"}

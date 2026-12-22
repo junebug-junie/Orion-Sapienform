@@ -151,10 +151,30 @@ def test_publish_chat_stance_classification_calls_publish_with_regime_and_mode(m
     assert kwargs["raw_interaction_regime"] is None
     assert kwargs["raw_task_mode"] is None
     assert kwargs["classification_mutated"] is None
+    assert kwargs["needs_self_model_check"] is False
     assert kwargs["anchors"] is None
     assert kwargs["degraded_producers"] is None
     assert kwargs["lineage"] is None
     assert kwargs["ctx"] is ctx
+
+
+def test_publish_chat_stance_classification_persists_self_model_flag(monkeypatch):
+    calls = []
+
+    def spy(**kwargs):
+        calls.append(kwargs)
+
+    monkeypatch.setattr(chat_stance, "publish_chat_stance_belief_log_sync", spy)
+    brief = _FakeBrief(interaction_regime="relational", task_mode="identity_dialogue")
+    brief.needs_self_model_check = True
+    asyncio.run(
+        chat_stance.publish_chat_stance_classification(
+            {"correlation_id": "corr-flag"},
+            brief,
+        )
+    )
+    assert calls[0]["needs_self_model_check"] is True
+    assert calls[0]["interaction_regime"] == "relational"
 
 
 def test_publish_chat_stance_classification_records_pre_enforce_mutation(monkeypatch):

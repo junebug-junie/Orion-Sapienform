@@ -15,7 +15,23 @@ class CompressionStore:
         self._engine: Engine = create_engine(postgres_uri, pool_pre_ping=True)
 
     def ensure_tables(self) -> None:
+        # CREATE TABLE IF NOT EXISTS still needs CREATE on the schema when the
+        # table already exists. orion_graph_compression does not have it.
+        names = ("stale_queue", "compression_artifacts", "compression_jobs")
         with self._engine.begin() as conn:
+            if self._engine.dialect.name == "postgresql":
+                missing = False
+                for name in names:
+                    found = conn.execute(
+                        text("SELECT to_regclass(:rel)"),
+                        {"rel": f"public.{name}"},
+                    ).scalar()
+                    if found is None:
+                        missing = True
+                        break
+                if not missing:
+                    logger.info("boot_ddl_skipped store=graph_compression reason=objects_present objects=%s", ",".join(names))
+                    return
             conn.execute(text("""
                 CREATE TABLE IF NOT EXISTS stale_queue (
                     id SERIAL PRIMARY KEY,
@@ -65,7 +81,10 @@ class CompressionStore:
         # listener would otherwise enqueue a row per write, growing the queue without
         # bound (the worker re-clusters the whole scope regardless of row count).
         # IS NOT DISTINCT FROM gives NULL-safe equality (scope-wide marks have NULL
-        # region_id; region marks have NULL scope).
+        # region_id; region marks have NULL scope). A mark with no scope (region-only
+        # or NULL/NULL) makes the next tick re-cluster both scopes: worker._tick
+        # falls back to ["episodic", "substrate"]. An empty scope writes no artifact
+        # (scope_empty / no_viable_communities return before the writer).
         with self._engine.begin() as conn:
             conn.execute(
                 text(

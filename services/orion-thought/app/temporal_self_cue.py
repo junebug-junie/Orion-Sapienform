@@ -23,9 +23,14 @@ from datetime import datetime, timezone
 from typing import Any, Iterable, Optional, Sequence
 
 import httpx
-from pydantic import ValidationError
 
-from orion.schemas.temporal_self import NOW_MAX_CITES, NOW_MAX_HELD_REFS, TemporalNowV1, TemporalSelfStanceCueV1
+from orion.schemas.temporal_self import (
+    NOW_MAX_CITES,
+    NOW_MAX_HELD_REFS,
+    TemporalNowV1,
+    TemporalSelfStanceCueV1,
+    coerce_temporal_now,
+)
 from orion.temporal_self.stance_cue import project_stance_cue
 
 from .settings import settings
@@ -141,9 +146,13 @@ async def _get_now(base_url: str, timeout_sec: float, organ: str, run_ref: Optio
     if resp.status_code != 200:
         return NowRead(reason=f"http_{resp.status_code}")
     try:
-        return NowRead(reason="ok", now=TemporalNowV1.model_validate(resp.json()))
-    except (ValueError, ValidationError):
+        body = resp.json()
+    except ValueError:
         return NowRead(reason="invalid")
+    now = coerce_temporal_now(body)
+    if now is None:
+        return NowRead(reason="invalid")
+    return NowRead(reason="ok", now=now)
 
 
 async def fetch_now_bounded(
@@ -175,8 +184,8 @@ def _age(occurred_at: datetime, as_of: datetime) -> str:
 
 
 def render_now_block(now: TemporalNowV1, *, as_of: Optional[datetime] = None) -> str:
-    """One line per experience, in the server's order (one per organ before any organ's second): the cite token, the
-    code-written label, the organ, how long ago. A row the server matched to a held ref (``held_refs``, exact id) is
+    """One line per experience, in the server's order: the cite token, the code-written label, the organ, how long
+    ago. A row the server matched to a held ref (``held_refs``, exact id) is
     marked ``(about: <ref>)`` after its token. "" when the now holds nothing. No LLM."""
     as_of = as_of or datetime.now(timezone.utc)
     lines = []

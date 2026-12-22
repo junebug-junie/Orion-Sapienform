@@ -144,7 +144,8 @@ def rows_from_experiment(exp: Mapping[str, Any], blocks: Sequence[Mapping[str, A
         hist = col[(col.index >= first - pd.Timedelta(days=PROFILE_DAYS)) & (col.index < first)]
         win = col[(col.index >= first) & (col.index < last)]
         profile = _profile_for(hist, win, grain_min)
-        est = analyze_switchback(win, list(blocks), burn, grain_min, profile, n_perm=n_perm, seed=0)
+        est = analyze_switchback(win, list(blocks), burn, grain_min, profile, n_perm=n_perm, seed=0,
+                                 design=exp["design"])
         d = est.details
         rows.append(EffectRow(
             actuator=str(exp["action"]), target=str(target), unit=units.get(target),
@@ -459,12 +460,26 @@ class EffectTable:
         return out
 
     def build(self) -> dict:
-        exps = self.store.experiments(status="analyzed")
+        from app.run_cap import PASSED, subject_of, usable
+
+        exps, left_out = [], {}
+        for e in self.store.experiments(status="analyzed"):
+            if subject_of(str(e["action"])) is not None and not any(
+                    usable(r) for r in self.store.effects(e["action"], e["series_id"])
+                    if str(r.get("experiment_id")) == str(e["experiment_id"])):
+                left_out[str(e["experiment_id"])] = "its start counts do not show that the hold worked"
+                continue
+            exps.append(e)
         per, errors = [], {}
         runs = self.runs(exps)
         for (_action, run_id), nights in runs.items():
             try:
-                rows, _manip = self.rows_for_run(nights)
+                rows, extra = self.rows_for_run(nights)
+                verdict = extra["manipulation"]["verdict"]
+                if verdict != PASSED:
+                    left_out.update({str(e["experiment_id"]): f"its run's hold was not shown to work ({verdict})"
+                                     for e in nights})
+                    continue
                 per.extend(rows)
             except Exception as exc:  # noqa: BLE001 -- one bad run is reported, not fatal
                 errors[f"run:{run_id}"] = f"{type(exc).__name__}: {exc}"[:300]
@@ -477,8 +492,8 @@ class EffectTable:
             except Exception as exc:  # noqa: BLE001 -- one bad experiment is reported, not fatal
                 errors[eid] = f"{type(exc).__name__}: {exc}"[:300]
         pooled = pool_rows(per)
-        return {"method": METHOD_RANDOMISED, "estimator": ESTIMATOR, "experiments": [str(e["experiment_id"]) for e in exps],
-                "errors": errors, "n_rows": len(pooled),
+        return {"method": METHOD_RANDOMISED, "estimator": ESTIMATOR, "experiments": [str(e["experiment_id"]) for e in exps if str(e["experiment_id"]) not in left_out],
+                "errors": errors, "left_out": left_out, "n_rows": len(pooled),
                 "n_with_estimate": sum(1 for r in pooled if r.estimate is not None),
                 "rows": [r.as_dict() for r in pooled],
                 "note": ("Rows come only from randomised switchback experiments. One experiment measured many "
@@ -503,6 +518,11 @@ class EffectTable:
 
 EVENT_KIND = "event_switchback"
 TIER1_LEASE = ("cortex-exec", "metacog", "system")       # holder, work class, priority: tier-1-class calls on fast
+# Exact match on the bare door label. A client that sends X-Orion-Caller stores
+# http:openai/ai-town and leaves this tuple. lane_outcomes then counts that lease in the
+# non-town grant-wait baseline, with no error. Widen this match to both strings, and deploy
+# that, before the client sends the header. Do not do it during an open lane switchback
+# window. Issue #4616.
 TOWN_NPC_LEASE = ("http:openai", "background")          # holder, priority: the town's NPC dialogue
 LANE_TARGETS: dict[str, str] = {
     "lane.fast.tier1_hold_s": "s",       # primary lane cost: mean hold of tier-1-class leases started in the window

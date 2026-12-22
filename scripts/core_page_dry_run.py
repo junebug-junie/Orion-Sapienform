@@ -25,14 +25,20 @@ import json
 import os
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
 from orion.memory.pages.fold import (  # noqa: E402
-    CURRENT_PAGE_SQL, MAX_VERSION_SQL, PRODUCED_BY, current_page_from_row, handle_map, retry_note,
+    CURRENT_PAGE_SQL, MAX_VERSION_SQL, PERSON_FACT_KIND, PRODUCED_BY, current_page_from_row, handle_map, retry_note,
     with_retry_note,
+)
+from orion.memory.pages.guard import drop_removed  # noqa: E402
+from orion.memory.pages.guard_sql import RECORD_SQL, facts_to_check, gone_refs, ids_by_kind  # noqa: E402
+from orion.memory.pages.referents import (  # noqa: E402
+    ALIAS_PAIRS_SQL, alias_note, aliases_from_rows, apply_referent_check, prompt_current, referent_retry_note,
 )
 from orion.memory.pages.registry import FOLD_SPECS as SPECS  # noqa: E402
 
@@ -59,7 +65,23 @@ def load(dsn: str, spec):
         rows = {name: [dict(r) for r in conn.execute(sql).fetchall()] for name, sql in spec.source_sql.items()}
         current = conn.execute(CURRENT_PAGE_SQL, params).fetchone()
         top = conn.execute(MAX_VERSION_SQL, params).fetchone()
-    return rows, current, int((top or {}).get("v") or 0)
+        # Same pairs the nightly fold reads (issue #4428): names the records hold as one referent.
+        aliases = aliases_from_rows([dict(r) for r in conn.execute(ALIAS_PAIRS_SQL).fetchall()])
+    return rows, current, int((top or {}).get("v") or 0), aliases
+
+
+def removed_facts(dsn: str, current, sources) -> set[str]:
+    """The person facts the stored page cites that are no longer live (issue #5328), as the nightly fold reads them."""
+    import psycopg
+    from psycopg.rows import dict_row
+
+    refs = facts_to_check(current.content, sources) if current is not None else []
+    if not refs:
+        return set()
+    with psycopg.connect(dsn, row_factory=dict_row) as conn:
+        conn.read_only = True
+        rows = conn.execute(RECORD_SQL[PERSON_FACT_KIND], {"ids": ids_by_kind(refs)[PERSON_FACT_KIND]}).fetchall()
+    return gone_refs(refs, rows, datetime.now(timezone.utc))
 
 
 def call_gateway(url: str, route: str, prompt: str, *, max_tokens: int, timeout: float,
@@ -96,21 +118,29 @@ def main() -> int:
     ap.add_argument("--attempts", type=int, default=1, help="re-ask on a failed check, like the nightly window")
     ap.add_argument("--out", help="save prompt, raw answer, page and check as JSON (mode 600)")
     ap.add_argument("--no-page", action="store_true", help="do not print the page text, only the check")
+    ap.add_argument("--assume-removed", action="append", default=[], metavar="FACT_ID",
+                    help="fold as if this person_fact were already removed (repeatable); nothing is written")
     args = ap.parse_args()
     if args.route.startswith(("fast", "quick", "metacog")):
         raise SystemExit("the page fold never runs on the fast or metacog lanes")
 
     spec = SPECS[args.page]
-    rows, current_row, top = load(default_dsn(), spec)
-    sources = spec.sources(rows)
+    rows, current_row, top, aliases = load(default_dsn(), spec)
+    assumed = {f"{PERSON_FACT_KIND}:{i}" for i in args.assume_removed}
+    sources = [src for src in spec.sources(rows) if src.ref not in assumed]
     current = current_page_from_row(current_row)
     handles = handle_map(sources)
-    prompt = spec.prompt(sources, current)
+    kept, removed_dropped = drop_removed(current, removed_facts(default_dsn(), current, sources) | assumed)
+    shown, alias_dropped = prompt_current(kept, aliases, sources)
+    prompt = with_retry_note(spec.prompt(sources, shown), alias_note(aliases))
     kinds = {}
     for src in sources:
         kinds[src.kind] = kinds.get(src.kind, 0) + 1
     print(f"page={spec.concept_id} rows={ {k: len(v) for k, v in rows.items()} } sources={len(sources)} {kinds} "
-          f"prompt_chars={len(prompt)} current_version={current.version if current else None}", file=sys.stderr)
+          f"prompt_chars={len(prompt)} current_version={current.version if current else None} "
+          f"name_aliases={len(aliases)} alias_sentences_dropped={alias_dropped} "
+          f"removed_fact_sentences_dropped={removed_dropped} "
+          f"alias_page_all_dropped={kept is not None and shown is None}", file=sys.stderr)
     if args.sources_only:
         print(prompt)
         return 0
@@ -119,7 +149,7 @@ def main() -> int:
     for attempt in range(1, max(1, args.attempts) + 1):
         reply = call_gateway(args.gateway, args.route, with_retry_note(prompt, note), max_tokens=args.max_tokens,
                              timeout=args.timeout)
-        check = spec.check(reply["text"], handles)
+        check = apply_referent_check(spec.check(reply["text"], handles), aliases, handles)
         tries.append({"attempt": attempt, "reply": reply, "check": check.as_dict(), "errors": check.errors})
         print(f"attempt {attempt}: model={reply['model']} latency_ms={reply['latency_ms']} "
               f"finish={reply['finish_reason']} check={json.dumps(check.as_dict())}", file=sys.stderr)
@@ -127,7 +157,8 @@ def main() -> int:
             break
         for err in check.errors[:10]:
             print(f"  - {err}", file=sys.stderr)
-        note = retry_note(check.errors, check.sentence_count)
+        note = "\n".join(n for n in (retry_note(check.errors, check.sentence_count),
+                                      referent_retry_note(check.errors, aliases)) if n) or None
     print("\n=== %s (would be version %d; NOT written) ===\n" % (spec.concept_id, top + 1))
     print("(page text withheld: --no-page)" if args.no_page else check.clean_text)
     print("\n=== check ===")

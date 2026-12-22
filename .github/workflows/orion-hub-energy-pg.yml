@@ -1,0 +1,75 @@
+# Workflow: GET /api/energy/orion (services/orion-hub/scripts/energy_routes.py) through its real SQL, on tables
+# built from sql-writer's own models. The hub full-suite job has no database, so this test skips there;
+# here it must not skip.
+
+name: orion-hub-energy-pg
+
+on:
+  pull_request:
+    paths:
+      - "services/orion-hub/scripts/energy_routes.py"
+      - "services/orion-hub/tests/test_orion_energy_pg.py"
+      - "services/orion-sql-writer/app/models/energy.py"
+      - "services/orion-sql-writer/app/models/orion_energy_hourly.py"
+      - ".github/workflows/orion-hub-energy-pg.yml"
+  push:
+    branches: [main]
+    paths:
+      - "services/orion-hub/scripts/energy_routes.py"
+      - "services/orion-hub/tests/test_orion_energy_pg.py"
+      - "services/orion-sql-writer/app/models/energy.py"
+      - "services/orion-sql-writer/app/models/orion_energy_hourly.py"
+      - ".github/workflows/orion-hub-energy-pg.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  energy-pg:
+    name: Hub Orion Energy API — Postgres (must not skip)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # packages: read lets GITHUB_TOKEN pull the private GHCR postgres copy.
+    permissions:
+      contents: read
+      packages: read
+    services:
+      postgres:
+        image: ghcr.io/junebug-junie/postgres:16  # private GHCR copy of postgres:16 (Docker Hub rate-limits shared runners)
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: conjourney
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.12"
+          cache: "off"
+      - name: Install
+        # Same install as orion-hub-full-suite (faster-whisper has no build for this runner).
+        run: |
+          python -m pip install --upgrade pip
+          grep -v '^faster-whisper' services/orion-hub/requirements.txt > /tmp/hub-requirements.txt
+          python -m pip install -r /tmp/hub-requirements.txt -r requirements-dev.txt \
+            "fakeredis[lua]>=2.23,<3" "mcp>=1,<2" "pytest-timeout>=2.3,<3"
+      - name: Run Orion Energy Postgres test (must not skip)
+        working-directory: services/orion-hub
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/conjourney
+          PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/services/orion-hub
+        run: |
+          set -o pipefail
+          python -m pytest -q -rs -p no:cacheprovider --timeout=180 tests/test_orion_energy_pg.py | tee /tmp/energy_pg.out
+          if grep -q "SKIPPED" /tmp/energy_pg.out; then echo "Orion Energy Postgres test skipped" >&2; exit 1; fi

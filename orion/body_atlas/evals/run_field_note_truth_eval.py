@@ -229,8 +229,89 @@ def run_cases() -> int:
     if clean.numbers != [1, 1]:  # "900" is in the PR body
         ok = False
         print(f"  FAIL number grounding: {clean.numbers}, want [1, 1]")
+    prior_fails = prior_brief_visible()
+    for line in prior_fails:
+        print(f"  FAIL {line}")
+    if not prior_fails:
+        print("  ok   prior brief visible in the earlier-review section")
+    ok = ok and not prior_fails
     print("PASS" if ok else "FAIL")
     return 0 if ok else 1
+
+
+def prior_brief_visible() -> list[str]:
+    """The field-note section shows this PR's live brief, in that brief's own words.
+
+    A second ledger line for the same turn is not live. A brief for another PR stays out.
+    An empty ledger still names the section and does not invent a brief.
+    """
+    from orion.body_atlas import review_briefs as rb
+    from orion.body_atlas.field_notes import BodyMapEntryV1
+
+    hub = BodyMapEntryV1(
+        prefix="services/orion-hub/", files=1, part_id="part:orion-hub", part_live=True,
+        organ_id="organ:aaaaaaaaaa", organ_name="substrate",
+    )
+    long_sentence = "I doubted the hub would see this change. " + ("word " * 40)
+    impact = (
+        f"[pr_diff services/orion-hub/app/x.py] {long_sentence.strip()} "
+        "[review_answer] I marked it unverified."
+    )
+
+    def brief(pr: int, turn: str, text: str | None, when: str, checks: list[str]) -> rb.BodyChangeReviewBriefV1:
+        return rb.validate_and_build_brief(
+            pr_number=pr, thread_id="th", turn_id=turn, round_index=1, body_map=[hub],
+            files=["services/orion-hub/app/x.py"], mapped_head_sha="abc", denylist=set(),
+            fence={"impact": text, "organs": ["organ:aaaaaaaaaa"] if text else [], "unverifiable": True,
+                   "empty_shell_risk": False, "live_checks": checks},
+            written_at=when, no_questions=True,
+        )
+
+    first = brief(7, "turn-a", impact, "2026-12-06T01:00:00+00:00", ["confirm the hub log after deploy"])
+    duplicate = first.model_copy(update={
+        "impact": "[review_answer] A later line for the same turn.",
+        "written_at": "2026-12-06T09:00:00+00:00",
+    })
+    other = brief(
+        8, "turn-b",
+        "[pr_diff services/orion-hub/app/x.py] This brief belongs to another pull request.",
+        "2026-12-06T02:00:00+00:00", ["do not show this check"],
+    )
+    fails: list[str] = []
+    section = rb.earlier_review_section([first, duplicate, other], 7)
+    lines = "\n".join(rb.earlier_review_lines(section))
+    if section["title"] != "Your earlier review of this change":
+        fails.append("prior brief: section title missing")
+    shown_ids = [b["brief_id"] for b in section["briefs"]]
+    if shown_ids != [first.brief_id]:
+        fails.append(f"prior brief: live ids {shown_ids}, want only {first.brief_id}")
+    shown = section["briefs"][0]["impact"] if section["briefs"] else ""
+    if shown != first.impact:
+        fails.append("prior brief: section impact is not the stored brief's own words")
+    if "I doubted the hub would see this change." not in (shown or ""):
+        fails.append("prior brief: the doubt sentence is missing")
+    if section["briefs"] and section["briefs"][0]["flags"].get("unverifiable") is not True:
+        fails.append("prior brief: unverifiable flag not in the section")
+    if section["briefs"] and section["briefs"][0]["live_checks"] != ["confirm the hub log after deploy"]:
+        fails.append("prior brief: live check missing")
+    if first.brief_id not in lines or "unverifiable" not in lines or "confirm the hub log after deploy" not in lines:
+        fails.append("prior brief: printout dropped the id, the flag, or the live check")
+    if "A later line for the same turn." in lines or other.brief_id in lines:
+        fails.append("prior brief: a non-live line or another PR's brief is visible")
+    impact_line = next((ln for ln in lines.splitlines() if ln.startswith(first.brief_id) and "impact:" in ln), "")
+    if "round 1" not in impact_line:
+        fails.append("prior brief: the printout does not name the round")
+    if "I doubted the hub would see this change." not in impact_line:
+        fails.append("prior brief: the shortened printout dropped the doubt")
+    if "I marked it unverified" not in impact_line:
+        fails.append("prior brief: the shortened printout dropped the closing caveat")
+    if shown and shown in impact_line and len(shown) > 180:
+        fails.append("prior brief: the printout should shorten a long impact; the section keeps the full text")
+    empty = rb.earlier_review_section([], 7)
+    empty_lines = "\n".join(rb.earlier_review_lines(empty))
+    if empty["briefs"] or "no earlier review brief for #7" not in empty_lines:
+        fails.append("prior brief: an empty ledger invented a review or hid the section")
+    return fails
 
 
 # --- live mode -----------------------------------------------------------------------------------

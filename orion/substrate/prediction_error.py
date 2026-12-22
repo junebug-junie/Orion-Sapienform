@@ -710,10 +710,6 @@ _PERCEPTION_PREDICTION_ERROR_EWMA_ALPHA = 0.2
 # against a whipsawed-low *tracked* variance, which the old floor never
 # did because it sat far beneath any real value this domain's tracked
 # variance would plausibly take.
-_PERCEPTION_PREDICTION_ERROR_ZSCORE_SATURATION = 3.0
-_PERCEPTION_PREDICTION_ERROR_MIN_VARIANCE = 2e-6
-
-
 @dataclass(frozen=True)
 class PerceptionEmbeddingBaseline:
     """Per-stream running EWMA of the embedding vector itself (not a scalar
@@ -785,22 +781,11 @@ class PerceptionPredictionErrorResult:
     same convention every EWMA domain above follows via
     ``compute_ewma_update``'s own ``zscore=None`` first-observation case).
 
-    ``raw_surprise`` is the pre-z-score ``1 - cos(...)`` magnitude. Populated
+    ``score`` is always ``None`` after PE retire step 5b (issue #3851); the
+    clipped-z path is gone. ``raw_surprise`` is the ``1 - cos(...)`` magnitude
     whenever a real cosine comparison against a warm embedding baseline
-    happened -- including the stream's first such comparison, where
-    ``score`` is still ``None`` because the *second* (scalar surprise) EWMA
-    baseline hasn't seen enough observations yet to produce a z-score. Only
-    ``None`` when no comparison was possible at all this tick (empty/
-    zero-norm input, or the embedding baseline itself is cold/dimension-
-    mismatched). Added 2026-08-20 after the z-score migration shipped and
-    went live: the caller only ever had the final saturated ``score`` to log,
-    which made it impossible to tell "the raw magnitude genuinely moved" from
-    "the z-score stage is mis-calibrated" without re-deriving the raw value
-    by hand from ``score * _PERCEPTION_PREDICTION_ERROR_ZSCORE_SATURATION``
-    (which only works for *unsaturated* ticks -- every tick that pinned at
-    1.0 was a dead end). A real debug surface for a metric this repo's own
-    metric quality gate requires live-data sanity-checking, not a throwaway
-    field.
+    happened. ``None`` when no comparison was possible (empty/zero-norm input,
+    or the embedding baseline itself is cold/dimension-mismatched).
     """
 
     score: float | None
@@ -830,75 +815,18 @@ def perception_prediction_error(
     *,
     alpha: float = _PERCEPTION_PREDICTION_ERROR_EWMA_ALPHA,
 ) -> PerceptionPredictionErrorResult:
-    """0-1 surprise score for one real embedding-bearing vision artifact,
-    per this stream's own recent normal.
+    """Raw frame-change magnitude for one embedding-bearing vision artifact.
 
-    Two stages, both against this stream's own running state: (1) raw
-    magnitude ``1 - cos(embedding, running_EWMA_embedding)`` -- the design
-    doc's original P2 formula, kept unchanged as the input signal; (2) that
-    magnitude z-scored against a second EWMA baseline of the magnitude
-    itself, saturating at ``_PERCEPTION_PREDICTION_ERROR_ZSCORE_SATURATION``,
-    same ``_domain_zscore`` mechanism ``codebase_prediction_error`` uses.
-    Stage (1) alone shipped 2026-08-19 as "the honest crude first version" and
-    was the actual returned score for one day; migrated to include stage (2)
-    the same day once live data showed the raw magnitude never approached
-    other domains' numeric scale (see ``_PERCEPTION_PREDICTION_ERROR_
-    ZSCORE_SATURATION``'s own comment for the real numbers).
+    Returns ``raw_surprise = clamp(1 - cos(embedding, running_EWMA_embedding), 0, 1)``
+    against this stream's own embedding EWMA. That raw value feeds camera scene
+    change stage 1 (``orion/substrate/scene_change.py``). The old clipped-z
+    ``score`` stage was deleted in PE retire step 5b (issue #3851); ``score`` is
+    always ``None``. The ``surprise`` field on the baseline is kept for rows
+    already stored in Postgres but is no longer updated.
 
-    Cold start (``baseline.n == 0``) and a dimension mismatch against the
-    prior baseline (e.g. the embedding model was swapped) are treated the
-    same way: seed a fresh baseline from this observation, report no score.
-    A dimension change is not a real optimizer for "how did this frame
-    differ" -- there is no honest way to cosine-compare vectors of different
-    length, so re-seeding (not raising, not silently truncating) is the only
-    behavior that doesn't fabricate a reading. This stream's very first real
-    comparison (embedding baseline warm, scalar surprise baseline still
-    cold) also reports no score, for the identical reason one level up --
-    see ``_domain_zscore``.
-
-    **The dimension-mismatch reseed resets `surprise` too, not just
-    `embedding_ewma` -- a deliberate choice, not an oversight** (review
-    finding, 2026-08-19: the raw `[0, 1]` surprise magnitude's scale
-    doesn't itself depend on embedding dimensionality, so an argument
-    exists for carrying the scalar calibration forward across a dimension
-    change). Kept coupled anyway: a dimension change means the embedding
-    *model* changed, and this repo already has a named lesson for exactly
-    this shape of assumption --
-    ``feedback_borrowed_calibrated_constants_dont_transfer_across_domains``
-    -- generalized here from "across domains" to "across models for the
-    same domain": a different embedding model can plausibly produce a
-    systematically different calm-state surprise distribution (different
-    training objective, different normalization, different sensitivity to
-    real scene change) even though the output magnitude happens to land in
-    the same `[0, 1]` range. Carrying the old model's calibration forward
-    would silently apply it to the new model's readings with no signal
-    that it might not transfer. Re-qualifying (one more stream-specific
-    warm-up window) is the safer default until there's real evidence two
-    models' calm-state distributions actually match closely enough to
-    share a baseline.
-
-    **A zero-norm (all-zero) observation is rejected outright, before the
-    cold-start/reseed check runs, not just on the comparison path** (review
-    finding): seeding a fresh baseline from a zero vector would make every
-    subsequent real observation permanently degenerate too, since
-    ``_cosine_similarity`` already refuses to compare against a zero-norm
-    baseline -- one bad reading at cold start would otherwise silently stall
-    the whole stream (score always ``None``, baseline never updates again)
-    instead of just skipping that one reading and staying genuinely cold
-    until a real observation arrives.
-
-    Cosine similarity of two real (non-degenerate) vectors ranges [-1, 1], so
-    the raw ``1 - cos`` magnitude ranges [0, 2] in principle; clamped to
-    [0, 1] before it ever reaches the z-score stage (SigLIP-style embeddings
-    are L2-normalized and in practice cluster in a positive cone for real
-    photographic frames, so this clamp is a safety bound, not the expected
-    operating point).
-
-    Both EWMA baselines are updated on every real, non-degenerate
-    observation -- including cold-start and dimension-mismatch reseeds --
-    the same "the baseline absorbs this tick's value regardless of whether a
-    score was reported" behavior ``execution_prediction_error`` documents
-    for its own first-tick case.
+    Cold start (``baseline.n == 0``) and a dimension mismatch against the prior
+    baseline seed a fresh embedding EWMA and report no raw value. A zero-norm
+    observation is rejected without mutating the baseline.
     """
     vec = [float(x) for x in embedding]
     if not vec:
@@ -906,9 +834,6 @@ def perception_prediction_error(
 
     vec_norm = math.sqrt(sum(x * x for x in vec))
     if vec_norm <= 0.0:
-        # Degenerate on arrival -- do not seed/reseed the baseline from bad
-        # data, and do not report a score for it. Baseline (including a
-        # genuinely cold ``n == 0`` one) is left untouched.
         return PerceptionPredictionErrorResult(score=None, baseline=baseline)
 
     if baseline.n == 0 or len(baseline.embedding_ewma) != len(vec):
@@ -917,38 +842,17 @@ def perception_prediction_error(
 
     cos = _cosine_similarity(vec, baseline.embedding_ewma)
     if cos is None:
-        # Degenerate (zero-norm) input -- do not update the baseline on bad
-        # data, and do not report a score for it either.
         return PerceptionPredictionErrorResult(score=None, baseline=baseline)
 
     raw_surprise = max(0.0, min(1.0, 1.0 - cos))
     new_ewma = tuple(
         alpha * e + (1.0 - alpha) * b for e, b in zip(vec, baseline.embedding_ewma)
     )
-
-    # z-score the raw cosine-distance magnitude against this stream's own
-    # recent normal, same pattern codebase_prediction_error uses per
-    # sub-domain -- see _PERCEPTION_PREDICTION_ERROR_ZSCORE_SATURATION's own
-    # comment for why the raw magnitude alone was not comparable across
-    # domains. `None` on this stream's first real comparison (surprise.n
-    # still 0 -- no baseline yet to be surprised against), same "no
-    # empty-shell cognition" convention as the cold-start case above.
-    surprise_zscore, new_surprise_baseline = _domain_zscore(
-        raw_surprise,
-        baseline.surprise,
-        alpha=alpha,
-        min_variance=_PERCEPTION_PREDICTION_ERROR_MIN_VARIANCE,
-    )
     new_baseline = PerceptionEmbeddingBaseline(
         embedding_ewma=new_ewma,
         n=baseline.n + 1,
-        surprise=new_surprise_baseline,
+        surprise=baseline.surprise,  # frozen; z-score stage deleted (issue #3851)
     )
-    if surprise_zscore is None:
-        return PerceptionPredictionErrorResult(
-            score=None, baseline=new_baseline, raw_surprise=raw_surprise
-        )
-    score = min(1.0, surprise_zscore / _PERCEPTION_PREDICTION_ERROR_ZSCORE_SATURATION)
     return PerceptionPredictionErrorResult(
-        score=score, baseline=new_baseline, raw_surprise=raw_surprise
+        score=None, baseline=new_baseline, raw_surprise=raw_surprise
     )

@@ -220,7 +220,10 @@ def test_footer_is_the_coverage_reports_number_and_the_digest_counts():
     assert r.use_rate == rep["experience_use_rate"] and r.closed_organs == rep["closed_organs"]
     text = "\n".join(r.lines)
     assert (f"experience use rate: {rep['used_by_other']} / {rep['experiences']} = 12.50% (cited by another organ "
-            "within 24 h); closed organs: 1 of 4 (dream)") in text
+            "within 24 h). Cited at least once: 1 of 4 (dream).") in text
+    assert ("this window has 8 registered rows, under 10, so the cut of "
+            "1 in 10 of this window's registered rows is not applied.") in text
+    assert "flood," not in text and "withheld" not in text and "Read at" not in text
     assert ("notifications (the retired Daily Digest's counts): 10 requests; by severity info 6, critical 4; "
             "by status no_email 6, sent 4") in text
     assert '  critical x4: "node_availability:circe"' in text

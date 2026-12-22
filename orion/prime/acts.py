@@ -81,7 +81,14 @@ from orion.curiosity.run_story import (
 from orion.grammar.acts import build_act
 from orion.grammar.output_used_families import act_signal_for
 from orion.physiology import prime_charge as pc
-from orion.prime.state import Arm, PrimeRegulationOpenV1, PrimeStateV1, close_concern, note_change
+from orion.prime.state import (
+    CONCERN_OUTCOME_SETTLED_PREFIX,
+    Arm,
+    PrimeRegulationOpenV1,
+    PrimeStateV1,
+    close_concern,
+    note_change,
+)
 from orion.schemas.curiosity_replica import REPLICA_ACTOR, CuriosityReplicaRepliesViewV1, CuriosityReplicaReplyV1
 from orion.schemas.grammar import ActV1
 
@@ -251,7 +258,8 @@ def lapse_concerns(state: PrimeStateV1, now: datetime) -> PrimeStateV1:
             state = close_concern(state, c, end="lapsed", now=now,
                                   note=f"lapsed: no question about it settled within {CONCERN_HORIZON_SEC / 3600:.0f} h")
             state = note_change(state, f"concern lapsed (held {CONCERN_HORIZON_SEC / 3600:.0f} h, no question "
-                                       f"about it settled): {c.text[:120]!r}")
+                                       f"about it settled): {c.text[:120]!r}",
+                                code="concern_lapsed", ref=f"prime_concern:{c.concern_id}", at=now)
             c = c.model_copy(update={"graded": "lapsed"})
         concerns.append(c)
     return state.model_copy(update={"concerns": concerns})
@@ -266,7 +274,9 @@ def settle_concern(state: PrimeStateV1, concern_id: Optional[str], *, arm: Arm, 
     concern = next((c for c in state.concerns if c.concern_id == concern_id), None)
     if concern is None or concern.graded is not None:
         return state, None
-    state = close_concern(state, concern, end="settled", now=now, note=f"settled: {note}")
+    state = close_concern(
+        state, concern, end="settled", now=now, note=f"{CONCERN_OUTCOME_SETTLED_PREFIX} {note}"
+    )
     concerns = [c.model_copy(update={"graded": "settled"}) if c.concern_id == concern_id else c for c in state.concerns]
     return state.model_copy(update={"concerns": concerns}), f"concern settled: {concern.text[:120]!r}"
 
@@ -318,6 +328,12 @@ def treated_focus_gone(focus_id: str, curiosity: Optional[dict[str, Any]]) -> Op
     if ((pending.get("focus") or {}).get("focus_id")) == focus_id:
         return False
     return not any((r.get("focus") or {}).get("focus_id") == focus_id for r in curiosity["runs"])
+
+
+def run_taking(focus_id: str, runs: Iterable[dict[str, Any]]) -> Optional[str]:
+    """The curiosity run that took this question, finished or not."""
+    return next((str(r["run_id"]) for r in runs if isinstance(r, dict) and r.get("run_id") and r.get("line") == INVESTIGATE_LINE
+                 and (r.get("focus") or {}).get("focus_id") == focus_id), None)
 
 
 def organ_replies(prime_act_id: str, view: Optional[CuriosityReplicaRepliesViewV1]) -> list[CuriosityReplicaReplyV1]:

@@ -3,6 +3,7 @@ name: Post-pull migration apply
 # BEFORE the post-merge rebuilds (Juniper, 2026-10-15). The unit tests pin the safety filter,
 # ordering, stop-on-failure and kill switch; the Postgres test runs the real rebuild script,
 # applier and checker against a throwaway server and proves the migration lands before the build.
+# The same server runs the hand-applied role files and the deploy gate that checks their grants.
 on:
   pull_request:
     paths:
@@ -16,6 +17,13 @@ on:
       - 'tests/scripts/test_rebuild_services_from_git_diff.py'
       - 'scripts/check_rebuild_log.py'
       - 'tests/scripts/test_check_rebuild_log.py'
+      - 'scripts/sql/*_create_role_*.sql'
+      - 'scripts/check_service_role_ready.py'
+      - 'scripts/check_postgres_live_drift.py'
+      - 'scripts/pg_scram_verifier.py'
+      - 'orion/postgres/**'
+      - 'config/integration/postgres_table_writers.yaml'
+      - 'tests/test_d1_role_sql_postgres.py'
       - '.github/workflows/post-pull-migrations.yml'
   workflow_dispatch:
 permissions:
@@ -45,13 +53,22 @@ jobs:
       POST_PULL_MIGRATIONS_TEST_POSTGRES_URI: postgresql://postgres:test-only@localhost:5432/post_pull_migrations_test
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
-          python-version: '3.12'
+          python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: .github/workflows/post-pull-migrations.yml
       - run: pip install pytest psycopg2-binary PyYAML
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: .github/workflows/post-pull-migrations.yml
       - name: psql client
         run: command -v psql || (sudo apt-get update && sudo apt-get install -y postgresql-client)
       - name: Safety filter, ordering, stop-on-failure, kill switch, host gate
         run: python -m pytest -q tests/test_post_pull_apply_migrations.py tests/scripts/test_rebuild_services_from_git_diff.py tests/scripts/test_check_rebuild_log.py
       - name: Apply-then-rebuild against real Postgres
         run: python -m pytest -q -rs tests/test_post_pull_apply_migrations_postgres.py
+      - name: Role files and the deploy gate's grant check against real Postgres
+        run: python -m pytest -q -rs tests/test_d1_role_sql_postgres.py

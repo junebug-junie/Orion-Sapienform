@@ -39,11 +39,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
-          python-version: '3.12'
+          python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: services/orion-vision-council/requirements.txt
       # sqlalchemy: orion-vision-window presence transitions. spacy (in its requirements) is not imported by the tests.
       - run: pip install -r services/orion-vision-council/requirements.txt sqlalchemy==2.0.35 pytest pytest-asyncio pyyaml
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: services/orion-vision-council/requirements.txt
       - name: orion-vision-council
         run: cd services/orion-vision-council && PYTHONPATH=../..:. python -m pytest tests -q -p no:cacheprovider
       - name: orion-vision-window

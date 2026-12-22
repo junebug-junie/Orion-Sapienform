@@ -76,6 +76,20 @@ COPY config/grammar/output_used_families.yaml /app/config/grammar/output_used_fa
 # The GPU pool's route table: a game line (scripts/retro_commentary.py) reads the priority a held turn's calls ask
 # for and refuses to run if it were ever `interactive` (game company patch 3, spec section 4).
 COPY config/gpu_pool.yaml /app/config/gpu_pool.yaml
+# The experiment hold on world pulse reading (orion/world_pulse_read/run_cap_hold.py). Without it, no key is obeyed.
+COPY config/physiology/run_cap_overrides.yaml /app/config/physiology/run_cap_overrides.yaml
+COPY config/projects /app/config/projects
+# Orion's own pronouns line in WHO YOU ARE (orion/harness/prefix.py -> orion/person_model/person.py, which
+# resolves people.yaml as /app/config/person_model/people.yaml). Without the file the line is left out of every turn.
+COPY config/person_model/people.yaml /app/config/person_model/people.yaml
+# Orion's bill of rights (evolving self Patch 1): self_now_gather reads article titles from it at kickoff.
+COPY docs/charter/orion-bill-of-rights.md /app/docs/charter/orion-bill-of-rights.md
+
+# Hashed words that must never reach the public board (scripts/consult_tickets.py). Without it no
+# consult ticket is filed.
+COPY config/privacy/personal_terms.sha256 /app/config/privacy/personal_terms.sha256
+# Fails the build, not the turn, when the line cannot be built from what this image holds.
+RUN python3 -c "from orion.person_model.person import own_pronouns_line as f; line = f(); assert line, 'no own-pronouns line'; print(line)"
 
 # Vendor autonomy-gate pure helpers for Hub Drives Analytics (avoids relying solely
 # on the repo volume mount for ORION_REPO_ROOT=/repo).

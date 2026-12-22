@@ -291,8 +291,9 @@ def test_listed_actor_with_correlation_id_kinds_must_be_path_a_reviewed():
         )
 
 
-# Kinds whose adapters must pass correlation_id into _event (issue #4508 / #4317).
-# memory_episode has no act-matching id on the row yet — deferred, not in this gate.
+# Kinds whose adapters must pass correlation_id into _event (issue #4508 / #4317 / #4514).
+# memory_episode stamps only when SourceQuery joins a dream.cycle act (channel='dream'); chat
+# distill stays NULL — that is honest, not a missing kwarg.
 # retro_look is included so hub.retro_watch re-list cannot land with a silent NULL stamp.
 _CORR_STAMP_KINDS = (
     "visual_run",
@@ -300,6 +301,7 @@ _CORR_STAMP_KINDS = (
     "dream_day",
     "dream_hypothesis",
     "retro_look",
+    "memory_episode",
 )
 
 
@@ -327,6 +329,12 @@ def test_visual_run_and_dream_day_source_queries_supply_act_correlation_id():
     assert "grammar_acts" in day
     assert "durable_run:" in day
     assert "LATERAL" in day.upper()
+    mem = bodies["memory_episode"]
+    assert "act_correlation_id" in mem
+    assert "grammar_acts" in mem
+    assert "durable_run:" in mem
+    assert "LATERAL" in mem.upper()
+    assert "channel = 'dream'" in mem or "channel='dream'" in mem.replace(" ", "")
 
 
 def test_every_listed_actor_has_an_experience_that_exists_before_its_act_closes():

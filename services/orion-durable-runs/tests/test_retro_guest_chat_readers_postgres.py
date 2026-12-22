@@ -122,5 +122,34 @@ def test_the_chronicle_reads_guest_rows_as_guest_and_the_flip_keeps_each_rows_so
             ("guest-0", "guest"), ("guest-1", "guest"), ("guest-2", "guest"), ("line-1", "orion_outreach"),
             ("juniper-0", "juniper"), ("juniper-1", "juniper"), ("juniper-2", "juniper")]
         assert [e.source_ref for e in events if e.subject_ref == SESSION] == ["juniper-0", "juniper-1", "juniper-2"]
+        # no attach on these rows: the payload stays source and speaker
+        assert all("attach" not in e.payload for e in events)
+
+    _scenario(check)
+
+
+def test_the_chronicle_copies_attach_sha_and_state_and_drops_the_caption():
+    """The query really selects client_meta->'attach'. A caption in that object does not survive."""
+    sha = "ef" * 32
+    (q,) = [q for q in QUERIES if q.kind == "chat_turn"]
+
+    def check(conn, schema):
+        conn.execute(
+            "INSERT INTO chat_history_log VALUES (%s, %s, %s, %s, %s, %s, 'reply', %s)",
+            ("dream-1", "c-dream-1", SESSION, "hub_orion",
+             T0.replace(tzinfo=None), "",
+             Jsonb({"unsolicited": True, "attach": {
+                 "sha256": sha, "state": "live", "caption": "the sea at dusk"}})))
+
+        async def read():
+            async with await psycopg.AsyncConnection.connect(
+                    DSN, autocommit=True, row_factory=dict_row, options=f"-c search_path={schema}") as aconn:
+                cur = await aconn.execute(q.sql, {"lo": T0, "hi": T0 + timedelta(hours=2)})
+                return list(await cur.fetchall())
+
+        rows = asyncio.run(read())
+        (event,) = [ADAPTERS["chat_turn"](r, "America/Denver") for r in rows if r["id"] == "dream-1"]
+        assert event.payload["attach"] == {"sha256": sha, "state": "live"}
+        assert "sea" not in str(event.payload)
 
     _scenario(check)

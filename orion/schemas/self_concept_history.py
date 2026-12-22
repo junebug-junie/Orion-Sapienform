@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from typing import Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_serializer
 
 # `curiosity_self_inquiry`: Orion's own `:SelfDefinition` node, written during a
 # self-inquiry curiosity run and mirrored here by Hub
@@ -33,6 +33,16 @@ from pydantic import BaseModel, ConfigDict, Field
 # ADDITIVE on an extra="forbid" Literal: deploy orion-sql-writer (validates the row) before
 # orion-durable-runs publishes the first page.
 SelfConceptHistoryProducer = Literal["layer3_reflect", "self_atlas_cluster", "curiosity_self_inquiry", "core_page_fold"]
+# Only concept_id self:definition / self:body set this. NULL means the writer never adopted the
+# field (older rows, core pages, lived answers, the hand-written anchor).
+# For self.now, an unchanged sitting stamps reaffirmed_at / reaffirmed_count / reaffirmed_run_id
+# on the standing row in place instead of minting a photocopy version (issue #5527); "unchanged"
+# stays in this Literal for historical rows and self:body / anatomy.made_of lineage.
+# "unreadable": the rendered row exists but its text could not be read. The
+# prior_entry_id stays, so the link is not dropped. A missing row stays no_prior.
+# Text column, no CHECK: a writer that has not adopted the word refuses the row.
+RetestOutcome = Literal["moved", "unchanged", "no_prior", "unreadable"]
+ChangeNoteBy = Literal["orion", "hub"]
 
 
 def _utc_now() -> datetime:
@@ -54,3 +64,23 @@ class SelfConceptHistoryV1(BaseModel):
     content: str
     evidence_refs: list[str] = Field(default_factory=list)
     produced_by: SelfConceptHistoryProducer
+    # Append-only lineage for self:definition. prior_entry_id points at the row the
+    # prompt rendered, never at the model's own `revises` claim. NULL prior with a
+    # set retest_outcome means no_prior. change_note is set on self.now rows (what
+    # moved and why, or the split note on the first self.now row) and stays NULL on
+    # pre-split anatomy.made_of rows, self:body, core pages, and lived answers.
+    # Omitted from the dump when None, so a page fold or a lived answer stays a
+    # valid payload for a writer that has not adopted the columns yet.
+    prior_entry_id: str | None = None
+    retest_outcome: RetestOutcome | None = None
+    change_note: str | None = None
+    change_note_by: ChangeNoteBy | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_lineage(self, handler):
+        data = handler(self)
+        if isinstance(data, dict):
+            for key in ("prior_entry_id", "retest_outcome", "change_note", "change_note_by"):
+                if data.get(key) is None:
+                    data.pop(key, None)
+        return data

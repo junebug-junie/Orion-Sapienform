@@ -1,4 +1,4 @@
-.PHONY: env-check check-body-economy-contract check-verb-physiology check-async-routes-not-blocking check-chat-route-poachers check-cortex-routing check-host-reach check-metric-generic-consumers check-metric-unwritten test test-hub test-actions bootstrap-test-envs check-inner-state-registry check-metric-lineage check-metric-lineage-cache-refresh check-metric-lineage-gate check-definition-drift check-single-consumer-channels check-activation-saturation concept-relation-digest check-concept-relation-digest-liveness check-env-compose-parity check-journal-dispatch-registry check-daily-schedule-collisions check-substrate-projection-schema-drift check-service-hostname-refs check-scripts-dir-no-stdlib-shadow bus-core-health-watchdog worktree-status worktree-status-summary worktree-status-stale prune-merged-worktrees check-sql-migrations-applied check-sql-migrations-applied-quiet check-system-health-producers postgres-headroom postgres-headroom-watch substrate-ladder-check substrate-ladder-watch check-rhythm-registry
+.PHONY: env-check check-body-economy-contract check-verb-physiology check-async-routes-not-blocking check-chat-route-poachers check-cortex-routing check-host-reach check-postgres-table-writers check-metric-generic-consumers check-metric-unwritten test test-hub test-actions bootstrap-test-envs check-inner-state-registry check-metric-lineage check-metric-lineage-cache-refresh check-metric-lineage-gate check-definition-drift check-single-consumer-channels check-activation-saturation concept-relation-digest check-concept-relation-digest-liveness check-env-compose-parity check-journal-dispatch-registry check-daily-schedule-collisions check-substrate-projection-schema-drift check-service-hostname-refs check-scripts-dir-no-stdlib-shadow bus-core-health-watchdog worktree-status worktree-status-summary worktree-status-stale prune-merged-worktrees check-sql-migrations-applied check-sql-migrations-applied-quiet check-postgres-live-drift check-system-health-producers postgres-headroom postgres-headroom-watch substrate-ladder-check substrate-ladder-watch check-rhythm-registry causal-geometry-channel-census
 
 SERVICE ?=
 ARGS ?=
@@ -51,7 +51,7 @@ test-actions:
 env-check:
 	@python3 scripts/sync_local_env_from_example.py --check $(ARGS)
 
-# NOTE: CLAUDE.md §17 describes a `make agent-check` target chaining
+# NOTE: the old CLAUDE.md §17 described a `make agent-check` target chaining
 # check_env_template_parity.py, check_schema_registry.py, check_bus_channels.py,
 # and this check -- confirmed 2026-07-12 that `agent-check` itself and the
 # first two of those three scripts do not exist in this repo. Not built here
@@ -114,6 +114,12 @@ check-rhythm-registry:
 check-host-reach:
 	@python3 scripts/check_host_reach.py
 	@$(or $(PYTEST_PYTHON),python3) -m pytest tests/test_check_host_reach.py tests/test_orion_disk_health_snapshot.py -q -p no:cacheprovider
+
+# Every table in the mesh database has a named writer service in config/integration/postgres_table_writers.yaml
+# (D1 patch 1: inventory only, no roles yet). --report prints the inventory and its gaps.
+check-postgres-table-writers:
+	@python3 scripts/check_postgres_table_writers.py
+	@$(or $(PYTEST_PYTHON),python3) -m pytest tests/test_check_postgres_table_writers.py -q -p no:cacheprovider
 
 # One owner per tuned env key. Some numbers are restated in a service's
 # .env_example, its compose default, a Field(...) default, and prose deriving a
@@ -277,20 +283,25 @@ check-merge-domination:
 check-concept-relation-digest-liveness:
 	@python scripts/check_concept_relation_digest_liveness.py $(if $(MAX_AGE_HOURS),--max-age-hours $(MAX_AGE_HOURS),)
 
-# Labels attention_salience_trace loops that were scored, never explicitly
-# closed by a human (Resolve/Dismiss in the Hub), and then stopped being
-# re-scored -- writes attention_loop_outcome verdict=decayed_unattended and
-# suppresses the theme out of the Hub's pending-attention panel (never out of
-# live reverie selection -- see the script's own docstring). This is the actual
+# Labels attention_salience_trace loops that were scored, never closed, and
+# then stopped being re-scored -- writes attention_loop_outcome
+# verdict=decayed_unattended, which the temporal self reads. This is the actual
 # cron entry point; run on a schedule via host crontab, same as
 # concept-relation-digest. Requires POSTGRES_URI.
 attention-loop-decay-digest:
 	@python scripts/attention_loop_decay_digest.py $(if $(DRY_RUN),--dry-run,)
 
-# Fail-safe for the above: fails if the most-overdue decay-eligible loop
+# Lived-name check readout and floor (PR #4671, #4784): pairs by who minted them, traced turns, typed-prompt
+# sources. Read only, as orion_readonly. Exit 1 on a floor failure. Cron-ready like the line below.
+check-lived-name-check:
+	@python3 scripts/check_lived_name_check.py $(if $(DAYS),--days $(DAYS),)
+
+# Fail-safe for attention-loop-decay-digest: fails if the most-overdue decay-eligible loop
 # exceeds its own min-silence threshold by more than --max-overshoot-hours
 # (default 3h), which only happens if the digest cron entry died, was dropped
-# after a host migration, or the job is crashing. Requires POSTGRES_URI.
+# after a host migration, or the job is crashing. Also fails when no chat loop
+# was traced in the last 48h: then check the trace writer, not cron. Requires
+# POSTGRES_URI.
 check-attention-loop-decay-liveness:
 	@python scripts/check_attention_loop_decay_liveness.py $(if $(MAX_OVERSHOOT_HOURS),--max-overshoot-hours $(MAX_OVERSHOOT_HOURS),)
 
@@ -474,6 +485,12 @@ check-sql-migrations-applied:
 check-sql-migrations-applied-quiet:
 	$(METRIC_PYTHON) scripts/check_sql_migrations_applied.py --quiet $(if $(DAYS),--since-days $(DAYS),)
 
+# Postgres writer registry vs the live database (issue #4793). Read-only, as orion_readonly
+# (ORION_READONLY_PG_DSN from the environment or the root .env). Operator/agent command, not a CI
+# gate: CI has no database. Exit 1 = unexplained drift; 2 = could not check.
+check-postgres-live-drift:
+	$(METRIC_PYTHON) scripts/check_postgres_live_drift.py $(if $(JSON),--json,) $(ARGS)
+
 # Postgres connection headroom. Needs a reachable Postgres AND psycopg2, so like
 # check-sql-migrations-applied this is an operator/agent command, not a CI gate.
 # Exit 1 = alarm (saturated or below threshold); exit 2 = could not check.
@@ -484,6 +501,11 @@ check-sql-migrations-applied-quiet:
 # where a silent 127 into a cron log is the failure mode that matters most.
 postgres-headroom:
 	$(METRIC_PYTHON) scripts/check_postgres_connection_headroom.py --gate --verbose
+
+# Post-deploy (needs live Postgres). Prints per-source Layer 1 channel counts
+# from fetch_surprise_channels. Not a CI gate.
+causal-geometry-channel-census:
+	@$(METRIC_PYTHON) scripts/causal_geometry_channel_census.py
 
 # Sentience Striving Program instrument gate. Re-runs every claim in
 # orion/sentience_striving_program/instruments.yaml against live repo + database

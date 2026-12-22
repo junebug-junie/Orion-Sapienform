@@ -153,8 +153,9 @@
   // summary data) and it rendered gray -- exactly invisible to an operator
   // scanning for red tiles, defeating the point of color-coding at all.
   function toneForNodeStatus(payload) {
+    var status = String((payload && payload.status) || "").toUpperCase();
+    if (status === "RESTING") return "neutral"; // powered down on purpose (Rest mode)
     if (!payload || payload.ok === false) return "critical";
-    var status = String(payload.status || "").toUpperCase();
     if (status === "OK") return "good";
     if (status === "STALE" || status === "DEGRADED") return "warning";
     if (status === "NO_SIGNAL") return "critical";
@@ -579,7 +580,7 @@
       var composites = (payload.summary && payload.summary.composites) || {};
       var strain = composites.strain;
       var trendInfo = induction.metrics && induction.metrics.strain;
-      var label = (payload.node || "?") + (payload.ok ? "" : " (unreachable)");
+      var label = (payload.node || "?") + (payload.ok ? "" : payload.status === "RESTING" ? " (resting)" : " (unreachable)");
       next.appendChild(
         tile(label, strain !== undefined ? fmt(strain, 2) : "—", "strain · " + (payload.status || "—"), {
           tone: payload.ok && strain !== undefined ? toneForPressure(strain) : toneForNodeStatus(payload),
@@ -1012,6 +1013,9 @@
 
     var toggle = el("ekgViewToggle");
     if (toggle) toggle.addEventListener("click", toggleCardView);
+    document.addEventListener("ekg-show-brain", function () {
+      showCardView("brain");
+    });
 
     var preview = el("biometricsPreviewContainer");
     if (preview) preview.addEventListener("click", openModal);
@@ -1077,7 +1081,7 @@
   };
 
   // Guarded so the module can be require()d under node:test for the pure
-  // helpers above, the same way cognitive-loop-card.js is.
+  // helpers above, the same way turn-timer.js is.
   if (typeof document !== "undefined") {
     document.addEventListener("DOMContentLoaded", wireOnce);
   }

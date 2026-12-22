@@ -9,7 +9,7 @@
       "definition_sha256": "1f228ad45257a7c180faa4883dba1c3f0238609347312630909e5a164168154d",
       "detector_fingerprint": "074762de252e54bb",
       "fn": 0,
-      "fp": 2,
+      "fp": 3,
       "labeled_habits": [
         "contrast_not"
       ],
@@ -31,19 +31,22 @@
         },
         "first_detector_run_at": "2026-12-02T22:57:03.288624+00:00",
         "frozen_at": "2026-12-02T22:57:03.158544+00:00",
-        "juniper_spot_check": "pending",
+        "juniper_spot_check": "agreed 9 of 10, 1 corrected",
         "labeler": "blind agent session (definitions only)",
         "labeler_finished_at": "2026-12-02T22:56:32.905Z",
         "labels_sha256": "91de482efca64120238939f0d04928475b151a25660093853df688aae98de4c1",
-        "spot_check_by": null,
+        "spot_check_by": "juniper",
+        "spot_check_disagreed_correlation_ids": [
+          "4e74f75e-9dfa-453a-b348-3c2e7eac75d4"
+        ],
         "spot_check_reason": null,
         "spot_check_reason_sha256": null,
-        "spot_check_source": null,
-        "spot_check_status": "pending",
-        "spot_list_sha256": null
+        "spot_check_source": "hub eval_label_review b941b1fc-20a4-59cb-b7eb-8358016683b1",
+        "spot_check_status": "corrected",
+        "spot_list_sha256": "68f118a08022e9c81d576ffa4d9784e5b0d8019142f86583cccf18410a71ec4b"
       },
       "passes": true,
-      "precision": 0.9355,
+      "precision": 0.9032,
       "recall": 1.0,
       "sample": {
         "n": 60,
@@ -52,7 +55,7 @@
         "seed": 4096
       },
       "tn": 29,
-      "tp": 29,
+      "tp": 28,
       "unmeasurable_or_missing": 0
     }
   }

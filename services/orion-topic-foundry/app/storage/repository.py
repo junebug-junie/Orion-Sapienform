@@ -87,34 +87,61 @@ def missing_columns(cur) -> list[tuple[str, str, str]]:
     return [col for col in ADDED_COLUMNS if (col[0], col[1]) not in present]
 
 
+_DDL_TABLES = (
+    ("topic_foundry_datasets", DATASETS_DDL),
+    ("topic_foundry_models", MODELS_DDL),
+    ("topic_foundry_runs", RUNS_DDL),
+    ("topic_foundry_segments", SEGMENTS_DDL),
+    ("topic_foundry_boundary_cache", BOUNDARY_CACHE_DDL),
+    ("topic_foundry_model_events", MODEL_EVENTS_DDL),
+    ("topic_foundry_drift", DRIFT_DDL),
+    ("topic_foundry_events", EVENTS_DDL),
+    ("topic_foundry_edges", EDGES_DDL),
+    ("topic_foundry_conversations", CONVERSATIONS_DDL),
+    ("topic_foundry_conversation_blocks", CONVERSATION_BLOCKS_DDL),
+    ("topic_foundry_conversation_overrides", CONVERSATION_OVERRIDES_DDL),
+    ("topic_foundry_enrichment_cache", ENRICHMENT_CACHE_DDL),
+)
+
+
+def _missing_tables(cur) -> list[tuple[str, str]]:
+    missing: list[tuple[str, str]] = []
+    for table, ddl in _DDL_TABLES:
+        cur.execute("SELECT to_regclass(%s)", (f"public.{table}",))
+        row = cur.fetchone()
+        if not row or row[0] is None:
+            missing.append((table, ddl))
+    return missing
+
+
 def ensure_tables() -> None:
     with pg_conn() as conn:
         with conn.cursor() as cur:
-            cur.execute(DATASETS_DDL)
-            cur.execute(MODELS_DDL)
-            cur.execute(RUNS_DDL)
-            cur.execute(SEGMENTS_DDL)
-            cur.execute(BOUNDARY_CACHE_DDL)
-            cur.execute(MODEL_EVENTS_DDL)
-            cur.execute(DRIFT_DDL)
-            cur.execute(EVENTS_DDL)
-            cur.execute(EDGES_DDL)
-            cur.execute(CONVERSATIONS_DDL)
-            cur.execute(CONVERSATION_BLOCKS_DDL)
-            cur.execute(CONVERSATION_OVERRIDES_DDL)
-            cur.execute(ENRICHMENT_CACHE_DDL)
-            columns = missing_columns(cur)
-            if columns:
+            # CREATE TABLE IF NOT EXISTS still requires CREATE on schema public even when
+            # the table already exists. orion_topic_foundry has no CREATE privilege.
+            lock_timeout_set = False
+            tables = _missing_tables(cur)
+            if tables:
                 cur.execute(f"SET LOCAL lock_timeout = '{SCHEMA_LOCK_TIMEOUT}'")
+                lock_timeout_set = True
+            for _table, ddl in tables:
+                cur.execute(ddl)
+            columns = missing_columns(cur)
+            if columns and not lock_timeout_set:
+                cur.execute(f"SET LOCAL lock_timeout = '{SCHEMA_LOCK_TIMEOUT}'")
+                lock_timeout_set = True
             for table, column, sql_type in columns:
                 logger.info("topic_foundry_schema_add_column table=%s column=%s", table, column)
                 cur.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {sql_type}")
             indexes = missing_indexes(cur)
-            if indexes and not columns:
+            if indexes and not lock_timeout_set:
                 cur.execute(f"SET LOCAL lock_timeout = '{SCHEMA_LOCK_TIMEOUT}'")
+                lock_timeout_set = True
             for sql in indexes:
                 logger.info("topic_foundry_schema_create_index %s", sql.split(" ON ")[0].rsplit(" ", 1)[-1])
                 cur.execute(sql)
+            if not tables and not columns and not indexes:
+                logger.info("boot_ddl_skipped store=topic_foundry reason=objects_present")
 
 
 def create_dataset(dataset: DatasetSpec) -> None:
@@ -275,6 +302,10 @@ def fetch_active_model_by_name(name: str) -> Optional[Dict[str, Any]]:
 # The mask keeps the key in the positive signed-32 range. Postgres takes a bigint.
 VECTOR_HOST_MILL_ADVISORY_LOCK_KEY = 1315557284
 
+# Holders older than this do not block the mill (issue #4479). Live complete
+# train spans peaked ~3.6 h; 4 h leaves margin without waiting on a restart.
+DEFAULT_MILL_HOLDER_MAX_AGE_SEC = 14400
+
 _RUN_INSERT_SQL = """
 INSERT INTO topic_foundry_runs (
     run_id, model_id, dataset_id, specs, spec_hash, status, stage, stats, artifact_paths,
@@ -283,22 +314,41 @@ INSERT INTO topic_foundry_runs (
 """
 
 # A queued run has not started, so its stage may still be empty. A running run holds
-# the shared vector-host mill only while it is embedding (stage missing or "training").
-# Enriching reads segments that are already written; it does not embed.
+# the shared vector-host mill while it is embedding (stage missing or "training")
+# or while drift holds it (stage "mill_hold"). Enriching reads segments that are
+# already written; it does not embed.
+# Age bound: coalesce(started_at, created_at) must be newer than now() - max_age.
 _MILL_HOLDER_SQL = """
 SELECT * FROM topic_foundry_runs
-WHERE status = 'queued'
+WHERE (
+   status = 'queued'
    OR (
      status = 'running'
      AND (
        stage IS NULL
        OR btrim(stage) = ''
        OR lower(stage) = 'training'
+       OR lower(stage) = 'mill_hold'
      )
    )
+)
+AND coalesce(started_at, created_at) > (now() - make_interval(secs => %s))
 ORDER BY created_at ASC
 LIMIT 1
 """
+
+
+def _mill_holder_max_age_sec(max_age_sec: Optional[int] = None) -> int:
+    # Floor at 1s: 0 would make every row "aged out" of the mill check and
+    # treat the mill as permanently free while residue still exists.
+    if max_age_sec is not None:
+        return max(1, int(max_age_sec))
+    try:
+        from app.settings import settings
+
+        return max(1, int(settings.topic_foundry_mill_holder_max_age_sec))
+    except Exception:  # noqa: BLE001 — settings import must not break repository load
+        return DEFAULT_MILL_HOLDER_MAX_AGE_SEC
 
 
 def _run_insert_params(run: RunRecord) -> tuple:
@@ -336,34 +386,52 @@ def create_run(run: RunRecord) -> None:
             _insert_run(cur, run)
 
 
-def fetch_vector_host_mill_holder() -> Optional[Dict[str, Any]]:
-    """Oldest run that still needs the shared vector-host embedder, if any."""
+def fetch_vector_host_mill_holder(
+    *, max_age_sec: Optional[int] = None
+) -> Optional[Dict[str, Any]]:
+    """Oldest run that still needs the shared vector-host embedder, if any.
+
+    Rows older than ``max_age_sec`` (default from settings / 4 h) do not count
+    as holders — a stranded SIGKILL residue must not pin the mill forever
+    (issue #4479).
+    """
+    age = _mill_holder_max_age_sec(max_age_sec)
     with pg_conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute(_MILL_HOLDER_SQL)
+            cur.execute(_MILL_HOLDER_SQL, (age,))
             row = cur.fetchone()
             return dict(row) if row else None
 
 
-def create_run_if_mill_free(run: RunRecord) -> Optional[Dict[str, Any]]:
+def create_run_if_mill_free(
+    run: RunRecord, *, max_age_sec: Optional[int] = None
+) -> Optional[Dict[str, Any]]:
     """Insert ``run`` unless another run already holds the vector-host mill.
 
     The advisory lock and the holder read share one transaction, so two train
     requests cannot both observe an empty mill and both insert. Returns the
     holding row when the mill is busy, otherwise None after the insert.
     """
+    age = _mill_holder_max_age_sec(max_age_sec)
     with pg_conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute(
                 "SELECT pg_advisory_xact_lock(%s)",
                 (VECTOR_HOST_MILL_ADVISORY_LOCK_KEY,),
             )
-            cur.execute(_MILL_HOLDER_SQL)
+            cur.execute(_MILL_HOLDER_SQL, (age,))
             holder = cur.fetchone()
             if holder:
                 return dict(holder)
             _insert_run(cur, run)
             return None
+
+
+def delete_run(run_id: UUID) -> None:
+    """Remove a run row (used to release ephemeral mill holds such as drift)."""
+    with pg_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM topic_foundry_runs WHERE run_id = %s", (str(run_id),))
 
 
 def update_run(run: RunRecord) -> None:

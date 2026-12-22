@@ -1,13 +1,20 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from datetime import datetime, timezone
 from uuid import uuid4
 
+from orion.cognition.cortex_payload_extract import (
+    cortex_exec_failure_detail,
+    gateway_chat_fields_from_cortex_payload,
+)
 from orion.core.bus.async_service import OrionBusAsync
-from orion.core.bus.bus_schemas import BaseEnvelope, ChatRequestPayload, LLMMessage, ServiceRef
+from orion.gpu_pool.shed_backoff import gateway_error_reason
+from orion.core.bus.bus_schemas import BaseEnvelope, LLMMessage, ServiceRef
 from orion.llm.routes import METACOG_LLM_ROUTES
+from orion.schemas.cortex.contracts import CortexClientContext, CortexClientRequest, RecallDirective
 from orion.memory.consolidation_classify import build_classify_prompt
 from orion.memory.turn_change_classify import (
     build_change_only_prompt,
@@ -62,6 +69,12 @@ def _session_window_baseline(prior_turns: list[dict], *, n: int) -> tuple[str, s
 
 
 _CLASSIFY_ROUTES = frozenset({"metacog", "metacog_background", "quick"})
+_CLASSIFY_VERB = "memory_turn_classify"
+# The gateway stops at MEMORY_CLASSIFY_TIMEOUT_SEC. The caller waits this much
+# longer for the reply, because it now crosses two bus hops (orch, exec). With
+# equal clocks a model answer finished at 7.9 s can arrive after the caller
+# gave up at 8 s and be counted as a timeout.
+CORTEX_HOP_MARGIN_SEC = 2.0
 
 
 def _resolve_classify_route(settings) -> str:
@@ -99,32 +112,57 @@ def _degraded_patch(
     return out
 
 
-async def _llm_classify(
-    bus: OrionBusAsync, *, prompt: str, settings, llm_route: str | None = None
-) -> dict:
-    route = llm_route or _resolve_classify_route(settings)
-    rpc_corr = str(uuid4())
-    reply_channel = f"orion:exec:result:LLMGatewayService:{rpc_corr}"
-    payload = ChatRequestPayload(
-        messages=[LLMMessage(role="user", content=prompt)],
-        route=route,
+def _classify_cortex_request(*, prompt: str, route: str, timeout_sec: float, trace_id: str) -> CortexClientRequest:
+    """One cortex verb. The prompt stays the user message so logprob positions do not move."""
+    return CortexClientRequest(
+        mode="brain",
+        route_intent="none",
+        verb=_CLASSIFY_VERB,
+        packs=[],
         options={
+            "llm_route": route,
+            "execution_lane": "background",
+            "caller_messages_verbatim": True,
+            "skip_brain_reply_context": True,
+            "skip_unified_beliefs": True,
+            "skip_autonomy_context": True,
+            "skip_chat_stance_inputs": True,
+            "no_write": True,
             "return_logprobs": True,
             "logprobs_top_k": 8,
             "logprob_summary_only": False,
             "max_tokens": 24,
-            "llm_route": route,
             "purpose": "classify",
             "skip_spark_candidate_publish": True,
             "chat_template_kwargs": {"enable_thinking": False},
             # Tell the gateway how long this RPC actually waits, or it defaults to its
             # own READ_TIMEOUT_SEC (700s) and keeps generating long after we gave up --
             # one of the two callers behind the 2026-09-05 gateway backlog.
-            "gateway_read_timeout_sec": float(settings.MEMORY_CLASSIFY_TIMEOUT_SEC),
+            "gateway_read_timeout_sec": float(timeout_sec),
         },
+        recall=RecallDirective(enabled=False),
+        context=CortexClientContext(
+            messages=[LLMMessage(role="user", content=prompt)],
+            trace_id=trace_id,
+            metadata={"purpose": "classify"},
+        ),
+    )
+
+
+async def _llm_classify(
+    bus: OrionBusAsync, *, prompt: str, settings, llm_route: str | None = None
+) -> dict:
+    route = llm_route or _resolve_classify_route(settings)
+    rpc_corr = str(uuid4())
+    reply_channel = f"{settings.CHANNEL_CORTEX_RESULT_PREFIX}:{rpc_corr}"
+    payload = _classify_cortex_request(
+        prompt=prompt,
+        route=route,
+        timeout_sec=float(settings.MEMORY_CLASSIFY_TIMEOUT_SEC),
+        trace_id=rpc_corr,
     )
     env = BaseEnvelope(
-        kind="llm.chat.request",
+        kind="cortex.orch.request",
         source=ServiceRef(
             name=settings.SERVICE_NAME,
             version=settings.SERVICE_VERSION,
@@ -135,18 +173,32 @@ async def _llm_classify(
         payload=payload.model_dump(mode="json"),
     )
     msg = await bus.rpc_request(
-        settings.CHANNEL_LLM_INTAKE,
+        settings.CHANNEL_CORTEX_REQUEST,
         env,
         reply_channel=reply_channel,
-        timeout_sec=float(settings.MEMORY_CLASSIFY_TIMEOUT_SEC),
+        timeout_sec=float(settings.MEMORY_CLASSIFY_TIMEOUT_SEC) + CORTEX_HOP_MARGIN_SEC,
     )
     decoded = bus.codec.decode(msg.get("data"))
     if not decoded.ok:
         raise RuntimeError(decoded.error)
     result_payload = decoded.envelope.payload
-    content = str(result_payload.get("content") or result_payload.get("text") or "")
-    raw = result_payload.get("raw") if isinstance(result_payload.get("raw"), dict) else {}
-    return scores_from_llm_result(content, raw)
+    if isinstance(result_payload, str):
+        result_payload = json.loads(result_payload)
+    if not isinstance(result_payload, dict):
+        raise RuntimeError("classify cortex reply was not an object")
+    fields = gateway_chat_fields_from_cortex_payload(result_payload)
+    if not fields["content"]:
+        # A GPU pool refusal (shed, deadline) is not the model failing to
+        # answer. Name it so the log reads pool_refused:<reason>, not
+        # classify_missing_novelty_score.
+        refused = gateway_error_reason({"raw": fields["raw"]})
+        if refused:
+            raise RuntimeError(f"pool_refused:{refused}")
+    if not fields["content"] and not fields["raw"]:
+        detail = cortex_exec_failure_detail(result_payload)
+        if detail:
+            raise RuntimeError(detail)
+    return scores_from_llm_result(fields["content"], fields["raw"])
 
 
 async def _classify_scores(

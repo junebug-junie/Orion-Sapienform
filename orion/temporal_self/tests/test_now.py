@@ -65,7 +65,10 @@ def test_registry_refuses_a_kind_claimed_twice_an_unknown_kind_and_an_unknown_ru
 def test_new_kinds_never_fold_into_an_arc():
     assert S.EXPERIENCE_ONLY_KINDS == {"reading_turn", "prediction_surprise", "prime_thought", "experiment_result",
                                        "dream_day", "reverie_question", "intention_close", "day_letter",
-                                       "personality_choice", "goal_episode", "project_step"}
+                                       "personality_choice", "goal_episode", "project_step", "rhythm_measure",
+                                       "hub_browse", "room_arrival", "finding_bet", "orion_want",
+                                       "replica_thought", "body_change_review", "rest_transition",
+                                       "exploration_finding", "chore", "feeling_transition"}
     for k in S.EXPERIENCE_ONLY_KINDS:
         assert k not in PROCESS_KINDS and k not in CONTEXT_KINDS and k not in CONSTRAINT_KINDS
 
@@ -77,15 +80,123 @@ def test_experience_only_tables_are_exactly_the_new_kinds_tables():
             "estimate_id": "e1", "created_at": T, "details": {"estimator": "family_c_pooled_run", "effect_z": 2.0},
             "day": "2026-11-17", "question_id": "q1",
             "episode_id": "episode-artifact-1", "verdict": "failed", "verdict_at": T,
-            "step_id": "step_1", "project_id": "proj_aaaaaaaaaaaa", "produced": 1}
-    tables = {S.ADAPTERS[k](base).source_table for k in S.EXPERIENCE_ONLY_KINDS}
-    assert tables == S.EXPERIENCE_ONLY_TABLES
+            "step_id": "step_1", "project_id": "proj_aaaaaaaaaaaa", "produced": 1,
+            "window_end": T, "measured_count": 1,
+            # hub_browse / room_arrival (PR #4627): adapters filter on these fields.
+            "event_id": "hub_browse:20261208T0100:/", "occurred_at": T,
+            "event_type": "room_arrival", "stream_id": "cam0", "narrative": "someone came in",
+            "bet_id": "curiosity.finding:ab12cd34", "run_id": "ab12cd34", "status": "happened", "stated_p": 0.9, "settled_at": T,
+            # body_change_review (Patch 3): a written brief needs a brief id, a PR number and written_at.
+            "brief_id": "rb:4781:1919c71bcf", "pr_number": 4781, "written_at": T,
+            # orion_want (issue #4693)
+            "action": "spoke", "want_id": "want_aaaaaaaaaaaa", "words": "a quiet hour", "at": T,
+            # replica_thought (issue #4257): its adapter filters on the actor and needs a note
+            "actor": "curiosity.replica", "outcome_note": "plan for run r1",
+            # exploration_finding (issue #5158)
+            "finding_id": "f1", "label": "a gap", "found_at": T}
+
+    # rest_transition reads the same event-table columns as hub_browse with its own id prefix and payload.
+    rest = {**base, "event_id": "rest_transition:circe:resting:t", "payload_json": {"host": "circe", "to": "resting"}}
+    # chore does too: a hub_browse id is not a chore, so the shared base row would return None.
+    chore_row = {**base, "event_id": "chore:2026-12-18:7:offered",
+                 "payload_json": {"verdict": "offered", "issue": 7, "day": "2026-12-18"}}
+    # feeling_transition reads its own prefix + FeelingTransitionV1 payload (Patch 1 shadow).
+    feeling_row = {
+        **base,
+        "event_id": "feeling_transition:feeling_tx:onset:2026-12-21T12:00:00+00:00",
+        "payload_json": {
+            "transition_id": "feeling_tx:onset:2026-12-21T12:00:00+00:00",
+            "kind": "onset",
+            "valence": -0.35,
+            "activation": 0.62,
+            "mixed": False,
+            "events_today": 1,
+            "causes": ["need_rising:horizon"],
+            "evidence_refs": ["physiology_state:t1"],
+            "arousal_age_sec": 12.0,
+            "arousal_read_failures_today": 0,
+        },
+    }
+
+    def _row(kind: str) -> dict:
+        if kind == "rest_transition":
+            return rest
+        if kind == "chore":
+            return chore_row
+        if kind == "feeling_transition":
+            return feeling_row
+        return base
+
+    tables = {S.ADAPTERS[k](_row(k)).source_table for k in S.EXPERIENCE_ONLY_KINDS}
+    # room_arrival reuses vision_events (also street/office arc rows), so that table stays
+    # arc-eligible and is not listed in EXPERIENCE_ONLY_TABLES.
+    assert S.EXPERIENCE_ONLY_TABLES <= tables
+    assert tables - S.EXPERIENCE_ONLY_TABLES <= {"vision_events"}
 
 
 def test_now_models_are_registered():
     for name in ("TemporalNowV1", "TemporalNowItemV1", "ExperienceCitesV1", "ExperienceUseResultV1",
                  "ExperienceUseRateV1"):
         assert resolve(name).__name__ == name
+
+
+def test_feeling_transition_now_render_never_emits_quadrant_region_words():
+    """Patch 1 prompt-render gate: orion/temporal_self/now.py must never render quadrant region words
+    ('settled', 'energized', 'low_energy', 'tense', 'neutral') for feeling_transition rows — even if
+    a raw label or stray payload key attempts to smuggle one in."""
+    from orion.schemas.feeling import FeelingTransitionKind, QuadrantRegion
+
+    banned_words = set(get_args(QuadrantRegion)) - {"mixed", "unknown"}
+    assert banned_words == {"settled", "energized", "low_energy", "tense", "neutral"}
+
+    for kind in get_args(FeelingTransitionKind):
+        for valence, activation in ((0.45, 0.70), (0.45, 0.20), (-0.45, 0.70), (-0.45, 0.20), (0.0, 0.10)):
+            payload = {
+                "kind": kind,
+                "valence": valence,
+                "activation": activation,
+                "causes": ["need_rising:horizon", "tense", "low_energy", "embodied_strained"],
+                "region": "tense",  # adversarial stray key must never be rendered
+            }
+            rendered = now_label(
+                "feeling_transition",
+                label="adversarial tense settled energized low_energy neutral label",
+                verdict="tense",  # adversarial verdict must never be appended
+                payload=payload,
+            )
+            low = rendered.lower()
+            assert not [w for w in banned_words if w in low], (kind, rendered)
+            assert f"valence={valence:+.2f}" in rendered
+            assert f"activation={activation:.2f}" in rendered
+
+    # Adversarial payload["kind"] carrying a banned region word must fall back to "shift".
+    bad_kind_rendered = now_label(
+        "feeling_transition",
+        label="",
+        verdict="settled",
+        payload={"kind": "settled", "valence": 0.3, "activation": 0.2, "causes": ["neutral_zone"]},
+    )
+    assert not [w for w in banned_words if w in bad_kind_rendered.lower()]
+    assert bad_kind_rendered.startswith("feeling shift:")
+
+    # Also verify full build_now() serialization carries zero banned region words.
+    cand = row(
+        "feeling_transition:feeling_tx:onset:2026-12-21T12:00:00+00:00",
+        "feeling_transition",
+        label="adversarial tense label",
+        verdict="tense",
+        payload={
+            "kind": "onset",
+            "valence": -0.42,
+            "activation": 0.68,
+            "causes": ["need_rising:horizon", "energized"],
+            "region": "tense",
+        },
+    )
+    now = build_now([cand], "prime", since=T - timedelta(hours=1), as_of=T, shown_id="s-feel", registry=REG)
+    assert len(now.items) == 1
+    dumped = now.model_dump_json().lower()
+    assert not [w for w in banned_words if w in dumped]
 
 
 # --------------------------------------------------------------------------- salience
@@ -136,7 +247,8 @@ def test_build_now_caps_two_per_organ_and_twelve_in_all_every_organ_seated_befor
                        "vision_percept", "gpu_wait", "metacog_observation", "memory_episode", "chat_turn"):
         for j in range(3):
             rows.append(row(f"{organ_kind}:{j}", organ_kind, sal=round(0.1 * j + 0.01 * len(rows), 3)))
-    now = build_now(rows, "prime", since=T - timedelta(hours=1), as_of=T, shown_id="s", registry=REG)
+    # A total cap below the default (24 seats since #4752) so it binds here: build_now takes any max_items up to it.
+    now = build_now(rows, "prime", since=T - timedelta(hours=1), as_of=T, shown_id="s", registry=REG, max_items=12)
     assert len(now.items) == 12
     organs = [i.organ for i in now.items]
     assert max(organs.count(o) for o in set(organs)) == 2
@@ -401,6 +513,14 @@ def test_experiment_result_is_one_run_with_its_effect_z_as_magnitude():
     assert e.payload["effect_z"] == 2.5 and e.payload["tier1_hold_s"] == 6.0 and e.payload["nights"] == 2
     assert e.related_refs == ["prediction_experiment:n1", "prediction_experiment:n2"]
     assert MAGNITUDE_RULES["effect_z"]({"payload": e.payload}) == 2.5
+    # One morning of held reading (orion-prediction app/run_cap.py) is a run too; it has no nights to count.
+    morning = S.experiment_result({**row, "action": "run_cap:hub.world_pulse_read", "details": {
+        "estimator": "run_cap_switchback", "effect_z": 1.5, "experiment_ids": ["m1"], "summary": "Experiment on ...",
+        "manipulation": {"verdict": "not_shown"}}})
+    assert morning.verdict == "not_shown" and morning.payload["nights"] is None
+    # A run whose hold was not shown to work measured nothing: it is told, but it has no loudness.
+    assert not [k for k in ("effect", "ci_lo", "ci_hi", "p_value") if morning.payload[k] is not None]
+    assert morning.payload["effect_z"] is None and MAGNITUDE_RULES["effect_z"]({"payload": morning.payload}) is None
     # Other effect rows (an observational estimate, a heat fit) are not experiences.
     assert S.experiment_result({**row, "details": {"estimator": "heat_per_watt"}}) is None
 
@@ -509,7 +629,8 @@ def test_pinned_rows_come_first_outside_the_organ_cap_and_inside_the_total():
     own = row("prime_thought:mine", "prime_thought", sal=1.0)
     pins = [old_chat, row("chat_turn:2", "chat_turn"), own, row("reading_turn:x", "reading_turn"),
             row("reading_turn:y", "reading_turn")]
-    now = build_now(rows, "prime", since=T - timedelta(hours=1), as_of=T, shown_id="s", registry=REG, pinned=pins)
+    # max_items=12: a total cap that binds here (the default is 24 since #4752).
+    now = build_now(rows, "prime", since=T - timedelta(hours=1), as_of=T, shown_id="s", registry=REG, pinned=pins, max_items=12)
     ids = [i.event_id for i in now.items]
     # The reader's own organ is never pinned; at most NOW_MAX_PINNED; pins first, in order; no duplicates.
     assert ids[:NOW_MAX_PINNED] == ["chat_turn:old", "chat_turn:2", "reading_turn:x"]
@@ -642,8 +763,29 @@ def test_a_first_of_kind_patch7a_row_takes_a_seat_against_twelve_busy_organs():
     rows = [dict(row(f"{k}:{j}", k, at=T - timedelta(minutes=j)), kind_total=200) for k in busy for j in range(3)]
     lone = [dict(row(f"{k}:first", k, at=T - timedelta(hours=5)), kind_total=1)
             for k in ("day_letter", "intention_close", "personality_choice")]
-    now = build_now([*rows, *lone], "prime", since=T - timedelta(hours=6), as_of=T, shown_id="s", registry=REG)
+    # max_items=12: the old total cap, so the lone rows still compete for seats (the default is 24 since #4752).
+    now = build_now([*rows, *lone], "prime", since=T - timedelta(hours=6), as_of=T, shown_id="s", registry=REG,
+                    max_items=12)
     ids = [i.event_id for i in now.items]
     assert len(ids) == 12
     assert {"day_letter:first", "intention_close:first", "personality_choice:first"} <= set(ids)
     assert all(i.salience is None for i in now.items if i.event_id.endswith(":first"))
+
+
+def test_a_busy_review_brief_kind_does_not_take_memorys_seats_from_episodes():
+    """Orion's review of PR #4812: about 65 briefs a day land in the memory organ beside memory_episode and
+    consolidation_window_close (all unscored). Each kind's best row comes before any kind's second, and at equal
+    standing the kind with fewer rows goes first, so the busy brief kind sits last in memory's two seats."""
+    briefs = [row(f"b{i}", "body_change_review", at=T - timedelta(minutes=i)) for i in range(60)]
+    for r in briefs:
+        r["kind_total"] = 60
+    episode = {**row("ep", "memory_episode", at=T - timedelta(hours=5)), "kind_total": 20}
+    window = {**row("cw", "consolidation_window_close", at=T - timedelta(hours=6)), "kind_total": 4}
+    now = build_now([*briefs, episode, window], "prime", since=T - timedelta(days=1), as_of=T, shown_id="s",
+                    registry=REG)
+    memory = [i.source_kind for i in now.items if i.organ == "memory"]
+    assert sorted(memory) == ["consolidation_window_close", "memory_episode"]
+    # With no episode in the window, one brief takes the free seat; never a second while another kind waits.
+    now = build_now([*briefs, window], "prime", since=T - timedelta(days=1), as_of=T, shown_id="s", registry=REG)
+    assert sorted(i.source_kind for i in now.items if i.organ == "memory") == ["body_change_review",
+                                                                               "consolidation_window_close"]

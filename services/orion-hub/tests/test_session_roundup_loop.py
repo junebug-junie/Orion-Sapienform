@@ -42,8 +42,12 @@ def run(mode, monkeypatch, scenario, **loop_kw):
 
     async def go():
         clock = Clock(datetime.now(timezone.utc).replace(microsecond=0))
-        if clock.now.minute == 59 and clock.now.second > 50:   # keep "this hour" stable while the test runs
-            clock.advance(seconds=-30)
+        # Keep a short step inside this hour. The old guard only moved the last 10 seconds, so a 30s
+        # step at :59:30 crossed the hour. The strike wait is 15 minutes from the bucket start, so it
+        # was already over and the failed ask was submitted again (PR #4972, actions run 48796950371).
+        left = 3600 - (clock.now.minute * 60 + clock.now.second)
+        if 0 < left < 90:
+            clock.advance(seconds=-(90 - left))
         name, pool, store = None, object(), None
         if mode == "fake":
             store = FakeStore(clock)
@@ -63,7 +67,8 @@ def run(mode, monkeypatch, scenario, **loop_kw):
 
         def make_loop(**kw):
             args = dict(enabled=True, pool_provider=lambda: pool, durable_client=w.durable,
-                        connections_provider=lambda: {"c1": {"queue": queue}}, commenter=w.commenter, clock=clock)
+                        connections_provider=lambda: {"c1": {"queue": queue}}, commenter=w.commenter, clock=clock,
+                        review_brief_enabled=False)
             args.update(loop_kw)
             args.update(kw)
             return srl.SessionRoundupLoop(**args)
@@ -82,6 +87,25 @@ def run(mode, monkeypatch, scenario, **loop_kw):
                 await admin.close()
 
     asyncio.run(go())
+
+
+def test_a_start_at_the_end_of_the_hour_keeps_a_short_step_in_that_hour(monkeypatch):
+    """13:59:40 plus 30s used to open the next hour and resubmit a failed ask (PR #4972)."""
+    frozen = datetime(2026, 12, 11, 13, 59, 40, tzinfo=timezone.utc)
+
+    class Frozen(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return frozen
+
+    monkeypatch.setattr(f"{__name__}.datetime", Frozen)
+
+    async def scenario(w):
+        left = 3600 - (w.clock.now.minute * 60 + w.clock.now.second)
+        assert left >= 90 and w.clock.now.hour == 13
+        assert (w.clock.now + timedelta(seconds=30)).hour == 13
+
+    run("fake", monkeypatch, scenario)
 
 
 def frames(w):
@@ -189,8 +213,8 @@ def test_lifecycle_message_roundup_questions_reply_second_roundup(mode, monkeypa
         [sub] = w.durable.submits
         assert sub["run_id"] == rid1 and sub["thread_ids"] == [tid] and sub["resource"] == "llm.route.agent"
         assert sub["priority"] == "system" and sub["session_id"] == f"orion_{rid1}"
-        assert sub["deadline_at"] == core.bucket_start(w.clock.now, 3600) + timedelta(seconds=18000)
-        assert sub["timeout_sec"] == 4320.0   # up to an hour of tool-loop time per review (2026-12-01)
+        assert sub["deadline_at"] == core.bucket_start(w.clock.now, 3600) + timedelta(seconds=27000)
+        assert sub["timeout_sec"] == 7200.0   # a two-hour review (2026-12-16)
         assert SPEC.strip() in sub["prompt"] and f"## thread:{tid}" in sub["prompt"] and "Please read the spec." in sub["prompt"]
         assert "Hub received this message" not in sub["prompt"]   # Hub's receipt is not shown to Orion
         assert (await state(w, tid))[0]["status"] == "reading"
@@ -414,6 +438,31 @@ def test_three_failed_rounds_in_a_row_leave_the_thread_failed_and_a_new_message_
     run(mode, monkeypatch, scenario)
 
 
+def test_a_struck_thread_waits_out_the_retry_spacing_before_its_next_round(monkeypatch):
+    """Orion, PR #4721 r2 Q6: at 5-minute round-ups, three strikes must not end a thread in 15
+    minutes. A struck thread's next round starts core.STRUCK_THREAD_RETRY_SEC after the struck
+    round's bucket at the earliest; a clean thread does not wait."""
+    async def scenario(w):
+        w.loop = w.make_loop(interval_sec=300)
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        w.durable.replies = [RuntimeError("timeout"), answer((tid, "1. a question?"))]
+        w.clock.advance(seconds=301)
+        tick = await w.loop.tick()
+        assert tick["strike"] is True
+        thread, _ = await state(w, tid)
+        assert thread["roundup_failures"] == 1 and thread["status"] == "held"
+        # The next two 5-minute buckets: still inside the spacing, nothing starts.
+        for _ in range(2):
+            w.clock.advance(seconds=300)
+            assert (await w.loop.tick())["skipped"] == "struck_thread_waits"
+        assert len(w.durable.new_runs) == 1
+        # 15 minutes after the strike: the thread is read again.
+        w.clock.advance(seconds=301)
+        assert (await w.loop.tick())["asked"] == 1
+
+    run("fake", monkeypatch, scenario)
+
+
 @pytest.mark.parametrize("mode", BOTH)
 def test_durable_runs_down_waits_and_a_refused_run_counts_as_a_failure(mode, monkeypatch):
     async def scenario(w):
@@ -567,8 +616,10 @@ def test_each_thread_gets_its_own_section_and_its_own_pr_comment(mode, monkeypat
         w.clock.to_next_hour()
         w.durable.replies = [answer((a, "1. for A?"), (b, "NO QUESTIONS"), (n, "1. for the note?"))]
         tick = await w.loop.tick()
-        assert (tick["asked"], tick["no_questions"], tick["pr_comments"]) == (2, 1, 1)
-        assert [p[0] for p in w.commenter.posts] == [11]   # never NO QUESTIONS, never a thread without a PR
+        assert (tick["asked"], tick["no_questions"], tick["pr_comments"]) == (2, 1, 2)
+        assert [p[0] for p in w.commenter.posts] == [11, 12]   # questions, then no questions; never a thread without a PR
+        assert "NO QUESTIONS" in w.commenter.posts[1][1]
+        assert "Orion has no new questions" in w.commenter.posts[1][1]
         # Each session gets only its own thread back; a branch match works without a session id.
         [for_a] = await srl.pending_for(w.pool, session_id="sess-A", branch="")
         assert for_a["thread_id"] == a and for_a["body"] == "1. for A?"
@@ -580,6 +631,27 @@ def test_each_thread_gets_its_own_section_and_its_own_pr_comment(mode, monkeypat
         assert await srl.pending_for(w.pool, session_id="sess-A", branch="feat/a") == []
         [for_c] = await srl.pending_for(w.pool, session_id="sess-C", branch="")
         assert for_c["thread_id"] == n
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_second_no_questions_answer_does_not_post_again_and_a_note_posts_nothing(mode, monkeypatch):
+    async def scenario(w):
+        tid = (await send_pr(w, pr=31))["thread"]["thread_id"]
+        note = (await w.loop.intake(session_id="sess-N", title="note", body="a note with no PR"))["thread"]["thread_id"]
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "NO QUESTIONS"), (note, "NO QUESTIONS"))]
+        tick = await w.loop.tick()
+        assert tick["no_questions"] == 2 and tick["pr_comments"] == 1
+        assert [p[0] for p in w.commenter.posts] == [31]
+        assert "on this read" in w.commenter.posts[0][1]
+        await w.loop.intake(session_id="sess-A", title="more", body="I pushed again.", thread_id=tid)
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "NO QUESTIONS"))]
+        again = await w.loop.tick()
+        assert again["no_questions"] == 1 and again["pr_comments"] == 0
+        assert len(w.commenter.posts) == 1
 
     run(mode, monkeypatch, scenario)
 
@@ -635,6 +707,13 @@ def test_a_message_that_arrives_while_orion_is_reading_waits_for_the_next_round(
     run(mode, monkeypatch, scenario)
 
 
+# Two 2200-character spec threads, one left held. 9300 fit both only on the fake store's
+# short ids ("t1"). Postgres ids are 12 characters, and the body_change format line is in
+# every prompt, so selection at 9300 kept one thread (taken=1 due=3). 10500 fits two.
+# Three fit near 12000, so the third stays held. Same number for both stores.
+_TWO_THREAD_PACK_CHARS = 10500
+
+
 @pytest.mark.parametrize("mode", BOTH)
 def test_threads_that_do_not_fit_stay_held_oldest_first(mode, monkeypatch, caplog):
     one_round(monkeypatch)
@@ -647,7 +726,7 @@ def test_threads_that_do_not_fit_stay_held_oldest_first(mode, monkeypatch, caplo
         with caplog.at_level("INFO", logger="orion-hub.session_threads"):
             tick = await w.loop.tick()
         assert w.durable.submits[0]["thread_ids"] == ids[:2] and tick["left_held"] == [ids[2]]
-        assert len(w.durable.submits[0]["prompt"]) <= 9300
+        assert len(w.durable.submits[0]["prompt"]) <= _TWO_THREAD_PACK_CHARS
         assert any("session_roundup_left_held" in r.message and ids[2] in r.message for r in caplog.records)
         # Arrivals vs taken, and how long the oldest left thread has waited (Orion, PR #4134 r3 Q5).
         held_line = next(r.message for r in caplog.records if "session_roundup_left_held" in r.message)
@@ -663,7 +742,7 @@ def test_threads_that_do_not_fit_stay_held_oldest_first(mode, monkeypatch, caplo
 
     # One round at a time: the third thread waits for a later round (with more rounds it gets its own, see
     # test_parallel_rounds_take_disjoint_threads_and_respect_the_cap).
-    run(mode, monkeypatch, scenario, prompt_max_chars=9300, max_concurrent=1)
+    run(mode, monkeypatch, scenario, prompt_max_chars=_TWO_THREAD_PACK_CHARS, max_concurrent=1)
 
 
 # --- review findings (2026-11-15) ----------------------------------------------------------------
@@ -719,7 +798,7 @@ def test_a_run_that_never_ends_does_not_block_later_rounds(mode, monkeypatch):
         w.clock.to_next_hour()
         rid = (await w.loop.tick())["started"]
         w.durable.runs[rid] = {"status": "paused"}
-        w.clock.advance(hours=5)
+        w.clock.advance(hours=7, minutes=30)
         assert (await w.loop.tick())["for"] == "orion_run:paused"   # inside deadline + grace: wait
         w.clock.advance(minutes=40)
         tick = await w.loop.tick()
@@ -742,7 +821,7 @@ def test_a_run_that_never_ends_does_not_block_later_rounds(mode, monkeypatch):
         w.clock.to_next_hour()
         rid = (await w.loop.tick())["started"]
         w.durable.runs[rid] = {"status": "waiting_resource"}
-        w.clock.advance(hours=5, minutes=40)
+        w.clock.advance(hours=8, minutes=10)
         tick = await w.loop.tick()
         assert tick["why"] == "orion_run_overdue:waiting_resource" and tick["strike"] is False
         thread, _ = await state(w, tid)
@@ -1872,10 +1951,23 @@ def test_the_prompt_tells_orion_roughly_how_much_working_time_it_has(mode, monke
         await send_pr(w)
         w.clock.to_next_hour()
         await w.loop.tick()
-        # 4320 - 30 grace - 360 warm-up - 330 finalize reserve = 3600 s.
-        assert w.loop.work_minutes() == 60
-        assert "you have about 60 minutes of working time" in w.durable.submits[-1]["prompt"]
+        # 7200 - 30 grace - 360 warm-up - 330 finalize reserve = 6480 s.
+        assert w.loop.work_minutes() == 108
+        assert "you have about 108 minutes of working time" in w.durable.submits[-1]["prompt"]
     run(mode, monkeypatch, scenario)
+
+
+def test_the_shipped_review_limits_fit_each_other():
+    """The default attempt is a brief durable-runs accepts, and three attempts fit in the run deadline."""
+    from app.settings import Settings
+    from orion.schemas.session_roundup_run import SessionRoundupBriefV1
+
+    attempt = Settings.model_fields["HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC"].default
+    deadline = Settings.model_fields["HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC"].default
+    brief = SessionRoundupBriefV1(roundup="session_roundup.orion_turn", roundup_id="r", thread_ids=["t"],
+                                  prompt="p", session_id="s", timeout_sec=attempt)
+    assert brief.timeout_sec == 7200.0
+    assert 3 * attempt < deadline
 
 
 class FakeDiffReader:
@@ -1967,7 +2059,7 @@ def test_an_overdue_message_gets_one_hub_line_from_the_recon(mode, monkeypatch):
     async def scenario(w):
         tid = (await send_pr(w))["thread"]["thread_id"]
         w.durable.down = True   # no round can run: the message waits
-        w.clock.advance(hours=7)
+        w.clock.advance(hours=9, minutes=30)
         await w.loop.tick()
         assert w.loop.status()["recon"]["alert"] is True
         w.clock.advance(hours=2)   # the next hourly recon: still overdue, no second line
@@ -2037,7 +2129,7 @@ def test_an_overdue_round_whose_run_is_not_final_after_the_cancel_keeps_its_seat
         w.clock.to_next_hour()
         rid = (await w.loop.tick())["started"]
         w.durable.runs[rid] = {"status": "running"}
-        w.clock.advance(hours=5, minutes=40)
+        w.clock.advance(hours=8, minutes=10)
         caplog.set_level("INFO", logger=srl.logger.name)
         tick = await w.loop.tick()
         assert tick["why"] == "orion_run_overdue:running"
@@ -2068,7 +2160,7 @@ def test_a_draining_round_stops_counting_after_the_drain_cap(mode, monkeypatch):
         w.clock.to_next_hour()
         rid = (await w.loop.tick())["started"]
         w.durable.runs[rid] = {"status": "running"}
-        w.clock.advance(hours=5, minutes=40)
+        w.clock.advance(hours=8, minutes=10)
         assert not (await w.loop.tick()).get("started_rounds")   # cancel failed: the seat is counted
         w.clock.advance(seconds=srl.DRAIN_MAX_SEC)
         tick = await w.loop.tick()
@@ -2087,12 +2179,12 @@ def test_an_overdue_run_whose_cancel_lands_is_not_drained(mode, monkeypatch):
         w.clock.to_next_hour()
         rid = (await w.loop.tick())["started"]
         w.durable.runs[rid] = {"status": "waiting_resource"}
-        w.clock.advance(hours=5, minutes=40)
+        w.clock.advance(hours=8, minutes=10)
         tick = await w.loop.tick()
         assert w.durable.cancels == [rid] and tick["started_rounds"] and not w.loop._draining
         rid2 = tick["started_rounds"][0]
         w.durable.runs[rid2] = {"status": "running"}
-        w.clock.advance(hours=5, minutes=40)
+        w.clock.advance(hours=8, minutes=10)
         tick = await w.loop.tick()
         assert w.durable.runs[rid2]["status"] == "cancelled" and tick["started_rounds"] and not w.loop._draining
 
@@ -2118,7 +2210,7 @@ def test_a_seatless_run_whose_cancel_failed_stays_counted_until_a_cancel_lands(m
         w.clock.to_next_hour()
         rid = (await w.loop.tick())["started"]
         w.durable.runs[rid] = {"status": "waiting_resource"}
-        w.clock.advance(hours=5, minutes=40)
+        w.clock.advance(hours=8, minutes=10)
         tick = await w.loop.tick()
         assert tick["why"] == "orion_run_overdue:waiting_resource" and rid in w.loop._draining
         assert not tick.get("started_rounds") and tick["in_flight"] == 1
@@ -2148,7 +2240,7 @@ def test_a_draining_run_durable_runs_cannot_find_stays_counted_until_the_cap(mod
         w.clock.to_next_hour()
         rid = (await w.loop.tick())["started"]
         w.durable.runs[rid] = {"status": "running"}
-        w.clock.advance(hours=5, minutes=40)
+        w.clock.advance(hours=8, minutes=10)
         await w.loop.tick()
         assert rid in w.loop._draining
         del w.durable.runs[rid]
@@ -2178,7 +2270,7 @@ def test_an_overdue_run_missing_right_after_its_cancel_is_drained(mode, monkeypa
         w.clock.to_next_hour()
         rid = (await w.loop.tick())["started"]
         w.durable.runs[rid] = {"status": "running"}
-        w.clock.advance(hours=5, minutes=40)
+        w.clock.advance(hours=8, minutes=10)
         tick = await w.loop.tick()
         assert rid in w.loop._draining and not tick.get("started_rounds")
 
@@ -2460,3 +2552,318 @@ def test_the_recorded_head_is_the_one_orion_read_when_the_refresh_failed(mode, m
         _, turns = await state(w, tid)
         assert [t for t in turns if t["speaker"] == "orion"][-1]["meta"]["head_sha"] == "aaaaaaaaaaaa"
     run(mode, monkeypatch, scenario)
+
+
+# --- body-change review briefs (Task 5) --------------------------------------------------------
+
+_BRIEF_DIFF = "diff --git a/services/orion-hub/app/x.py b/services/orion-hub/app/x.py\n+x = 1\n"
+_ORGAN = "organ:aabbccddee"
+_FENCE = (
+    "```body_change\n"
+    "impact: NONE\n"
+    "organs: NONE\n"
+    "unverifiable: no\n"
+    "empty_shell_risk: no\n"
+    "live_checks: NONE\n"
+    "```"
+)
+
+
+def _preview(organ=_ORGAN, sha="deadbeefcaf0"):
+    return {
+        "files": ["services/orion-hub/app/x.py"],
+        "mapped_head_sha": sha,
+        "body_map": [{"organ_id": organ, "service": "orion-hub"}],
+        "organ_ids": [organ],
+        "error": None,
+    }
+
+
+async def _open_code_diff(w, pr=77):
+    got = await w.loop.intake(
+        session_id="sess-brief", session_name="wt-a", worktree="/wt/a", branch="feat/brief",
+        pr_number=pr, pr_url=f"https://github.com/o/r/pull/{pr}", title=f"feat: brief {pr}",
+        body="Please read the diff.",
+        spec=[{"path": "1 file(s)", "text": _BRIEF_DIFF, "kind": "diff"}])
+    return got["thread"]["thread_id"]
+
+
+def test_no_questions_and_a_fence_is_posted_without_the_fence(monkeypatch):
+    from orion.schemas.pr_review_brief_run import run_id_for
+
+    async def scenario(w):
+        w.durable.previews[77] = _preview()
+        tid = await _open_code_diff(w)
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "NO QUESTIONS\n\n" + _FENCE))]
+        tick = await w.loop.tick()
+        assert tick["no_questions"] == 1 and tick["pr_comments"] == 1
+        prompt = w.durable.submits[-1]["prompt"]
+        assert _ORGAN in prompt and "use only these, or NONE" in prompt
+        _, turns = await state(w, tid)
+        orion = [t for t in turns if t["speaker"] == "orion"][-1]
+        assert orion["body"] == "NO QUESTIONS" and "body_change" not in orion["body"]
+        [(pr, comment)] = w.commenter.posts
+        assert pr == 77 and comment.startswith("### Orion has no new questions (session-thread round-up)")
+        assert "NO QUESTIONS" in comment and "body_change" not in comment and "impact:" not in comment
+        assert orion["pr_comment_url"]
+        [brief] = w.durable.brief_submits
+        assert brief["workflow"] == "pr.review_brief"
+        assert brief["run_id"] == run_id_for(orion["turn_id"])
+        assert brief["brief"]["no_questions"] is True
+        assert brief["brief"]["turn_id"] == orion["turn_id"]
+        assert brief["brief"]["pr_number"] == 77 and brief["brief"]["thread_id"] == tid
+        assert brief["brief"]["timeout_sec"] == 120.0
+        assert brief["admission"]["resource"] == "llm.route.agent"
+        assert "fence" not in brief["brief"]
+        row = next(r for r in w.store.review_briefs if r["turn_id"] == orion["turn_id"])
+        assert row["status"] == "pending"
+        assert row["fence_json"]["impact"] is None and row["fence_json"]["organs"] == []
+        assert row["mapped_head_sha"] == "deadbeefcaf0"
+        assert row["prompt_organ_ids"] == [_ORGAN]
+        assert row["prompt_files"] == ["services/orion-hub/app/x.py"]
+        assert row["atlas_unavailable"] is False
+        assert row["round_index"] == 0 and row["occurred_at"] is not None
+        # A later prompt for the same round reuses the stored map. It does not preview again.
+        again, atlas_down, prior = await w.loop._ensure_brief_preview(
+            w.pool, row["roundup_id"], {"thread_id": tid, "pr_number": 77})
+        assert again == [_ORGAN] and atlas_down is False and prior is None
+        assert w.durable.preview_calls == [77]
+
+    run("fake", monkeypatch, scenario, review_brief_enabled=True)
+
+
+def test_a_question_and_a_fence_is_posted_without_the_fence(monkeypatch):
+    async def scenario(w):
+        w.durable.previews[77] = _preview()
+        tid = await _open_code_diff(w)
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "1. Why hourly?\n\n" + _FENCE))]
+        tick = await w.loop.tick()
+        assert tick["asked"] == 1 and tick["pr_comments"] == 1
+        body = w.commenter.posts[0][1]
+        assert "Why hourly" in body and "body_change" not in body and "impact:" not in body
+        [brief] = w.durable.brief_submits
+        assert brief["brief"]["no_questions"] is False and brief["brief"]["round_index"] == 1
+        assert w.store.review_briefs[-1]["fence_json"]["empty_shell_risk"] is False
+
+    run("fake", monkeypatch, scenario, review_brief_enabled=True)
+
+
+def test_a_parsed_answer_with_no_fence_still_submits_a_code_only_brief(monkeypatch):
+    async def scenario(w):
+        w.durable.previews[77] = _preview()
+        tid = await _open_code_diff(w)
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "1. Why hourly?"))]
+        tick = await w.loop.tick()
+        assert tick["pr_comments"] == 1
+        assert "body_change" not in w.commenter.posts[0][1]
+        assert len(w.durable.brief_submits) == 1
+        assert w.store.review_briefs[-1]["fence_json"] is None
+        assert w.store.review_briefs[-1]["prompt_organ_ids"] == [_ORGAN]
+
+    run("fake", monkeypatch, scenario, review_brief_enabled=True)
+
+
+def test_an_unparsed_reply_writes_no_brief(monkeypatch):
+    async def scenario(w):
+        w.durable.previews[77] = _preview()
+        await _open_code_diff(w)
+        w.clock.to_next_hour()
+        w.durable.replies = ["I forgot the heading\n\n" + _FENCE]
+        tick = await w.loop.tick()
+        assert tick["unparsed"] == 1
+        assert w.durable.brief_submits == []
+        assert w.store.review_briefs == []
+        assert w.durable.preview_calls == [77]
+
+    run("fake", monkeypatch, scenario, review_brief_enabled=True)
+
+
+def test_a_failed_preview_instructs_organs_none_and_names_no_id(monkeypatch):
+    async def scenario(w):
+        w.durable.preview_exc = RuntimeError("preview down")
+        tid = await _open_code_diff(w)
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "NO QUESTIONS\n\n" + _FENCE))]
+        await w.loop.tick()
+        prompt = w.durable.submits[-1]["prompt"]
+        assert "organs: NONE" in prompt and "Do not invent organ ids" in prompt
+        assert "organ:" not in prompt
+        row = w.store.review_briefs[-1]
+        assert row["prompt_organ_ids"] is None
+        assert row["mapped_head_sha"] is None
+        assert len(w.durable.brief_submits) == 1
+
+    run("fake", monkeypatch, scenario, review_brief_enabled=True)
+
+
+def test_a_closing_note_submits_no_review_brief(monkeypatch):
+    one_round(monkeypatch)
+
+    async def scenario(w):
+        w.durable.previews[77] = _preview()
+        tid = await _open_code_diff(w)
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "1. Why hourly?\n\n" + _FENCE))]
+        first = await w.loop.tick()
+        assert first["asked"] == 1 and len(w.durable.brief_submits) == 1
+        await w.loop.intake(session_id="sess-brief", title="reply", body="The hour is the bucket.", thread_id=tid)
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "Noted.\n\n" + _FENCE))]
+        second = await w.loop.tick()
+        assert second["closed"] == 1 and second["pr_comments"] == 0
+        assert len(w.commenter.posts) == 1 and len(w.durable.brief_submits) == 1
+        assert not any(r["roundup_id"] == second["applied"] for r in w.store.review_briefs)
+
+    run("fake", monkeypatch, scenario, review_brief_enabled=True)
+
+
+def test_atlas_unavailable_is_named_and_a_built_empty_map_is_not(monkeypatch):
+    async def down(w):
+        w.durable.previews[77] = {
+            "files": ["services/orion-hub/app/x.py"],
+            "mapped_head_sha": "deadbeefcaf0",
+            "body_map": [],
+            "organ_ids": [],
+            "atlas_unavailable": True,
+            "error": None,
+        }
+        tid = await _open_code_diff(w)
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "NO QUESTIONS\n\n" + _FENCE))]
+        await w.loop.tick()
+        prompt = w.durable.submits[-1]["prompt"]
+        assert "atlas unavailable" in prompt
+        assert "touches nothing of mine" in prompt
+        assert "The map was built and this pull request touches no organ" not in prompt
+        row = w.store.review_briefs[-1]
+        assert row["atlas_unavailable"] is True
+        assert row["prompt_files"] == ["services/orion-hub/app/x.py"]
+        assert row["prompt_organ_ids"] == []
+
+    run("fake", monkeypatch, down, review_brief_enabled=True)
+
+    async def calm(w):
+        w.durable.previews[77] = {
+            "files": ["scripts/check.py"],
+            "mapped_head_sha": "deadbeefcaf0",
+            "body_map": [],
+            "organ_ids": [],
+            "atlas_unavailable": False,
+            "error": None,
+        }
+        tid = await _open_code_diff(w)
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "NO QUESTIONS\n\n" + _FENCE))]
+        await w.loop.tick()
+        prompt = w.durable.submits[-1]["prompt"]
+        assert "The map was built and this pull request touches no organ" in prompt
+        assert "atlas unavailable" not in prompt
+
+    run("fake", monkeypatch, calm, review_brief_enabled=True)
+
+
+def test_a_preview_without_files_is_not_a_calm_empty_map(monkeypatch):
+    async def missing(w):
+        w.durable.previews[77] = {
+            "mapped_head_sha": "deadbeefcaf0",
+            "body_map": [{"organ_id": _ORGAN, "service": "orion-hub"}],
+            "organ_ids": [_ORGAN],
+            "atlas_unavailable": False,
+            "error": None,
+        }
+        tid = await _open_code_diff(w)
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "NO QUESTIONS\n\n" + _FENCE))]
+        await w.loop.tick()
+        prompt = w.durable.submits[-1]["prompt"]
+        assert "Hub could not read a body map" in prompt
+        assert "atlas unavailable" not in prompt
+        assert "The map was built and this pull request touches no organ" not in prompt
+        assert "use only these" not in prompt
+        row = w.store.review_briefs[-1]
+        assert row["prompt_files"] is None
+        assert row["prompt_organ_ids"] is None
+        assert row["atlas_unavailable"] is False
+
+    run("fake", monkeypatch, missing, review_brief_enabled=True)
+
+    async def empty(w):
+        w.durable.previews[77] = {
+            "files": [],
+            "mapped_head_sha": "deadbeefcaf0",
+            "body_map": [],
+            "organ_ids": [],
+            "atlas_unavailable": False,
+            "error": None,
+        }
+        tid = await _open_code_diff(w)
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "NO QUESTIONS\n\n" + _FENCE))]
+        await w.loop.tick()
+        prompt = w.durable.submits[-1]["prompt"]
+        assert "Hub could not read a body map" in prompt
+        assert "atlas unavailable" not in prompt
+        assert "The map was built and this pull request touches no organ" not in prompt
+        row = w.store.review_briefs[-1]
+        assert row["prompt_files"] is None
+        assert row["prompt_organ_ids"] is None
+        assert row["atlas_unavailable"] is False
+
+    run("fake", monkeypatch, empty, review_brief_enabled=True)
+
+
+def test_a_bad_fence_keeps_a_failed_row_and_the_next_prompt_says_why(monkeypatch):
+    async def scenario(w):
+        w.durable.previews[77] = _preview()
+        tid = await _open_code_diff(w)
+        w.clock.to_next_hour()
+        bad = "```body_change\nnot the five keys\n```"
+        w.durable.replies = [answer((tid, bad))]
+        tick = await w.loop.tick()
+        assert tick["unparsed"] == 1 and w.durable.brief_submits == []
+        failed = [r for r in w.store.review_briefs if r["status"] == "failed"]
+        assert len(failed) == 1 and "key: value" in (failed[0]["reason"] or "")
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "NO QUESTIONS\n\n" + _FENCE))]
+        await w.loop.tick()
+        prompt = w.durable.submits[-1]["prompt"]
+        assert "not kept as you wrote it" in prompt and "key: value" in prompt
+
+    run("fake", monkeypatch, scenario, review_brief_enabled=True)
+
+
+def test_the_flag_off_still_peels_and_submits_nothing(monkeypatch):
+    async def scenario(w):
+        tid = await _open_code_diff(w)
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "NO QUESTIONS\n\n" + _FENCE))]
+        await w.loop.tick()
+        prompt = w.durable.submits[-1]["prompt"]
+        assert "body_change" in prompt and "Body map organ ids" not in prompt
+        _, turns = await state(w, tid)
+        assert [t for t in turns if t["speaker"] == "orion"][-1]["body"] == "NO QUESTIONS"
+        assert w.durable.brief_submits == [] and w.store.review_briefs == []
+        assert w.durable.preview_calls == []
+
+    run("fake", monkeypatch, scenario)
+
+
+def test_review_brief_flag_on_and_hub_does_not_import_body_atlas():
+    """Flag is on in example/compose/settings after Patch 1 verify-live."""
+    import inspect
+
+    example = (HUB_ROOT / ".env_example").read_text(encoding="utf-8")
+    compose = (HUB_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    main = (HUB_ROOT / "scripts" / "main.py").read_text(encoding="utf-8")
+    loop = (HUB_ROOT / "scripts" / "session_roundup_loop.py").read_text(encoding="utf-8")
+    client = (HUB_ROOT / "scripts" / "orion_day_order.py").read_text(encoding="utf-8")
+    settings = (HUB_ROOT / "app" / "settings.py").read_text(encoding="utf-8")
+    assert "BODY_CHANGE_REVIEW_BRIEF_ENABLED=true" in example
+    assert "BODY_CHANGE_REVIEW_BRIEF_ENABLED=${BODY_CHANGE_REVIEW_BRIEF_ENABLED:-true}" in compose
+    assert "BODY_CHANGE_REVIEW_BRIEF_ENABLED: bool = Field(default=True)" in settings
+    assert "review_brief_enabled=settings.BODY_CHANGE_REVIEW_BRIEF_ENABLED" in main
+    assert inspect.signature(srl.SessionRoundupLoop.__init__).parameters["review_brief_enabled"].default is False
+    assert "body_atlas" not in loop and "body_atlas" not in client

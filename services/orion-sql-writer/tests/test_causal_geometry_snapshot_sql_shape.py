@@ -26,7 +26,9 @@ from orion.schemas.causal_geometry import (  # noqa: E402
     CAUSAL_GEOMETRY_SNAPSHOT_SQL_COLUMNS,
     CausalGeometryDivergenceEntryV1,
     CausalGeometryEdgeV1,
+    CausalGeometryEdgeV2,
     CausalGeometrySnapshotV1,
+    CausalGeometrySnapshotV2,
 )
 
 from app.models.causal_geometry_snapshot import CausalGeometrySnapshotSQL  # noqa: E402
@@ -80,7 +82,7 @@ def _snapshot(**overrides) -> CausalGeometrySnapshotV1:
     return CausalGeometrySnapshotV1(**defaults)
 
 
-def _row_dict(snapshot: CausalGeometrySnapshotV1) -> dict:
+def _row_dict(snapshot: CausalGeometrySnapshotV1 | CausalGeometrySnapshotV2) -> dict:
     """Mirror `_write_row`'s generic filter -- no per-model derivation needed here."""
     data = snapshot.model_dump()
     mapper = inspect(CausalGeometrySnapshotSQL)
@@ -90,10 +92,12 @@ def _row_dict(snapshot: CausalGeometrySnapshotV1) -> dict:
 
 def test_default_route_map_points_causal_geometry_snapshot_at_its_sql_model() -> None:
     assert DEFAULT_ROUTE_MAP.get("causal.geometry.snapshot.v1") == "CausalGeometrySnapshotSQL"
+    assert DEFAULT_ROUTE_MAP.get("causal.geometry.snapshot.v2") == "CausalGeometrySnapshotV2SQL"
 
 
 def test_model_map_registers_causal_geometry_snapshot_sql_with_snapshot_schema() -> None:
     assert MODEL_MAP["CausalGeometrySnapshotSQL"] == (CausalGeometrySnapshotSQL, CausalGeometrySnapshotV1)
+    assert MODEL_MAP["CausalGeometrySnapshotV2SQL"] == (CausalGeometrySnapshotSQL, CausalGeometrySnapshotV2)
 
 
 def test_channel_is_in_settings_default_subscribe_list() -> None:
@@ -121,6 +125,7 @@ def test_env_example_route_map_json_includes_causal_geometry_snapshot() -> None:
     for line in env_example.splitlines():
         if line.startswith("SQL_WRITER_ROUTE_MAP_JSON="):
             assert '"causal.geometry.snapshot.v1":"CausalGeometrySnapshotSQL"' in line
+            assert '"causal.geometry.snapshot.v2":"CausalGeometrySnapshotV2SQL"' in line
             return
     raise AssertionError("SQL_WRITER_ROUTE_MAP_JSON not found in .env_example")
 
@@ -138,6 +143,34 @@ def test_row_dict_passes_through_with_no_special_casing() -> None:
     assert row["edges"][0]["source_id"] == "cap:transport"
     assert len(row["divergence"]) == 1
     assert row["notes"] == ["1 significant edge found."]
+
+
+def test_v2_row_dict_keeps_claim_kind_in_edges_jsonb() -> None:
+    snapshot = CausalGeometrySnapshotV2(
+        snapshot_id="snap-v2",
+        generated_at=BASE_TS,
+        window_start=BASE_TS,
+        window_end=BASE_TS,
+        edges=[
+            CausalGeometryEdgeV2(
+                source_id="body:cpu",
+                target_id="mind:turns",
+                lag_sec=0,
+                strength=0.4,
+                significance=0.88,
+                n_samples=100,
+                window_start=BASE_TS,
+                window_end=BASE_TS,
+            )
+        ],
+        insufficient_data=False,
+        notes=["top 50 by P(real)"],
+    )
+    row = _row_dict(snapshot)
+    assert row["edges"][0]["claim_kind"] == "observed_lead"
+    assert row["edges"][0]["significance"] == 0.88
+    sql_row = CausalGeometrySnapshotSQL(**row)
+    assert sql_row.snapshot_id == "snap-v2"
 
 
 def test_row_dict_constructs_causal_geometry_snapshot_sql_without_raising() -> None:
@@ -195,5 +228,31 @@ def test_insert_only_redelivery_keeps_one_row_and_first_write_wins() -> None:
         rows = sess.query(CausalGeometrySnapshotSQL).all()
         assert len(rows) == 1
         assert rows[0].insufficient_data is False
+    finally:
+        sess.close()
+
+
+def test_prune_old_snapshots_keeps_newest_n() -> None:
+    from datetime import timedelta
+
+    from app.models.causal_geometry_snapshot import prune_old_snapshots
+
+    engine = create_engine("sqlite://")
+    CausalGeometrySnapshotSQL.__table__.create(bind=engine)
+    Session = sessionmaker(bind=engine)
+    sess = Session()
+    try:
+        for i in range(5):
+            snap = _snapshot(
+                snapshot_id=f"snap-{i}",
+                generated_at=BASE_TS + timedelta(days=i),
+            )
+            sess.add(CausalGeometrySnapshotSQL(**_row_dict(snap)))
+        sess.commit()
+        deleted = prune_old_snapshots(sess, keep=2)
+        sess.commit()
+        assert deleted == 3
+        remaining = {row.snapshot_id for row in sess.query(CausalGeometrySnapshotSQL).all()}
+        assert remaining == {"snap-3", "snap-4"}
     finally:
         sess.close()

@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 from app.prime_loop import STATE_KEY
 from orion.prime import hunger as hg
+from orion.prime.wake import PrimeChangeV1
 from orion.prime.state import PrimeConcernV1, PrimeStateV1
 from test_prime_loop import T0, runtime
 
@@ -136,13 +137,13 @@ def test_the_read_is_cached_between_ticks():
 
 def test_a_change_wake_without_a_need_bids_as_a_clock_want_and_the_mixed_trace_parses():
     rt = hungry(runtime(answer=IDLE))
-    rt.state = held(10).model_copy(update={"pending_changes": ["an act of mine settled"]})
+    rt.state = held(10).model_copy(update={"pending_changes": [PrimeChangeV1(text="an act of mine settled")]})
     asyncio.run(rt.tick())
     [want] = rt.bids
     assert want.salience is None and want.event_ref is None
     assert closed_note(rt).startswith("woke: an act of mine settled")
     mixed = hungry(runtime(answer=IDLE))
-    mixed.state = held(19).model_copy(update={"pending_changes": ["an act of mine settled"]})
+    mixed.state = held(19).model_copy(update={"pending_changes": [PrimeChangeV1(text="an act of mine settled")]})
     asyncio.run(mixed.tick())
     note = closed_note(mixed)
     assert note.startswith(f"woke: need:horizon prime_concern:{CID} (also: an act of mine settled) |")
@@ -227,3 +228,21 @@ def test_learning_off_reads_nothing_and_unreadable_says_unknown():
     asyncio.run(rt.tick())  # 404: first failure keeps nothing (there was no good read), so the need is unknown
     assert LEARNING_URL in rt.urls and rt._learning is None and rt._learning_error == "the read is off (404)"
     assert all(n.name != "learning" for n in rt._needs)
+
+
+def test_an_ignored_attention_win_wakes_prime_once_and_halves_none_of_its_other_needs():
+    """Attention winner design, patch 3: the offer must not quiet what would still wake Prime in the held-back arm."""
+    from test_prime_event_intake import _event_runtime
+
+    win = {"want_id": "w", "family": "attention.win", "event_ref": "attention_win:1", "salience": 0.95, "value_rank": 0.95,
+           "net": 0.95, "decided_at": T0.isoformat(), "expires_at": (T0 + timedelta(hours=2)).isoformat(),
+           "label": "the office ran 2 C warm"}
+    rt = hungry(_event_runtime(IDLE, events={"as_of": T0.isoformat(), "considered": 1, "funded_open": 1, "wants": [win]}))
+    rt.state = held(17)  # a concern under the wake threshold (drive ~0.42), shown beside the win
+    asyncio.run(rt.tick())
+    assert len(rt.llm.calls) == 1 and "this just won your attention: the office ran 2 C warm" in rt.llm.calls[0]["user_prompt"]
+    assert "woke: need:horizon attention_win:1" in closed_note(rt)
+    assert rt.state.needs.damp == {}
+    rt.clock_box["now"] = T0 + timedelta(minutes=10)
+    asyncio.run(rt.tick())
+    assert len(rt.llm.calls) == 1

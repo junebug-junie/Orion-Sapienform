@@ -20,8 +20,8 @@ services:
         LBDB_EXT_PLATFORM: ${LBDB_EXT_PLATFORM:-linux_amd64}
     container_name: ${PROJECT}-harness-governor
     restart: unless-stopped
-    # Docker SIGKILLs after this. Must exceed the agent-lane drain (HARNESS_SHUTDOWN_DRAIN_SEC_AGENT) + ~60.
-    stop_grace_period: ${HARNESS_STOP_GRACE_SEC:-1000}s
+    # A restart cancels running turns at once; this only bounds their cleanup.
+    stop_grace_period: 30s
     env_file:
       - .env
     # Kept on purpose (audit 2026-12-03, spec A1): turns reach the FCC model proxy at
@@ -35,6 +35,12 @@ services:
     volumes:
       - ${HARNESS_REPO_MOUNT:-/mnt/scripts/Orion-Sapienform}:/repo:ro
       - ${HARNESS_REPO_MOUNT:-/mnt/scripts/Orion-Sapienform}:/mnt/scripts/Orion-Sapienform:ro
+      # Secret files on this checkout (.env and .env.*) are covered at container
+      # create, not by a line here. scripts/safe_docker_build.sh runs
+      # scripts/harness_secret_mounts.py, which writes the gitignored
+      # docker-compose.secret-mounts.yml: an empty file over each secret path
+      # on both mounts above. A read returns nothing. A file added after create
+      # stays visible until the next create. ~/.fcc/.env is a different mount.
       # Read-only (spec A1): orion-fcc, the model proxy, reads this folder at start, so a
       # writable mount let a turn rewrite the proxy's .env. Nothing in this container writes here;
       # entrypoint.sh used to and no longer does (Orion's GitHub token comes from env).
@@ -152,13 +158,14 @@ services:
       - HARNESS_FCC_WORKSPACE=${HARNESS_FCC_WORKSPACE:-/mnt/orion-fcc/repo}
       - HARNESS_FCC_CLAUDE_BIN=${HARNESS_FCC_CLAUDE_BIN:-claude}
       - HARNESS_FCC_MCP_ENABLED=${HARNESS_FCC_MCP_ENABLED:-false}
-      - HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED=${HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED:-false}
+      - HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED=${HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED:-true}
       - HARNESS_FCC_SKIP_PERMISSIONS=${HARNESS_FCC_SKIP_PERMISSIONS:-true}
       - HARNESS_FCC_MAX_CONTEXT_TOKENS=${HARNESS_FCC_MAX_CONTEXT_TOKENS:-65536}
       - HARNESS_FCC_FILE_READ_MAX_TOKENS=${HARNESS_FCC_FILE_READ_MAX_TOKENS:-8192}
       - HARNESS_FCC_MAX_OUTPUT_TOKENS=${HARNESS_FCC_MAX_OUTPUT_TOKENS:-16384}
       # Most times a durable run's killed `claude` session is resumed before a fresh start.
       - HARNESS_FCC_MAX_SESSION_RESUMES=${HARNESS_FCC_MAX_SESSION_RESUMES:-3}
+      - HARNESS_FCC_RESUME_COMPACT_MAX_CHARS=${HARNESS_FCC_RESUME_COMPACT_MAX_CHARS:-24000}
       # Keep the turn's request in the system prompt so CLI compaction cannot erase it.
       - HARNESS_FCC_TASK_ANCHOR_ENABLED=${HARNESS_FCC_TASK_ANCHOR_ENABLED:-true}
       # Turn working notes (orion/harness/working_notes.py). The dir is under the /mnt/orion-fcc mount.
@@ -184,9 +191,6 @@ services:
       - HARNESS_FCC_CHAT_DISABLE_AUTO_MEMORY=${HARNESS_FCC_CHAT_DISABLE_AUTO_MEMORY:-true}
       - HARNESS_FCC_INTROSPECT_ENABLED=${HARNESS_FCC_INTROSPECT_ENABLED:-false}
       - HARNESS_FCC_CHAT_WARM_POOL_ENABLED=${HARNESS_FCC_CHAT_WARM_POOL_ENABLED:-true}
-      - HARNESS_STOP_GRACE_SEC=${HARNESS_STOP_GRACE_SEC:-1000}
-      - HARNESS_SHUTDOWN_DRAIN_SEC_CHAT=${HARNESS_SHUTDOWN_DRAIN_SEC_CHAT:-90}
-      - HARNESS_SHUTDOWN_DRAIN_SEC_AGENT=${HARNESS_SHUTDOWN_DRAIN_SEC_AGENT:-900}
       - HARNESS_FCC_CHAT_WARM_POOL_SIZE=${HARNESS_FCC_CHAT_WARM_POOL_SIZE:-1}
       - HARNESS_FCC_CHAT_WARM_POOL_MAX_TURNS=${HARNESS_FCC_CHAT_WARM_POOL_MAX_TURNS:-50}
       - HARNESS_FCC_CHAT_WARM_POOL_MAX_AGE_SEC=${HARNESS_FCC_CHAT_WARM_POOL_MAX_AGE_SEC:-3600}

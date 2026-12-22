@@ -22,7 +22,8 @@ services:
       - ORION_BUS_URL=${ORION_BUS_URL}
       - ORION_BUS_ENABLED=${ORION_BUS_ENABLED:-true}
       - HEARTBEAT_INTERVAL_SEC=${HEARTBEAT_INTERVAL_SEC:-10}
-      - POSTGRES_URI=${POSTGRES_URI}
+      # Own role orion_hardware_watch. Not the root .env POSTGRES_URI (that URL is the superuser).
+      - POSTGRES_URI=${HARDWARE_WATCH_PG_DSN}
       - NOTIFY_BASE_URL=${NOTIFY_BASE_URL:-http://orion-athena-notify:7140}
       - NOTIFY_API_TOKEN=${NOTIFY_API_TOKEN:-}
       - HARDWARE_WATCH_ENABLED=${HARDWARE_WATCH_ENABLED:-false}

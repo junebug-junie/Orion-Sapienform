@@ -39,9 +39,10 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "off"
       - name: Install
         # faster-whisper is left out: its pinned `av` has no build for this
         # runner, and no hub test imports it (speech runs in its own container).
@@ -50,6 +51,9 @@ jobs:
           grep -v '^faster-whisper' services/orion-hub/requirements.txt > /tmp/hub-requirements.txt
           python -m pip install -r /tmp/hub-requirements.txt -r requirements-dev.txt \
             "fakeredis[lua]>=2.23,<3" "mcp>=1,<2" "pytest-timeout>=2.3,<3"
+      - name: Node must be here
+        # The page tests skip when node is missing. Fail instead, so a skip never reads as green.
+        run: node --version
       - name: Run services/orion-hub/tests
         env:
           PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/services/orion-hub

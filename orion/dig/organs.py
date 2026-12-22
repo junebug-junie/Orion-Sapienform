@@ -11,9 +11,12 @@ day, no model call. The organ registry (``config/integration/organs.yaml``) name
 * who cited it, and closed (another organ used one of its experiences) or write-only;
 * breaks: 0 of a kind where the 14 days before had a median of at least 1 a day.
 
-Then the day's experience use rate and closed organs -- the same SQL (``orion/integration/coverage.py``) and the
-same arithmetic (``orion.temporal_self.now.use_rate``) as ``scripts/report_integration_coverage.py`` -- and the
-notification counts that used to be the "Orion Daily Digest" email (retired with this roundup).
+Then the day's experience use rate. The last lines name every organ that wrote at least 1 in 10 of
+this window's registered rows, and the rate for the other rows, so one blended percent is not the
+whole story. Same SQL
+(``orion/integration/coverage.py``) and the same arithmetic (``orion.temporal_self.now.use_rate``) as
+``scripts/report_integration_coverage.py``. Then the notification counts that used to be the
+"Orion Daily Digest" email (retired with this roundup).
 
 The rule: every line is a count, a quote or a ref (``check_lines``; the renderer runs it on its own output, so a
 summary line cannot ship). A quote is the row's own label (``now_label``: the label the now shows) or the
@@ -40,6 +43,7 @@ from orion.integration.coverage import (
     RATE_KINDS_SQL,
     RATE_USES_SQL,
     integration_rate_footnote,
+    use_rate_summary,
 )
 from orion.schemas.temporal_self import split_citing_ref
 from orion.temporal_self.now import OrganRegistry, now_label, use_rate
@@ -259,7 +263,8 @@ def _counts(pairs: Iterable[tuple[str, int]]) -> str:
 
 
 def build(day: date, rows: Mapping[str, list[Mapping[str, Any]]], registry: OrganRegistry,
-          unread: Optional[Mapping[str, str]] = None) -> Roundup:
+          unread: Optional[Mapping[str, str]] = None, *,
+          read_at: datetime | None = None) -> Roundup:
     """Pure: the roundup from the query rows (missing names read as no rows; ``unread`` names why)."""
     unread = dict(unread or {})
     a, b = day_bounds(day)
@@ -409,10 +414,9 @@ def build(day: date, rows: Mapping[str, list[Mapping[str, Any]]], registry: Orga
                 L.append(f"  break: 0 {k} today; usual {usual[k]:g} a day (median of the {HISTORY_DAYS} days before)")
     if quiet:
         L.append(f"quiet organs (0 experiences, 0 acts, 0 reads, 0 cites): {len(quiet)} ({', '.join(quiet)})")
-    rate_txt = "n/a" if rate.rate is None else f"{rate.rate:.2%}"
-    L.append(f"experience use rate: {rate.used_by_other} / {rate.experiences} = {rate_txt} (cited by another organ "
-             f"within 24 h); closed organs: {len(rate.closed_organs)} of {rate.registered_organs}"
-             + (f" ({', '.join(rate.closed_organs)})" if rate.closed_organs else ""))
+    L.extend(use_rate_summary(
+        used=rate.used_by_other, experiences=rate.experiences, closed=list(rate.closed_organs),
+        registered=rate.registered_organs, organs=rate.organs, read_at=read_at))
     note = integration_rate_footnote(as_of=day)
     if note:
         L.append(f"  {note}")
@@ -447,7 +451,8 @@ def build(day: date, rows: Mapping[str, list[Mapping[str, Any]]], registry: Orga
 # --------------------------------------------------------------------------- readers
 
 
-def read_sync(day: date, fetch: Callable[[str], list[Mapping[str, Any]]], registry: OrganRegistry) -> Roundup:
+def read_sync(day: date, fetch: Callable[[str], list[Mapping[str, Any]]], registry: OrganRegistry, *,
+              read_at: datetime | None = None) -> Roundup:
     """The dig CLI's reader: ``fetch(sql)`` returns rows or raises (ReadOnlyPsql through psql_rows)."""
     rows: dict[str, list[Mapping[str, Any]]] = {}
     unread: dict[str, str] = {}
@@ -456,10 +461,11 @@ def read_sync(day: date, fetch: Callable[[str], list[Mapping[str, Any]]], regist
             rows[name] = fetch(sql)
         except Exception as exc:  # noqa: BLE001 -- named in an UNREAD line, never shown as empty
             unread[name] = f"{type(exc).__name__}: {exc}"[:300]
-    return build(day, rows, registry, unread)
+    return build(day, rows, registry, unread, read_at=read_at)
 
 
-async def read_async(conn: Any, day: date, registry: OrganRegistry) -> Roundup:
+async def read_async(conn: Any, day: date, registry: OrganRegistry, *,
+                     read_at: datetime | None = None) -> Roundup:
     """The day letter's reader: an asyncpg-style connection (``fetch``)."""
     rows: dict[str, list[Mapping[str, Any]]] = {}
     unread: dict[str, str] = {}
@@ -468,7 +474,7 @@ async def read_async(conn: Any, day: date, registry: OrganRegistry) -> Roundup:
             rows[name] = [dict(r) for r in await conn.fetch(sql)]
         except Exception as exc:  # noqa: BLE001
             unread[name] = f"{type(exc).__name__}: {exc}"[:300]
-    return build(day, rows, registry, unread)
+    return build(day, rows, registry, unread, read_at=read_at)
 
 
 def check_window(start: date, end: date) -> None:

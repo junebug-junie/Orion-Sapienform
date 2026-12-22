@@ -4,7 +4,8 @@ from __future__ import annotations
 import json
 import socket
 import subprocess
-from datetime import datetime, timezone
+import zlib
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,11 @@ from orion.schemas.orion_project import OrionProjectV1
 
 DOOR_HOST = "tcp://orion-athena-docker-door:2375"
 NOW = datetime(2026, 12, 5, 12, 0, tzinfo=timezone.utc)
+
+
+def _unaligned_tuples(flags: list[str]) -> bool:
+    letters = "".join(f[1:] for f in flags if f.startswith("-") and not f.startswith("--"))
+    return "A" in letters and "t" in letters
 
 
 class FakePsql:
@@ -34,6 +40,10 @@ class FakePsql:
                 rows = hit
             else:
                 rows = list(self.rows)
+            if not _unaligned_tuples(flags):
+                # What real psql prints without -A -t: a padded header, a rule, " {...}" rows, a count.
+                body = "".join(f" {json.dumps(r)}\n" for r in rows)
+                return f" row_to_json \n-------------\n{body}({len(rows)} rows)\n", 0
             return "".join(json.dumps(r) + "\n" for r in rows), 0
         if "WHERE project_id" in sql:
             pid = sql.split("'", 2)[1]
@@ -315,6 +325,7 @@ def test_socket_paths_match_door_and_governor_names() -> None:
 def test_cli_project_open_list_close(dig_home: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
     _wall_ok(monkeypatch)
     monkeypatch.setenv("ORION_DIG_HOME", str(dig_home))
+    monkeypatch.setenv(pr.PROJECTS_ROOT_ENV, str(dig_home / "projects"))  # live: /mnt/orion-fcc + /projects
     store: list[dict] = []
     published: list[OrionProjectV1] = []
 
@@ -343,7 +354,7 @@ def test_cli_project_open_list_close(dig_home: Path, monkeypatch: pytest.MonkeyP
 
 
 def test_help_lists_project() -> None:
-    assert "project open" in dig.HELP and "project list|close" in dig.HELP
+    assert "project open" in dig.HELP and "project list|steps|close" in dig.HELP
 
 
 # --- Slice 2: slots, step rows, git head ------------------------------------
@@ -381,6 +392,12 @@ def test_step_migration_is_auto_apply_allowlisted() -> None:
     assert drift.auto_apply_refusals(v4, existing_tables={"orion_project", "orion_project_step"}) == []
     assert "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS uq_orion_project_step_correlation" in v4
     assert "VALIDATE CONSTRAINT orion_project_active_slot_ck" in v4
+    v5 = (repo / "services/orion-sql-db/manual_migration_orion_project_v5.sql").read_text()
+    assert drift.auto_apply_refusals(v5, existing_tables={"orion_project", "orion_project_step"}) == []
+    # Every column the store writes past v3 is in v5, and Hub is the service that must wait for it.
+    for column in pr._STEP_COLS.split(", ")[8:]:
+        assert f"ADD COLUMN IF NOT EXISTS {column} " in v5
+    assert v5.startswith("-- ORION-MIGRATION-REQUIRED-BY: orion-hub\n")
 
 
 class _FakeCursor:
@@ -494,7 +511,7 @@ def test_step_close_from_heads_and_record() -> None:
     store = pr.MemoryStore()
     store.insert(_active_row("proj_111111111111"))
     step = pr.close_project_step(store, "proj_111111111111", "corr-1", "aaa111", "bbb222")
-    assert step.produced == 1 and step.artifact == "bbb222" and step.note is None
+    assert step.produced == 1 and step.artifact == "bbb222" and step.note == "(files unread)"
     assert store.rows[0].last_step_corr == "corr-1"
     assert store.steps[0].step_id.startswith("step_")
     quiet = pr.close_project_step(store, "proj_111111111111", "corr-2", "bbb222", "bbb222")
@@ -593,11 +610,13 @@ def test_git_head_status_reads_files_and_does_not_run_repo_hooks(tmp_path: Path)
 
 
 def test_readonly_grant_does_not_authorize_the_step_close() -> None:
-    """Hub writes on RECALL_PG_DSN (postgres in .env_example). orion_readonly is select-only."""
+    """Hub writes via HUB_PG_DSN (orion_hub in .env_example, mapped into RECALL_PG_DSN in compose). orion_readonly is select-only."""
     repo = Path(__file__).resolve().parents[3]
     grant = (repo / "scripts/sql/2026-12-06_grant_orion_readonly_orion_project.sql").read_text()
     example = (repo / "services/orion-hub/.env_example").read_text()
-    assert "RECALL_PG_DSN=postgresql://postgres:" in example
+    compose = (repo / "services/orion-hub/docker-compose.yml").read_text()
+    assert "HUB_PG_DSN=postgresql://orion_hub:@" in example
+    assert "RECALL_PG_DSN=${HUB_PG_DSN:?" in compose
     assert "RECALL_PG_DSN" in grant and "postgres" in grant
     assert "REVOKE INSERT, UPDATE ON public.orion_project FROM orion_readonly" in grant
     assert "REVOKE UPDATE (last_step_corr) ON public.orion_project FROM orion_readonly" in grant
@@ -606,6 +625,374 @@ def test_readonly_grant_does_not_authorize_the_step_close() -> None:
     assert "GRANT SELECT ON public.orion_project_step TO orion_readonly" in grant
     assert "GRANT INSERT" not in grant
     assert "GRANT UPDATE" not in grant
+
+
+# --- commit info from objects + run-window credit (#4707 / #4714) ------------------------------
+
+_SHA = "0123456789abcdef0123456789abcdef01234567"
+
+
+def _write_loose_commit(git_dir: Path, sha: str, subject: str, committer_epoch: int) -> None:
+    body = (
+        f"tree {'2' * 40}\n"
+        f"author Orion <orion@local> {committer_epoch} -0700\n"
+        f"committer Orion <orion@local> {committer_epoch} -0700\n\n{subject}\n"
+    )
+    raw = f"commit {len(body)}\x00{body}".encode()
+    obj = git_dir / "objects" / sha[:2] / sha[2:]
+    obj.parent.mkdir(parents=True)
+    obj.write_bytes(zlib.compress(raw))
+
+
+def test_read_commit_info_reads_loose_object_without_git(tmp_path: Path) -> None:
+    repo = tmp_path / "proj"
+    git = repo / ".git"
+    (git / "refs").mkdir(parents=True)
+    (git / "HEAD").write_text(f"{_SHA}\n")
+    _write_loose_commit(git, _SHA, "vision game: three round kinds", 1764900000)
+
+    def refuse(*_a, **_k):
+        raise AssertionError("git must not run inside a checkout")
+
+    info = pr.read_commit_info(str(repo), _SHA, run=refuse)
+    assert info["subject"] == "vision game: three round kinds"
+    assert info["committer_at"] == datetime.fromtimestamp(1764900000, timezone.utc)
+
+
+def test_read_commit_info_follows_a_linked_worktree_to_shared_objects(tmp_path: Path) -> None:
+    # A `git worktree add` folder: .git is a gitdir: file; objects live in the main .git,
+    # named by the worktree gitdir's commondir file (review finding on PR #4776).
+    main_git = tmp_path / "main" / ".git"
+    wt_git = main_git / "worktrees" / "proj"
+    wt_git.mkdir(parents=True)
+    (wt_git / "commondir").write_text("../..\n")
+    (wt_git / "HEAD").write_text(f"{_SHA}\n")
+    _write_loose_commit(main_git, _SHA, "linked worktree commit", 1764900000)
+    repo = tmp_path / "proj"
+    repo.mkdir()
+    (repo / ".git").write_text(f"gitdir: {wt_git}\n")
+
+    def refuse(*_a, **_k):
+        raise AssertionError("git must not run inside a checkout")
+
+    info = pr.read_commit_info(str(repo), _SHA, run=refuse)
+    assert info is not None and info["subject"] == "linked worktree commit"
+
+
+def test_read_commit_info_accepts_sha256_ids(tmp_path: Path) -> None:
+    sha = "ab" * 32
+    git = tmp_path / "proj" / ".git"
+    (git / "refs").mkdir(parents=True)
+    _write_loose_commit(git, sha, "sha256 repo commit", 1764900000)
+    info = pr.read_commit_info(str(tmp_path / "proj"), sha, run=lambda *a, **k: None)
+    assert info is not None and info["subject"] == "sha256 repo commit"
+
+
+def test_read_commit_info_packs_and_bad_input_stay_unread(tmp_path: Path) -> None:
+    repo = tmp_path / "proj"
+    git = repo / ".git"
+    (git / "refs").mkdir(parents=True)
+    (git / "HEAD").write_text(f"{_SHA}\n")
+
+    def refuse(*_a, **_k):
+        raise AssertionError("git must not run inside a checkout")
+
+    # A commit only in a pack has no loose object: unread, and git still does not run.
+    assert pr.read_commit_info(str(repo), _SHA, run=refuse) is None
+    assert pr.read_commit_info(str(repo), "not-a-sha", run=refuse) is None
+    assert pr.read_commit_info(str(tmp_path / "nowhere"), _SHA, run=refuse) is None
+
+    # A loose object that inflates past the ceiling is unread, not parsed in pieces.
+    bomb = zlib.compress((f"commit 9\x00tree {'2' * 40}\n\n" + "x" * (pr._COMMIT_OBJ_MAX + 10)).encode())
+    obj = git / "objects" / _SHA[:2] / _SHA[2:]
+    obj.parent.mkdir(parents=True, exist_ok=True)
+    obj.write_bytes(bomb)
+    assert obj.stat().st_size <= pr._COMMIT_OBJ_MAX  # small on disk, huge inflated
+    assert pr.read_commit_info(str(repo), _SHA, run=refuse) is None
+
+
+def test_read_commit_info_outside_a_checkout_uses_hardened_git(tmp_path: Path) -> None:
+    folder = tmp_path / "plain"
+    folder.mkdir()
+    seen: dict = {}
+
+    def capture(cmd, **kw):
+        seen["cmd"] = list(cmd)
+        seen["env"] = kw.get("env") or {}
+        return type("P", (), {"returncode": 0, "stdout": f"the subject\x001764900000\n"})()
+
+    info = pr.read_commit_info(str(folder), _SHA, run=capture)
+    assert info["subject"] == "the subject"
+    assert info["committer_at"] == datetime.fromtimestamp(1764900000, timezone.utc)
+    cmd = seen["cmd"]
+    assert cmd[0] == "git" and "show" in cmd and "-s" in cmd
+    assert "core.hooksPath=/dev/null" in cmd
+    assert seen["env"].get("GIT_CONFIG_COUNT") == "0"
+
+
+def test_credit_commit_in_window() -> None:
+    start = datetime(2026, 12, 8, 16, 0, tzinfo=timezone.utc)
+    end = datetime(2026, 12, 8, 16, 30, tzinfo=timezone.utc)
+    inside = datetime(2026, 12, 8, 16, 12, tzinfo=timezone.utc)
+    assert pr.credit_commit_in_window(inside, window_start=start, window_end=end) == "credit"
+    # A commit clocked before the run was created is another turn's work (#4714).
+    before = datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)
+    assert pr.credit_commit_in_window(before, window_start=start, window_end=end) == "outside"
+    after = datetime(2026, 12, 8, 17, 0, tzinfo=timezone.utc)
+    assert pr.credit_commit_in_window(after, window_start=start, window_end=end) == "outside"
+    # The end is the terminal event, written after the turn; only clock skew is tolerated there.
+    late_skew = end + timedelta(seconds=pr.WINDOW_END_SLACK_SEC - 5)
+    assert pr.credit_commit_in_window(late_skew, window_start=start, window_end=end) == "credit"
+    too_late = end + timedelta(seconds=pr.WINDOW_END_SLACK_SEC + 5)
+    assert pr.credit_commit_in_window(too_late, window_start=start, window_end=end) == "outside"
+    # A few minutes of clock skew is tolerated; the run record and the committer clock differ.
+    skewed = start - timedelta(seconds=pr.WINDOW_SLACK_SEC - 5)
+    assert pr.credit_commit_in_window(skewed, window_start=start, window_end=end) == "credit"
+    # Unknown clock or unknown window never assumes inside.
+    assert pr.credit_commit_in_window(None, window_start=start, window_end=end) == "unknown"
+    assert pr.credit_commit_in_window(inside, window_start=None, window_end=end) == "unknown"
+    assert pr.credit_commit_in_window(inside, window_start=start, window_end=None) == "unknown"
+
+
+def test_step_close_from_commit_subject_and_window() -> None:
+    start = datetime(2026, 12, 8, 16, 0, tzinfo=timezone.utc)
+    end = datetime(2026, 12, 8, 16, 30, tzinfo=timezone.utc)
+    inside = {"subject": "vision game: three round kinds",
+              "committer_at": datetime(2026, 12, 8, 16, 12, tzinfo=timezone.utc)}
+    produced, artifact, note = pr.step_close_from_commit("aaa111", "bbb222", inside,
+                                                         window_start=start, window_end=end)
+    assert (produced, artifact, note) == (1, "bbb222", 'commit: "vision game: three round kinds"')
+
+    # Done-when for #4714: a commit made before the run started is not credited to the step.
+    old = {"subject": "someone else's work",
+           "committer_at": datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)}
+    produced, artifact, note = pr.step_close_from_commit("aaa111", "bbb222", old,
+                                                         window_start=start, window_end=end)
+    assert (produced, artifact) == (0, None)
+    # The row keeps its own evidence: produced 0 has no artifact column for the refused commit,
+    # and the run window is in tables Orion's read role cannot read (Orion r2 on PR #4776, q2, q5).
+    assert note == ("outside: bbb222 clocked 2026-12-08T15:00:00Z; "
+                    "window 2026-12-08T16:00:00Z to 2026-12-08T16:30:00Z")
+    assert note.startswith(pr.OUT_OF_WINDOW_NOTE)
+
+    # Unread commit (packed, missing, git failed): credited on the head change, and the note says so.
+    produced, artifact, note = pr.step_close_from_commit("aaa111", "bbb222", None,
+                                                         window_start=start, window_end=end)
+    assert produced == 1 and artifact == "bbb222" and note == pr._UNTRUSTED_NOTE
+
+    # Read but no subject line: a different note from "unread" (Orion r1 on PR #4776, q6).
+    blank = {"subject": "", "committer_at": datetime(2026, 12, 8, 16, 12, tzinfo=timezone.utc)}
+    produced, artifact, note = pr.step_close_from_commit("aaa111", "bbb222", blank,
+                                                         window_start=start, window_end=end)
+    assert produced == 1 and note == pr.NO_SUBJECT_NOTE
+
+    # Read subject, unread clock: the subject rides, and the note says the window was not checked.
+    produced, artifact, note = pr.step_close_from_commit(
+        "aaa111", "bbb222", {"subject": "built it", "committer_at": None},
+        window_start=start, window_end=end)
+    assert produced == 1 and note == 'commit: "built it"' + pr.WINDOW_UNCHECKED_SUFFIX
+
+    # No trace stays no trace; the commit read never invents a produced.
+    produced, artifact, note = pr.step_close_from_commit("aaa111", "aaa111", inside,
+                                                         window_start=start, window_end=end)
+    assert (produced, artifact, note) == (0, None, "no lasting trace")
+
+
+class _StepPsql:
+    def __init__(self, rows: list[dict], code: int = 0, out: str = "") -> None:
+        self.rows, self.code, self.out, self.queries = rows, code, out, []
+
+    def run(self, sql: str, flags: list[str]) -> tuple[str, int]:
+        self.queries.append((sql, flags))
+        if self.code:
+            return self.out, self.code
+        return "".join(json.dumps(r) + "\n" for r in self.rows), 0
+
+
+def test_every_note_the_closer_writes_has_a_census_kind() -> None:
+    """Orion r2 on PR #4776, q4: if a note's wording changes and the census is not told, it
+    counts as "other". This walks every close rule and fails on "other"."""
+    start = datetime(2026, 12, 8, 16, 0, tzinfo=timezone.utc)
+    end = datetime(2026, 12, 8, 16, 30, tzinfo=timezone.utc)
+    inside = datetime(2026, 12, 8, 16, 12, tzinfo=timezone.utc)
+    closes = {
+        "subject quoted": pr.step_close_from_commit(
+            "a", "b", {"subject": "built it", "committer_at": inside}, window_start=start, window_end=end),
+        "subject quoted, window unchecked": pr.step_close_from_commit(
+            "a", "b", {"subject": "built it", "committer_at": None}, window_start=start, window_end=end),
+        "no subject line": pr.step_close_from_commit(
+            "a", "b", {"subject": "", "committer_at": inside}, window_start=start, window_end=end),
+        "no subject line, window unchecked": pr.step_close_from_commit(
+            "a", "b", {"subject": "", "committer_at": inside}, window_start=start, window_end=None),
+        "commit unread": pr.step_close_from_commit("a", "b", None, window_start=start, window_end=end),
+        "commit outside the window": pr.step_close_from_commit(
+            "a", "b", {"subject": "x", "committer_at": start - timedelta(hours=2)},
+            window_start=start, window_end=end),
+        "before head unread": pr.step_close_from_commit("a", "b", None, before_known=False),
+        "no lasting trace": pr.step_close_from_commit("a", "a", None),
+    }
+    for kind, (_produced, _artifact, note) in closes.items():
+        assert pr.step_note_kind(note) == kind, note
+    for kind, changed in (("plan only", {"PLAN.md": True}), ("commit changed no files", {})):
+        assert pr.step_note_kind(pr.judge_step("a", "b", changed=changed).note) == kind
+    for kind, (produced, _artifact, note) in closes.items():
+        if produced:  # the same kinds when the changed files could not be read
+            assert pr.step_note_kind(note + pr.FILES_UNREAD_SUFFIX) == kind and pr.files_unread(note + pr.FILES_UNREAD_SUFFIX)
+    assert not pr.files_unread(pr.commit_subject_note("fix (files unread)"))
+    # A subject that itself ends like the suffix or holds quotes is still a quoted subject.
+    assert pr.step_note_kind(pr.commit_subject_note('say "hi" (window unchecked)')) == "subject quoted"
+    assert pr.step_note_kind(None).startswith("empty")
+    assert pr.step_note_kind("hand-written words") == pr.STEP_NOTE_OTHER
+
+
+def test_project_steps_readme_names_every_census_kind() -> None:
+    """Orion's review of PR #4971: the README must name every kind the census can print.
+
+    ``window unchecked`` is a suffix, not a kind of its own.
+    """
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text()
+    row = next(line for line in readme.splitlines() if line.startswith("| `project steps`"))
+    for kind in (
+        "subject quoted",
+        "subject quoted, window unchecked",
+        "no subject line",
+        "no subject line, window unchecked",
+        "commit unread",
+        "commit outside the window",
+        "before head unread",
+        "no lasting trace",
+        "plan only",
+        "commit changed no files",
+        "empty note",
+        "other",
+    ):
+        assert kind in row, kind
+    assert "not its own kind" in row
+    assert "still prints, as 0" in row
+    assert "blank note" in row
+
+
+def test_project_steps_counts_notes_by_kind() -> None:
+    rows = [
+        {"step_id": "step_old", "project_id": "proj_aaa", "produced": 1, "note": None,
+         "closed_at": "2026-12-08T04:31:20+00:00"},
+        {"step_id": "step_a", "project_id": "proj_aaa", "produced": 1, "note": 'commit: "built it"',
+         "closed_at": "2026-12-09T10:00:00+00:00"},
+        {"step_id": "step_b", "project_id": "proj_bbb", "produced": 1, "note": 'commit: "more"',
+         "closed_at": "2026-12-10T10:00:00+00:00"},
+        {"step_id": "step_c", "project_id": "proj_ccc", "produced": 1, "note": pr._UNTRUSTED_NOTE,
+         "closed_at": "2026-12-11T10:00:00+00:00"},
+        {"step_id": "step_d", "project_id": "proj_ddd", "produced": 0, "note": pr.NO_TRACE_NOTE,
+         "closed_at": "2026-12-12T10:00:00+00:00"},
+    ]
+    runner = _StepPsql(rows)
+    lines, full = pr.run("steps", [], runner, Path("/unused"))
+    assert lines[0] == "5 project step(s)"
+    assert lines[1] == (
+        "2 subject quoted (produced 2, newest 2026-12-10T10:00:00+00:00, step_b, proj_bbb)"
+    )
+    assert "1 commit unread (produced 1, newest 2026-12-11T10:00:00+00:00, step_c, proj_ccc)" in lines
+    assert "1 no lasting trace (produced 0, newest 2026-12-12T10:00:00+00:00, step_d, proj_ddd)" in lines
+    assert "0 commit outside the window" in lines
+    assert "0 before head unread" in lines
+    # A missing close time does not print a question mark that looks like a clock.
+    blank = _StepPsql([{"step_id": "step_x", "project_id": "proj_x", "produced": 0,
+                        "note": pr.NO_TRACE_NOTE, "closed_at": ""}])
+    assert any("close time missing" in line for line in pr.run("steps", [], blank, Path("/unused"))[0])
+    # An empty commit id does not look like a name. A real close always passes the after-HEAD.
+    start = datetime(2026, 12, 8, 16, 0, tzinfo=timezone.utc)
+    end = datetime(2026, 12, 8, 16, 30, tzinfo=timezone.utc)
+    assert "commit id unread" in pr.out_of_window_note(
+        None, start - timedelta(hours=2), start, end)
+    assert "commit id unread" not in pr.out_of_window_note(
+        "abc1234", start - timedelta(hours=2), start, end)
+    # A zero "commit unread" must not also print the packed-after-gc warning.
+    only_subject = _StepPsql([{
+        "step_id": "step_s", "project_id": "proj_s", "produced": 1,
+        "note": 'commit: "built it"', "closed_at": "2026-12-10T10:00:00+00:00",
+    }])
+    quiet = pr.run("steps", [], only_subject, Path("/unused"))[0]
+    assert "0 commit unread" in quiet
+    assert not any(line.startswith("commit unread: Hub could not") for line in quiet)
+    assert any(line.startswith("commit unread: Hub could not read the commit") for line in lines)
+    assert full["steps"] == 5 and full["kinds"]["subject quoted"]["count"] == 2
+    # Read-only, bare rows, one statement.
+    sql, flags = runner.queries[0]
+    assert sql.lstrip().upper().startswith("SELECT") and "orion_project_step" in sql and "-At" in flags
+
+    assert pr.run("steps", [], _StepPsql([]), Path("/unused"))[0] == ["no project steps yet"]
+    assert pr.parse_subcommand(["steps"]) == ("steps", [])
+    with pytest.raises(pr.ProjectError, match="takes no arguments"):
+        pr.parse_subcommand(["steps", "extra"])
+    denied = _StepPsql([], code=1, out="ERROR:  permission denied for table orion_project_step")
+    with pytest.raises(pr.ProjectError, match="GRANT SELECT ON orion_project_step"):
+        pr.run("steps", [], denied, Path("/unused"))
+
+
+def test_project_steps_tells_files_unread_from_the_old_rule() -> None:
+    """Orion's review of PR #5271, questions 10 and 11: an empty plan_updated must say which of the two it is."""
+    base = {"project_id": "proj_a", "produced": 1, "closed_at": "2026-12-17T10:00:00+00:00"}
+    rows = [
+        {**base, "step_id": "s1", "note": 'commit: "a"'},  # no such column: the table before migration v5
+        {**base, "step_id": "s2", "note": 'commit: "b"', "plan_updated": None},
+        {**base, "step_id": "s3", "note": 'commit: "c"' + pr.FILES_UNREAD_SUFFIX, "plan_updated": None},
+        {**base, "step_id": "s4", "note": 'commit: "d"', "plan_updated": False},
+        {**base, "step_id": "s5", "note": 'commit: "e"', "plan_updated": True},
+        {**base, "step_id": "s6", "note": "plan only", "produced": 0, "plan_updated": True},
+    ]
+    lines, full = pr.run("steps", [], _StepPsql(rows), Path("/unused"))
+    assert (full["files_unread"], full["old_rule"]) == (1, 2)
+    assert any(line.startswith("1 produced with the changed files unread") for line in lines)
+    assert any(line.startswith("2 produced under the old rule") for line in lines)
+
+
+def test_project_steps_says_when_migration_v5_is_missing() -> None:
+    """Orion's second review of PR #5271, question 4: no row because closes fail must not look like no step ordered."""
+    old = {"project_id": "proj_a", "produced": 1, "step_id": "s1", "note": 'commit: "a"',
+           "closed_at": "2026-12-17T10:00:00+00:00"}
+    lines, full = pr.run("steps", [], _StepPsql([old]), Path("/unused"))
+    assert full["v5_missing"] is True and any("migration v5 is not applied" in line for line in lines)
+    lines, full = pr.run("steps", [], _StepPsql([{**old, "plan_updated": None}]), Path("/unused"))
+    assert full["v5_missing"] is False and not any("migration v5" in line for line in lines)
+
+
+def test_project_steps_names_each_projects_newest_review() -> None:
+    """Orion's third review of PR #5271: a standing stop had no read except SQL."""
+    def row(n, pid, verdict):
+        return {"step_id": f"s{n}", "project_id": pid, "produced": 0, "note": "review only", "plan_updated": None,
+                "closed_at": f"2026-12-{n}T10:00:00+00:00", "review_verdict": verdict}
+
+    rows = [row(17, "proj_a", "drifted"), row(18, "proj_a", "stop"), row(19, "proj_a", None), row(20, "proj_b", None)]
+    lines, full = pr.run("steps", [], _StepPsql(rows), Path("/unused"))
+    assert full["reviews"] == {"proj_a": {"verdict": "stop", "closed_at": "2026-12-18T10:00:00+00:00"}}
+    said = [line for line in lines if "your newest review" in line]
+    assert said == ["proj_a: your newest review said stop at 2026-12-18T10:00:00+00:00 "
+                    "(your own judgement, not checked)"]
+
+
+def test_open_refuses_a_why_or_title_the_step_prompt_cannot_hold() -> None:
+    assert pr.parse_open_args(["open", "t" * pr.TITLE_MAX_CHARS, "--why", "w" * pr.WHY_MAX_CHARS])
+    with pytest.raises(pr.ProjectError, match="--why is 2001 characters, the most is 2000"):
+        pr.parse_open_args(["open", "t", "--why", "w" * 2001])
+    with pytest.raises(pr.ProjectError, match="title is 201 characters"):
+        pr.parse_open_args(["open", "t" * 201, "--why", "w"])
+
+
+def test_close_project_step_with_commit_and_window(tmp_path: Path) -> None:
+    store = pr.MemoryStore()
+    store.insert(_active_row("proj_111111111111"))
+    start = datetime(2026, 12, 8, 16, 0, tzinfo=timezone.utc)
+    end = datetime(2026, 12, 8, 16, 30, tzinfo=timezone.utc)
+    info = {"subject": "built the guessing game",
+            "committer_at": datetime(2026, 12, 8, 16, 27, tzinfo=timezone.utc)}
+    step = pr.close_project_step(store, "proj_111111111111", "corr-a", "aaa111", "bbb222",
+                                 workdir=str(tmp_path), commit_info=info,
+                                 window_start=start, window_end=end)
+    assert step.produced == 1 and step.note == 'commit: "built the guessing game" (files unread)'  # made-up commits
+
+    # Without a commit read or a window, the old head-compare verdict still closes the step.
+    plain = pr.close_project_step(store, "proj_111111111111", "corr-b", "bbb222", "ccc333")
+    assert plain.produced == 1 and plain.note == "(files unread)"
 
 
 def test_psql_insert_locks_counts_and_refuses_full_slots() -> None:
@@ -713,7 +1100,9 @@ def test_asyncpg_store_writes_on_the_pool_and_treats_a_unique_violation_as_the_r
                 self.existing = {
                     "step_id": args[0], "project_id": args[1], "correlation_id": args[2],
                     "produced": args[3], "artifact": args[4], "note": args[5],
-                    "closed_at": args[6], "workdir": args[7],
+                    "closed_at": args[6], "workdir": args[7], "plan_updated": args[8],
+                    "review_verdict": args[9], "review_quote": args[10], "review_commits": args[11],
+                    "review_refused": args[12],
                 }
 
     class _Pool:
@@ -738,12 +1127,38 @@ def test_asyncpg_store_writes_on_the_pool_and_treats_a_unique_violation_as_the_r
     store = pr.AsyncpgProjectStore(_Pool(conn))
     step = asyncio.run(store.record_step(
         "proj_111111111111", "corr-9", 1, artifact="abc1234",
-        workdir="/mnt/orion-fcc/projects/proj_111111111111"))
+        workdir="/mnt/orion-fcc/projects/proj_111111111111", plan_updated=False,
+        review=pr.StepReview(verdict="drifted", quote="map the ridge", commits=("c" * 40,))))
+    assert conn.existing["review_commits"] == ["c" * 40]
+    read_back = asyncio.run(store.step_by_correlation("corr-9"))
+    assert read_back.plan_updated is False and read_back.review_verdict == "drifted"
+    assert read_back.review_quote == "map the ridge" and read_back.review_commits == ("c" * 40,)
     assert step.artifact == "abc1234"
     assert any("INSERT INTO orion_project_step" in sql for sql in conn.executed)
+    assert isinstance(conn.existing["closed_at"], datetime)
+    assert conn.existing["closed_at"].tzinfo is not None
+    assert isinstance(step.closed_at, datetime)
+    assert step.closed_at.tzinfo is not None
+    assert conn.existing["closed_at"] is step.closed_at
     again = asyncio.run(store.record_step(
         "proj_111111111111", "corr-9", 0, note="no lasting trace"))
     assert again.step_id == step.step_id and again.produced == 1
+
+
+def test_require_aware_refuses_naive_closed_at() -> None:
+    with pytest.raises(pr.ProjectError, match="timezone-aware"):
+        pr._require_aware(datetime(2026, 12, 6, 19, 52, 12))
+
+
+def test_closed_at_from_db_coerces_naive_with_utc() -> None:
+    """Read path keeps the row usable; write path still refuses naive (Orion PR #4526 r3 Q2)."""
+    naive = datetime(2026, 12, 6, 19, 52, 12)
+    got = pr._closed_at_from_db(naive)
+    assert got == naive.replace(tzinfo=timezone.utc)
+    aware = datetime(2026, 12, 6, 19, 52, 12, tzinfo=timezone.utc)
+    assert pr._closed_at_from_db(aware) is aware
+    assert pr._closed_at_from_db("2026-12-06T19:52:12") == aware
+    assert pr._closed_at_from_db(None) is None
 
 
 def test_psql_store_closes_connection_on_query_error() -> None:
@@ -757,3 +1172,31 @@ def test_psql_store_closes_connection_on_query_error() -> None:
         store.count_active()
     assert conn.closed is True
     assert conn.rollbacks == 1
+
+
+def test_project_reads_ask_psql_for_bare_rows():
+    """Real psql without -A -t prints ' {...}' padded rows that the parser skipped: dig project
+    list showed 0 rows in the governor while proj_ff75fc8a0158 was active (2026-12-08)."""
+    fake = FakePsql([{"project_id": "proj_a", "title": "t", "why": "w", "status": "active",
+                      "workdir": "/mnt/orion-fcc/projects/proj_a"}])
+    rows = pr._psql_rows(fake, pr.list_sql())
+    assert [r["project_id"] for r in rows] == ["proj_a"]
+
+
+def test_live_open_refuses_a_temp_projects_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue #4706: a temp --dig home with the live bus publish wrote /tmp workdirs into the live table."""
+    _wall_ok(monkeypatch)
+    monkeypatch.setenv(pr.PROJECTS_ROOT_ENV, str(tmp_path / "live" / "projects"))
+    with pytest.raises(pr.ProjectError, match="not the live root"):
+        pr.cmd_open("t", "w", FakePsql(), tmp_path / "smoke-home")
+    assert not (tmp_path / "smoke-home" / "projects").exists()
+
+
+def test_live_open_allows_the_live_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _wall_ok(monkeypatch)
+    home = tmp_path / "fcc"
+    monkeypatch.setenv(pr.PROJECTS_ROOT_ENV, str(home / "projects"))
+    sent: list = []
+    monkeypatch.setattr(pr, "_publish_bus", sent.append)
+    lines, body = pr.cmd_open("t", "w", FakePsql(), home)
+    assert len(sent) == 1 and body["workdir"].startswith(str(home / "projects"))

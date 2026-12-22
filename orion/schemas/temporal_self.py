@@ -59,11 +59,15 @@ orion-durable-runs.
 
 from __future__ import annotations
 
+import logging
+import re
 from datetime import datetime, timezone
-from typing import Any, Literal
+from typing import Any, Literal, Mapping, Optional
 
 from pydantic import (AwareDatetime, BaseModel, ConfigDict, Field, GetJsonSchemaHandler, SerializerFunctionWrapHandler,
-                      field_validator, model_serializer, model_validator)
+                      ValidationError, field_validator, model_serializer, model_validator)
+
+_logger = logging.getLogger(__name__)
 
 TEMPORAL_SELF_REDUCER_VERSION = "temporal_self.reducer.v1"
 
@@ -106,6 +110,10 @@ TemporalSourceKind = Literal[
     "retro_look",
     # one notable outside (walkway / doorbell) event: story, ring, or gated handoff (PR #2763 item 1)
     "street_event",
+    # debounced room arrival (vision_events event_type=room_arrival, issue #4537)
+    "room_arrival",
+    # Juniper has a Hub tab open / is paging around (substrate_hub_presence browse ping)
+    "hub_browse",
     # the physiology node's binding-constraint rows (felt state: onset, change, keepalive, release)
     "body_binding",
     # the self-monitor's held faculty status changes and keepalives (self-monitor organ patch 2)
@@ -153,6 +161,71 @@ TemporalSourceKind = Literal[
     # Swing B slice 2: one closed project step (orion_project_step). Verdict is produced when the
     # step left a commit, not_produced when it did not. Experience only (no arc folds it).
     "project_step",
+    # Layer A1 close (#4503): one daily clock census. The measure pass writes rhythm_clock_measure;
+    # the chronicle reads one row per window_end. Experience only (no arc folds it). The payload
+    # holds each clock's rate, spread, and phase so the now can perceive the census.
+    "rhythm_measure",
+    # Swing A (motive from the mesh, PR #4603): one settled curiosity finding bet (prediction_turn_self_bet,
+    # faculty curiosity.finding). surprise_nats = outcome_surprisal(stated_p, hit), payload surprise_kind
+    # 'surprisal', so Prime hunger reads it as an outcome surprisal. Experience only (no arc folds it).
+    "finding_bet",
+    # Issue #4257 (rhythm-topology design R35, PR #4204): one curiosity-replica thought, a CLOSED act of actor
+    # curiosity.replica (a plan for a replica-arm run, or a reply thought to Prime) or curiosity.replica.answer (its
+    # support / challenge / refuse to Prime). Label: the act's own outcome note. Experience only (no arc folds it).
+    # ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers (orion-thought, orion-hub, orion-mind,
+    # orion-prediction) before orion-durable-runs writes the first replica_thought event.
+    "replica_thought",
+    # Body car Phase 4 (docs/superpowers/specs/2026-12-08-body-car-phase4-experience-spec.md section 4.3), organ
+    # physical_body. Context kinds (arcs.CONTEXT_KINDS): bound to the arc open when they happened.
+    # embodied_action: one CONSEQUENTIAL terminal embodied_action row (failure, timeout, safety stop, takeover, a gate
+    # refusal of an Orion-source action, or a witnessed drive). A completed unwitnessed drive emits nothing.
+    # Phase 6 (2026-12-09 spec 6.5, D4): every terminal row of an ADMITTED Orion-source move is one too, unwitnessed
+    # included; a refusal with reason "admission:..." never is. session_ended body events are not emitted.
+    # embodied_body_event: link_lost, a faulted session_opened, control_changed to RC_CONTROL / E_STOP, fault.
+    # ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers (orion-thought, orion-hub, orion-mind,
+    # orion-prediction) before orion-durable-runs writes the first of these events (Phase 4 deploy step 1).
+    "embodied_action",
+    "embodied_body_event",
+    # Code-review body-change awareness Patch 3 (docs/superpowers/specs/2026-12-05-code-review-body-change-awareness-design.md
+    # section 3, issue #4463), organ memory: one written review brief, read from the SQL mirror body_change_review_event
+    # (status written). Label is Orion's checked impact words, or "code record" when the brief kept none. Experience only
+    # (no arc folds it). ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers (orion-thought, orion-hub,
+    # orion-mind, orion-prediction) before orion-durable-runs writes the first body_change_review event.
+    "body_change_review",
+    # Orion's wants (issue #4693, docs/superpowers/specs/2026-12-09-orions-wants-design.md): one act on one want,
+    # in Orion's own words (orion_want_event: spoke | changed | dropped), with the turn it was said in. Experience
+    # only (no arc folds it). ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers (orion-thought,
+    # orion-hub, orion-mind, orion-prediction) before orion-durable-runs writes the first orion_want event.
+    "orion_want",
+    # Rest mode (docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md), organ body: one host of Orion's went to
+    # rest, started waking, or is awake again. Written from the rest record by orion-durable-runs app/rest_transitions.py.
+    # Experience only (no arc folds it). ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers
+    # (orion-thought, orion-hub, orion-mind, orion-prediction) before orion-durable-runs writes the first one.
+    "rest_transition",
+    # Prime presence Stage D (issue #5158), organ exploration: one finding of the explorers that came on Prime's agenda
+    # (prime_agenda_item). It holds the finding's id and label; the content stays in exploration_finding. Only a deviation (an
+    # unusual change a sentinel saw) also carries surprise_kind, surprise_nats and independent. Experience only (no arc folds
+    # it). ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers (orion-thought, orion-hub, orion-mind,
+    # orion-prediction) before orion-durable-runs writes the first one.
+    "exploration_finding",
+    # A chore (docs/superpowers/specs/2026-12-18-orion-chores-design.md): one moment of an open GitHub issue
+    # Prime may take (offered, refused, taken, review, blocked, done). Hub inserts the row (source_table hub).
+    # Experience only (no arc folds it). No magnitude: salience NULL. ADDITIVE on TemporalNowItemV1 (forbid).
+    # Deploy orion-thought, orion-prediction, and orion-mind first. Then orion-durable-runs, which can
+    # put this kind on the now. Hub is last: it accepts the order and writes the first row. An older
+    # now reader drops a chore item and keeps the rest of the now. It does not answer 422.
+    # `done` is a verdict on this same kind, not a new kind. The chronicle adapter
+    # drops a verdict it does not know and keeps the rest of that read. The sky,
+    # the letter's organ roundup, the now, and catch-up read the stored row and
+    # do not use that list. It does not answer 422.
+    # An older Hub 422s the order; Prime retries.
+    "chore",
+    # Feeling Patch 1 shadow transition (docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md):
+    # one budgeted feeling transition (onset, escalation, valence_up, valence_shift, stagnation, recovered)
+    # written by orion-durable-runs' feeling shadow node (source_table 'feeling'). Experience only (no arc folds it).
+    # Kept out of GET /temporal-self/now and Prime catch-up during Patch 1 shadow until Patch 2 (after attention
+    # winner test 2026-12-b and issue #5625). No quadrant region words on any contract.
+    "feeling_transition",
 ]
 
 ArcKind = Literal[
@@ -571,7 +644,19 @@ class DayCitationCheckV1(_Forbid):
 # and served by orion-durable-runs ``GET /temporal-self/now``. No bus channel: HTTP and Postgres only.
 
 NOW_LABEL_MAX = 200
-NOW_MAX_ITEMS = 12
+# Seats in one now (#4752, raised 24 -> 32 in issue #5637). At least one per emitting organ
+# (config/integration/organs.yaml: 23 active + Feeling Patch 2 + Understanding Step 1b + headroom)
+# plus the NOW_MAX_PINNED (3) rows a reader may pin, so a rare new organ never takes a busy organ's
+# only seat. tests/test_now_seats_per_organ.py fails when an organ is added past this.
+# NOW_MAX_ITEMS is the ceiling a reader built from this code accepts; NOW_DEFAULT_MAX_ITEMS is what is served
+# (durable-runs TEMPORAL_SELF_NOW_MAX_ITEMS, and build_now's default, so offline replays match live). Held at 24
+# while attention winner test 2026-12-b is open. A now longer than a reader's NOW_MAX_ITEMS does not blank: readers
+# that parse through coerce_temporal_now (thought, curiosity, reminiscence, dream day, Hub) keep their first
+# NOW_MAX_ITEMS items and count the cut in dropped_by_total_cap; Prime (raw dict, orion/prime/thought.py now_items) keeps
+# its first NOW_MAX_ITEMS too. A Prime image built before PR #5640 does not count that cut in its "N more" line.
+# Raising the served cap: readers deploy first, then NOW_DEFAULT_MAX_ITEMS and .env_example move together.
+NOW_DEFAULT_MAX_ITEMS = 24
+NOW_MAX_ITEMS = 32
 NOW_MAX_PER_ORGAN = 2
 NOW_MAX_CITES = 3
 NOW_RELATED_REFS_CAP = 8
@@ -676,6 +761,127 @@ class TemporalNowV1(_Forbid):
     dropped_by_organ_cap: int = 0
     dropped_by_total_cap: int = 0
     unregistered_kinds: list[str] = Field(default_factory=list)  # kinds no organ claims (never shown)
+    # The total cap this now was cut to (PR #5640, Orion R3 Q1): the served cap, or a reader's own NOW_MAX_ITEMS when
+    # coerce_temporal_now cut it shorter. Prime's footer prints it, so "N in all" stays true when the served cap moves.
+    # None: a server built before this field (its cap was NOW_DEFAULT_MAX_ITEMS). No upper bound: a newer server's
+    # larger cap must not blank this reader's now.
+    max_items: int | None = Field(default=None, ge=1)
+
+
+def coerce_temporal_now(raw: Any) -> Optional[TemporalNowV1]:
+    """Parse a now. Drop an item this build cannot parse. Keep the rest.
+
+    One unknown ``source_kind``, or one item that fails ``TemporalNowItemV1``,
+    used to make ``model_validate`` throw and blank the whole now. Those items
+    are dropped. A body that is still not a now returns None.
+
+    A now longer than this build's NOW_MAX_ITEMS (a server built with more seats, #4752) keeps its first
+    NOW_MAX_ITEMS items, the server's own order, instead of failing ``max_length`` and blanking the whole now.
+
+    Lives here (schemas), not in ``orion.temporal_self.now``, so HTTP readers
+    like orion-thought's held-now path stay clear of curiosity/physiology imports.
+    """
+    if isinstance(raw, TemporalNowV1):
+        return raw
+    if not isinstance(raw, Mapping):
+        return None
+    try:
+        return TemporalNowV1.model_validate(raw)
+    except ValidationError:
+        pass
+    body = {key: value for key, value in raw.items() if key in TemporalNowV1.model_fields}
+    items = body.get("items")
+    kept: list[TemporalNowItemV1] = []
+    dropped = 0
+    if isinstance(items, list):
+        for item in items:
+            try:
+                kept.append(TemporalNowItemV1.model_validate(item))
+            except ValidationError:
+                dropped += 1
+        if len(kept) > NOW_MAX_ITEMS:
+            _logger.info("temporal_now_items_over_cap n=%s cap=%s", len(kept), NOW_MAX_ITEMS)
+            # The cut items were recorded and not shown to this reader: count them, so "N more" lines stay true.
+            body["dropped_by_total_cap"] = int(body.get("dropped_by_total_cap") or 0) + len(kept) - NOW_MAX_ITEMS
+            body["max_items"] = NOW_MAX_ITEMS  # this reader's cut is the binding cap now
+            kept = kept[:NOW_MAX_ITEMS]
+        body["items"] = kept
+    elif items is not None:
+        return None
+    if dropped:
+        _logger.info("temporal_now_item_dropped n=%s kept=%s", dropped, len(kept))
+    try:
+        return TemporalNowV1.model_validate(body)
+    except ValidationError:
+        return None
+
+
+# --- Prime's catch-up: the stretch in order (docs/superpowers/specs/2026-12-11-prime-wake-nod-design.md, patch 1) ---
+# The finished episodes Prime has not been shown yet, oldest lived first, with the gaps between them. Built by
+# orion/temporal_self/catchup.py (pure), served by orion-durable-runs GET /temporal-self/catch-up.
+
+# The ``experience_shown.reader_organ`` value of a catch-up read. A reader KEY, not an organ: it keeps the catch-up's
+# closes apart from Prime's glance cursor. Anything that reads the column as an organ goes through reader_key_organ.
+CATCHUP_READER_KEY = "prime_catchup"
+READER_KEY_ORGAN: dict[str, str] = {CATCHUP_READER_KEY: "prime"}
+CATCHUP_FRAME_BEATS = 12  # episodes one thought is shown
+
+
+def reader_key_organ(reader: str) -> str:
+    """The organ behind an ``experience_shown.reader_organ`` value (a catch-up read is Prime's)."""
+    return READER_KEY_ORGAN.get(reader, reader)
+
+
+class _CatchupModel(BaseModel):
+    # Unlike the now's models, unknown keys are dropped, not refused: a later field must not blank an older reader's
+    # whole stretch (the forbid models need a consumer-first deploy for every new field).
+    model_config = ConfigDict(extra="ignore")
+
+
+class CatchupEpisodeV1(_CatchupModel):
+    """One finished episode. ``text`` is code-written (orion.temporal_self.now.now_label), never model prose."""
+
+    episode_id: str
+    at: AwareDatetime  # when it was lived (occurred_at), not when it was stored
+    source_kind: TemporalSourceKind
+    source_ref: str = ""
+    text: str = Field(default="", max_length=NOW_LABEL_MAX)
+    late: bool = False  # stored after a beat that was lived later
+    revised: bool = False  # the store rewrote the row since it was first written (embodied_action only)
+
+
+class CatchupGapV1(_CatchupModel):
+    """Time with no unread episode. ``sensing``: rows per sensing kind inside it. ``already_read``: episodes inside
+    it that an earlier thought was shown (a late beat can land among them), so the gap never claims they did not happen."""
+
+    from_at: AwareDatetime
+    to_at: AwareDatetime
+    seconds: int = Field(ge=1)
+    sensing: dict[str, int] = Field(default_factory=dict)
+    already_read: int = Field(default=0, ge=0)
+
+
+class CatchupLatestV1(_CatchupModel):
+    episode_id: str
+    at: AwareDatetime
+    source_kind: TemporalSourceKind
+
+
+class TemporalCatchupV1(_CatchupModel):
+    """``GET /temporal-self/catch-up``. ``shown_id``: the stored read a close names; None when the caller only looked
+    (no run_ref) or nothing is unread."""
+
+    schema_version: Literal["temporal_self.catchup.v1"] = "temporal_self.catchup.v1"
+    shown_id: str | None = None
+    since: AwareDatetime  # the floor: the enable stamp, or 30 days back when that is later
+    as_of: AwareDatetime
+    episodes: list[CatchupEpisodeV1] = Field(default_factory=list, max_length=CATCHUP_FRAME_BEATS)
+    gaps: list[CatchupGapV1] = Field(default_factory=list)
+    remaining: int = Field(default=0, ge=0)  # unread episodes past the ones listed
+    latest: CatchupLatestV1 | None = None  # the latest-lived unread episode, listed or not
+
+
+_ACT_ID_RE = re.compile(r"^act_[0-9a-f]{8,}$")
 
 
 class ExperienceCitesV1(_Forbid):
@@ -685,8 +891,26 @@ class ExperienceCitesV1(_Forbid):
 
     shown_id: str = Field(min_length=1)
     # The citing run's own output ref; a code-written cite adds SEED_CITE_MARK and the ref it came through.
+    # Act-producing callers may pass ``act:<act_id>`` directly here or supply ``citing_act_id`` below.
     citing_ref: str = Field(min_length=1, max_length=300)
     cites: list[str] = Field(default_factory=list, max_length=32)  # event ids, bare or "experience:<id>"
+    # Optional grammar_acts.act_id for act-producing callers (issue #5567). Accepts ``act_<hex>`` or
+    # ``act:act_<hex>``; ignored on code-marked cites (``|`` in citing_ref).
+    citing_act_id: Optional[str] = Field(default=None, max_length=200)
+
+    @field_validator("citing_act_id", mode="before")
+    @classmethod
+    def _validate_citing_act_id(cls, v: Any) -> Optional[str]:
+        if v is None:
+            return None
+        raw = str(v).strip()
+        if not raw:
+            return None
+        if raw.startswith("act:"):
+            raw = raw[4:].strip()
+        if not _ACT_ID_RE.fullmatch(raw):
+            raise ValueError(f"citing_act_id must match act_<hex> (or act:act_<hex>), got {v!r}")
+        return raw
 
 
 class ExperienceUseRowV1(_Forbid):
@@ -771,7 +995,7 @@ class ArcUseResultV1(_Forbid):
 
     What an arc use means, and what it does not: the stance named an arc it was shown (the citation gate checked the
     id), and the experiences behind that arc are credited. It is NOT evidence that the reply depended on each of
-    those (up to 12) experiences. A reader that says "Orion used X" from an arc use overstates it: say "cited the
+    those (up to ARC_USE_MAX_EVENTS) experiences. A reader that says "Orion used X" from an arc use overstates it: say "cited the
     arc X sits in". Per-consumer refuse sets (#4120): headline rate and Prime hunger ignore arc uses; output_used
     path (a) accepts arc and refuses seed only (live join still needs experience correlation_id; issue #4317)."""
 
@@ -848,3 +1072,13 @@ class TemporalHungerInputsV1(_Forbid):
     as_of: AwareDatetime
     surprises: list[HungerSurpriseV1] = Field(default_factory=list, max_length=HUNGER_SURPRISES_CAP)
     juniper: HungerJuniperV1 = Field(default_factory=HungerJuniperV1)
+    # orion-durable-runs' SENTINEL_HUNGER_ROAD: did this read count the sentinels' changes? Sent only when it is true, because an
+    # orion-mind from before this field refuses a body that carries it. Absent: false.
+    sentinel_hunger_road: bool = False
+
+    @model_serializer(mode="wrap")
+    def _omit_closed_road(self, handler: SerializerFunctionWrapHandler) -> Any:
+        out = handler(self)
+        if isinstance(out, dict) and not out.get("sentinel_hunger_road"):
+            out.pop("sentinel_hunger_road", None)
+        return out

@@ -124,6 +124,7 @@ def test_a_held_carry_run_near_its_horizon_is_released_one_whole_attempt_before_
     horizon = T0 + timedelta(hours=5)
     assert deadline_margin_sec(_req(deadline=horizon)) == INTENTION_TURN_TIMEOUT_SEC == 3600.0
     assert deadline_margin_sec({"brief": {"timeout_sec": 900}}) == 1800.0   # never shorter than the old margin
+    assert deadline_margin_sec({"brief": {"timeout_sec": 7200}}) == 7200.0  # a chore turn keeps its two hours
     assert deadline_margin_sec({}) == 1800.0
 
     async def go():

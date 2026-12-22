@@ -39,12 +39,20 @@ class AitownChatHistoryLogSQL(Base):
     user_id = Column(String, nullable=True)
     response_identity = Column(String, nullable=True)
     session_id = Column(String, nullable=True)
-    spark_meta = Column(JSONB, nullable=True)
+    spark_meta = Column(JSONB(none_as_null=True), nullable=True)  # same as chat_history_log.spark_meta
     memory_status = Column(String, index=True, nullable=True)
     memory_tier = Column(String, index=True, nullable=True)
     memory_reason = Column(String, nullable=True)
     thought_process = Column(Text, nullable=True)
-    client_meta = Column(JSONB, nullable=True)
+    client_meta = Column(JSONB(none_as_null=True), nullable=True)  # same as chat_history_log.client_meta
+    # Column-for-column identical with ChatHistoryLogSQL (see that model):
+    # issue #5034's car-turn origin stamp, added by
+    # manual_migration_explore_talk_v1.sql to both tables.
+    turn_origin = Column(String, nullable=True)
+    # Which durable run wrote `response`, and on which attempt. NULL: live chat, or a row older than these
+    # columns (manual_migration_chat_turn_path_v1.sql). worker.py::_reply_verdict reads them (issue #5683).
+    reply_run_id = Column(String, nullable=True)
+    reply_attempt = Column(Integer, nullable=True)
     llm_uncertainty_source = Column(String, nullable=True)
     llm_mean_logprob = Column(Float, nullable=True)
     llm_min_logprob = Column(Float, nullable=True)

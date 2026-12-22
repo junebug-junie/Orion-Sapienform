@@ -40,11 +40,16 @@ _REFUTED = "refuted"
 _RETIRED = "retired_unresolvable"
 _OPEN = "open"
 
-# The experiment restarted here (issue #4085, Juniper 2026-12-02). Until then Orion's read-only role could read every
-# hypothesis's arm (a default privilege reopened the 2026-11-18 blind), so no hypothesis made before this moment is
-# offered or scored: Orion may have seen its arm. The time is when
-# scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_sources.sql committed live, read after the commit.
-RESTARTED_AT = datetime(2026, 12, 2, 10, 53, 1, tzinfo=timezone.utc)
+# The experiment restarted here (issue #4914, Juniper 2026-12-11, option c: a fresh blind).
+# The 2026-12-02 restart (issue #4085, 10:53:01Z) closed a grant leak: Orion's read-only role could read every
+# hypothesis's arm. That window was still not blind. The dream-day prompt listed each sleep's pairs in stored
+# order, and the control pair is stored last, from 2026-11-18 until the prompt order fix in this same change
+# (issue #4929, prompt_pair_order). No hypothesis made before this moment is offered or scored.
+# The decision was 07:48Z. That clock was already behind a live read: dream-day-2026-12-10 finished at
+# 2026-12-11 09:20:52Z on the old prompt. Sleep dc-e42e627f6bef at 08:26Z wrote 0 hypotheses. This clock is
+# 2026-12-11 09:21:00Z, after that finish. The fresh window is real once durable-runs and hub are running this code.
+# A later cycle shown on the old prompt moves this timestamp past that cycle before the next offer.
+RESTARTED_AT = datetime(2026, 12, 11, 9, 21, 0, tzinfo=timezone.utc)
 _SINCE_RESTART = f"created_at >= TIMESTAMPTZ '{RESTARTED_AT.isoformat()}'"
 
 # The scorecard's rows: every offered hypothesis with its birth time. score_hypotheses scores only those made after

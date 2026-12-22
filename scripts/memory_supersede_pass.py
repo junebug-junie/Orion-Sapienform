@@ -754,8 +754,12 @@ async def cmd_apply(args: argparse.Namespace) -> int:
                                  applied=applied_ids, watch=parse_watch(args.watch) or None, run_id=run_id,
                                  dense="on", counts={"applied": applied, "skipped": skipped},
                                  **await db_state(conn))
+    # Same distinguishers as dream/distill audit rows (Orion PR #4553 r3): asked is always present.
+    # pass_apply does not insert episode_memory and is outside EPISODE_MEMORY_SCHEDULED_WRITERS by
+    # design (operator script); missing_plan does not apply. It still shares this evidence shape.
     await record_db(args.dsn, run_id, "pass_apply",
                     {"links": [{"old_id": p["old_id"], "new_id": p["new_id"]} for p in pairs],
+                     "held_links": [], "asked": len(decisions), "check_errors": 0, "ask_ms": 0,
                      "apply": "on", "dense": "on", "check_version": CHECK_VERSION, "decisions": decisions},
                     applied_ids, started)
     print(f"applied {applied}, skipped {skipped}; log {log}")

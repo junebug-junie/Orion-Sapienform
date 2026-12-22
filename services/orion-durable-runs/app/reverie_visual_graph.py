@@ -120,6 +120,11 @@ def _dream_hop(state: dict):
     return ReverieVisualRunBriefV1.model_validate(state["brief"]).dream_hop
 
 
+def _turn_paint(state: dict):
+    """The brief's asked picture (Hub, one turn), or None for the clock and for a dream hop."""
+    return ReverieVisualRunBriefV1.model_validate(state["brief"]).turn_paint
+
+
 def _artifacts(result: ReverieVisualStepResultV1) -> dict:
     """What a result that ends the run says was painted and seen. Only the fields it actually set, so
     a terminal that names none leaves the run's own (and a waking run's detail) unchanged; a replayed
@@ -158,7 +163,8 @@ def finish_detail(state: dict) -> dict[str, Any]:
     """``run.completed`` detail: what dispatch settles the render result from. visual_elapsed_sec is
     thought's own real-work seconds across done steps -- never queue or hold-wait time.
     A dream image hop (brief.dream_hop) also carries ``caption``: the dream.carry run reads what was
-    seen from here. A waking painting's detail is unchanged (no caption key)."""
+    seen from here. An asked picture (brief.turn_paint) carries it too, so Hub can build the notice.
+    A clock painting's detail is unchanged (no caption key)."""
     detail = {
         **_detail_common(state),
         "outcome": state.get("outcome"),
@@ -168,7 +174,8 @@ def finish_detail(state: dict) -> dict[str, Any]:
         "generate_elapsed_sec": round(float(state.get("generate_elapsed_sec") or 0.0), 3),
         "visual_elapsed_sec": round(float(state.get("visual_elapsed_sec") or 0.0), 3),
     }
-    if (state.get("brief") or {}).get("dream_hop"):
+    brief = state.get("brief") or {}
+    if brief.get("dream_hop") or brief.get("turn_paint"):
         detail["caption"] = state.get("caption")
     return detail
 
@@ -211,7 +218,7 @@ def build_reverie_visual_graph(run_step: RunStep, admission: AdmissionDeps, chec
         return ReverieVisualStepRequestV1(run_id=state["run_id"], correlation_id=correlation_id, step=step,
                                           visual_request=_visual_request(state),
                                           attempt_id=state.get("attempt_id"), dream_hop=_dream_hop(state),
-                                          **extra)
+                                          turn_paint=_turn_paint(state), **extra)
 
     async def call(req: ReverieVisualStepRequestV1, budget_sec: float | None = None) -> ReverieVisualStepResultV1:
         result = await run_step(req, budget_sec)
@@ -389,15 +396,20 @@ def build_reverie_visual_graph(run_step: RunStep, admission: AdmissionDeps, chec
 
 def abandon_request(run_id: str, visual_request: dict | VisualRunRequestV1,
                     attempt_id: str | None,
-                    dream_hop: dict | DreamHopImageV1 | None = None) -> ReverieVisualStepRequestV1:
+                    dream_hop: dict | DreamHopImageV1 | None = None,
+                    *, turn_paint: dict | None = None) -> ReverieVisualStepRequestV1:
     """One abandon RPC. ``attempt_id`` may be None (prepare's reply was lost, or the run never got
     that far): thought resolves the attempt by ``visual_request.dispatch_id``. Every try gets its own
     correlation id, so a late reply to an earlier try is never read as this one's. ``dream_hop`` is
-    the brief's (a dream.carry child run), so thought closes the dream attempt, not a waking one."""
+    the brief's (a dream.carry child run), so thought closes the dream attempt, not a waking one.
+    ``turn_paint`` is the brief's asked picture, so thought closes that attempt as an asked one."""
+    from orion.schemas.reverie_visual_run import TurnPaintV1
+
     return ReverieVisualStepRequestV1(
         run_id=run_id, correlation_id=str(uuid4()), step="abandon",
         visual_request=VisualRunRequestV1.model_validate(visual_request), attempt_id=attempt_id,
-        dream_hop=DreamHopImageV1.model_validate(dream_hop) if dream_hop else None)
+        dream_hop=DreamHopImageV1.model_validate(dream_hop) if dream_hop else None,
+        turn_paint=TurnPaintV1.model_validate(turn_paint) if turn_paint else None)
 
 
 async def send_abandon(run_step: RunStep | None, req: ReverieVisualStepRequestV1, *, reason: str) -> bool:

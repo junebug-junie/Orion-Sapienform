@@ -349,6 +349,27 @@ streams:
       prompt: >-
         In one short sentence, describe what is happening in this image.
 
+  orion-body:
+    enabled: true
+    # The Hermes car's C920 (body car Phase 3 spec §3.1-3.2). Retina keeps a
+    # short in-memory ring on the Pi and sends only selected frames: a
+    # before/after pair around a drive (selection=drive_window) or one frame
+    # for body.inspect look=true (selection=inspect_look). Never analyze an
+    # idle frame: a frame with no selection is skipped (reason not_selected),
+    # so the car never becomes a GPU tax while it sits on a shelf. Not listed
+    # as an expected stream in the organ self-report (silent between drives).
+    require_selection: [drive_window, inspect_look]
+    baseline:
+      task_type: retina_fast
+      every_n_frames: 1
+      min_seconds_between_tasks_per_camera: 0
+      max_inflight_per_camera: 1
+      request:
+        want_caption: false
+        want_embeddings: true
+    triggered:
+      trigger_labels: []
+
 cameras:
   mock-cam-01:
     enabled: true

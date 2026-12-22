@@ -4,7 +4,7 @@
     python services/orion-memory-consolidation/evals/run_boundary_prompt_rescore_eval.py \
         --summary-json services/orion-memory-consolidation/evals/results/2026-10-06-boundary-prompt-rescore-summary.json
 
-What it does (read-only on Postgres; the model is called through the live LLM gateway over the bus):
+What it does (read-only on Postgres; the model is called through cortex, the same verb as live classify):
 
 * Loads Juniper's direct chat turns of the last ``--days`` days (full text, held in memory only).
 * For each turn after the first, builds the exact first-pass classify prompt the live service builds
@@ -12,7 +12,7 @@ What it does (read-only on Postgres; the model is called through the live LLM ga
   MEMORY_LEGACY_BOUNDARY_USE_PHASE is off) twice: ``before`` = the prompt without
   ``BOUNDARY_DEFINITION``, ``after`` = the current prompt. Same route and options as
   ``app/classify.py::_llm_classify``.
-* Parses the BOUNDARY score with the live parser (``app.boundary.scores_from_llm_result``).
+* Parses the BOUNDARY score with the live parser (``app.classify._llm_classify``, which reads logprobs off the cortex result).
 * Replays Rule 3 (wall-clock phase from the gap to the previous turn + the score) with each set of
   scores and reports: score distribution, the resumed_thread >= 0.92 rate, episodes per day, and the
   episodes covering the 2026-10-05 02:55-04:20 UTC hub_orion session (the Chicago session) and the
@@ -34,7 +34,6 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 HERE = Path(__file__).resolve().parent
@@ -110,28 +109,21 @@ def prompts_for(turn: dict[str, Any], prev: dict[str, Any]) -> tuple[str, str]:
 
 
 async def classify(bus, prompt: str, *, route: str, timeout: float) -> dict[str, Any]:
-    from orion.core.bus.bus_schemas import BaseEnvelope, ChatRequestPayload, LLMMessage, ServiceRef
-    from app.boundary import scores_from_llm_result
+    """Same rail as live classify: cortex verb memory_turn_classify, logprobs on the step."""
+    from types import SimpleNamespace
 
-    payload = ChatRequestPayload(
-        messages=[LLMMessage(role="user", content=prompt)], route=route,
-        options={"return_logprobs": True, "logprobs_top_k": 8, "logprob_summary_only": False, "max_tokens": 24,
-                 "llm_route": route, "purpose": "classify", "skip_spark_candidate_publish": True,
-                 "chat_template_kwargs": {"enable_thinking": False}, "gateway_read_timeout_sec": timeout})
-    corr = str(uuid4())
-    reply = f"orion:exec:result:LLMGatewayService:{corr}"
-    env = BaseEnvelope(kind="llm.chat.request", correlation_id=corr, reply_to=reply,
-                       source=ServiceRef(name="boundary-prompt-eval", version="0", node="athena"),
-                       payload=payload.model_dump(mode="json"))
-    msg = await bus.rpc_request("orion:exec:request:LLMGatewayService", env, reply_channel=reply,
-                                timeout_sec=timeout)
-    decoded = bus.codec.decode(msg.get("data"))
-    if not decoded.ok:
-        raise RuntimeError(decoded.error)
-    result = decoded.envelope.payload or {}
-    content = str(result.get("content") or result.get("text") or "")
-    raw = result.get("raw") if isinstance(result.get("raw"), dict) else {}
-    return scores_from_llm_result(content, raw)
+    from app.classify import _llm_classify
+
+    settings = SimpleNamespace(
+        MEMORY_CLASSIFY_TIMEOUT_SEC=timeout,
+        CHANNEL_CORTEX_REQUEST="orion:cortex:request",
+        CHANNEL_CORTEX_RESULT_PREFIX="orion:cortex:result",
+        SERVICE_NAME="boundary-prompt-eval",
+        SERVICE_VERSION="0",
+        NODE_NAME="athena",
+        TURN_CHANGE_CLASSIFY_ROUTE=route,
+    )
+    return await _llm_classify(bus, prompt=prompt, settings=settings, llm_route=route)
 
 
 def annotate(turns: list[dict[str, Any]]) -> list[dict[str, Any]]:

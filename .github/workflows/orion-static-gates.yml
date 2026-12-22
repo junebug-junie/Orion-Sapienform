@@ -55,9 +55,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: .github/workflows/orion-static-gates.yml
 
       # Static gate dependencies plus pytest for the env-sync regression suite.
       - name: Install minimal deps
@@ -71,6 +73,20 @@ jobs:
       - name: No personal terms in tracked files
         run: python -m pytest tests/test_no_personal_terms.py -q -p no:cacheprovider
 
+      # .agents/rules.md loads on every agent turn, so it has a size limit; the wiki holds the rest.
+      - name: Agent rules stay short, the wiki stays linked, the charter stays cited
+        run: python -m pytest tests/test_agents_wiki.py tests/test_charter_roadmap.py -q -p no:cacheprovider
+
+      # Issue #4932: nothing can call the body car move verb yet. The pin scans orion/, services/, config/
+      # and scripts/, so it must run on every PR, wherever the first caller lands. A path-filtered
+      # workflow would miss a caller added outside its list (Orion's review of PR #4941, round 2).
+      - name: Body car move verb has no caller yet
+        run: python -m pytest tests/test_body_move_verb_has_one_caller.py -q -p no:cacheprovider
+
+      # Explore-and-talk design: the five-minute quiet, the Hub websocket, and the unverified speaker stay written.
+      - name: Body car explore-and-talk spec stays the locked gap
+        run: python -m pytest tests/test_body_explore_talk_spec.py -q -p no:cacheprovider
+
       # Orion's organ names stay out of recall/memory until battle-tested (design PR #2888).
       - name: Organ names ledger read only by body atlas + dig
         run: python -m pytest tests/test_organ_names_partition.py -q -p no:cacheprovider
@@ -78,6 +94,15 @@ jobs:
       # Replies to Juniper say "PR #N" or "issue #N", never a bare "#N" (Stop hook).
       - name: Stop hook labels GitHub numbers as PR or issue
         run: python -m pytest tests/test_stop_label_github_refs.py -q -p no:cacheprovider
+
+      # The pull-request-brief checker (client hook + the required GitHub check, with its
+      # no-brief label waiver). tests/scripts is not run as a folder anywhere, so name the file.
+      - name: Pull request brief checker and its label waiver
+        run: python -m pytest tests/scripts/test_pull_request_brief_gate.py -q -p no:cacheprovider
+
+      # No Claude session deploys without Juniper's yes: hook, installer, deploy-script refusals.
+      - name: Deploy permission gate, its decision log and its replay
+        run: python -m pytest tests/scripts/test_deploy_permission_gate.py -q -p no:cacheprovider
 
       - name: Env sync preserves overrides and reaches admission templates
         run: python -m pytest tests/scripts/test_sync_local_env_from_example.py scripts/tests/test_check_env_template_parity.py -q
@@ -102,6 +127,11 @@ jobs:
       - name: Every compose service logs to journald and declares a restart policy
         run: python -m pytest tests/test_compose_logging_journald.py tests/test_compose_restart_policy.py -q -p no:cacheprovider
 
+      # Without `runtime: nvidia` a systemd reload on the host takes the GPU from
+      # the running container (issue #5345).
+      - name: Every GPU compose service uses the nvidia runtime
+        run: python -m pytest tests/test_compose_gpu_runtime.py -q -p no:cacheprovider
+
       # Pure logic of the substrate ladder liveness gate, including the replay
       # of the 2026-09-20 FieldStateV1 extra_forbidden incident. The live check
       # itself (make substrate-ladder-check) needs Postgres + docker, so it runs
@@ -119,6 +149,13 @@ jobs:
       # orion-durable-runs ahead of its migration twice). The gate only knows what
       # migrations declare, so every newly added manual_migration_*.sql must declare
       # REQUIRED-BY <services> or REQUIRED-BY none <reason>.
+      # Issue #5334: the attention winner test measures one version of Prime. A pull request that changes the sections Prime
+      # reads, or its switches, while the test is open must also set a new test id. Here, so it runs on every pull request.
+      - name: What Prime reads does not change under an open attention winner test
+        run: |
+          python -m pytest tests/scripts/test_check_attention_test_reads.py -q -p no:cacheprovider
+          python scripts/check_attention_test_reads.py --base origin/main
+
       - name: New SQL migrations declare which services need them
         run: |
           python scripts/check_migration_required_by.py --base origin/main
@@ -136,6 +173,11 @@ jobs:
       # orion:grammar:event's producer list in channels.yaml vs a static scan of
       # every GrammarProvenanceV1(source_service=...) call site. The list had
       # three phantom vision producers and was missing substrate-runtime.
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: .github/workflows/orion-static-gates.yml
       - name: Grammar event producer catalog matches emitting code
         run: python -m pytest tests/test_grammar_event_producer_catalog.py -q -p no:cacheprovider
 
@@ -149,6 +191,13 @@ jobs:
       # per shared runner IP and failed jobs before any test ran.
       - name: CI service images pulled from GHCR with credentials
         run: python -m pytest tests/test_ci_service_image_sources.py -q -p no:cacheprovider
+
+      # Python jobs use the shared pip-cache composite (2026-12-09). The gate
+      # checks real requirement paths, refuses fat wheels (torch, spacy, …),
+      # and requires the save step to skip pull_request. Direct
+      # actions/setup-python calls were cold-installing on every run.
+      - name: CI Python jobs use the pip-cache composite
+        run: python -m pytest tests/test_ci_pip_cache_composite.py -q -p no:cacheprovider
 
       # Field topology: every capability->capability edge must read a channel
       # some edge actually writes, and there is one topology file, not two.
@@ -255,7 +304,7 @@ jobs:
       - name: Cortex routing gate (direct model calls are registered with a reason)
         run: |
           python scripts/check_cortex_routing.py --require-base
-          python -m pytest tests/test_check_cortex_routing.py -q -p no:cacheprovider
+          python -m pytest tests/test_check_cortex_routing.py tests/test_cortex_routing_census_view.py tests/test_check_cortex_census_view_live.py -q -p no:cacheprovider
 
       # Host-reach gate (safe-sandbox spec, patch D2): runs Orion's Docker door rule, host_reach(), on every
       # service in every services/*/docker-compose*.yml. A socket, privileged, host network, devices, a host
@@ -266,6 +315,15 @@ jobs:
         run: |
           python scripts/check_host_reach.py --require-base
           python -m pytest tests/test_check_host_reach.py tests/test_orion_disk_health_snapshot.py -q -p no:cacheprovider
+
+      # Postgres table-writer gate (D1 patch 1, docs/superpowers/specs/2026-12-06-orion-per-service-postgres-roles-d1-design.md):
+      # every table a migration creates for a service, and every sql-writer model, has a named writer service in
+      # config/integration/postgres_table_writers.yaml; refs must still name their table; a NEW unattributed entry
+      # fails (merge base, fetch-depth 0 above); every superuser-DSN .env_example is classified writer or read-only.
+      - name: Postgres table-writer gate (every table has a named writer service)
+        run: |
+          python scripts/check_postgres_table_writers.py --require-base
+          python -m pytest tests/test_check_postgres_table_writers.py tests/test_check_postgres_live_drift.py tests/test_d1_exo_role_sql.py tests/test_d1_swing1_role_sql.py tests/test_d1_swing2_role_sql.py tests/test_d1_swing3_role_sql.py tests/test_d1_swing3_boot_ddl.py tests/test_d1_swing4_role_sql.py tests/test_d1_swing4_boot_ddl.py tests/test_d1_role_ready.py tests/test_sql_grant_scan.py tests/test_pg_scram_verifier.py tests/test_no_live_pg_in_tests.py tests/test_postgres_superuser_exec_login.py -q -p no:cacheprovider
 
       # Alarms (cabinet / strain / street) ride the node prediction_error field but mean "it fired", not a
       # surprise size (#3307). Every file that reads node prediction_error skips them (is_alarm_node) or is

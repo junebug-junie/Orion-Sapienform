@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Before editing or running: read docs/agent-contract/docker-deploy.md (deploy gates, migration auto-apply, chat drain, sandbox sync, locks, kill switches) and CLAUDE.md section 8.
+# Before editing or running: read .agents/wiki/deployments.md (deploy gates, migration auto-apply, sandbox sync, locks, kill switches).
 # Rebuild only docker-compose services affected by recent git changes.
 #
 # Intended for post-merge (git pull) opt-in automation and manual operator use.
@@ -121,6 +121,30 @@ rebuild_log() {
     ) 2>/dev/null || true
 }
 
+
+# A Claude session needs Juniper's yes (scripts/hooks/deploy_permission_gate.py shows the prompt and
+# requires ORION_DEPLOY_ASK). Missing here = nobody asked. Nothing is lost: the deploy state file
+# still holds the last deployed head, so the next permitted run includes these commits. A terminal means
+# a person typed it (a tmux started by a Claude session passes CLAUDECODE on to Juniper's own shell).
+if [ -n "${CLAUDECODE:-}" ] && [ -z "${ORION_DEPLOY_ASK:-}" ] && [ ! -t 0 ] && [ ! -t 1 ] && [ ! -t 2 ] && [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ]; then
+    rebuild_log "REFUSED reason=claude_session_without_permission session=${CLAUDE_CODE_SESSION_ID:-unknown}"
+    echo "rebuild_services_from_git_diff.sh: REFUSING to rebuild: this is a Claude session and Juniper was not asked. No service was touched." >&2
+    echo "Claude: tell Juniper what this restarts, then run it directly:" >&2
+    echo "  ORION_DEPLOY_ASK=\"<which services, what stops, how long>\" $REPO_ROOT/scripts/rebuild_services_from_git_diff.sh" >&2
+    echo "If origin/main has moved since, use git pull with the same prefix instead; it includes these commits." >&2
+    echo "If nobody is at the keyboard, leave it undone and say so on the pull request or on an issue labelled needs-juniper." >&2
+    python3 "$REPO_ROOT/scripts/hooks/deploy_permission_gate.py" --record-refusal "rebuild_services_from_git_diff.sh (post-pull rebuild)" 2>/dev/null || true
+    exit 1
+fi
+# The variable is set, but only the hook turns it into a question. No hook = nobody asked.
+if [ -n "${CLAUDECODE:-}" ] && [ -n "${ORION_DEPLOY_ASK:-}" ] && [ ! -t 0 ] && [ ! -t 1 ] && [ ! -t 2 ] && [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ] &&
+    ! python3 "$REPO_ROOT/scripts/install_deploy_permission_gate.py" --registered 2>/dev/null; then
+    rebuild_log "REFUSED reason=permission_hook_not_installed session=${CLAUDE_CODE_SESSION_ID:-unknown}"
+    echo "rebuild_services_from_git_diff.sh: REFUSING to rebuild: the hook that asks Juniper is not installed for this account, so nobody was asked. No service was touched." >&2
+    echo "Claude: leave it undone and tell Juniper. The fix is python3 scripts/install_deploy_permission_gate.py; a deploy from Juniper's own terminal also installs it." >&2
+    python3 "$REPO_ROOT/scripts/hooks/deploy_permission_gate.py" --record-refusal "rebuild_services_from_git_diff.sh (no hook installed)" 2>/dev/null || true
+    exit 1
+fi
 
 # Judge every `up` of this run against the commit the run started on, not
 # against an origin/main that a PR merge moves mid-run (2026-10-20: one merge
@@ -405,7 +429,7 @@ if [ "$LIST_ONLY" != "1" ] && [ -z "$ONLY_SERVICES" ]; then
         elif [ -n "$COMMON_DIR" ] && [ -x "$COMMON_DIR/../.venv/bin/python" ]; then
             CHECK_PY="$COMMON_DIR/../.venv/bin/python"
         fi
-        RAW_APPLY="docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 <"
+        RAW_APPLY="docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 <"
         APPLIER="$REPO_ROOT/scripts/apply_post_pull_migrations.py"
         if [ -f "$APPLIER" ]; then
             APPLY_ARGS="--defer-if-backup"
@@ -419,8 +443,18 @@ if [ "$LIST_ONLY" != "1" ] && [ -z "$ONLY_SERVICES" ]; then
             (cd "$REPO_ROOT" && "$CHECK_PY" "$APPLIER" $APPLY_ARGS $MIGRATIONS </dev/null 2>&1)
             APPLY_RC=$?
             set -e
+            # One line per run, so an applier that cannot log in is reported at session start
+            # (scripts/check_rebuild_log.py). 3 = waiting for a backup; DEFERRED-APPLY logs that pass.
+            if [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ]; then
+                case "$APPLY_RC" in
+                    0) rebuild_log "MIGRATION_APPLY ok" ;;
+                    3) rebuild_log "MIGRATION_APPLY deferred" ;;
+                    *) rebuild_log "MIGRATION_APPLY failed reason=exit_$APPLY_RC" ;;
+                esac
+            fi
         else
             APPLIER=""
+            rebuild_log "MIGRATION_APPLY failed reason=helper_missing"
         fi
         REPORT_RC=1
         if [ -f "$CHECKER" ]; then
@@ -562,6 +596,36 @@ sync_readonly_view() {
     rebuild_log "READONLY_VIEW $line"
 }
 
+# The cortex-routing census view (issue #4639). CREATE VIEW is a SELECT, so the
+# migration auto-apply allowlist refuses the file, and the sky-trail READONLY_VIEW
+# step above does not apply it (that step's blind-column contract is for
+# substrate_action_outcomes). scripts/check_cortex_census_view_live.py --deploy
+# re-applies scripts/sql/2026-12-07_cortex_routing_census_7d.sql when the view is
+# missing or orion_readonly cannot SELECT it. Never fails the run. Kill switch:
+# ORION_POST_PULL_CENSUS_VIEW=0.
+sync_census_view() {
+    [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ] || return 0
+    [ -n "$ORION_DEPLOY_PINNED_HEAD" ] || return 0
+    local line errf err helper="$REPO_ROOT/scripts/check_cortex_census_view_live.py"
+    if [ "${ORION_POST_PULL_CENSUS_VIEW:-1}" = "0" ]; then
+        line="skipped reason=disabled (ORION_POST_PULL_CENSUS_VIEW=0)"
+    elif [ ! -f "$helper" ]; then
+        line="failed reason=helper_missing"
+    else
+        errf=$(mktemp 2>/dev/null) || errf=""
+        line=$(cd "$REPO_ROOT" && ORION_REBUILD_LOG="$REBUILD_LOG" python3 "$helper" --deploy </dev/null 2>"${errf:-/dev/null}") || true
+        line=$(printf '%s\n' "$line" | awk 'NF' | tail -n 1)
+        if [ -z "$line" ]; then
+            err=""
+            [ -n "$errf" ] && err=$(awk 'NF' "$errf" 2>/dev/null | tail -n 1 | cut -c1-200)
+            line="failed reason=helper_printed_nothing${err:+ stderr=$err}"
+        fi
+        [ -n "$errf" ] && rm -f "$errf"
+    fi
+    echo "rebuild_services_from_git_diff.sh: CENSUS_VIEW $line"
+    rebuild_log "CENSUS_VIEW $line"
+}
+
 # Orion's read-only role must not read an experiment arm, and every table it reads must be named by a grant file
 # (#4190, #4085, #4279, #4280). scripts/check_orion_readonly_blind_live.py --line prints one ok|failed line; it goes
 # to the run log as BLIND_GATE, where scripts/check_rebuild_log.py reports two same failures in a row at session
@@ -623,6 +687,30 @@ sync_gh_shim() {
     rebuild_log "GH_SHIM $line"
 }
 
+# PERMISSION_HOOK: keep the hook that asks Juniper before a Claude deploy installed and current on this host
+# (scripts/install_deploy_permission_gate.py). Runs on every deploy run, so Juniper's own pull installs it
+# on a host that never had it. Never fails the run. Kill switch: ORION_POST_PULL_PERMISSION_HOOK=0.
+sync_permission_hook() {
+    [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ] || return 0
+    [ -n "$ORION_DEPLOY_PINNED_HEAD" ] || return 0
+    local line out inst="$REPO_ROOT/scripts/install_deploy_permission_gate.py"
+    if [ "${ORION_POST_PULL_PERMISSION_HOOK:-1}" = "0" ]; then
+        line="skipped reason=disabled (ORION_POST_PULL_PERMISSION_HOOK=0)"
+    elif [ ! -f "$inst" ]; then
+        line="failed reason=helper_missing"
+    elif [ ! -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" ]; then
+        line="skipped reason=no_claude_on_this_host"
+    elif python3 "$inst" --check </dev/null >/dev/null 2>&1; then
+        line="ok"
+    elif out=$(python3 "$inst" </dev/null 2>&1); then
+        line="installed"
+    else
+        line="failed reason=install_failed err=$(printf '%s\n' "$out" | awk 'NF' | tail -n 1 | cut -c1-200)"
+    fi
+    echo "rebuild_services_from_git_diff.sh: PERMISSION_HOOK $line"
+    rebuild_log "PERMISSION_HOOK $line"
+}
+
 sync_fcc_sandbox() {
     [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ] || return 0
     local line helper="$REPO_ROOT/scripts/sync_fcc_sandbox_after_deploy.sh"
@@ -638,7 +726,7 @@ sync_fcc_sandbox() {
         line="skipped reason=helper_missing"
     else
         # stdout is the verdict; the sync's own diagnostics pass through on stderr.
-        line=$("$helper" --wait-s "${ORION_SANDBOX_SYNC_WAIT_S:-120}" </dev/null) || true
+        line=$("$helper" --wait-s "${ORION_SANDBOX_SYNC_WAIT_S:-0}" </dev/null) || true
         line=$(printf '%s\n' "$line" | awk 'NF' | tail -n 1)
         [ -n "$line" ] || line="failed reason=helper_printed_nothing"
         case "$line" in
@@ -668,8 +756,10 @@ if [ -z "${SERVICES//[$'\n\r\t ']}" ]; then
         rebuild_log "NOTHING base=$LOG_BASE (no affected services on this host)"
     fi
     sync_readonly_view
+    sync_census_view
     check_blind_gate
     sync_gh_shim
+    sync_permission_hook
     record_deploy_state
     export_consult_source
     sync_fcc_sandbox ok
@@ -702,6 +792,7 @@ CORTEX_LANES="cortex-exec cortex-exec-chat cortex-exec-spark cortex-exec-backgro
 ANALYTICS="orion-analytics"
 
 FAILED=""
+BLOCKED=""
 REBUILT=0
 
 # Interrupted runs. Before this, a run killed mid-step just stopped: the log
@@ -787,47 +878,6 @@ if [ "$DRY_RUN" != "1" ]; then
     rebuild_log "RUN base=$LOG_BASE services=$(printf '%s ' $SERVICES)recreate=$(printf '%s ' $RECREATE)"
 fi
 
-# Stacks a chat turn runs through: Hub holds the browser connection, the
-# governor runs the claude motor. Recreating either kills a chat reply in flight.
-CHAT_DRAIN_SERVICES="orion-hub orion-harness-governor"
-
-is_chat_drain_service() {
-    [ "${ORION_REBUILD_CHAT_DRAIN:-1}" != "0" ] || return 1
-    printf '%s\n' $CHAT_DRAIN_SERVICES | grep -qx "$1"
-}
-
-# wait_for_chat_turns <service>: bounded wait until Hub reports no chat turn
-# running or queued (scripts/wait_for_chat_turns_idle.py). Never fails the run:
-# at the deadline, or with Hub unreachable, the restart goes ahead.
-# Logged as its own step (START/END "<svc> chat-drain") so a run killed during
-# the wait still lists <svc> in check_rebuild_log.py's finish command.
-# Skipped when safe_docker_build.sh would refuse the `up` anyway (deploy pin or
-# migration gate): waiting up to 10 min for a refused restart only holds the lock.
-wait_for_chat_turns() {
-    local line started pre_rc=0 helper="$REPO_ROOT/scripts/wait_for_chat_turns_idle.py"
-    started=$(date +%s) || started=0
-    rebuild_log "START $1 chat-drain"
-    IN_FLIGHT="$1 chat-drain"
-    if [ -n "$ALLOW_SHARED" ]; then
-        ORION_ALLOW_SHARED_CHECKOUT_WRITE="$ALLOW_SHARED" ORION_SAFE_BUILD_PREFLIGHT_ONLY=1 \
-            "$SAFE_BUILD" "$1" up -d --no-build </dev/null >/dev/null 2>&1 || pre_rc=$?
-    else
-        ORION_SAFE_BUILD_PREFLIGHT_ONLY=1 "$SAFE_BUILD" "$1" up -d --no-build </dev/null >/dev/null 2>&1 || pre_rc=$?
-    fi
-    if [ "$pre_rc" -ne 0 ]; then
-        line="skipped reason=up_would_be_refused rc=$pre_rc"
-    elif [ ! -f "$helper" ]; then
-        line="unknown reason=helper_missing"
-    else
-        line=$(python3 "$helper" --wait-s "${ORION_REBUILD_CHAT_DRAIN_WAIT_S:-600}" </dev/null 2>/dev/null | tail -n 1) || true
-        [ -n "$line" ] || line="unknown reason=helper_printed_nothing"
-    fi
-    IN_FLIGHT=""
-    echo "rebuild_services_from_git_diff.sh: CHAT_DRAIN $1 $line"
-    rebuild_log "CHAT_DRAIN $1 $line"
-    rebuild_log "END rc=0 seconds=$(($(date +%s) - started)) $1 chat-drain"
-}
-
 # rebuild_one <service>: the full rebuild of one stack; adds it to FAILED,
 # or counts it in REBUILT.
 rebuild_one() {
@@ -880,9 +930,6 @@ rebuild_one() {
             fi
         else
             echo "[dry-run] would rebuild: $svc${RECREATE_FLAG:+ ($RECREATE_FLAG)}"
-        fi
-        if is_chat_drain_service "$svc"; then
-            echo "[dry-run] would build $svc, wait for in-flight chat turns (max ${ORION_REBUILD_CHAT_DRAIN_WAIT_S:-600}s), then up -d --no-build"
         fi
         if [ -x "$REPO_ROOT/services/$svc/scripts/pre_rebuild.sh" ]; then
             echo "[dry-run] would run first: services/$svc/scripts/pre_rebuild.sh"
@@ -966,15 +1013,11 @@ rebuild_one() {
         # the Curiosity dashboard fail despite a valid compose file.
         # shellcheck disable=SC2086
         run_safe_build "$svc" --profile analytics up -d --build $RECREATE_FLAG
-    elif is_chat_drain_service "$svc"; then
-        # Build while the old container still serves, then restart only once no
-        # chat turn is in flight (bounded), so a pull mid-chat stops killing the reply.
-        run_safe_build "$svc" build
-        if [ "$rc" -eq 0 ]; then
-            wait_for_chat_turns "$svc"
-            # shellcheck disable=SC2086
-            run_safe_build "$svc" up -d --no-build $RECREATE_FLAG
-        fi
+    elif [ "$svc" = "orion-harness-governor" ]; then
+        # --timeout beats the stop grace baked into the RUNNING container. Governors created
+        # before 2026-12-17 carry 1000s and held a pull for 909s waiting on an agent turn.
+        # shellcheck disable=SC2086
+        run_safe_build "$svc" up -d --build --timeout 30 $RECREATE_FLAG
     else
         # shellcheck disable=SC2086
         run_safe_build "$svc" up -d --build $RECREATE_FLAG
@@ -1045,14 +1088,59 @@ EOF_EXTRA
     fi
 }
 
+# Ask whether $1 must wait for a start_before predecessor. Prints the reason
+# (empty when it may start). A second argument of "failed-only" ignores BLOCKED:
+# a skipped service is not a failure, and treating it as one lets the next
+# dependent start while its predecessor is still only queued for retry.
+# Returns non-zero when the checker itself failed. The caller must not start $1 then.
+predecessor_block_reason() {
+    local svc="$1" mode="${2:-}" rc reason
+    set +e
+    if [ "$mode" = "failed-only" ]; then
+        # shellcheck disable=SC2086
+        reason=$(python3 "$PY" --predecessor-block "$svc" --failed $FAILED 2>/dev/null)
+    else
+        # shellcheck disable=SC2086
+        reason=$(python3 "$PY" --predecessor-block "$svc" --failed $FAILED $BLOCKED 2>/dev/null)
+    fi
+    rc=$?
+    set -e
+    if [ "$rc" -ne 0 ]; then
+        return "$rc"
+    fi
+    printf '%s\n' "$reason"
+}
+
 # rebuild_queue <services...>: rebuild each in order; QUEUED always holds the
 # ones not started yet, CURRENT_SVC the one in progress (for on_abort).
 rebuild_queue() {
     QUEUED="$*"
+    local block_reason block_rc
     for svc in "$@"; do
         QUEUED="${QUEUED#"$svc"}"
         QUEUED="${QUEUED# }"
         CURRENT_SVC="$svc"
+        # A failed start_before predecessor must not be followed by the services
+        # that read its new shape. Pageindex failing does not block anyone (#5451).
+        # A crashed checker must not fail open and start the dependent anyway.
+        set +e
+        block_reason=$(predecessor_block_reason "$svc")
+        block_rc=$?
+        set -e
+        if [ "$block_rc" -ne 0 ]; then
+            echo "rebuild_services_from_git_diff.sh: FAILED $svc -- predecessor check exit $block_rc; not starting" >&2
+            rebuild_log "FAIL $svc predecessor-check rc=$block_rc"
+            FAILED="$FAILED $svc"
+            CURRENT_SVC=""
+            continue
+        fi
+        if [ -n "$block_reason" ]; then
+            echo "rebuild_services_from_git_diff.sh: SKIP $svc -- $block_reason" >&2
+            rebuild_log "SKIP $svc $block_reason"
+            BLOCKED="$BLOCKED $svc"
+            CURRENT_SVC=""
+            continue
+        fi
         rebuild_one "$svc"
         CURRENT_SVC=""
     done
@@ -1089,6 +1177,45 @@ if [ "$DEFERRED_RAN" = "1" ] && [ -n "${FAILED//[$'\n\r\t ']}" ]; then
     fi
 fi
 
+# The retry above can bring a predecessor back. Services skipped only because
+# it was down get one pass, in the order they were skipped (the queue order).
+# Drop them from BLOCKED before that pass: the check would otherwise treat a
+# skipped predecessor as already down and start its dependent beside it.
+if [ "$DEFERRED_RAN" = "1" ] && [ -n "${BLOCKED//[$'\n\r\t ']}" ]; then
+    RELEASED=""
+    STILL_BLOCKED=""
+    for svc in $BLOCKED; do
+        set +e
+        block_reason=$(predecessor_block_reason "$svc" failed-only)
+        block_rc=$?
+        set -e
+        if [ "$block_rc" -ne 0 ]; then
+            echo "rebuild_services_from_git_diff.sh: FAILED $svc -- predecessor check exit $block_rc; not starting" >&2
+            rebuild_log "FAIL $svc predecessor-check rc=$block_rc"
+            FAILED="$FAILED $svc"
+            continue
+        fi
+        if [ -n "$block_reason" ]; then
+            STILL_BLOCKED="$STILL_BLOCKED $svc"
+        else
+            RELEASED="$RELEASED $svc"
+        fi
+    done
+    BLOCKED="$STILL_BLOCKED"
+    if [ -n "${RELEASED//[$'\n\r\t ']}" ]; then
+        echo ""
+        echo "rebuild_services_from_git_diff.sh: rebuilding services skipped until a predecessor came back:$RELEASED"
+        rebuild_log "RETRY-AFTER-PREDECESSOR services=${RELEASED# }"
+        # shellcheck disable=SC2086
+        rebuild_queue $RELEASED
+    fi
+fi
+
+if [ -n "${BLOCKED//[$'\n\r\t ']}" ]; then
+    echo "rebuild_services_from_git_diff.sh: still skipped:$BLOCKED" >&2
+    FAILED="$FAILED $BLOCKED"
+fi
+
 echo ""
 echo "rebuild_services_from_git_diff.sh: rebuilt $REBUILT service(s)"
 if [ "$DRY_RUN" != "1" ]; then
@@ -1100,8 +1227,10 @@ fi
 if [ -n "${FAILED//[$'\n\r\t ']}" ]; then
     echo "rebuild_services_from_git_diff.sh: failures:$FAILED" >&2
     sync_readonly_view
+    sync_census_view
     check_blind_gate
     sync_gh_shim
+    sync_permission_hook
     record_deploy_state
     # Some stack did not deploy; the operator finishes it with --services, and
     # that run's success refreshes the sandbox.
@@ -1110,8 +1239,10 @@ if [ -n "${FAILED//[$'\n\r\t ']}" ]; then
 fi
 
 sync_readonly_view
+sync_census_view
 check_blind_gate
 sync_gh_shim
+sync_permission_hook
 record_deploy_state
 export_consult_source
 sync_fcc_sandbox ok

@@ -51,7 +51,7 @@ upfront cost of a new compose service over a slow task bolted onto
 |---|---|---|
 | `git_delta` | 60s poll (cheap `git rev-parse HEAD` check) | Real SHA change since last check |
 | `pr_lifecycle` | 15min poll (`gh pr list`, rate-limit-aware) | Every tick -- a time window always has a real answer, even all-zero |
-| `graph_delta` | 5min poll (`graphify-out/graph.json`'s own `built_at_commit` tag) | Real graphify re-run since last check |
+| `graph_delta` | 5min poll (`graphify-out/graph.json`'s own `built_at_commit` tag) | Real graphify re-run since last check. The same graph at a new path logs `cocreation_graph_delta_unchanged` and sends nothing |
 | `affective_state` | 15min poll (scans Juniper's real local transcript tree) | Every tick -- same all-zero-is-real-data reasoning as `pr_lifecycle`. Default **disabled**. |
 
 Each producer's in-process "last seen" state resets on container restart --

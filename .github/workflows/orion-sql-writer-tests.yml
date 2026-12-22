@@ -22,7 +22,13 @@ on:
       - "tests/test_act_ledger_contract.py"
       - "tests/test_output_used_families.py"   # reads these Dockerfiles: each listed actor's image COPYs the file
       - "services/orion-hub/Dockerfile"
+      - "services/orion-hub/scripts/projects_routes.py"
+      - "services/orion-hub/static/js/projects.js"
+      - "services/orion-hub/tests/*projects*"
+      - "services/orion-hub/tests/test_chat_turn_path_pg.py"
       - "services/orion-thought/Dockerfile"
+      - "services/orion-thought/app/mind_enrichment.py"   # test_mind_run_failure_integration.py
+      - "scripts/sql/2026-12-16_grant_orion_readonly_mind_run_phase.sql"   # same test reads its view
       - "services/orion-dream/Dockerfile"
       - "services/orion-durable-runs/Dockerfile"
       - "orion/vision/**"
@@ -57,7 +63,13 @@ on:
       - "tests/test_act_ledger_contract.py"
       - "tests/test_output_used_families.py"   # reads these Dockerfiles: each listed actor's image COPYs the file
       - "services/orion-hub/Dockerfile"
+      - "services/orion-hub/scripts/projects_routes.py"
+      - "services/orion-hub/static/js/projects.js"
+      - "services/orion-hub/tests/*projects*"
+      - "services/orion-hub/tests/test_chat_turn_path_pg.py"
       - "services/orion-thought/Dockerfile"
+      - "services/orion-thought/app/mind_enrichment.py"   # test_mind_run_failure_integration.py
+      - "scripts/sql/2026-12-16_grant_orion_readonly_mind_run_phase.sql"   # same test reads its view
       - "services/orion-dream/Dockerfile"
       - "services/orion-durable-runs/Dockerfile"
       - "orion/vision/**"
@@ -82,9 +94,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: |
+            services/orion-sql-writer/requirements.txt
+            requirements-dev.txt
       - name: Install deps
         run: |
           python -m pip install --upgrade pip
@@ -93,6 +109,13 @@ jobs:
           # httpx: starlette.testclient (test_notify_attention_*); test-only.
           # fakeredis: tests/test_gpu_pool_event_stream_intake.py (#3920 durable stream); test-only.
           python -m pip install pytest-asyncio "httpx>=0.27,<1" "fakeredis[lua]>=2.23,<3"
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-sql-writer/requirements.txt
+            requirements-dev.txt
       - name: Run transport reducer unit tests
         run: |
           PYTHONPATH=. python -m pytest -q \
@@ -134,7 +157,7 @@ jobs:
       packages: read
     services:
       postgres:
-        image: ghcr.io/junebug-junie/postgres:16  # private GHCR copy of postgres:16; Docker Hub and ECR Public both rate-limit shared runner IPs
+        image: ghcr.io/junebug-junie/postgres:15  # private GHCR copy of postgres:15 (live is 15); Docker Hub and ECR Public both rate-limit shared runner IPs
         credentials:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
@@ -153,9 +176,14 @@ jobs:
       POSTGRES_URI: postgresql://postgres:postgres@localhost:5432/conjourney
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: |
+            services/orion-sql-writer/requirements.txt
+            services/orion-substrate-runtime/requirements.txt
+            requirements-dev.txt
       - name: Install deps
         run: |
           python -m pip install --upgrade pip
@@ -163,6 +191,16 @@ jobs:
           python -m pip install -r services/orion-substrate-runtime/requirements.txt
           python -m pip install -r requirements-dev.txt
           python -m pip install pytest-asyncio jinja2 jsonschema  # promise_acts_mutations runs the promise gate tests
+          python -m pip install "asyncpg==0.29.0"  # orion-hub's version: test_project_step_pg.py
+          python -m pip install "httpx>=0.27,<1"  # test_mind_run_failure_integration.py runs orion-thought's Mind call
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-sql-writer/requirements.txt
+            services/orion-substrate-runtime/requirements.txt
+            requirements-dev.txt
       - name: Run grammar Postgres integration tests
         run: |
           PYTHONPATH=.:services/orion-sql-writer:services/orion-sql-writer/tests python -m pytest -q -m integration \
@@ -189,7 +227,10 @@ jobs:
             services/orion-sql-writer/tests/test_field_goal_verdict_integration.py \
             services/orion-sql-writer/tests/test_output_used_acts_integration.py \
             services/orion-sql-writer/tests/test_act_surprisal_integration.py \
-            services/orion-sql-writer/tests/test_chat_stance_belief_classification_integration.py | tee /tmp/act_ledger.log
+            services/orion-sql-writer/tests/test_body_traverse_act_integration.py \
+            services/orion-sql-writer/tests/test_chat_stance_belief_classification_integration.py \
+            services/orion-sql-writer/tests/test_mind_run_failure_integration.py \
+            services/orion-sql-writer/tests/test_harness_turn_trace_source_fetches_integration.py | tee /tmp/act_ledger.log
           if grep -q "SKIPPED" /tmp/act_ledger.log; then echo "act ledger integration tests skipped"; exit 1; fi
       # Attention patch 4a: every mutant of the camera-ask guards (Juniper's own cards excluded, the grade
       # mapping, the Laplace prior) must fail the tests.
@@ -229,7 +270,7 @@ jobs:
                     "vision_motion_story_strip_v2", "vision_motion_story_edges_v1",
                     "vision_person_album_v1", "vision_person_basis_v1", "vision_person_age_veto_v1", "vision_scene_inventory", "vision_handoff_v1",
                     "vision_presence_transition_v1", "vision_office_session_v1", "person_record_v1",
-                    "vision_motion_story_parts_v1"):
+                    "person_merge_v1", "vision_motion_story_parts_v1"):
               body = re.sub(r"--[^\n]*", "", pathlib.Path(f"services/orion-sql-db/manual_migration_{f}.sql").read_text())
               for stmt in body.split(";"):
                   if stmt.strip():
@@ -252,6 +293,7 @@ jobs:
             services/orion-sql-writer/tests/test_vision_rhythm_pg.py \
             services/orion-sql-writer/tests/test_vision_hourly_frames_pg.py \
             services/orion-sql-writer/tests/test_vision_office_sessions_pg.py \
+            services/orion-sql-writer/tests/test_person_record_pg.py \
             tests/scripts/test_vision_detection_rate_watch_pg.py | tee vision_pg.out
           if grep -q "SKIPPED" vision_pg.out; then
             echo "visual confirmation Postgres tests skipped -- ORION_TEST_PG_URI wiring is broken" >&2
@@ -278,6 +320,78 @@ jobs:
             echo "Orion energy rollup Postgres tests skipped -- ORION_TEST_PG_URI wiring is broken" >&2
             exit 1
           fi
+      # Orion's wants (issue #4693): the real migration's column defaults (stored_at per row by clock_timestamp(),
+      # also_supersedes), the real writer model, and dig's head / count SQL on a raced want that one change settles.
+      # Creates and drops its own schema in a database of its own.
+      - name: Run Orion's wants Postgres test (must not skip)
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/orion_want_test
+        run: |
+          set -o pipefail
+          python - <<'PY'
+          import psycopg2
+          conn = psycopg2.connect("postgresql://postgres:postgres@localhost:5432/conjourney")
+          conn.autocommit = True
+          conn.cursor().execute("CREATE DATABASE orion_want_test")
+          PY
+          PYTHONPATH=.:services/orion-sql-writer python -m pytest -q -rs -p no:cacheprovider \
+            services/orion-sql-writer/tests/test_orion_want_pg.py | tee orion_want_pg.out
+          if grep -q "SKIPPED" orion_want_pg.out; then
+            echo "Orion's wants Postgres test skipped -- ORION_TEST_PG_URI wiring is broken" >&2
+            exit 1
+          fi
+      # Project step close (PR #5271): the real orion_project migrations v1 to v5, then Hub's real asyncpg store and
+      # the ledger read. Creates and drops its own schema in a database of its own.
+      - name: Run project step close Postgres test (must not skip)
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/orion_project_test
+        run: |
+          set -o pipefail
+          python - <<'PY'
+          import psycopg2
+          conn = psycopg2.connect("postgresql://postgres:postgres@localhost:5432/conjourney")
+          conn.autocommit = True
+          conn.cursor().execute("CREATE DATABASE orion_project_test")
+          PY
+          PYTHONPATH=. python -m pytest -q -rs -p no:cacheprovider \
+            orion/dig/tests/test_project_step_pg.py | tee orion_project_pg.out
+          if grep -q "SKIPPED" orion_project_pg.out; then
+            echo "project step close Postgres test skipped -- ORION_TEST_PG_URI wiring is broken" >&2
+            exit 1
+          fi
+      # `dig days <start> <end> memories` (issue #5290): the real memory migrations, a copy of the live chat
+      # columns, then the real query: Denver day
+      # edges, which chat is printed, the write day. Creates and drops its own schema in a database of its own.
+      - name: Run distilled memories view Postgres test (must not skip)
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/dig_memories_test
+        run: |
+          set -o pipefail
+          python - <<'PY'
+          import psycopg2
+          conn = psycopg2.connect("postgresql://postgres:postgres@localhost:5432/conjourney")
+          conn.autocommit = True
+          conn.cursor().execute("CREATE DATABASE dig_memories_test")
+          PY
+          PYTHONPATH=. python -m pytest -q -rs -p no:cacheprovider \
+            orion/dig/tests/test_memories_pg.py | tee dig_memories_pg.out
+          if grep -q "SKIPPED" dig_memories_pg.out; then
+            echo "distilled memories view Postgres test skipped -- ORION_TEST_PG_URI wiring is broken" >&2
+            exit 1
+          fi
+      # Hub's "Orion's projects" card: a step finds its own recorded turn through the stored ids. Same database as above.
+      - name: Run Orion's projects card tests (Postgres and page; must not skip)
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/orion_project_test
+        run: |
+          set -o pipefail
+          cd services/orion-hub
+          PYTHONPATH=../..:. python -m pytest -q -rs -p no:cacheprovider \
+            tests/test_projects_routes_pg.py tests/test_projects_routes.py | tee orion_projects_card.out
+          if grep -q "SKIPPED" orion_projects_card.out; then
+            echo "Orion's projects card tests skipped -- ORION_TEST_PG_URI wiring or node is missing" >&2
+            exit 1
+          fi
       # Act downstream use (body economy weight source (a)): act -> output -> cited arc -> decision.
       # Drops and recreates narrowed source tables, so it gets its own database.
       - name: Run act downstream use Postgres tests (must not skip)
@@ -295,5 +409,47 @@ jobs:
             services/orion-sql-writer/tests/test_act_downstream_use_pg.py | tee act_downstream_use_pg.out
           if grep -q "SKIPPED" act_downstream_use_pg.out; then
             echo "act downstream use Postgres tests skipped -- ORION_TEST_PG_URI wiring is broken" >&2
+            exit 1
+          fi
+      # Chat-row client_meta (issue #5233): a missing JSONB value must bind as SQL NULL, or coalesce
+      # keeps the JSON value null and the message's link never lands. The test DROPs the chat tables
+      # and rebuilds them from the models, so it gets its own database. The unit job has no database
+      # and skips this file; this step is the one that must run it.
+      - name: Run chat-row client_meta Postgres test (must not skip)
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/chat_meta_test
+        run: |
+          set -o pipefail
+          python - <<'PY'
+          import psycopg2
+          conn = psycopg2.connect("postgresql://postgres:postgres@localhost:5432/conjourney")
+          conn.autocommit = True
+          conn.cursor().execute("CREATE DATABASE chat_meta_test")
+          PY
+          PYTHONPATH=.:services/orion-sql-writer python -m pytest -q -rs -p no:cacheprovider \
+            services/orion-sql-writer/tests/test_chat_history_client_meta_pg.py | tee chat_meta_pg.out
+          if grep -q "SKIPPED" chat_meta_pg.out; then
+            echo "chat-row client_meta Postgres test skipped -- ORION_TEST_PG_URI wiring is broken" >&2
+            exit 1
+          fi
+      # One message gets one reply (issue #5683): the claim on chat_turn_path, and the refusal at the save.
+      # Both files DROP the chat tables, so they get their own database.
+      - name: Run one-reply-per-message Postgres tests (must not skip)
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/one_reply_test
+        run: |
+          set -o pipefail
+          python - <<'PY'
+          import psycopg2
+          conn = psycopg2.connect("postgresql://postgres:postgres@localhost:5432/conjourney")
+          conn.autocommit = True
+          conn.cursor().execute("CREATE DATABASE one_reply_test")
+          PY
+          PYTHONPATH=.:services/orion-sql-writer python -m pytest -q -rs -p no:cacheprovider \
+            services/orion-sql-writer/tests/test_one_reply_per_message_pg.py | tee one_reply_pg.out
+          (cd services/orion-hub && PYTHONPATH=../..:. python -m pytest -q -rs -p no:cacheprovider \
+            tests/test_chat_turn_path_pg.py) | tee -a one_reply_pg.out
+          if grep -q "SKIPPED" one_reply_pg.out; then
+            echo "one-reply-per-message Postgres tests skipped -- ORION_TEST_PG_URI wiring is broken" >&2
             exit 1
           fi

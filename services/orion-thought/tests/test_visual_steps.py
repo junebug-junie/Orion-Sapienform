@@ -817,6 +817,7 @@ async def test_caption_happy_path_writes_the_production_row(env, monkeypatch):
     result = await _run(env, _req("caption", attempt_id=attempt_id))
 
     assert result.status == "done"
+    assert result.caption is None  # a clock painting does not carry what was seen
     assert (result.outcome, result.chain_id) == ("produced", attempt_id)
     assert result.artifact_sha256 == generated.artifact_sha256
     [chain] = persisted
@@ -936,7 +937,7 @@ async def test_unexpected_exception_is_a_retry(env, monkeypatch):
 
 # ── dream hop mode (design 2026-10-10-dream-carry-through) ──────────────────
 
-from orion.schemas.reverie_visual_run import DreamHopImageV1  # noqa: E402
+from orion.schemas.reverie_visual_run import DreamHopImageV1, TurnPaintV1  # noqa: E402
 
 DREAM_PROMPT = "a staircase of moths climbing into a lantern that is also the moon"
 DREAM_HOP = DreamHopImageV1(carry_run_id="dream-carry-abc", hop_index=1, prompt=DREAM_PROMPT)
@@ -1227,3 +1228,162 @@ async def test_prepare_that_loses_the_freeze_posts_nothing(env, monkeypatch):
     monkeypatch.setattr(env.steps.store, "update_visual_stage", other_froze_first)
     result = await _run(env, _req("prepare"))
     assert result.status == "done" and closed == []
+
+
+@pytest.mark.asyncio
+async def test_generate_leases_the_gpu_under_the_acts_correlation_id(env, monkeypatch):
+    # Issue #4740: 151 dream-hop and 337 painting acts in 30 days, none charged energy. The diffusion
+    # lease carried the attempt id, which is on no act; the act ledger charges an act only the leases
+    # carrying its correlation id. A later generate of the same attempt names the act the first opened.
+    attempt_id = await _prepared(env)
+    leased = []
+
+    async def fail_once(prompt, *, correlation_id, hold=None, bus=None):
+        leased.append(correlation_id)
+        if len(leased) == 1:
+            raise env.vc.DiffusionGenerationError("HTTP 500")
+        return _png()
+
+    monkeypatch.setattr(env.vc, "generate_visual_bytes", fail_once)
+    first = await _run(env, _req("generate", attempt_id=attempt_id, correlation_id="corr-1"))
+    assert first.status == "retry"
+    again = await _run(env, _req("generate", attempt_id=attempt_id, correlation_id="corr-2"))
+    assert again.status == "done"
+    assert leased == ["corr-1", "corr-1"] and attempt_id not in leased
+
+
+# ── a picture asked during a turn (spec 2026-12-18) ─────────────────────────
+
+ASKED_PROMPT = "a staircase of blue glass"
+ASKED = TurnPaintV1(turn_correlation_id="turn-asked", prompt=ASKED_PROMPT)
+ASKED_REQUEST = VisualRunRequestV1(dispatch_id="turn-paint:turn-asked", correlation_id="turn-asked")
+
+
+def _asked_req(step, *, attempt_id=None, paint=ASKED, correlation_id="step-corr"):
+    req = _req(step, attempt_id=attempt_id, request=ASKED_REQUEST, correlation_id=correlation_id)
+    return req.model_copy(update={"turn_paint": paint})
+
+
+def test_act_correlation_for_an_asked_picture_is_the_turn_id():
+    from app import visual_steps
+
+    assert visual_steps._act_correlation(_asked_req("generate", attempt_id="a")) == "turn-asked"
+    assert visual_steps._act_correlation(_req("generate", attempt_id="a")) == "corr-1"
+
+
+def test_the_continuity_sql_names_asked_pictures_and_only_latest_skips_them():
+    """The text is a pin, not the proof. The disposable-database test is the proof."""
+    import inspect
+
+    from app import store
+
+    production = store._VISUAL_PRODUCTION_SQL
+    assert "asked_turn" in production and "NOT asked_turn" not in production
+    assert "WHERE NOT asked_turn" in store._VISUAL_ACTIVITY_SQL
+    assert "asked_turn" in inspect.getsource(store.load_latest_visual_chain_continuity_state)
+
+
+def test_a_step_cannot_be_a_dream_hop_and_an_asked_picture():
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        ReverieVisualStepRequestV1(
+            run_id=RUN_ID, correlation_id="c", step="prepare",
+            visual_request=ASKED_REQUEST, dream_hop=DREAM_HOP, turn_paint=ASKED,
+        )
+
+
+@pytest.mark.asyncio
+async def test_asked_prepare_freezes_the_prompt_verbatim_without_clock_planning(env, monkeypatch):
+    _forbid_waking_planning(env, monkeypatch)
+    result = await _run(env, _asked_req("prepare"))
+    assert result.status == "done", result
+    stage = env.store.rows[result.attempt_id]["stage_json"]
+    plan = stage["plan"]
+    assert plan["prompt"] == ASKED_PROMPT
+    assert (plan["prior_description"], plan["prior_chain_id"], plan["effective_prior"]) == (None, None, None)
+    assert stage["turn_paint"] == {"turn_correlation_id": "turn-asked", "prompt": ASKED_PROMPT}
+    assert "dream_hop" not in stage
+    generated = await _run(env, _asked_req("generate", attempt_id=result.attempt_id))
+    assert generated.status == "done"
+    assert env.generate_calls == [ASKED_PROMPT]
+
+
+@pytest.mark.asyncio
+async def test_asked_generate_charges_the_turn_not_the_step(env, monkeypatch):
+    prepared = await _run(env, _asked_req("prepare"))
+    seen = []
+
+    async def grab(prompt, *, correlation_id, hold=None, bus=None):
+        seen.append((prompt, correlation_id))
+        return _png()
+
+    monkeypatch.setattr(env.vc, "generate_visual_bytes", grab)
+    out = await _run(env, _asked_req("generate", attempt_id=prepared.attempt_id, correlation_id="step-corr"))
+    assert out.status == "done", out
+    assert seen == [(ASKED_PROMPT, "turn-asked")]
+
+
+@pytest.mark.asyncio
+async def test_asked_caption_marks_the_chain_and_returns_what_was_seen(env, monkeypatch):
+    prepared = await _run(env, _asked_req("prepare"))
+    generated = await _run(env, _asked_req("generate", attempt_id=prepared.attempt_id))
+    assert generated.status == "done"
+    persisted, _ = _capture_production(env, monkeypatch)
+    captioner = _caption(env, monkeypatch, "glass steps in a blue dark")
+    result = await _run(env, _asked_req("caption", attempt_id=prepared.attempt_id))
+    assert (result.status, result.outcome, result.caption) == ("done", "produced", "glass steps in a blue dark")
+    [chain] = persisted
+    assert chain.prior_description is None
+    assert chain.chain_json["asked_turn"] is True
+    assert chain.chain_json["turn_correlation_id"] == "turn-asked"
+    assert chain.chain_json["description"] == "glass steps in a blue dark"
+    replay = await _run(env, _asked_req("caption", attempt_id=prepared.attempt_id, correlation_id="other"))
+    assert (replay.status, replay.caption) == ("done", "glass steps in a blue dark")
+    captioner.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_asked_empty_caption_is_a_retry_and_is_not_cached(env, monkeypatch):
+    prepared = await _run(env, _asked_req("prepare"))
+    await _run(env, _asked_req("generate", attempt_id=prepared.attempt_id))
+    _caption(env, monkeypatch, "   ")
+    first = await _run(env, _asked_req("caption", attempt_id=prepared.attempt_id))
+    assert (first.status, first.reason, first.caption) == ("retry", "caption_empty", None)
+    assert env.store.finished == []
+    stage = env.store.rows[prepared.attempt_id]["stage_json"]
+    assert "caption" not in stage
+    persisted, _ = _capture_production(env, monkeypatch)
+    recaption = _caption(env, monkeypatch, "a blue stair")
+    second = await _run(env, _asked_req("caption", attempt_id=prepared.attempt_id, correlation_id="other"))
+    assert (second.status, second.caption) == ("done", "a blue stair")
+    recaption.assert_awaited_once()
+    assert persisted[-1].prior_description is None
+
+
+@pytest.mark.asyncio
+async def test_an_asked_picture_opens_its_act_at_generate_and_keeps_it_through_an_empty_caption(env, monkeypatch):
+    monkeypatch.setattr(env.steps.settings, "thought_act_ledger_enabled", True, raising=False)
+    _fake_abandon(env, monkeypatch)
+    bus = _GrammarBus()
+    prepared = await _run_on(env, bus, _asked_req("prepare"))
+    assert bus.act_kinds() == []
+    generated = await _run_on(env, bus, _asked_req("generate", attempt_id=prepared.attempt_id))
+    assert generated.status == "done"
+    assert bus.act_kinds() == ["act_opened"]
+    assert env.store.rows[prepared.attempt_id]["stage_json"]["act_correlation_id"] == "turn-asked"
+    _caption(env, monkeypatch, "   ")
+    empty = await _run_on(env, bus, _asked_req("caption", attempt_id=prepared.attempt_id))
+    assert empty.reason == "caption_empty"
+    assert bus.act_kinds() == ["act_opened"]
+    await _run_on(env, bus, _asked_req("abandon", attempt_id=prepared.attempt_id))
+    assert bus.act_kinds() == ["act_opened", "act_closed"]
+
+
+@pytest.mark.asyncio
+async def test_a_clock_request_does_not_receive_an_asked_picture(env, monkeypatch):
+    prepared = await _run(env, _asked_req("prepare"))
+    clockish = _asked_req("generate", attempt_id=prepared.attempt_id).model_copy(update={"turn_paint": None})
+    result = await _run(env, clockish)
+    assert (result.status, result.outcome, result.reason) == ("terminal", "failed", "dispatch_request_mismatch")
+    assert env.store.finished == []

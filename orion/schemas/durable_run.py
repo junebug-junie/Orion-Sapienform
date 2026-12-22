@@ -32,9 +32,11 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from typing import Any, Literal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
+from orion.core.bus.bus_schemas import AttachmentRefV1
+from orion.schemas.chat_turn_run import CHAT_ORION_TURN_TAG, CHAT_ORION_TURN_WORKFLOW, ChatOrionTurnBriefV1, chat_turn_run_id
 from orion.schemas.compactor_digest_run import COMPACTOR_DIGEST_WORKFLOW, CompactorDigestRunBriefV1
 from orion.schemas.curiosity_focus import CuriosityFocusAnchorV1
 from orion.schemas.curiosity_urgent import CuriosityUrgentSeedV1
@@ -49,6 +51,7 @@ from orion.schemas.gpu_pool import GpuLeaseRefV1
 from orion.schemas.harness_step_run import HARNESS_ECHO_SMOKE_WORKFLOW, HarnessEchoSmokeBriefV1
 from orion.schemas.orion_day import ORION_DAY_WORKFLOW, OrionDayRunBriefV1
 from orion.schemas.pr_field_note_run import PR_FIELD_NOTE_WORKFLOW, PrFieldNoteBriefV1
+from orion.schemas.pr_review_brief_run import PR_REVIEW_BRIEF_WORKFLOW, PrReviewBriefRunBriefV1
 from orion.schemas.reminiscence_run import REMINISCENCE_WORKFLOW, ReminiscenceRunBriefV1
 from orion.schemas.consult_turn_run import CONSULT_ORION_TURN_WORKFLOW, ConsultOrionTurnBriefV1
 from orion.schemas.intention import INTENTION_CARRY_WORKFLOW, IntentionCarryBriefV1
@@ -106,6 +109,11 @@ DurableWorkflowV1 = Literal[
     # orion-durable-runs' own GitHub poller. ADDITIVE on Literal/forbid, consumer-first: deploy
     # orion-sql-writer, orion-hub, orion-actions and orion-cortex-orch before orion-durable-runs.
     "pr.field_note",
+    # Code-review body-change briefs Patch 1 (2026-12-05, orion/schemas/pr_review_brief_run.py):
+    # submitted by Hub after a parsed round-up answer. Code-only (no harness turn). ADDITIVE on
+    # Literal/forbid, consumer-first: deploy orion-sql-writer, orion-hub, orion-actions and
+    # orion-cortex-orch before orion-durable-runs submits the first run.
+    "pr.review_brief",
     # Daily reminiscence Patch 2 (2026-11-07, orion/schemas/reminiscence_run.py): submitted by
     # orion-durable-runs' own overnight tick. ADDITIVE on Literal/forbid, consumer-first: deploy
     # orion-sql-writer, orion-hub, orion-actions and orion-cortex-orch before orion-durable-runs.
@@ -127,6 +135,11 @@ DurableWorkflowV1 = Literal[
     # orion-durable-runs' own night tick (or POST /dream-day/run). ADDITIVE on Literal/forbid, consumer-first:
     # deploy orion-sql-writer, orion-hub, orion-actions and orion-cortex-orch before orion-durable-runs.
     "dream.day",
+    # Durable chat turns Patch 1 (2026-12-20, orion/schemas/chat_turn_run.py): Juniper's Hub chat turns
+    # submitted through cortex-orch's durable front door. ADDITIVE on Literal/forbid, consumer-first:
+    # deploy orion-sql-writer, orion-hub, orion-actions and orion-cortex-orch, then orion-durable-runs;
+    # Hub submits last behind HUB_CHAT_DURABLE_ENABLED.
+    "chat.orion_turn",
 ]
 
 # The runner's node names, in order. `attention_reason` on the surface lane
@@ -140,8 +153,9 @@ CURIOSITY_NODES: tuple[str, ...] = (
 )
 
 # self_sense_eval's own graph (services/orion-durable-runs/app/self_sense_graph.py):
-# no material/worldview read, no journal, no outreach -- ask the four fixed
-# questions, score and publish self_sense_eval_log rows, done.
+# no material/worldview read, no journal, no outreach -- ask the fixed
+# self-sense questions, score and publish self_sense_eval_log rows, done.
+# The brief prompt string stays "four fixed questions": run_story matches it.
 SELF_SENSE_EVAL_NODES: tuple[str, ...] = ("ask_questions", "publish", "finish")
 
 DurableRunStatusV1 = Literal[
@@ -151,7 +165,13 @@ DurableRunStatusV1 = Literal[
 
 
 # Additive optional keys an older `forbid` reader would reject even as null.
-_OPTIONAL_ADDITIVE_KEYS = ("retrieval_query", "focus", "require_lookup", "workdir")
+_OPTIONAL_ADDITIVE_KEYS = (
+    "retrieval_query", "focus", "require_lookup", "workdir", "rendered_prior_run_id",
+    "self_question_id", "shown_day_correction_ids",
+    "persist_as", "chat_correlation_id", "chat_mode", "chat_client_meta", "chat_attachments",
+    "chat_user_id", "chat_surface_context", "chat_utterance_origin", "chat_turn_origin",
+    "chat_history_source", "chat_caller_outside_docker", "chat_user_message", "chat_retry_remains",
+)
 
 
 def _omit_none_keys(data: Any, keys: tuple[str, ...]) -> Any:
@@ -232,6 +252,24 @@ class CuriosityRunBriefV1(BaseModel):
     # runner forwards it on CuriosityTurnRequestV1. ADDITIVE ON A `forbid`
     # MODEL: deploy orion-durable-runs before orion-hub.
     retrieval_query: str | None = Field(default=None, max_length=1000)
+    # Additive, self-inquiry anatomy only: the run id `_previous_section` put in the
+    # prompt ("WHAT YOU LAST WROTE ABOUT YOURSELF … run <id>"). Hub's completion
+    # hook turns it into prior_entry_id. Omitted when None, so a run that showed
+    # no prior stays valid for an older runner. ADDITIVE ON A `forbid` MODEL:
+    # deploy orion-durable-runs before orion-hub, or a run that did show a prior
+    # is rejected and Hub falls back in-process, which still has the id.
+    rendered_prior_run_id: str | None = Field(default=None, max_length=200)
+    # Additive, self-inquiry only: the picked question_id (e.g. "self.now" vs
+    # "anatomy.made_of") so finish_detail carries which question was answered even
+    # if Orion omitted s.question_id on :SelfDefinition. Omitted when None.
+    # ADDITIVE ON A `forbid` MODEL: deploy orion-durable-runs before orion-hub.
+    self_question_id: str | None = Field(default=None, max_length=120)
+    # Additive, self.now only: orion_day_correction ids shown in this sitting's
+    # prompt, so Hub's cite check can verify that an ungranted table cite was
+    # actually shown to Orion during this sitting (survives Hub restart). Omitted
+    # when None. ADDITIVE ON A `forbid` MODEL: deploy orion-durable-runs before
+    # orion-hub.
+    shown_day_correction_ids: list[str] | None = None
     # Additive, investigate only: the curiosity focus this run took (orion/schemas/curiosity_focus.py),
     # forwarded on CuriosityTurnRequestV1 so the governor anchors it through compaction. ADDITIVE ON
     # A `forbid` MODEL: deploy orion-cortex-orch and orion-durable-runs before orion-hub.
@@ -254,7 +292,7 @@ class DurableRunRequestV1(BaseModel):
     workflow: DurableWorkflowV1
     correlation_id: str
     requested_at: datetime = Field(default_factory=_utc_now)
-    brief: ReadingResonanceRunBriefV1 | CuriosityRunBriefV1 | ReadingRunBriefV1 | ReverieVisualRunBriefV1 | CompactorDigestRunBriefV1 | JournalComposeRunBriefV1 | OrionDayRunBriefV1 | EpisodeDistillBriefV1 | DreamCarryBriefV1 | CuriosityCompactionBriefV1 | HarnessEchoSmokeBriefV1 | PrFieldNoteBriefV1 | ReminiscenceRunBriefV1 | ConsultOrionTurnBriefV1 | IntentionCarryBriefV1 | SessionRoundupBriefV1 | DreamDayBriefV1
+    brief: ReadingResonanceRunBriefV1 | CuriosityRunBriefV1 | ReadingRunBriefV1 | ReverieVisualRunBriefV1 | CompactorDigestRunBriefV1 | JournalComposeRunBriefV1 | OrionDayRunBriefV1 | EpisodeDistillBriefV1 | DreamCarryBriefV1 | CuriosityCompactionBriefV1 | HarnessEchoSmokeBriefV1 | PrFieldNoteBriefV1 | PrReviewBriefRunBriefV1 | ReminiscenceRunBriefV1 | ConsultOrionTurnBriefV1 | IntentionCarryBriefV1 | SessionRoundupBriefV1 | DreamDayBriefV1 | ChatOrionTurnBriefV1
     admission: ResourceRequirementV1 | None = None
 
     @model_validator(mode="after")
@@ -281,6 +319,8 @@ class DurableRunRequestV1(BaseModel):
             raise ValueError("harness.echo_smoke requires HarnessEchoSmokeBriefV1")
         if (self.workflow == PR_FIELD_NOTE_WORKFLOW) != isinstance(self.brief, PrFieldNoteBriefV1):
             raise ValueError("pr.field_note requires PrFieldNoteBriefV1")
+        if (self.workflow == PR_REVIEW_BRIEF_WORKFLOW) != isinstance(self.brief, PrReviewBriefRunBriefV1):
+            raise ValueError("pr.review_brief requires PrReviewBriefRunBriefV1")
         if (self.workflow == REMINISCENCE_WORKFLOW) != isinstance(self.brief, ReminiscenceRunBriefV1):
             raise ValueError("reminiscence.episode requires ReminiscenceRunBriefV1")
         if (self.workflow == CONSULT_ORION_TURN_WORKFLOW) != isinstance(self.brief, ConsultOrionTurnBriefV1):
@@ -291,7 +331,16 @@ class DurableRunRequestV1(BaseModel):
             raise ValueError("session_roundup.orion_turn requires SessionRoundupBriefV1")
         if (self.workflow == DREAM_DAY_WORKFLOW) != isinstance(self.brief, DreamDayBriefV1):
             raise ValueError("dream.day requires DreamDayBriefV1")
-        if self.workflow in (DREAM_DAY_WORKFLOW, SESSION_ROUNDUP_WORKFLOW, INTENTION_CARRY_WORKFLOW, CONSULT_ORION_TURN_WORKFLOW, READING_RESONANCE_WORKFLOW, REMINISCENCE_WORKFLOW, PR_FIELD_NOTE_WORKFLOW, HARNESS_ECHO_SMOKE_WORKFLOW, CURIOSITY_COMPACTION_WORKFLOW, READING_WORKFLOW, REVERIE_VISUAL_WORKFLOW, COMPACTOR_DIGEST_WORKFLOW, JOURNAL_COMPOSE_WORKFLOW, ORION_DAY_WORKFLOW, MEMORY_EPISODE_DISTILL_WORKFLOW, DREAM_CARRY_WORKFLOW) and self.admission is None:
+        if (self.workflow == CHAT_ORION_TURN_WORKFLOW) != isinstance(self.brief, ChatOrionTurnBriefV1):
+            raise ValueError("chat.orion_turn requires ChatOrionTurnBriefV1")
+        if self.workflow == CHAT_ORION_TURN_WORKFLOW:
+            expected_run_id = chat_turn_run_id(self.brief.chat_correlation_id)
+            if self.run_id != expected_run_id:
+                raise ValueError(f"chat.orion_turn run_id must be {expected_run_id}")
+            if self.admission is not None and self.admission.deadline_at is None:
+                # Nothing else ends a run that is accepted but never granted a GPU hold.
+                raise ValueError("chat.orion_turn runs require admission.deadline_at")
+        if self.workflow in (CHAT_ORION_TURN_WORKFLOW, DREAM_DAY_WORKFLOW, SESSION_ROUNDUP_WORKFLOW, INTENTION_CARRY_WORKFLOW, CONSULT_ORION_TURN_WORKFLOW, READING_RESONANCE_WORKFLOW, REMINISCENCE_WORKFLOW, PR_FIELD_NOTE_WORKFLOW, PR_REVIEW_BRIEF_WORKFLOW, HARNESS_ECHO_SMOKE_WORKFLOW, CURIOSITY_COMPACTION_WORKFLOW, READING_WORKFLOW, REVERIE_VISUAL_WORKFLOW, COMPACTOR_DIGEST_WORKFLOW, JOURNAL_COMPOSE_WORKFLOW, ORION_DAY_WORKFLOW, MEMORY_EPISODE_DISTILL_WORKFLOW, DREAM_CARRY_WORKFLOW) and self.admission is None:
             raise ValueError(f"{self.workflow} runs require durable resource admission")
         return self
 
@@ -386,6 +435,42 @@ class CuriosityTurnRequestV1(BaseModel):
     # sends it; the runner sends it only when the brief carries it. Deploy the governor before Hub
     # sends workspace (an older governor ignores that key and stays on HARNESS_FCC_WORKSPACE).
     workdir: str | None = Field(default=None, max_length=500)
+    # Additive (2026-12-20, durable chat turns Patch 1): when "chat", Hub runs the full chat turn
+    # with writes ON (not no_write) and persists under `chat_correlation_id` (never the per-attempt
+    # `correlation_id`). Absent/None keeps every existing caller's no_write behavior unchanged.
+    # All chat_* fields below are omitted on the wire when None so older callers stay byte-identical.
+    # ADDITIVE ON A `forbid` MODEL: deploy Hub before durable-runs runs any chat.orion_turn.
+    persist_as: Literal["chat"] | None = None
+    chat_correlation_id: str | None = Field(default=None, max_length=128)
+    chat_mode: Literal["orion", "agent"] | None = None
+    chat_client_meta: dict[str, Any] | None = None
+    chat_attachments: list[AttachmentRefV1] | None = None
+    chat_user_id: str | None = Field(default=None, max_length=128)
+    chat_surface_context: dict[str, Any] | None = None
+    chat_utterance_origin: Literal["juniper", "orion"] | None = None
+    chat_turn_origin: str | None = Field(default=None, max_length=64)
+    chat_history_source: str | None = Field(default=None, max_length=64)
+    chat_caller_outside_docker: bool | None = None
+    # Set only on a cut-short retry where `prompt` carries the continuation preamble: Hub persists
+    # this original message to chat_history_log instead of the retry wrapper.
+    chat_user_message: str | None = None
+    # True when durable-runs will retry a cut-short reply from this attempt: Hub then saves nothing
+    # for it, so the retry's finished reply is the one stored. False: the last attempt, keep it.
+    chat_retry_remains: bool | None = None
+
+    @model_validator(mode="after")
+    def _chat_persist_requires_chat_correlation_id(self):
+        if self.persist_as == "chat":
+            cleaned = str(self.chat_correlation_id or "").strip()
+            if not cleaned:
+                raise ValueError("persist_as='chat' requires a non-empty chat_correlation_id")
+            UUID(cleaned)    # as ChatOrionTurnBriefV1
+            self.chat_correlation_id = cleaned
+            # Only a chat.orion_turn run may write Juniper's chat rows. Its request model fixes this run id,
+            # so a round-up, consult or curiosity run can never carry it.
+            if self.run_id != chat_turn_run_id(cleaned) or self.source_tag != CHAT_ORION_TURN_TAG:
+                raise ValueError("persist_as='chat' is only for the chat.orion_turn run of this chat_correlation_id")
+        return self
 
     @model_serializer(mode="wrap")
     def _omit_unset_retrieval_query(self, handler):

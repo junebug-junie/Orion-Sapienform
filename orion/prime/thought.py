@@ -30,7 +30,7 @@ open with its resolver. A curiosity run opens each ref with ``python -P -m orion
 
 Orion's now (integration design Part A, patch 3; docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md):
 the frame's WHAT YOUR ORGANS LIVED SINCE YOUR LAST THOUGHT section lists what other organs recorded (orion-durable-runs
-GET /temporal-self/now, at most 12 items). Prime cites the ones it used with a third ref kind, ``experience``, in the
+GET /temporal-self/now, at most NOW_MAX_ITEMS items). Prime cites the ones it used with a third ref kind, ``experience``, in the
 answer's top-level ``refs`` (``[{"kind": "experience", "id": "<event_id>"}]``). ``parse_refs`` here splits those
 from the openable kinds of orion/refs.py; ``apply_answer`` keeps only cites of items this frame showed, at most 3
 (``Applied.experience_cites``); the runtime stores them with POST /temporal-self/now/use. An experience ref inside a
@@ -46,15 +46,18 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Annotated, Any, Callable, Literal, Mapping, Optional, Sequence, Union
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, field_validator
 
 from orion.physiology import prime_charge as pc
 from orion.prime.acts import CONCERN_HORIZON_SEC, clamp_hours, describe_effects
 from orion.prime.attention_line import HEADER as ATTENTION_SCHEMA_HEADER
 from orion.prime.intention import can_take_on
+from orion.prime.processes import HEADER as PROCESSES_HEADER
 from orion.prime.slots import queue
 from orion.prime.sitting import UNREAD_PREFIX as SITTING_UNREAD_PREFIX
+from orion.prime.stretch import SECTION_HEADER as STRETCH_HEADER, STRETCH_PROMPT, stretch_lines
 from orion.prime.state import (
+    CONCERN_OUTCOME_DROPPED_PREFIX,
     CONCERN_TEXT_CAP,
     MAX_CONCERNS,
     PrimeConcernV1,
@@ -67,7 +70,7 @@ from orion.refs import RefV1, id_tokens_not_in
 from orion.refs import parse_refs as parse_openable_refs
 from orion.schemas.curiosity_replica import REPLICA_ACTOR, CuriosityReplicaRepliesViewV1
 from orion.schemas.introspect import FOCUS_TEXT_CAP
-from orion.schemas.temporal_self import NOW_MAX_CITES, NOW_MAX_ITEMS
+from orion.schemas.temporal_self import NOW_DEFAULT_MAX_ITEMS, NOW_MAX_CITES, NOW_MAX_ITEMS, TemporalCatchupV1
 
 READING_CAP = 600
 # A move may cite the concern added in the same answer, whose id the runtime assigns afterwards.
@@ -135,7 +138,42 @@ class TakeOnMoveV1(BaseModel):
     not_before: Any = None
 
 
-Move = Annotated[Union[CuriosityFocusMoveV1, RegulateMoveV1, TakeOnMoveV1], Field(discriminator="kind")]
+class CommissionLookMoveV1(BaseModel):
+    """Point an explorer at something (issue #5158, orion/prime/answers.py checks it). Everything but the kind is read as it comes: a missing
+    or odd value is a refusal Prime sees, never a parse error that loses the thought."""
+
+    model_config = ConfigDict(extra="ignore")
+    kind: Literal["commission_look"]
+    start_ref: Any = None
+    why: Any = None
+    prefer_refs: Any = None
+    avoid_refs: Any = None
+    domains: Any = None
+    thread_id: Any = None
+    concern_id: Optional[str] = None
+
+    @field_validator("concern_id", mode="before")
+    @classmethod
+    def _a_concern_is_named_in_words(cls, value: Any) -> Optional[str]:
+        return value if isinstance(value, str) else None
+
+
+class SteerMoveV1(BaseModel):
+    """Tell work under way to narrow, widen or stop. Read as it comes, for the same reason."""
+
+    model_config = ConfigDict(extra="ignore")
+    kind: Literal["steer"]
+    action: Any = None
+    thread_id: Any = None
+    request_id: Any = None
+    reason: Any = None
+    prefer_refs: Any = None
+    avoid_refs: Any = None
+    domains: Any = None
+
+
+Move = Annotated[Union[CuriosityFocusMoveV1, RegulateMoveV1, TakeOnMoveV1, CommissionLookMoveV1, SteerMoveV1], Field(discriminator="kind")]
+MOVE_KINDS = ("curiosity_focus", "regulate", "take_on", "commission_look", "steer")
 
 
 class PrimeAnswerV1(BaseModel):
@@ -149,6 +187,11 @@ class PrimeAnswerV1(BaseModel):
     # What this thought used from WHAT YOUR ORGANS LIVED (integration patch 3): raw [{kind: "experience", id}].
     # Checked in apply_answer, so a bad ref is a warning, never a failed thought.
     refs: Any = None
+    # Answers to the threads of WHAT YOUR PROCESSES ARE DOING, as they came (orion/prime/answers.py reads them one by one).
+    threads: Any = None
+    # Set by parse_answer: the move could not be read, and why. It is refused like any other move that can not be sent.
+    move_unread: Optional[str] = None
+    unread: list[str] = Field(default_factory=list)     # the concern entries parse_answer had to leave out
 
     @field_validator("pick", mode="before")
     @classmethod
@@ -298,27 +341,87 @@ last, but it can go). Each concern line shows its standing. Dropping a held conc
 yours to do; a waiting concern cannot be dropped, it leaves when its own life runs out."""
 
 
+PROCESSES_PROMPT = """
+
+WHAT YOUR PROCESSES ARE DOING is about your explorers and sentinels. Explorers look for what is connected, and sentinels watch for change.
+You may answer any of its threads, several in one thought, in the top-level "threads" key. One entry for each answer:
+{"thread_id": "<thread_id>", "action": "keep" | "set_aside" | "join" | "split", "reason": "..."}
+- keep: it stays with you, and still waits for more. set_aside: it no longer counts; say why.
+- join: the same thing as another thread; add "with_thread_id". split: add "item_ids", the findings that belong to another matter.
+- "item_ids" may name some of its findings; without it the answer is about all of the thread you were shown.
+- "prefer_refs" and "avoid_refs" (refs that section shows) tell the next look from there where to go first and where not to go.
+A thread you do not answer stays as it is. No answer is a normal answer.
+
+Two more kinds of move. At most one move a thought, so either takes the place of any other move:
+"move": {"kind": "commission_look", "start_ref": "<a ref shown in WHAT YOUR PROCESSES ARE DOING>", "why": "...", "thread_id": null | "<thread_id>",
+         "prefer_refs": [], "avoid_refs": [], "domains": []}
+sends an explorer to look from there. Its findings come back as the answer to you; they never count as new support for a thread.
+"move": {"kind": "steer", "action": "narrow" | "widen" | "stop", "thread_id": "<thread_id>" | null, "request_id": "<request_id>" | null,
+         "reason": "...", "prefer_refs": [], "avoid_refs": [], "domains": []}
+changes the looks of one thread, or one look you asked for: an explorer reads it before each step. stop needs a reason; narrow needs
+something to prefer, to avoid, or domains to stay in (memory, graph, body, organ, intention). Both are graded on what came of them."""
+_PROCESSES_ACTIONS = '"action": "keep" | "set_aside" | "join" | "split"'
+_PROCESSES_ACTIONS_ACCEPT = '"action": "keep" | "set_aside" | "join" | "split" | "accept"'
+_PROCESSES_SPLIT_LINE = '- join: the same thing as another thread; add "with_thread_id". split: add "item_ids", the findings that belong to another matter.'
+_PROCESSES_ACCEPT_LINE = '\n- accept: what a changed region does now is its new normal (only on findings marked "a region that changed, it can be accepted").'
+_REPLY_THREADS = '"threads": [] | [{"thread_id": "<thread_id>", "action": "keep" | "set_aside" | "join" | "split", "reason": "..."}],\n '
+_REPLY_THREADS_ACCEPT = '"threads": [] | [{"thread_id": "<thread_id>", "action": "keep" | "set_aside" | "join" | "split" | "accept", "reason": "..."}],\n '
+_STEP_3 = "3. choose at most one move, or none;"
+_STEP_4_END = "A move about a concern picks that concern. Your pick is recorded as your choice among your concerns."
+_STEP_5_PROCESSES = ('\n5. check WHAT YOUR PROCESSES ARE DOING: if any thread is ready for you (or started this thought), answer it\n'
+                     '   in "threads" (keep, set_aside, join, or split) -- or leave "threads": [] if none needs an answer.')
+_STEP_5_PROCESSES_ACCEPT = ('\n5. check WHAT YOUR PROCESSES ARE DOING: if any thread is ready for you (or started this thought), answer it\n'
+                            '   in "threads" (keep, set_aside, join, split, or accept) -- or leave "threads": [] if none needs an answer.')
+_ONE_MOVE = "The one move you have today:"
+_FIRST_MOVE = "One kind of move you have:"
+assert SYSTEM_PROMPT.count(_STEP_3) == 1, "SYSTEM_PROMPT step 3 moved; update _STEP_3"
+assert SYSTEM_PROMPT.count(_STEP_4_END) == 1, "SYSTEM_PROMPT step 4 moved; update _STEP_4_END"
+assert SYSTEM_PROMPT.count(_ONE_MOVE) == 1, "SYSTEM_PROMPT move intro moved; update _ONE_MOVE"
+assert PROCESSES_PROMPT.count(_PROCESSES_ACTIONS) == 1, "PROCESSES_PROMPT actions moved; update _PROCESSES_ACTIONS"
+assert PROCESSES_PROMPT.count(_PROCESSES_SPLIT_LINE) == 1, "PROCESSES_PROMPT split line moved; update _PROCESSES_SPLIT_LINE"
+
+
 def system_prompt(receptors: Optional[Mapping[str, Sequence[str]]], *, events: bool = False,
                   organ_replies: bool = False, take_on: bool = False, experiences: bool = False,
-                  needs: bool = False, evidence_clock: bool = False, contest: bool = False) -> str:
+                  needs: bool = False, evidence_clock: bool = False, contest: bool = False,
+                  stretch: bool = False, processes: bool = False, accept_threads: bool = False) -> str:
     """The base prompt, plus the regulate move only when regulation is on and some family receives it, plus
     the organ-replies paragraph when that section is in the frame, plus the take-on move when it is on
     (PRIME_INTENTION_TAKE_ON_ENABLED). ``events``: concerns come from funded event wants (event_id), not arcs.
     ``experiences``: the now was read (``shows_now``), so the frame lists experiences Prime may cite.
     ``needs``: hunger is on and the frame has the WHAT IS PULLING AT YOU section (orion/prime/hunger.py).
     ``evidence_clock``: a keep no longer renews a concern (PRIME_CONCERN_EVIDENCE_CLOCK_ENABLED); say what does.
-    ``contest``: the concern contest decides the slots (PRIME_CONCERN_CONTEST_ENABLED); say how."""
+    ``contest``: the concern contest decides the slots (PRIME_CONCERN_CONTEST_ENABLED); say how.
+    ``stretch``: the frame lists unread episodes in order (orion/prime/stretch.py), citable like the now's.
+    ``processes``: the frame has WHAT YOUR PROCESSES ARE DOING with an agenda that can be answered (orion/prime/processes.py).
+    ``accept_threads``: at least one shown finding has a ``region_id``, so the ``accept`` action can succeed."""
     base = SYSTEM_PROMPT
+    receptors_on = bool(receptors and any(receptors.values()))
     if evidence_clock:
         base = base.replace(_KEEP_RENEWS, _EVIDENCE_RENEWS)
     if events:
         base = (base.replace(_ARC_RULE, EVENT_CONCERN_RULE).replace(_ARC_JSON, _EVENT_JSON)
                 .replace(_ARC_REFS, _EVENT_REFS).replace(_ARC_REFS_JSON, _EVENT_REFS_JSON))
-    if experiences:
+    if experiences or stretch:
         # Before any paragraph is appended (REGULATE/TAKE_ON carry their own "move" snippets): only the template's
         # move line is swapped (#3425).
         base = base.replace(_REPLY_MOVE, _REPLY_CITES_THEN_MOVE, 1)
-    if receptors and any(receptors.values()):
+    if processes:
+        step5 = _STEP_5_PROCESSES_ACCEPT if accept_threads else _STEP_5_PROCESSES
+        reply_threads = _REPLY_THREADS_ACCEPT if accept_threads else _REPLY_THREADS
+        base = base.replace(_STEP_4_END, _STEP_4_END + step5, 1)
+        base = base.replace(_REPLY_MOVE, _REPLY_MOVE.replace('"move"', reply_threads + '"move"', 1), 1)
+    move_kinds = ["curiosity_focus"]
+    if receptors_on:
+        move_kinds.append("regulate")
+    if take_on:
+        move_kinds.append("take_on")
+    if processes:
+        move_kinds.extend(("commission_look", "steer"))
+    if len(move_kinds) > 1:
+        base = base.replace(_STEP_3, f"3. choose at most one move ({', '.join(move_kinds)}), or none;", 1)
+        base = base.replace(_ONE_MOVE, _FIRST_MOVE, 1)
+    if receptors_on:
         base += REGULATE_PROMPT
     if take_on:
         base += TAKE_ON_PROMPT
@@ -326,10 +429,18 @@ def system_prompt(receptors: Optional[Mapping[str, Sequence[str]]], *, events: b
         base += ORGAN_REPLIES_PROMPT
     if experiences:
         base += EXPERIENCE_PROMPT
+    if stretch:
+        base += STRETCH_PROMPT
     if needs:
         base += NEEDS_PROMPT
     if contest:
         base += CONTEST_PROMPT
+    if processes:
+        proc = PROCESSES_PROMPT
+        if accept_threads:
+            proc = (proc.replace(_PROCESSES_ACTIONS, _PROCESSES_ACTIONS_ACCEPT, 1)
+                        .replace(_PROCESSES_SPLIT_LINE, _PROCESSES_SPLIT_LINE + _PROCESSES_ACCEPT_LINE, 1))
+        base += proc
     return base
 
 
@@ -392,6 +503,11 @@ class FrameInputs:
     # Orion's now (integration patch 3): GET /temporal-self/now?organ=prime, a TemporalNowV1 as JSON. None: not
     # read (the now is off -- 404 -- or unreachable); the section is not shown and nothing can be cited.
     orion_now: Optional[dict[str, Any]] = None
+    # The catch-up (PRIME_CATCHUP_ENABLED, orion/prime/stretch.py): the unread episodes in order. ``stretch_on`` False:
+    # no section. On with ``stretch`` None: the read failed, and the section says it was not read.
+    stretch_on: bool = False
+    stretch: Optional[TemporalCatchupV1] = None
+    stretch_error: Optional[str] = None
     # Hunger (integration Part B, orion/prime/hunger.py ``frame_lines``): the needs' content lines, strongest first.
     # None: PRIME_HUNGER_NEEDS_ENABLED is off and the section is not shown.
     needs: Optional[list[str]] = None
@@ -402,6 +518,11 @@ class FrameInputs:
     # from the latest substrate_attention_self_model row. None: PRIME_ATTENTION_SCHEMA_LINE_ENABLED is off and the
     # section is not shown. A stale, missing or unread row is a line that says absent, never None.
     attention_schema: Optional[str] = None
+    # The lines of WHAT YOUR PROCESSES ARE DOING (orion/prime/processes.py). None: the agenda is off and the section is not shown.
+    processes: Optional[list[str]] = None
+    # The thread_id that started this thought on the agenda road (when shown in WHAT YOUR PROCESSES ARE DOING).
+    # None on every other wake; surfaces in WHAT CHANGED SINCE YOUR LAST THOUGHT so an agenda wake does not say "(nothing)".
+    woke_thread: Optional[str] = None
 
 
 def now_items(inputs: "FrameInputs") -> list[dict[str, Any]]:
@@ -604,10 +725,18 @@ def _now_lines(inputs: FrameInputs, state: Optional[PrimeStateV1] = None) -> lis
                      + (f" -- ABOUT YOUR CONCERN {', '.join(about)}" if about else ""))
     if not lines:
         return ["(nothing new from the other organs since your last thought)"]
-    dropped = int(_num((inputs.orion_now or {}).get("dropped_by_organ_cap"))) + int(
-        _num((inputs.orion_now or {}).get("dropped_by_total_cap")))
+    dropped_organ = int(_num((inputs.orion_now or {}).get("dropped_by_organ_cap")))
+    dropped_total = int(_num((inputs.orion_now or {}).get("dropped_by_total_cap")))
+    raw = (inputs.orion_now or {}).get("items")
+    cut_here = max(0, len(raw) - NOW_MAX_ITEMS) if isinstance(raw, list) else 0  # now_items keeps NOW_MAX_ITEMS
+    dropped = dropped_organ + dropped_total + cut_here
     if dropped > 0:
-        lines.append(f"({dropped} more were recorded and not shown: at most 2 per organ, {NOW_MAX_ITEMS} in all)")
+        # The cap the server cut this now to (TemporalNowV1.max_items, PR #5640). A server built before that field
+        # served NOW_DEFAULT_MAX_ITEMS (24), so the wording during attention winner test 2026-12-b is unchanged and
+        # stays true for organ-cap-only drops after the served cap moves.
+        served = int(_num((inputs.orion_now or {}).get("max_items")))
+        effective_cap = NOW_MAX_ITEMS if cut_here else (served if served > 0 else NOW_DEFAULT_MAX_ITEMS)
+        lines.append(f"({dropped} more were recorded and not shown: at most 2 per organ, {effective_cap} in all)")
     return lines
 
 
@@ -693,10 +822,16 @@ def _tending_lines(inputs: FrameInputs) -> list[str]:
     return [f"- {line}" for line in inputs.tending or []] or [TENDING_NONE_YET]
 
 
-def build_frame(state: PrimeStateV1, inputs: FrameInputs) -> str:
-    """The user prompt: a few thousand characters, every section marked with its freshness."""
+def frame_sections(state: PrimeStateV1, inputs: FrameInputs) -> list[str]:
+    """The frame's sections, each starting with its header line (orion/prime/reads.py names them)."""
+    changes = [f"- {c.text}" for c in state.pending_changes]
+    if inputs.woke_thread:
+        changes.append(f"- explorer thread {inputs.woke_thread} became ready and started this thought "
+                       "(see WHAT YOUR PROCESSES ARE DOING -> THREADS FORMING)")
     sections = [
-        "WHAT CHANGED SINCE YOUR LAST THOUGHT:\n" + ("\n".join(f"- {c}" for c in state.pending_changes) or "(nothing)"),
+        "WHAT CHANGED SINCE YOUR LAST THOUGHT:\n" + ("\n".join(changes) or "(nothing)"),
+        *([STRETCH_HEADER + "\n" + "\n".join(stretch_lines(inputs.stretch, inputs.stretch_error))]
+          if inputs.stretch_on else []),
         *(["WHAT IS PULLING AT YOU (your needs, strongest first):\n" + "\n".join(inputs.needs)]
           if inputs.needs is not None else []),
         "YOUR CONCERNS:\n" + ("\n".join(_concern_line(c, inputs.now, take_on=inputs.take_on,
@@ -708,6 +843,7 @@ def build_frame(state: PrimeStateV1, inputs: FrameInputs) -> str:
            "its life and loses the contest; a promise takes one at once unless every slot holds a promise or "
            "something you took on):\n" + "\n".join(inputs.waiting)] if inputs.waiting is not None else []),
         "HOW YOUR CONCERNS HAVE ENDED:\n" + track_record(state),
+        *([PROCESSES_HEADER + ":\n" + "\n".join(inputs.processes)] if inputs.processes is not None else []),
         "YOUR LAST READING:\n" + (state.last_reading or "(none yet)"),
         "WHAT HAPPENED TO YOUR EARLIER MOVES:\n" + ("\n".join(f"- {o}" for o in state.recent_outcomes) or "(none yet)"),
         *(["WHAT YOU TOOK ON (concerns you chose to carry out):\n" + "\n".join(inputs.intentions)]
@@ -733,7 +869,7 @@ def build_frame(state: PrimeStateV1, inputs: FrameInputs) -> str:
         sections.append(head + "\n" + inputs.sitting_line)
     if shows_now(inputs):
         sections.append("WHAT YOUR ORGANS LIVED SINCE YOUR LAST THOUGHT (other organs; what is about your concerns "
-                        "first, then one per organ before any organ's second; cite the ones you use):\n"
+                        "first; cite the ones you use):\n"
                         + "\n".join(_now_lines(inputs, state)))
     if inputs.receptors is not None or inputs.receptors_error:
         sections.append("ORGANS YOU CAN SIGNAL (family: directions it handles):\n"
@@ -744,12 +880,73 @@ def build_frame(state: PrimeStateV1, inputs: FrameInputs) -> str:
     if shows_organ_replies(inputs):
         sections.append(f"ORGAN REPLIES (last {ORGAN_REPLIES_WINDOW_H} h, newest first):\n"
                         + "\n".join(_organ_reply_lines(state, inputs)))
-    return f"Now: {inputs.now.isoformat()}\n\n" + "\n\n".join(sections)
+    return sections
+
+
+def build_frame(state: PrimeStateV1, inputs: FrameInputs) -> str:
+    """The user prompt: a few thousand characters, every section marked with its freshness."""
+    return f"Now: {inputs.now.isoformat()}\n\n" + "\n\n".join(frame_sections(state, inputs))
+
+
+def _readable_concerns(raw: Any) -> tuple[dict[str, list[Any]], list[str]]:
+    """(the concern edits that could be read, what could not be). One odd entry does not lose the thought or its other answers."""
+    if raw is None:
+        return {}, []
+    if not isinstance(raw, dict):
+        return {}, [f"the concerns could not be read: {str(raw)[:60]!r}"]
+    out: dict[str, list[Any]] = {}
+    problems = []
+    for key, model in (("add", ConcernAddV1), ("keep", None), ("drop", ConcernDropV1)):
+        given = raw.get(key)
+        for x in [] if given is None else given if isinstance(given, list) else [given]:
+            if model is ConcernDropV1 and isinstance(x, str):
+                x = {"concern_id": x}
+            if model is None and isinstance(x, dict):
+                x = x.get("concern_id")
+            try:
+                entry = TypeAdapter(model or str).validate_python(x)
+            except ValidationError:
+                problems.append(f"one entry of concerns.{key} could not be read: {str(x)[:60]!r}")
+            else:
+                out.setdefault(key, []).append(entry)
+    return out, problems
+
+
+_ANSWER_KEYS = frozenset({"reading", "concerns", "move", "pick", "refs", "threads"})
+
+
+def _unwrapped(parsed: dict[str, Any]) -> dict[str, Any]:
+    """The model sometimes puts its whole answer under one key of its own. Only when nothing at the top is ours, and exactly one thing in it is."""
+    if _ANSWER_KEYS & set(parsed):
+        return parsed
+    inside = [v for v in parsed.values() if isinstance(v, dict) and {"reading", "concerns"} & set(v)]
+    return inside[0] if len(inside) == 1 else parsed
+
+
+def _readable_move(raw: Any) -> tuple[Any, Optional[str]]:
+    """(the move or None, why it could not be read). One odd move does not lose the reading, the concerns and the other answers."""
+    if raw is None or (raw.get("kind") if isinstance(raw, dict) else raw) in ("none", "null"):
+        return None, None
+    if not isinstance(raw, dict) or raw.get("kind") not in MOVE_KINDS:
+        kind = raw.get("kind") if isinstance(raw, dict) else raw
+        return None, f"{str(kind)[:60]!r} is not a move you have"
+    try:
+        return TypeAdapter(Move).validate_python(raw).model_dump(), None
+    except ValidationError as exc:
+        bad = ", ".join(sorted({str(e["loc"][-1]) for e in exc.errors()}))
+        return None, f"the {raw['kind']} move could not be read ({bad[:100]})"
 
 
 def parse_answer(parsed: Optional[dict[str, Any]]) -> tuple[Optional[PrimeAnswerV1], Optional[str]]:
     if not isinstance(parsed, dict):
         return None, "no_json_object"
+    parsed = _unwrapped(parsed)
+    move, unread = _readable_move(parsed.get("move"))
+    concerns, problems = _readable_concerns(parsed.get("concerns"))
+    reading = parsed.get("reading") if isinstance(parsed.get("reading"), str) else ""
+    if (unread or problems) and not (reading.strip() or concerns or move or parsed.get("threads")):
+        return None, f"invalid_answer: {'; '.join([*([unread] if unread else []), *problems])[:200]}, and it says nothing else"
+    parsed = {**parsed, "reading": reading[:4000], "concerns": concerns, "move": move, "move_unread": unread, "unread": problems}
     try:
         return PrimeAnswerV1.model_validate(parsed), None
     except ValidationError as exc:
@@ -763,7 +960,7 @@ class Applied:
     dropped: list[str]
     kept: list[str]
     warnings: list[str]
-    move: Optional[Union[CuriosityFocusMoveV1, RegulateMoveV1, TakeOnMoveV1]]
+    move: Optional[Union[CuriosityFocusMoveV1, RegulateMoveV1, TakeOnMoveV1, CommissionLookMoveV1, SteerMoveV1]]
     move_refusal: Optional[str]
     # The move's references, checked for shape; the runtime still resolves each before sending.
     refs: list[RefV1] = field(default_factory=list)
@@ -879,6 +1076,10 @@ def _want_salience(listed: Mapping[str, Any]) -> Optional[float]:
     return float(value) if 0.0 <= value <= 1.0 else None
 
 
+def _clip_why(why: str) -> str:
+    return why if len(why) <= 120 else why[:119].rstrip() + "…"  # the mark: the daily letter shows this reason
+
+
 def apply_answer(
     state: PrimeStateV1, answer: PrimeAnswerV1, *, now: datetime, arc_ids: list[str], focus_pending: Optional[bool],
     receptors: Optional[Mapping[str, Sequence[str]]] = None, event_ids: Optional[list[str]] = None,
@@ -888,6 +1089,7 @@ def apply_answer(
     shown_experience: Optional[Sequence[str]] = None,
     evidence_clock: bool = False,
     contest: bool = False,
+    agenda_move_check: Optional[Callable[[Union[CommissionLookMoveV1, SteerMoveV1]], Optional[str]]] = None,
 ) -> Applied:
     """Concern edits, then the move check. Never trusts an id the frame did not show.
     ``receptors``: family -> directions it receives; None = regulation off (a regulate move is refused).
@@ -897,6 +1099,8 @@ def apply_answer(
 
     ``take_on_check(move, state after the concern edits)``: why a take-on cannot go, or None; None as the
     argument = taking on is off (a take_on move is refused, and shown).
+
+    ``agenda_move_check(move)``: the same for commission_look and steer (orion/prime/answers.py). None: the agenda could not be read.
 
     ``focus_pending``: None = unknown, and an ask move is refused (never fail open). ``focus_unread``: the
     refusal sentence for that case when the runtime knows why (a timed-out read says "timed out", #3366).
@@ -912,7 +1116,7 @@ def apply_answer(
     ``contest`` (PRIME_CONCERN_CONTEST_ENABLED, design 2026-11-17 patch 2): a concern Prime adds while all 3 slots
     are full waits for a slot (``state.waiting``) instead of being refused; the contest decides on the tick. An event
     concern records its want's own ``salience`` as ``evidence_salience`` (its contest score)."""
-    warnings: list[str] = []
+    warnings: list[str] = list(answer.unread)
     concerns = list(state.concerns)
     by_id = {c.concern_id for c in concerns}
     dropped: list[str] = []
@@ -924,9 +1128,9 @@ def apply_answer(
                 warnings.append(f"drop of unknown concern {drop.concern_id!r} ignored")
             continue
         state = close_concern(state, gone, end="dropped", now=now,
-                              note=f"dropped unresolved: {drop.why[:200] or 'no reason given'}")
+                              note=f"{CONCERN_OUTCOME_DROPPED_PREFIX} {drop.why[:200] or 'no reason given'}")
         concerns = [c for c in concerns if c.concern_id != drop.concern_id]
-        dropped.append(f"{drop.concern_id} ({drop.why[:120] or 'no reason given'})")
+        dropped.append(f"{drop.concern_id} ({_clip_why(drop.why) or 'no reason given'})")
     kept_ids = set(answer.concerns.keep) & {c.concern_id for c in concerns}
     for cid in set(answer.concerns.keep) - {c.concern_id for c in concerns}:
         warnings.append(f"keep of unknown concern {cid!r} ignored")
@@ -976,8 +1180,10 @@ def apply_answer(
     if top_refs:
         warnings.append(f"top-level refs only record experiences; {len(top_refs)} arc/act ref(s) ignored "
                         "(a move's refs carry those)")
-    move, refusal, refs = answer.move, None, []
-    if isinstance(move, TakeOnMoveV1):
+    move, refusal, refs = answer.move, answer.move_unread, []
+    if isinstance(move, (CommissionLookMoveV1, SteerMoveV1)):
+        refusal = "your agenda could not be read, so no explorer can be asked" if agenda_move_check is None else agenda_move_check(move)
+    elif isinstance(move, TakeOnMoveV1):
         edited = state.model_copy(update={"concerns": concerns})
         refusal = ("taking a concern on is switched off" if take_on_check is None
                    else take_on_check(move, edited))
@@ -1043,11 +1249,12 @@ def apply_answer(
         "concerns": concerns,
         "last_reading": answer.reading[:READING_CAP],
         "pending_changes": [],
+        "pending_dropped": 0,
         "last_thought_at": now,
         "thoughts_total": state.thoughts_total + 1,
     })
     for concern in waiting[len(state.waiting):]:
-        new_state = queue(new_state, concern)
+        new_state = queue(new_state, concern, now=now)
     experience_cites, cite_warnings = shown_cites(cited, shown_experience)
     warnings.extend(cite_warnings)
     allowed = set(shown_experience or ())
@@ -1083,6 +1290,11 @@ def summary_note(applied: Applied, *, now_use: Optional[str] = None) -> str:
         m = applied.move
         when = f" not before {m.not_before}" if m.not_before else ""
         parts.append(f"move take_on {m.concern_id}{when}: {m.why[:120]!r}")
+    elif isinstance(applied.move, CommissionLookMoveV1):
+        parts.append(f"move commission_look from {str(applied.move.start_ref)[:120]}: {str(applied.move.why)[:120]!r}")
+    elif isinstance(applied.move, SteerMoveV1):
+        m = applied.move
+        parts.append(f"move steer {m.action} {str(m.thread_id or m.request_id)[:60]}: {str(m.reason or '')[:120]!r}")
     elif applied.move is not None:
         cites = f" refs {', '.join(f'{r.kind}:{r.id}' for r in applied.refs)}" if applied.refs else ""
         parts.append(f"move curiosity_focus {applied.move.question[:120]!r}{cites}")

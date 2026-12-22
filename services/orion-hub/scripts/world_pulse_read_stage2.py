@@ -36,6 +36,7 @@ from orion.world_pulse_read.durable import (
     release_claim,
 )
 from orion.world_pulse_read.events import publish_lifecycle
+from orion.world_pulse_read.run_cap_hold import hold_reason as run_cap_hold_reason
 from orion.world_pulse_read.urls import validate_source_url
 from orion.schemas.world_pulse_read import (
     WorldPulseReadHandoffV1,
@@ -612,6 +613,9 @@ class WorldPulseReadStage2Pipeline:
         if reason == "disabled":
             logger.info("world_pulse_read_stage2_blocked reason=%s", reason)
             return reason
+        if reason is None and not force:
+            # An experiment's OFF block (orion-prediction): start no new read, still poll the running ones.
+            reason = await run_cap_hold_reason(redis)
 
         # Up to max_in_flight claims per tick, in-flight turns first (CLAIM_STAGE2_SQL
         # order): see WorldPulseReadPipeline.tick. One claim per tick serialized Stage 2.

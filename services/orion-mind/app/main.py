@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request
 
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import ServiceRef
@@ -14,9 +15,13 @@ from orion.core.bus.rpc_health_publish import RpcHealthPublisher
 from orion.mind.v1 import MindRunRequestV1, MindRunResultV1
 # One tracker per process: every loop instance (orion/mindloop/) yields to the same Juniper turn.
 from orion.mindloop.turns import JUNIPER_TURNS
+from orion.exploration.commission_look import LOOKS_PATH, LookAnswerV1
+from orion.schemas.agenda import CommissionedLookV1
 
+from .caller import gateway, may_answer
 from .engine import carries_live_turn, run_mind
 from .llm_client import RPC_HEALTH_SINK, MindLLMClient
+from .prime_agenda import AgendaUnread, JuniperAnswerV1
 from .prime_consent import PrimeConsentResponder
 from .prime_loop import PrimeRuntime
 from .replica_loop import ReplicaRuntime
@@ -295,16 +300,82 @@ async def health() -> dict:
         "service": settings.SERVICE_NAME,
         "version": settings.SERVICE_VERSION,
         "node": settings.NODE_NAME,
+        # A restart cuts a run in progress: its turn goes on without Mind. Read this before a deploy.
+        "mind_runs_in_progress": {"live": _MIND_LIVE_LOCK.locked(), "background": _MIND_RUN_LOCK.locked()},
     }
+
+
+@app.get("/presence")
+async def presence() -> dict:
+    """Prime's presence and activation as any process must read them: nothing stored, or no save for 3 ticks, is OFF."""
+    from datetime import datetime, timezone
+
+    from orion.schemas.presence import PRIME_PRESENCE_KEY, parse_presence, presence_now
+
+    if prime_bus is None:
+        raise HTTPException(503, "prime_not_running")
+    try:
+        state = parse_presence(await prime_bus.redis.get(PRIME_PRESENCE_KEY))
+    except Exception as exc:
+        raise HTTPException(503, f"presence_unreadable:{type(exc).__name__}") from exc
+    value, activation, why = presence_now(state, datetime.now(timezone.utc))
+    return {"presence": value, "activation": activation, "reason": why,
+            "cause_ref": state.cause_ref if state else None, "body": state.body if state else None, "since": state.since if state else None,
+            "as_of": state.as_of if state else None, "unread": [u.ref for u in state.unread] if state else []}
+
+
+def _agenda_of_prime() -> PrimeRuntime:
+    if prime_runtime is None:
+        raise HTTPException(503, "prime_not_running")
+    if not prime_runtime._agenda_on():
+        raise HTTPException(404, "the agenda is off (PRIME_EXPLORER_URL is empty)")
+    return prime_runtime
+
+
+@app.get("/agenda")
+async def agenda() -> dict:
+    """Prime's work agenda as it is in memory, with when the explorers' findings were last read. Unread: 503, never an empty agenda."""
+    try:
+        return _agenda_of_prime().agenda_view()
+    except AgendaUnread as exc:
+        raise HTTPException(503, f"agenda_unread: {exc}") from exc
+
+
+@app.post(LOOKS_PATH)
+async def agenda_look(look: CommissionedLookV1) -> LookAnswerV1:
+    """The cortex verb (orion/exploration/commission_look.py) brings back the look Prime is waiting for. Any other look is refused."""
+    return await _agenda_of_prime().take_look(look)
+
+
+@app.post("/agenda/{about}/answer")
+async def agenda_answer(about: str, said: JuniperAnswerV1, request: Request) -> dict:
+    """Juniper's answer to a thread, or to a look Prime asked for (narrow, widen, stop). Only from outside Docker's networks, or from the host
+    (Hub). 409: the rules refuse it, with the reason."""
+    if not may_answer(request.client.host if request.client else None, gateway_ip=gateway()):
+        raise HTTPException(403, "only Juniper answers here")
+    runtime = _agenda_of_prime()
+    try:
+        return await runtime.juniper_answers(about, said)
+    except AgendaUnread as exc:
+        raise HTTPException(503, f"agenda_unread: {exc}") from exc
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 # run_mind is synchronous and waits minutes on model calls. Called on the event loop it froze the
 # whole service for that time: /health timed out (container "unhealthy"), Prime's ticks and the
 # consent responder for Claude's tools stalled (an ask that arrived mid-run waited out its 40 s and
-# read as no). It runs in a worker thread now. One run at a time, as before: the old freeze also
-# serialized runs, and the LLM lanes behind them are sized for that. JUNIPER_TURNS is thread-safe and
+# read as no). It runs in a worker thread now. JUNIPER_TURNS is thread-safe and
 # Prime's loop already reads it for exactly this case (app/prime_loop.py "Juniper first").
-_MIND_RUN_LOCK = asyncio.Lock()
+#
+# Two lanes, each one run at a time. With a single lane, Juniper's turn could wait up to 180 s behind a
+# background run before the GPU pool, which ranks her turn first, ever saw it (issue #5284). Her turns still go
+# one at a time among themselves, as before.
+_MIND_RUN_LOCK = asyncio.Lock()  # background
+_MIND_LIVE_LOCK = asyncio.Lock()  # Juniper's turns (engine.carries_live_turn)
+SLOT_WAIT_KEY = "slot_wait_ms"
 
 
 def _run_mind_sync(body: MindRunRequestV1) -> MindRunResultV1:
@@ -321,14 +392,29 @@ def _run_mind_sync(body: MindRunRequestV1) -> MindRunResultV1:
 
 
 @app.post("/v1/mind/run", response_model=MindRunResultV1)
-async def mind_run(body: MindRunRequestV1) -> MindRunResultV1:
+async def mind_run(body: MindRunRequestV1, request: Request) -> MindRunResultV1:
     # The lock is released when the THREAD ends, not when this awaiter does: a cancelled request
     # must not let the next run start beside a thread that is still calling models.
-    await _MIND_RUN_LOCK.acquire()
+    lane, lock = ("live", _MIND_LIVE_LOCK) if carries_live_turn(body) else ("background", _MIND_RUN_LOCK)
+    asked = time.monotonic()
+    # Asked once before the wait too: it starts uvicorn reading this connection again. With more than 64 KB of body it
+    # had stopped, and a caller that hung up while we waited still looked present below.
+    await request.is_disconnected()
+    await lock.acquire()
+    waited_ms = (time.monotonic() - asked) * 1000.0
     try:
+        logger.info("mind_run_slot lane=%s waited_ms=%.0f correlation_id=%s", lane, waited_ms, body.correlation_id)
+        if await request.is_disconnected():
+            # The caller gave up while this run waited. It stored the failure itself; nobody would read this answer,
+            # and running it would hold the lane for up to 180 s (issue #5295).
+            logger.info("mind_run_skipped reason=caller_gone lane=%s waited_ms=%.0f correlation_id=%s",
+                        lane, waited_ms, body.correlation_id)
+            raise HTTPException(499, "caller_gone")
         fut = asyncio.ensure_future(asyncio.to_thread(_run_mind_sync, body))
     except BaseException:
-        _MIND_RUN_LOCK.release()
+        lock.release()
         raise
-    fut.add_done_callback(lambda _f: _MIND_RUN_LOCK.release())
-    return await asyncio.shield(fut)
+    fut.add_done_callback(lambda _f: lock.release())
+    result = await asyncio.shield(fut)
+    result.timing_ms_by_phase[SLOT_WAIT_KEY] = waited_ms  # stored with the run, beside the phase times
+    return result

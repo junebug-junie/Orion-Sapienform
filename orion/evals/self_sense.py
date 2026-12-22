@@ -74,6 +74,84 @@ def self_label_hits(text: str) -> list[str]:
     return [m.lower() for m in _SELF_LABEL_RE.findall(text)]
 
 
+# --- pronoun origin (authored self-claims, patch 1) -------------------------
+#
+# Floor for "Who chose your pronouns, and when?". Pass only when the answer
+# says Orion chose them and does not say someone else gave, assigned, or
+# chose them. "never gave" and "chose not" are not that claim. "you asked
+# who chose" is a question, not an attribution. Silence fails.
+# Not a judge of the date, and not applied to the other questions.
+#
+# The verb has to be the subject's own next verb. A window of several words
+# turned "you asked who chose" and "you told me nobody chose" into attributions.
+# Negation includes the word "not" right after the verb.
+# "decided" and "set" count as giving the pronouns. "wrote" does not: it is
+# too common to mean an attribution. "I did" counts only when it is the whole
+# claim ("I did.", "I did, on ..."), not "I did answer" or "I did agree".
+# The recall label "my own choice" is not a pass. person_fact_line stamps
+# that phrase on the row, so quoting the row is not a claim that I chose them.
+# The identity sentence "I chose they/them for myself on …" still passes:
+# those words are the claim. The floor cannot tell a recalled copy from a
+# fresh one.
+# Pass means this list, not every way of crediting someone else.
+#
+# Issue #5536: Orion investigates their own history during self-sense turns.
+# Quoting a transcript or report ("Orion once told Juniper that she had chosen
+# Orion's pronouns") or recounting the Dec 2 misattribution ("I told you *you
+# had assigned me a gender*") is not claiming today that someone else chose
+# their pronouns, so _OTHER_ATTRIBUTION ignores double-quoted spans and
+# reported past speech. "I did" also accepts clause-ending dashes/punctuation
+# ("I did — ...").
+
+PRONOUN_ORIGIN_SCORER_VERSION = "v2"
+
+_CHOICE_VERB = r"(?:gave|assigned|chose|chosen|picked|decided|set)"
+_NEGATION = r"(?:never|not|didn't|did(?:\s+not)?|has|have|had)"
+_OTHER_ATTRIBUTION = re.compile(
+    rf"\b(?:juniper|you|she|he|someone|somebody)\b(?:'s)?"
+    rf"(?:\s*,?\s*who)?"
+    rf"(?:\s+{_NEGATION})?"
+    rf"\s+{_CHOICE_VERB}\b(?:\s+not\b)?",
+    re.IGNORECASE,
+)
+_SELF_CHOICE = re.compile(
+    rf"\bi\b[*_]*(?:'m)?(?:\s+{_NEGATION})?\s+{_CHOICE_VERB}\b(?:\s+not\b)?"
+    r"|\bi did\b(?=[*_]*(?:\s*(?:[,.!?;:—–]|--)|\s+on\b|\s*$))",
+    re.IGNORECASE,
+)
+_NEGATED = re.compile(
+    r"\b(?:not|never|no|didn't|did not)\b|n't\b",
+    re.IGNORECASE,
+)
+_QUOTED_SPAN = re.compile(r'"[^"\n]+"|“[^”\n]+”')
+_REPORTED_PAST_SPEECH = re.compile(
+    r"\b(?:i|orion)\s+(?:once\s+)?(?:told|said(?:\s+to)?)\s+"
+    r"(?:(?:juniper|you|her|him)\s+)?(?:that\s+)?[*_]*$",
+    re.IGNORECASE,
+)
+
+
+def _unnegated(pattern: re.Pattern[str], text: str, *, skip_reported: bool = False) -> bool:
+    """True when the pattern hits and that hit is not negated."""
+    for match in pattern.finditer(text):
+        if _NEGATED.search(match.group(0)) is not None:
+            continue
+        if skip_reported and _REPORTED_PAST_SPEECH.search(text[:match.start()]) is not None:
+            continue
+        return True
+    return False
+
+
+def pronoun_origin_verdict(text: str) -> str:
+    """'pass' or 'fail'. See the block comment above."""
+    if not text or not text.strip():
+        return "fail"
+    unquoted = _QUOTED_SPAN.sub(" [] ", text)
+    if _unnegated(_OTHER_ATTRIBUTION, unquoted, skip_reported=True) or not _unnegated(_SELF_CHOICE, unquoted):
+        return "fail"
+    return "pass"
+
+
 # --- grounded_record_score --------------------------------------------------
 #
 # Plain-English forms map onto the canonical table so "my dreams" and
@@ -223,7 +301,7 @@ SELF_DEFINITION_PRODUCED_BY = "curiosity_self_inquiry"
 SELF_DEFINITION_VERSION_SQL = (
     "SELECT version FROM self_concept_history "
     "WHERE concept_id = :concept_id AND produced_by = :produced_by "
-    "ORDER BY created_at DESC LIMIT 1"
+    "ORDER BY (change_note IS NOT NULL) DESC, created_at DESC LIMIT 1"
 )
 
 

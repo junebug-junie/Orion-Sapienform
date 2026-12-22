@@ -127,6 +127,26 @@ def _parse(line: bytes) -> Dict[str, Any]:
     return ev if isinstance(ev, dict) else {}
 
 
+def _tool_use_starts_background(line: bytes) -> bool:
+    """True when a stream-json line contains a tool_use that may leave a child
+    running after the turn ends: Bash(run_in_background=True) or context-mode
+    ctx_execute(background=True)."""
+    if b'"tool_use"' not in line or (b"run_in_background" not in line and b'"background"' not in line):
+        return False
+    ev = _parse(line)
+    msg = ev.get("message")
+    blocks = msg.get("content") if isinstance(msg, dict) else None
+    if not isinstance(blocks, list):
+        return False
+    for block in blocks:
+        if not isinstance(block, dict) or block.get("type") != "tool_use":
+            continue
+        inp = block.get("input")
+        if isinstance(inp, dict) and (inp.get("run_in_background") is True or inp.get("background") is True):
+            return True
+    return False
+
+
 def _kill_group(proc: Any) -> None:
     """SIGKILL the process and its MCP children (it leads its own session).
 
@@ -187,9 +207,28 @@ def clear_slot_bindings(slot: "_Slot") -> None:
         logger.warning("fcc_warm_pool_binding_clear_failed slot=%s error=%r", slot.slot_id, exc)
 
 
+def clear_slot_docker_config(slot: "_Slot", *, remove: bool = False) -> None:
+    from orion.harness.turn_docker_config import write_turn_docker_config
+
+    if slot.keep_docker_config or not slot.docker_config_dir.is_dir():
+        return
+    try:
+        write_turn_docker_config(slot.docker_config_dir, "")
+    except OSError as exc:  # unwritable/full state dir: unlink stale config.json so no header lingers
+        logger.warning("fcc_warm_pool_docker_config_clear_failed slot=%s error=%r", slot.slot_id, exc)
+        if not remove:
+            try:
+                (slot.docker_config_dir / "config.json").unlink(missing_ok=True)
+            except OSError:
+                pass
+    if remove:
+        shutil.rmtree(slot.docker_config_dir, ignore_errors=True)
+
+
 class _Slot:
     def __init__(self, idx: int, state_dir: Path) -> None:
         self.slot_id = f"s{idx}"
+        self.state_dir = state_dir
         # empty -> starting -> idle <-> busy ; retiring -> starting ; dead -> starting
         self.state = "empty"
         self.proc: Any = None
@@ -197,6 +236,19 @@ class _Slot:
         self.model_id: Optional[str] = None
         self.n_ctx: Optional[int] = None
         self.env_file = state_dir / f"{self.slot_id}.turn_env.sh"
+        # Per-generation Docker client config directory, inherited by the warm Claude
+        # process and long-lived MCP servers (e.g. context-mode). config.json is
+        # atomically rewritten with the current turn's X-Orion-Turn on acquire(),
+        # cleared on release(), and removed on process retirement so a detached
+        # descendant from a prior generation can never read the next generation's id.
+        # Exception: see keep_docker_config.
+        self.docker_config_dir = state_dir / f"{self.slot_id}.g0.docker_config"
+        # True once this process's turn started a background child. The child may be
+        # detached and outlive the group kill, so clear_slot_docker_config leaves that turn's
+        # id in place: a late docker call then names the turn that started it instead of
+        # arriving with no header. The process is always retired after such a turn, so no
+        # later turn uses this dir; _spawn sweeps it after DOCKER_CONFIG_TTL_SEC.
+        self.keep_docker_config = False
         # Per-turn reading/introspect binding, re-read by the MCP servers on every
         # tool call (orion/fcc/turn_binding_file.py). Empty between turns.
         self.reading_binding_file = state_dir / f"{self.slot_id}.reading_binding.json"
@@ -270,10 +322,12 @@ class WarmTurn:
         if not line:
             self.eof = True
             return b""
-        if b'"tool_use"' in line and b"run_in_background" in line:
-            # A background shell can outlive the turn inside a warm process (it
-            # holds the slot secret); never hand this process to another turn.
+        if _tool_use_starts_background(line):
+            # A background shell or detached context-mode command can outlive the turn
+            # (holding the slot secret or docker_config_dir); never hand this process on.
             self.recycle_after = True
+            if self.slot.proc is self._proc:
+                self.slot.keep_docker_config = True
         if b'"result"' in line:
             ev = _parse(line)
             if ev.get("type") == "result":
@@ -451,35 +505,47 @@ class WarmPool:
             # bus); this process has none, so never run the turn here without them.
             return self._miss(correlation_id, "reading_tools_unavailable")
         slot.state = "busy"
+        slot.busy_since = time.monotonic()
+        proc = slot.proc
 
         slot.stderr_tail.clear()
         try:
             from orion.harness.fcc_motor import TURN_CORRELATION_ENV
-            from orion.harness.turn_docker_config import docker_config_env
+            from orion.harness.turn_docker_config import write_turn_docker_config
 
             # The warm process env predates this turn; the env file is sourced by every Bash call.
             # No DOCKER_HOST here: the container env already names the door (spec 2026-12-03, A1).
-            # A2: DOCKER_CONFIG stamps X-Orion-Turn on every docker CLI call from this turn.
-            # Always set or unset DOCKER_CONFIG: a bare omit leaves the previous export in Bash.
+            # A2 / issue #5574: rewrite the slot's per-generation DOCKER_CONFIG/config.json in place
+            # so both Bash and long-lived MCP servers (e.g. context-mode) send this turn's X-Orion-Turn.
             per_turn: dict[str, Optional[str]] = dict(turn_env)
-            if correlation_id:
-                state = self._state_dir or Path(tempfile.gettempdir())
-                per_turn.update(docker_config_env(correlation_id, state))
-                per_turn[TURN_CORRELATION_ENV] = correlation_id
+            clean_corr = (correlation_id or "").strip()
+            if "\r" in clean_corr or "\n" in clean_corr:
+                clean_corr = ""
+            write_turn_docker_config(slot.docker_config_dir, clean_corr)
+            per_turn["DOCKER_CONFIG"] = str(slot.docker_config_dir)
+            if clean_corr:
+                per_turn[TURN_CORRELATION_ENV] = clean_corr
             else:
-                per_turn["DOCKER_CONFIG"] = None
                 per_turn[TURN_CORRELATION_ENV] = None
             write_turn_env_file(slot.env_file, per_turn)
             if slot.reading_tools:
                 write_slot_bindings(slot, reading_binding)
             await self._clear(slot, timeout=self.config.clear_timeout_sec)
+            if self._stopping or slot.proc is not proc or slot.state != "busy":
+                if slot.proc is proc:
+                    clear_slot_docker_config(slot)
+                return self._miss(correlation_id, "pool_stopped" if self._stopping else "slot_replaced")
             self.registry.bind(slot.slot_id, binding)
         except asyncio.CancelledError:
-            self._schedule_respawn(slot, reason="acquire_cancelled")
+            if slot.proc is proc:
+                clear_slot_docker_config(slot)
+                self._schedule_respawn(slot, reason="acquire_cancelled")
             raise
         except Exception as exc:  # noqa: BLE001 -- named in the reason; the turn falls back
-            slot.last_error = f"clear_failed:{type(exc).__name__}: {exc}"
-            self._schedule_respawn(slot, reason="clear_failed")
+            if slot.proc is proc:
+                clear_slot_docker_config(slot)
+                slot.last_error = f"clear_failed:{type(exc).__name__}: {exc}"
+                self._schedule_respawn(slot, reason="clear_failed")
             return self._miss(correlation_id, f"clear_failed:{type(exc).__name__}")
         slot.turns += 1
         slot.last_used = time.monotonic()
@@ -498,10 +564,14 @@ class WarmPool:
 
     async def _release(self, turn: WarmTurn) -> None:
         slot = turn.slot
-        self.registry.unbind(slot.slot_id)
         if slot.proc is not turn._proc:
             return  # already replaced (e.g. pool stopped mid-turn); respawn cleared the files
+        self.registry.unbind(slot.slot_id)
+        slot.busy_since = 0.0
         clear_slot_bindings(slot)
+        clear_slot_docker_config(slot)
+        if slot.state != "busy":
+            return  # already retiring or stopped; never flip back to idle
         healthy = turn.result_seen and not turn.killed and slot.alive()
         if not healthy:
             reason = "killed" if turn.killed else ("process_died" if turn.eof else "turn_abandoned")
@@ -602,6 +672,14 @@ class WarmPool:
         )
         # The relay supplies the real credential per turn.
         env.pop("ANTHROPIC_API_KEY", None)
+        from orion.harness.turn_docker_config import cleanup_stale_docker_configs, write_turn_docker_config
+
+        slot.docker_config_dir = slot.state_dir / f"{slot.slot_id}.g{slot.generation}.docker_config"
+        cleanup_stale_docker_configs(
+            slot.state_dir, pattern="*.docker_config", keep={s.docker_config_dir for s in self._slots}
+        )
+        write_turn_docker_config(slot.docker_config_dir, "")
+        env["DOCKER_CONFIG"] = str(slot.docker_config_dir)
         env["CLAUDE_ENV_FILE"] = str(slot.env_file)
         write_turn_env_file(slot.env_file, {})
         process_tag = f"fcc-warm-{slot.slot_id}-g{slot.generation}"
@@ -700,6 +778,16 @@ class WarmPool:
         self.registry.forget_slot(slot.slot_id)
         slot.proc = None
         slot.signature = None
+        slot.busy_since = 0.0
+        # Every retire path (stop, respawn with no wanted model, kill, recycle) clears
+        # and removes this generation's docker_config dir so no lingering header stays on
+        # disk and no detached descendant can read the next generation's turn id. A turn
+        # that started a background child leaves its own id behind (keep_docker_config).
+        clear_slot_docker_config(slot, remove=True)
+        if slot.keep_docker_config:
+            # Let go of the kept dir, so a second retire (failed spawn, stop) cannot remove it.
+            slot.docker_config_dir = slot.state_dir / f"{slot.slot_id}.retired.docker_config"
+            slot.keep_docker_config = False
 
     async def _drain_stderr(self, slot: _Slot, proc: Any) -> None:
         # A long-lived process's stderr pipe must be read, or it fills and blocks the CLI.
@@ -738,6 +826,7 @@ class WarmPool:
                 # finally). Reclaim rather than leave the pool permanently busy.
                 logger.warning("fcc_warm_pool_busy_reclaimed slot=%s busy_sec=%.0f", slot.slot_id, now - slot.busy_since)
                 self.registry.unbind(slot.slot_id)
+                clear_slot_docker_config(slot)
                 self._schedule_respawn(slot, reason="busy_reclaimed")
             elif slot.state == "idle" and now - slot.last_used >= IDLE_PROBE_AFTER_SEC:
                 slot.state = "busy"

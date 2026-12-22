@@ -3,7 +3,7 @@ order 3 "R2/R3 core").
 
 One invocation per (coalesced) event on the day's thread ``temporal_self:orion:<local date>``:
 
-    ingest -> regulate -> physiology -> immune -> self_monitor -> chronicle -> done
+    ingest -> regulate -> physiology -> immune -> self_monitor -> feeling -> chronicle -> done
 
 * regulate: reads E1/S1/S2 (``deps.read_inputs``), folds them through the pure, I/O-free
   ``orion.regulation.arousal.classify_arousal`` with the previous reading carried by the
@@ -56,18 +56,32 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Optional, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
+from orion.feeling.baselines import utc as feeling_utc
+from orion.feeling.news import (
+    FeelingNewsConfig,
+    FeelingNewsState,
+    deserialize_news_state,
+    feeling_news,
+    local_day as feeling_local_day,
+    seed_feeling_news_state,
+    serialize_news_state,
+)
+from orion.feeling.reducer import reduce_feeling_frame
 from orion.regulation.arousal import classify_arousal, strain_causes
 from orion.regulation.immune import ImmuneConfig, sweep as immune_sweep
 from app.body_binding import binding_row, keep_entry, plan_constraint
 from orion.physiology.body import BodyConfig, BodyInputs, HeatInput, build_physiology_state
 from orion.physiology.budget import SELF_SPENT_CONSTRAINTS
 from orion.schemas.drive_reading import DriveReadingV1
+from orion.schemas.feeling import FeelingFrameV1, FeelingTransitionV1
 from orion.schemas.physiology import PhysiologyStateV1
 from orion.schemas.self_monitor import SelfMonitorStateV1
 from orion.self_monitor.host import evaluate as self_monitor_evaluate
@@ -79,10 +93,17 @@ from orion.schemas.regulation import (
     ArousalReadingV1,
     RegulationStateV1,
 )
+from zoneinfo import ZoneInfo
+
+from app.feeling_store import (
+    FeelingDailyRollup,
+    advance_daily_rollup,
+    empty_daily_rollup,
+)
 
 logger = logging.getLogger("orion-durable-runs.temporal_self_graph")
 
-NODES = ("ingest", "regulate", "physiology", "immune", "self_monitor", "chronicle", "done")
+NODES = ("ingest", "regulate", "physiology", "immune", "self_monitor", "feeling", "chronicle", "done")
 IMMUNE_TRACE_CAP = 20   # finding ids kept in the checkpoint
 
 
@@ -113,6 +134,11 @@ class TemporalSelfGraphState(TypedDict, total=False):
     self_monitor_at: Optional[str]   # when the self_monitor node last ran (ISO), success or failure
     # {carry: {faculty: compact hysteresis + recorded status}, summary: {...}}: carried across days.
     self_monitor: Optional[dict]
+    # Feeling Patch 1 shadow node: one-line summary for /health, serialized FeelingNewsState carry,
+    # and local-day arousal_read_failures_today counter (both carries cross midnight in CARRIED_KEYS).
+    feeling: Optional[dict]
+    feeling_news: Optional[dict]
+    feeling_arousal_failures: Optional[dict]
 
 
 @dataclass
@@ -137,6 +163,8 @@ class TemporalSelfDeps:
     # and every statement has a 30 s timeout; this catches anything else (review finding: a hung
     # read would otherwise hold every queued tick and chat turn, and the regulate checkpoint).
     chronicle_timeout_sec: float = 120.0
+    # Rest mode: copy new rest transitions into temporal_self_event, before the chronicle reads it. Never raises.
+    copy_rest_transitions: Optional[Callable[[], Awaitable[int]]] = None
     # R4 immune sweep. read: now -> {(node, channel): samples} and {(node, channel): semantics};
     # record: (findings, day_id, now) -> written ok. None = TEMPORAL_SELF_IMMUNE_ENABLED off.
     read_immune_series: Optional[Callable[[datetime], Awaitable[tuple[dict, dict]]]] = None
@@ -158,6 +186,10 @@ class TemporalSelfDeps:
     # ORION_PHYSIOLOGY_PRICES_ENABLED off: the Body readings are published unpriced.
     price_body: Optional[Callable[[PhysiologyStateV1, BodyInputs, Optional[dict], datetime],
                                   tuple[PhysiologyStateV1, dict]]] = None
+    # needs-not-cost Patch 1 (SHADOW): (now, priced state) -> PhysiologyNeedsV1 (orion.physiology.needs). Its own
+    # reads fail one by one into "unread" needs; a raise here costs only the needs (warning needs_failed).
+    # None = ORION_PHYSIOLOGY_NEEDS_ENABLED off.
+    read_needs: Optional[Callable[[datetime, PhysiologyStateV1], Awaitable[Any]]] = None
     # Felt state: write one body_binding row (app.body_binding.binding_row) -> written ok. None =
     # TEMPORAL_SELF_BINDING_ARCS_ENABLED off (or physiology off): no rows, no binding arcs.
     record_binding: Optional[Callable[[dict], Awaitable[bool]]] = None
@@ -174,6 +206,18 @@ class TemporalSelfDeps:
     self_monitor_interval_sec: float = 3600.0
     # The live read is ~1 s (patch 1's report, 11-03); each of the 5 reads has a 15 s timeout.
     self_monitor_timeout_sec: float = 120.0
+    # Feeling Patch 1 shadow node (docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md).
+    # read_feeling_inputs: now -> FeelingInputsBundle (arousal via canonical arousal_read/arousal_view,
+    # plus read-only Postgres loaders). None = FEELING_SHADOW_ENABLED off.
+    read_feeling_inputs: Optional[Callable[[datetime], Awaitable[Any]]] = None
+    project_feeling: Optional[Callable[[FeelingFrameV1], Awaitable[None]]] = None
+    record_feeling_transition: Optional[Callable[[FeelingTransitionV1], Awaitable[bool]]] = None
+    load_feeling_seed: Optional[Callable[[datetime], Awaitable[Optional[list[FeelingTransitionV1]]]]] = None
+    load_feeling_rollup: Optional[Callable[[str], Awaitable[Optional[FeelingDailyRollup]]]] = None
+    record_feeling_rollup: Optional[Callable[[FeelingDailyRollup], Awaitable[Optional[int]]]] = None
+    feeling_news_config: Optional[FeelingNewsConfig] = None
+    feeling_tz_name: str = "America/Denver"
+    feeling_timeout_sec: float = 30.0
 
 
 def _dt(v: Any) -> Optional[datetime]:
@@ -365,6 +409,12 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
                 except Exception:  # noqa: BLE001 - a price bug must not cost the Body readings
                     logger.warning("physiology_prices_failed", exc_info=True)
                     model = model.model_copy(update={"warnings": list(model.warnings) + ["prices_failed"]})
+            if deps.read_needs is not None:
+                try:
+                    model = model.model_copy(update={"needs": await deps.read_needs(now, model)})
+                except Exception:  # noqa: BLE001 - a needs bug must not cost the Body readings
+                    logger.warning("physiology_needs_failed", exc_info=True)
+                    model = model.model_copy(update={"warnings": list(model.warnings) + ["needs_failed"]})
             await deps.project_physiology(model)
             return model
 
@@ -387,6 +437,7 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
         out = {"physiology_at": now.isoformat(),
                "physiology": {"tick_id": model.tick_id, "constraints": len(model.constraints),
                               "no_reading": missing, "error": None,
+                              "need_drive": None if model.needs is None else model.needs.drive,
                               "strain": None if model.strain is None else model.strain.value,
                               "strain_constraint": None if model.strain is None else model.strain.constraint}}
         if "carry" in prices_out:
@@ -543,7 +594,292 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
         return {"self_monitor_at": now.isoformat(), "self_monitor": {"carry": new_carry, "summary": out},
                 "warnings": warnings + problems}
 
+    async def feeling(state: TemporalSelfGraphState) -> dict:
+        if deps.read_feeling_inputs is None:
+            return {}
+        now = deps.now()
+        tz = ZoneInfo(deps.feeling_tz_name)
+        today_str = feeling_local_day(now, tz).isoformat()
+        prev_news = deserialize_news_state(state.get("feeling_news"))
+        prev_fail_carry = state.get("feeling_arousal_failures")
+        prev_failures = (
+            int(prev_fail_carry.get("count") or 0)
+            if isinstance(prev_fail_carry, dict) and prev_fail_carry.get("day") == today_str
+            else None
+        )
+        warnings = list(state.get("warnings") or [])
+        t_start = time.monotonic()
+        # Held outside run() so the timeout/exception returns can still report store problems and
+        # whether today's rollup write committed (Orion PR #5639 r3 Q2). None = no rollup recorder.
+        problems: list[str] = []
+        rollup: dict[str, Optional[bool]] = {
+            "written": None if deps.record_feeling_rollup is None else False,
+            "attempted": False,
+        }
+
+        def _failed_store_warnings() -> list[str]:
+            # The tick's delta is lost either way; the name says whether the upsert ever started.
+            store = list(problems)
+            if rollup["written"] is False and "feeling_rollup_write_failed" not in store:
+                store.append(
+                    "feeling_rollup_write_failed" if rollup["attempted"] else "feeling_rollup_write_not_attempted"
+                )
+            return store
+
+        async def run() -> tuple[
+            FeelingFrameV1,
+            Optional[FeelingNewsState],
+            Optional[int],
+            Optional[FeelingTransitionV1],
+            Optional[int],
+            list[str],
+        ]:
+            news_state = prev_news
+            failures_base = prev_failures
+            seed_failed = False
+            if news_state is None:
+                seeded_txs: Optional[list[FeelingTransitionV1]] = []
+                if deps.load_feeling_seed is not None:
+                    seeded_txs = await deps.load_feeling_seed(now)
+                if seeded_txs is None:
+                    # Cold-restart seed query failed: fail closed on transitions & checkpoint carry so
+                    # the next tick retries seeding without duplicating onset or resetting daily counts.
+                    seed_failed = True
+                    problems.append("feeling_seed_read_failed")
+                else:
+                    news_state = (
+                        seed_feeling_news_state(seeded_txs, tz, config=deps.feeling_news_config)
+                        if seeded_txs
+                        else FeelingNewsState()
+                    )
+                    if failures_base is None:
+                        today_counts = [
+                            int(tx.arousal_read_failures_today)
+                            for tx in seeded_txs
+                            if tx.arousal_read_failures_today is not None
+                            and feeling_local_day(tx.at, tz).isoformat() == today_str
+                        ]
+                        failures_base = max(today_counts, default=0)
+
+            # On cold restart (no today failure counter in checkpoint), also seed failures_base from
+            # feeling_daily_rollup so a zero-transition day with prior arousal failures stays accurate.
+            if prev_failures is None and deps.load_feeling_rollup is not None:
+                try:
+                    seeded_rollup = await deps.load_feeling_rollup(today_str)
+                except Exception:  # noqa: BLE001 - rollup read error must never abort feeling
+                    logger.warning("feeling_rollup_load_failed day_id=%s", today_str, exc_info=True)
+                    seeded_rollup = None
+                if seeded_rollup is None:
+                    problems.append("feeling_rollup_read_failed")
+                elif failures_base is not None:
+                    failures_base = max(failures_base, seeded_rollup.arousal_read_failures_today)
+                elif not seed_failed:
+                    failures_base = seeded_rollup.arousal_read_failures_today
+
+            bundle = await deps.read_feeling_inputs(now)
+            failures_today: Optional[int] = (
+                None
+                if seed_failed
+                else (failures_base if failures_base is not None else 0) + (1 if bundle.arousal_read_failed else 0)
+            )
+            # Arousal freshness is judged exclusively by canonical arousal_read/arousal_view before
+            # reaching here (non-known views arrive as level="unknown"); math.inf disables any
+            # duplicate age gate inside extract_embodied_evidence.
+            frame = reduce_feeling_frame(
+                now,
+                need_history=bundle.need_history,
+                relief_rules=bundle.relief_rules,
+                act_outcomes=bundle.act_outcomes,
+                turn_changes=bundle.turn_changes,
+                arousal=bundle.arousal,
+                arousal_read_failures_today=failures_today,
+                body_constraints=bundle.body_constraints,
+                faculty_changes=bundle.faculty_changes,
+                include_learning=False,
+                max_arousal_age_sec=math.inf,
+            )
+            if bundle.warnings:
+                merged_warnings = list(dict.fromkeys([*frame.warnings, *bundle.warnings]))
+                frame = frame.model_copy(update={"warnings": merged_warnings})
+
+            async def _project(f: FeelingFrameV1) -> None:
+                if deps.project_feeling is None:
+                    return
+                try:
+                    await deps.project_feeling(f)
+                except Exception:  # noqa: BLE001 - Redis down must not lose transition persistence
+                    logger.warning("feeling_project_failed", exc_info=True)
+                    problems.append("feeling_project_failed")
+
+            async def _record_rollup(
+                f: FeelingFrameV1,
+                *,
+                delta_gap: int = 0,
+                delta_cap: int = 0,
+                emitted: bool = False,
+            ) -> Optional[int]:
+                if deps.record_feeling_rollup is None:
+                    return None
+                tick_delta = advance_daily_rollup(
+                    empty_daily_rollup(today_str),
+                    f,
+                    delta_gap=delta_gap,
+                    delta_cap=delta_cap,
+                    emitted_transition=emitted,
+                    arousal_read_failed=bundle.arousal_read_failed,
+                    elapsed_ms=round((time.monotonic() - t_start) * 1000.0, 1),
+                    now=now,
+                )
+                ticks_today_val: Optional[int] = None
+                rollup["attempted"] = True
+                try:
+                    ticks_today_val = await deps.record_feeling_rollup(tick_delta)
+                except Exception:  # noqa: BLE001
+                    logger.warning("feeling_rollup_record_failed", exc_info=True)
+                if ticks_today_val is None:
+                    problems.append("feeling_rollup_write_failed")
+                else:
+                    rollup["written"] = True
+                return ticks_today_val
+
+            if seed_failed or news_state is None:
+                await _project(frame)
+                ticks_today_val = await _record_rollup(frame)
+                return frame, None, None, None, ticks_today_val, problems
+
+            news_before = news_state
+            next_news, tx = feeling_news(news_before, frame, tz, config=deps.feeling_news_config)
+            if tx is not None and prev_news is not None and deps.load_feeling_seed is not None:
+                # Commit-window crash guard (Orion PR #5635 r1 Q6): if a prior tick succeeded in
+                # INSERTing into temporal_self_event and crashed before LangGraph committed the
+                # checkpoint, Postgres is ahead of prev_news. Reconcile right before writing
+                # (<=8/day; zero extra queries on non-emitting ticks) so we never write a semantic double.
+                db_txs = await deps.load_feeling_seed(now)
+                if db_txs is None:
+                    problems.append("feeling_reconcile_read_failed")
+                    await _project(frame)
+                    ticks_today_val = await _record_rollup(frame)
+                    return frame, news_state, failures_today, None, ticks_today_val, problems
+                latest_db_at = max((feeling_utc(t.at) for t in db_txs), default=None)
+                ckpt_last_at = news_state.last_event_at
+                if latest_db_at is not None and (ckpt_last_at is None or latest_db_at > ckpt_last_at):
+                    news_state = seed_feeling_news_state(db_txs, tz, config=deps.feeling_news_config)
+                    db_today_failures = [
+                        int(t.arousal_read_failures_today)
+                        for t in db_txs
+                        if t.arousal_read_failures_today is not None
+                        and feeling_local_day(t.at, tz).isoformat() == today_str
+                    ]
+                    if db_today_failures and failures_today is not None:
+                        failures_today = max(failures_today, max(db_today_failures))
+                        if frame.arousal_read_failures_today != failures_today:
+                            frame = frame.model_copy(update={"arousal_read_failures_today": failures_today})
+                    news_before = news_state
+                    next_news, tx = feeling_news(news_before, frame, tz, config=deps.feeling_news_config)
+                    logger.info(
+                        "feeling_checkpoint_reconciled_from_db latest_db_at=%s reevaluated_tx=%s",
+                        latest_db_at.isoformat(), tx.kind if tx is not None else None,
+                    )
+            # Project once AFTER any commit-window reconcile so Redis / GET /feeling/state immediately
+            # carries the merged arousal_read_failures_today count on reconciled ticks (Orion PR #5635 r2 Q4).
+            await _project(frame)
+            emitted_tx: Optional[FeelingTransitionV1] = None
+            if tx is not None:
+                ok = True
+                if deps.record_feeling_transition is not None:
+                    try:
+                        ok = await deps.record_feeling_transition(tx)
+                    except Exception:  # noqa: BLE001
+                        logger.warning("feeling_transition_record_failed", exc_info=True)
+                        ok = False
+                if ok:
+                    emitted_tx = tx
+                    logger.info(
+                        "feeling_transition kind=%s valence=%s activation=%s mixed=%s events_today=%s "
+                        "arousal_age_sec=%s arousal_read_failures_today=%s",
+                        tx.kind, tx.valence, tx.activation, tx.mixed, tx.events_today,
+                        tx.arousal_age_sec, tx.arousal_read_failures_today,
+                    )
+                else:
+                    # Leave feeling_news unadvanced on write failure so the next tick retries.
+                    next_news = news_state
+                    problems.append("feeling_transition_write_failed")
+            delta_gap = max(0, next_news.suppressed_by_gap - news_before.suppressed_by_gap)
+            delta_cap = max(0, next_news.suppressed_by_cap - news_before.suppressed_by_cap)
+            ticks_today_val = await _record_rollup(
+                frame,
+                delta_gap=delta_gap,
+                delta_cap=delta_cap,
+                emitted=emitted_tx is not None,
+            )
+            return frame, next_news, failures_today, emitted_tx, ticks_today_val, problems
+
+        try:
+            frame, next_news, failures_today, emitted_tx, ticks_today_val, problems = await asyncio.wait_for(
+                run(), timeout=deps.feeling_timeout_sec
+            )
+        except asyncio.TimeoutError:
+            elapsed_ms = round((time.monotonic() - t_start) * 1000.0, 1)
+            logger.warning("feeling_node_timeout sec=%s elapsed_ms=%s", deps.feeling_timeout_sec, elapsed_ms)
+            # A timeout cancels an in-flight upsert, so rollup_written=False means "not confirmed":
+            # the tick's delta is lost unless the commit finished just before the cancel.
+            store = _failed_store_warnings()
+            return {
+                "feeling": {
+                    "error": f"timeout after {deps.feeling_timeout_sec:.0f} s",
+                    "elapsed_ms": elapsed_ms,
+                    "store_warnings": store,
+                    "rollup_written": rollup["written"],
+                },
+                "warnings": warnings + ["feeling_failed"] + store,
+            }
+        except Exception as exc:  # noqa: BLE001 - shadow Feeling must never break regulation or chronicle
+            elapsed_ms = round((time.monotonic() - t_start) * 1000.0, 1)
+            logger.warning("feeling_node_failed elapsed_ms=%s", elapsed_ms, exc_info=True)
+            store = _failed_store_warnings()
+            return {
+                "feeling": {
+                    "error": f"{type(exc).__name__}: {str(exc)[:300]}",
+                    "elapsed_ms": elapsed_ms,
+                    "store_warnings": store,
+                    "rollup_written": rollup["written"],
+                },
+                "warnings": warnings + ["feeling_failed"] + store,
+            }
+
+        elapsed_ms = round((time.monotonic() - t_start) * 1000.0, 1)
+        r = frame.readout
+        summary = {
+            "tick_id": frame.tick_id,
+            "status": r.status,
+            "valence": r.valence,
+            "activation": r.activation,
+            "mixed": r.mixed,
+            "coverage": r.coverage,
+            "arousal_age_sec": frame.arousal_age_sec,
+            "arousal_read_failures_today": frame.arousal_read_failures_today,
+            "transition_kind": emitted_tx.kind if emitted_tx is not None else None,
+            "events_today": next_news.events_today if next_news is not None else None,
+            "ticks_today": ticks_today_val,
+            "elapsed_ms": elapsed_ms,
+            "error": None,
+            # Store-side problems (rollup read/write, Redis projection), kept apart from the
+            # appraisal's own frame.warnings so /health can tell them apart (Orion PR #5639 r2 Q4).
+            "store_warnings": list(problems),
+            "rollup_written": rollup["written"],
+        }
+        out: dict[str, Any] = {"feeling": summary}
+        if next_news is not None:
+            out["feeling_news"] = serialize_news_state(next_news)
+        if failures_today is not None:
+            out["feeling_arousal_failures"] = {"day": today_str, "count": failures_today}
+        if problems:
+            out["warnings"] = warnings + problems
+        return out
+
     async def chronicle(state: TemporalSelfGraphState) -> dict:
+        if deps.copy_rest_transitions is not None:
+            await deps.copy_rest_transitions()
         if deps.chronicle is None:
             return {"chronicle": None}
         try:
@@ -564,7 +900,7 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
 
     g = StateGraph(TemporalSelfGraphState)
     for name, fn in (("ingest", ingest), ("regulate", regulate), ("physiology", physiology), ("immune", immune),
-                     ("self_monitor", self_monitor),
+                     ("self_monitor", self_monitor), ("feeling", feeling),
                      ("chronicle", chronicle), ("done", done)):
         g.add_node(name, fn)
     g.add_edge(START, "ingest")
@@ -572,7 +908,8 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
     g.add_edge("regulate", "physiology")
     g.add_edge("physiology", "immune")
     g.add_edge("immune", "self_monitor")
-    g.add_edge("self_monitor", "chronicle")
+    g.add_edge("self_monitor", "feeling")
+    g.add_edge("feeling", "chronicle")
     g.add_edge("chronicle", "done")
     g.add_edge("done", END)
     return g.compile(checkpointer=checkpointer)

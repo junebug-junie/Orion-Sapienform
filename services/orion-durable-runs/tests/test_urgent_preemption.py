@@ -265,7 +265,8 @@ def test_a_self_sense_question_that_came_back_empty(preempted):
         else:
             # A real empty answer: published as before, the run completes.
             assert snap.next == () and snap.values["status"] == "completed"
-            assert len(published) == len(asked) == 4
+            from orion.schemas.self_sense import SELF_SENSE_QUESTIONS
+            assert len(published) == len(asked) == len(SELF_SENSE_QUESTIONS)
             assert admission.release_calls == [("completed", False)]
     asyncio.run(scenario())
 
@@ -340,6 +341,7 @@ def bare_runtime(holds, store=None):
     rt._outreach_loaded_at = None
     rt._abandons, rt._abandons_loaded_at, rt._abandoning = {}, None, {}
     rt._urgent_drivers = set()
+    rt._interactive_drivers = set()
     rt._system_drivers = set()
     return rt
 

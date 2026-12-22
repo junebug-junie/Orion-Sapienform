@@ -574,10 +574,16 @@ class DurableRunner:
         if self._bus is None:
             raise RuntimeError("no_bus")
         reply = f"{REVERIE_VISUAL_STEP_REPLY_PREFIX}:{request.correlation_id}"
-        # A waking step omits ``dream_hop`` entirely: it is byte-identical to what it was before the
-        # dream.carry contract, so an orion-thought still on the older (extra="forbid") schema keeps
-        # accepting it during a rolling deploy.
-        payload = request.model_dump(mode="json", exclude={"dream_hop"} if request.dream_hop is None else None)
+        # A step omits ``dream_hop`` and ``turn_paint`` when they are unset. A clock step stays
+        # byte-identical to the pre-carry payload (no dream_hop) and also omits turn_paint, so an
+        # orion-thought still on the older (extra="forbid") schema keeps accepting clock steps
+        # during a rolling deploy. Hub is the only sender of turn_paint, and it deploys last.
+        omit = set()
+        if request.dream_hop is None:
+            omit.add("dream_hop")
+        if request.turn_paint is None:
+            omit.add("turn_paint")
+        payload = request.model_dump(mode="json", exclude=omit or None)
         envelope = BaseEnvelope(kind=REVERIE_VISUAL_STEP_REQUEST_KIND, source=self._source(),
             correlation_id=_corr_uuid(request.correlation_id), reply_to=reply, payload=payload)
         timeout = self._settings.reverie_visual_step_timeout_sec

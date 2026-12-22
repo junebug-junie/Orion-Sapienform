@@ -76,10 +76,27 @@ def stable_draw(episode_id: str) -> float:
     return int(hashlib.sha256(episode_id.encode()).hexdigest()[:13], 16) / float(16 ** 13)
 
 
+_REQUIRED_OBJECTS = (
+    f"public.{TABLE}",
+    f"public.{TABLE}_unscored_idx",
+    f"public.{TABLE}_decided_idx",
+)
+
+
 def ensure_table(conn, *, lock_timeout_ms: int = 3000) -> None:
     """``conn``: SQLAlchemy connection inside a transaction. Raises on failure (callers fail closed)."""
     from sqlalchemy import text
 
+    dialect = getattr(getattr(conn, "dialect", None), "name", None)
+    if dialect in (None, "postgresql"):
+        present = True
+        for rel in _REQUIRED_OBJECTS:
+            if conn.execute(text("SELECT to_regclass(:rel)"), {"rel": rel}).scalar() is None:
+                present = False
+                break
+        if present:
+            logger.info("boot_ddl_skipped store=world_episodes reason=objects_present")
+            return
     conn.execute(text(f"SET LOCAL lock_timeout = '{int(lock_timeout_ms)}ms'"))
     for stmt in (s.strip() for s in DDL.split(";")):
         if stmt:

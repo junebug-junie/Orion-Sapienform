@@ -2,7 +2,8 @@
 
 Chat completions resolve Orion route keys (chat, quick, agent, …) through the same
 config/gpu_pool.yaml `routes:` the bus RPC and Anthropic passthrough use; each call takes a GPU
-pool lease (holder "http:openai") and goes to the granted role's URL.
+pool lease (holder "http:openai", or "http:openai/<caller>" when X-Orion-Caller is set)
+and goes to the granted role's URL.
 Embeddings proxy to ORION_VECTOR_HOST_URL (not a GPU pool role).
 """
 from __future__ import annotations

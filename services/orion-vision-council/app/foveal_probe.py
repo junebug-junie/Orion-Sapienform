@@ -352,3 +352,61 @@ async def run_foveal_probe(
         "caption": text,
         "reply": decoded.envelope.payload,
     }
+
+
+async def run_foveal_probe_on_path(
+    bus: OrionBusAsync,
+    settings: Any,
+    *,
+    image_path: str,
+    question: Optional[str] = None,
+) -> dict[str, Any]:
+    """Foveal caption for a specific on-disk still (room-arrival look, patch 3)."""
+    if not str(getattr(settings, "FOVEAL_PERCEPT_STORE_URL", "") or ""):
+        raise FovealNotConfiguredError("FOVEAL_PERCEPT_STORE_URL is unset")
+    if not str(getattr(settings, "FOVEAL_LLM_ROUTE", "") or ""):
+        raise FovealNotConfiguredError("FOVEAL_LLM_ROUTE is unset")
+
+    path = Path(image_path)
+
+    def _upload() -> tuple[bytes, str]:
+        data = path.read_bytes()
+        if not data:
+            raise NoFrameAvailableError(f"frame at {path} is empty")
+        sha256 = upload_frame_bytes(
+            data,
+            base_url=settings.FOVEAL_PERCEPT_STORE_URL,
+            token=settings.FOVEAL_PERCEPT_STORE_TOKEN or None,
+            timeout_sec=settings.FOVEAL_PERCEPT_UPLOAD_TIMEOUT_SEC,
+        )
+        return data, sha256
+
+    data, sha256 = await asyncio.to_thread(_upload)
+    corr_id = uuid.uuid4()
+    reply_to = f"{settings.CHANNEL_LLM_REPLY_PREFIX}:foveal:{corr_id}"
+    envelope = build_foveal_chat_envelope(
+        sha256=sha256,
+        percept_store_url=settings.FOVEAL_PERCEPT_STORE_URL,
+        frame_bytes_len=len(data),
+        question=question,
+        reply_to=reply_to,
+        llm_route=settings.FOVEAL_LLM_ROUTE,
+        service_name=settings.SERVICE_NAME,
+        service_version=settings.SERVICE_VERSION,
+        correlation_id=corr_id,
+    )
+    msg = await bus.rpc_request(
+        settings.CHANNEL_LLM_REQUEST,
+        envelope,
+        reply_channel=reply_to,
+        timeout_sec=settings.FOVEAL_HOST_TIMEOUT_SEC,
+    )
+    decoded = bus.codec.decode(msg.get("data"))
+    if not decoded.ok:
+        raise FovealReplyDecodeError(f"foveal LLM gateway reply decode failed: {decoded.error}")
+    text = extract_chat_result_text(decoded.envelope.payload).strip()
+    if not text:
+        raise FovealTaskFailedError("empty response", error_code="empty_response")
+    if text.startswith(GATEWAY_ERROR_PREFIX):
+        raise FovealTaskFailedError(text, error_code="gateway_error")
+    return {"frame_path": str(path), "sha256": sha256, "caption": text, "reply": decoded.envelope.payload}

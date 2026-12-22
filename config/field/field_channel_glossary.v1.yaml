@@ -440,6 +440,21 @@ channels:
       rest_range: [0.0, 0.0]
       sparsity: designed_sparse
       absent_means: "written every tick while measurable; the tick writes nothing while the street listener is not subscribed or no street camera (walkway, doorbell) delivered a frame within 600 s, so the reading ages and attention reads it absent after 180 s."
+  - node: "node:substrate.room_arrival"
+    producer: orion-substrate-runtime
+    channel: alarm
+    level: [node]
+    category: self_monitoring
+    meaning: "ALARM (room arrival; issue #4537): someone walked into the room and stayed long enough (debounced in orion-vision-window). Value is event_fade while held (~300 s), else 0.0. Room camera world, not the walkway street."
+    trend_source: "substrate_node_signal_history WHERE node_id = 'node:substrate.room_arrival'"
+    consumers:
+      - "orion.substrate.attention_broadcast:world_first_signals"
+    semantics:
+      value_kind: trigger
+      rest: "0.0 = the room listener is up, cam0 delivered a frame recently, and no debounced arrival is held."
+      rest_range: [0.0, 0.0]
+      sparsity: designed_sparse
+      absent_means: "written every tick while measurable; the tick writes nothing when the room listener is not subscribed or cam0 delivered no frame within SUBSTRATE_ROOM_CAMERA_UP_MAX_AGE_SEC, so attention reads the node absent."
   # orion/regulation/strain_news.py strain_news(): 1.0 on a strain news event
   # (onset / escalation / reminder) derived from Redis orion:regulation:latest
   # (orion/regulation/arousal.py classify_arousal), budgeted <= 8 per local day,

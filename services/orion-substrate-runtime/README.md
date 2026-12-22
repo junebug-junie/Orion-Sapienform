@@ -114,6 +114,15 @@ Every bus listener runs through `orion.core.bus.resilience.run_subscription`, wh
 
 `subscribed` means the subscription is open, not that messages are being processed: a hung handler still reads subscribed. A listener stopped on purpose at runtime stays listed as down.
 
+## Graph loop liveness on `/health`
+
+The attention contest and the dynamics tick once stopped for 41 hours while `/health` said ok (issue #5004). `GET /health` now reports both:
+
+- `graph_loops_ok`: false if either loop is stalled. It counts toward `ok`/`status`.
+- `graph_loops.attention_contest` / `graph_loops.dynamics` (only loops that are switched on): `stalled`, `last_progress_age_sec`, `stalled_after_sec`, `last_tick_sec` (how long the last tick took) and `stuck_threads`.
+
+Progress means real output: a stored contest row, or a dynamics tick that completed. A tick that returned but failed, whose row was refused, or that ran on an old graph copy because the FalkorDB read failed, is not progress. Stalled means no progress for twice the tick limit plus the loop interval: about 30 min for the contest, 60 min for dynamics. `HealthMonitor` then raises a critical `substrate_graph_loop_stalled:<loop>` attention card at its next check (every 15 min) and a recovery note later. The card's stored `context` (`notify_requests`) carries `loop`, `last_progress_age_sec`, `stalled_after_sec`, `last_tick_sec` and `stuck_threads`. A contest round whose graph read failed writes no row to `substrate_attention_broadcast_log` (it logs `substrate_attention_broadcast_history_skipped`), so a FalkorDB outage shows there as a gap. The single current row is still updated.
+
 ## Health monitoring -> hub pending-attention box
 
 `GET /grammar/truth`'s `degraded`/`degraded_reasons` used to be manual-curl-only. `app/health_monitor.py::HealthMonitor` (mirrors `orion-self-state-runtime`'s pattern) polls it every `SUBSTRATE_RUNTIME_HEALTH_CHECK_INTERVAL_SEC` (default `900.0`) and fires an `orion-notify` attention request -- which surfaces as a card in orion-hub's pending-attention UI -- on a healthy->unhealthy transition only (not every tick), plus a recovery note on the way back. Requires `NOTIFY_BASE_URL` (default `http://orion-athena-notify:7140`) to actually reach `orion-notify`; fails open (logs and retries next tick) if unreachable.
@@ -224,6 +233,22 @@ seeds and propagates activation pressure from those `prediction_error` values.
 - `SUBSTRATE_DYNAMICS_TICK_INTERVAL_SEC` (default `30.0`): tick cadence. Deliberately slower
   than `GRAMMAR_POLL_INTERVAL_SEC` because each tick issues a bounded but real query
   (`snapshot()`, `limit_nodes=500`) against the configured store backend, not an in-memory read.
+- **When a call hangs** (issue #5004: one hung graph read stopped this tick and the attention
+  contest for 41 hours). Three limits, outermost last. One FalkorDB read gives up after
+  `SUBSTRATE_FALKOR_SOCKET_TIMEOUT_SEC` (30 s), one connect after
+  `SUBSTRATE_FALKOR_CONNECT_TIMEOUT_SEC` (5 s); the tick then runs on the last good graph copy and
+  `falkor_substrate_hydrate_failed` is logged. A whole tick is abandoned after
+  `SUBSTRATE_DYNAMICS_TICK_TIMEOUT_SEC` (1800 s) or, for the contest,
+  `ORION_ATTENTION_BROADCAST_TICK_TIMEOUT_SEC` (900 s): the log says `*_tick_timed_out` and the next
+  tick runs. An abandoned tick that wakes up later starts no new write
+  (`substrate_dynamics_tick_stopped_early` for dynamics); a write already under way can still finish.
+  The stored contest row never goes back to an older one (`substrate_projection_older_write_skipped`;
+  many of these in a row mean the stored row is dated in the future, after a clock jump). After
+  three abandoned ticks of one loop are still hung, new ones wait (`*_tick_skipped`); a restart of
+  the loop does not reset that count. A loop that exits while the service is up is started again
+  after 5 s (`*_loop_exited`). The `*_tick_timed_out` line carries the stack of the hung thread and
+  of every other busy thread, because the hung one may only be waiting for a lock. A loop that
+  stops producing output pages: see "Graph loop liveness" below. Code: `app/loop_guard.py`.
 - `SUBSTRATE_DYNAMICS_DECAY_MODE` (default `since_last`): how the tick decays a node's stored
   activation. `since_last` decays it only by the time since its last decay, recorded on the
   node as `activation_decayed_at` (durable Falkor property, decoded into `metadata`), falling
@@ -565,15 +590,17 @@ prediction-error slot too. Nothing about them forecasts anything; their value no
 unusual the change in the camera's picture over the last 5 minutes is, relative to the last two
 hours of the same camera, ranked against its own last 24 hours.
 
-1. **Score** (`orion/substrate/scene_change.py`, `SUBSTRATE_PERCEPTION_SCENE_CHANGE_SCORER=rank_v2`).
-   Stage 1 ranks each frame's raw `1 - cos` against the same stream's frames in the last 2 h.
-   Stage 2, every 30 s tick, takes the smallest stage-1 p over the trailing 5 min and ranks it
-   against the node's own 5-min minima over the last 24 h (288 values, one every 5 min).
-   Value = `max(0, -ln p2 - 1)` nats: exactly 0 on 63% of calm intervals, above 2.0 on 5%,
-   at most `ln(289) - 1 = 4.67`. Until stage 1 holds 200 frames over 30 min and stage 2 holds
-   48 values (4 h) the node writes the `warming` placeholder. Stage 2 is saved in
+1. **Score** (`orion/substrate/scene_change.py`). Stage 1 ranks each frame's raw `1 - cos`
+   against the same stream's frames in the last 2 h. Stage 2, every 30 s tick, takes the
+   smallest stage-1 p over the trailing 5 min and ranks it against the node's own 5-min
+   minima over the last 24 h (288 values, one every 5 min). Value = `max(0, -ln p2 - 1)`
+   nats: exactly 0 on 63% of calm intervals, above 2.0 on 5%, at most `ln(289) - 1 = 4.67`.
+   Until stage 1 holds 200 frames over 30 min and stage 2 holds 48 values (4 h) the node
+   writes the `warming` placeholder. Stage 2 is saved in
    `substrate_perception_embedding_baseline` under `stream_id = 'scene_change_stage2|<node_id>'`
-   (one row per node), so a restart waits only for stage 1.
+   (one row per node), so a restart waits only for stage 1. The legacy clipped-z path and
+   `SUBSTRATE_PERCEPTION_SCENE_CHANGE_SCORER` were deleted in step 5b (issue #3851); rollback
+   is a git revert.
 2. **Writer.** `_write_signal_node` writes `signal_value` (nats, unclamped), `signal_kind:
    scene_change` and `signal_scale` (`v2_partial` until stage 2 holds 24 h, then `v2`). No
    `prediction_error` key (the first write clears it), no PE-table row, and no field receipt:
@@ -588,13 +615,9 @@ hours of the same camera, ranked against its own last 24 hours.
 4. **Migration first.** `services/orion-sql-db/manual_migration_node_signal_history_scale_v1.sql`
    (additive; the post-pull rebuild applies it before the rebuilds). Every service in its
    REQUIRED-BY header is refused `up` until it is applied.
-5. **Rollback.** `SUBSTRATE_PERCEPTION_SCENE_CHANGE_SCORER=legacy_z` writes the old clipped z as
-   `scale = 'v1'`: stored, but not read by the contests or curiosity (they read current-scale rows
-   only), so both cameras go quiet rather than mixing scales. Cleanup step 5b deletes the legacy
-   path and this key (#3851) after the 7-day eval
-   (`services/orion-substrate-runtime/evals/run_scene_change_calm_eval.py`, #3850) and #3806.
-6. **Old-scale data.** `substrate_node_pe_history_snapshot_20261124` (frozen 2026-11-24, 14,472
-   rows of the five nodes, readable by `orion_readonly`) keeps the old scale for re-tests.
+5. **Old-scale data.** `substrate_node_pe_history_snapshot_20261124` (frozen 2026-11-24, 14,472
+   rows of the five nodes, readable by `orion_readonly`) keeps the old clipped-z scale for
+   re-tests. Live cameras write `v2` / `v2_partial` only.
 
 ## Self-tuned prediction expectation (rung 6) -- retired 2026-11-03
 
@@ -1480,9 +1503,9 @@ chat wins (168 h retention), on the broadcast bus message (and the bus mirror, 2
 reverie prompt. It is not in the world-first debug trace or any log line.
 
 One id for all conversations: the fixed label gives `world:chat` one loop id
-(`open-loop-3aa14b029771`) forever, not one per conversation. A Hub resolve/dismiss on it hides
-chat from the broadcast for the 48 h verdict TTL in later conversations too, and reverie's 15-min
-refractory treats chat as one theme. The old 1-message id, the most common, already worked this
+(`open-loop-3aa14b029771`) forever, not one per conversation, and reverie's 15-min
+refractory treats chat as one theme. A Resolve or Dismiss has no effect on the contest (removed
+2026-12-15; until then it hid a loop for 48 h). The old 1-message id, the most common, already worked this
 way. Replay: `evals/run_world_chat_loop_id_replay.py --days 7`; after deploy add
 `--stored-since <deploy time>` to check the stored ids directly.
 

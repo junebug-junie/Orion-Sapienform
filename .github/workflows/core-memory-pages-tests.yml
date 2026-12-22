@@ -10,6 +10,10 @@ on:
     paths:
       - "orion/memory/pages/**"
       - "orion/harness/prefix.py"
+      - "orion/person_model/person.py"
+      - "config/person_model/people.yaml"
+      - "services/orion-cortex-exec/evals/run_lived_block_replay_eval.py"
+      - "services/orion-cortex-exec/tests/test_lived_relevance_evals.py"
       - "orion/harness/tests/test_core_page_relationship_block.py"
       - "orion/schemas/thought.py"
       - "orion/schemas/self_concept_history.py"
@@ -27,6 +31,10 @@ on:
       - "services/orion-durable-runs/tests/test_core_page_origin_postgres.py"
       - "services/orion-durable-runs/tests/test_core_page_lately_postgres.py"   # runs in orion-durable-runs-tests (needs Postgres)
       - "orion/memory/mesh_edge.py"
+      - "orion/memory/episode/name_aliases.py"
+      - "orion/memory/episode/tests/test_name_aliases.py"
+      - "services/orion-durable-runs/tests/test_core_page_fold_referents.py"
+      - "services/orion-durable-runs/tests/test_core_page_fold_removed_facts.py"
       - "orion/memory/lived_memory.py"
       - "orion/memory/tests/test_mesh_edge.py"
       - "scripts/core_page_dry_run.py"
@@ -39,6 +47,10 @@ on:
     paths:
       - "orion/memory/pages/**"
       - "orion/harness/prefix.py"
+      - "orion/person_model/person.py"
+      - "config/person_model/people.yaml"
+      - "services/orion-cortex-exec/evals/run_lived_block_replay_eval.py"
+      - "services/orion-cortex-exec/tests/test_lived_relevance_evals.py"
       - "orion/harness/tests/test_core_page_relationship_block.py"
       - "orion/schemas/thought.py"
       - "orion/schemas/self_concept_history.py"
@@ -56,6 +68,10 @@ on:
       - "services/orion-durable-runs/tests/test_core_page_origin_postgres.py"
       - "services/orion-durable-runs/tests/test_core_page_lately_postgres.py"
       - "orion/memory/mesh_edge.py"
+      - "orion/memory/episode/name_aliases.py"
+      - "orion/memory/episode/tests/test_name_aliases.py"
+      - "services/orion-durable-runs/tests/test_core_page_fold_referents.py"
+      - "services/orion-durable-runs/tests/test_core_page_fold_removed_facts.py"
       - "orion/memory/lived_memory.py"
       - "orion/memory/tests/test_mesh_edge.py"
       - "scripts/core_page_dry_run.py"
@@ -72,25 +88,37 @@ jobs:
       PYTHONPATH: ${{ github.workspace }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: |
+            services/orion-durable-runs/requirements.txt
+            requirements-dev.txt
       - name: Install deps
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r services/orion-durable-runs/requirements.txt
           python -m pip install -r requirements-dev.txt
           python -m pip install "loguru>=0.7" "python-dotenv==1.0.1" "asyncpg==0.29.0" "pyaml==25.7.0"
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-durable-runs/requirements.txt
+            requirements-dev.txt
       - name: Page fold check, eval scorer, RELATIONSHIP render, felt-state lane
         run: |
           python -m pytest -q -p no:cacheprovider orion/memory/pages/tests \
             orion/harness/tests/test_core_page_relationship_block.py \
             orion/substrate/tests/test_felt_state_core_page_lane.py \
             orion/substrate/tests/test_felt_state_self_definition_lane.py \
-            orion/memory/tests/test_mesh_edge.py
+            orion/memory/tests/test_mesh_edge.py \
+            orion/memory/episode/tests/test_name_aliases.py
       - name: orion-durable-runs nightly fold tick
         working-directory: services/orion-durable-runs
-        run: python -m pytest -q -p no:cacheprovider tests/test_core_page_fold.py
+        run: python -m pytest -q -p no:cacheprovider tests/test_core_page_fold.py tests/test_core_page_fold_referents.py tests/test_core_page_fold_removed_facts.py
 
   cortex-exec:
     name: page:juniper on the grounding capsule (orion-cortex-exec)
@@ -98,9 +126,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "off"
       - name: Install deps
         run: |
           python -m pip install --upgrade pip
@@ -108,7 +137,7 @@ jobs:
           python -m pip install -r requirements-dev.txt
       - name: Grounding capsule carries the page; flag off and read failure fall back
         working-directory: services/orion-cortex-exec
-        run: PYTHONPATH=${{ github.workspace }}/services/orion-cortex-exec:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_core_page_grounding.py tests/test_grounding_capsule_assembly.py
+        run: PYTHONPATH=${{ github.workspace }}/services/orion-cortex-exec:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_core_page_grounding.py tests/test_grounding_capsule_assembly.py tests/test_lived_relevance_evals.py
 
   equilibrium:
     name: metacog upstream keeps only the page version (orion-equilibrium-service)
@@ -116,14 +145,25 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: |
+            services/orion-equilibrium-service/requirements.txt
+            requirements-dev.txt
       - name: Install deps
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r services/orion-equilibrium-service/requirements.txt
           python -m pip install -r requirements-dev.txt
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-equilibrium-service/requirements.txt
+            requirements-dev.txt
       - name: Metacog upstream names the page version, never copies its text
         working-directory: services/orion-equilibrium-service
         run: PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_metacog_gate_core_pages.py

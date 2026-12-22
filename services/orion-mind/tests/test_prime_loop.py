@@ -17,6 +17,7 @@ from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.curiosity.focus import PENDING_FOCUS_PATH
 from orion.introspect.transport import QUEUE_CURIOSITY_FOCUS_REQUEST_CHANNEL, RESULT_KIND
 from orion.prime import acts as pa
+from orion.prime.wake import PrimeChangeV1
 from orion.prime.state import PrimeStateV1
 from orion.schemas.introspect import IntrospectResultV1
 
@@ -42,6 +43,18 @@ class Redis:
 
     async def set(self, key, value):
         self.kv[key] = value
+
+    async def mset(self, values):
+        self.kv.update(values)
+
+    async def delete(self, key):
+        self.kv.pop(key, None)
+
+    async def rpush(self, key, value):
+        self.kv.setdefault(key, []).append(value)
+
+    async def ltrim(self, key, start, end):
+        self.kv[key] = self.kv[key][start:] if end == -1 else self.kv[key][start:end + 1]
 
 
 class Codec:
@@ -145,6 +158,8 @@ def runtime(*, answer, bus=None, outcome="funded", runs=(), pending=None, holdba
                       clock=lambda: clock["now"], turns=turns or JuniperTurns(),
                       **({"post_json": post_json} if post_json is not None else {}))
     rt.bids, rt.released, rt.clock_box, rt.urls = bids, released, clock, urls
+    rt.thought_records = []  # what POST /prime/thought-attention was sent; never the network
+    rt._post_record = lambda url, body: rt.thought_records.append((url, dict(body)))
     return rt
 
 
@@ -178,6 +193,32 @@ def test_a_funded_thought_opens_and_closes_its_act_and_a_treated_question_is_que
     # Persisted: a restart resumes the same concerns and the open question.
     saved = PrimeStateV1.model_validate_json(rt.bus.redis.kv[STATE_KEY])
     assert saved.open_nominations[0].focus_id == nom.focus_id
+
+
+def test_each_thought_keeps_its_own_words_for_the_letter():
+    """The daily letter, 2026-12-17: only the newest reading was saved, so every older thought lost Prime's own words."""
+    from orion.prime.readings import PRIME_READINGS_KEY, parse_readings
+
+    rt = runtime(answer=MOVE)
+    asyncio.run(rt.tick())
+    [rec], bad = parse_readings(rt.bus.redis.kv[PRIME_READINGS_KEY])
+    thought = next(a for k, a in rt.bus.acts() if k == "act_opened" and a["verb"] == "infer")
+    assert bad == 0 and rec.act_id == thought["act_id"] and rec.reading == rt.state.last_reading != ""
+    assert [h.text for h in rec.took_up] == ["afternoon heat"] == [h.text for h in rec.still_held] and rec.let_go == []
+
+
+def test_a_held_promise_reaches_the_kept_words_with_its_own_sentence():
+    from orion.prime.readings import PRIME_READINGS_KEY, parse_readings
+    from orion.prime.state import PrimeConcernV1
+
+    rt = runtime(answer=MOVE)
+    said = 'a promise I made in a chat with Juniper: "I will look at the lamp again"'
+    held = PrimeConcernV1(concern_id="bbbbbbbbbbbb2222", text="a promise I made in a chat with Juniper", opened_at=T0,
+                          last_evidence_at=T0, promise_text=said)
+    rt.state = rt.state.model_copy(update={"concerns": [held]})
+    asyncio.run(rt.tick())
+    [rec], _ = parse_readings(rt.bus.redis.kv[PRIME_READINGS_KEY])
+    assert [(h.text, h.promise) for h in rec.still_held if h.concern_id == held.concern_id] == [(held.text, said)]
 
 
 def test_a_held_back_question_is_an_act_but_never_sent():
@@ -307,11 +348,17 @@ def test_mind_run_marks_only_juniper_turns():
 
     seen = []
     orig = main.run_mind
-    main.run_mind = lambda body, **kw: seen.append(main.JUNIPER_TURNS.active()) or "ok"
+    reply = SimpleNamespace(timing_ms_by_phase={})
+
+    async def _listening() -> bool:
+        return False
+
+    still_there = SimpleNamespace(is_disconnected=_listening)
+    main.run_mind = lambda body, **kw: seen.append(main.JUNIPER_TURNS.active()) or reply
     try:
         for origin, expected in (("juniper", True), ("orion", False), (None, False)):
-            body = SimpleNamespace(trigger="user_turn", utterance_origin=origin)
-            assert asyncio.run(main.mind_run(body)) == "ok"
+            body = SimpleNamespace(trigger="user_turn", utterance_origin=origin, correlation_id="c")
+            assert asyncio.run(main.mind_run(body, still_there)) is reply
             assert seen[-1] is expected
     finally:
         main.run_mind = orig
@@ -412,7 +459,7 @@ def test_the_market_prices_prime_at_its_ceiling_not_a_whole_window():
     assert err is None
     cfg = families.families["prime"]
     cost = estimate_cost(rt._cost_ceiling().model_dump(), cfg, SimpleNamespace(cost_q={}, lane_slot_s_q={},
-                                                                                total_slot_s_q=None))
+                                                                                total_slot_s_q=None, wh_q=None))
     assert cost.one_of_slot_s == 60.0 and "gpu_slot_s_by_lane" not in cost.unpriced
 
 
@@ -451,7 +498,7 @@ def test_dropping_a_concern_closes_its_act_once_even_across_a_restart():
     rt = runtime(answer={"reading": "ok", "concerns": {"drop": [{"concern_id": "777925ef197d44b1", "why": "moved on"}]}},
                  bus=bus)
     asyncio.run(rt.load())
-    rt.state = rt.state.model_copy(update={"pending_changes": ["attention moved"]})
+    rt.state = rt.state.model_copy(update={"pending_changes": [PrimeChangeV1(text="attention moved")]})
     asyncio.run(rt.tick())
     closes = [a for k, a in _concern_acts(bus) if k == "act_closed"]
     assert len(closes) == 1 and closes[0]["outcome"]["value"] == 0.0 and "dropped unresolved" in closes[0]["outcome"]["note"]
@@ -470,7 +517,7 @@ def test_a_failed_close_publish_stays_in_the_outbox_and_is_retried_with_the_same
     rt = runtime(answer={"reading": "ok", "concerns": {"drop": [{"concern_id": "777925ef197d44b1", "why": "x"}]}},
                  bus=bus)
     asyncio.run(rt.load())
-    rt.state = rt.state.model_copy(update={"pending_changes": ["attention moved"]})
+    rt.state = rt.state.model_copy(update={"pending_changes": [PrimeChangeV1(text="attention moved")]})
     real = bus.publish
 
     async def flaky(channel, envelope):
@@ -603,6 +650,101 @@ def test_the_dashboard_read_has_its_own_longer_timeout():
                          bus=Bus(), llm=LLM(MOVE))
     assert tuned.get_json_long.keywords == {"timeout": 12.5}
     assert default_get.__defaults__ == (4.0,)  # the move check keeps the short timeout
+
+
+def test_the_chore_board_read_has_its_own_longer_timeout():
+    default_get = PrimeRuntime.__init__.__kwdefaults__["get_json"]
+    rt = PrimeRuntime(settings=SETTINGS, bus=Bus(), llm=LLM(MOVE))
+    assert rt.get_json_chore.func is default_get
+    assert rt.get_json_chore.keywords == {"timeout": 8.0}
+    injected = runtime(answer=MOVE)
+    assert injected.get_json_chore is injected.get_json
+
+
+def test_chore_offer_still_seats_when_durable_runs_now_read_fails(monkeypatch, caplog):
+    """Orion review on PR #5603 Q3: durable-runs being unreachable makes read_chore_now return
+    None, and a missed now read must never gate seating the daily chore offer."""
+    import sys
+
+    monkeypatch.setitem(sys.modules, "requests", None)
+    board = {
+        "cards": [{"number": 5539, "title": "Fix flaky gate", "column": "open"}],
+        "prime_order": [5539],
+        "my_order": [5539],
+        "orion_overrode": [],
+        "taken_today": False,
+        "offered_today": False,
+        "refused_today": False,
+    }
+    posted: list[tuple[str, dict]] = []
+
+    def post_json(url: str, body: dict):
+        posted.append((url, dict(body)))
+        return {"stored": True}
+
+    rt = runtime(
+        answer=MOVE,
+        extra_pages={"http://hub:8080/api/chores": board},
+        post_json=post_json,
+    )
+    rt.s = SimpleNamespace(**{**vars(rt.s), "PRIME_DURABLE_RUNS_URL": "http://127.0.0.1:1"})
+    with caplog.at_level("INFO"):
+        asyncio.run(rt._chore_offer(T0))
+    assert not any("prime_chore_offer_failed" in r.getMessage() for r in caplog.records)
+    assert any("chore_now_unavailable issue=5539" in r.getMessage() for r in caplog.records)
+    assert any(c.event_ref == "chore:5539" for c in rt.state.concerns)
+    assert any("prime_chore_offered issue=5539" in r.getMessage() and r.getMessage().endswith("seated=True")
+               for r in caplog.records)
+    assert any(
+        url == "http://hub:8080/api/chores/lived" and body.get("verb") == "offered" and body.get("issue") == 5539
+        and body.get("concern_id") == rt.state.concerns[-1].concern_id and body.get("seated") is True
+        for url, body in posted
+    )
+
+
+def test_a_chore_offered_with_every_slot_full_waits_and_the_log_says_it_is_not_seated(caplog):
+    """Orion review on PR #5603 round 2 Q1: the offered log and row alone do not prove Prime holds the chore."""
+    from orion.prime.state import MAX_CONCERNS, PrimeConcernV1
+
+    board = {"cards": [{"number": 5539, "title": "Fix flaky gate", "column": "open"}], "prime_order": [5539]}
+    posted: list[dict] = []
+
+    def post_json(url: str, body: dict):
+        posted.append(dict(body))
+        return {"stored": True}
+
+    rt = runtime(answer=MOVE, extra_pages={"http://hub:8080/api/chores": board}, post_json=post_json)
+    held = [PrimeConcernV1(concern_id=f"{i:016x}", text=f"concern {i}", opened_at=T0, last_evidence_at=T0)
+            for i in range(MAX_CONCERNS)]
+    rt.state = rt.state.model_copy(update={"concerns": held})
+    with caplog.at_level("INFO"):
+        asyncio.run(rt._chore_offer(T0))
+    assert [c.concern_id for c in rt.state.concerns] == [c.concern_id for c in held]
+    assert [w.event_ref for w in rt.state.waiting] == ["chore:5539"]
+    offered = [r.getMessage() for r in caplog.records if "prime_chore_offered" in r.getMessage()]
+    assert offered == [f"prime_chore_offered issue=5539 concern={rt.state.waiting[0].concern_id} seated=False"]
+    assert [b["verb"] for b in posted] == ["offered"]
+    assert (posted[0]["concern_id"], posted[0]["seated"]) == (rt.state.waiting[0].concern_id, False)
+    # A slot frees: the contest seats the same concern, and its log names it.
+    rt.state = rt.state.model_copy(update={"concerns": held[1:]})
+    with caplog.at_level("INFO"):
+        rep = rt._run_contest(T0)
+    chore = next(c for c in rt.state.concerns if c.event_ref == "chore:5539")
+    assert rep.seated == [chore.concern_id]
+    assert any(f"prime_concern_contest seated={chore.concern_id}" in r.getMessage() for r in caplog.records)
+    # The seat opens an act on that id, so Postgres shows the later seat without the log.
+    asyncio.run(rt._flush_concern_acts())
+    opened = [a["object_ref"] for k, a in rt.bus.acts() if k == "act_opened" and a["verb"] == "predict"]
+    assert f"prime_concern:{posted[0]['concern_id']}" in opened
+    # An offer Hub did not store is sent again with what is true then. A refusal carries neither field.
+    asyncio.run(rt._post_chore_lived("offered", 5539, "2026-12-21"))
+    assert (posted[-1]["concern_id"], posted[-1]["seated"]) == (chore.concern_id, True)
+    # Once the concern has left state, placed_concern is None and a retried offer omits both fields.
+    rt.state = rt.state.model_copy(update={"concerns": held[1:], "waiting": []})
+    asyncio.run(rt._post_chore_lived("offered", 5539, "2026-12-21"))
+    assert set(posted[-1]) == {"verb", "issue", "day"}
+    asyncio.run(rt._post_chore_lived("refused", 5539, "2026-12-21"))
+    assert set(posted[-1]) == {"verb", "issue", "day"}
 
 
 # --- reliability (2026-11-03): seat wait, no-model tries, the starved route ----------------------
@@ -776,3 +918,105 @@ def test_every_thought_records_why_it_woke():
     asyncio.run(rt.tick())
     closed = [a for k, a in rt.bus.acts() if k == "act_closed" and a["verb"] == "infer"][0]
     assert closed["outcome"]["note"].startswith("woke: first wake")
+
+
+
+# --- issue #3777: the runtime's contest pass, with the hand-back's loop guard wired in --------------------------
+
+
+def _promise_concern(cid, *, who, evidence):
+    from orion.prime.state import PrimeConcernV1
+    return PrimeConcernV1(concern_id=cid, text=f"a promise ({who})", event_ref=f"turn:{cid}", opened_at=evidence,
+                          last_evidence_at=evidence, turn_who=who)
+
+
+def _contest_rt():
+    on = SimpleNamespace(**{**vars(SETTINGS), "PRIME_TURN_HANDBACK_ENABLED": True,
+                            "PRIME_CONCERN_CONTEST_ENABLED": True})
+    return PrimeRuntime(settings=on, bus=Bus(), llm=LLM(MOVE))
+
+
+def test_the_runtime_contest_seats_a_chat_promise_past_dead_promises():
+    rt = _contest_rt()
+    rt.state = PrimeStateV1(concerns=[_promise_concern("1111111111111111", who="curiosity", evidence=T0 - timedelta(hours=7)),
+                                      _promise_concern("2222222222222222", who="curiosity", evidence=T0 - timedelta(hours=6))],
+                            waiting=[_promise_concern("3333333333333333", who="chat_juniper",
+                                                      evidence=T0 - timedelta(hours=8))])
+    rep = rt._run_contest(T0)
+    assert rep.seated == ["3333333333333333"]
+    assert len(rt.turn_record.turn_concerns_opened_at) == 1
+
+
+def test_the_runtime_contest_moves_a_dead_promise_back_to_waiting_and_logs_it(caplog):
+    """Orion's review, PR #4770 round 3: all 3 slots full, so the move must run through the runtime and its log line."""
+    from orion.prime.state import PrimeConcernV1
+    caplog.set_level(logging.INFO)
+    rt = _contest_rt()
+    project = PrimeConcernV1(concern_id="4ae6ca29d94aff9c", text="a project I keep", event_ref="project:proj_cd9565849021",
+                             opened_at=T0 - timedelta(hours=20), last_evidence_at=T0 - timedelta(hours=2))
+    rt.state = PrimeStateV1(concerns=[_promise_concern("1111111111111111", who="curiosity", evidence=T0 - timedelta(hours=7)),
+                                      _promise_concern("2222222222222222", who="curiosity", evidence=T0 - timedelta(hours=6)),
+                                      project],
+                            waiting=[_promise_concern("3333333333333333", who="chat_juniper",
+                                                      evidence=T0 - timedelta(hours=1))])
+    rep = rt._run_contest(T0)
+    assert rep.seated == ["3333333333333333"]
+    assert rep.moved == [("1111111111111111", "3333333333333333")] and not rep.displaced
+    assert {c.concern_id for c in rt.state.concerns} == {"2222222222222222", "4ae6ca29d94aff9c", "3333333333333333"}
+    assert [w.concern_id for w in rt.state.waiting] == ["1111111111111111"]
+    assert not rt.state.concern_record
+    assert any("moved=1111111111111111>3333333333333333" in r.getMessage() for r in caplog.records)
+
+
+def test_the_runtime_logs_a_kept_project_once_while_the_contest_stays_blocked(caplog):
+    """Orion's review, PR #4904 round 2: a blocked contest repeats every tick; kept= is logged only when it changes."""
+    from orion.prime.state import PrimeConcernV1
+    caplog.set_level(logging.INFO)
+    rt = _contest_rt()
+
+    def c(cid, h, ref=None):
+        at = T0 - timedelta(hours=h)
+        return PrimeConcernV1(concern_id=cid, text=f"concern {cid}", event_ref=ref, opened_at=at, last_evidence_at=at)
+
+    rt.state = PrimeStateV1(concerns=[c("4ae6ca29d94aff9c", 16.2, "project:proj_cd9565849021"), c("aaaaaaaaaaaaaaaa", 2),
+                                      c("bbbbbbbbbbbbbbbb", 3)],
+                            waiting=[c("4ca6bdc59af63e66", 1, "orion_day_letter:2026-12-09#1")], last_thought_at=T0)
+    for i in range(3):
+        rep = rt._run_contest(T0 + timedelta(seconds=15 * i))
+        assert rep.kept == [("4ae6ca29d94aff9c", "4ca6bdc59af63e66")] and not rep.displaced
+    lines = [r.getMessage() for r in caplog.records if "prime_concern_contest" in r.getMessage()]
+    assert len(lines) == 1 and "kept=4ae6ca29d94aff9c<4ca6bdc59af63e66" in lines[0]
+
+
+def test_one_runtime_contest_pass_cannot_open_more_than_four_promises_a_day():
+    rt = _contest_rt()
+    rt.turn_record = rt.turn_record.model_copy(update={"turn_concerns_opened_at": [T0 - timedelta(hours=1)] * 3})
+    old = T0 - timedelta(hours=30)  # past the 24 h turn-slot hold: only the day cap can stop the second one
+    rt.state = PrimeStateV1(waiting=[_promise_concern("4444444444444444", who="chat_juniper", evidence=old),
+                                     _promise_concern("5555555555555555", who="chat_juniper", evidence=old)])
+    rep = rt._run_contest(T0)
+    assert rep.seated == ["4444444444444444"]
+    assert [w.concern_id for w in rt.state.waiting] == ["5555555555555555"]
+
+
+def test_the_ledger_stores_the_longest_note_prime_may_send():
+    """Issue #5321: the ledger cut at 500, and why Prime woke is the note's last part. Prime's own builder at its longest,
+    through the producer's cut, then with the words the ledger puts in front of a failed thought while the body rests."""
+    from orion.grammar.acts import PRODUCER_NOTE_MAX, act_closed_event
+    from orion.prime.stretch import SHOWN_NOTE_MAX
+    from orion.prime.wake import WAKE_DATA_CAP, WAKE_MARK, change, split_wake, wake_fields
+
+    rt = runtime(answer={})
+    rt._stretch_note_ids = ["e" * 85 for _ in range(12)]
+    rt._wake_data = wake_fields([change("x", code="promise_made", ref=f"{i:02d}" + "r" * 100, at=T0) for i in range(40)])
+    note = rt._thought_close_note("w" * 600, "n" * 600)
+    longest = 500 + 3 + SHOWN_NOTE_MAX + len(WAKE_MARK) + WAKE_DATA_CAP
+    assert longest - 250 < len(note) <= longest == PrimeRuntime.note_cap  # 250: whole ids and entries only
+
+    act = rt._thought_act("t1", 780.0)
+    sent = act_closed_event(act, produced=False, source_service="orion-mind", source_component="prime", note=note,
+                            note_cap=PrimeRuntime.note_cap).act.outcome.note
+    assert sent == note
+    assert PrimeRuntime.note_cap <= PRODUCER_NOTE_MAX  # leaves room for the words the ledger may put in front
+    fields = split_wake(sent)[1]
+    assert fields["wake_reason"] == "promise_made" and fields["wake_also_cut"] > 0

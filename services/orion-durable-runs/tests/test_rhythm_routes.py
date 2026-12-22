@@ -129,6 +129,18 @@ def test_list_clocks_includes_configured_sec_and_measured_rate(client, monkeypat
     assert body["measures"]["orion-mind.prime_tick"]["load_holds_ge_10m"] == 5
     assert body["measures"]["orion-mind.day_letter"] is None
     assert body["measures"]["orion-heartbeat.tick"] is None
+    assert isinstance(body["census_emit_enabled"], bool)
+
+
+def test_list_clocks_reports_census_emit_from_settings(client, monkeypatch):
+    main, http, get_rhythm_store = client
+    store = FakeStore(latest={})
+    monkeypatch.setattr("app.rhythm_routes.load_clock_registry", _registry)
+    main.app.dependency_overrides[get_rhythm_store] = lambda: store
+    monkeypatch.setattr("app.rhythm_routes.census_emit_enabled", lambda: False)
+    assert http.get("/rhythm/clocks").json()["census_emit_enabled"] is False
+    monkeypatch.setattr("app.rhythm_routes.census_emit_enabled", lambda: True)
+    assert http.get("/rhythm/clocks").json()["census_emit_enabled"] is True
 
 
 def test_list_503_when_the_store_is_not_open(client, monkeypatch):
@@ -246,3 +258,58 @@ def test_silent_burst_and_skipped_reason_are_distinct(client, monkeypatch):
     assert one["measure_status"] == "silent"
     assert one["tick_count"] == 3
     assert one["burst"] is True
+
+
+def test_no_rows_skip_is_skipped_and_partial_coverage_is_exposed(client, monkeypatch):
+    """Issues #4998 and #5010 on GET /rhythm/clocks and /rhythm/clocks/{clock_id}."""
+    from orion.schemas.rhythm import RhythmClockMeasureV1
+
+    main, http, get_rhythm_store = client
+    start = NOW - timedelta(days=14)
+    window_sec = (NOW - start).total_seconds()
+    shares = [0.0] * 24
+    shares[4] = 1.0
+    partial_row = RhythmClockMeasureV1(
+        clock_id="orion-mind.prime_tick",
+        window_start=start,
+        window_end=NOW,
+        window_length_sec=window_sec,
+        tick_count=500,
+        rate_period_sec=window_sec / 500,
+        median_tick_gap_sec=60.0,
+        spread=0.2,
+        active_day_share=1 / 24,
+        hourly_tick_shares=shares,
+        last_event_phase=0.25,
+        load_holds_ge_10m=None,
+        burst=False,
+        source_first_tick_at=NOW - timedelta(seconds=262206),
+        source_coverage_sec=262206.0,
+        coverage_share=262206.0 / window_sec,
+        partial_coverage=True,
+    ).model_dump(mode="json")
+    no_rows = _quiet("orion-mind.day_letter", tick_count=0, skip_reason="no_rows")
+    store = FakeStore(
+        latest={
+            "orion-mind.prime_tick": partial_row,
+            "orion-mind.day_letter": no_rows,
+        },
+        recent=[partial_row],
+    )
+    monkeypatch.setattr("app.rhythm_routes.load_clock_registry", _registry)
+    main.app.dependency_overrides[get_rhythm_store] = lambda: store
+
+    body = http.get("/rhythm/clocks").json()
+    clocks = {row["id"]: row for row in body["clocks"]}
+    assert clocks["orion-mind.prime_tick"]["measure_status"] == "measured"
+    assert clocks["orion-mind.prime_tick"]["partial_coverage"] is True
+    assert clocks["orion-mind.prime_tick"]["coverage_share"] == pytest.approx(262206.0 / window_sec)
+    assert body["measures"]["orion-mind.prime_tick"]["partial_coverage"] is True
+    assert clocks["orion-mind.day_letter"]["measure_status"] == "skipped"
+    assert clocks["orion-mind.day_letter"]["skip_reason"] == "no_rows"
+    assert clocks["orion-mind.day_letter"]["partial_coverage"] is False
+
+    one = http.get("/rhythm/clocks/orion-mind.prime_tick").json()
+    assert one["clock"]["partial_coverage"] is True
+    assert one["clock"]["coverage_share"] == pytest.approx(262206.0 / window_sec)
+    assert one["measures"][0]["partial_coverage"] is True

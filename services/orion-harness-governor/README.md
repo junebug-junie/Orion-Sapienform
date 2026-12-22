@@ -14,7 +14,8 @@ RPC timeout. Which lane a turn's request goes out on is decided once, Hub-side, 
 resolved model label that already picks the turn's model (`orion.hub.turn_orchestrator
 ._is_agent_compute_lane`) — not from "who called it" — so a manual Mode=Agent+Compute=Agent chat
 turn shares the agent lane with curiosity (they already share one GPU), while ordinary chat never
-waits behind either. See `orion/fcc/turn_lock.py` for why concurrent turns sharing the FCC
+waits behind either. A deep thinker turn (hecate) arrives on the chat queue but has its own lock there,
+so it and a chat turn run at the same time; two deep thinker turns run one after the other. See `orion/fcc/turn_lock.py` for why concurrent turns sharing the FCC
 sandbox checkout is already a supported, pre-existing case, not a new risk this introduces.
 
 ## Channels
@@ -162,10 +163,32 @@ judge call accepts it from Juniper's next message.
 PYTHONPATH=services/orion-harness-governor:. ./orion_dev/bin/python -m pytest services/orion-harness-governor/tests/ -v
 PYTHONPATH=. ./orion_dev/bin/python -m pytest orion/harness/tests/ -v
 
-docker compose \
-  --env-file .env \
-  --env-file services/orion-harness-governor/.env \
-  -f services/orion-harness-governor/docker-compose.yml config
+scripts/safe_docker_build.sh orion-harness-governor config
+```
+
+Raw `docker compose` skips the secret-file cover, so this check has to go through the wrapper.
+
+## Turn-end review (Stop hook, issue #4769)
+
+Orion sometimes ends a chat turn on a promise ("Now I'll make the edits") and the step never runs. Every
+governor turn now carries one Stop hook, `orion/fcc/turn_end_review_hook.py`, in the same `--settings`
+JSON as the PreToolUse hooks (warm slots get it at spawn).
+
+1. Before the motor starts, the governor writes `/mnt/orion-fcc/state/turn_end_review/<correlation_id>.json`
+   (kind, Juniper's message for chat turns, budget, dirty files at start).
+2. When Orion tries to end a Juniper chat turn, the hook blocks once. In `agent` mode (the default) it asks
+   Orion to start one review agent and finish what it finds. Kev answers in shadow. The second stop always
+   passes. Other kinds, a missing record, or less than 20% of the budget left: the stop passes.
+3. One line per stop goes to `/mnt/orion-fcc/state/turn_end_review.jsonl`. The governor joins it into
+   `harness_turn_trace.run_artifact.turn_end_review` and deletes the record.
+
+Switch: `ORION_TURN_END_REVIEW` = `off` | `canary` | `kev` | `agent`. `kev` and `canary` are not
+shipped: Kev failed the replay gate (`docs/reports/2026-12-09-turn-end-review-kev-replay.md`).
+
+```bash
+docker logs orion-athena-harness-governor 2>&1 | grep turn_end_review
+docker exec orion-athena-sql-db psql -U postgres -d conjourney -c \
+  "select correlation_id, run_artifact->'turn_end_review' from harness_turn_trace where workflow='chat' order by created_at desc limit 5"
 ```
 
 ## Health
@@ -234,6 +257,8 @@ Reading-only turns (world-pulse Stage 1/2) get two more rules in the same hook. 
 The unified-turn introspection experiment for these flags lives at `scripts/run_unified_turn_introspection_eval.py` with its fixture in `orion/harness/evals/fixtures/`.
 
 `HARNESS_FCC_SKIP_PERMISSIONS=true` (default in compose) makes `orion/fcc/claude_spawn.py::claude_permission_argv()` pass full-auto-approve permissions to `claude -p` — `--dangerously-skip-permissions` on the host, `--permission-mode bypassPermissions` when running as root (this container always does; no `USER` directive), requiring the Dockerfile's `ENV IS_SANDBOX=1`. See that function's docstring for why (Claude Code's own root-sandbox gate, and why the previous `dontAsk` mode was silently deny-by-default rather than auto-approve — confirmed live 2026-08-13). Otherwise Bash/MCP steps stall or get silently denied with no operator in Orion mode.
+
+Secret files on the checkout mounts are covered when this container is created. `scripts/safe_docker_build.sh` runs `scripts/harness_secret_mounts.py`, which writes `services/orion-harness-governor/docker-compose.secret-mounts.yml` (gitignored). That file lays one empty file over every `.env` and `.env.*` in the checkout, on both `/repo` and `/mnt/scripts/Orion-Sapienform`. A read returns nothing. That 0-byte read means the cover is mounted, not that the host file is empty. `/proc/mounts` names the host disk on that line, not the blank file, so a search for `harness-secret-blank` there finds nothing on a covered container. `/proc/1/mountinfo` lists the blank file as the root of the mount whose mount point is the covered path. From outside, `docker inspect` lists that same file in `Mounts.Source`. A path the container does not mount is not a cover: `wc -c` failing is an error, not a zero. `.env_example` stays readable. `~/.fcc/.env` is a different mount and stays readable, because turns resolve model routes from it (`HARNESS_FCC_ENV_PATH`). A secret file added after the container exists is visible until the next create. Compose adds no extra capability, and a turn cannot unmount the cover. Mind, durable-runs, and cocreation-signals get the same cover on the checkout paths they mount. Mind covers both `/repo` and `/mnt/scripts/Orion-Sapienform`. Durable-runs covers only its `ORION_DIG_NOW_ROOT` mount. Cocreation-signals covers only its `COCREATION_SIGNALS_REPO_PATH` mount. mesh-guardian and the gpu lane do not: they read `services/*/.env` to run compose.
 
 **This is genuinely full, unprompted Bash/tool access, not a narrowed grant** — know what the container can reach before relying on it. Since 2026-12-03 (safe-sandbox spec A1, "the wall") this container has **no Docker socket**: `DOCKER_HOST=tcp://orion-athena-docker-door:2375`, so every docker call goes through Orion's Docker door (looks and exec into organs pass; changing containers and any exec into `orion-athena-sql-db` are refused; every call is recorded, and `python -P -m orion.dig record` reads the record from `/mnt/orion-record`, read-only). `~/.fcc` is mounted read-only. No `~/.ssh`: Orion pushes over HTTPS as its own GitHub user. The two things standing between a bad turn and real damage are (1) `HARNESS_FCC_WORKSPACE`'s disposable sandbox checkout, whose only path back to this repo is `git push` to a non-main branch gated by GitHub branch protection (`orion/fcc/sandbox_sync.py`), and (2) `--setting-sources user,local`, which drops this repo's own project-level hooks (including `destructive_git_guard`) for FCC turns — deliberately, since the read-only repo mount already covers what that hook protects, but it means no repo-committed hook gates a root FCC Bash call; whatever gates it must live in the operator-managed `harness-claude-config` volume instead (not checked by this repo or its tests).
 
@@ -349,13 +374,10 @@ does). `tests/test_governor_docker_wall.py` fails if a socket, a writable `~/.fc
 HARNESS_FCC_MCP_ENABLED=true
 HARNESS_AITOWN_ENABLED=false   # optional
 
-docker compose \
-  --env-file services/orion-harness-governor/.env \
-  -f services/orion-harness-governor/docker-compose.yml \
-  up -d --build
+scripts/safe_docker_build.sh orion-harness-governor up -d --build
 ```
 
-Rebuild/restart after toggling MCP flags or changing `~/.fcc/.env` secrets.
+Rebuild/restart after toggling MCP flags or changing `~/.fcc/.env` secrets. Raw `docker compose up` recreates this container without the secret-file cover.
 
 ## General reading tools
 

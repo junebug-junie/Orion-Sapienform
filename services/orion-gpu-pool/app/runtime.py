@@ -1,8 +1,9 @@
 """The pool runtime: the single writer that joins discovery, the scheduler, the lease graph,
 the fenced projection and the bus.
 
-Every entrypoint (RPC verb, announcement, tick) runs under one asyncio lock, so decisions are
-serial and the scheduler always sees a consistent world. Only the Postgres advisory-lock holder
+Every entrypoint (RPC verb, announcement, tick) changes state under one asyncio lock, so decisions are
+serial and the scheduler always sees a consistent world. The tick's network reads (role probes, the rest
+record) run before it takes the lock, so their answers can be older than the state they meet. Only the Postgres advisory-lock holder
 runs a runtime at all (see app/main.py), so this lock is the whole concurrency story.
 
 Stage 4.3 adds durable-run holds (acquire kind=hold, ``attach`` for each call under one, ``status``
@@ -35,10 +36,15 @@ from orion.gpu_pool.priority_ceiling import (TURN_CAP_EXEMPT_CLASSES, TURN_CAPPA
 from orion.gpu_pool.config import PoolConfig, launch_digest
 from orion.gpu_pool.discovery import Probe, resolve_roles
 from orion.gpu_pool.lease_graph import FINAL, InvalidTransition, initial_state, transition
+from orion.embodiment.physical_body_freshness import newer as body_state_newer
+from orion.gpu_pool.body_session import body_session_yields
+from orion.physiology.scale import SHEDDABLE
+from orion.schemas.physical_body import PhysicalBodyStateV1
 from orion.gpu_pool.scheduler import (
     BACKGROUND_MAX_HOLD,
     Abort, Backlog, CardLive, DeadLetter, Expire, Grant, LeaseView, Recall, Requeue, RoleLive,
-    Reordered, Serialized, Shed, SwapBlocked, SwapLoad, SwapUnload, Unavailable, hold_cap, queue_position, schedule,
+    Reordered, Serialized, Shed, SwapBlocked, SwapLoad, SwapUnload, Unavailable, YieldMark, hold_cap, queue_position, schedule,
+    resting_classes,
 )
 from orion.gpu_pool.value_order import ValueOrderConfig, is_operator_class
 from orion.gpu_pool.short_system_cap import below_system_hold_floor, refuse_system_hold
@@ -51,7 +57,9 @@ from orion.schemas.hardware_watch import HardwareWatchIncidentV1, HardwareWatchR
 from orion.gpu_pool.config import SWAP_GUARDS
 from orion.gpu_pool.controller_health import ControllerHealth
 from orion.gpu_pool.perception_load import PerceptionLoad
+from orion.rest_mode.store import RestReader
 from orion.schemas.gpu_pool import (
+    BODY_SESSION,
     GPU_ACTUATE_KIND, GPU_POOL_ACTUATE_REQUEST_CHANNEL, GPU_POOL_EVENT_CHANNEL, GPU_POOL_EVENT_KIND,
     GPU_POOL_STATE_CHANNEL, GPU_POOL_STATE_KIND,
     DiscoveredRoleV1, GpuActuateResultV1, GpuActuateV1, GpuCardStateV1, GpuLeaseGrantV1, GpuLeaseReplyV1,
@@ -73,6 +81,8 @@ _EVENT_FOR = {Grant: "grant", Recall: "recall", Abort: "abort", Expire: "expire"
 _PUBLIC = {"granted": "granted", "recalling": "recalled", "backlogged": "backlogged",
            "unavailable": "unavailable", "dead_letter": "dead_lettered", "released": "released",
            "retry_wait": "retried", "queued": "queued"}
+# Resume events that keep the lease's status. They emit no pool event; the checkpoint history keeps them.
+_SILENT_RESUMES = frozenset({"heartbeat", "mark_yield", "extend_deadline"})
 
 
 # A reflex signal (v2 cabinet_hot/cabinet_unknown, v1 cooling_incident) lasts until the producer's
@@ -113,6 +123,15 @@ RECENT_ACTIONS = 8
 # A status reply that cannot say whether the action is running (an actuator predating the
 # `in_flight` field) and shows a half-done card is re-asked this many times before the card faults.
 MAX_STATUS_EXTENSIONS = 4
+
+
+PROBE_REQUESTS = 3   # the most one role is asked (main._probe, vLLM)
+
+
+def probe_deadline(http_timeout_sec: float) -> float:
+    """The longest one role's whole probe may take. The HTTP timeout starts again on every read and every request,
+    so a port that trickles bytes could keep the tick waiting for ever."""
+    return PROBE_REQUESTS * http_timeout_sec + 1.0
 
 
 POOL_MODES = ("enforce", "observe")
@@ -163,7 +182,7 @@ class PoolRuntime:
     def __init__(self, *, cfg: PoolConfig, profiles: dict[str, Any], store: Any, graph: Any,
                  bus: Any = None, prober: Prober | None = None, now: Callable[[], datetime] = _utcnow,
                  mode: str = "enforce", service_name: str = "orion-gpu-pool",
-                 announce_stale_sec: float = 120.0, probe_interval_sec: float = 15.0,
+                 announce_stale_sec: float = 120.0, probe_interval_sec: float = 15.0, probe_timeout_sec: float = 3.0,
                  state_publish_sec: float = 5.0, replay_payload_max_bytes: int = 262144,
                  shed_enabled: bool = False, orion_shed_enabled: bool = False,
                  orion_shed_caps: OrionShedCaps | None = None, orion_shed_ledger: OrionShedLedger | None = None,
@@ -174,6 +193,7 @@ class PoolRuntime:
                  perception_alert_held_sec_per_hour: float = 3360.0,
                  perception_realert_sec: float = 21600.0,
                  value_order: ValueOrderConfig | None = None, operator_last: bool = True,
+                 body_session_yield: bool = True,
                  event_stream: Callable[[BaseEnvelope], Awaitable[Any]] | None = None,
                  short_system_cap_armed: bool = False):
         if mode not in POOL_MODES:
@@ -191,12 +211,27 @@ class PoolRuntime:
         # this sink. Pub/sub alone lost the events published while sql-writer restarted. None: off.
         self.event_stream = event_stream
         self.prober, self.now, self.mode = prober, now, mode
+        # Rest mode (orion/rest_mode): hosts powered down on purpose, re-read once per tick.
+        self._rest = RestReader()
+        self.resting_hosts: frozenset[str] = frozenset()
+        # Car session (B1): long sheddable jobs step aside while the body session is live.
+        # False is the rollback. The listener may still note state; schedule() is called with it off.
+        self.body_session_yield = bool(body_session_yield)
+        self._body_reading: tuple[PhysicalBodyStateV1, datetime] | None = None
+        self._body_yield_since: datetime | None = None
+        # Falling-edge credit that has not finished. Cleared only after every selected lease
+        # is extended (or given up). A retry skips leases already in ``_body_yield_credited``.
+        self._body_yield_delta: timedelta | None = None
+        self._body_yield_targets: list[str] | None = None
+        self._body_yield_credited: set[str] = set()
+        self._body_yield_attempts: dict[str, int] = {}
         # Attention patch 3b: the background class is served by value (None: arrival order).
         self.value_order = value_order
         # Leased evals (2026-11-12): operator-class background leases queue behind all of Orion's own.
         self.operator_last = operator_last
         self.service_name = service_name
         self.announce_stale_sec, self.probe_interval_sec = announce_stale_sec, probe_interval_sec
+        self.probe_deadline_sec = probe_deadline(probe_timeout_sec)
         self.state_publish_sec, self.replay_payload_max_bytes = state_publish_sec, replay_payload_max_bytes
         self.lock = asyncio.Lock()
         self._lock_holder: str | None = None
@@ -209,6 +244,7 @@ class PoolRuntime:
         self.roles: dict[str, RoleLive] = {}
         self.unclaimed: list[str] = []
         self._last_probe: datetime | None = None
+        self._probes_asked_at: datetime | None = None   # when the stored round of probes went out
         self._last_state: datetime | None = None
         self._swap_requested: set[tuple] = set()
         self._serialized_reported: set[tuple] = set()   # (lease_id, reason) already reported
@@ -362,16 +398,20 @@ class PoolRuntime:
         async with self._locked("on_announce"):
             self.announcements[ann.role] = ann
 
-    async def _probe_all(self) -> None:
-        if self.prober is None:
-            return
-        for role, spec in self.cfg.roles.items():
-            url = self.cfg.url(role)
+    async def _probe_all(self) -> dict[str, Probe]:
+        """Ask every role at once and change nothing here. The caller must NOT hold the lock: a host that is
+        off costs the whole probe timeout (#4267: every lease call waited 3 s behind hecate)."""
+        async def one(role: str) -> Probe:
+            spec = self.cfg.roles[role]
+            asked = self.now()
             try:
-                self.probes[role] = await self.prober(role, url, spec.kind, spec.discovery_path)
+                return await asyncio.wait_for(
+                    self.prober(role, self.cfg.url(role), spec.kind, spec.discovery_path), self.probe_deadline_sec)
             except Exception as exc:  # noqa: BLE001
-                self.probes[role] = Probe(False, error=f"{type(exc).__name__}: {exc}", checked_at=self.now())
-        self._last_probe = self.now()
+                return Probe(False, error=f"{type(exc).__name__}: {exc}", checked_at=asked)
+
+        roles = list(self.cfg.roles) if self.prober is not None else []
+        return dict(zip(roles, await asyncio.gather(*(one(r) for r in roles))))
 
     def _seat_alive(self, role: str) -> bool:
         """Its worker is really up: announced fresh AND answering /props."""
@@ -415,12 +455,30 @@ class PoolRuntime:
                         c.loaded_at = None
                     c.swapped_in.discard(role)
 
+    def _answers(self, role: str) -> bool:
+        probe = self.probes.get(role)
+        return bool(probe and probe.ok)
+
+    def _shut_down(self, host: str) -> bool:
+        """Resting and its heartbeats have stopped. Marked only: it may still be finishing a load."""
+        entry = self._rest.state.hosts.get(host) if self._rest.state is not None else None
+        return host in self.resting_hosts and entry is not None and entry.quiet_at is not None
+
+    def _resting_roles(self) -> frozenset[str]:
+        """Roles on a resting host that no longer answer. One that still does keeps serving until it is shut down."""
+        return frozenset(r for r in self.cfg.roles
+                         if self.cfg.role_host(r) in self.resting_hosts and not self._answers(r))
+
+    def _resting_classes(self) -> list[str]:
+        """Work classes nothing can serve until a host wakes (sql-writer and the Hub read this off the state)."""
+        return resting_classes(self.cfg, self.roles, self.cards, self.now(), self._resting_roles())
+
     def _resolve(self) -> None:
         self._observe_swap_seats()
         before = {d.role: d.status for d in self.discovered}
         self.discovered, self.roles, self.unclaimed = resolve_roles(
             self.cfg, self.profiles, self.announcements, self.probes, self.cards, self.now(),
-            self.announce_stale_sec)
+            self.announce_stale_sec, resting_hosts=self.resting_hosts)
         # Remember each role's last-seen context size. A role that is restarting reports none;
         # forgetting it would make its class look smaller and wrongly refuse big prompts
         # ("min_ctx_exceeds_class") while the one role that fits them is briefly away.
@@ -753,12 +811,19 @@ class PoolRuntime:
 
     # --- the tick ---------------------------------------------------------------------
     async def tick(self) -> None:
+        """One caller, one at a time (main._tick_forever), so two probes are never out together. The network
+        reads come first, without the lock; what they found is stored under it."""
+        probed: dict[str, Probe] | None = None
+        asked = self.now()
+        if self._last_probe is None or (asked - self._last_probe).total_seconds() >= self.probe_interval_sec:
+            probed = await self._probe_all()
+        resting = await self._rest.refresh(lambda: self.bus.redis) if self.bus is not None else self.resting_hosts
         async with self._locked("tick"):
             now = self.now()
-            if self._last_probe is None or (now - self._last_probe).total_seconds() >= self.probe_interval_sec:
-                t = time.monotonic()
-                await self._probe_all()
-                self._phase("probe", t)
+            if probed is not None:
+                self.probes.update(probed)
+                self._probes_asked_at, self._last_probe = asked, now
+            self.resting_hosts = resting
             t = time.monotonic()
             self._resolve()
             self._phase("resolve", t)
@@ -781,9 +846,121 @@ class PoolRuntime:
                 await self.publish_state()
                 self._phase("publish_state", t)
 
+    def note_body_state(self, state: PhysicalBodyStateV1, received_at: datetime) -> None:
+        """Remember the newest body state. Outbox replay of an older observed_at is dropped.
+
+        One assignment, so a tick cannot see a state from one message and a clock from another.
+        """
+        current = self._body_reading
+        if current is not None and not body_state_newer(current[0], state):
+            return
+        self._body_reading = (state, received_at)
+
+    def body_session_live(self) -> bool:
+        """The yield is on and the newest state is a fresh live session that has not expired."""
+        if not self.body_session_yield:
+            return False
+        reading = self._body_reading
+        if reading is None:
+            return False
+        state, received_at = reading
+        return body_session_yields(state, now=self.now(), last_received_at=received_at)
+
+    @staticmethod
+    def _lease_gets_body_credit(row: dict) -> bool:
+        """A live sheddable non-operator lease with a deadline. Children included. The others stay."""
+        if row.get("operator") or row.get("priority") not in SHEDDABLE:
+            return False
+        if row.get("status") not in ("queued", "granted", "recalling", "backlogged", "retry_wait"):
+            return False
+        return row.get("deadline_at") is not None
+
+    async def _credit_body_session(self, delta: timedelta) -> bool:
+        """Add the session length onto each selected lease. True when every one is done.
+
+        The set of leases is fixed on the first try. A later try skips a lease already extended,
+        so the wait is not added twice. A rejected extend is tried again, up to three times, then
+        given up so one dead thread cannot hold the clock. An exception is the same shape: the
+        others still run, and the failed lease is tried on the next tick.
+        """
+        if delta.total_seconds() <= 0:
+            return True
+        if self._body_yield_targets is None:
+            try:
+                rows = await self.store.live_leases()
+            except Exception:
+                logger.exception("gpu_pool_body_session_credit_failed")
+                return False
+            self._body_yield_targets = [row["lease_id"] for row in rows if self._lease_gets_body_credit(row)]
+        pending = [lid for lid in self._body_yield_targets if lid not in self._body_yield_credited]
+        if not pending:
+            return True
+        try:
+            rows = await self.store.live_leases()
+        except Exception:
+            logger.exception("gpu_pool_body_session_credit_failed")
+            return False
+        by_id = {row["lease_id"]: row for row in rows}
+        finished = True
+        for lease_id in pending:
+            row = by_id.get(lease_id)
+            if row is None or not self._lease_gets_body_credit(row):
+                self._body_yield_credited.add(lease_id)
+                continue
+            deadline = row["deadline_at"]
+            if isinstance(deadline, str):
+                deadline = datetime.fromisoformat(deadline)
+            try:
+                result = await self._resume(lease_id, {
+                    "type": "extend_deadline",
+                    "deadline_at": (deadline + delta).isoformat(),
+                })
+            except Exception:
+                logger.exception("gpu_pool_body_session_credit_failed lease=%s", lease_id)
+                finished = False
+                continue
+            if result is None:
+                tries = self._body_yield_attempts.get(lease_id, 0) + 1
+                self._body_yield_attempts[lease_id] = tries
+                if tries >= 3:
+                    logger.warning("gpu_pool_body_session_credit_gave_up lease=%s", lease_id)
+                    self._body_yield_credited.add(lease_id)
+                else:
+                    finished = False
+                continue
+            self._body_yield_credited.add(lease_id)
+        return finished
+
+    def _clear_body_credit(self) -> None:
+        self._body_yield_since = None
+        self._body_yield_delta = None
+        self._body_yield_targets = None
+        self._body_yield_credited = set()
+        self._body_yield_attempts = {}
+
+    async def _body_session_for_schedule(self) -> bool:
+        """Rising edge starts the credit clock. Falling edge credits before this tick places work.
+
+        The clock stays until every selected lease has been extended. Until then this tick still
+        schedules as a live session, so a deadline that passed during the session is not an
+        Unavailable on the tick the credit missed.
+        """
+        live = self.body_session_live()
+        if not live and self._body_yield_since is not None and self._body_yield_delta is None:
+            self._body_yield_delta = self.now() - self._body_yield_since
+        pending = False
+        if self._body_yield_delta is not None:
+            pending = not await self._credit_body_session(self._body_yield_delta)
+            if not pending:
+                self._clear_body_credit()
+        if live and self._body_yield_since is None:
+            self._body_yield_since = self.now()
+        return live or pending
+
     async def _schedule_and_apply(self) -> None:
         rows = []
         t = time.monotonic()
+        body_session = await self._body_session_for_schedule()
         live = await self.store.live_leases()
         self._phase("live_leases", t)
         for row in live:
@@ -801,7 +978,8 @@ class PoolRuntime:
         decisions = schedule(self.cfg, self.roles, self.cards, [self._view(r) for r in rows], self.now(),
                              seen_ctx=self._ctx_seen, guards=self.guard_states, shed=shed.blocked,
                              frozen=(self.actuated if self.paused is not None else frozenset()) | set(self._reconciling),
-                             value=self.value_order, operator_last=self.operator_last)
+                             value=self.value_order, operator_last=self.operator_last,
+                             resting=self._resting_roles(), body_session=body_session)
         self._phase("schedule", t)
         self._phases["decisions"] = self._phases.get("decisions", 0) + len(decisions)
         swaps: set[tuple] = set()
@@ -820,6 +998,9 @@ class PoolRuntime:
                 if isinstance(d, Serialized):
                     serialized.add((d.lease_id, d.reason))
                     await self._report_serialized(d, by_id.get(d.lease_id))
+                    continue
+                if isinstance(d, YieldMark):
+                    await self._resume(d.lease_id, {"type": "mark_yield", "reason": BODY_SESSION})
                     continue
                 if isinstance(d, (SwapLoad, SwapUnload, SwapBlocked)):
                     # Keep the key _swap actually reported under: it may rewrite the decision
@@ -1333,6 +1514,9 @@ class PoolRuntime:
         """Called every tick after _clear_faults: alert on a card stuck in fault (see __init__)."""
         now = self.now()
         for name, card in self.cards.items():
+            if self.cfg.card_host(name) in self.resting_hosts:
+                self._fault_since.pop(name, None)   # powered down on purpose: the clock starts again on wake
+                continue
             if card.swap_state in ("loading", "unloading") and name in self._fault_since:
                 # An operator clear_fault (or anything else) is reconciling a faulted card: not
                 # recovered until it settles idle. If it faults again the clock keeps running.
@@ -1450,6 +1634,10 @@ class PoolRuntime:
                 logger.warning("gpu_pool_reconcile_unanswered seat=%s action_id=%s why=%s -- keeping the "
                                "persisted card state", seat, rec["action_id"], rec["why"])
         for seat, act in self._pending_actions().items():
+            if self._shut_down(self.cfg.role_host(seat)) and not self._answers(seat):
+                await self._finish(seat, state="idle", loaded=None, outcome="host_resting", event=None,
+                                   reason="host_resting")
+                continue
             sent0 = _ts(act.get("sent_at"))
             if sent0 and (now - sent0).total_seconds() >= MAX_ACTION_TIMEOUTS * self._action_timeout(seat):
                 await self._finish(seat, state="fault", loaded=None, outcome="stuck", event="swap_failed",
@@ -1665,6 +1853,10 @@ class PoolRuntime:
             if card.swap_state != "fault" or not seat or seat not in self.cfg.roles:
                 continue
             residents = self.cfg.evicted_by(seat)
+            # This fault's own time: _fault_since is the alert clock and keeps the first fault's.
+            since = _ts((card.swap_action or {}).get("finished_at")) or self._fault_since.get(card.card)
+            if since and self._probes_asked_at and self._probes_asked_at < since:
+                continue   # asked before the fault (results land while a probe is out): not evidence about it
             up = [bool(self.probes.get(r) and self.probes[r].ok) for r in residents]
             alive = self._seat_alive(seat)
             if all(up) and not alive:
@@ -1767,7 +1959,9 @@ class PoolRuntime:
             names.append("expired")
         elif event["type"] == "cancel":
             names.append("cancelled")
-        if event["type"] != "heartbeat" and (not names or row["status"] == "dead_letter"
+        # A heartbeat, a mark_yield or an extend_deadline keeps the status. Naming that status again
+        # would emit a second "granted" (with a false waited_ms), "recalled" or "queued" row.
+        if event["type"] not in _SILENT_RESUMES and (not names or row["status"] == "dead_letter"
                                              or (row["status"] == "released" and names != ["cancelled"])):
             outcome = _PUBLIC.get(row["status"])
             if outcome and outcome not in names:
@@ -1920,7 +2114,8 @@ class PoolRuntime:
             queue_depth=queue, backlog_depth=backlog, swap_guards=dict(self.guard_states),
             actuation_paused=self._paused_detail() if self.paused is not None else None,
             shed={**self.shed_board.view(self.now(), self.shed_enabled).as_dict(),
-                  "orion_self_shed": self.orion_shed.health()},
+                  "orion_self_shed": self.orion_shed.health(),
+                  "resting_classes": self._resting_classes()},
             config=self.cfg.model_dump(mode="json", by_alias=True, exclude={"digest"}) if include_config else None,
             config_yaml=self.cfg.source_text if include_config else None,
             history_lease_id=history_for,

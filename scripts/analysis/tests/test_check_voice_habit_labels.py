@@ -252,6 +252,49 @@ def test_merge_quality_keeps_other_habits() -> None:
     assert merged["bar"] == {"precision": 0.8, "recall": 0.6}
 
 
+def test_merge_quality_refuses_overwrite_of_corrected_without_spot() -> None:
+    sha = "a" * 64
+    existing = {
+        "habits": {
+            "contrast_not": {
+                "tp": 28,
+                "fp": 3,
+                "labels": {"spot_check_status": "corrected", "spot_list_sha256": sha},
+            }
+        }
+    }
+    pending = {
+        "contrast_not": {
+            "tp": 29,
+            "fp": 2,
+            "labels": {"spot_check_status": "pending", "spot_list_sha256": None},
+        }
+    }
+    with pytest.raises(SystemExit, match="re-run spot-check"):
+        cvl.merge_quality(existing, pending)
+    ok = {
+        "contrast_not": {
+            "tp": 28,
+            "fp": 3,
+            "labels": {
+                "spot_check_status": "corrected",
+                "spot_list_sha256": sha,
+                "spot_check_disagreed_correlation_ids": ["cid-1"],
+            },
+        }
+    }
+    merged = cvl.merge_quality(existing, ok)
+    assert merged["habits"]["contrast_not"]["labels"]["spot_check_disagreed_correlation_ids"] == ["cid-1"]
+    new_list = {
+        "contrast_not": {
+            "tp": 27,
+            "fp": 4,
+            "labels": {"spot_check_status": "agreed", "spot_list_sha256": "b" * 64},
+        }
+    }
+    assert cvl.merge_quality(existing, new_list)["habits"]["contrast_not"]["tp"] == 27
+
+
 def test_private_fixture_reproduces_committed_counts() -> None:
     """Re-scores the private fixture (no detector run recorded) and compares the four counts.
     Runs only on the host that holds the fixture and can reach the database; skips in CI."""

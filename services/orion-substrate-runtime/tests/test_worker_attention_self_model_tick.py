@@ -95,7 +95,9 @@ def _fake_store(*extra_nodes: SimpleNamespace) -> MagicMock:
     for node in extra_nodes:
         nodes[node.node_id] = node
     fake_store = MagicMock()
-    fake_store.snapshot.return_value = SimpleNamespace(nodes=nodes)
+    fake_store.snapshot.return_value = SimpleNamespace(
+        nodes=nodes, scan_receipt=SimpleNamespace(complete=True)
+    )
     return fake_store
 
 

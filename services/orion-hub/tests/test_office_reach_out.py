@@ -51,9 +51,10 @@ def _session(sid=SID, *, start=T0, end=T0 + timedelta(minutes=7), timeline=None,
 def test_a_visit_has_a_story_only_with_enough_entries_over_enough_time():
     from scripts.office_reach_out import has_story
 
+    # An open visit is measured to its last caption (167 s in), not to the clock.
     s = _session(status="open", end=None)
-    assert not has_story(s, T0 + timedelta(minutes=2, seconds=59), min_entries=4, min_minutes=3)
-    assert has_story(s, T0 + timedelta(minutes=3), min_entries=4, min_minutes=3)
+    assert has_story(s, T0 + timedelta(minutes=3), min_entries=4, min_minutes=2.75)
+    assert not has_story(s, T0 + timedelta(hours=1), min_entries=4, min_minutes=3)
     assert not has_story(_session(timeline=_tl()[:3]), T0 + timedelta(hours=1), min_entries=4, min_minutes=3)
     # A closed visit is measured to its end, not to now.
     short = _session(end=T0 + timedelta(minutes=2))
@@ -174,7 +175,11 @@ class _Conn:
             return [dict(r) for r in self.s["sessions"]]
         if sql == oro.POSTED_SQL:
             return [{"want_id": w} for w in self.s["ledger"] if w in args[0]]
+        if sql == oro.HELD_SQL:
+            return [{"sid": s, "expired": s in self.s.get("expired", [])} for s in self.s.get("held", [])]
         if sql == oro.FAILURES_SQL:
+            if self.s.get("failures_error"):
+                raise RuntimeError("failures unread")
             return self.s.get("failures", [])
         if sql == oro.CLAIM_SQL:
             sid, at, decision_id = args
@@ -314,6 +319,170 @@ def test_an_active_chat_turn_holds_it_and_records_the_block_once(monkeypatch):
     assert [r["reason"] for r in rows] == ["turn_in_flight"]
     outreach.note_idle("c1")
     assert [r["reason"] for r in asyncio.run(loop.tick())["results"]] == ["sent"]
+
+
+def _live_dec16(*, open_):
+    """The real 2026-12-16 visit (issue #5302): 128 s long, 7 captions, the last one 93 s in."""
+    start = datetime(2026, 12, 16, 15, 30, 20, 864141, tzinfo=timezone.utc)
+    ats = ["15:30:09", "15:30:36", "15:30:56", "15:31:09", "15:31:21", "15:31:41", "15:31:54"]
+    tl = [{"at": f"2026-12-16T{at}+00:00", "text": f"standing in a room, activity {k}", "repeats": 1,
+           "event_id": f"d{k}"} for k, at in enumerate(ats)]
+    end = None if open_ else datetime(2026, 12, 16, 15, 32, 29, 250783, tzinfo=timezone.utc)
+    return _session("cam0-dec16", start=start, end=end, timeline=tl, basis="named",
+                    status="open" if open_ else "closed")
+
+
+def test_a_short_visit_held_while_open_is_still_sent_after_its_end_is_stored(monkeypatch):
+    from app.settings import Settings
+
+    loop, outreach, state, rows, _, delivered, _ = _setup(monkeypatch, sessions=[_live_dec16(open_=True)])
+    loop.min_minutes = Settings.model_fields["HUB_OFFICE_REACH_OUT_MIN_MINUTES"].default
+    loop._clock = lambda: datetime(2026, 12, 16, 15, 33, 31, tzinfo=timezone.utc)
+    outreach.register_connection("c1", asyncio.Queue(), {})
+    outreach.note_busy("c1")
+    assert [r["reason"] for r in asyncio.run(loop.tick())["results"]] == ["turn_in_flight"] and delivered == []
+    state["sessions"][0] = _live_dec16(open_=False)
+    loop._clock = lambda: datetime(2026, 12, 16, 15, 38, 31, tzinfo=timezone.utc)
+    outreach.note_idle("c1")
+    assert [r["reason"] for r in asyncio.run(loop.tick())["results"]] == ["sent"] and len(delivered) == 1
+
+
+def test_a_visit_under_the_minimum_never_becomes_pending_while_its_end_is_unknown(monkeypatch):
+    """The row stays open about 2 minutes after the person left: that wait is not part of the visit."""
+    tl = [{"at": (T0 + timedelta(seconds=s)).isoformat(), "text": f"activity {s}", "repeats": 1, "event_id": f"e{s}"}
+          for s in (0, 12, 25, 40)]
+    for end, status in ((None, "open"), (T0 + timedelta(seconds=47), "closed")):
+        loop, _, _, rows, composed, _, _ = _setup(
+            monkeypatch, sessions=[_session(end=end, status=status, timeline=tl)])
+        loop.min_minutes = 1.0
+        loop._clock = lambda: T0 + timedelta(seconds=150)
+        assert asyncio.run(loop.tick())["pending"] == 0 and composed == [] and rows == []
+
+
+def _shrinking(*, closed):
+    """Four captions by 45 s and one at 85 s, after the person left view at 50 s: sql-writer drops the last
+    one when the end is stored (its 30 s slack), so the visit reads 85 s open and 50 s closed."""
+    tl = [{"at": (T0 + timedelta(seconds=s)).isoformat(), "text": f"activity {s}", "repeats": 1, "event_id": f"e{s}"}
+          for s in ((5, 15, 25, 45) if closed else (5, 15, 25, 45, 85))]
+    end = T0 + timedelta(seconds=50) if closed else None
+    return _session(end=end, status="closed" if closed else "open", timeline=tl)
+
+
+def test_a_held_visit_stays_pending_when_it_is_later_measured_shorter(monkeypatch):
+    loop, outreach, state, _, _, delivered, _ = _setup(monkeypatch, sessions=[_shrinking(closed=False)])
+    loop.min_minutes = 1.0
+    outreach.register_connection("c1", asyncio.Queue(), {})
+    outreach.note_busy("c1")
+    assert [r["reason"] for r in asyncio.run(loop.tick())["results"]] == ["turn_in_flight"]
+    state["sessions"][0] = _shrinking(closed=True)
+    outreach.note_idle("c1")
+    assert [r["reason"] for r in asyncio.run(loop.tick())["results"]] == ["sent"] and len(delivered) == 1
+
+
+def test_a_restarted_hub_keeps_a_held_visit_from_its_decision_row(monkeypatch):
+    for held, pending in (([], 0), ([SID], 1)):
+        loop, _, state, _, _, delivered, _ = _setup(monkeypatch, sessions=[_shrinking(closed=True)])
+        loop.min_minutes = 1.0
+        state["held"] = held
+        assert asyncio.run(loop.tick())["pending"] == pending and len(delivered) == pending
+
+
+def test_a_held_visit_that_runs_out_writes_one_last_row(monkeypatch):
+    """Without it a hold that ran out looks the same as a visit that never qualified (Orion, PR #5311)."""
+    other = _session("cam0-never", start=T0 + timedelta(minutes=1), timeline=_tl()[:2])   # never qualified
+    loop, outreach, state, rows, _, delivered, _ = _setup(monkeypatch, sessions=[_session(), other])
+    outreach.register_connection("c1", asyncio.Queue(), {})
+    outreach.note_busy("c1")
+    assert asyncio.run(loop.tick())["expired"] == 0
+    loop._clock = lambda: T0 + timedelta(hours=12, minutes=5)
+    summary = asyncio.run(loop.tick())
+    assert (summary["pending"], summary["expired"]) == (0, 1)
+    assert asyncio.run(loop.tick())["expired"] == 0 and delivered == []      # once
+    assert [(r["reason"], r["office_session_id"], r["source"]) for r in rows] == [
+        ("turn_in_flight", SID, "office_reach_out"), ("held_expired", SID, "office_reach_out")]
+
+
+@pytest.mark.parametrize("held,expired,reached,failures,want", [
+    ([SID], [], None, 0, 1),        # ran out while Hub was down: recorded by the next Hub
+    ([SID], [SID], None, 0, 0),     # already recorded
+    ([SID], [], NOW, 0, 0),         # it was sent
+    ([SID], [], None, 3, 0),        # its failed attempts already end it
+    ([], [], None, 0, 0),           # never held
+])
+def test_a_restarted_hub_records_an_expired_hold_once(monkeypatch, held, expired, reached, failures, want):
+    loop, _, state, rows, _, delivered, _ = _setup(monkeypatch, sessions=[_session(reached=reached)])
+    state.update(held=held, expired=expired, failures=[{"sid": SID, "n": failures}])
+    loop._clock = lambda: T0 + timedelta(hours=13)
+    assert asyncio.run(loop.tick())["expired"] == want and delivered == []
+    assert [r["reason"] for r in rows] == ["held_expired"] * want
+
+
+def test_an_expired_hold_waits_while_the_failed_attempts_cannot_be_read(monkeypatch):
+    """After a restart only the decision log knows that the attempts failed: no guess, the next tick decides."""
+    loop, _, state, rows, _, _, _ = _setup(monkeypatch, sessions=[_session()])
+    state.update(held=[SID], failures=[{"sid": SID, "n": 3}], failures_error=True)
+    loop._clock = lambda: T0 + timedelta(hours=13)
+    assert asyncio.run(loop.tick())["expired"] == 0 and rows == []
+    state.update(failures=[], failures_error=False)
+    assert asyncio.run(loop.tick())["expired"] == 1 and [r["reason"] for r in rows] == ["held_expired"]
+
+
+def test_a_held_visit_that_turned_out_not_to_be_juniper_is_not_an_expired_hold(monkeypatch):
+    loop, _, state, rows, _, _, _ = _setup(monkeypatch, sessions=[_session(people=[], unknown=1)])
+    state.update(held=[SID])
+    loop._clock = lambda: T0 + timedelta(hours=13)
+    assert asyncio.run(loop.tick())["expired"] == 0 and rows == []
+
+
+def test_the_prompt_for_a_finished_visit_says_when_and_asks_in_the_past():
+    from scripts.office_reach_out import build_prompt
+
+    over = build_prompt(_session(), TZ, now=T0 + timedelta(hours=9))
+    assert "from 18:24 to 18:31" in over and "it ended 8 hours ago" in over
+    assert "what she was doing or making" in over and "Say when it was" in over and "is doing or" not in over
+    still = build_prompt(_session(status="open", end=None), TZ, now=T0 + timedelta(minutes=4))
+    assert "what she is doing or making" in still and "Say when it was" not in still
+
+
+def test_an_open_row_with_nothing_seen_for_hours_is_told_as_a_finished_visit():
+    """The service that closes the row can be down: the row alone must not say she is still there."""
+    from scripts.office_reach_out import build_prompt
+
+    s = _session(status="open", end=None)      # last caption 18:26
+    assert "still going on" in build_prompt(s, TZ, now=T0 + timedelta(minutes=20))
+    late = build_prompt(s, TZ, now=T0 + timedelta(hours=3))
+    assert "still going on" not in late and "what she was doing or making" in late and "it ended 2 hours ago" in late
+    s["last_seen_at"] = T0 + timedelta(hours=2, minutes=50)   # a keepalive: someone is there
+    assert "still going on" in build_prompt(s, TZ, now=T0 + timedelta(hours=3))
+
+
+def test_an_open_visit_counts_a_presence_row_well_past_its_last_caption():
+    """The 'recent' row comes 20 to 34 s after the last window with a person in it (11 live visits since 11-17), so 40 s
+    in view can read 70 s: the visit's stored length, not a stricter one."""
+    from scripts.office_reach_out import has_story
+
+    tl = [{"at": (T0 + timedelta(seconds=s)).isoformat(), "text": f"activity {s}", "repeats": 1, "event_id": f"e{s}"}
+          for s in (0, 12, 25, 40)]
+    s = _session(status="open", end=None, timeline=tl)
+    assert not has_story(s, T0 + timedelta(minutes=5), min_entries=4, min_minutes=1)
+    s["last_seen_at"] = T0 + timedelta(seconds=70)
+    assert has_story(s, T0 + timedelta(minutes=5), min_entries=4, min_minutes=1)
+
+
+def test_an_open_visit_with_one_repeated_caption_is_measured_to_the_last_repeat():
+    from scripts.office_reach_out import duration_sec
+
+    tl = _tl()
+    tl[-1] = {**tl[-1], "repeats": 20, "last_at": (T0 + timedelta(minutes=9)).isoformat()}
+    assert duration_sec(_session(status="open", end=None, timeline=tl), T0 + timedelta(hours=1)) == 540.0
+
+
+def test_the_live_visit_is_not_counted_to_the_clock_while_open():
+    from scripts.office_reach_out import duration_sec
+
+    late = datetime(2026, 12, 16, 15, 34, tzinfo=timezone.utc)
+    assert duration_sec(_live_dec16(open_=True), late) == pytest.approx(93.1, abs=0.1)
+    assert duration_sec(_live_dec16(open_=False), late) == pytest.approx(128.4, abs=0.1)
 
 
 def test_quiet_hours_delay_the_message(monkeypatch):

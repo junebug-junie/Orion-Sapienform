@@ -118,6 +118,16 @@ series:
     max_fill: 15min
     consumers: [scenario, causal-effects]
 
+  # All four GPUs on circe: what the experiment queue measures (config/prediction/experiment_queue.v1.yaml).
+  - series_id: circe.gpu_watts_total
+    role: covariate
+    source: {kind: cluster, node: circe, key: gpu_watts_total}
+    unit: W
+    grain: 5min
+    agg: mean
+    max_fill: 15min
+    consumers: [causal-effects]
+
   - series_id: hecate.chassis_watts
     role: covariate
     source: {kind: cluster, node: hecate, key: chassis_watts}  # hecate's BMC, read remotely from athena

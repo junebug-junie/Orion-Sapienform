@@ -33,7 +33,9 @@ from dataclasses import replace
 from orion.memory.pages.fold import (
     EPISODE_MEMORY_KIND, PERSON_FACT_KIND, PRODUCED_BY, STANCE_KIND, PageSource, juniper_words,
 )
-from orion.memory.pages.guard import EPOCH, GUARD_VERSION, GuardReport, PageVersion, RecordState, Veto
+from orion.memory.pages.guard import (
+    EPOCH, GUARD_VERSION, GuardReport, PageVersion, RecordState, Veto, page_refs,
+)
 
 HISTORY_SQL = (
     "SELECT version, content, created_at FROM self_concept_history "
@@ -68,9 +70,12 @@ REVIEWED_SQL = (
 # One query per cited kind. gone_at: when the record stopped being servable; NULL while it is.
 RECORD_SQL: dict[str, str] = {
     PERSON_FACT_KIND: (
-        "SELECT 'person_fact:' || f.fact_id AS ref, f.value_text AS text, f.created_at, f.removed_at AS gone_at, "
+        # A card set to not_a_person keeps its facts unmarked, but no page reads them any more.
+        "SELECT 'person_fact:' || f.fact_id AS ref, f.value_text AS text, f.created_at, "
+        "coalesce(f.removed_at, CASE WHEN p.status = 'active' THEN NULL "
+        "ELSE coalesce(p.updated_at, f.created_at) END) AS gone_at, "
         "false AS corrects "
-        "FROM person_fact f WHERE f.fact_id = ANY(%(ids)s)"
+        "FROM person_fact f LEFT JOIN person p ON p.person_id = f.person_id WHERE f.fact_id = ANY(%(ids)s)"
     ),
     EPISODE_MEMORY_KIND: (
         "SELECT 'episode_memory:' || memory_id::text AS ref, statement AS text, created_at, "
@@ -163,13 +168,38 @@ ATTEMPTS_TODAY_SQL = (
 HER_WORDS_UNREADABLE = "her_words_unreadable"
 
 
+def _error_kind(err: str) -> str:
+    """One check error -> its kind token. Kind-first strings ("uncited: <sentence>") use the text
+    before the first colon. Bare tokens ("empty", "leftover_think") stay. A colon-free string with
+    a space is treated as malformed so a future non-kind-first producer cannot leak a sentence into
+    kinds/counts (Orion PR #4540 r1)."""
+    s = str(err).strip()
+    if not s:
+        return ""
+    if ":" in s:
+        return s.split(":", 1)[0].strip()
+    if " " in s:
+        return "malformed_error"
+    return s
+
+
 def error_kinds(errors: Iterable[str], *, her_words_unreadable: bool = False) -> list[str]:
     """Check errors -> their kinds only ("uncited: <sentence>" -> "uncited"): errors can quote page
     text, and the attempt row must hold none. ``her_words_unreadable`` adds HER_WORDS_UNREADABLE."""
-    kinds = {str(e).split(":", 1)[0].strip() for e in errors if str(e).strip()}
+    kinds = set(error_counts(errors))
     if her_words_unreadable:
         kinds.add(HER_WORDS_UNREADABLE)
     return sorted(kinds)
+
+
+def error_counts(errors: Iterable[str]) -> dict[str, int]:
+    """Check errors -> how many of each kind. Values can quote page text; counts do not."""
+    out: dict[str, int] = {}
+    for err in errors:
+        kind = _error_kind(err)
+        if kind:
+            out[kind] = out.get(kind, 0) + 1
+    return dict(sorted(out.items()))
 
 
 def versions_from_rows(rows: Iterable[Mapping[str, Any]]) -> list[PageVersion]:
@@ -215,6 +245,24 @@ def records_from_rows(refs: Iterable[str], rows: Iterable[Mapping[str, Any]]) ->
             ref = f"{kind}:{rid}"
             out[ref] = found.get(ref) or RecordState(ref=ref, gone_at=EPOCH)
     return out
+
+
+# Fold notes (memory_page_fold_attempt.error_kinds): stored sentences citing a removed person fact were
+# left out of the prompt (issue #5328), and whether that left nothing of the stored page.
+REMOVED_FACT_SENTENCES_DROPPED = "removed_fact_sentences_dropped"
+REMOVED_FACT_PAGE_ALL_DROPPED = "removed_fact_page_all_dropped"
+
+
+def facts_to_check(content: str, sources: Iterable[PageSource]) -> list[str]:
+    """The person facts a stored page cites that this fold did not read: the only ones that can be
+    removed. Look them up with ``RECORD_SQL[PERSON_FACT_KIND]``, then ``gone_refs``."""
+    live = {src.ref for src in sources}
+    return [r for r in page_refs(content) if r.startswith(f"{PERSON_FACT_KIND}:") and r not in live]
+
+
+def gone_refs(refs: Iterable[str], rows: Iterable[Mapping[str, Any]], at: datetime) -> set[str]:
+    """Which of ``refs`` are no longer servable, from their RECORD_SQL rows. A ref with no row is gone."""
+    return {ref for ref, rec in records_from_rows(refs, rows).items() if not rec.servable_at(at)}
 
 
 def vetoes_from_rows(rows: Iterable[Mapping[str, Any]]) -> list[Veto]:

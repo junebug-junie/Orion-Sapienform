@@ -119,6 +119,10 @@ class LegacyPlanVerb(BaseVerb[PlanExecutionRequest, LegacyPlanOutput]):
         if "personality_file" in plan_metadata:
             # Preserve personality declaration from verb profile metadata all the way into execution ctx.
             ctx_payload["personality_file"] = plan_metadata.get("personality_file")
+        if payload.gpu_lease is not None:
+            ctx_payload["gpu_lease"] = payload.gpu_lease.model_dump(mode="json")
+        if payload.gateway_pool_wait_sec is not None:
+            ctx_payload["gateway_pool_wait_sec"] = float(payload.gateway_pool_wait_sec)
         recall_cfg = ctx_payload.get("recall")
         if not isinstance(recall_cfg, dict):
             recall_cfg = {}
@@ -1053,6 +1057,114 @@ class PhysiologyStateVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
                   "generated_at": report.get("generated_at"), "missing": report.get("missing") or [], "text": text}
         return SkillVerbOutput(ok=True, status="success", final_text=text,
                                metadata={"skill_name": name, "skill_result": result}), []
+
+
+@verb("skills.body.inspect.v1")
+class BodyInspectVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
+    """Orion's car body read (body car Phase 3 spec §3.4): Hub GET /api/physical-body/state
+    passed through unchanged, plus the latest orion-body frame pointer with look=true.
+    final_text is the deterministic one-line summary (orion/embodiment/body_inspect.py).
+    Hub unreachable -> status hub_unreachable, ok False; never a cached live."""
+
+    input_model = PlanExecutionRequest
+    output_model = SkillVerbOutput
+
+    async def execute(self, ctx: VerbContext, payload: PlanExecutionRequest) -> Tuple[SkillVerbOutput, List[VerbEffectV1]]:
+        from orion.embodiment import body_inspect as bi
+
+        name = "skills.body.inspect.v1"
+        args = _skill_args(payload)
+        result = await asyncio.to_thread(
+            bi.inspect, hub_base_url=str(settings.body_inspect_hub_url),
+            look=bi.parse_look(args.get("look")), timeout_sec=float(settings.body_inspect_timeout_sec))
+        if result["status"] == "hub_unreachable":
+            return SkillVerbOutput(ok=False, status="unavailable", final_text=result["summary"],
+                                   metadata={"skill_name": name, "skill_result": result},
+                                   error={"message": result.get("reason") or "hub_unreachable"}), []
+        return SkillVerbOutput(ok=True, status="success", final_text=result["summary"],
+                               metadata={"skill_name": name, "skill_result": result}), []
+
+
+@verb("skills.body.traverse.v1")
+class BodyTraverseVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
+    """Orion asks its car for ONE bounded move (body car Phase 6 spec 6.2). All the logic is in
+    orion/embodiment/body_traverse.py: origin check (chat turn with Juniper only), the four argument
+    words, the Hub body state read, one PhysicalBodyActionRequestV1 on the bus, and the wait for the Pi's
+    outcome. No model call, no now read, no retry. ok is True only for a completed move; a refusal or
+    outcome_unknown is ok False, so the step is never a false green."""
+
+    input_model = PlanExecutionRequest
+    output_model = SkillVerbOutput
+
+    async def execute(self, ctx: VerbContext, payload: PlanExecutionRequest) -> Tuple[SkillVerbOutput, List[VerbEffectV1]]:
+        from orion.embodiment import body_traverse as bt
+
+        origin = payload.context.get("turn_origin") if isinstance(payload.context, dict) else None
+        correlation_id = str(ctx.meta.get("correlation_id") or payload.args.request_id or uuid4())
+        bus = ctx.meta.get("bus")
+        result = await bt.traverse(
+            args=_skill_args(payload), origin=origin, bus=bus,
+            source=_actions_source(ctx.meta.get("source")) if bus is not None else None,
+            correlation_id=correlation_id, hub_base_url=str(settings.body_inspect_hub_url),
+            timeout_sec=float(settings.body_inspect_timeout_sec))
+        # why is Orion's own text: it stays in the request and the stored row, not in this log line.
+        logger.info("body_traverse corr_id=%s action_id=%s sent=%s status=%s reason=%s", correlation_id,
+                    result.get("action_id"), result.get("sent"), result.get("status"), result.get("reason"))
+        metadata = {"skill_name": bt.SKILL, "skill_result": result}
+        if result["status"] == "completed":
+            return SkillVerbOutput(ok=True, status="success", final_text=result["summary"], metadata=metadata), []
+        status = "unknown" if result["status"] == bt.OUTCOME_UNKNOWN else (
+            "refused" if not result["sent"] or result["status"] == "rejected" else "failed")
+        return SkillVerbOutput(ok=False, status=status, final_text=result["summary"], metadata=metadata,
+                               error={"message": f"{result['status']}:{result['reason']}"}), []
+
+
+@verb("skills.mesh.rest.v1")
+class MeshRestVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
+    """Juniper puts circe or hecate to rest, or wakes it. All the logic is in orion/rest_mode/act.py: origin check
+    (Juniper only), the two arguments, one write of the rest record. No model call, no power action."""
+
+    input_model = PlanExecutionRequest
+    output_model = SkillVerbOutput
+
+    async def execute(self, ctx: VerbContext, payload: PlanExecutionRequest) -> Tuple[SkillVerbOutput, List[VerbEffectV1]]:
+        from orion.rest_mode import act
+
+        origin = payload.context.get("turn_origin") if isinstance(payload.context, dict) else None
+        correlation_id = str(ctx.meta.get("correlation_id") or payload.args.request_id or uuid4())
+        bus = ctx.meta.get("bus")
+        result = await act.mark(args=_skill_args(payload), origin=origin, correlation_id=correlation_id,
+                                redis_of=(lambda: bus.redis) if getattr(bus, "enabled", False) else None)
+        logger.info("mesh_rest corr_id=%s host=%s action=%s status=%s reason=%s", correlation_id, result.get("host"),
+                    result.get("action"), result["status"], result["reason"])
+        metadata = {"skill_name": act.SKILL, "skill_result": result}
+        if result["status"] in ("marked", "unchanged"):
+            return SkillVerbOutput(ok=True, status="success", final_text=result["summary"], metadata=metadata), []
+        return SkillVerbOutput(ok=False, status=result["status"], final_text=result["summary"], metadata=metadata,
+                               error={"message": f"{result['status']}:{result['reason']}"}), []
+
+
+@verb("skills.exploration.commission_look.v1")
+class CommissionLookVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
+    """A thought of Prime asks an explorer to look somewhere. All the logic is in orion/exploration/commission_look.py: the origin check
+    (orion-mind's Prime loop only), the one argument, one HTTP call to orion-mind, which alone writes the agenda. No model call."""
+
+    input_model = PlanExecutionRequest
+    output_model = SkillVerbOutput
+
+    async def execute(self, ctx: VerbContext, payload: PlanExecutionRequest) -> Tuple[SkillVerbOutput, List[VerbEffectV1]]:
+        from orion.exploration import commission_look
+
+        origin = payload.context.get("turn_origin") if isinstance(payload.context, dict) else None
+        result = await asyncio.to_thread(
+            commission_look.forward, args=_skill_args(payload), origin=origin, mind_url=str(settings.commission_look_mind_url),
+            timeout_sec=float(settings.commission_look_timeout_sec))
+        logger.info("commission_look request=%s status=%s reason=%s", result["request_id"], result["status"], result["reason"])
+        metadata = {"skill_name": commission_look.SKILL, "skill_result": result}
+        if result["status"] == "admitted":
+            return SkillVerbOutput(ok=True, status="success", final_text=result["summary"], metadata=metadata), []
+        return SkillVerbOutput(ok=False, status=result["status"], final_text=result["summary"], metadata=metadata,
+                               error={"message": f"{result['status']}:{result['reason']}"}), []
 
 
 @verb("skills.biometrics.raw_recent.v1")

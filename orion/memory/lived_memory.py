@@ -196,6 +196,8 @@ SELECT f.fact_id AS record_id,
        false AS is_correction,
        true AS confirmed,
        p.display_name AS label,
+       p.role AS role,
+       f.source_ref AS source_ref,
        f.created_at AS created_at
 FROM person_fact f
 JOIN person p ON p.person_id = f.person_id
@@ -251,6 +253,9 @@ class LivedRecord:
     invalid_at: datetime | None = None
     # Set only by EPISODE_ENDED_SQL: when the state it describes ended (its expires_at).
     ended_at: datetime | None = None
+    # person.role for a person fact ("" for memories). Recall uses "self" to keep
+    # Orion's own claim when shorter facts would fill the cap (issue #5458).
+    role: str = ""
 
     @property
     def doc_id(self) -> str:
@@ -286,6 +291,15 @@ def _clamp01(value: Any, default: float) -> float:
     return max(0.0, min(1.0, v))
 
 
+def person_fact_line(name: str, category: str, value: str, *, role: str = "", source_ref: str = "") -> str:
+    """How a person fact is shown. A self row is Orion's own claim and names its source.
+    Anyone else stays 'Name, category: value'."""
+    if role == "self":
+        source = f" (source: {source_ref})" if source_ref else ""
+        return f"{name} (me), {category}, my own choice{source}: {value}"
+    return f"{name}, {category}: {value}"
+
+
 def record_from_row(kind: str, row: Mapping[str, Any]) -> LivedRecord | None:
     text = " ".join(str(row.get("text") or "").split())
     if not text:
@@ -294,7 +308,11 @@ def record_from_row(kind: str, row: Mapping[str, Any]) -> LivedRecord | None:
         # A bare fact value ("she/her", "7") means nothing without who and what it is about.
         name = " ".join(str(row.get("label") or "").split()) or "someone"
         category = str(row.get("purpose") or "fact").replace("_", " ")
-        text = f"{name}, {category}: {text}"
+        text = person_fact_line(
+            name, category, text,
+            role=str(row.get("role") or ""),
+            source_ref=" ".join(str(row.get("source_ref") or "").split()),
+        )
     return LivedRecord(
         kind=kind,
         record_id=str(row.get("record_id") or ""),
@@ -307,6 +325,7 @@ def record_from_row(kind: str, row: Mapping[str, Any]) -> LivedRecord | None:
         created_at=_aware(row.get("created_at")),
         invalid_at=_aware(row.get("invalid_at")),
         ended_at=_aware(row.get("ended_at")),
+        role=str(row.get("role") or ""),
     )
 
 

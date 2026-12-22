@@ -100,6 +100,11 @@ DECLARED_WRITERS: dict[str, tuple[Optional[str], str]] = {
         "app/prime_loop.py writes Redis orion:prime:state every tick; hub's room_claude_context reads it "
         "back via orion.prime.block.parse_prime_redis for the Claude invite's concern count",
     ),
+    "orion.prime.attention_line:PrimeThoughtAttentionV1": (
+        "orion-mind",
+        "app/prime_loop.py posts one per Prime thought as plain JSON to POST /prime/thought-attention on "
+        "orion-durable-runs, which validates and stores it (app/prime_thought_attention.py)",
+    ),
     "orion.memory_graph.dto:SuggestDraftV1": (
         "orion-memory-consolidation",
         "validates the LLM draft, insert_pending_draft() stores it; hub routes validate it back",
@@ -183,11 +188,6 @@ DECLARED_WRITERS: dict[str, tuple[Optional[str], str]] = {
         "tool arguments into the bus request; orion-hub's power_attribution introspect listener validates them back",
     ),
     # No cross-service writer.
-    "orion.substrate.neighborhood:NeighborhoodRequestV1": (
-        None,
-        "in-process query-plan arguments / explicit diagnostic request JSON; "
-        "no bus payload or cross-service writer",
-    ),
     "orion/attention/field_attention/policy.py": (None, "policy YAML the reader loads itself"),
     "orion.autonomy.models:CapabilityPolicyV1": (None, "capability policy YAML the reader loads itself"),
     "orion.cognition.verb_physiology:VerbPhysiologyV1": (None, "the verb YAML physiology block cortex-orch loads itself (plan_loader.load_verb_physiology, Patch C3a)"),
@@ -196,6 +196,10 @@ DECLARED_WRITERS: dict[str, tuple[Optional[str], str]] = {
     "orion.autonomy.models:CapabilityPolicyRuleV1": (None, "capability policy YAML the reader loads itself"),
     "orion/reverie/baseline.py": (None, "policy YAML the reader loads itself"),
     "orion/gpu_pool/config.py": (None, "pool YAML the reader loads itself"),
+    "orion.schemas.orion_project_session:HecateSessionConfigV1": (
+        None,
+        "config/projects/hecate_sessions.yaml the reader loads itself (orion.projects.hecate_session.load_config)",
+    ),
     "orion/schemas/world_pulse.py": (None, "source registry YAML the reader loads itself"),
     "orion.memory_graph.dto:CardProjectionDefaultsV1": (None, "hub request body / settings, not another service"),
     "orion/core/contracts/memory_cards.py": (None, "LLM output (cortex-orch) and Hub browser request bodies"),

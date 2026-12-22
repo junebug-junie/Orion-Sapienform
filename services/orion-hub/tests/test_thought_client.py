@@ -215,3 +215,36 @@ async def test_thought_client_sends_the_gpu_pool_hold_ref_when_set() -> None:
     assert envelope.payload["gpu_lease"] == ref.model_dump(mode="json")
     assert "resource_lease" not in envelope.payload
     assert StanceReactRequestV1.model_validate(envelope.payload).gpu_lease == ref
+
+
+@pytest.mark.asyncio
+async def test_thought_message_omits_the_car_session_hold() -> None:
+    from orion.schemas.attention_frame import AttentionBroadcastProjectionV1, AttentionFrameV1
+
+    broadcast = AttentionBroadcastProjectionV1(
+        frame=AttentionFrameV1(),
+        held_open_loop_id="open-loop-body",
+        held_node_ids=["world:body", "lease-arm-1"],
+        held_since=datetime.now(timezone.utc),
+    )
+    request = _stance_request().model_copy(
+        update={
+            "association": HubAssociationBundleV1(
+                correlation_id=_CORR_ID,
+                broadcast=broadcast,
+                broadcast_stale=False,
+                read_source="felt_state_reader",
+            )
+        }
+    )
+    bus = MagicMock()
+    bus.redis.pubsub_numsub = AsyncMock(return_value=[(settings.CHANNEL_THOUGHT_REQUEST, 1)])
+    bus.rpc_request = AsyncMock(side_effect=TimeoutError())
+
+    await ThoughtClient(bus).react(request)
+
+    sent = bus.rpc_request.await_args.args[1].payload["association"]["broadcast"]
+    assert "held_open_loop_id" not in sent
+    assert "held_node_ids" not in sent
+    assert "held_since" not in sent
+    AttentionBroadcastProjectionV1.model_validate(sent)

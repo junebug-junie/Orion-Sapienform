@@ -27,7 +27,7 @@ SELECT s.correlation_id,
        s.lived->'gist_missing' AS gist_missing,
        s.lived->'gist_stale' AS gist_stale,
        s.lived->>'full' AS full_answer,
-       (g.lb IS NOT NULL) AS governor_reported,
+       coalesce(g.lb ? 'skew', false) AS governor_reported,
        (g.lb->>'block_in_prompt')::boolean AS block_in_prompt,
        (g.lb->>'full_in_prompt')::boolean AS full_in_prompt,
        (g.lb->>'skew')::boolean AS skew

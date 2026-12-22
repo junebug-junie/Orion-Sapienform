@@ -88,6 +88,11 @@ ALLOW: dict[str, str] = {
     "orion/harness/finalize.py:resolve_finalize_llm_lane": (
         "owner rule: the harness finalize route is owned by the Hub turn"
     ),
+    "orion/hub/durable_chat_submit.py:chat_turn_preferred_lane": (
+        "Juniper's own Hub chat turn, run as a durable run (chat.orion_turn): the chat lane is "
+        "hers, and the run takes it through GPU admission at interactive priority "
+        "(docs/superpowers/specs/2026-11-25-durable-chat-turns-design.md)"
+    ),
     "services/orion-cortex-exec/.env_example:CURRENT_TURN_SIGNAL_PROBE_ROUTE": (
         "Hub-turn step, approved by Juniper 2026-09-28 (PR #2380): the same-turn read runs "
         "serially inside Juniper's own turn before stance; quick/metacog 8B failed "

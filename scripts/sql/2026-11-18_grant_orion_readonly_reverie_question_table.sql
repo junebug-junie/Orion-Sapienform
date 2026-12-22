@@ -11,7 +11,7 @@
 -- or experiment arm.
 --
 -- Apply (from the host), after the migration:
---   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 \
+--   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 \
 --     < scripts/sql/2026-11-18_grant_orion_readonly_reverie_question_table.sql
 
 BEGIN;

@@ -31,6 +31,36 @@ BAND_MAX_SEC = {
 HOLE_LO_SEC = 15.0
 HOLE_HI_SEC = 90.0
 REGISTRY = "config/rhythm/clocks.yaml"
+# A median gap more than this many times the configured period: the rows are not this loop's ticks.
+SOURCE_MISMATCH_FACTOR = 10
+
+
+def band_verdict(
+    band: int,
+    configured_sec: float | None,
+    median_tick_gap_sec: float | None,
+    burst: bool,
+) -> str | None:
+    """One measured clock against its band: ``source_mismatch``, ``below_band``, ``above_band``, or None.
+
+    None means inside the band, or not checkable: an event-driven clock (``configured_sec`` null), a burst, no
+    median gap, or a band with no range. The measure pass logs the same verdict (rhythm_band_alarm,
+    rhythm_source_mismatch); the census carries it per clock so a reader does not recompute the bands.
+    """
+    if configured_sec is None or burst or median_tick_gap_sec is None:
+        return None
+    gap = float(median_tick_gap_sec)
+    if gap > SOURCE_MISMATCH_FACTOR * configured_sec:
+        return "source_mismatch"
+    lo = BAND_MIN_SEC.get(band)
+    hi = BAND_MAX_SEC.get(band)
+    if lo is None or hi is None:
+        return None
+    if gap < lo:
+        return "below_band"
+    if gap > hi:
+        return "above_band"
+    return None
 
 
 def _fmt(seconds: float) -> str:

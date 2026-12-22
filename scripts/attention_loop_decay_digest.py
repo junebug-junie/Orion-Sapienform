@@ -3,68 +3,22 @@
 
 Context: `orion/substrate/attention/implicit_outcome.py::derive_implicit_verdicts()`
 has existed since 2026-08-14 -- tested, correct, `decayed_unattended` documented as
-one of `AttentionLoopOutcomeV1`'s three verdicts since the schema was written -- but
-had zero live callers. `attention_loop_outcome` was 100% hand-clicked
-(`resolved`/`dismissed` from Juniper's own Resolve/Dismiss in the Hub), which cannot
-scale to judging a machine-generated candidate stream, and the Hub's pending-attention
-panel (`services/orion-hub/scripts/attention_loops_store.py::load_pending_loops`) had
-no expiry at all -- a loop left the panel only via that same hand click. This script
-is the missing producer: it reads `attention_salience_trace`, finds loops that were
-scored, never explicitly closed by a human, and then stopped being re-scored, and
-labels them `decayed_unattended`.
+one of `AttentionLoopOutcomeV1`'s verdicts since the schema was written -- but had zero
+live callers. This script is the missing producer: it reads `attention_salience_trace`,
+finds loops that were scored, never closed, and then stopped being re-scored, and labels
+them `decayed_unattended`. The temporal self reads that label and closes the concern.
 
-`decayed_unattended` is NOT a suppression signal for live coalition SELECTION --
-`orion/substrate/attention/verdicts.py::TERMINAL_VERDICTS` deliberately excludes it
-("implicit non-engagement signal, not an explicit closure -- left eligible to
-compete"), so a decayed loop can still be re-selected by a live reverie tick if the
-underlying pressure is real.
+It only writes the label. No verdict affects what wins the attention contest, so a decayed
+loop can still win again. It used to also write `substrate_reverie_refractory`, to hide the
+loop from Hub's Cognitive Loops panel; that write went with the panel on 2026-12-15, the
+table's last reader. The table and its old rows are left in place.
 
-(2026-11-24: the reverie chain that read `substrate_reverie_refractory` was retired with the
-narration path; Hub's pending-attention panel query, services/orion-hub/scripts/attention_loops_store.py,
-is now that table's reader. The history below explains why the scope stayed narrow.)
+**Scoped to `scope='chat'` only.** Nothing has written `scope='reverie'` rows since the
+reverie narration path was retired on 2026-11-24, and "nobody engaged" never meant that a
+standing system pressure was over.
 
-**Scoped to `scope='chat'` only -- this is deliberate, not an oversight.** This
-script ALSO writes a `substrate_reverie_refractory` suppression (same table/
-mechanism as a human Dismiss, 24h cooldown). Code review (2026-08-21) caught
-that an earlier version of this docstring claimed that table "is read only by
-the Hub panel query, never by the live coalition" -- FALSE:
-`services/orion-thought/app/chain.py::theme_key_for()`'s own docstring says
-this is the SAME table a human's Resolve/Dismiss already suppresses real
-reverie-chain reignition through, by deliberate pre-existing design ("A chain
-must see the refractory suppression a human's Resolve/Dismiss action in the
-Hub just wrote, or a closed loop keeps re-igniting chains indefinitely"). A
-HUMAN'S explicit Resolve/Dismiss intentionally carrying that consequence is a
-reasonable design (a person said "done with this"). This script's IMPLICIT,
-machine-driven decay is not the same kind of act -- `decayed_unattended` means
-"nobody engaged," not "a human confirmed this is closed," and chronic_pressure
-(scope='reverie') loops are exactly the ones the pending-attention panel
-already renders as ongoing system state, never as something needing
-resolution (see services/orion-hub/README.md's `card_kind` section) -- auto-
-suppressing THEIR chain reignition would be the false-closure-of-live-pressure
-failure this whole feature-arc exists to prevent, just moved one layer down
-into a different table's cross-service reader instead of the Hub API's 409
-guard. Chat-scope loops carry no such consequence today (nothing in
-`orion-thought` spawns a chain keyed to a chat-derived theme_key in the
-ordinary case), so this script only ever touches `scope='chat'` rows.
-
-Residual, pre-existing risk this narrowing does NOT eliminate (disclosed, not
-fixed here -- a larger change than this script owns): chat and reverie loop
-ids share the same `theme_key` namespace by design (`chain.py::theme_key_for`'s
-own docstring) and both use the identical `stable_id("open-loop", <normalized
-phrase>)` formula (`orion/substrate/attention/scoring.py`), so a
-chat turn and a reverie signal that normalize to the exact same phrase collide
-on theme_key. Scoping this script's SELECT to `scope='chat'` means it only
-ever WRITES a decay-driven refractory suppression when the row it read was
-itself chat-scoped, which is the fix that matters -- but does not change that
-`attention_loops_store.py::latest_trace_for_theme`'s per-click lookup (used by
-the Hub's Resolve/Dismiss guard) has no scope filter and could, on an exact
-phrase collision, read whichever scope's row is most recent.
-
-Deliberately does NOT publish to the `orion:attention:loop_outcome` bus channel the
-way a human Resolve/Dismiss does (`services/orion-hub/scripts/bus_publish.py`) --
-that channel's `consumer_services` list in `orion/bus/channels.yaml` is empty (no
-live consumer), so publishing would only mean registering a new bus producer for an
-event nothing reads.
+It does not publish to `orion:attention:loop_outcome`. That channel's consumer,
+orion-memory-consolidation, only acts on memory answers (`memory-confirm-*`).
 
 Not a service loop -- a standalone script run on demand or via cron, same category as
 `scripts/concept_relation_digest.py` (its structure mirrors this one).
@@ -102,11 +56,6 @@ from orion.substrate.attention.implicit_outcome import (  # noqa: E402
     derive_implicit_verdicts,
 )
 
-# Same 24h cooldown attention_loops_store.py::suppress_loop() already applies for a
-# human Dismiss -- see that function's own docstring for why this constant is
-# borrowed rather than reinvented.
-_REFRACTORY_COOLDOWN = timedelta(hours=24)
-
 _SELECT_TRACES_SQL = """
     SELECT theme_key, loop_id, salience, features, created_at
     FROM attention_salience_trace
@@ -129,13 +78,6 @@ _INSERT_OUTCOME_SQL = """
     VALUES
         ($1, $2, $3, 'decayed_unattended', 'system:implicit_decay', $4, $5, $6, $7, $8)
     ON CONFLICT (outcome_id) DO NOTHING
-"""
-
-_UPSERT_REFRACTORY_SQL = """
-    INSERT INTO substrate_reverie_refractory (theme_key, suppressed_until)
-    VALUES ($1, $2)
-    ON CONFLICT (theme_key)
-    DO UPDATE SET suppressed_until = EXCLUDED.suppressed_until, updated_at = now()
 """
 
 
@@ -258,7 +200,6 @@ async def _apply_decisions(
     if not dry_run:
         async with conn.transaction():
             for v in verdicts:
-                until = now + _REFRACTORY_COOLDOWN
                 await conn.execute(
                     _INSERT_OUTCOME_SQL,
                     _outcome_id(v.loop_id, last_seen_by_loop[v.loop_id]),
@@ -270,7 +211,6 @@ async def _apply_decisions(
                     json.dumps(v.features_at_close),
                     now,
                 )
-                await conn.execute(_UPSERT_REFRACTORY_SQL, v.theme_key, until)
 
     for v in verdicts:
         decayed.append(
@@ -306,7 +246,7 @@ def main(argv: list[str] | None = None) -> int:
         "--min-silence-hours",
         type=float,
         default=DEFAULT_MIN_SILENCE.total_seconds() / 3600.0,
-        help="floor on silence before a loop is called decayed (default matches suppress_loop's 24h cooldown).",
+        help="floor on silence before a loop is called decayed (default 24h).",
     )
     parser.add_argument("--dry-run", action="store_true", help="report what would decay; write nothing.")
     parser.add_argument("--json", action="store_true", help="emit machine-readable JSON instead of prose.")

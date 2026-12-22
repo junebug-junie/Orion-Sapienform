@@ -137,7 +137,7 @@ class Settings(BaseSettings):
     DREAM_SEARCH_INDEX_BATCH: int = Field(default=10, ge=1, le=50)
 
     # --- Stores ---
-    POSTGRES_URI: str = Field(default="postgresql://postgres:postgres@postgres:5432/conjourney")
+    POSTGRES_URI: str = Field(default="postgresql://orion_dream:@orion-athena-sql-db:5432/conjourney")
 
     DREAM_LOG_DIR: str = Field(default="/app/logs/dreams")
 

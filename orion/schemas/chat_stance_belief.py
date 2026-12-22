@@ -67,3 +67,8 @@ class ChatStanceBeliefLogV1(BaseModel):
     raw_interaction_regime: str | None = None
     raw_task_mode: str | None = None
     classification_mutated: bool | None = None
+    # Epic 1: effective needs_self_model_check from the stance slice / brief.
+    # Null on belief rows (the classifier has not run). False on a
+    # classification row that did not ask for a self-model check. No raw
+    # twin in v1: enforce does not mutate this flag.
+    needs_self_model_check: bool | None = None

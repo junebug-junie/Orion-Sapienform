@@ -132,6 +132,19 @@ def test_parse_stance_react_payload_from_markdown_wrapped_json() -> None:
     assert parsed.imperative == inner["imperative"]
 
 
+def test_parse_stance_react_payload_coerces_needs_self_model_check() -> None:
+    raw = _thought().model_dump(mode="json")
+    raw["stance_harness_slice"]["needs_self_model_check"] = "true"
+    parsed = parse_stance_react_payload(raw)
+    assert parsed.stance_harness_slice is not None
+    assert parsed.stance_harness_slice.needs_self_model_check is True
+
+    raw["stance_harness_slice"].pop("needs_self_model_check")
+    omitted = parse_stance_react_payload(raw)
+    assert omitted.stance_harness_slice is not None
+    assert omitted.stance_harness_slice.needs_self_model_check is False
+
+
 def test_parse_stance_react_payload_coerces_false_interaction_regime() -> None:
     raw = _thought().model_dump(mode="json")
     raw["stance_harness_slice"]["interaction_regime"] = False

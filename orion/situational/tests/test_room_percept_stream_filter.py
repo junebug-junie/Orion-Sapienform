@@ -20,9 +20,9 @@ def _engine(rows):
     with engine.begin() as conn:
         conn.execute(text(
             "CREATE TABLE vision_events (event_id TEXT PRIMARY KEY, narrative TEXT, "
-            "stream_id TEXT, created_at TIMESTAMP)"))
+            "stream_id TEXT, created_at TIMESTAMP, event_type TEXT)"))
         for i, (narrative, stream_id, created_at) in enumerate(rows):
-            conn.execute(text("INSERT INTO vision_events VALUES (:i, :n, :s, :c)"),
+            conn.execute(text("INSERT INTO vision_events (event_id, narrative, stream_id, created_at) VALUES (:i, :n, :s, :c)"),
                          {"i": str(i), "n": narrative, "s": stream_id, "c": created_at})
     return engine
 

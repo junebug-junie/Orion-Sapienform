@@ -339,7 +339,7 @@ function hideRegionDetail() {
 
 // Pure (no DOM): nearest hitbox containing (x, y), or null. Extracted so it
 // is unit-testable under `node --test` without a canvas/DOM harness, same
-// rationale as this dir's cognitive-loop-card.test.js (see README.md).
+// rationale as this dir's turn-timer.test.js.
 function hitTestRegion(hitboxes, x, y) {
   let hit = null;
   let hitDist = Infinity;

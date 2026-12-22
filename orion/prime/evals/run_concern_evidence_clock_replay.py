@@ -111,7 +111,7 @@ def replay(fx: dict[str, Any], *, evidence_clock: bool) -> Run:
             elif kind == "promise":
                 cid = hb.turn_concern_id(ev["correlation_id"])
                 assert cid == ev["concern_id"], f"turn_concern_id drifted: {cid} != {ev['concern_id']}"
-                refused = hb.thread_refusal(state, turns, at)
+                refused = hb.thread_refusal(state, turns, at, for_who=ev.get("who"))
                 if refused:
                     run.log.append(f"{at:%m-%d %H:%MZ} promise {cid} refused: {refused}")
                     continue

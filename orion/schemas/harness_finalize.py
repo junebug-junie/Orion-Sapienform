@@ -337,10 +337,15 @@ class HarnessAttachmentV1(BaseModel):
     mime: str
     sha256: str
     filename: str | None = None
-    # "game_screen": a still of a game screen staged from orion-percept-store (game company patch 3); the prompt
-    # names it as a frame of the game, never as something Juniper attached. None: a person's upload. Optional
-    # and ignored by an older reader (this model does not forbid extra fields).
+    # "game_screen": a still of a game screen staged from orion-percept-store (game company patch 3).
+    # "daydream": a picture Orion's painting organ made, staged the same way. The prompt names each one.
+    # None: a person's upload. Any other value is an image this build does not name, and the prompt
+    # must not call it Juniper's. Optional; an older reader keeps the string and may mislabel a daydream
+    # until it is restarted (this model does not forbid extra fields).
     source: str | None = None
+    # Minutes between the painting and staging. Set for a daydream when painted_at was readable.
+    # None otherwise, so the prompt never invents an age. Optional; an older governor drops it.
+    painted_minutes_ago: int | None = None
 
 
 from orion.schemas.reading import ReadingToolBindingV1
@@ -540,6 +545,11 @@ class HarnessRunV1(BaseModel):
     # None on records from a Hub or governor that predates the field: absent means unknown.
     # No consumer validates this model with extra="forbid", so old readers drop the key.
     workflow: str | None = None
+    # Turn-end review Stop hook (orion/fcc/turn_end_review_hook.py, issue #4769): this turn's decision
+    # lines joined by correlation id (arm, Kev verdict, block, outcome). None when the hook did not run
+    # for the turn (mode off, a refused request, or a governor that predates the hook). Free JSON:
+    # sql-writer stores the payload as-is, and no consumer validates this model with extra="forbid".
+    turn_end_review: dict[str, Any] | None = None
     compliance_verdict: Literal["completed", "partial", "failed", "refused"]
     grounding_status: str
     grammar_event_ids: list[str] = Field(default_factory=list)
@@ -581,3 +591,66 @@ class HarnessRunV1(BaseModel):
     # Why a requested draft preview was held back (sensitive turn, structured
     # output, cut short). None when not requested or when it was published.
     draft_preview_held_reason: str | None = None
+    # Epic 1. True when this turn's tools were narrowed to the self-report
+    # allowlist. None when the turn was not scoped, and on a governor that
+    # predates the field. Query run_artifact->>'self_report_tool_scope'.
+    self_report_tool_scope: bool | None = None
+    # How many tool names that allowlist pre-approved. None when not scoped.
+    self_report_allowed_tool_count: int | None = None
+    # Epic 1b (cognition walls): the record-derived current-name check (orion/harness/lived_names.py).
+    # Shape: orion.harness.lived_names.name_check_trace (status ran|empty|unavailable|user_named_former,
+    # aliases, digest/reply rewrites with before/after spans, left, kept_name_subject, two_name_sentences,
+    # fired). None on a refused request and on a governor that predates the field.
+    # Query run_artifact->'lived_name_check'->>'fired'.
+    lived_name_check: dict[str, Any] | None = None
+    # Epic 3 (Orion r1 on PR #4680, q1/q9). The stance flag the motor ran under,
+    # stamped on every chat turn the governor answers: True / False on a governor
+    # with Epic 3, None (key null) on one that predates it. Readable by
+    # orion_readonly via harness_turn_trace.run_artifact->>'invites_emergence'.
+    invites_emergence: bool | None = None
+    # Which motor instruction was composed (operator_brief.MOTOR_DISCIPLINES).
+    motor_discipline: str | None = None
+    # Orion r3 on PR #4680, q5: True when the stance JSON carried the flag key,
+    # False when invites_emergence above is only the default.
+    invites_emergence_supplied: bool | None = None
+    # The self:definition entry_id this turn's ctx hydrated, copied from the
+    # grounding capsule when the motor prompt was built. None when the lane was
+    # empty or the governor predates the field. Query
+    # run_artifact->>'self_definition_entry_id'. The version beside it is the
+    # version on that same row, so a scorer can see a mid-turn move without
+    # reading whichever definition is current at score time.
+    self_definition_entry_id: str | None = None
+    self_definition_hydrated_version: int | None = None
+    # Issue #5600. How that read went, when it was degraded: old | cached_after_read_failure |
+    # read_failed, and why (permission_denied | unreachable | error | reader_off). None means a
+    # healthy read, or a governor that predates the field. Query run_artifact->>'self_definition_status'.
+    # No consumer validates this model with extra="forbid", so old readers drop the keys.
+    self_definition_status: str | None = None
+    self_definition_read_error: str | None = None
+    # Whether the CLI continued the session this drive passed to --resume.
+    # requested_session_id is the id this drive passed to --resume or --session-id.
+    # reported_session_id is the id on that drive's result event. continued is
+    # true only when resume_requested is true and those two ids are present and
+    # equal. A failed result stays continued true and sets result_is_error true.
+    # result_is_error is null when no result arrived or the result omitted is_error.
+    # plan_session_id, reason, resumes, and generation are the durable plan's.
+    # drives is 1, or 2 when a held final was resumed in a second process.
+    # On that second process, resume_requested is true because that process was
+    # given --resume, even when the plan started fresh. continued true then means
+    # the second process matched the first process's id, not that this attempt
+    # resumed a previous one. resumes 0, with a fresh-start reason, is that case.
+    # resumes of 1 or more is a plan that asked to resume. requested_session_id
+    # on that second process is the first process's last session_id, and
+    # plan_session_id is still the plan's. Join resume_key to
+    # durable_run_workflow with starts_with(resume_key, run_id || ':'). That
+    # holds when the run id itself contains colons, and for the self-fit and
+    # self-gist keys, which also start with the run id. A key that starts with
+    # "eval:" does not. A cut reply with a resume_key stores the key and leaves
+    # generation and the ids null. That pairs the cut to the run, not to one
+    # attempt: two cuts of one run store the same continuation record. The
+    # request does not carry a generation. The field itself is null for chat,
+    # including a chat reply that resumes a held final, and for a governor
+    # that predates it.
+    # Query run_artifact->'session_continuation'->>'continued'.
+    # No consumer validates this model with extra="forbid", so old readers drop the key.
+    session_continuation: dict[str, Any] | None = None

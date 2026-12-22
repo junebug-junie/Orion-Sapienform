@@ -1,6 +1,6 @@
 """Self-sense eval: the row assembly shared by BOTH runners.
 
-Two things ask Orion the four fixed questions in `orion/schemas/self_sense.py`:
+Two things ask Orion the fixed questions in `orion/schemas/self_sense.py`:
 
 * the host script `services/orion-hub/evals/run_self_sense_eval.py`
   (`make eval-self-sense`), which POSTs `/api/chat` and reads the answer back
@@ -22,15 +22,21 @@ from typing import Any
 
 from orion.evals.self_sense import (
     LIVED_QUESTION_KEY_TO_ID,
+    PRONOUN_ORIGIN_SCORER_VERSION,
     SELF_DEFINITION_CONCEPT_ID,
     SELF_DEFINITION_PRODUCED_BY,
     LivedLedgerGrounding,
     grounded_records,
     lived_ledger_grounding,
+    pronoun_origin_verdict,
     self_label_hits,
     self_label_score,
 )
 from orion.schemas.self_sense import (
+    DEFINITION_NOT_RECORDED,
+    DEFINITION_TRACE_NOT_READ,
+    NOT_A_MEASUREMENT,
+    UNMEASURED_DEFINITION_STATUSES,
     KIND_SELF_SENSE_EVAL_WRITE,
     SelfSenseEvalV1,
     build_entry_id,
@@ -52,7 +58,7 @@ PRODUCER_VERSION = "self-sense-eval/0.1.0"
 SELF_DEFINITION_VERSION_SQL_POSITIONAL = (
     "SELECT version FROM self_concept_history "
     "WHERE concept_id = $1 AND produced_by = $2 "
-    "ORDER BY created_at DESC LIMIT 1"
+    "ORDER BY (change_note IS NOT NULL) DESC, created_at DESC LIMIT 1"
 )
 SELF_DEFINITION_VERSION_ARGS: tuple[str, str] = (
     SELF_DEFINITION_CONCEPT_ID,
@@ -95,6 +101,20 @@ def _lived_ledger_notes(ledger: LivedLedgerGrounding) -> list[str]:
     return ["lived_ledger=miss"]
 
 
+def _optional_int(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        return int(text)
+    except ValueError:
+        return None
+
+
 def is_uuid(value: str | None) -> bool:
     if not value:
         return False
@@ -117,6 +137,11 @@ def build_row(
     trace_missing_after_sec: float | None = None,
     lived_answers: list[dict[str, Any]] | None = None,
     motor_steps: int | None = None,
+    self_definition_entry_id: str | None = None,
+    hydrated_definition_version: int | None = None,
+    empty_reason: str | None = None,
+    self_definition_status: str | None = None,
+    self_definition_read_error: str | None = None,
 ) -> SelfSenseEvalV1:
     """Pick the answer source (trace beats HTTP; empty is 'none'), score it,
     and build the row. Pure: no network, no database.
@@ -140,7 +165,26 @@ def build_row(
     grounded = grounded_records(answer)
     notes: list[str] = []
     if source == "none":
-        notes.append("answer_empty_from_both_sources; scores are not a measurement")
+        # It can hold a raw exception. "; " separates notes, and `not_scored_reason` splits on it.
+        empty_reason = str(empty_reason or "").replace(";", ",")
+        if empty_reason and empty_reason.startswith("skipped_insufficient_time"):
+            notes.append(f"question_not_asked={empty_reason}; {NOT_A_MEASUREMENT}")
+        elif empty_reason:
+            notes.append(f"question_interrupted={empty_reason}; {NOT_A_MEASUREMENT}")
+        else:
+            notes.append(f"answer_empty_from_both_sources; {NOT_A_MEASUREMENT}")
+    definition_status = str(self_definition_status or "").strip()
+    if not definition_status and source != "none" and not str(self_definition_entry_id or "").strip():
+        definition_status = DEFINITION_NOT_RECORDED
+    if definition_status:
+        # The turn could not read Orion's definition, or answered from a cached copy after a failed
+        # read: its scores are marked. An "old" definition was read, so it is noted and still counts.
+        why = str(self_definition_read_error or "").strip()
+        notes.append(f"self_definition_status={definition_status}" + (f"({why})" if why else ""))
+        unmeasured = definition_status in UNMEASURED_DEFINITION_STATUSES or definition_status in (
+            DEFINITION_NOT_RECORDED, DEFINITION_TRACE_NOT_READ)
+        if unmeasured and source != "none":
+            notes[-1] += f"; {NOT_A_MEASUREMENT}"
     if source != "harness_trace" and correlation_id and trace_missing_after_sec is not None:
         notes.append(f"trace_missing_after={trace_missing_after_sec:.0f}s")
     if motor_steps is not None:
@@ -156,6 +200,22 @@ def build_row(
         focus = LIVED_QUESTION_KEY_TO_ID[question_key]
         ledger = lived_ledger_grounding(answer, lived_answers, focus_question_id=focus)
         notes.extend(_lived_ledger_notes(ledger))
+    if question_key == "who_chose_pronouns" and source != "none":
+        notes.append("pronoun_origin=" + pronoun_origin_verdict(answer))
+        notes.append("pronoun_origin_scorer=" + PRONOUN_ORIGIN_SCORER_VERSION)
+
+    dispatch_version = _optional_int(self_definition_version)
+    hydrated_version = _optional_int(hydrated_definition_version)
+    entry_id = str(self_definition_entry_id or "").strip() or None
+    # A higher hydrated version means a definition was written after dispatch
+    # read. A lower one is the felt-state cache lag (300s), not a mid-eval move.
+    # Issue #5416.
+    if (
+        dispatch_version is not None
+        and hydrated_version is not None
+        and hydrated_version > dispatch_version
+    ):
+        notes.append("self_definition_moved_mid_eval")
 
     return SelfSenseEvalV1(
         entry_id=build_entry_id(run_id, question_key),
@@ -167,7 +227,8 @@ def build_row(
         correlation_id=correlation_id,
         self_label_score=self_label_score(answer),
         grounded_record_score=grounded.score,
-        self_definition_version=self_definition_version,
+        self_definition_version=dispatch_version,
+        self_definition_entry_id=entry_id,
         notes="; ".join(notes) or None,
     )
 

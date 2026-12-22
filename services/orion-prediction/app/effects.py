@@ -28,6 +28,7 @@ from app.events import breaks_between
 from app.frame import covariate_series, mask_windows, to_grain, training_slice
 from app.heat_balance import HEAT_BALANCE, HeatBalanceRefused, fit_heat_per_watt, predict_heat, store_fit
 from app.models import build_models, split_seasonalities
+from app.run_cap import LEDGER_SETTLE, hold_failed, pooled, result_details, start_check, subject_of, usable
 from app.series import SeriesSpec
 
 ITS_MODEL = "mstl_ets"
@@ -51,6 +52,13 @@ class Effects:
         spec = self.engine.registry.get(series_id)
         if spec is None or (role and spec.role != role):
             raise CausalError(f"unknown {role or ''} series {series_id}".replace("  ", " "))
+        return spec
+
+    def outcome_spec(self, series_id: str) -> SeriesSpec:
+        """A series an experiment may measure: a forecast target, or one declared for ``causal-effects``."""
+        spec = self._spec(series_id)
+        if spec.role != "target" and "causal-effects" not in spec.consumers:
+            raise CausalError(f"{series_id} is not an experiment outcome (not a target, no causal-effects consumer)")
         return spec
 
     def _series(self, spec: SeriesSpec, start: datetime, end: datetime) -> pd.Series:
@@ -180,12 +188,14 @@ class Effects:
                 "reason": "ok" if safe else ("probability unknown" if p is None else "too likely to overheat")}
 
     def design_experiment(self, action: str, series_id: str, start_at: datetime, block_min: int, n_blocks: int,
-                          burn_in_min: int, seed: int | None = None) -> dict:
-        spec = self._spec(series_id, "target")
+                          burn_in_min: int, seed: int | None = None, guard_series_id: str | None = None,
+                          max_off_run: int | None = None) -> dict:
+        """``guard_series_id``: the series whose heat guard is recorded, when it is not the outcome."""
+        spec = self.outcome_spec(series_id)
         if burn_in_min >= block_min:
             raise CausalError("burn_in_min must be shorter than block_min")
-        guard = self.guard(spec)
-        design = design_switchback(start_at, block_min, n_blocks, seed)
+        guard = self.guard(self._spec(guard_series_id, "target") if guard_series_id else spec)
+        design = design_switchback(start_at, block_min, n_blocks, seed, max_off_run)
         row = {"experiment_id": str(uuid.uuid4()), "action": action, "series_id": series_id,
                "created_at": self.engine.clock(), "burn_in_min": burn_in_min, "design": design, "guard": guard}
         self.store.insert_experiment(row)
@@ -204,7 +214,17 @@ class Effects:
         planned = [pd.Timestamp(b["end"]) for b in (exp.get("design") or {}).get("blocks") or []]
         if planned and max(planned).to_pydatetime() > self.engine.clock():
             raise CausalError("the experiment's design has blocks that have not finished")
-        spec = self._spec(exp["series_id"], "target")
+        subject = subject_of(exp["action"])
+        if subject is not None:
+            # One result per experiment, ever: each stored row becomes one experience for Orion.
+            for r in self.store.effects(exp["action"], exp["series_id"]):
+                if str(r.get("experiment_id")) == str(experiment_id) and r["effect"] is not None:
+                    if exp["status"] == "designed":   # stored, but the status write after it failed
+                        self.store.set_experiment_status(experiment_id, "analyzed")
+                    return {**r, "already_stored": True}
+            if planned and max(planned).to_pydatetime() + LEDGER_SETTLE > self.engine.clock():
+                raise CausalError(f"act starts reach the ledger late; analyze {LEDGER_SETTLE} after the last block")
+        spec = self.outcome_spec(exp["series_id"])
         logged = [r for r in self.store.interventions(experiment_id=experiment_id, limit=1000) if r["arm"]]
         if not logged:
             raise CausalError("no logged blocks for this experiment")
@@ -221,13 +241,18 @@ class Effects:
         history = self._series(spec, hist_start, first)
         profile = time_of_day_profile(history.dropna(), spec.grain_min) if history.notna().any() else None
         series = self._series(spec, first, last)
-        est = analyze_switchback(series, blocks, exp["burn_in_min"], spec.grain_min, profile)
+        est = analyze_switchback(series, blocks, exp["burn_in_min"], spec.grain_min, profile, design=exp["design"])
         if est.effect is not None:
+            if subject is not None:
+                est.details.update(result_details(exp, subject, spec.unit, est,
+                                                  start_check(self.store, subject, blocks)))
+        row = self.store.insert_effect({"action": exp["action"], "series_id": spec.series_id,
+                                        "claim_kind": est.claim_kind, "experiment_id": experiment_id,
+                                        "effect": est.effect, "ci_lo": est.ci_lo, "ci_hi": est.ci_hi,
+                                        "p_value": est.p_value, "n": est.n, "details": est.details})
+        if est.effect is not None:   # last: "analyzed" without a stored result would never be looked at again
             self.store.set_experiment_status(experiment_id, "analyzed")
-        return self.store.insert_effect({"action": exp["action"], "series_id": spec.series_id,
-                                         "claim_kind": est.claim_kind, "experiment_id": experiment_id,
-                                         "effect": est.effect, "ci_lo": est.ci_lo, "ci_hi": est.ci_hi,
-                                         "p_value": est.p_value, "n": est.n, "details": est.details})
+        return row
 
     @staticmethod
     def _match_design(exp: dict, logged: list[dict], tolerance_min: float = 2.0) -> list[dict]:
@@ -268,6 +293,10 @@ class Effects:
         exp = self.store.experiment(experiment_id)
         if exp is None:
             raise CausalError("unknown experiment")
+        if subject_of(exp["action"]) is not None and not any(
+                usable(r) for r in self.store.effects(exp["action"], exp["series_id"])
+                if str(r.get("experiment_id")) == str(experiment_id)):
+            raise CausalError("this experiment has no result whose hold was shown to work, so it moved no known watts")
         logged = [r for r in self.store.interventions(experiment_id=experiment_id, limit=1000) if r["arm"]]
         if not logged:
             raise CausalError("no logged blocks for this experiment")
@@ -319,9 +348,21 @@ class Effects:
 
     # --- the Orion-facing answer --------------------------------------------------------------
     def best_effect(self, action: str, series_id: str) -> dict:
-        spec = self._spec(series_id, "target")
-        rows = [r for r in self.store.effects(action, series_id) if r["effect"] is not None]
+        spec = self.outcome_spec(series_id)
+        rows = [r for r in self.store.effects(action, series_id) if r["effect"] is not None and not hold_failed(r)
+                and (subject_of(action) is None or usable(r))]   # a hold that did not work measured nothing
         exp = [r for r in rows if r["claim_kind"] == "experimental_effect"]
+        subject = subject_of(action)
+        if exp and subject is not None:   # one morning is a wide interval: the answer is all the runs together
+            exp = [r for r in exp if r["details"].get("shape") == exp[0]["details"].get("shape")]   # the newest run's
+            p = pooled(exp)
+            return {"action": action, "series_id": series_id, "unit": spec.unit, "claim_kind": "experimental_effect",
+                    "effect": p["effect"], "ci_lo": p["ci_lo"], "ci_hi": p["ci_hi"],
+                    "p_value": exp[0]["p_value"] if len(exp) == 1 else None, "n": len(exp),
+                    "estimate_ids": [str(r["estimate_id"]) for r in exp],
+                    "summary": (f"{len(exp)} randomised run(s): with {subject.normal}, {series_id} is "
+                                f"{p['effect']:+.1f} {spec.unit} (95% {p['ci_lo']:+.1f}..{p['ci_hi']:+.1f}) against "
+                                f"holding {subject.starts}")}
         if exp:
             r = exp[0]
             out = {"action": action, "series_id": series_id, "unit": spec.unit, "claim_kind": "experimental_effect",

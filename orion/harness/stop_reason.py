@@ -18,6 +18,8 @@ cancel reason, a motor code, or no value keeps the turn a real failure: unknown 
 from __future__ import annotations
 
 CANCEL_PREFIX = "cancel:"
+# A deploy or restart stopped the governor with the turn running. Not Orion's failure.
+GOVERNOR_RESTART = "governor_restart"
 
 # Every reason a producer sends on orion:harness:run:cancel today. Add a new one here when a new
 # producer starts sending it; until then its turns stay ``failed_to_execute``.
@@ -30,6 +32,7 @@ OUTSIDE_CANCEL_REASONS = frozenset(
         # Mid-node H6 (#4491 / PR #4509): durable-runs cancelled the turn to release inside clawback.
         "durable_hold_recalled_max_hold",
         "worker_recovery",          # durable-runs recovering a dead worker's turn
+        "governor_restart",         # a deploy stopped the governor mid-turn (bus_listener._reply_cut_turn)
     }
 )
 # Deliberately NOT outside (the turn was too slow, like the motor's fcc_timeout):

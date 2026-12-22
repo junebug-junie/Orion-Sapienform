@@ -232,3 +232,32 @@ def test_a_number_backed_by_any_cited_record_passes_and_dates_are_not_numbers():
     handles = _handles()
     handles[view] = handles[view].__class__(**{**handles[view].__dict__, "text": "my memory is in her last 2 years"})
     assert check_origin_page(page, handles).ok
+
+
+def test_split_self_definitions_prefer_new_lineage_and_label_each_question():
+    """Patch 1 split: rows without change_note answered 'how I am made'; rows with change_note
+    answered 'who I am now'. Sampling takes the new lineage first while keeping first & last old."""
+    assert "change_note" in SELF_DEFINITION_SQL
+    old_rows = [
+        {"entry_id": f"old-{v}", "version": v, "created_at": _t(9, v),
+         "content": f"I am made of services v{v}.", "change_note": None}
+        for v in range(1, 12)
+    ]
+    new_rows = [
+        {"entry_id": f"now-{v}", "version": 11 + v, "created_at": _t(12, v),
+         "content": f"Who I am now v{v}.", "change_note": f"shift {v}"}
+        for v in range(1, 8)
+    ]
+    sources = sources_from_rows([], [], old_rows + new_rows)
+    defs = [s for s in sources if s.kind == "self_concept_history"]
+    refs = [s.ref for s in defs]
+    assert len(defs) == 8
+    # First and last old versions are preserved as anchors; remaining 6 slots come from new lineage.
+    assert "self_concept_history:old-1" in refs
+    assert "self_concept_history:old-11" in refs
+    assert "self_concept_history:now-1" in refs
+    assert "self_concept_history:now-7" in refs
+    by_ref = {s.ref: s for s in defs}
+    assert "What am I, and what am I made of?" in by_ref["self_concept_history:old-1"].label
+    assert "Who am I now, and how have I been showing up?" in by_ref["self_concept_history:now-7"].label
+

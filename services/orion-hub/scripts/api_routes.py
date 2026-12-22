@@ -29,10 +29,12 @@ from orion.hub.chat_route import (
     CHAT_ROUTE_UNIFIED_TURN_HARNESS,
 )
 from .settings import settings
+from .docker_caller_guard import is_docker_network_caller
 from . import vision_affect_ambient
 from . import vision_frame_cache
 from . import vision_live_frame
 from .grafana_tempo_link import build_grafana_tempo_trace_explore_url
+from orion.observability.otel_ids import valid_trace_id
 from .otel_trace_id import is_valid_otel_trace_id, normalize_otel_trace_id
 from .session import ensure_session
 from .chat_history import (
@@ -174,7 +176,6 @@ from .grammar_atlas_routes import router as grammar_atlas_router
 from .substrate_biometrics_routes import router as substrate_biometrics_router
 from .substrate_field_routes import router as substrate_field_router
 from .substrate_attention_routes import router as substrate_attention_router
-from .attention_loops_routes import router as attention_loops_router
 from .sentience_program_routes import router as sentience_program_router
 from .substrate_observability_routes import router as substrate_observability_router
 from .substrate_lattice_routes import router as substrate_lattice_router
@@ -196,13 +197,13 @@ from .biometrics_preview_routes import router as biometrics_preview_router
 from .reverie_routes import router as reverie_router
 from .dream_routes import router as dream_router
 from .hub_attention_routes import router as hub_attention_router
+from .hub_presence_routes import router as hub_presence_routes_router
 router.include_router(grammar_atlas_router)
 router.include_router(chat_turn_trace_router)
 router.include_router(chat_cockpit_router)
 router.include_router(substrate_biometrics_router)
 router.include_router(substrate_field_router)
 router.include_router(substrate_attention_router)
-router.include_router(attention_loops_router)
 router.include_router(sentience_program_router)
 router.include_router(substrate_observability_router)
 router.include_router(substrate_lattice_router)
@@ -222,6 +223,7 @@ router.include_router(biometrics_preview_router)
 router.include_router(reverie_router)
 router.include_router(dream_router)
 router.include_router(hub_attention_router)
+router.include_router(hub_presence_routes_router)
 
 
 def _hub_uses_host_network_mode() -> bool:
@@ -1022,7 +1024,19 @@ def health():
         "listeners_down": listeners["down"],
         "listeners": listeners["listeners"],
         "retro_leisure_self_start": _retro_leisure_self_start_health(),
+        "curiosity_finding_bets": _curiosity_finding_bets_health(),
     }
+
+
+def _curiosity_finding_bets_health() -> dict[str, int] | None:
+    """Finding-bet placements since boot (scripts/curiosity_investigation.py): scheduled vs skipped_no_pool."""
+    try:
+        import scripts.main as hub_main
+
+        inv = getattr(hub_main, "curiosity_investigation", None)
+        return inv.finding_bet_health() if inv is not None else None
+    except Exception:  # noqa: BLE001 -- health never fails on a status block
+        return None
 
 
 def _retro_leisure_self_start_health() -> dict[str, Any] | None:
@@ -3203,7 +3217,26 @@ async def handle_chat_request(
     # through the plain cortex_client.chat() path below instead (a
     # different, untested behavior change, not the FCC fix this PR claims)
     # -- caught before merge, fixed here to match.
-    if str(payload.get("mode") or "").strip().lower() in ("orion", "agent") and settings.ORION_UNIFIED_TURN_ENABLED:
+    _chat_mode = str(payload.get("mode") or "").strip().lower()
+    if _chat_mode in ("orion", "agent"):
+        from .pr_review_claim_chat import handle_pr_review_claim_chat
+
+        claim_reply = await handle_pr_review_claim_chat(
+            user_prompt, correlation_id=corr_id, requested_by=f"chat:http:{_chat_mode}")
+        if claim_reply is not None:
+            return {
+                "type": "chat_response",
+                "llm_response": claim_reply.get("text"),
+                "text": claim_reply.get("text"),
+                "chat_route": claim_reply.get("chat_route"),
+                "pr_review_claim": {
+                    "ok": claim_reply.get("ok"),
+                    "outcome": claim_reply.get("outcome"),
+                    "pr_number": claim_reply.get("pr_number"),
+                    "claim": claim_reply.get("claim"),
+                },
+            }
+    if _chat_mode in ("orion", "agent") and settings.ORION_UNIFIED_TURN_ENABLED:
         if not settings.ORION_HARNESS_GOVERNOR_ENABLED:
             return {
                 "type": "turn_error",
@@ -3230,6 +3263,21 @@ async def handle_chat_request(
             user_messages=user_messages,
             max_turns=context_turns,
         )
+        # Cross-chat blend runs AFTER the thin restore, not inside it: a page
+        # turn whose list was already restored must still blend. The Hub page's
+        # fallback posts one untimed line; the blend sorts the timed phone
+        # lines in with the timed restored lines and keeps that current line
+        # last (chat_history_rehydrate.blend_other_chats).
+        from scripts.chat_history_rehydrate import blend_history_with_other_chats
+
+        effective_messages = await blend_history_with_other_chats(
+            effective_messages,
+            session_id=session_id,
+            max_turns=context_turns,
+            max_age_hours=float(getattr(settings, "HUB_HISTORY_REHYDRATE_MAX_AGE_HOURS", 48.0)),
+            enabled=bool(getattr(settings, "HUB_HISTORY_ALL_CHATS_ENABLED", False)),
+            correlation_id=corr_id,
+        )
         continuity_messages = build_continuity_messages(
             history=effective_messages,
             latest_user_prompt=user_prompt,
@@ -3250,6 +3298,9 @@ async def handle_chat_request(
             # A relayed external social-room message is a third party, not Juniper.
             utterance_origin=None if is_third_party_room(payload) else "juniper",
             client_meta=client_meta,
+            # Orion's sandbox reaches /api/chat from a Docker network: never her browser (issue #4932).
+            caller_outside_docker=http_request is not None and not is_docker_network_caller(
+                getattr(getattr(http_request, "client", None), "host", None)),
         )
         final_frame = frames[-1] if frames else {
             "type": "turn_error",
@@ -3356,6 +3407,20 @@ async def handle_chat_request(
         session_id=session_id,
         user_messages=user_messages,
         max_turns=context_turns,
+    )
+    # Same blend as the unified HTTP branch above. On this legacy path the
+    # other_chat mark is dropped by build_continuity_messages (keep_timestamps
+    # False feeds CortexChatRequest.messages, a list[LLMMessage] that forbids
+    # unknown keys) -- the lines still merge in time order.
+    from scripts.chat_history_rehydrate import blend_history_with_other_chats
+
+    effective_messages = await blend_history_with_other_chats(
+        effective_messages,
+        session_id=session_id,
+        max_turns=context_turns,
+        max_age_hours=float(getattr(settings, "HUB_HISTORY_REHYDRATE_MAX_AGE_HOURS", 48.0)),
+        enabled=bool(getattr(settings, "HUB_HISTORY_ALL_CHATS_ENABLED", False)),
+        correlation_id=corr_id,
     )
     continuity_messages = build_continuity_messages(
         history=effective_messages,
@@ -4182,7 +4247,7 @@ def _causal_geometry_row_to_dict(row: Any) -> Dict[str, Any]:
 
 
 async def _causal_geometry_snapshot_payload() -> Dict[str, Any]:
-    """Latest CausalGeometrySnapshotV1 read live from Postgres, or a gracefully-degraded stub.
+    """Latest CausalGeometrySnapshotV2 (or leftover V1 jsonb) read live from Postgres, or a gracefully-degraded stub.
 
     Reads from the `causal_geometry_snapshots` table that orion-field-digester persists into
     (one row per measurement cycle). This must never 500; on any failure it reports
@@ -4308,6 +4373,59 @@ async def _causal_geometry_history_payload(*, limit: int = 20) -> Dict[str, Any]
         "source": _source_meta(kind="postgres", degraded=False, limit=limit, error=None),
         "data": data,
     }
+
+
+# Causal geometry Layer 2 (Patch 4, issue #3291): hourly whole-body structure rows written by
+# orion-sql-writer from orion:causal_geometry:structure. Column list shared with the writer.
+from orion.schemas.causal_geometry import WHOLE_BODY_STRUCTURE_SQL_COLUMNS as _WBS_COLUMN_TUPLE
+
+_WBS_COLUMNS = ", ".join(_WBS_COLUMN_TUPLE)
+
+
+def _structure_row_to_dict(row: Any) -> Dict[str, Any]:
+    def ts(v: Any) -> Optional[str]:
+        return v.isoformat() if v is not None else None
+
+    return {
+        "structure_id": row["structure_id"],
+        "generated_at": ts(row["generated_at"]),
+        "window_start": ts(row["window_start"]),
+        "window_end": ts(row["window_end"]),
+        "span_start": ts(row["span_start"]),
+        "insufficient_data": row["insufficient_data"],
+        "body_coupling": _causal_geometry_parse_jsonb(row["body_coupling"]),
+        "body_mind_coupling": _causal_geometry_parse_jsonb(row["body_mind_coupling"]),
+        "source_row_counts": _causal_geometry_parse_jsonb(row["source_row_counts"]),
+        "notes": _causal_geometry_parse_jsonb(row["notes"]),
+    }
+
+
+async def _causal_geometry_structure_payload(*, limit: int = 48) -> Dict[str, Any]:
+    """Newest `limit` hourly Layer 2 rows. An empty table is an honest empty list, not degraded."""
+    from .main import app
+
+    pool = getattr(app.state, "memory_pg_pool", None)
+    if pool is None:
+        return {
+            "source": _source_meta(kind="unavailable", degraded=True, limit=limit, error="memory_pg_pool_unavailable"),
+            "data": [],
+        }
+    try:
+        async with pool.acquire() as conn:
+            rows = await conn.fetch(
+                f"SELECT {_WBS_COLUMNS} FROM whole_body_structure_hourly ORDER BY window_end DESC LIMIT $1",
+                limit,
+            )
+        data = [_structure_row_to_dict(row) for row in rows]
+    except Exception as exc:  # noqa: BLE001 - must degrade gracefully, never 500
+        if _CausalGeometryUndefinedTableError is not None and isinstance(exc, _CausalGeometryUndefinedTableError):
+            logger.warning("causal_geometry_structure_table_missing error=%s", exc)
+            error = "whole_body_structure_hourly table does not exist yet"
+        else:
+            logger.warning("causal_geometry_structure_query_failed error=%s", exc)
+            error = str(exc)
+        return {"source": _source_meta(kind="unavailable", degraded=True, limit=limit, error=error), "data": []}
+    return {"source": _source_meta(kind="postgres", degraded=False, limit=limit, error=None), "data": data}
 
 
 def _causal_geometry_proposals_payload(*, limit: int = 50) -> Dict[str, Any]:
@@ -6529,8 +6647,15 @@ async def api_signals_active() -> Dict[str, Any]:
 
     cache = getattr(hub_main, "signals_inspect_cache", None)
     if cache is None or not cache.enabled:
-        return {"as_of": datetime.now(timezone.utc).isoformat(), "signals": {}, "layers": {}}
+        return {
+            "as_of": datetime.now(timezone.utc).isoformat(),
+            "cache_status": "unavailable" if cache is None else "disabled",
+            "window_sec": getattr(cache, "window_sec", None),
+            "signals": {},
+            "layers": {},
+        }
     body = await cache.get_active()
+    body["cache_status"] = "running"
     signals = body.get("signals") if isinstance(body.get("signals"), dict) else {}
     body["layers"] = {oid: organ_layer(oid) for oid in signals}
     return body
@@ -6571,18 +6696,19 @@ async def api_signals_correlation(correlation_id: str) -> Dict[str, Any]:
     from scripts.correlation_chain_fallback import correlation_chain_from_cognition_trace
 
     cache = getattr(hub_main, "signals_inspect_cache", None)
-    if cache is None or not cache.enabled:
+    ctc = getattr(hub_main, "cognition_trace_cache", None)
+    signals_ready = cache is not None and cache.enabled
+    cognition_ready = ctc is not None and ctc.enabled
+    if not signals_ready and not cognition_ready:
         raise HTTPException(status_code=503, detail="signals_inspect_cache_disabled")
-    body = await cache.get_correlation(correlation_id)
-    if body is None:
-        ctc = getattr(hub_main, "cognition_trace_cache", None)
-        if ctc is not None and ctc.enabled:
-            trace = await ctc.get_redacted(correlation_id)
-            if trace is not None:
-                try:
-                    body = correlation_chain_from_cognition_trace(trace)
-                except ValueError:
-                    body = None
+    body = await cache.get_correlation(correlation_id) if signals_ready else None
+    if body is None and cognition_ready:
+        trace = await ctc.get_redacted(correlation_id)
+        if trace is not None:
+            try:
+                body = correlation_chain_from_cognition_trace(trace)
+            except ValueError:
+                body = None
     if body is None:
         raise HTTPException(status_code=404, detail="correlation_not_cached")
     return body
@@ -6600,7 +6726,33 @@ async def api_cognition_trace(correlation_id: str) -> Dict[str, Any]:
     body = await cache.get_debug(correlation_id) if debug else await cache.get_redacted(correlation_id)
     if body is None:
         raise HTTPException(status_code=404, detail="cognition_trace_not_cached")
+    url = _cognition_trace_grafana_url(body)
+    if url:
+        body = {**body, "grafana_explore_trace_url": url}
     return body
+
+
+def _cognition_trace_grafana_url(body: Dict[str, Any]) -> str | None:
+    """Explore link for this turn. Empty when the base URL or the trace id is missing.
+
+    Uses the strict id check. Thirty-two zeros are not a trace. The older
+    observability route still uses the looser Hub check.
+    """
+    tid = valid_trace_id(body.get("otel_trace_id"))
+    if not tid:
+        meta = body.get("metadata")
+        tid = valid_trace_id(meta.get("otel_trace_id")) if isinstance(meta, dict) else None
+    if not tid:
+        return None
+    base = str(settings.HUB_OTEL_GRAFANA_BASE_URL or "").strip()
+    if not base:
+        return None
+    return build_grafana_tempo_trace_explore_url(
+        grafana_base_url=base,
+        trace_id=tid,
+        datasource_uid=str(settings.HUB_OTEL_GRAFANA_DATASOURCE_UID or "tempo"),
+        grafana_org_id=int(settings.HUB_OTEL_GRAFANA_ORG_ID or 1),
+    )
 
 
 @router.get("/api/observability/grafana-tempo-trace/{trace_id}")
@@ -6769,7 +6921,7 @@ def api_substrate_review_runtime_smoke_check(request: SubstrateReviewSmokeCheckR
 
 @router.get("/api/causal-geometry/snapshot")
 async def api_causal_geometry_snapshot() -> Dict[str, Any]:
-    """Latest CausalGeometrySnapshotV1. Degrades gracefully (never 500) if no live source exists."""
+    """Latest CausalGeometrySnapshotV2 (V1 jsonb still readable). Degrades gracefully (never 500) if no live source exists."""
     return await _causal_geometry_snapshot_payload()
 
 
@@ -6777,6 +6929,12 @@ async def api_causal_geometry_snapshot() -> Dict[str, Any]:
 async def api_causal_geometry_history(limit: int = Query(default=20, ge=1, le=200)) -> Dict[str, Any]:
     """Bounded snapshot history. Degrades gracefully (never 500) if no live store exists."""
     return await _causal_geometry_history_payload(limit=limit)
+
+
+@router.get("/api/causal-geometry/structure")
+async def api_causal_geometry_structure(limit: int = Query(default=48, ge=1, le=720)) -> Dict[str, Any]:
+    """Hourly Layer 2 rows (whole_body_structure_hourly), newest first. Never 500s."""
+    return await _causal_geometry_structure_payload(limit=limit)
 
 
 @router.get("/api/causal-geometry/proposals")

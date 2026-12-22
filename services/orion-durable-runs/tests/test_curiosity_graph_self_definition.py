@@ -152,4 +152,38 @@ def test_investigation_run_still_reports_its_line_and_journal() -> None:
 def test_brief_defaults_keep_old_runs_valid() -> None:
     brief = CuriosityRunBriefV1(prompt="p", session_id="s", timeout_sec=1.0)
     assert brief.line == "investigate"
+    assert "rendered_prior_run_id" not in brief.model_dump(mode="json")
+    old = {"prompt": "p", "session_id": "s", "timeout_sec": 1.0}
+    assert CuriosityRunBriefV1.model_validate(old).rendered_prior_run_id is None
+
+
+def test_finish_detail_carries_the_rendered_prior_only_when_the_prompt_showed_one() -> None:
+    shown = finish_detail({"brief": {"line": "self_inquiry", "rendered_prior_run_id": "priorrun0001"}, "self_definition": {}})
+    assert shown["rendered_prior_run_id"] == "priorrun0001"
+    hidden = finish_detail({"brief": {"line": "self_inquiry"}, "self_definition": {}})
+    assert "rendered_prior_run_id" not in hidden
     assert CURIOSITY_NODES == ("harness_turn", "read_turn_result", "publish_attention_row", "journal", "finish") or len(CURIOSITY_NODES) == 5
+
+
+def test_brief_and_finish_detail_carry_self_now_fields_only_when_set() -> None:
+    plain = CuriosityRunBriefV1(prompt="p", session_id="s", timeout_sec=1.0)
+    dumped_plain = plain.model_dump(mode="json")
+    assert "self_question_id" not in dumped_plain
+    assert "shown_day_correction_ids" not in dumped_plain
+
+    now_brief = CuriosityRunBriefV1(
+        prompt="p",
+        session_id="s",
+        timeout_sec=1.0,
+        line="self_inquiry",
+        self_question_id="self.now",
+        shown_day_correction_ids=["11111111-1111-1111-1111-111111111111"],
+    )
+    dumped = now_brief.model_dump(mode="json")
+    assert dumped["self_question_id"] == "self.now"
+    assert dumped["shown_day_correction_ids"] == ["11111111-1111-1111-1111-111111111111"]
+
+    detail = finish_detail({"brief": dumped, "self_definition": {}})
+    assert detail["self_question_id"] == "self.now"
+    assert detail["shown_day_correction_ids"] == ["11111111-1111-1111-1111-111111111111"]
+

@@ -99,6 +99,12 @@ class OutreachTopic:
     # Called once when Orion declined every topic at the tick (the readings door marks the read told,
     # as it does for its own orion_passed).
     on_declined: Optional[Callable[[], None]] = field(default=None, compare=False, repr=False)
+    # The daydream topic's painting. ``artifact_sha256`` is the reverie file. Mime and size stay
+    # empty here: chain_json has no mime, and the frame resolver fills them on the ref after it
+    # reads the bytes. Other topic kinds leave all three at the default.
+    artifact_sha256: str = ""
+    artifact_mime: str = ""
+    artifact_bytes: int = 0
 
 
 def version_of(ids: Iterable[str]) -> str:

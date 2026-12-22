@@ -80,8 +80,17 @@ The container runs five processes via `python3 -m app.supervise`:
    `GET /_door/health` (`failed_writes`, `append_only`, `bus`). Publishes
    `orion:record:docker_call` and `orion:record:door_fault` when `ORION_BUS_URL` is set.
 2. **record_steps** — subscribes to `orion:harness:run:step`, appends `steps-YYYY-MM-DD.jsonl`.
-3. **tripwires** — minute scan; first 7 days count only; enable rules with
-   `DOCKER_DOOR_TRIPWIRE_NOTIFY_RULES` after shadow. D3 adds `census_failed` /
+3. **tripwires** — minute scan; never blocks. Each alarm is a card in Hub's Pending
+   Attention panel. `DOCKER_DOOR_TRIPWIRE_NOTIFY_RULES` picks the rules (`all` = every
+   rule). The first hit of a rule sends at once. Repeats share one card after an hour
+   (6 h for `refused` and `env_leak_exec`, 24 h for `unknown_turn` and
+   `no_header_while_turn`). A card names the container, turn and call id, never the
+   command: look the call up in the record. The queue (`.tripwire_cards.json`) and the
+   last line read (`.tripwire_cursor.json`) survive a restart. After a longer stop the checker
+   finishes every day it missed; with no cursor it reads today from the first line. A card says
+   when its first and last hit happened, and the log line `tripwire_card_sent` has the
+   `attention_id` of its row in `notify_requests`. A failed send is retried
+   every minute; notify answering 200 is taken as sent, even if its own save fails later. D3 adds `census_failed` /
    `census_stale` / `census_missing_rose` (alias `census`) reading `.census_status.json`.
 4. **retention** — after 90 days, gzip `docker-` / `steps-` / `census-` day files in place
    and keep append-only on the `.gz`.

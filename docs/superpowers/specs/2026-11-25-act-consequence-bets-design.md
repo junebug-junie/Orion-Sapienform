@@ -238,7 +238,7 @@ No new ledger, no new store, no new status words.
   `extra=forbid`). goal_context ranks by `priority * (1 - failure_discount)`: a goal_context change,
   stated, one line, tested.
   **Where the state lives (Q5, Q6):** not in the producer and not rebuilt from the now. The now shows
-  at most 12 items, 2 per organ, so it cannot carry a per-target history. The sql-writer's episode
+  at most 24 items (12 when this was written; #4752), 2 per organ, so it cannot carry a per-target history. The sql-writer's episode
   grader computes `failure_discount_after` when it writes a verdict, and stores it on the
   `field_goal_episode` row and in the `goal_episode` event's payload. The producer reads the latest
   value per target once a minute (one indexed query, cached), not per announcement. On a restart it

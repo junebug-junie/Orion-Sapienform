@@ -1,4 +1,4 @@
-"""self_sense_eval's own durable-run graph: asks the four fixed questions
+"""self_sense_eval's own durable-run graph: asks each fixed question
 (one per Deps.run_turn call, reusing curiosity's own turn-execution RPC
 shape), scores and publishes a row per question via Deps.publish_rows, then
 finishes. A per-question turn failure never aborts the run -- same contract
@@ -23,9 +23,9 @@ sys.path[:0] = [str(REPO_ROOT), str(SERVICE_ROOT)]
 from langgraph.checkpoint.memory import InMemorySaver  # noqa: E402
 
 from orion.schemas.durable_run import CuriosityTurnRequestV1, CuriosityTurnResultV1  # noqa: E402
-from orion.schemas.self_sense import SELF_SENSE_QUESTIONS  # noqa: E402
+from orion.schemas.self_sense import SELF_SENSE_QUESTIONS, scores_are_measurement  # noqa: E402
 
-from app.self_sense_graph import Deps, build_self_sense_graph, finish_detail  # noqa: E402
+from app.self_sense_graph import Deps, build_self_sense_graph, finish_detail, question_share_sec  # noqa: E402
 
 _QUESTION_BY_TEXT = {text: key for key, text in SELF_SENSE_QUESTIONS}
 
@@ -80,6 +80,14 @@ def _cfg(run_id: str) -> dict:
     return {"configurable": {"thread_id": run_id}}
 
 
+def test_a_fifth_question_does_not_shrink_the_share_below_four():
+    four = {"timeout_sec": 8840.0, "questions": [["a", "q"]] * 4}
+    five = {"timeout_sec": 8840.0, "questions": [["a", "q"]] * 5}
+    one = {"timeout_sec": 8840.0, "questions": [["a", "q"]]}
+    assert question_share_sec(five) == question_share_sec(four) == 2210.0
+    assert question_share_sec(one) == 8840.0
+
+
 def test_a_full_run_asks_every_question_once_and_publishes_one_row_each():
     world = _World()
     graph = build_self_sense_graph(world.deps(), InMemorySaver())
@@ -110,6 +118,39 @@ def test_a_full_run_asks_every_question_once_and_publishes_one_row_each():
     assert final["published"] == len(SELF_SENSE_QUESTIONS) and final["failed"] == 0 and final["empty"] == 0
     detail = finish_detail(final)
     assert detail["line"] == "self_sense_eval" and detail["published"] == len(SELF_SENSE_QUESTIONS)
+
+
+def test_publish_copies_the_definition_the_turn_hydrated():
+    world = _World()
+    original = world._run_turn
+
+    async def _stamped(request):
+        result = await original(request)
+        if _QUESTION_BY_TEXT[request.prompt] == "who_chose_pronouns":
+            result = result.model_copy(update={"debug": {
+                "harness_step_count": 8,
+                "self_definition_entry_id": "self-definition:later",
+                "self_definition_hydrated_version": 9,
+                "self_definition_status": "cached_after_read_failure",
+                "self_definition_read_error": "unreachable",
+            }})
+        else:
+            result = result.model_copy(update={"debug": {"self_definition_entry_id": "self-definition:dispatch"}})
+        return result
+
+    world._run_turn = _stamped
+    graph = build_self_sense_graph(world.deps(), InMemorySaver())
+    initial = {"run_id": "sse-run-stamp", "correlation_id": "corr-stamp", "workflow": "self_sense_eval",
+               "brief": _brief(), "attempt": 0}
+    asyncio.run(graph.ainvoke(initial, _cfg("sse-run-stamp")))
+    stamped = next(r for r in world.published_rows if r.question_key == "who_chose_pronouns")
+    plain = next(r for r in world.published_rows if r.question_key == "what_are_you")
+    assert stamped.self_definition_entry_id == "self-definition:later"
+    assert "self_definition_moved_mid_eval" in (stamped.notes or "")
+    assert "self_definition_status=cached_after_read_failure(unreachable)" in stamped.notes
+    assert not scores_are_measurement(stamped.notes) and scores_are_measurement(plain.notes)
+    assert plain.self_definition_entry_id == "self-definition:dispatch"
+    assert "self_definition_moved_mid_eval" not in (plain.notes or "")
 
 
 def test_a_failed_question_still_publishes_a_none_source_row_for_the_others():

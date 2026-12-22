@@ -72,14 +72,14 @@ cmd_down() {
 
   echo
   echo "Checkpointing Postgres containers:"
-  local pg
+  local pg err
   for pg in $(awk -F'\t' '$4 ~ /postgres|timescale|pgvector|postgis/ {print $1}' "$snap"); do
     if [ "$dry" = 1 ]; then echo "  would CHECKPOINT $pg"; continue; fi
-    if timeout -k 10 120 docker exec "$pg" sh -c \
-        'psql -v ON_ERROR_STOP=1 -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-${POSTGRES_USER:-postgres}}" -c CHECKPOINT' >/dev/null 2>&1; then
+    if err=$(timeout -k 10 120 docker exec -u postgres "$pg" sh -c \
+        'psql -v ON_ERROR_STOP=1 -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-${POSTGRES_USER:-postgres}}" -c CHECKPOINT' 2>&1 >/dev/null); then
       echo "  ok   $pg"
     else
-      echo "  FAIL $pg (not fatal: Postgres will still shut down; it may replay WAL on boot)"
+      echo "  FAIL $pg (not fatal: Postgres will still shut down; it may replay WAL on boot): $(printf '%s' "$err" | head -n 1 | cut -c1-200)"
     fi
   done
 

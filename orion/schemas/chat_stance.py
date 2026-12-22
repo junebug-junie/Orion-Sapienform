@@ -53,6 +53,11 @@ class ChatStanceBrief(BaseModel):
     stance_summary: str = Field(...)
     interaction_regime: Literal["instrumental", "relational", "minimal"] | None = Field(default=None)
     companion_closing_move: str | None = Field(default=None)
+    # Orthogonal to task_mode / interaction_regime. Same meaning as
+    # StanceHarnessSliceV1.needs_self_model_check. Default false.
+    needs_self_model_check: bool = False
+    # Epic 3. Same meaning as StanceHarnessSliceV1.invites_emergence. Default false.
+    invites_emergence: bool = False
     expected_depth: Literal["shallow", "deep", "unknown"] | None = None
     cross_cutting: Literal["yes", "no", "unknown"] | None = None
     foresight_note: str | None = Field(default=None, max_length=240)

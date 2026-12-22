@@ -234,6 +234,16 @@ def test_data_reader_entries_can_name_services() -> None:
     assert payload["services"] == ["orion-graphiti-adapter"], payload["reasons"]
 
 
+@pytest.mark.parametrize("path", [
+    "orion/person_model/person.py", "orion/schemas/person_model.py", "config/person_model/people.yaml",
+])
+def test_orions_pronouns_line_rebuilds_both_prompt_builders(path: str) -> None:
+    """The governor builds the prompt Orion runs on and Hub records the same one (issue #4211). The import
+    graph alone missed Hub for person.py and the governor for the schema."""
+    payload = _resolve([path], ROOT, host="athena")
+    assert {"orion-harness-governor", "orion-hub"} <= set(payload["services"]), payload["reasons"]
+
+
 def test_orion_eval_fixtures_and_makefiles_select_nothing() -> None:
     paths = [
         "orion/substrate/evals/fixtures/repair_pressure/grounding_negative.json",
@@ -1280,8 +1290,48 @@ def test_start_before_cycle_fails_loudly() -> None:
         _module().apply_start_before(["a", "b"], {"a": ["b"], "b": ["a"]})
 
 
+def test_a_failed_writer_blocks_hub_and_a_failed_pageindex_blocks_nobody() -> None:
+    mod = _module()
+    order = {
+        "orion-sql-writer": ["orion-hub", "orion-durable-runs"],
+        "orion-hub": ["orion-mind"],
+    }
+    assert mod.blocked_by_predecessor("orion-hub", ["orion-sql-writer"], order) == (
+        "start_before predecessor orion-sql-writer failed")
+    # Hub was only skipped, so mind still names the writer. Once hub is in the
+    # failed set itself, mind names hub.
+    assert mod.blocked_by_predecessor("orion-mind", ["orion-sql-writer"], order) == (
+        "start_before predecessor orion-sql-writer failed")
+    assert mod.blocked_by_predecessor("orion-mind", ["orion-sql-writer", "orion-hub"], order) == (
+        "start_before predecessor orion-hub failed")
+    assert mod.blocked_by_predecessor("orion-pageindex", ["orion-sql-writer"], order) == ""
+    assert mod.blocked_by_predecessor("orion-hub", ["orion-pageindex"], order) == ""
+
+
+def test_mapping_starts_the_writer_before_hub_and_durable_runs() -> None:
+    import yaml
+
+    mapping = yaml.safe_load((ROOT / "scripts" / "service_rebuild_paths.yaml").read_text(encoding="utf-8"))
+    planned = _module().apply_start_before(
+        ["orion-durable-runs", "orion-hub", "orion-sql-writer"],
+        mapping["start_before"],
+    )
+    assert planned.index("orion-sql-writer") < planned.index("orion-hub")
+    assert planned.index("orion-sql-writer") < planned.index("orion-durable-runs")
+
+
 def test_mapping_orders_the_door_before_the_governor() -> None:
     import yaml
 
     mapping = yaml.safe_load((ROOT / "scripts" / "service_rebuild_paths.yaml").read_text(encoding="utf-8"))
     assert "orion-harness-governor" in mapping["start_before"]["orion-docker-door"]
+
+
+def test_mapping_starts_every_reader_of_primes_agenda_before_mind() -> None:
+    import yaml
+
+    mapping = yaml.safe_load((ROOT / "scripts" / "service_rebuild_paths.yaml").read_text(encoding="utf-8"))
+    readers = ["orion-cortex-exec", "orion-durable-runs", "orion-explorer", "orion-harness-governor", "orion-hub",
+               "orion-prediction", "orion-thought"]
+    planned = _module().apply_start_before(sorted([*readers, "orion-mind"]), mapping["start_before"])
+    assert planned[-1] == "orion-mind" and sorted(planned[:-1]) == readers

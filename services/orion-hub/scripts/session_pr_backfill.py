@@ -120,7 +120,12 @@ class GitHubPrReader:
                                 "head_sha": str(head.get("sha") or ""), "state": str(pull.get("state") or ""),
                                 "created_at": _parse_time(pull.get("created_at")),
                                 "updated_at": _parse_time(pull.get("updated_at")),
-                                "merged_at": _parse_time(pull.get("merged_at"))})
+                                "merged_at": _parse_time(pull.get("merged_at")),
+                                "closed_at": _parse_time(pull.get("closed_at")),
+                                # False for a fork: anyone can open one on a public repo.
+                                "own_branch": str((head.get("repo") or {}).get("full_name") or "").lower() == self.repo.lower(),
+                                "opened_by": str((pull.get("user") or {}).get("login") or ""),
+                                "body": str(pull.get("body") or "")})
                 if len(rows) < 100:
                     break
                 if state == "closed":
@@ -146,6 +151,12 @@ class GitHubPrReader:
             logger.info("session_pr_backfill_file_list_cut pr=%s files=%s", number, len(out))
         return out
 
+    async def commit_messages(self, client, number: int) -> List[str]:
+        """The PR's commit messages (first 100)."""
+        resp = await self._get(client, f"/pulls/{int(number)}/commits", params={"per_page": 100})
+        resp.raise_for_status()
+        return [str((c.get("commit") or {}).get("message") or "") for c in resp.json() or [] if isinstance(c, dict)]
+
     async def diff(self, client, number: int) -> Optional[str]:
         """The PR's unified diff, or None when GitHub will not give it (too large: HTTP 406)."""
         resp = await self._get(client, f"/pulls/{int(number)}", accept="application/vnd.github.diff")
@@ -160,6 +171,29 @@ class GitHubPrReader:
         if resp.status_code != 200:
             return None
         return str(((resp.json() or {}).get("head") or {}).get("sha") or "") or None
+
+    async def pull(self, client, number: int) -> Optional[Dict[str, Any]]:
+        """One pull request as ``{number, title, url, branch, head_sha, state, created_at, ...}``, or None."""
+        resp = await self._get(client, f"/pulls/{int(number)}")
+        if resp.status_code == 404:
+            return None
+        if resp.status_code != 200:
+            raise GitHubUnavailable(f"http_{resp.status_code}")
+        pull = resp.json() or {}
+        if not isinstance(pull, dict) or not pull.get("number"):
+            return None
+        head = pull.get("head") or {}
+        return {
+            "number": int(pull["number"]),
+            "title": str(pull.get("title") or ""),
+            "url": str(pull.get("html_url") or ""),
+            "branch": str(head.get("ref") or ""),
+            "head_sha": str(head.get("sha") or ""),
+            "state": str(pull.get("state") or ""),
+            "created_at": _parse_time(pull.get("created_at")),
+            "updated_at": _parse_time(pull.get("updated_at")),
+            "merged_at": _parse_time(pull.get("merged_at")),
+        }
 
     async def file_text(self, client, path: str, ref: str) -> Optional[str]:
         """One file's text at ``ref`` (the PR's head commit: still readable after its branch is deleted)."""

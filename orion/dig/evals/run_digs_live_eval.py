@@ -89,7 +89,8 @@ def explained(command: str) -> bool:
 
     Uses the same dig-word regex as ``orion.dig.invocation.DIG_RE`` (Epic 0b).
     Epic 1 fill-rate measurement uses harness ``source_fetches`` (kind=dig),
-    which also calls ``dig_invocation`` — not this eval's SQL prefilter alone.
+    which calls ``dig_invocations`` (via ``internal_bash_reads``, one row per
+    invocation since issue #4506) — not this eval's SQL prefilter alone.
     """
     for m in DIG_RE.finditer(command):
         before = command[: m.start()].replace("\\'", "").replace('\\"', "")

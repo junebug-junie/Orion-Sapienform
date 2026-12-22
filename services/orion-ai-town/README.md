@@ -22,6 +22,22 @@ The daily compaction cron (`scripts/compact_convex_data.sh`, see "Maintenance" b
 
 All three services use `restart: unless-stopped` so a Circe host reboot (or Docker daemon restart) brings town back without a manual `compose up`. A deliberate `docker compose stop` still stays stopped.
 
+## Living world: scenes
+
+NPC↔NPC chats are one **scene** (living-world design §4, PR 3): code picks a purpose and the legal results list from the sim state, one `quick_background` call writes 3–6 lines plus 0–2 result ids, checks run (JSON, speakers, entity rule, partner echo, affordable results), and the sim applies the results. Failures retry once, then fall back to a breeze scene with no results. Lines post into the existing conversation at a readable pace.
+
+Live chats with Orion or Juniper stay turn-by-turn. A chat is live when either player has the human flag or is a visitor on the cards (`sim: null`: Orion, Juniper). Orion is not flagged human: Orion speaks through orion-embodiment, so a pre-written scene could never move past Orion's line. When the conversation ends, `sim/scenes:resolveLive` picks 0–2 results from the same frozen legal list.
+
+A sim state saved before PR 3 is upgraded on load (`upgradeState` in `core.ts`, called by `store.ts` `loadState`). It adds only what is missing: card facts, resident `.parts` stock (0), and beliefs seeded from facts, the way a new world gets them. It never overwrites a value the world holds. Without it every scene failed its checks and posted the canned breeze lines. Each upgrade appends a row to `state.upgrades` (version, facts added, parts and beliefs filled); the next scene save persists both. A card fact added later is filled in the same way, once, and recorded there.
+
+The entity check skips the first word of each sentence ("Agreed.", "Sounds good."). A period after an initial or a title (T., Mr., Dr.) does not start a new sentence. An invented name that opens a sentence now passes; one mid-sentence still fails.
+
+Health: `npx convex run sim/state:snapshot '{"census":true}'` returns `scenes` (null without `census` or `scenesSince`, so Orion's bridge calls skip the read). `scenesSince` (ms epoch, e.g. the deploy time) counts only scenes begun after it; `oldest`/`newest` give the window, and `remappedUnknown` counts rows from before the `remapped` field. It reports the newest 100 scenes by status, with `canned` (breeze fallback posted, read from the scene's `why`), `live`, `model` (writer-produced NPC scenes) and `noScene` counts, plus `remapped` (purpose drawn but no legal result, so relabelled breeze; counted on top of the other buckets, rows from before this field read 0). It reads one world by the `simScenes.world` index. `canned` near `total` means the writer is failing; `remapped` near `total` means the town has nothing to do. The `abandoned` status count is inflated by issue #4821 until that is fixed.
+
+Overlay: `convex/sim/scenes.ts`, `hooks.ts`; tables: `simScenes`. Hook patch: `patches/orion-sim-scene-hooks.patch` (after `orion-sim-core-hooks.patch`). Beliefs live in the `simState` document (`belief_set` effect). Tests: `tests/test_sim_scenes.py` (A2–A4 unit halves). Eval: `evals/scene_writer_eval.py` (A5 stub lane is structural smoke only; `SIM_SCENE_EVAL_LIVE=1` for leased live lane).
+
+Prediction scoring and Orion's outside event tool arrive in PR 4. The world-pulse mirror arrives in PR 5.
+
 ## Bootstrap (mesh node)
 
 ### 1. Clone upstream
@@ -96,9 +112,14 @@ Defaults:
 | `LLM_API_URL` | `http://<mesh-ip>:8210` | Gateway base (no `/v1` suffix) |
 | `LLM_MODEL` | `quick_background` | Route key in `LLM_GATEWAY_ROUTE_TABLE_JSON` |
 | `LLM_EMBEDDING_MODEL` | `orion-vector-host` | Label only; gateway proxies to vector-host |
+| `SIM_SCENE_LLM_MODEL` | `quick_background` | Scene-writer route (Convex env; never `chat`). Same pattern as future `SIM_PREDICT_RESAMPLES`. |
 | `EMBEDDING_DIMENSION` | `1024` | Must match `VECTOR_HOST_EMBEDDING_MODEL` (bge-large-en-v1.5) |
 
 Override: `AITOWN_LLM_GATEWAY_URL`, `AITOWN_LLM_CHAT_ROUTE`, `AITOWN_EMBEDDING_DIMENSION`.
+
+Caller identity on the gateway (#4260): send `X-Orion-Caller: ai-town` on each chat request. The gateway then records `llm_call_usage.holder` as `http:openai/ai-town`. Without that header the row stays the door label `http:openai`, shared with every other unnamed OpenAI client. `wire_llm_gateway.sh` only sets Convex env (`LLM_API_URL`, `LLM_MODEL`, embeddings). The HTTP client that would attach the header lives in the AI Town upstream clone, which this repo does not build. Until that client sends the header, town traffic stays on the door label. Tracked in issue #4616. Do not invent a second API key for this; the decision is the header.
+
+Order for issue #4616: first widen the exact-match readers so they still count both `http:openai` and `http:openai/ai-town`, and deploy that. Then confirm no lane switchback window is open. Only then send the header. If the header lands first, town leases leave `TOWN_NPC_LEASE` and fall into the non-town grant-wait baseline, with no error. There is no code guard. The client is not in this repo.
 
 > **`LLM_MODEL` must never be `chat` (circe-worker-1).** That lane is
 > reserved for Juniper's direct deep/FCC turns (see
@@ -148,7 +169,7 @@ Point AI Town at mesh Ollama or FCC gateway (from `upstream/`):
 npx convex env set OLLAMA_HOST http://<mesh-ollama-host>:11434
 
 # Or OpenAI-compatible FCC gateway
-npx convex env set LLM_API_URL http://<fcc-gateway>/v1
+npx convex env set LLM_API_URL http://<fcc-gateway>   # base only; code appends /v1/chat/completions
 npx convex env set LLM_API_KEY <key>
 ```
 

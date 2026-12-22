@@ -66,7 +66,12 @@ class LlmCallUsageV1(BaseModel):
     model: Optional[str] = Field(default=None, max_length=256)  # the model the reply named, else requested
     served_by: Optional[str] = Field(default=None, max_length=256)  # worker label (circe-worker-chat)
     pool_role: Optional[str] = Field(default=None, max_length=64)  # GPU-pool role that was granted
-    holder: Optional[str] = Field(default=None, max_length=256)  # who asked (bus source, http:anthropic)
+    # Who asked. Bus: source.name. HTTP: the door label (http:openai, http:anthropic), or
+    # "<door>/<caller>" when the client sent X-Orion-Caller (#4260). The name after the
+    # slash is self-reported: the gateway does not check it against a service. It is never
+    # stored as the bare service holder, so http:openai/orion-mind does not merge into
+    # orion-mind. Operator evals: operator:<name>.
+    holder: Optional[str] = Field(default=None, max_length=256)
     verb: Optional[str] = Field(default=None, max_length=128)  # bus path: options.verb
     node: Optional[str] = Field(default=None, max_length=128)  # recorder's own node name
     outcome: str = Field(min_length=1, max_length=64)  # served / upstream_timeout / client_gone ...

@@ -12,7 +12,7 @@ undetected.
 `app.js` has no `module.exports` (it is a pure browser IIFE that touches
 `document`/`window` at load time, not requireable in Node -- unlike the
 small, pure-logic modules this repo's `*.test.js` files already cover, e.g.
-`cognitive-loop-card.js`). Extracting the touched functions into a
+`turn-timer.js`). Extracting the touched functions into a
 requireable module is a legitimate follow-up, but a materially bigger
 refactor than this fix warrants. Matches this file's own established
 convention instead (see test_attention_frame_debug_panel.py,

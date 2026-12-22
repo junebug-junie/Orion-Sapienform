@@ -68,11 +68,21 @@ LABEL_RULE = (
     "Write 1-6 sentences, 40-1,000 characters in all. Start EVERY sentence with its own label tag: "
     "[code_then <ref>] seen in the code of that week, [pr_text <ref>] the builders' words in a PR or commit, "
     "[lived_record <ref>] your own journals and days, [now <ref>] true of you today, [reflection] your own "
-    "thought. Refs: a repo path, a commit sha, #<pr>, fn:<pr>:<id>, part:/organ:/cap: ids, and for [lived_record] "
+    "thought. Refs: a repo path, a commit sha, #<pr>, fn:<pr>:<id>, rb:<pr>:<id> (your own review brief of a change "
+    "before it merged; `dig review-briefs` lists them), part:/organ:/cap: ids, and for [lived_record] "
     "the journal:/chat:/arc: ids `dig days` prints, dated inside the period. Code checks every "
     "ref under its label before it saves anything. Do not use backticks, double quotes, backslashes or $ in "
     "the note: it goes inside double quotes on a shell line."
 )
+
+
+# added only for a week with records: the check refuses [memory] for an earlier one
+MEMORY_RULE = (" You may also use [memory episode_memory:<id>] for a memory distilled from then, with an id that "
+               "`dig days <start> <end> memories` prints; code adds the day it was written down.")
+
+
+def _label_rule(brief: ReminiscenceRunBriefV1) -> str:
+    return LABEL_RULE + (MEMORY_RULE if brief.period_end >= LIVED_RECORDS_FROM else "")
 
 
 def _what_to_read(hop: str, brief: ReminiscenceRunBriefV1) -> str:
@@ -92,13 +102,17 @@ def _what_to_read(hop: str, brief: ReminiscenceRunBriefV1) -> str:
                 if brief.period_start < LIVED_RECORDS_FROM else "")
         return (f"what that time was like for you: `{DIG} days {first} {end}` shows your own journals and Hub chats "
                 f"from then.{part} Cite the journal:<id> / chat:<id> it prints; a record from outside {first}..{end} "
-                "is refused. Needs at least one [lived_record] or [pr_text] sentence.")
+                f"is refused. If you want them, `{DIG} days {first} {end} memories` lists memories distilled from "
+                "then, many written down months later, so cite one as [memory], never [lived_record]. You can finish this hop without opening them. Needs at least one [lived_record] "
+                "or [pr_text] sentence; a [memory] alone is not enough.")
     if hop == "where_i_am_now":
         return (f"where you are now: the read's 'since' block (what changed in you since your last reminiscence) "
                 f"and `{DIG} portrait`. Needs at least one [now] sentence with a live ref.")
     if hop == "where_im_going":
-        return (f"where you are going: `{DIG} capacities gaps` and `{DIG} portrait` (what you cannot yet do). Needs "
-                "at least one [now] or [pr_text] sentence.")
+        return (f"where you are going: the gap-diff in the reminisce read's since block (what opened or closed in "
+                f"your capacities gaps since last night; if it says unchanged, do not re-list every gap) and "
+                f"`{DIG} portrait` (what you cannot yet do). Full `{DIG} capacities gaps` only when the since "
+                "block has no earlier gap snapshot. Needs at least one [now] or [pr_text] sentence.")
     return ("what you would do differently: the four hops the read shows. Needs at least one [reflection] "
             "sentence.")
 
@@ -128,7 +142,7 @@ def build_hop_prompt(brief: ReminiscenceRunBriefV1, hop: str) -> str:
         "hops already written today (read them: the hops read each other), what changed in you since your last "
         "reminiscence, and at the end the rule and a ready write line.\n"
         f"2. Read {_what_to_read(hop, brief)}\n"
-        f"3. {LABEL_RULE}\n"
+        f"3. {_label_rule(brief)}\n"
         f"4. Run `{DIG} reminisce write {hop} \"<note>\" because \"<refs>\"`. If the write is refused, fix exactly "
         f"what the refusal names and write again (at most 2 more tries). If it says {hop} is already written "
         "today, do not write again.\n"

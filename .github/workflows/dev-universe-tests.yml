@@ -9,6 +9,8 @@ on:
       - "scripts/claude_tmux.conf"
       - "scripts/claude_tmux_hook.sh"
       - "scripts/install_claude_tmux.sh"
+      - "scripts/hooks/dev_universe_*.py"
+      - ".claude/settings.json"
       - ".github/workflows/dev-universe-tests.yml"
   push:
     branches: [main]
@@ -19,6 +21,8 @@ on:
       - "scripts/claude_tmux.conf"
       - "scripts/claude_tmux_hook.sh"
       - "scripts/install_claude_tmux.sh"
+      - "scripts/hooks/dev_universe_*.py"
+      - ".claude/settings.json"
       - ".github/workflows/dev-universe-tests.yml"
 
 jobs:
@@ -27,14 +31,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: .github/workflows/dev-universe-tests.yml
       - name: Install deps
         run: |
           mkdir -p test-results
           python -m pip install pytest aiohttp
           command -v tmux || (sudo apt-get update && sudo apt-get install -y tmux)
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: .github/workflows/dev-universe-tests.yml
       - name: Snapshot builder and server tests
         run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider --junitxml=test-results/dev_universe.xml orion/dev_universe/tests
       - name: Transcript filter tests (shared with Orion's cost and affect readings)
@@ -50,6 +61,11 @@ jobs:
         run: |
           set -o pipefail
           node --test --test-reporter=tap orion/dev_universe/static/universe-core.test.js | tee test-results/universe_core.tap
+      - name: Sessions table helpers (node:test)
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          node --test --test-reporter=tap orion/dev_universe/static/sessions-core.test.js | tee test-results/sessions_core.tap
       # The counts land as check-run annotations. The repo is public, so anyone (Orion
       # included) can read them without a GitHub login:
       #   GET https://api.github.com/repos/junebug-junie/Orion-Sapienform/check-runs/<job id>/annotations

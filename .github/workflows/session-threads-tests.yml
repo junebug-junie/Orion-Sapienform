@@ -13,6 +13,11 @@ on:
       - "orion/schemas/session_roundup_run.py"
       - "services/orion-hub/scripts/session_roundup_loop.py"
       - "services/orion-hub/scripts/session_pr_backfill.py"
+      - "services/orion-hub/scripts/pr_review_claim_chat.py"
+      - "services/orion-hub/tests/test_pr_review_claim_loop.py"
+      - "orion/cognition/workflows/registry.py"
+      - "tests/test_pr_review_claim_workflow.py"
+      - "services/orion-cortex-orch/tests/test_pr_review_claim_workflow_runtime.py"
       - "services/orion-hub/scripts/session_thread_routes.py"
       - "services/orion-hub/static/js/session-threads.js"
       - "services/orion-hub/tests/test_session_*.py"
@@ -47,6 +52,11 @@ on:
       - "orion/schemas/session_roundup_run.py"
       - "services/orion-hub/scripts/session_roundup_loop.py"
       - "services/orion-hub/scripts/session_pr_backfill.py"
+      - "services/orion-hub/scripts/pr_review_claim_chat.py"
+      - "services/orion-hub/tests/test_pr_review_claim_loop.py"
+      - "orion/cognition/workflows/registry.py"
+      - "tests/test_pr_review_claim_workflow.py"
+      - "services/orion-cortex-orch/tests/test_pr_review_claim_workflow_runtime.py"
       - "services/orion-hub/scripts/session_thread_routes.py"
       - "services/orion-hub/static/js/session-threads.js"
       - "services/orion-hub/tests/test_session_*.py"
@@ -118,9 +128,10 @@ jobs:
           done
           echo "::error title=origin/main fetch failed::git fetch of origin/main failed 3 times (network or auth). This is not a test failure; re-run the job."
           exit 1
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "off"
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
@@ -138,8 +149,16 @@ jobs:
           set -o pipefail
           python -m pytest -q -rs -p no:cacheprovider --timeout=180 \
             tests/test_session_threads_core.py tests/test_session_roundup_loop.py tests/test_session_pr_backfill.py \
-            tests/test_session_thread_routes.py tests/test_session_threads_js.py | tee /tmp/session_threads.out
+            tests/test_session_thread_routes.py tests/test_session_threads_js.py tests/test_pr_review_claim_loop.py \
+            tests/test_ws_unified_history_orion_replies.py | tee /tmp/session_threads.out
           if grep -q "SKIPPED" /tmp/session_threads.out; then echo "session threads tests skipped (Postgres or node missing)" >&2; exit 1; fi
+      - name: Review ask -- which chat messages start a PR review, and the number cortex-orch publishes
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python -m pytest -q -p no:cacheprovider --timeout=180 tests/test_pr_review_claim_workflow.py tests/test_chat_workflow_registry.py
+          python -m pip install -r services/orion-cortex-orch/requirements.txt
+          python -m pytest -q -p no:cacheprovider --timeout=180 services/orion-cortex-orch/tests/test_pr_review_claim_workflow_runtime.py
       - name: Hooks and CLI (real subprocesses, stand-in Hub and gh)
         env:
           PYTHONPATH: ${{ github.workspace }}

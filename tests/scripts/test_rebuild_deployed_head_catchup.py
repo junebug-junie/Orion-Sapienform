@@ -25,6 +25,8 @@ SCRIPT = ROOT / "scripts" / "rebuild_services_from_git_diff.sh"
 _DIFF_PLANNER = """\
 import os, subprocess, sys
 args = sys.argv[1:]
+if "--predecessor-block" in args:  # no start_before predecessor failed; not a planning call
+    raise SystemExit(0)
 with open(os.environ["FAKE_PLANNER_ARGV"], "a") as fh:
     fh.write(" ".join(args) + "\\n")
 if any(a in args for a in ("--running-profile-services", "--running-extra-compose",

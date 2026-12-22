@@ -249,8 +249,12 @@ async def run_gated_daily_tick(
     execute: Callable[[], Awaitable[DailyAttemptResult]],
     on_completed: Callable[[str], Awaitable[None]],
     on_gave_up: Callable[[GaveUp], Awaitable[None]],
+    resting: Callable[[], Awaitable[bool]] | None = None,
 ) -> str:
     """One scheduler tick for one daily job. Returns what happened, for logs/tests.
+
+    ``resting``: is Orion's model host powered down on purpose (orion/rest_mode)? Then the job is not tried, spends no
+    attempt and never gives up; the first tick after the wake runs it, while its date is still due.
 
     ``due`` and ``local_date`` come from the caller's ``should_run_daily`` (plus
     its run-on-startup rule); ``on_completed`` sets the done-today cursor.
@@ -263,6 +267,8 @@ async def run_gated_daily_tick(
     allowed, why = gate.may_attempt(job_key, local_date, now)
     if not allowed:
         return why
+    if resting is not None and await resting():
+        return "resting"
     result = await execute()
     if result.completed:
         gate.record_success(job_key)

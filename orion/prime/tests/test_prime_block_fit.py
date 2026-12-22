@@ -30,7 +30,8 @@ def _render(state, tending=()):
 
 def _own(text: str) -> list[str]:
     """The block's own lines, with free text removed (it may be cut shorter to make room)."""
-    return [ln.split(":", 1)[0] + " " + ln.rsplit("[", 1)[-1] for ln in text.splitlines()[1:] if "tending:" not in ln]
+    return [ln.split(":", 1)[0] + " " + ln.rsplit("[", 1)[-1] for ln in text.splitlines()[1:]
+            if "tending:" not in ln and not ln.endswith("did not fit)")]
 
 
 def test_a_tending_line_never_costs_one_of_the_blocks_own_lines_even_one_sharing_a_ref():

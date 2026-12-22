@@ -5,7 +5,7 @@ What these pin down:
 
 - disabled, daily-cap-spent, and outside-window all block with their own
   reason and touch nothing
-- a real run asks all four fixed questions, scores each, and publishes one
+- a real run asks every question in SELF_SENSE_QUESTIONS, scores each, and publishes one
   row per question to `orion:self_sense:eval:write` -- never the journal
   channel, this line writes no journal entry
 - a run stamps and reads ITS OWN Redis keys, never the investigation or
@@ -122,7 +122,7 @@ def test_happy_path_publishes_four_rows_and_stamps_its_own_keys() -> None:
     assert asyncio.run(loop.tick_self_sense_eval()) is None
 
     rows = _published_rows(bus)
-    assert len(rows) == 4
+    assert len(rows) == len(SELF_SENSE_QUESTIONS)
     assert {e.payload["question_key"] for e in rows} == {k for k, _ in SELF_SENSE_QUESTIONS}
     for e in rows:
         assert e.payload["answer_source"] == "http"
@@ -154,7 +154,7 @@ def test_every_question_runs_under_the_shared_clean_session_not_the_loops_own() 
     loop._generate = _fake_generate  # type: ignore[assignment]
     assert asyncio.run(loop.tick_self_sense_eval()) is None
 
-    assert len(seen_session_ids) == 4
+    assert len(seen_session_ids) == len(SELF_SENSE_QUESTIONS)
     assert all(sid == SELF_SENSE_SESSION_ID for sid in seen_session_ids)
     assert loop.session_id != SELF_SENSE_SESSION_ID, (
         "fixture sanity: the loop's own session must differ from the eval's, "
@@ -178,7 +178,7 @@ def test_one_empty_answer_still_publishes_all_four_marked_none() -> None:
     assert asyncio.run(loop.tick_self_sense_eval()) is None
 
     rows = _published_rows(bus)
-    assert len(rows) == 4, "a failed question is still a row, never a skip"
+    assert len(rows) == len(SELF_SENSE_QUESTIONS), "a failed question is still a row, never a skip"
     by_key = {e.payload["question_key"]: e.payload for e in rows}
     assert by_key["cannot_do_now"]["answer_source"] == "none"
     assert by_key["cannot_do_now"]["answer_text"] == ""
@@ -203,7 +203,7 @@ def test_a_scheduled_tick_runs_self_sense_eval_without_touching_investigation() 
     assert asyncio.run(loop.tick()) is None
     assert _SENSE_EVAL_COOLDOWN_KEY in bus.redis.values
     assert _COOLDOWN_KEY not in bus.redis.values
-    assert len(_published_rows(bus)) == 4
+    assert len(_published_rows(bus)) == len(SELF_SENSE_QUESTIONS)
 
 
 # --- line-key plumbing --------------------------------------------------------
@@ -293,12 +293,51 @@ def test_durable_dispatch_falls_back_to_asking_in_process_when_cortex_is_down() 
     bus = _CortexBus(raise_on_rpc=True)
     loop = _self_sense_loop(bus, kickoff_via_cortex=True)
     assert asyncio.run(loop.tick_self_sense_eval()) is None
-    assert len(_published_rows(bus)) == 4  # ran in-process after the failed dispatch
+    assert len(_published_rows(bus)) == len(SELF_SENSE_QUESTIONS)  # ran in-process after the failed dispatch
 
 
 def test_durable_dispatch_off_is_the_in_process_path_exactly() -> None:
     bus = _CortexBus()
     loop = _self_sense_loop(bus, kickoff_via_cortex=False)
     assert asyncio.run(loop.tick_self_sense_eval()) is None
-    assert len(_published_rows(bus)) == 4
+    assert len(_published_rows(bus)) == len(SELF_SENSE_QUESTIONS)
     assert bus.rpc_calls == []
+
+
+def test_self_sense_durable_dispatch_sizes_deadline_to_question_shares() -> None:
+    """Issues #5534, #5535: with #5532 and #5533 fixed, size admission.deadline_at to
+    len(questions) * question_share_sec + slack, not the raw four-question timeout_sec."""
+    from datetime import datetime, timezone
+    from orion.schemas.durable_run import DurableRunRequestV1
+    from orion.schemas.self_sense import (
+        SELF_SENSE_DEADLINE_SLACK_SEC,
+        self_sense_question_share_sec,
+        self_sense_run_budget_sec,
+    )
+
+    bus = _CortexBus()
+    loop = _self_sense_loop(bus, kickoff_via_cortex=True)
+    loop.durable_admission_enabled = True
+    loop.timeout_sec = 8840.0
+    before = datetime.now(timezone.utc)
+    sent = asyncio.run(loop._dispatch_self_sense_eval_durable_run(
+        run_id="r-deadline", correlation_id="c-deadline", self_definition_version=5, lived_answers=[],
+    ))
+    after = datetime.now(timezone.utc)
+    assert sent is True
+    request = DurableRunRequestV1.model_validate(
+        bus.rpc_calls[-1][1].payload["context"]["metadata"]["durable_run"])
+    assert request.admission is not None
+    assert request.admission.deadline_at is not None
+    expected_budget = self_sense_run_budget_sec(8840.0, len(SELF_SENSE_QUESTIONS))
+    assert self_sense_question_share_sec(8840.0, 5) == 2210.0
+    assert self_sense_run_budget_sec(8840.0, 5) == 11350.0
+    assert self_sense_run_budget_sec(8840.0, 4) == 8840.0 + SELF_SENSE_DEADLINE_SLACK_SEC
+    assert self_sense_run_budget_sec(8840.0, 1) == 8840.0 + SELF_SENSE_DEADLINE_SLACK_SEC
+    assert self_sense_run_budget_sec(8840.0, 0) == 8840.0 + SELF_SENSE_DEADLINE_SLACK_SEC
+    assert self_sense_run_budget_sec(0.0, 4, slack_sec=-10.0) == 600.0
+    assert expected_budget == len(SELF_SENSE_QUESTIONS) * self_sense_question_share_sec(8840.0, len(SELF_SENSE_QUESTIONS)) + SELF_SENSE_DEADLINE_SLACK_SEC
+    assert expected_budget > loop.timeout_sec  # 5 shares (11,050s) + slack > 8,840s
+    delta_before = (request.admission.deadline_at - before).total_seconds()
+    delta_after = (request.admission.deadline_at - after).total_seconds()
+    assert expected_budget - 2.0 <= delta_after <= delta_before <= expected_budget + 2.0

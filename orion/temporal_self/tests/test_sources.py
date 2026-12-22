@@ -129,6 +129,13 @@ def test_painting_dream_retro_stamp_act_correlation_id():
                          "verdict": RETRO_LOOK_HOLDS, "outcome": "stored", "settled_at": T})
     assert look is not None and look.correlation_id == "look-act-1"
 
+    dream_mem = S.memory_episode({"memory_id": "dm1", "episode_id": "ep-d", "occurred_at": T,
+                                  "purpose": "happened", "act_correlation_id": "day-act-1"})
+    assert dream_mem is not None and dream_mem.correlation_id == "day-act-1"
+    chat_mem = S.memory_episode({"memory_id": "cm1", "episode_id": "ep-c", "occurred_at": T,
+                                 "purpose": "happened"})
+    assert chat_mem is not None and chat_mem.correlation_id is None
+
 
 def test_action_outcome_verdict_words():
     assert S.action_outcome({"id": 1, "observed_at": T, "claim_upheld": None,
@@ -285,6 +292,267 @@ def test_project_step_is_produced_or_not_from_the_step_row():
     organs = load_organs()
     assert organs.organ_of["project_step"] == "projects"
     assert "project_step" not in organs.magnitude_rule
+
+
+def test_rhythm_measure_is_one_census_per_window():
+    from datetime import datetime, timezone
+
+    at = datetime(2026, 12, 6, 7, 0, tzinfo=timezone.utc)
+    event = S.rhythm_measure({
+        "window_end": at,
+        "clock_count": 2,
+        "measured_count": 2,
+        "burst_count": 1,
+        "skipped_count": 0,
+        "load_holds_ge_10m": 4,
+        "clocks": [
+            {
+                "clock_id": "orion-mind.prime_tick",
+                "last_event_phase": 0.2,
+                "rate_period_sec": 90,
+                "hourly_tick_shares": [0.0] * 24,
+                "tick_count": 40,
+            },
+            {"id": "orion-hub.chat_turn", "last_event_phase": None, "burst": True},
+        ],
+    })
+    assert event is not None
+    assert event.source_kind == "rhythm_measure"
+    assert event.source_table == "rhythm_clock_measure"
+    assert event.event_id == "rhythm_measure:20261206T070000Z"
+    assert event.occurred_at == at
+    assert "2 measured" in event.label
+    assert "1 with a phase" in event.label
+    assert event.payload["regular_count"] == 1
+    assert event.payload["load_holds_ge_10m"] == 4
+    clock = event.payload["clocks"][0]
+    assert clock["id"] == "orion-mind.prime_tick"
+    assert set(clock) == {
+        "id", "rate_period_sec", "median_tick_gap_sec", "spread",
+        "last_event_phase", "burst", "skip_reason",
+    }
+    assert "hourly_tick_shares" not in clock
+    assert "tick_count" not in clock
+    assert S.rhythm_measure({"window_end": None}) is None
+    empty = S.rhythm_measure({
+        "window_end": at, "clock_count": 19, "measured_count": 0,
+        "burst_count": 0, "skipped_count": 19, "clocks": [],
+    })
+    assert empty is None
+    assert S.rhythm_measure({**event.payload, "window_end": at, "measured_count": "nope"}) is None
+    from orion.integration.organs import load_organs
+
+    organs = load_organs()
+    assert organs.organ_of["rhythm_measure"] == "rhythm"
+    assert "rhythm_measure" not in organs.magnitude_rule
+    chronicle = (Path(__file__).resolve().parents[3]
+                 / "services/orion-durable-runs/app/temporal_self_sources.py").read_text()
+    assert 'SourceQuery("rhythm_measure"' in chronicle
+    assert 'optional_table="rhythm_clock_measure"' in chronicle
+    assert "burst AND skip_reason IS NULL" in chronicle
+    assert "HAVING count(*) FILTER (WHERE skip_reason IS NULL) > 0" in chronicle
+    assert "'id', clock_id" in chronicle
+    assert "median_tick_gap_sec" in chronicle
+    snippet = chronicle.split('SourceQuery("rhythm_measure"')[1].split("SourceQuery")[0]
+    assert "hourly_tick_shares" not in snippet
+    assert "GROUP BY window_end" in snippet
+    assert "window_length_sec" in snippet
+    assert "source_first_tick_at" in snippet
+    assert "source_coverage_sec" in snippet
+    assert "phase_carried_from" in snippet
+
+
+def test_rhythm_census_names_a_carried_phase_and_keeps_the_span():
+    from datetime import datetime, timedelta, timezone
+
+    at = datetime(2026, 12, 6, 7, 0, tzinfo=timezone.utc)
+    origin = at - timedelta(days=1)
+    event = S.rhythm_measure({
+        "window_end": at,
+        "clock_count": 1,
+        "measured_count": 1,
+        "burst_count": 0,
+        "skipped_count": 0,
+        "clocks": [{
+            "id": "orion-mind.prime_tick",
+            "last_event_phase": 0.2,
+            "phase_carried_from": origin.isoformat(),
+            "source_first_tick_at": (at - timedelta(days=10)).isoformat(),
+            "source_coverage_sec": 864000.0,
+        }],
+    })
+    assert event is not None
+    assert event.event_id == "rhythm_measure:20261206T070000Z"
+    assert "1 carried" in event.label
+    clock = event.payload["clocks"][0]
+    assert clock["phase_carried"] is True
+    assert clock["phase_carry_age_days"] == 1
+    assert clock["source_coverage_sec"] == 864000.0
+    assert "source_first_tick_at" in clock
+
+
+def test_rhythm_census_says_a_skip_with_no_verified_source_is_unwired_not_dark():
+    """Orion's review of PR #4859, question 4: 18 of 46 clocks skip as unverified_source (the registry names no
+    table yet). The label says so, so the census does not read as "most of my clocks are dark"."""
+    from datetime import datetime, timezone
+
+    at = datetime(2026, 12, 9, 7, 0, tzinfo=timezone.utc)
+    event = S.rhythm_measure({
+        "window_end": at, "clock_count": 3, "measured_count": 1, "burst_count": 0, "skipped_count": 2,
+        "clocks": [{"id": "a", "last_event_phase": 0.1},
+                   {"id": "b", "skip_reason": "unverified_source"},
+                   {"id": "c", "skip_reason": "statement_timeout"}],
+    })
+    assert event is not None
+    assert event.label.endswith("2 skipped (1 with no verified source yet, 1 statement_timeout)")
+    assert event.payload["skip_reasons"] == {"statement_timeout": 1, "unverified_source": 1}
+    plain = S.rhythm_measure({
+        "window_end": at, "clock_count": 2, "measured_count": 1, "burst_count": 0, "skipped_count": 1,
+        "clocks": [{"id": "a", "last_event_phase": 0.1}, {"id": "c", "skip_reason": "statement_timeout"}],
+    })
+    assert plain is not None and plain.label.endswith("1 skipped (1 statement_timeout)")
+    assert plain.payload["skip_reasons"] == {"statement_timeout": 1}
+
+
+def test_rhythm_census_carries_each_clock_band_verdict_and_counts_it():
+    """Orion's review of PR #4859, round 3, question 3: the band verdict reaches the now, not only the log."""
+    from datetime import datetime, timezone
+
+    at = datetime(2026, 12, 9, 7, 0, tzinfo=timezone.utc)
+    event = S.rhythm_measure({
+        "window_end": at, "clock_count": 4, "measured_count": 3, "burst_count": 0, "skipped_count": 1,
+        "clocks": [{"id": "a", "last_event_phase": 0.1, "band_verdict": "above_band"},
+                   {"id": "b", "last_event_phase": 0.1, "band_verdict": "source_mismatch"},
+                   {"id": "c", "last_event_phase": 0.1},
+                   {"id": "d", "skip_reason": "unverified_source"}],
+    })
+    assert event is not None
+    assert "3 measured" in event.label and "1 out of band, 1 source mismatch" in event.label
+    assert event.payload["out_of_band_count"] == 1 and event.payload["source_mismatch_count"] == 1
+    by_id = {c["id"]: c for c in event.payload["clocks"]}
+    assert by_id["a"]["band_verdict"] == "above_band" and "band_verdict" not in by_id["c"]
+    quiet = S.rhythm_measure({
+        "window_end": at, "clock_count": 1, "measured_count": 1, "burst_count": 0, "skipped_count": 0,
+        "clocks": [{"id": "c", "last_event_phase": 0.1}],
+    })
+    assert quiet is not None and "out of band" not in quiet.label
+
+
+def test_rhythm_census_marks_partial_coverage_and_counts_it():
+    """Issues #4998 and #5010 in the chronicle experience: short coverage is flagged and no_rows stays a real skip."""
+    from datetime import datetime, timezone
+
+    at = datetime(2026, 12, 11, 7, 0, tzinfo=timezone.utc)
+    window_sec = 14 * 86400.0
+    event = S.rhythm_measure({
+        "window_end": at,
+        "clock_count": 4,
+        "measured_count": 3,
+        "burst_count": 1,
+        "skipped_count": 1,
+        "clocks": [
+            {
+                "id": "orion-attention-runtime.attention_frames",
+                "window_length_sec": window_sec,
+                "source_coverage_sec": 262206.0,
+                "burst": False,
+                "last_event_phase": None,
+            },
+            {
+                "id": "orion-mind.prime_tick",
+                "window_length_sec": window_sec,
+                "source_coverage_sec": 1150000.0,
+                "burst": False,
+                "last_event_phase": 0.3,
+            },
+            {
+                "id": "orion-mind.rare_clock",
+                "window_length_sec": window_sec,
+                "source_coverage_sec": 0.0,
+                "burst": True,
+                "last_event_phase": None,
+            },
+            {
+                "id": "orion-actions.daily_pulse",
+                "window_length_sec": window_sec,
+                "source_coverage_sec": None,
+                "burst": True,
+                "skip_reason": "no_rows",
+                "last_event_phase": None,
+            },
+        ],
+    })
+    assert event is not None
+    assert event.payload["partial_coverage_count"] == 1
+    assert event.payload["no_rows_count"] == 1
+    assert "1 partial coverage" in event.label
+    assert event.label.endswith("1 skipped (1 with no rows)")
+    by_id = {c["id"]: c for c in event.payload["clocks"]}
+    attn = by_id["orion-attention-runtime.attention_frames"]
+    assert attn["partial_coverage"] is True
+    assert attn["coverage_share"] == pytest.approx(262206.0 / window_sec)
+    prime = by_id["orion-mind.prime_tick"]
+    assert "partial_coverage" not in prime
+    assert prime["coverage_share"] == pytest.approx(1150000.0 / window_sec)
+    rare = by_id["orion-mind.rare_clock"]
+    assert "partial_coverage" not in rare
+    assert rare["coverage_share"] == pytest.approx(0.0)
+    stopped = by_id["orion-actions.daily_pulse"]
+    assert stopped["skip_reason"] == "no_rows"
+    assert "partial_coverage" not in stopped
+
+    # Mixed skips (unwired + zero-row real table + failed query) name every skip kind in label and payload.
+    mixed = S.rhythm_measure({
+        "window_end": at,
+        "clock_count": 4,
+        "measured_count": 1,
+        "burst_count": 0,
+        "skipped_count": 3,
+        "clocks": [
+            {
+                "id": "orion-mind.prime_tick",
+                "window_length_sec": window_sec,
+                "source_coverage_sec": 1150000.0,
+                "burst": False,
+                "last_event_phase": 0.3,
+            },
+            {
+                "id": "orion-heartbeat.tick",
+                "window_length_sec": window_sec,
+                "source_coverage_sec": None,
+                "burst": True,
+                "skip_reason": "unverified_source",
+                "last_event_phase": None,
+            },
+            {
+                "id": "orion-actions.daily_pulse",
+                "window_length_sec": window_sec,
+                "source_coverage_sec": None,
+                "burst": True,
+                "skip_reason": "no_rows",
+                "last_event_phase": None,
+            },
+            {
+                "id": "orion-durable-runs.reminiscence",
+                "window_length_sec": window_sec,
+                "source_coverage_sec": None,
+                "burst": True,
+                "skip_reason": "measure_failed",
+                "last_event_phase": None,
+            },
+        ],
+    })
+    assert mixed is not None
+    assert mixed.payload["skipped_count"] == 3
+    assert mixed.payload["no_rows_count"] == 1
+    assert mixed.payload["skip_reasons"] == {
+        "measure_failed": 1,
+        "no_rows": 1,
+        "unverified_source": 1,
+    }
+    assert mixed.label.endswith(
+        "3 skipped (1 with no verified source yet, 1 with no rows, 1 measure_failed)"
+    )
 
 
 def test_every_source_kind_has_an_adapter_and_no_dead_kind_is_declared():

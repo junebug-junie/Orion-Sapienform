@@ -33,7 +33,7 @@ import json
 import logging
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timezone
 from typing import Any, Awaitable, Callable
 from zoneinfo import ZoneInfo
@@ -41,21 +41,29 @@ from zoneinfo import ZoneInfo
 from orion.memory.pages import juniper as _juniper
 from orion.memory.pages.registry import FOLD_SPECS, selected_specs  # noqa: F401 -- re-exported for main.py
 from orion.memory.pages.fold import (
-    CURRENT_PAGE_SQL, MAX_VERSION_SQL, PRODUCED_BY, FoldSpec, PageCheck, current_page_from_row, handle_map,
+    CURRENT_PAGE_SQL, MAX_VERSION_SQL, PERSON_FACT_KIND, PRODUCED_BY, FoldSpec, PageCheck, current_page_from_row, handle_map,
     retry_note, with_retry_note,
 )
 from orion.memory.pages.guard import (
-    GuardReport, PageVersion, PinCheck, Veto, drop_vetoed, guard_report, page_refs, page_sentences, pin_check, pin_note, pin_retry_note, pins_for,
+    GuardReport, PageVersion, PinCheck, Veto, drop_removed, drop_vetoed, guard_report, page_refs, page_sentences, pin_check, pin_note, pin_retry_note, pins_for,
     veto_check, veto_note, veto_retry_note,
+)
+from orion.memory.pages.referents import (
+    ALIAS_PAIRS_SQL, NameAlias, alias_note, aliases_from_rows, apply_referent_check, drop_notes, prompt_current,
+    referent_retry_note,
 )
 from orion.memory.pages.guard_sql import (
     ATTEMPT_INSERT_SQL, ATTEMPTS_TODAY_SQL, VETO_REFUSED_TODAY_SQL, GUARD_UPSERT_SQL, TICK_UPSERT_SQL, VETO_TABLE_MISSING,
     VETO_VALVE_SQL, HISTORY_SQL, PROMPT_QUOTES_SQL, RECORD_SQL, REVIEWED_BEFORE_SQL, REVIEWED_SQL, LAST_ATTEMPT_BEFORE_SQL,
-    VETO_NEWEST_SQL, VETO_SQL, episode_ids, error_kinds, guard_row, history_params, ids_by_kind, prompt_quotes_from_rows,
+    HER_WORDS_UNREADABLE, REMOVED_FACT_PAGE_ALL_DROPPED, REMOVED_FACT_SENTENCES_DROPPED, VETO_NEWEST_SQL, VETO_SQL,
+    episode_ids, error_counts, error_kinds, facts_to_check, gone_refs, guard_row, history_params, ids_by_kind, prompt_quotes_from_rows,
     records_from_rows, versions_from_rows, vetoes_from_rows, with_prompt_quotes,
 )
 
 logger = logging.getLogger("orion-durable-runs.core_page_fold")
+
+# The alias read failed: the referent check (#4428) did not run on this attempt.
+NAME_ALIASES_UNREADABLE = "name_aliases_unreadable"
 
 try:
     from psycopg.errors import UndefinedTable as _UndefinedTable
@@ -117,13 +125,60 @@ class FoldResult:
     veto_fallback_dropped: int = 0
     # Notes for the attempt row's error kinds and the tick row (e.g. pinned_without_veto_valve).
     notes: list[str] = field(default_factory=list)
+    # Issue #4428: name pairs the records hold as one referent (former -> current), read with the sources;
+    # stored-page sentences that named one as two and were kept out of the prompt.
+    name_aliases: int = 0
+    alias_sentences_dropped: int = 0
+    # Issue #5328: stored-page sentences that cite a removed person fact, kept out of the prompt (or, on a
+    # veto fallback, out of the page it publishes).
+    removed_fact_sentences_dropped: int = 0
 
     def as_dict(self, *, with_text: bool = True) -> dict[str, Any]:
         out = dict(self.__dict__)
         if not with_text:
             out.pop("page_text", None)
             out.pop("stored_text", None)
+            errors = list(out.pop("errors", None) or ())
+            out["error_kinds"] = error_kinds(errors, her_words_unreadable=bool(self.her_words_error))
+            out["error_counts"] = error_counts(errors)
+            if self.her_words_error and HER_WORDS_UNREADABLE not in out["error_counts"]:
+                out["error_counts"] = dict(out["error_counts"], **{HER_WORDS_UNREADABLE: 1})
+            # Exception reprs can echo a choked-on value; keep the type name only (Orion PR #4540).
+            # Shapes: "IntegrityError: …", "store: IntegrityError: …", or a constant like
+            # "bus publish failed" (no colon — kept whole; no page text).
+            for key in ("error", "guard_error", "attempt_error", "her_words_error"):
+                val = out.get(key)
+                if val:
+                    out[key] = _exception_type_only(val)
+            check = out.get("check")
+            if isinstance(check, dict):
+                check = dict(check)
+                # Nested check uses its own errors, never the outer list (veto/pin reassign outer after
+                # check.as_dict() with ok=True — Orion PR #4540 r1 Q4).
+                check_errors = list(check.pop("errors", None) or ())
+                check["error_kinds"] = error_kinds(check_errors)
+                check["error_counts"] = error_counts(check_errors)
+                out["check"] = check
         return out
+
+
+def _exception_type_only(val: str) -> str:
+    """Sanitize an exception-field string for with_text=False logs/health.
+
+    Prefer the exception class name from ``Type: msg`` or ``store: Type: msg``. A colon-free
+    constant (``bus publish failed``) is kept whole — it holds no page text.
+    """
+    s = str(val).strip()
+    if ":" not in s:
+        return s
+    parts = [p.strip() for p in s.split(":") if p.strip()]
+    for part in parts:
+        # Exception types are identifiers (no spaces); skip short prefixes like ``store``.
+        if " " in part:
+            continue
+        if part[:1].isupper() or part.endswith(("Error", "Exception")):
+            return part
+    return parts[0] if parts else s
 
 
 class CorePageFolder:
@@ -160,6 +215,9 @@ class CorePageFolder:
         self._veto_table_missing = False
         # The Denver date the veto fallback last ran (published or blocked): at most once a day.
         self._fallback_on: date | None = None
+        # Name pairs the records hold as one referent (issue #4428), read with the sources each tick.
+        # None: the read failed, so the referent check did not run (noted as NAME_ALIASES_UNREADABLE).
+        self._aliases: list[NameAlias] | None = []
 
     async def _fetch(self) -> tuple[dict[str, list[dict]], dict | None, datetime | None, int]:
         params = {"cid": self.spec.concept_id, "by": PRODUCED_BY}
@@ -182,6 +240,17 @@ class CorePageFolder:
                 self._veto_table_missing = True
             else:
                 self._veto_table_missing = False
+            try:   # after the vetoes: a failed read must not cut the reads above short
+                self._aliases = aliases_from_rows(
+                    [dict(r) for r in await (await conn.execute(ALIAS_PAIRS_SQL)).fetchall()])
+            except Exception as exc:  # noqa: BLE001 -- the check cannot run tonight; say so, fold anyway
+                try:
+                    await conn.rollback()
+                except Exception:  # noqa: BLE001 -- the reads that matter are already done
+                    pass
+                self._aliases = None
+                logger.warning("core_page_fold_aliases_unreadable page=%s %s", self.spec.concept_id,
+                               type(exc).__name__)
             veto_at = _aware((veto_newest or {}).get("veto_newest"))
             if veto_at is not None:
                 try:
@@ -327,6 +396,12 @@ class CorePageFolder:
         if not sources:
             result.decision = "no_sources"
             return result
+        try:
+            gone = await self._gone_facts(current, sources)
+        except Exception as exc:  # noqa: BLE001 -- cannot tell what was removed: never fold on a guess
+            result.decision, result.error = "db_unreadable", f"{type(exc).__name__}: {exc}"[:300]
+            logger.warning("core_page_fold_db_unreadable page=%s %s", self.spec.concept_id, result.error)
+            return result
         handles = handle_map(sources)
         note = self._retry_note[1] if self._retry_note and self._retry_note[0] == today else None
         pin_quotes = bool(getattr(s, "core_page_pin_quotes", True))
@@ -338,8 +413,18 @@ class CorePageFolder:
         pins = pins_for(current.content if current else None, sources, vetoes) if pin_quotes else PinCheck()
         result.pinned_quotes = len(pins.pinned)
         pins.fallback = bool(result.her_words_error)
-        prompt = self.spec.prompt(sources, current)
-        for line in (veto_note(vetoes), pin_note(pins, fallback=pins.fallback), note):
+        aliases = list(self._aliases or [])
+        result.name_aliases = len(aliases)
+        if self._aliases is None:
+            result.notes.append(NAME_ALIASES_UNREADABLE)
+        # The stored page is fed back as "my current page": a sentence on it that names one referent as two
+        # would be copied again (#4428), so the prompt never sees it. Pins still read the whole stored page.
+        # The same goes for a sentence that cites a person fact since removed (#5328).
+        kept = self._without_removed(current, gone, result)
+        shown, result.alias_sentences_dropped = prompt_current(kept, aliases, sources)
+        result.notes.extend(drop_notes(kept, shown, result.alias_sentences_dropped))
+        prompt = self.spec.prompt(sources, shown)
+        for line in (alias_note(aliases), veto_note(vetoes), pin_note(pins, fallback=pins.fallback), note):
             prompt = with_retry_note(prompt, line)
         if not dry_run:
             self._attempts = {today: self._attempts.get(today, 0) + 1}
@@ -354,7 +439,7 @@ class CorePageFolder:
             return result
         result.latency_ms = int((time.monotonic() - started) * 1000)
         result.model = reply.get("model")
-        check = self.spec.check(str(reply.get("text") or ""), handles)
+        check = apply_referent_check(self.spec.check(str(reply.get("text") or ""), handles), aliases, handles)
         result.check = check.as_dict()
         result.errors = list(check.errors)
         result.page_text = check.clean_text
@@ -362,7 +447,8 @@ class CorePageFolder:
         if not check.ok:
             result.decision = "rejected"
             if not dry_run:   # a dry run never shapes the nightly prompt
-                fresh = retry_note(check.errors, check.sentence_count)
+                fresh = "\n".join(n for n in (retry_note(check.errors, check.sentence_count),
+                                              referent_retry_note(check.errors, aliases)) if n)
                 self._retry_note = (today, fresh) if fresh else None
             logger.warning("core_page_fold_rejected %s", json.dumps(result.as_dict(with_text=False)))
             return result
@@ -416,7 +502,13 @@ class CorePageFolder:
         says the vetoed claim. Publish the live page with the vetoed sentences dropped (``drop_vetoed``, no
         model call), once a Denver day. Refused (decision ``veto_fallback_blocked``) when the drop would
         leave no sentence or drop one of Juniper's pinned quotes (a claim veto keeps her words; a quote
-        veto is how she removes them). None: the fallback does not apply."""
+        veto is how she removes them). A sentence citing a person fact since removed is dropped too
+        (#5328): this version is new, so the next night may find no newer source and leave the claim up.
+        When that sentence holds a pinned quote the whole fallback is blocked, the vetoed claim included:
+        publishing the rest would be that new version. Blocked, the page stays older than the removal, so
+        every next night folds again until a version ships.
+        The facts cannot be read: ``db_unreadable``, nothing published, and the next tick tries again.
+        None: the fallback does not apply."""
         vetoes = list(self._vetoes)
         if (dry_run or not vetoes or current is None or self._fallback_on == today
                 or veto_check(current.content, vetoes).ok):
@@ -431,13 +523,21 @@ class CorePageFolder:
             return None
         if int((row or {}).get("n") or 0) < 1:
             return None
+        sources = self.spec.sources(rows)
+        try:
+            gone = await self._gone_facts(current, sources)
+        except Exception as exc:  # noqa: BLE001 -- cannot tell what was removed: never publish on a guess
+            result.decision, result.error = "db_unreadable", f"{type(exc).__name__}: {exc}"[:300]
+            logger.warning("core_page_fold_db_unreadable page=%s %s", self.spec.concept_id, result.error)
+            return result
         self._fallback_on = today
         result.attempted = True        # stored on memory_page_fold_attempt; no LLM call, no budget left anyway
         result.vetoes = len(vetoes)
         new_text, dropped = drop_vetoed(current.content, vetoes)
         result.veto_fallback_dropped = dropped
+        left = self._without_removed(replace(current, content=new_text), gone, result)
+        new_text = left.content if left is not None else ""
         pin_quotes = bool(getattr(self.settings, "core_page_pin_quotes", True))
-        sources = self.spec.sources(rows)
         if pin_quotes and sources:
             sources = await self._with_her_words(sources, result)
         pins = pin_check(current.content, new_text, sources, vetoes) if pin_quotes else PinCheck()
@@ -460,6 +560,7 @@ class CorePageFolder:
         report = await self._guard(new_text, version, now, pins, result, {src.ref for src in sources}, vetoes)
         if report is not None:
             report.veto_fallback = dropped
+            report.veto_fallback_removed_facts = result.removed_fact_sentences_dropped
         refs = page_refs(new_text)
         check = PageCheck(ok=True, stored_text=new_text, refs=refs, sentence_count=len(page_sentences(new_text)),
                           word_count=len(new_text.split()))
@@ -476,6 +577,28 @@ class CorePageFolder:
             await self._store_guard(report, hist.entry_id, now, result)
         logger.info("core_page_veto_fallback %s", json.dumps(result.as_dict(with_text=False)))
         return result
+
+    @staticmethod
+    def _without_removed(current: Any, gone: set[str], result: FoldResult) -> Any:
+        """``drop_removed``, counted and noted on ``result``."""
+        kept, result.removed_fact_sentences_dropped = drop_removed(current, gone)
+        if result.removed_fact_sentences_dropped:
+            result.notes.append(REMOVED_FACT_SENTENCES_DROPPED)
+            if kept is None:
+                result.notes.append(REMOVED_FACT_PAGE_ALL_DROPPED)
+        return kept
+
+    async def _gone_facts(self, current: Any, sources: list) -> set[str]:
+        """The person facts the stored page cites that are no longer live (issue #5328). Raises when the
+        database cannot say. The clock is read after the rows: a fact removed since the tick began is
+        missing from ``sources`` and must not count as live."""
+        refs = facts_to_check(current.content, sources) if current is not None else []
+        if not refs:
+            return set()
+        async with self.pool.connection() as conn:
+            rows = [dict(r) for r in await (await conn.execute(
+                RECORD_SQL[PERSON_FACT_KIND], {"ids": ids_by_kind(refs)[PERSON_FACT_KIND]})).fetchall()]
+        return gone_refs(refs, rows, self.now())
 
     async def _with_her_words(self, sources: list, result: FoldResult) -> list:
         """Episode sources with their verified chat_prompt evidence quotes (Juniper's own words), so the
@@ -528,7 +651,8 @@ class CorePageFolder:
                               records=records_from_rows(refs, rows), pins=pins, source_refs=source_refs,
                               vetoes=vetoes, rolling_window=bool(getattr(self.spec, "rolling_window", False)),
                               reviewed_at=reviewed_at,
-                              previous_reviewed_version=int(before) if before is not None else None)
+                              previous_reviewed_version=int(before) if before is not None else None,
+                              judged_at=self.now())
         result.guard = report.summary()
         return report
 

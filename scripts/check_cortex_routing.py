@@ -14,8 +14,8 @@ What counts as a direct model call (a "bypass"). One file can hold more than one
                "llm.chat.request" or "chat.request.v1", or an f-string reply channel that starts
                "orion:exec:result:LLMGatewayService".
   http_model   the file names a model inference path (/chat/completions, /v1/completions,
-               /v1/messages; llama.cpp /completion or /infill as a bare path or a URL tail) or builds an
-               OpenAI/Anthropic client.
+               /v1/messages, Kev's /v1/systemone; llama.cpp /completion or /infill as a bare path or a URL
+               tail) or builds an OpenAI/Anthropic client.
   claude       the file starts a process (subprocess, any alias, or asyncio create_subprocess_*) and
                holds an argv whose command word is claude ("claude", a claude_bin name, "claude -p ...",
                or a call like build_claude_argv(...)), or imports the anthropic SDK.
@@ -23,9 +23,13 @@ What counts as a direct model call (a "bypass"). One file can hold more than one
 Only Python string constants and names are read (AST). Docstrings and comments never count. Not seen:
 a path or kind assembled from pieces; a new file that reuses a listed client module (only the file that
 builds the request is listed); non-Python code (AI Town); top-level scripts/ (scripts/check_leased_lane_callers.py
-covers them). The gateway's llm_call_usage.holder column names the calling service for bus calls only: on the
-HTTP doors it is a fixed label ("http:openai", "http:anthropic"), so a new HTTP caller is not visible there
-either. This is a review gate, not a runtime fence. A file in scope that does not parse fails the gate.
+covers them). The gateway's llm_call_usage.holder column names the calling service for bus calls
+(source.name). On the HTTP doors, a client that sends X-Orion-Caller: <name> is recorded as
+"<door>/<name>" (http:openai/ai-town). A call with no valid header keeps the door label (http:openai,
+http:anthropic), so a client that omits the header is still one row per door. Decision #4260
+(2026-12-07): a header, not one API key per caller. Operator evals still override with
+X-Orion-Operator-Holder on operator work classes only. This is a review gate, not a runtime fence.
+A file in scope that does not parse fails the gate.
 
 What counts as using cortex (reported by --report only; the gate never needs it): the file names
 orion:cortex:request, orion:cortex:exec:request*, orion:cortex:gateway:request or orion:verb:request,
@@ -104,12 +108,16 @@ _EXCLUDED_DIRS = frozenset({
 # --- detectors -------------------------------------------------------------------------------
 
 # llm.chat.request is what the gateway serves (orion-llm-gateway app/main.py handle_chat); chat.request.v1 is
-# refused there but is still an attempt to call it (graph-compression, #4139). The gateway also accepts
+# refused there but is still an attempt to call it (the kind graph-compression sent before issue #4139). The gateway also accepts
 # legacy.message, but that is the bus's generic kind (a dozen listeners compare against it), so it is not a
 # marker; such a call is still seen by its f-string reply channel.
 GATEWAY_KINDS = frozenset({"llm.chat.request", "chat.request.v1"})
 GATEWAY_REPLY_PREFIX = "orion:exec:result:LLMGatewayService"
-MODEL_PATH_RE = re.compile(r"/chat/completions(?![\w-])|/v1/completions(?![\w-])|/v1/messages(?![\w/-])")
+# /v1/systemone is Kev's decision-model path (services/orion-kev; TypeSafe System One wire shape). Added
+# 2026-12-09 with the turn-end review client (PR #4781 spec), the first Kev caller that sends chat text.
+MODEL_PATH_RE = re.compile(
+    r"/chat/completions(?![\w-])|/v1/completions(?![\w-])|/v1/messages(?![\w/-])|/v1/systemone(?![\w/-])"
+)
 # llama.cpp's native endpoints have generic names, so they count only as the bare path or the tail of a URL
 # (f"{base}/completion" yields the constant "/completion"); "/goals/completion" is not a model call.
 _LLAMA_NATIVE = ("/completion", "/infill")
@@ -193,7 +201,7 @@ class FileScan:
 
 # A file with none of these substrings cannot match any detector; skip parsing it (most files).
 _PREFILTER_RE = re.compile(
-    r"chat\.request|LLMGatewayService|completion|/v1/messages|/infill|OpenAI|Anthropic|anthropic|claude"
+    r"chat\.request|LLMGatewayService|completion|/v1/messages|/infill|systemone|OpenAI|Anthropic|anthropic|claude"
     r"|cortex|Cortex|VerbRequestV1|orion:verb:request"
 )
 

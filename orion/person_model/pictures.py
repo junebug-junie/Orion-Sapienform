@@ -11,6 +11,7 @@ card. These are only pictures the interlocutor named or picked:
 - a picture she picked as that name on an "Is this <name>?" card
   (vision_person_exemplar, source ``confirm_pick_yes``). A name merged into
   another person ("same person", ``person.merged_into``) counts for that person.
+  Never for an animal: those crops are of people, and an animal can share a name.
 
 One SQL string for both readers: orion-sql-writer (SQLAlchemy, ``:ids``) and the
 Hub (asyncpg, ``$1::text[]``). Rows: person_id, image_ref, at -- newest first.
@@ -52,7 +53,7 @@ SELECT person_id, ref AS image_ref, at FROM (
   SELECT coalesce(p.merged_into, p.person_id), coalesce(c.face_thumb_ref, c.thumb_ref), e.added_at
   FROM vision_person_exemplar e
   JOIN vision_crop_observation c ON c.crop_id = e.crop_id
-  JOIN person p ON lower(btrim(p.display_name)) = lower(btrim(e.person_label))
+  JOIN person p ON lower(btrim(p.display_name)) = lower(btrim(e.person_label)) AND p.role <> 'animal'
   WHERE e.source = 'confirm_pick_yes' AND e.polarity = 1 AND e.revoked_at IS NULL
     AND coalesce(p.merged_into, p.person_id) = ANY(@IDS@)
 ) x

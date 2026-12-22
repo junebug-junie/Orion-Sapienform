@@ -262,7 +262,7 @@ Each persisted turn (after the first in a window) gets a logprob-calibrated `tur
 
 | Env | Default | Purpose |
 |-----|---------|---------|
-| `TURN_CHANGE_CLASSIFY_ROUTE` | `metacog_background` | Gateway route for classify RPC (`metacog_background`, `metacog`, or `quick`); background yields to live Mind metacog traffic |
+| `TURN_CHANGE_CLASSIFY_ROUTE` | `metacog_background` | Lane for the `memory_turn_classify` cortex verb (`metacog_background`, `metacog`, or `quick`); background yields to live Mind metacog traffic |
 | `TURN_CHANGE_CONFIDENCE_MARGIN` | `0.15` | Re-appraise vs session window when novelty margin is below this |
 | `TURN_CHANGE_SUBSTRATE_THRESHOLD` | `0.65` | Minimum novelty to emit substrate signal |
 | `TURN_CHANGE_WINDOW_TURNS` | `3` | Prior turns in session-window baseline |
@@ -284,3 +284,17 @@ bash scripts/smoke_memory_consolidation_gate.sh
 ```
 
 Gate smoke runs deterministic unit tests (greeting skip + substantive propose). Pipeline smoke requires live stack (bus, sql-writer, postgres, llm-gateway, cortex).
+
+## Missed turns
+
+The bus does not resend. A chat turn published while this service is down or restarting never arrives. Every `MEMORY_CLASSIFY_RETRY_INTERVAL_SEC`, `app/missed_turns.py` finds saved turns that no episode holds, between 10 minutes and 72 hours old. One that is still missing on the next pass is placed:
+
+- in the open episode, in time order, by the same boundary rule as a live turn. If the rule says the turn starts something new, the episode is split at it;
+- at the front of the open episode, when Orion's message was missed and Juniper's reply to it was not;
+- otherwise, when the episode beside it has already closed, in its own closed episode (`close_reason = late:missed_turn`). It is published and distilled like any other, but orion-durable-runs skips the supersede check for it: distilled late, its memories would look newer than things said since. Their `created_at` is the late write time; `occurred_at`, when the distiller dates the memory, is the time of the chat.
+
+Orion's own messages are included. It uses no model, so it also runs while circe rests. Each find logs a `memory_turns_missed_live` warning with the turn ids. Switch: `MEMORY_EPISODE_SHADOW_ENABLED`. The legacy consolidation windows do not get these turns. Older turns: `scripts/restore_missed_turns.py`.
+
+## Rest mode
+
+While circe rests, both retry loops wait and spend no attempt. The rest record is the Redis key `orion:mesh:rest_mode`; an unreadable one reads as awake. Design: `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`.

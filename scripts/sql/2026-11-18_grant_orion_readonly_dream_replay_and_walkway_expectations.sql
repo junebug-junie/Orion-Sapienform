@@ -8,7 +8,7 @@
 -- Approved by Juniper 2026-11-18 ("yes") after the table description in the dev session.
 --
 -- Apply (from the host):
---   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 \
+--   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 \
 --     < scripts/sql/2026-11-18_grant_orion_readonly_dream_replay_and_walkway_expectations.sql
 
 BEGIN;

@@ -21,7 +21,11 @@ MIGRATIONS = [REPO / p for p in (
     "services/orion-sql-db/manual_migration_curiosity_self_question_door_v1.sql",  # twice: changes nothing
     "services/orion-sql-db/manual_migration_curiosity_focus_request_v1.sql",
     "services/orion-sql-db/manual_migration_curiosity_focus_request_refs_v1.sql",
-    "services/orion-sql-db/manual_migration_curiosity_focus_request_refused_v1.sql")]
+    "services/orion-sql-db/manual_migration_curiosity_focus_request_refused_v1.sql",
+    "services/orion-sql-db/manual_migration_evolving_self_patch1_v1.sql",
+    "services/orion-sql-db/manual_migration_evolving_self_reaffirm_v1.sql",
+    "services/orion-sql-db/manual_migration_evolving_self_reaffirm_v1.sql",  # twice: changes nothing
+)]
 NOW = datetime(2026, 11, 25, 12, 0, tzinfo=timezone.utc)
 
 
@@ -41,6 +45,8 @@ async def test_the_door_round_trips_in_real_sql() -> None:
         pool = await asyncpg.create_pool(DSN, min_size=1, max_size=3, server_settings={"search_path": schema})
         try:
             async with pool.acquire() as conn:
+                # manual_migration_evolving_self_patch1_v1.sql adds columns to both tables.
+                await conn.execute("CREATE TABLE IF NOT EXISTS self_concept_history (entry_id text PRIMARY KEY)")
                 for m in MIGRATIONS:
                     await conn.execute(m.read_text())
 
@@ -48,7 +54,7 @@ async def test_the_door_round_trips_in_real_sql() -> None:
                     return dict(await conn.fetchrow("SELECT * FROM curiosity_self_questions WHERE question_id = $1", qid))
 
                 # Juniper's seed row: no door. A mint on her id never rewrites it.
-                await conn.execute(UPSERT_SEED_SQL, "lived.who_matters", "Who matters?", "lived", True, "juniper")
+                await conn.execute(UPSERT_SEED_SQL, "lived.who_matters", "Who matters?", "lived", True, "juniper", None)
                 await conn.execute(UPSERT_MINT_SQL, "lived.who_matters", "Orion's words", "lived", False)
                 j = await row("lived.who_matters")
                 assert (j["text"], j["minted_by"], j["door"]) == ("Who matters?", "juniper", None)
@@ -130,6 +136,137 @@ async def test_the_door_round_trips_in_real_sql() -> None:
             # A run takes it: never offered again.
             assert await focus.take_focus(pool, run_id="run7") is not None
             assert (await loop.tick())["offered"] is None
+        finally:
+            await pool.close()
+    finally:
+        await admin.execute(f'DROP SCHEMA "{schema}" CASCADE')
+        await admin.close()
+
+
+@pytest.mark.asyncio
+async def test_self_now_reaffirm_and_lived_freshness_in_real_sql() -> None:
+    """Issue #5527: real PostgreSQL verification of REAFFIRM_SELF_DEFINITION_SQL,
+    LAST_SELF_NOW_VERSION_SQL, NEWEST_SELF_DEFINITION_SQL, SELF_NOW_ENTRY_IDS_SQL,
+    and MATERIAL_FRESHNESS_QUERIES['lived'] (including leading/trailing tabs/newlines)."""
+    asyncpg = pytest.importorskip("asyncpg")
+    from datetime import timedelta
+    from orion.curiosity.self_now_gather import (
+        LAST_SELF_NOW_VERSION_SQL,
+        MATERIAL_FRESHNESS_QUERIES,
+        NEWEST_SELF_DEFINITION_SQL,
+        REAFFIRM_SELF_DEFINITION_SQL,
+        SELF_NOW_ENTRY_IDS_SQL,
+    )
+
+    schema = "self_now_reaffirm_test_" + uuid4().hex[:10]
+    admin = await asyncpg.connect(DSN)
+    await admin.execute(f'CREATE SCHEMA "{schema}"')
+    try:
+        pool = await asyncpg.create_pool(DSN, min_size=1, max_size=2, server_settings={"search_path": schema})
+        try:
+            async with pool.acquire() as conn:
+                await conn.execute(
+                    """
+                    CREATE TABLE self_concept_history (
+                        entry_id text PRIMARY KEY,
+                        concept_id text NOT NULL,
+                        version integer NOT NULL,
+                        content text NOT NULL,
+                        produced_by text NOT NULL,
+                        created_at timestamptz NOT NULL
+                    )
+                    """
+                )
+                await conn.execute(
+                    "CREATE TABLE curiosity_self_questions (question_id text PRIMARY KEY)"
+                )
+                for p in (
+                    "services/orion-sql-db/manual_migration_evolving_self_patch1_v1.sql",
+                    "services/orion-sql-db/manual_migration_evolving_self_reaffirm_v1.sql",
+                    "services/orion-sql-db/manual_migration_evolving_self_reaffirm_v1.sql",
+                ):
+                    await conn.execute((REPO / p).read_text())
+
+                t0 = datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc)
+                t1 = t0 + timedelta(days=1)
+                t2 = t0 + timedelta(days=2)
+                t3 = t0 + timedelta(days=3)
+                t4 = t0 + timedelta(days=4)
+
+                # Pre-split anatomy row (change_note IS NULL) cannot be reaffirmed.
+                await conn.execute(
+                    "INSERT INTO self_concept_history (entry_id, concept_id, version, content, produced_by, created_at, change_note) "
+                    "VALUES ($1, 'self:definition', 1, 'old anatomy', 'curiosity_self_inquiry', $2, NULL)",
+                    "self-definition:presplit", t0,
+                )
+                assert await conn.fetch(REAFFIRM_SELF_DEFINITION_SQL, t1, "run-bad", "self-definition:presplit") == []
+
+                # Standing self.now v1 (change_note IS NOT NULL).
+                await conn.execute(
+                    "INSERT INTO self_concept_history (entry_id, concept_id, version, content, produced_by, created_at, change_note) "
+                    "VALUES ($1, 'self:definition', 2, 'standing v1', 'curiosity_self_inquiry', $2, 'first self.now')",
+                    "self-definition:v1", t1,
+                )
+                # First reaffirmation: NULL -> count 1.
+                r1 = await conn.fetch(REAFFIRM_SELF_DEFINITION_SQL, t2, "run-r1", "self-definition:v1")
+                assert len(r1) == 1
+                assert (r1[0]["reaffirmed_count"], r1[0]["reaffirmed_at"]) == (1, t2)
+
+                # Duplicate delivery of run-r1 with later timestamp: idempotent (count stays 1, timestamp stays t2).
+                r1_dup = await conn.fetch(REAFFIRM_SELF_DEFINITION_SQL, t3, "run-r1", "self-definition:v1")
+                assert len(r1_dup) == 1
+                assert (r1_dup[0]["reaffirmed_count"], r1_dup[0]["reaffirmed_at"]) == (1, t2)
+
+                # Distinct sitting run-r2 at t3 -> count 2, timestamp t3.
+                r2 = await conn.fetch(REAFFIRM_SELF_DEFINITION_SQL, t3, "run-r2", "self-definition:v1")
+                assert (r2[0]["reaffirmed_count"], r2[0]["reaffirmed_at"]) == (2, t3)
+
+                # Out-of-order older timestamp on distinct sitting run-r3 -> monotonic reaffirmed_at stays t3.
+                r3 = await conn.fetch(REAFFIRM_SELF_DEFINITION_SQL, t2, "run-r3", "self-definition:v1")
+                assert (r3[0]["reaffirmed_count"], r3[0]["reaffirmed_at"]) == (3, t3)
+
+                # Watermark & exclusion queries see reaffirmed_at and reaffirmed_run_id.
+                last_row = (await conn.fetch(LAST_SELF_NOW_VERSION_SQL))[0]
+                assert last_row["last_checked_at"] == t3
+                assert last_row["reaffirmed_count"] == 3
+                newest_row = (await conn.fetch(NEWEST_SELF_DEFINITION_SQL, "self:definition", t4))[0]
+                assert (newest_row["reaffirmed_at"], newest_row["reaffirmed_count"]) == (t3, 3)
+                ex_rows = await conn.fetch(SELF_NOW_ENTRY_IDS_SQL)
+                v1 = next(r for r in ex_rows if r["entry_id"] == "self-definition:v1")
+                assert v1["reaffirmed_run_id"] == "run-r3"
+                assert list(v1["reaffirmed_run_ids"]) == ["run-r1", "run-r2", "run-r3"]
+
+                # Newer standing self.now v2 supersedes v1: reaffirming v1 now returns 0 rows.
+                await conn.execute(
+                    "INSERT INTO self_concept_history (entry_id, concept_id, version, content, produced_by, created_at, change_note) "
+                    "VALUES ($1, 'self:definition', 3, 'moved v2', 'curiosity_self_inquiry', $2, 'moved')",
+                    "self-definition:v2", t4,
+                )
+                assert await conn.fetch(REAFFIRM_SELF_DEFINITION_SQL, t4 + timedelta(hours=1), "run-stale", "self-definition:v1") == []
+
+                # Lived freshness query: leading/trailing tabs & newlines + internal whitespace collapse
+                # must NOT trip the gate; a real text change must.
+                lived_sql = dict(MATERIAL_FRESHNESS_QUERIES)["lived"]
+                await conn.execute(
+                    "INSERT INTO self_concept_history (entry_id, concept_id, version, content, produced_by, created_at) "
+                    "VALUES ($1, 'self:lived:q1', 1, $2, 'curiosity_self_inquiry', $3)",
+                    "lived-1", "Hello world.", t1,
+                )
+                assert (await conn.fetchrow(lived_sql))["ts"] == t1
+
+                await conn.execute(
+                    "INSERT INTO self_concept_history (entry_id, concept_id, version, content, produced_by, created_at) "
+                    "VALUES ($1, 'self:lived:q1', 2, $2, 'curiosity_self_inquiry', $3)",
+                    "lived-2", "\n\t  Hello   \n\tworld.\r\n ", t2,
+                )
+                assert (await conn.fetchrow(lived_sql))["ts"] == t1
+
+                await conn.execute(
+                    "INSERT INTO self_concept_history (entry_id, concept_id, version, content, produced_by, created_at) "
+                    "VALUES ($1, 'self:lived:q1', 3, $2, 'curiosity_self_inquiry', $3)",
+                    "lived-3", "Hello changed world.", t3,
+                )
+                assert (await conn.fetchrow(lived_sql))["ts"] == t3
         finally:
             await pool.close()
     finally:

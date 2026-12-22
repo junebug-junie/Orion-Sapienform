@@ -167,8 +167,8 @@ async def test_mind_http_hop_success_504_and_timeout(monkeypatch) -> None:
     settings = SimpleNamespace(mind_base_url="http://mind.test:6611", mind_timeout_sec=5.0)
     req = MindRunRequestV1.model_validate({"correlation_id": str(uuid4()), "user_text": "hi"})
     for _ in range(3):
-        # fail-open: every outcome (bad body, 504, timeout) returns None, never raises
-        assert await mind_enrichment.run_mind_for_thought(req, settings=settings, correlation_id="c") is None
+        # fail-open: every outcome (bad body, 504, timeout) returns a failed result, never raises
+        assert (await mind_enrichment.run_mind_for_thought(req, settings=settings, correlation_id="c")).ok is False
 
     hop = _drain_sink().snapshot_and_reset().channel_latency["http:mind.test:6611/v1/mind/run"]
     assert (hop.success_count, hop.timeout_count) == (1, 2)

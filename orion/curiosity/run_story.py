@@ -60,7 +60,7 @@ from uuid import NAMESPACE_URL, uuid5
 from orion.curiosity.journal import OUTREACH_TAG
 from orion.curiosity.self_inquiry import LINE_INVESTIGATE, LINE_SELF_INQUIRY
 from orion.curiosity.worldview import _as_bool, _as_float, _as_int, hop_order_key
-from orion.schemas.self_sense import SELF_SENSE_QUESTIONS
+from orion.schemas.self_sense import SELF_SENSE_QUESTIONS, not_scored_reason, scores_are_measurement
 
 logger = logging.getLogger("orion.curiosity.run_story")
 
@@ -783,6 +783,13 @@ def _outcome_kind(*, status: str, reach: ReachOut, wrote: int) -> str:
     return OUTCOME_FINISHED
 
 
+def _measured_score(row: dict[str, Any], key: str) -> Optional[int]:
+    """None when the row says its scores are not a measurement (issue #5600)."""
+    if row.get(key) is None or not scores_are_measurement(row["notes"]):
+        return None
+    return _as_int(row[key], 0)
+
+
 def _starting_prior_for_slot(
     *,
     help_rows: list[dict[str, Any]],
@@ -998,7 +1005,7 @@ def _about_for(
         if not detail:
             detail = [text for _, text in SELF_SENSE_QUESTIONS]
         return {
-            "text": "Four fixed self-sense questions",
+            "text": f"{len(detail)} fixed self-sense questions",
             "detail": detail,
             "source": "self_sense_questions",
             "prior_id": None,
@@ -1221,8 +1228,9 @@ def build_stories(rows: RunStoryRows) -> dict[str, RunStory]:
                 "question": _text(s.get("question"), 500),
                 "answer_text": _text(s.get("answer_text"), _NOTE_LIMIT),
                 "answer_source": _text(s.get("answer_source"), 60),
-                "self_label_score": _as_int(s["self_label_score"], 0) if s.get("self_label_score") is not None else None,
-                "grounded_record_score": _as_int(s["grounded_record_score"], 0) if s.get("grounded_record_score") is not None else None,
+                "self_label_score": _measured_score(s, "self_label_score"),
+                "grounded_record_score": _measured_score(s, "grounded_record_score"),
+                "not_scored": _text(not_scored_reason(s["notes"]), 300),
             }))
 
         journals = sorted(slot["journals"], key=lambda r: _ms(r.get("created_at")) or 0)
@@ -1265,6 +1273,9 @@ def build_stories(rows: RunStoryRows) -> dict[str, RunStory]:
         else:
             started_at, started_from = None, "none"
 
+        answered_sense_rows = [
+            r for r in sense_rows if _text(r.get("answer_source"), 60).lower() != "none"
+        ]
         if life.status in _TERMINAL:
             status, finished_at = life.status, life.finished_at
         elif life.status == STATUS_RUNNING:
@@ -1275,7 +1286,7 @@ def build_stories(rows: RunStoryRows) -> dict[str, RunStory]:
             # is the authority and it is missing.
             status, finished_at = STATUS_UNKNOWN, _ms(outcome.get("written_at"))
         elif sense_rows:
-            status = STATUS_COMPLETED if len(sense_rows) >= len(SELF_SENSE_QUESTIONS) else STATUS_UNKNOWN
+            status = STATUS_COMPLETED if len(answered_sense_rows) >= len(SELF_SENSE_QUESTIONS) else STATUS_UNKNOWN
             finished_at = max(sense_stamps) if sense_stamps else None
         else:
             status, finished_at = STATUS_UNKNOWN, None
@@ -1317,18 +1328,24 @@ def build_stories(rows: RunStoryRows) -> dict[str, RunStory]:
 
         self_sense: Optional[dict[str, Any]] = None
         if sense_rows:
+            sense_scores = [
+                {"question_key": _text(r.get("question_key"), 60),
+                 "self_label_score": _measured_score(r, "self_label_score"),
+                 "grounded_record_score": _measured_score(r, "grounded_record_score")}
+                for r in answered_sense_rows
+            ]
             self_sense = {
-                "questions_answered": len(sense_rows),
+                "questions_answered": len(answered_sense_rows),
+                # An answered row can still carry no measured score (issue #5600).
+                "questions_scored": sum(
+                    1 for s in sense_scores
+                    if s["self_label_score"] is not None or s["grounded_record_score"] is not None),
+                "questions_recorded": len(sense_rows),
                 "questions_expected": len(SELF_SENSE_QUESTIONS),
                 "self_definition_version": next(
                     (_as_int(r.get("self_definition_version"), 0) for r in sense_rows
                      if r.get("self_definition_version") is not None), None),
-                "scores": [
-                    {"question_key": _text(r.get("question_key"), 60),
-                     "self_label_score": _as_int(r["self_label_score"], 0) if r.get("self_label_score") is not None else None,
-                     "grounded_record_score": _as_int(r["grounded_record_score"], 0) if r.get("grounded_record_score") is not None else None}
-                    for r in sense_rows
-                ],
+                "scores": sense_scores,
             }
 
         harness: Optional[dict[str, Any]] = None
@@ -1339,7 +1356,7 @@ def build_stories(rows: RunStoryRows) -> dict[str, RunStory]:
             }
 
         wrote = (len(slot["hops"]) + len(slot["findings"]) + len(revisions)
-                 + len(sense_rows) + len(self_writes))
+                 + len(answered_sense_rows) + len(self_writes))
         finding_text = _text(detail.get("finding_text"))
         about = _about_for(
             line=line,

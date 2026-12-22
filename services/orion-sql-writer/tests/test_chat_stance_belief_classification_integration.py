@@ -21,6 +21,7 @@ from orion.substrate import chat_stance_belief_bus as bus_module
 from app import worker
 from app.models.chat_stance_belief import (
     CLASSIFICATION_MUTATION_COLUMNS_DDL,
+    NEEDS_SELF_MODEL_CHECK_COLUMN_DDL,
     ChatStanceBeliefLogSQL,
 )
 
@@ -66,7 +67,10 @@ def pg_factory(monkeypatch):
     engine = create_engine(uri, connect_args={"options": f"-csearch_path={schema}"})
     with engine.begin() as conn:
         conn.exec_driver_sql(_OLD_TABLE)
-        for statement in CLASSIFICATION_MUTATION_COLUMNS_DDL:
+        for statement in (
+            *CLASSIFICATION_MUTATION_COLUMNS_DDL,
+            *NEEDS_SELF_MODEL_CHECK_COLUMN_DDL,
+        ):
             conn.exec_driver_sql(statement)
     session_factory = scoped_session(sessionmaker(bind=engine))
     monkeypatch.setattr(worker, "get_session", session_factory)

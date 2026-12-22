@@ -22,7 +22,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 
 from app.graph import CuriosityRunState, Deps, failed_turn_meta, is_urgent, make_nodes
-from app.pool_hold import URGENT_PREEMPT
+from app.pool_hold import BODY_SESSION, URGENT_PREEMPT
 from orion.cognition.model_output import ModelOutputRejected
 from orion.core.bus.async_service import RpcNoListener, RpcPublishedToNobody
 from orion.schemas.durable_run import CURIOSITY_NODES
@@ -64,6 +64,13 @@ class HoldPreempted(HoldLost):
     records ``run.preempted`` (via release's pool read) and is released as ``urgent_preempt``."""
 
     release_reason = URGENT_PREEMPT
+
+
+class HoldYielded(HoldLost):
+    """A live car session took this run's slot. The pool re-queued the hold in its original place.
+    The node replays when the session ends. Not a failed attempt. Records ``run.yielded``."""
+
+    release_reason = BODY_SESSION
 
 
 # ``AdmissionDeps.lease`` outcomes (resource_wait's decision).
@@ -168,7 +175,7 @@ def is_deterministic(exc: BaseException) -> bool:
     answer (``ModelOutputRejected``) is never deterministic: the next sample differs."""
     if isinstance(exc, ModelOutputRejected):
         return False
-    return isinstance(exc, DETERMINISTIC_ERRORS)
+    return isinstance(exc, DETERMINISTIC_ERRORS) or getattr(exc, "never_retry", False) is True
 
 
 # hold.listener_wait: the hold dict of a run parked by ``listener_wait`` (value: the firing case's
@@ -180,9 +187,22 @@ LISTENER_WAIT_HOLD_KEY = "listener_wait"
 # Which kind of missing listener a ``listener_wait`` was for (``run.listener_wait`` detail ``case``).
 PUBLISHED_TO_NOBODY = "published_to_nobody"   # the request reached no worker: a replay duplicates nothing
 LOST_IN_FLIGHT = "lost_in_flight"             # a worker got it, then its listener vanished mid-reply
+# A step waited 30 s for a Postgres connection and got none (psycopg_pool.PoolTimeout). Transient: the
+# pool frees up. Where in the step it fired is unknown (a model turn may already have run), so it is
+# replayed only by a workflow that declared its step duplicate-safe, under the LOST_IN_FLIGHT cap.
+# Live 2026-12-08: 129 reading and round-up runs failed on their first PoolTimeout.
+POOL_TIMEOUT = "pool_timeout"
 
 
-def listener_absence(exc: BaseException | None) -> tuple[str, RpcNoListener] | None:
+def _is_pool_timeout(exc: BaseException) -> bool:
+    try:
+        from psycopg_pool import PoolTimeout
+    except ImportError:  # pragma: no cover -- psycopg_pool is a service requirement
+        return False
+    return isinstance(exc, PoolTimeout)
+
+
+def listener_absence(exc: BaseException | None) -> tuple[str, BaseException] | None:
     """``(case, error)`` for the ``RpcNoListener`` behind ``exc``, or None. Follows
     ``__cause__``/``__context__`` because some steps wrap their transport error (self-sense:
     ``SelfSenseAskFailed from exc``). Classified by type, never by message. The first
@@ -194,6 +214,8 @@ def listener_absence(exc: BaseException | None) -> tuple[str, RpcNoListener] | N
             return PUBLISHED_TO_NOBODY, exc
         if isinstance(exc, RpcNoListener):
             return LOST_IN_FLIGHT, exc
+        if _is_pool_timeout(exc):
+            return POOL_TIMEOUT, exc
         seen.add(id(exc))
         exc = exc.__cause__ if exc.__cause__ is not None else (None if exc.__suppress_context__ else exc.__context__)
     return None
@@ -242,7 +264,8 @@ async def listener_wait(admission: AdmissionDeps, state: dict, exc: BaseExceptio
     max_tries, base, cap = (admission.listener_wait_max_tries, admission.listener_wait_base_seconds,
                             admission.listener_wait_max_seconds)
     counter = "listener_waits"
-    if case == LOST_IN_FLIGHT:
+    if case in (LOST_IN_FLIGHT, POOL_TIMEOUT):
+        # POOL_TIMEOUT shares the in-flight cap and counter: both may replay work already done.
         max_tries, counter = min(max_tries, max(int(in_flight_resends), 0)), "listener_in_flight_resends"
     if is_urgent(state):
         # Urgent runs end in a report within minutes: the urgent retry budget bounds the wait too.
@@ -259,12 +282,13 @@ async def listener_wait(admission: AdmissionDeps, state: dict, exc: BaseExceptio
         return None
     released = await admission.release(state, "listener_absent")
     at = retry_at.isoformat()
-    label = "listener_wait" if case == PUBLISHED_TO_NOBODY else "listener_wait_in_flight"
+    label = {PUBLISHED_TO_NOBODY: "listener_wait", POOL_TIMEOUT: "pool_wait"}.get(case, "listener_wait_in_flight")
     error = f"{label}:{count}/{max_tries}: {err}"[:500]
     logger.warning("durable_listener_wait run=%s case=%s waits=%s retry_in=%.0fs err=%s", state.get("run_id"),
                    case, count, delay, err)
     await admission.event(state, "run.listener_wait",
-                          {"waits": count, "case": case, "retry_at": at, "error": str(err)[:300]})
+                          {"waits": count, "case": case, "retry_at": at, "error": str(err)[:300],
+                           "attempts_spent": int(state.get("attempt") or 0)})    # unchanged by this wait
     update = {**released, **waiting, counter: count, "last_error": error,
               "hold": {"retry_at": at, LISTENER_WAIT_HOLD_KEY: count, "case": case}, **(extra or {})}
     if waiting.get("status") == "retrying":
@@ -278,15 +302,17 @@ def _retry_at(admission: AdmissionDeps, attempt: int, retry_base: float, backoff
 
 
 def retry_would_run(admission: AdmissionDeps, state: dict, *, attempt_sec: float | None = None,
-                    backoff: bool = True) -> bool:
+                    backoff: bool = True, after_sec: float = 0.0) -> bool:
     """Whether ``failed_attempt`` would retry this state rather than fail it (budget left and a whole
     attempt fits before the deadline). For a node that may keep a weak result instead of failing:
-    it retries only when a retry will actually run."""
+    it retries only when a retry will actually run. ``after_sec`` asks it ahead of time: would a retry
+    run if this attempt ended that many seconds from now."""
     attempt = int(state.get("attempt") or 0) + 1
     max_attempts, retry_base = retry_budget(admission, state)
     if attempt >= max_attempts:
         return False
-    return not retry_cannot_finish(state, _retry_at(admission, attempt, retry_base, backoff), attempt_sec)
+    retry_at = _retry_at(admission, attempt, retry_base, backoff) + timedelta(seconds=after_sec)
+    return not retry_cannot_finish(state, retry_at, attempt_sec)
 
 
 async def failed_attempt(admission: AdmissionDeps, state: dict, exc: BaseException, *, waiting: dict,

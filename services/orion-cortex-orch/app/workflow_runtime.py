@@ -38,6 +38,7 @@ from orion.cognition.github_compactor.digest import (
     build_quiet_day_digest,
     stable_github_compactor_journal_entry_id,
 )
+from orion.gpu_pool.shed import HOST_RESTING, shed_reason_from_error
 from orion.schemas.compactor_digest_run import (
     COMPACTOR_DIGEST_WORKFLOW,
     DURABLE_DIGEST_KEY,
@@ -49,6 +50,12 @@ from orion.schemas.curiosity_self_inquiry_request import (
     SELF_INQUIRY_REQUEST_KIND,
     CuriositySelfInquiryRequestV1,
 )
+from orion.schemas.pr_review_claim_request import (
+    PR_REVIEW_CLAIM_REQUEST_CHANNEL,
+    PR_REVIEW_CLAIM_REQUEST_KIND,
+    PrReviewClaimRequestV1,
+)
+from orion.cognition.workflows.registry import parse_pr_review_ask
 from orion.schemas.durable_run import DurableRunRequestV1
 from orion.schemas.resource_admission import ResourceRequirementV1
 from orion.cognition.github_compactor.window import resolve_github_compactor_window
@@ -381,6 +388,7 @@ async def _emit_workflow_notify(
     notify_on: str,
     recipient_group: str,
     execution_source: str,
+    error: str = "",
 ) -> None:
     """Notify on workflow completion via orion-notify's HTTP /notify endpoint.
 
@@ -402,15 +410,20 @@ async def _emit_workflow_notify(
     if not _should_notify(notify_on=notify_on, ok=ok):
         return
     status = "completed" if ok else "failed"
-    event_kind = "orion.workflow.completed" if ok else "orion.workflow.failed"
-    title = f"Workflow {workflow_name} {status}"
-    body = f"{workflow_name} {status}.\n\n{final_text}".strip()
+    if not ok and shed_reason_from_error(error or final_text) == HOST_RESTING:
+        # The pool refused its model call because the host is powered down on purpose: it did not run, it did not break.
+        # Any other failure stays a failure, also during a rest.
+        status = "resting"
+    event_kind = f"orion.workflow.{status}"
+    outcome = "did not run: Orion is resting" if status == "resting" else status
+    title = f"Workflow {workflow_name} {outcome}"
+    body = f"{workflow_name} {outcome}.\n\n{final_text}".strip()
     preview = body[:280]
     try:
         notification = NotificationRequest(
             source_service=source.name or "orion-cortex-orch",
             event_kind=event_kind,
-            severity="info" if ok else "warning",
+            severity="warning" if status == "failed" else "info",
             title=title,
             body_text=body,
             body_md=final_text,
@@ -1120,6 +1133,126 @@ async def _execute_self_review(
         recall_debug={},
         steps=[],
         error=None if published else {"message": error_text or "self_inquiry_request_publish_failed"},
+        correlation_id=correlation_id,
+        metadata=metadata,
+    )
+
+
+async def _execute_pr_review_claim(
+    *,
+    bus: OrionBusAsync,
+    source: ServiceRef,
+    correlation_id: str,
+    req: CortexClientRequest,
+) -> CortexClientResult:
+    """Chat phrase with a PR number -> Hub session-thread review claim."""
+    workflow_id = "pr_review_claim"
+    prompt = (req.context.raw_user_text or req.context.user_message or "").strip()
+    pr_number = parse_pr_review_ask(prompt)  # the rule that routed the message here, so the number cannot differ
+    if pr_number is None:
+        error_text = "the message is not only an ask to review one PR"
+        summary = f"Could not request a PR review claim: {error_text}."
+        metadata = _workflow_metadata_base(request=_workflow_request(req), status="failed")
+        metadata["workflow"] = {
+            "workflow_id": workflow_id,
+            "display_name": "PR Review Claim",
+            "status": "failed",
+            "executed": False,
+            "routed_to": PR_REVIEW_CLAIM_REQUEST_CHANNEL,
+            "listeners": None,
+            "persisted": [],
+            "scheduled": [],
+            "main_result": summary,
+        }
+        return CortexClientResult(
+            ok=False,
+            mode="brain",
+            verb=workflow_id,
+            status="fail",
+            final_text=_workflow_summary_text(
+                title="PR Review Claim",
+                status="failed",
+                main_result=summary,
+                persisted=[],
+            ),
+            memory_used=False,
+            recall_debug={},
+            steps=[],
+            error={"message": error_text},
+            correlation_id=correlation_id,
+            metadata=metadata,
+        )
+
+    request = PrReviewClaimRequestV1(
+        pr_number=pr_number,
+        requested_by=f"workflow:{workflow_id}",
+        correlation_id=str(correlation_id or "")[:128],
+    )
+    published = True
+    error_text = ""
+    listeners: int | None = None
+    try:
+        numsub = await bus.redis.pubsub_numsub(PR_REVIEW_CLAIM_REQUEST_CHANNEL)
+        listeners = int(numsub[0][1]) if numsub else 0
+    except Exception as exc:  # noqa: BLE001 -- unknown, not zero
+        logger.info("pr_review_claim_listener_count_unavailable corr=%s error=%s", correlation_id, str(exc)[:200])
+    if listeners == 0:
+        published = False
+        error_text = (
+            "Hub is not listening for PR review claim requests (Hub down, or its review-claim listener is off)"
+        )
+    try:
+        if not published:
+            raise RuntimeError(error_text)
+        await bus.publish(
+            PR_REVIEW_CLAIM_REQUEST_CHANNEL,
+            BaseEnvelope(
+                kind=PR_REVIEW_CLAIM_REQUEST_KIND,
+                source=source,
+                correlation_id=correlation_id,
+                payload=request.model_dump(mode="json"),
+            ),
+        )
+    except Exception as exc:  # noqa: BLE001
+        published = False
+        error_text = str(exc)[:300]
+        logger.warning("pr_review_claim_publish_failed corr=%s error=%s", correlation_id, error_text)
+    if published:
+        summary = (
+            f"Asked Hub to claim PR #{pr_number} for Orion's code review. Hub decides whether it starts now: "
+            "session-thread capacity, an in-flight round, or durable-runs health can still hold it."
+        )
+    else:
+        summary = f"Could not request a PR review claim: {error_text or 'bus publish failed'}."
+    status = "completed" if published else "failed"
+    metadata = _workflow_metadata_base(request=_workflow_request(req), status=status)
+    metadata["workflow"] = {
+        "workflow_id": workflow_id,
+        "display_name": "PR Review Claim",
+        "status": status,
+        "executed": published,
+        "routed_to": PR_REVIEW_CLAIM_REQUEST_CHANNEL,
+        "listeners": listeners,
+        "persisted": [],
+        "scheduled": [],
+        "main_result": summary,
+        "pr_number": pr_number,
+    }
+    return CortexClientResult(
+        ok=published,
+        mode="brain",
+        verb=workflow_id,
+        status="success" if published else "fail",
+        final_text=_workflow_summary_text(
+            title="PR Review Claim",
+            status=status,
+            main_result=summary,
+            persisted=[],
+        ),
+        memory_used=False,
+        recall_debug={},
+        steps=[],
+        error=None if published else {"message": error_text or "pr_review_claim_publish_failed"},
         correlation_id=correlation_id,
         metadata=metadata,
     )
@@ -2997,6 +3130,13 @@ async def execute_chat_workflow(
                 correlation_id=correlation_id,
                 req=req,
             )
+        elif workflow_id == "pr_review_claim":
+            result = await _execute_pr_review_claim(
+                bus=bus,
+                source=source,
+                correlation_id=correlation_id,
+                req=req,
+            )
         elif workflow_id == "concept_induction_pass":
             result = await _execute_concept_induction_pass(
                 bus=bus,
@@ -3029,7 +3169,7 @@ async def execute_chat_workflow(
             )
         else:
             raise WorkflowExecutionError(f"unimplemented_workflow:{workflow_id}")
-    except Exception:
+    except Exception as exc:
         logger.exception("workflow_failed corr=%s workflow_id=%s", correlation_id, workflow_id)
         finalize_retry = DURABLE_DIGEST_KEY in request
         logger.info(
@@ -3062,6 +3202,7 @@ async def execute_chat_workflow(
             notify_on=policy.notify_on,
             recipient_group=policy.recipient_group,
             execution_source="immediate",
+            error=str(exc),
         )
         raise
     submitted = ((result.metadata or {}).get("workflow") or {}).get("durable_run") if isinstance(result.metadata, dict) else None

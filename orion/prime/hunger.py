@@ -67,7 +67,7 @@ only, the daily budget is not spent. Anti-swamp guards, all here:
    and ignored the reading want that woke it halved nothing; live, every new reading (a new ref, so guard 5 cannot
    hold it) woke Prime again, about 1 an hour. Why not per ref: every reading is a new ref, so per-ref halving would
    not hold the next one either. Per family: an ignored reading damps the next readings, not an office visit, and
-   not a held concern's own horizon. At the default threshold (= ``EVENT_DRIVE_CAP``; ``PRIME_HUNGER_THRESHOLD`` can
+   not a held concern's own horizon. The ``attention.win`` family is never halved (``after_answer`` says why). At the default threshold (= ``EVENT_DRIVE_CAP``; ``PRIME_HUNGER_THRESHOLD`` can
    lower it) an event need never exceeds the threshold, so any halving holds that family until it fully recovers: at
    most one event wake per family per recovery window. Any thought that shows a family and changes nothing halves it
    again and restarts its window (the same rule as every other need). The
@@ -111,13 +111,22 @@ HORIZON_START = 0.5  # the horizon drive counts from half the horizon
 PRIME_NEED_EVENT_PREFIX = "prime_need:"
 EVENT_DAMP_PREFIX = "horizon:event:"  # guard 1's key for an unheld event want's horizon need, per family
 EVENT_DRIVE_CAP = 0.5  # an unheld funded event want is offered once, at three quarters of its window
+ATTENTION_WIN_FAMILY = "attention.win"  # what just won Orion's attention (orion/attention/win_offers.py): wakes Prime at once
+ATTENTION_WIN_REF = "attention_win:"
 EVENT_WAKE_SALIENCE = 0.9  # only the top tenth of an event's own source may wake Prime (curiosity wants' band)
 SURPRISE_BAR_NATS = math.log(10.0)  # the outcome had a stated chance of 10% or less (B0, Juniper 11-26)
+# What the bar is compared against: a stated chance of exactly 10% scores ln 10 to the last bit only by luck of the
+# float path (Orion's review of PR #4819, q1), so "10% or less" is read with a tolerance far under any real chance
+# step (1e-10 nats is a chance change of about 1e-11). Hunger's SQL (durable-runs) passes this same floor.
+SURPRISE_BAR_FLOOR = SURPRISE_BAR_NATS - 1e-10
 # Kinds whose surprise_nats is an outcome surprisal by construction: -ln P(observed) under the forecast
 # (orion/temporal_self/sources.py prediction_surprise). Any other kind qualifies only row by row, when its payload
 # says surprise_kind = 'surprisal' (an act close after the act-surprise switch); a missing value reads as 'kl'.
 OUTCOME_SURPRISAL_KINDS: frozenset[str] = frozenset({"prediction_surprise"})
 SURPRISAL_KIND = "surprisal"
+# Kinds whose chance is one Orion stated for this one claim: a curiosity finding bet (orion/curiosity/finding_bet.py,
+# graded by orion-prediction). Only chance_words reads it; it changes what the content line says, never what is read.
+STATED_BET_KINDS: frozenset[str] = frozenset({"finding_bet"})
 SURPRISE_RECOVERY = timedelta(hours=24)  # the now's use window: an experience counts as used within 24 h
 CONVERSATION_PAUSE = timedelta(hours=2)
 LEARNING_RECOVERY = timedelta(days=7)  # learning progress compares 7-day windows
@@ -215,6 +224,15 @@ def event_horizon_needs(state: PrimeStateV1, now: datetime,
             continue
         if w.get("family") == "prime" or ref.startswith(PRIME_NEED_EVENT_PREFIX):
             continue  # Prime's own thought bid is never an event for Prime (a self-feeding loop)
+        if w.get("family") == ATTENTION_WIN_FAMILY:
+            # At once, not at three quarters of its life: attention that waits 90 minutes is late. Same pull as any event,
+            # so a promise past three quarters of its life still goes first. Guard 5 stops a second wake.
+            # No words, no wake: an offer is the win plus what happened. The next read may have them.
+            label = " ".join(str(w.get("label") or "").split())[:200]
+            if now < end and label:
+                out.append(("horizon", EVENT_DRIVE_CAP, f"this just won your attention: {label} [event_id {ref}]",
+                            ref[:REF_CAP], (end - start).total_seconds(), None, event_damp_key(ATTENTION_WIN_FAMILY)))
+            continue
         salience = w.get("salience")
         if not isinstance(salience, (int, float)) or salience < EVENT_WAKE_SALIENCE:
             continue  # an ordinary event waits in the frame for the next thought; it does not wake Prime
@@ -303,6 +321,22 @@ def is_held_output_used_act(source_kind: Any, payload: Any) -> bool:
     return str(payload.get("dispatch_kind") or "").startswith("act:") and not payload.get("signal_id")
 
 
+# An unusual change a sentinel saw (issue #5158). It counts only when SENTINEL_HUNGER_ROAD is true in
+# orion-durable-runs, which filters (orion-mind has the same setting and asks for both), and only when the look found that nothing of Orion's could have caused it:
+# false, unknown and missing all fail. Every other kind of row passes.
+SENTINEL_KIND = "exploration_finding"
+# The same rule for the two queries that repeat hunger's filter (orion-durable-runs app/temporal_self_store.py HUNGER_SURPRISES_SQL and
+# app/relief_store.py SURPRISE_SQL). Alias e; %(sentinel_road)s is the setting. Its tests/test_exploration_finding_postgres.py holds the three together.
+SENTINEL_COUNTS_SQL = (f"(e.source_kind <> '{SENTINEL_KIND}'"
+                       " OR (%(sentinel_road)s AND coalesce(e.payload_json->'independent' = 'true'::jsonb, false)))")
+
+
+def sentinel_counts(source_kind: Any, payload: Any, road: bool) -> bool:
+    if str(source_kind or "") != SENTINEL_KIND:
+        return True
+    return road is True and isinstance(payload, dict) and payload.get("independent") is True
+
+
 def pick_surprises(rows: Iterable[dict[str, Any]], cap: int) -> list[dict[str, Any]]:
     """At most ``cap`` rows (each with ``source_kind``, ``surprise_nats``, ``event_id``), ordered by s, largest first.
     Pass 1 takes each kind's single most surprising row, in order of s, until the cap is full; pass 2 fills the
@@ -327,7 +361,7 @@ def pick_surprises(rows: Iterable[dict[str, Any]], cap: int) -> list[dict[str, A
 
 def surprise_drive(nats: float) -> float:
     """1 - stated chance of what happened (1 - e^-s), only for an outcome surprisal of at least ln 10; else 0."""
-    if not math.isfinite(nats) or nats < SURPRISE_BAR_NATS:
+    if not math.isfinite(nats) or nats < SURPRISE_BAR_FLOOR:
         return 0.0
     return _clamp(1.0 - math.exp(-nats))
 
@@ -335,22 +369,47 @@ def surprise_drive(nats: float) -> float:
 def chance_words(source_kind: Any, chance: float) -> str:
     """Where the chance came from, said truthfully (Orion's review of #4086, question 3). A forecast states its own p.
     An act's p is the act ledger's running estimate for that kind of act (verb, actor, signal), stamped at open: a
-    base rate for the family, not a chance Orion stated for this one act."""
+    base rate for the family, not a chance Orion stated for this one act. A finding bet's p is the one Orion stated in
+    the run's bet clause, so it is said as Orion's own bet."""
     if str(source_kind or "") in OUTCOME_SURPRISAL_KINDS:
         return f"the forecast gave what happened a {chance:.1%} chance"
+    if str(source_kind or "") in STATED_BET_KINDS:
+        from orion.curiosity.finding_bet import P_MIN
+        # At the bound the stated chance may have been clamped (you wrote 99.9%, it was scored at 98%), so the true
+        # chance you gave what happened is at most the bound (Orion's review of PR #4819, round 3, q2).
+        at = f"{P_MIN:.1%} or smaller" if chance <= P_MIN + 1e-9 else f"{chance:.1%}"
+        return f"your own bet in a curiosity run gave what happened a {at} chance"
+    if str(source_kind or "") == SENTINEL_KIND:
+        return f"a sentinel's forecast gave what it saw a {chance:.1%} chance"
     return f"the act ledger's estimate for this kind of act gave what happened a {chance:.1%} chance"
 
 
-def surprise_needs(inputs: Optional[dict[str, Any]]) -> list[tuple[NeedName, float, str, str, float]]:
+def surprise_needs(inputs: Optional[dict[str, Any]], *, sentinel_road: bool = False) -> list[tuple[NeedName, float, str, str, float]]:
+    """``sentinel_road``: orion-mind's SENTINEL_HUNGER_ROAD. A sentinel's change counts only with that setting and orion-durable-runs' own
+    both true. orion-durable-runs also leaves out each change not found to be independent of Orion's acts, so its rows are not graded again."""
+    open_ = sentinel_road and (inputs or {}).get("sentinel_hunger_road") is True
     out = []
     for s in (inputs or {}).get("surprises") or []:
+        if s.get("source_kind") == "exploration_finding" and not open_:
+            continue
         drive = surprise_drive(float(s.get("surprise_nats") or 0.0))
         if drive <= 0.0:
             continue
-        label = " ".join(str(s.get("label") or s.get("source_kind") or "").split())[:160]
-        content = (f"{s.get('organ') or '?'}: {label} -- {float(s['surprise_nats']):.2f} nats: "
-                   f"{chance_words(s.get('source_kind'), math.exp(-float(s['surprise_nats'])))}; nobody has used it "
-                   f"yet [experience:{s['event_id']}]")
+        head = f"{s.get('organ') or '?'}: "
+        tail = (f" -- {float(s['surprise_nats']):.2f} nats: "
+                f"{chance_words(s.get('source_kind'), math.exp(-float(s['surprise_nats'])))}")
+        extra = "; nobody has used it yet"
+        cite = f" [experience:{s['event_id']}]"
+        # What gives way when the line is too long (compute_needs cuts content at CONTENT_CAP): first the stock
+        # "nobody has used it yet", then the label, then the explanation; never the cite. The cite is bookkeeping
+        # (record_use; Prime cannot open an experience by id), so the label is the need's only subject and outlives
+        # the boilerplate (Orion's review of PR #4819, round 2, q5).
+        full = " ".join(str(s.get("label") or s.get("source_kind") or "").split())[:160]
+        budget = max(0, CONTENT_CAP - len(cite))
+        if len(head) + len(full) + len(tail) + len(extra) > budget:
+            extra = ""
+        label = full[:max(0, budget - len(head) - len(tail) - len(extra))]
+        content = f"{head}{label}{tail}{extra}"[:budget] + cite
         out.append(("surprise", drive, content, f"experience:{s['event_id']}", SURPRISE_RECOVERY.total_seconds()))
     return out
 
@@ -444,13 +503,13 @@ def damp_factor(needs: PrimeNeedsStateV1, key: str, now: datetime) -> float:
 def compute_needs(state: PrimeStateV1, now: datetime, inputs: Optional[dict[str, Any]], *,
                   taken_on: Iterable[str] = (), horizon_of: Optional[Any] = None,
                   events: Optional[dict[str, Any]] = None, evidence_clock: bool = False,
-                  learning: Optional[dict[str, Any]] = None) -> list[NeedV1]:
+                  learning: Optional[dict[str, Any]] = None, sentinel_road: bool = False) -> list[NeedV1]:
     """Every need with drive above 0, strongest (damped) first. ``inputs``: the durable-runs hunger read
     (TemporalHungerInputsV1 as a dict; None = unread). ``events``: the funded event wants Prime read this tick.
-    ``learning``: the orion-prediction GET /learning-progress read (None = unread)."""
+    ``learning``: the orion-prediction GET /learning-progress read (None = unread). ``sentinel_road``: SENTINEL_HUNGER_ROAD."""
     raw = [*horizon_needs(state, now, taken_on=taken_on, horizon_of=horizon_of, evidence_clock=evidence_clock),
            *event_horizon_needs(state, now, events),
-           *surprise_needs(inputs), *connection_needs(inputs, now), *learning_needs(learning)]
+           *surprise_needs(inputs, sentinel_road=sentinel_road), *connection_needs(inputs, now), *learning_needs(learning)]
     out = []
     for name, drive, content, ref, recover, *extra in raw:
         drive = _clamp(drive)
@@ -502,6 +561,8 @@ def track_troughs(state: PrimeStateV1, needs_now: Sequence[NeedV1], *, events_re
             d = now_drive[key]
         elif name == "horizon" and ref.startswith("prime_concern:"):
             d = 0.0
+        elif name == "horizon" and ref.startswith(ATTENTION_WIN_REF):
+            d = f.drive  # never: its line leaves when Prime takes it up, and an offer wakes Prime once
         elif name == "horizon":
             d = 0.0 if events_read else f.drive
         elif name == "connection":
@@ -532,8 +593,12 @@ def pick_wake(needs_now: Sequence[NeedV1], state: PrimeStateV1, now: datetime, *
     return None
 
 
-def note_thought(state: PrimeStateV1, now: datetime, fired: Optional[NeedV1]) -> PrimeStateV1:
-    """A thought started (the model was reached): count it for the budget; record the content line that woke it."""
+def note_thought(state: PrimeStateV1, now: datetime, fired: Optional[NeedV1], *, agenda: bool = False) -> PrimeStateV1:
+    """A thought started (the model was reached): count it for the budget; record the content line that woke it.
+    ``agenda``: the agenda woke it, so it is on the agenda's own list (8 a day) and not on this one."""
+    if agenda:
+        kept = [t for t in state.agenda_thoughts_at if now - t < BUDGET_WINDOW]
+        return state.model_copy(update={"agenda_thoughts_at": [*kept, now]})
     n = state.needs
     thoughts = [t for t in n.thoughts_at if now - t < BUDGET_WINDOW] + [now]
     fired_map = dict(n.fired)
@@ -545,17 +610,23 @@ def note_thought(state: PrimeStateV1, now: datetime, fired: Optional[NeedV1]) ->
 
 
 def after_answer(state: PrimeStateV1, shown: Sequence[NeedV1], now: datetime, *, acted: bool,
-                 touched: Iterable[str] = ()) -> PrimeStateV1:
+                 touched: Iterable[str] = (), woke_ref: Optional[str] = None) -> PrimeStateV1:
     """Guard 1: a thought that was shown needs and changed nothing halves each shown need (by damp key,
     ``NeedV1.damp_key``), except needs whose ref is in ``touched`` (the thought answered that one). A damp key with
     any answered need is not halved. Kept concerns answer ``horizon`` (evidence clock off; with it on the runtime
     passes no kept ids); they never shield an event want's key (#3552)."""
     if acted or not shown:
         return state
+    if str(woke_ref or "").startswith(ATTENTION_WIN_REF):
+        # An attention win is an experiment with a held-back arm: a thought it woke must leave Prime's other needs as they
+        # were, or ignoring an offer would quiet a surprise that still wakes Prime in the held-back arm.
+        return state
     hit = set(touched)
     answered = {n.damp_key for n in shown if n.ref in hit}
     damp = dict(state.needs.damp)
-    seen: set[str] = set(answered)
+    # An ignored win quiets its own SOURCE for a day, before the coin flip (win_offers.source_is_quiet). Halving here is per
+    # family, so one ignored room win would silence every other source, after the coin.
+    seen: set[str] = answered | {event_damp_key(ATTENTION_WIN_FAMILY)}
     for n in shown:
         k = n.damp_key
         if k in seen:
@@ -579,6 +650,9 @@ def answered_refs(*, kept: Iterable[str] = (), dropped: Iterable[str] = (), adde
 
 def prune(state: PrimeStateV1, now: datetime) -> PrimeStateV1:
     """Drop recovered halvings and budget entries outside the window (keeps the saved state small)."""
+    woke = [t for t in state.agenda_thoughts_at if now - t < BUDGET_WINDOW]
+    if woke != state.agenda_thoughts_at:
+        state = state.model_copy(update={"agenda_thoughts_at": woke})
     n = state.needs
     damp = {k: d for k, d in n.damp.items() if (now - d.at).total_seconds() < d.recover_sec}
     thoughts = [t for t in n.thoughts_at if now - t < BUDGET_WINDOW]
@@ -626,8 +700,9 @@ __all__ = [
     "PRIME_NEED_EVENT_PREFIX", "event_damp_key", "event_horizon_needs", "DAILY_BUDGET", "DAMPING", "MIN_HISTORY",
     "LEARNING_RECOVERY", "learning_drive", "learning_needs",
     "MIN_RISE", "NEED_NAMES", "NeedDampV1",
-    "NeedFiredV1", "NeedName", "NeedV1", "OUTCOME_SURPRISAL_KINDS", "PrimeNeedsStateV1", "SURPRISAL_KIND",
-    "PRIME_THOUGHT_ACT", "SURPRISE_BAR_NATS", "THRESHOLD", "WOKE_NEED_RE", "is_outcome_surprisal",
+    "NeedFiredV1", "NeedName", "NeedV1", "OUTCOME_SURPRISAL_KINDS", "PrimeNeedsStateV1", "STATED_BET_KINDS",
+    "SURPRISAL_KIND",
+    "PRIME_THOUGHT_ACT", "SURPRISE_BAR_FLOOR", "SURPRISE_BAR_NATS", "THRESHOLD", "WOKE_NEED_RE", "is_outcome_surprisal",
     "is_own_thought_act", "pick_surprises", "chance_words",
     "after_answer", "answered_refs", "budget_spent", "compute_needs", "connection_drive", "conversation_gaps", "damp_factor",
     "frame_lines", "horizon_drive", "horizon_needs", "may_fire", "note_thought", "parse_woke_need", "pick_wake",

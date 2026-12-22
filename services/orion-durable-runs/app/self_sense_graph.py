@@ -6,7 +6,7 @@ Nodes, in order (`orion.schemas.durable_run.SELF_SENSE_EVAL_NODES`):
 
 Deliberately its OWN graph, not a branch inside `graph.py`'s curiosity
 pipeline -- self-sense-eval has no material/worldview read, no journal, no
-outreach, and asks four fixed questions instead of one open prompt. Sharing
+outreach, and asks the fixed self-sense questions instead of one open prompt. Sharing
 `journal`/`read_turn_result` with investigation would have meant threading a
 `line == "self_sense_eval"` conditional through nodes that write investigation-
 shaped state into the same graph real production investigation runs already
@@ -39,6 +39,7 @@ from orion.evals.self_sense_runner import SESSION_ID as SELF_SENSE_SESSION_ID
 from orion.evals.self_sense_runner import build_row
 from orion.schemas.durable_run import CuriosityTurnRequestV1, CuriosityTurnResultV1
 from orion.schemas.gpu_pool import GpuLeaseRefV1
+from orion.schemas.self_sense import self_sense_question_share_sec
 
 from app.graph import HARNESS_META_DETAIL_KEYS, timed_turn
 
@@ -136,13 +137,15 @@ def next_unanswered(state: dict[str, Any]) -> tuple[str, str] | None:
 
 
 def question_share_sec(brief: dict[str, Any]) -> float:
-    """One question's slice of the brief's budget (``timeout_sec`` split across the questions).
+    """One question's slice of the brief's budget.
 
     Live 2026-10-23 (run 20261023T180730Z-0842e5): the node timer AND every question's turn limit
     were the whole 8840 s budget, so one hung question held agent-gpu2 for 8840 s and the run
     failed with every answer lost."""
-    total = float(brief.get("timeout_sec") or 600.0)
-    return max(1.0, total / max(1, len(_brief_questions(brief))))
+    return self_sense_question_share_sec(
+        float(brief.get("timeout_sec") or 600.0),
+        len(_brief_questions(brief)),
+    )
 
 
 def question_turn_id(state: dict[str, Any], question_key: str) -> str:
@@ -249,6 +252,11 @@ def make_nodes(deps: Deps) -> dict[str, Callable[[SelfSenseRunState], Awaitable[
             # written, even on failure -- kept defensive rather than a
             # KeyError over a publish-time edge case).
             correlation_id = str(answer.get("correlation_id") or uuid.uuid4())
+            debug = answer.get("debug") if isinstance(answer.get("debug"), dict) else {}
+            err = str(answer.get("error") or "")
+            empty_reason = (
+                err if not text and err.startswith(("skipped_insufficient_time", "workflow_deadline")) else None
+            )
             rows.append(
                 build_row(
                     run_id=state["run_id"],
@@ -259,7 +267,12 @@ def make_nodes(deps: Deps) -> dict[str, Callable[[SelfSenseRunState], Awaitable[
                     correlation_id=correlation_id,
                     self_definition_version=self_definition_version,
                     lived_answers=lived_answers,
-                    motor_steps=(answer.get("debug") or {}).get("harness_step_count"),
+                    motor_steps=debug.get("harness_step_count"),
+                    self_definition_entry_id=debug.get("self_definition_entry_id"),
+                    hydrated_definition_version=debug.get("self_definition_hydrated_version"),
+                    self_definition_status=debug.get("self_definition_status"),
+                    self_definition_read_error=debug.get("self_definition_read_error"),
+                    empty_reason=empty_reason,
                 )
             )
         published, failed = await deps.publish_rows(rows)

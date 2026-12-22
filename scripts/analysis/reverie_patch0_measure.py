@@ -126,6 +126,7 @@ def lost_bet(days: int) -> dict:
     rows = sql(
         "select faculty, stated_p, (status = 'happened')::int from prediction_turn_self_bet "
         f"where status in ('happened','not_happened') and stated_p is not null "
+        f"and faculty <> 'curiosity.finding' "   # a finding bet is not a turn bet (swing A)
         f"and settled_at > now() - interval '{days} days'"
     )
     bins: dict[tuple[str, int], list[int]] = defaultdict(list)
@@ -261,6 +262,7 @@ def lost_bet_gaps_ending(day: str) -> int:
     rows = sql(
         "select faculty, width_bucket(stated_p, 0, 1, 10), count(*), avg(stated_p), avg((status = 'happened')::int) "
         "from prediction_turn_self_bet where status in ('happened','not_happened') and stated_p is not null "
+        "and faculty <> 'curiosity.finding' "
         f"and settled_at >= date '{day}' - 6 and settled_at < date '{day}' + 1 group by 1, 2 having count(*) >= 20"
     )
     n = 0

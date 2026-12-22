@@ -629,3 +629,193 @@ def test_action_outcome_source_reads_act_rows_only():
         assert kinds == ["act:make", "self_regulate"]
 
     with_db(scenario_fn)
+
+
+def test_replica_thought_sql_drops_plans_and_held_back_answers():
+    """Issue #4257 on real Postgres: the replica_thought SQL itself (not only the adapter) never returns a plan act
+    or a held-back (control) answer. Live had no control row yet when this shipped, so this is the only place the
+    ``holdback:control`` clause runs."""
+    async def scenario_fn(pool):
+        at = T0 + timedelta(minutes=10)
+        def act(act_id, actor, obj, note, test_before=None):
+            return {"act_id": act_id, "actor": actor, "verb": "ask", "object_ref": obj, "correlation_id": None,
+                    "opened_at": at, "closed_at": at + timedelta(seconds=5), "outcome_value": 1.0,
+                    "outcome_note": note, "surprise_nats": 0.01, "surprise_kind": "surprisal",
+                    "test_before": test_before}
+        rows = [
+            act("plan", "curiosity.replica", "curiosity_replica_plan:p1", "plan for run r1 | ok"),
+            act("ctl", "curiosity.replica.answer", "curiosity_focus:f1",
+                "challenge: vague | focus f1 | held back (control): not shown to Prime", "holdback:control"),
+            act("trt", "curiosity.replica.answer", "curiosity_focus:f2",
+                "challenge: vague | focus f2 | delivered", "holdback:treated"),
+            act("reply", "curiosity.replica", "curiosity_replica_reply:r2",
+                "answered Prime's focus f2: challenge (treated, delivered)"),
+            act("reply_ctl", "curiosity.replica", "curiosity_replica_reply:r3",
+                "answered Prime's focus f1: challenge", "holdback:control"),
+            act("reply_new", "curiosity.replica", "curiosity_replica_reply:r4",
+                "answered Prime's focus f2: challenge, delivered", "holdback:treated"),
+            act("reply_open", "curiosity.replica", "curiosity_replica_reply:r5",
+                "answered Prime's focus f2: challenge, delivered"),
+            act("reply_old_ctl", "curiosity.replica", "curiosity_replica_reply:r6",
+                "answered Prime's focus f1: challenge (control)"),
+            act("reply_fail", "curiosity.replica", "curiosity_replica_reply:r7",
+                "woke: Prime's new focus f2 (act act_p) | failed: invalid_answer"),
+            act("reply_none", "curiosity.replica", "curiosity_replica_reply:r8",
+                "woke: Prime's new focus f2 (act act_p) | answered Prime's focus f2: no answer made (see notes)"),
+            act("other", "prime", "curiosity_focus:f3", "not the replica"),
+        ]
+        async with pool.connection() as conn:
+            assert await fdb.insert(conn, "grammar_acts", rows) == 11
+        import app.temporal_self_sources as sources_mod
+        seen: list[str] = []
+        adapter = sources_mod.ADAPTERS["replica_thought"]
+        sources_mod.ADAPTERS["replica_thought"] = lambda r, tz: (seen.append(r["act_id"]), adapter(r, tz))[1]
+        try:
+            _, events = await SourceReader(pool, TZ).read(T0, T0 + timedelta(hours=1), kinds=["replica_thought"])
+        finally:
+            sources_mod.ADAPTERS["replica_thought"] = adapter
+        # the SQL alone: no plan, no held-back answer, no held-back reply, no unstamped clean reply,
+        # no old control sentence, no other actor. An old treated sentence and a stamped treated reply stay.
+        assert sorted(seen) == ["reply", "reply_fail", "reply_new", "reply_none", "trt"]
+        got = sorted(e.source_ref for e in events if e.source_kind == "replica_thought")
+        assert got == ["reply", "reply_fail", "reply_new", "reply_none", "trt"]
+        assert all("treated" not in e.label for e in events if e.source_kind == "replica_thought")
+
+    with_db(scenario_fn)
+
+
+def test_a_late_ack_revises_the_stored_drive_through_the_chronicle():
+    """PR #4797 review (commit 7d25d83454): the revision branch was only tested by calling INSERT_EVENT_SQL directly;
+    live, the chronicle's moved-row guard dropped the re-emitted drive first. This runs the Chronicler against the real
+    store: the drive is stored as timeout, the late ack moves stored_at, and the stored row becomes completed, keeps
+    its salience, keeps the replaced words, and is folded once."""
+    from app.temporal_self_chronicle import ChronicleConfig, SalienceBook
+    from orion.integration.organs import load_organs
+    from orion.temporal_self import ReducerConfig
+    from test_temporal_self_chronicle import ack_late, revised_drive_world
+
+    async def scenario_fn(pool):
+        w, eid = revised_drive_world()
+        store = ChronicleStore(pool)
+        ch = Chronicler(store=store, reader=FakeReader(w), now=lambda: w.now,
+                        cfg=ChronicleConfig(reducer=ReducerConfig(tz_name=TZ), read_lag_sec=300.0, backfill_days=0),
+                        salience=SalienceBook(load_organs().magnitude_rule, store.magnitude_history))
+
+        async def until(t):
+            while w.now < t:
+                w.now += STEP
+                assert (await ch.step())["error"] is None
+
+        async def row():
+            async with pool.connection() as conn:
+                return await (await conn.execute(
+                    "SELECT verdict, label, salience, payload_json, ingested_at, late_unfolded"
+                    " FROM temporal_self_event WHERE event_id = %s", (eid,))).fetchone()
+
+        await until(T0 + timedelta(minutes=40))
+        first = await row()
+        assert first["verdict"] == "timeout"
+        async with pool.connection() as conn:   # as if ranked and shown an hour ago
+            await conn.execute("UPDATE temporal_self_event SET salience = 0.6, ingested_at = ingested_at"
+                               " - interval '1 hour' WHERE event_id = %s", (eid,))
+        aged = await row()
+        ack_late(w)
+        await until(T0 + timedelta(hours=1, minutes=30))
+        after = await row()
+        assert after["verdict"] == "completed" and "after timeout" in after["label"]
+        assert after["salience"] == 0.6                      # a revision arrives unscored: keep the stored rank
+        assert after["ingested_at"] > aged["ingested_at"]     # the now shows it again
+        assert after["late_unfolded"] is False
+        (old,) = after["payload_json"]["supersedes"]
+        assert old["verdict"] == "timeout" and old["label"] == first["label"]
+        assert ch.moved_total == 0 and ch.revision_candidates_total == 1
+
+    with_db(scenario_fn)
+
+
+def test_a_chronicle_revised_oldest_lowest_drive_keeps_a_seat_in_the_now():
+    """PR #4797 review round 2, question 4, chronicle to store: three embodied_action rows. The drive the chronicle
+    revises is the oldest and has the lowest stored salience (0.1); two newer drives were felt after it with 0.8 and
+    0.9. NOW_MAX_PER_ORGAN is 2. The revised drive must be one of the two rows offered, with its witness words."""
+    from datetime import datetime as _dt, timezone as _tz
+
+    from app.temporal_self_chronicle import ChronicleConfig, SalienceBook
+    from app.temporal_self_store import INSERT_EVENT_SQL, ExperienceStore, event_row
+    from orion.integration.organs import load_organs
+    from orion.schemas.temporal_self import NOW_MAX_PER_ORGAN
+    from orion.temporal_self import ReducerConfig
+    from orion.temporal_self.now import build_now
+    from orion.temporal_self.sources import embodied_action
+    from test_temporal_self_chronicle import ack_late, drive_row, revised_drive_world
+
+    async def scenario_fn(pool):
+        w, eid = revised_drive_world()
+        store = ChronicleStore(pool)
+        ch = Chronicler(store=store, reader=FakeReader(w), now=lambda: w.now,
+                        cfg=ChronicleConfig(reducer=ReducerConfig(tz_name=TZ), read_lag_sec=300.0, backfill_days=0),
+                        salience=SalienceBook(load_organs().magnitude_rule, store.magnitude_history))
+
+        async def until(t):
+            while w.now < t:
+                w.now += STEP
+                assert (await ch.step())["error"] is None
+
+        await until(T0 + timedelta(minutes=40))
+        async with pool.connection() as conn:   # the drive was ranked low and shown an hour ago
+            await conn.execute("UPDATE temporal_self_event SET salience = 0.1, ingested_at = ingested_at"
+                               " - interval '1 hour' WHERE event_id = %s", (eid,))
+            for i, (aid, sal) in enumerate((("a-mid", 0.8), ("a-new", 0.9)), start=1):
+                ev = embodied_action(drive_row("failed", T0 + timedelta(minutes=20 + i), action_id=aid,
+                                               started_at=T0 + timedelta(minutes=20 + i),
+                                               ended_at=T0 + timedelta(minutes=20 + i, seconds=1)), TZ)
+                await conn.execute(INSERT_EVENT_SQL, event_row(ev, late=False, salience=sal))
+            await conn.execute("UPDATE temporal_self_event SET ingested_at = now() - interval '30 minutes'"
+                               " WHERE event_id IN ('embodied_action:a-mid', 'embodied_action:a-new')")
+        ack_late(w)
+        await until(T0 + timedelta(hours=1, minutes=30))
+        assert ch.revision_candidates_total == 1
+        now = _dt.now(_tz.utc)
+        since = now - timedelta(minutes=45)        # the reader looked after the old drive, before the two new ones
+        rows, total = await ExperienceStore(pool).candidates(since=since, as_of=now + timedelta(minutes=1),
+                                                             own_kinds=[], per_kind=NOW_MAX_PER_ORGAN)
+        body = [r for r in rows if r["source_kind"] == "embodied_action"]
+        assert sorted(r["event_id"] for r in body) == sorted([eid, "embodied_action:a-new"])
+        shown = build_now(rows, "prime", since=since, as_of=now, shown_id="s1", registry=load_organs(),
+                          candidates_total=total)
+        items = [i for i in shown.items if i.source_kind == "embodied_action"]
+        assert items[0].event_id == eid and items[0].label.startswith("revised: ")
+        assert "after timeout" in items[0].label
+        assert [i.salience for i in items][0] == 0.1        # the rank stays the first store's (issue #4841)
+
+    with_db(scenario_fn)
+
+
+def test_census_is_read_only_once_every_registry_clock_has_a_row(monkeypatch):
+    """Orion's review of PR #4859, round 2, question 2: the completeness gate on the real SQL. With the registry at 3
+    clocks, a window with 2 rows gives no census; the third row makes it one census."""
+    import app.temporal_self_sources as sources_mod
+
+    monkeypatch.setattr(sources_mod, "rhythm_clock_count", lambda: 3)
+
+    async def scenario_fn(pool):
+        end = T0 + timedelta(minutes=10)
+
+        def clock(cid, skip=None):
+            return {"clock_id": cid, "window_start": end - timedelta(days=14), "window_end": end,
+                    "rate_period_sec": None if skip else 60.0, "median_tick_gap_sec": None if skip else 60.0,
+                    "spread": None if skip else 0.2, "last_event_phase": None, "load_holds_ge_10m": 0,
+                    "burst": False, "skip_reason": skip}
+
+        reader = SourceReader(pool, TZ)
+        async with pool.connection() as conn:
+            assert await fdb.insert(conn, "rhythm_clock_measure",
+                                    [clock("a"), clock("b", "unverified_source")]) == 2
+        _, events = await reader.read(T0, T0 + timedelta(hours=1), kinds=["rhythm_measure"])
+        assert [e for e in events if e.source_kind == "rhythm_measure"] == []
+        async with pool.connection() as conn:
+            assert await fdb.insert(conn, "rhythm_clock_measure", [clock("c")]) == 1
+        _, events = await reader.read(T0, T0 + timedelta(hours=1), kinds=["rhythm_measure"])
+        (census,) = [e for e in events if e.source_kind == "rhythm_measure"]
+        assert census.payload["clock_count"] == 3 and census.payload["measured_count"] == 2
+
+    with_db(scenario_fn)

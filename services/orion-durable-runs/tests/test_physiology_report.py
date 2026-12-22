@@ -181,6 +181,8 @@ def _deps(pool, **kw) -> pr.ReportDeps:
 
 
 def _build(rows, *, q=None, fail=frozenset(), **kw) -> PhysiologyReportV1:
+    pr._PINNED_PARTS_CACHE.clear()   # every build has its own FakePool, which may have the id of the one before
+    pr._OVERHEAD_CACHE.clear()
     return asyncio.run(pr.build_report(_deps(FakePool(rows, fail), **kw), q or pr.parse_query("24h", None, None, None, None), now=NOW))
 
 
@@ -206,7 +208,7 @@ def test_full_report_fills_every_section_from_rows():
     units = {u.unit: u for u in rep.unit_costs}
     assert units["1 kWh"].status == "derived" and units["1 kWh"].usd == 0.1255
     assert units["100 W for 2 h on athena"].heat_c == pytest.approx(0.6425, abs=1e-3)
-    paint = units["one reverie_diffusion run (painting) on circe"]
+    paint = units["one reverie_diffusion run (painting render run, not the per-act cost) on circe"]
     # GPU-only meter put on the whole-machine footing: 0.363 W·h x circe's fitted 2.35, an estimate
     assert paint.status == "derived" and paint.wh_component == 0.363 and paint.overhead_factor == pytest.approx(2.35, abs=0.01)
     # priced at the newest marginal rate, like the act rows (energy_run_cost's own usd is tiered)
@@ -361,7 +363,8 @@ def test_report_sql_on_postgres():
            generated_at timestamptz NOT NULL, event varchar NOT NULL, lease_id varchar, holder varchar, work_class varchar,
            priority varchar, role varchar, cards json, turn_correlation_id varchar, attempt integer,
            waited_ms double precision, held_ms double precision, reason varchar, detail json)""",
-        "CREATE TABLE orion_energy_hourly (hour_start timestamptz, source varchar, kwh double precision, PRIMARY KEY (hour_start, source))",
+        "CREATE TABLE orion_energy_hourly (hour_start timestamptz, source varchar, kwh double precision, covered_sec double precision, PRIMARY KEY (hour_start, source))",
+        "CREATE TABLE orion_biometrics_cluster (observed_at timestamptz, measurements_by_node jsonb, measurements_proxied jsonb, nodes_absent jsonb)",
         # services/orion-sql-writer/app/models/orion_energy_attribution_hourly.py
         """CREATE TABLE orion_energy_attribution_hourly (hour_start timestamptz, host varchar, rest_w double precision,
            rest_wh double precision, above_rest_wh double precision, sponsored_wh double precision,
@@ -422,7 +425,28 @@ def test_report_sql_on_postgres():
                     await conn.execute("INSERT INTO gpu_pool_events (event_id, generated_at, event, lease_id, holder, priority, "
                                        "role, held_ms, reason) VALUES ('c9r', %s, 'released', 'c9', 'cortex-exec', 'background', "
                                        "'agent', 2000.0, 'ok')", (now - timedelta(minutes=19),))
-                    await conn.execute("INSERT INTO orion_energy_hourly VALUES (%s, 'athena', 1.5)", (now - timedelta(hours=3),))
+                    await conn.execute("INSERT INTO orion_energy_hourly VALUES (%s, 'athena', 1.5, 3600)", (now - timedelta(hours=3),))
+                    # hecate (issue #5232): no wall watts in its own row, the PDU reading in the cluster row.
+                    # circe's cluster value is its own (not marked proxied) and must never be used.
+                    await conn.execute("INSERT INTO orion_energy_hourly VALUES (%s, 'hecate', 0.12, 3600)", (now - timedelta(hours=3),))
+                    await conn.execute("INSERT INTO orion_biometrics_summary (\"timestamp\", node, measurements) VALUES (%s, 'hecate', %s)",
+                                       ((now - timedelta(seconds=25)).strftime("%Y-%m-%d %H:%M:%S.%f+00"),
+                                        json.dumps({"gpu_count": 2, "gpu_watts_total": 115, "cpu_watts_total": 80})))
+                    for ago, w in ((30, 445.0), (600, 96.0)):
+                        await conn.execute("INSERT INTO orion_biometrics_cluster VALUES (%s, %s, %s, %s)", (
+                            now - timedelta(seconds=ago), json.dumps({"hecate": {"chassis_watts": w}, "circe": {"chassis_watts": 5000.0}}),
+                            json.dumps({"hecate": ["chassis_watts", "pdu_watts"], "circe": ["pdu_watts"]}),
+                            # live: 61,862 of 80,393 rows name hecate absent AND carry its PDU reading
+                            json.dumps(["hecate", "prometheus"])))
+                    # one hour, both meters: the host's own row is the hour's value, the PDU one is dropped
+                    both = now.replace(minute=0, second=0, microsecond=0) - timedelta(days=9)
+                    for mins, m in ((10, {"chassis_watts": 300}), (20, {})):
+                        await conn.execute("INSERT INTO orion_biometrics_summary (\"timestamp\", node, measurements) VALUES (%s, 'athena', %s)",
+                                           ((both + timedelta(minutes=mins)).strftime("%Y-%m-%d %H:%M:%S.%f+00"),
+                                            json.dumps({**m, "gpu_watts_total": 10, "cpu_watts_total": 10})))
+                    await conn.execute("INSERT INTO orion_biometrics_cluster VALUES (%s, %s, %s, NULL)", (
+                        both + timedelta(minutes=20), json.dumps({"athena": {"chassis_watts": 900.0}}),
+                        json.dumps({"athena": ["chassis_watts"]})))
                     for h in (2, 3):
                         await conn.execute("INSERT INTO orion_energy_attribution_hourly VALUES (%s, 'circe', 541, 541, "
                                            "600, 0, 10, 500, 590, 3600, 0, 'fixture', now())",
@@ -488,6 +512,13 @@ def test_report_sql_on_postgres():
                 assert rep.claude.window_tokens.cache_write == 3 and rep.claude.usd_est == 0.5
                 assert next(c for c in rep.vram if c.card == "gpu0").headroom_mb == 32668.0
                 assert rep.services.down[0].name == "orion-kev/kev"
+                mixed = await pr._rows(pool, pr.HOSTS_OVERHEAD_SQL, {"hosts": ["athena"], "fit_since": pr._bio_ts(now - timedelta(days=14)),
+                                                                      "until_ts": pr._bio_ts(now)})
+                assert [r["ch"] for r in mixed] == [300.0]
+                hec = next(h for h in rep.hosts if h.host == "hecate")
+                assert (hec.chassis_w_now, hec.above_rest_w, hec.other_w) == (445.0, 349.0, 250.0)
+                assert [d.chassis_w_avg for d in hec.daily] == [120.0]
+                assert "not fitted on hecate" in hec.overhead_basis
                 circe = next(h for h in rep.hosts if h.host == "circe")
                 assert (circe.chassis_w_now, circe.chassis_w_rest, circe.other_w) == (1150.0, 541.0, 580.0)
                 assert (circe.gpu_w_rest, circe.cpu_w_rest, circe.other_w_rest) == (190.0, 45.0, 306.0)
@@ -498,7 +529,7 @@ def test_report_sql_on_postgres():
                 # 60 fit hours + the "now" hour (1150 W; its CPU idle is the host's own median, 100 W)
                 assert circe.overhead_fitted is True and circe.overhead_factor == pytest.approx(2.0, abs=0.05)
                 assert circe.overhead_hours == 61 and circe.overhead_r2 > 0.99
-                paint = next(u for u in rep.unit_costs if u.unit == "one reverie_diffusion run (painting) on circe")
+                paint = next(u for u in rep.unit_costs if u.unit == "one reverie_diffusion run (painting render run, not the per-act cost) on circe")
                 assert paint.wh_component == 0.4 and paint.status == "derived"
                 assert paint.wh == pytest.approx(0.4 * circe.overhead_factor, abs=1e-3)
                 gpu1 = next(c for c in circe.cards if c.card == "gpu1")
@@ -730,7 +761,7 @@ def test_a_run_cost_with_no_factor_is_not_passed_off_as_whole_machine():
     rows = full_rows()
     rows[pr.RUN_COST_SQL] = [{"workload_kind": "reverie_diffusion", "node": "janus", "n": 3, "kwh": 0.0003, "usd": 4e-05}]
     u = next(u for u in _build(rows).unit_costs if u.unit.startswith("one reverie_diffusion run"))
-    assert u.unit == "one reverie_diffusion run (painting) on janus"
+    assert u.unit == "one reverie_diffusion run (painting render run, not the per-act cost) on janus"
     assert u.status == "not_measured" and u.wh is None and u.usd is None and u.wh_component == 0.3
     assert "whole machine at the wall is unknown" in u.source
 
@@ -741,7 +772,9 @@ def test_a_failed_pinned_rest_read_is_said_as_a_read_failure_in_every_section_it
     assert any(r.startswith("read failed (hosts_rest)") for r in _reasons(rep, "processes"))
 
 
-def test_overhead_falls_back_to_the_2992_fit_and_says_so():
+def test_overhead_falls_back_to_the_2992_fit_and_says_so(monkeypatch):
+    # A pool that is gone can leave its id to the next one, and the cache is keyed by it (issue #3996). Here it always does.
+    monkeypatch.setattr(pr, "id", lambda _: 7, raising=False)
     rows = _hosts_rows()
     rows[pr.HOSTS_OVERHEAD_SQL] = overhead_hours("circe", 2.35, rest=541.0, gpu_idle=190.0, n=10)  # too few hours
     rep = _build(rows, q=pr.parse_query("24h", "hosts", None, None, None))
@@ -969,3 +1002,39 @@ def test_deferred_by_read_failing_keeps_the_counts_and_says_why():
     assert fam["hub.outreach"].deferred_by == []
     assert any("why bids were deferred is unavailable" in r for r in _reasons(rep, "wants"))
     assert not any(m.section == "wants" and m.reason.startswith("read failed") for m in rep.missing)
+
+
+def _hecate_rows(proxy):
+    rows = _hosts_rows()
+    rows[pr.VRAM_SQL] = [r for r in rows[pr.VRAM_SQL] if r["node"] != "hecate"] + [
+        {"node": "hecate", "ts": (NOW - timedelta(seconds=20)).isoformat(),
+         "measurements": {"gpu_count": 2.0, "gpu0_watts": 57.0, "gpu1_watts": 58.0, "gpu_watts_total": 115.0,
+                          "cpu_watts_total": 80.0, "cpu_idle_watts": 80.0}}]
+    rows[pr.HOSTS_PROXY_NOW_SQL] = proxy
+    rows[pr.HOSTS_DAILY_PROXY_SQL] = [{"node": "hecate", "d": "2026-10-29", "w": 120.0}]
+    return rows
+
+
+def test_hecate_wall_watts_come_from_the_pdu_reading_made_for_it():
+    """Issue #5232: the report said hecate's draw was unknown while the cluster rows held it."""
+    rep = _build(_hecate_rows([{"node": "hecate", "ch": 445.0}]), q=pr.parse_query("24h", "hosts", None, None, None))
+    h = next(x for x in rep.hosts if x.host == "hecate")
+    assert (h.chassis_w_now, h.above_rest_w, h.other_w) == (445.0, 349.0, 250.0)
+    assert [d.chassis_w_avg for d in h.daily] == [120.0]
+    reasons = " | ".join(_reasons(rep, "hosts"))
+    assert "wall watts for hecate are measured" in reasons and "hecate: no chassis_watts" not in reasons
+
+
+def test_a_host_with_neither_meter_is_still_said_as_unknown():
+    rep = _build(_hecate_rows([]), q=pr.parse_query("24h", "hosts", None, None, None))
+    assert next(x for x in rep.hosts if x.host == "hecate").chassis_w_now is None
+    assert any(r.startswith("hecate: no chassis_watts") for r in _reasons(rep, "hosts"))
+
+
+def test_a_silent_host_says_what_the_pdu_reads_for_it():
+    """Asleep and "reporter down" looked the same; the wall reading tells them apart."""
+    rows = _hosts_rows()
+    rows[pr.HOSTS_PROXY_NOW_SQL] = [{"node": "hecate", "ch": None, "latest_w": 96.0}]
+    rep = _build(rows, q=pr.parse_query("24h", "hosts", None, None, None))
+    assert any("the PDU reads 96 W for it now, its rest is 96 W" in r for r in _reasons(rep, "hosts"))
+    assert "hecate" not in [h.host for h in rep.hosts]

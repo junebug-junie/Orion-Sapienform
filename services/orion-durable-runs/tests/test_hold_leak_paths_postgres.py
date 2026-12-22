@@ -15,7 +15,7 @@ from langgraph.graph import START
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from app.admitted_graph import HoldRecalled  # noqa: E402
 from orion.schemas.gpu_pool import GpuLeaseRequestV1, GpuPoolControlV1  # noqa: E402
-from pool_fixture import CFG, InProcessPool  # noqa: E402
+from pool_fixture import CFG, PRE_H7, InProcessPool  # noqa: E402
 from test_admission_runtime_postgres import DSN, occupy_agent, request, runtime, with_database  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not DSN, reason="isolated ORION_ADMISSION_TEST_DSN required")
@@ -68,7 +68,7 @@ def test_a_hold_dead_lettered_during_an_outage_is_replaced_not_fatal():
 
 def test_work_never_starts_on_a_hold_already_being_recalled():
     async def scenario(pool, saver, store):
-        gpu = await InProcessPool().boot()
+        gpu = await InProcessPool(cfg=PRE_H7).boot()
         await occupy_agent(gpu)
         await gpu.rt.control(GpuPoolControlV1(verb="lend", card="gpu0"))
         rt = runtime(pool, saver, store, gpu=gpu)

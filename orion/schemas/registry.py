@@ -105,7 +105,38 @@ from orion.schemas.memory_crystallization import ActiveMemoryPacketV1, MemoryCry
 from orion.schemas.memory_episode import MEMORY_EPISODE_CLOSED_KIND, MemoryEpisodeClosedV1
 from orion.schemas.situation_state import SITUATION_STATE_KIND, SituationStateV1
 from orion.schemas.drive_reading import DriveReadingV1
+from orion.schemas.presence import (
+    PrimePresenceEventV1,
+    PrimePresenceSwitchV1,
+    PrimePresenceV1,
+    TemporalSurpriseV1,
+)
+from orion.schemas.agenda import (
+    AgendaAnswerV1,
+    AgendaDirectionV1,
+    AgendaFindingsPageV1,
+    AgendaFindingV1,
+    AgendaItemV1,
+    AgendaRefusalV1,
+    AgendaSplitV1,
+    AgendaSupportV1,
+    AgendaThreadV1,
+    CommissionedLookReportV1,
+    CommissionedLookV1,
+    ExplorationFindingStoredV1,
+    PrimeAgendaChangedV1,
+    PrimeAgendaV1,
+)
+from orion.schemas.exploration import ExplorationFindingV1, ExplorationWorkV1, LinkCandidateV1, WorkChainV1
+from orion.schemas.scout import ScoutLookV1, ScoutRegionBaselineV1
 from orion.schemas.regulation import REGULATION_STATE_KIND, RegulationStateV1
+from orion.schemas.feeling import (
+    FEELING_FRAME_KIND,
+    FEELING_TRANSITION_KIND,
+    FeelingFrameV1,
+    FeelingTransitionV1,
+)
+from orion.schemas.rest_mode import RestModeStateV1
 from orion.schemas.self_monitor import (
     FACULTY_RECORD_KIND,
     SELF_MONITOR_STATE_KIND,
@@ -127,6 +158,13 @@ from orion.schemas.docker_door import (
 )
 from orion.schemas.rhythm import RHYTHM_CLOCK_MEASURE_KIND, RhythmClockMeasureV1
 from orion.schemas.orion_project import ORION_PROJECT_KIND, OrionProjectV1
+from orion.schemas.orion_project_shelf import (
+    ORION_PROJECT_CHOICE_KIND,
+    ORION_PROJECT_IDEA_KIND,
+    OrionProjectChoiceV1,
+    OrionProjectIdeaV1,
+)
+from orion.schemas.orion_want import ORION_WANT_KIND, OrionWantEventV1
 from orion.schemas.physiology_run_cap import RUN_CAP_OVERRIDE_KIND, RunCapOverrideV1
 from orion.schemas.llm_call_usage import LLM_CALL_USAGE_KIND, LlmCallUsageV1
 from orion.schemas.physiology_report import PHYSIOLOGY_REPORT_KIND, PhysiologyReportV1
@@ -144,7 +182,7 @@ from orion.schemas.curiosity_replica import (
     CuriosityReplicaRepliesViewV1,
 )
 from orion.physiology.prime_charge import PrimeChargeRefusalV1
-from orion.prime.state import PrimeConcernsViewV1
+from orion.prime.state import PrimeConcernsViewV1, PrimeStretchViewV1
 from orion.schemas.personality import (
     PERSONALITY_CHOICE_KIND,
     ChoiceOptionV1,
@@ -575,6 +613,9 @@ from orion.schemas.vision import (
     VisionArtifactPayload,
     VisionSceneInventoryV1,
     StreetEventV1,
+    RoomArrivalEventV1,
+    RoomArrivalLookRequestV1,
+    NamedSceneEntitiesV1,
     VisionCropV1,
     VisionCropObservationV1,
     PerceptExpectationV1,
@@ -697,6 +738,7 @@ from orion.schemas.curiosity_peer import HelpRequestV1, PeerBriefConsumedV1, Pee
 from orion.schemas.curiosity_supervisor import READING_KIND, HopReadingV1
 from orion.schemas.curiosity_urgent import URGENT_REQUEST_KIND, CuriosityUrgentRequestV1
 from orion.schemas.curiosity_self_inquiry_request import SELF_INQUIRY_REQUEST_KIND, CuriositySelfInquiryRequestV1
+from orion.schemas.pr_review_claim_request import PR_REVIEW_CLAIM_REQUEST_KIND, PrReviewClaimRequestV1
 from orion.schemas.hardware_watch import (
     HARDWARE_WATCH_INCIDENT_KIND,
     HARDWARE_WATCH_REFLEX_SHED_KIND,
@@ -741,7 +783,6 @@ from orion.schemas.gpu_pool import (
 from orion.schemas.attention_salience import (
     AttentionLoopOutcomeV1,
     AttentionSalienceTraceV1,
-    PendingAttentionCardV1,
 )
 from orion.schemas.chat_stance import ChatStanceBrief
 from orion.schemas.situation import (
@@ -775,6 +816,7 @@ from orion.schemas.situation import (
 from orion.schemas.field_attention_frame import FieldAttentionFrameV1, FieldAttentionTargetV1
 from orion.schemas.field_goal import FieldGoalProvenanceV1
 from orion.schemas.field_dominance_run import FieldDominanceRunV1
+from orion.schemas.working_context import ExperienceEdgeV1, WorkingContextV1
 from orion.schemas.temporal_self import (
     ArcAttentionSummaryV1,
     ArcBindingV1,
@@ -785,6 +827,7 @@ from orion.schemas.temporal_self import (
     DayCitationCheckV1,
     ExpectationRefV1,
     ExperienceCitesV1,
+    TemporalCatchupV1,
     ExperienceUseRateV1,
     ExperienceUseResultV1,
     ExperienceUseRowV1,
@@ -810,9 +853,29 @@ from orion.schemas.self_signal_outcome import SelfSignalHourV1, SelfSignalOutcom
 from orion.schemas.causal_geometry import (
     CausalGeometryDivergenceEntryV1,
     CausalGeometryEdgeV1,
+    CausalGeometryEdgeV2,
     CausalGeometrySnapshotV1,
+    CausalGeometrySnapshotV2,
+    StructureFeatureV1,
+    WholeBodyStructureV1,
 )
-from orion.schemas.bus_traffic import BusTrafficHopV1, BusTrafficRollupV1
+from orion.schemas.bus_traffic import (
+    BusTractBatchV1,
+    BusTractStepV1,
+    BusTractV1,
+    BusTrafficHopV1,
+    BusTrafficPublishV1,
+    BusTrafficRollupV1,
+)
+from orion.schemas.mind_atlas import (
+    MindAtlasBatchV1,
+    MindAtlasConceptV1,
+    MindAtlasContactBatchV1,
+    MindAtlasContactV1,
+    MindAtlasTractEnrichmentBatchV1,
+    MindAtlasTractEnrichmentV1,
+    MindAtlasWindowV1,
+)
 from orion.schemas.heartbeat_seat_rollup import HeartbeatSeatRollupV1
 from orion.schemas.brain_frame import (
     BrainEdgeSampleV1,
@@ -856,11 +919,13 @@ from orion.schemas.journal_compose_run import JournalComposeRunBriefV1
 from orion.schemas.harness_step_run import HarnessEchoSmokeBriefV1
 from orion.schemas.consult_turn_run import ConsultOrionTurnBriefV1
 from orion.schemas.session_roundup_run import SessionRoundupBriefV1
+from orion.schemas.chat_turn_run import ChatOrionTurnBriefV1
 from orion.schemas.intention import (
     IntentionCarryBriefV1, IntentionDeliverResultV1, IntentionDeliverV1, IntentionOrderResultV1, IntentionOrderV1,
     IntentionSourceV1,
 )
 from orion.schemas.pr_field_note_run import PrFieldNoteBriefV1
+from orion.schemas.pr_review_brief_run import PrReviewBriefRunBriefV1
 from orion.schemas.reminiscence_run import ReminiscenceRunBriefV1
 from orion.schemas.dream_day import DreamDayAnswerV1, DreamDayBriefV1, DreamDayV1
 from orion.schemas.reverie_visual_run import ReverieVisualStepRequestV1, ReverieVisualStepResultV1
@@ -925,7 +990,23 @@ from orion.schemas.embodiment import (
     OrionTownPersonaV1,
     WorldPerceptionV1,
 )
+from orion.schemas.physical_body import (
+    PhysicalBodyActionRequestV1,
+    PhysicalBodyCommandV1,
+    PhysicalBodyControlOwnerV1,
+    PhysicalBodyOrionSessionV1,
+    PhysicalBodyOutcomeV1,
+    PhysicalBodyStateV1,
+    PhysicalBodyStoredV1,
+)
 
+from orion.schemas.town_sim import (
+    TownSimEventRequestV1,
+    TownSimEventResultV1,
+    TownSimPredictionScoreV1,
+    TownSimSceneResolvedV1,
+    TownSimStoredV1,
+)
 _REGISTRY: Dict[str, Type[BaseModel]] = {
     "GenericPayloadV1": GenericPayloadV1,
     "CoreEventV1": CoreEventV1,
@@ -1054,6 +1135,9 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "VisionEdgeActivityPayload": VisionEdgeActivityPayload,
     "VisionSceneInventoryV1": VisionSceneInventoryV1,
     "StreetEventV1": StreetEventV1,
+    "RoomArrivalEventV1": RoomArrivalEventV1,
+    "RoomArrivalLookRequestV1": RoomArrivalLookRequestV1,
+    "NamedSceneEntitiesV1": NamedSceneEntitiesV1,
     "VisionCropV1": VisionCropV1,
     "VisionCropObservationV1": VisionCropObservationV1,
     "PerceptExpectationV1": PerceptExpectationV1,
@@ -1110,6 +1194,9 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     # Session threads (orion/schemas/session_roundup_run.py): the hourly round-up run's brief (nested in
     # DurableRunRequestV1; Hub's round-up loop is the only producer).
     "SessionRoundupBriefV1": SessionRoundupBriefV1,
+    # Durable chat turns (orion/schemas/chat_turn_run.py): one Juniper chat turn brief (nested in
+    # DurableRunRequestV1; Hub submits through cortex-orch behind HUB_CHAT_DURABLE_ENABLED).
+    "ChatOrionTurnBriefV1": ChatOrionTurnBriefV1,
     # Intentions Prime takes on (orion/schemas/intention.py): the carry run's brief (nested in DurableRunRequestV1),
     # Prime's order and delivery calls to Hub and Hub's answers (HTTP, not bus kinds), and an adapter's output.
     "IntentionCarryBriefV1": IntentionCarryBriefV1,
@@ -1119,6 +1206,9 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "IntentionDeliverResultV1": IntentionDeliverResultV1,
     "IntentionSourceV1": IntentionSourceV1,
     "PrFieldNoteBriefV1": PrFieldNoteBriefV1,
+    # Code-review body-change briefs (orion/schemas/pr_review_brief_run.py): the run brief nested in
+    # DurableRunRequestV1. Hub submits it; durable-runs writes the dig line.
+    "PrReviewBriefRunBriefV1": PrReviewBriefRunBriefV1,
     "ReminiscenceRunBriefV1": ReminiscenceRunBriefV1,
     "DreamDayBriefV1": DreamDayBriefV1,
     "DreamDayAnswerV1": DreamDayAnswerV1,
@@ -1160,6 +1250,7 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "CuriosityTurnResultV1": CuriosityTurnResultV1,
     "CuriosityUrgentRequestV1": CuriosityUrgentRequestV1,
     "CuriositySelfInquiryRequestV1": CuriositySelfInquiryRequestV1,
+    "PrReviewClaimRequestV1": PrReviewClaimRequestV1,
     "HardwareWatchIncidentV1": HardwareWatchIncidentV1,
     "HardwareWatchReflexShedV1": HardwareWatchReflexShedV1,
     "PredictionForecastV1": PredictionForecastV1,
@@ -1173,7 +1264,6 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "HopReadingV1": HopReadingV1,
     "AttentionSalienceTraceV1": AttentionSalienceTraceV1,
     "AttentionLoopOutcomeV1": AttentionLoopOutcomeV1,
-    "PendingAttentionCardV1": PendingAttentionCardV1,
     "ChatStanceBrief": ChatStanceBrief,
     "RequestorContextV1": RequestorContextV1,
     "PresenceCompanionV1": PresenceCompanionV1,
@@ -1563,6 +1653,9 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     # Orion's now (integration design 2026-11-15, Part A patch 1): HTTP payloads of orion-durable-runs
     # GET /temporal-self/now, POST /temporal-self/now/use and GET /temporal-self/integration. No bus channel.
     "TemporalNowV1": TemporalNowV1,
+    "TemporalCatchupV1": TemporalCatchupV1,
+    "ExperienceEdgeV1": ExperienceEdgeV1,
+    "WorkingContextV1": WorkingContextV1,
     "TemporalNowItemV1": TemporalNowItemV1,
     "ExperienceCitesV1": ExperienceCitesV1,
     "ExperienceUseRowV1": ExperienceUseRowV1,
@@ -1578,10 +1671,25 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "OrganUseV1": OrganUseV1,
     "SubstrateBrainFrameV1": SubstrateBrainFrameV1,
     "CausalGeometryEdgeV1": CausalGeometryEdgeV1,
+    "CausalGeometryEdgeV2": CausalGeometryEdgeV2,
     "CausalGeometryDivergenceEntryV1": CausalGeometryDivergenceEntryV1,
     "CausalGeometrySnapshotV1": CausalGeometrySnapshotV1,
+    "CausalGeometrySnapshotV2": CausalGeometrySnapshotV2,
+    "StructureFeatureV1": StructureFeatureV1,
+    "WholeBodyStructureV1": WholeBodyStructureV1,
+    "BusTrafficPublishV1": BusTrafficPublishV1,
     "BusTrafficHopV1": BusTrafficHopV1,
     "BusTrafficRollupV1": BusTrafficRollupV1,
+    "BusTractStepV1": BusTractStepV1,
+    "BusTractV1": BusTractV1,
+    "BusTractBatchV1": BusTractBatchV1,
+    "MindAtlasContactV1": MindAtlasContactV1,
+    "MindAtlasConceptV1": MindAtlasConceptV1,
+    "MindAtlasWindowV1": MindAtlasWindowV1,
+    "MindAtlasContactBatchV1": MindAtlasContactBatchV1,
+    "MindAtlasTractEnrichmentV1": MindAtlasTractEnrichmentV1,
+    "MindAtlasTractEnrichmentBatchV1": MindAtlasTractEnrichmentBatchV1,
+    "MindAtlasBatchV1": MindAtlasBatchV1,
     "HeartbeatSeatRollupV1": HeartbeatSeatRollupV1,
     "BrainRegionV1": BrainRegionV1,
     "BrainSpotlightV1": BrainSpotlightV1,
@@ -1672,6 +1780,42 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     # Regulation state (Temporal Self rev 4 R3, 2026-10-10). Redis orion:regulation:latest and
     # GET /regulation/state only; no bus channel until a bus consumer exists. Also in SCHEMA_REGISTRY.
     "RegulationStateV1": RegulationStateV1,
+    # Feeling appraisal & core-affect readout (2026-12-21, Patch 0 offline primitives + replay).
+    # No bus channel in Patch 0; Patch 1 adds Redis orion:feeling:latest and temporal_self_event transitions.
+    "FeelingFrameV1": FeelingFrameV1,
+    "FeelingTransitionV1": FeelingTransitionV1,
+    # Rest mode (2026-12-15): Redis orion:mesh:rest_mode only, read by every alarm; no bus channel.
+    "RestModeStateV1": RestModeStateV1,
+    # Prime's presence (issue #5156): the event goes on orion:prime:presence; the value and the switch are Redis only.
+    "PrimePresenceEventV1": PrimePresenceEventV1,
+    "PrimePresenceV1": PrimePresenceV1,
+    "PrimePresenceSwitchV1": PrimePresenceSwitchV1,
+    "TemporalSurpriseV1": TemporalSurpriseV1,
+    # The sentinels' ledger (issue #5157): Postgres scout_look and scout_region_baseline only, no bus channel.
+    "ScoutLookV1": ScoutLookV1,
+    "ScoutRegionBaselineV1": ScoutRegionBaselineV1,
+    # The explorers' ledger (issue #5157): Postgres only, written by orion-explorer. A stored finding is announced by its id
+    # on orion:exploration:finding (ExplorationFindingStoredV1 below).
+    "ExplorationWorkV1": ExplorationWorkV1,
+    "WorkChainV1": WorkChainV1,
+    "ExplorationFindingV1": ExplorationFindingV1,
+    "LinkCandidateV1": LinkCandidateV1,
+    # The work agenda (issue #5158). The two messages are ids only. The rest is Redis orion:prime:agenda, written by orion-mind,
+    # and orion-explorer's GET /exploration/findings.
+    "ExplorationFindingStoredV1": ExplorationFindingStoredV1,
+    "PrimeAgendaChangedV1": PrimeAgendaChangedV1,
+    "PrimeAgendaV1": PrimeAgendaV1,
+    "AgendaItemV1": AgendaItemV1,
+    "AgendaThreadV1": AgendaThreadV1,
+    "AgendaSupportV1": AgendaSupportV1,
+    "AgendaSplitV1": AgendaSplitV1,
+    "AgendaDirectionV1": AgendaDirectionV1,
+    "AgendaAnswerV1": AgendaAnswerV1,
+    "AgendaRefusalV1": AgendaRefusalV1,
+    "CommissionedLookV1": CommissionedLookV1,
+    "CommissionedLookReportV1": CommissionedLookReportV1,
+    "AgendaFindingV1": AgendaFindingV1,
+    "AgendaFindingsPageV1": AgendaFindingsPageV1,
     "SettledBetV1": SettledBetV1,
     "FacultyRecordV1": FacultyRecordV1,
     "SelfMonitorStateV1": SelfMonitorStateV1,
@@ -1690,6 +1834,10 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "DoorFaultV1": DoorFaultV1,
     "HostReachCensusV1": HostReachCensusV1,
     "OrionProjectV1": OrionProjectV1,
+    "OrionProjectIdeaV1": OrionProjectIdeaV1,
+    "OrionProjectChoiceV1": OrionProjectChoiceV1,
+    # Orion's wants (issue #4693): dig want publishes, sql-writer appends orion_want_event.
+    "OrionWantEventV1": OrionWantEventV1,
     # Family C Experiment 1 (2026-11-16): a run-cap override on one family's start gate. Redis only
     # (orion:physiology:run_cap:<family>, always with a TTL); no channel. Also in SCHEMA_REGISTRY.
     "RunCapOverrideV1": RunCapOverrideV1,
@@ -1711,6 +1859,7 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "CuriosityOfferPlanResultV1": CuriosityOfferPlanResultV1,
     "CuriosityOfferPlanAnswerV1": CuriosityOfferPlanAnswerV1,
     "PrimeConcernsViewV1": PrimeConcernsViewV1,
+    "PrimeStretchViewV1": PrimeStretchViewV1,
     # Curiosity replica patch 4 (answers to Prime). Also in SCHEMA_REGISTRY below.
     "CuriosityFocusRefusalRequestV1": CuriosityFocusRefusalRequestV1,
     "CuriosityFocusRefusalResultV1": CuriosityFocusRefusalResultV1,
@@ -1779,9 +1928,24 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "CockpitHopV1": CockpitHopV1,
     "HarnessRunV1": HarnessRunV1,
     "EmbodimentIntentV1": EmbodimentIntentV1,
+    "TownSimEventRequestV1": TownSimEventRequestV1,
+    "TownSimEventResultV1": TownSimEventResultV1,
+    "TownSimSceneResolvedV1": TownSimSceneResolvedV1,
+    "TownSimPredictionScoreV1": TownSimPredictionScoreV1,
+    "TownSimStoredV1": TownSimStoredV1,
     "EmbodimentOutcomeV1": EmbodimentOutcomeV1,
     "WorldPerceptionV1": WorldPerceptionV1,
     "OrionTownPersonaV1": OrionTownPersonaV1,
+    # Physical body (Hermes) Phase 1 contracts. Also in SCHEMA_REGISTRY.
+    # Live publish from orion-body-runtime is Phase 2.
+    "PhysicalBodyStateV1": PhysicalBodyStateV1,
+    "PhysicalBodyActionRequestV1": PhysicalBodyActionRequestV1,
+    "PhysicalBodyCommandV1": PhysicalBodyCommandV1,
+    "PhysicalBodyOutcomeV1": PhysicalBodyOutcomeV1,
+    "PhysicalBodyControlOwnerV1": PhysicalBodyControlOwnerV1,
+    "PhysicalBodyStoredV1": PhysicalBodyStoredV1,
+    # Phase 6: nested in PhysicalBodyStateV1.orion_session. No bus channel of its own.
+    "PhysicalBodyOrionSessionV1": PhysicalBodyOrionSessionV1,
     # Layer A1 clock measure (R10/R23/R24). Postgres rhythm_clock_measure. No bus channel.
     # Also in SCHEMA_REGISTRY.
     "RhythmClockMeasureV1": RhythmClockMeasureV1,
@@ -1936,6 +2100,18 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "StreetEventV1": SchemaRegistration(
         model=StreetEventV1,
         kind="vision.street.event.v1",
+    ),
+    "RoomArrivalEventV1": SchemaRegistration(
+        model=RoomArrivalEventV1,
+        kind="vision.room.arrival.v1",
+    ),
+    "RoomArrivalLookRequestV1": SchemaRegistration(
+        model=RoomArrivalLookRequestV1,
+        kind="vision.room.look.request.v1",
+    ),
+    "NamedSceneEntitiesV1": SchemaRegistration(
+        model=NamedSceneEntitiesV1,
+        kind="vision.named_scene.entities.v1",
     ),
     # Walkway camera (docs/superpowers/specs/2026-09-22-walkway-camera-busy-
     # world-design.md). PerceptExpectationV1/VisionCropV1 are persisted/nested
@@ -2099,6 +2275,11 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
         model=ActionOutcomeEmitV1,
         kind="action.outcome.emit.v1",
     ),
+    "TownSimEventRequestV1": SchemaRegistration(model=TownSimEventRequestV1, kind="town.sim.event.request.v1"),
+    "TownSimEventResultV1": SchemaRegistration(model=TownSimEventResultV1, kind="town.sim.event.result.v1"),
+    "TownSimSceneResolvedV1": SchemaRegistration(model=TownSimSceneResolvedV1, kind="town.sim.scene.resolved.v1"),
+    "TownSimPredictionScoreV1": SchemaRegistration(model=TownSimPredictionScoreV1, kind="town.sim.prediction.scored.v1"),
+    "TownSimStoredV1": SchemaRegistration(model=TownSimStoredV1, kind="town.sim.stored.v1"),
     "EmbodimentIntentV1": SchemaRegistration(
         model=EmbodimentIntentV1, kind="embodiment.intent.v1"
     ),
@@ -2111,6 +2292,31 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "OrionTownPersonaV1": SchemaRegistration(
         model=OrionTownPersonaV1, kind="embodiment.persona.v1"
     ),
+    # Physical body (Hermes) Phase 1. State channel registered; action/command/
+    # outcome/control_owner are registry-only until Phase 2/4 producers exist.
+    "PhysicalBodyStateV1": SchemaRegistration(
+        model=PhysicalBodyStateV1, kind="physical_body.state.v1"
+    ),
+    # Reshaped in place by the Phase 6 build (spec 2026-12-09-body-car-phase6-command-mode-spec.md,
+    # "Proposed schema / API changes" item 1): seven never-used fields removed, motion / effort /
+    # duration_ms / why / orion_session_id added. The kind was never published, consumed or stored
+    # before that, so it keeps v1. Channel: orion:physical_body:action_request.
+    "PhysicalBodyActionRequestV1": SchemaRegistration(
+        model=PhysicalBodyActionRequestV1, kind="physical_body.action_request.v1"
+    ),
+    "PhysicalBodyCommandV1": SchemaRegistration(
+        model=PhysicalBodyCommandV1, kind="physical_body.command.v1"
+    ),
+    "PhysicalBodyOutcomeV1": SchemaRegistration(
+        model=PhysicalBodyOutcomeV1, kind="physical_body.outcome.v1"
+    ),
+    "PhysicalBodyControlOwnerV1": SchemaRegistration(
+        model=PhysicalBodyControlOwnerV1, kind="physical_body.control_owner.v1"
+    ),
+    # Phase 4: sql-writer's durable ack to the Hermes outbox (orion:physical_body:stored).
+    "PhysicalBodyStoredV1": SchemaRegistration(
+        model=PhysicalBodyStoredV1, kind="physical_body.stored.v1"
+    ),
     "AttentionSalienceTraceV1": SchemaRegistration(
         model=AttentionSalienceTraceV1,
         kind="attention.salience.trace.v1",
@@ -2118,10 +2324,6 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "AttentionLoopOutcomeV1": SchemaRegistration(
         model=AttentionLoopOutcomeV1,
         kind="attention.loop.outcome.v1",
-    ),
-    "PendingAttentionCardV1": SchemaRegistration(
-        model=PendingAttentionCardV1,
-        kind="attention.pending.card.v1",
     ),
     "SubstrateBrainFrameV1": SchemaRegistration(
         model=SubstrateBrainFrameV1,
@@ -2131,9 +2333,37 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
         model=CausalGeometrySnapshotV1,
         kind="causal.geometry.snapshot.v1",
     ),
+    "CausalGeometrySnapshotV2": SchemaRegistration(
+        model=CausalGeometrySnapshotV2,
+        kind="causal.geometry.snapshot.v2",
+    ),
+    "WholeBodyStructureV1": SchemaRegistration(
+        model=WholeBodyStructureV1,
+        kind="causal.geometry.structure.v1",
+    ),
     "BusTrafficRollupV1": SchemaRegistration(
         model=BusTrafficRollupV1,
         kind="bus.traffic.rollup.v1",
+    ),
+    "BusTractBatchV1": SchemaRegistration(
+        model=BusTractBatchV1,
+        kind="bus.tract.batch.v1",
+    ),
+    "MindAtlasBatchV1": SchemaRegistration(
+        model=MindAtlasBatchV1,
+        kind="mind.atlas.batch.v1",
+    ),
+    "MindAtlasWindowV1": SchemaRegistration(
+        model=MindAtlasWindowV1,
+        kind="mind.atlas.window.v1",
+    ),
+    "MindAtlasContactBatchV1": SchemaRegistration(
+        model=MindAtlasContactBatchV1,
+        kind="mind.atlas.contact_batch.v1",
+    ),
+    "MindAtlasTractEnrichmentBatchV1": SchemaRegistration(
+        model=MindAtlasTractEnrichmentBatchV1,
+        kind="mind.atlas.tract_enrichment.v1",
     ),
     "HeartbeatSeatRollupV1": SchemaRegistration(
         model=HeartbeatSeatRollupV1,
@@ -2215,6 +2445,7 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "CuriosityTurnResultV1": SchemaRegistration(model=CuriosityTurnResultV1, kind="curiosity.turn.result.v1"),
     "CuriosityUrgentRequestV1": SchemaRegistration(model=CuriosityUrgentRequestV1, kind=URGENT_REQUEST_KIND),
     "CuriositySelfInquiryRequestV1": SchemaRegistration(model=CuriositySelfInquiryRequestV1, kind=SELF_INQUIRY_REQUEST_KIND),
+    "PrReviewClaimRequestV1": SchemaRegistration(model=PrReviewClaimRequestV1, kind=PR_REVIEW_CLAIM_REQUEST_KIND),
     "HardwareWatchIncidentV1": SchemaRegistration(model=HardwareWatchIncidentV1, kind=HARDWARE_WATCH_INCIDENT_KIND),
     "HardwareWatchReflexShedV1": SchemaRegistration(model=HardwareWatchReflexShedV1, kind=HARDWARE_WATCH_REFLEX_SHED_KIND),
     "PredictionForecastV1": SchemaRegistration(model=PredictionForecastV1, kind=PREDICTION_FORECAST_KIND),
@@ -2344,6 +2575,10 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
         model=PrimeConcernsViewV1,
         kind="prime.concerns.view.v1",
     ),
+    "PrimeStretchViewV1": SchemaRegistration(
+        model=PrimeStretchViewV1,
+        kind="prime.stretch.view.v1",
+    ),
     # Curiosity replica patch 4: the focus refusal RPC (orion-mind -> Hub), the replica's replies view (Redis
     # orion:curiosity:replica:replies, read by Prime) and the refusal written next to a regulate signal (Redis
     # orion:prime:regulate:<family> field refusal, read by the market). Also in `_REGISTRY` above.
@@ -2385,6 +2620,12 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
         kind=RHYTHM_CLOCK_MEASURE_KIND,
     ),
     "OrionProjectV1": SchemaRegistration(model=OrionProjectV1, kind=ORION_PROJECT_KIND),
+    "OrionProjectIdeaV1": SchemaRegistration(model=OrionProjectIdeaV1, kind=ORION_PROJECT_IDEA_KIND),
+    "OrionProjectChoiceV1": SchemaRegistration(model=OrionProjectChoiceV1, kind=ORION_PROJECT_CHOICE_KIND),
+    "OrionWantEventV1": SchemaRegistration(model=OrionWantEventV1, kind=ORION_WANT_KIND),
+    # Feeling Patch 0 (2026-12-21): offline appraisal + core-affect readout contracts. No bus channel yet.
+    "FeelingFrameV1": SchemaRegistration(model=FeelingFrameV1, kind=FEELING_FRAME_KIND),
+    "FeelingTransitionV1": SchemaRegistration(model=FeelingTransitionV1, kind=FEELING_TRANSITION_KIND),
 }
 
 

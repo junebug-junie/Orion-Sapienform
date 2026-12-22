@@ -39,6 +39,8 @@ from orion.schemas.hardware_watch import (
     HARDWARE_WATCH_INCIDENT_CHANNEL, HARDWARE_WATCH_REFLEX_SHED_CHANNEL, HardwareWatchIncidentV1,
     HardwareWatchReflexShedV1,
 )
+from orion.gpu_pool.body_session import BODY_STATE_CHANNEL
+from orion.schemas.physical_body import PhysicalBodyStateV1
 
 from app.controller_alert import build_fault_request, build_perception_request, make_notify_alert
 from app.guards import GuardReader
@@ -202,6 +204,16 @@ async def _guards_forever(reader: GuardReader) -> None:
                 pass
 
 
+async def _on_body_state(env: BaseEnvelope) -> None:
+    """Body state -> yield long GPU jobs while the car session is live. Does not command the car."""
+    try:
+        state = PhysicalBodyStateV1.model_validate(env.payload or {})
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("gpu_pool_body_state_invalid err=%s", str(exc)[:300])
+        return
+    runtime.note_body_state(state, runtime.now())
+
+
 async def _on_incident(env: BaseEnvelope) -> None:
     """orion-hardware-watch incident -> the cooling_incident shed signal (U4)."""
     try:
@@ -293,13 +305,27 @@ async def lifespan(app: FastAPI):
     _chassis.append(heartbeat)
 
     # One pool for the checkpointer and the projection (see feedback: the saver needs a pool).
-    await ensure_checkpoint_schema(_settings.postgres_uri)
-    _pool = AsyncConnectionPool(conninfo=_settings.postgres_uri, min_size=2, max_size=10, open=False,
+    from orion.postgres.checkpoint_setup import refuse_unless_current
+    from orion.postgres.dsn import require_nonempty, with_application_name
+
+    dsn = with_application_name(
+        require_nonempty(_settings.postgres_uri, "GPU_POOL_PG_DSN", "orion_gpu_pool"),
+        "orion-gpu-pool",
+    )
+    await ensure_checkpoint_schema(dsn)
+    _pool = AsyncConnectionPool(conninfo=dsn, min_size=2, max_size=10, open=False,
                                 kwargs=pool_kwargs())
     await _pool.open()
+    from orion.postgres.dsn import require_role
+
+    async with _pool.connection() as conn:
+        row = await (await conn.execute("SELECT current_user")).fetchone()
+        require_role(row["current_user"], "orion_gpu_pool")
     saver = AsyncPostgresSaver(_pool)
-    await saver.setup()
-    _store = PostgresStore(_pool, conninfo=_settings.postgres_uri)
+    # No CREATE on gpu_pool. setup() fails on CREATE TABLE IF NOT EXISTS even when
+    # the tables exist. Skip it when checkpoint_migrations is already current.
+    await refuse_unless_current(_pool, "gpu_pool")
+    _store = PostgresStore(_pool, conninfo=dsn)
     logger.info("gpu_pool_waiting_for_leader_lock")
     await _store.leader()
     logger.info("gpu_pool_leader_acquired")
@@ -352,7 +378,8 @@ async def lifespan(app: FastAPI):
         cfg=cfg, profiles=profiles, store=_store, graph=build_lease_graph(lambda: cfg, saver), bus=_bus,
         prober=prober, mode=_settings.mode,
         service_name=_settings.service_name, announce_stale_sec=_settings.announce_stale_sec,
-        probe_interval_sec=_settings.probe_interval_sec, state_publish_sec=_settings.state_publish_sec,
+        probe_interval_sec=_settings.probe_interval_sec, probe_timeout_sec=_settings.probe_timeout_sec,
+        state_publish_sec=_settings.state_publish_sec,
         replay_payload_max_bytes=_settings.replay_payload_max_bytes,
         value_order=ValueOrderConfig(enabled=_settings.value_order_enabled, margin=_settings.value_margin,
                                      aging_per_h=_settings.value_aging_per_h),
@@ -375,7 +402,8 @@ async def lifespan(app: FastAPI):
         perception_alert_held_sec_per_hour=_settings.perception_alert_held_sec_per_hour,
         perception_realert_sec=_settings.perception_realert_sec,
         event_stream=event_sink,
-        short_system_cap_armed=_settings.short_system_cap_armed)
+        short_system_cap_armed=_settings.short_system_cap_armed,
+        body_session_yield=_settings.body_session_yield)
     # Stage 5.7: every swap seat with a launch block is actuated; pause_actuation is the only stop.
     logger.info("gpu_pool_actuation mode=%s seats=%s", _settings.mode, sorted(runtime.actuated) or "none")
     from orion.gpu_pool.short_system_cap import below_system_hold_floor, SYSTEM_MAX_HOLD_FLOOR_SEC
@@ -416,8 +444,13 @@ async def lifespan(app: FastAPI):
     reflex = Hunter(_cfg(), handler=_on_reflex_shed, patterns=[HARDWARE_WATCH_REFLEX_SHED_CHANNEL])
     await reflex.start_background()
     _chassis.append(reflex)
+    body = Hunter(_cfg(), handler=_on_body_state, patterns=[BODY_STATE_CHANNEL])
+    await body.start_background()
+    _chassis.append(body)
     logger.info("gpu_pool_shed enabled=%s orion_shed_enabled=%s channels=%s", _settings.shed_enabled,
                 _settings.orion_shed_enabled, [HARDWARE_WATCH_INCIDENT_CHANNEL, HARDWARE_WATCH_REFLEX_SHED_CHANNEL])
+    logger.info("gpu_pool_body_session_yield enabled=%s channel=%s", _settings.body_session_yield,
+                BODY_STATE_CHANNEL)
     _stop.clear()
     if any(spec.swap and spec.swap.guards for spec in cfg.roles.values()):
         _tasks.append(asyncio.create_task(_guards_forever(GuardReader(cabinet_url=_settings.cabinet_url))))

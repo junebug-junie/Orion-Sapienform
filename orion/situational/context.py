@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
+from .conversation_clock import classify_conversation_phase
 from .identity_ask_cooldown import try_claim_identity_ask
 from .juniper_affect_state import read_latest_juniper_affect
 from .perception_reader import (
@@ -1040,71 +1041,6 @@ def _season_label(month: int) -> str:
     return "autumn"
 
 
-def classify_conversation_phase(
-    last_user_turn_at: datetime | None,
-    now_utc: datetime,
-    tz_name: str,
-) -> dict[str, Any]:
-    """The conversation wall clock: bucket the time since Juniper's last turn.
-
-    Pure function, shared by the live situation build and by the
-    ``conversation_phase`` stamp persisted on each chat turn (memory episode
-    boundary Fix 1), so both read the same clock with the same buckets.
-    Returns phase_change, continuity_mode, topic_staleness_risk,
-    response_adjustments, crossed_day and delta_user_seconds.
-    """
-    delta_user = int((now_utc - last_user_turn_at).total_seconds()) if last_user_turn_at else None
-    phase = "unknown"
-    continuity = "continue_directly"
-    risk = "none"
-    adjustments: list[str] = []
-    crossed_day = False
-    days_crossed = 0
-    if last_user_turn_at:
-        tz = ZoneInfo(tz_name)
-        days_crossed = (now_utc.astimezone(tz).date() - last_user_turn_at.astimezone(tz).date()).days
-        crossed_day = days_crossed != 0
-        if delta_user is not None and delta_user < 120:
-            phase = "same_breath"
-        elif delta_user < 20 * 60:
-            phase = "short_pause"
-        elif delta_user < 3 * 3600:
-            phase = "resumed_thread"
-            continuity = "lightly_resume"
-            risk = "low"
-        # long_gap runs to 48 h. It used to stop at 12 h, so every 12-48 h gap
-        # (the usual "talk again the next evening") fell through as "unknown"
-        # with continuity=continue_directly, and the crossed_day override
-        # below skips "unknown". Live 2026-10-20: a 45 h gap told the motor to
-        # continue directly, and Orion said "hope Lagoon was magical today"
-        # about a Lagoon day two days earlier.
-        elif delta_user < 48 * 3600:
-            phase = "long_gap"
-            continuity = "reorient"
-            risk = "medium"
-            adjustments.append("Reorient before acting on stale operational context.")
-        else:
-            phase = "stale_thread"
-            continuity = "revalidate_context"
-            risk = "high"
-            adjustments.append("Revalidate volatile assumptions and preflight checks.")
-        # Exactly one local midnight: a 33 h Sat-night -> Mon-morning gap is
-        # not "next day", so it stays long_gap.
-        if days_crossed == 1 and phase not in {"stale_thread", "unknown"}:
-            phase = "next_day"
-            continuity = "reorient"
-            risk = "medium"
-            adjustments.append("Crossed day boundary; lightly re-anchor timeline.")
-    return {
-        "phase_change": phase,
-        "continuity_mode": continuity,
-        "topic_staleness_risk": risk,
-        "response_adjustments": adjustments,
-        "crossed_day": crossed_day,
-        "delta_user_seconds": delta_user,
-    }
-
-
 def conversation_phase_stamp(
     phase: dict[str, Any], *, source: str
 ) -> dict[str, Any]:
@@ -2047,6 +1983,7 @@ async def _build_room_perception_context(
         percept = await asyncio.to_thread(
             fetch_latest_percept,
             stream_ids=cfg.perception_stream_ids or [cfg.perception_stream_id],
+            fresh_sec=cfg.perception_max_age_seconds,
         )
     except Exception as exc:  # noqa: BLE001 -- provider contract is fail-open
         diagnostics.provider_status["perception"] = "error"
@@ -2070,6 +2007,13 @@ async def _build_room_perception_context(
     age = percept_age_seconds(percept.get("observed_at"))
     if age is None or age > cfg.perception_max_age_seconds:
         diagnostics.provider_status["perception"] = "stale"
+        # The read worked and the scene was too old. Without this line that looks
+        # the same in the prompt as a failed read (Orion, PR #5160 round 2).
+        logger.warning(
+            "situation_room_percept_stale age_sec=%s max_age_sec=%s",
+            None if age is None else int(age),
+            cfg.perception_max_age_seconds,
+        )
         # observed_at is carried even when stale so a debug surface can say how
         # old, but scene_summary is NOT -- a stale summary in the payload is a
         # stale summary one refactor away from reaching a prompt.

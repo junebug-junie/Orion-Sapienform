@@ -47,7 +47,9 @@ class _FakeConn:
             return self.lived
         if "self_concept_history" in sql:
             assert args[0] == SELF_DEFINITION_CONCEPT_ID
-            assert "ORDER BY created_at DESC" in sql, "current must be created_at, not version -- see review finding"
+            assert "ORDER BY (change_note IS NOT NULL) DESC, created_at DESC" in sql, (
+                "current prefers self.now rows (change_note IS NOT NULL), then created_at DESC, not version"
+            )
             return self.history
         if "journal_entries" in sql:
             assert args[0] == SELF_INQUIRY_JOURNAL_TITLE
@@ -163,13 +165,26 @@ def test_eval_rows_are_scoped_to_the_single_latest_run() -> None:
     conn = _FakeConn(
         eval_run_id="20260909T051243Z-aa07f6",
         eval_rows=[
-            {"question_key": "what_are_you", "question": "q1", "self_label_score": 1, "grounded_record_score": 3, "answer_source": "harness_trace"},
+            {"question_key": "what_are_you", "question": "q1", "self_label_score": 1, "grounded_record_score": 3, "answer_source": "harness_trace", "notes": None},
         ],
     )
     view = asyncio.run(read_self_panel(_FakePool(conn)))
     assert view.latest_eval_run_id == "20260909T051243Z-aa07f6"
     assert len(view.latest_eval) == 1
     assert view.latest_eval[0].question_key == "what_are_you"
+
+
+def test_scores_marked_not_a_measurement_are_not_shown() -> None:
+    """Issue #5600. The row says why it is blank (Orion's review of PR #5692, round 2, Q5)."""
+    marked = {"question_key": "k", "question": "q", "self_label_score": 0, "grounded_record_score": 3,
+              "answer_source": "http"}
+    conn = _FakeConn(eval_run_id="r1", eval_rows=[
+        {**marked, "notes": "x=1; self_definition_status=read_failed(unreachable); scores are not a measurement; motor_steps=9"},
+        {**marked, "answer_source": "none", "notes": "answer_empty_from_both_sources; scores are not a measurement"}])
+    rows = to_payload(asyncio.run(read_self_panel(_FakePool(conn))))["latest_eval"]
+    assert all((r["self_label_score"], r["grounded_record_score"]) == (None, None) for r in rows)
+    assert [r["not_scored"] for r in rows] == [
+        "self_definition_status=read_failed(unreachable)", "answer_empty_from_both_sources"]
 
 
 def test_no_eval_rows_ever_run_yet() -> None:
@@ -184,7 +199,7 @@ def test_to_payload_round_trips_every_field() -> None:
         history=[_row(2, ["ev1", "ev2"])],
         journals=[{"created_at": datetime(2026, 9, 8, tzinfo=timezone.utc), "body": "wrote this"}],
         eval_run_id="r1",
-        eval_rows=[{"question_key": "k", "question": "q", "self_label_score": 0, "grounded_record_score": 3, "answer_source": "harness_trace"}],
+        eval_rows=[{"question_key": "k", "question": "q", "self_label_score": 0, "grounded_record_score": 3, "answer_source": "harness_trace", "notes": None}],
     )
     view = asyncio.run(read_self_panel(_FakePool(conn)))
     payload = to_payload(view)
@@ -195,3 +210,4 @@ def test_to_payload_round_trips_every_field() -> None:
     assert payload["journal_entries"][0]["body"] == "wrote this"
     assert payload["latest_eval_run_id"] == "r1"
     assert payload["latest_eval"][0]["question_key"] == "k"
+    assert payload["latest_eval"][0]["not_scored"] is None

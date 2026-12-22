@@ -336,6 +336,14 @@ def test_the_motors_own_kills_and_unknown_reasons_stay_failed_to_execute(stop_re
     assert {r["void_reason"] for r in settle(_bet(), art, NOW)} == {"failed_to_execute"}
 
 
+@pytest.mark.parametrize("resting,reason", [(True, "host_resting"), (False, "failed_to_execute")])
+def test_a_turn_that_could_not_run_while_the_model_host_rested_is_not_a_failed_turn(resting, reason):
+    rows = settle(_bet(), _art(text="", code=1), NOW, rested=lambda start, end: resting)
+    assert {r["void_reason"] for r in rows} == {reason}
+    # a turn that did run is graded, rest or not
+    assert not any(r["void_reason"] == "host_resting" for r in settle(_bet(), _art(), NOW, rested=lambda s, e: True))
+
+
 def test_an_old_record_without_stop_reason_stays_failed_to_execute():
     assert "stop_reason" not in _art(code=-9)
     assert {r["void_reason"] for r in settle(_bet(), _art(code=-9), NOW)} == {"failed_to_execute"}

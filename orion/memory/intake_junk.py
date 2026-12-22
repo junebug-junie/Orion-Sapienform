@@ -182,6 +182,8 @@ def hub_command_workflow(prompt: str) -> str | None:
     match = resolve_user_workflow_invocation(prompt or "")
     if match is None:
         return None
+    if match.workflow_id == "pr_review_claim":
+        return match.workflow_id  # its resolver already requires the whole message to be the ask
     if match.matched_alias.endswith("_v1"):
         # Synthetic alias of the time-bounded journal resolver.
         # The window phrase ("the last 34 minutes") is the command itself;

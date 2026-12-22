@@ -7,7 +7,7 @@ Spec: docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md, 
   in the 30 days before it that were strictly smaller, by the kind's declared magnitude
   (``MAGNITUDE_RULES``; the rule itself is ``orion.physiology.event_wants.source_salience``). Under 20
   past events, or a kind with no magnitude: salience is None, never 0. Use never feeds salience.
-* ``build_now`` picks at most 12 items, at most 2 per organ, never the reader's own organ. Fair ranking (#3783):
+* ``build_now`` picks at most ``max_items`` items (default NOW_DEFAULT_MAX_ITEMS, the served cap, 24; never past NOW_MAX_ITEMS, 32 since #5637, so every organ can keep a seat even with 3 pins) and records the cap it used in ``max_items``, at most 2 per organ, never the reader's own organ. Fair ranking (#3783):
   every organ gets a seat before any gets a second; inside an organ every kind's best row comes before any kind's
   second; then salience (an unscored row stands at 0.5, its expected place in its own history, never 0), fewer rows
   of the kind in the window, newest. Rows about what the reader holds (``held`` refs, exact id match) come first.
@@ -24,7 +24,9 @@ registry file and orion-durable-runs reads rows and stores what this returns.
 from __future__ import annotations
 
 import hashlib
+import logging
 import math
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence, get_args
@@ -38,6 +40,7 @@ from orion.schemas.temporal_self import (
     NOW_LABEL_MAX,
     NOW_MAX_CITES,
     NOW_MAX_HELD_REFS,
+    NOW_DEFAULT_MAX_ITEMS,
     NOW_MAX_ITEMS,
     NOW_MAX_PER_ORGAN,
     NOW_RELATED_REFS_CAP,
@@ -49,8 +52,18 @@ from orion.schemas.temporal_self import (
     TemporalNowItemV1,
     TemporalNowV1,
     TemporalSourceKind,
+    coerce_temporal_now,  # re-export; definition lives in schemas (thin readers)
 )
 
+logger = logging.getLogger(__name__)
+
+# A related ref longer than this is not an id (stored consolidation_window_close rows hold whole chat turns, #4752);
+# it is left out of the item, never cut. Real refs: reading URLs run to ~225 chars, act object_refs are cut at 300.
+NOW_REF_MAX = 512
+# Organs whose cites code picks from the list (field_goals, projects). Such a cite says nothing about what drew a reader.
+CODE_CITED_ORGANS = frozenset({"field_goals", "projects"})
+# Reads no model chooses from: those, and play, which shows its first 3 rows.
+NO_CHOICE_ORGANS = CODE_CITED_ORGANS | {"play"}
 NOW_MAX_PINNED = 3  # a need's content rows a reader may pin into its now (build_now ``pinned``)
 USE_WINDOW = timedelta(hours=24)  # a use counts for the metric when cited within 24 h of the event
 EXPERIENCE_PREFIX = "experience:"
@@ -71,6 +84,7 @@ __all__ = [
     "held_lookup",
     "held_ref_keys",
     "held_refs_of",
+    "keep_latest_review_per_pr",
     "magnitude",
     "now_label",
     "parse_organs",
@@ -178,6 +192,40 @@ def _sum_present(*vals: Any) -> Optional[float]:
 
 _SEVERITY = {"degraded": 1.0, "critical": 2.0}
 
+
+# Body car magnitudes (action_outcome_magnitude, body_event_magnitude): HAND-SET ranks, UNVERIFIED against any
+# outcome. Inert until a kind has 20 past events (salience is NULL before that), and the car has far fewer today.
+# Revisit at body car Phase 6, when Cortex first acts on a physical goal and real outcomes exist (Orion round 3 on
+# PR #4763). link_restored has the same magnitude as link_lost (Orion's review of PR #4797, question 7): with none it
+# sorts NULLS LAST in NOW_CANDIDATES_SQL and a felt link_lost could be shown without its answer.
+def _action_outcome_magnitude(p: Mapping[str, Any]) -> Optional[float]:
+    status = str(p.get("status") or "")
+    if status in ("stopped_by_safety", "interrupted_manual_takeover"):
+        return 3.0
+    if status in ("failed", "timeout", "rejected"):
+        return 2.0
+    if p.get("motion_observed") is not None and p.get("witness_reason") == "witnessed":
+        return 1.0
+    # Phase 6 (D4): Orion's own admitted move is an experience even unwitnessed, so it has a magnitude and never
+    # sorts NULLS LAST in NOW_CANDIDATES_SQL. It ranks BELOW a camera-witnessed drive (Orion's review of PR #4941,
+    # question 3): until the witness is calibrated the only evidence is the command path reporting on itself, and
+    # status unknown means the runtime never saw the output applied. HAND-SET like the rest of this rule;
+    # UNVERIFIED against outcomes (0 Orion moves stored on 2026-12-10).
+    if p.get("source") == "orion" and status in ("completed", "unknown"):
+        return 0.5
+    return None
+
+
+def _body_event_magnitude(p: Mapping[str, Any]) -> Optional[float]:
+    kind = str(p.get("kind") or "")
+    if kind in ("fault", "session_opened") or (kind == "control_changed" and p.get("to_value") == "E_STOP"):
+        return 3.0
+    if kind == "control_changed" and p.get("to_value") == "RC_CONTROL":
+        return 2.0
+    if kind in ("link_lost", "link_restored"):
+        return 1.0
+    return None
+
 MAGNITUDE_RULES: dict[str, Callable[[Mapping[str, Any]], Optional[float]]] = {
     # dream: hypotheses the cycle formed (dream_cycle.hypothesis_count)
     "dream_hypothesis_count": lambda r: _num((r.get("payload") or {}).get("hypothesis_count")),
@@ -203,6 +251,13 @@ MAGNITUDE_RULES: dict[str, Callable[[Mapping[str, Any]], Optional[float]]] = {
     # prediction: a finished randomised experiment's |estimate| / SE of its primary outcome
     # (sources.experiment_result). A clear effect is more notable than a null; z does not drift with age.
     "effect_z": lambda r: (lambda z: abs(z) if z is not None else None)(_num((r.get("payload") or {}).get("effect_z"))),
+    # body car (Phase 4 spec section 4.3): ranks body rows only against each other (salience is per kind).
+    # HAND-SET, UNVERIFIED, inert under 20 past events; revisit at Phase 6 (see _action_outcome_magnitude).
+    # embodied_action: safety stop or takeover 3, failure / timeout / gate refusal of an Orion action 2, witnessed 1,
+    # Orion's own unwitnessed move 0.5.
+    "action_outcome_magnitude": lambda r: _action_outcome_magnitude(r.get("payload") or {}),
+    # embodied_body_event: fault (incl. a faulted power-on) or E_STOP 3, RC takeover 2, link_lost / link_restored 1.
+    "body_event_magnitude": lambda r: _body_event_magnitude(r.get("payload") or {}),
 }
 
 
@@ -229,6 +284,8 @@ def salience_of(mag: Optional[float], at: datetime, history: Iterable[tuple[date
 
 # --------------------------------------------------------------------------- labels
 
+_WANT_WORDS = {"spoke": "I want", "changed": "I changed a want to", "dropped": "I let go of wanting"}
+
 _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
     # Never the experiment arm (#3458): the three-arm curiosity test (#3183) and the dream/control hypothesis
     # test are blinded, and the now is read by Prime, every chat turn's Prime block and the roundup. The arm
@@ -245,9 +302,16 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
     "vision_percept": lambda p: "saw " + ", ".join(str(x) for x in (p.get("entities") or [])[:6]),
     "metacog_observation": lambda p: f"metacog trigger {p.get('trigger_kind')}",
     "presence_transition": lambda p: f"room presence {p.get('from_state')} -> {p.get('to_state')}",
+    "room_arrival": lambda p: f"room arrival on {p.get('stream_id') or 'cam0'}",
+    "rest_transition": lambda p: f"{p.get('host')} {p.get('from')} -> {p.get('to')}",
+    # Used only when a stored finding has an empty label, which the adapter never writes.
+    "exploration_finding": lambda p: f"a finding of the explorers ({p.get('finding_id') or 'its id is missing'})",
+    "hub_browse": lambda p: (f"Hub browse ({p['path']})" if p.get("path") else "Hub browse"),
+    "chore": lambda p: (f"{p.get('verdict') or 'chore'} issue #{p.get('issue')}"
+                        if p.get("issue") is not None else "a chore"),
     "memory_episode": lambda p: f"memory episode ({p.get('purpose') or 'no purpose'})",
     "consolidation_window_close": lambda p: f"memory window closed ({p.get('close_reason')})",
-    "chat_turn": lambda p: f"chat turn by {p.get('speaker') or 'unknown'}",
+    "chat_turn": lambda p: f"chat turn by {p.get('speaker') or 'unknown'}" + _attach_words(p),
     "attention_row": lambda p: f"attention: {p.get('process')} {p.get('reason') or ''}".rstrip(),
     "visual_deferral": lambda p: f"painting deferred ({p.get('reason') or p.get('thermal_state') or 'no reason'})",
     "field_dominance_run": lambda p: f"held attention for {p.get('tick_count')} ticks",
@@ -260,7 +324,61 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
                                      if isinstance(p.get("alternatives"), int) else "Prime made a choice"),
     # Swing B slice 2: used only when a stored project step carries no label of its own.
     "project_step": lambda p: f"project {p['project_id']} step" if p.get("project_id") else "a project step",
+    # Body car Phase 4: used only when a stored row carries no label of its own. Never "moved" without a witness.
+    "embodied_action": lambda p: (f"car drive {p.get('status') or 'ended'}, "
+                                  + ("motion witnessed" if p.get("motion_observed") and p.get("witness_reason") == "witnessed"
+                                     else "witness saw no motion" if p.get("motion_observed") is False
+                                     and p.get("witness_reason") == "witnessed" else "motion not observed")),
+    "embodied_body_event": lambda p: f"car {str(p.get('kind') or 'change').replace('_', ' ')}"
+                                     + (f" -> {p['to_value']}" if p.get("to_value") else ""),
+    # Swing A: used only when a stored finding bet carries no label of its own.
+    "finding_bet": lambda p: (f"finding bet at {float(p['stated_p']):.0%}" if p.get("stated_p") is not None
+                              else "a finding bet"),
+    # Body-change Patch 3: used only when a stored brief event carries no label of its own. Never "noticed".
+    "body_change_review": lambda p: (f"reviewed PR #{p['pr_number']}" if p.get("pr_number") is not None
+                                     else "reviewed a PR"),
+    # Issue #4693: used only when a stored want event has an empty label, which the orion_want adapter never
+    # writes (it refuses a row with no words). Even then it carries Orion's words from the payload, never an id.
+    "orion_want": lambda p: (f"{_WANT_WORDS.get(str(p.get('action')), 'I want')}: {p['words']}" if p.get("words")
+                             else "a want whose words this row does not hold"),
+    # Feeling Patch 1: continuous coordinates + factual causes only; never quadrant region words.
+    "feeling_transition": lambda p: _feeling_transition_template(p),
 }
+
+
+# Patch 1 shadow-only kinds excluded from GET /temporal-self/now until Patch 2 (after attention
+# winner test 2026-12-b closes and issue #5625 settles provisional Feeling constants). Imported by
+# services/orion-durable-runs/app/main.py and checked in lockstep with catchup.EXCLUDED_KINDS,
+# orion-explorer's SKIP_KINDS, and config/integration/organs.yaml by tests/test_feeling_shadow_isolation.py.
+SHADOW_NOW_EXCLUDED_KINDS: frozenset[str] = frozenset({"feeling_transition"})
+
+_FEELING_ALLOWED_KINDS = frozenset({"onset", "escalation", "valence_up", "valence_shift", "stagnation", "recovered"})
+_FEELING_BANNED_REGION_WORDS = frozenset({"settled", "energized", "low_energy", "tense", "neutral"})
+_FEELING_BANNED_REGION_RE = re.compile(
+    r"(?<![a-z])(?:" + "|".join(sorted(_FEELING_BANNED_REGION_WORDS)) + r")(?![a-z])",
+    re.IGNORECASE,
+)
+
+
+def _feeling_transition_template(p: Mapping[str, Any]) -> str:
+    raw_kind = str(p.get("kind") or "").strip().lower()
+    kind = raw_kind if raw_kind in _FEELING_ALLOWED_KINDS else "shift"
+    val = _num(p.get("valence"))
+    act = _num(p.get("activation"))
+    val_str = "unknown" if val is None else f"{val:+.2f}"
+    act_str = "unknown" if act is None else f"{act:.2f}"
+    causes: list[str] = []
+    for raw_c in (p.get("causes") or []):
+        c = str(raw_c or "").strip()
+        if not c:
+            continue
+        if _FEELING_BANNED_REGION_RE.search(c):
+            continue
+        causes.append(c)
+        if len(causes) >= 3:
+            break
+    cause_bit = f" ({', '.join(causes)})" if causes else ""
+    return f"feeling {kind}: valence={val_str}, activation={act_str}{cause_bit}"
 
 
 def _act_surprise_unit(p: Mapping[str, Any]) -> str:
@@ -285,10 +403,24 @@ def _act_surprise_unit(p: Mapping[str, Any]) -> str:
     return f"; surprise = -ln chance{basis}"
 
 
+def _attach_words(p: Mapping[str, Any]) -> str:
+    """A chat row's picture, by short hash and state word. The adapter already allowlisted both."""
+    a = p.get("attach")
+    if not isinstance(a, Mapping) or not a.get("sha256") or not a.get("state"):
+        return ""
+    return f", with picture {str(a['sha256'])[:12]} ({a['state']})"
+
+
 def now_label(source_kind: str, label: Optional[str], verdict: Optional[str], payload: Mapping[str, Any]) -> str:
     """A code-written label of at most 200 characters: the row's own label when it has one (prefixed by
     its kind's word), else a template over the row's own fields. Never model prose added here."""
-    own = " ".join(str(label or "").split())
+    # Feeling Patch 1 contract (spec 2026-12-21): feeling_transition labels ALWAYS render from
+    # structured coordinates and causes via _feeling_transition_template, never trusting raw row
+    # label text, so quadrant region words can never enter any prompt surface.
+    if source_kind == "feeling_transition":
+        own = ""
+    else:
+        own = " ".join(str(label or "").split())
     if own:
         text = f"{source_kind.replace('_', ' ')}: {own}"
     else:
@@ -297,8 +429,13 @@ def now_label(source_kind: str, label: Optional[str], verdict: Optional[str], pa
             text = tmpl(payload or {}) if tmpl else source_kind.replace("_", " ")
         except Exception:  # noqa: BLE001 - a malformed payload falls back to the kind's word
             text = source_kind.replace("_", " ")
-    if verdict and str(verdict) not in text:
+    if verdict and source_kind != "feeling_transition" and str(verdict) not in text:
         text = f"{text} [{verdict}]"
+    # The store rewrote this row (embodied_action only, temporal_self_store.INSERT_EVENT_SQL) and kept the old words
+    # in payload.supersedes: say it is a revision of an experience already shown, not a second one.
+    sup = (payload or {}).get("supersedes")
+    if isinstance(sup, list) and sup:
+        text = f"revised: {text}"
     text = " ".join(text.split())
     return text if len(text) <= NOW_LABEL_MAX else text[: NOW_LABEL_MAX - 1] + "…"
 
@@ -390,11 +527,102 @@ def held_tier(c: Mapping[str, Any], lookup: Mapping[str, list[tuple[str, int]]])
     return min(hits.values()) if hits else None
 
 
+def _recency(c: Mapping[str, Any]) -> float:
+    """When the row became news: ``ranked_at`` (NOW_CANDIDATES_SQL; a revised row's revision time, issue #4788) when
+    the caller gave one, else occurred_at."""
+    t = c.get("ranked_at") or c["occurred_at"]
+    return t.timestamp()
+
+
+def _revised(c: Mapping[str, Any]) -> bool:
+    """The store rewrote this row (payload.supersedes, a non-empty list; embodied_action only, issue #4788).
+    A candidate is only offered when its ingested_at is after the reader's ``since``, and a revision moves ingested_at,
+    so a revised candidate's latest revision is inside the reader's window: for a reader whose cursor moves, one it
+    has not seen. A reader that re-reads an old window (no cursor move) sees it lead its kind again, like every row
+    in that window keeps its place. NOW_CANDIDATES_SQL tests the same non-empty list."""
+    sup = (c.get("payload") or {}).get("supersedes")
+    return isinstance(sup, list) and bool(sup)
+
+
+def _review_payload(row: Mapping[str, Any]) -> Mapping[str, Any]:
+    payload = row.get("payload")
+    if isinstance(payload, Mapping):
+        return payload
+    payload = row.get("payload_json")
+    return payload if isinstance(payload, Mapping) else {}
+
+
+def _review_round(payload: Mapping[str, Any]) -> int:
+    raw = payload.get("round_index")
+    if isinstance(raw, bool):
+        return 0
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, str) and raw.isdigit():
+        return int(raw)
+    return 0
+
+
+def _review_pr(payload: Mapping[str, Any]) -> str:
+    raw = payload.get("pr_number")
+    if raw is None or isinstance(raw, bool):
+        return ""
+    return str(raw).strip()
+
+
+def _review_newer(row: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
+    """True when ``row`` is a later review round than ``other`` (issue #4876 option D).
+
+    Later means a higher round_index, then a later occurred_at, then a greater event_id.
+    """
+    left = _review_payload(row)
+    right = _review_payload(other)
+    if _review_round(left) != _review_round(right):
+        return _review_round(left) > _review_round(right)
+    left_at = row.get("occurred_at")
+    right_at = other.get("occurred_at")
+    if isinstance(left_at, datetime) and isinstance(right_at, datetime) and left_at != right_at:
+        return left_at > right_at
+    return str(row.get("event_id") or "") > str(other.get("event_id") or "")
+
+
+def keep_latest_review_per_pr(rows: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """Issue #4876 option D. Among body_change_review rows, keep the latest round per pr_number.
+
+    Latest is the highest round_index, then the later occurred_at, then the greater event_id.
+    A review row with no pr_number is kept. Every other kind passes through. Earlier rounds stay
+    stored; this only decides which rows may sit in the now. Call it on the windowed candidates,
+    before the per-kind cut, so kind_total is the collapsed count.
+    """
+    best: dict[str, int] = {}
+    drop: set[int] = set()
+    for i, row in enumerate(rows):
+        if str(row.get("source_kind") or "") != "body_change_review":
+            continue
+        pr = _review_pr(_review_payload(row))
+        if not pr:
+            continue
+        prev = best.get(pr)
+        if prev is None:
+            best[pr] = i
+            continue
+        if _review_newer(row, rows[prev]):
+            drop.add(prev)
+            best[pr] = i
+        else:
+            drop.add(i)
+    if not drop:
+        return list(rows)
+    return [row for i, row in enumerate(rows) if i not in drop]
+
+
 def _kind_key(c: Mapping[str, Any]) -> tuple:
-    """Order inside ONE source kind: salience high to low where the kind scores it, then newest. Salience is only
-    ever compared with the same kind's salience (it is a place in that kind's own history)."""
+    """Order inside ONE source kind: a revised row first (PR #4797 review, question 4: a late witness on an old drive
+    must not lose its place under NOW_MAX_PER_ORGAN to newer drives with a higher first-store salience), then salience
+    high to low where the kind scores it, then newest (``_recency``). Salience is only ever compared with the same
+    kind's salience (it is a place in that kind's own history). NOW_CANDIDATES_SQL uses the same order."""
     sal = c.get("salience")
-    return (0 if sal is not None else 1, -(sal or 0.0), -c["occurred_at"].timestamp(), str(c["event_id"]))
+    return (0 if _revised(c) else 1, 0 if sal is not None else 1, -(sal or 0.0), -_recency(c), str(c["event_id"]))
 
 
 UNSCORED_STANDING = 0.5  # an unscored row's expected place in its own kind's history (module docstring of _fair_order)
@@ -450,7 +678,7 @@ def _fair_order(pool: Sequence[Mapping[str, Any]], registry: OrganRegistry,
     def key(c: Mapping[str, Any]) -> tuple:
         eid = str(c["event_id"])
         return (0 if is_held[eid] else 1, kind_rank[eid], -_standing(c), kind_count[str(c["source_kind"])],
-                -c["occurred_at"].timestamp(), eid)
+                -_recency(c), eid)
 
     by_organ: dict[str, list[Mapping[str, Any]]] = {}
     for c in sorted(pool, key=key):
@@ -469,12 +697,14 @@ def build_now(
     shown_id: str,
     registry: OrganRegistry,
     reader_run_ref: Optional[str] = None,
-    max_items: int = NOW_MAX_ITEMS,
+    max_items: int = NOW_DEFAULT_MAX_ITEMS,
     max_per_organ: int = NOW_MAX_PER_ORGAN,
     candidates_total: Optional[int] = None,
     pinned: Sequence[Mapping[str, Any]] = (),
     held: Sequence[str] = (),
     arc_subjects: Optional[Mapping[str, str]] = None,
+    shuffle: Optional[Callable[[list], None]] = None,
+    placed: Optional[dict[str, list[str]]] = None,
 ) -> TemporalNowV1:
     """Pick the now from candidate rows (stored shape: event_id, source_kind, occurred_at, label, verdict,
     payload, related_refs, salience, surprise_nats; optional source_ref, correlation_id, subject_ref, kind_total).
@@ -486,10 +716,15 @@ def build_now(
     row. They come first, outside the per-organ cap, and take slots from the total cap.
 
     ``held`` (#3783): refs of what the reader holds (Prime's concerns). A row whose own ids match one ranks first
-    (inside the organ cap) and its item names the refs (``held_refs``). No ``held``: no item carries the field."""
+    (inside the organ cap) and its item names the refs (``held_refs``). No ``held``: no item carries the field.
+
+    ``shuffle`` (issue #5155, A7; ``random.shuffle``'s shape): reorders the shown rows that are neither pinned nor there
+    for a held ref, among their own places. It runs after both cuts, so the same rows are shown either way. Nothing in
+    the returned now says it ran. ``placed``, when given, is filled with the pinned and the held event ids."""
     if reader_organ not in registry.organs:
         raise ValueError(f"unknown organ {reader_organ!r}; registered: {', '.join(registry.organs)}")
     max_items = max(0, min(int(max_items), NOW_MAX_ITEMS))
+    served_cap = max_items
     max_per_organ = max(1, int(max_per_organ))
     lookup = held_lookup(held, arc_subjects)
     unregistered = sorted({str(c["source_kind"]) for c in candidates if c["source_kind"] not in registry.organ_of})
@@ -513,6 +748,16 @@ def build_now(
     ordered = _fair_order(pool, registry, lookup, max_per_organ)
     within = [c for c, place, _ in ordered if place < max_per_organ]
     picked = within[:max_items]
+    for_held = {str(c["event_id"]) for c, _, is_held in ordered if is_held}
+    if placed is not None:
+        placed["pinned"] = [str(p["event_id"]) for p in pins]
+        placed["held"] = [str(c["event_id"]) for c in picked if str(c["event_id"]) in for_held]
+    if shuffle is not None:
+        free = [i for i, c in enumerate(picked) if str(c["event_id"]) not in for_held]
+        rows = [picked[i] for i in free]
+        shuffle(rows)
+        for i, c in zip(free, rows):
+            picked[i] = c
     dropped_organ, dropped_total = len(pool) - len(within), len(within) - len(picked)
 
     def item(c: Mapping[str, Any]) -> TemporalNowItemV1:
@@ -520,7 +765,8 @@ def build_now(
             event_id=str(c["event_id"]), organ=registry.organ_of[c["source_kind"]], source_kind=c["source_kind"],
             label=now_label(c["source_kind"], c.get("label"), c.get("verdict"), c.get("payload") or {}),
             occurred_at=c["occurred_at"], salience=c.get("salience"), surprise_nats=_num(c.get("surprise_nats")),
-            related_refs=[str(r) for r in (c.get("related_refs") or [])][:NOW_RELATED_REFS_CAP],
+            related_refs=[str(r) for r in (c.get("related_refs") or [])
+                          if len(str(r)) <= NOW_REF_MAX][:NOW_RELATED_REFS_CAP],
             held_refs=held_refs_of(c, lookup)[:NOW_HELD_REFS_CAP],
         )
 
@@ -529,7 +775,7 @@ def build_now(
     return TemporalNowV1(
         shown_id=shown_id, reader_organ=reader_organ, reader_run_ref=reader_run_ref, since=since, as_of=as_of,
         items=items, candidates=total, dropped_by_organ_cap=dropped_organ, dropped_by_total_cap=dropped_total,
-        unregistered_kinds=unregistered,
+        unregistered_kinds=unregistered, max_items=served_cap or None,
     )
 
 
@@ -547,6 +793,22 @@ def use_id(shown_id: str, event_id: str) -> str:
     return hashlib.sha256(f"{shown_id}|{event_id}".encode()).hexdigest()[:24]
 
 
+_ACT_ID_RE = re.compile(r"^act_[0-9a-f]{8,}$")
+
+
+def _normalize_citing_ref(citing_ref: str, citing_act_id: Optional[str]) -> str:
+    """Resolve optional ``citing_act_id`` onto ``act:<act_id>`` for non-code cites (issue #5567)."""
+    ref = str(citing_ref or "").strip()
+    if not citing_act_id or "|" in ref:
+        return ref
+    aid = str(citing_act_id).strip()
+    if aid.startswith("act:"):
+        aid = aid[4:].strip()
+    if not _ACT_ID_RE.fullmatch(aid):
+        raise ValueError(f"citing_act_id must match act_<hex>, got {citing_act_id!r}")
+    return f"act:{aid}"
+
+
 def record_use(
     *,
     shown_id: str,
@@ -557,16 +819,21 @@ def record_use(
     cited_at: datetime,
     max_cites: int = NOW_MAX_CITES,
     already_used: Iterable[str] = (),
+    citing_act_id: Optional[str] = None,
 ) -> ExperienceUseResultV1:
     """Check cites against the shown row. A cite not in the shown list is dropped and counted
     (``rejected_not_shown``); valid cites past ``max_cites`` are dropped and counted
     (``rejected_over_cap``). Duplicates count once. The citing organ is the one that was shown.
 
     The cap is per shown row, not per call: ``already_used`` (event ids already stored for this shown
-    row) count against it, and re-sending one of them stores nothing new."""
+    row) count against it, and re-sending one of them stores nothing new.
+
+    Act-producing callers may pass ``citing_ref="act:<act_id>"`` directly or pass ``citing_act_id``
+    (normalized to ``act:<act_id>`` when ``citing_ref`` is not a code-marked cite containing ``|``)."""
+    resolved_ref = _normalize_citing_ref(citing_ref, citing_act_id)
     kept, not_shown, over_cap = _check_cites(shown_event_ids, cites, max_cites, already_used)
     uses = [ExperienceUseRowV1(use_id=use_id(shown_id, eid), event_id=eid, citing_organ=reader_organ,
-                               citing_ref=citing_ref, shown_id=shown_id, cited_at=cited_at) for eid in kept]
+                               citing_ref=resolved_ref, shown_id=shown_id, cited_at=cited_at) for eid in kept]
     return ExperienceUseResultV1(shown_id=shown_id, citing_organ=reader_organ, uses=uses,
                                  rejected_not_shown=not_shown, rejected_over_cap=over_cap)
 

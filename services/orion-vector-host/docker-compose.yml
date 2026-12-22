@@ -70,12 +70,17 @@ services:
       - "8320:8320"
 
     # The reranker's GPU (issue #3533). The embedder stays on CPU.
+    # `runtime: nvidia` is what puts the GPU on systemd's device list for this
+    # container. Without it, the next `systemctl daemon-reload` on the host takes
+    # the GPU away while the container keeps running (issue #5345). Gate:
+    # tests/test_compose_gpu_runtime.py.
+    runtime: nvidia
     deploy:
       resources:
         reservations:
           devices:
             - driver: nvidia
-              device_ids: ["${VECTOR_HOST_RERANK_GPU_DEVICE_ID:-00000000:86:00.0}"]
+              device_ids: ["${VECTOR_HOST_RERANK_GPU_DEVICE_ID:-GPU-49b63420-2921-f98c-c1af-3de4dc4e9f69}"]
               capabilities: [gpu]
 
     volumes:

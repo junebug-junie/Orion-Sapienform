@@ -8,13 +8,15 @@ publishes nothing and spends no attempt; the manual trigger (force) folds at any
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
 
-from app.core_page_fold import SELF_CONCEPT_CHANNEL, SELF_CONCEPT_KIND, CorePageFolder, in_window
+from app.core_page_fold import SELF_CONCEPT_CHANNEL, SELF_CONCEPT_KIND, CorePageFolder, FoldResult, in_window
+from orion.memory.episode.name_aliases import ALIAS_PAIRS_SQL
 from orion.memory.pages.juniper import PAGE_JUNIPER, PRODUCED_BY
 
 # 2026-11-15 01:30 Denver (MST = UTC-7): inside the default 01-03 window.
@@ -116,6 +118,8 @@ class FakePool:
 
                         raise UndefinedTable('relation "memory_page_review" does not exist')
                     return Cur([{"version": pool.reviewed}] if pool.reviewed else [])
+                if sql is ALIAS_PAIRS_SQL:   # these fixtures hold no rename
+                    return Cur([])
                 if "FROM episode_memory_evidence" in sql:
                     rows = QUOTE_EVIDENCE if pool.evidence is None else pool.evidence
                     return Cur([r for r in rows if r["memory_id"] in params["ids"]])
@@ -221,6 +225,50 @@ def test_rejected_page_is_never_published_and_attempts_are_capped():
     assert h.tick().decision == "rejected"
     assert h.tick().decision == "attempts_spent"
     assert len(h.calls) == 2 and h.published == []
+
+
+def test_refused_fold_health_and_logs_hold_error_kinds_not_page_sentences():
+    """Issue #4146: cite-check errors quote page text; /health and logs must not."""
+    h = Harness(answer="Juniper uses she/her [S1]. She lives in Boston. She is great [S99].")
+    result = h.tick()
+    assert result.decision == "rejected"
+    assert any("Boston" in e for e in result.errors)                          # full errors on the object
+    health = h.folder.health()
+    assert health is not None
+    blob = json.dumps(health)
+    assert "Boston" not in blob
+    assert "errors" not in health
+    assert "uncited" in health["error_kinds"]
+    assert health["error_counts"]["uncited"] >= 1
+    assert "errors" not in health["check"]
+    sanitized = result.as_dict(with_text=False)
+    assert "Boston" not in json.dumps(sanitized)
+    dry = result.as_dict(with_text=True)
+    assert any("Boston" in e for e in dry["errors"])
+
+
+def test_sanitized_fold_strips_exception_reprs_and_keeps_check_kinds_separate():
+    """Orion PR #4540: exception fields and nested check must not re-derive from outer errors."""
+    result = FoldResult(
+        at="2026-12-07T00:00:00+00:00", decision="rejected", page="page:juniper",
+        errors=["vetoed_claim_returned: 1"],
+        check={"ok": True, "errors": [], "word_count": 10},
+        attempt_error="IntegrityError: duplicate key value with Boston",
+        her_words_error="TimeoutError: reading quotes timed out",
+        # Live producer shape at core_page_fold store failure (Orion PR #4540 r3 Q2).
+        guard_error="store: IntegrityError: duplicate key value with Boston",
+        error="bus publish failed",
+    )
+    out = result.as_dict(with_text=False)
+    assert out["attempt_error"] == "IntegrityError"
+    assert out["her_words_error"] == "TimeoutError"
+    assert out["guard_error"] == "IntegrityError"   # not the "store" prefix
+    assert out["error"] == "bus publish failed"     # colon-free constant kept whole
+    assert "Boston" not in json.dumps(out)
+    # her_words_error adds her_words_unreadable at the top level only
+    assert out["error_kinds"] == ["her_words_unreadable", "vetoed_claim_returned"]
+    assert out["check"]["error_kinds"] == []          # check's own errors, not outer
+    assert out["check"]["ok"] is True
 
 
 def test_llm_failure_counts_an_attempt_and_publishes_nothing():
@@ -812,7 +860,7 @@ def test_an_unreadable_her_words_query_fails_closed(monkeypatch):
                 real = conn.execute
 
                 async def execute(sql, params=None):
-                    if "FROM episode_memory_evidence" in sql:
+                    if "FROM episode_memory_evidence" in sql and sql is not ALIAS_PAIRS_SQL:
                         raise RuntimeError("db away")
                     return await real(sql, params)
                 conn.execute = execute
@@ -835,7 +883,7 @@ def test_a_her_words_fallback_is_stored_on_the_attempt_and_the_prompt_claims_no_
                 real = conn.execute
 
                 async def execute(sql, params=None):
-                    if "FROM episode_memory_evidence" in sql:
+                    if "FROM episode_memory_evidence" in sql and sql is not ALIAS_PAIRS_SQL:
                         raise RuntimeError("db away")
                     return await real(sql, params)
                 conn.execute = execute

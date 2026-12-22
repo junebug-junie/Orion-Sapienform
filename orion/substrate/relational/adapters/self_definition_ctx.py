@@ -243,6 +243,59 @@ def _parse_created_at(raw: Any) -> datetime | None:
     return None
 
 
+def hydrated_definition_stamp(ctx: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The entry the turn's ``orion_self_definition`` ctx hydrated, or None.
+
+    Written onto the grounding capsule when the capsule is built. That is the
+    hydration, not the moment a later scorer asks which definition is current.
+    """
+    if not isinstance(ctx, dict):
+        return None
+    raw = ctx.get(CTX_KEY)
+    if not isinstance(raw, dict):
+        return None
+    entry_id = str(raw.get("entry_id") or "").strip()
+    if not entry_id:
+        return None
+    stamp: dict[str, Any] = {"entry_id": entry_id}
+    version = raw.get("version")
+    if version is not None and not isinstance(version, bool):
+        try:
+            stamp["version"] = int(version)
+        except (TypeError, ValueError):
+            pass
+    return stamp
+
+
+def definition_stamp_from_capsule(capsule: Any) -> tuple[str | None, int | None]:
+    """(entry_id, version) the capsule recorded at hydration. Missing is (None, None)."""
+    prov = getattr(capsule, "provenance", None)
+    stamp = prov.get("self_definition") if isinstance(prov, dict) else None
+    if not isinstance(stamp, dict):
+        return None, None
+    entry_id = str(stamp.get("entry_id") or "").strip() or None
+    version = stamp.get("version")
+    if isinstance(version, bool) or version is None:
+        return entry_id, None
+    try:
+        return entry_id, int(version)
+    except (TypeError, ValueError):
+        return entry_id, None
+
+
+def definition_read_status_from_capsule(capsule: Any) -> tuple[str | None, str | None]:
+    """(status, read_error) of this turn's self:definition read, from capsule provenance.
+
+    cortex-exec writes the status only on a degraded read (old | cached_after_read_failure |
+    read_failed), so (None, None) means the read was healthy, or the capsule predates it."""
+    prov = getattr(capsule, "provenance", None)
+    if not isinstance(prov, dict):
+        return None, None
+    status = str(prov.get("self_definition_status") or "").strip() or None
+    error = str(prov.get("self_definition_read_error") or "").strip() or None
+    return status, (error if status else None)
+
+
 def map_self_definition_ctx_to_substrate(ctx: dict[str, Any]) -> SubstrateGraphRecordV1 | None:
     """``ctx["orion_self_definition"]`` -> one snapshot node, or None.
 
@@ -279,6 +332,27 @@ def map_self_definition_ctx_to_substrate(ctx: dict[str, Any]) -> SubstrateGraphR
             "evidence_refs": evidence,
             "entry_id": str(raw.get("entry_id") or ""),
             "created_at": observed_at.isoformat(),
+            **(
+                {"status": str(raw["status"])}
+                if isinstance(raw.get("status"), str) and raw.get("status")
+                else {}
+            ),
+            **({"is_old": bool(raw["is_old"])} if isinstance(raw.get("is_old"), bool) else {}),
+            **(
+                {"age_days": float(raw["age_days"])}
+                if isinstance(raw.get("age_days"), (int, float)) and not isinstance(raw.get("age_days"), bool)
+                else {}
+            ),
+            **(
+                {"last_read_at": str(raw["last_read_at"])}
+                if isinstance(raw.get("last_read_at"), str) and raw.get("last_read_at")
+                else {}
+            ),
+            **(
+                {"status_note": str(raw["status_note"])}
+                if isinstance(raw.get("status_note"), str) and raw.get("status_note")
+                else {}
+            ),
         },
         promotion_state="canonical",
     )

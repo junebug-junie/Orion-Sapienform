@@ -79,6 +79,13 @@ def main(args: list[str]) -> int:
     # "SET\nok\n"), so stdout is passed through whole. A value filter here once ate real rows (Orion r3, q2).
     sys.stdout.write(proc.stdout)
     sys.stderr.write(proc.stderr)
+    if proc.returncode != 0 and (
+        "57014" in proc.stderr or "canceling statement due to statement timeout" in proc.stderr.lower()
+    ):
+        sys.stderr.write(
+            "orion_sql_read: statement_timeout sqlstate=57014 "
+            "(query canceled by timeout; result is incomplete, not empty)\n"
+        )
     return proc.returncode
 
 

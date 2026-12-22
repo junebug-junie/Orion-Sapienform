@@ -83,6 +83,21 @@ class TestOpenAIPassthroughHTTP:
         assert pool.calls[0]["min_ctx_tokens"] == 6 + 8  # ceil(24 chars / 4) + max_tokens
         assert pool.releases == ["ok"]
 
+    def test_caller_header_names_the_openai_holder(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch, configured_routes: Any
+    ) -> None:
+        async def _fake_post(self: Any, url: str, **kwargs: Any) -> httpx.Response:
+            return httpx.Response(200, json={"choices": [{"message": {"content": "OK"}}]})
+
+        monkeypatch.setattr(httpx.AsyncClient, "post", _fake_post)
+        response = client.post(
+            "/v1/chat/completions",
+            headers={"X-Orion-Caller": "ai-town"},
+            json={"model": "quick", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 4},
+        )
+        assert response.status_code == 200
+        assert configured_routes.calls[0]["holder"] == "http:openai/ai-town"
+
     def test_explicit_thinking_on_survives_fast_http_default(
         self, client: TestClient, monkeypatch: pytest.MonkeyPatch, configured_routes: Any
     ) -> None:

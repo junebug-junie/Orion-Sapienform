@@ -102,6 +102,19 @@ async def test_delivered_juniper_turn_opens_and_closes_promise_acts(monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_a_promise_made_in_answer_to_a_rest_note_is_tracked():
+    from orion.grammar.promise_view import PromiseView
+    from orion.hub import turn_orchestrator
+
+    bus = _Bus()
+    await turn_orchestrator._publish_promise_acts(
+        bus, correlation_id="c2", session_id="s1", source_label="hub_rest_note",
+        client_meta={"rest_transition_id": "circe:resting:t"}, promise_view=PromiseView(),
+        reflection=_reflection(promises_made=[PromiseV1(**_item(QUOTE))]))
+    assert [e.event_kind for e in bus.events()] == ["act_opened"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("source_label,client_meta,flag", [
     ("aitown", None, True),
     ("hub_orion", {"unsolicited": "true"}, True),

@@ -402,6 +402,9 @@ def sanitize_suggest_draft_dict(
             continue
         if is_blank_ref(row.get("target_id")):
             continue
+        polarity = row.get("trustPolarity")
+        if isinstance(polarity, str):
+            row["trustPolarity"] = polarity.strip()
         dispositions.append(row)
     out["dispositions"] = dispositions
 

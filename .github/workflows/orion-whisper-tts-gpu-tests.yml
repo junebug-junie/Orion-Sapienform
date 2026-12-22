@@ -1,0 +1,45 @@
+name: Speech GPU checks
+# The speech service lost its GPU for 42 hours and its own watchdog said it was fine
+# (issue #5345). torch and whisper are stubbed in these tests, so no GPU wheel is installed.
+on:
+  pull_request:
+    paths:
+      - 'services/orion-whisper-tts/app/main.py'
+      - 'services/orion-whisper-tts/app/cuda_watchdog.py'
+      - 'services/orion-whisper-tts/app/settings.py'
+      - 'services/orion-whisper-tts/tests/test_cuda_watchdog.py'
+      - 'services/orion-whisper-tts/tests/test_main_startup_cuda_gating.py'
+      - '.github/workflows/orion-whisper-tts-gpu-tests.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'services/orion-whisper-tts/app/main.py'
+      - 'services/orion-whisper-tts/app/cuda_watchdog.py'
+      - 'services/orion-whisper-tts/app/settings.py'
+      - 'services/orion-whisper-tts/tests/test_cuda_watchdog.py'
+      - 'services/orion-whisper-tts/tests/test_main_startup_cuda_gating.py'
+      - '.github/workflows/orion-whisper-tts-gpu-tests.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  speech-gpu-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: .github/workflows/orion-whisper-tts-gpu-tests.yml
+      - run: pip install pytest fastapi pydantic pydantic-settings 'redis[hiredis]' httpx PyYAML numpy
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: .github/workflows/orion-whisper-tts-gpu-tests.yml
+      - name: Watchdog, /health and startup wiring
+        working-directory: services/orion-whisper-tts
+        env:
+          PYTHONPATH: .:../..
+        run: python -m pytest -q -p no:cacheprovider tests/test_cuda_watchdog.py tests/test_main_startup_cuda_gating.py

@@ -664,7 +664,7 @@ class TestHeaderApplyScriptIsOnlyAnApplyRoute:
         r = d.evaluate(list(files.values()), live(), now=NOW)
         split = next(f for f in r.files if f.name == "manual_migration_vision_split_v1.sql")
         assert split.header_script is None
-        assert split.apply_command().startswith("docker exec -i ")
+        assert split.apply_command().startswith("docker exec -u postgres -i ")
 
     @pytest.mark.parametrize("header, script", [
         ("-- Run scripts/a.sh, which snapshots first", "scripts/a.sh"),

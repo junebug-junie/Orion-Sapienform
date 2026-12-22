@@ -405,6 +405,8 @@ Initial implementation can use the current explicit interaction path (for exampl
 
 Speech and movement are separate capabilities. Orion can speak without moving and move without narrating each motor action.
 
+The explore-and-talk session is `docs/superpowers/specs/2026-12-11-body-car-explore-talk-spec.md`. It uses this Hub path. It does not add a second conversation path or a wake word. A slow turn can take five minutes, so the next spoken line waits until the reply has been heard, then five minutes of quiet. The clock does not start a motor.
+
 ## 9. Attention: movement is an attended activity
 
 Attention is a separate cognitive subsystem, but physical embodiment must participate in it.
@@ -818,6 +820,8 @@ Distinguish:
 - When `not_fitted` and Juniper has not allowed exploration-without-battery: optional exploration (Phase 7 situated curiosity) stays blocked — honest, not silent. Observe / RC / bounded Orion command phases may still proceed.
 - §18.3 Wh learning waits on fitted sensing; same Phase 0 decision covers both inhibit and Wh paths.
 
+**Allowance 2026-12-11 07:47 UTC (Juniper, working session, not `chat_history_log`):** "override the battery stuff because we dont have a way to measure it ever." This car will never have a battery meter. `not_fitted` stays. The blocked-exploration bullet above is overridden: optional exploration may be designed and built with no battery reading. Do not estimate watt-hours from motor speed (§18.3 still forbids that). Soft-reserve and Wh learning are dropped, not deferred. Unattended drive stays locked. Recorded in `docs/hardware/orion-body-wiring.md` §7 and `docs/superpowers/specs/2026-12-11-body-car-phase7-attention-spike.md`.
+
 ### 18.3 Cost learning
 
 Measure voltage/current and integrate Wh where the hardware allows. Do not estimate actual battery energy from commanded motor speed alone. Associate measured energy with actions/episodes and, over time, learn movement-cost estimates by surface/load/behavior where evidence supports them. Where grammar ActCost is used for Orion-initiated acts, keep physical Wh as measured evidence linked to the act, not a fabricated GPU cost.
@@ -937,6 +941,8 @@ Exit: diagrams, minimal schemas, state machine, and tests describe one command o
 - Publish PhysicalBodyState with honest freshness including `not_fitted` when applicable.
 
 Exit: disconnected network/LLM/Redis does not prevent local stop or physical RC control; stale/replayed commands cannot cause motion; serial reconnect does not replay old motion; firmware/runtime paths are visible to CI.
+
+**Status 2026-12-08 (after PR #4683 merged):** firmware v2 flashed on Hermes; the runtime publishes live and the Hub reads it. Proven live: session open, an attended nudge end to end (accepted -> applied -> completed on the Hub), unplug detection with a new session on replug, and stale/unreachable after the runtime stops (issue #4682). Still open: replay refusal live, unplug mid-drive, and the E_STOP circuit (issue #4449), so Phase 0 is not exited. Phase 3 and Phase 4 build specs: `2026-12-08-body-car-phase3-perception-spec.md`, `2026-12-08-body-car-phase4-experience-spec.md`.
 
 ### Phase 3 — Perception and live self-state
 

@@ -83,7 +83,7 @@ CAMERA_INPUT_MAX_AGE = timedelta(minutes=15)
 # expected_online: false). Add a stream only once it runs 24/7.
 CAMERA_INPUT_STREAMS_EXPECTED_ONLINE: tuple[str, ...] = ("cam0", "walkway")
 
-# The three alarms (cabinet, strain, street) write only substrate_node_signal_history since
+# The alarms (cabinet, strain, street, room_arrival) write only substrate_node_signal_history since
 # #4187 (#3831), and every alarm reader reads only that table. These rungs catch them going quiet
 # there (#4234). Measured live 2026-12-02 over 7 d as orion_readonly (lag() over observed_at):
 # cabinet max gap 8.1 min (p95 6.1, p50 3.5); strain 16.4 min (p95 6.1; the long gaps follow an
@@ -129,12 +129,13 @@ RUNGS: tuple[Rung, ...] = (
              CAMERA_INPUT_MAX_AGE, "stream_id", stream)
         for stream in CAMERA_INPUT_STREAMS_EXPECTED_ONLINE
     ),
-    # The three alarms, signal table only (ALARM_SIGNAL_MAX_AGE above). A rollback to a
+    # The alarms, signal table only (ALARM_SIGNAL_MAX_AGE above). A rollback to a
     # pre-Patch-2 image would stop these rows and write the PE table instead; that second half is
-    # the alarm PE-absence check below.
+    # the alarm PE-absence check below. room_arrival added with PR #4627.
     Rung("signal:substrate.cabinet", "substrate_node_signal_history", "observed_at", ALARM_SIGNAL_MAX_AGE, "node_id", "node:substrate.cabinet"),
     Rung("signal:substrate.strain", "substrate_node_signal_history", "observed_at", ALARM_SIGNAL_MAX_AGE, "node_id", "node:substrate.strain"),
     Rung("signal:substrate.street", "substrate_node_signal_history", "observed_at", ALARM_SIGNAL_MAX_AGE, "node_id", "node:substrate.street"),
+    Rung("signal:substrate.room_arrival", "substrate_node_signal_history", "observed_at", ALARM_SIGNAL_MAX_AGE, "node_id", "node:substrate.room_arrival"),
     # The ladder proper, bottom to top.
     Rung("field_state", "substrate_field_state", "generated_at", _TICK),
     Rung("attention", "substrate_attention_frames", "generated_at", _TICK),

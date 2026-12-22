@@ -82,6 +82,75 @@ async def test_harness_runner_collects_grammar_receipts_and_draft() -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_run_record_names_the_definition_the_capsule_hydrated(caplog) -> None:
+    from orion.harness.tests.test_core_page_relationship_block import make_grounding_capsule
+
+    capsule = make_grounding_capsule().model_copy(update={
+        "provenance": {
+            **make_grounding_capsule().provenance,
+            "self_definition": {"entry_id": "self-definition:abc", "version": 116},
+            "self_definition_status": "cached_after_read_failure",
+            "self_definition_read_error": "unreachable",
+        },
+    })
+    thought = make_thought().model_copy(update={"grounding_capsule": capsule})
+    request = HarnessRunRequestV1(
+        correlation_id="c-def", thought_event=thought, user_message="hi",
+        permissions=ContextExecPermissionV1(), answer_contract=AnswerContract(),
+    )
+    result = await HarnessRunner(AsyncMock(), fcc_runner=_mock_fcc_runner).run(request)
+    assert result.self_definition_entry_id == "self-definition:abc"
+    assert result.self_definition_hydrated_version == 116
+    assert result.self_definition_status == "cached_after_read_failure"
+    assert result.self_definition_read_error == "unreachable"
+    assert "self_definition_read_degraded corr=c-def status=cached_after_read_failure error=unreachable" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_the_run_record_says_whether_orions_own_pronouns_reached_the_prompt(monkeypatch) -> None:
+    """PR #5260, Orion's review Q4 and Q5: Hub's stored prompt is Hub's own build, so the governor reports its own."""
+    from orion.harness import prefix
+    from orion.harness.tests.test_core_page_relationship_block import make_grounding_capsule
+
+    async def run() -> tuple:
+        thought = make_thought()
+        thought = thought.model_copy(update={"grounding_capsule": make_grounding_capsule()})
+        request = HarnessRunRequestV1(correlation_id="c-own", thought_event=thought, user_message="hi",
+                                      permissions=ContextExecPermissionV1(), answer_contract=AnswerContract())
+        result = await HarnessRunner(AsyncMock(), fcc_runner=_mock_fcc_runner).run(request)
+        return result.lived_block["own_pronouns"], result.lived_block["own_pronouns_line"]
+
+    assert await run() == ("in_prompt", prefix.own_pronouns_line())
+    monkeypatch.setattr(prefix, "own_pronouns_line", lambda: None)
+    assert await run() == ("missing", None)
+
+
+@pytest.mark.asyncio
+async def test_a_pronoun_report_fault_and_a_gist_report_fault_do_not_hide_each_other(monkeypatch, caplog) -> None:
+    """PR #5260 round 2, Q3."""
+    from orion.harness import runner as runner_mod
+
+    async def run() -> dict:
+        request = HarnessRunRequestV1(correlation_id="c-own", thought_event=make_thought(), user_message="hi",
+                                      permissions=ContextExecPermissionV1(), answer_contract=AnswerContract())
+        return (await HarnessRunner(AsyncMock(), fcc_runner=_mock_fcc_runner).run(request)).lived_block
+
+    def boom(*_a, **_k):
+        raise RuntimeError("boom")
+
+    with monkeypatch.context() as m:
+        m.setattr(runner_mod, "own_pronouns_report", boom)
+        report = await run()
+        assert "skew" in report and "own_pronouns" not in report
+        assert "own_pronouns_report_failed" in caplog.text and "lived_block_report_failed" not in caplog.text
+    caplog.clear()
+    monkeypatch.setattr(runner_mod, "lived_block_report", boom)
+    report = await run()
+    assert "skew" not in report and "own_pronouns" in report
+    assert "lived_block_report_failed" in caplog.text and "own_pronouns_report_failed" not in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_harness_runner_threads_request_mode_into_grammar_collector() -> None:
     """The actual fix, 2026-09-03: HarnessRunRequestV1.mode (new, optional)
     must reach HarnessGrammarCollector's own mode field, which
@@ -196,6 +265,97 @@ async def test_harness_runner_fcc_served_model_defaults_none_when_discovery_abse
     result = await HarnessRunner(AsyncMock(), fcc_runner=_mock_fcc_runner).run(request)
 
     assert result.fcc_served_model is None
+    assert result.session_continuation is None
+
+
+@pytest.mark.asyncio
+async def test_harness_runner_keeps_session_continuation_from_final_and_error() -> None:
+    """A killed turn often has an empty draft. That return path must still carry the record."""
+
+    async def _continued(**_: Any) -> AsyncIterator[dict[str, Any]]:
+        yield {
+            "type": "final",
+            "llm_response": "picked up",
+            "metadata": {
+                "exit_code": 0,
+                "session_continuation": {
+                    "requested_session_id": "sid-asked",
+                    "reported_session_id": "sid-asked",
+                    "continued": True,
+                    "resume_requested": True,
+                    "result_is_error": False,
+                    "resume_key": "run-cont",
+                    "generation": 0,
+                    "reason": "resumed_after_running",
+                    "resumes": 1,
+                    "plan_session_id": "sid-asked",
+                    "drives": 1,
+                },
+            },
+        }
+
+    async def _killed(**_: Any) -> AsyncIterator[dict[str, Any]]:
+        yield {
+            "type": "error",
+            "error": "claude exited with code -9",
+            "error_code": "fcc_nonzero_exit",
+            "llm_response": "",
+            "metadata": {
+                "exit_code": -9,
+                "session_continuation": {
+                    "requested_session_id": "sid-asked",
+                    "reported_session_id": None,
+                    "continued": False,
+                    "resume_requested": True,
+                    "result_is_error": None,
+                    "resume_key": "run-cont",
+                    "generation": 0,
+                    "reason": "resumed_after_running",
+                    "resumes": 1,
+                    "plan_session_id": "sid-asked",
+                    "drives": 1,
+                },
+            },
+        }
+
+    def _request(corr: str) -> HarnessRunRequestV1:
+        return HarnessRunRequestV1(
+            correlation_id=corr,
+            thought_event=make_thought(),
+            user_message="hello",
+            permissions=ContextExecPermissionV1(),
+            answer_contract=AnswerContract(),
+        )
+
+    continued = await HarnessRunner(AsyncMock(), fcc_runner=_continued).run(_request("c-continued"))
+    killed = await HarnessRunner(AsyncMock(), fcc_runner=_killed).run(_request("c-killed"))
+    assert continued.session_continuation == {
+        "requested_session_id": "sid-asked",
+        "reported_session_id": "sid-asked",
+        "continued": True,
+        "resume_requested": True,
+        "result_is_error": False,
+        "resume_key": "run-cont",
+        "generation": 0,
+        "reason": "resumed_after_running",
+        "resumes": 1,
+        "plan_session_id": "sid-asked",
+        "drives": 1,
+    }
+    assert killed.draft_text == ""
+    assert killed.session_continuation == {
+        "requested_session_id": "sid-asked",
+        "reported_session_id": None,
+        "continued": False,
+        "resume_requested": True,
+        "result_is_error": None,
+        "resume_key": "run-cont",
+        "generation": 0,
+        "reason": "resumed_after_running",
+        "resumes": 1,
+        "plan_session_id": "sid-asked",
+        "drives": 1,
+    }
 
 
 @pytest.mark.asyncio

@@ -117,7 +117,7 @@ def test_reading_turn_published_to_nobody_waits_out_the_deploy_and_completes():
         assert parked["hold"]["retry_at"] == (world.now + timedelta(seconds=60)).isoformat()
         assert world.releases == ["listener_absent"], "the hold is handed back during the wait"
         assert ("run.listener_wait", {"waits": 1, "case": PUBLISHED_TO_NOBODY, "retry_at": parked["hold"]["retry_at"],
-                                      "error": NOBODY}) in world.events
+                                      "error": NOBODY, "attempts_spent": 0}) in world.events
         assert not parked.get("listener_in_flight_resends"), "a publish-time wait is not an in-flight re-send"
         snap = await graph.aget_state(CFG)
         assert snap.next == ("resource_wait",)
@@ -187,7 +187,7 @@ def test_reading_turn_lost_in_flight_waits_resends_and_completes():
         assert parked["last_error"].startswith("listener_wait_in_flight:1/2: ")
         assert world.releases == ["listener_absent"]
         assert ("run.listener_wait", {"waits": 1, "case": LOST_IN_FLIGHT, "retry_at": parked["hold"]["retry_at"],
-                                      "error": AWAITING}) in world.events
+                                      "error": AWAITING, "attempts_spent": 0}) in world.events
         assert (await graph.aget_state(CFG)).next == ("resource_wait",)
 
         world.now += timedelta(seconds=59)
@@ -611,9 +611,10 @@ def test_self_sense_unheard_question_waits_then_is_answered_without_spending_an_
         world.grant()
         done = await world.graph(saver).ainvoke(Command(resume=True), SS_CFG)
         # max_attempts=1 in this World: had the unheard turn spent an attempt, its question was given up.
-        assert done["status"] == "completed" and len(world.published) == 4
+        from orion.schemas.self_sense import SELF_SENSE_QUESTIONS
+        assert done["status"] == "completed" and len(world.published) == len(SELF_SENSE_QUESTIONS)
         assert all(not a.get("error") for a in done["answers"].values())
-        assert len(world.turn_calls) == 5
+        assert len(world.turn_calls) == len(SELF_SENSE_QUESTIONS) + 1   # one unheard try, then each question
 
     asyncio.run(scenario())
 

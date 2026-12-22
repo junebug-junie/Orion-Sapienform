@@ -807,3 +807,16 @@ def test_the_start_journal_counts_skipped_unplayable_saves(world):
     asyncio.run(L.run_leisure_session(config(RETRO_LEISURE_SESSION_MAX_SEC=5), deps=world.deps))
     row = next(r for r in journal(world) if r['event'] == 'started')
     assert row['loaded_save_id'] == 'good' and row['unplayable_skipped'] == 1
+
+
+def test_session_planner_leases_under_the_play_act(monkeypatch):
+    # Issue #4740: the leisure play act was charged no GPU time or energy because its planner calls
+    # never named it. The session's planner is bound to the act id; a session without an act is not.
+    calls = []
+    async def plan_zelda(config, *a, **k):
+        calls.append(k); return {}
+    monkeypatch.setattr(P, 'plan_zelda', plan_zelda)
+    act = 'retro_self_start:0f8fad5b-d9cb-469f-a165-70867728950e'
+    asyncio.run(L.planner_for(SimpleNamespace(), act)('d', None, [], menu=['m']))
+    asyncio.run(L.planner_for(SimpleNamespace(), None)('d', None, []))
+    assert calls == [{'lease_turn_id': act, 'menu': ['m']}, {}]

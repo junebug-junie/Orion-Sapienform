@@ -22,9 +22,11 @@ NOW = datetime(2026, 10, 20, 14, 41, 43, tzinfo=timezone.utc)   # an agent backg
 
 
 def _old_cfg():
-    """The config as it was: ``agent`` is the gpu1 role's only owner."""
+    """The config as it was: ``agent`` is the gpu1 role's only owner (and, before H7, any owner demand
+    recalled a borrowing hold: owner_gap_wait_sec 0)."""
     spec = CFG.roles["agent"]
-    return CFG.model_copy(update={"roles": {**CFG.roles, "agent": spec.model_copy(update={"owner": ["agent"]})}})
+    return CFG.model_copy(update={"roles": {**CFG.roles, "agent": spec.model_copy(update={"owner": ["agent"]})},
+                                  "defaults": CFG.defaults.model_copy(update={"owner_gap_wait_sec": 0})})
 
 
 def _ago(ts: str) -> float:

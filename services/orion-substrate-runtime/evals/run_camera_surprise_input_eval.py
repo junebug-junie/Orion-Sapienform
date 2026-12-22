@@ -1,31 +1,36 @@
-"""Camera surprise: what the tick publishes, replayed from per-frame baselines.
+"""Historical clipped-z camera surprise input eval (2026-10-21 honest-input PR).
 
-Metric gate record for fix/camera-surprise-honest-input (2026-10-21,
-docs/superpowers/pr-reports/2026-10-21-camera-surprise-honest-input-pr.md).
+**Not the merge gate for PE-retire camera close-out (PR #4554 / issue #3851).**
+The live path is scene-change ``rank_v2``; calm check is
+``run_scene_change_calm_eval.py``. After step 5b the baseline's ``surprise``
+sub-object is frozen (no longer updated), so reconstructing z from consecutive
+rows yields a constant 0.0 series and the rest/ceiling gates go green on a
+stopped instrument. Keep this file only until the follow-up that retires it
+or rewrites it against ``raw_surprise`` / scene-change nats.
 
-Every embedding the scorer sees writes one row to
+Original gate record:
+docs/superpowers/pr-reports/2026-10-21-camera-surprise-honest-input-pr.md.
+
+Every embedding used to write one row to
 ``substrate_perception_embedding_baseline`` with the stream's surprise EWMA.
-The per-frame score is recoverable exactly from consecutive rows (checked
-against the live log, see evals/test_camera_surprise_input_eval.py):
+The per-frame clipped-z score was recoverable from consecutive rows:
 
     raw   = (m - (1 - a) * m_prev) / a            a = 0.2
     z     = max(0, (raw - m_prev) / sqrt(max(v_prev, 2e-6)))
     score = min(1, z / 3)
 
-Each tick (the stored tick times in substrate_node_prediction_error_history)
-is then rebuilt two ways:
+Each tick (stored times in substrate_node_prediction_error_history) is rebuilt
+two ways:
 
-- ``latest``: the latest scored frame since the previous tick (what ships);
+- ``latest``: the latest scored frame since the previous tick (what shipped);
 - ``peak``: the max scored frame since the previous tick (rejected);
 
 and a tick with no frame in the last 60 s, or no new scored frame, is MISSING
-(no history row), not 0.0. For each it reports the rest point (share of exact
-0.0), p50/p90/p99, share pinned at the 1.0 ceiling, and the share at or above
-endogenous curiosity's fixed ``min_prediction_error`` 0.55. It also replays
-the ladder watch's camera_input rung (cron every 10 min) over the frame times.
+(no history row), not 0.0.
 
 Read-only (SELECT only). Exit 1 when the shipped mode fails the gate: rest
-share under 30%, or ceiling share over 5%.
+share under 30%, or ceiling share over 5%. Do not treat a live exit 0 after
+surprise freeze as proof the camera instrument is healthy.
 
 Run:
   POSTGRES_URI=postgresql://... python services/orion-substrate-runtime/evals/run_camera_surprise_input_eval.py --days 7

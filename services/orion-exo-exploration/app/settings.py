@@ -13,9 +13,13 @@ class Settings(BaseSettings):
     log_level: str = Field("INFO", validation_alias=AliasChoices("LOG_LEVEL"))
     port: int = Field(8622, validation_alias=AliasChoices("PORT"))
 
+    # The service's own limited role, orion_exo_exploration (D1 patch 2). No default:
+    # an unset DSN fails at boot (app/storage/pg.py) instead of falling back to the
+    # superuser. No POSTGRES_URI alias either, so a superuser URL in a shared env
+    # cannot leak in.
     exo_exploration_pg_dsn: str = Field(
-        "postgresql://postgres:postgres@orion-athena-sql-db:5432/conjourney",
-        validation_alias=AliasChoices("EXO_EXPLORATION_PG_DSN", "POSTGRES_URI", "POSTGRES_DSN"),
+        "",
+        validation_alias=AliasChoices("EXO_EXPLORATION_PG_DSN"),
     )
 
     # --- Crawl behavior ---------------------------------------------------

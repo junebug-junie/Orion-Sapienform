@@ -99,6 +99,11 @@ class Settings(BaseSettings):
     street_rhythm_events_enabled: bool = Field(True, alias="PREDICTION_STREET_RHYTHM_EVENTS_ENABLED")
     street_rhythm_tick_sec: float = Field(60.0, ge=10, alias="PREDICTION_STREET_RHYTHM_TICK_SEC")
 
+    # Organ sentinels (app/scouts/, issue #5157): one loop forecasts how many rows each kind of chronicle event should leave in
+    # 6 hours, looks, and grades itself into scout_look. At most 60 looks a day, no model call. Prime's presence off (or not
+    # saved for 3 ticks) starts no look. false = no loop and no routes' data; every other forecast is unaffected.
+    scouts_enabled: bool = Field(True, alias="SCOUTS_ENABLED")
+
     # --- weather covariates (shared Open-Meteo client, orion/weather/openmeteo.py) ---
     weather_enabled: bool = Field(True, alias="PREDICTION_WEATHER_ENABLED")
     weather_refresh_sec: float = Field(3600.0, ge=300, alias="PREDICTION_WEATHER_REFRESH_SEC")
@@ -109,7 +114,7 @@ class Settings(BaseSettings):
     # --- switchback experiment runner (app/experiment_runner.py, POST /experiments/run) ---
     # Performs vision.focus:<stream_id> experiments: holds orion:vision:experiment:<stream_id> = on
     # (bus Redis, ORION_BUS_URL) during ON blocks. false = POST /experiments/run answers 503; the
-    # design/log/analyze endpoints still work for hand-run experiments. Never starts on boot.
+    # design/log/analyze endpoints still work for hand-run experiments, and the queue below is off too.
     experiment_runner_enabled: bool = Field(True, alias="PREDICTION_EXPERIMENT_RUNNER_ENABLED")
     # The frame router's /healthz (per-stream dispatch tier counts = the manipulation check).
     vision_router_url: str = Field("http://orion-vision-frame-router:8010", alias="PREDICTION_VISION_ROUTER_URL")
@@ -126,6 +131,13 @@ class Settings(BaseSettings):
     town_hold_enabled: bool = Field(True, alias="PREDICTION_TOWN_HOLD_ENABLED")
     # orion-embodiment /health (the town's own start gate: start_eligible_at, start_in_flight, run_cap_override).
     embodiment_url: str = Field("http://orion-athena-embodiment:8130", alias="PREDICTION_EMBODIMENT_URL")
+
+    # --- the experiment queue (app/experiment_queue.py, GET /experiments/queue) ---
+    # Starts randomised experiments by itself: at most two a day, behind the heat guard, only for act families
+    # Juniper approved (today: pausing world pulse reading). false = only an operator starts a run.
+    experiment_queue_enabled: bool = Field(True, alias="PREDICTION_EXPERIMENT_QUEUE_ENABLED")
+    experiment_queue_path: str = Field("/app/config/prediction/experiment_queue.v1.yaml",
+                                       alias="PREDICTION_EXPERIMENT_QUEUE_PATH")
 
     @model_validator(mode="after")
     def _ttl_covers_two_ticks(self) -> "Settings":

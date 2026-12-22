@@ -4,8 +4,10 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 _spec = importlib.util.spec_from_file_location("check_rebuild_log", ROOT / "scripts" / "check_rebuild_log.py")
@@ -23,6 +25,13 @@ INCIDENT = """\
 2026-10-29T07:21:40Z pid=3250904 head=b79bbb519 START orion-harness-governor up -d --build
 """.splitlines(keepends=True)
 NOW = datetime(2026, 10, 29, 17, 0, tzinfo=timezone.utc).timestamp()
+
+
+@pytest.fixture(autouse=True)
+def _own_files(tmp_path, monkeypatch):
+    """Never read this host's real agent board or permission log."""
+    monkeypatch.setenv("ORION_AGENT_BOARD_PATH", str(tmp_path / "board"))
+    monkeypatch.setenv("ORION_DEPLOY_PERMISSION_LOG", str(tmp_path / "permission"))
 
 
 def _dead(_pid):
@@ -102,18 +111,6 @@ def test_session_start_payload_and_silence(tmp_path, capsys, monkeypatch) -> Non
     assert capsys.readouterr().out == ""
 
 
-def test_a_run_killed_during_the_chat_drain_still_lists_the_service() -> None:
-    """The drain waits up to 10 min between build and up; a SIGKILL there must not drop orion-hub."""
-    lines = """\
-2026-11-25T07:00:00Z pid=42 head=abc RUN base=default services=orion-hub orion-thought recreate=
-2026-11-25T07:00:00Z pid=42 head=abc START orion-hub build
-2026-11-25T07:03:00Z pid=42 head=abc END rc=0 seconds=180 orion-hub build
-2026-11-25T07:03:00Z pid=42 head=abc START orion-hub chat-drain
-""".splitlines(keepends=True)
-    [run] = crl.died_runs(lines, now=NOW + 40 * 86400, max_age_hours=72 * 30, alive=_dead)
-    assert run.unfinished() == ["orion-hub", "orion-thought"]
-
-
 # --- a post-run step stuck in the same failure (Orion's review of #4236, question 4) ---
 
 def _step(ts: str, rest: str) -> str:
@@ -121,18 +118,28 @@ def _step(ts: str, rest: str) -> str:
 
 
 def test_a_step_failing_the_same_way_twice_is_reported_and_clears_on_ok(tmp_path, capsys) -> None:
+    # session-start drops a stuck step older than 72 h, so the stamps stay inside that window.
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    stamps = [(now - timedelta(hours=h)).strftime("%Y-%m-%dT%H:%M:%SZ") for h in (3, 2, 1)]
     unlisted = "READONLY_VIEW failed reason=view_shows_unlisted_column secret_col (not applied: needs DROP VIEW)"
-    lines = [_step("2026-12-02T08:00:00Z", "READONLY_VIEW ok columns=25 orion_readonly=select"),
-             _step("2026-12-02T09:00:00Z", unlisted),
-             _step("2026-12-02T10:00:00Z", unlisted)]
+    lines = [_step(stamps[0], "READONLY_VIEW ok columns=25 orion_readonly=select"),
+             _step(stamps[1], unlisted),
+             _step(stamps[2], unlisted)]
     out = crl.stuck_steps(lines)
     assert len(out) == 1 and "READONLY_VIEW" in out[0] and "reason=view_shows_unlisted_column" in out[0]
-    assert "2026-12-02T10:00:00Z" in out[0]
+    assert stamps[2] in out[0]
     log = tmp_path / "log"
     log.write_text("".join(lines))
     crl.main(["--log", str(log), "--session-start"])
     assert "view_shows_unlisted_column" in json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]
     assert crl.stuck_steps([*lines, _step("2026-12-02T11:00:00Z", "READONLY_VIEW ok columns=25")]) == []
+
+
+def test_census_view_stuck_the_same_way_is_reported() -> None:
+    line = "CENSUS_VIEW failed reason=still_wrong missing sql_sha=abc"
+    assert crl.stuck_steps([_step("2026-12-08T05:00:00Z", line)]) == []
+    out = crl.stuck_steps([_step("2026-12-08T05:00:00Z", line), _step("2026-12-08T06:00:00Z", line)])
+    assert len(out) == 1 and "CENSUS_VIEW" in out[0] and "still_wrong" in out[0]
 
 
 def test_one_failure_or_two_different_failures_are_not_stuck() -> None:
@@ -190,3 +197,72 @@ def test_two_same_blind_gate_failures_are_reported() -> None:
     out = crl.stuck_steps([_step("2026-12-02T09:00:00Z", f), _step("2026-12-02T10:00:00Z", f)])
     assert len(out) == 1 and "BLIND_GATE" in out[0] and "reason=arm_key" in out[0]
     assert crl.stuck_steps([_step("2026-12-02T09:00:00Z", f), _step("2026-12-02T10:00:00Z", "BLIND_GATE ok unswept=0")]) == []
+
+
+# --- a Claude session that deployed with no recorded yes (Orion's review of PR #5140, round 3) ---
+
+def _board(at: str, session: str | None, service: str = "orion-hub", verb: str = "up -d") -> str:
+    payload = {"session_id": session, "thread_summary": f"docker compose {verb} for services/{service}/docker-compose.yml"}
+    return json.dumps({"at": f"2026-12-16T{at}:00.5+00:00", "type": "presence_upserted",
+                       "payload": payload if session else {k: v for k, v in payload.items() if k != "session_id"}}) + "\n"
+
+
+def _perm(at: str, event: str, session: str = "s1", to: str = "09:59") -> str:
+    row = {"at": f"2026-12-16T{at}:00Z", "event": event, "session_id": session}
+    if event == "ran":
+        row["asked_at"] = f"2026-12-16T{to}:00Z"
+    return json.dumps(row) + "\n"
+
+
+AT_20 = datetime(2026, 12, 16, 20, 0, tzinfo=timezone.utc).timestamp()
+FIRST = _perm("01:00", "refused", "other")      # the log exists from 01:00
+
+
+@pytest.mark.parametrize("board,log,said", [
+    ([_board("10:00", "s1")], [FIRST], "shows Juniper was not asked"),                                     # hook not loaded
+    ([_board("10:00", "s1")], [FIRST, _perm("09:59", "refused")], "shows Juniper was not asked"),
+    ([_board("10:00", "s1")], [FIRST, _perm("09:59", "asked")], "asked something but no yes is recorded"),           # a no, then a deploy
+    ([_board("10:00", "s1")], [FIRST, _perm("09:59", "asked"), _perm("10:02", "ran")], None),              # yes; ran is written at the end
+    ([_board("10:00", "s1")], [FIRST, _perm("09:59", "asked", "s2"), _perm("10:02", "ran", "s2")], "not asked"),   # another session's yes
+    ([_board("19:59", "s1")], [FIRST, _perm("19:58", "asked")], None),                                     # still running
+    ([_board("17:00", "s1")], [FIRST, _perm("09:59", "asked"), _perm("17:05", "ran")], None),              # the prompt waited 7 h
+    ([_board("10:00", "s1")], [FIRST, _perm("09:59", "asked"), _perm("11:00", "asked"), _perm("11:05", "ran", to="11:00")],
+     "no yes is recorded for this"),                                                                       # a later yes to something else
+    ([_board("17:00", "s1")], [FIRST, _perm("09:59", "asked"), _perm("10:02", "ran")], "no yes is recorded for this"),   # an old yes
+    ([_board("10:00", None)], [FIRST], None),                                                              # not a Claude session
+    ([_board("10:00", "s1", verb="build")], [FIRST], None),
+    ([_board("00:30", "s1")], [FIRST], None),                                                              # before the hook existed
+    ([_board("10:00", "s1")], [], None),                                                                   # no log on this host
+    (["not json docker compose \"session_id\"\n", '{"at": 5, "payload": {"session_id": "docker compose"}}\n'],
+     [FIRST, "broken\n", '{"at": null, "event": "x"}\n', "[]\n"], None),
+])
+def test_a_deploy_with_no_recorded_yes_is_reported(board, log, said) -> None:
+    out = crl.unasked_deploys(board, log, now=AT_20)
+    assert len(out) == (1 if said else 0)
+    if said:
+        assert said in out[0] and "s1 started a deploy of orion-hub" in out[0] and "Tell Juniper" in out[0]
+
+
+def test_one_session_is_one_report_and_old_ones_stop() -> None:
+    board = [_board("10:00", "s1"), _board("10:05", "s1", "orion-thought")]
+    [text] = crl.unasked_deploys(board, [FIRST], now=AT_20)
+    assert "a deploy of orion-hub, orion-thought (last 2026-12-16T10:05:00Z)" in text
+    assert crl.unasked_deploys(board, [FIRST], now=AT_20 + 80 * 3600) == []
+
+
+def test_the_session_start_report_carries_it_without_a_rebuild_log(tmp_path, capsys, monkeypatch) -> None:
+    (tmp_path / "board").write_text(_board("10:00", "s1"))
+    (tmp_path / "permission").write_text(FIRST)
+    monkeypatch.setattr(crl.time, "time", lambda: AT_20)
+    crl.main(["--log", str(tmp_path / "missing"), "--session-start"])
+    assert "s1 started a deploy of orion-hub" in json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]
+
+
+def test_an_applier_that_cannot_log_in_twice_is_reported() -> None:
+    # Orion's review of PR #5151, question 5.
+    f = "MIGRATION_APPLY failed reason=exit_2"
+    out = crl.stuck_steps([_step("2026-12-12T03:00:00Z", f), _step("2026-12-13T03:00:00Z", f)])
+    assert len(out) == 1 and "MIGRATION_APPLY" in out[0]
+    assert crl.stuck_steps([_step("2026-12-12T03:00:00Z", f), _step("2026-12-13T03:00:00Z", "MIGRATION_APPLY ok")]) == []
+    waiting = "MIGRATION_APPLY deferred"
+    assert crl.stuck_steps([_step("2026-12-12T03:00:00Z", waiting)] * 2) == []

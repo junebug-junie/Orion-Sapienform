@@ -105,8 +105,13 @@ class RedisGraphQueryClient:
         read_only: bool = False,
         socket_timeout: float | None = None,
         socket_connect_timeout: float | None = None,
+        username: str | None = None,
+        password: str | None = None,
     ) -> None:
-        """``socket_timeout``/``socket_connect_timeout`` (seconds) are passed
+        """``username``/``password``: the FalkorDB user whose ACL bounds this client (orion-explorer's may run
+        GRAPH.RO_QUERY on one graph only). Passed only when set. Credentials in ``uri`` are still ignored.
+
+        ``socket_timeout``/``socket_connect_timeout`` (seconds) are passed
         to ``redis.Redis`` only when set; the default (None) keeps redis-py's
         own default of no timeout, i.e. every existing caller is unchanged.
         A caller on a latency-bounded path (orion-recall's substrate store)
@@ -120,12 +125,14 @@ class RedisGraphQueryClient:
             timeout_kwargs["socket_timeout"] = float(socket_timeout)
         if socket_connect_timeout is not None:
             timeout_kwargs["socket_connect_timeout"] = float(socket_connect_timeout)
+        login: dict[str, str] = {"username": username, "password": password or ""} if username else {}
         self._r = redis.Redis(
             host=parsed.hostname or "localhost",
             port=int(parsed.port or 6379),
             db=int((parsed.path or "/0").lstrip("/") or 0),
             decode_responses=True,
             **timeout_kwargs,
+            **login,
         )
         self._graph = Graph(self._r, graph_name)
         self._graph_name = graph_name

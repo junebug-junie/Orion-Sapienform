@@ -11,6 +11,17 @@ import psycopg2
 
 logger = logging.getLogger(__name__)
 
+# CREATE TABLE/INDEX IF NOT EXISTS still needs CREATE or ownership when the
+# object already exists. orion_graphiti_adapter has neither.
+_GRAPHITI_OBJECTS = (
+    "public.graphiti_episodes",
+    "public.graphiti_entities",
+    "public.graphiti_edges",
+    "public.idx_graphiti_ep_crystallization",
+    "public.idx_graphiti_edges_from",
+    "public.idx_graphiti_edges_to",
+)
+
 
 def _sql_path() -> Path:
     bundled = (
@@ -35,6 +46,19 @@ def apply_graphiti_schema(dsn: str) -> None:
     with psycopg2.connect(dsn) as conn:
         conn.autocommit = True
         with conn.cursor() as cur:
+            missing = False
+            for rel in _GRAPHITI_OBJECTS:
+                cur.execute("SELECT to_regclass(%s)", (rel,))
+                row = cur.fetchone()
+                if not row or row[0] is None:
+                    missing = True
+                    break
+            if not missing:
+                logger.info(
+                    "boot_ddl_skipped store=graphiti reason=objects_present objects=%s",
+                    ",".join(_GRAPHITI_OBJECTS),
+                )
+                return
             cur.execute(sql)
 
 

@@ -30,12 +30,16 @@ from typing import Mapping, Sequence
 
 import numpy as np
 
+from orion.metrics.coupling_rules import (
+    BUCKETS_PER_DAY,
+    COPY_THRESHOLD,
+    MIN_PRESENCE,
+    PROFILE_DAYS,
+    PROFILE_MIN_DAYS,
+    SHRINKAGE,
+)
+
 BUCKETS_PER_HOUR = 12
-BUCKETS_PER_DAY = 288
-PROFILE_DAYS = 14
-PROFILE_MIN_DAYS = 3
-MIN_PRESENCE = 0.9
-SHRINKAGE = 0.1
 
 
 def tod_residuals(
@@ -90,9 +94,6 @@ def select_channels(x: np.ndarray, *, min_presence: float = MIN_PRESENCE) -> np.
     return np.flatnonzero(present & (sd > 0))
 
 
-COPY_THRESHOLD = 0.95
-
-
 def merge_copies(x: np.ndarray, *, threshold: float = COPY_THRESHOLD) -> list[list[int]]:
     """Group channels that are near-exact copies (|r| >= threshold over the whole series).
 
@@ -138,6 +139,34 @@ def merged_series(x: np.ndarray, groups: Sequence[Sequence[int]]) -> np.ndarray:
     with np.errstate(invalid="ignore"):
         cols = [np.nanmean(z[:, list(g)], axis=1) if len(g) > 1 else z[:, g[0]] for g in groups]
     return np.stack(cols, axis=1)
+
+
+def merge_named_copies(
+    x: np.ndarray,
+    names: Sequence[str],
+    group: Mapping[str, str] | None = None,
+    *,
+    threshold: float = COPY_THRESHOLD,
+) -> tuple[np.ndarray, list[str], dict[str, str], dict[str, object]]:
+    """Collapse near-exact copies and name the survivor ``name(+N copies)``.
+
+    Same naming as the Patch 2 replay. Live Layer 1 must use this or bus request/reply
+    pairs read as coupling (the 2026-11-24 quiet-night artifact).
+    """
+    groups = merge_copies(x, threshold=threshold)
+    merged = merged_series(x, groups)
+    new_names: list[str] = []
+    new_group: dict[str, str] = dict(group) if group else {}
+    merged_sets: list[list[str]] = []
+    for g in groups:
+        name = names[g[0]] if len(g) == 1 else f"{names[g[0]]}(+{len(g) - 1} copies)"
+        new_names.append(name)
+        if group:
+            new_group[name] = group[names[g[0]]]
+        if len(g) > 1:
+            merged_sets.append([names[i] for i in g])
+    info: dict[str, object] = {"before": len(names), "after": len(groups), "groups": merged_sets}
+    return merged, new_names, new_group, info
 
 
 def correlation(x: np.ndarray) -> np.ndarray:

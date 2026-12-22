@@ -241,7 +241,8 @@ the worst case. Pair any rollout (`ORION_THOUGHT_MIND_ENRICHMENT_ENABLED=true`)
 with a turn-level budget/circuit-breaker on the caller.
 
 Everything fails open: Mind unconfigured / unreachable / slow / low-quality →
-byte-identical to today's stance behavior.
+byte-identical to today's stance behavior. A call that fails is still stored in `mind_runs`, with `ok=false`,
+`error_code` `mind_http_timeout` or `mind_http_failed`, and `caller_waited_ms` in `timing_ms_by_phase` (issue #5295).
 
 ## "My day" cue for stance_react (Temporal Self patch 4)
 
@@ -884,3 +885,7 @@ what the step really did. Nothing changes what the step does.
   step was blocked releases its reservation.
 - Switch: `THOUGHT_PHYSIOLOGY_SHADOW_BID_ENABLED` (default true). The bid runs as a background task
   and never delays the step.
+
+## Rest mode
+
+While circe rests, the painting-gap and failed-streak alarms do not open. Hours without a painting are not counted across a rest. The rest record is the Redis key `orion:mesh:rest_mode`; an unreadable one reads as awake. Design: `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`.

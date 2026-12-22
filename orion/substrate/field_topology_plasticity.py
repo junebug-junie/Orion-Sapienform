@@ -1,6 +1,6 @@
 """Causal Geometry v1, Rung 2B: co-activation stats -> field-topology weight-patch proposals.
 
-Turns a `CausalGeometrySnapshotV1` (Phase A / Rung 2A observed-vs-designed divergence
+Turns a `CausalGeometrySnapshotV2` (Layer 1 leads; V1 still accepted) observed-vs-designed divergence
 report) into `MutationProposalV1` rows for the `field_topology_weight_patch` mutation
 class (`orion/substrate/mutation_contracts.py`), scoped to capability<->capability
 ("cap->cap") field-lattice edges only (`FieldEdgeV1.edge_type == "capability_capability"`,
@@ -19,7 +19,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from orion.core.schemas.substrate_mutation import MutationPatchV1, MutationProposalV1
-from orion.schemas.causal_geometry import CausalGeometryDivergenceEntryV1, CausalGeometrySnapshotV1
+from orion.schemas.causal_geometry import (
+    CausalGeometryDivergenceEntryV1,
+    CausalGeometrySnapshotV1,
+    CausalGeometrySnapshotV2,
+)
+
+CausalGeometrySnapshot = CausalGeometrySnapshotV1 | CausalGeometrySnapshotV2
 from orion.schemas.field_state import FieldEdgeV1
 from orion.substrate.mutation_contracts import CONTRACTS
 
@@ -31,6 +37,13 @@ CAP_CAP_EDGE_TYPE = "capability_capability"
 # a real drift signal -- proposing here would just spam the HITL review queue with
 # deltas nobody should act on. Named constant per CLAUDE.md's "no magic numbers" rule.
 MIN_MEANINGFUL_DELTA = 0.02
+
+# Cap HITL enqueue per cycle (pending-duplicate skip still applies). Live Layer 1
+# names do not alias lattice capability channels (see
+# `causal_geometry_engine.observed_channel_join_key`), so expected live count is 0
+# until an alias map exists — not "0 or 1". The designed lattice has one
+# capability_capability edge; this cap is only a queue bound.
+MAX_PROPOSALS_PER_CYCLE = 5
 
 
 def edge_ref_for(source_id: str, target_id: str) -> str:
@@ -75,7 +88,7 @@ def _base_target_id(target_id: str) -> str:
 
 
 def find_cap_cap_divergence_candidates(
-    snapshot: CausalGeometrySnapshotV1,
+    snapshot: CausalGeometrySnapshot,
     *,
     field_edges: list[FieldEdgeV1],
     min_meaningful_delta: float = MIN_MEANINGFUL_DELTA,
@@ -133,7 +146,7 @@ def _candidate_from_entry(
     )
 
 
-def _proposal_for_candidate(candidate: FieldTopologyDivergenceCandidate, *, snapshot: CausalGeometrySnapshotV1) -> MutationProposalV1:
+def _proposal_for_candidate(candidate: FieldTopologyDivergenceCandidate, *, snapshot: CausalGeometrySnapshot) -> MutationProposalV1:
     contract = CONTRACTS[MUTATION_CLASS]
     patch = MutationPatchV1(
         mutation_class=MUTATION_CLASS,
@@ -173,7 +186,7 @@ def _proposal_for_candidate(candidate: FieldTopologyDivergenceCandidate, *, snap
 
 
 def propose_field_topology_patches(
-    snapshot: CausalGeometrySnapshotV1,
+    snapshot: CausalGeometrySnapshot,
     *,
     field_edges: list[FieldEdgeV1],
     min_meaningful_delta: float = MIN_MEANINGFUL_DELTA,
@@ -190,4 +203,6 @@ def propose_field_topology_patches(
         field_edges=field_edges,
         min_meaningful_delta=min_meaningful_delta,
     )
-    return [_proposal_for_candidate(candidate, snapshot=snapshot) for candidate in candidates]
+    candidates.sort(key=lambda candidate: abs(candidate.raw_delta), reverse=True)
+    capped = candidates[:MAX_PROPOSALS_PER_CYCLE]
+    return [_proposal_for_candidate(candidate, snapshot=snapshot) for candidate in capped]

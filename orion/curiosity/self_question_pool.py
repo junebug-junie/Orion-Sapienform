@@ -36,17 +36,18 @@ _DEFAULT_SEED_PATH = Path(__file__).with_name("self_question_seed.yaml")
 _EPOCH = datetime.min.replace(tzinfo=timezone.utc)
 
 SELECT_ALL_SQL = (
-    "SELECT question_id, text, family, pinned, minted_by, status, ask_count, last_asked_at, door "
+    "SELECT question_id, text, family, pinned, minted_by, words_by, status, ask_count, last_asked_at, door "
     "FROM curiosity_self_questions"
 )
 
 UPSERT_ASK_SQL = (
     "INSERT INTO curiosity_self_questions "
-    "(question_id, text, family, pinned, minted_by, status, ask_count, last_asked_at) "
-    "VALUES ($1, $2, $3, $4, $5, $6, 1, $7) "
+    "(question_id, text, family, pinned, minted_by, status, ask_count, last_asked_at, words_by) "
+    "VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $8) "
     "ON CONFLICT (question_id) DO UPDATE SET "
     "ask_count = curiosity_self_questions.ask_count + 1, "
-    "last_asked_at = EXCLUDED.last_asked_at"
+    "last_asked_at = EXCLUDED.last_asked_at, "
+    "words_by = COALESCE(curiosity_self_questions.words_by, EXCLUDED.words_by)"
 )
 
 # A sitting's mint. A new row is held at the door. A re-mint of an existing Orion row is held again
@@ -74,8 +75,8 @@ UPSERT_MINT_SQL = (
 
 UPSERT_SEED_SQL = (
     "INSERT INTO curiosity_self_questions "
-    "(question_id, text, family, pinned, minted_by, status) "
-    "VALUES ($1, $2, $3, $4, $5, 'open') "
+    "(question_id, text, family, pinned, minted_by, status, words_by) "
+    "VALUES ($1, $2, $3, $4, $5, 'open', $6) "
     "ON CONFLICT (question_id) DO NOTHING"
 )
 
@@ -85,6 +86,14 @@ INSERT_HELD_SQL = (
     "INSERT INTO curiosity_self_questions "
     "(question_id, text, family, pinned, minted_by, status, door) "
     "VALUES ($1, $2, $3, false, 'orion', 'open', 'held') "
+    "ON CONFLICT (question_id) DO NOTHING"
+)
+
+# Same insert for SQLAlchemy named binds (orion-thought store). Keep in lockstep with INSERT_HELD_SQL.
+INSERT_HELD_SQL_NAMED = (
+    "INSERT INTO curiosity_self_questions "
+    "(question_id, text, family, pinned, minted_by, status, door) "
+    "VALUES (:qid, :text, :family, false, 'orion', 'open', 'held') "
     "ON CONFLICT (question_id) DO NOTHING"
 )
 
@@ -110,6 +119,7 @@ class SelfQuestion:
     ask_count: int
     last_asked_at: Optional[datetime]
     door: Optional[Door] = None
+    words_by: Optional[MintedBy] = None
 
 
 def load_seed_questions(path: Path | None = None) -> list[SelfQuestion]:
@@ -134,9 +144,48 @@ def load_seed_questions(path: Path | None = None) -> list[SelfQuestion]:
                 status="open",
                 ask_count=0,
                 last_asked_at=None,
+                words_by=row.get("words_by"),
             )
         )
     return out
+
+
+# Evolving self (docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md, part 1).
+SELF_NOW_QUESTION_ID = "self.now"
+SELF_NOW_MIN_INTERVAL_SEC = 24 * 3600
+
+
+def is_self_now_question(question_id: str) -> bool:
+    """True for the "Who am I now, and how have I been showing up?" question."""
+    return str(question_id or "").strip() == SELF_NOW_QUESTION_ID
+
+
+def self_now_eligible(
+    q: SelfQuestion,
+    *,
+    now: datetime,
+    last_version_at: Optional[datetime],
+    newest_material_at: Optional[datetime],
+    min_interval_sec: float = SELF_NOW_MIN_INTERVAL_SEC,
+) -> bool:
+    """Whether `self.now` may enter the self-inquiry draw right now (spec part 1).
+
+    At most once per `min_interval_sec` (default 24h) since `q.last_asked_at`, and
+    once a first `self.now` version exists (`last_version_at` is not None), only when
+    at least one part-2 source has a record newer than `last_version_at`.
+    """
+    anchor = now if now.tzinfo else now.replace(tzinfo=timezone.utc)
+    if q.last_asked_at is not None:
+        ref = q.last_asked_at if q.last_asked_at.tzinfo else q.last_asked_at.replace(tzinfo=timezone.utc)
+        if (anchor - ref).total_seconds() < min_interval_sec:
+            return False
+    if last_version_at is None:
+        return True
+    if newest_material_at is None:
+        return False
+    last_v = last_version_at if last_version_at.tzinfo else last_version_at.replace(tzinfo=timezone.utc)
+    newest_m = newest_material_at if newest_material_at.tzinfo else newest_material_at.replace(tzinfo=timezone.utc)
+    return newest_m > last_v
 
 
 # The voice mirror's pinned question (docs/superpowers/specs/2026-12-01-orion-voice-mirror-design.md).
@@ -150,12 +199,16 @@ LIVED_CONCEPT_PREFIX = "self:lived:"
 def rendered_lived_question_ids(path: Path | None = None) -> tuple[str, ...]:
     """Pinned lived seed questions that render in the shared lived lane, in seed-YAML order.
 
-    That is every ``pinned`` question of family ``lived`` except ``VOICE_QUESTION_ID``. This is a
-    render filter, not an un-pin: ``_needs_pinned_floor`` still sees the voice question as pinned."""
+    That is every ``pinned`` question of family ``lived`` except ``VOICE_QUESTION_ID`` and the
+    surface-specific ``showing.*`` questions (spec part 4, Patch 2). This is a render filter, not
+    an un-pin: ``_needs_pinned_floor`` still sees them as pinned."""
+    from orion.curiosity.self_showing import is_showing_question
+
     return tuple(
         q.question_id
         for q in load_seed_questions(path)
         if q.pinned and q.family == "lived" and q.question_id != VOICE_QUESTION_ID
+        and not is_showing_question(q.question_id)
     )
 
 
@@ -195,6 +248,7 @@ def _row_to_question(row: Mapping[str, Any], *, fallback: SelfQuestion | None = 
         ask_count=int(row.get("ask_count") or 0),
         last_asked_at=_parse_last_asked_at(row.get("last_asked_at")),
         door=row.get("door") if "door" in row else (base.door if base else None),
+        words_by=row.get("words_by") if row.get("words_by") is not None else (base.words_by if base else None),
     )
 
 

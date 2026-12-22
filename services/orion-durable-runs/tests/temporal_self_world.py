@@ -95,6 +95,10 @@ class FakeStore:
     commits: int = 0
     fail_next: int = 0
     retention_calls: list = field(default_factory=list)
+    refused: dict = field(default_factory=dict)
+
+    async def allowed(self, events):
+        return events
 
     async def load_state(self) -> LoadedState:
         if self.state_row is None:
@@ -123,6 +127,10 @@ class FakeStore:
             self.events[e.event_id] = (e, False) if prev is None else (prev[0], False)
         for e in w.late_events:
             self.events.setdefault(e.event_id, (e, True))
+        for e in w.revisions:   # INSERT_EVENT_SQL's embodied_action revision branch: new words, late flag kept
+            prev = self.events.get(e.event_id)
+            if prev is not None:
+                self.events[e.event_id] = (e, prev[1])
         for a in w.arcs:
             self.arcs[a.arc_id] = a.model_dump_json()
         for d in w.days:

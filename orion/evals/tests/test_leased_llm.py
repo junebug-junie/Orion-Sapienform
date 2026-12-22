@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
@@ -115,6 +116,30 @@ def test_a_recall_stops_the_eval_and_releases_the_hold_as_cancelled(pool):
             pool.lease.recalled.set()   # the pool's heartbeat answered "recall"
             lane.chat({"messages": []})
     assert len(gw.requests) == 1        # no call after the recall
+    assert pool.exits == ["cancelled"]
+
+
+def test_a_run_of_short_calls_may_use_the_recalls_grace_but_never_a_lost_hold(pool):
+    with operator_lane_sync("chat", holder="operator:t", gateway=GATEWAY) as lane:
+        lane.check(min_grace_sec=60)
+        assert lane.grace_left_sec() == float("inf")
+        pool.lease.recall_by = datetime.now(timezone.utc) + timedelta(seconds=600)
+        pool.lease.recalled.set()
+        lane.check(min_grace_sec=60)
+        assert 590 < lane.grace_left_sec() <= 600
+        pool.lease.lost.set()
+        assert lane.grace_left_sec() == 0
+        with pytest.raises(LaneRecalled, match="lost"):
+            lane.check(min_grace_sec=60)
+
+
+@pytest.mark.parametrize("left,floor", [(30, 60), (None, 60), (600, None)])
+def test_a_recall_stops_the_run_when_the_grace_is_short_unknown_or_not_asked_for(pool, left, floor):
+    with pytest.raises(LaneRecalled):
+        with operator_lane_sync("chat", holder="operator:t", gateway=GATEWAY) as lane:
+            pool.lease.recall_by = left and datetime.now(timezone.utc) + timedelta(seconds=left)
+            pool.lease.recalled.set()
+            lane.check(min_grace_sec=floor)
     assert pool.exits == ["cancelled"]
 
 

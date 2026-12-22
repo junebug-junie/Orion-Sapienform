@@ -34,11 +34,33 @@ class OrionProjectSQL(Base):
     last_step_corr = Column(String, nullable=False, default="")
     opened_corr = Column(String, nullable=False, default="")
     active_slot = Column(SmallInteger, nullable=True)
+    idea_id = Column(Text, nullable=True)
+    close_note = Column(Text, nullable=True)
+    close_corr = Column(Text, nullable=True)
 
     __table_args__ = (
         Index("idx_orion_project_status", "status"),
         Index("idx_orion_project_opened", "opened_at"),
     )
+
+
+def _preserve_links(sess, out: dict) -> dict:
+    """An event that does not mention idea_id or the close note keeps what is already stored.
+
+    A new row has nothing to keep. An older publisher that omits the columns must not wipe them.
+    """
+    pid = str(out.get("project_id") or "")
+    if not pid:
+        return out
+    row = sess.execute(text(
+        "SELECT idea_id, close_note, close_corr, last_step_corr FROM orion_project WHERE project_id = :pid"
+    ), {"pid": pid}).fetchone()
+    if row is None:
+        return out
+    for i, key in enumerate(("idea_id", "close_note", "close_corr", "last_step_corr")):
+        if not out.get(key) and row[i]:
+            out[key] = row[i]
+    return out
 
 
 def prepare_project_write(sess, data: dict) -> dict:
@@ -49,7 +71,7 @@ def prepare_project_write(sess, data: dict) -> dict:
     ``ProjectSlotFull`` so a fourth active project is not inserted with a NULL
     slot. Close (and any other non-active status) clears the slot.
     """
-    out = dict(data)
+    out = _preserve_links(sess, dict(data))
     status = str(out.get("status") or "")
     if status != "active":
         out["active_slot"] = None
@@ -95,4 +117,7 @@ def orion_project_row(project) -> dict:
         closed_at=project.closed_at if hasattr(project, "closed_at") else as_json.get("closed_at"),
         last_step_corr=as_json.get("last_step_corr") or "",
         opened_corr=as_json.get("opened_corr") or "",
+        idea_id=as_json.get("idea_id") or None,
+        close_note=as_json.get("close_note") or None,
+        close_corr=as_json.get("close_corr") or None,
     )

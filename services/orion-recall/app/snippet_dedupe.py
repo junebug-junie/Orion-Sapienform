@@ -49,6 +49,9 @@ def transcript_snippet_user_lean(snippet: str, *, max_user: int = 280) -> str | 
     return f'Older_user_turn: "{user}"'
 
 
+_ORION_EARLIER_LABEL = re.compile(r"Orion \((?:earlier|reached out unprompted)[^)]*\):\s*")
+
+
 def extract_orion_assistant_from_snippet(snippet: str) -> str:
     """OrionResponse body for ExactUserText/OrionResponse rows; robust if inner quotes exist."""
     raw = _WS.sub(" ", (snippet or "").strip())
@@ -57,9 +60,14 @@ def extract_orion_assistant_from_snippet(snippet: str) -> str:
     low = raw.lower()
     key = "orionresponse:"
     pos = low.find(key)
-    if pos < 0:
-        return ""
-    tail = raw[pos + len(key) :].strip()
+    if pos >= 0:
+        tail = raw[pos + len(key) :].strip()
+    else:
+        # The belief lane's own label for Orion's earlier words (belief_authorship, issue #4743).
+        m = _ORION_EARLIER_LABEL.search(raw)
+        if not m:
+            return ""
+        tail = raw[m.end() :].strip()
     if not tail.startswith('"'):
         return tail[:800].strip()
     # Opening " … find closing " (last quote is safest for single-line vector snippets)

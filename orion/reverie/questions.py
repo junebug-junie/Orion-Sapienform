@@ -49,6 +49,9 @@ SEED_WORDS = {
     "absence": "a routine that did not happen",
     "lost_bet": "a bet I keep losing",
     "far_memory": "an old memory beside a new one",
+    "rehearse": "an open thread with Juniper",
+    "body_change": "a change to my own code",
+    "contradiction": "my self-description beside my record",
 }
 
 
@@ -76,6 +79,8 @@ def routed_words(row: Mapping[str, Any]) -> str:
     routed = str(row.get("routed_to") or "none")
     if routed.startswith("focus:"):
         return "sent to curiosity"
+    if routed.startswith("self_question:"):
+        return "sent to self-inquiry"
     words = OFFER_WORDS.get(str(row.get("offer_status") or ""))
     return words or "kept, not sent"
 

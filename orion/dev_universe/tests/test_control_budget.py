@@ -230,9 +230,9 @@ def test_hook_is_silent_when_the_control_plane_does_not_answer(tmp_path):
 
 def test_context_limit_is_a_token_count_below_compaction(tmp_path):
     """Issue #5229: at 60% of a guessed window the limit jumped from 120,000 to 600,000 once a
-    session passed 200,000, and a working session compacts before that (lowest seen: 363,988). Up to
-    60,000 tokens went by between the note and the handoff, so the limit leaves that much room."""
-    assert budget.CONTEXT_LIMIT_TOKENS + 60_000 < 363_988
+    session passed 200,000, and a working session compacts before that (lowest seen: 363,801).
+    9 in 10 sessions handed off within 66,500 tokens of the limit, so it leaves that much room."""
+    assert budget.CONTEXT_LIMIT_TOKENS + 66_500 < 363_801
     for tokens, over in ((160_000, False), (249_000, False), (250_000, True), (367_562, True)):
         t = tmp_path / f"{tokens}.jsonl"
         _write(t, [_user("one"), _assistant(tokens=tokens)])
@@ -293,9 +293,9 @@ def test_tool_calls_never_fire_the_prompt_budget(tmp_path):
 
 
 def test_a_latch_from_the_old_limit_does_not_fire(tmp_path):
-    """State files written before issue #5229 hold a latch that fired at 120,000 tokens."""
+    """State files hold a latch that fired at an older limit (120,000, then 160,000 tokens)."""
     t = tmp_path / "s.jsonl"
-    _write(t, [_user("one"), _assistant(tokens=125_000)])
+    _write(t, [_user("one"), _assistant(tokens=200_000)])
     with _health_server() as url:
         env = _env(tmp_path / "state", url)
         _run_hook(_tool(t), env)

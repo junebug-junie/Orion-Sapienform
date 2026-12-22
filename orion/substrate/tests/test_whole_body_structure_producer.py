@@ -4,12 +4,19 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 import numpy as np
+import pytest
 
 from orion.schemas.causal_geometry import WholeBodyStructureV1
 from orion.substrate import whole_body_structure_producer as prod
 from orion.substrate.causal_geometry_channels import bucket_index
+from orion.substrate.causal_geometry_links import ChannelLinks
 
 END = datetime(2026, 12, 9, 9, 0, tzinfo=timezone.utc)
+
+
+@pytest.fixture(autouse=True)
+def _no_database(monkeypatch):
+    monkeypatch.setattr(prod, "load_links_twice", lambda uri, start, end, **k: ChannelLinks())
 
 
 def _levels(days=21, seed=0):
@@ -302,3 +309,64 @@ def test_degraded_hour_records_how_much_is_missing(monkeypatch):
     assert row.source_row_counts["meta:window_bus_buckets_missing"] == 36
     assert row.source_row_counts["meta:window_body_buckets_missing"] == 0
     assert any("36 bus and 0 body buckets of 288 missing" in n for n in row.notes)
+
+
+def _links_for(names):
+    from orion.substrate.causal_geometry_links import links_from_rows
+
+    return links_from_rows(
+        [("bus:orion:a", "bus:orion:a", 50, 50, 50)],
+        [("bus:orion:a", "svc", 9), ("bus:orion:b", "biometrics", 9), ("bus:orion:biometrics:cluster", "biometrics", 9)],
+    )
+
+
+def test_hour_names_pairs_with_their_traffic_link(monkeypatch):
+    raw, names, group, idx = _levels()
+    cluster = "bus:orion:biometrics:cluster"  # body, but a message count: it can share a sender
+    names = [cluster if n == "body:thermal" else n for n in names][1:]  # 3 x 3: every pair is named
+    raw, group = raw[:, 1:], {**group, cluster: "body"}
+    published = _patch_load(monkeypatch, raw, names, group, idx)
+    asked = []
+    monkeypatch.setattr(prod, "load_links_twice", lambda uri, start, end, **k: asked.append((start, end, k)) or _links_for(names))
+    prod.run_structure_cycle(postgres_uri="x", bus_url="y", now=END + timedelta(minutes=2))
+    # The scored window, not the 30-day load; and a limit that leaves room for two tries in one 10-minute cycle.
+    assert asked == [(END - timedelta(hours=24), END, {"budget_sec": prod.LINK_BUDGET_SEC})]
+    assert 2 * prod.LINK_BUDGET_SEC < 600
+    row = published[0]["structure"]
+    pairs = row.body_mind_coupling.top_pairs
+    assert 0 < len(pairs) <= 10
+    got = {(p.body == cluster, p.mind, p.link) for p in pairs}
+    want = {
+        (True, "bus:orion:a", "none"), (True, "bus:orion:b", "same_publisher"), (True, "mind:salience_traces", "unknown"),
+        (False, "bus:orion:a", "none"), (False, "bus:orion:b", "sensor_service"), (False, "mind:salience_traces", "unknown"),
+    }
+    assert got == want
+    assert row.body_coupling.top_pairs is None
+    assert not any("pair links unknown" in n for n in row.notes)
+
+
+def test_failed_link_read_still_publishes_and_says_unknown(monkeypatch):
+    raw, names, group, idx = _levels()
+    published = _patch_load(monkeypatch, raw, names, group, idx)
+
+    def boom(*a, **k):
+        raise RuntimeError("postgresql://secret")
+
+    monkeypatch.setattr(prod, "load_links_twice", boom)
+    out = prod.run_structure_cycle(postgres_uri="x", bus_url="y", now=END + timedelta(minutes=2))
+    row = published[0]["structure"]
+    assert out["published"]
+    assert {p.link for p in row.body_mind_coupling.top_pairs} == {"unknown"}
+    assert any("pair links unknown" in n for n in row.notes) and "secret" not in str(row.notes)
+    from orion.schemas.causal_geometry import structure_row_degraded
+    assert not structure_row_degraded(row.source_row_counts, row.notes)  # the numbers are still whole
+
+
+def test_every_body_mind_row_says_which_channel_is_left_out():
+    """The series steps down when this ships (median z 4.43 to 2.88), with no change in Orion (review of PR #5651)."""
+    from orion.schemas.causal_geometry import structure_row_degraded
+
+    raw, names, group, idx = _levels()
+    row = prod.build_structure(raw, names, group, idx, window_end=END, source_row_counts={})
+    assert [n for n in row.notes if "bus:orion:spark:signal" in n and "#5650" in n]
+    assert not structure_row_degraded(row.source_row_counts, row.notes)

@@ -133,8 +133,32 @@ Only the features the Patch 2 replay gate kept are published
 (`docs/superpowers/evidence/2026-11-24-whole-body-structure-replay/report.md`):
 
 - `body_coupling`: how much the body pressures move together, above chance. Kept.
-- `body_mind_coupling`: how tied mind traffic is to body state. Provisional and display only:
-  its strongest pair may be one source read twice (bus body telemetry and the spark signal).
+- `body_mind_coupling`: how tied mind traffic is to body state. Provisional and display only.
+  Since issue #4869 it also names its 10 strongest body x mind pairs (`top_pairs`), each with its
+  correlation and a `link` that says whether message traffic alone explains it:
+  - `same_trail`: the messages of the jobs both channels share would alone give a correlation of 0.25
+    or more.
+  - `same_publisher`: one service sends at least a quarter of both.
+  - `sensor_service`: a sensor level against a channel that orion-biometrics, which reads the sensors, also
+    sends (a quarter or more). A warning: nothing is cut for it.
+  - `none`: tested and not found. A sensor level (`body:*`) needs no test, but the channel beside it does.
+  - `unknown`: the link read failed twice, or a side is read from a table with no ids and no sender
+    (`mind:act:*`, `mind:salience_traces`). A failed hour stays `unknown`.
+
+  `wildcard` marks a channel that pools several (`orion:signals:*`): a new member raises its count,
+  and that reads as surprise for up to 14 days. The coupling value itself is not filtered.
+  `orion:spark:signal` is left out of this feature (issue #5650): orion-biometrics and
+  orion-equilibrium-service each send half of it, so one service sat on both sides. Rows from before
+  that change read higher (median z 4.43 against 2.88 over 24 sampled hours) and have a different
+  `channel_set_hash`; do not compare across it. Every row scored after the change has a note that starts
+  "body_mind_coupling leaves out", so `notes::text LIKE '%body_mind_coupling leaves out%'` picks one side.
+  Layer 1 keeps the channel: it has no body and mind sides to blur, and each of its pairs is labelled.
+
+Layer 1 (`causal_geometry_snapshots`, once a day) uses the same check to drop `same_trail` pairs
+before it keeps its top 50, because a request and its reply are one job, not a lead. BH q still covers
+every scored pair. A note on each snapshot says how many were dropped, or that the link read failed and
+nothing was. Each kept row (`CausalGeometryEdgeV2`) carries the same `link` and `wildcard`; `link` is null when
+the read failed. An orion-sql-writer from before these fields rejects the snapshot, so it deploys first. The rules are in `orion/substrate/causal_geometry_links.py`.
 
 Each feature carries the observed value (nats), the null mean and spread, z, and P(real) (share of
 shifted copies it beats). Nothing reads these to decide yet. Settings:

@@ -25,6 +25,10 @@ class CausalGeometryEdgeV1(BaseModel):
     window_end: datetime
 
 
+# What message traffic says about a pair of channels (issue #4869, orion/substrate/causal_geometry_links.py).
+TrafficLink = Literal["same_trail", "same_publisher", "sensor_service", "none", "unknown"]
+
+
 class CausalGeometryEdgeV2(BaseModel):
     """Layer 1 lead row. `significance` is P(real) = 1 - time-shift p, not a p-value.
 
@@ -53,6 +57,10 @@ class CausalGeometryEdgeV2(BaseModel):
             "None if this pair was never scored."
         ),
     )
+    # None: the link read failed, or the row is from before issue #4869. `unknown` could not be tested.
+    # An orion-sql-writer from before these two fields rejects the whole snapshot: deploy it first.
+    link: TrafficLink | None = None
+    wildcard: bool | None = None  # one side pools several channels, such as orion:signals:*
 
 
 class CausalGeometryDivergenceEntryV1(BaseModel):
@@ -129,6 +137,27 @@ CAUSAL_GEOMETRY_SNAPSHOT_SQL_COLUMNS: tuple[str, ...] = (
 WHOLE_BODY_STRUCTURE_KIND_V1 = "causal.geometry.structure.v1"
 
 
+class StructurePairV1(BaseModel):
+    """One body channel and one mind channel that moved together in the scored 24 h (issue #4869).
+
+    `r` is the plain correlation of their surprise. `link` says whether message traffic alone could
+    explain it: `same_trail` (both carry the same correlation ids), `same_publisher` (one service
+    publishes a real share of both), `sensor_service` (a sensor level against a channel orion-biometrics,
+    which reads the sensors, also sends: a warning, not an explanation), `none` (tested, and none of these holds), `unknown`
+    (the link read failed, or one side is read from a table with no publisher or ids).
+    `wildcard` is True when either side pools several channels (`orion:signals:*`, not `reply:*`): a new member
+    joining it steps the count up, and that reads as surprise until the 14-day profile catches up.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    body: str
+    mind: str
+    r: float = Field(ge=-1.0, le=1.0)
+    link: TrafficLink
+    wildcard: bool = False
+
+
 class StructureFeatureV1(BaseModel):
     """One Layer 2 feature for one 24 h window, against its shifted null.
 
@@ -153,14 +182,16 @@ class StructureFeatureV1(BaseModel):
     # Hash of the merged channel names scored this hour. The set is re-selected hourly, so two
     # hours with different hashes are different measurements (Orion's review of PR #4846).
     channel_set_hash: str | None = None
+    # body_mind_coupling only: the strongest body x mind pairs by |r|, at most 10. None on
+    # body_coupling and on rows stored before issue #4869.
+    top_pairs: list[StructurePairV1] | None = Field(default=None, max_length=10)
 
 
 class WholeBodyStructureV1(BaseModel):
     """Hourly Layer 2 row: only the features the Patch 2 gate kept.
 
     Kept: `body_coupling` (body pressures only; 30-day replay passed beat-null and rest) and
-    `body_mind_coupling` (whole body; provisional, display only until its spark-signal link is
-    traced). Held or dropped features (whole-body coupling, O-information, effective modes,
+    `body_mind_coupling` (whole body; provisional, display only). Held or dropped features (whole-body coupling, O-information, effective modes,
     leading share, drift) are not published. A feature is None when its block had too little
     data; `insufficient_data` is True when both are None.
     """

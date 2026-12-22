@@ -127,3 +127,62 @@ def test_which_channels_enter_body_mind_and_set_changes_show_in_the_hash():
     assert sparse.channel_set_hash and dense.channel_set_hash
     assert sparse.channel_set_hash != dense.channel_set_hash
     assert live.channel_set_hash(["b", "a"]) == live.channel_set_hash(["a", "b"])
+
+
+def test_body_mind_names_its_strongest_pairs():
+    """Issue #4869: the number says how tied, the pairs say what drove it."""
+    rng = np.random.default_rng(20)
+    body = rng.standard_normal((SPAN, 4))
+    mind = rng.standard_normal((SPAN, 4))
+    mind[-288:, 1] -= 2.0 * body[-288:, 2]  # a negative tie that lives only in the scored day
+    copy = mind[:, 1] + 1e-4 * rng.standard_normal(SPAN)
+    res = np.column_stack([body, mind, copy])
+    names = [f"body:{i}" for i in range(4)] + ["bus:a", "bus:orion:signals:*", "bus:c", "bus:d", "bus:copy"]
+    group = {n: ("body" if n.startswith("body:") else "mind") for n in names}
+    r, _ = live.body_mind_coupling(np.abs(res) + 1, res, names, group, rng=np.random.default_rng(21))
+    assert len(r.top_pairs) == live.TOP_PAIRS  # 4 x 4 pairs, cut to 10
+    top = r.top_pairs[0]
+    assert (top.body, top.mind) == ("body:2", "bus:orion:signals:*(+1 copies)")
+    assert top.r < -0.7
+    assert top.mind_members == ("bus:orion:signals:*", "bus:copy") and top.wildcard
+    assert not any(p.wildcard for p in r.top_pairs if "signals" not in p.mind)
+    assert [abs(p.r) for p in r.top_pairs] == sorted((abs(p.r) for p in r.top_pairs), reverse=True)
+
+
+def test_a_new_member_of_a_pooled_channel_reads_as_surprise_for_14_days_then_fades():
+    """`orion:signals:*` counts every signal channel as one. When a member joins, the level steps up
+    and the 14-day profile calls that surprise until the profile is made of the new level. This pins
+    the known limit that the pair's `wildcard` flag warns about."""
+    from orion.substrate.whole_body_structure import BUCKETS_PER_DAY, PROFILE_DAYS, tod_residuals
+
+    days, joined = 40, 20
+    idx = np.arange(days * BUCKETS_PER_DAY)
+    count = np.where(idx // BUCKETS_PER_DAY < joined, 10.0, 30.0)
+    res = tod_residuals(np.log1p(count)[:, None], idx)[:, 0].reshape(days, -1).mean(axis=1)
+    step = np.log1p(30) - np.log1p(10)
+    assert abs(res[joined - 1]) < 1e-9
+    assert np.isclose(res[joined], step)
+    assert np.isclose(res[joined + PROFILE_DAYS // 2], step / 2)
+    assert abs(res[joined + PROFILE_DAYS]) < 1e-9
+
+
+def test_a_channel_both_sides_send_is_left_out_of_body_mind_coupling():
+    """Issue #5650: orion-equilibrium-service sends half of orion:spark:signal (filed as body) and all
+    of orion:equilibrium:snapshot (mind), so one clock read as body and mind moving together."""
+    rng = np.random.default_rng(21)
+    clock = rng.standard_normal(SPAN)
+    x = rng.standard_normal((SPAN, 6))
+    names = ["body:a", "body:b", "bus:orion:spark:signal", "bus:orion:equilibrium:snapshot", "mind:c", "mind:d"]
+    x[:, 2] = clock + 0.4 * x[:, 2]
+    x[:, 3] = clock + 0.4 * x[:, 3]
+    group = dict(zip(names, ["body", "body", "body", "mind", "mind", "mind"]))
+    kw = dict(rng=np.random.default_rng(22))
+    r, why = live.body_mind_coupling(x + 10, x, names, group, **kw)
+    assert why is None
+    assert r.channels_by_group == {"body": 2, "mind": 3, "world": 0}
+    assert all("spark:signal" not in m for p in r.top_pairs for m in p.body_members)
+    assert abs(r.z_and_p_real()[0]) < 3
+    # The same data under another name is read as strong coupling: the exclusion is what removes it.
+    other = ["bus:orion:other" if n == "bus:orion:spark:signal" else n for n in names]
+    kept, _ = live.body_mind_coupling(x + 10, x, other, dict(zip(other, group.values())), rng=np.random.default_rng(22))
+    assert kept.z_and_p_real()[0] > 5

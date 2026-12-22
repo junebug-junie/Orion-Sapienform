@@ -24,10 +24,11 @@ import logging
 import math
 import re
 import time
+from collections import Counter
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+from typing import AbstractSet, Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
 import numpy as np
 import yaml
@@ -40,6 +41,7 @@ from orion.schemas.causal_geometry import (
     CausalGeometrySnapshotV1,
     CausalGeometrySnapshotV2,
 )
+from orion.substrate.causal_geometry_links import LINK_SAME_TRAIL, ChannelLinks, is_pooled
 
 logger = logging.getLogger(__name__)
 
@@ -721,21 +723,45 @@ def p_real_from_pvalue(p_value: float) -> float:
     return max(0.0, min(1.0, 1.0 - float(p_value)))
 
 
+def rank_scored_pairs(pair_results: Sequence[PairResult]) -> List[PairResult]:
+    """Pairs with a winner and a p-value, by P(real) descending, then |r| descending."""
+    scored = [r for r in pair_results if r.winner is not None and r.p_value is not None]
+    scored.sort(key=lambda r: (-p_real_from_pvalue(r.p_value), -abs(r.winner.r)))
+    return scored
+
+
+def pair_labels(
+    pair_results: Sequence[PairResult], links: ChannelLinks, members: Mapping[str, Sequence[str]]
+) -> Dict[Tuple[str, str], str]:
+    """What message traffic says about each pair (issue #4869). ``same_trail``: they carry the same correlation
+    ids, one job seen twice, not a lead."""
+    return {
+        (r.channel_a, r.channel_b): links.classify(
+            members.get(r.channel_a, [r.channel_a]), members.get(r.channel_b, [r.channel_b])
+        )
+        for r in pair_results
+    }
+
+
 def build_edges_v2(
     pair_results: List[PairResult],
     *,
     window_start: datetime,
     window_end: datetime,
     top_n: int = DEFAULT_TOP_EDGES,
+    exclude: AbstractSet[Tuple[str, str]] = frozenset(),
+    labels: Optional[Mapping[Tuple[str, str], str]] = None,
+    members: Optional[Mapping[str, Sequence[str]]] = None,
 ) -> List[CausalGeometryEdgeV2]:
     """Publish the top `top_n` scored pairs by P(real). No BH alpha gate.
 
-    Pairs without a winner or p-value are skipped. Sort is P(real) descending,
-    then |r| descending. Every published row is `observed_lead`.
+    `exclude` holds (channel_a, channel_b) pairs that never take a slot. BH q is still computed
+    over every scored pair, so dropping pairs does not make the rest look stronger.
+    `labels` puts each pair's traffic link on its row, so a reader can skip the ones it does not trust.
+    Every published row is `observed_lead`.
     """
     _assign_bh_qvalues(pair_results)
-    scored = [r for r in pair_results if r.winner is not None and r.p_value is not None]
-    scored.sort(key=lambda r: (-p_real_from_pvalue(r.p_value), -abs(r.winner.r)))
+    scored = [r for r in rank_scored_pairs(pair_results) if (r.channel_a, r.channel_b) not in exclude]
     edges: List[CausalGeometryEdgeV2] = []
     for result in scored[:top_n]:
         w = result.winner
@@ -751,6 +777,10 @@ def build_edges_v2(
                 window_end=window_end,
                 claim_kind=CAUSAL_GEOMETRY_CLAIM_OBSERVED_LEAD,
                 bh_q=result.bh_q,
+                link=(labels or {}).get((result.channel_a, result.channel_b)),
+                wildcard=None if members is None else any(
+                    is_pooled(members.get(ch, [ch])) for ch in (result.channel_a, result.channel_b)
+                ),
             )
         )
     return edges
@@ -1068,8 +1098,14 @@ def build_snapshot_v2(
     top_n: int = DEFAULT_TOP_EDGES,
     alpha: float = DEFAULT_ALPHA,
     deadline_monotonic: Optional[float] = None,
+    links: Optional[ChannelLinks] = None,
+    members: Optional[Mapping[str, Sequence[str]]] = None,
 ) -> Tuple[CausalGeometrySnapshotV2, List[PairResult]]:
-    """Layer 1 V2: correlate surprises, no BH gate, top `top_n` by P(real)."""
+    """Layer 1 V2: correlate surprises, no BH gate, top `top_n` by P(real).
+
+    With `links`, pairs on the same message trail are dropped before the cut. Without it they
+    stay in and a note says so.
+    """
     channel_buckets = {
         channel_id: bucketize(points, bucket_seconds) for channel_id, points in channels.items()
     }
@@ -1085,12 +1121,35 @@ def build_snapshot_v2(
         apply_fdr=False,
         deadline_monotonic=deadline_monotonic,
     )
+    labels = pair_labels(pair_results, links, members or {}) if links is not None else None
+    plumbing = {pair for pair, how in (labels or {}).items() if how == LINK_SAME_TRAIL}
     edges = build_edges_v2(
-        pair_results, window_start=window_start, window_end=window_end, top_n=top_n
+        pair_results, window_start=window_start, window_end=window_end, top_n=top_n, exclude=plumbing,
+        labels=labels, members=members,
     )
     divergence = build_divergence(edges, pair_results, topology, min_samples=min_samples)
 
     notes: List[str] = [FORECAST_MISS_UNVERIFIED_NOTE]
+    if links is None:
+        notes.append(
+            "message links not read: pairs that carry the same correlation ids were NOT removed, "
+            "so request/reply traffic may read as a lead here."
+        )
+    else:
+        ranked = [(r.channel_a, r.channel_b) for r in rank_scored_pairs(pair_results)]
+        notes.append(
+            f"same-trail pairs (both channels carry the same correlation ids) removed: "
+            f"{sum(p in plumbing for p in ranked)} of {len(ranked)} scored, "
+            f"{sum(p in plumbing for p in ranked[:top_n])} of the top {min(top_n, len(ranked))} before the cut."
+        )
+        kinds = Counter(e.link for e in edges)
+        notes.append(
+            f"traffic link of the {len(edges)} rows kept: "
+            + ", ".join(f"{kind}={n}" for kind, n in sorted(kinds.items()))
+            + f"; {sum(bool(e.wildcard) for e in edges)} with a pooled channel; {sum(e.lag_sec == 0 for e in edges)} at "
+            "lag 0, which moved together and show no direction. unknown could not be tested and may still be one job "
+            "seen twice; same_publisher shares a sender, whose clock or outage can move both."
+        )
     if table_row_counts:
         before = table_row_counts.get("meta:channels_before_copy_merge")
         after = table_row_counts.get("meta:channels_after_copy_merge")

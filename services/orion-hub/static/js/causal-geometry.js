@@ -75,6 +75,20 @@
     return notes.some((note) => typeof note === 'string' && note.includes('P(real)'));
   }
 
+  // What message traffic says about a pair (issue #4869). Only the first two explain the number away.
+  const PAIR_LINK_TEXT = {
+    same_trail: 'same messages',
+    same_publisher: 'same sender',
+    sensor_service: 'sent by the sensor service',
+    none: 'no traffic link found',
+    unknown: 'not tested',
+  };
+
+  function linkedRowClass(row) {
+    const explained = row?.link === 'same_trail' || row?.link === 'same_publisher';
+    return `border-b border-gray-800 ${explained ? 'text-gray-500' : 'text-gray-300'}`;
+  }
+
   function renderEdgesTable(container, edges, { isV2 } = { isV2: false }) {
     if (!container) return;
     container.textContent = '';
@@ -98,14 +112,14 @@
 
     const scoreHeader = isV2 ? 'P(real)' : 'legacy p-value';
     const headers = isV2
-      ? ['source_id', 'target_id', 'lag_sec', 'strength', scoreHeader, 'BH q', 'claim_kind', 'n_samples']
+      ? ['source_id', 'target_id', 'lag_sec', 'strength', scoreHeader, 'BH q', 'traffic link', 'pooled channel', 'claim_kind', 'n_samples']
       : ['source_id', 'target_id', 'lag_sec', 'strength', scoreHeader, 'claim_kind', 'n_samples'];
     const { table, tbody } = buildTable(headers);
     for (const edge of sorted) {
       const values = isV2
-        ? [edge?.source_id, edge?.target_id, edge?.lag_sec, edge?.strength, edge?.significance, edge?.bh_q, edge?.claim_kind, edge?.n_samples]
+        ? [edge?.source_id, edge?.target_id, edge?.lag_sec, edge?.strength, edge?.significance, edge?.bh_q, PAIR_LINK_TEXT[edge?.link] ?? edge?.link, edge?.wildcard ? 'yes' : null, edge?.claim_kind, edge?.n_samples]
         : [edge?.source_id, edge?.target_id, edge?.lag_sec, edge?.strength, edge?.significance, edge?.claim_kind, edge?.n_samples];
-      appendRow(tbody, values, 'border-b border-gray-800 text-gray-300');
+      appendRow(tbody, values, linkedRowClass(edge));
     }
     container.appendChild(table);
   }
@@ -209,6 +223,14 @@
     edgesHeading.className = 'text-xs font-medium text-gray-300 mt-2 mb-1';
     edgesHeading.textContent = 'Edges (observed)';
     target.appendChild(edgesHeading);
+    // Said from the snapshot's own note: a failed link read, or a snapshot from before the filter, removed nothing.
+    const filtered = (data.notes || []).some((n) => String(n).startsWith('same-trail pairs'));
+    const trailLine = document.createElement('div');
+    trailLine.className = `text-[11px] mb-1 ${filtered ? 'text-gray-400' : 'text-amber-400'}`;
+    trailLine.textContent = filtered
+      ? 'Pairs that carry the same messages are left out of this table.'
+      : 'Pairs that carry the same messages were NOT left out of this table.';
+    target.appendChild(trailLine);
     const edgesContainer = document.createElement('div');
     edgesContainer.className = 'overflow-auto';
     target.appendChild(edgesContainer);
@@ -310,6 +332,26 @@
     return [fmtNum(feature.z, 2), drawsBeaten(feature), feature.channels ?? null];
   }
 
+  // The strongest body x mind pairs of the newest hour that names any.
+  function renderTopPairs(target, rows) {
+    const row = rows.find((r) => Array.isArray(r?.body_mind_coupling?.top_pairs));
+    if (!row) return;
+    const heading = document.createElement('div');
+    heading.className = 'text-xs font-medium text-gray-300 mb-1';
+    heading.textContent = `Strongest body-mind pairs, 24 h ending ${row.window_end ?? '—'}`;
+    target.appendChild(heading);
+    const { table, tbody } = buildTable(['body channel', 'mind channel', 'r', 'traffic link', 'pooled channel']);
+    for (const pair of row.body_mind_coupling.top_pairs) {
+      appendRow(
+        tbody,
+        [pair?.body, pair?.mind, fmtNum(pair?.r, 2), PAIR_LINK_TEXT[pair?.link] ?? pair?.link, pair?.wildcard ? 'yes' : null],
+        linkedRowClass(pair),
+      );
+    }
+    table.className += ' mb-3';
+    target.appendChild(table);
+  }
+
   // Layer 2 rows (Patch 4): one per hour, newest first. A missing feature shows as a dash, and
   // the row's notes say why (too little data, a group with no channels).
   function renderStructure(target, payload) {
@@ -332,6 +374,16 @@
       target.appendChild(empty);
       return;
     }
+    renderTopPairs(target, data);
+    // The same note is on every new row, so it is shown once and the row keeps room for warnings.
+    const isLeftOut = (note) => typeof note === 'string' && note.startsWith('body_mind_coupling leaves out');
+    const leftOut = data.flatMap((r) => (Array.isArray(r?.notes) ? r.notes : [])).find(isLeftOut);
+    if (leftOut) {
+      const line = document.createElement('div');
+      line.className = 'text-[11px] text-gray-400 mb-2';
+      line.textContent = `${leftOut}. Rows from before the change say "counts spark:signal".`;
+      target.appendChild(line);
+    }
     const { table, tbody } = buildTable([
       'window_end', 'body z', 'body draws beaten', 'body ch',
       'body-mind z (provisional)', 'body-mind draws beaten', 'whole-body ch', 'notes',
@@ -341,7 +393,9 @@
       const [bz, bp, bch] = featureCells(row?.body_coupling);
       const [mz, mp, mch] = featureCells(row?.body_mind_coupling);
       const changed = channelSetChanges(row, data[i + 1]);
-      const notes = [...changed, ...(Array.isArray(row?.notes) ? row.notes : [])].join('; ') || null;
+      const rowNotes = Array.isArray(row?.notes) ? row.notes : [];
+      if (leftOut && row?.body_mind_coupling && !rowNotes.some(isLeftOut)) changed.push('counts spark:signal');
+      const notes = [...changed, ...rowNotes.filter((n) => !isLeftOut(n))].join('; ') || null;
       appendRow(
         tbody,
         [row?.window_end, bz, bp, bch, mz, mp, mch, notes],

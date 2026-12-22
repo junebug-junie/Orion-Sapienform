@@ -41,7 +41,7 @@ def test_fetch_surprise_channels_uses_tod_and_drops_constant(monkeypatch) -> Non
     monkeypatch.setattr(cgch, "load", fake_load)
     window_end = datetime.fromtimestamp(int(idx[-1] + 1) * 300, tz=timezone.utc)
     window_start = window_end - timedelta(days=7)
-    channels, counts = cgch.fetch_surprise_channels("postgresql://unused", window_start, window_end)
+    channels, counts, members = cgch.fetch_surprise_channels("postgresql://unused", window_start, window_end)
     assert counts["orion_biometrics_summary"] == n
     assert "body:const" not in channels
     assert "body:cpu" in channels
@@ -99,11 +99,13 @@ def test_fetch_surprise_channels_merges_near_exact_copies(monkeypatch) -> None:
     monkeypatch.setattr(cgch, "load", fake_load)
     window_end = datetime.fromtimestamp(int(idx[-1] + 1) * 300, tz=timezone.utc)
     window_start = window_end - timedelta(days=7)
-    channels, counts = cgch.fetch_surprise_channels("postgresql://unused", window_start, window_end)
+    channels, counts, members = cgch.fetch_surprise_channels("postgresql://unused", window_start, window_end)
     assert counts["meta:copy_groups_merged"] >= 1
     assert counts["meta:channels_after_copy_merge"] < counts["meta:channels_before_copy_merge"]
     assert "bus:reply" not in channels
-    assert any("copies" in name for name in channels)
+    merged = next(name for name in channels if "copies" in name)
+    assert members[merged] == ["bus:req", "bus:reply"]  # the link check needs every copy
+    assert members["mind:turns"] == ["mind:turns"]
     assert "mind:turns" in channels
 
 
@@ -132,7 +134,7 @@ def test_fetch_merge_then_divergence_joins_stripped_copy_suffix(monkeypatch) -> 
     monkeypatch.setattr(cgch, "load", fake_load)
     window_end = datetime.fromtimestamp(int(idx[-1] + 1) * 300, tz=timezone.utc)
     window_start = window_end - timedelta(days=7)
-    channels, counts = cgch.fetch_surprise_channels("postgresql://unused", window_start, window_end)
+    channels, counts, members = cgch.fetch_surprise_channels("postgresql://unused", window_start, window_end)
     assert counts["meta:copy_groups_merged"] >= 1
     merged_name = next(name for name in channels if "copies" in name)
     assert merged_name.startswith("body:pressure")

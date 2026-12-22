@@ -35,6 +35,7 @@ from orion.substrate.causal_geometry_engine import (
     build_snapshot_v2,
     load_field_topology,
 )
+from orion.substrate.causal_geometry_links import load_links_twice
 from orion.substrate.field_topology_learned_store import FieldTopologyLearnedWeightsStore
 from orion.substrate.field_topology_plasticity import (
     MIN_MEANINGFUL_DELTA,
@@ -129,9 +130,14 @@ def run_causal_geometry_production_cycle(
     generation = current_measurement_generation()
 
     try:
-        channels, table_row_counts = fetch_surprise_channels(
+        channels, table_row_counts, members = fetch_surprise_channels(
             postgres_uri, window_start, moment, biometrics_node=biometrics_node
         )
+        try:
+            links = load_links_twice(postgres_uri, window_start, moment)
+        except Exception as exc:  # publish unfiltered; the snapshot's note says so
+            logger.warning("causal_geometry_link_read_failed: %s", exc)
+            links = None
         topology = load_field_topology(topology_path)
         snapshot, _pair_results = build_snapshot_v2(
             channels,
@@ -144,6 +150,8 @@ def run_causal_geometry_production_cycle(
             table_row_counts=table_row_counts,
             top_n=top_n,
             deadline_monotonic=deadline,
+            links=links,
+            members=members,
         )
     except Exception as exc:
         logger.warning("causal_geometry_production_cycle_measurement_failed: %s", exc, exc_info=True)

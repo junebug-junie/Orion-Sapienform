@@ -63,6 +63,9 @@ jobs:
             orion/substrate/tests/test_causal_geometry_pvalue_calibration.py \
             orion/substrate/tests/test_causal_geometry_fdr_correction.py \
             orion/substrate/tests/test_causal_geometry_producer.py \
+            orion/substrate/tests/test_causal_geometry_channels.py \
+            orion/substrate/tests/test_causal_geometry_links.py \
+            orion/substrate/tests/test_causal_geometry_v2_publish.py \
             orion/substrate/tests/test_causal_geometry_bus_publish.py \
             orion/substrate/tests/test_whole_body_structure.py \
             orion/substrate/tests/test_whole_body_structure_live.py \

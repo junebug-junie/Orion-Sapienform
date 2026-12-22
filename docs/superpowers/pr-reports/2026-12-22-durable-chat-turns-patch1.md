@@ -70,7 +70,7 @@ The branch touches more than 20 files. I kept it whole because the schema, the r
 
 ## Schema / bus / API changes
 
-- Added: workflow value `chat.orion_turn`, `ChatOrionTurnBriefV1`, admission priority use of `interactive`, and optional `persist_as` / `chat_*` fields on `CuriosityTurnRequestV1`.
+- Added: workflow value `chat.orion_turn`, `ChatOrionTurnBriefV1`, a new allowed admission priority `interactive`, and optional `persist_as` / `chat_*` fields on `CuriosityTurnRequestV1`.
 - Removed: none.
 - Renamed: none.
 - Behavior changed: round-up re-send (above). Hub's reply act, promise acts and speech now claim the message id in Redis first; a Redis outage falls back to a local claim.

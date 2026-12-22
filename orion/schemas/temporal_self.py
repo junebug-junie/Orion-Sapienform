@@ -650,6 +650,10 @@ NOW_LABEL_MAX = 200
 # only seat. tests/test_now_seats_per_organ.py fails when an organ is added past this. Raising it:
 # readers (every service that parses TemporalNowV1, max_length below) deploy before durable-runs raises
 # TEMPORAL_SELF_NOW_MAX_ITEMS past 24 (kept at 24 while attention winner test 2026-12-b is open).
+# Ceiling for GET /temporal-self/now (item 1 of issue #5637): raised from 24 to 32 reader-first so
+# every emitting organ gets a seat alongside up to 3 pinned concern rows. Live durable-runs holds
+# TEMPORAL_SELF_NOW_MAX_ITEMS=24 (NOW_DEFAULT_MAX_ITEMS) while attention winner test 2026-12-b is open.
+NOW_DEFAULT_MAX_ITEMS = 24
 NOW_MAX_ITEMS = 32
 NOW_MAX_PER_ORGAN = 2
 NOW_MAX_CITES = 3

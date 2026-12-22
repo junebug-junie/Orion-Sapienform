@@ -70,7 +70,7 @@ from orion.refs import RefV1, id_tokens_not_in
 from orion.refs import parse_refs as parse_openable_refs
 from orion.schemas.curiosity_replica import REPLICA_ACTOR, CuriosityReplicaRepliesViewV1
 from orion.schemas.introspect import FOCUS_TEXT_CAP
-from orion.schemas.temporal_self import NOW_MAX_CITES, NOW_MAX_ITEMS, TemporalCatchupV1
+from orion.schemas.temporal_self import NOW_DEFAULT_MAX_ITEMS, NOW_MAX_CITES, NOW_MAX_ITEMS, TemporalCatchupV1
 
 READING_CAP = 600
 # A move may cite the concern added in the same answer, whose id the runtime assigns afterwards.
@@ -729,11 +729,12 @@ def _now_lines(inputs: FrameInputs, state: Optional[PrimeStateV1] = None) -> lis
     dropped_total = int(_num((inputs.orion_now or {}).get("dropped_by_total_cap")))
     dropped = dropped_organ + dropped_total
     if dropped > 0:
-        if dropped_total > 0:
-            effective_cap = len(lines)
-            lines.append(f"({dropped} more were recorded and not shown: at most 2 per organ, {effective_cap} in all)")
-        else:
-            lines.append(f"({dropped} more were recorded and not shown: at most 2 per organ)")
+        # Preserve the exact live frame wording during attention winner test 2026-12-b (where
+        # durable-runs caps at TEMPORAL_SELF_NOW_MAX_ITEMS=24 = NOW_DEFAULT_MAX_ITEMS) and never
+        # report a cap below NOW_DEFAULT_MAX_ITEMS (e.g. if pins/dedup leave <24 shown lines) or
+        # falsely claim 32 before durable-runs raises its cap.
+        effective_cap = max(NOW_DEFAULT_MAX_ITEMS, len(lines)) if dropped_total > 0 else NOW_DEFAULT_MAX_ITEMS
+        lines.append(f"({dropped} more were recorded and not shown: at most 2 per organ, {effective_cap} in all)")
     return lines
 
 

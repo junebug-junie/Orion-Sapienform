@@ -349,11 +349,25 @@ def test_now_route_enforces_temporal_self_now_max_items_cap(routes, monkeypatch)
     assert "at most 2 per organ, 24 in all)" in frame
     assert "32 in all" not in frame
 
-    # Raised TEMPORAL_SELF_NOW_MAX_ITEMS=32 -> returns 32 items.
+    # Orion R1 Q1: organ-cap-only drops keep exact pre-PR wording ("at most 2 per organ, 24 in all)")
+    # so Prime's live frame wording stays unchanged during attention winner test 2026-12-b.
+    organ_only = {**body_24, "items": body_24["items"][:5], "dropped_by_organ_cap": 3, "dropped_by_total_cap": 0}
+    frame_organ = build_frame(PrimeStateV1(), FrameInputs(now=now, orion_now=organ_only))
+    assert "(3 more were recorded and not shown: at most 2 per organ, 24 in all)" in frame_organ
+
+    # Orion R1 Q2: if fewer than 24 lines remain while total-cap drops fire, never print a fake cap like "23 in all".
+    short_total = {**body_24, "items": body_24["items"][:23], "dropped_by_organ_cap": 0, "dropped_by_total_cap": 4}
+    frame_short = build_frame(PrimeStateV1(), FrameInputs(now=now, orion_now=short_total))
+    assert "(4 more were recorded and not shown: at most 2 per organ, 24 in all)" in frame_short
+    assert "23 in all" not in frame_short
+
+    # Raised TEMPORAL_SELF_NOW_MAX_ITEMS=32 -> returns 32 items and Prime reports "32 in all".
     monkeypatch.setattr(main._settings, "temporal_self_now_max_items", 32)
     body_32 = client.get("/temporal-self/now", params={"organ": "prime", "since": since}).json()
     assert len(body_32["items"]) == 32
     assert body_32["dropped_by_total_cap"] > 0
+    frame_32 = build_frame(PrimeStateV1(), FrameInputs(now=now, orion_now=body_32))
+    assert "at most 2 per organ, 32 in all)" in frame_32
 
 
 

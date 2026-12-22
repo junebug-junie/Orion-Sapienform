@@ -51,10 +51,10 @@ Before this patch, `NOW_MAX_ITEMS = 24` in `orion/schemas/temporal_self.py` was 
 
 ## Files changed
 
-- `orion/schemas/temporal_self.py`: raises `NOW_MAX_ITEMS` from `24` to `32`.
+- `orion/schemas/temporal_self.py`: raises `NOW_MAX_ITEMS` from `24` to `32` and adds `NOW_DEFAULT_MAX_ITEMS = 24`.
 - `orion/temporal_self/now.py`: accepts bounded `max_items` override in `select_now` / `build_now` and updates docstrings.
-- `orion/prime/thought.py`: uses `len(lines)` as the truthful effective cap in `_now_lines()` when `dropped_total > 0`.
-- `orion/prime/evals/run_prime_frame_eval.py`: raises `NOW_FRAME_CHAR_CAP` from `14000` to `18000` and fixture candidates to `60` to exercise a full 32-item `now`.
+- `orion/prime/thought.py`: keeps exact pre-PR truncation footer wording during `2026-12-b` (`max(NOW_DEFAULT_MAX_ITEMS, len(lines))` on total-cap drops, `NOW_DEFAULT_MAX_ITEMS` on organ-cap-only drops).
+- `orion/prime/evals/run_prime_frame_eval.py`: keeps the live 24-item `< 14000` char regression guard alongside a 32-item `< 18000` char headroom check.
 - `services/orion-durable-runs/app/settings.py`: adds `temporal_self_now_max_items: int = Field(default=24, ge=1, le=NOW_MAX_ITEMS)`.
 - `services/orion-durable-runs/app/main.py`: passes `max_items=_settings.temporal_self_now_max_items` into `build_now` on `GET /temporal-self/now`.
 - `services/orion-durable-runs/.env_example` & `docker-compose.yml`: exposes `TEMPORAL_SELF_NOW_MAX_ITEMS=24`.
@@ -123,7 +123,14 @@ Not yet deployed or smoke-tested on live containers (`UNVERIFIED` live until mer
 
 ## Restart required
 
-Reader-first restart after merge and Juniper's explicit deploy approval (keeps live cap at `24` until `2026-12-b` closes):
+Reader-first rollout order (every `TemporalNowV1` consumer before ever raising `TEMPORAL_SELF_NOW_MAX_ITEMS` above `24` after `2026-12-b` closes):
+1. `orion-prime` (`orion/prime/`)
+2. `orion-thought` (`services/orion-thought/app/temporal_self_cue.py`)
+3. `orion-hub` (`services/orion-hub/scripts/curiosity_now.py` & `orion/curiosity/`)
+4. `orion-dream` (`services/orion-dream/app/carry.py`)
+5. `orion-durable-runs` (`dream_carry_graph.py`, `reminiscence_now.py`, `dream_day_store.py`, `GET /temporal-self/now`)
+
+For this PR (keeps live cap pinned at `TEMPORAL_SELF_NOW_MAX_ITEMS=24` during `2026-12-b`), after merge and Juniper's explicit deploy approval:
 
 ```bash
 docker compose -f services/orion-durable-runs/docker-compose.yml up -d --build orion-durable-runs
@@ -137,4 +144,4 @@ docker compose -f services/orion-durable-runs/docker-compose.yml up -d --build o
 
 ## PR link
 
-<pending creation>
+https://github.com/junebug-junie/Orion-Sapienform/pull/5640

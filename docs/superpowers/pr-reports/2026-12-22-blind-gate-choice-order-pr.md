@@ -32,7 +32,7 @@ The check gives an answer in seconds. If a hidden field, a missing row or a wron
 
 ## Outcome moved
 
-Live run of the new query on 2026-12-22, read only: verdict `ok`. EXPLAIN ANALYZE took 4.6 s end to end. The old query was cancelled at 110 s in the same session. In the 24 hours before, the check timed out in 6 of the 12 runs in `orion-readonly-blind-gate.log`.
+Live run of the new query on 2026-12-22, read only: verdict `ok`. EXPLAIN ANALYZE took 4.6 s end to end. The old query was cancelled at 110 s in the same session. From 2026-12-21 18:20Z to 2026-12-22 16:20Z the check timed out in 7 of the 12 runs in `orion-readonly-blind-gate.log`.
 
 ## Current architecture
 
@@ -76,7 +76,12 @@ Not needed: no service image contains this script's caller.
 
 ## Review findings fixed
 
-- Review pending.
+- Finding: the new order test had to mean the same as the old one.
+  - Fix: none needed. An independent review ran both on 20,000 random lists with null, empty, equal and non-ASCII keys: the same 8,021 were flagged.
+  - Evidence: review on a throwaway Postgres 15
+- Finding: a test comment and this report misstated how often the check had failed.
+  - Fix: corrected to "often", and to 7 of 12 runs.
+  - Evidence: `orion-readonly-blind-gate.log`, 2026-12-21 18:20Z to 2026-12-22 16:20Z
 
 ## Restart required
 
@@ -92,6 +97,6 @@ No restart required. The two-hourly run and the next deploy use the file once th
 
 ## PR link
 
-Added after opening.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5686
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

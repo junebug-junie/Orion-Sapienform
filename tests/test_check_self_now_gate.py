@@ -85,14 +85,26 @@ def test_a_missing_grant_or_a_sitting_without_a_row_is_a_problem_not_an_all_clea
     got = gate.evaluate([], now=T0, meta={"unmarked": 2, "last_asked_at": asked, "hub_can_write": False})
     text = gate.render(got)
     assert "PROBLEM: Hub may not write self_now_sitting" in text
-    assert f"PROBLEM: the newest sitting, asked {asked}, has no row" in text
+    assert f"NOTE: self.now was last asked {asked} and no sitting has a row yet" in text
     assert "unmarked          2 new versions" in text
     # The ask and the start row carry the same instant, so a recorded sitting is no problem.
     fine = gate.evaluate([_row(0, "stored")], now=T0, meta={"last_asked_at": asked, "hub_can_write": True})
-    assert fine["problems"] == []
-    later = gate.evaluate([_row(0, "stored")], now=T0,
-                          meta={"last_asked_at": (T0 + timedelta(days=1)).isoformat(), "hub_can_write": True})
-    assert len(later["problems"]) == 1 and "has no row" in later["problems"][0]
+    assert fine["problems"] == [] and fine["notes"] == []
+
+    def later(minutes):
+        return gate.evaluate([_row(0, "stored")], now=T0 + timedelta(days=1, minutes=minutes), meta={
+            "last_asked_at": (T0 + timedelta(days=1)).isoformat(), "hub_can_write": True})["problems"]
+
+    assert later(5) == []  # the ask is written first; the row may still be on its way
+    assert len(later(11)) == 1 and "has no row" in later(11)[0]
+
+
+def test_an_ask_from_before_the_table_is_a_note_not_a_problem() -> None:
+    """Live on 2026-12-22: self.now was asked 16:44Z, hours before the table existed."""
+    got = gate.evaluate([], now=T0, meta={
+        "unmarked": 1, "last_asked_at": "2026-12-22T16:44:38.86945+00:00", "hub_can_write": True})
+    assert got["problems"] == [] and len(got["notes"]) == 1
+    assert "PROBLEM" not in gate.render(got) and "NOTE: self.now was last asked 2026-12-22T16:44" in gate.render(got)
 
 
 def test_a_stalled_trial_says_so_and_why() -> None:
@@ -101,18 +113,22 @@ def test_a_stalled_trial_says_so_and_why() -> None:
     assert gate.evaluate(rows, now=T0 + timedelta(days=3))["problems"] == []
     assert gate.evaluate(rows, now=T0 + timedelta(days=4, hours=1))["problems"] == [
         "no whole answer for 4 days; the last sittings: partly blind (body), refused (no_independent_cite), "
-        "never finished"]
+        "still running"]
     # No whole answer ever: the wait is counted from the first sitting.
     assert len(gate.evaluate(rows[1:], now=T0 + timedelta(days=5))["problems"]) == 1
-    assert gate.evaluate(SEVEN, now=T0 + timedelta(days=30))["problems"] == []  # met: nothing to wait for
+    # All answers are in and only the 14 days are left: no answer is missing, so nothing is stalled.
+    assert gate.evaluate(SEVEN, now=T0 + timedelta(days=10))["problems"] == []
+    assert gate.evaluate(SEVEN, now=T0 + timedelta(days=30))["problems"] == []
+    one_kind = [_row(d, "stored") for d in range(7)]
+    assert len(gate.evaluate(one_kind, now=T0 + timedelta(days=10))["problems"]) == 1
 
 
-def test_an_open_sitting_is_running_for_a_day_and_then_never_finished() -> None:
+def test_an_open_sitting_is_running_for_two_days_and_then_never_finished() -> None:
     def got(hours):
         r = gate.evaluate([_row(0, None)], now=T0 + timedelta(hours=hours))
         return r["running"], r["never_finished"]
 
-    assert (got(23), got(25)) == ((1, 0), (0, 1))
+    assert (got(26), got(49)) == ((1, 0), (0, 1))  # one real run took 25 h
 
 
 def test_a_charter_that_changed_between_sittings_is_counted() -> None:

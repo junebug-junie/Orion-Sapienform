@@ -172,8 +172,11 @@ async def test_sittings_and_skips_round_trip_in_real_sql() -> None:
             T0 + timedelta(days=1), "self_now_material_unreadable: previous")
         assert "last_skip" not in UPSERT_ASK_SQL  # the next real ask keeps the last skip readable
     finally:
-        await conn.execute("RESET ROLE")
-        await conn.execute(f'DROP SCHEMA "{schema}" CASCADE')
-        for role in made_roles:
-            await conn.execute(f"DROP ROLE {role}")
-        await conn.close()
+        try:
+            await conn.execute("ROLLBACK")  # a grant file that failed leaves its transaction open
+            await conn.execute("RESET ROLE")
+            await conn.execute(f'DROP SCHEMA "{schema}" CASCADE')
+            for role in made_roles:
+                await conn.execute(f"DROP ROLE {role}")
+        finally:
+            await conn.close()

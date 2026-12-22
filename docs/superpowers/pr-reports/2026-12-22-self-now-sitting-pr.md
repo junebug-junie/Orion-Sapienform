@@ -101,9 +101,9 @@ role and read-grant SQL tests: 214 passed, 45 skipped
 orion-durable-runs, self and definition tests: 147 passed, 52 skipped
 ```
 
-After Orion's first review: 24 passed in the sitting tests with a throwaway Postgres 16, 109 passed in those plus the self-inquiry and door tests, 44 passed in the gate, gather, `self_now` and read-only connection tests.
+After Orion's first review: 24 passed in the sitting tests with a throwaway Postgres 16, 109 passed in those plus the self-inquiry and door tests, 44 passed in the gate, gather, `self_now` and read-only connection tests. After the second code review: 24 passed in the sitting tests with Postgres 16, 17 passed in the gate tests.
 
-27 deliberate breaks of the code each turned at least one test red. Examples: the start write removed, a crash not recorded, a graph outage called "no answer", an ending overwritten, a blind answer counted.
+31 deliberate breaks of the code each turned at least one test red. Examples: the start write removed, a crash not recorded, a graph outage called "no answer", an ending overwritten, a blind answer counted.
 
 ## Evals run
 
@@ -145,9 +145,26 @@ From Orion's first review (10 questions):
   - Fix: the Postgres test applies both files and then works as each login.
   - Evidence: taking INSERT or one column out of a grant file turns it red.
 - Finding: an open sitting stayed "unfinished (or still running)" for ever, and nothing read the charter hash.
-  - Fix: after 24 hours it is "never finished". The script counts how many charter texts the sittings were shown.
+  - Fix: after 48 hours it is "never finished". The script counts how many charter texts the sittings were shown.
   - Evidence: unit tests.
 - Not fixed here: Orion is not told in the next sitting what the last one could not see (issue #5702), and nobody is told when the trial stalls (issue #5704). Both need Juniper's yes.
+
+From a second code review, of the fixes for Orion's review (5 findings, all fixed):
+
+- Finding: right after the deploy the script would report a lost row, because `self.now` was last asked before the table existed.
+  - Fix: with no rows at all it prints a NOTE, not a PROBLEM. With rows, it waits 10 minutes after the ask, because the ask is written first.
+  - Evidence: a unit test with the live ask time.
+- Finding: "no whole answer for N days" appeared when all 7 answers were in and only the 14 days were left.
+  - Fix: it needs a missing answer.
+  - Evidence: a unit test at day 10.
+- Finding: a row open for 24 hours can still be running. One real self-inquiry run took 25 hours.
+  - Fix: the limit is 48 hours. A later ending still fills in the row.
+  - Evidence: a unit test at 26 and 49 hours.
+- Finding: when a grant file failed, the Postgres test hid the error and left its schema and roles behind.
+  - Fix: it rolls back first.
+  - Evidence: with a broken grant file the real error shows and nothing is left.
+- Finding: nothing tested that the ask and the row carry the same time, which the lost-row check needs.
+  - Fix: the start test compares them.
 
 ## Restart required
 
@@ -166,7 +183,7 @@ Then the normal Hub deploy. The deploy also applies the migration by itself. If 
 
 - Severity: low
 - Concern: if the Hub grant is forgotten, every sitting goes unrecorded and only a log line says so.
-- Mitigation: the script then says "Hub may not write self_now_sitting" and names the grant file. After the deploy, run it and check for the first row.
+- Mitigation: the script then says "Hub may not write self_now_sitting" and names the grant file. After the deploy, run it and check for the first row. Until the first sitting it prints a NOTE that no sitting has a row yet.
 
 - Severity: low
 - Concern: one source that stays broken stalls the trial.

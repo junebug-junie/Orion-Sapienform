@@ -197,6 +197,7 @@ def test_what_orion_could_not_see_is_stored_before_the_turn_is_sent(monkeypatch,
     assert _sit(monkeypatch, conn, material) == [1]
     run_id, started_at, stored, titles, sha = conn.starts[0]
     assert (run_id, started_at, sha) == (RUN, NOW, "ab12")
+    assert conn.asks[0][6] == started_at  # check_self_now_gate.py finds a lost row by comparing the two
     assert json.loads(stored) == unreadable
     assert json.loads(titles) == ["Article 1 — Voice"]
 

@@ -32,9 +32,12 @@ from typing import Any, Mapping, Optional, Sequence
 ROOT = Path(__file__).resolve().parents[1]
 TRIAL = timedelta(days=14)
 MIN_WHOLE = 7
-#: self.now is not asked again for 24 h, so an open row older than this is not the sitting in progress.
-STILL_RUNNING = timedelta(days=1)
+#: A run can wait long before its turn: the slowest self-inquiry so far took 25 h (4c9784e79741). If a later one
+#: ends after this, its row is still filled in and the count corrects itself.
+STILL_RUNNING = timedelta(days=2)
 NO_WHOLE_ANSWER = timedelta(days=3)
+#: Hub writes the ask first and the sitting's row a moment later.
+ROW_FOLLOWS_ASK = timedelta(minutes=10)
 #: Same keys and order as scripts/measure_continuity_self_echo.py.
 DSN_ENVS = ("ORION_READONLY_PG_DSN", "ORION_CURIOSITY_PG_DSN")
 
@@ -121,19 +124,25 @@ def evaluate(
         waiting.append("a changed answer")
     if not unchanged:
         waiting.append("an unchanged answer")
-    problems = []
+    problems, notes = [], []
     if meta.get("hub_can_write") is False:
         problems.append("Hub may not write self_now_sitting: apply "
                         "scripts/sql/2026-12-22_grant_orion_hub_self_now_sitting.sql")
     asked = meta.get("last_asked_at")
-    if asked and (newest is None or datetime.fromisoformat(str(asked)) > newest):
+    if asked and newest is None:
+        # The ask may be older than the table, so this alone does not prove a lost row.
+        notes.append(f"self.now was last asked {asked} and no sitting has a row yet: expected if that was before "
+                     "Hub's deploy with this table, a lost row if it was after")
+    elif asked and datetime.fromisoformat(str(asked)) > newest and (
+            now - datetime.fromisoformat(str(asked)) > ROW_FOLLOWS_ASK):
         problems.append(f"the newest sitting, asked {asked}, has no row")
     quiet_since = last_whole or started
-    if waiting and quiet_since and now - quiet_since > NO_WHOLE_ANSWER:
+    answer_missing = changed + unchanged < MIN_WHOLE or not changed or not unchanged
+    if answer_missing and quiet_since and now - quiet_since > NO_WHOLE_ANSWER:
         problems.append(f"no whole answer for {(now - quiet_since).days} days; "
                         f"the last sittings: {', '.join(endings[-3:])}")
     return {
-        "problems": problems,
+        "problems": problems, "notes": notes,
         "started_at": started.isoformat() if started else None,
         "days": round((now - started).total_seconds() / 86400, 1) if started else 0.0,
         "whole": changed + unchanged, "changed": changed, "unchanged": unchanged,
@@ -152,6 +161,7 @@ def render(r: Mapping[str, Any]) -> str:
     return "\n".join([
         "PASS: the counts are met" if r["met"] else "KEEP GOING: waiting for " + "; ".join(r["waiting_for"]),
         *(f"PROBLEM: {p}" for p in r["problems"]),
+        *(f"NOTE: {n}" for n in r["notes"]),
         f"  clock started     {r['started_at'] or 'not yet'} ({r['days']} days)",
         f"  whole answers     {r['whole']} of {MIN_WHOLE} (changed: {r['changed']}, unchanged: {r['unchanged']})",
         f"  partly blind      {r['partly_blind']}{named(r['blind_sources'])}, not counted",

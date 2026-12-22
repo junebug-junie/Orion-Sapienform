@@ -12,7 +12,7 @@ from orion.attention.win_offers import OFFER_LIFE, offer_ref, win_id_for
 from orion.prime import intention as it
 from orion.prime.intention_sources import attention_win as aw
 from orion.prime.state import PrimeConcernV1, PrimeStateV1
-from orion.prime.thought import FrameInputs, build_frame
+from orion.prime.thought import FrameInputs, build_frame, system_prompt
 from orion.schemas.intention import IntentionSourceV1
 
 T0 = datetime(2026, 12, 20, 9, 0, tzinfo=timezone.utc)
@@ -129,3 +129,17 @@ def test_the_frame_offers_no_second_win_while_one_is_open_and_offers_it_again_af
     assert offered(st) == {"d" * 16}
     st = it.finish(st, st.open[0], outcome="carried", note="x", now=T0)
     assert offered(st) == {"b" * 16, "d" * 16}
+
+
+def test_what_prime_is_told_about_taking_on_is_true_of_a_win():
+    """The mark also goes on a win now, so the instructions must not say every marked concern is a chat promise."""
+    said = " ".join(system_prompt(None, events=True, take_on=True).split())
+    assert "attention_win: is something that won your attention" in said
+    assert "the reply is put in front of you when you write your next daily letter" in said
+    assert "those are marked" not in said and "one turn of your own runs it, and the reply goes back into the chat" not in said
+
+
+def test_the_refusal_for_a_concern_no_adapter_carries_does_not_say_only_promises_can_be():
+    c = win("a", SAME_1).model_copy(update={"event_ref": None})
+    refusal = it.take_on_refusal(c.concern_id, PrimeStateV1(concerns=[c]), it.PrimeIntentionsStateV1(), T0, enabled=True)
+    assert "won my attention" in refusal and "only promises" not in refusal

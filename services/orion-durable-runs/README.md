@@ -728,6 +728,10 @@ Contract: `orion/schemas/orion_day.py`. Graph (`app/orion_day_graph.py`):
   (`DURABLE_RUNS_RETRY_MAX_ATTEMPTS`, backoff in `retry_wait`); past the budget the run fails with
   no row. A checkpointed letter is never regenerated. A worker that dies mid-turn has that turn
   cancelled by its checkpoint-derived id.
+- `write_letter` also reads `orion_letter_input` (Hub writes it): Orion's replies from concerns they took on that won their
+  attention. It takes unused rows stored before the letter day's end, at most 3 days back and at most 8, and shows them under
+  "What I did about concerns I took on". With no rows the prompt is unchanged. A read that fails does not cost the day its
+  letter: the rows wait for the next one, and `letter_inputs_unread` in the finish detail says so.
 - The hold asks for `requirements.minimum_context_tokens` = record + frame + harness prefix + the
   letter's completion, so a heavy day is never placed on the 65,536-token chat card.
 - The hold is released as soon as the letter is checkpointed.
@@ -736,7 +740,8 @@ Contract: `orion/schemas/orion_day.py`. Graph (`app/orion_day_graph.py`):
   (id `uuid5(letter_date)`, the row's `created_at`, `trigger_kind=orion_day_letter`; journal email
   disabled: Hub sends the styled email). `sources` carries the per-source input shares, the turn's
   `turn_correlation_id`, Prime's `prime_act_id` and the `missed_letters` the turn was told about.
-  `carry_forward_expires_at` is NULL: the curiosity carry-forward offer is retired.
+  `carry_forward_expires_at` is NULL: the curiosity carry-forward offer is retired. The same transaction sets
+  `used_by_letter_date` on exactly the `orion_letter_input` rows this letter was shown, and only when this run's row won.
 - The checkpoint keeps only a slim brief; the full brief is read from `durable_admission_runs.request`.
 - Finish detail and the status API's `orion_day` block: `persisted`, `persist_outcome` (`written` /
   `already_written` -- key on this, not on `completed`), `turn_correlation_id`, `prime_act_id`, and

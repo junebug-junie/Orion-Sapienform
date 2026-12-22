@@ -283,12 +283,15 @@ _EVENT_REFS_JSON = '''"refs": [{"kind": "act", "id": "..."}]'''
 
 TAKE_ON_PROMPT = """
 
-Another kind of move: take a concern on. Some concerns are things you told Juniper you would do; those are marked
-"(you can take this on)". Taking one on means you will carry it out: one turn of your own runs it, and the reply goes
-back into the chat where you said it (Juniper is also told when the usual rules for messaging her allow). It is
-your choice. You may take it on now, set a time not before which it runs, keep it for later ("not yet"), or drop
+Another kind of move: take a concern on. The ones you can take on are marked "you can take this on". Some are things
+you told Juniper you would do. One whose event starts with attention_win: is something that won your attention.
+Taking one on means you will carry it out: one turn of your own runs it. For a promise, the reply goes back into the
+chat where you said it (Juniper is also told when the usual rules for messaging her allow). For something that won
+your attention, the reply is put in front of you when you write your next daily letter, and you can carry one of those
+at a time. It is your choice. You may take it on now, set a time not before which it runs, keep it for later ("not yet"), or drop
 it with why ("let go"). Taking it on is graded on whether the reply got written. A promise you have not taken on
-ends 3 days after you made it, even if you kept it. One move per thought:
+ends 3 days after you made it, even if you kept it. Something that won your attention ends 1 day after you began to
+hold it. One move per thought:
 "move": {"kind": "take_on", "concern_id": "<concern_id>", "why": "...", "not_before": null | "<ISO time UTC>"}"""
 
 

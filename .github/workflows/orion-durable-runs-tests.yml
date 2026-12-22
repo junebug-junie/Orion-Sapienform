@@ -137,6 +137,7 @@ on:
       - "orion/cognition/verbs/orion_day_*.yaml"
       - "orion/cognition/prompts/orion_day_*.j2"
       - "services/orion-sql-db/manual_migration_orion_day_letter_v1.sql"
+      - "services/orion-sql-db/manual_migration_orion_letter_input_v1.sql"   # tests/test_orion_day_postgres.py applies it
       - "orion/schemas/resource_admission.py"
       - "orion/durable_runs/**"
       - "services/orion-sql-db/manual_migration_gpu_pool_stage5_drop_legacy_tables.sql"
@@ -246,6 +247,7 @@ on:
       - "orion/cognition/verbs/orion_day_*.yaml"
       - "orion/cognition/prompts/orion_day_*.j2"
       - "services/orion-sql-db/manual_migration_orion_day_letter_v1.sql"
+      - "services/orion-sql-db/manual_migration_orion_letter_input_v1.sql"   # tests/test_orion_day_postgres.py applies it
       - "orion/schemas/resource_admission.py"
       - "orion/durable_runs/**"
       - "services/orion-sql-db/manual_migration_gpu_pool_stage5_drop_legacy_tables.sql"

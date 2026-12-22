@@ -233,8 +233,8 @@ def take_on_refusal(concern_id: str, state: PrimeStateV1, st: PrimeIntentionsSta
     if concern.graded == "settled":
         return "that concern is already settled"
     if not has_adapter(concern):
-        return ("nothing can carry that concern out: only promises I made in a chat with Juniper can be taken on "
-                "today")
+        return ("nothing can carry that concern out: I can take on a promise I made in a chat with Juniper, something "
+                "that won my attention, a step or a choice in my projects, or a chore, and this is none of them")
     refused = source_refusal(concern)
     if refused is not None:
         return refused

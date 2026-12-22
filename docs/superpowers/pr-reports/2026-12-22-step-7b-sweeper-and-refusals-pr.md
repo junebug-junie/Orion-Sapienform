@@ -174,6 +174,12 @@ A second code review, of commit c6a37003dd only, found two problems. Both are fi
 
 After all these fixes: 223 passed (counter, role SQL, read-view and sky tests) and 9 passed (sweeper), on a throwaway Postgres 15.
 
+From Orion's review, round 3:
+
+- Finding: the scheduled pass itself had never run on a call that was sent.
+  - Fix: a new real-Postgres test runs one pass as `orion_durable_runs`, with the grants this pull request ships. It counts a sent call of a live run and prunes an old refusal in the same pass.
+  - Evidence: `services/orion-durable-runs/tests/test_call_budget_sweeper.py`, 10 passed. Without the DELETE grant the new test fails.
+
 ## Restart required
 
 Each step needs Juniper's yes. The order matters. The SQL goes in after the merge and before the pull, so `orion-durable-runs` and `orion-hub` are never left undeployable (Orion's question 6).

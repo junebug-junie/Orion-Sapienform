@@ -213,6 +213,50 @@ def test_real_postgres_pass_asks_the_run_registry_and_prunes_old_refusals() -> N
         assert sweeper.run_once(DSN, connect=connect, now=NOW)["refunded"] == 0
 
 
+def _durable_runs_grants(schema: str) -> list[str]:
+    """The shipped grants on the two counter tables, pointed at the test schema."""
+    files = ("2026-12-20_grant_orion_durable_runs_model_call_budget.sql",
+             "2026-12-22_grant_model_call_budget_refusal_services.sql")
+    lines = [ln for f in files for ln in (REPO_ROOT / "scripts/sql" / f).read_text().splitlines()]
+    return [ln.replace("public.", f"{schema}.") for ln in lines
+            if ln.startswith("GRANT ") and ln.endswith("TO orion_durable_runs;")]
+
+
+@needs_postgres
+def test_real_postgres_a_pass_with_the_service_grants_counts_a_sent_call_of_a_live_run() -> None:
+    """PR #5667, Orion's round 3: run_once itself on a sent row, as orion_durable_runs, with a prune in the same pass."""
+    with counter_db() as (conn, connect):
+        schema = conn.execute("SELECT current_schema()").fetchone()[0]
+        conn.execute("DO $$ BEGIN CREATE ROLE orion_durable_runs; EXCEPTION WHEN duplicate_object THEN NULL; END $$")
+        grants = _durable_runs_grants(schema)
+        assert len(grants) == 3
+        for sql in (f"GRANT USAGE ON SCHEMA {schema} TO orion_durable_runs", *grants,
+                    "GRANT SELECT ON durable_admission_runs TO orion_durable_runs",
+                    "INSERT INTO durable_admission_runs VALUES ('running', NULL)"):
+            conn.execute(sql)
+        store = PostgresCallBudget(conn, CallBudgetConfig(exploration_share=0))
+        sent_at = NOW - timedelta(minutes=32)
+        sent, waiting = store.reserve_planned_calls(
+            "replicant", band=3, count=2, now=sent_at, plan_batch_id="running").call_ids
+        assert store.claim_hourly_slot(sent, sent_at).allowed and store.mark_dispatched(sent, sent_at)
+        for age, ref in ((timedelta(days=8), "old"), (timedelta(0), "new")):
+            assert store.reserve_call("explorer", band=2, now=NOW - age, caller_ref=ref).allowed is False
+
+        @contextmanager
+        def connect_as_the_service(dsn: str):
+            with connect(dsn) as own:
+                own.execute("SET ROLE orion_durable_runs")
+                yield own
+
+        report = sweeper.run_once(DSN, connect=connect_as_the_service, now=NOW)
+
+        assert report == {"at": NOW.isoformat(), "refunded": 0, "hourly_refunded": 0, "unclaimed_refunded": 0,
+                          "sent_counted": 1, "refusals_pruned": 1, "prune_error": None}
+        rows = conn.execute("SELECT call_id, status, refund_reason FROM model_call_budget_event").fetchall()
+        assert sorted(rows) == sorted([(sent, "consumed", "swept_sent"), (waiting, "reserved", None)])
+        assert conn.execute("SELECT caller_ref FROM model_call_budget_refusal").fetchall() == [("new",)]
+
+
 @needs_postgres
 def test_real_postgres_a_prune_that_fails_does_not_undo_the_sweep() -> None:
     with counter_db() as (conn, connect):

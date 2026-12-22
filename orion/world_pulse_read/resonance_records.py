@@ -28,9 +28,12 @@ def worldview_pool(fk: Falkor) -> tuple[list[PoolDoc], dict[str, list[dict[str, 
     # under `id` (2026-12-18) and one live mint has none (#4893). A doc with no id cannot be
     # cited, and one None halted every comparison, so it is dropped and the drop is logged.
     priors = [p for p in fk.rows("orion_worldview",
-                                 "MATCH (p:Prior) RETURN coalesce(p.prior_id, p.id) AS id, p.claim AS claim, "
-                                 "p.status AS status, p.confidence AS conf, p.times_tested AS tt")
+                                 "MATCH (p:Prior) RETURN coalesce(p.prior_id, p.id) AS id, p.prior_id AS prior_id, "
+                                 "p.claim AS claim, p.status AS status, p.confidence AS conf, p.times_tested AS tt")
               if p["claim"] and p["status"] not in CLOSED_STATUSES]
+    wrong_key = [p["id"] for p in priors if p["id"] and p["prior_id"] is None]
+    if wrong_key:
+        logger.warning("resonance_prior_id_under_wrong_key count=%d ids=%s", len(wrong_key), wrong_key)
     unnamed = [p for p in priors if not p["id"]]
     if unnamed:
         logger.warning("resonance_prior_dropped count=%d reason=no_id claims=%s",

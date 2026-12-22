@@ -15,6 +15,7 @@ Reading resonance (`docs/superpowers/specs/2026-10-13-reading-resonance-design.m
 
 - The comparison crashes when a belief or question has no id: Fixes #4893 (issue #4893).
 - Check the thread index end to end after the deploy: issue #5710.
+- A reread can make an open-thread id point at different words: issue #5718.
 - One stored question has no words, or keeps them under another key: issue #3592. It stays open, because this change does not edit Orion's records.
 
 ## What this changes
@@ -103,6 +104,12 @@ Throwaway Chroma 0.4.24, real client code: missing collection, empty collection,
 
 ## Review findings fixed
 
+- Finding (Orion, round 3): an operator reread moves a reading's time, but the index kept the old one, so the 60-day search could miss it.
+  - Fix: the time is now part of the hash, so a changed time is stored again. Nothing is indexed yet, so this costs nothing.
+  - Evidence: `test_a_reading_finished_again_later_gets_its_new_time_stored`
+- Finding (Orion, round 3): a belief with its id under the wrong key was read silently.
+  - Fix: logged by id on every comparison. The repair is issue #5719.
+  - Evidence: the live query finds exactly 1 of 1,256
 - Finding (Orion, round 2): the stored hash and the check before offering were written separately, so a later change to one would hide every thread silently.
   - Fix: one setting feeds both, and dropped threads are counted and logged.
   - Evidence: `test_the_stored_hash_and_the_offer_check_use_one_rule`

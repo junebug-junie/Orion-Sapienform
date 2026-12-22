@@ -151,7 +151,9 @@ class _FalkorNoIds(_Falkor):
         if "MATCH (p:Prior) RETURN" in cypher:
             assert "coalesce(p.prior_id, p.id) AS id" in cypher
             row = {"status": None, "conf": None, "tt": None}
-            return [{"id": "under-id", "claim": "kept", **row}, {"id": None, "claim": "nameless belief", **row}]
+            return [{"id": "under-id", "prior_id": None, "claim": "kept", **row},
+                    {"id": "right", "prior_id": "right", "claim": "kept too", **row},
+                    {"id": None, "prior_id": None, "claim": "nameless belief", **row}]
         if "SelfQuestionMint" in cypher:
             return [{"qid": None, "text": None, "question": "a question with no id"},
                     {"qid": "lived.q1", "text": "which weights does it read?", "question": None}]
@@ -163,7 +165,8 @@ def test_records_without_an_id_are_dropped_and_logged_not_fatal(caplog):
         docs, _, _ = rr.worldview_pool(_FalkorNoIds())
     assert all(isinstance(d.ref_id, str) and d.ref_id for d in docs)
     sorted(docs, key=lambda d: (d.ref_kind, d.ref_id))  # what worldview_index does; None raised TypeError here
-    assert [d.ref_id for d in docs if d.ref_kind == "self_prior"] == ["under-id"]
+    assert [d.ref_id for d in docs if d.ref_kind == "self_prior"] == ["under-id", "right"]
     assert [d.ref_id for d in docs if d.ref_kind == "lived_question"] == ["lived.q1"]
     assert "resonance_prior_dropped count=1 reason=no_id" in caplog.text and "nameless belief" in caplog.text
     assert "a question with no id" in caplog.text
+    assert "resonance_prior_id_under_wrong_key count=1 ids=['under-id']" in caplog.text

@@ -54,6 +54,11 @@ def test_a_doc_equal_to_the_mean_scores_zero_not_nan():
     assert [(s.centered_cos, s.rank) for s in scored] == [(0.0, 0.0)] * 3
 
 
+def _stored(text, hours_ago=0):
+    """The hash the writer holds for a thread of the reading ``_threads`` finished that long ago."""
+    return doc_hash(text, {"completed_ts": (NOW - timedelta(hours=hours_ago)).timestamp()}, rt.THREAD_HASH_KEYS)
+
+
 def _threads(n):
     return [{"seed_id": f"s{i}", "stage2_completed_at": NOW - timedelta(hours=i), "threads": ["first", " ", "second"]}
             for i in range(n)]
@@ -88,7 +93,7 @@ def _pool(threads):
 
 
 def test_a_thread_is_embedded_once_and_only_eligible_ones_are_offered(monkeypatch):
-    index = _Index(monkeypatch, {f"s{i}#open_thread{j}": doc_hash(t, {}) for i in range(3) for j, t in ((0, "first"), (2, "second"))})
+    index = _Index(monkeypatch, {f"s{i}#open_thread{j}": _stored(t, i) for i in range(3) for j, t in ((0, "first"), (2, "second"))})
     pool, basis = _pool(_threads(3))
     assert index.batches == [[]]  # nothing new, nothing embedded
     assert basis == {"eligible": 6, "not_indexed": 0, "near": 6, "dropped_stale": 0}
@@ -106,20 +111,18 @@ def test_new_threads_are_embedded_newest_first_within_the_budget(monkeypatch):
 
 
 def test_a_thread_whose_text_changed_is_dropped_and_counted(monkeypatch, caplog):
-    _Index(monkeypatch, {"s0#open_thread0": "old-hash", "s0#open_thread2": doc_hash("second", {})})
+    _Index(monkeypatch, {"s0#open_thread0": "old-hash", "s0#open_thread2": _stored("second")})
     pool, basis = _pool(_threads(1))
     assert [d.ref_id for d, _ in pool] == ["s0#open_thread2"]
     assert (basis["near"], basis["dropped_stale"]) == (1, 1) and "dropped_stale" in caplog.text
 
 
-def test_the_stored_hash_and_the_offer_check_use_one_rule(monkeypatch):
-    """Folding the time into the hash must not make every thread vanish (Orion's review of PR #5688)."""
-    monkeypatch.setattr(rt, "THREAD_HASH_KEYS", ("completed_ts",))
-    meta = {"completed_ts": NOW.timestamp()}
-    _Index(monkeypatch, {"s0#open_thread0": doc_hash("first", meta, ("completed_ts",)),
-                         "s0#open_thread2": doc_hash("second", meta, ("completed_ts",))})
+def test_a_reading_finished_again_later_gets_its_new_time_stored(monkeypatch):
+    """An operator reread keeps the seed and moves its time; the search filters on that time."""
+    index = _Index(monkeypatch, {"s0#open_thread0": _stored("first", 24 * 61), "s0#open_thread2": _stored("second")})
     pool, basis = _pool(_threads(1))
-    assert len(pool) == 2 and basis["dropped_stale"] == 0
+    assert index.batches == [["s0#open_thread0"]] and basis["not_indexed"] == 1
+    assert [d.ref_id for d, _ in pool] == ["s0#open_thread2"]
 
 
 def test_against_a_real_chroma():
@@ -154,7 +157,8 @@ def test_against_a_real_chroma():
                 stored = await client.post(f"{base}/api/v1/collections/{made.json()['id']}/upsert", json={
                     "ids": [f"{s}#open_thread0" for s in vectors], "documents": list(vectors), "embeddings": list(vectors.values()),
                     "metadatas": [{"seed_id": t["seed_id"], "completed_ts": t["stage2_completed_at"].timestamp(),
-                                   "content_hash": "older" if t["seed_id"] == "edited" else doc_hash(t["seed_id"], {})}
+                                   "content_hash": "older" if t["seed_id"] == "edited" else doc_hash(
+                                       t["seed_id"], {"completed_ts": t["stage2_completed_at"].timestamp()}, rt.THREAD_HASH_KEYS)}
                                   for t in threads]})
                 stored.raise_for_status()
                 return await pool()

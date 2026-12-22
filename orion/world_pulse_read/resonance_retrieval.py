@@ -37,7 +37,9 @@ THREAD_WINDOW_DAYS = 60
 THREAD_INDEX_BATCH = 200  # new embeddings per read, newest threads first
 THREAD_HASH_PAGE = 2000  # ids per stored-hash lookup
 THREAD_NEAREST = 200  # per query text. All of them are scored: raw nearness is not the final order.
-THREAD_HASH_KEYS: tuple[str, ...] = ()  # used both to store a thread and to check it before it is offered
+# Used both to store a thread and to check it before it is offered. The time is in it because a search
+# filters on it, and an operator reread (operator.reread_read) finishes the same reading again later.
+THREAD_HASH_KEYS: tuple[str, ...] = ("completed_ts",)
 SCORE_CHUNK = 1000  # docs per numpy step, so scoring lets Hub's event loop run in between
 COLLECTIONS = {"orion_memory_crystallizations": "crystallization", "orion_curiosity": "curiosity_finding",
                "orion_dreams": "dream", "orion_atlas_concepts": "atlas_concept"}

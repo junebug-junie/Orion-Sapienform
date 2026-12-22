@@ -796,17 +796,17 @@ def use_id(shown_id: str, event_id: str) -> str:
 _ACT_ID_RE = re.compile(r"^act_[0-9a-f]{8,}$")
 
 
-def _normalize_citing_ref(citing_ref: str, citing_act_id: Optional[str]) -> str:
-    """Resolve optional ``citing_act_id`` onto ``act:<act_id>`` for non-code cites (issue #5567)."""
-    ref = str(citing_ref or "").strip()
-    if not citing_act_id or "|" in ref:
-        return ref
+def _stored_citing_act(citing_ref: str, citing_act_id: Optional[str]) -> Optional[str]:
+    """The citing act to store beside ``citing_ref`` (issue #5591): the bare act id, or None when the caller named
+    none or code wrote the cite (a ``|`` mark). A malformed id raises."""
+    if not citing_act_id or "|" in str(citing_ref or ""):
+        return None
     aid = str(citing_act_id).strip()
     if aid.startswith("act:"):
         aid = aid[4:].strip()
     if not _ACT_ID_RE.fullmatch(aid):
         raise ValueError(f"citing_act_id must match act_<hex>, got {citing_act_id!r}")
-    return f"act:{aid}"
+    return aid
 
 
 def record_use(
@@ -828,12 +828,13 @@ def record_use(
     The cap is per shown row, not per call: ``already_used`` (event ids already stored for this shown
     row) count against it, and re-sending one of them stores nothing new.
 
-    Act-producing callers may pass ``citing_ref="act:<act_id>"`` directly or pass ``citing_act_id``
-    (normalized to ``act:<act_id>`` when ``citing_ref`` is not a code-marked cite containing ``|``)."""
-    resolved_ref = _normalize_citing_ref(citing_ref, citing_act_id)
+    ``citing_act_id`` (the citing run's act) is stored in its own field and never replaces ``citing_ref``: the field
+    goal verdict and the experience graph match on the run's ref. Ignored on a code-marked cite."""
+    ref = str(citing_ref or "").strip()
+    act = _stored_citing_act(ref, citing_act_id)
     kept, not_shown, over_cap = _check_cites(shown_event_ids, cites, max_cites, already_used)
     uses = [ExperienceUseRowV1(use_id=use_id(shown_id, eid), event_id=eid, citing_organ=reader_organ,
-                               citing_ref=resolved_ref, shown_id=shown_id, cited_at=cited_at) for eid in kept]
+                               citing_ref=ref, shown_id=shown_id, cited_at=cited_at, citing_act_id=act) for eid in kept]
     return ExperienceUseResultV1(shown_id=shown_id, citing_organ=reader_organ, uses=uses,
                                  rejected_not_shown=not_shown, rejected_over_cap=over_cap)
 

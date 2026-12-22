@@ -781,10 +781,22 @@ class WorldPulseReadPipeline:
             # Marked opened only once published: a lost open is retried on the next
             # poll, and a close is never sent for an act whose open was lost (the
             # writer would create and grade it from the close alone).
-            if await publish_read_opened(self._bus, seed, at=at):
+            if await publish_read_opened(self._bus, seed, at=at, parent_act_id=await self._read_parent_act(seed)):
                 opened.add(seed.seed_id)
         except Exception:  # noqa: BLE001 -- the act is a trace; never mask the read's outcome
             logger.warning("read_act_open_bookkeeping_failed seed=%s", seed.seed_id, exc_info=True)
+
+    async def _read_parent_act(self, seed: WorldPulseReadSeedV1) -> str | None:
+        """The act that asked for this read. A failed lookup is logged and the act opens with no parent."""
+        if seed.request is None:
+            return None
+        from scripts.act_emit import read_parent_act_id
+
+        try:
+            return await self._with_conn(lambda conn: read_parent_act_id(conn, seed))
+        except Exception:  # noqa: BLE001
+            logger.warning("read_act_parent_lookup_failed seed=%s", seed.seed_id, exc_info=True)
+            return None
 
     async def _close_read_act(self, seed: WorldPulseReadSeedV1, *, produced: bool, note: str) -> None:
         """Close the act only if this process opened it: a read whose work never

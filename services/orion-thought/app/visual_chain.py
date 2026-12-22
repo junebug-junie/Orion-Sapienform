@@ -1182,14 +1182,15 @@ async def compute_visual_plan(
     )
 
 
-async def close_plan_now(plan: VisualPlan, chain_id: str) -> None:
+async def close_plan_now(plan: VisualPlan, chain_id: str, *, act_id: str | None = None) -> None:
     """Integration patch 7b: post the plan's cites (possibly none) against the now its interpret call was shown,
     which closes that read. Call only for the plan that will be painted. No now on the plan: nothing. Never raises."""
     if not plan.now_shown_id:
         return
     from . import temporal_self_cue as cue
 
-    await cue.close_painting_now(plan.now_shown_id, list(plan.now_cites or []), chain_id, correlation_id=chain_id)
+    await cue.close_painting_now(plan.now_shown_id, list(plan.now_cites or []), chain_id, correlation_id=chain_id,
+                                 act_id=act_id)
 
 
 # The lease every generate takes (gpu_pool.yaml class `diffusion`): attached under the run's hold, or its own.

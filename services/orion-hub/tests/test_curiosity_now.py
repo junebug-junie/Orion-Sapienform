@@ -188,6 +188,8 @@ def test_turn_end_posts_at_most_three_cites_with_the_persisted_shown_id_from_ano
     assert asyncio.run(_reader(db, handler).record_turn_cites("run1", text)) is not None
     assert posted == [("/temporal-self/now/use",
                        {"shown_id": "shown1", "citing_ref": "curiosity_run:run1", "cites": ["a", "b", "c"]})]
+    asyncio.run(_reader(db, handler).record_turn_cites("run1", text, act_id="act_0123456789abcdef"))
+    assert posted[1][1] == {**posted[0][1], "citing_act_id": "act_0123456789abcdef"}
 
 
 def test_a_turn_with_text_and_no_cites_closes_the_read_with_no_cites():
@@ -252,8 +254,8 @@ def test_turn_end_schedules_cites_only_for_the_two_curiosity_lines_with_text():
     loop = _loop(now_enabled=True)
     got = []
 
-    async def fake_record(run_id, text):
-        got.append((run_id, text))
+    async def fake_record(run_id, text, *, act_id=None):
+        got.append((run_id, text, act_id))
 
     loop._now_reader.record_turn_cites = fake_record  # type: ignore[assignment]
 
@@ -265,7 +267,10 @@ def test_turn_end_schedules_cites_only_for_the_two_curiosity_lines_with_text():
         await asyncio.gather(*loop._now_tasks)
 
     asyncio.run(go())
-    assert got == [("r1", "[experience:a]"), ("r2", "[experience:b]")]
+    from orion.grammar.acts import stable_act_id
+
+    assert got == [("r1", "[experience:a]", stable_act_id("durable.curiosity_investigate", "infer", "r1")),
+                   ("r2", "[experience:b]", stable_act_id("durable.self_inquiry", "ask", "r2"))]
 
 
 def _src(fn) -> ast.AST:

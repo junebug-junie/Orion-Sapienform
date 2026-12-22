@@ -19,6 +19,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Optional, Sequence, get_args
 from uuid import UUID
 
+from orion.exploration.labels import LABELS_SQL
 from orion.dig import project as dig_project
 from orion.dig import wants as dig_wants
 from orion.exploration.domains import DOMAIN_OF, domain_of
@@ -498,6 +499,11 @@ class Readers:
             except Exception as exc:  # noqa: BLE001 -- said in health
                 self.starts_unread[domain] = f"{type(exc).__name__}: {str(exc)[:200]}"
         return out
+
+    async def labels(self, refs: Iterable[str]) -> dict[str, tuple[str, str]]:
+        """ref -> its kind and its own words. A ref with no words is left out: a model could not judge it."""
+        rows = await self.rows(LABELS_SQL, refs=sorted(set(refs)))
+        return {r["ref"]: (str(r["kind"]), words) for r in rows if (words := " ".join(str(r["label"] or "").split())[:300])}
 
     async def degrees(self, refs: Iterable[str]) -> dict[str, int]:
         refs = sorted(set(refs))

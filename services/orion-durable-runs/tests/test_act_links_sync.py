@@ -401,6 +401,37 @@ def test_act_links_sync_inserts_resolves_cites_prunes_and_logs_blind_gate_counts
             assert "public." in stmt, f"unqualified SQL statement: {stmt}"
 
 
+def test_a_citing_act_links_only_when_the_ledger_holds_it_even_outside_the_window():
+    """Issue #5591: the caller computes citing_act_id. The sync looks up one it did not read, and drops one nobody opened."""
+    now = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+    old_run, cited, never_opened = ("act_0000000000000000000000a1", "act_0000000000000000000000a2",
+                                    "act_0000000000000000000000a3")
+
+    def act(act_id, opened):
+        return {"act_id": act_id, "parent_act_id": None, "actor": "durable.curiosity_investigate", "object_ref": None,
+                "correlation_id": None, "open_event_id": None, "close_event_id": None, "opened_at": opened,
+                "closed_at": None, "outcome_source": None}
+
+    def use(use_id, citing_act_id):
+        return {"use_id": use_id, "event_id": f"reading_turn:{cited}", "citing_organ": "curiosity",
+                "citing_ref": f"curiosity_run:{use_id}", "citing_act_id": citing_act_id, "shown_id": "s",
+                "cited_at": now - timedelta(minutes=5)}
+
+    db = _FakeActLinksDB(
+        grammar_acts=[act(old_run, now - timedelta(days=30)), act(cited, now - timedelta(hours=3))],
+        experience_use=[use("u-old", old_run), use("u-none", never_opened)],
+        # One kept row, so the pass uses the 4 day window and not the first-pass backfill.
+        initial_act_links=[{"from_act_id": cited, "to_act_id": old_run, "kind": "cites", "evidence_ref": "kept",
+                            "written_by": "test", "observed_at": now - timedelta(days=1)}])
+    result = asyncio.run(run_act_links_sync_once(db, now=now))
+    assert result.cites_derived == 1
+    assert (old_run, cited, "cites", "experience_use:u-old") in db.act_links
+    assert not any(never_opened in key for key in db.act_links)
+    # The missing one is counted, so a broken sender does not look like a quiet week.
+    assert (result.cites_with_act, result.cites_act_not_in_ledger) == (2, 1)
+    assert result.as_log_dict()["cites_act_not_in_ledger"] == 1
+
+
 def test_act_links_sync_loop_prunes_once_per_day_and_handles_missing_grant():
     clock = [datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)]
     db = _FakeActLinksDB()

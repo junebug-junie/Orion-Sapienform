@@ -24,12 +24,23 @@ class Falkor:
 
 
 def worldview_pool(fk: Falkor) -> tuple[list[PoolDoc], dict[str, list[dict[str, Any]]], list[dict[str, Any]]]:
+    # Orion writes these nodes by hand, so a key can be missing. One live Prior has its id
+    # under `id` (2026-12-18) and one live mint has none (#4893). A doc with no id cannot be
+    # cited, and one None halted every comparison, so it is dropped and the drop is logged.
     priors = [p for p in fk.rows("orion_worldview",
-                                 "MATCH (p:Prior) RETURN p.prior_id AS id, p.claim AS claim, p.status AS status, "
-                                 "p.confidence AS conf, p.times_tested AS tt")
+                                 "MATCH (p:Prior) RETURN coalesce(p.prior_id, p.id) AS id, p.prior_id AS prior_id, "
+                                 "p.claim AS claim, p.status AS status, p.confidence AS conf, p.times_tested AS tt")
               if p["claim"] and p["status"] not in CLOSED_STATUSES]
+    wrong_key = [p["id"] for p in priors if p["id"] and p["prior_id"] is None]
+    if wrong_key:
+        logger.warning("resonance_prior_id_under_wrong_key count=%d ids=%s", len(wrong_key), wrong_key)
+    unnamed = [p for p in priors if not p["id"]]
+    if unnamed:
+        logger.warning("resonance_prior_dropped count=%d reason=no_id claims=%s",
+                       len(unnamed), [str(p["claim"])[:80] for p in unnamed])
+        priors = [p for p in priors if p["id"]]
     findings = fk.rows("orion_worldview",
-                       "MATCH (f:Finding)-[r]->(p:Prior) RETURN p.prior_id AS pid, type(r) AS rel, "
+                       "MATCH (f:Finding)-[r]->(p:Prior) RETURN coalesce(p.prior_id, p.id) AS pid, type(r) AS rel, "
                        "f.finding_id AS fid, f.text AS text")
     revisions = fk.rows("orion_worldview",
                         "MATCH (v:PriorRevision) RETURN v.prior_id AS pid, v.from_status AS fs, v.to_status AS ts, "
@@ -39,18 +50,23 @@ def worldview_pool(fk: Falkor) -> tuple[list[PoolDoc], dict[str, list[dict[str, 
     # them there (#3592). A mint with neither (one live `text: ''`, 2026-11-14) is no
     # question: it would fail ResonanceNeighborV1(min_length=1) and halt every
     # resonance read (#3585). It is dropped, and the drop is logged, never silent.
-    questions, blank_qids = [], []
+    questions, blank_qids, unnamed_questions = [], [], []
     for q in fk.rows("orion_worldview",
                      "MATCH (s:SelfQuestionMint) RETURN s.question_id AS qid, s.text AS text, "
                      "s.question AS question"):
         text = mint_text(q)
-        if text:
-            questions.append({"qid": q["qid"], "text": text})
-        else:
+        if not text:
             blank_qids.append(q["qid"])
+        elif not q["qid"]:
+            unnamed_questions.append(text[:80])
+        else:
+            questions.append({"qid": q["qid"], "text": text})
     if blank_qids:
         logger.warning("resonance_self_question_mint_dropped count=%d qids=%s reason=blank_text",
                        len(blank_qids), blank_qids)
+    if unnamed_questions:
+        logger.warning("resonance_self_question_mint_dropped count=%d texts=%s reason=no_id",
+                       len(unnamed_questions), unnamed_questions)
     answers = fk.rows("orion_worldview",
                       "MATCH (a:LivedAnswer) RETURN id(a) AS nid, a.run_id AS run_id, a.question_id AS qid, "
                       "a.text AS text, a.revises AS revises, a.evidence AS evidence, a.written_at AS at "
@@ -64,7 +80,7 @@ def worldview_pool(fk: Falkor) -> tuple[list[PoolDoc], dict[str, list[dict[str, 
         r_by.setdefault(v["pid"], []).append(v)
     a_by: dict[str, list[dict[str, Any]]] = {}
     for a in answers:
-        if a["text"]:
+        if a["text"] and a["qid"]:
             a_by.setdefault(a["qid"], []).append(a)
     # Newest first by the same key as newest_answer_per_question: FalkorDB puts a
     # null written_at FIRST in DESC order, the helper treats it as oldest.

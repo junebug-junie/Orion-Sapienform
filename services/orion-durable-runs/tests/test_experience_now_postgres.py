@@ -199,11 +199,15 @@ def test_lifecycle_on_postgres(monkeypatch):
 
         # 3-4. Prime cites it and an id it was never shown: one stored, one dropped
         res = await main.temporal_self_now_use({"shown_id": now["shown_id"], "citing_ref": "prime_thought:test",
+                                                "citing_act_id": "act_" + "f" * 24,
                                                 "cites": [f"experience:{surprising}", "dream_cycle:x"]})
         assert [u["event_id"] for u in res["uses"]] == [surprising] and res["rejected_not_shown"] == ["dream_cycle:x"]
         async with pool.connection() as conn:
-            uses = await (await conn.execute("SELECT event_id, citing_organ FROM experience_use")).fetchall()
-        assert uses == [{"event_id": surprising, "citing_organ": "prime"}]
+            uses = await (await conn.execute(
+                "SELECT event_id, citing_organ, citing_ref, citing_act_id FROM experience_use")).fetchall()
+        # the act sits beside the run's ref, never over it (#5591)
+        assert uses == [{"event_id": surprising, "citing_organ": "prime", "citing_ref": "prime_thought:test",
+                         "citing_act_id": "act_" + "f" * 24}]
         # the 3-cite cap holds per shown row across calls (row-locked)
         others = [i["event_id"] for i in now["items"] if i["event_id"] != surprising][:3]
         more = await main.temporal_self_now_use({"shown_id": now["shown_id"], "citing_ref": "prime_thought:test",

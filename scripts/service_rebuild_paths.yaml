@@ -122,8 +122,16 @@ start_before:
   # They read Prime's saved state (orion/prime/state.py) and refuse a shape they do not know, so the writer starts last.
   orion-hub:
     - orion-mind
+  # Hub and orion-thought also post cites with citing_act_id (issue #5591). An old durable-runs writes that over
+  # citing_ref, and the run's own ref is lost for good. Only the first deploy needs those two: issue #5714 drops them.
   orion-durable-runs:
     - orion-mind
+    - orion-hub
+    - orion-thought
+  # Hub's curiosity brief can carry parent_act_id (issue #5590). An old orch refuses the whole brief.
+  # First deploy only, like the two above (issue #5714).
+  orion-cortex-orch:
+    - orion-hub
   orion-harness-governor:
     - orion-mind
   # These read its thoughts, its agenda or its messages, and must know the Stage D shapes first (issue #5158).

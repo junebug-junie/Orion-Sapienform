@@ -782,6 +782,30 @@ class DurableRunner:
         logger.info("durable_verb_text_ok verb=%s chars=%d", verb, len(text))
         return text
 
+    async def verb_payload(self, verb: str, metadata: dict[str, Any], llm_route: str, *, seat_wait_sec: float, timeout_sec: float,
+                           options: dict[str, Any]) -> dict[str, Any]:
+        """One cortex verb call returning cortex's whole reply, also when the verb failed: a caller that counts its calls
+        needs the gateway's own outcome, which ``_call_verb_text`` drops. Thinking off, no recall, no hold, no chat
+        stance. Raises when no reply came, and ``RpcPublishedToNobody`` when no worker got the request.
+
+        It runs on the background cortex worker, not on the one that answers Juniper. ``llm_lane=chat`` only makes the
+        gateway keep ``llm_route``: a background llm_lane would send metacog_background instead
+        (services/orion-graph-compression/app/summarizer.py does the same)."""
+        if self._bus is None:
+            raise RpcPublishedToNobody("no bus: the request was not sent")
+        request = CortexClientRequest(
+            mode="brain",
+            route_intent="none",
+            verb=verb,
+            gateway_pool_wait_sec=seat_wait_sec,
+            options={**{k: v for k, v in options.items() if k not in _VERB_TEXT_FIXED_OPTIONS},
+                     "policy_dispatch_only": True, "chat_template_kwargs": {"enable_thinking": False}, "llm_route": llm_route,
+                     "execution_lane": "background", "llm_lane": "chat", "skip_brain_reply_context": True},
+            recall=RecallDirective(enabled=False, required=False),
+            context=CortexClientContext(messages=[LLMMessage(role="user", content=verb)], raw_user_text=verb, metadata=metadata),
+        )
+        return await self._cortex_orch_rpc(request.model_dump(mode="json"), timeout_sec=timeout_sec, label=verb)
+
     async def _publish(self, channel: str, kind: str, model: Any, corr: UUID) -> bool:
         try:
             await publish_with_reconnect(

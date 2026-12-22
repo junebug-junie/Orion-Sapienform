@@ -64,7 +64,7 @@ CURIOSITY_LANE_TABLES = frozenset({
     # direct SQL writers (Hub curiosity_*.py, orion/curiosity, the self-question door)
     "curiosity_compaction", "curiosity_finding_register", "curiosity_focus_request", "curiosity_novelty_corpus",
     "curiosity_offer_decisions", "curiosity_offer_plans", "curiosity_run_outcomes", "curiosity_self_questions",
-    "curiosity_finding_bet",
+    "curiosity_finding_bet", "self_now_sitting",
     # bus-mediated (sql-writer writes them from envelopes the curiosity lane publishes)
     "journal_entries", "substrate_attention_schema", "self_concept_history", "orion_disposition_naming",
     "self_sense_eval_log",

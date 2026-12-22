@@ -96,6 +96,8 @@ class SelfNowMaterial:
     origin_day: str = ""
     charter_titles: tuple[str, ...] = ()
     charter_path: str = ""
+    #: sha256 of the charter file that was read. Kept with the sitting (issue #5678), never shown.
+    charter_sha256: str = ""
     counts: tuple[NowCount, ...] = ()
     #: Stored ``self:showing:<surface>`` notes (Patch 2), shown in section 6 beside the counts.
     showing_notes: tuple[Any, ...] = ()

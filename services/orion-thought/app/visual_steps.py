@@ -406,7 +406,7 @@ async def prepare_step(bus, req: ReverieVisualStepRequestV1, *,
     if plan.now_shown_id and (frozen["stage_json"].get("plan") or {}).get("now_shown_id") == plan.now_shown_id:
         # Integration patch 7b: this call's plan is the frozen one, so its cites are the painting's. A concurrent
         # prepare that lost the freeze posts nothing; its read stays open (the next painting is offered it again).
-        await vc.close_plan_now(plan, attempt_id)
+        await vc.close_plan_now(plan, attempt_id, act_id=_painting_act(req).act_id)
     return step.result("done", attempt_id=attempt_id,
                        elapsed_sec=float(frozen["stage_json"].get("prepare_elapsed_sec") or elapsed))
 

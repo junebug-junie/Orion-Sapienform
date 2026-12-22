@@ -157,6 +157,13 @@ POLICIES: dict[str, CollectionPolicy] = {
             reason="One vector per worldview record; stale or retired records are excluded by authoritative reads.",
         ),
         CollectionPolicy(
+            name="orion_reading_open_threads", source="derived",
+            writer="orion/world_pulse_read/resonance_retrieval.py open_thread_pool",
+            rebuild="re-run open_thread_pool over world_pulse_read_seed (Postgres keeps every thread)",
+            recall_backing=False, retention=None,
+            reason="One vector per open thread a read left behind, ~300 rows/day; a search only looks back 60 days.",
+        ),
+        CollectionPolicy(
             name="orion_atlas_concepts",
             source="derived",
             writer="orion/world_pulse_read/concept_search.py index_atlas_concepts (upsert per concept node)",

@@ -27,11 +27,11 @@ from orion.postgres.dsn import require_nonempty, require_role
 from orion.rhythm.registry import load_clock_registry
 from orion.schemas.agenda import (EXPLORATION_FINDING_CHANNEL, EXPLORATION_FINDING_KIND, FINDINGS_PAGE_MAX, PRIME_AGENDA_CHANNEL,
                                   PRIME_AGENDA_KEY, AgendaFindingsPageV1, ExplorationFindingStoredV1)
-from orion.schemas.exploration import HIDDEN_WORK_FIELDS, ExplorationFindingV1
+from orion.schemas.exploration import HIDDEN_WORK_FIELDS, ExplorationFindingV1, ExplorationPickAnswerV1, ExplorationPickRequestV1
 from orion.schemas.presence import PRIME_PRESENCE_CHANNEL, PRIME_PRESENCE_KEY, parse_presence, presence_now
 
 from app.agenda_page import findings_page
-from app.coordinator import Coordinator
+from app.coordinator import PICK_WALL_SEC, Coordinator
 from app.proposer import Proposer
 from app.readers import Readers
 from app.settings import Settings, get_settings
@@ -82,6 +82,20 @@ def teller(s: Settings, bus: Any) -> Any:
     return tell
 
 
+def picker(s: Settings) -> Any:
+    """Asks orion-durable-runs, which counts and bids for the call. When it does not answer, the step is code's."""
+    import requests
+
+    def ask(want: ExplorationPickRequestV1) -> ExplorationPickAnswerV1:
+        got = requests.post(f"{s.pick_url.rstrip('/')}/exploration/pick", json=want.model_dump(mode="json"), timeout=(3.0, PICK_WALL_SEC - 10))
+        got.raise_for_status()
+        return ExplorationPickAnswerV1.model_validate(got.json())
+
+    async def pick(want: ExplorationPickRequestV1) -> ExplorationPickAnswerV1:
+        return await asyncio.to_thread(ask, want)
+    return pick
+
+
 def graph_client(s: Settings) -> Any:
     """None without the read-only user: a login that could write is never used in its place."""
     if not s.falkordb_user:
@@ -102,7 +116,7 @@ def build(s: Settings, pool: Any, presence: Any, agenda: Any) -> Coordinator:
     store, readers = Store(pool), Readers(pool, graph=graph)
     readers.graph_error = graph_error
     clocks = {c.id: c.source.temporal_source_kind for c in load_clock_registry().clocks.values() if c.source.temporal_source_kind}
-    return Coordinator(s, store, readers, presence, agenda, clock_kinds=clocks, organ_of=load_organs().organ_of,
+    return Coordinator(s, store, readers, presence, agenda, clock_kinds=clocks, organ_of=load_organs().organ_of, pick=picker(s),
                        proposer=Proposer(store, readers, s.chroma_url) if s.candidates_enabled else None)
 
 

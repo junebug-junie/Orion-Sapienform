@@ -1488,6 +1488,12 @@ def main(argv: list[str] | None = None) -> int:
         help="With --predecessor-block: services that already failed or were skipped this run",
     )
     parser.add_argument(
+        "--start-order",
+        nargs="+",
+        metavar="SERVICE",
+        help="Print these services one per line in start_before order and exit",
+    )
+    parser.add_argument(
         "--host",
         help="Mesh host name override (default: ORION_MESH_HOST, .env NODE_NAME, hostname)",
     )
@@ -1501,6 +1507,11 @@ def main(argv: list[str] | None = None) -> int:
         reason = blocked_by_predecessor(args.predecessor_block, list(args.failed or []), order)
         if reason:
             print(reason)
+        return 0
+
+    if args.start_order:
+        raw = _load_yaml(repo_root / "scripts" / "service_rebuild_paths.yaml").get("start_before") or {}
+        print("\n".join(apply_start_before(list(dict.fromkeys(args.start_order)), raw)))
         return 0
 
     if args.pool_held_services:

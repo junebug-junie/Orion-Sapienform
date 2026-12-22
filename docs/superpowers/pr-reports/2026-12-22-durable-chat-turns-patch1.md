@@ -113,7 +113,7 @@ Not run. No image was built and nothing was deployed.
 
 ## Review findings fixed
 
-Two subagent reviews. The first covered the whole branch, the second its fixes. The fixes from the second review were tested but not reviewed again.
+Two subagent reviews. The first covered the whole branch, the second its fixes. The fixes from the second review (4ac1aeb682) were tested, then read through by the authoring session, which found nothing. No subagent reviewed them.
 
 - Finding: a Hub lost mid-reply was never re-sent; the runner returned a string where the re-send looked for an error type.
   - Fix: `harness_step.py` restores the type. Bounded at 2 re-sends per run.

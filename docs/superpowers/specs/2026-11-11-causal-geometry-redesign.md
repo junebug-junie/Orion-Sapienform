@@ -164,6 +164,48 @@ near-monotone copy of another (|Spearman| > 0.9).
   The table reads them back and upgrades the matching row.
 - Things Orion cannot switch (weather, Juniper's arrivals, the AC) stay `observed_lead` forever.
 
+#### Patch 5 design (2026-12-22, issue #3291)
+
+Juniper's yes, 2026-12-22: experiments may briefly pause world pulse reading
+(`hub.world_pulse_read`) and topic building (`topic_foundry.run`), at most two experiments a day in
+total, behind the heat guard. Memory consolidation and Orion's games stay out.
+
+**What live data says (read 2026-12-22):**
+
+- None of the 50 published Layer 1 leads has a source Orion can switch. So the queue is seeded from
+  the switches that exist, and a lead only moves a candidate up the order.
+- World pulse reading is a good first subject. It ran 35 to 67 times a day (12 to 21 December),
+  mostly from 06:00 to 12:00 Denver time, 554 to 830 s a read on average. In 7 days it held about
+  198,000 slot-seconds on `agent-gpu2`, 118,000 on `agent` and 102,000 on `chat`.
+- Topic building is a poor subject today. It starts twice a day, often close together, and used little GPU
+  time: 2,376 slot-seconds in 7 days, over 12 acts with a recorded cost, about 200 each. Hub asks for it
+  once every 24 hours, so a refused start loses that day's run. A pause would have to delay the queued
+  run inside topic-foundry, never refuse it. One result would take well over a week.
+
+**What gets built first:**
+
+1. A queue file (`config/prediction/experiment_queue.v1.yaml`). Each candidate names its action, its
+   outcome series, block shape, local start window, daily load, and the precision worth paying for.
+2. A queue loop in orion-prediction. Order = uncertainty times consequence. Uncertainty is the pooled
+   interval half-width over that precision; no result yet counts as fully uncertain. A candidate that
+   is already precise enough is not run again until its result is old.
+3. The top candidate inside its window places one `prediction.experiment` bid. Only `funded` starts
+   it. Two starts a day in total, counted from `prediction_experiment` rows, so a restart cannot
+   reset the count. Town-hold runs count too.
+4. `ExperimentRunner` learns a second actuator, `run_cap:<family>`. For vision focus the ON arm holds
+   the key. For a run cap the OFF arm holds it. The heat guard still reads the cabinet, while the
+   outcome is a different series (`circe.chassis_watts`). No more than two OFF blocks in a row, and
+   the analysis must redraw its permutations under that same limit.
+5. Reading obeys the hold at both of its start gates (stage 1 and stage 2). A read already running
+   finishes, which is why the first 15 minutes of each 40-minute block are dropped. An operator's
+   forced read goes through.
+6. The manipulation check counts reads opened per arm from the act ledger.
+7. A finished run is stored as `experimental_effect` and reaches Orion as an `experiment_result`
+   experience. Today that reader accepts only `family_c_pooled_run`, so it has to change too.
+
+**Not built, with the reason:** upgrading the matching Layer 1 row. No published row can match: circe's
+watts are not a Layer 1 channel, and no lead starts at a switch. It would be code that never runs.
+
 ### Integration rung (Φ*)
 
 Out of scope. It reuses this channel set and the bus history, so building this first makes Φ*

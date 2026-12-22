@@ -421,3 +421,29 @@ def test_dream_day_runs_bet_output_used_and_session_roundup_never_does():
     assert roundup.actor == "durable.session_roundup" and roundup.expect.signal_id == "artifact_produced"
     inv = run_acts.build_run_act(FAMILIES["curiosity_investigate"], state, opened_at=T0, grant_entry_id="g:1")
     assert inv.expect.signal_id == "artifact_produced" and inv.expect.horizon_sec == 86400.0
+
+
+def test_shared_run_act_ids_match_the_families_that_open_them():
+    """Hub and the now readers compute a run's act id without this service (#5591); it must be the same act."""
+    from orion.grammar.durable_run_acts import DURABLE_RUN_ACTORS
+
+    from app.run_acts import FAMILIES
+
+    assert DURABLE_RUN_ACTORS == {k: (FAMILIES[k].actor, FAMILIES[k].verb) for k in DURABLE_RUN_ACTORS}
+
+
+def test_a_carried_intention_names_primes_take_on_act_as_its_parent():
+    from datetime import datetime, timezone
+
+    from app.run_acts import FAMILIES, build_run_act
+    from orion.prime.intention import make_act
+
+    prime = make_act("c1", source="turn_promise", horizon_sec=3600.0)
+    at = datetime(2026, 12, 22, tzinfo=timezone.utc)
+
+    def act(family, brief):
+        return build_run_act(FAMILIES[family], {"run_id": "r1", "brief": brief}, opened_at=at, grant_entry_id="g1")
+
+    assert act("intention_carry", {"prime_act_id": prime.act_id}).parent_act_id == prime.act_id
+    assert act("intention_carry", {}).parent_act_id is None
+    assert act("journal_compose", {"prime_act_id": prime.act_id}).parent_act_id is None

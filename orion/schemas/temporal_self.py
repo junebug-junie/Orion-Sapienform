@@ -891,11 +891,11 @@ class ExperienceCitesV1(_Forbid):
 
     shown_id: str = Field(min_length=1)
     # The citing run's own output ref; a code-written cite adds SEED_CITE_MARK and the ref it came through.
-    # Act-producing callers may pass ``act:<act_id>`` directly here or supply ``citing_act_id`` below.
+    # Act-producing callers name their act in ``citing_act_id`` below and keep their run's ref here.
     citing_ref: str = Field(min_length=1, max_length=300)
     cites: list[str] = Field(default_factory=list, max_length=32)  # event ids, bare or "experience:<id>"
-    # Optional grammar_acts.act_id for act-producing callers (issue #5567). Accepts ``act_<hex>`` or
-    # ``act:act_<hex>``; ignored on code-marked cites (``|`` in citing_ref).
+    # Optional grammar_acts.act_id for act-producing callers (issues #5567, #5591). Accepts ``act_<hex>`` or
+    # ``act:act_<hex>``. Stored beside citing_ref, never over it; ignored on code-marked cites (``|`` in citing_ref).
     citing_act_id: Optional[str] = Field(default=None, max_length=200)
 
     @field_validator("citing_act_id", mode="before")
@@ -920,6 +920,8 @@ class ExperienceUseRowV1(_Forbid):
     citing_ref: str
     shown_id: str
     cited_at: AwareDatetime
+    # The citing run's act (issue #5591). None: the caller named none, or code wrote the cite.
+    citing_act_id: str | None = None
 
 
 class ExperienceUseResultV1(_Forbid):

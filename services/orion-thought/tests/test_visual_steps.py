@@ -1198,13 +1198,14 @@ def _plan_with_now(env, shown_id):
 async def test_prepare_that_wins_the_freeze_closes_its_read(env, monkeypatch):
     closed: list = []
 
-    async def close(plan, chain_id):
-        closed.append((plan.now_shown_id, chain_id))
+    async def close(plan, chain_id, *, act_id=None):
+        closed.append((plan.now_shown_id, chain_id, act_id))
 
     monkeypatch.setattr(env.vc, "compute_visual_plan", _plan_with_now(env, "s-mine"))
     monkeypatch.setattr(env.vc, "close_plan_now", close)
     attempt_id = await _prepared(env)
-    assert closed == [("s-mine", attempt_id)]
+    # The cites name the run's own make act, not the attempt (#5591).
+    assert closed == [("s-mine", attempt_id, env.steps._painting_act(_req("prepare")).act_id)]
     assert env.store.rows[attempt_id]["stage_json"]["plan"]["now_cites"] == ["camera:e1"]
 
 
@@ -1212,7 +1213,7 @@ async def test_prepare_that_wins_the_freeze_closes_its_read(env, monkeypatch):
 async def test_prepare_that_loses_the_freeze_posts_nothing(env, monkeypatch):
     closed: list = []
 
-    async def close(plan, chain_id):
+    async def close(plan, chain_id, *, act_id=None):
         closed.append(plan.now_shown_id)
 
     monkeypatch.setattr(env.vc, "compute_visual_plan", _plan_with_now(env, "s-mine"))

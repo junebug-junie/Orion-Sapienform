@@ -135,9 +135,9 @@ class CuriosityNow:
                     run_id, now.shown_id, len(now.items), now.candidates, now.since.isoformat(), persisted)
         return now
 
-    async def record_turn_cites(self, run_id: str, text: Optional[str]) -> Optional[dict]:
+    async def record_turn_cites(self, run_id: str, text: Optional[str], *, act_id: Optional[str] = None) -> Optional[dict]:
         """Close the run's read: POST the turn's cites (at most 3, possibly none) against the run's shown row.
-        Call only when the turn's model produced ``text``. The endpoint's verdict, or None when nothing was
+        Call only when the turn's model produced ``text``. ``act_id``: the run's act, stored beside each cite (#5591). The endpoint's verdict, or None when nothing was
         posted or the post failed. Never raises."""
         try:
             if not (self.enabled and self.root and run_id and str(text or "").strip()):
@@ -149,6 +149,8 @@ class CuriosityNow:
             shown_id, shown_ids = shown
             cites = extract_cites(text, shown=shown_ids)
             body = {"shown_id": shown_id, "citing_ref": citing_ref(run_id), "cites": cites}
+            if act_id:
+                body["citing_act_id"] = act_id
             async with self._client_factory() as client:
                 resp = await client.post(f"{self.root}{USE_ROUTE}", json=body)
             if resp.status_code != 200:

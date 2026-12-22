@@ -592,7 +592,11 @@ class CommentaryService:
             """The model answered: close the now read (#3498), with the line's cites when it was said, else none.
             Closing moves the play organ's cursor; a read never closed is offered again."""
             if getattr(now_obj, "shown_id", None):
-                await self._record_use(now_obj.shown_id, f"{CITING_PREFIX}:{line_id}", list(cites_))
+                from scripts.act_emit import line_act_id
+
+                # Only a said line has an act, and only a said line cites.
+                act = {"citing_act_id": line_act_id(line_id)} if cites_ else {}
+                await self._record_use(now_obj.shown_id, f"{CITING_PREFIX}:{line_id}", list(cites_), **act)
 
         answered = bool(str(text or "").strip())
         if run.yielded:
@@ -827,7 +831,8 @@ class CommentaryService:
                     getattr(now, "shown_id", None), len(getattr(now, "items", None) or []))
         return now
 
-    async def _default_record_use(self, shown_id: str, citing_ref: str, cites: list) -> Any:
+    async def _default_record_use(self, shown_id: str, citing_ref: str, cites: list, *,
+                                  citing_act_id: Optional[str] = None) -> Any:
         """``POST /temporal-self/now/use`` with the line's cites, possibly none (durable-runs keeps only ids that were
         shown). The post closes the read (#3498)."""
         root = self._durable_runs_url()
@@ -838,7 +843,8 @@ class CommentaryService:
         try:
             async with httpx.AsyncClient(timeout=NOW_TIMEOUT_SEC) as client:
                 resp = await client.post(f"{root}/temporal-self/now/use",
-                                         json={"shown_id": shown_id, "citing_ref": citing_ref, "cites": list(cites)})
+                                         json={"shown_id": shown_id, "citing_ref": citing_ref, "cites": list(cites),
+                                               **({"citing_act_id": citing_act_id} if citing_act_id else {})})
             logger.info("retro_commentary_now_cites citing=%s cites=%d status=%s", citing_ref, len(cites),
                         resp.status_code)
             return resp.status_code

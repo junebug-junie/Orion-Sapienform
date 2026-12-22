@@ -437,6 +437,13 @@ def _line_act(line_id: str, sitting_id: str, *, juniper: bool = False):
     )
 
 
+def line_act_id(line_id: str) -> str:
+    """The ``say`` act a delivered line opens (``_line_act``), for the line's cites (#5591)."""
+    from orion.grammar.acts import stable_act_id
+
+    return stable_act_id(LINE_ACTOR, "say", str(line_id))
+
+
 async def publish_line_said(bus: Any, *, line_id: str, sitting_id: str, text: str = "",
                             player_stated: str | None = None) -> bool:
     """One delivered line's act. Juniper stated: opened only (the resolver grades her engagement at the horizon).

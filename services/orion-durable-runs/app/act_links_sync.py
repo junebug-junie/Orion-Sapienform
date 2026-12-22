@@ -53,7 +53,7 @@ SELECT act_id, parent_act_id, actor, object_ref, correlation_id,
 """
 
 _RECENT_EXPERIENCE_USE_SQL = """
-SELECT use_id, event_id, citing_organ, citing_ref, shown_id, cited_at
+SELECT use_id, event_id, citing_organ, citing_ref, citing_act_id, shown_id, cited_at
   FROM public.experience_use
  WHERE cited_at > %(lo)s AND cited_at <= %(hi)s
 """
@@ -168,7 +168,13 @@ async def run_act_links_sync_once(
 
         ref_map = build_ref_to_act_id_map(act_rows, tse_rows)
         caused_links = derive_caused_links(act_rows)
-        cites_links = derive_cites_links(use_rows, event_to_act_id=ref_map)
+        # A caller computes its act id, so check the ledger holds it. An act the ledger gets later (a painting opens at
+        # its first render, after its cites) is linked by a later pass: every pass re-reads LOOKBACK.
+        ledger_ids = {str(r.get("act_id") or "").strip() for r in act_rows}
+        unseen = sorted({str(r["citing_act_id"]) for r in use_rows if r.get("citing_act_id")} - ledger_ids)
+        if unseen:
+            ledger_ids |= {str(r["act_id"]) for r in await _fetch_rows(conn, _PARENT_GRAMMAR_ACTS_SQL, act_ids=unseen)}
+        cites_links = derive_cites_links(use_rows, event_to_act_id=ref_map, known_act_ids=ledger_ids)
         all_links = [*caused_links, *cites_links]
 
         inserted = await async_upsert_act_links(conn, all_links)

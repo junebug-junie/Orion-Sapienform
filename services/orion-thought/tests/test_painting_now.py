@@ -56,7 +56,7 @@ def _wire(monkeypatch, *, read, closes: list, enabled: bool = True, interpret: b
         fetched.append((organ, run_ref))
         return read
 
-    async def fake_post(shown_id, cites, citing_ref, timeout_sec, *, correlation_id=""):
+    async def fake_post(shown_id, cites, citing_ref, timeout_sec, *, correlation_id="", citing_act_id=None):
         closes.append((shown_id, list(cites), citing_ref))
         return {"uses": [{"event_id": c} for c in cites]}
 

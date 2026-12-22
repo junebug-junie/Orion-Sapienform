@@ -195,7 +195,12 @@ def make_service(monkeypatch, *, looks=None, bid_outcome="funded", frames=FRAMES
     async def read_now(line_id):
         return now_obj
 
-    async def record_use(shown_id, citing_ref, cites):
+    async def record_use(shown_id, citing_ref, cites, citing_act_id=None):
+        from scripts.act_emit import _line_act
+
+        # A cite names the act its line opened; a close with no cites names none (#5591).
+        line_id = citing_ref.split(":", 1)[1]
+        assert citing_act_id == (_line_act(line_id, "any").act_id if cites else None)
         calls["uses"].append((shown_id, citing_ref, list(cites)))
         return 200
 

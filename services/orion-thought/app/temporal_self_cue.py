@@ -216,6 +216,7 @@ def shown_cites(raw_cites: Iterable[Any], shown_event_ids: Iterable[str], *, cap
 
 async def post_now_use(
     shown_id: str, cites: list[str], citing_ref: str, timeout_sec: float, *, correlation_id: str = "",
+    citing_act_id: Optional[str] = None,
 ) -> Optional[dict[str, Any]]:
     """POST the cites (possibly none) for one shown now: this closes the read. Returns the server's ``ExperienceUseResultV1`` as a dict, or
     None on any failure (logged). Never raises, never takes longer than ``timeout_sec``."""
@@ -226,7 +227,8 @@ async def post_now_use(
             transport=_transport(),
         ) as client:
             resp = await client.post(NOW_USE_ROUTE, json={
-                "shown_id": shown_id, "citing_ref": citing_ref[:300], "cites": list(cites)})
+                "shown_id": shown_id, "citing_ref": citing_ref[:300], "cites": list(cites),
+                **({"citing_act_id": citing_act_id} if citing_act_id else {})})
         if resp.status_code != 200:
             logger.warning("temporal_self_now_use_failed corr=%s shown_id=%s status=%s",
                            correlation_id, shown_id, resp.status_code)
@@ -288,10 +290,12 @@ def painting_cites(text: str, shown_event_ids: Iterable[str]) -> tuple[str, list
     return clean, cites
 
 
-async def close_painting_now(shown_id: str, cites: list[str], chain_id: str, *, correlation_id: str = "") -> None:
-    """Post the painting's cites (possibly none) against the now it was shown; this closes the read. Never raises."""
+async def close_painting_now(shown_id: str, cites: list[str], chain_id: str, *, correlation_id: str = "",
+                             act_id: Optional[str] = None) -> None:
+    """Post the painting's cites (possibly none) against the now it was shown; this closes the read. ``act_id``: the
+    durable run's ``make`` act, stored beside each cite (#5591). Never raises."""
     result = await post_now_use(shown_id, cites, f"visual_run:{chain_id}", settings.painting_now_fetch_timeout_sec,
-                                correlation_id=correlation_id)
+                                correlation_id=correlation_id, citing_act_id=act_id)
     if result is not None:
         logger.info("painting_now_use chain=%s shown_id=%s cited=%d stored=%d not_shown=%d", chain_id, shown_id,
                     len(cites), len(result.get("uses") or []), len(result.get("rejected_not_shown") or []))

@@ -450,7 +450,8 @@ class World:
                            "memory_ids": [m.memory_id for m in result.memories], "produced": produced, "note": note}
         return dict(self.stored)
 
-    async def record_cites(self, shown_id, cites, ref):
+    async def record_cites(self, shown_id, cites, ref, *, citing_act_id=None):
+        self.cite_acts = [*getattr(self, "cite_acts", []), citing_act_id]
         self.cites.append((shown_id, cites, ref))
         if self.cites_fail:
             self.cites_fail -= 1

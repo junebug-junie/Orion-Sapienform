@@ -1843,7 +1843,10 @@ class CuriosityInvestigation:
         reader = self._now_reader
         if reader is None or not reader.enabled or not text or source_tag not in (SELF_INQUIRY_TAG, INVESTIGATION_TAG):
             return
-        task = asyncio.create_task(reader.record_turn_cites(run_id, text))
+        from orion.grammar.durable_run_acts import durable_run_act_id
+
+        family = "self_inquiry" if source_tag == SELF_INQUIRY_TAG else "curiosity_investigate"
+        task = asyncio.create_task(reader.record_turn_cites(run_id, text, act_id=durable_run_act_id(family, run_id)))
         tasks = self.__dict__.setdefault("_now_tasks", set())
         tasks.add(task)
         task.add_done_callback(tasks.discard)

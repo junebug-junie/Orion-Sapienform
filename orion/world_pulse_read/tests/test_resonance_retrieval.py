@@ -1,11 +1,12 @@
 """Retrieval that stays affordable as reads pile up (issue #4893)."""
 import asyncio
 import random
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from orion.introspect.semantic_index import IndexPass, SearchConfig, doc_hash
+from orion.introspect.semantic_index import IndexPass, SearchConfig, SearchUnavailableError, doc_hash
 from orion.world_pulse_read import resonance_retrieval as rt
 from orion.world_pulse_read import resonance_similarity as rs
 from orion.world_pulse_read.resonance import PoolDoc
@@ -32,7 +33,8 @@ def _by_definition(pool, queries, histories, near):
 
 
 @pytest.mark.parametrize("n_history", [0, 3, 25])
-def test_numpy_scores_equal_the_definition(n_history):
+def test_numpy_scores_equal_the_definition(n_history, monkeypatch):
+    monkeypatch.setattr(rt, "SCORE_CHUNK", 7)  # the cut must not show
     pool = [(PoolDoc("dream", str(i), "s", "x"), v) for i, v in enumerate(_vectors(40, 1))]
     near = [(PoolDoc("open_thread", str(i), "s", "x"), v) for i, v in enumerate(_vectors(5, 2))]
     queries, histories = _vectors(3, 3), _vectors(n_history, 4)
@@ -98,13 +100,48 @@ def test_new_threads_are_embedded_newest_first_within_the_budget(monkeypatch):
     index = _Index(monkeypatch, {})
     pool, basis = _pool(_threads(3))
     assert [r for b in index.batches for r in b] == ["s0#open_thread0", "s0#open_thread2", "s1#open_thread0"]
-    assert (pool, basis) == ([], {"eligible": 6, "not_indexed": 3})
+    assert (pool, basis) == ([], {"eligible": 6, "not_indexed": 6})  # sent is not stored
 
 
 def test_a_thread_whose_text_changed_is_not_offered_on_its_old_vector(monkeypatch):
     _Index(monkeypatch, {"s0#open_thread0": "old-hash", "s0#open_thread2": doc_hash("second", {})})
     pool, _ = _pool(_threads(1))
     assert [d.ref_id for d, _ in pool] == ["s0#open_thread2"]
+
+
+@pytest.mark.parametrize("answer", ["missing", "empty", "down"])
+def test_only_an_unbuilt_thread_index_is_skipped(answer):
+    """The real client code against Chroma's own replies: beliefs must not wait for the thread index."""
+    import httpx
+
+    def chroma(request):
+        path = request.url.path
+        if path == "/embedding":
+            return httpx.Response(200, json={"doc_id": "x", "embedding": [1.0, 0.0], "embedding_model": "m", "embedding_dim": 2})
+        if answer == "missing" and path.endswith(rt.THREAD_COLLECTION):
+            return httpx.Response(500, json={"error": f"ValueError('Collection {rt.THREAD_COLLECTION} does not exist.')"})
+        if path.endswith("/query"):
+            return httpx.Response(500 if answer == "down" else 200, json={"ids": [[]], "distances": [[]]})
+        if path.endswith("/get"):
+            return httpx.Response(200, json={"ids": [], "metadatas": []})
+        return httpx.Response(200, text="0") if path.endswith("/count") else httpx.Response(200, json={"id": "c1", "metadata": {}})
+
+    class Bus:
+        async def publish(self, *_):
+            pass
+
+    from orion.core.bus.bus_schemas import ServiceRef
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(chroma)) as client:
+            return await rt.open_thread_pool(replace(CFG, embed_url="http://embed/embedding"), client, Bus(),
+                                             ServiceRef(name="t", version="0", node="n"), _threads(1), [[1.0, 0.0]], now=NOW)
+
+    if answer == "down":
+        with pytest.raises(SearchUnavailableError):
+            asyncio.run(go())
+    else:
+        assert asyncio.run(go()) == ([], {"eligible": 2, "not_indexed": 2})
 
 
 def test_no_threads_asks_the_index_for_nothing(monkeypatch):

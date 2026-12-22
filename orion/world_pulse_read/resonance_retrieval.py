@@ -17,7 +17,7 @@ import httpx
 import numpy as np
 
 from orion.introspect.semantic_index import (
-    SearchConfig, SearchUnavailableError, doc_hash, embed, index_docs, nearest,
+    IndexNotBuiltError, SearchConfig, SearchUnavailableError, doc_hash, embed, index_docs, nearest,
 )
 from orion.schemas.reading import SourceFetchEvidenceV1
 from orion.schemas.reading_resonance import ReadingResonanceRunBriefV1
@@ -36,14 +36,21 @@ THREAD_COLLECTION = "orion_reading_open_threads"
 THREAD_WINDOW_DAYS = 60
 THREAD_INDEX_BATCH = 200  # new embeddings per read, newest threads first
 THREAD_HASH_PAGE = 2000  # ids per stored-hash lookup
-THREAD_NEAREST = 200  # asked per query text; the read's own thread is dropped after
-THREAD_SHORTLIST = 60  # scored; the packet keeps 3
+THREAD_NEAREST = 200  # per query text. All of them are scored: raw nearness is not the final order.
+SCORE_CHUNK = 1000  # docs per numpy step, so scoring lets Hub's event loop run in between
 COLLECTIONS = {"orion_memory_crystallizations": "crystallization", "orion_curiosity": "curiosity_finding",
                "orion_dreams": "dream", "orion_atlas_concepts": "atlas_concept"}
 
 
 def obj(raw):
     return json.loads(raw) if isinstance(raw, str) else (raw or {})
+
+
+def _page(raw: bytes) -> dict:
+    body = json.loads(raw)
+    if body.get("embeddings"):
+        body["embeddings"] = [None if v is None else np.asarray(v, dtype=np.float32) for v in body["embeddings"]]
+    return body
 
 
 async def collection_rows(client, base: str, name: str, *, ids=None):
@@ -59,8 +66,9 @@ async def collection_rows(client, base: str, name: str, *, ids=None):
             query["ids"] = ids
         resp = await client.post(f"{base.rstrip('/')}/api/v1/collections/{coll}/get", json=query)
         resp.raise_for_status()
-        # A page with vectors is ~11 MB of JSON: decode it off the event loop.
-        body = await asyncio.to_thread(json.loads, resp.content)
+        # A page with vectors is ~11 MB of JSON. The thread does not make it free (json holds the
+        # interpreter for up to ~0.2 s a page), but the loop runs between pages.
+        body = await asyncio.to_thread(_page, resp.content)
         columns = [body[k] for k in ("ids", "documents", "metadatas", "embeddings")]
         if len({len(c) for c in columns}) != 1:
             raise SearchUnavailableError("resonance index columns mismatch")
@@ -92,7 +100,8 @@ async def open_thread_pool(cfg, client, bus, source, threads, queries, *, now: d
 
     ``threads`` are the eligible rows (newest first), so the text and the right to be offered
     come from Postgres; the index only says which are near. A thread not indexed yet cannot be
-    offered: the count is logged and frozen with the brief.
+    offered: the count is logged and frozen with the brief. An index that holds nothing yet
+    offers no threads, and the read is still compared with everything else.
     """
     docs, records = {}, []
     for t in threads:
@@ -105,24 +114,26 @@ async def open_thread_pool(cfg, client, bus, source, threads, queries, *, now: d
                                                    "completed_ts": t["stage2_completed_at"].timestamp()}))
     if not records:
         return [], {"eligible": 0, "not_indexed": 0}
-    left, pending = THREAD_INDEX_BATCH, 0
+    left, missing = THREAD_INDEX_BATCH, 0
     for start in range(0, len(records), THREAD_HASH_PAGE):
         done = await index_docs(records[start:start + THREAD_HASH_PAGE], cfg, client=client, bus=bus, source=source,
                                 doc_prefix="resonance-thread", batch=left)
         left -= done.indexed
-        pending += done.pending
-    basis = {"eligible": len(records), "not_indexed": pending}
-    if pending:
-        logger.info("resonance_open_threads_not_indexed_yet eligible=%d not_indexed=%d", len(records), pending)
+        # Sent to the index writer is not stored: count what was missing when this read asked.
+        missing += done.indexed + done.pending
+    basis = {"eligible": len(records), "not_indexed": missing}
+    if missing:
+        logger.info("resonance_open_threads_not_indexed_yet eligible=%d not_indexed=%d sent=%d",
+                    len(records), missing, THREAD_INDEX_BATCH - left)
     since = {"completed_ts": {"$gte": (now - timedelta(days=THREAD_WINDOW_DAYS)).timestamp()}}
-    best: dict[str, float] = {}
-    for q in queries:
-        for ref, sim in await nearest(client, cfg, q, THREAD_NEAREST, where=since):
-            if ref in docs:
-                best[ref] = max(sim, best.get(ref, sim))
-    short = sorted(best, key=lambda ref: (-best[ref], ref))[:THREAD_SHORTLIST]
-    want = {ref: doc_hash(docs[ref].excerpt[:2000], {}) for ref in short}
-    rows = await collection_rows(client, cfg.chroma_url, cfg.collection, ids=short)
+    hits: set[str] = set()
+    try:
+        for q in queries:
+            hits.update(ref for ref, _ in await nearest(client, cfg, q, THREAD_NEAREST, where=since) if ref in docs)
+    except IndexNotBuiltError:
+        return [], basis
+    want = {ref: doc_hash(docs[ref].excerpt[:2000], {}) for ref in sorted(hits)}
+    rows = await collection_rows(client, cfg.chroma_url, cfg.collection, ids=list(want))
     return [(docs[r["id"]], r["vec"]) for r in rows if r["meta"].get("content_hash") == want[r["id"]]], basis
 
 
@@ -203,28 +214,30 @@ def score_pool(pool, queries, histories, near=()):
     ``near`` docs were already picked for being close to this read, so they are scored but left
     out of the corpus mean: they would pull it toward the read and hide what is near it.
     """
-    def unit(m):
-        d = m - mu
+    def unit(vectors):
+        d = np.asarray(vectors, dtype=np.float64) - mu
         n = np.linalg.norm(d, axis=1, keepdims=True)
         return np.divide(d, n, out=d, where=n > 0)
 
-    basis = np.asarray([v for _, v in pool] + list(queries) + list(histories), dtype=np.float64)
-    mu = basis.mean(axis=0)
-    q = unit(np.asarray(queries, dtype=np.float64)).mean(axis=0)
+    def chunks(items):
+        return (items[i:i + SCORE_CHUNK] for i in range(0, len(items), SCORE_CHUNK))
+
+    basis = [v for _, v in pool] + list(queries) + list(histories)
+    mu = sum(np.asarray(c, dtype=np.float64).sum(axis=0) for c in chunks(basis)) / len(basis)
+    q = unit(queries).mean(axis=0)
     norm = float(np.linalg.norm(q))
     q = q / norm if norm > 0 else q
-    docs = [*pool, *near]
-    vectors = unit(np.asarray([v for _, v in docs], dtype=np.float64))
-    cos = vectors @ q
-    if histories:
-        k = min(HUB_K, len(histories))
-        sims = vectors @ unit(np.asarray(histories, dtype=np.float64)).T
-        hub = np.partition(sims, sims.shape[1] - k, axis=1)[:, -k:].mean(axis=1)
-    else:
-        hub = np.zeros(len(docs))
-    scored = [ScoredDoc(d, float(c), float(c - h / 2.0)) for (d, _), c, h in zip(docs, cos, hub)]
-    hubs = {f"{d.ref_kind}:{d.ref_id}": float(h) for (d, _), h in zip(docs, hub)}
-    return scored, mu.tolist(), hubs
+    refs, k = (unit(histories), min(HUB_K, len(histories))) if histories else (None, 0)
+    docs, scored = [*pool, *near], []
+    for part in chunks(docs):
+        vectors = unit([v for _, v in part])
+        hub = np.zeros(len(part))
+        if refs is not None:
+            sims = vectors @ refs.T
+            hub = np.partition(sims, sims.shape[1] - k, axis=1)[:, -k:].mean(axis=1)
+        scored += [(d, float(c), float(h)) for (d, _), c, h in zip(part, vectors @ q, hub)]
+    hubs = {f"{d.ref_kind}:{d.ref_id}": h for d, _, h in scored}
+    return [ScoredDoc(d, c, c - h / 2.0) for d, c, h in scored], mu.tolist(), hubs
 
 
 async def hydrate_ranked(conn, fk, scored, excluded_evidence):

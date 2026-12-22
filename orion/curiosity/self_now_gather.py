@@ -12,6 +12,7 @@ Hub sitting run the same SQL.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -370,6 +371,12 @@ def charter_titles(text: str) -> tuple[str, ...]:
     return tuple(ln.lstrip("# ").strip() for ln in text.splitlines() if re.match(r"##+ Article\b", ln))
 
 
+def read_charter(path: Path) -> tuple[tuple[str, ...], str]:
+    """The article titles and the sha256 of the same bytes they came from."""
+    raw = path.read_bytes()
+    return charter_titles(raw.decode("utf-8")), hashlib.sha256(raw).hexdigest()
+
+
 def build_counts(rows: Sequence[Mapping[str, Any]], labels: Sequence[tuple[str, str]], *,
                  now: datetime) -> list[NowCount]:
     by_window = {int(r["w"]): r for r in rows}
@@ -494,8 +501,8 @@ async def gather_self_now(
             got.update(origin_text=str(row["content"]), origin_day=_day(row["created_at"]))
 
     async def charter() -> None:
-        got.update(charter_titles=charter_titles(charter_file.read_text(encoding="utf-8")),
-                   charter_path=charter_shown_path)
+        titles, sha = read_charter(charter_file)
+        got.update(charter_titles=titles, charter_path=charter_shown_path, charter_sha256=sha)
 
     async def showing_notes() -> None:
         from orion.curiosity.self_showing_gather import gather_showing_notes

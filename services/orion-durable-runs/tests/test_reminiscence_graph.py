@@ -494,10 +494,13 @@ def test_only_the_where_i_am_now_hop_reads_the_now_and_closes_it_with_its_cites(
         prompts = {t.source_tag: t.prompt for t in world.turns}
         assert "[experience:camera:e1]" in prompts[step_tag("hop:where_i_am_now")]
         assert all("experience:" not in p for tag, p in prompts.items() if tag != step_tag("hop:where_i_am_now"))
+        from orion.grammar.acts import stable_act_id
+
         # Shown ids first; the invented one is still sent so the endpoint counts it.
         assert http.posts == [("http://self/temporal-self/now/use",
                                {"shown_id": "shown-rm", "citing_ref": f"reminiscence:{RUN_ID}",
-                                "cites": ["camera:e1", "invented"]})]
+                                "cites": ["camera:e1", "invented"],
+                                "citing_act_id": stable_act_id("durable.reminiscence", "make", RUN_ID)})]
         rec = result["steps"]["hop:where_i_am_now"]
         assert rec["now_shown_id"] == "shown-rm" and rec["now_cites"] == ["camera:e1"]   # shown ids only
         assert rec["outcome"] == "written"   # the extra line never breaks the receipt check

@@ -1873,7 +1873,8 @@ async def _now_read(coro):
     except (UndefinedTable, UndefinedColumn) as exc:
         raise HTTPException(503, "Orion's now tables missing: apply "
                                  "services/orion-sql-db/manual_migration_experience_now_v1.sql and "
-                                 "manual_migration_experience_shown_closed_v1.sql") from exc
+                                 "manual_migration_experience_shown_closed_v1.sql and "
+                                 "manual_migration_experience_use_citing_act_v1.sql") from exc
 
 
 # The cursor (#3498) is the cut-off of the organ's newest CLOSED read (POST /temporal-self/now/use). The bound on

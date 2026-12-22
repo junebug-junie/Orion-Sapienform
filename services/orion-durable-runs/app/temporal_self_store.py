@@ -648,8 +648,8 @@ VALUES (%(shown_id)s, %(reader_organ)s, %(reader_run_ref)s, %(event_ids)s, %(sho
 ON CONFLICT (shown_id) DO NOTHING
 """
 INSERT_USE_SQL = """
-INSERT INTO experience_use (use_id, event_id, citing_organ, citing_ref, shown_id, cited_at)
-VALUES (%(use_id)s, %(event_id)s, %(citing_organ)s, %(citing_ref)s, %(shown_id)s, %(cited_at)s)
+INSERT INTO experience_use (use_id, event_id, citing_organ, citing_ref, shown_id, cited_at, citing_act_id)
+VALUES (%(use_id)s, %(event_id)s, %(citing_organ)s, %(citing_ref)s, %(shown_id)s, %(cited_at)s, %(citing_act_id)s)
 ON CONFLICT (use_id) DO NOTHING
 """
 

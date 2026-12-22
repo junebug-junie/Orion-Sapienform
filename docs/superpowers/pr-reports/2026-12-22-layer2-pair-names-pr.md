@@ -133,6 +133,10 @@ No image built. UNVERIFIED on the running services until deployed.
   - Fix: accepted, and written in the README. The number is not affected.
 - Not changed: a table with every pair removed would not say `insufficient_data`. With about 28,000 pairs it is not a real case, and the note would show it.
 
+## Orion's review, first round
+
+Fixed in aeedd483b7: a note on every row for the left-out channel, the `sensor_service` label, partial buckets counted, one retry of the link read, a live census check and a channel name test. Open: the pooled signals channel moves the number (issue #5674); the live check after deploy (issue #5675).
+
 ## Restart required
 
 Order matters: the two readers first, then the producer. Each needs Juniper's yes.

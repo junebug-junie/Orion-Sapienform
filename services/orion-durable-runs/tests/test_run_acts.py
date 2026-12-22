@@ -128,6 +128,10 @@ def test_close_says_ran_false_only_from_the_runs_terminal_state(status, last_err
 @pytest.mark.parametrize("error,not_run", [
     ("rpc:RpcNoListener", True), ("rpc:RpcPublishedToNobody", True), ("no_bus", True),
     ("rpc:TimeoutError", False), ("fcc_timeout", False), (None, False),
+    # Hub refused a durable chat turn before running it (issue #5683).
+    ("chat_durable_disabled", True), ("chat_durable_no_gpu_hold", True), ("chat_message_unknown", True),
+    ("chat_message_given_to_live", True), ("chat_message_other_session", True),
+    ("chat_message_claim_expired", True), ("chat_message_path_unreadable", True),
 ])
 def test_a_turn_that_never_reached_hub_raises_the_not_run_class(error, not_run):
     # #4125: the class (not the message) carries "never ran", from the runner's own error code.
@@ -143,7 +147,13 @@ def test_a_turn_that_never_reached_hub_raises_the_not_run_class(error, not_run):
         asyncio.run(run_harness_step(run_turn, state, step_key="turn", prompt="p", correlation_id="c-1",
                                      timeout_sec=5.0, source_tag="t", session_id="s"))
     assert isinstance(info.value, HarnessTurnNotRun) is not_run
-    assert run_acts.run_could_not_run("failed", f"{type(info.value).__name__}: {info.value}") is not_run
+    # As failed_attempt writes it: "deterministic: " in front when no retry can help.
+    from app.admitted_graph import is_deterministic
+    for_good = error in {"chat_message_unknown", "chat_message_given_to_live", "chat_message_other_session",
+                         "chat_message_claim_expired"}
+    assert is_deterministic(info.value) is for_good
+    prefix = "deterministic: " if for_good else ""
+    assert run_acts.run_could_not_run("failed", f"{prefix}{type(info.value).__name__}: {info.value}") is not_run
 
 
 def test_a_deadline_after_a_failed_attempt_is_not_said():

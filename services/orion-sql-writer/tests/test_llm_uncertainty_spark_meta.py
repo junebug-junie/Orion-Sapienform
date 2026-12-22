@@ -40,7 +40,7 @@ class _FakeSession:
         self.row = None
         self.values: dict = {}
 
-    def query(self, _model):  # noqa: ANN001
+    def query(self, *_entities):
         return _FakeQuery()
 
     def merge(self, obj):

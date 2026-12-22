@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import threading
+import time
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -18,6 +20,7 @@ from test_experience_now_postgres import DSN  # noqa: E402
 from test_physiology_bid import _acts, _market, _Pool, _state  # noqa: E402
 
 from app.exploration_pick import ExplorationPicker  # noqa: E402
+from orion.core.bus.async_service import RpcNoListener, RpcPublishedToNobody  # noqa: E402
 from orion.exploration.call_budget import InMemoryCallBudget, PostgresCallBudget  # noqa: E402
 from orion.physiology.binding import BINDING_PRODUCERS  # noqa: E402
 from orion.schemas.exploration import ExplorationPickRequestV1  # noqa: E402
@@ -103,6 +106,60 @@ def test_no_card_is_given_back_and_an_unknown_end_is_counted():
     assert rig.pick().reason.startswith("no_model") and rig.used() == 0
     rig = Rig(answer=TimeoutError("no reply"))
     assert rig.pick().reason.startswith("failed: TimeoutError") and rig.used() == 1 and rig.released
+
+
+def test_a_call_no_worker_received_is_given_back_and_one_that_was_lost_later_is_counted():
+    rig = Rig(answer=RpcPublishedToNobody("nobody"))
+    assert rig.pick().reason.startswith("not_sent") and rig.used() == 0 and rig.released
+    rig = Rig(answer=RpcNoListener("gone while awaiting its reply"))
+    assert rig.pick().reason.startswith("failed: RpcNoListener") and rig.used() == 1
+
+
+def test_a_slow_database_does_not_stop_the_service():
+    rig = Rig()
+    connect = rig.picker._connect
+
+    def slow(dsn):
+        time.sleep(0.5)
+        return connect(dsn)
+    rig.picker._connect = slow
+
+    async def go():
+        picking, longest, last = asyncio.ensure_future(rig.picker.pick(ASK)), 0.0, time.monotonic()
+        while not picking.done():
+            await asyncio.sleep(0.01)
+            longest, last = max(longest, time.monotonic() - last), time.monotonic()
+        return (await picking).outcome, longest
+    outcome, longest = asyncio.run(go())
+    assert outcome == "picked" and longest < 0.3
+
+
+def test_a_request_cancelled_while_it_reserves_leaves_no_place_held():
+    rig, inside, go_on = Rig(), threading.Event(), threading.Event()
+    made = rig.picker._budget
+
+    def budget(conn, config):
+        got = made(conn, config)
+        reserve = got.reserve_call
+
+        def slow(*a, **kw):
+            inside.set()
+            go_on.wait(5)
+            return reserve(*a, **kw)
+        got.reserve_call = slow
+        return got
+    rig.picker._budget = budget
+
+    async def go():
+        picking = asyncio.ensure_future(rig.picker.pick(ASK))
+        await asyncio.to_thread(inside.wait, 5)
+        picking.cancel()
+        await asyncio.sleep(0.05)
+        go_on.set()
+        with pytest.raises(asyncio.CancelledError):
+            await picking
+    asyncio.run(go())
+    assert rig.used() == 0 and not rig.calls and not rig.bids
 
 
 @pytest.mark.parametrize("text", ["", "b", '{"choice": 4}', '{"choice": true}', "[]"])

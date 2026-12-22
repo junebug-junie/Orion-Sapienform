@@ -18,6 +18,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Optional
 
 from app.call_budget_sweeper import SESSION_LIMITS_SQL, _connect
+from orion.core.bus.async_service import RpcPublishedToNobody
 from orion.exploration.call_budget import CallBudgetConfig, PostgresCallBudget, reserved_model_call
 from orion.physiology.binding import bind_verdict
 from orion.schemas.exploration import ExplorationPickAnswerV1, ExplorationPickRequestV1
@@ -55,6 +56,16 @@ def read_choice(text: str, n: int) -> int:
     return choice
 
 
+async def _whole(fn: Callable[[], Any]) -> Any:
+    """``fn`` in a thread, waited for also when this request is cancelled: the bill is never settled from half a step."""
+    task = asyncio.ensure_future(asyncio.to_thread(fn))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await asyncio.wait({task})
+        raise
+
+
 class ExplorationPicker:
     def __init__(self, dsn: Callable[[], str], share: int, *, market: Callable[[], Any], call: Call,
                  connect: Callable[[str], AbstractContextManager[Any]] = _connect,
@@ -80,6 +91,11 @@ class ExplorationPicker:
                         answer.served_by, len(ask.options))
         return answer
 
+    def _open(self) -> tuple[Any, Any]:
+        """Connecting may take 10 s, so it runs in a thread like every other database step."""
+        with_conn = self._connect(self.dsn())
+        return with_conn, with_conn.__enter__()
+
     async def _pick(self, ask: ExplorationPickRequestV1) -> ExplorationPickAnswerV1:
         def no(reason: str, served_by: Optional[str] = None) -> ExplorationPickAnswerV1:
             return ExplorationPickAnswerV1(pick_id=ask.pick_id, outcome="refused", reason=reason[:300], served_by=served_by)
@@ -94,8 +110,7 @@ class ExplorationPicker:
         async with self._one:
             self._not_before = now + timedelta(seconds=RETRY_AFTER_SEC)
             try:
-                with_conn = self._connect(self.dsn())
-                conn = await asyncio.to_thread(with_conn.__enter__)
+                with_conn, conn = await asyncio.to_thread(self._open)
             except Exception as exc:  # noqa: BLE001 -- no counter, no call
                 return no(f"counter_unavailable: {type(exc).__name__}")
             try:
@@ -113,11 +128,11 @@ class ExplorationPicker:
         await asyncio.to_thread(limits)
         guard = reserved_model_call(self._budget(conn, CallBudgetConfig(exploration_share=self.share)), "explorer", BAND,
                                     caller_ref=f"explorer:{ask.pick_id}", clock=self.now)
-        await asyncio.to_thread(guard.__enter__)
-        if not guard.allowed:
-            return no(str(guard.refusal_reason))
         market, bid_made = self._market(), False
         try:
+            await _whole(guard.__enter__)
+            if not guard.allowed:
+                return no(str(guard.refusal_reason))
             if market is None:
                 guard.mark_refund("body_market_off")
                 return no("body_market_off")
@@ -131,10 +146,16 @@ class ExplorationPicker:
                 why = f"body: {getattr(decision, 'reason', None) or 'no_answer'}"
                 guard.mark_refund(why)
                 return no(why)
-            await asyncio.to_thread(guard.mark_dispatched)
-            payload = await self._call(
-                VERB, {"start": ask.start.model_dump(include={"kind", "label"}), "options": [o.model_dump(include={"kind", "label"}) for o in ask.options]},
-                ROUTE, seat_wait_sec=SEAT_WAIT_SEC, timeout_sec=RPC_TIMEOUT_SEC, options=answer_shape(len(ask.options)))
+            await _whole(guard.mark_dispatched)
+            try:
+                payload = await self._call(
+                    VERB, {"start": ask.start.model_dump(include={"kind", "label"}),
+                           "options": [o.model_dump(include={"kind", "label"}) for o in ask.options]},
+                    ROUTE, seat_wait_sec=SEAT_WAIT_SEC, timeout_sec=RPC_TIMEOUT_SEC, options=answer_shape(len(ask.options)))
+            except RpcPublishedToNobody:
+                # Only this one. Its parent RpcNoListener can come after a worker took the request, so that call is counted.
+                guard.mark_refund("not_sent:no_listener")
+                return no("not_sent: no cortex worker is listening")
             raw, served_by = gateway_reply(payload)
             if not guard.record_gateway_outcome(raw, served_by=served_by):
                 return no(f"no_model: {guard.refund_reason}", served_by)
@@ -150,7 +171,7 @@ class ExplorationPicker:
         finally:
             if bid_made:
                 market.release(ask.pick_id)
-            if await asyncio.to_thread(guard.settle) == "consumed":
+            if await _whole(guard.settle) == "consumed":
                 self.since = self.now()     # only a call that was counted meets the want and starts the wait for the next one
 
     def health(self) -> dict[str, Any]:

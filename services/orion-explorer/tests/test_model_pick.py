@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import pytest
 
-from conftest import play
+from app.coordinator import PICK_REST
+from conftest import NOW, play
 from orion.schemas.exploration import ExplorationPickAnswerV1
+from test_coordinator import all_work
+from test_obeys import put, run, said
 
 pytestmark = pytest.mark.usefixtures("db")
 M = "memory_episode:"
@@ -76,3 +79,113 @@ def test_no_tie_asks_nobody():
 def test_a_thing_without_words_is_not_shown():
     work, _, asked = look(says("picked", 0), wordless="bc")
     assert asked == [] and work.steps_json[0].pick.reason.startswith("no_labels") and work.steps_json[0].took == M + "a"
+
+
+def test_after_a_refusal_no_tie_is_asked_about_for_a_while():
+    async def go(co, world, clock, presence):
+        star(world)
+        asked, words = [], []
+        real = type(world).labels
+
+        async def labels(self, refs):
+            words.append(refs)
+            return await real(self, refs)
+        type(world).labels = labels
+        try:
+            async def pick(want):
+                asked.append(want)
+                return says("refused", reason="exploration_share_zero")(want)
+            co.pick = pick
+            await run(co, clock)
+            assert len(asked) == len(words) == 1        # three steps of that look were ties or could have been
+            clock.on(seconds=PICK_REST.total_seconds())
+            world.start(M + "s", "memory")
+            clock.on(days=2)
+            await run(co, clock)
+            assert len(asked) == len(words) == 2
+        finally:
+            type(world).labels = real
+    play(go)
+
+
+def wide(world, n=12):
+    names = [f"{M}k{i:02d}" for i in range(n)]
+    world.add(M + "s", *names)
+    for x in names:
+        world.add(x)
+    world.start(M + "s", "memory")
+
+
+def test_a_stop_is_final_only_when_every_tied_option_was_shown():
+    work, read, asked = look(says("stopped"), build=wide)
+    first, second = work.steps_json[:2]
+    assert len(first.pick.options) == 8 and first.took == M + "k08" == read[1]
+    assert first.pick.overridden == "4 tied options were not shown"
+    # What it turned down is not offered again, and once it has seen the rest its stop ends the look.
+    assert second.pick.options == [M + "k09", M + "k10", M + "k11"] and second.took is None and second.pick.overridden is None
+    assert read == [M + "s", M + "k08"] and len(asked) == 2
+
+
+def test_a_look_does_not_ask_for_what_the_model_turned_down():
+    async def go(co, world, clock, presence):
+        for i in range(60):
+            world.add(f"{M}m{i}", *[f"{M}m{j}" for j in (3 * i + 1, 3 * i + 2, 3 * i + 3) if j < 60])
+        world.start(M + "m0", "memory")
+        asked = []
+
+        async def pick(want):
+            asked.append(want)
+            return says("picked", 0)(want) if len(asked) < 4 else says("stopped")(want)
+        co.pick = pick
+        await run(co, clock)
+        w = next(w for w in await all_work(co) if w.parent_id is None)
+        declined = {r for s in w.steps_json if s.pick and s.pick.outcome == "stopped" for r in s.pick.options}
+        assert declined and w.result_json["findings"]
+        assert not declined & {r["start_ref"] for r in w.result_json["requests"]}
+    play(go)
+
+
+def off_then_told(answer, *direction):
+    """The model answers, presence goes OFF before the next step, and the look goes on under a direction."""
+    async def go(co, world, clock, presence):
+        star(world)
+
+        async def pick(want):
+            presence["state"] = "off"
+            return answer(want)
+        co.pick = pick
+        await run(co, clock)
+        half, = await all_work(co)
+        assert half.waiting_on == "presence_off" or half.steps_json[0].took is None
+        co.pick, presence["state"] = None, "present"
+        put(world, *[said(about=["work_chain:" + half.chain_id], at=NOW, **d) for d in direction])
+        await run(co, clock)
+        return (await all_work(co))[0]
+    return play(go)
+
+
+def test_a_direction_that_allows_the_models_choice_leaves_it_alone():
+    w = off_then_told(says("picked", 2), {"domains": ["memory"]})
+    assert w.steps_json[1].ref == M + "c" and w.steps_json[0].pick.overridden is None
+
+
+@pytest.mark.parametrize("direction", [{"avoid_refs": [M + "c"]}, {"prefer_refs": [M + "a"]}])
+def test_a_direction_against_the_models_choice_wins_and_the_step_says_so(direction):
+    w = off_then_told(says("picked", 2), direction)
+    assert w.steps_json[1].ref == w.steps_json[0].took == M + "a"
+    assert w.steps_json[0].pick.model_took == M + "c" and w.steps_json[0].pick.overridden == "a direction came after it"
+
+
+@pytest.mark.parametrize("direction, opened", [({"domains": ["memory"]}, "s"), ({"prefer_refs": [M + "b"]}, "sb")])
+def test_a_direction_that_comes_while_the_model_is_asked_does_not_undo_its_stop_unless_it_names_a_thing(direction, opened):
+    async def go(co, world, clock, presence):
+        star(world)
+
+        async def pick(want):
+            chain = (await all_work(co))[0].chain_id
+            put(world, said(about=["work_chain:" + chain], **direction))
+            return says("stopped")(want)
+        co.pick = pick
+        await run(co, clock)
+        assert world.read == [M + x for x in opened]
+    play(go)

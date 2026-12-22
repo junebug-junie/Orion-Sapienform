@@ -94,6 +94,7 @@ class StepPickV1(_Row):
     model_took: Optional[str] = None
     reason: Optional[str] = Field(default=None, max_length=300)
     served_by: Optional[str] = None
+    overridden: Optional[str] = Field(default=None, max_length=300)     # why the look did not do what the model answered
 
 
 class ExplorationStepV1(_Row):

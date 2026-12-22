@@ -54,6 +54,7 @@ NUL = re.compile(r"(?<!\\)((?:\\\\)*)\\u0000")    # the one character a text col
 PRESENCE_OFF, DATABASE_TIME, A_WORKER, AGENDA_UNREAD = "presence_off", "database_time", "a_worker", "agenda_unread"
 GRAPH_THINGS = ("referent", "graph_node")
 PICK_WALL_SEC = 150.0               # a look with less wall time left than one model pick may take does not ask for one
+PICK_REST = timedelta(minutes=5)    # after a refusal no tie is asked about for this long: at a share of 0 each one would cost a read and a call
 
 PresenceNow = Callable[[], Awaitable[tuple[str, str, str]]]
 # The saved agenda as it is stored (None: no such key), and why it could not be read.
@@ -89,6 +90,7 @@ class Coordinator:
         self._opened: dict[str, datetime] = {}
         self.tell, self.told, self.tell_error = tell, 0, None
         self.pick, self.picks = pick, {"picked": 0, "stopped": 0, "refused": 0}
+        self._pick_after: Optional[datetime] = None
         self.proposer = proposer
         self.clock_kinds, self.organ_of = dict(clock_kinds), organ_of
         self.rng, self.now = rng or random.SystemRandom(), now
@@ -414,6 +416,11 @@ class Coordinator:
         read_before, wall_before = work.db_seconds, work.wall_seconds
         trail, failed = Trail(work.start_ref), [s.ref for s in work.steps_json if s.status != "opened"]
         request_id = await self.store.request_of(work.chain_id)
+        # What the model said has nothing to do with the start. This look leaves it alone, unless an answer names it.
+        declined = [r for s in work.steps_json if s.pick and s.pick.outcome == "stopped" for r in s.pick.options]
+
+        def skip(said: Direction) -> list[str]:
+            return [*failed, *(r for r in declined if r not in said.prefer)]
 
         def bill() -> None:
             work.db_seconds = round(read_before + eyes.seconds, 4)
@@ -449,9 +456,13 @@ class Coordinator:
                     stopped, ended_by_answer = "an answer rules out where it starts", True
                     break
             elif said != told:
-                # The answer came after this step was chosen: choose again.
-                ref = self._next(trail, said, await self._around(work, trail, eyes, said), failed)
-                work.steps_json[-1].took = ref
+                # The answer came after this step was chosen: choose again. What a model chose stands while the answer allows it.
+                last, around = work.steps_json[-1], await self._around(work, trail, eyes, said)
+                again = self._next(trail, said, around, skip(said))
+                if not self._pick_stands(last.pick, again, said, around):
+                    if last.pick and last.pick.outcome != "refused" and not last.pick.overridden and again != last.pick.model_took:
+                        last.pick.overridden = "a direction came after it"
+                    ref = last.took = again
             told = said
             if ref is None:
                 break
@@ -468,17 +479,24 @@ class Coordinator:
                 failed.append(ref)
             step = ExplorationStepV1(n=len(work.steps_json) + 1, at=self.now(), ref=ref, status=got.status, reason=got.reason,
                                      options=options, hubs_left_out=hubs, more=got.more, db_seconds=got.db_seconds)
-            tied = self._tied(trail, said, around, failed) if trail.opened else []
+            tied = self._tied(trail, said, around, skip(said)) if trail.opened else []
             ref = tied[0] if tied else None
             step.took = ref if step.n < limits.steps else None
             work.steps_json.append(step)
             bill()
             await self.store.save_work(work)
-            if self.pick is not None and step.took and len(tied) > 1 and limits.wall_seconds - work.wall_seconds >= PICK_WALL_SEC:
+            if (self.pick is not None and step.took and len(tied) > 1 and limits.wall_seconds - work.wall_seconds >= PICK_WALL_SEC
+                    and not (self._pick_after and self.now() < self._pick_after)):
                 # The step is stored with code's choice first, so a restart while the model is asked loses nothing.
                 step.pick = await self._ask_model(work.start_ref, tied, eyes)
                 if step.pick.outcome != "refused":
                     ref = step.took = step.pick.model_took
+                if step.pick.outcome == "stopped":
+                    declined.extend(step.pick.options)
+                    if unseen := [r for r in tied if r not in step.pick.options]:
+                        # It turned down what it was shown, and that was not everything.
+                        ref = step.took = unseen[0]
+                        step.pick.overridden = f"{len(unseen)} tied options were not shown"
                 bill()
                 await self.store.save_work(work)
         if not trail.opened:
@@ -491,7 +509,7 @@ class Coordinator:
         said = await self._said(work, request_id, trail)
         if said.stop and not ended_by_answer:
             stopped, ended_by_answer = said.stop, True
-        asked = [] if ended_by_answer else self._requests(trail, made, said, await self._around(work, trail, eyes, said), failed)
+        asked = [] if ended_by_answer else self._requests(trail, made, said, await self._around(work, trail, eyes, said), skip(said))
         work.result_json = {"findings": [f.finding_id for f in made], "requests": [r.model_dump(mode="json") for r in asked],
                             "domains": sorted({domain_of(r) for r in trail.opened}), **({"unchecked": unchecked} if unchecked else {})}
         bill()
@@ -536,8 +554,18 @@ class Coordinator:
                 asked.outcome, asked.model_took, asked.reason, asked.served_by = got.outcome, got.ref, got.reason, got.served_by
         except Exception as exc:  # noqa: BLE001
             asked.outcome, asked.model_took, asked.reason = "refused", None, f"unasked: {type(exc).__name__}: {str(exc)[:200]}"
+        if asked.outcome == "refused" and not str(asked.reason).startswith("no_labels"):
+            self._pick_after = self.now() + PICK_REST
         self.picks[asked.outcome] += 1
         return asked
+
+    @staticmethod
+    def _pick_stands(pick: Optional[StepPickV1], again: Optional[str], said: Direction, around: Around) -> bool:
+        """The look is doing what a model answered, and the direction in force now neither forbids that nor names something to take first."""
+        if pick is None or pick.outcome == "refused" or pick.overridden or again in said.prefer:
+            return False
+        return pick.model_took is None or bool(allowed_options([ExplorationOptionV1(ref=pick.model_took, links=0, visits=0)], said,
+                                                               named_at=around.named_at, domain_of=lambda r: in_domain(r, said)))
 
     @staticmethod
     def _tied(trail: Trail, said: Direction, around: Around, skip: Iterable[str]) -> list[str]:

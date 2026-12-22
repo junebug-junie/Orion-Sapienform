@@ -191,10 +191,43 @@ rollback rule, not "one file plus one map entry".
 
 So the dam is stricter and needs no new field: `take_on_refusal` in `orion/prime/intention.py` refuses a take-on of
 an `attention_win:` concern while any open entry has `source == "attention_win"`. It reads only `st.open`, so it
-stays pure. The refusal comes before the act opens, so it does not burn the concern: the concern stays held, the
-reason shows in the next frame, and Prime can take it on once the open run closes. Runs end within the 3600 s turn
-timeout and the act is graded at storage (C2), so the wait is at most about an hour. The cost: two wins from two
+stays pure. The refusal comes before the act opens, so it does not burn the concern: the concern stays held, and
+Prime can take it on once the open entry closes, if its own horizon still leaves room. The cost: two wins from two
 different sources cannot be carried at the same time. The design accepts that; the second waits.
+
+How long it waits (review round 3, Q1). The worst case is the horizon, about 25 h after the first win, not the 3600 s
+turn timeout. The timeout bounds the turn once it runs. It does not bound the wait for a GPU, an economy hold (which can
+last until 1800 s before the horizon, `services/orion-durable-runs/app/run_bids.py:116`), a `not_before` Prime chose, or a
+run that never reports an end.
+
+- **Normal case:** usually under an hour, not always. Over the 30 days to 2026-12-22, 31 `intention:%` acts closed:
+  median 0.48 h, 7 of 31 over 1 h, longest 3.83 h (`python3 scripts/orion_sql_read.py "SELECT count(*),
+  percentile_cont(0.5) WITHIN GROUP (ORDER BY closed_at-opened_at), max(closed_at-opened_at), count(*) FILTER (WHERE
+  closed_at-opened_at > interval '1 hour') FROM grammar_acts WHERE object_ref LIKE 'intention:%' AND opened_at > now() -
+  interval '30 days' AND closed_at IS NOT NULL"`). These are the other sources; no attention-win carry exists yet.
+- **Worst case:** the entry closes `expired` when `past_horizon` fires, at `horizon_at + ACT_GRACE_SEC`: 24 h + 1 h
+  after `won_at` (after the concern opened, if Hub never answered the order). One exception has no bound: if the act
+  ledger does not take the close, the entry stays open and only the close is retried (`pending_close`).
+- **What a stall costs the others.** A waiting win has its own 24 h horizon and needs `MIN_RUN_ROOM_SEC` (2 h) of it
+  left. So after a full stall, only a win from about 3 h or more after the first can still be taken on. An earlier one
+  ages out as "I never took it on". That is a lost chance, not a graded 0.
+- **The way out is Prime's.** Dropping the stalled concern closes its act 0 as `let_go`, cancels the run, and frees the
+  dam at once (`_let_go_dropped`, `services/orion-mind/app/prime_loop.py`). This needs no new code. If the run
+  already completed, dropping does not free it: the reply is still delivered, and the dam holds until that is stored or
+  the horizon passes. I do not add a shorter timer: it would start a second carry while the first may still be running.
+
+What the frame says meanwhile (review round 3, Q2). The offer is suppressed while the dam is up. An offer that is
+always refused is a false one, and each try would cost Prime a move. The frame line cannot see the dam today:
+`can_take_on` gets only the concern, and `no_take_on_ids(st)` gives only open and done ids. So one pure helper in
+`orion/prime/intention.py` answers "is an `attention_win:` entry open?", and two callers use it:
+
+- `no_take_on_ids` also takes the held concerns, and adds every `attention_win:` one while the helper says yes.
+  `prime_loop.py` (`_ask`) passes `self.state.concerns`. `orion/prime/thought.py` does not change.
+- `take_on_refusal` still refuses, as the backstop for a take-on Prime tries anyway. Its text names the open concern and
+  says that letting it go frees the slot.
+
+The other lines keep their offer: a `turn:` concern is still takeable. The frame's list of what Prime took on already
+shows the open carry and its horizon, so the missing offer has a visible reason.
 
 ## Interaction with the running winner test — Juniper's timing call
 
@@ -243,7 +276,9 @@ C1 and C2 ship in one PR for this reason: C1 without C2 can only burn take-ons.
   `notes_only` is delivered only for `project_step` (`:866`). A no means C2 is not built, and then C1 cannot ship
   either (see deploy order).
 - **D2:** do attention-win carries count against the intention budget? My pick: yes, same as every other source.
-  The one extra limit is the dam above: one open `attention_win:` take-on at a time.
+  The one extra limit is the dam above: one open `attention_win:` take-on at a time. The next one usually waits under
+  an hour. The worst case is the horizon, about 25 h after the first win, and a win that waits that long can age out
+  untaken. Prime can end the wait early by letting the stalled concern go.
 - **D3:** fold #3430's letter-thread adapter into this PR or keep it separate. My pick: separate; C2 only builds
   the route #3430 already specifies.
 - **D4 (timing):** T1 / T2 / T3 above.
@@ -253,7 +288,8 @@ C1 and C2 ship in one PR for this reason: C1 without C2 can only burn take-ons.
 ## Files likely to touch
 
 - `orion/prime/intention_sources/attention_win.py` (new)
-- `orion/prime/intention.py` (one `ADAPTERS` entry)
+- `orion/prime/intention.py` (one `ADAPTERS` entry; the dam helper, used by `take_on_refusal` and `no_take_on_ids`;
+  `MAKE_BASIS` names the letter route's proof)
 - `orion/schemas/intention.py` (additive `IntentionSource` value; `next_letter` already in `IntentionRoute`)
 - `services/orion-hub/scripts/intention_order.py` (the route) + Hub tests
 - `services/orion-sql-db/` (one migration: offered-only view, grant to `orion_hub`, `orion_letter_input`)
@@ -261,7 +297,8 @@ C1 and C2 ship in one PR for this reason: C1 without C2 can only burn take-ons.
 - `services/orion-durable-runs/app/orion_day_graph.py` (read unused inputs into the brief; `persist` sets
   `used_by_letter_date`)
 - `orion/prime/tests/test_prime_intention.py`, new adapter tests
-- `services/orion-mind/app/prime_loop.py` only if the day-letter composer needs the thread ref wired
+- `services/orion-mind/app/prime_loop.py` (`_ask` passes the held concerns to `no_take_on_ids`; `_deliver_intention`
+  gets a `next_letter` close note, because its general path would write "the reply is in the chat thread None")
 
 ## Acceptance checks
 
@@ -280,9 +317,18 @@ C1 and C2 ship in one PR for this reason: C1 without C2 can only burn take-ons.
    round 1 found for the view; this check catches it for the table.
 5. Two `attention_win:` concerns with two different win ids from one source (both offer rows have the same
    `source`): the first is taken on; the second is refused by `take_on_refusal` before any act opens, and stays a
-   held concern, not in `done`. After the first entry leaves `open`, the second take-on goes (test). Because Prime
-   cannot see the source, the same refusal holds for a second win from a different source; the test asserts that
-   too, so nobody reads the dam as per-source.
+   held concern, not in `done`. Because Prime cannot see the source, the same refusal holds for a second win from a
+   different source; the test asserts that too, so nobody reads the dam as per-source. Three releases, each its own
+   test through `_intention_step` or `_let_go_dropped`, not by editing `st.open`:
+   - **normal:** the run completes, the reply is stored, the entry closes `carried`, and the second take-on goes.
+   - **stalled:** the run reads `running` on every check. One second before `horizon_at + ACT_GRACE_SEC` the second is
+     still refused. At `horizon_at + ACT_GRACE_SEC` the first closes `expired` with its act 0. A win from 4 h
+     after the first, still held, then goes. A win from 1 h after the first has aged out and is not in `done`.
+   - **let go:** Prime drops the stalled concern, and the second take-on goes at the next check.
+5b. The frame while the dam is up, built from `no_take_on_ids` and `build_frame` together: the second
+   `attention_win:` concern's line has no "you can take this on", and a `turn:` concern in the same frame still has it.
+   After the first entry closes, the second line has it again. One runtime test asserts that `_ask` passes the held
+   concerns, so the helper is wired and not only correct (test).
 6. The ADAPTERS/source-literal gate stays green (`orion/temporal_self/tests/test_sources.py:563` covers ADAPTERS).
 7. If shipped during a live winner test: `config/attention_win_test.json` restarted per the PR #5608 recipe (T2). No
    flag variant exists.

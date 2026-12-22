@@ -22,6 +22,7 @@
 
     <section class="bg-gray-900 border border-gray-800 rounded p-4">
       <h2 class="font-medium mb-2">Latest Snapshot</h2>
+      <p class="text-xs text-gray-400 mb-2">Traffic link says what message traffic explains. "Same sender" (greyed): one service sends both, so its clock or outage can move both. "Sent by the sensor service": the service that reads the sensor also sends the other channel. "Not tested": one side has no message ids or sender here, so it may still be one job seen twice. Pairs that carry the same messages are already left out. Lag 0 means the two moved together, not that one led.</p>
       <div id="causalGeometrySnapshot" class="text-xs bg-gray-950 border border-gray-800 rounded p-3 overflow-auto">Loading…</div>
     </section>
 

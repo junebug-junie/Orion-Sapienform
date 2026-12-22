@@ -16,7 +16,7 @@ END = datetime(2026, 12, 9, 9, 0, tzinfo=timezone.utc)
 
 @pytest.fixture(autouse=True)
 def _no_database(monkeypatch):
-    monkeypatch.setattr(prod, "load_links", lambda uri, start, end: ChannelLinks())
+    monkeypatch.setattr(prod, "load_links_twice", lambda uri, start, end, **k: ChannelLinks())
 
 
 def _levels(days=21, seed=0):
@@ -327,7 +327,7 @@ def test_hour_names_pairs_with_their_traffic_link(monkeypatch):
     raw, group = raw[:, 1:], {**group, cluster: "body"}
     published = _patch_load(monkeypatch, raw, names, group, idx)
     asked = []
-    monkeypatch.setattr(prod, "load_links", lambda uri, start, end: asked.append((start, end)) or _links_for(names))
+    monkeypatch.setattr(prod, "load_links_twice", lambda uri, start, end, **k: asked.append((start, end)) or _links_for(names))
     prod.run_structure_cycle(postgres_uri="x", bus_url="y", now=END + timedelta(minutes=2))
     assert asked == [(END - timedelta(hours=24), END)]  # the scored window, not the 30-day load
     row = published[0]["structure"]
@@ -336,7 +336,7 @@ def test_hour_names_pairs_with_their_traffic_link(monkeypatch):
     got = {(p.body == cluster, p.mind, p.link) for p in pairs}
     want = {
         (True, "bus:orion:a", "none"), (True, "bus:orion:b", "same_publisher"), (True, "mind:salience_traces", "unknown"),
-        (False, "bus:orion:a", "none"), (False, "bus:orion:b", "sensor_service"), (False, "mind:salience_traces", "none"),
+        (False, "bus:orion:a", "none"), (False, "bus:orion:b", "sensor_service"), (False, "mind:salience_traces", "unknown"),
     }
     assert got == want
     assert row.body_coupling.top_pairs is None
@@ -347,10 +347,10 @@ def test_failed_link_read_still_publishes_and_says_unknown(monkeypatch):
     raw, names, group, idx = _levels()
     published = _patch_load(monkeypatch, raw, names, group, idx)
 
-    def boom(*a):
+    def boom(*a, **k):
         raise RuntimeError("postgresql://secret")
 
-    monkeypatch.setattr(prod, "load_links", boom)
+    monkeypatch.setattr(prod, "load_links_twice", boom)
     out = prod.run_structure_cycle(postgres_uri="x", bus_url="y", now=END + timedelta(minutes=2))
     row = published[0]["structure"]
     assert out["published"]

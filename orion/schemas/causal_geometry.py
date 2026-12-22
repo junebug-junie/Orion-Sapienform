@@ -58,6 +58,7 @@ class CausalGeometryEdgeV2(BaseModel):
         ),
     )
     # None: the link read failed, or the row is from before issue #4869. `unknown` could not be tested.
+    # An orion-sql-writer from before these two fields rejects the whole snapshot: deploy it first.
     link: TrafficLink | None = None
     wildcard: bool | None = None  # one side pools several channels, such as orion:signals:*
 
@@ -142,7 +143,7 @@ class StructurePairV1(BaseModel):
     `r` is the plain correlation of their surprise. `link` says whether message traffic alone could
     explain it: `same_trail` (both carry the same correlation ids), `same_publisher` (one service
     publishes a real share of both), `sensor_service` (a sensor level against a channel orion-biometrics,
-    which reads the sensors, also sends: a warning, not an explanation), `none` (both sides were tested, neither holds), `unknown`
+    which reads the sensors, also sends: a warning, not an explanation), `none` (tested, and none of these holds), `unknown`
     (the link read failed, or one side is read from a table with no publisher or ids).
     `wildcard` is True when either side pools several channels (`orion:signals:*`, not `reply:*`): a new member
     joining it steps the count up, and that reads as surprise until the 14-day profile catches up.

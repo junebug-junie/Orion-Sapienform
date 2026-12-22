@@ -37,7 +37,7 @@ The causal geometry redesign (`docs/superpowers/specs/2026-11-11-causal-geometry
 - `body_mind_coupling` rows carry `top_pairs` (at most 10: body, mind, r, link, wildcard).
 - Layer 1 drops `same_trail` pairs before the top 50 cut. The false-discovery value (BH q) still covers every scored pair, so dropping some does not flatter the rest.
 - `orion:spark:signal` is left out of `body_mind_coupling` (`TWO_SIDED_BUS_CHANNELS`). Layer 1 keeps it.
-- The daily table tries a failed link read once more. If the link read still fails, both cycles still publish: Layer 2 pairs say `unknown`, Layer 1 is unfiltered, and a note says so.
+- Both cycles try a failed link read once more, each try capped in total time (300 s daily, 120 s hourly). If it still fails, both cycles still publish: Layer 2 pairs say `unknown`, Layer 1 is unfiltered, and a note says so.
 - Three test files that CI did not run are now in the workflow.
 
 ## Outcome moved
@@ -53,7 +53,7 @@ Live runs of both real cycles on 2026-12-22, 05:00 to 05:39Z, database read only
 - Layer 1 removed 361 of 27,966 scored pairs and took 289 s of its 1,800 s cap. The link read takes 5 to 13 s of that, up to about 70 s with a cold cache.
 - Layer 2 for the 24 h ending 05:00Z: z 3.16, 18 body and 37 mind channels. Its strongest pairs are fan (r 0.72) and swap (r 0.57), each with the pooled channel `orion:signals:*`.
 - A second week, ending 2026-12-18 17:00Z (it shares about 3.6 days with the newest one): 364 of 27,966 pairs removed, 46 of the top 50. The week ending 2026-12-22 07:00Z: 385 of 28,203 and 49 of the top 50. In both, any cut from 0.1 to 0.25 takes the same number of the top 50. Message trails start on 2026-12-11, so there is no older week.
-- 3 or 4 of the 50 rows that stay share a sender. A note on each snapshot gives the number.
+- Of the 50 rows kept for the week ending 2026-12-22 07:00Z: 27 `none`, 19 `unknown`, 3 `same_publisher`, 1 `sensor_service`, none with a pooled channel, none with `orion:spark:signal`. 49 of 50 are at lag 0, so they show what moved together, not what led. Each row and a note on the snapshot say so.
 - Taking `orion:spark:signal` out moves the median z over 24 sampled hours from 4.43 to 2.88.
 
 ## Current architecture
@@ -80,11 +80,11 @@ orion-field-digester computes both layers and publishes them on the bus. orion-s
 
 ## Schema / bus / API changes
 
-- Added: `StructurePairV1`; optional `StructureFeatureV1.top_pairs` (None on old rows)
+- Added: `StructurePairV1`; optional `StructureFeatureV1.top_pairs` (None on old rows); optional `link` and `wildcard` on `CausalGeometryEdgeV2`
 - Removed: none
 - Renamed: none
 - Behavior changed: Layer 1 top 50 leaves out `same_trail` pairs; `body_mind_coupling` leaves out `orion:spark:signal`, visible as a new `channel_set_hash`
-- Compatibility notes: `StructureFeatureV1` forbids unknown fields, so readers deploy before the producer.
+- Compatibility notes: `StructureFeatureV1` and `CausalGeometryEdgeV2` forbid unknown fields. An old orion-sql-writer would refuse the hourly row and the whole daily snapshot (error log and `bus_fallback_log`), so it deploys before the producer.
 
 ## Env/config changes
 
@@ -93,8 +93,8 @@ None.
 ## Tests run
 
 ```text
-all causal geometry, Layer 2, schema and report tests: 159 passed after Orion's first review
-Hub page: 13 passed
+all causal geometry, Layer 2, schema and report tests: 160 passed after Orion's third round
+Hub page and API: 40 passed; sql-writer shapes: 20 passed
 before the review fixes: Hub page and API 40, field-digester workers 16, sql-writer shapes 20 passed
 scripts/check_definition_drift.py: 768 metric definitions, 0 changed
 ```
@@ -103,7 +103,7 @@ scripts/check_definition_drift.py: 768 metric definitions, 0 changed
 
 ```text
 make causal-geometry-channel-census (live database, run by hand): now exits 1 when no real pair shares a trail.
-Run 2026-12-22 08:07Z: same_trail=359 same_publisher=661 none=12346 unknown=1169
+Run 2026-12-22 10:09Z: same_trail=358 same_publisher=661 none=12184 unknown=1332
 ```
 
 ## Docker/build/smoke checks
@@ -136,6 +136,14 @@ No image built. UNVERIFIED on the running services until deployed.
 ## Orion's review, first round
 
 Fixed in aeedd483b7: a note on every row for the left-out channel, the `sensor_service` label, partial buckets counted, one retry of the link read, a live census check and a channel name test. Open: the pooled signals channel moves the number (issue #5674); the live check after deploy (issue #5675).
+
+## Orion's second and third rounds, and a code review
+
+- Each daily row stores its traffic link and whether it has a pooled channel. The page shows both.
+- A sensor level beside a channel read from a table now says "not tested", not "no traffic link found".
+- The link read has a total time limit and one retry in both cycles.
+- A test pins the name orion-biometrics publishes under, and the live census checks it.
+- The code review found no bug that breaks a cycle or a stored row. Its six smaller findings are fixed.
 
 ## Restart required
 

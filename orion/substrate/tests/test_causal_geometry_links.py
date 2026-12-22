@@ -87,8 +87,10 @@ def test_a_small_share_of_a_busy_channel_is_not_one_publisher():
 def test_a_sensor_level_is_never_explained_by_message_traffic():
     """Review of PR #5651: body:cpu is a pressure level, so a shared sender says nothing about it."""
     L = _links((), [("bus:orion:biometrics:summary", "biometrics", 10), ("bus:orion:grammar:event", "biometrics", 10)])
-    for other in (["body:fan"], ["mind:act:journal"]):
-        assert L.classify(["body:cpu"], other) == links.LINK_NONE
+    assert L.classify(["body:cpu"], ["body:fan"]) == links.LINK_NONE
+    # Table-read channels have no sender and no ids: not tested, so not "none" (third review of PR #5651).
+    for other in (["mind:act:journal"], ["mind:salience_traces"], ["mind:curiosity_runs"]):
+        assert L.classify(["body:cpu"], other) == L.classify(other, ["body:cpu"]) == links.LINK_UNKNOWN
     # The service that reads the sensor also sends this channel: said, but not a link, so Layer 1 cuts nothing for it.
     for a, b in ((["body:cpu"], ["bus:orion:grammar:event"]), (["bus:orion:grammar:event"], ["body:cpu"])):
         assert L.classify(a, b) == links.LINK_SENSOR_SERVICE and L.link(a, b) is None
@@ -112,12 +114,14 @@ def test_an_empty_read_raises_instead_of_saying_nothing_is_linked(monkeypatch):
     import pytest
 
     conn = MagicMock()
-    conn.cursor.return_value.__enter__.return_value.__iter__.return_value = iter([])
+    conn.cursor.return_value.__enter__.return_value.fetchmany.return_value = []
     conn.cursor.return_value.fetchall.side_effect = [[], [("bus:a", "svc", 1)]]
     monkeypatch.setattr(psycopg2, "connect", lambda uri: conn)
     with pytest.raises(RuntimeError, match="no rows to link by"):
         links.load_links("postgresql://unused", None, None)
     conn.close.assert_called_once()
+    with pytest.raises(TimeoutError, match="its 0 s limit"):
+        links.load_links("postgresql://unused", None, None, budget_sec=0)
 
 
 def test_a_failed_read_is_tried_once_more(monkeypatch):
@@ -125,7 +129,7 @@ def test_a_failed_read_is_tried_once_more(monkeypatch):
 
     answers = [RuntimeError("timeout"), "links"]
 
-    def load(*_a):
+    def load(*_a, **_k):
         got = answers.pop(0)
         if isinstance(got, Exception):
             raise got

@@ -778,8 +778,8 @@ def build_edges_v2(
                 claim_kind=CAUSAL_GEOMETRY_CLAIM_OBSERVED_LEAD,
                 bh_q=result.bh_q,
                 link=(labels or {}).get((result.channel_a, result.channel_b)),
-                wildcard=None if labels is None else any(
-                    is_pooled((members or {}).get(ch, [ch])) for ch in (result.channel_a, result.channel_b)
+                wildcard=None if members is None else any(
+                    is_pooled(members.get(ch, [ch])) for ch in (result.channel_a, result.channel_b)
                 ),
             )
         )

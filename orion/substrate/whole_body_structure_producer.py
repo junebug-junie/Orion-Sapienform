@@ -38,7 +38,7 @@ from orion.substrate import whole_body_structure_live as live
 from orion.substrate.causal_geometry_bus_publish import publish_structure
 from orion.substrate.causal_geometry_channels import TWO_SIDED_BUS_CHANNELS, bucket_index, load
 from orion.substrate.causal_geometry_engine import DEFAULT_BIOMETRICS_NODE
-from orion.substrate.causal_geometry_links import LINK_UNKNOWN, ChannelLinks, load_links
+from orion.substrate.causal_geometry_links import LINK_UNKNOWN, ChannelLinks, load_links_twice
 
 logger = logging.getLogger(__name__)
 
@@ -56,10 +56,12 @@ BACKLOG_HOURS = 48
 # A hour that stayed degraded is not loaded again until this many hours have passed.
 # One permanently bad hour used to reload 30 days on every cycle.
 BACKLOG_RETRY_HOURS = 6
+# One attempt at the one-day link read (0.8 s warm), tried twice: at most 4 of the cycle's 10 minutes.
+LINK_BUDGET_SEC = 120.0
 # On every body-mind row, so a reader of the series can see where the level stepped down (issue #5650).
 LEFT_OUT_NOTE = (
     "body_mind_coupling leaves out " + ", ".join(sorted(TWO_SIDED_BUS_CHANNELS)) + ", sent by a body and a mind "
-    "service (issue #5650). Rows without this note count it and read higher: do not compare across the change"
+    "service (issue #5650). Scored rows without this note count it and read higher: do not compare across the change"
 )
 
 
@@ -350,7 +352,10 @@ def run_structure_cycle(
         missing = window_missing_buckets(raw, names, idx, window_end, live.WINDOW_BUCKETS)
         links, link_error = None, None
         try:
-            links = load_links(postgres_uri, window_end - timedelta(minutes=5 * live.WINDOW_BUCKETS), window_end)
+            links = load_links_twice(
+                postgres_uri, window_end - timedelta(minutes=5 * live.WINDOW_BUCKETS), window_end,
+                budget_sec=LINK_BUDGET_SEC,
+            )
         except Exception as exc:  # the row is still worth storing; its pairs say "unknown"
             logger.warning("whole_body_structure_link_read_failed: %s", exc)
             link_error = type(exc).__name__

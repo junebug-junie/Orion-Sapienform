@@ -317,9 +317,11 @@ def test_same_trail_pair_is_not_published_as_a_lead(monkeypatch) -> None:
         "bus:req": _points_for(req),
         "bus:reply(+1 copies)": _points_for(req + rng.normal(scale=0.3, size=200)),
         "body:cpu": _points_for(req + rng.normal(scale=0.8, size=200)),
+        "bus:orion:signals:*": _points_for(req + rng.normal(scale=0.8, size=200)),
     }
     members = {"bus:reply(+1 copies)": ["bus:reply", "bus:reply2"]}
-    links = links_from_rows([(a, b, 50, 50, 50) for a, b in [("bus:req",) * 2, ("bus:reply2",) * 2, ("bus:reply2", "bus:req")]], [])
+    links = links_from_rows([(a, b, 50, 50, 50) for a, b in [("bus:req",) * 2, ("bus:reply2",) * 2, ("bus:reply2", "bus:req")]],
+                            [("bus:req", "svc", 50), ("bus:orion:signals:*", "svc", 50), ("bus:reply2", "biometrics", 50)])
     mock_publish = MagicMock(return_value={"ok": True, "error": None})
     monkeypatch.setattr(producer_module, "fetch_surprise_channels", lambda *a, **k: (channels, {}, members))
     monkeypatch.setattr(producer_module, "load_field_topology", lambda *a, **k: _fixture_topology())
@@ -337,17 +339,25 @@ def test_same_trail_pair_is_not_published_as_a_lead(monkeypatch) -> None:
 
     filtered, notes = cycle(lambda *a, **k: links)
     plumbing = frozenset(("bus:req", "bus:reply(+1 copies)"))
-    assert len(filtered) == 2 and plumbing not in filtered
-    assert any("removed: 1 of 3 scored, 1 of the top 3" in n for n in notes)
-    assert all(e.link in ("none", "unknown") and e.wildcard is False for e in filtered.values())
-    assert any("traffic link of the 2 rows kept" in n and "0 with a pooled channel" in n for n in notes)
+    assert plumbing not in filtered
+    assert any("removed: 1 of 6 scored, 1 of the top 6" in n for n in notes)
+    reply, signals = "bus:reply(+1 copies)", "bus:orion:signals:*"
+    assert {k: (e.link, e.wildcard) for k, e in filtered.items()} == {
+        frozenset(("bus:req", "body:cpu")): ("none", False),
+        frozenset((reply, "body:cpu")): ("sensor_service", False),
+        frozenset(("bus:req", signals)): ("same_publisher", True),
+        frozenset((reply, signals)): ("none", True),
+        frozenset(("body:cpu", signals)): ("none", True),
+    }
+    assert any("5 rows kept: none=3, same_publisher=1, sensor_service=1; 3 with a pooled channel" in n for n in notes)
 
     def boom(*a, **k):
         raise RuntimeError("db down")
 
     unfiltered, notes = cycle(boom)
-    assert len(unfiltered) == 3 and plumbing in unfiltered
+    assert len(unfiltered) == 6 and plumbing in unfiltered
     assert any("NOT removed" in n for n in notes)
-    assert all(e.link is None and e.wildcard is None for e in unfiltered.values())
+    assert all(e.link is None for e in unfiltered.values())
+    assert {k for k, e in unfiltered.items() if e.wildcard} == {k for k in unfiltered if signals in k}  # needs no read
     # BH q is over the full family either way, so filtering cannot make a survivor look stronger.
     assert all(filtered[k].bh_q == unfiltered[k].bh_q for k in filtered)

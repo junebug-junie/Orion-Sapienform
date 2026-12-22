@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -59,7 +60,9 @@ SENSOR_ORGAN = "biometrics"
 TURNS_CHANNEL = "mind:turns"
 
 # Layer 1 reads 7 days of trails once a day, Layer 2 one day every hour.
-LINK_STATEMENT_TIMEOUT_MS = 300_000
+# One attempt's whole time limit, not one statement's: the paths are fetched in many statements.
+LINK_READ_BUDGET_SEC = 300.0
+PATHS_PER_FETCH = 20_000
 
 # One row per path: its id and the channel of every step. No GROUP BY and no join here: grouping by id
 # made the planner walk the (correlation_id, segment_started_at) primary key, and 7 days took over 300 s
@@ -128,11 +131,11 @@ class ChannelLinks:
         return any(self.publisher_share.get(m) or self.shared_ids.get((m, m), 0) >= TRAIL_MIN_IDS for m in members)
 
     def classify(self, a_members: Sequence[str], b_members: Sequence[str]) -> str:
-        """``link``, but never a silent None: ``none`` only when both sides could be tested, or when one
-        side is a sensor level, which no message explains.
+        """``link``, but never a silent None: ``none`` only when both sides could be tested. A sensor
+        level needs no test of its own, because no message explains it, but the channel beside it does.
 
         A channel read from a table (``mind:act:*``, ``mind:salience_traces``) has no publisher and
-        no ids here, so its pairs with other channels are ``unknown``, not ``none``.
+        no ids here, so all its pairs are ``unknown``, not ``none``.
         """
         found = self.link(a_members, b_members)
         if found:
@@ -142,7 +145,10 @@ class ChannelLinks:
         for side, other in ((a_members, b_members), (b_members, a_members)):
             if all(m.startswith("body:") for m in side):
                 sent = any(self.publisher_share.get(m, {}).get(SENSOR_ORGAN, 0) >= PUBLISHER_SHARE_MIN for m in other)
-                return LINK_SENSOR_SERVICE if sent else LINK_NONE
+                if sent:
+                    return LINK_SENSOR_SERVICE
+                tested = all(m.startswith("body:") for m in other) or self._testable(other)
+                return LINK_NONE if tested else LINK_UNKNOWN
         return LINK_NONE if self._testable(a_members) and self._testable(b_members) else LINK_UNKNOWN
 
 
@@ -209,23 +215,42 @@ def links_from_rows(
     )
 
 
-def load_links(uri: str, window_start: datetime, window_end: datetime) -> ChannelLinks:
+def load_links(
+    uri: str, window_start: datetime, window_end: datetime, *, budget_sec: float = LINK_READ_BUDGET_SEC
+) -> ChannelLinks:
     """Read one window's links. Raises on a database error, or when either source has no rows for
     the window (an outage, or before 2026-12-11). The caller then says links are unknown, because
     an empty read would look like "no pair is linked"."""
     import psycopg2
 
+    deadline = time.monotonic() + budget_sec
     conn = psycopg2.connect(uri)
     try:
         cur = conn.cursor()
-        cur.execute(f"SET statement_timeout = {int(LINK_STATEMENT_TIMEOUT_MS)}")
+
+        def limit() -> None:
+            left_ms = int((deadline - time.monotonic()) * 1000)
+            if left_ms <= 0:
+                raise TimeoutError(f"link read passed its {budget_sec:g} s limit")
+            cur.execute(f"SET statement_timeout = {left_ms}")
+
+        def fetched(paths):
+            while True:
+                limit()
+                rows = paths.fetchmany(PATHS_PER_FETCH)
+                if not rows:
+                    return
+                yield from rows
+
+        limit()
         args = {"start": window_start, "end": window_end}
         cur.execute(SQL_TURN_IDS, args)
         turn_ids = [r[0] for r in cur.fetchall()]
         with conn.cursor(name="causal_geometry_paths") as paths:  # streamed, not held twice
-            paths.itersize = 20_000
+            limit()
             paths.execute(SQL_PATHS, args)
-            trails = trail_rows(paths, turn_ids)
+            trails = trail_rows(fetched(paths), turn_ids)
+        limit()
         cur.execute(SQL_PUBLISHERS, args)
         publishers = cur.fetchall()
     finally:
@@ -235,14 +260,16 @@ def load_links(uri: str, window_start: datetime, window_end: datetime) -> Channe
     return links_from_rows(trails, publishers)
 
 
-def load_links_twice(uri: str, window_start: datetime, window_end: datetime) -> ChannelLinks:
-    """``load_links``, tried once more if it fails. For the daily table, where one failed read would leave request/reply
-    traffic in the leads for a whole day. The second read finds the pages the first one brought into memory."""
+def load_links_twice(
+    uri: str, window_start: datetime, window_end: datetime, *, budget_sec: float = LINK_READ_BUDGET_SEC
+) -> ChannelLinks:
+    """``load_links``, tried once more if it fails: at most twice ``budget_sec`` in all. The second read finds the
+    pages the first one brought into memory."""
     try:
-        return load_links(uri, window_start, window_end)
+        return load_links(uri, window_start, window_end, budget_sec=budget_sec)
     except Exception as exc:
         logger.warning("causal_geometry_link_read_retry: %s", exc)
-        return load_links(uri, window_start, window_end)
+        return load_links(uri, window_start, window_end, budget_sec=budget_sec)
 
 
 def is_pooled(members: Sequence[str]) -> bool:

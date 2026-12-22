@@ -141,21 +141,24 @@ Only the features the Patch 2 replay gate kept are published
   - `same_publisher`: one service sends at least a quarter of both.
   - `sensor_service`: a sensor level against a channel that orion-biometrics, which reads the sensors, also
     sends (a quarter or more). A warning: nothing is cut for it.
-  - `none`: tested and not found, or one side is a sensor level (`body:*`), which no message explains.
-  - `unknown`: the link read failed, or a side is read from a table with no ids and no sender. A
-    failed read is not retried, so that hour stays `unknown`.
+  - `none`: tested and not found. A sensor level (`body:*`) needs no test, but the channel beside it does.
+  - `unknown`: the link read failed twice, or a side is read from a table with no ids and no sender
+    (`mind:act:*`, `mind:salience_traces`). A failed hour stays `unknown`.
 
   `wildcard` marks a channel that pools several (`orion:signals:*`): a new member raises its count,
   and that reads as surprise for up to 14 days. The coupling value itself is not filtered.
   `orion:spark:signal` is left out of this feature (issue #5650): orion-biometrics and
   orion-equilibrium-service each send half of it, so one service sat on both sides. Rows from before
   that change read higher (median z 4.43 against 2.88 over 24 sampled hours) and have a different
-  `channel_set_hash`; do not compare across it.
+  `channel_set_hash`; do not compare across it. Every row scored after the change has a note that starts
+  "body_mind_coupling leaves out", so `notes::text LIKE '%body_mind_coupling leaves out%'` picks one side.
+  Layer 1 keeps the channel: it has no body and mind sides to blur, and each of its pairs is labelled.
 
 Layer 1 (`causal_geometry_snapshots`, once a day) uses the same check to drop `same_trail` pairs
 before it keeps its top 50, because a request and its reply are one job, not a lead. BH q still covers
 every scored pair. A note on each snapshot says how many were dropped, or that the link read failed and
-nothing was. The rules are in `orion/substrate/causal_geometry_links.py`.
+nothing was. Each kept row (`CausalGeometryEdgeV2`) carries the same `link` and `wildcard`; `link` is null when
+the read failed. An orion-sql-writer from before these fields rejects the snapshot, so it deploys first. The rules are in `orion/substrate/causal_geometry_links.py`.
 
 Each feature carries the observed value (nats), the null mean and spread, z, and P(real) (share of
 shifted copies it beats). Nothing reads these to decide yet. Settings:

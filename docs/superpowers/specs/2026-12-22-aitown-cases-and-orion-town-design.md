@@ -193,7 +193,7 @@ No new system is needed. A case run is a step in Orion's town project, and that 
 
 | Piece | State on 2026-12-22 |
 |---|---|
-| Sessions where Juniper does the power (part 3) | Built in PR #5587. Merged 2026-12-22 05:02 UTC. Not live at 05:07 UTC: Hub and durable-runs had not restarted yet |
+| Sessions where Juniper does the power (part 3) | Built in PR #5587. Merged 2026-12-22 05:02 UTC. Hub and durable-runs restarted about 05:24 UTC, and the new session code is in the durable-runs container. A real session is UNVERIFIED |
 | Heat, time and weekly limits | In PR #5587 |
 | Orion turning hecate on and off (part 4) | Not built. The rest verb refuses any request from Orion |
 | athena reaching hecate's management board | The board answers on the network. Nobody has sent a power command from athena |
@@ -215,7 +215,7 @@ No new system is needed. A case run is a step in Orion's town project, and that 
 
 ### Order
 
-1. Deploy PR #5587 (merged 2026-12-22). Juniper powers hecate for the first sessions.
+1. Prove PR #5587 with a real session. Juniper powers hecate for the first sessions.
 2. Run one supervised test from athena: read the state, power on, wait for a real model answer, shut down cleanly.
 3. Use the first sessions to measure how far hecate warms the closet, then set a closet limit.
 4. Build Orion's switch with the rules above, after issue #5110.

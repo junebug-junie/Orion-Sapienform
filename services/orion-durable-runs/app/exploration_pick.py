@@ -23,6 +23,7 @@ from orion.exploration.call_budget import CallBudgetConfig, PostgresCallBudget, 
 from orion.physiology.binding import bind_verdict
 from orion.schemas.exploration import ExplorationPickAnswerV1, ExplorationPickRequestV1
 from orion.schemas.physiology_want import WantV1, WantWindowV1
+from orion.schemas.grammar import ActCostV2
 
 logger = logging.getLogger("orion-durable-runs.exploration-pick")
 
@@ -30,6 +31,8 @@ VERB, FAMILY, PRODUCER = "explore_next_step", "explore.step", "orion-durable-run
 ROUTE = "quick_background"      # the small model at background priority; the agent route would run as system
 BAND, TIER = 2, 2
 SEAT_WAIT_SEC = 30.0            # a look has 300 s in all
+CALL_MAX_SEC = 60.0             # the verb's own limit. The want states it as its cost: a family that closes no act is never measured, and
+                                # an unmeasured one is priced as a whole hour of the lane
 RPC_TIMEOUT_SEC = 120.0         # the seat wait, the verb's 60 s, and room for the reply
 RETRY_AFTER_SEC = 120.0         # after a no, one physiology tick: a sooner bid reads the same prices
 DAY_SEC = 86400.0
@@ -139,10 +142,12 @@ class ExplorationPicker:
             now, bid_made = self.now(), True
             decision = await market.bid(WantV1(
                 want_id=ask.pick_id, family=FAMILY, producer=PRODUCER, verb="look", tier=TIER, object_ref=ask.start.ref, correlation_id=ask.pick_id,
-                opened_at=self.since, window=WantWindowV1(latest=now + timedelta(seconds=RPC_TIMEOUT_SEC)), lanes=["fast"]))
+                opened_at=self.since, window=WantWindowV1(latest=now + timedelta(seconds=RPC_TIMEOUT_SEC)), lanes=["fast"],
+                cost=ActCostV2(gpu_slot_s_by_lane={"fast": CALL_MAX_SEC})))
             verdict = bind_verdict(decision, now, None)
-            if verdict.why not in ("funded", "queued_at_pool"):
-                # Stricter than the rule for held work: a look does not wait, so every other answer is a no.
+            if verdict.why != "funded":
+                # Stricter than the rule for held work: a look does not wait, and the design admits no model work on a full lane,
+                # so ``queued_at_pool`` (the lane is full, the want is worth it) is a no too.
                 why = f"body: {getattr(decision, 'reason', None) or 'no_answer'}"
                 guard.mark_refund(why)
                 return no(why)

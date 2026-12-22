@@ -169,8 +169,8 @@ readers:
     note: "2026-11-18, already the Patch D shape (stricter: deferred and no answer skip the look)"
   - module: services/orion-durable-runs/app/exploration_pick.py
     role: bidder
-    reason: "An explorer's model pick BINDS (issue #5619, explore.step) -- a funded or queued_at_pool bid runs one small call (orion.physiology.binding names the producer). Reads no regulation or price state of its own."
-    note: "2026-12-22, already the Patch D shape (other deferrals and no answer keep code's step)"
+    reason: "An explorer's model pick BINDS (issue #5619, explore.step) -- only a funded bid runs one small call (orion.physiology.binding names the producer). Reads no regulation or price state of its own."
+    note: "2026-12-22, already the Patch D shape (stricter: any deferral and no answer keep code's step)"
   - module: services/orion-hub/scripts/retro_commentary.py
     role: bidder
     reason: "Orion's line to a person who plays BINDS (game company patch 3, hub.retro_commentary) -- a funded or queued_at_pool bid runs a line turn (orion.physiology.binding names the producer). Reads no regulation or price state of its own; a heat refusal is the GPU pool's own refusal of its system hold."

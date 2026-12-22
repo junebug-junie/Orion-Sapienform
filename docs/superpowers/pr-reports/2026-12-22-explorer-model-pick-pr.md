@@ -19,12 +19,15 @@ This is part of step 7b of Orion's persistent presence and mesh cognition epic (
 - The model-call counter needs real callers, a scheduled cleanup and a live proof. This adds the first caller. The live proof is still open, so the ticket stays open: part of issue #5619.
 - A model call held longer than 24 hours stopped counting against the daily limits. The code for all three parts is here. The ticket stays open until the migration and the view are applied live: part of issue #5676.
 - Orion should be able to read which model calls were refused. That view is already applied live. This adds it to the check that proves Orion can still read it: part of issue #5620.
+- A model may be asked only while Prime is `gathering`, which almost never lasts, so picks would hardly ever run. Juniper decides: issue #5707.
+- Anyone on the network can call the write endpoints of `orion-durable-runs`, and this adds one more: issue #5708.
+- Nobody has said how to tell whether the model picks better than code: issue #5709.
 - The parent epic: issue #5159.
 
 ## What this changes
 
 - **Nothing visible at first.** `MODEL_CALL_EXPLORATION_SHARE` stays 0. At 0 no model is asked, and code picks as it does today.
-- Once Juniper raises the share, a small model may choose between tied next steps, or stop the look. It sees at most 8 options that code lists, and it answers with a number. It cannot name anything else.
+- Once Juniper raises the share, and only while Prime's activation is `gathering`, a small model may choose between tied next steps, or stop the look. It sees at most 8 options that code lists, and it answers with a number. It cannot name anything else.
 - Each asked step stores what the model was shown, what code would have taken, what the model took, and why there was no answer. So anyone can later compare the two.
 - A model call that is held counts against the day however long it is held. One that was never sent goes back after 24 hours.
 - A program that reserves a call must say which piece of work it is for, or the call is refused.
@@ -33,19 +36,21 @@ This is part of step 7b of Orion's persistent presence and mesh cognition epic (
 
 - It does not turn the picks on. Raising the share is Juniper's call.
 - It does not show that a model picks better than code. The stored steps make that comparison possible later.
+- **Raising the share alone would change almost nothing.** `gathering` was on for 84 seconds in all between 2026-12-16 and 2026-12-22 (issue #5707).
 - It does not build investigators or replicant review.
 - **The pick has never met the real cortex or the GPU pool.** Tests use a stand-in for that call. That it runs on the background worker, and that its 30 s wait for a seat reaches the gateway, is read from code and settings: UNVERIFIED on the running system.
 - Nothing here is applied or deployed.
 
 **For Juniper:**
 
-1. **Is tier 2 right for these picks?** The tier says how the body ranks this want against others. Tier 2 is the design's proposal, and a new family's tier is hers to set. I recommend keeping it.
-2. **Is one pull request of 40 files fine?** The house rule asks past about 20. I recommend one, because she asked for both parts in one, and 8 of the files are tests or test setup.
+1. **May picks also run while Prime is at rest?** The design says no model calls then. I recommend yes, with a strained body still refused by name. Without it there will be almost no picks (issue #5707).
+2. **Is tier 2 right for these picks?** The tier says how the body ranks this want against others. Tier 2 is the design's proposal, and a new family's tier is hers to set. I recommend keeping it.
+3. **Is one pull request of 40 files fine?** The house rule asks past about 20. I recommend one, because she asked for both parts in one, and 8 of the files are tests or test setup.
 
 ## Summary
 
 - New `POST /exploration/pick` on `orion-durable-runs`. In order: the pace, the counter, a bid in the body's market, one cortex call. A no at any step carries its reason, and code's step stands.
-- `orion-explorer` asks only on a tie, only with 150 s of the look left, and not for 5 minutes after a refusal.
+- `orion-explorer` asks only on a tie, only while Prime is `gathering`, only with 150 s of the look left, and not for 5 minutes after a refusal.
 - Picks are spread over the day: at a share of 80, one at most every 18 minutes. A restart starts that wait again, so it cannot release a burst.
 - New verb `explore_next_step` and new body family `explore.step` (tier 2, background, binding).
 - "Counts today" changes in the code, in Orion's view and in an index together (migration v4). The sweeper gives back an unsent planned call after 24 hours, with the reason `held_too_long`.
@@ -54,7 +59,7 @@ This is part of step 7b of Orion's persistent presence and mesh cognition epic (
 Two choices to check:
 
 - **Route `quick_background`, not `agent`.** The agent route runs at system priority. The design wants exploration at background priority.
-- **`hunger_from: want_opened`.** A pick closes no act. With the default clock every bid could rank 0. That happened to `hub.retro_commentary`: 367 of 367 bids were deferred from 11-18 to 11-23. Here the clock starts at the last pick that ran.
+- **`hunger_from: want_opened`.** A pick closes no act. With the default clock every bid could rank 0. That happened to `hub.retro_commentary`: `want_ledger` holds 370 bids in a row deferred as `capacity_reserved`, from 11-22 23:42 to 11-24 05:03 UTC. Here the clock starts at the last pick that ran.
 
 ## Outcome moved
 
@@ -112,8 +117,10 @@ Two choices to check:
 On 2026-12-22, against a throwaway Postgres:
 
 ```text
-services/orion-durable-runs/tests (whole folder)      1825 passed, 3 skipped
-services/orion-explorer/tests (whole folder)          121 passed
+services/orion-explorer/tests (whole folder)          123 passed   (after Orion's review)
+test_exploration_pick.py                               20 passed   (after Orion's review)
+orion/physiology/tests                                427 passed   (after Orion's review)
+services/orion-durable-runs/tests (whole folder)      1825 passed, 3 skipped   (before Orion's review)
 orion/exploration and orion/schemas, no Postgres      297 passed, 1 skipped
 orion-cortex-exec tests/test_turn_latency_l1_l3.py    26 passed
 Before the review fixes: orion-mind 659 passed, orion/self_monitor 207 passed, call budget with Postgres 101 passed
@@ -136,8 +143,9 @@ The 58 steps were not all run again after the review fixes. CI does that.
 ## Evals run
 
 ```text
-Replay of the bid on 714 live physiology rows: funded on all 714.
-The replay used one made-up act and no competing want, so it shows the bid can win, not how often it will.
+Replay of the bid on 714 live physiology rows, before the last fixes: funded on all 714.
+That replay misled: its one made-up act gave the bid a cost. Without one, the market priced a pick as a whole hour of the lane.
+The bid now states its own cost, 60 s. Live read, last 7 days, 4993 rows: the fast lane peaked at 21% of its line, so a 60 s bid would fit in all of them.
 ```
 
 There is no eval of the model's choices yet. The stored `code_took` and `model_took` are what one would read.
@@ -180,6 +188,18 @@ The code review skill ran in a subagent at high effort. It made nine findings. A
   - Fix: it is settled.
   - Evidence: `test_exploration_pick.py`
 
+Found while answering Orion's review of this pull request. No second code review was run on these three.
+
+- Finding: a pick could run while Prime was at rest or thinking. The design allows neither.
+  - Fix: the explorer reads Prime's activation just before it asks, and asks only while it is `gathering`.
+  - Evidence: `test_no_model_is_asked_at_rest_or_while_prime_thinks`
+- Finding: a pick could run on a full lane (`queued_at_pool`). The design admits no model work there.
+  - Fix: only a funded bid runs.
+  - Evidence: `test_exploration_pick.py`, with the real market at 3590 of 3600 s
+- Finding: the bid had no cost of its own, so the market priced it as a whole hour of the lane, for ever.
+  - Fix: the bid states the verb's 60 s limit.
+  - Evidence: the same test, at 600 and 3500 of 3600 s
+
 ## Restart required
 
 Each step needs Juniper's yes. The database steps come after the merge and before the pull, because `orion-durable-runs` needs migration v4.
@@ -197,7 +217,7 @@ python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-20_grant_orion
 
 This order comes from reading the scripts. It has not been run.
 
-**Before the share goes above 0:** one live call that shows the seat wait reaches the gateway, then the live proof in issue #5619.
+**Before the share goes above 0:** the answer on issue #5707, one live call that shows the seat wait reaches the gateway, the live lane rule and then the live proof in issue #5619.
 
 ## Risks / concerns
 
@@ -206,7 +226,7 @@ This order comes from reading the scripts. It has not been run.
   - Mitigation: the share is 0. A failure at any step keeps code's step.
 - Severity: low
   - Concern: `POST /exploration/pick` has no login, like `/physiology/bid` on the same service.
-  - Mitigation: the pace and the daily share limit what a misuse could cost.
+  - Mitigation: the pace and the daily share limit what a misuse could cost. The whole service needs a fix: issue #5708.
 - Severity: low
   - Concern: PR #5689 also changes `app/main.py` and `README.md` of `orion-durable-runs`.
   - Mitigation: whichever merges second may need a small conflict fix.
@@ -216,4 +236,4 @@ This order comes from reading the scripts. It has not been run.
 
 ## PR link
 
-This report is the description of its own pull request, from branch `feat/explorer-model-pick`.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5703

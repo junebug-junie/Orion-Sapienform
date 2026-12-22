@@ -50,7 +50,7 @@ BINDING_PRODUCERS = frozenset({
     # on ``funded`` or ``queued_at_pool`` (bind_verdict); every other deferral and no answer skip it (a late line is stale).
     "orion-hub.retro_commentary.binding",
     # An explorer's tied next step (explore.step, issue #5619), services/orion-durable-runs/app/exploration_pick.py. A call runs on
-    # ``funded`` or ``queued_at_pool``; every other answer keeps code's step (a look does not wait).
+    # ``funded`` only; every other answer keeps code's step (a look does not wait, and a full lane takes no exploration).
     "orion-durable-runs.exploration_pick.binding",
 })
 # The market could not decide: these are "no answer", not deferrals.

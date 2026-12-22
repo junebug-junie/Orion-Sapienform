@@ -5,13 +5,20 @@ from __future__ import annotations
 import pytest
 
 from app.coordinator import PICK_REST
-from conftest import NOW, play
+from conftest import NOW, play as play_at_rest
 from orion.schemas.exploration import ExplorationPickAnswerV1
 from test_coordinator import all_work
 from test_obeys import put, run, said
 
 pytestmark = pytest.mark.usefixtures("db")
 M = "memory_episode:"
+
+
+def play(scenario, activation="gathering"):
+    async def go(co, world, clock, presence):
+        presence["activation"] = activation
+        return await scenario(co, world, clock, presence)
+    return play_at_rest(go)
 
 
 def star(world):
@@ -22,7 +29,7 @@ def star(world):
     world.start(M + "s", "memory")
 
 
-def look(answer, *, wordless=(), build=star):
+def look(answer, *, wordless=(), build=star, activation="gathering"):
     asked = []
 
     async def pick(want):
@@ -36,7 +43,7 @@ def look(answer, *, wordless=(), build=star):
         await co.one_pass()
         await co.settle()
         return (await co.store.work("true", {}))[0], list(world.read)
-    work, read = play(go)
+    work, read = play(go, activation)
     return work, read, asked
 
 
@@ -66,6 +73,12 @@ def test_without_a_usable_answer_codes_step_stands_and_says_why(answer):
     first = work.steps_json[0]
     assert read == [M + x for x in "sabc"] and first.took == M + "a"
     assert first.pick.outcome == "refused" and first.pick.reason and first.pick.model_took is None
+
+
+@pytest.mark.parametrize("activation", ["low_activity", "wake"])
+def test_no_model_is_asked_at_rest_or_while_prime_thinks(activation):
+    work, read, asked = look(says("picked", 2), activation=activation)
+    assert asked == [] and work.steps_json[0].pick is None and read == [M + x for x in "sabc"]
 
 
 def test_no_tie_asks_nobody():

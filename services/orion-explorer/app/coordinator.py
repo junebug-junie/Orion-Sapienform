@@ -54,6 +54,7 @@ NUL = re.compile(r"(?<!\\)((?:\\\\)*)\\u0000")    # the one character a text col
 PRESENCE_OFF, DATABASE_TIME, A_WORKER, AGENDA_UNREAD = "presence_off", "database_time", "a_worker", "agenda_unread"
 GRAPH_THINGS = ("referent", "graph_node")
 PICK_WALL_SEC = 150.0               # a look with less wall time left than one model pick may take does not ask for one
+PICK_ACTIVATION = "gathering"       # the design allows a model call only then: none at rest, and none while a thought needs the lane
 PICK_REST = timedelta(minutes=5)    # after a refusal no tie is asked about for this long: at a share of 0 each one would cost a read and a call
 
 PresenceNow = Callable[[], Awaitable[tuple[str, str, str]]]
@@ -486,7 +487,7 @@ class Coordinator:
             bill()
             await self.store.save_work(work)
             if (self.pick is not None and step.took and len(tied) > 1 and limits.wall_seconds - work.wall_seconds >= PICK_WALL_SEC
-                    and not (self._pick_after and self.now() < self._pick_after)):
+                    and not (self._pick_after and self.now() < self._pick_after) and (await self.presence())[1] == PICK_ACTIVATION):
                 # The step is stored with code's choice first, so a restart while the model is asked loses nothing.
                 step.pick = await self._ask_model(work.start_ref, tied, eyes)
                 if step.pick.outcome != "refused":

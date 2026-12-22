@@ -91,6 +91,7 @@ def test_a_share_of_zero_touches_nothing():
 
 
 @pytest.mark.parametrize("decision", [None, SimpleNamespace(outcome="deferred", reason="price", net=-0.1),
+                                      SimpleNamespace(outcome="deferred", reason="capacity_reserved", net=0.4),     # worth it, on a full lane
                                       SimpleNamespace(outcome="deferred", reason="physiology_unavailable", net=None)])
 def test_a_no_from_the_body_gives_the_place_back_and_sends_nothing(decision):
     rig = Rig(decision=decision)
@@ -175,21 +176,22 @@ def test_zero_is_stop():
 # --- the real market, with the live families.yaml ----------------------------------------------------------------
 
 
-def body_with_fast_lane(at, price):
+def body_with_fast_lane(at, used):
     state = _state(at)
     state.constraints.append(PhysiologyConstraintReadingV1(
-        constraint="lane:fast", unit="slot_s", level=600.0, budget=3600.0, budget_kind="capacity",
+        constraint="lane:fast", unit="slot_s", level=used, budget=3600.0, budget_kind="capacity",
         detail={"slots": 1, "window_sec": 3600.0, "deferrable_queued": 0, "deferrable_waiting_sec": 0.0},
-        price={"value": price, "ceiling": 1.0, "bind_state": "slack" if price == 0 else "binding", "horizon_sec": 3600.0, "why": ""}))
+        price={"value": 0.0, "ceiling": 1.0, "bind_state": "slack", "horizon_sec": 3600.0, "why": ""}))
     return state.model_dump_json()
 
 
-@pytest.mark.parametrize("price, outcome", [(0.0, "picked"), (1.0, "refused")])
-def test_the_real_market_funds_the_first_pick_after_its_wait_unless_the_lane_costs_more(price, outcome):
-    """hub.retro_commentary once ranked 0 on every bid (367 of 367 deferred). This one must be worth something when it bids."""
+@pytest.mark.parametrize("used, outcome", [(600.0, "picked"), (3500.0, "picked"), (3590.0, "refused")])
+def test_the_real_market_funds_the_first_pick_after_its_wait_unless_the_lane_is_full(used, outcome):
+    """hub.retro_commentary once ranked 0 on every bid. This one must be worth something when it bids, and must not read as a full hour
+    of the lane: the market has no history of it (``_acts`` holds another family), and never will have."""
     rig, decisions = Rig(), []
     rig.at = T0 + timedelta(minutes=18)
-    market = _market(body_with_fast_lane(rig.at, price), _Pool(acts=_acts()), [])
+    market = _market(body_with_fast_lane(rig.at, used), _Pool(acts=_acts()), [])
 
     async def bid(want):
         decisions.append(await market.bid(want, rig.at))
@@ -198,7 +200,7 @@ def test_the_real_market_funds_the_first_pick_after_its_wait_unless_the_lane_cos
     got = rig.pick()
     assert got.outcome == outcome, (got.reason, decisions[-1].why)
     assert decisions[0].value_rank == pytest.approx(0.632, abs=0.001)
-    assert (decisions[-1].net > 0) == (price == 0), decisions[-1].why
+    assert decisions[-1].net > 0 and decisions[-1].cost_frac["lane:fast"] == pytest.approx(60 / 3600, abs=1e-4), decisions[-1].why
     assert rig.used() == (1 if outcome == "picked" else 0)
 
 

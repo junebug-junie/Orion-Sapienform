@@ -1,7 +1,7 @@
 # orion-explorer
 
 Between Prime's thoughts, explorers follow what is already joined in Orion's records and write down what they find. One look is at
-most 6 steps. Code picks the next step. When several are equally good it may ask orion-durable-runs
+most 6 steps. Code picks the next step. When several are equally good, and Prime's activation is `gathering`, it may ask orion-durable-runs
 (`POST /exploration/pick`, `EXPLORER_PICK_URL`) for one small model call: at most 8 options that code lists, or stop. The step stores the options
 shown, what code would have taken (`code_took`), what the model took, and the reason when there was no answer; code's step then stands,
 and no tie is asked about for 5 minutes. A stop ends the look only when every tied option was shown. `overridden` says why a look did not do what the model answered: options it was not shown, or a direction that came later. How many a day is

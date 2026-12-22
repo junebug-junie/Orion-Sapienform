@@ -77,3 +77,17 @@ def test_no_no_embed_zone_means_no_intersection_and_bad_input_fails_closed():
     assert _ine([_WALK], [0, 0, 10, 10], 1000, 1000) is False
     assert _ine([_PATIO], [0, 0, 10, 10], 0, 1000) is True
     assert _ine([_PATIO], [0, 0, 10], 1000, 1000) is True
+
+
+def test_the_laptop_keeps_crops_but_opens_no_cards():
+    from orion.vision.zones import load_no_ask_streams, load_zones, may_embed, zone_for_box
+
+    assert load_no_ask_streams() == frozenset({"carbon"})
+    z = zone_for_box(load_zones()["carbon"], (100, 50, 500, 480), 640, 480)
+    assert z is not None and z.name == "laptop" and may_embed(z) and not z.counts_presence
+
+
+def test_no_ask_streams_without_a_file_is_empty(tmp_path):
+    from orion.vision.zones import load_no_ask_streams
+
+    assert load_no_ask_streams(tmp_path / "none.yaml") == frozenset()

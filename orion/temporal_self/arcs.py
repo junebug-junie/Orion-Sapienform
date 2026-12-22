@@ -703,7 +703,13 @@ def _company_arc(state: TemporalSelfStateV1, subject: str) -> TemporalSelfArcV1 
 def _end_company(state: TemporalSelfStateV1, arc: TemporalSelfArcV1, reason: str, at: datetime) -> None:
     _close(arc, reason, at)
     if state.active.get("company") == arc.arc_id:
-        del state.active["company"]
+        # Two room cameras (the office, the laptop) can each hold an open arc: closing one must not
+        # say nobody is there while the other still sees someone.
+        still = [a for a in state.arcs.values() if a.kind == "company" and a.status == "open"]
+        if still:
+            state.active["company"] = max(still, key=lambda a: (a.began_at, a.arc_id)).arc_id
+        else:
+            del state.active["company"]
 
 
 def _fold_presence(state: TemporalSelfStateV1, e: TemporalSelfEventV1) -> None:  # noqa: C901

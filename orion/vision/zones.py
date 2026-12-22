@@ -78,6 +78,16 @@ def load_zones(path: Optional[str | Path] = None) -> Dict[str, List[Zone]]:
     return out
 
 
+def load_no_ask_streams(path: Optional[str | Path] = None) -> frozenset[str]:
+    """Streams marked ``asks: false``: Orion may keep crops and records there, but never opens a
+    "Who is this?" / "Is this <name>?" / "Same person?" card about anyone seen on them."""
+    p = Path(path or os.getenv("VISION_ZONES_PATH") or DEFAULT_ZONES_PATH)
+    if not p.exists():
+        return frozenset()
+    raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    return frozenset(str(s) for s, cfg in (raw.get("streams") or {}).items() if (cfg or {}).get("asks") is False)
+
+
 def zone_for_box(
     zones: Sequence[Zone], box_xyxy: Sequence[float], width: float, height: float
 ) -> Optional[Zone]:

@@ -106,10 +106,13 @@ class FakeConn:
         self.grades = grades if grades is not None else (
             [("camera_ask:confirm", 1.0)] * 141 + [("camera_ask:confirm", 0.0)] * 4
             + [("camera_ask:vehicle", 1.0)] * 5 + [("camera_ask:vehicle", 0.0)] * 40)
+        self.streams = {}                                    # individual -> camera; default the walkway
         self.inserted: list[dict] = []
 
     def execute(self, clause, params=None):
         sql = str(clause)
+        if sql == ab.STREAMS_SQL:
+            return _Res(rows=[(self.streams.get(i, "walkway"),) for i in params["ids"] if i in self.kinds])
         if sql == ab.KIND_SQL:
             return _Res(scalar=self.kinds.get(params["i"]))
         if sql == ab.SIGHTINGS_SQL:
@@ -573,3 +576,16 @@ def test_every_camera_opener_goes_through_the_bid_site():
     openers = {"vision_individuals.py": 4, "vision_handoff_loop.py": 1, "vision_office_sessions.py": 1}
     for name, n in openers.items():
         assert (app_dir / name).read_text().count("open_camera_ask(") == n, name
+
+
+# --- quiet cameras (the laptop, 2026-12-22) -------------------------------------------------------
+
+def test_no_card_about_anyone_seen_on_the_laptop():
+    market = Market(funded)
+    pair = confirm_ask().model_copy(update={"source_kind": "vision_same_individual", "source_ref": f"{VEHICLE}|{PERSON}"})
+    for ask in (confirm_ask(), pair):                      # one individual; the second side of a pair
+        conn = FakeConn()
+        conn.streams[PERSON] = "carbon"
+        assert ab.open_camera_ask(conn, ask, now=NOW, bid=market) is None
+        assert conn.inserted == [] and market.wants == []  # refused before it bids
+    assert ab.open_camera_ask(FakeConn(), confirm_ask(), now=NOW, bid=market) is not None  # other cameras unchanged

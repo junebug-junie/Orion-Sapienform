@@ -1,6 +1,7 @@
 """Office sessions (2026-11-05, office camera design PR #3127 step B).
 
-Each visit to a room camera (``cam0``, the office) becomes ONE row in
+Each visit to a room camera (``cam0``, the office; since 2026-12-22 also ``carbon``,
+the laptop webcam, which opens no cards: ``asks: false`` in config/vision_zones.yaml) becomes ONE row in
 ``vision_office_session``: when it began and ended, who was probably there, and
 an ordered timeline of what they did. Two consumers in this patch:
 
@@ -51,7 +52,8 @@ logger = logging.getLogger("sql-writer.vision_office_sessions")
 TABLE = "vision_office_session"
 OFFICE_LOCK_KEY = 0x0A1C_0051
 # Words for the place a room stream looks at ("Juniper (probably) in the office").
-PLACE_WORDS = {"cam0": "the office"}
+# The laptop travels, so its words name the laptop, never a room.
+PLACE_WORDS = {"cam0": "the office", "carbon": "front of the laptop"}
 # evidence_refs marker on a "Who is this?" ask opened by this rule: its own daily
 # cap counts these, and the slow street rule's cap (ASKED_TODAY_SQL) skips them.
 OFFICE_RULE_REF = "rule:office_session"
@@ -431,7 +433,7 @@ def office_ask_question(*, place: str, started_at: datetime, ended_at: Optional[
 
 @dataclass(frozen=True)
 class OfficeSessionsConfig:
-    streams: Tuple[str, ...] = ("cam0",)
+    streams: Tuple[str, ...] = ("cam0", "carbon")
     settle_sec: float = 660.0
     lookback_hours: float = 24.0
     ask_daily_cap: int = 4
@@ -653,14 +655,14 @@ def open_office_ask(conn, row: dict, records: Sequence[Record], overlap: Mapping
     its own daily cap (``ask_daily_cap``), the shared cooldown and "no picture, no ask"."""
     from sqlalchemy import text
 
-    from app.ask_bind import open_camera_ask
+    from app.ask_bind import no_ask_streams, open_camera_ask
     from app.vision_individuals import (
         _NOT_ASKED_SQL, SOURCE_KIND_INDIVIDUAL, _images, _sighting_rows, local_day_start, remaining_ask_budget,
     )
     from orion.schemas.ask import OrionAskV1
 
     who = row["_who"]
-    if int(who["unknown"]) <= 0 or cfg.ask_daily_cap <= 0:
+    if int(who["unknown"]) <= 0 or cfg.ask_daily_cap <= 0 or row["stream"] in no_ask_streams():
         return None
     tz = ZoneInfo(cfg.local_tz)
     asked = conn.execute(text(OFFICE_ASKED_TODAY_SQL), {"d": local_day_start(now, tz),

@@ -278,3 +278,22 @@ def test_stance_cue_drops_company_after_a_crash():
     rows = [row("present", at(0), None)]
     assert "been here" in _cue(rows, at(20)).text
     assert "been here" not in _cue(rows, at(0) + timedelta(seconds=1501)).text
+
+
+# --------------------------------------------------------------------------- two room cameras (the laptop, 2026-12-22)
+
+
+def test_the_laptop_going_dark_leaves_the_office_arc_active():
+    s = fold(initial_state(), events=evs([
+        row("present", at(0), "absent"), row("present", at(5), "absent", stream="carbon"),
+        row("unknown", at(12), "present", stream="carbon")]))
+    office, laptop = company(s)
+    assert (office.subject_ref, office.status) == ("cam0", "open")
+    assert (laptop.subject_ref, laptop.status, laptop.closed_reason) == ("carbon", "closed", "source_stale")
+    assert s.active["company"] == office.arc_id
+
+
+def test_the_laptop_is_never_called_here():
+    s = fold(initial_state(), events=evs([row("present", at(0), "absent", stream="carbon")]))
+    cue = project_stance_cue(build_frame(s, at(3)), at(3))
+    assert "has been in front of the laptop since 09:00" in cue.text and "has been here" not in cue.text

@@ -25,7 +25,7 @@ The December 2 design, Layer A4: a lasting record of which of Orion's acts led t
 ## What this does not do
 
 - Nothing reads the links yet. [The proposal](https://github.com/junebug-junie/Orion-Sapienform/blob/feat/layer-a4-citations-and-parent-acts/docs/superpowers/specs/2026-12-22-act-links-letter-reader-design.md) suggests the daily letter, and waits for Juniper and Orion.
-- Old citations stay unlinked, except where they already resolved.
+- Old citations stay unlinked, except where they already resolved. This is a choice, not a limit. The mapping exists: for all 12 painting citations of an act in the last 30 days, the act can be worked out from the attempt row and is in the ledger. But a backfill would add at most about 25 links of history that nothing reads. The link writer re-reads only 4 days and the proposed letter section reads one day, so it would also need its own one-off write.
 - It does not turn on the FalkorDB copy of the graph. That stays off on purpose (issue #5568).
 - **Not verified on the running system.** Nothing is deployed.
 
@@ -140,6 +140,18 @@ A deploy needs Juniper's yes. The order matters:
 2. orion-cortex-orch and orion-durable-runs.
 3. orion-hub and orion-thought.
 
+**Accept the deploy when all of these hold:**
+
+- In `~/.orion/post_pull_rebuild.log`, the `RUN` line lists orion-durable-runs and orion-cortex-orch before orion-hub, and orion-durable-runs before orion-thought. Each `END rc=0` line comes in that order, and the `DONE` line has an empty `failed=`.
+- `with_act` is above 0 and `overwritten` is 0. Zero overwritten alone proves nothing, because it is 0 today.
+- `cites_act_not_in_ledger` is below `cites_with_act` on orion-durable-runs `/health`.
+
+```sql
+SELECT count(*) FILTER (WHERE citing_act_id IS NOT NULL) AS with_act,
+       count(*) FILTER (WHERE citing_ref LIKE 'act:%') AS overwritten
+  FROM experience_use
+```
+
 If step 3 went first, citations would lose their run's ref for good, and a curiosity run that took Prime's question would be refused. The rebuild after a pull now holds this order (`start_before` in `scripts/service_rebuild_paths.yaml`), and skips Hub and orion-thought if a service before them failed. Do not roll orion-durable-runs back alone.
 
 ## Risks / concerns
@@ -165,7 +177,8 @@ SELECT l.kind, f.actor AS from_actor, t.actor AS to_actor, count(*)
 ```
 
 - Severity: low
-- Concern: a sent `citing_act_id` that never reaches the ledger is stored but gives no link, and after 4 days no pass looks again.
+- Concern: a sent `citing_act_id` that never reaches the ledger is stored but gives no link, and after 4 days no pass looks again. The row then keeps an id that points at no act, for good. That is the intended end state: the id says what the caller claimed, and no code clears it.
+- When it happens: mostly a painting. It cites while it plans, before it waits for the GPU, and its act opens only when drawing starts. A painting given up in between leaves such an id: 5 of the 30 abandoned in the last 30 days had cited something. A curiosity run that Hub runs itself, without a durable run, and an act message lost on the bus do the same. A durable run refused before its first GPU grant does not, because it never reached a model and cited nothing.
 - Mitigation: the sync now counts them in its log and in `/health` (`cites_with_act`, `cites_act_not_in_ledger`). `citing_ref` is kept, so nothing is lost.
 
 Left out, with reasons:

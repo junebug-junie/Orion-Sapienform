@@ -1002,7 +1002,7 @@ function renderStory(d) {
   const selfSenseEmpty = run.self_sense && run.self_sense.questions_recorded > run.self_sense.questions_answered
     ? ` (${run.self_sense.questions_recorded - run.self_sense.questions_answered} empty)` : "";
   const selfSense = run.self_sense
-    ? `<div class="dim" style="font-size:12px;margin-top:8px">${run.self_sense.questions_answered} of ${run.self_sense.questions_expected} questions scored${selfSenseEmpty}` +
+    ? `<div class="dim" style="font-size:12px;margin-top:8px">${run.self_sense.questions_scored} of ${run.self_sense.questions_expected} questions scored${selfSenseEmpty}` +
       `${run.self_sense.self_definition_version ? ` · against self-definition v${run.self_sense.self_definition_version}` : ""}</div>`
     : (run.line === "self_sense_eval" ? `<p class="none">No scores were recorded for this check.</p>` : "");
 

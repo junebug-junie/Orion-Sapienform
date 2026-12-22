@@ -188,6 +188,14 @@ From Orion's review, round 3:
   - Fix: such a turn is counted as `ambiguous` and fails the check. Live at 20:50Z over 7 days: 0 of 1151 turns.
   - Evidence: the Postgres test and `tests/test_check_lived_block_health.py`.
 
+From a fourth code review, by hand, of the three commits after the third one (one medium, one low):
+
+- Finding: the run story said "4 of 4 questions scored" above an answer marked "not scored:". It counted answered questions.
+  - Fix: the header counts the questions that have a measured score (`questions_scored`).
+  - Evidence: `test_a_self_sense_row_marked_not_a_measurement_keeps_its_answer_and_shows_no_score` and `test_an_unscored_self_sense_answer_says_why_and_shows_no_dash`.
+- Finding: the test that renders the Curiosity page ran in no CI job.
+  - Fix: added to `self-state-reader-tests.yml`, which now also runs when the page changes. The step fails if node is missing.
+
 ## Restart required
 
 ```text

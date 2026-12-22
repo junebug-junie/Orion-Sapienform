@@ -1047,6 +1047,7 @@ def test_a_self_sense_row_marked_not_a_measurement_keeps_its_answer_and_shows_no
     ])
     story = build_stories(rows)["deg"]
     assert story.run.self_sense["questions_answered"] == len(SELF_SENSE_QUESTIONS)
+    assert story.run.self_sense["questions_scored"] == len(SELF_SENSE_QUESTIONS) - 1
     scores = [(s["self_label_score"], s["grounded_record_score"]) for s in story.run.self_sense["scores"]]
     assert scores[0] == (None, None) and set(scores[1:]) == {(0, 4)}
     assert story.timeline[0].data["grounded_record_score"] is None

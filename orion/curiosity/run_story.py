@@ -1328,19 +1328,24 @@ def build_stories(rows: RunStoryRows) -> dict[str, RunStory]:
 
         self_sense: Optional[dict[str, Any]] = None
         if sense_rows:
+            sense_scores = [
+                {"question_key": _text(r.get("question_key"), 60),
+                 "self_label_score": _measured_score(r, "self_label_score"),
+                 "grounded_record_score": _measured_score(r, "grounded_record_score")}
+                for r in answered_sense_rows
+            ]
             self_sense = {
                 "questions_answered": len(answered_sense_rows),
+                # An answered row can still carry no measured score (issue #5600).
+                "questions_scored": sum(
+                    1 for s in sense_scores
+                    if s["self_label_score"] is not None or s["grounded_record_score"] is not None),
                 "questions_recorded": len(sense_rows),
                 "questions_expected": len(SELF_SENSE_QUESTIONS),
                 "self_definition_version": next(
                     (_as_int(r.get("self_definition_version"), 0) for r in sense_rows
                      if r.get("self_definition_version") is not None), None),
-                "scores": [
-                    {"question_key": _text(r.get("question_key"), 60),
-                     "self_label_score": _measured_score(r, "self_label_score"),
-                     "grounded_record_score": _measured_score(r, "grounded_record_score")}
-                    for r in answered_sense_rows
-                ],
+                "scores": sense_scores,
             }
 
         harness: Optional[dict[str, Any]] = None

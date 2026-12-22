@@ -259,6 +259,8 @@ def test_image_wait_polls_a_running_child_holding_nothing():
         await g.ainvoke(initial(world), CFG)
         snap = await g.aget_state(CFG)
         assert snap.next == ("image_wait",) and snap.tasks[0].interrupts
+        # AdmissionRuntime._drive reads a lease here as a dead worker's (_recover + a "resumed" row, #5335).
+        assert snap.values.get("lease") is None
         assert snap.values["retry_at"] == (world.now + timedelta(seconds=CHILD_POLL_SEC)).isoformat()
         world.now += timedelta(seconds=CHILD_POLL_SEC)
         await g.ainvoke(Command(resume=True), CFG)

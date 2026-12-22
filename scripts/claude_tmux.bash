@@ -141,7 +141,8 @@ claude() {
 # redirect, and a flag set in that subshell would not stick.
 __orion_cc_session_brief() {
   [ -n "${__orion_cc_repo:-}" ] && [ -d "${__orion_cc_repo}/orion" ] || return 1
-  PYTHONPATH="$__orion_cc_repo" timeout 3 python3 -m orion.dev_universe.session_brief "$@"
+  # PYTHONSAFEPATH: use this checkout's orion/, not the one in the current folder.
+  PYTHONSAFEPATH=1 PYTHONPATH="$__orion_cc_repo" timeout 3 python3 -m orion.dev_universe.session_brief "$@"
 }
 
 __orion_cc_warn_missing_brief() {

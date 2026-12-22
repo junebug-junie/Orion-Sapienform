@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -609,3 +610,68 @@ def test_brief_starts_with_the_next_session(tmp_path):
     dest = brief.write_brief_file(tmux="cc-a", ended_dir=ended, snapshot_path=tmp_path / "no.json",
                                   projects_root=tmp_path, state=tmp_path, alive=lambda n: True)
     assert dest.read_text().startswith("next session: cc-b (running)\n  tmux -L cc-b attach\n\n")
+
+
+def _held(tmp_path, name: str, sid: str, suffix: str, age: float = 0.0) -> None:
+    ended = tmp_path / "ended"
+    ended.mkdir(exist_ok=True)
+    path = ended / f"{name}{suffix}"
+    path.write_text(f"session={sid}\ncwd=/work/sky\n", encoding="utf-8")
+    stamp = time.time() - age
+    os.utime(path, (stamp, stamp))
+
+
+def test_next_session_resumed_under_a_new_name_gives_that_name(tmp_path):
+    _handoff(EventLog(tmp_path), "a", "sp-1", "cc-b", "b")
+    _held(tmp_path, "cc-b", "b", ".txt", age=50)
+    _held(tmp_path, "cc-b2", "b", ".txt", age=20)
+    _held(tmp_path, "cc-b3", "b", ".live")
+    _held(tmp_path, "cc-other", "x", ".live")
+    assert _next(tmp_path, running={"cc-b3", "cc-other"}) == [
+        "next session: cc-b3 (running)", "  tmux -L cc-b3 attach"]
+    # The first name still shows its brief, and the session already runs elsewhere.
+    (tmp_path / "ended" / "cc-b.showing").touch()
+    assert _next(tmp_path, running={"cc-b", "cc-b3"})[0] == "next session: cc-b3 (running)"
+    assert _next(tmp_path)[1].endswith("claude --resume b")
+
+
+def test_next_session_stopped_is_not_named_until_a_new_handoff(tmp_path):
+    log = EventLog(tmp_path)
+    _handoff(log, "a", "sp-1", "cc-b", "b")
+    log.append("successor_stopped", actor="juniper", authority_class="execute", session_id="a", from_session="a",
+               stopped=[{"tmux": "cc-b"}])
+    assert _next(tmp_path) == []
+    _handoff(log, "a", "sp-2", "cc-c", "c")
+    assert _next(tmp_path, running={"cc-c"})[0] == "next session: cc-c (running)"
+
+
+def test_next_session_that_does_not_answer_is_not_called_closed(tmp_path):
+    _handoff(EventLog(tmp_path), "a", "sp-1", "cc-b", "b")
+    got = brief.next_session_lines("a", state=tmp_path, ended_dir=tmp_path / "ended", alive=lambda n: None)
+    assert got == ["next session: cc-b (tmux did not answer; it may still be running)", "  tmux -L cc-b attach"]
+
+
+def test_tmux_alive_tells_a_slow_server_from_a_gone_one(tmp_path, monkeypatch):
+    stub = tmp_path / "tmux"
+    stub.write_text("#!/bin/sh\nexec sleep 5\n", encoding="utf-8")
+    stub.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+    monkeypatch.setattr(brief, "TMUX_CHECK_TIMEOUT_S", 0.2)
+    assert brief.tmux_alive("cc-b") is None
+    stub.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    assert brief.tmux_alive("cc-b") is False
+
+
+def test_tmux_checks_stop_inside_the_hooks_time_limit(tmp_path):
+    _handoff(EventLog(tmp_path), "a", "sp-1", "cc-b", "b")
+    for i in range(6):
+        _held(tmp_path, f"cc-b{i}", "b", ".txt", age=i)
+    clock, asked = [0.0], []
+
+    def slow(name):
+        asked.append(name)
+        clock[0] += brief.TMUX_CHECK_TIMEOUT_S
+
+    brief.next_session_lines("a", state=tmp_path, ended_dir=tmp_path / "ended", alive=slow, now=lambda: clock[0])
+    assert asked == ["cc-b"]
+    assert brief.TMUX_BUDGET_S + brief.TMUX_CHECK_TIMEOUT_S < 3  # "timeout 3" in claude_tmux_hook.sh

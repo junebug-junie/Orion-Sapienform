@@ -14,6 +14,7 @@ import tempfile
 import uuid
 from pathlib import Path
 
+from orion.dev_universe.control.log import EventLog
 from orion.dev_universe.tests._claude_tmux_hook_testlib import (
     REPO,
     _show_brief,
@@ -435,3 +436,40 @@ def test_installer_accepts_tmux_3_4(tmp_path):
     assert "#{window_name}" in written
     assert "export KEEP=1" in rc.read_text()
     assert "# >>> orion claude-tmux >>>" in rc.read_text()
+
+
+def _decoy_checkout(tmp_path: Path) -> Path:
+    """A folder like an older worktree: it has its own orion/ package without the helper's code."""
+    old = tmp_path / "old-worktree"
+    pkg = old / "orion" / "dev_universe"
+    pkg.mkdir(parents=True)
+    for init in (old / "orion" / "__init__.py", pkg / "__init__.py"):
+        init.write_text("", encoding="utf-8")
+    (pkg / "session_brief.py").write_text("print('DECOY')\n", encoding="utf-8")
+    return old
+
+
+def test_helpers_use_the_installed_checkout_not_the_current_folders_orion(tmp_path):
+    old = _decoy_checkout(tmp_path)
+    ended, state = tmp_path / "ended", tmp_path / "state"
+    ended.mkdir()
+    log = EventLog(state)
+    log.append("spawned", actor="session:a", authority_class="coordinate", spawn_id="sp", tmux="cc-gone-x", folder="/w")
+    log.append("handoff", actor="session:a", authority_class="coordinate", spawn_id="sp", from_session="a")
+    (ended / "cc-old.live").write_text("session=a\ncwd=/w\n", encoding="utf-8")
+    _stub_tmux(tmp_path)
+    (tmp_path / "bin" / "tmux").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    env = {**os.environ, "PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin", "ORION_CC_ENDED_DIR": str(ended),
+           "ORION_DEV_UNIVERSE_STATE": str(state), "HOME": str(tmp_path)}
+    hook = str(REPO / "scripts" / "claude_tmux_hook.sh")
+    want = "next session: cc-gone-x (closed; its session id was not logged)"
+    subprocess.run(["bash", hook, "ended", "cc-old", "%1", "0"], cwd=old, env=env, check=True, timeout=20)
+    assert (ended / "cc-old.brief.txt").read_text().startswith(want)
+    got = subprocess.run(["bash", hook, "next", "cc-old"], cwd=old, env=env, capture_output=True, text=True, timeout=20)
+    assert got.stdout == want + "\n"
+    fn = REPO / "scripts" / "claude_tmux.bash"
+    row = subprocess.run(
+        ["bash", "-c", f'source "{fn}"; __orion_cc_print_choice 1 cc-old ended /w a'],
+        cwd=old, env=env, capture_output=True, text=True, timeout=20,
+    )
+    assert "cc-old" in row.stdout and "DECOY" not in row.stdout

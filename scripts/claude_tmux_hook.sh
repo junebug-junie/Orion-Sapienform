@@ -41,7 +41,9 @@ __orion_cc_write_brief() {
     echo "claude-tmux: session brief helper missing (re-run scripts/install_claude_tmux.sh)" >&2
     return 0
   fi
-  PYTHONPATH="$repo" timeout 8 python3 -m orion.dev_universe.session_brief write-brief \
+  # PYTHONSAFEPATH: python -m would otherwise load orion/ from the current folder first, and that
+  # is the session's own worktree, which can be older than this helper.
+  PYTHONSAFEPATH=1 PYTHONPATH="$repo" timeout 8 python3 -m orion.dev_universe.session_brief write-brief \
     --tmux "$1" --ended-dir "$dir" >/dev/null 2>&1 || true
 }
 
@@ -75,7 +77,7 @@ __orion_cc_print_next() {
   local repo
   repo=$(__orion_cc_repo_resolve) || return 0
   [ -n "$repo" ] && [ -d "$repo/orion" ] || return 0
-  PYTHONPATH="$repo" timeout 3 python3 -m orion.dev_universe.session_brief next \
+  PYTHONSAFEPATH=1 PYTHONPATH="$repo" timeout 3 python3 -m orion.dev_universe.session_brief next \
     --tmux "$1" --ended-dir "$dir" 2>/dev/null || true
 }
 

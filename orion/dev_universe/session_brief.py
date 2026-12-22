@@ -34,12 +34,17 @@ BRIEF_CLIP = 200
 MAX_BRIEF_FILES = 12
 MAX_HUB_PRS = 5
 HUB_BUDGET_S = 2.0
+# The hook gives "next" 3 s in all. No tmux check starts after the first number of seconds,
+# and one check takes at most the second, so the checks end within 2 s.
+TMUX_BUDGET_S = 1.0
+TMUX_CHECK_TIMEOUT_S = 1.0
 DEFAULT_SNAPSHOT_PATH = DEFAULT_STATE_DIR / "snapshot.json"
 DEFAULT_HUB_URL = "http://localhost:8080"
 
 HubGet = Callable[[str, float], dict[str, Any]]
 Clock = Callable[[], float]
-TmuxAlive = Callable[[str], bool]
+# True: running. False: no such server. None: tmux did not answer, so nobody knows.
+TmuxAlive = Callable[[str], bool | None]
 
 
 def project_dir_name(cwd: str) -> str:
@@ -293,27 +298,54 @@ def orion_rounds_for_pr(pr: int, *, hub_get: HubGet, timeout: float, now: Clock 
         return "unavailable"
 
 
-def tmux_alive(name: str) -> bool:
-    """True when a tmux server with this name still holds its session."""
+def tmux_alive(name: str) -> bool | None:
+    """Whether a tmux server with this name still holds its session. None when it did not answer."""
     try:
         proc = subprocess.run(["tmux", "-L", name, "has-session"], stdin=subprocess.DEVNULL,
-                              capture_output=True, timeout=1)
+                              capture_output=True, timeout=TMUX_CHECK_TIMEOUT_S)
     except (OSError, subprocess.SubprocessError):
-        return False
+        return None
     return proc.returncode == 0
+
+
+def tmux_names_for_session(session_id: str, ended_dir: Path | str) -> list[str]:
+    """Every cc-* name that has held this session, newest first.
+
+    A resumed session gets a new tmux name. The hook's ``track`` writes the session id to
+    ``ended/<name>.live`` while it runs, and ``ended`` moves it to ``<name>.txt``. Files only:
+    asking every tmux socket is too slow for the hook's time limit.
+    """
+    found: dict[str, float] = {}
+    try:
+        paths = [p for p in Path(ended_dir).iterdir() if p.suffix in {".live", ".txt"}]
+    except OSError:
+        return []
+    for path in paths:
+        name = _safe_tmux(path.name.removesuffix(path.suffix))
+        if name is None or name.endswith(".brief") or _parse_ended(path).get("session") != session_id:
+            continue
+        try:
+            found[name] = max(found.get(name, 0.0), path.stat().st_mtime)
+        except OSError:
+            continue
+    return sorted(found, key=lambda n: found[n], reverse=True)
 
 
 def next_session(session_id: str, events: list[dict[str, Any]]) -> dict[str, Any] | None:
     """The newest session in this one's line of handoffs, or None when it never handed off.
 
     ``{tmux, session_id, folder, hops}``. A session that handed off twice (it was
-    resumed) counts its last handoff. ``tmux`` is None when the log has no spawn row.
+    resumed) counts its last handoff, and a successor she stopped does not count.
+    ``tmux`` is None when the log has no spawn row.
     """
     last_spawn: dict[str, str] = {}
     spawned: dict[str, dict[str, Any]] = {}
     bound: dict[str, str] = {}
     for event in events:
         kind, spawn_id = event.get("kind"), event.get("spawn_id")
+        if kind == "successor_stopped" and isinstance(event.get("from_session"), str):
+            last_spawn.pop(event["from_session"], None)  # this event carries no spawn_id
+            continue
         if not isinstance(spawn_id, str) or not spawn_id:
             continue
         if kind == "handoff" and isinstance(event.get("from_session"), str):
@@ -341,8 +373,13 @@ def next_session_lines(
     state: Path | str | None = None,
     ended_dir: Path | str,
     alive: TmuxAlive = tmux_alive,
+    now: Clock | None = None,
 ) -> list[str]:
-    """What to print about the next session. Empty when this session did not hand off."""
+    """What to print about the next session. Empty when this session did not hand off.
+
+    A successor that was resumed runs under another tmux name, so every name that held its
+    session id is checked. Running wins over an ended pane, and that over no answer.
+    """
     if not session_id:
         return []
     log = EventLog(state)
@@ -353,11 +390,26 @@ def next_session_lines(
         return []
     tmux, sid, folder = found["tmux"], found["session_id"], found["folder"]
     later = f", {found['hops']} handoffs on" if found["hops"] > 1 else ""
-    if tmux and alive(tmux):
-        if (Path(ended_dir) / f"{tmux}.showing").exists():
-            return [f"next session: {tmux} (ended{later}; open it and press r to resume)",
-                    f"  tmux -L {tmux} attach"]
-        return [f"next session: {tmux} (running{later})", f"  tmux -L {tmux} attach"]
+    names = [tmux] if tmux else []
+    if sid:
+        names += [n for n in tmux_names_for_session(sid, ended_dir) if n != tmux]
+    clock = now or time.monotonic
+    start = clock()
+    ended = silent = None
+    for name in names:
+        up = alive(name) if clock() - start < TMUX_BUDGET_S else None
+        if up is None:
+            silent = silent or name
+        elif up and (Path(ended_dir) / f"{name}.showing").exists():
+            ended = ended or name
+        elif up:
+            return [f"next session: {name} (running{later})", f"  tmux -L {name} attach"]
+    if ended:
+        return [f"next session: {ended} (ended{later}; open it and press r to resume)",
+                f"  tmux -L {ended} attach"]
+    if silent:
+        return [f"next session: {silent} (tmux did not answer{later}; it may still be running)",
+                f"  tmux -L {silent} attach"]
     name = tmux or "name not logged"
     if sid:
         go = f"cd {shlex.quote(folder)} && " if folder else ""

@@ -12,7 +12,7 @@
 --      One more lifecycle step than v1 lists: refunded/orphaned -> consumed, when a swept caller was only
 --      slow and its call did reach a model. That row keeps refunded_at (the sweep time) and
 --      refund_reason = 'orphaned', so a swept-then-counted call stays visible.
---   3. model_call_budget_refusal (append-only):
+--   3. model_call_budget_refusal (one row per refusal here; v3 adds repeats to the same row and prunes old rows):
 --      records counted-not-carded budget refusals across reserve_call, reserve_planned_calls, and
 --      claim_hourly_slot so Orion can tell "gate consulted and refused" from "gate never consulted"
 --      directly from orion_scope.model_call_budget_status without polluting active call counts.

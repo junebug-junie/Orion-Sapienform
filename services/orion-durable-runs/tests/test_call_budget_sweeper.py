@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 import sys
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -21,8 +20,8 @@ from app.settings import Settings  # noqa: E402
 from orion.exploration.call_budget import CallBudgetConfig, PostgresCallBudget  # noqa: E402
 
 NOW = datetime.now(timezone.utc).replace(microsecond=0)
-REPORT = {"at": NOW.isoformat(), "refunded": 2, "hourly_refunded": 1, "unclaimed_refunded": 1, "refusals_pruned": 3,
-          "prune_error": None}
+REPORT = {"at": NOW.isoformat(), "refunded": 2, "hourly_refunded": 1, "unclaimed_refunded": 1, "sent_counted": 0,
+          "refusals_pruned": 3, "prune_error": None}
 
 
 def drive(loop: sweeper.CallBudgetSweeper, passes: int) -> None:
@@ -74,15 +73,60 @@ def test_a_failed_prune_keeps_the_sweep_and_shows_on_health() -> None:
     assert (loop.passes, loop.refunded_total, loop.last_error) == (1, 2, "InsufficientPrivilege: no DELETE")
 
 
-def test_main_starts_and_stops_it_and_shows_it_on_health(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("enabled", [False, True])
+def test_main_starts_it_shows_it_on_health_and_cancels_it(monkeypatch: pytest.MonkeyPatch, enabled: bool) -> None:
     monkeypatch.setenv("POSTGRES_URI", "postgresql://unused/none")
+    import app.runner as runner_mod
     from app import main
 
-    source = inspect.getsource(main.lifespan)
-    assert "CallBudgetSweeper(_checkpoint_dsn())" in source and "_call_budget_sweeper_task.cancel()" in source
-    body = asyncio.run(main.health())
-    assert body["call_budget_sweeper"] == {"enabled": False}      # the lifespan has not run here
+    seen: list[str] = []
+
+    class Quiet:
+        active_run_ids: list[str] = []
+
+        def __init__(self, *_a, **_k) -> None: ...
+        async def start_background(self) -> None: ...
+        async def stop(self) -> None: ...
+
+        async def sweep_forever(self, stop: asyncio.Event) -> None:
+            await stop.wait()
+
+    class Loop(sweeper.CallBudgetSweeper):
+        async def run_forever(self, stop: asyncio.Event) -> None:
+            seen.append("started")
+            try:
+                await asyncio.Event().wait()     # only a cancel ends it
+            except asyncio.CancelledError:
+                seen.append("cancelled")
+                raise
+
+    async def no_pool() -> object:
+        return object()
+
+    for key, value in dict(enabled=True, orion_bus_enabled=False, resume_on_boot=False, admission_enabled=False,
+                           situation_graph_enabled=False, temporal_self_enabled=False, personality_enabled=False,
+                           checkpoint_prune_mode="off", call_budget_sweeper_enabled=enabled).items():
+        monkeypatch.setattr(main._settings, key, value)
+    monkeypatch.setattr(main, "HeartbeatOnly", Quiet)
+    monkeypatch.setattr(main, "_open_checkpointer", no_pool)
+    monkeypatch.setattr(main, "_checkpoint_dsn", lambda: "dsn")
+    monkeypatch.setattr(main, "_checkpointer_cm", None)
+    monkeypatch.setattr(main, "call_budget_sweeper", None)
+    monkeypatch.setattr(main, "_call_budget_sweeper_task", None)
+    monkeypatch.setattr(runner_mod, "DurableRunner", Quiet)
+    monkeypatch.setattr(sweeper, "CallBudgetSweeper", Loop)
+
+    async def go() -> dict:
+        async with main.lifespan(main.app):
+            await asyncio.sleep(0.01)
+            body = await main.health()
+        await asyncio.sleep(0.01)
+        return body
+
+    body = asyncio.run(go())
+    assert body["call_budget_sweeper"]["enabled"] is enabled
     assert body["model_call_exploration_share"] == main._settings.exploration_call_share
+    assert seen == (["started", "cancelled"] if enabled else [])
 
 
 def test_the_settings_ship_the_sweeper_on_and_the_share_at_zero(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -160,7 +204,7 @@ def test_real_postgres_pass_asks_the_run_registry_and_prunes_old_refusals() -> N
         report = sweeper.run_once(DSN, connect=connect, now=NOW)
 
         assert report == {"at": NOW.isoformat(), "refunded": 3, "hourly_refunded": 1, "unclaimed_refunded": 2,
-                          "refusals_pruned": 1, "prune_error": None}
+                          "sent_counted": 0, "refusals_pruned": 1, "prune_error": None}
         state = dict(conn.execute("SELECT call_id, status FROM model_call_budget_event").fetchall())
         assert {k: state[v] for k, v in given_back.items()} == dict.fromkeys(given_back, "refunded")
         assert {k: state[v] for k, v in kept.items()} == dict.fromkeys(kept, "reserved")
@@ -180,3 +224,9 @@ def test_real_postgres_a_prune_that_fails_does_not_undo_the_sweep() -> None:
         assert report["prune_error"].startswith("UndefinedTable")
         assert conn.execute("SELECT status FROM model_call_budget_event WHERE call_id = %s",
                             (lost.call_id,)).fetchone() == ("refunded",)
+
+
+@needs_postgres
+def test_real_postgres_the_default_connection_autocommits() -> None:
+    with sweeper._connect(DSN) as conn:
+        assert conn.autocommit is True and conn.execute("SELECT 1").fetchone() == (1,)

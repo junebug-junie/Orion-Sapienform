@@ -2337,12 +2337,13 @@ A `PoolTimeout` inside a step is parked and replayed (`pool_wait:N/M` in `last_e
 
 | Reserved call | Given back |
 |---|---|
-| its hour is claimed | 31 minutes after the claim |
+| its hour is claimed, not sent | 31 minutes after the claim |
+| sent (`dispatched_at` is set) | never: 31 minutes after the send it is counted as `consumed` |
 | planned by a run that is over | at the next pass |
 | planned by a run that is still going | not by the sweeper |
 | planned by an id `durable_admission_runs` does not hold | 4 hours after it was reserved |
 
-So a caller passes its durable run id as `plan_batch_id`. No caller reserves calls yet, so a pass finds nothing to do.
+So a caller passes its durable run id as `plan_batch_id`. A run can plan again under the same id; it should refund what the earlier plan did not use, because those calls stay held while the run is live. No caller reserves calls yet, so a pass finds nothing to do.
 
 `/health` `call_budget_sweeper` shows the last pass and the last error. A failed delete shows there too, and does not undo the slots given back. `MODEL_CALL_EXPLORATION_SHARE` (ships `0`, at most `120`) is how many of the 600 daily calls explorers and investigations may use; `/health` shows it as `model_call_exploration_share`.
 

@@ -2,7 +2,8 @@
 
 The counter is ``orion/exploration/call_budget.py`` (issue #5570, issue #5619, issue #5620). A caller that
 dies between reserving a call and settling it leaves the row ``reserved``, and that row keeps using up the day.
-Each pass refunds those rows as ``orphaned``, then deletes refusals older than seven days.
+Each pass refunds those rows as ``orphaned``, unless the call was already sent: the model may have run, so that
+one is counted. Then it deletes refusals older than seven days.
 
 A planned call carries the durable run id that planned it (``plan_batch_id``). This service owns the run registry,
 so it can say whether that run is over: a finished run's unsent calls go back at once, a running run keeps
@@ -55,6 +56,7 @@ def run_once(dsn: str, *, connect: Callable[[str], AbstractContextManager[Any]] 
             "refunded": len(swept.refunded_call_ids),
             "hourly_refunded": swept.hourly_refunded,
             "unclaimed_refunded": swept.unclaimed_refunded,
+            "sent_counted": len(swept.counted_call_ids),
             "refusals_pruned": None,
             "prune_error": None,
         }
@@ -88,8 +90,9 @@ class CallBudgetSweeper:
         self.last, self.last_error = report, report["prune_error"]
         if report["prune_error"]:
             logger.warning("call_budget_prune_failed error=%s", report["prune_error"])
-        logger.info("call_budget_sweep refunded=%s hourly=%s unclaimed=%s refusals_pruned=%s", report["refunded"],
-                    report["hourly_refunded"], report["unclaimed_refunded"], report["refusals_pruned"])
+        logger.info("call_budget_sweep refunded=%s hourly=%s unclaimed=%s sent_counted=%s refusals_pruned=%s",
+                    report["refunded"], report["hourly_refunded"], report["unclaimed_refunded"],
+                    report["sent_counted"], report["refusals_pruned"])
         return report
 
     async def run_forever(self, stop: asyncio.Event) -> None:

@@ -3,7 +3,7 @@
 -- (issue #5159 Step 7a, issue #5571 Step 7b; docs/superpowers/specs/2026-12-15-prime-presence-mesh-design.md, line 755).
 -- Not a migration. Not applied by merging this file. WAITS FOR JUNIPER'S YES.
 -- Apply AFTER services/orion-sql-db/manual_migration_model_call_budget_v1.sql, _v2.sql and _v3.sql
--- (v3 adds work_key, attempts and last_refused_at, which the status view reads), and only after Juniper says yes
+-- (v3 adds work_key, attempts, last_refused_at and dispatched_at, which these views read), and only after Juniper says yes
 -- to this exact command, through scripts/apply_orion_readonly_grant.py once this file is the copy
 -- on origin/main:
 --   python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-20_grant_orion_readonly_model_call_budget.sql
@@ -15,7 +15,7 @@
 -- (600/24h total, 120/24h max exploration share, bands 100/250/150/100, 15/h Denver daytime 06:00-19:00),
 -- plus exploration_share_effective (latest stamped MODEL_CALL_EXPLORATION_SHARE; NULL until a caller
 -- has run), exploration_remaining_effective_24h, refused_work_24h (pieces of work refused),
--- refused_24h (calls refused: the largest ask of each piece of work, summed), refused_by_reason_24h (JSONB,
+-- refused_24h (the largest single ask of each piece of work, summed: ten one-call asks from one run are 1), refused_by_reason_24h (JSONB,
 -- the same per reason; work refused for two reasons is in both), exploration_share_observed_at,
 -- refused_events_24h (attempts: one call refused 20 times is 1 piece of work and 20 attempts), and exploration_share_min_24h /
 -- exploration_share_max_24h (24h spread across stamped shares so multi-caller disagreement or a
@@ -29,7 +29,7 @@
 -- so refused_24h and refused_events_24h both count it.
 -- New columns are appended at the end of both views so CREATE OR REPLACE VIEW stays idempotent.
 -- In scripts/check_orion_readonly_blind_live.py GRANT_FILES since issue #5575. Applied live before
--- refused_work_24h was added (issue #5620): run it again to get that column. It adds no new grant.
+-- refused_work_24h and dispatched_at were added (issue #5619, issue #5620): run it again to get those columns. It adds no new grant.
 --
 -- Checked against orion/dream/introspect_sql.py and scripts/check_orion_readonly_blind_live.py:
 -- model_call_budget_event and model_call_budget_refusal are not experiment-arm tables and hold no
@@ -53,7 +53,8 @@ CREATE OR REPLACE VIEW orion_scope.model_call_budget_event AS
          e.caller_ref,
          e.gpu_lease_id,
          e.plan_batch_id,
-         e.exploration_share_at_reserve
+         e.exploration_share_at_reserve,
+         e.dispatched_at
     FROM public.model_call_budget_event e;
 
 CREATE OR REPLACE VIEW orion_scope.model_call_budget_status AS

@@ -33,6 +33,7 @@ from orion.exploration.call_budget import (
     INSERT_REFUSAL_SQL,
     LOCK_SQL,
     MARK_CONSUMED_SQL,
+    MARK_DISPATCHED_SQL,
     NON_COUNTED_USES,
     PRUNE_REFUSALS_SQL,
     REASON_BAND_LIMIT_EXHAUSTED,
@@ -49,6 +50,7 @@ from orion.exploration.call_budget import (
     SELECT_EVENT_FOR_CLAIM_SQL,
     SELECT_RESERVED_FOR_SWEEP_SQL,
     STAMP_HOURLY_CLAIM_SQL,
+    SWEEP_COUNT_SENT_CALLS_SQL,
     SWEEP_REFUND_CALLS_SQL,
     CallBudgetConfig,
     CallBudgetEvent,
@@ -565,6 +567,7 @@ class _FakePostgresConn:
                 "gpu_lease_id": p["gpu_lease_id"],
                 "plan_batch_id": p["plan_batch_id"],
                 "exploration_share_at_reserve": p["exploration_share_at_reserve"],
+                "dispatched_at": None,
             }
             return _FakeCursor(None)
         if sql == INSERT_REFUSAL_SQL:
@@ -617,8 +620,16 @@ class _FakePostgresConn:
                     "band_group": r["band_group"],
                     "caller_ref": r["caller_ref"],
                     "refund_reason": r["refund_reason"],
+                    "plan_batch_id": r["plan_batch_id"],
+                    "dispatched_at": r["dispatched_at"],
                 }
             )
+        if sql == MARK_DISPATCHED_SQL:
+            r = self.rows.get(p["call_id"])
+            if r and r["status"] == "reserved" and r["hourly_claimed_at"] and not r["dispatched_at"]:
+                r["dispatched_at"] = p["now"]
+                return _FakeCursor({"call_id": r["call_id"]})
+            return _FakeCursor(None)
         if sql == STAMP_HOURLY_CLAIM_SQL:
             r = self.rows.get(p["call_id"])
             if r and r["status"] == "reserved" and r["hourly_claimed_at"] is None:
@@ -656,6 +667,7 @@ class _FakePostgresConn:
                         "reserved_at": r["reserved_at"],
                         "hourly_claimed_at": r["hourly_claimed_at"],
                         "plan_batch_id": r["plan_batch_id"],
+                        "dispatched_at": r.get("dispatched_at"),
                     }
                     for r in reserved
                 ]
@@ -665,12 +677,19 @@ class _FakePostgresConn:
             refunded: list[dict[str, Any]] = []
             for cid in p["call_ids"]:
                 r = self.rows.get(cid)
-                if r and r["status"] == "reserved":
+                if r and r["status"] == "reserved" and r.get("dispatched_at") is None:
                     r["status"] = "refunded"
                     r["refunded_at"] = p["now"]
                     r["refund_reason"] = p["reason"]
                     refunded.append({"call_id": cid})
             return _FakeCursor(rows=refunded)
+        if sql == SWEEP_COUNT_SENT_CALLS_SQL:
+            assert self.in_tx is True
+            sent = [r for r in map(self.rows.get, p["call_ids"])
+                    if r and r["status"] == "reserved" and r.get("dispatched_at")]
+            for r in sent:
+                r["status"], r["consumed_at"] = "consumed", p["now"]
+            return _FakeCursor(rows=[{"call_id": r["call_id"]} for r in sent])
         raise AssertionError(f"unexpected SQL: {sql}")
 
 
@@ -1419,7 +1438,88 @@ def test_after_dispatch_only_a_pre_model_gateway_error_refunds(backend: str) -> 
             assert refused.record_gateway_outcome({"error": "gpu_pool_unavailable"}) is False
             raise ValueError("no seat")
     assert refused.outcome == "refunded" and refused.refund_reason == "pre_model:gpu_pool_unavailable"
+    with reserved_model_call(store, "replicant", band=2, now=t0) as no_grant:
+        no_grant.mark_dispatched()
+        assert no_grant.record_gateway_outcome({"error": "no_pool_grant", "route": "agent"}) is False
+    assert no_grant.outcome == "refunded"
     assert store.snapshot(t0).total_used_24h == 3
+
+
+def _check_a_crash_after_the_send(store: Any, t0: datetime, status: Any) -> None:
+    """The sender dies with no settle. Nobody sends that call twice, and the sweeper counts it."""
+    cid = store.reserve_planned_calls("replicant", band=2, count=1, now=t0, plan_batch_id="run-1").call_ids[0]
+    assert store.mark_dispatched(cid, t0) is False  # no hour claimed yet
+    first = guard_reserved_call(store, cid, now=t0).__enter__()
+    twin = guard_reserved_call(store, cid, now=t0).__enter__()
+    first.mark_dispatched()
+    with pytest.raises(RuntimeError, match="already sent"):
+        first.mark_dispatched()
+    # A second guard that entered before the send: it may not send, and its exit leaves the row alone.
+    with pytest.raises(RuntimeError, match="may not be sent"):
+        twin.mark_dispatched()
+    assert twin.__exit__(RuntimeError, None, None) is False and status(cid) == "reserved"
+    # The resumed run asks again.
+    with guard_reserved_call(store, cid, now=t0 + timedelta(minutes=30)) as resumed:
+        assert resumed.allowed is False and resumed.refusal_reason == REASON_CALL_NOT_RESERVED
+    assert status(cid) == "reserved"
+    stale = t0 + timedelta(seconds=DEFAULT_HOURLY_STALE_AFTER_SEC)
+    swept = store.sweep_orphaned_reservations(stale, is_batch_live=lambda _b: False)
+    assert (swept.counted_call_ids, swept.refunded_call_ids) == ((cid,), ())
+    assert status(cid) == "consumed" and store.snapshot(stale).total_used_24h == 1
+
+
+def _check_a_late_send_gets_its_own_31_minutes(store: Any, t0: datetime, status: Any) -> None:
+    cid = store.reserve_planned_calls("replicant", band=2, count=1, now=t0).call_ids[0]
+    assert store.claim_hourly_slot(cid, t0).allowed is True
+    with guard_reserved_call(store, cid, now=t0 + timedelta(minutes=30)) as late:
+        late.mark_dispatched()
+        swept = store.sweep_orphaned_reservations(t0 + timedelta(minutes=32))
+        assert (swept.counted_call_ids, swept.refunded_call_ids) == ((), ())
+        late.record_gateway_outcome({"error": "gpu_pool_unavailable"})
+    assert status(cid) == "refunded"
+    # Swept between the claim and the send: the slot is gone, so the call may not be sent.
+    lost = store.reserve_planned_calls("replicant", band=2, count=1, now=t0).call_ids[0]
+    guard = guard_reserved_call(store, lost, now=t0).__enter__()
+    assert store.sweep_orphaned_reservations(t0 + timedelta(minutes=32)).refunded_call_ids == (lost,)
+    with pytest.raises(RuntimeError, match="may not be sent"):
+        guard.mark_dispatched()
+
+
+def _check_one_run_can_plan_twice(store: Any, t0: datetime) -> None:
+    plans = [
+        store.reserve_planned_calls("replicant", band=3, count=2, now=t0, plan_batch_id="run-2") for _ in range(2)
+    ]
+    assert len({cid for p in plans for cid in p.call_ids}) == 4
+    ended = store.sweep_orphaned_reservations(t0, is_batch_live=lambda b: b != "run-2")
+    assert set(ended.refunded_call_ids) == {cid for p in plans for cid in p.call_ids}
+
+
+def _check_a_refused_plan_counts_under_its_run(store: Any, t0: datetime) -> None:
+    before = store.snapshot(t0)
+    for _ in range(3):
+        refused = store.reserve_planned_calls("replicant", band=2, count=251, now=t0, plan_batch_id="run-3")
+        assert refused.reason == REASON_BAND_LIMIT_EXHAUSTED
+    after = refused.snapshot
+    assert after.refused_work_24h - before.refused_work_24h == 1
+    assert after.refused_24h - before.refused_24h == 251
+    assert after.refused_events_24h - before.refused_events_24h == 3
+
+
+@pytest.mark.parametrize("backend", ["memory", "postgres"])
+@pytest.mark.parametrize("check", [_check_a_crash_after_the_send, _check_a_late_send_gets_its_own_31_minutes])
+def test_a_sent_call_is_remembered_in_the_row(backend: str, check: Any) -> None:
+    store, conn = _make_store(backend, CallBudgetConfig())
+
+    def status(cid: str) -> str:
+        return conn.rows[cid]["status"] if conn is not None else store.get_event(cid).status
+
+    check(store, _denver(2026, 12, 20, 22, 0), status)
+
+
+@pytest.mark.parametrize("backend", ["memory", "postgres"])
+@pytest.mark.parametrize("check", [_check_one_run_can_plan_twice, _check_a_refused_plan_counts_under_its_run])
+def test_a_run_id_is_enough_for_a_planning_caller(backend: str, check: Any) -> None:
+    check(_make_store(backend, CallBudgetConfig())[0], _denver(2026, 12, 20, 22, 0))
 
 
 @pytest.mark.parametrize("backend", ["memory", "postgres"])
@@ -1629,6 +1729,19 @@ def test_real_postgres_v1_v2_views_and_call_budget_lifecycle_if_throwaway_db_con
             used = planned.snapshot.hourly_used_1h
             assert store.mark_consumed(planned.call_ids[0], now) is True
             assert store.snapshot(now).hourly_used_1h == used + 1
+            # The same crash, late-send, replan and refused-plan checks as above, on real SQL.
+            def status(cid: str) -> str:
+                return conn.execute(
+                    "SELECT status FROM orion_scope.model_call_budget_event WHERE call_id = %s", (cid,)
+                ).fetchone()[0]
+
+            for check in (_check_a_crash_after_the_send, _check_a_late_send_gets_its_own_31_minutes):
+                conn.execute("TRUNCATE public.model_call_budget_event")
+                check(store, _denver(2026, 12, 20, 22, 0), status)
+            # That check left a refusal in the past, which the retention check at the end would count.
+            conn.execute("DELETE FROM public.model_call_budget_refusal WHERE refused_at < %s", (now - timedelta(hours=1),))
+            for check in (_check_one_run_can_plan_twice, _check_a_refused_plan_counts_under_its_run):
+                check(store, now)
             # Issue #5620 on real SQL: 20 tries of one call are one piece of work; code and view agree.
             view_sql = (
                 "SELECT refused_work_24h, refused_24h, refused_events_24h, refused_by_reason_24h "

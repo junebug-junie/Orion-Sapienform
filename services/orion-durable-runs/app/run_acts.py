@@ -242,11 +242,11 @@ def _horizon_sec(family: RunActFamily, state: dict[str, Any], opened_at: datetim
 
 def run_parent_act_id(family: RunActFamily, state: dict[str, Any]) -> str | None:
     """The act that caused this run (issue #5590), only where the run's own brief names it: a carried intention holds
-    Prime's take-on act (``IntentionCarryBriefV1.prime_act_id``). None for every other family; never guessed."""
-    if family.family != "intention_carry":
-        return None
+    Prime's take-on act (``IntentionCarryBriefV1.prime_act_id``), an investigate run that took Prime's question holds
+    that question's act (``CuriosityRunBriefV1.parent_act_id``). None for every other family; never guessed."""
+    key = {"intention_carry": "prime_act_id", "curiosity_investigate": "parent_act_id"}.get(family.family)
     brief = state.get("brief") if isinstance(state.get("brief"), dict) else {}
-    return str(brief.get("prime_act_id") or "").strip() or None
+    return (str(brief.get(key) or "").strip() or None) if key else None
 
 
 def build_run_act(family: RunActFamily, state: dict[str, Any], *, opened_at: datetime, grant_entry_id: str) -> ActV1:

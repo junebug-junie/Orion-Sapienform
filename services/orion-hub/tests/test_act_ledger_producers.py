@@ -127,6 +127,77 @@ async def test_read_look_act_open_and_close_share_identity():
     assert closed.act.outcome.value == 0.0 and closed.act.outcome.note == "no_read_evidence"
 
 
+class _LedgerConn:
+    """The two lookups of read_parent_act_id over an in-memory ledger and seed table."""
+
+    def __init__(self, acts=(), seeds=None):
+        self.acts, self.seeds = set(acts), seeds or {}
+
+    async def fetchval(self, sql, arg):
+        if "world_pulse_read_seed" in sql:
+            return self.seeds.get(arg)
+        return next((a for a in arg if a in self.acts), None)
+
+
+def _asked_seed(**request):
+    from orion.schemas.reading import ReadingRequestedV1
+    from orion.schemas.world_pulse_read import WorldPulseReadSeedV1
+
+    req = ReadingRequestedV1(url="https://example.org/a", **request)
+    return WorldPulseReadSeedV1(seed_id=f"reading:{req.request_id}", kind="reading", run_id="r", url=str(req.url),
+                                request=req)
+
+
+@pytest.mark.asyncio
+async def test_a_read_names_the_act_that_asked_for_it():
+    """Issue #5590: the curiosity run, or the earlier read, and only when the ledger holds that act."""
+    from uuid import uuid4
+
+    from orion.grammar.durable_run_acts import durable_run_act_id
+
+    asked = _asked_seed(requested_by="orion", invocation_context="curiosity", parent_run_id="run-1")
+    for line in ("curiosity_investigate", "self_inquiry"):
+        run_act = durable_run_act_id(line, "run-1")
+        assert await act_emit.read_parent_act_id(_LedgerConn({run_act}), asked) == run_act
+    assert await act_emit.read_parent_act_id(_LedgerConn(), asked) is None, "an urgent run opened no act"
+
+    # A read that another read led to names that read, not the run behind both.
+    first = uuid4()
+    follow = _asked_seed(requested_by="orion", invocation_context="curiosity", parent_run_id="run-1",
+                         parent_request_id=first)
+    first_act = act_emit._read_act(SimpleNamespace(seed_id=f"reading:{first}")).act_id
+    ledger = _LedgerConn({first_act, run_act}, {first: f"reading:{first}"})
+    assert await act_emit.read_parent_act_id(ledger, follow) == first_act
+
+    # A chat's correlation id in parent_run_id is not a run.
+    chat = _asked_seed(requested_by="juniper", invocation_context="unified_chat", parent_run_id="run-1")
+    assert await act_emit.read_parent_act_id(_LedgerConn({run_act}), chat) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("db_up", [True, False])
+async def test_the_read_act_opens_with_its_parent_and_still_opens_when_the_lookup_fails(db_up):
+    from orion.grammar.durable_run_acts import durable_run_act_id
+    from scripts import world_pulse_read_pipeline as pipe
+
+    run_act = durable_run_act_id("curiosity_investigate", "run-1")
+    seed = _asked_seed(requested_by="orion", invocation_context="curiosity", parent_run_id="run-1")
+    obj = pipe.WorldPulseReadPipeline.__new__(pipe.WorldPulseReadPipeline)
+    obj._bus = _Bus()
+
+    async def with_conn(fn):
+        if not db_up:
+            raise RuntimeError("db down")
+        return await fn(_LedgerConn({run_act}))
+
+    obj._with_conn = with_conn
+    obj._note_read_state(seed.seed_id, {"work_started": True, "history": [
+        {"event": "run.started", "generated_at": "2026-10-16T15:00:00Z"}]})
+    await obj._open_read_act(seed)
+    (opened,) = obj._bus.events()
+    assert opened.act.parent_act_id == (run_act if db_up else None)
+
+
 @pytest.mark.asyncio
 async def test_read_failure_closes_only_when_no_retry_is_scheduled(monkeypatch):
     from scripts import world_pulse_read_pipeline as pipe

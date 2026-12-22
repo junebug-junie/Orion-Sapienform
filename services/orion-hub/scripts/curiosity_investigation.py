@@ -161,12 +161,14 @@ from orion.curiosity.kickoff_prompt import (
 from orion.curiosity.focus import (
     TAKEN as FOCUS_TAKEN,
     fail_focus,
+    is_prime_focus,
     read_disposition,
     read_for_runs as read_focus_for_runs,
     release_focus,
     stamp_focus_outcome,
     take_focus,
 )
+from orion.curiosity.replica.answers import question_act_id
 from orion.consult.beliefs import (
     PRIOR_RUNS_CYPHER,
     consult_evidence_cypher,
@@ -2221,6 +2223,12 @@ class CuriosityInvestigation:
             logger.warning("curiosity_focus_anchor_invalid run=%s focus_id=%s err=%s", run_id, focus.focus_id, exc)
             return None
 
+    @staticmethod
+    def _focus_parent_act_id(focus) -> Optional[str]:
+        """Prime's question act when this run took Prime's question (issue #5590), else None: a focus from a chat,
+        from Juniper or from the self-question door has no question act."""
+        return question_act_id(str(focus.focus_id)) if focus is not None and is_prime_focus(focus) else None
+
     async def _stamp_focus(self, run_id: str, *, turn_ok: bool) -> None:
         """Turn end: the focus this run took becomes `ran` (with the disposition the run wrote on
         its :TurnOutcome; none = unknown) or `failed`. Read-only on the graph. Never raises.
@@ -3115,6 +3123,7 @@ class CuriosityInvestigation:
         focus = await self._take_focus(view, run_id)
         # Typed copy for the governor's task anchor (survives CLI compaction).
         focus_anchor = self._focus_anchor(focus, run_id)
+        parent_act_id = self._focus_parent_act_id(focus)
         open_lived_questions = await self._read_open_lived_questions(run_id)
         # Both durable-runs reads at once: each is bounded by TEMPORAL_SELF_FACT_TIMEOUT_SEC
         # and neither ever raises, so the kickoff waits for the slower one only.
@@ -3199,6 +3208,7 @@ class CuriosityInvestigation:
                     material=material,
                     retrieval_query=retrieval_query,
                     **({"focus": focus_anchor} if focus_anchor is not None else {}),
+                    **({"parent_act_id": parent_act_id} if parent_act_id else {}),
                     **({"operator_forced": True} if operator_forced else {}),
                 )
             except asyncio.CancelledError:
@@ -7673,6 +7683,7 @@ class CuriosityInvestigation:
         timeout_sec: Optional[float] = None,
         retrieval_query: Optional[str] = None,
         focus: Optional[CuriosityFocusAnchorV1] = None,
+        parent_act_id: Optional[str] = None,
         operator_forced: bool = False,
         rendered_prior_run_id: Optional[str] = None,
         self_question_id: Optional[str] = None,
@@ -7707,6 +7718,7 @@ class CuriosityInvestigation:
             urgent=urgent,
             retrieval_query=cap_retrieval_query(retrieval_query),
             focus=focus,
+            parent_act_id=parent_act_id,
             operator_forced=True if operator_forced else None,
             rendered_prior_run_id=(str(rendered_prior_run_id).strip() or None) if rendered_prior_run_id else None,
             self_question_id=(str(self_question_id).strip() or None) if self_question_id else None,
@@ -7793,6 +7805,7 @@ class CuriosityInvestigation:
         timeout_sec: Optional[float] = None,
         retrieval_query: Optional[str] = None,
         focus: Optional[CuriosityFocusAnchorV1] = None,
+        parent_act_id: Optional[str] = None,
         operator_forced: bool = False,
         rendered_prior_run_id: Optional[str] = None,
         self_question_id: Optional[str] = None,
@@ -7807,7 +7820,8 @@ class CuriosityInvestigation:
             correlation_id=correlation_id,
             brief=self._run_brief(
                 prompt=prompt, material=material, line=line, urgent=urgent, timeout_sec=timeout_sec,
-                retrieval_query=retrieval_query, focus=focus, operator_forced=operator_forced,
+                retrieval_query=retrieval_query, focus=focus, parent_act_id=parent_act_id,
+                operator_forced=operator_forced,
                 rendered_prior_run_id=rendered_prior_run_id,
                 self_question_id=self_question_id,
                 shown_day_correction_ids=shown_day_correction_ids,

@@ -447,3 +447,6 @@ def test_a_carried_intention_names_primes_take_on_act_as_its_parent():
     assert act("intention_carry", {"prime_act_id": prime.act_id}).parent_act_id == prime.act_id
     assert act("intention_carry", {}).parent_act_id is None
     assert act("journal_compose", {"prime_act_id": prime.act_id}).parent_act_id is None
+    # An investigate run that took Prime's question (Hub puts the question's act on the brief).
+    assert act("curiosity_investigate", {"parent_act_id": prime.act_id}).parent_act_id == prime.act_id
+    assert act("curiosity_investigate", {}).parent_act_id is None

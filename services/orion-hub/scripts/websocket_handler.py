@@ -4,12 +4,14 @@ from __future__ import annotations
 import asyncio
 from time import perf_counter
 import base64
+import contextlib
 import json
 import logging
 import os
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
+from weakref import WeakKeyDictionary
 
 from fastapi import WebSocket, WebSocketDisconnect
 from starlette.websockets import WebSocketState
@@ -47,7 +49,15 @@ from scripts.cortex_chat_display import hub_effective_chat_text
 from orion.rest_mode.notes import note_meta as rest_note_meta
 from scripts.outreach_provenance import reply_stamp_for_session
 from scripts.utils import split_sentences
-from scripts.turn_cancel import cancel_in_flight_turn, run_awaitable_cancel_on_ws_disconnect
+from scripts.turn_cancel import cancel_in_flight_turn
+from scripts.turn_lanes import (
+    STILL_ANSWERING_KEY,
+    ConnectionLanes,
+    Lane,
+    LaneMessage,
+    TurnSocket,
+    lane_for_message,
+)
 from scripts.settings import settings
 from scripts.trace_payloads import extract_agent_trace_payload
 from scripts.voice_stt_errors import (
@@ -71,37 +81,36 @@ from orion.cognition.verb_activation import is_active
 
 logger = logging.getLogger("orion-hub.ws")
 
-# Registry of the turn each live WS connection currently owns, keyed by a
-# per-connection id (NOT session_id — session_id is persisted client-side in
-# localStorage and shared across every browser tab on the same origin, so keying
-# on it would let a "stop" click in one tab cancel another tab's turn). The main
-# receive loop below blocks awaiting the in-flight turn between
-# websocket.receive_text() calls, so a same-connection "stop" message would sit
-# unread until the turn already finished — a stop command needs a side channel.
-# The HTTP cancel endpoint (api_routes.api_chat_turn_cancel) looks a connection up
-# here and reuses the same cancel_in_flight_turn() path WS-disconnect already uses.
-#
-# Each entry is the connection's own `active_turn` dict, stored by reference and
-# registered once at connection setup — mutating `active_turn` in the main loop
-# (as it already does) is automatically visible here with no separate
-# register/clear calls to keep in sync at every turn site.
-_ACTIVE_TURNS_BY_CONNECTION: Dict[str, Dict[str, Optional[str]]] = {}
+# The turns each live WS connection currently owns, keyed by a per-connection id
+# (NOT session_id — session_id is persisted client-side in localStorage and shared
+# across every browser tab on the same origin, so keying on it would let a "stop"
+# click in one tab cancel another tab's turn). The HTTP cancel endpoint
+# (api_routes.api_chat_turn_cancel) and the car's quiet clock look a connection up
+# here. An entry stays until the connection's last turn is over, also after the
+# page has gone.
+_ACTIVE_TURNS_BY_CONNECTION: Dict[str, ConnectionLanes] = {}
 
 
-
-async def cancel_active_turn_for_connection(
-    connection_id: str, *, bus: Any, reason: str = "user_stop"
-) -> Optional[str]:
-    """Cancel whichever turn `connection_id` currently owns. Returns the cancelled
-    correlation_id, or None if that connection has no turn in flight.
+async def cancel_turns_for_connection(
+    connection_id: str,
+    *,
+    bus: Any,
+    correlation_id: Optional[str] = None,
+    client_turn_id: Optional[str] = None,
+    reason: str = "user_stop",
+) -> List[LaneMessage]:
+    """Stop one of `connection_id`'s turns by either id, or all of them when neither is
+    given (a page from before lanes cannot say which). Returns the stopped messages,
+    [] when nothing matched.
     """
-    entry = _ACTIVE_TURNS_BY_CONNECTION.get(str(connection_id or "").strip())
-    if not entry or not entry.get("correlation_id"):
-        return None
-    corr = str(entry["correlation_id"])
-    kind = str(entry.get("kind") or "orion")
-    await cancel_in_flight_turn(bus=bus, correlation_id=corr, kind=kind, reason=reason)
-    return corr
+    lanes = _ACTIVE_TURNS_BY_CONNECTION.get(str(connection_id or "").strip())
+    if lanes is None:
+        return []
+
+    async def _cancel(corr: str, kind: str) -> None:
+        await cancel_in_flight_turn(bus=bus, correlation_id=corr, kind=kind, reason=reason)
+
+    return await lanes.stop(_cancel, correlation_id=correlation_id, client_turn_id=client_turn_id)
 
 
 async def _safe_ws_send_json(websocket: WebSocket, payload: Any) -> bool:
@@ -122,6 +131,15 @@ async def _safe_ws_send_json(websocket: WebSocket, payload: Any) -> bool:
             logger.warning("ws_send_json_skipped runtime_error=%s", exc)
             return False
         raise
+
+
+def _drop_history_item(history: List[Dict[str, Any]], item: Dict[str, Any]) -> None:
+    """Take one message back out of the shared history: that very item, not the last one, because
+    another lane may have added to the list since."""
+    for index in range(len(history) - 1, -1, -1):
+        if history[index] is item:
+            del history[index]
+            return
 
 
 def _thought_debug_enabled() -> bool:
@@ -824,6 +842,11 @@ def chunk_text_for_speech(
     return chunks
 
 
+# One reply is spoken to its end before the next one starts. Two lanes can finish
+# together, and both push chunks onto the same socket's queue.
+_SPEECH_LOCKS: "WeakKeyDictionary[asyncio.Queue, asyncio.Lock]" = WeakKeyDictionary()
+
+
 async def run_tts_remote(
     text: str,
     tts_client,
@@ -876,42 +899,43 @@ async def run_tts_remote(
 
     total = len(chunks)
     try:
-        for index, chunk in enumerate(chunks):
-            result = await synthesize_tts_reply(
-                chunk,
-                tts_client,
-                timeout_sec=float(settings.HUB_TTS_TIMEOUT_SEC),
-                lane="ws",
-                correlation_id=correlation_id,
-                session_id=session_id,
-                chunk_index=index,
-                chunk_total=total,
-            )
-            if not result:
-                return
-            msg = {**result, "state": "speaking" if "audio_response" in result else "idle"}
-            # Chunk position rides the frame so a device report can say WHICH part
-            # of the reply it covers (review round 3: one spoken reply is several
-            # chunks, and per-chunk rows alone cannot answer "did she hear the
-            # whole line"). The browser ignores unknown keys; talk_client echoes
-            # both back in playback_done. An older client that does not echo them
-            # leaves Hub writing per-chunk rows with no position -- same as before,
-            # just without a line verdict.
-            msg["chunk_index"] = index
-            msg["chunk_total"] = total
-            if "tts_error" in result:
-                # Stop the stream rather than skipping ahead. Playing chunk 3
-                # after chunk 2 failed would speak a reply with a hole in the
-                # middle and no indication anything was dropped -- worse than
-                # stopping, because it is silently wrong rather than visibly
-                # short. The browser surfaces tts_error as a warning line.
-                if index == 0:
-                    if bus is not None:
-                        await release_chat_turn_effect(bus, effect=EFFECT_TTS, chat_correlation_id=correlation_id)
-                msg["text"] = chunk
+        async with _SPEECH_LOCKS.setdefault(queue, asyncio.Lock()):
+            for index, chunk in enumerate(chunks):
+                result = await synthesize_tts_reply(
+                    chunk,
+                    tts_client,
+                    timeout_sec=float(settings.HUB_TTS_TIMEOUT_SEC),
+                    lane="ws",
+                    correlation_id=correlation_id,
+                    session_id=session_id,
+                    chunk_index=index,
+                    chunk_total=total,
+                )
+                if not result:
+                    return
+                msg = {**result, "state": "speaking" if "audio_response" in result else "idle"}
+                # Chunk position rides the frame so a device report can say WHICH part
+                # of the reply it covers (review round 3: one spoken reply is several
+                # chunks, and per-chunk rows alone cannot answer "did she hear the
+                # whole line"). The browser ignores unknown keys; talk_client echoes
+                # both back in playback_done. An older client that does not echo them
+                # leaves Hub writing per-chunk rows with no position -- same as before,
+                # just without a line verdict.
+                msg["chunk_index"] = index
+                msg["chunk_total"] = total
+                if "tts_error" in result:
+                    # Stop the stream rather than skipping ahead. Playing chunk 3
+                    # after chunk 2 failed would speak a reply with a hole in the
+                    # middle and no indication anything was dropped -- worse than
+                    # stopping, because it is silently wrong rather than visibly
+                    # short. The browser surfaces tts_error as a warning line.
+                    if index == 0:
+                        if bus is not None:
+                            await release_chat_turn_effect(bus, effect=EFFECT_TTS, chat_correlation_id=correlation_id)
+                    msg["text"] = chunk
+                    await queue.put(msg)
+                    return
                 await queue.put(msg)
-                return
-            await queue.put(msg)
     except Exception:
         if bus is not None:
             await release_chat_turn_effect(bus, effect=EFFECT_TTS, chat_correlation_id=correlation_id)
@@ -990,14 +1014,9 @@ async def websocket_endpoint(websocket: WebSocket):
     # open-but-idle-tab outreach case the old accept-time comment cared about
     # is unchanged in practice. A car socket never calls it at all.
     drain_task = asyncio.create_task(drain_queue(websocket, tts_q, biometrics_cache, connection_id=connection_id))
-    # Active FCC / harness turn for this socket — cancelled on WS disconnect.
-    active_turn: Dict[str, Optional[str]] = {"correlation_id": None, "kind": None}
-    # Registered by reference: mutating active_turn above is automatically visible
-    # to the /api/chat/turn/cancel endpoint's lookup, no separate sync needed.
-    _ACTIVE_TURNS_BY_CONNECTION[connection_id] = active_turn
 
-    # Endogenous outreach needs the same two things by reference: this socket's
-    # outbound queue (to push an unsolicited Orion bubble) and active_turn (so it
+    # Endogenous outreach needs two things by reference: this socket's outbound
+    # queue (to push an unsolicited Orion bubble) and its running turns (so it
     # never speaks over a turn in flight). Best-effort: outreach is optional.
     endogenous_outreach = getattr(scripts.main, "endogenous_outreach", None)
     # Same queue, so a Claude reply reaches the browser by the identical path
@@ -1034,156 +1053,16 @@ async def websocket_endpoint(websocket: WebSocket):
         if notification_cache is not None:
             notification_cache.register_queue(tts_q)
         if endogenous_outreach is not None:
-            endogenous_outreach.register_connection(connection_id, tts_q, active_turn)
+            endogenous_outreach.register_connection(connection_id, tts_q, lanes.any_turn)
         if room_relay is not None:
             room_relay.register_connection(connection_id, tts_q)
 
-    try:
-        while True:
-            # Idle marker for endogenous outreach. Control reaches this line
-            # only when the previous message has been fully handled -- every
-            # `continue` in this loop body passes through here -- so it is the
-            # one reliable "this socket is done" point without restructuring the
-            # loop. Paired with note_busy() just below.
-            if endogenous_outreach is not None:
-                endogenous_outreach.note_idle(connection_id)
-            raw = await websocket.receive_text()
-            if presence_state:
-                presence_state.heartbeat()
-            try:
-                data: Dict[str, Any] = json.loads(raw)
-            except json.JSONDecodeError:
-                continue
-
-            # Explore-talk car claim (issue #5035). `audio_origin=car` is a
-            # client claim on a socket /ws accepts with no credential check;
-            # it is never authority by itself. The host check is the peer IP
-            # against HUB_EXPLORE_TALK_CAR_IPS (empty = refuse every claim).
-            # A refused claim keeps the socket as an ordinary socket -- it
-            # does not join the thread as the car, is not registered with
-            # outreach/notifications/room relay, and never reaches the quiet
-            # clock. The lease id is a separate field (car_lease_id), never
-            # the chat session_id.
-            if (str(data.get("audio_origin") or "").strip() == "car"
-                    or explore_talk.is_car_socket(connection_id)):
-                if str(data.get("type") or "").strip() == "playback_done":
-                    if explore_talk.is_car_socket(connection_id):
-                        def _chunk_int(key: str) -> Optional[int]:
-                            v = data.get(key)
-                            return v if isinstance(v, int) and not isinstance(v, bool) else None
-                        explore_talk.note_device_playback(
-                            connection_id,
-                            ok=bool(data.get("ok")),
-                            correlation_id=str(data.get("correlation_id") or "").strip() or None,
-                            chunk_index=_chunk_int("chunk_index"),
-                            chunk_total=_chunk_int("chunk_total"),
-                            device=str(data.get("device") or "").strip() or None,
-                        )
-                    continue
-                if not bool(getattr(settings, "HUB_EXPLORE_TALK_ENABLED", False)):
-                    explore_talk.refuse_car_claim(
-                        connection_id, reason="switch_off", peer=client_meta.get("client_host"),
-                    )
-                    await _safe_ws_send_json(websocket, {
-                        "error": "Car audio is off (HUB_EXPLORE_TALK_ENABLED=false).",
-                        "state": "idle",
-                    })
-                    logger.info("explore_talk_car_claim_refused reason=switch_off conn=%s", connection_id)
-                    continue
-                if not explore_talk.car_host_allowed(
-                    client_meta.get("client_host"),
-                    str(getattr(settings, "HUB_EXPLORE_TALK_CAR_IPS", "") or ""),
-                ):
-                    explore_talk.refuse_car_claim(
-                        connection_id, reason="host", peer=client_meta.get("client_host"),
-                    )
-                    await _safe_ws_send_json(websocket, {
-                        "error": "Car claim refused: this host is not the car.",
-                        "state": "idle",
-                    })
-                    logger.warning(
-                        "explore_talk_car_claim_refused reason=host conn=%s peer=%r",
-                        connection_id, client_meta.get("client_host"),
-                    )
-                    continue
-                if not explore_talk.is_car_socket(connection_id):
-                    _CAR_SOCKETS[connection_id] = {
-                        "websocket": websocket,
-                        "tts_q": tts_q,
-                        "lease_id": str(data.get("car_lease_id") or "").strip() or None,
-                    }
-                    explore_talk.register_car_socket(
-                        connection_id, lease_id=_CAR_SOCKETS[connection_id]["lease_id"],
-                    )
-                    logger.info(
-                        "explore_talk_car_socket_accepted conn=%s peer=%s lease=%s",
-                        connection_id, client_meta.get("client_host"),
-                        _CAR_SOCKETS[connection_id]["lease_id"],
-                    )
-                # A car socket speaks into her open browser thread, never its
-                # own id and never "unknown": resolve it here per message.
-                data["session_id"] = explore_talk.resolve_car_browser_session(connection_id)
-                if not data["session_id"]:
-                    await _safe_ws_send_json(websocket, {
-                        "error": "No open browser thread; the car cannot start a turn.",
-                        "state": "idle",
-                    })
-                    logger.info("explore_talk_car_turn_refused reason=no_browser_thread conn=%s", connection_id)
-                    continue
-                # Her held-talk turn during the quiet: her turn wins, the
-                # clock waits for this reply's playback (note_playback_done).
-                explore_talk.note_user_turn(connection_id)
-                if data.get("audio"):
-                    data["turn_origin"] = explore_talk.TURN_ORIGIN_CAR_VOICE
-                elif data.get("text_input") or data.get("text") or data.get("content"):
-                    data["turn_origin"] = explore_talk.TURN_ORIGIN_TYPED
-            if endogenous_outreach is not None:
-                # Set for EVERY mode. active_turn["correlation_id"] is only
-                # populated by the unified orion/agent lane, so the
-                # UI's Quick / Story / Agent modes would otherwise look idle to
-                # outreach for the whole duration of a real turn.
-                endogenous_outreach.note_busy(connection_id)
-
-            # Connect-time handshake carrying this tab's session_id. Handled
-            # before any turn logic and never treated as a chat message: without
-            # it, an open-but-idle tab is session-less to outreach (session_id
-            # otherwise only arrives on an outbound message), so outreach posts
-            # to its fallback session rather than the thread on screen.
-            if str(data.get("type") or "").strip() == "session_hello":
-                # A refused car claim must not join the fan-out on a later
-                # handshake. Mail would play on the speaker.
-                if explore_talk.car_claim_barred(connection_id):
-                    logger.warning(
-                        "explore_talk_car_claim_barred_hello conn=%s", connection_id,
-                    )
-                    continue
-                # A session_hello handshake is a browser tab (a car socket
-                # never sends one): this is where the outbound registries are
-                # joined and where Hub learns her open thread for car turns.
-                _register_outbound_registries()
-                explore_talk.note_browser_session(connection_id, data.get("session_id"))
-                if endogenous_outreach is not None:
-                    endogenous_outreach.note_session(connection_id, data.get("session_id"))
-                _rr = getattr(scripts.main, "room_claude_relay", None)
-                if _rr is not None:
-                    _rr.note_session(connection_id, data.get("session_id"))
-                # Rebuild conversation context from persisted turns. `history`
-                # is in-memory and scoped to this socket, so before this every
-                # Hub restart silently discarded the running conversation -- and
-                # build_continuity_messages has no fallback, so the next turn
-                # went out with nothing but the current prompt. This handshake
-                # is the first moment we know which thread the tab is in, which
-                # makes it the right place to restore it.
-                await _rehydrate_connection_history(
-                    history, session_id=data.get("session_id")
-                )
-                logger.debug(
-                    "ws_session_hello connection=%s session=%s",
-                    connection_id,
-                    data.get("session_id"),
-                )
-                continue
-
+    async def _run_lane(lane: Lane) -> None:
+        """One compute lane's turns, in order. Different lanes run at the same time (scripts/turn_lanes.py).
+        Every `continue` below ends this turn: the page is told and the lane takes its next message."""
+        active_turn = lane.active_turn
+        async for message in lanes.messages(lane):
+            data = message.data
             mode = data.get("mode") or ("auto" if settings.HUB_AUTO_DEFAULT_ENABLED else "brain")
             client_mode = str(mode or "").strip().lower()
             disable_tts = data.get("disable_tts", False)
@@ -1422,7 +1301,8 @@ async def websocket_endpoint(websocket: WebSocket):
             if not is_text_input:
                 await websocket.send_json(
                     await _with_biometrics(
-                        {"transcript": transcript, "is_text_input": False},
+                        {"transcript": transcript, "is_text_input": False,
+                         "client_turn_id": message.client_turn_id},
                         cache=biometrics_cache,
                     )
                 )
@@ -1450,16 +1330,25 @@ async def websocket_endpoint(websocket: WebSocket):
             # "ts" = when Hub received it (UTC). Rendered as a local time in
             # the harness RECENT CONVERSATION block so Orion can tell order
             # and elapsed time apart (orion/harness/prefix.py).
-            history.append(
-                {
-                    "role": "user",
-                    "content": transcript,
-                    "ts": datetime.now(timezone.utc).isoformat(),
-                }
-            )
-
+            her_item: Dict[str, Any] = {
+                "role": "user",
+                "content": transcript,
+                "ts": datetime.now(timezone.utc).isoformat(),
+            }
+            history.append(her_item)
+            # What this turn sees, frozen now. Another lane's reply can land on
+            # `history` during the awaits below. It would then sit after her
+            # message, and turn_orchestrator takes her message out of the
+            # recent-conversation block only when it is the last item, so she
+            # would read as having said it twice.
+            history_now = [dict(item) for item in history]
+            # The mark other lanes' turns see on her message until this turn is
+            # over (turn_lanes._finish removes it, whatever way the turn ends).
+            her_item[STILL_ANSWERING_KEY] = True
+            message.history_item = her_item
 
             trace_id = str(uuid.uuid4())
+            message.correlation_id = trace_id
 
             # Cross-chat blend (2026-12-13 design): her message is on the tab's
             # list now, so read her OTHER browser sessions and build a blended
@@ -1470,7 +1359,7 @@ async def websocket_endpoint(websocket: WebSocket):
             # the case this exists for, so it runs on every turn, not only an
             # empty-list restore.
             turn_history = await blend_history_with_other_chats(
-                history,
+                history_now,
                 session_id=session_id,
                 max_turns=turns,
                 max_age_hours=float(getattr(settings, "HUB_HISTORY_REHYDRATE_MAX_AGE_HOURS", 48.0)),
@@ -1531,7 +1420,7 @@ async def websocket_endpoint(websocket: WebSocket):
                         ),
                     )
                     if text:
-                        append_live_assistant_reply(history, text)
+                        append_live_assistant_reply(history, text, answering=her_item)
                     trim_history_window(history, turns)
                     continue
             if client_mode in ("orion", "agent") and settings.ORION_UNIFIED_TURN_ENABLED:
@@ -1543,8 +1432,7 @@ async def websocket_endpoint(websocket: WebSocket):
                     # entries with nothing in between (review finding,
                     # 2026-08-22: caught on the sibling import-guard path
                     # below, applies here too -- same shape, same fix).
-                    if history and history[-1].get("role") == "user":
-                        history.pop()
+                    _drop_history_item(history, her_item)
                     await _safe_ws_send_json(
                         websocket,
                         await _with_biometrics(
@@ -1586,8 +1474,7 @@ async def websocket_endpoint(websocket: WebSocket):
                         trace_id,
                         exc,
                     )
-                    if history and history[-1].get("role") == "user":
-                        history.pop()
+                    _drop_history_item(history, her_item)
                     await _safe_ws_send_json(
                         websocket,
                         await _with_biometrics(
@@ -1601,6 +1488,12 @@ async def websocket_endpoint(websocket: WebSocket):
                     )
                     continue
 
+                if message.stopped:
+                    # Stopped before it reached the governor. She took it back, so
+                    # it leaves the conversation too.
+                    _drop_history_item(history, her_item)
+                    await _safe_ws_send_json(websocket, {"state": "idle"})
+                    continue
                 active_turn["correlation_id"] = trace_id
                 # Mid-turn Cockpit entry: expose correlation_id as soon as the
                 # unified turn is committed (before hops/reply). Fail-open —
@@ -1611,6 +1504,7 @@ async def websocket_endpoint(websocket: WebSocket):
                         {
                             "kind": "turn_started",
                             "correlation_id": trace_id,
+                            "client_turn_id": message.client_turn_id,
                             "mode": client_mode,
                         },
                         cache=biometrics_cache,
@@ -1661,10 +1555,8 @@ async def websocket_endpoint(websocket: WebSocket):
                     )
                 orion_turn_frames: list[dict] = []
                 try:
-                    orion_turn_frames = await run_awaitable_cancel_on_ws_disconnect(
-                        websocket,
-                        run_unified_turn(
-                            websocket,
+                    orion_turn_frames = await run_unified_turn(
+                            TurnSocket(websocket, correlation_id=trace_id),
                             bus=bus,
                             correlation_id=trace_id,
                             session_id=session_id,
@@ -1692,10 +1584,6 @@ async def websocket_endpoint(websocket: WebSocket):
                             # Issue #5034: car_voice / typed stamped at the car
                             # claim gate; None for every browser turn.
                             turn_origin=str(data.get("turn_origin") or "").strip() or None,
-                        ),
-                        bus=rpc_bus or bus,
-                        correlation_id=trace_id,
-                        kind=client_mode,
                     )
                 finally:
                     active_turn["correlation_id"] = None
@@ -1706,16 +1594,13 @@ async def websocket_endpoint(websocket: WebSocket):
                     # after-state is worth having, and a pre with no post is
                     # an unusable half of a matched pair.
                     #
-                    # But NOT when the client is gone. run_awaitable_cancel_
-                    # on_ws_disconnect cancels the turn the moment
-                    # client_state leaves CONNECTED, and that cancellation
-                    # lands right here -- so without this check, closing the
-                    # tab mid-turn would start a live webcam+mic recording of
-                    # Juniper AFTER she left, attributed to a conversation
-                    # she had already walked away from. That is the same
-                    # objection the pre leg's own comment above makes, and it
-                    # applies just as hard on the cancel path (review
-                    # finding, 2026-08-26). A disconnect is the one case
+                    # But NOT when the client is gone. The turn runs on after
+                    # she closes the tab, so without this check its end would
+                    # start a live webcam+mic recording of Juniper AFTER she
+                    # left, attributed to a conversation she had already
+                    # walked away from. That is the same objection the pre
+                    # leg's own comment above makes (review finding,
+                    # 2026-08-26). A disconnect is the one case
                     # where the missing half of the pair is the correct
                     # outcome.
                     if (websocket.client_state == WebSocketState.CONNECTED and retro_origin == "juniper"
@@ -1776,7 +1661,8 @@ async def websocket_endpoint(websocket: WebSocket):
                     )
                     explore_talk.note_car_turn_dispatch(connection_id, _orion_will_tts, correlation_id=trace_id)
                 # Orion's reply joins history (see append_live_assistant_reply).
-                append_live_assistant_reply(history, extract_unified_turn_final_text(orion_turn_frames))
+                append_live_assistant_reply(
+                    history, extract_unified_turn_final_text(orion_turn_frames), answering=her_item)
                 trim_history_window(history, turns)
                 continue
 
@@ -2552,7 +2438,7 @@ async def websocket_endpoint(websocket: WebSocket):
                     continue
 
             if orion_response_text and not workflow_metadata_only:
-                append_live_assistant_reply(history, orion_response_text)
+                append_live_assistant_reply(history, orion_response_text, answering=her_item)
 
             # Keep history bounded (system + last 2*turns messages). Shared
             # with the unified lane above; also fixes the old inline slice,
@@ -2560,29 +2446,207 @@ async def websocket_endpoint(websocket: WebSocket):
             trim_history_window(history, turns)
             await websocket.send_json(await _with_biometrics({"state": "idle"}, cache=biometrics_cache))
 
-    except WebSocketDisconnect:
-        logger.info("Client disconnected.")
-        corr = active_turn.get("correlation_id")
-        kind = active_turn.get("kind")
+    async def _report_lane_crash(lane: Lane, exc: Exception) -> None:
+        """One turn failed. Before lanes this closed the whole socket; now only that turn ends."""
+        corr = lane.active_turn.get("correlation_id")
         if corr:
             await cancel_in_flight_turn(
                 bus=rpc_bus or bus,
                 correlation_id=str(corr),
-                kind=str(kind or "orion"),
-                reason="client_disconnect",
-            )
-    except Exception as e:
-        logger.error(f"WebSocket error: {e}", exc_info=True)
-        corr = active_turn.get("correlation_id")
-        kind = active_turn.get("kind")
-        if corr:
-            await cancel_in_flight_turn(
-                bus=rpc_bus or bus,
-                correlation_id=str(corr),
-                kind=str(kind or "orion"),
+                kind=str(lane.active_turn.get("kind") or "orion"),
                 reason="ws_error",
             )
+        failed = lane.current.correlation_id if lane.current is not None else None
+        await _safe_ws_send_json(
+            websocket,
+            await _with_biometrics(
+                {"type": "turn_error", "phase": "hub", "error": "hub_turn_failed", "correlation_id": failed,
+                 "state": "idle"},
+                cache=biometrics_cache,
+            ),
+        )
+
+    def _note_connection_idle() -> None:
+        if endogenous_outreach is not None:
+            endogenous_outreach.note_idle(connection_id)
+
+    lanes = ConnectionLanes(
+        run_lane=_run_lane,
+        send=lambda frame: _safe_ws_send_json(websocket, frame),
+        on_crash=_report_lane_crash,
+        on_idle=_note_connection_idle,
+    )
+    # The stop endpoint and the car's quiet clock find this connection's turns here.
+    _ACTIVE_TURNS_BY_CONNECTION[connection_id] = lanes
+
+    try:
+        while True:
+            # The reader. It never waits for a turn: a chat message goes to its
+            # compute lane at the bottom of this loop and the next read follows.
+            #
+            # Idle marker for endogenous outreach, for a message that starts no
+            # turn (every `continue` below passes through here). With a turn
+            # running or waiting in any lane the socket stays busy, and the last
+            # one to finish marks it idle. Paired with note_busy() just below.
+            if lanes.idle:
+                _note_connection_idle()
+            raw = await websocket.receive_text()
+            if presence_state:
+                presence_state.heartbeat()
+            try:
+                data: Dict[str, Any] = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+
+            # Explore-talk car claim (issue #5035). `audio_origin=car` is a
+            # client claim on a socket /ws accepts with no credential check;
+            # it is never authority by itself. The host check is the peer IP
+            # against HUB_EXPLORE_TALK_CAR_IPS (empty = refuse every claim).
+            # A refused claim keeps the socket as an ordinary socket -- it
+            # does not join the thread as the car, is not registered with
+            # outreach/notifications/room relay, and never reaches the quiet
+            # clock. The lease id is a separate field (car_lease_id), never
+            # the chat session_id.
+            if (str(data.get("audio_origin") or "").strip() == "car"
+                    or explore_talk.is_car_socket(connection_id)):
+                if str(data.get("type") or "").strip() == "playback_done":
+                    if explore_talk.is_car_socket(connection_id):
+                        def _chunk_int(key: str) -> Optional[int]:
+                            v = data.get(key)
+                            return v if isinstance(v, int) and not isinstance(v, bool) else None
+                        explore_talk.note_device_playback(
+                            connection_id,
+                            ok=bool(data.get("ok")),
+                            correlation_id=str(data.get("correlation_id") or "").strip() or None,
+                            chunk_index=_chunk_int("chunk_index"),
+                            chunk_total=_chunk_int("chunk_total"),
+                            device=str(data.get("device") or "").strip() or None,
+                        )
+                    continue
+                if not bool(getattr(settings, "HUB_EXPLORE_TALK_ENABLED", False)):
+                    explore_talk.refuse_car_claim(
+                        connection_id, reason="switch_off", peer=client_meta.get("client_host"),
+                    )
+                    await _safe_ws_send_json(websocket, {
+                        "error": "Car audio is off (HUB_EXPLORE_TALK_ENABLED=false).",
+                        "state": "idle",
+                    })
+                    logger.info("explore_talk_car_claim_refused reason=switch_off conn=%s", connection_id)
+                    continue
+                if not explore_talk.car_host_allowed(
+                    client_meta.get("client_host"),
+                    str(getattr(settings, "HUB_EXPLORE_TALK_CAR_IPS", "") or ""),
+                ):
+                    explore_talk.refuse_car_claim(
+                        connection_id, reason="host", peer=client_meta.get("client_host"),
+                    )
+                    await _safe_ws_send_json(websocket, {
+                        "error": "Car claim refused: this host is not the car.",
+                        "state": "idle",
+                    })
+                    logger.warning(
+                        "explore_talk_car_claim_refused reason=host conn=%s peer=%r",
+                        connection_id, client_meta.get("client_host"),
+                    )
+                    continue
+                if not explore_talk.is_car_socket(connection_id):
+                    _CAR_SOCKETS[connection_id] = {
+                        "websocket": websocket,
+                        "tts_q": tts_q,
+                        "lease_id": str(data.get("car_lease_id") or "").strip() or None,
+                    }
+                    explore_talk.register_car_socket(
+                        connection_id, lease_id=_CAR_SOCKETS[connection_id]["lease_id"],
+                    )
+                    logger.info(
+                        "explore_talk_car_socket_accepted conn=%s peer=%s lease=%s",
+                        connection_id, client_meta.get("client_host"),
+                        _CAR_SOCKETS[connection_id]["lease_id"],
+                    )
+                # A car socket speaks into her open browser thread, never its
+                # own id and never "unknown": resolve it here per message.
+                data["session_id"] = explore_talk.resolve_car_browser_session(connection_id)
+                if not data["session_id"]:
+                    await _safe_ws_send_json(websocket, {
+                        "error": "No open browser thread; the car cannot start a turn.",
+                        "state": "idle",
+                    })
+                    logger.info("explore_talk_car_turn_refused reason=no_browser_thread conn=%s", connection_id)
+                    continue
+                # Her held-talk turn during the quiet: her turn wins, the
+                # clock waits for this reply's playback (note_playback_done).
+                explore_talk.note_user_turn(connection_id)
+                if data.get("audio"):
+                    data["turn_origin"] = explore_talk.TURN_ORIGIN_CAR_VOICE
+                elif data.get("text_input") or data.get("text") or data.get("content"):
+                    data["turn_origin"] = explore_talk.TURN_ORIGIN_TYPED
+            if endogenous_outreach is not None:
+                # Set for EVERY mode. active_turn["correlation_id"] is only
+                # populated by the unified orion/agent lane, so the
+                # UI's Quick / Story / Agent modes would otherwise look idle to
+                # outreach for the whole duration of a real turn.
+                endogenous_outreach.note_busy(connection_id)
+
+            # Connect-time handshake carrying this tab's session_id. Handled
+            # before any turn logic and never treated as a chat message: without
+            # it, an open-but-idle tab is session-less to outreach (session_id
+            # otherwise only arrives on an outbound message), so outreach posts
+            # to its fallback session rather than the thread on screen.
+            if str(data.get("type") or "").strip() == "session_hello":
+                # A refused car claim must not join the fan-out on a later
+                # handshake. Mail would play on the speaker.
+                if explore_talk.car_claim_barred(connection_id):
+                    logger.warning(
+                        "explore_talk_car_claim_barred_hello conn=%s", connection_id,
+                    )
+                    continue
+                # A session_hello handshake is a browser tab (a car socket
+                # never sends one): this is where the outbound registries are
+                # joined and where Hub learns her open thread for car turns.
+                _register_outbound_registries()
+                explore_talk.note_browser_session(connection_id, data.get("session_id"))
+                if endogenous_outreach is not None:
+                    endogenous_outreach.note_session(connection_id, data.get("session_id"))
+                _rr = getattr(scripts.main, "room_claude_relay", None)
+                if _rr is not None:
+                    _rr.note_session(connection_id, data.get("session_id"))
+                # Rebuild conversation context from persisted turns. `history`
+                # is in-memory and scoped to this socket, so before this every
+                # Hub restart silently discarded the running conversation -- and
+                # build_continuity_messages has no fallback, so the next turn
+                # went out with nothing but the current prompt. This handshake
+                # is the first moment we know which thread the tab is in, which
+                # makes it the right place to restore it.
+                await _rehydrate_connection_history(
+                    history, session_id=data.get("session_id")
+                )
+                logger.debug(
+                    "ws_session_hello connection=%s session=%s",
+                    connection_id,
+                    data.get("session_id"),
+                )
+                continue
+
+            lanes.submit(
+                lane_for_message(
+                    data,
+                    unified_enabled=bool(settings.ORION_UNIFIED_TURN_ENABLED),
+                    parallel_enabled=bool(getattr(settings, "HUB_PARALLEL_LANE_TURNS_ENABLED", True)),
+                ),
+                data,
+            )
+
+    except WebSocketDisconnect:
+        logger.info("Client disconnected.")
+        await lanes.close()
+    except Exception as e:
+        logger.error(f"WebSocket error: {e}", exc_info=True)
+        # The reader failed, so nothing would hear this page again. Close it: the page reconnects.
+        with contextlib.suppress(Exception):
+            await websocket.close(code=1011)
+        await lanes.close()
     finally:
+        lanes.cancel()
         _ACTIVE_TURNS_BY_CONNECTION.pop(connection_id, None)
         # Explore-talk: a dropped car socket clears the quiet clock (a wifi
         # blip must not keep the old quiet running), and her open-thread
@@ -2718,6 +2782,6 @@ def car_turn_running() -> bool:
     """Any live turn on any socket -- the gate that keeps the next clock line
     from starting while a turn is in flight."""
     return any(
-        (entry or {}).get("correlation_id")
-        for entry in _ACTIVE_TURNS_BY_CONNECTION.values()
+        lanes.any_turn.get("correlation_id")
+        for lanes in _ACTIVE_TURNS_BY_CONNECTION.values()
     )

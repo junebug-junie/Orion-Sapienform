@@ -384,6 +384,13 @@ def format_recent_turns(
             # The row has no device name, so the mark honestly says other chat,
             # never phone or laptop (missing question 1 in the design doc).
             label = f"{label[:-1]}, other chat)" if label.endswith(")") else f"{label} (other chat)"
+        # Turns on different compute lanes run at once: say what is still open and what a late reply is for.
+        for mark in (
+            "another turn of yours is still answering this" if msg.still_answering else None,
+            f'answering "{msg.answers}"' if msg.answers else None,
+        ):
+            if mark:
+                label = f"{label[:-1]}, {mark})" if label.endswith(")") else f"{label} ({mark})"
         content = msg.content
         if max_content_chars is not None and len(content) > max_content_chars:
             content = content[:max_content_chars].rstrip() + " …"

@@ -1,0 +1,248 @@
+"""More than one Hub chat turn at once on one browser socket, one per compute lane.
+
+The socket has one reader. It hands each message to the lane that message will run on ("chat", "agent" or
+the deep thinker's route) and goes straight back to reading. Each lane has one worker, so two messages on
+the SAME lane still run in order and the second sees the first one's reply. Two messages on different lanes
+run side by side.
+
+This module owns the order, the count of unfinished messages, stopping, and what happens when the socket
+goes away. What a turn does lives in ``websocket_handler``.
+
+When the page goes away (a refresh, a closed tab), messages still waiting are dropped and running turns
+finish and save their reply. That is what happened before lanes existed: nothing read the socket during a
+turn, so Hub never saw the close until the turn was over (measured 2026-12-22 on a real uvicorn server).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections import deque
+from dataclasses import dataclass, field
+from typing import Any, AsyncIterator, Awaitable, Callable, Deque, Dict, List, Optional
+
+from starlette.websockets import WebSocketDisconnect, WebSocketState
+
+logger = logging.getLogger("hub.turn_lanes")
+
+CHAT_LANE = "chat"
+STILL_ANSWERING_KEY = "still_answering"
+_CLIENT_TURN_ID_MAX = 64
+
+
+def client_turn_id_of(data: Dict[str, Any]) -> Optional[str]:
+    """The page's own name for a message it sent. None from an old page, the car or the game page."""
+    value = data.get("client_turn_id")
+    return value.strip()[:_CLIENT_TURN_ID_MAX] or None if isinstance(value, str) else None
+
+
+def lane_for_message(data: Dict[str, Any], *, unified_enabled: bool, parallel_enabled: bool) -> str:
+    """The lane a message runs on. Only Orion and Agent turns can leave "chat"; everything else (quick,
+    story, the car, a turn whose model has no lane of its own) keeps the order it always had."""
+    mode = str(data.get("mode") or "").strip().lower()
+    if not (parallel_enabled and unified_enabled and mode in ("orion", "agent")):
+        return CHAT_LANE
+    try:
+        from orion.hub.turn_orchestrator import _resolve_fcc_model_label
+        from orion.llm.routes import turn_route_for_model_label
+    except ImportError:
+        # The turn itself reports this import failure to the page (websocket_handler, phase "import").
+        return CHAT_LANE
+    return turn_route_for_model_label(_resolve_fcc_model_label(data, mode)) or CHAT_LANE
+
+
+@dataclass(eq=False)
+class LaneMessage:
+    data: Dict[str, Any]
+    client_turn_id: Optional[str] = None
+    correlation_id: Optional[str] = None
+    # Her line in the shared history, marked while this turn runs so the other lanes' turns can see it.
+    history_item: Optional[Dict[str, Any]] = None
+    stopped: bool = False
+    closed: bool = False
+
+
+@dataclass(eq=False)
+class Lane:
+    name: str
+    active_turn: Dict[str, Optional[str]] = field(default_factory=lambda: {"correlation_id": None, "kind": None})
+    current: Optional[LaneMessage] = None
+    waiting: Deque[LaneMessage] = field(default_factory=deque)
+    wake: asyncio.Event = field(default_factory=asyncio.Event)
+    task: Optional[asyncio.Task] = None
+
+
+class _AnyTurn:
+    """Read-only stand-in for one ``active_turn`` dict: whichever turn of the connection is running."""
+
+    def __init__(self, lanes: "ConnectionLanes") -> None:
+        self._lanes = lanes
+
+    def get(self, key: str, default: Any = None) -> Any:
+        for lane in self._lanes.lanes.values():
+            if lane.active_turn.get("correlation_id"):
+                return lane.active_turn.get(key, default)
+        return default
+
+
+class ConnectionLanes:
+    def __init__(
+        self,
+        *,
+        run_lane: Callable[[Lane], Awaitable[None]],
+        send: Callable[[Dict[str, Any]], Awaitable[Any]],
+        on_crash: Callable[[Lane, Exception], Awaitable[None]],
+        on_idle: Callable[[], None],
+    ) -> None:
+        self._run_lane = run_lane
+        self._send = send
+        self._on_crash = on_crash
+        self._on_idle = on_idle
+        self._unfinished = 0
+        self._closed = False
+        self.lanes: Dict[str, Lane] = {}
+        self.any_turn = _AnyTurn(self)
+
+    @property
+    def idle(self) -> bool:
+        return self._unfinished == 0
+
+    def submit(self, lane_name: str, data: Dict[str, Any]) -> None:
+        lane = self.lanes.get(lane_name)
+        if lane is None:
+            lane = self.lanes[lane_name] = Lane(lane_name)
+        self._unfinished += 1
+        lane.waiting.append(LaneMessage(data=data, client_turn_id=client_turn_id_of(data)))
+        lane.wake.set()
+        if lane.task is None:
+            lane.task = asyncio.create_task(self._work(lane), name=f"hub-lane-{lane_name}")
+
+    async def messages(self, lane: Lane) -> AsyncIterator[LaneMessage]:
+        """The lane's messages in order. Asking for the next one finishes the last one, so every way out
+        of a turn (a reply, an early exit, a crash) closes it here and nowhere else."""
+        while True:
+            if lane.current is not None:
+                message, lane.current = lane.current, None
+                await self._finish(lane, message)
+            while not lane.waiting:
+                if self._closed:
+                    return
+                lane.wake.clear()
+                await lane.wake.wait()
+            lane.current = lane.waiting.popleft()
+            yield lane.current
+
+    async def stop(
+        self,
+        cancel: Callable[[str, str], Awaitable[None]],
+        *,
+        correlation_id: Optional[str] = None,
+        client_turn_id: Optional[str] = None,
+    ) -> List[LaneMessage]:
+        """Stop one turn by either id, or every turn of this connection when neither is given. A message
+        still waiting never starts."""
+
+        def wanted(message: LaneMessage) -> bool:
+            if not correlation_id and not client_turn_id:
+                return True
+            return bool(
+                (correlation_id and message.correlation_id == correlation_id)
+                or (client_turn_id and message.client_turn_id == client_turn_id)
+            )
+
+        stopped: List[LaneMessage] = []
+        for lane in list(self.lanes.values()):
+            # The waiting ones first, so stopping the running turn cannot start the next one.
+            for message in [m for m in lane.waiting if wanted(m)]:
+                lane.waiting.remove(message)
+                message.stopped = True
+                stopped.append(message)
+            if lane.current is not None and wanted(lane.current):
+                lane.current.stopped = True
+                stopped.append(lane.current)
+        for message in stopped:
+            running = next((lane for lane in self.lanes.values() if lane.current is message), None)
+            if running is None:
+                await self._finish(None, message)
+            elif running.active_turn.get("correlation_id"):
+                await cancel(str(running.active_turn["correlation_id"]), str(running.active_turn.get("kind") or "orion"))
+        return stopped
+
+    async def close(self) -> None:
+        """The page is gone: drop what has not started, let what is running finish."""
+        self._closed = True
+        for lane in self.lanes.values():
+            dropped = len(lane.waiting)
+            self._unfinished -= dropped
+            lane.waiting.clear()
+            lane.wake.set()
+            if dropped or lane.current is not None:
+                logger.info(
+                    "hub_lane_page_gone lane=%s running_corr=%s waiting_dropped=%d",
+                    lane.name, lane.current.correlation_id if lane.current else None, dropped,
+                )
+        await asyncio.gather(*(lane.task for lane in self.lanes.values() if lane.task), return_exceptions=True)
+
+    def cancel(self) -> None:
+        """Hub itself is going down. After ``close`` there is nothing left to cancel."""
+        for lane in self.lanes.values():
+            if lane.task is not None and not lane.task.done():
+                lane.task.cancel()
+
+    async def _work(self, lane: Lane) -> None:
+        while True:
+            try:
+                await self._run_lane(lane)
+                return
+            except Exception as exc:  # noqa: BLE001 -- one turn's failure must not take the other lanes
+                logger.error("hub_lane_turn_failed lane=%s err=%s", lane.name, exc, exc_info=True)
+                try:
+                    await self._on_crash(lane, exc)
+                except Exception:  # noqa: BLE001
+                    logger.warning("hub_lane_crash_report_failed lane=%s", lane.name, exc_info=True)
+
+    async def _finish(self, lane: Optional[Lane], message: LaneMessage) -> None:
+        if message.closed:
+            return
+        message.closed = True
+        if message.history_item is not None:
+            message.history_item.pop(STILL_ANSWERING_KEY, None)
+        if lane is not None:
+            lane.active_turn.update(correlation_id=None, kind=None)
+        self._unfinished -= 1
+        if self.idle:
+            self._on_idle()
+        try:
+            await self._send(
+                {
+                    "kind": "turn_closed",
+                    "client_turn_id": message.client_turn_id,
+                    "correlation_id": message.correlation_id,
+                    "stopped": message.stopped,
+                }
+            )
+        except Exception:  # noqa: BLE001 -- a page that left does not need telling
+            logger.info("hub_turn_closed_not_sent corr=%s", message.correlation_id)
+
+
+class TurnSocket:
+    """The socket as a running turn sees it. Once the page is gone, frames are dropped and the turn goes
+    on to its normal end instead of failing on its last send."""
+
+    def __init__(self, websocket: Any, *, correlation_id: str) -> None:
+        self._websocket = websocket
+        self._correlation_id = correlation_id
+        self._gone = False
+
+    async def send_json(self, payload: Any) -> None:
+        if not self._gone and self._websocket.client_state == WebSocketState.CONNECTED:
+            try:
+                await self._websocket.send_json(payload)
+                return
+            except (RuntimeError, WebSocketDisconnect) as exc:
+                text = str(exc).lower()
+                if isinstance(exc, RuntimeError) and "close" not in text and "disconnect" not in text:
+                    raise
+        if not self._gone:
+            self._gone = True
+            logger.info("hub_turn_page_gone corr=%s the turn runs on and saves its reply", self._correlation_id)

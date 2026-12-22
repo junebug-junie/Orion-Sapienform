@@ -10,15 +10,12 @@ from orion.schemas.pre_turn_appraisal import TurnWindowMessageV1
 from orion.schemas.reading import ReadingRecommendationOutcomeV1, SourceFetchEvidenceV1
 from orion.schemas.thought import CoalitionSnapshotV1, ThoughtEventV1
 
-# Bounded cap for HarnessRunRequestV1.recent_turns -- reused, not invented:
-# matches PreTurnAppraisalOptionsV1.max_turns's existing default (orion/schemas/
-# pre_turn_appraisal.py) and orion.substrate.appraisal.turn_window.build_turn_window's
-# default max_turns, the same normalize+cap helper turn_orchestrator.py already
-# calls one line above where recent_turns is built. Enforced here too (not just
-# at the call site) so the invariant holds regardless of caller -- see
-# CLAUDE.md's evidence_event_ids unbounded-growth precedent for why a turn-scoped
-# list needs its own ceiling instead of trusting every producer to remember one.
-HARNESS_RECENT_TURNS_MAX = 8
+# How many recent messages a turn sees. 12 since 2026-12-22 (Juniper): chat, agent and deep turns now run at
+# once and share one history, so the last 8 no longer reached back far enough. Separate from the pre-turn
+# appraisal's own window (PreTurnAppraisalOptionsV1.max_turns, still 8). Enforced here too, not just at the
+# call site, so the bound holds whoever builds the request. It is a max_length: a governor with a lower number
+# REFUSES a longer list, so the governor deploys before Hub when this goes up.
+HARNESS_RECENT_TURNS_MAX = 12
 
 
 class GrammarReceiptV1(BaseModel):

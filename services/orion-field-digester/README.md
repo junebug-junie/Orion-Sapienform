@@ -135,11 +135,16 @@ Only the features the Patch 2 replay gate kept are published
 - `body_coupling`: how much the body pressures move together, above chance. Kept.
 - `body_mind_coupling`: how tied mind traffic is to body state. Provisional and display only.
   Since issue #4869 it also names its 10 strongest body x mind pairs (`top_pairs`), each with its
-  correlation and a `link` that says whether message traffic alone explains it: `same_trail` (both
-  channels carry the same correlation ids), `same_publisher` (one service sends at least a quarter of
-  both), `none`, or `unknown` (the link read failed, or a side is read from a table with no ids and no
-  sender). `wildcard` marks a channel that pools several (`orion:signals:*`): a new member raises
-  its count, and that reads as surprise for up to 14 days. The coupling value itself is not filtered.
+  correlation and a `link` that says whether message traffic alone explains it:
+  - `same_trail`: the messages of the jobs both channels share would alone give a correlation of 0.25
+    or more.
+  - `same_publisher`: one service sends at least a quarter of both.
+  - `none`: tested and not found, or one side is a sensor level (`body:*`), which no message explains.
+  - `unknown`: the link read failed, or a side is read from a table with no ids and no sender. A
+    failed read is not retried, so that hour stays `unknown`.
+
+  `wildcard` marks a channel that pools several (`orion:signals:*`): a new member raises its count,
+  and that reads as surprise for up to 14 days. The coupling value itself is not filtered.
   `orion:spark:signal` is left out of this feature (issue #5650): orion-biometrics and
   orion-equilibrium-service each send half of it, so one service sat on both sides. Rows from before
   that change read higher (median z 4.43 against 2.88 over 24 sampled hours) and have a different

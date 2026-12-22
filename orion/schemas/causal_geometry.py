@@ -136,7 +136,7 @@ class StructurePairV1(BaseModel):
     explain it: `same_trail` (both carry the same correlation ids), `same_publisher` (one service
     publishes a real share of both), `none` (both sides were tested, neither holds), `unknown`
     (the link read failed, or one side is read from a table with no publisher or ids).
-    `wildcard` is True when either side pools several channels (`orion:signals:*`): a new member
+    `wildcard` is True when either side pools several channels (`orion:signals:*`, not `reply:*`): a new member
     joining it steps the count up, and that reads as surprise until the 14-day profile catches up.
     """
 

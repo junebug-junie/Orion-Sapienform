@@ -319,7 +319,7 @@ def test_same_trail_pair_is_not_published_as_a_lead(monkeypatch) -> None:
         "body:cpu": _points_for(req + rng.normal(scale=0.8, size=200)),
     }
     members = {"bus:reply(+1 copies)": ["bus:reply", "bus:reply2"]}
-    links = links_from_rows([("bus:req", "bus:req", 50), ("bus:reply2", "bus:reply2", 50), ("bus:reply2", "bus:req", 50)], [])
+    links = links_from_rows([(a, b, 50, 50, 50) for a, b in [("bus:req",) * 2, ("bus:reply2",) * 2, ("bus:reply2", "bus:req")]], [])
     mock_publish = MagicMock(return_value={"ok": True, "error": None})
     monkeypatch.setattr(producer_module, "fetch_surprise_channels", lambda *a, **k: (channels, {}, members))
     monkeypatch.setattr(producer_module, "load_field_topology", lambda *a, **k: _fixture_topology())

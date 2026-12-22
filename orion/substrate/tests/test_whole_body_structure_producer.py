@@ -315,13 +315,16 @@ def _links_for(names):
     from orion.substrate.causal_geometry_links import links_from_rows
 
     return links_from_rows(
-        [("bus:orion:a", "bus:orion:a", 50)],
-        [("bus:orion:a", "svc", 9), ("bus:orion:b", "biometrics", 9), ("bus:orion:biometrics:summary", "biometrics", 9)],
+        [("bus:orion:a", "bus:orion:a", 50, 50, 50)],
+        [("bus:orion:a", "svc", 9), ("bus:orion:b", "biometrics", 9), ("bus:orion:biometrics:cluster", "biometrics", 9)],
     )
 
 
 def test_hour_names_pairs_with_their_traffic_link(monkeypatch):
     raw, names, group, idx = _levels()
+    cluster = "bus:orion:biometrics:cluster"  # body, but a message count: it can share a sender
+    names = [cluster if n == "body:thermal" else n for n in names][1:]  # 3 x 3: every pair is named
+    raw, group = raw[:, 1:], {**group, cluster: "body"}
     published = _patch_load(monkeypatch, raw, names, group, idx)
     asked = []
     monkeypatch.setattr(prod, "load_links", lambda uri, start, end: asked.append((start, end)) or _links_for(names))
@@ -330,9 +333,12 @@ def test_hour_names_pairs_with_their_traffic_link(monkeypatch):
     row = published[0]["structure"]
     pairs = row.body_mind_coupling.top_pairs
     assert 0 < len(pairs) <= 10
-    assert {p.link for p in pairs if p.mind == "bus:orion:b"} == {"same_publisher"}
-    assert {p.link for p in pairs if p.mind == "bus:orion:a"} == {"none"}
-    assert {p.link for p in pairs if p.mind == "mind:salience_traces"} <= {"unknown"}
+    got = {(p.body == cluster, p.mind, p.link) for p in pairs}
+    want = {
+        (True, "bus:orion:a", "none"), (True, "bus:orion:b", "same_publisher"), (True, "mind:salience_traces", "unknown"),
+        (False, "bus:orion:a", "none"), (False, "bus:orion:b", "none"), (False, "mind:salience_traces", "none"),
+    }
+    assert got == want
     assert row.body_coupling.top_pairs is None
     assert not any("pair links unknown" in n for n in row.notes)
 

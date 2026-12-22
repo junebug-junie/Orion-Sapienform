@@ -66,7 +66,10 @@ class PairReading:
 
     @property
     def wildcard(self) -> bool:
-        return any("*" in m for m in (*self.body_members, *self.mind_members))
+        """A channel that can gain a member. ``reply:*`` and ``result:*`` do not: their star is a request id."""
+        return any(
+            "*" in m and "reply" not in m and "result" not in m for m in (*self.body_members, *self.mind_members)
+        )
 
 
 @dataclass(frozen=True)

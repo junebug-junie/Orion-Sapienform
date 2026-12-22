@@ -659,8 +659,10 @@ Hub saves the reply under `chat_correlation_id` instead of running with `no_writ
 service decides whether a cut-short reply would be retried and sends the answer (`chat_retry_remains`): Hub
 saves nothing for a cut-short reply with a retry left, and the verdict after the turn uses the same answer.
 A turn whose Hub vanished mid-reply is re-sent up to 2 times without spending an attempt
-(`CHAT_IN_FLIGHT_RESENDS`). If a cut-short reply was held back and no later attempt answers, the run completes
-with that labelled text and `cut_short=cut_short_unsaved`: Hub has not saved it, so the Patch 2 delivery must. Deploy order: orion-sql-writer, orion-hub,
+(`CHAT_IN_FLIGHT_RESENDS`). If a cut-short reply was held back and no later attempt's answer comes back, the run
+completes with that labelled text and `cut_short=cut_short_unsaved`, also when the driver ends it (deadline while
+waiting, resume failures: `AdmissionRuntime._fail_run`). The Patch 2 delivery must save that text, but only after
+checking that no reply is saved for the chat id: a Hub can save a later reply and die before answering. Deploy order: orion-sql-writer, orion-hub,
 orion-actions, orion-cortex-orch, then this service; the Hub submit (Patch 2) comes last.
 
 ### Intention carry runs (`intention.carry`, 2026-11-13, choice-as-EFE Step -1)

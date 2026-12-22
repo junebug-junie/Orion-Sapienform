@@ -2588,6 +2588,9 @@ async def _publish_promise_acts(
         if counts.get("failed") and not counts.get("published"):
             await release_chat_turn_effect(bus, effect=EFFECT_PROMISE_ACTS, chat_correlation_id=correlation_id)
         return counts
+    except asyncio.CancelledError:    # Hub is stopping: the re-sent turn must be able to open them
+        await release_chat_turn_effect(bus, effect=EFFECT_PROMISE_ACTS, chat_correlation_id=correlation_id)
+        raise
     except Exception as exc:  # noqa: BLE001 -- a background trace; never fails the turn
         await release_chat_turn_effect(bus, effect=EFFECT_PROMISE_ACTS, chat_correlation_id=correlation_id)
         logger.warning("promise_acts_failed corr=%s error=%s", correlation_id, exc)

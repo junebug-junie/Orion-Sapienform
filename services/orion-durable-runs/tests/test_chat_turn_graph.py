@@ -6,6 +6,7 @@ Design: docs/superpowers/specs/2026-11-25-durable-chat-turns-design.md.
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -459,3 +460,98 @@ def test_a_chat_run_with_nothing_to_keep_still_fails():
 def test_a_chat_id_that_is_not_a_uuid_is_refused_before_any_gpu():
     with pytest.raises(ValidationError):
         ChatOrionTurnBriefV1.model_validate({**_initial()["brief"], "chat_correlation_id": "chat-c1"})
+
+
+async def _parked_with_a_withheld_cut_short_reply(world, saver, *, deadline_sec=None):
+    """Attempt 1 is cut short with a retry left, so Hub saved nothing; the run waits for its retry."""
+    initial = _initial()
+    if deadline_sec is not None:
+        initial["admission"]["deadline_at"] = (world.now + timedelta(seconds=deadline_sec)).isoformat()
+    world.grant()
+    await asyncio.wait_for(_graph(world, saver).ainvoke(initial, CFG), 2)
+    assert world.turns[0].chat_retry_remains is True
+    return initial
+
+
+def _driver(world, saver, initial):
+    row = {"run_id": RUN_ID, "terminal": None, "control": None,
+           "request": {"workflow": CHAT_ORION_TURN_WORKFLOW, "correlation_id": "c", "brief": initial["brief"],
+                       "admission": initial["admission"]}}
+    rt = bare_runtime(None)
+    rt.now = lambda: world.now
+    rt.store = SimpleNamespace(touch=AsyncMock(), get_run=AsyncMock(return_value=row), record_event=AsyncMock(),
+                               resume_failures_since_progress=AsyncMock(return_value=(9, world.now, world.now)))
+
+    @asynccontextmanager
+    async def claim(_run_id):
+        yield True
+
+    rt.claim = claim
+    rt.release = AsyncMock(return_value={"lease": None, "hold": None})
+    rt._open_yield = AsyncMock(return_value=None)
+    rt._terminal = AsyncMock()
+    rt.settings.resume_max_failures, rt.settings.resume_min_failure_span_sec = 1, 0
+    rt.graphs = {CHAT_ORION_TURN_WORKFLOW: _graph(world, saver)}
+    return rt, row
+
+
+def _assert_kept(rt, values):
+    step = values["steps"][CHAT_ORION_TURN_STEP_KEY]
+    assert values["status"] == "completed" and CUT_TEXT in step["text"]
+    assert step["cut_short"] == CUT_SHORT_UNSAVED_CODE
+    _run, status, state = rt._terminal.call_args.args
+    assert status == "completed" and state["steps"] == values["steps"]
+
+
+def test_a_withheld_cut_short_reply_survives_a_deadline_that_passes_while_the_run_waits():
+    """The driver ends such a run itself and skips the graph's ``failed`` node, where the text used to be kept."""
+    async def scenario():
+        world, saver = CutWorld(replies=[("cut", CUT_TEXT)]), InMemorySaver()
+        initial = await _parked_with_a_withheld_cut_short_reply(world, saver, deadline_sec=4000)
+        rt, row = _driver(world, saver, initial)
+        world.now += timedelta(seconds=5000)
+        await rt._drive(row)
+        _assert_kept(rt, (await _graph(world, saver).aget_state(CFG)).values)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("checkpoint_writable", [True, False])
+def test_a_withheld_cut_short_reply_survives_abandoned_resumes(checkpoint_writable):
+    """An unwritable checkpoint still ends the row, and says failed: the text is read from the checkpoint."""
+    async def scenario():
+        world, saver = CutWorld(replies=[("cut", CUT_TEXT)]), InMemorySaver()
+        initial = await _parked_with_a_withheld_cut_short_reply(world, saver)
+        rt, _row = _driver(world, saver, initial)
+        rt.event = AsyncMock()
+        graph = _graph(world, saver)
+        snap = await graph.aget_state(CFG)
+        if not checkpoint_writable:
+            graph = SimpleNamespace(aupdate_state=AsyncMock(side_effect=ConnectionError("no database")))
+        await rt._resume_failed(RUN_ID, graph, CFG, snap, dict(snap.values), RuntimeError("x"),
+                                CHAT_ORION_TURN_WORKFLOW)
+        if checkpoint_writable:
+            _assert_kept(rt, (await graph.aget_state(CFG)).values)
+        else:
+            assert rt._terminal.call_args.args[1] == "failed"
+
+    asyncio.run(scenario())
+
+
+def test_a_gpu_taken_back_right_after_a_cut_short_reply_keeps_the_reply():
+    async def scenario():
+        world, saver, reasons = CutWorld(replies=[("cut", CUT_TEXT)]), InMemorySaver(), ["hold_lost"]
+
+        async def requeued(_state):
+            return reasons.pop() if reasons else None
+
+        world.grant()
+        graph = build_chat_turn_graph(
+            world.turn, AdmissionDeps(world.register, world.lease, world.execute, world.release, world.event,
+                                      now=lambda: world.now, max_attempts=2, retry_base_seconds=10.0,
+                                      requeued=requeued), saver)
+        await asyncio.wait_for(graph.ainvoke(_initial(), CFG), 2)
+        values = (await graph.aget_state(CFG)).values
+        assert not reasons and CUT_TEXT in values["cut_short_text"]
+
+    asyncio.run(scenario())

@@ -42,7 +42,7 @@ from app.journal_compose_graph import build_journal_compose_graph, finish_detail
 from app.harness_smoke_graph import (
     build_chat_turn_graph, build_consult_turn_graph, build_harness_smoke_graph, build_intention_carry_graph,
     chat_turn_finish_detail, consult_turn_finish_detail, intention_carry_finish_detail, intention_carry_view,
-    build_session_roundup_graph, session_roundup_finish_detail,
+    build_session_roundup_graph, kept_cut_short, session_roundup_finish_detail,
     finish_detail as harness_smoke_finish_detail,
 )
 from app.harness_step import harness_step_correlation_id
@@ -1586,6 +1586,25 @@ class AdmissionRuntime:
         released = await self.release(state, "worker_recovery") if held else {"lease": None, "hold": None}
         await graph.aupdate_state(cfg, released)
 
+    async def _fail_run(self, graph, cfg, run_id: str, workflow: str, state: dict, released: dict, error: str, *,
+                        row_must_end: str | None = None) -> None:
+        """End a run the driver gives up on outside the graph (so the graph's ``failed`` node never runs).
+
+        A durable chat turn holding a cut-short reply completes with it instead: Hub was told a retry remained
+        and saved nothing. ``row_must_end``: log this and end the row even when the checkpoint cannot be
+        written; the row then says failed, because the reply is read from the checkpoint."""
+        kept = kept_cut_short(state, CHAT_ORION_TURN_STEP_KEY) if workflow == CHAT_ORION_TURN_WORKFLOW else None
+        update = {**released, "status": "failed", "last_error": error, **(kept or {})}
+        try:
+            await graph.aupdate_state(cfg, update, as_node="failed")
+        except Exception:  # noqa: BLE001 -- the durable row must still go terminal
+            if row_must_end is None:
+                raise
+            logger.exception("%s run=%s", row_must_end, run_id)
+            kept = None
+        await self._terminal(run_id, "completed" if kept else "failed",
+                             {**state, "last_error": error, **(kept or {})}, workflow=workflow)
+
     async def _drive(self, row):
         run_id = row["run_id"]
         async with self.claim(run_id) as acquired:
@@ -1638,9 +1657,7 @@ class AdmissionRuntime:
                 error = self._deadline_error(workflow)
                 if workflow == DREAM_CARRY_WORKFLOW and state.get("last_error"):
                     error = f"{error}: {state['last_error']}"[:500]
-                await graph.aupdate_state(cfg, {**released, "status": "failed", "last_error": error},
-                                          as_node="failed")
-                await self._terminal(run_id, "failed", {**state, "last_error": error}, workflow=workflow)
+                await self._fail_run(graph, cfg, run_id, workflow, state, released, error)
                 return
             uncommitted = False
             if not snap.next:
@@ -1669,13 +1686,8 @@ class AdmissionRuntime:
                         logger.error("durable_graph_ended_nonterminal run=%s status=%s", run_id, status)
                         await self.event(state, "run.graph_ended_nonterminal", detail)
                         released = await self.release(state, "graph_ended_nonterminal")
-                        try:
-                            await graph.aupdate_state(cfg, {**released, "status": "failed", "last_error": error},
-                                                      as_node="failed")
-                        except Exception:  # noqa: BLE001 -- the durable row must still go terminal
-                            logger.exception("durable_graph_ended_nonterminal_update_failed run=%s", run_id)
-                        await self._terminal(run_id, "failed", {**state, **released, "last_error": error},
-                                             workflow=workflow)
+                        await self._fail_run(graph, cfg, run_id, workflow, {**state, **released}, released, error,
+                                             row_must_end="durable_graph_ended_nonterminal_update_failed")
                         return
                 if not uncommitted:
                     await self._terminal(run_id, status, state, workflow=workflow)
@@ -1718,10 +1730,7 @@ class AdmissionRuntime:
                 return
             except WorkflowDeadline:
                 released = await self.release(state, "workflow_deadline")
-                error = self._deadline_error(workflow)
-                await graph.aupdate_state(cfg, {**released, "status": "failed", "last_error": error},
-                                          as_node="failed")
-                await self._terminal(run_id, "failed", {**state, "last_error": error}, workflow=workflow)
+                await self._fail_run(graph, cfg, run_id, workflow, state, released, self._deadline_error(workflow))
             except Exception as exc:
                 # The checkpoint retains the failing node. Reconciliation is
                 # allowed to retry persistence/transport, never an empty result
@@ -1746,11 +1755,8 @@ class AdmissionRuntime:
         last_error = f"checkpoint_resume_failed: {error} (x{failures} since last progress, at node {','.join(snap.next)})"
         logger.error("durable_checkpoint_resume_abandoned run=%s failures=%s error=%s", run_id, failures, error)
         released = await self.release(state, "checkpoint_resume_failed")
-        try:
-            await graph.aupdate_state(cfg, {**released, "status": "failed", "last_error": last_error}, as_node="failed")
-        except Exception:  # noqa: BLE001 -- the durable row must still go terminal
-            logger.exception("durable_checkpoint_abandon_graph_update_failed run=%s", run_id)
-        await self._terminal(run_id, "failed", {**state, "last_error": last_error}, workflow=workflow)
+        await self._fail_run(graph, cfg, run_id, workflow, state, released, last_error,
+                             row_must_end="durable_checkpoint_abandon_graph_update_failed")
 
     async def _terminal(self, run_id, status, state, *, workflow: str | None = None):
         wf = workflow or state.get("workflow") or DEFAULT_WORKFLOW

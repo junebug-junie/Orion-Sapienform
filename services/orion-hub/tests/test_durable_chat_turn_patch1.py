@@ -667,3 +667,23 @@ async def test_a_disconnected_bus_never_makes_a_claim_raise():
     assert await idem.claim_chat_turn_effect(bus, **kw) is False
     await idem.release_chat_turn_effect(bus, **kw)
     assert await idem.claim_chat_turn_effect(bus, **kw) is True
+
+
+@pytest.mark.asyncio
+async def test_promise_acts_cancelled_by_a_hub_shutdown_can_be_opened_by_the_resent_turn(monkeypatch):
+    calls: list[str] = []
+
+    async def _publish(bus, *, correlation_id, **_kw):
+        calls.append(correlation_id)
+        if len(calls) == 1:
+            raise asyncio.CancelledError()
+        return {"published": 1, "failed": 0}
+
+    monkeypatch.setattr("orion.hub.promise_ledger.publish_promise_acts", _publish)
+    bus, chat_corr = _FakeBus(redis=_FakeRedis()), str(uuid4())
+    kw = dict(correlation_id=chat_corr, session_id="sess-1", source_label="hub_orion", client_meta=None,
+              reflection=object(), promise_view=SimpleNamespace(offers=[], open_promises=[]))
+    with pytest.raises(asyncio.CancelledError):
+        await turn_orchestrator._publish_promise_acts(bus, **kw)
+    assert await turn_orchestrator._publish_promise_acts(bus, **kw) == {"published": 1, "failed": 0}
+    assert calls == [chat_corr, chat_corr]

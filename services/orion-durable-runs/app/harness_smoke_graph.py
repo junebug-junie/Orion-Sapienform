@@ -65,8 +65,9 @@ CUT_SHORT_CARRY_MAX_CHARS = 16000
 # A step kept from a failed turn's unfinished draft (carry_drafts, last attempt): Hub reads ``cut_short`` and the label.
 CUT_SHORT_LABEL = "[Cut short - not a finished answer.]"
 UNFINISHED_DRAFT_CODE = "unfinished_draft"
-# chat.orion_turn: a cut-short reply was held back for a retry, and no later attempt answered. Hub saved
-# nothing, so this record is the only copy: whoever delivers the run must save it.
+# chat.orion_turn: a cut-short reply was held back for a retry, and no later attempt's answer came back. This
+# record may be the only copy. Not certain: a later attempt's reply can be saved by a Hub that dies before it
+# answers. Whoever delivers the run checks for a saved reply first, and saves this one only when there is none.
 CUT_SHORT_UNSAVED_CODE = "cut_short_unsaved"
 # session_roundup.orion_turn: a turn whose Hub vanished mid-reply (a Hub redeploy) is re-sent at most this many
 # times, no attempt spent (admitted_graph.listener_wait, LOST_IN_FLIGHT). Duplicate-safe: nothing leaves Hub
@@ -120,6 +121,20 @@ def cut_short_status(record: dict[str, Any]) -> str | None:
     """The motor's cut-short code for a landed step, else None."""
     status = (record.get("debug") or {}).get("harness_grounding_status")
     return status if status in CUT_SHORT_CODES else None
+
+
+def kept_cut_short(state: dict[str, Any], step_key: str) -> dict[str, Any] | None:
+    """The update that ends a run as completed with its held-back cut-short reply, or None with nothing to keep.
+    Used by the graph's ``failed`` node and by the driver's own failure exits, which skip that node."""
+    carried = str(state.get("cut_short_text") or "").strip()
+    steps = state.get("steps") or {}
+    if not carried or step_key in steps:
+        return None
+    text = f"{CUT_SHORT_LABEL}\n{carried}"
+    record = {"step_key": step_key, "text": text, "final_len": len(text), "debug": {},
+              "turn_correlation_id": (state.get("harness_turn_meta") or {}).get("turn_correlation_id"),
+              "attempts": int(state.get("attempt") or 0), "cut_short": CUT_SHORT_UNSAVED_CODE}
+    return {"steps": {**steps, step_key: record}, "status": "completed"}
 
 
 class HarnessSmokeState(TypedDict, total=False):
@@ -314,7 +329,8 @@ def build_single_step_harness_graph(run_turn: RunTurn, admission: AdmissionDeps,
     ``carry_drafts`` (round-ups): a failed turn's unfinished draft is carried like a cut-short reply, and on the
     last attempt it is kept as the step's cut-short text, so it is carried on to the threads' next round.
     ``keep_cut_on_failure`` (chat): a run that would fail while holding a cut-short reply completes with that
-    labelled text instead, however it failed (attempts spent, deadline, take-back limit)."""
+    labelled text instead (attempts spent, take-back limit). The driver's own failure exits (deadline while
+    waiting, resume failures) skip the ``failed`` node: ``AdmissionRuntime._fail_run`` does the same there."""
     from langgraph.graph import END, START, StateGraph
 
     resource_request, resource_wait, after_wait = resource_nodes(admission)
@@ -394,11 +410,12 @@ def build_single_step_harness_graph(run_turn: RunTurn, admission: AdmissionDeps,
         cut = cut_short_status(record) if retry_cut_short else None
         if cut and (args["chat_retry_remains"] if chat_persist
                     else retry_would_run(admission, state, attempt_sec=brief.timeout_sec)):
+            carried = carry_cut_short(state.get("cut_short_text"), record["text"], int(state.get("attempt") or 0) + 1)
             # The pool took the hold back mid-turn: replay, no attempt spent (as on the exception path).
             replay = await replay_if_requeued(admission, state, {"status": "waiting_resource"})
             if replay is not None:
-                return {**replay, "harness_turn_meta": turn_meta}
-            carried = carry_cut_short(state.get("cut_short_text"), record["text"], int(state.get("attempt") or 0) + 1)
+                # Chat: Hub saved nothing for this reply (it was told a retry remains), so the replay carries it.
+                return {**replay, "harness_turn_meta": turn_meta, **({"cut_short_text": carried} if chat_persist else {})}
             return await failed_attempt(admission, state, HarnessStepFailed(f"{CUT_SHORT_ERROR}:{step_key}:{cut}"),
                                         waiting={"status": "retrying", "retry_node": None},
                                         extra={"harness_turn_meta": turn_meta, "cut_short_text": carried},
@@ -415,14 +432,8 @@ def build_single_step_harness_graph(run_turn: RunTurn, admission: AdmissionDeps,
 
     async def failed(state: HarnessSmokeState) -> dict:
         released = await admission.release(dict(state), "failed")
-        carried = str(state.get("cut_short_text") or "").strip() if keep_cut_on_failure else ""
-        if carried and step_key not in (state.get("steps") or {}):
-            text = f"{CUT_SHORT_LABEL}\n{carried}"
-            record = {"step_key": step_key, "text": text, "final_len": len(text), "debug": {},
-                      "turn_correlation_id": (state.get("harness_turn_meta") or {}).get("turn_correlation_id"),
-                      "attempts": int(state.get("attempt") or 0), "cut_short": CUT_SHORT_UNSAVED_CODE}
-            return {**released, "steps": {**(state.get("steps") or {}), step_key: record}, "status": "completed"}
-        return {**released, "status": "failed"}
+        kept = kept_cut_short(dict(state), step_key) if keep_cut_on_failure else None
+        return {**released, **(kept or {"status": "failed"})}
 
     def after_step(state: HarnessSmokeState) -> str:
         status = state.get("status")

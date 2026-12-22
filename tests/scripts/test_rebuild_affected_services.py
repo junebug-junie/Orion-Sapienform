@@ -1335,3 +1335,18 @@ def test_mapping_starts_every_reader_of_primes_agenda_before_mind() -> None:
                "orion-prediction", "orion-thought"]
     planned = _module().apply_start_before(sorted([*readers, "orion-mind"]), mapping["start_before"])
     assert planned[-1] == "orion-mind" and sorted(planned[:-1]) == readers
+
+
+def test_cite_writers_start_after_durable_runs_and_orch() -> None:
+    """An old durable-runs overwrites citing_ref when a new Hub or thought posts citing_act_id (issue #5591), and an
+    old orch refuses a brief with parent_act_id (issue #5590)."""
+    import yaml
+
+    mapping = yaml.safe_load((ROOT / "scripts" / "service_rebuild_paths.yaml").read_text(encoding="utf-8"))
+    mod, order = _module(), mapping["start_before"]
+    planned = mod.apply_start_before(
+        ["orion-thought", "orion-mind", "orion-hub", "orion-durable-runs", "orion-cortex-orch"], order)
+    for first, then in (("orion-durable-runs", "orion-hub"), ("orion-durable-runs", "orion-thought"),
+                        ("orion-cortex-orch", "orion-hub")):
+        assert planned.index(first) < planned.index(then), (first, then)
+        assert mod.blocked_by_predecessor(then, [first], order) == f"start_before predecessor {first} failed"

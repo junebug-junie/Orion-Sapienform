@@ -58,6 +58,7 @@ orion-durable-runs (store, link writer, run acts), orion-hub (curiosity, reading
 - `services/orion-hub/scripts/`: the senders, and the parent of a reading
 - `services/orion-thought/app/`: the painting's act
 - `services/orion-sql-db/manual_migration_experience_use_citing_act_v1.sql`: the column
+- `scripts/service_rebuild_paths.yaml`: the deploy order, held by the rebuild script
 
 ## Schema / bus / API changes
 
@@ -78,6 +79,7 @@ None. No new grant: the existing grants are on whole tables, so they cover the n
 orion-durable-runs, 12 touched or related files, on a throwaway Postgres 16: 171 passed
 orion-thought, 2 painting files: 85 passed
 orion-hub, 4 touched files: 85 passed
+rebuild planner and rebuild script, 3 files: 205 passed
 Before the review fixes: orion-durable-runs full 1527 passed, 284 skipped (no test database)
                          orion-hub curiosity/reading/game selection 1674 passed, 98 skipped
                          shared schemas, grammar, curiosity, readings, temporal_self 1470 passed, 1 failed (issue #5687, on main)
@@ -96,8 +98,8 @@ Images not built. Gates passed: migration required-by, table writers, integratio
 ## Review findings fixed
 
 - Finding: deploying Hub or orion-thought before orion-durable-runs would overwrite `citing_ref` for good, with no error.
-  - Fix: the order is written here and beside the schema field.
-  - Evidence: `orion/schemas/temporal_self.py`, `ExperienceCitesV1`.
+  - Fix: the rebuild script now holds the order, and it is written beside the schema field.
+  - Evidence: `test_cite_writers_start_after_durable_runs_and_orch`; `orion/schemas/temporal_self.py`, `ExperienceCitesV1`.
 - Finding: without the migration, the error named two other files.
   - Fix: the 503 text names the new file too.
   - Evidence: `services/orion-durable-runs/app/main.py`, `_now_read`.
@@ -117,13 +119,13 @@ A deploy needs Juniper's yes. The order matters:
 2. orion-cortex-orch and orion-durable-runs.
 3. orion-hub and orion-thought.
 
-If step 3 goes first, citations lose their run's ref for good, and a curiosity run that took Prime's question is refused. Do not roll orion-durable-runs back alone.
+If step 3 went first, citations would lose their run's ref for good, and a curiosity run that took Prime's question would be refused. The rebuild after a pull now holds this order (`start_before` in `scripts/service_rebuild_paths.yaml`), and skips Hub and orion-thought if a service before them failed. Do not roll orion-durable-runs back alone.
 
 ## Risks / concerns
 
 - Severity: medium
-- Concern: the deploy order above. A pull that rebuilds the services in another order would do the damage.
-- Mitigation: nothing in code stops it, so the person who deploys has to hold it.
+- Concern: the deploy order above.
+- Mitigation: the post-pull rebuild holds it, with a test. A hand deploy of Hub or orion-thought alone, or a rollback of orion-durable-runs alone, is not covered. This also means that a failed orion-durable-runs or orion-cortex-orch now holds Hub back in every later rebuild, not only this one.
 
 - Severity: low
 - Concern: one wired link will rarely appear. A curiosity run has asked for a reading 3 times ever, last on 2026-11-21. Issue #5590 asks for a live row from each kind within 7 days, and this one will probably miss that.

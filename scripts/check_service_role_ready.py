@@ -43,7 +43,7 @@ from orion.postgres.role_ready import (  # noqa: E402
     role_sql_files,
     unknown_verdict,
 )
-from orion.postgres.role_sql import ROLE_MEMBERSHIP, grants_for  # noqa: E402
+from orion.postgres.role_sql import ROLE_MEMBERSHIP, grants_for, update_columns_for  # noqa: E402
 
 
 class ConnectError(RuntimeError):
@@ -91,6 +91,14 @@ SELECT w.name, w.privilege, to_regclass(w.name) IS NOT NULL,
        has_table_privilege(%s::name, to_regclass(w.name)::oid, w.privilege)
 FROM unnest(%s::text[], %s::text[]) AS w(name, privilege)
 """
+# UPDATE held on named columns only (registry update_columns). has_table_privilege says no for these.
+# A NULL attnum means the column is not in the table; the privilege function then answers NULL.
+_COLUMNS_SQL = """
+SELECT w.name, w.col, a.attnum IS NOT NULL,
+       has_column_privilege(%s::name, to_regclass(w.name)::oid, a.attnum, 'UPDATE')
+FROM unnest(%s::text[], %s::text[]) AS w(name, col)
+LEFT JOIN pg_attribute a ON a.attrelid = to_regclass(w.name) AND a.attname = w.col AND NOT a.attisdropped
+"""
 _SCHEMAS_SQL = """
 SELECT w.name, has_schema_privilege(%s::name, to_regnamespace(w.name)::oid, 'USAGE')
 FROM unnest(%s::text[]) AS w(name)
@@ -113,7 +121,11 @@ FROM unnest(%s::text[]) AS w(name) LEFT JOIN pg_roles r ON r.rolname = w.name
 def missing_privileges(conn, reg: dict, service: str, role: str) -> tuple[list[str], int]:
     """(what the live role lacks, how many privileges were checked), against the registry."""
     grants = grants_for(reg, service)
-    pairs = sorted((table, priv) for table, privs in grants.items() for priv in privs)
+    limited = update_columns_for(reg, service)
+    pairs = sorted((table, priv) for table, privs in grants.items() for priv in privs
+                   if not (priv == "UPDATE" and table in limited))
+    columns = sorted((table, col) for table, cols in limited.items() if "UPDATE" in grants.get(table, ())
+                     for col in cols)
     schemas = sorted({table.split(".", 1)[0] for table in grants})
     inserts = sorted(table for table, privs in grants.items() if "INSERT" in privs)
     members = list(ROLE_MEMBERSHIP.get(service, ()))
@@ -131,6 +143,17 @@ def missing_privileges(conn, reg: dict, service: str, role: str) -> tuple[list[s
                 missing.append(f"{priv} on {table} (the table is not in the database)")
             elif not held:
                 missing.append(f"{priv} on {table}")
+        if columns:
+            cur.execute(_COLUMNS_SQL, (role, [t for t, _ in columns], [c for _, c in columns]))
+            rows = cur.fetchall()
+            if len(rows) != len(columns):
+                raise RuntimeError(f"asked about {len(columns)} column privileges, got {len(rows)} answers")
+            checked += len(rows)
+            for table, col, exists, held in sorted(rows):
+                if not exists:
+                    missing.append(f"UPDATE ({col}) on {table} (the column is not in the table)")
+                elif not held:
+                    missing.append(f"UPDATE ({col}) on {table}")
         for sql, what, names in (
             (_SCHEMAS_SQL, "USAGE on schema", schemas),
             (_SEQUENCES_SQL, "USAGE on sequence", inserts),

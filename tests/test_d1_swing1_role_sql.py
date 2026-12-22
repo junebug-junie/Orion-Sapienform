@@ -15,6 +15,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
 from orion.postgres.role_sql import (  # noqa: E402
+    update_columns_for,
     grants_for,
     render_role_sql,
     sequences_for,
@@ -31,8 +32,9 @@ SERVICES = (
     "orion-vision-window",
 )
 
+# A column-limited UPDATE reads "GRANT UPDATE (col, ...) ON ...". It still counts as UPDATE on that table.
 GRANT_RE = re.compile(
-    r"^GRANT ([A-Z, ]+) ON ((?:public|gpu_pool)\.\w+) TO (\w+);$", re.M)
+    r"^GRANT ([A-Z, ]+?)(?: \([a-z0-9_, ]+\))? ON ((?:public|gpu_pool)\.\w+) TO (\w+);$", re.M)
 SEQ_RE = re.compile(r"^GRANT USAGE, SELECT ON SEQUENCE (\S+) TO (\w+);$", re.M)
 
 
@@ -67,6 +69,30 @@ def test_each_role_file_equals_the_renderer_and_the_registry() -> None:
         assert entry["current_role"] == role
         assert entry["superuser_dsn"] is False
         assert entry["dsn_from_root_env"] is False
+
+
+def test_an_update_limited_to_columns_is_granted_on_those_columns_only() -> None:
+    """The design gives orion-durable-runs UPDATE on used_by_letter_date and no other column of a letter input."""
+    reg = _reg()
+    assert update_columns_for(reg, "orion-durable-runs") == {"public.orion_letter_input": ("used_by_letter_date",)}
+    assert "UPDATE" in grants_for(reg, "orion-durable-runs")["public.orion_letter_input"]
+    code = _code(render_role_sql(reg, "orion-durable-runs"))
+    lines = [line for line in code.splitlines() if " ON public.orion_letter_input TO " in line]
+    assert lines == [
+        "GRANT SELECT ON public.orion_letter_input TO orion_durable_runs;",
+        "GRANT UPDATE (used_by_letter_date) ON public.orion_letter_input TO orion_durable_runs;",
+    ]
+    # Without the key the same entry is UPDATE on the whole table. That is what the key takes away.
+    for service in reg["services"].values():
+        for table in service.get("tables") or []:
+            for shared in table.get("shared_writers") or []:
+                shared.pop("update_columns", None)
+    assert ("GRANT SELECT, UPDATE ON public.orion_letter_input TO orion_durable_runs;"
+            in render_role_sql(reg, "orion-durable-runs"))
+    # A primary entry can carry the key too. With UPDATE as its only privilege there is no whole-table line.
+    own = {"services": {"orion-x": {"role": "orion_x", "tables": [
+        {"name": "public.t", "privileges": ["UPDATE"], "update_columns": ["a", "b"]}]}}}
+    assert update_columns_for(own, "orion-x") == {"public.t": ("a", "b")}
 
 
 def test_the_role_is_limited_and_the_password_is_never_in_the_file() -> None:

@@ -1234,6 +1234,7 @@ services:
       shared_writers:
       - service: orion-durable-runs
         privileges: [UPDATE, SELECT]
+        update_columns: [used_by_letter_date]
         ref: services/orion-durable-runs/app/orion_day_store.py
     - name: public.orion_paint_notice
       privileges: [INSERT, UPDATE, SELECT]

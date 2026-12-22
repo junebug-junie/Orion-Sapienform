@@ -20,6 +20,7 @@ from orion.schemas.vision import (
 
 from .clip_capture import ClipCaptureCooldownError, ClipCaptureError, capture_clip
 from .envelopes import make_frame_pointer_envelope
+from .eye_state import COVERED, NO_FRAME, PAUSED, SEEING, is_covered, is_paused
 from .frame_store import (
     PerceptUploadError,
     cleanup_old_frames,
@@ -72,6 +73,7 @@ class RetinaService:
         # Ring source: every recorded push is published as events.
         if hasattr(self.source, "event_sink"):
             self.source.event_sink = self._on_ring_push
+        self._is_webcam = self.settings.RETINA_SOURCE_TYPE.strip().lower() == "webcam"
         self._ring_publish_tasks: set[asyncio.Task] = set()
         self._self_look_task: Optional[asyncio.Task] = None
         # Last key value acted on: one live view per handoff, not one per poll.
@@ -131,7 +133,10 @@ class RetinaService:
         logger.add(lambda m: print(m, end=""), level=self.settings.LOG_LEVEL)
 
         await self.bus.connect()
-        await self.source.start()
+        if self._paused():
+            self._set_eye_state(PAUSED)  # never open the camera, not even at boot
+        else:
+            await self.source.start()
         self._shutdown.clear()
         # The boot grace starts now, not at module import.
         self._started_at = self._stall_clock_ts = time.time()
@@ -442,6 +447,8 @@ class RetinaService:
         the device, and cannot start a new read until this has reopened it.
         """
         async with self._device_lock:
+            if self._paused():
+                raise ClipCaptureError("the camera is paused on this machine")
             await self.source.stop()
             try:
                 yield
@@ -555,8 +562,22 @@ class RetinaService:
                 logger.warning(f"[RETINA] ring self_look poll failed: {type(exc).__name__}: {exc}")
             await asyncio.sleep(self.settings.RETINA_RING_SELF_LOOK_POLL_SECONDS)
 
+    def _paused(self) -> bool:
+        return self._is_webcam and is_paused(self.settings.RETINA_PAUSE_FILE)
+
+    def _set_eye_state(self, state: str) -> None:
+        if state != self.metrics.eye_state:
+            logger.info(f"[RETINA] eye_state {self.metrics.eye_state} -> {state}")
+            self.metrics.eye_state = state
+
     async def capture_once(self) -> bool:
         self._sample_attempted = True
+        if self._paused():
+            if self.metrics.eye_state != PAUSED:
+                await self.source.stop()  # release the device for the video call
+                self._set_eye_state(PAUSED)
+            self.metrics.last_error = None
+            return False
         result = await self.source.read()
         if getattr(self.source, "needs_process_restart", False) is True:
             # RTSP readers wedged in FFmpeg and the session cap stops us opening
@@ -565,6 +586,15 @@ class RetinaService:
             await self._die(str(getattr(self.source, "stall_error", "") or "rtsp readers wedged"))
             return False
         self._copy_source_metrics()
+        if self._is_webcam:
+            if result is None:
+                self._set_eye_state(NO_FRAME)
+            elif is_covered(result.frame, max_brightness=self.settings.RETINA_COVERED_MAX_BRIGHTNESS):
+                self._set_eye_state(COVERED)
+                self.metrics.last_error = None
+                return False
+            else:
+                self._set_eye_state(SEEING)
         if result is None:
             if getattr(self.source, "waiting_for_event", False) is True:
                 # Event camera (Ring) between events: no frame is the normal
@@ -709,6 +739,8 @@ class RetinaService:
         Read live from the source, not from metrics (capture_loop copies
         those, and capture_loop may be the thing that is stuck)."""
         src = self.source
+        if self.metrics.eye_state in (PAUSED, COVERED):
+            return True
         if getattr(src, "waiting_for_event", False) is True:
             return True
         qwr = getattr(src, "quiet_wait_remaining", None)

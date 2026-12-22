@@ -175,13 +175,31 @@ def test_only_named_cameras_ask_for_crop_faces() -> None:
 
     raw = yaml.safe_load(CFG.read_text(encoding="utf-8"))
     sections = {**(raw.get("streams") or {}), **(raw.get("cameras") or {}), "defaults": raw.get("defaults")}
-    # The walkway, (2026-10-17) the Ring doorbell, and (2026-11-04) the room
-    # camera cam0 get the walkway's treatment, each by Juniper's request.
-    # Everything else -- carbon, Juniper's laptop webcam, and the defaults --
-    # never asks for faces.
-    outdoor = {"walkway", "doorbell", "cam0"}
-    assert outdoor <= set(sections)
+    # The walkway, (2026-10-17) the Ring doorbell, (2026-11-04) the room camera
+    # cam0 and (2026-12-22) the laptop webcam carbon get this, each by
+    # Juniper's request. Everything else, and the defaults, never asks for faces.
+    named = {"walkway", "doorbell", "cam0", "carbon"}
+    assert named <= set(sections)
     for name, cfg in sections.items():
-        if name in outdoor:
+        if name in named:
             continue
         assert "want_crop_faces" not in str(cfg), name
+
+
+def test_carbon_gets_a_detector_task_every_two_and_a_half_seconds() -> None:
+    """Juniper, 2026-12-22: the old laptop feed was looked at every 10 s. Real
+    config, 60 s of frames at 2 a second with 40 ms of jitter, person in view."""
+    policy, state = _policy(), RouterState()
+    sent = []
+    for i in range(120):
+        now = 1000.0 + i * 0.5 + (0.04 if i % 3 else 0.0)
+        state.record_activity("carbon", ["person"], now=now)
+        state.mark_seen("carbon")
+        d = policy.decide(_env("carbon"), state, now=now, image_path_exists=True)
+        if d.should_dispatch:
+            assert d.dispatch_tier == "triggered"
+            state.cameras["carbon"].last_dispatch_ts = now
+            sent.append(now)
+    gaps = [b - a for a, b in zip(sent, sent[1:])]
+    assert 22 <= len(sent) <= 25, gaps
+    assert max(gaps) < 2.6

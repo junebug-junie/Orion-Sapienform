@@ -135,26 +135,22 @@ def test_real_config_turns_blip_off_for_walkway_only():
     assert "nothing notable" not in cfg["prompt"] and not cfg.get("null_answers")
     assert cfg["crop_to_detections"] is True
     assert set(cfg["labels"]) >= {"person", "dog", "bicycle", "stroller", "vehicle", "package", "mail truck"}
-    # carbon unchanged: BLIP caption, no VLM lane. (cam0 joined the VLM lane
-    # 2026-11-04 -- test_real_config_office_camera_has_walkway_parity.)
-    merged = policy.resolve_stream_policy("carbon", "carbon")[0]
-    assert merged["triggered"]["request"]["want_caption"] is True
-    assert policy.caption_dispatch_for("carbon", "carbon") == {}
 
 
-def test_real_config_office_camera_has_walkway_parity():
+@pytest.mark.parametrize("stream", ["cam0", "carbon"])  # carbon: 2026-12-22, the live laptop camera
+def test_real_config_office_camera_has_walkway_parity(stream):
     """2026-11-04 (Juniper: "it should do most of the things the walkway cam
     does"): cam0 crops get body + face vectors in both tiers, captions come
     from the VLM lane and name the activity, and the face check stays on."""
     policy = FrameDispatchPolicy.load(Settings(ROUTER_POLICY_PATH=str(REAL_POLICY)))
-    room = policy.resolve_stream_policy("cam0", "cam0")[0]
+    room = policy.resolve_stream_policy(stream, stream)[0]
     for tier in ("baseline", "triggered"):
         req = room[tier]["request"]
         assert req["want_caption"] is False, tier
         assert req["want_crop_embeddings"] is True and req["want_crop_faces"] is True, tier
         assert "person" in req["crop_embedding_labels"], tier
     assert room["triggered"]["identity_dispatch"]["enabled"] is True
-    cfg = policy.caption_dispatch_for("cam0", "cam0")
+    cfg = policy.caption_dispatch_for(stream, stream)
     assert cfg["enabled"] is True and cfg["crop_to_detections"] is True
     assert "doing" in cfg["prompt"] and "nothing notable" not in cfg["prompt"]
     assert "person" in cfg["labels"]

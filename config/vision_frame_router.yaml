@@ -142,27 +142,64 @@ streams:
     # reach the `triggered` tier that decide_identity requires (6 hits in
     # 6h, same window), so this is not inert.
     #
-    # Fully overrides defaults.triggered (resolve_stream_policy's shallow
-    # merge replaces the whole `triggered` key rather than merging per
-    # field), so every sibling field is repeated here on purpose -- same
-    # reason cam0's block below repeats them.
-    #
     # min_seconds_between_dispatch is 60 here, not cam0's 5: carbon is a
     # webcam pointed at one seated person for hours, so a face that matched
     # once is overwhelmingly likely to still match; cam0 is a room camera
     # where a genuinely new person can walk in.
-    triggered:
+    #
+    # Live camera at walkway pace (2026-12-22, Juniper): 2 fps from the
+    # laptop, one detector task per ~2.5 s, captions from the Qwen lane
+    # instead of the host's BLIP, face and body crops like cam0's. Crops need
+    # a zone for this stream in config/vision_zones.yaml; without one the host
+    # embeds none. Both tiers are spelled out in full: resolve_stream_policy's
+    # shallow merge replaces each tier key whole. No tiled_detect: she is
+    # about 50 cm from the lens.
+    baseline:
       task_type: retina_fast
-      trigger_labels: [person]
-      trigger_ttl_seconds: 8
-      min_seconds_between_tasks_per_camera: 2
+      # Time decides the pace, not the frame count: with every 5th frame, one
+      # busy tick would cost a whole 2.5 s. 2.4, not 2.5: frames come every
+      # 0.5 s, and a 2.5 s floor would lose a tick to jitter and land on 3 s.
+      every_n_frames: 1
+      min_seconds_between_tasks_per_camera: 2.4
       max_inflight_per_camera: 1
       request:
-        want_caption: true
+        want_caption: false
         want_embeddings: true
+        want_crop_embeddings: true
+        want_crop_faces: true
+        crop_embedding_labels: [person, dog]
+    triggered:
+      task_type: retina_fast
+      trigger_labels: [person, dog]
+      trigger_ttl_seconds: 8
+      every_n_frames: 1
+      min_seconds_between_tasks_per_camera: 2.4
+      max_inflight_per_camera: 1
+      request:
+        want_caption: false
+        want_embeddings: true
+        want_crop_embeddings: true
+        want_crop_faces: true
+        crop_embedding_labels: [person, dog]
       identity_dispatch:
         enabled: true
         min_seconds_between_dispatch: 60
+    # Same lane and same-scene skip as cam0: sitting still costs one caption
+    # per same_scene_ttl_sec, a new pose or a second person asks again.
+    caption_dispatch:
+      enabled: true
+      tiers: [triggered]
+      labels: [person, dog]
+      min_score: 0.25
+      min_seconds_between_dispatch: 8
+      same_scene_iou: 0.5
+      same_scene_ttl_sec: 300
+      max_inflight: 1
+      timeout_sec: 20
+      crop_to_detections: true
+      crop_pad: 0.5
+      prompt: >-
+        In one short sentence, describe what the person in this image is doing.
 
   walkway:
     enabled: true

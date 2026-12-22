@@ -19,6 +19,9 @@ class RetinaMetrics:
     last_frame_ts: float | None = None
     last_error: str | None = None
     fps_observed: float = 0.0
+    # Webcam only (eye_state.py): seeing | paused | covered | no_frame.
+    # None for other sources and before the first read.
+    eye_state: str | None = None
     # Times an RTSP reader was abandoned and replaced for delivering no frame
     # (RtspFrameSource stall watchdog). Always 0 for other sources.
     source_stall_restarts: int = 0
@@ -117,6 +120,7 @@ def make_system_health_envelope(
             "stream_id": stream_id,
             "source_type": source_type,
             "source_ok": source_ok,
+            "eye_state": metrics.eye_state,
             "frames_published": metrics.frames_published,
             "frames_failed": metrics.frames_failed,
             "fps_target": fps_target,

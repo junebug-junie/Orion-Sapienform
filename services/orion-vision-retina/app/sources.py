@@ -816,6 +816,20 @@ class WebcamFrameSource(_VideoCaptureSource):
             source_type="webcam",
         )
 
+    async def _open(self) -> None:
+        await super()._open()
+        if self._cap is not None:
+            self._cap.set(cv2.CAP_PROP_BUFFERSIZE, 1.0)
+
+    async def read(self) -> FrameReadResult | None:
+        """The current picture, not a queued one. The driver keeps the frame
+        it captured right after the last read, so at 2 reads a second that one
+        is half a second old: throw it away, then read. A driver that ignores
+        BUFFERSIZE still lags by its queue, minus one."""
+        if self._cap is not None and self._cap.isOpened():
+            await asyncio.to_thread(self._cap.grab)
+        return await super().read()
+
 
 def create_frame_source(
     source_type: str,

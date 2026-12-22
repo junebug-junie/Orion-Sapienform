@@ -96,6 +96,13 @@ def result_details(exp: Mapping[str, Any], subject: Subject, unit: str, est: Any
             "experiment_ids": [str(exp["experiment_id"])], "summary": summary}
 
 
+def hold_failed(row: Mapping[str, Any]) -> bool:
+    """A stored result whose own check says the hold was not shown to work (reading or AI Town): it measured nothing.
+    False for a row that carries no such check (a camera experiment, an observational estimate)."""
+    verdict = ((row.get("details") or {}).get("manipulation") or {}).get("verdict")
+    return verdict is not None and verdict != PASSED
+
+
 def usable(row: Mapping[str, Any], now: datetime | None = None, max_age: timedelta | None = None) -> bool:
     """A stored result that measured something: an estimate from a run whose hold worked, not too old."""
     d = row.get("details") or {}

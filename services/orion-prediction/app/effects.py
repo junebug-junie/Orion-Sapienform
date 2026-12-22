@@ -28,7 +28,7 @@ from app.events import breaks_between
 from app.frame import covariate_series, mask_windows, to_grain, training_slice
 from app.heat_balance import HEAT_BALANCE, HeatBalanceRefused, fit_heat_per_watt, predict_heat, store_fit
 from app.models import build_models, split_seasonalities
-from app.run_cap import LEDGER_SETTLE, pooled, result_details, start_check, subject_of, usable
+from app.run_cap import LEDGER_SETTLE, hold_failed, pooled, result_details, start_check, subject_of, usable
 from app.series import SeriesSpec
 
 ITS_MODEL = "mstl_ets"
@@ -293,6 +293,10 @@ class Effects:
         exp = self.store.experiment(experiment_id)
         if exp is None:
             raise CausalError("unknown experiment")
+        if subject_of(exp["action"]) is not None and not any(
+                usable(r) for r in self.store.effects(exp["action"], exp["series_id"])
+                if str(r.get("experiment_id")) == str(experiment_id)):
+            raise CausalError("this experiment has no result whose hold was shown to work, so it moved no known watts")
         logged = [r for r in self.store.interventions(experiment_id=experiment_id, limit=1000) if r["arm"]]
         if not logged:
             raise CausalError("no logged blocks for this experiment")
@@ -345,7 +349,7 @@ class Effects:
     # --- the Orion-facing answer --------------------------------------------------------------
     def best_effect(self, action: str, series_id: str) -> dict:
         spec = self.outcome_spec(series_id)
-        rows = [r for r in self.store.effects(action, series_id) if r["effect"] is not None
+        rows = [r for r in self.store.effects(action, series_id) if r["effect"] is not None and not hold_failed(r)
                 and (subject_of(action) is None or usable(r))]   # a hold that did not work measured nothing
         exp = [r for r in rows if r["claim_kind"] == "experimental_effect"]
         subject = subject_of(action)

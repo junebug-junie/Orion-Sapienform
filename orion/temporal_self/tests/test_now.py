@@ -519,6 +519,7 @@ def test_experiment_result_is_one_run_with_its_effect_z_as_magnitude():
         "manipulation": {"verdict": "not_shown"}}})
     assert morning.verdict == "not_shown" and morning.payload["nights"] is None
     # A run whose hold was not shown to work measured nothing: it is told, but it has no loudness.
+    assert not [k for k in ("effect", "ci_lo", "ci_hi", "p_value") if morning.payload[k] is not None]
     assert morning.payload["effect_z"] is None and MAGNITUDE_RULES["effect_z"]({"payload": morning.payload}) is None
     # Other effect rows (an observational estimate, a heat fit) are not experiences.
     assert S.experiment_result({**row, "details": {"estimator": "heat_per_watt"}}) is None

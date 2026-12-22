@@ -722,7 +722,8 @@ unchanged. The list is balanced and never has 3 OFF in a row.
   computed per block from `gpu_pool_leases` and Kev's appraisals: `lane.fast.tier1_hold_s` (primary),
   `lane.fast.grant_wait_s`, `lane.fast.grant_wait_p95_s`, `lane.kev.latency_ms_p50`.
 - **After the last night** the runner stores ONE result row (`prediction_effect_estimate`, estimator
-  `family_c_pooled_run`); orion-durable-runs turns it into Orion's experience `experiment_result`.
+  `family_c_pooled_run`); orion-durable-runs turns it into Orion's experience `experiment_result`. A run whose
+  manipulation check did not pass tells Orion no number, and no answer or effect table uses it.
   `POST /experiments/town-hold/{run_id}/result` re-does it.
 - Evals: `evals/run_town_hold_synthetic_eval.py` (CI), `evals/run_town_hold_replay_eval.py` (Patch 0, live
   read-only: per-block spread and MDE), `evals/run_town_hold_dry_run_eval.py` (live read-only: tonight's plan).

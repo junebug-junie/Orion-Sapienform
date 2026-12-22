@@ -51,6 +51,12 @@ class Market:
 
 def _queue(*answers, cfg=None, resting=frozenset(), guard=True, **world):
     runner, fx, store, redis, clock, *_ = _world(**world)
+    real_start = runner.start   # the queue draws a random seed; the world's read starts are laid out for seed 3
+
+    async def start(action, series_id, block_min, n_blocks, burn_in_min, seed=None, *a, **k):
+        return await real_start(action, series_id, block_min, n_blocks, burn_in_min, 3 if seed is None else seed, *a, **k)
+
+    runner.start = start
     store.experiments = lambda status=None, limit=500: sorted(
         (e for e in store.exps.values() if status in (None, e["status"])), key=lambda e: e["created_at"], reverse=True)
     fx.guard = lambda spec: {"safe": guard, "reason": "ok" if guard else "too likely to overheat"}
@@ -88,6 +94,7 @@ def test_a_funded_run_starts_finishes_and_gives_its_reservation_back():
     assert "ran today" in asyncio.run(go())
     (exp,) = store.exps.values()
     assert exp["status"] == "analyzed" and len(store.effect_rows) == 1 and exp["design"]["max_off_run"] == 2
+    assert run_cap.usable(store.effect_rows[0]) and q.rank(clock())[0]["result"]["runs"] == 1
     (want,) = m.wants
     assert want.family == "prediction.experiment" and m.released == [want.want_id] and KEY not in redis.data
 

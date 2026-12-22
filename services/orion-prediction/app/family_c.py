@@ -460,7 +460,7 @@ class EffectTable:
         return out
 
     def build(self) -> dict:
-        from app.run_cap import subject_of, usable
+        from app.run_cap import PASSED, subject_of, usable
 
         exps, left_out = [], {}
         for e in self.store.experiments(status="analyzed"):
@@ -474,7 +474,12 @@ class EffectTable:
         runs = self.runs(exps)
         for (_action, run_id), nights in runs.items():
             try:
-                rows, _manip = self.rows_for_run(nights)
+                rows, extra = self.rows_for_run(nights)
+                verdict = extra["manipulation"]["verdict"]
+                if verdict != PASSED:
+                    left_out.update({str(e["experiment_id"]): f"its run's hold was not shown to work ({verdict})"
+                                     for e in nights})
+                    continue
                 per.extend(rows)
             except Exception as exc:  # noqa: BLE001 -- one bad run is reported, not fatal
                 errors[f"run:{run_id}"] = f"{type(exc).__name__}: {exc}"[:300]
@@ -487,7 +492,7 @@ class EffectTable:
             except Exception as exc:  # noqa: BLE001 -- one bad experiment is reported, not fatal
                 errors[eid] = f"{type(exc).__name__}: {exc}"[:300]
         pooled = pool_rows(per)
-        return {"method": METHOD_RANDOMISED, "estimator": ESTIMATOR, "experiments": [str(e["experiment_id"]) for e in exps],
+        return {"method": METHOD_RANDOMISED, "estimator": ESTIMATOR, "experiments": [str(e["experiment_id"]) for e in exps if str(e["experiment_id"]) not in left_out],
                 "errors": errors, "left_out": left_out, "n_rows": len(pooled),
                 "n_with_estimate": sum(1 for r in pooled if r.estimate is not None),
                 "rows": [r.as_dict() for r in pooled],

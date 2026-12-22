@@ -70,7 +70,8 @@ orion-prediction could run a camera-focus experiment or AI Town holds, both star
 - `orion/world_pulse_read/run_cap_hold.py`, `services/orion-hub/scripts/world_pulse_read_pipeline.py`, `world_pulse_read_stage2.py`: reading obeys the hold
 - `orion/temporal_self/sources.py`, `services/orion-durable-runs/app/temporal_self_sources.py`: accept the new result
 - `config/physiology/*.yaml`, `config/prediction/*.yaml`, `config/integration/postgres_table_writers.yaml`, `config/rhythm/clocks.yaml`: bounds, queue, series and registries
-- `services/orion-prediction/evals/run_run_cap_precision_replay_eval.py`: the replay above
+- `services/orion-prediction/app/town_hold.py`: a failed AI Town run gives no number
+- `services/orion-prediction/evals/run_run_cap_*.py`: the replays below
 
 ## Schema / bus / API changes
 
@@ -92,9 +93,9 @@ orion-prediction could run a camera-focus experiment or AI Town holds, both star
 ## Tests run
 
 ```text
-full orion-prediction suite, inside an image built from this branch: 794 passed, 9 skipped
-world pulse reading gates in Hub (pipeline, stage 2): 123 passed
-reading hold and experience reader (test_run_cap_hold, test_now): 49 passed
+full orion-prediction suite, this branch's code inside the running service's image: 803 passed, 9 skipped
+experience reader and reading hold (orion/temporal_self/tests, test_run_cap_hold): 513 passed
+world pulse reading gates in Hub (pipeline, stage 2), before the last two commits, which do not touch them: 123 passed
 ```
 
 ## Evals run
@@ -104,7 +105,14 @@ evals/run_run_cap_precision_replay_eval.py on 21 December mornings with nothing 
   missed zero 2.4%; runs needed 11 / 14 / 17 (p10 / p50 / p90); one run's half-width 82 W
 ```
 
-This eval needs a file of recorded watts that is not in the repo, so CI does not run it.
+```text
+evals/run_run_cap_hold_check_replay_eval.py on the same mornings (median 33 read starts, fewest 14):
+  the check says the hold worked: perfect hold 99.1%, half-obeyed hold 30.2%, no hold 2.2%
+evals/run_run_cap_expected_effect_replay.py:
+  one more active read went with +22 W (95% 7 to 38); expect +23 W if held reads are lost, +30 W if they catch up
+```
+
+These evals need files of recorded watts and read starts that are not in the repo, so CI does not run them.
 
 ## Docker/build/smoke checks
 
@@ -154,12 +162,30 @@ From Orion's review of PR #5666:
   - Evidence: `test_the_chronicle_selects_experiment_results_by_the_shared_list`
 - Finding: the check that the hold worked would have thrown away about 35% of good mornings (65% of perfect holds passed). Found while answering question 1.
   - Fix: a count test. A perfect hold passes 99% of replayed mornings, no hold passes 2%.
-  - Evidence: `test_the_hold_worked_when_so_few_held_starts_would_be_rare_by_chance`; the pass rates come from a scratch replay, not a committed eval
+  - Evidence: `test_the_hold_worked_when_so_few_held_starts_would_be_rare_by_chance`; `evals/run_run_cap_hold_check_replay_eval.py`
 - Finding: Orion's view cuts a summary at 200 characters, which cut off whether the hold worked. Found while answering question 7.
   - Fix: the meaning comes first, and a run whose hold was not shown gives no watts.
   - Evidence: `test_the_part_of_the_summary_orion_sees_first_carries_its_meaning`
 - Finding: no expected effect was stated.
   - Fix: the spec now predicts +23 to +30 W, from a correlation. A true 23 W is told from zero in about 61% of finished series.
+  - Evidence: `evals/run_run_cap_expected_effect_replay.py`
+
+From the second code review, on d596179468 (done by hand; the reviewer could not load the code review skill):
+
+- Finding: an AI Town run whose hold was not shown to work still gave its watts in the summary Orion sees, in `GET /effects/{action}` and in the effect table. Only its loudness was removed. The one AI Town result stored so far passed its check, so no wrong number was shown.
+  - Fix: all three now give no number for such a run, and the effect table lists its nights under `left_out`.
+  - Evidence: `test_a_run_whose_hold_was_not_shown_to_work_gives_no_number_anywhere` (fails on the old code)
+- Finding: the experience event of a failed run still carried the effect in its stored payload.
+  - Fix: the payload has no numbers unless the check passed.
+  - Evidence: `test_experiment_result_is_one_run_with_its_effect_z_as_magnitude`
+- Finding: `GET /effects/heat-per-watt?experiment_id=` turned a failed run's watts into a heat prediction.
+  - Fix: it refuses a held-reading experiment with no usable result.
+  - Evidence: `test_a_hold_nobody_obeyed_is_stored_but_is_no_answer`
+- Finding: `test_a_funded_run_starts_finishes_and_gives_its_reservation_back` failed about 1 time in 26, by its random draw.
+  - Fix: the draw is fixed, and the test now also covers a hold that worked.
+  - Evidence: the full suite above
+- Finding: the expected-effect eval printed "nan" instead of stopping when it could read no acts. Found while rerunning it.
+  - Fix: it stops and says so.
   - Evidence: `evals/run_run_cap_expected_effect_replay.py`
 
 ## Restart required
@@ -182,6 +208,9 @@ The queue may start its first experiment at the next 06:10 Denver after orion-pr
 - Severity: medium
   - Concern: all 81 past experiment bids were funded, so a refusal has never been seen live.
   - Mitigation: tests cover it; the first live refusal should be checked.
+- Severity: low
+  - Concern: a hold that only half works passes the check on about 30% of mornings, and that run would then show too small an effect.
+  - Mitigation: the starts per block are stored with every run, so it can be seen afterwards.
 - Severity: low
   - Concern: a refusal that arrives late is seen only after orion-sql-writer has stored it.
   - Mitigation: the bid call now waits 5 s instead of 0.5 s.

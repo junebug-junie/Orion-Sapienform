@@ -28,6 +28,10 @@ WATTS = {"series_id": "test.watts", "role": "covariate", "source": {"kind": "clu
 
 class LedgerStore(MemStore):
     starts: list = []
+    clock = None
+
+    def insert_effect(self, row):   # the real store dates every row
+        return super().insert_effect({"created_at": self.clock(), **row})
 
     def act_starts(self, actor, verb, since, until):
         assert (actor, verb) == (FAMILY, "look")
@@ -56,7 +60,7 @@ def _world(effect=20.0, obeyed=True, seed=3, hot_at=None, stop_at=None):
         cabinet[cabinet.index >= hot_at] = 33.0
     store = LedgerStore(points_of(cabinet, jitter_sec=150))
     store.cov_raw = {"test.watts": points_of(watts, jitter_sec=150)}
-    store.starts = sorted(starts)
+    store.starts, store.clock = sorted(starts), clock
     fx = Effects(_engine(parse_registry(doc), store, clock, []))
     redis = FakeRedis(clock)
     held = []   # (time, would Hub hold a new read right now)
@@ -125,6 +129,8 @@ def test_a_hold_nobody_obeyed_is_stored_but_is_no_answer():
     assert "gave no result" in summary[:60] and "says nothing about the cost" in summary and " W" not in summary
     assert row["details"]["effect_z"] is None and row["effect"] is not None   # stored, but never loud
     assert fx.best_effect(ACTION, "test.watts")["claim_kind"] == "none"
+    with pytest.raises(CausalError, match="moved no known watts"):   # and no heat is predicted from it
+        fx.experiment_watts(row["experiment_id"])
 
 
 @pytest.mark.parametrize("on, off, verdict", [

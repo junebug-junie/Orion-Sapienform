@@ -52,6 +52,8 @@ def main() -> None:
     s = pd.Series({pd.Timestamp(int(t), unit="s", tz="UTC"): v for t, v in _pairs(a.watts)}).sort_index()
     s = s.reindex(pd.date_range(s.index[0], s.index[-1], freq="5min")).interpolate(limit=3)
     acts = _pairs(a.acts)
+    if not acts:   # an open act has no end; a third column drops every line
+        raise SystemExit("no 'start|end' lines in the acts file")
     block, burn = c.block_min * 60, c.burn_in_min * 60
     reads, watts, lost, moved = [], [], [], []
     for d in range(a.days):

@@ -37,7 +37,7 @@ def main() -> None:
     coverage = store.juniper_typing_coverage(now - timedelta(days=a.days) - R.LOOKBACK - timedelta(hours=6), now)
     hub = [] if a.no_hub else store.juniper_hub_minutes(now - timedelta(days=a.days) - R.LOOKBACK - R.HUB_REACH, now)
     hub_since = None if a.no_hub else store.juniper_hub_since()
-    outreach = store.orion_outreach_times(now - timedelta(days=a.days) - R.HUB_REACH, now)
+    outreach = store.orion_outreach_times(now - timedelta(days=a.days) - R.LOOKBACK - R.HUB_REACH, now)
     store.close()
     if not msgs:
         print(json.dumps({"error": "no messages"}))
@@ -46,10 +46,10 @@ def main() -> None:
     start = max(first, now - timedelta(days=a.days))
     rows, o = [], start
     while o + R.WINDOW <= now:
-        f = R.forecast(msgs, o, typed, coverage, hub, hub_since)
+        f = R.forecast(msgs, o, typed, coverage, hub, hub_since, outreach)
         rows.append({**f, "happened": R.outcome(msgs, o)[0]})
         o += R.WINDOW
-    v = R.verdict(rows)
+    v = R.verdict(R.mark_outreach(rows, outreach))    # marked, so outreach_vs_served splits natural / exposed
     # The fair test of the typing features: only origins the typing log covered.
     cov = R.verdict([r for r in rows if r["typing_log_covered"]])
     v["typing_covered_only"] = {k: cov[k] for k in ("all", "cold")}

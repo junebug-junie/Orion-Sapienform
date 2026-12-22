@@ -473,6 +473,123 @@ def test_no_outreach_subset_drops_exposed_hours_and_is_absent_when_unmarked():
     assert v["no_outreach"]["n_hours"] == v["all"]["n_hours"] - v["all"]["n_hours_outreach"]
 
 
+def _replies_follow_pokes(days: int, seed: int = 0):
+    """Orion pokes at 14:00 Denver on most days and she always answers; on her own she writes only at 20:00,
+    on about one day in three."""
+    rng = np.random.default_rng(seed)
+    msgs, pokes = [], []
+    for d in range(days):
+        day = (T0 + timedelta(days=d)).astimezone(R.LOCAL_TZ)
+        if rng.random() < 0.7:
+            pokes.append(day.replace(hour=14, minute=5).astimezone(timezone.utc))
+            msgs.append(pokes[-1] + timedelta(minutes=10))
+        if rng.random() < 0.33:
+            msgs.append(day.replace(hour=20, minute=15).astimezone(timezone.utc))
+    return sorted(msgs), pokes
+
+
+def _afternoon(days):
+    return (T0 + timedelta(days=days)).astimezone(R.LOCAL_TZ).replace(hour=14, minute=0).astimezone(timezone.utc)
+
+
+def test_replies_to_outreach_move_p_and_not_p_no_outreach():
+    msgs, pokes = _replies_follow_pokes(60)
+    own = [m for m in msgs if m - timedelta(minutes=10) not in pokes]
+    origin = _afternoon(61)
+    with_pokes = R.forecast(msgs, origin, outreach=pokes)
+    without = R.forecast(own, origin, outreach=pokes)          # the same life, had she never answered one
+    assert with_pokes["fit"]["outreach_arm"] == without["fit"]["outreach_arm"] == "excluded_train"
+    assert with_pokes["p"] > 2.5 * without["p"]                # the loop: her replies raise the served p
+    assert with_pokes["p_no_outreach"] < 1.3 * without["p_no_outreach"]
+    assert with_pokes["p_no_outreach"] < 0.5 * with_pokes["p"]
+
+
+def test_outreach_arm_equals_served_when_there_was_no_outreach():
+    msgs = _bursty(60)
+    f = R.forecast(msgs, _afternoon(61), outreach=[])
+    assert f["p_no_outreach"] == f["p"] and f["fit"]["n_train_outreach_excluded"] == 0
+    assert f["fit"]["n_train_cold_positives_kept"] == f["fit"]["n_train_cold_positives"] > 0
+
+
+def test_train_mask_has_the_grade_edges_and_sees_nothing_from_the_origin_on():
+    msgs, origin = _bursty(60), _afternoon(61)
+    h = origin - timedelta(days=5)
+    dropped = lambda m: R.forecast(msgs, origin, outreach=[h + timedelta(minutes=m)])["fit"]["n_train_outreach_excluded"]  # noqa: E731
+    assert dropped(0) == 2           # its own hour, and the next (the poke is 60 min before it)
+    assert dropped(-5) == 3          # h-1, h, and h+1: exactly 65 min before h+1 still counts
+    assert dropped(-6) == 2          # 66 min before h+1 does not
+    at_origin = R.forecast(msgs, origin, outreach=[origin, origin + timedelta(minutes=5)])
+    assert at_origin == R.forecast(msgs, origin, outreach=[])
+
+
+def test_every_way_the_outreach_arm_is_not_a_fit_is_refused_for_timing():
+    msgs, typed = _typing_leads(60)
+    origin = T0 + timedelta(days=61, hours=10)
+    fitted = R.forecast(msgs, origin, typed, outreach=[])
+    assert R.outreach_timing_p(fitted) == fitted["p_no_outreach"] > 0
+    prior = R.forecast([], T0, outreach=[])
+    unread = R.forecast(msgs, origin, typed)
+    down = R.forecast(msgs, origin, typed, [(T0 - timedelta(days=1), origin - timedelta(hours=6))], outreach=[])
+    # a poke before every message: nothing natural left to learn from
+    all_poked = R.forecast(msgs, origin, typed, outreach=[m - timedelta(minutes=1) for m in msgs])
+    assert [f["fit"]["outreach_arm"] for f in (prior, unread, down, all_poked)] == \
+        ["prior", "unavailable", "state_fallback", "state_fallback"]
+    assert unread["p_no_outreach"] is None and all_poked["p_no_outreach"] == all_poked["p_state"]
+    assert all_poked["fit"]["arm"] == "rules" and all_poked["fit"]["n_train_cold_positives_kept"] == 0
+    assert all(R.outreach_timing_p(f) is None for f in (prior, unread, down, all_poked, {"p": 0.5}))
+
+
+def test_grade_reports_the_outreach_arm_and_its_fallback_rate():
+    msgs, pokes = _replies_follow_pokes(45, seed=2)
+    rows = []
+    for h in range(24 * 10, 24 * 45):
+        o = T0 + timedelta(hours=h)
+        rows.append({**R.forecast(msgs, o, outreach=pokes), "happened": R.outcome(msgs, o)[0]})
+    forced = [{**r, "fit": {**r["fit"], "outreach_arm": "state_fallback"}} for r in rows[:84]]
+    old = [{**r, "p_no_outreach": None, "fit": None} for r in rows[84:100]]      # before the column
+    v = R.verdict(R.mark_outreach(forced + old + rows[100:], pokes))["outreach_vs_served"]
+    fitted = len(rows) - 100
+    assert v["arms"] == {"state_fallback": 84, "excluded_train": fitted}
+    assert abs(v["fallback_rate"] - 84 / (84 + fitted)) < 1e-9
+    assert v["all"]["n_hours"] == fitted == v["natural"]["n_hours"] + v["exposed"]["n_hours"]
+    assert v["exposed"]["n_hours"] > 0 and v["cold"]["n_hours"] < fitted
+    # on hours no poke touched, the arm that never learned the pokes is the better forecast
+    assert v["natural"]["log_loss"]["no_outreach"] < v["natural"]["log_loss"]["served"]
+    assert v["natural"]["prob_better"] > 0.9
+    none = R.verdict([])["outreach_vs_served"]
+    assert none["arms"] == {} and none["fallback_rate"] is None and none["natural"] is None
+
+
+def test_outreach_sql_counts_messages_sent_with_no_browser_open():
+    # Issue #4582: those are stored under session orion_outreach, and an orion_* filter dropped them.
+    import sqlite3
+
+    from app import store
+
+    # psycopg's %% is a plain wildcard here too; Postgres's default LIKE escape has to be spelled out
+    lite = lambda sql: sql.replace("%%'", "%%' ESCAPE '\\'")  # noqa: E731
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE chat_message (id text, role text, session_id text, metadata text)")
+    poke, plain = '{"client_meta": {"unsolicited": "true"}}', '{"client_meta": {}}'
+    db.executemany("INSERT INTO chat_message VALUES (?, ?, ?, ?)", [
+        ("browser", "assistant", "abc", poke), ("no_browser", "assistant", "orion_outreach", poke),
+        ("no_session", "assistant", None, poke), ("reply", "assistant", "abc", plain),
+        ("hers", "user", "abc", plain), ("not_hers", "user", "orion_journal", plain)])
+    ids = lambda where: {r[0] for r in db.execute(f"SELECT id FROM chat_message WHERE {lite(where)}")}  # noqa: E731
+    assert ids(store.ORION_OUTREACH_SQL) == {"browser", "no_browser", "no_session"}
+    assert ids(store.JUNIPER_MESSAGE_SQL) == {"hers"}
+
+
+def test_tick_stores_the_outreach_arm_from_the_live_read():
+    msgs, pokes = _replies_follow_pokes(60)
+    origin = _afternoon(61)
+    store = _Store(msgs, outreach=pokes)
+    R.Reachable(store).tick(origin + timedelta(minutes=2))
+    (row,) = store.rows.values()
+    assert row["fit"]["outreach_arm"] == "excluded_train" and row["fit"]["n_train_outreach_excluded"] > 0
+    assert row["p_no_outreach"] < row["p"]
+
+
 def test_base_rate_drift_at_sensor_start_is_not_credited_to_the_hub():
     # summer 2 %/h, then 10 %/h from the day the sensor starts, and no Hub minute ever: the Hub cannot
     # have helped, so the arm must tie (review 2026-12-01)
@@ -497,8 +614,8 @@ def test_hub_vs_no_hub_reads_none_before_any_arm_row():
 
 
 class _Store:
-    def __init__(self, msgs, hub=(), hub_since=None):
-        self.msgs, self.rows = msgs, {}
+    def __init__(self, msgs, hub=(), hub_since=None, outreach=()):
+        self.msgs, self.rows, self.outreach = msgs, {}, list(outreach)
         self.hub, self.hub_since = list(hub), hub_since
 
     def juniper_messages(self, start, end):
@@ -517,7 +634,7 @@ class _Store:
         return self.hub_since
 
     def orion_outreach_times(self, start, end):
-        return []
+        return [t for t in self.outreach if start <= t < end]
 
     def reachable_exists(self, origin):
         return any(r["origin"] == origin for r in self.rows.values())

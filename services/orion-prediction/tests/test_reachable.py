@@ -556,6 +556,9 @@ def test_grade_reports_the_outreach_arm_and_its_fallback_rate():
     # on hours no poke touched, the arm that never learned the pokes is the better forecast
     assert v["natural"]["log_loss"]["no_outreach"] < v["natural"]["log_loss"]["served"]
     assert v["natural"]["prob_better"] > 0.9
+    # the base rate on the same hours, by hand: the floor the arm has to beat to be worth reading
+    base = float(np.mean([R.log_loss(r["p_baseline"], r["happened"], R.P_CLIP) for r in rows[100:]]))
+    assert abs(v["all"]["log_loss"]["baseline"] - base) < 1e-12 and base != v["all"]["log_loss"]["served"]
     none = R.verdict([])["outreach_vs_served"]
     assert none["arms"] == {} and none["fallback_rate"] is None and none["natural"] is None
 

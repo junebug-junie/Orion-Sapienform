@@ -618,7 +618,8 @@ def outreach_vs_served(rows: Sequence[dict]) -> dict:
     ``arms`` counts every row that names an outreach_arm; ``fallback_rate`` is the share that is not
     excluded_train, the hours outreach timing would have to refuse. The loss comparison uses the
     excluded_train rows only. Descriptive: no bar, and a worse loss on exposed hours is expected (the arm
-    does not know about the poke). ``natural`` / ``exposed`` need mark_outreach; None without it."""
+    does not know about the poke). ``log_loss.baseline`` is the base rate on the same hours: the arm is worth
+    reading only while it beats that. ``natural`` / ``exposed`` need mark_outreach; None without it."""
     named = [r for r in rows if (r.get("fit") or {}).get("outreach_arm")]
     arms: dict = {}
     for r in named:
@@ -632,7 +633,7 @@ def outreach_vs_served(rows: Sequence[dict]) -> dict:
         days = sorted(arm)
         ll = lambda key: float(np.mean([log_loss(r[key], r["happened"], P_CLIP) for r in sub])) if sub else None  # noqa: E731
         out = {"n_hours": len(sub), "n_days": len(days), "n_hours_with_message": sum(1 for r in sub if r["happened"]),
-               "log_loss": {"no_outreach": ll("p_no_outreach"), "served": ll("p")},
+               "log_loss": {"no_outreach": ll("p_no_outreach"), "served": ll("p"), "baseline": ll("p_baseline")},
                "gap_per_day": None, "gap_se": None, "prob_better": None}
         if len(days) >= MIN_DAYS and out["n_hours_with_message"]:
             out.update(_gap(np.array([arm[d] for d in days]), np.array([served[d] for d in days])))

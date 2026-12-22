@@ -92,7 +92,7 @@ SELECT w.name, w.privilege, to_regclass(w.name) IS NOT NULL,
 FROM unnest(%s::text[], %s::text[]) AS w(name, privilege)
 """
 # UPDATE held on named columns only (registry update_columns). has_table_privilege says no for these.
-# A NULL attnum means the column is not in the table; the privilege function then answers NULL.
+# A NULL attnum means the column is not there (or its table is not); the privilege function then answers NULL.
 _COLUMNS_SQL = """
 SELECT w.name, w.col, a.attnum IS NOT NULL,
        has_column_privilege(%s::name, to_regclass(w.name)::oid, a.attnum, 'UPDATE')
@@ -151,7 +151,7 @@ def missing_privileges(conn, reg: dict, service: str, role: str) -> tuple[list[s
             checked += len(rows)
             for table, col, exists, held in sorted(rows):
                 if not exists:
-                    missing.append(f"UPDATE ({col}) on {table} (the column is not in the table)")
+                    missing.append(f"UPDATE ({col}) on {table} (the column is not in the database)")
                 elif not held:
                     missing.append(f"UPDATE ({col}) on {table}")
         for sql, what, names in (

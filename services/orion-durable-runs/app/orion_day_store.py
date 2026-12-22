@@ -47,7 +47,9 @@ async def read_letter_inputs(pool: Any, window_end: datetime) -> list[dict[str, 
 async def persist_letter(pool: Any, row: dict[str, Any], input_ids: Sequence[str] = ()) -> dict[str, Any]:
     """Insert the day's letter unless one exists. Returns the STORED row's
     ``{"run_id", "note_md", "created_at"}`` -- this run's, or the earlier run's that won.
-    ``input_ids``: the letter inputs this letter was shown, marked only when this run's row won."""
+    ``input_ids``: the letter inputs this letter was shown, marked only when this run's row won.
+    When this run's row won, the result also holds "inputs_mark_error": None, or why the mark was refused."""
+    import psycopg
     from psycopg.types.json import Jsonb
 
     params = (
@@ -55,14 +57,21 @@ async def persist_letter(pool: Any, row: dict[str, Any], input_ids: Sequence[str
         row["carry_forward_md"], Jsonb(row["material"]), Jsonb(row["sources"]), row["journal_entry_id"],
         row["created_at"], row["carry_forward_expires_at"],
     )
+    mark_error: str | None = None
     async with pool.connection() as conn:
         # The pool is autocommit: without this block the letter could land and its inputs stay unmarked.
         async with conn.transaction():
             inserted = await (await conn.execute(INSERT_LETTER_SQL, params)).fetchone()
             if inserted is not None and input_ids:
-                await conn.execute(MARK_INPUTS_SQL, (row["letter_date"], list(input_ids)))
+                # The inner block is a savepoint. A mark the database refuses (a lost grant, a changed column) is
+                # undone alone: the day keeps its letter, the inputs stay unused, and the caller is told why.
+                try:
+                    async with conn.transaction():
+                        await conn.execute(MARK_INPUTS_SQL, (row["letter_date"], list(input_ids)))
+                except psycopg.Error as exc:
+                    mark_error = f"{type(exc).__name__}: {exc}".strip()[:300]
         if inserted is not None:
-            return dict(inserted)
+            return {**dict(inserted), "inputs_mark_error": mark_error}
         existing = await (await conn.execute(SELECT_STORED_SQL, (row["letter_date"],))).fetchone()
     if existing is None:
         raise RuntimeError("orion_day_letter insert conflicted but no row is readable")

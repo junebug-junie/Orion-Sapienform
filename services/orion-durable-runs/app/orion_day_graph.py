@@ -118,6 +118,8 @@ class OrionDayState(TypedDict, total=False):
     letter_inputs_unread: bool
     # How many of them the letter cites by [intention:<id>]. Reported, not enforced.
     letter_inputs_cited: int
+    # Why the letter was stored but its inputs could not be marked as used. Absent when the mark worked.
+    letter_inputs_mark_error: str
     letter_written: bool
     persisted: bool
     persist_outcome: str | None
@@ -317,6 +319,7 @@ def finish_detail(state: dict) -> dict[str, Any]:
         "letter_inputs": len(state.get("letter_input_ids") or []),
         "letter_inputs_unread": bool(state.get("letter_inputs_unread")),
         "letter_inputs_cited": int(state.get("letter_inputs_cited") or 0),
+        "letter_inputs_mark_error": state.get("letter_inputs_mark_error"),
         "letter_attempts": step.get("attempts"),
         "harness_step_count": (step.get("debug") or {}).get("harness_step_count"),
         "hold_takebacks": int(state.get("hold_takebacks") or 0),
@@ -419,6 +422,12 @@ def build_orion_day_graph(deps: OrionDayDeps, admission: AdmissionDeps, checkpoi
         outcome = {"letter_written": True, "persisted": ours,
                    "persist_outcome": "written" if ours else "already_written",
                    "existing_run_id": None if ours else str(stored["run_id"])}
+        # Set only when the store reports it: a later pass through this node (a journal retry) finds the row
+        # already there, learns nothing about the mark, and must not wipe what the first pass learned.
+        if stored.get("inputs_mark_error"):
+            logger.warning("orion_day_letter_inputs_unmarked run=%s inputs=%d err=%s", state["run_id"],
+                           len(state.get("letter_input_ids") or []), stored["inputs_mark_error"])
+            outcome["letter_inputs_mark_error"] = str(stored["inputs_mark_error"])[:300]
         # The row exists from here on: the journal never fails the run.
         entry = journal_entry(stored, brief)
         try:

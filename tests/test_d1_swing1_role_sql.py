@@ -32,9 +32,9 @@ SERVICES = (
     "orion-vision-window",
 )
 
-# A column-limited UPDATE reads "GRANT UPDATE (col, ...) ON ...". It still counts as UPDATE on that table.
+# A column-limited UPDATE reads 'GRANT UPDATE ("col", ...) ON ...'. It still counts as UPDATE on that table.
 GRANT_RE = re.compile(
-    r"^GRANT ([A-Z, ]+?)(?: \([a-z0-9_, ]+\))? ON ((?:public|gpu_pool)\.\w+) TO (\w+);$", re.M)
+    r'^GRANT ([A-Z, ]+?)(?: \("[a-z0-9_]+"(?:, "[a-z0-9_]+")*\))? ON ((?:public|gpu_pool)\.\w+) TO (\w+);$', re.M)
 SEQ_RE = re.compile(r"^GRANT USAGE, SELECT ON SEQUENCE (\S+) TO (\w+);$", re.M)
 
 
@@ -77,11 +77,14 @@ def test_an_update_limited_to_columns_is_granted_on_those_columns_only() -> None
     assert update_columns_for(reg, "orion-durable-runs") == {"public.orion_letter_input": ("used_by_letter_date",)}
     assert "UPDATE" in grants_for(reg, "orion-durable-runs")["public.orion_letter_input"]
     code = _code(render_role_sql(reg, "orion-durable-runs"))
-    lines = [line for line in code.splitlines() if " ON public.orion_letter_input TO " in line]
+    lines = [line for line in code.splitlines() if " ON public.orion_letter_input " in line]
+    # The revoke comes before the column grant: REVOKE UPDATE on a table also takes its column grants away.
     assert lines == [
         "GRANT SELECT ON public.orion_letter_input TO orion_durable_runs;",
-        "GRANT UPDATE (used_by_letter_date) ON public.orion_letter_input TO orion_durable_runs;",
+        "REVOKE UPDATE ON public.orion_letter_input FROM orion_durable_runs;",
+        'GRANT UPDATE ("used_by_letter_date") ON public.orion_letter_input TO orion_durable_runs;',
     ]
+    assert code.index("BEGIN;") < code.index(lines[1]) < code.index("COMMIT;")   # one transaction: no gap without UPDATE
     # Without the key the same entry is UPDATE on the whole table. That is what the key takes away.
     for service in reg["services"].values():
         for table in service.get("tables") or []:
@@ -93,6 +96,9 @@ def test_an_update_limited_to_columns_is_granted_on_those_columns_only() -> None
     own = {"services": {"orion-x": {"role": "orion_x", "tables": [
         {"name": "public.t", "privileges": ["UPDATE"], "update_columns": ["a", "b"]}]}}}
     assert update_columns_for(own, "orion-x") == {"public.t": ("a", "b")}
+    # A column named like a keyword is still a name: every column is quoted.
+    own["services"]["orion-x"]["tables"][0]["update_columns"] = ["end", "user"]
+    assert 'GRANT UPDATE ("end", "user") ON public.t TO orion_x;' in render_role_sql(own, "orion-x")
 
 
 def test_the_role_is_limited_and_the_password_is_never_in_the_file() -> None:

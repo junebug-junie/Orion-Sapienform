@@ -258,6 +258,28 @@ def test_the_letter_is_shown_what_orion_took_on_and_marks_exactly_what_it_was_sh
         detail = finish_detail(snap.values)
         assert detail["letter_inputs"] == 1 and detail["letter_inputs_unread"] is False
         assert detail["letter_inputs_cited"] == 0   # this letter names no [intention:<id>]
+        assert detail["letter_inputs_mark_error"] is None
+    asyncio.run(scenario())
+
+
+def test_a_refused_mark_is_reported_and_a_journal_retry_does_not_forget_it():
+    async def scenario():
+        world, saver = World(), InMemorySaver()
+        world.inputs = [INPUT]
+        world.journal_fail = 1   # persist runs twice: the second pass finds the row and learns nothing about the mark
+        real, calls = world.persist_letter, []
+
+        async def mark_refused(row, input_ids):
+            calls.append(list(input_ids))
+            stored = await real(row, input_ids)
+            return {**stored, "inputs_mark_error": "InsufficientPrivilege: permission denied"} if len(calls) == 1 else stored
+
+        world.persist_letter = mark_refused
+        snap = await drive(world.graph(saver), world)
+        assert calls == [["c-1"], ["c-1"]] and snap.values["status"] == "completed"
+        detail = finish_detail(snap.values)
+        assert detail["persist_outcome"] == "written" and detail["journal_published"] is True
+        assert detail["letter_inputs_mark_error"] == "InsufficientPrivilege: permission denied"
     asyncio.run(scenario())
 
 

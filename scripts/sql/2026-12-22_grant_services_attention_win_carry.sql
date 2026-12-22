@@ -22,6 +22,7 @@ REVOKE ALL ON public.attention_win_offered FROM orion_readonly;
 GRANT SELECT ON public.attention_win_offered TO orion_hub;
 GRANT SELECT, INSERT ON public.orion_letter_input TO orion_hub;
 GRANT SELECT ON public.orion_letter_input TO orion_durable_runs;
-GRANT UPDATE (used_by_letter_date) ON public.orion_letter_input TO orion_durable_runs;
+REVOKE UPDATE ON public.orion_letter_input FROM orion_durable_runs;
+GRANT UPDATE ("used_by_letter_date") ON public.orion_letter_input TO orion_durable_runs;
 COMMIT;
 -- Undo: DROP VIEW public.attention_win_offered; REVOKE ALL ON public.orion_letter_input FROM orion_hub, orion_durable_runs;

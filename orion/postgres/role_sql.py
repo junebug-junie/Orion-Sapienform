@@ -183,7 +183,11 @@ def render_role_sql(reg: dict[str, Any], service: str) -> str:
         if whole:
             grant_lines.append(f"GRANT {', '.join(_ordered(whole))} ON {table} TO {role};")
         if columns:
-            grant_lines.append(f"GRANT UPDATE ({', '.join(columns)}) ON {table} TO {role};")
+            # A table-wide UPDATE from an older copy of this file would outlive the column grant, so it goes first.
+            # REVOKE UPDATE on a table takes the column grants with it: the order matters. The file is one transaction.
+            names = ", ".join('"' + column.replace('"', '""') + '"' for column in columns)
+            grant_lines.append(f"REVOKE UPDATE ON {table} FROM {role};")
+            grant_lines.append(f"GRANT UPDATE ({names}) ON {table} TO {role};")
     seq_lines = [f"GRANT USAGE, SELECT ON SEQUENCE {seq} TO {role};" for seq in sequences]
     schema_lines = [f"GRANT USAGE ON SCHEMA {schema} TO {role};" for schema in schemas]
     member_lines = [f"GRANT {member} TO {role};" for member in members]

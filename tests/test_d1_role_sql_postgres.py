@@ -220,6 +220,27 @@ def test_an_update_limited_to_columns_reaches_those_columns_and_no_other(server,
     assert run(service, checkout, connect=server.connect) == 0
 
 
+def test_a_table_wide_update_from_an_older_file_does_not_outlive_the_column_grant(server) -> None:
+    """Runs after the roles exist (file order). A column grant adds to a table grant, it does not replace it."""
+    from scripts.check_postgres_live_drift import LIVE_GRANTS_SQL
+
+    service, role, table, col = "orion-durable-runs", "orion_durable_runs", "public.orion_letter_input", "used_by_letter_date"
+    server.q(f"GRANT UPDATE ON {table} TO {role}")
+    assert (role, table, "UPDATE") in server.q(LIVE_GRANTS_SQL, ([role],))
+    applied = server.apply(service)
+    assert applied.returncode == 0, applied.stderr
+    rows = server.q(LIVE_GRANTS_SQL, ([role],))
+    assert (role, table, "UPDATE") not in rows and (role, table, f"UPDATE ({col})") in rows
+    conn = server.connect(user=role, password=PASSWORD)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(f"UPDATE {table} SET {col} = 'y'")
+            with pytest.raises(psycopg2.errors.InsufficientPrivilege):
+                cur.execute(f"UPDATE {table} SET id = 2")
+    finally:
+        conn.close()
+
+
 def test_the_drift_check_sees_a_grant_on_a_view(server) -> None:
     from scripts.check_postgres_live_drift import LIVE_GRANTS_SQL
 

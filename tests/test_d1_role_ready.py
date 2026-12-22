@@ -200,7 +200,7 @@ def test_an_update_limited_to_columns_is_asked_about_per_column() -> None:
     assert asked == [("public.inputs", "SELECT")]
     assert missing == [] and checked == 4  # SELECT, two columns, USAGE on schema public
     missing, _, _ = ask({("public.inputs", "used_at"): False})
-    assert missing == ["UPDATE (gone) on public.inputs (the column is not in the table)",
+    assert missing == ["UPDATE (gone) on public.inputs (the column is not in the database)",
                        "UPDATE (used_at) on public.inputs"]
 
 

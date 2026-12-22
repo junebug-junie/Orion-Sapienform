@@ -23,6 +23,8 @@ on:
       - 'tests/test_orion_readonly_vision_identity_and_gpu_leases_grant_sql.py'
       - 'tests/test_orion_readonly_orion_day_correction_grant_sql.py'
       - 'tests/test_attention_win_carry_grants_sql.py'
+      - 'services/orion-durable-runs/app/orion_day_store.py'   # its letter-input SQL runs in that test, as the role
+      - 'services/orion-hub/scripts/intention_order.py'        # the same, for Hub's two statements
       - 'tests/test_orion_readonly_fingerprints_and_pe_history_grant_sql.py'
       - 'tests/test_orion_readonly_chat_turn_path_grant_sql.py'
       - 'scripts/check_orion_readonly_blind_live.py'

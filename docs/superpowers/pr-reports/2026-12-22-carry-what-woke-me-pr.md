@@ -26,7 +26,9 @@ The design is `docs/superpowers/specs/2026-12-20-carry-what-woke-me-design.md`. 
 - It is not live. Nothing was applied to the database and nothing was deployed.
 - It sends no chat message.
 - It does not change which wins are picked, offered or held back.
-- **When to merge is Juniper's choice.** The attention winner test 2026-12-b runs to about late January. Once this is on main, the next orion-mind rebuild for any reason carries it into the test. T1 (the design's pick): do not merge until the test ends. T2: merge now and restart the test as 2026-12-c.
+- **It gives Orion nothing to take on once the attention winner test ends.** Wins are judged and offered only while that test is proving or running (`services/orion-durable-runs/app/attention_win_offers.py`). When test 2026-12-b is over, no new win is offered, so there is nothing to carry until something else offers wins. Not fixed here (second review, finding 3).
+- **Nothing mechanical keeps it out of the running test.** The test guard compares the names of sections, moves and switches. This branch adds none, so the guard stays green with this merged (second review, finding 2). The fix depends on the timing choice and is not built.
+- **When to merge is Juniper's choice.** The attention winner test 2026-12-b runs to about late January. Once this is on main, the next orion-mind rebuild for any reason carries it into the test. T1 (the design's pick): do not merge until the test ends. With finding 3, T1 costs more than the design said: when the test ends, the feature merges with nothing to carry. T2: merge now and restart the test as 2026-12-c. That costs the wins counted so far.
 
 ## Summary
 
@@ -56,7 +58,8 @@ orion-mind (Prime's loop), orion-hub (intention desk), orion-durable-runs (daily
 - `services/orion-hub/scripts/intention_order.py`: stores the reply.
 - `services/orion-durable-runs/app/orion_day_graph.py`, `orion_day_store.py`, `admission_runtime.py`: read, show, mark.
 - `orion/orion_day/letter_turn.py`, `whole_self.py`: the letter section, and the refusals in plain words.
-- `services/orion-sql-db/manual_migration_orion_letter_input_v1.sql` and two files in `scripts/sql/`: table, view, grants. Mirrored in the two role files.
+- `services/orion-sql-db/manual_migration_orion_letter_input_v1.sql` and two files in `scripts/sql/`: table, view, grants. Mirrored in the two role files. Orion's read grant names its columns, so a column added later stays closed until reviewed.
+- `orion/postgres/role_sql.py`, `scripts/check_service_role_ready.py`, `scripts/check_postgres_live_drift.py`, `scripts/check_postgres_table_writers.py`: a role file can limit UPDATE to named columns.
 - `.github/workflows/`: the new tests by name in three workflows. `test_intention_order.py` was in none before.
 
 ## Schema / bus / API changes
@@ -77,23 +80,30 @@ None. No key was added, removed or renamed.
 
 ## Tests run
 
-All of these ran after the merge of main (12-22) and the column-grant fix, unless a line says otherwise.
+All of these ran on 12-22 after the second merge of main and after every fix from both reviews.
 
 ```text
-orion/prime + orion/orion_day                      all passed (948 by the progress dots; the count line was cut)
+orion/prime + orion/orion_day                      950 passed
 services/orion-mind/tests                          664 passed
-services/orion-durable-runs/tests                  1535 passed, 285 skipped (no test database)
-  the letter graph and store files on Postgres 15   25 passed
-tests/test_attention_win_carry_grants_sql.py       3 passed on Postgres 15, run twice
-tests/test_d1_role_sql_postgres.py                 34 passed on a fresh Postgres 15 (every role file applied for real)
-Hub test_intention_order + test_orion_day_order     79 passed
-services/orion-hub/tests (whole)                   6431 passed, 339 skipped (before the column-grant fix, which touches no Hub file)
-orion-static-gates.yml, every step but two         56 of 57 passed before the column-grant fix; the one red step
-                                                   (Postgres table-writer gate) passes after it: 263 passed
-                                                   Not run: the pip install step and the Hub frontend node tests
+services/orion-durable-runs/tests                  1819 passed, 3 skipped with a throwaway Postgres 15
+                                                   1536 passed, 286 skipped without one
+tests/test_attention_win_carry_grants_sql.py       5 passed on Postgres 15
+tests/test_d1_role_sql_postgres.py                 35 passed on a fresh Postgres 15 (every role file applied for real)
+grant scan, role-ready, role files (swing 1 and 2)  128 passed
+Hub test_intention_order + test_orion_day_order     80 passed
+services/orion-hub/tests (whole)                   6431 passed, 339 skipped, 1 failed when run from the Hub folder:
+                                                   test_check_async_routes_not_blocking reads paths from the repo
+                                                   root. Run from there, its file passes (12 passed).
+orion-static-gates.yml                             56 of 56 steps run passed. The watchdog step ran by hand:
+                                                   86 passed, 2 skipped. Not run: the pip install step and the
+                                                   Hub frontend node tests (the branch changes no JS).
 ```
 
+Each new test from the second review was checked against the old code: seven changes back to the old behavior, seven red tests.
+
 ## Evals run
+
+Run again after the last fix.
 
 ```text
 orion/orion_day/evals/run_orion_day_eval.py                    all PASS
@@ -137,6 +147,50 @@ Code review ran by hand in a subagent (the review skill was not available to it)
 
 Left as it is: if Hub is unreachable for more than an hour at take-on, the run's deadline can fall after the act's. Project steps have the same edge.
 
+## Second review, after the merge of main
+
+A second review ran by hand in a subagent on the whole diff against main. No blocker. Ten findings. Eight are fixed. Two wait on Juniper's timing choice.
+
+1. Finding: Hub refused any reply for the letter that held a PASS line, even inside a real report.
+   - Fix: only a reply that is nothing but a PASS is refused (`pass_shape(text) == "bare"` in `intention_order.py`).
+   - Evidence: `test_next_letter_keeps_a_report_that_has_a_pass_line_in_it`. Red with the old check.
+2. Finding: nothing mechanical stops a merged copy from reaching the running attention winner test.
+   - Not fixed. Waits on the timing choice. Plan: name each take-on source in what the guard compares (`orion/prime/reads.py`). Under T2 that ships in this PR with a new test id. Under T1 it ships when the test ends, because the check would be red until then.
+3. Finding: wins are offered only while the winner test runs, so the feature goes idle when the test ends.
+   - Not fixed. It is in "What this does not do". It changes what T1 costs.
+4. Finding: a stored reply could carry bracketed refs into the letter prompt, where they read as the letter's own sources.
+   - Fix: refs inside a quoted reply are put in round brackets (`letter_turn.py`). The finish detail counts the replies the letter cites (`letter_inputs_cited`).
+   - Evidence: `orion/orion_day/tests/test_letter_inputs.py`.
+5. Finding: Orion's read grant covered the whole table, so a column added later would open by default.
+   - Fix: the grant names the six columns, after a REVOKE of the table-wide SELECT.
+   - Evidence: `test_orion_reads_the_named_columns_and_a_column_added_later_stays_closed` on Postgres 15.
+6. Finding: column names in a column-limited UPDATE were not quoted.
+   - Fix: the generator quotes each name. Evidence: the keyword-named columns case in `tests/test_d1_swing1_role_sql.py`.
+7. Finding: the static grant scan knows tables, not columns. Code that sets another column would pass it and fail live.
+   - Fix: a test runs the two services' own SQL strings as their roles on a real Postgres. It runs in CI when either file changes.
+   - Evidence: `test_the_statements_the_two_services_run_are_the_ones_their_roles_may_run`. Red when the mark statement sets a second column.
+   - Not done: teaching the scan itself about columns. That is a follow-up.
+8. Finding: a table-wide UPDATE from an older role file would outlive the new column grant.
+   - Fix: the role file revokes UPDATE on the table before it grants the columns, inside its one transaction.
+   - Evidence: `test_a_table_wide_update_from_an_older_file_does_not_outlive_the_column_grant` on a fresh Postgres 15.
+9. Finding: the 4,000-character cut of a reply did not count the quote marks, so the context reserve could be short.
+   - Fix: the cut counts them. A full section is 9,590 tokens for any line shape (10,502 measured before). The reserve is 10,000.
+   - Evidence: `orion/orion_day/tests/test_letter_inputs.py` and `test_contracts.py`.
+10. Finding: if the database refused the mark, the letter's insert was rolled back with it, and the day could lose its letter.
+   - Fix: the mark runs in a savepoint. The letter stays, the replies stay unused for the next letter, and the finish detail holds the reason (`letter_inputs_mark_error`).
+   - Evidence: `test_a_mark_the_database_refuses_never_takes_the_letter_back` on Postgres 15, and `test_a_refused_mark_is_reported_and_a_journal_retry_does_not_forget_it`.
+
+Also fixed: the deploy gate said "the column is not in the table" when the whole table was missing. It now says "not in the database".
+
+## Open pull requests that touch the same files
+
+Whichever merges second has to merge main again. No two change the same lines as far as checked on 12-22.
+
+- PR #5695: `config/integration/postgres_table_writers.yaml`, `scripts/sql/2026-12-11_create_role_orion_hub.sql`, `services/orion-hub/README.md`.
+- PR #5703: `organs.yaml`, `postgres_table_writers.yaml`, `services/orion-durable-runs/README.md`.
+- PR #5689: `services/orion-durable-runs/README.md`, `app/admission_runtime.py`.
+- PR #5725: `services/orion-hub/README.md`.
+
 ## Restart required
 
 Each step waits for its own yes. Nothing here has run.
@@ -155,7 +209,7 @@ After the read grant is live, add its file to `GRANT_FILES` in `scripts/check_or
 
 - Severity: medium
 - Concern: merging puts this into the running attention winner test at the next orion-mind rebuild.
-- Mitigation: Juniper picks T1 or T2 before the merge.
+- Mitigation: Juniper picks T1 or T2 before the merge. No check enforces it (second review, finding 2).
 
 - Severity: medium
 - Concern: rolling orion-mind back while `orion:prime:intentions` names an attention win. The older image cannot read the record, starts empty, and overwrites it. Open take-ons of every source then lose their delivery.

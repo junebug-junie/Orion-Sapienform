@@ -18,6 +18,7 @@ from typing import Any, Iterable, Mapping, Optional, Sequence, get_args
 from orion.schemas.agenda import REQUEST_REF
 from orion.schemas.exploration import Domain, ExplorationRequestV1, ExplorationWorkV1
 from orion.schemas.presence import PrimePresenceV1, presence_now
+from orion.schemas.regulation import ArousalLevel
 
 DOMAINS: tuple[str, ...] = get_args(Domain)
 DUE_AFTER = timedelta(hours=24)
@@ -29,7 +30,7 @@ ASKED_FOR = (REQUEST_REF, DIRECTION_REF)
 # A model may choose a tied step while Prime is at rest or gathering, never while a thought needs the lane (issue #5707, Juniper's choice).
 PICK_ACTIVATIONS = frozenset({"low_activity", "gathering"})
 # A strained or unread body also reads as low_activity, so the body is asked by name. Any word not here is a no.
-PICK_BODIES = frozenset({"engaged", "idle"})
+PICK_BODIES: frozenset[ArousalLevel] = frozenset({"engaged", "idle"})
 
 # The context has not passed its replay (step 3b of the design). The patch that shows it passed changes this line, and that patch
 # must also store the closing time of the comparison of modes before the first context-led look.

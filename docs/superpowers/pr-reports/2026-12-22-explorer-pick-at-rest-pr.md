@@ -1,0 +1,86 @@
+## Why this exists
+
+An explorer may ask a small model which of several equally good next steps to take. Until now it could ask only while Prime was `gathering`, and that state was on for 84 seconds in all between 2026-12-16 and 2026-12-22. So the picks would almost never run. Juniper chose on 2026-12-22 to allow them while Prime is at rest too, and never while Prime thinks (issue #5707). The rule is `pick_refusal` in `orion/exploration/rules.py`.
+
+## The broader arc
+
+Step 7b of Orion's persistent presence and mesh cognition epic (issue #5159). The design is `docs/superpowers/specs/2026-12-15-prime-presence-mesh-design.md`. It wants Orion to look into things between Prime's thoughts without slowing Juniper's chat.
+
+## What came before
+
+- PR #5703 built the model pick and allowed it only while Prime is `gathering`. This changes that one rule.
+- PR #5667 scheduled the cleanup of the shared model-call counter. This does not touch it.
+
+## Related tickets
+
+- Juniper was asked whether picks may run while Prime is at rest, and said yes: Fixes #5707.
+- The model-call counter still needs a live proof with a real caller: part of issue #5619.
+- Only about one tie in four has enough words to show to a model, which this does not change: issue #5717.
+- The parent epic: issue #5159.
+
+## What this changes
+
+- Nothing visible yet. `MODEL_CALL_EXPLORATION_SHARE` stays 0, so no model is asked.
+- Once Juniper raises the share, a pick may run while Prime is at rest or `gathering`. A replay of 6 days gives at most about 15.6 picks a day, against 0.2 under the old rule.
+- A pick is refused, by name, when Prime is OFF or its saved state is old, when a thought is open, and when the saved body is anything but `engaged` or `idle`.
+- `/health` on orion-explorer has a new count, `model_picks.not_asked`: ties nobody was asked about because of Prime's state, by reason.
+
+## What this does not do
+
+- It does not turn the picks on, and it does not show that a model picks better than code (issue #5709).
+- It is not a perfect stop. The saved state can be up to 45 s behind Prime, and the body in it can rest on a reading up to 6 minutes old. A strain, a thought or the OFF switch that has just begun may miss one pick. A thought that begins in the 30 s wait for a seat does not stop a pick either.
+- The live path is UNVERIFIED. Nothing here is deployed.
+
+## Summary
+
+- One pure rule, `pick_refusal(state, now)`. OFF is checked first, because a missing or old state also reads as `low_activity`.
+- orion-explorer uses it before it asks. orion-durable-runs uses it again after the bid and before the call, and gives the place at the counter back on a no.
+- A Redis read that fails is a no: `prime: unread`.
+- The body-economy contract lists the rule as a reader of the body, so its check now sees it.
+
+## Files changed
+
+- `orion/exploration/rules.py`: the rule and the two allowed sets.
+- `services/orion-explorer/app/{main,coordinator}.py`, `services/orion-durable-runs/app/{prime_presence,exploration_pick,main}.py`: the two readers.
+- `config/physiology/contract.yaml`, `orion/regulation/arousal_view.py`: the contract row and a note.
+- The design document, two READMEs and the tests.
+
+## Schema / bus / API changes
+
+None on the bus. `/health` of orion-explorer gains `model_picks.not_asked`.
+
+## Env/config changes
+
+None.
+
+## Tests run
+
+```text
+orion/exploration/tests/test_rules.py            22 passed
+services/orion-explorer/tests (real Postgres)    129 passed
+durable-runs pick + presence (real Postgres)     33 passed
+scripts/check_body_economy_contract.py           OK (135 modules, all registered)
+```
+
+## Evals run
+
+None. The share is 0, so no model is asked.
+
+## Docker/build/smoke checks
+
+No image was built. Both Dockerfiles copy the whole `orion` directory.
+
+## Review findings fixed
+
+- Finding: the contract file said the pick reads no body state, and its check could not see the new refusal.
+  - Fix: `PICK_BODIES` is typed with the body's own schema, so the check sees the module. A row for `orion/exploration/rules.py` was added and the old row corrected.
+- Finding: the saved state can lag what is true now.
+  - Fix: stated in the README and above. Accepted while the share is 0.
+
+## Restart required
+
+After the merge, a pull on the primary checkout rebuilds orion-explorer, orion-durable-runs and every other service that imports the changed shared files. Run the planner for the exact list. It needs Juniper's yes.
+
+## Risks / concerns
+
+- Low. With the share at 0 no model is asked. A new orion-explorer beside an old orion-durable-runs only gets a no at rest.

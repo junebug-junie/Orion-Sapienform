@@ -9,7 +9,6 @@ The December 2 design, Layer A4: a lasting record of which of Orion's acts led t
 ## What came before
 
 - PR #5583 built the table and the writer. This gives that writer more to write.
-- PR #5654 is only the main commit this branch started from. It is not related.
 
 ## Related tickets
 
@@ -40,7 +39,7 @@ The December 2 design, Layer A4: a lasting record of which of Orion's acts led t
 
 ## Outcome moved
 
-More organs can appear in `act_links`. From the last 30 days of citations that point at an act, about 29 non-Prime ones exist, and up to 22 come from organs wired here. Before this, all 13 `cites` rows were Prime's.
+More organs can appear in `act_links`. From the last 30 days of citations that point at an act, 39 are not Prime's, and 25 of those come from senders wired here (painting 12, curiosity 9, day dream 4). Before this, all 13 `cites` rows were Prime's.
 
 ## Current architecture
 
@@ -141,6 +140,6 @@ Left out, with reasons:
 
 ## PR link
 
-Added after opening.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5689
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

@@ -8,7 +8,7 @@ Orion paints a picture after reading an article. Both land in the daily letter's
 
 The proposal: add one short section to the letter's record, "What drew on what", with at most five lines, each built from a stored link. Orion still decides whether to write about it.
 
-It will be small. On the last 30 days it would have had about 15 lines, or one every two days. If Juniper wants more than that, the answer is more citing by organs, not a bigger reader.
+It will be small. On the last 30 days it would have had at most 16 lines, or about one every two days. Up to 4 of those come from a dream step (`dream_carry`) that has no act of its own yet, so they would not show. If Juniper wants more than that, the answer is more citing by organs, not a bigger reader.
 
 ## Current architecture
 

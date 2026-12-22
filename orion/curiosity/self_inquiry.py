@@ -491,11 +491,9 @@ def read_self_definition(
     query is the fallback when that second read fails."""
     try:
         rows = reader.query(self_definition_for_run_cypher(run_id))
-    except WorldviewUnavailable:
+    except (WorldviewUnavailable, ValueError):  # ValueError: no query was sent, so nothing was read
         if raise_unavailable:
             raise
-        return None
-    except ValueError:
         return None
     definition = build_self_definition(rows[0]) if rows else None
     if definition is None:

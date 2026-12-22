@@ -24,6 +24,10 @@ MIGRATIONS = (
     MIGRATION,
     MIGRATION,  # twice: changes nothing
 )
+GRANTS = {
+    "orion_hub": "scripts/sql/2026-12-22_grant_orion_hub_self_now_sitting.sql",
+    "orion_readonly": "scripts/sql/2026-12-22_grant_orion_readonly_self_now_sitting.sql",
+}
 T0 = datetime(2026, 12, 23, 12, 0, tzinfo=timezone.utc)
 
 
@@ -44,10 +48,15 @@ async def test_sittings_and_skips_round_trip_in_real_sql() -> None:
     schema = "self_now_sitting_test_" + uuid4().hex[:10]
     conn = await asyncpg.connect(DSN)
     await conn.execute(f'CREATE SCHEMA "{schema}"')
+    made_roles: list[str] = []
     try:
         await conn.execute(f'SET search_path TO "{schema}"')
         await conn.execute("CREATE TABLE self_concept_history (entry_id text PRIMARY KEY, concept_id text, "
                            "created_at timestamptz)")
+        for role in GRANTS:
+            if not await conn.fetchval("SELECT 1 FROM pg_roles WHERE rolname = $1", role):
+                await conn.execute(f"CREATE ROLE {role}")
+                made_roles.append(role)
         for m in MIGRATIONS:
             await conn.execute((REPO / m).read_text())
 
@@ -60,6 +69,37 @@ async def test_sittings_and_skips_round_trip_in_real_sql() -> None:
 
         async def row(run_id):
             return dict(await conn.fetchrow("SELECT * FROM self_now_sitting WHERE run_id = $1", run_id))
+
+        async def meta():
+            return json.loads(await conn.fetchval(gate.META_SQL))
+
+        # No row yet, as with a forgotten grant: the first self.now version counts as unmarked (not 0), the ones
+        # that answered the older question do not, and the missing grant shows.
+        for entry_id, at, note in (("self-definition:old", T0 - timedelta(days=3), None),
+                                   ("self-definition:v149", T0 - timedelta(days=1), "first")):
+            await conn.execute("INSERT INTO self_concept_history (entry_id, concept_id, created_at, change_note) "
+                               "VALUES ($1, 'self:definition', $2, $3)", entry_id, at, note)
+        assert await meta() == {"unmarked": 1, "last_asked_at": None, "hub_can_write": False}
+
+        # The two grant files, as they will be applied, and then each login doing its own work.
+        for role, path in GRANTS.items():
+            await conn.execute(f'GRANT USAGE ON SCHEMA "{schema}" TO {role}')
+            await conn.execute((REPO / path).read_text().replace("public.", f'"{schema}".'))
+        assert (await meta())["hub_can_write"] is True
+        # Granted live already; here only so the gate's own queries can run as Orion's login.
+        await conn.execute("GRANT SELECT ON self_concept_history, curiosity_self_questions TO orion_readonly")
+        await conn.execute("SET ROLE orion_hub")
+        await conn.execute(INSERT_SITTING_START_SQL, *start_args(
+            run_id="as_hub", started_at=T0, unreadable={}, charter_titles=("Article 1",), charter_sha256="aa"))
+        assert await conn.execute(FINISH_SITTING_SQL, "as_hub", T0, "refused", "r", None) == "UPDATE 1"
+        await conn.execute("SET ROLE orion_readonly")
+        assert len(json.loads(await conn.fetchval(gate.SITTINGS_SQL))) == 1
+        await meta()
+        for sql in ("DELETE FROM self_now_sitting", "UPDATE self_now_sitting SET outcome = NULL"):
+            with pytest.raises(asyncpg.InsufficientPrivilegeError):
+                await conn.execute(sql)
+        await conn.execute("RESET ROLE")
+        await conn.execute("DELETE FROM self_now_sitting")
 
         # Start: what was blind and the titles as they were. A second start of the same run changes nothing.
         await start("blind", unreadable={"chat": "TimeoutError"})
@@ -103,22 +143,20 @@ async def test_sittings_and_skips_round_trip_in_real_sql() -> None:
 
         # The gate script's own SQL over these rows. Versions: one from before the clock, one unmarked after it.
         for entry_id, at, note in (
-            ("self-definition:old", T0 - timedelta(days=1), "before the clock"),
             ("self-definition:blind", T0, "n"),
             ("self-definition:retry", T0 + timedelta(days=1), "n"),
             ("self-definition:unmarked", T0 + timedelta(days=2), "n"),
             ("self-definition:open", T0 + timedelta(days=4), "n"),
-            ("self-definition:body-era", T0 + timedelta(days=2), None),
         ):
             await conn.execute("INSERT INTO self_concept_history (entry_id, concept_id, created_at, change_note) "
                                "VALUES ($1, 'self:definition', $2, $3)", entry_id, at, note)
         rows = json.loads(await conn.fetchval(gate.SITTINGS_SQL))
-        assert await conn.fetchval(gate.UNMARKED_SQL) == 1
-        got = gate.evaluate(rows, now=T0 + timedelta(days=6), unmarked=1)
+        got = gate.evaluate(rows, now=T0 + timedelta(days=6), meta=await meta())
+        assert got["unmarked"] == 1
         assert got["started_at"] == T0.isoformat() and got["days"] == 6.0
         assert (got["changed"], got["unchanged"]) == (1, 1)  # retry, same
         assert (got["partly_blind"], got["blind_sources"]) == (1, {"chat": 1})
-        assert (got["refused"], got["unfinished"], got["not_landed"]) == ({"no_independent_cite": 1}, 1, 1)
+        assert (got["refused"], got["never_finished"], got["not_landed"]) == ({"no_independent_cite": 1}, 1, 1)
 
         # A skip on a question with no row, then on one that was asked: the ask stays as it was.
         skip = ("self.now", "Who am I now?", "anatomy", True, "juniper", "open", "orion")
@@ -134,5 +172,8 @@ async def test_sittings_and_skips_round_trip_in_real_sql() -> None:
             T0 + timedelta(days=1), "self_now_material_unreadable: previous")
         assert "last_skip" not in UPSERT_ASK_SQL  # the next real ask keeps the last skip readable
     finally:
+        await conn.execute("RESET ROLE")
         await conn.execute(f'DROP SCHEMA "{schema}" CASCADE')
+        for role in made_roles:
+            await conn.execute(f"DROP ROLE {role}")
         await conn.close()

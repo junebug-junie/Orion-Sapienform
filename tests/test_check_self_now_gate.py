@@ -70,11 +70,80 @@ def test_exit_codes(monkeypatch, capsys, rows, days_ago, code) -> None:
     def read(query: str) -> str:
         if rows is None:
             raise RuntimeError('relation "self_now_sitting" does not exist')
-        if query == gate.UNMARKED_SQL:
-            return "0"
+        if query == gate.META_SQL:
+            return json.dumps({"unmarked": 0, "last_asked_at": None, "hub_can_write": True})
         moved = [{**r, "started_at": (datetime.fromisoformat(r["started_at"]) + shift).isoformat()} for r in rows]
         return json.dumps(moved)
 
     monkeypatch.setattr(gate, "_read", read)
     assert gate.main([]) == code
     assert ("CANNOT CHECK" in "".join(capsys.readouterr())) is (code == 2)
+
+
+def test_a_missing_grant_or_a_sitting_without_a_row_is_a_problem_not_an_all_clear() -> None:
+    asked = T0.isoformat()
+    got = gate.evaluate([], now=T0, meta={"unmarked": 2, "last_asked_at": asked, "hub_can_write": False})
+    text = gate.render(got)
+    assert "PROBLEM: Hub may not write self_now_sitting" in text
+    assert f"PROBLEM: the newest sitting, asked {asked}, has no row" in text
+    assert "unmarked          2 new versions" in text
+    # The ask and the start row carry the same instant, so a recorded sitting is no problem.
+    fine = gate.evaluate([_row(0, "stored")], now=T0, meta={"last_asked_at": asked, "hub_can_write": True})
+    assert fine["problems"] == []
+    later = gate.evaluate([_row(0, "stored")], now=T0,
+                          meta={"last_asked_at": (T0 + timedelta(days=1)).isoformat(), "hub_can_write": True})
+    assert len(later["problems"]) == 1 and "has no row" in later["problems"][0]
+
+
+def test_a_stalled_trial_says_so_and_why() -> None:
+    rows = [_row(0, "stored"), _row(1, "stored", unreadable={"body": "TimeoutError"}),
+            _row(2, "refused", reason="no_independent_cite"), _row(3, None)]
+    assert gate.evaluate(rows, now=T0 + timedelta(days=3))["problems"] == []
+    assert gate.evaluate(rows, now=T0 + timedelta(days=4, hours=1))["problems"] == [
+        "no whole answer for 4 days; the last sittings: partly blind (body), refused (no_independent_cite), "
+        "never finished"]
+    # No whole answer ever: the wait is counted from the first sitting.
+    assert len(gate.evaluate(rows[1:], now=T0 + timedelta(days=5))["problems"]) == 1
+    assert gate.evaluate(SEVEN, now=T0 + timedelta(days=30))["problems"] == []  # met: nothing to wait for
+
+
+def test_an_open_sitting_is_running_for_a_day_and_then_never_finished() -> None:
+    def got(hours):
+        r = gate.evaluate([_row(0, None)], now=T0 + timedelta(hours=hours))
+        return r["running"], r["never_finished"]
+
+    assert (got(23), got(25)) == ((1, 0), (0, 1))
+
+
+def test_a_charter_that_changed_between_sittings_is_counted() -> None:
+    rows = [{**_row(d, "stored"), "charter_sha256": sha} for d, sha in enumerate(["aa", "bb", "bb", None])]
+    assert gate.evaluate(rows, now=T0)["charter_texts"] == 2
+
+
+def test_with_a_dsn_it_reads_over_tcp_and_only_as_orion_readonly(monkeypatch) -> None:
+    """Orion's turn container may not docker exec (Orion's review of PR #5695, question 7)."""
+    import orion.db_readonly as db
+
+    class _Cur:
+        def __init__(self, role): self.role, self.sql = role, ""
+        def __enter__(self): return self
+        def __exit__(self, *_a): return False
+        def execute(self, sql): self.sql = sql
+        def fetchone(self): return (self.role if self.sql == "SELECT current_user" else "[]",)
+
+    class _Conn:
+        def __init__(self, role): self.role = role
+        def cursor(self): return _Cur(self.role)
+        def close(self): pass
+
+    monkeypatch.setattr(gate.subprocess, "run", lambda *_a, **_k: pytest.fail("used docker"))
+    monkeypatch.delenv("ORION_READONLY_PG_DSN", raising=False)
+    monkeypatch.setenv("ORION_CURIOSITY_PG_DSN", "postgresql://x")
+    monkeypatch.setattr(db, "open_readonly_connection", lambda *_a, **_k: _Conn("orion_readonly"))
+    assert gate._read("SELECT 1") == "[]"
+    monkeypatch.setattr(db, "open_readonly_connection", lambda *_a, **_k: _Conn("postgres"))
+    with pytest.raises(RuntimeError, match="only orion_readonly"):
+        gate._read("SELECT 1")
+    monkeypatch.setattr(db, "open_readonly_connection", lambda *_a, **_k: None)
+    with pytest.raises(RuntimeError):
+        gate._read("SELECT 1")

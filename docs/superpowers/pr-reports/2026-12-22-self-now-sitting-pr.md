@@ -48,7 +48,7 @@ Fixes #5596
 - "No answer was written" is only recorded when the graph was read. If the graph was down, the row says it could not be checked.
 - Three new columns on `curiosity_self_questions` for a pick that could not start. The ask count does not move.
 - One step-aside for all three questions, kept per question.
-- A read-only script that counts the trial.
+- A read-only script that counts the trial. It prints PROBLEM lines when Hub may not write the table, when the newest sitting left no row, or when there has been no whole answer for 3 days. Orion can run it from their own container.
 
 ## Outcome moved
 
@@ -101,7 +101,9 @@ role and read-grant SQL tests: 214 passed, 45 skipped
 orion-durable-runs, self and definition tests: 147 passed, 52 skipped
 ```
 
-19 deliberate breaks of the code each turned at least one test red. Examples: the start write removed, a crash not recorded, a graph outage called "no answer", an ending overwritten, a blind answer counted.
+After Orion's first review: 24 passed in the sitting tests with a throwaway Postgres 16, 109 passed in those plus the self-inquiry and door tests, 44 passed in the gate, gather, `self_now` and read-only connection tests.
+
+27 deliberate breaks of the code each turned at least one test red. Examples: the start write removed, a crash not recorded, a graph outage called "no answer", an ending overwritten, a blind answer counted.
 
 ## Evals run
 
@@ -128,6 +130,25 @@ Not run. The gate script was run against the live database before the migration:
 - Finding: a failed read of the cites is stored as `no_independent_cite`.
   - Fix: not here. The cause is older and also sits in orion-durable-runs. Filed as issue #5694.
 
+From Orion's first review (10 questions):
+
+- Finding: with a forgotten grant the script said "unmarked 0".
+  - Fix: with no rows it counts from the first `self.now` version. It also asks Postgres whether Hub may write the table, and compares the newest ask with the newest row.
+  - Evidence: the Postgres test checks this state before it applies the grant.
+- Finding: a run id that could not be used in a graph query was recorded as "no answer written".
+  - Fix: it is "could not be checked: graph".
+  - Evidence: undoing it turns a test red.
+- Finding: Orion could not run the script, because it needs `docker exec`.
+  - Fix: it uses the read-only DSN Orion's turns carry, and refuses any other login.
+  - Evidence: unit test. Not run from Orion's container yet.
+- Finding: nothing proved the grant files.
+  - Fix: the Postgres test applies both files and then works as each login.
+  - Evidence: taking INSERT or one column out of a grant file turns it red.
+- Finding: an open sitting stayed "unfinished (or still running)" for ever, and nothing read the charter hash.
+  - Fix: after 24 hours it is "never finished". The script counts how many charter texts the sittings were shown.
+  - Evidence: unit tests.
+- Not fixed here: Orion is not told in the next sitting what the last one could not see (issue #5702), and nobody is told when the trial stalls (issue #5704). Both need Juniper's yes.
+
 ## Restart required
 
 orion-hub, after the migration and the Hub grant. Each step needs Juniper's yes. In order:
@@ -145,11 +166,15 @@ Then the normal Hub deploy. The deploy also applies the migration by itself. If 
 
 - Severity: low
 - Concern: if the Hub grant is forgotten, every sitting goes unrecorded and only a log line says so.
-- Mitigation: the script then says the clock has not started. After the deploy, check for the first row.
+- Mitigation: the script then says "Hub may not write self_now_sitting" and names the grant file. After the deploy, run it and check for the first row.
 
 - Severity: low
 - Concern: one source that stays broken stalls the trial.
-- Mitigation: intended. The script names the source.
+- Mitigation: intended. The script names the source and says so after 3 days without a whole answer. Somebody still has to run it (issue #5704).
+
+- Severity: low
+- Concern: the trial needs an unchanged answer, and none has ever been recorded. Only one `self.now` version exists, so there was nothing to repeat yet.
+- Mitigation: written down on issue #5679. The rule is not changed.
 
 ## PR link
 

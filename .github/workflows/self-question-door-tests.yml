@@ -25,6 +25,7 @@ on:
       - "tests/test_check_self_now_gate.py"
       - "services/orion-hub/tests/test_self_now_sitting*.py"
       - "services/orion-sql-db/manual_migration_self_now_sitting_v1.sql"
+      - "scripts/sql/2026-12-22_grant_orion_*_self_now_sitting.sql"
       - "scripts/analysis/self_question_door_report.py"
       - ".github/workflows/self-question-door-tests.yml"
   push:

@@ -113,17 +113,23 @@ def test_every_ending_is_recorded_with_its_reason(bus_cls, conn_kw, answer, end)
 
 
 class _BrokenReader(_DefinitionReader):
-    """Fails as the real reader does: `WorldviewReader.query` turns every graph error into this one."""
+    """Fails as the real reader does: `WorldviewReader.query` turns every graph error into
+    WorldviewUnavailable, and a run id that is not hex raises ValueError before any query is sent."""
+
+    def __init__(self, error: Exception):
+        super().__init__()
+        self.error = error
 
     def query(self, cypher: str):
         if "SelfDefinition" in cypher:
-            raise WorldviewUnavailable("graph down")
+            raise self.error
         return super().query(cypher)
 
 
 @pytest.mark.parametrize("reader, reason", [
     (_DefinitionReader(write_definition=False), "no_answer_written"),
-    (_BrokenReader(), "could_not_be_checked: graph"),
+    (_BrokenReader(WorldviewUnavailable("graph down")), "could_not_be_checked: graph"),
+    (_BrokenReader(ValueError("refusing to build Cypher")), "could_not_be_checked: graph"),
 ])
 def test_no_answer_is_only_claimed_when_the_graph_was_read(reader, reason) -> None:
     conn = _Conn()

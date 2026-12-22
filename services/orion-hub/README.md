@@ -1634,7 +1634,8 @@ refusal, and the version it wrote or repeated. No `outcome` means it never finis
 is still deleted by the next stored answer; this row is not (issue #5596). If the first write fails, the
 sitting still runs and Hub logs `curiosity_self_now_sitting_start_failed`; that answer has no row.
 `python3 scripts/check_self_now_gate.py` reads the table and says where the 14-day trial stands (issue #5679).
-Only answers given with every source readable count toward its 7.
+Only answers given with every source readable count toward its 7. Its PROBLEM lines say when Hub may not write the
+table, when the newest sitting left no row, and when there has been no whole answer for 3 days.
 
 A picked `self.now`, `showing.chat` or `showing.prime` that cannot start steps aside, so it does not block its
 family: 6 hours after a crash, 30 minutes when its sources could not be read (issue #5672). The time is kept

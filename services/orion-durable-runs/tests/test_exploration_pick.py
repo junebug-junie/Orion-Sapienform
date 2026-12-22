@@ -20,11 +20,13 @@ from test_experience_now_postgres import DSN  # noqa: E402
 from test_physiology_bid import _acts, _market, _Pool, _state  # noqa: E402
 
 from app.exploration_pick import ExplorationPicker  # noqa: E402
+from app.prime_presence import activation_now  # noqa: E402
 from orion.core.bus.async_service import RpcNoListener, RpcPublishedToNobody  # noqa: E402
 from orion.exploration.call_budget import InMemoryCallBudget, PostgresCallBudget  # noqa: E402
 from orion.physiology.binding import BINDING_PRODUCERS  # noqa: E402
 from orion.schemas.exploration import ExplorationPickRequestV1  # noqa: E402
 from orion.schemas.physiology import PhysiologyConstraintReadingV1  # noqa: E402
+from orion.schemas.presence import PrimePresenceV1  # noqa: E402
 
 T0 = datetime(2026, 12, 22, 3, tzinfo=timezone.utc)
 ASK = ExplorationPickRequestV1(pick_id="a" * 32, start={"ref": "memory_episode:s", "kind": "memory", "label": "start"},
@@ -38,7 +40,8 @@ def reply(text='{"choice": 2}', *, ok=True, raw=None, served_by="fast-1"):
 
 
 class Rig:
-    def __init__(self, *, share=80, decision=FUNDED, answer=None, market=True):
+    def __init__(self, *, share=80, decision=FUNDED, answer=None, market=True, after_bid="gathering"):
+        self.activation, self.after_bid = "gathering", after_bid
         self.at, self.bids, self.calls, self.released = T0, [], [], []
         self.budget = None
         self.decision, self.answer = decision, answer if answer is not None else reply()
@@ -46,14 +49,18 @@ class Rig:
         def budget(conn, config):
             self.budget = self.budget or InMemoryCallBudget(config)
             return self.budget
-        self.picker = ExplorationPicker(lambda: "dsn", share, market=lambda: self if market else None, call=self.call,
+        self.picker = ExplorationPicker(lambda: "dsn", share, market=lambda: self if market else None, call=self.call, activation=self.read_activation,
                                         connect=lambda dsn: nullcontext(SimpleNamespace(execute=lambda sql: None)), budget=budget,
                                         now=lambda: self.at)
         self.at = T0 + timedelta(hours=1)
 
     async def bid(self, want):
         self.bids.append(want)
+        self.activation = self.after_bid
         return self.decision
+
+    async def read_activation(self):
+        return self.activation
 
     def release(self, want_id):
         self.released.append(want_id)
@@ -83,6 +90,26 @@ def test_a_pick_is_counted_once_and_the_next_one_waits_its_turn():
     assert rig.pick().reason == "paced" and len(rig.calls) == 1
     rig.at += timedelta(minutes=2)
     assert rig.pick().outcome == "picked" and rig.used() == 2
+
+
+@pytest.mark.parametrize("activation", ["wake", "low_activity", "unread"])
+def test_a_thought_that_begins_while_the_pick_is_admitted_stops_the_call(activation):
+    rig = Rig(after_bid=activation)
+    got = rig.pick()
+    assert (got.outcome, got.reason) == ("refused", f"prime: {activation}")
+    assert len(rig.bids) == 1 and rig.calls == [] and rig.used() == 0 and rig.released == [ASK.pick_id]
+
+
+@pytest.mark.parametrize("age_sec, want", [(0, "gathering"), (3600, "low_activity"), (None, "low_activity"), ("down", "unread")])
+def test_the_activation_is_read_as_prime_saved_it_and_an_old_or_missing_one_is_never_gathering(age_sec, want):
+    async def get(key):
+        if age_sec == "down":
+            raise ConnectionError("redis is down")
+        if age_sec is None:
+            return None
+        at = datetime.now(timezone.utc) - timedelta(seconds=age_sec)
+        return PrimePresenceV1(activation="gathering", since=at, as_of=at, tick_sec=30, epoch="e").model_dump_json()
+    assert asyncio.run(activation_now(lambda: SimpleNamespace(get=get))) == want
 
 
 def test_a_share_of_zero_touches_nothing():

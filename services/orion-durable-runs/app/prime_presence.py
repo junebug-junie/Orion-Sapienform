@@ -56,6 +56,16 @@ ON CONFLICT DO NOTHING
 """
 
 
+async def activation_now(redis_getter: Callable[[], Any]) -> str:
+    """Prime's activation as a reader must take it. No answer in 2 s is "unread", which is no activation at all."""
+    try:
+        raw = await asyncio.wait_for(redis_getter().get(PRIME_PRESENCE_KEY), timeout=2.0)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("prime_activation_unread: %s", type(exc).__name__)
+        return "unread"
+    return presence_now(parse_presence(raw), datetime.now(timezone.utc))[1]
+
+
 class PresenceRecorder:
     def __init__(self, pool: Any, redis_getter: Callable[[], Any], *, retention_days: int = 180, look_sec: float = LOOK_SEC,
                  now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> None:

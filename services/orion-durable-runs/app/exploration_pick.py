@@ -1,8 +1,9 @@
 """One small model call for an explorer whose next steps are tied (issue #5619): the first caller of the shared model-call counter.
 
 Order, from docs/superpowers/specs/2026-12-15-prime-presence-mesh-design.md, "How one call is admitted": the counter (share, band, day and
-hour), then the body's bid, whose no is final, then cortex and the GPU pool. A place given out at the counter is given back when no call
-reached a model. One reservation is one attempt: nothing here tries again. Every refusal says why, and the explorer then keeps code's step.
+hour), then the body's bid, whose no is final, then Prime's activation, then cortex and the GPU pool. A place given out at the counter is
+given back when no call reached a model. One reservation is one attempt: nothing here tries again. Every refusal says why, and the explorer
+then keeps code's step.
 
 Ties are far more than the share, so picks are spread over the day: at most one per (24 h / share). The same clock is the want's age.
 It starts at boot, so a restart can not release a burst.
@@ -20,6 +21,7 @@ from typing import Any, Awaitable, Callable, Optional
 from app.call_budget_sweeper import SESSION_LIMITS_SQL, _connect
 from orion.core.bus.async_service import RpcPublishedToNobody
 from orion.exploration.call_budget import CallBudgetConfig, PostgresCallBudget, reserved_model_call
+from orion.exploration.rules import PICK_ACTIVATION
 from orion.physiology.binding import bind_verdict
 from orion.schemas.exploration import ExplorationPickAnswerV1, ExplorationPickRequestV1
 from orion.schemas.physiology_want import WantV1, WantWindowV1
@@ -70,11 +72,12 @@ async def _whole(fn: Callable[[], Any]) -> Any:
 
 
 class ExplorationPicker:
-    def __init__(self, dsn: Callable[[], str], share: int, *, market: Callable[[], Any], call: Call,
+    def __init__(self, dsn: Callable[[], str], share: int, *, market: Callable[[], Any], call: Call, activation: Callable[[], Awaitable[str]],
                  connect: Callable[[str], AbstractContextManager[Any]] = _connect,
                  budget: Callable[..., Any] = PostgresCallBudget,
                  now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> None:
         self.dsn, self.share, self._market, self._call, self._connect, self._budget = dsn, share, market, call, connect, budget
+        self._activation = activation
         self.now, self.since, self._not_before = now, now(), None
         self._one = asyncio.Lock()
         self.counts: dict[str, int] = {}
@@ -146,9 +149,15 @@ class ExplorationPicker:
                 cost=ActCostV2(gpu_slot_s_by_lane={"fast": CALL_MAX_SEC})))
             verdict = bind_verdict(decision, now, None)
             if verdict.why != "funded":
-                # Stricter than the rule for held work: a look does not wait, and the design admits no model work on a full lane,
-                # so ``queued_at_pool`` (the lane is full, the want is worth it) is a no too.
+                # Stricter than the rule for held work: a look does not wait, and the design admits no model work on a full lane, so
+                # ``queued_at_pool`` is a no too. Full means the market's hourly line. The live queue is rule R33, not built (issue #5619).
                 why = f"body: {getattr(decision, 'reason', None) or 'no_answer'}"
+                guard.mark_refund(why)
+                return no(why)
+            activation = await self._activation()
+            if activation != PICK_ACTIVATION:
+                # The explorer asked while Prime gathered. The steps above can take many seconds, and a thought may have begun since.
+                why = f"prime: {activation}"
                 guard.mark_refund(why)
                 return no(why)
             await _whole(guard.mark_dispatched)

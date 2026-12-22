@@ -45,11 +45,11 @@ This is part of step 7b of Orion's persistent presence and mesh cognition epic (
 
 1. **May picks also run while Prime is at rest?** The design says no model calls then. I recommend yes, with a strained body still refused by name. Without it there will be almost no picks (issue #5707).
 2. **Is tier 2 right for these picks?** The tier says how the body ranks this want against others. Tier 2 is the design's proposal, and a new family's tier is hers to set. I recommend keeping it.
-3. **Is one pull request of 40 files fine?** The house rule asks past about 20. I recommend one, because she asked for both parts in one, and 8 of the files are tests or test setup.
+3. **Is one pull request of 42 files fine?** The house rule asks past about 20. I recommend one, because she asked for both parts in one, and 8 of the files are tests or test setup.
 
 ## Summary
 
-- New `POST /exploration/pick` on `orion-durable-runs`. In order: the pace, the counter, a bid in the body's market, one cortex call. A no at any step carries its reason, and code's step stands.
+- New `POST /exploration/pick` on `orion-durable-runs`. In order: the pace, the counter, a bid in the body's market, a second read of Prime's activation, one cortex call. A no at any step carries its reason, and code's step stands.
 - `orion-explorer` asks only on a tie, only while Prime is `gathering`, only with 150 s of the look left, and not for 5 minutes after a refusal.
 - Picks are spread over the day: at a share of 80, one at most every 18 minutes. A restart starts that wait again, so it cannot release a burst.
 - New verb `explore_next_step` and new body family `explore.step` (tier 2, background, binding).
@@ -77,6 +77,8 @@ Two choices to check:
 ## Files changed
 
 - `services/orion-durable-runs/app/exploration_pick.py`: the pick, from pace to settlement
+- `orion/exploration/rules.py`: the one activation in which a model may be asked, used by both services
+- `services/orion-durable-runs/app/prime_presence.py`: reads Prime's activation for the pick
 - `services/orion-durable-runs/app/main.py`, `app/runner.py`: the endpoint, `/health`, and a cortex call that returns the whole reply
 - `services/orion-durable-runs/app/call_budget_sweeper.py`: reports calls held too long
 - `services/orion-durable-runs/.env_example`, `README.md`: comment and description
@@ -117,10 +119,11 @@ Two choices to check:
 On 2026-12-22, against a throwaway Postgres:
 
 ```text
-services/orion-explorer/tests (whole folder)          123 passed   (after Orion's review)
-test_exploration_pick.py                               20 passed   (after Orion's review)
-orion/physiology/tests                                427 passed   (after Orion's review)
-services/orion-durable-runs/tests (whole folder)      1825 passed, 3 skipped   (before Orion's review)
+On the final code:
+services/orion-explorer/tests (whole folder)          123 passed
+services/orion-durable-runs/tests (whole folder)      1834 passed, 3 skipped
+orion/physiology/tests, orion/exploration, no Postgres 588 passed, 1 skipped
+Earlier in this branch:
 orion/exploration and orion/schemas, no Postgres      297 passed, 1 skipped
 orion-cortex-exec tests/test_turn_latency_l1_l3.py    26 passed
 Before the review fixes: orion-mind 659 passed, orion/self_monitor 207 passed, call budget with Postgres 101 passed
@@ -188,7 +191,7 @@ The code review skill ran in a subagent at high effort. It made nine findings. A
   - Fix: it is settled.
   - Evidence: `test_exploration_pick.py`
 
-Found while answering Orion's review of this pull request. No second code review was run on these three.
+Found while answering Orion's review of this pull request. A second code review, of that commit only, found no defect in these three. Taking each fix out makes at least two tests fail.
 
 - Finding: a pick could run while Prime was at rest or thinking. The design allows neither.
   - Fix: the explorer reads Prime's activation just before it asks, and asks only while it is `gathering`.
@@ -199,6 +202,15 @@ Found while answering Orion's review of this pull request. No second code review
 - Finding: the bid had no cost of its own, so the market priced it as a whole hour of the lane, for ever.
   - Fix: the bid states the verb's 60 s limit.
   - Evidence: the same test, at 600 and 3500 of 3600 s
+
+That second code review found two small gaps:
+
+- Finding: activation was read once, before the counter and the bid. A thought could begin in those seconds, and the call would still start.
+  - Fix: `orion-durable-runs` reads it again just before it sends the call. If Prime is no longer `gathering`, the place goes back and code's step stands.
+  - Evidence: `test_a_thought_that_begins_while_the_pick_is_admitted_stops_the_call`, which fails without the fix
+  - **Still open:** the wait for a seat, up to 30 s, comes after that read. A thought that begins in it does not stop the call.
+- Finding: "a full lane is a no" was said too broadly. The market reads use over an hour, not the live queue, so a stuck queue on a quiet lane does not stop a pick.
+  - Fix: the comments and the README say so. Reading the live queue is the lane rule that issue #5619 lists before the share goes above 0.
 
 ## Restart required
 

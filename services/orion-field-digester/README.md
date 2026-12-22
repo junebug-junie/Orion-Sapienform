@@ -145,14 +145,20 @@ Only the features the Patch 2 replay gate kept are published
   - `unknown`: the link read failed twice, or a side is read from a table with no ids and no sender
     (`mind:act:*`, `mind:salience_traces`). A failed hour stays `unknown`.
 
-  `wildcard` marks a channel that pools several (`orion:signals:*`): a new member raises its count,
+  `wildcard` marks a channel that pools several (`orion:effect:*`): a new member raises its count,
   and that reads as surprise for up to 14 days. The coupling value itself is not filtered.
   `orion:spark:signal` is left out of this feature (issue #5650): orion-biometrics and
   orion-equilibrium-service each send half of it, so one service sat on both sides. Rows from before
   that change read higher (median z 4.43 against 2.88 over 24 sampled hours) and have a different
-  `channel_set_hash`; do not compare across it. Every row scored after the change has a note that starts
-  "body_mind_coupling leaves out", so `notes::text LIKE '%body_mind_coupling leaves out%'` picks one side.
-  Layer 1 keeps the channel: it has no body and mind sides to blur, and each of its pairs is labelled.
+  `channel_set_hash`; do not compare across it.
+  `orion:signals:*` is left out too (issue #5674): it is the signal gateway's copy of other traffic, 90%
+  camera and 0.9% orion-biometrics, and it was filed as mind. That lowers the measured value by
+  about 6% (median observed 2.73 to 2.57, 8 hours sampled over a day). z hardly moves: over 12 seeds its
+  median changes by -0.15 on average (-0.79 to +0.33), because the 20 random draws alone move z by 0.3 to 0.8
+  within one hour (issue #5696). Every body-mind number scored
+  since issue #5650 has a note that starts "body_mind_coupling leaves out" and names the channels; earlier rows
+  have none. Compare rows only when the note and `channel_set_hash` both match.
+  Layer 1 keeps both channels: it has no body and mind sides to blur, and each of its pairs is labelled.
 
 Layer 1 (`causal_geometry_snapshots`, once a day) uses the same check to drop `same_trail` pairs
 before it keeps its top 50, because a request and its reply are one job, not a lead. BH q still covers

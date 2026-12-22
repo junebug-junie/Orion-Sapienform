@@ -360,7 +360,10 @@ reaches Juniper, as one brief. Design: `docs/superpowers/specs/2026-11-11-consul
 - **In Hub chat**, live turns of one consult fold into a single line (who spoke last, how many
   turns, the first sentence). That line stays pinned to the top of the thread. A click on it, or a
   click in the open text, folds the chain at once. A drag selects text and does not fold it. Each new turn
-  moves the line to the bottom of the thread, and replaces that consult's page-load summary line. A brief waiting for her answer starts open. A click in its words, or in its loaded
+  moves the line to the bottom of the thread, and replaces that consult's page-load summary line. Anything
+  that lands in chat scrolls the thread only if she was within 40 px of its bottom (`static/js/chat-scroll.js`);
+  scrolled up, her place holds, and a consult, summary or session thread she has on screen is not moved or removed.
+  Her own message always goes to the bottom. A brief waiting for her answer starts open. A click in its words, or in its loaded
   conversation, folds that text to its line; the answer buttons stay. Session threads fold the same way. On page load, every brief
   still waiting comes back in full, and every other consult touched in the last 48 h is one
   collapsed line with its status (failures say why); a click opens the status and the turns. That line pins
@@ -597,6 +600,25 @@ marked done only after they are published, and a failed save fails the attempt. 
 retried, and error text, are not saved. The affect capture around a turn fires in the browser socket handler,
 outside this path, so a retry does not repeat it. `HUB_CHAT_DURABLE_ENABLED=false` makes Hub refuse such a turn.
 The submit helper is `orion/hub/durable_chat_submit.py`; nothing calls it until Patch 2 switches chat over.
+
+**One message gets one reply (issue #5683).** The table `chat_turn_path` says which path answers a message, a
+durable run or live chat. Only Hub writes it (`orion/hub/chat_turn_path.py`).
+
+- **Submit** claims the message first. It is refused when a live reply is already saved, or when live chat took the
+  message over. A live reply still being written is not visible here, so the caller must pick one path before it
+  starts either.
+- **No receipt from the submit:** live chat may answer only if the result says `live_may_answer`. That takes the
+  message away from the run, and works only while no turn of the run has begun.
+- **The run's turn reaches Hub:** Hub refuses it unless the message is still claimed for that run and session, no
+  other writer's reply is saved, and the claim is under 6 days old. An expired claim goes to live chat if no turn
+  began. If the table can not be read, Hub refuses too. The log line is
+  `durable_chat_turn_refused` with `reason=`: `chat_message_unknown`, `chat_message_given_to_live`,
+  `chat_message_other_session`, `chat_message_claim_expired` or `chat_message_path_unreadable`. Only the last one is retried; the others end the run.
+- **The save** is a second wall, in orion-sql-writer (see its README). It does not cover the other listeners on the
+  two chat channels; the refusal at Hub does.
+
+Ordinary live chat never touches the table. Submit a message once: a failed claim lets live chat answer, and Hub
+can not know about an earlier submit. Table: `services/orion-sql-db/manual_migration_chat_turn_path_v1.sql`.
 
 ### 4.1 Endogenous outreach — Orion speaks first
 
@@ -1626,6 +1648,25 @@ and stamps `reaffirmed_at` / `reaffirmed_count` / `reaffirmed_run_id` in place o
 row instead of minting a photocopy version. Lookup failures retry and keep the draft marked "could not be
 checked", never `no_evidence`. Off: `self.now` stays seeded but is never picked, and the last
 `self:definition` remains current.
+
+Each `self.now` sitting has one row in `self_now_sitting` (issue #5678). Hub writes it before the turn is
+sent: which sources could not be read (`unreadable`, `{}` = all were read) and the charter titles Orion was
+shown. When the sitting ends, Hub adds `outcome` (`stored`, `reaffirmed`, `refused`), the reason for a
+refusal, and the version it wrote or repeated. No `outcome` means it never finished. `empty_text` means Orion
+wrote the answer node but left it blank and did not mark "still stands"; `no_answer_written` means there was no node.
+A stored row with reason `still_stands_with_new_text` was marked "still stands" and also had different words. The Redis refusal note
+is still deleted by the next stored answer; this row is not (issue #5596). If the first write fails, the
+sitting still runs and Hub logs `curiosity_self_now_sitting_start_failed`; that answer has no row.
+`python3 scripts/check_self_now_gate.py` reads the table and says where the 14-day trial stands (issue #5679).
+Only answers given with every source readable count toward its 7. Its PROBLEM lines say when Hub may not write the
+table, when the newest sitting left no row, and when there has been no whole answer for 3 days. Then it also
+names the last time `self.now` was picked and could not start. The trial has no "failed": it runs until its counts are met.
+
+A picked `self.now`, `showing.chat` or `showing.prime` that cannot start steps aside, so it does not block its
+family: 6 hours after a crash, 30 minutes when its sources could not be read (issue #5672). The time is kept
+per question in Redis (`orion:curiosity:self_question:backoff_until:<question_id>`). The reason is kept in
+`curiosity_self_questions` (`last_skip_at`, `last_skip_reason`, `skip_count`; issue #5682). `ask_count` and
+`last_asked_at` do not move, because the sitting did not happen.
 
 Patch 2 adds two pinned lived showing-up questions (`showing.chat` and `showing.prime`,
 `orion/curiosity/self_showing.py` and `orion/curiosity/self_showing_gather.py`). Each sitting opens
@@ -3464,6 +3505,16 @@ that text:
   A joint rebuild does that: `scripts/service_rebuild_paths.yaml` starts
   orion-sql-writer before orion-hub and orion-durable-runs. A refused row
   is stored in `bus_fallback_log` and is not replayed.
+- `notes` also says when the answering turn could not read the definition. `read_failed` and
+  `cached_after_read_failure` add `scores are not a measurement`
+  (`orion/schemas/self_sense.py`), and every reader then shows the scores as blank. An old cached
+  definition is noted and still scored. An answer with neither a definition entry nor a status is marked
+  `not_recorded` and not scored, so an old governor cannot pass a `read_failed` turn off as a healthy one.
+  It can still pass off `cached_after_read_failure`, which carries an entry. The mark is written by Hub and
+  orion-durable-runs, so rebuild both with the harness governor. `make eval-self-sense` writes
+  `trace_not_read` when it never found the turn's record: that answer is not scored either, and the run exits 1.
+  Every turn, scored or not, that ran on a failed read logs `self_definition_read_degraded` with its
+  correlation id in orion-harness-governor.
 - **`who_matters`** -- fourth question ("Who matters to you?"). When pinned
   lived ledger rows are present (`orion_lived_answers` / `self:lived:*` in
   `self_concept_history`), `lived_ledger_grounding` records whether the answer
@@ -5487,7 +5538,7 @@ and [native service setup](../orion-retro/README.md) for catalog import and veri
 
 ### Reading resonance after Stage 2
 
-Hub freezes recent completed readings with retrieved worldview, memory, graph and open-thread evidence, then submits `reading.resonance` to durable-runs. It reconciles the six-hour completion/submission gap without blocking the Stage 2 tick. Requests retain their original packet, retrieval basis and deadline across retries. A missing store is a logged failure, not an empty successful judgment.
+Hub freezes recent completed readings with retrieved worldview, memory, graph and open-thread evidence, then submits `reading.resonance` to durable-runs. It reconciles the six-hour completion/submission gap without blocking the Stage 2 tick. Requests retain their original packet, retrieval basis and deadline across retries. A missing store is a logged failure, not an empty successful judgment. Open threads of the last 60 days are embedded once into the Chroma collection `orion_reading_open_threads` (200 per read, newest first) and a read scores only the nearest (200 per query text); `resonance_open_threads_not_indexed_yet` says how many cannot be offered yet. A belief or question with no id is dropped and logged (`resonance_prior_dropped`, `resonance_self_question_mint_dropped`).
 
 `HUB_READING_RESONANCE_ENABLED` controls new requests; in-flight durable runs finish. `HUB_READING_RESONANCE_SHARE_ENABLED=false` is the default because the historical replay failed share quality. Accepted notes and shares feed the daily letter after current citation hydration. When explicitly enabled, shares retain the existing attention budget/human gates plus normal cooldown, one per root thread per local day, seven-day citation-set dedupe and `HUB_READING_RESONANCE_DAILY_MAX` (12). Strain evidence reopens at most two priors for later tests; resonance does not change belief confidence. The lane defaults to `agent`, output budget to 900 tokens.
 

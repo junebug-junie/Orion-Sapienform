@@ -229,12 +229,17 @@ def test_structure_panel_names_the_strongest_pairs_of_the_newest_hour_that_has_t
         {"body": "body:fan", "mind": "bus:orion:signals:*", "r": 0.51, "link": "none", "wildcard": True},
         {"body": "body:cpu", "mind": "mind:salience_traces", "r": -0.4, "link": "unknown", "wildcard": False},
     ]
-    feature = {"z": 4.4, "p_real": 1.0, "n_null": 20, "channels": 9}
+    feature = {"observed": 2.6, "null_mean": 2.1, "null_sd": 0.2, "z": 4.4, "p_real": 1.0, "n_null": 20, "channels": 9}
     rows = [
         {"window_end": "H2", "body_mind_coupling": None, "notes": []},
         {"window_end": "H1", "body_mind_coupling": {**feature, "top_pairs": pairs}, "notes": [LEFT_OUT, "a warning"]},
-        {"window_end": "H0", "body_mind_coupling": feature, "notes": []},
+        {"window_end": "H0b", "body_mind_coupling": feature,
+         "notes": ["body_mind_coupling leaves out bus:orion:spark:signal and bus:orion:signals:* (same rule, other words)"]},
+        {"window_end": "H0", "body_mind_coupling": feature, "notes": ["body_mind_coupling leaves out bus:orion:spark:signal (older rule)"]},
+        {"window_end": "H-1", "body_mind_coupling": feature, "notes": []},
     ]
+    if snapshot_note.startswith("score is"):  # no rule note anywhere: the draw-noise line must still show
+        rows = [{**r, "notes": []} for r in rows]
     harness = """
     const el = () => ({ kids: [], className: '', _t: '', classList: { add() {}, remove() {}, toggle() {} },
       set textContent(v) { this._t = v; this.kids = []; }, get textContent() { return this._t; },
@@ -260,9 +265,17 @@ def test_structure_panel_names_the_strongest_pairs_of_the_newest_hour_that_has_t
     cells = dict(zip(table[head:head + 10], table[head + 10:head + 20]))
     assert cells["traffic link"] == "same sender" and cells["pooled channel"] == "yes"
     assert cells["BH q"] == "0.01" and cells["claim_kind"] == "observed_lead" and cells["n_samples"] == "7"
+    if snapshot_note.startswith("score is"):
+        assert any("not the error of the measurement" in s for s in shown) and not any(s.startswith("counts other") for s in shown)
+        return
     # Shown once above the table, not on every row; an older scored row is marked instead.
     assert sum(LEFT_OUT in s for s in shown) == 1 and "a warning" in shown
-    assert "counts spark:signal" in shown[shown.index("H0"):] and "counts spark:signal" not in shown[shown.index("H1"):shown.index("H0")]
+    marked = [[s for s in shown[shown.index(a):b and shown.index(b)] if s.startswith("counts other channels")]
+              for a, b in (("H1", "H0b"), ("H0b", "H0"), ("H0", "H-1"), ("H-1", None))]
+    # The rule in force, the rule before it, and no rule at all are told apart (Orion's review of PR #5690).
+    assert marked == [[], [], ["counts other channels (left out then: bus:orion:spark:signal)"],
+                      ["counts other channels (left out then: none)"]]
+    assert "2.60 vs 2.10 ± 0.20" in shown and any("not the error of the measurement" in s for s in shown)
     assert "Strongest body-mind pairs, 24 h ending H1" in shown
     at = shown.index("bus:orion:spark:signal")
     assert shown[at:at + 5] == ["bus:orion:spark:signal", "bus:orion:equilibrium:snapshot", "0.82", "same sender", "—"]

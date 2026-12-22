@@ -82,7 +82,7 @@ def test_the_want_opened_families_in_the_live_config():
     fams, err = load_families(Path(__file__).resolve().parents[3] / "config/physiology/families.yaml")
     assert err is None
     assert sorted(f for f, c in fams.families.items() if c.hunger_from == "want_opened") == [
-        "durable.intention", "hub.retro_commentary"]
+        "durable.intention", "explore.step", "hub.retro_commentary"]
 
 
 def test_a_graded_family_mean_outcome_does_not_sink_the_rank():

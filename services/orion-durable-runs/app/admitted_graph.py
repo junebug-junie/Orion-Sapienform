@@ -175,7 +175,7 @@ def is_deterministic(exc: BaseException) -> bool:
     answer (``ModelOutputRejected``) is never deterministic: the next sample differs."""
     if isinstance(exc, ModelOutputRejected):
         return False
-    return isinstance(exc, DETERMINISTIC_ERRORS)
+    return isinstance(exc, DETERMINISTIC_ERRORS) or getattr(exc, "never_retry", False) is True
 
 
 # hold.listener_wait: the hold dict of a run parked by ``listener_wait`` (value: the firing case's

@@ -499,6 +499,24 @@ def test_a_withheld_cut_short_reply_survives_when_every_later_attempt_fails():
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("refusal, status", [
+    ("chat_message_given_to_live", "failed"),       # Juniper has another reply: the kept text would be a second one
+    ("chat_message_claim_expired", "completed"),    # nobody else answered: the kept text is all there is
+])
+def test_a_refusal_no_retry_can_change_ends_the_run_at_once(refusal, status):
+    async def scenario():
+        world = CutWorld(replies=[("cut", CUT_TEXT), ("fail", refusal), REPLY])
+        world.max_attempts = 5
+        saver = InMemorySaver()
+        world.grant()
+        await asyncio.wait_for(_graph(world, saver).ainvoke(_initial(), CFG), 2)
+        result = await _resume_after_backoff(world, saver)
+        assert (result["status"], len(world.turns)) == (status, 2)
+        assert (CHAT_ORION_TURN_STEP_KEY in (result.get("steps") or {})) is (status == "completed")
+
+    asyncio.run(scenario())
+
+
 def test_a_chat_run_with_nothing_to_keep_still_fails():
     async def scenario():
         world, saver = World(replies=[("fail", "boom")], max_attempts=1), InMemorySaver()

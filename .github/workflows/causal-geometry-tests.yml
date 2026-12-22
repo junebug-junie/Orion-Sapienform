@@ -8,6 +8,9 @@ on:
     paths:
       - "orion/substrate/causal_geometry_*.py"
       - "orion/substrate/whole_body_structure*.py"
+      - "orion/metrics/coupling_rules.py"
+      - "orion/metrics/lineage.py"
+      - "tests/test_coupling_metric_definitions.py"
       - "orion/substrate/field_topology_plasticity.py"
       - "orion/substrate/tests/test_causal_geometry_*.py"
       - "orion/substrate/tests/test_whole_body_structure*.py"
@@ -22,6 +25,9 @@ on:
     paths:
       - "orion/substrate/causal_geometry_*.py"
       - "orion/substrate/whole_body_structure*.py"
+      - "orion/metrics/coupling_rules.py"
+      - "orion/metrics/lineage.py"
+      - "tests/test_coupling_metric_definitions.py"
       - "orion/substrate/field_topology_plasticity.py"
       - "orion/substrate/tests/test_causal_geometry_*.py"
       - "orion/substrate/tests/test_whole_body_structure*.py"
@@ -72,4 +78,5 @@ jobs:
             orion/substrate/tests/test_whole_body_structure_producer.py \
             orion/substrate/tests/test_field_topology_plasticity.py \
             orion/schemas/tests/test_causal_geometry.py \
-            tests/test_causal_geometry_report.py
+            tests/test_causal_geometry_report.py \
+            tests/test_coupling_metric_definitions.py

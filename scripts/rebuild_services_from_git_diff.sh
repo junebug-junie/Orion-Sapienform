@@ -379,6 +379,21 @@ $_svc	build"
         if [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ]; then
             rebuild_log "PENDING_RETRY services=${_added# }"
         fi
+        # The planner ordered only its own services. A retried predecessor added at the end would start after its
+        # dependents, and nothing would hold them (PR #5689). Fail closed: an unordered plan is not run.
+        set +e
+        # shellcheck disable=SC2046
+        _order=$(python3 "$PY" --start-order $(printf '%s\n' "$PLAN" | awk -F'\t' 'NF {print $1}'))
+        PY_RC=$?
+        set -e
+        if [ "$PY_RC" -ne 0 ] || [ -z "$_order" ]; then
+            echo "rebuild_services_from_git_diff.sh: could not order the retried services; nothing started" >&2
+            if [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ]; then
+                rebuild_log "PLANNER_FAILED rc=$PY_RC base=$LOG_BASE step=start-order"
+            fi
+            exit 1
+        fi
+        PLAN=$(for _svc in $_order; do printf '%s\n' "$PLAN" | awk -F'\t' -v s="$_svc" '$1 == s'; done)
     fi
 fi
 SERVICES=$(printf '%s\n' "$PLAN" | awk -F'\t' 'NF {print $1}')

@@ -328,8 +328,11 @@
   }
 
   function featureCells(feature) {
-    if (!feature || typeof feature !== 'object') return [null, null, null];
-    return [fmtNum(feature.z, 2), drawsBeaten(feature), feature.channels ?? null];
+    if (!feature || typeof feature !== 'object') return [null, null, null, null];
+    // z is judged against a few random draws, so show what was measured beside what chance gave (issue #5696).
+    const parts = [feature.observed, feature.null_mean, feature.null_sd].map((v) => fmtNum(v, 2));
+    const measured = parts.includes(null) ? null : `${parts[0]} vs ${parts[1]} ± ${parts[2]}`;
+    return [measured, fmtNum(feature.z, 2), drawsBeaten(feature), feature.channels ?? null];
   }
 
   // The strongest body x mind pairs of the newest hour that names any.
@@ -378,27 +381,35 @@
     // The same note is on every new row, so it is shown once and the row keeps room for warnings.
     const isLeftOut = (note) => typeof note === 'string' && note.startsWith('body_mind_coupling leaves out');
     const leftOut = data.flatMap((r) => (Array.isArray(r?.notes) ? r.notes : [])).find(isLeftOut);
-    if (leftOut) {
+    // Rules are told apart by the channels a note names, not by its wording (Orion's review of PR #5690).
+    const leftOutBy = (note) => ((note ?? '').match(/bus:[^\s,]+/g) ?? []).sort().join(', ');
+    const lines = ['Measured vs chance: the hour\'s value, then the mean ± spread of its randomly shifted copies. The ± is the spread '
+      + 'of chance, not the error of the measurement. With 20 copies, body-mind z moves by about 0.3 to 0.8 from the draws alone.'];
+    if (leftOut) lines.push(`${leftOut}. Rows from before a change say what they left out then.`);
+    for (const text of lines) {
       const line = document.createElement('div');
       line.className = 'text-[11px] text-gray-400 mb-2';
-      line.textContent = `${leftOut}. Rows from before the change say "counts spark:signal".`;
+      line.textContent = text;
       target.appendChild(line);
     }
     const { table, tbody } = buildTable([
-      'window_end', 'body z', 'body draws beaten', 'body ch',
-      'body-mind z (provisional)', 'body-mind draws beaten', 'whole-body ch', 'notes',
+      'window_end', 'body measured vs chance', 'body z', 'body draws beaten', 'body ch',
+      'body-mind measured vs chance', 'body-mind z (provisional)', 'body-mind draws beaten', 'whole-body ch', 'notes',
     ]);
     for (let i = 0; i < data.length; i += 1) {
       const row = data[i];
-      const [bz, bp, bch] = featureCells(row?.body_coupling);
-      const [mz, mp, mch] = featureCells(row?.body_mind_coupling);
+      const [bm, bz, bp, bch] = featureCells(row?.body_coupling);
+      const [mm, mz, mp, mch] = featureCells(row?.body_mind_coupling);
       const changed = channelSetChanges(row, data[i + 1]);
       const rowNotes = Array.isArray(row?.notes) ? row.notes : [];
-      if (leftOut && row?.body_mind_coupling && !rowNotes.some(isLeftOut)) changed.push('counts spark:signal');
+      const then = leftOutBy(rowNotes.find(isLeftOut));
+      if (leftOut && row?.body_mind_coupling && then !== leftOutBy(leftOut)) {
+        changed.push(`counts other channels (left out then: ${then || 'none'})`);
+      }
       const notes = [...changed, ...rowNotes.filter((n) => !isLeftOut(n))].join('; ') || null;
       appendRow(
         tbody,
-        [row?.window_end, bz, bp, bch, mz, mp, mch, notes],
+        [row?.window_end, bm, bz, bp, bch, mm, mz, mp, mch, notes],
         row?.insufficient_data ? 'border-b border-gray-800 text-gray-500' : 'border-b border-gray-800 text-gray-300',
       );
     }

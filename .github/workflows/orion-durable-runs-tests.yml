@@ -152,6 +152,8 @@ on:
       - "orion/harness/runner.py"
       - "orion/harness/fcc_motor.py"
       - "orion/hub/turn_orchestrator.py"
+      - "orion/hub/chat_turn_path.py"   # Hub's refusal codes: which end a chat run at once (harness_step.py)
+      - "orion/schemas/chat_turn_run.py"
       - "services/orion-cortex-orch/app/durable_runs.py"
       - "services/orion-hub/scripts/curiosity_investigation.py"
       - "services/orion-harness-governor/app/bus_listener.py"
@@ -261,6 +263,8 @@ on:
       - "orion/harness/runner.py"
       - "orion/harness/fcc_motor.py"
       - "orion/hub/turn_orchestrator.py"
+      - "orion/hub/chat_turn_path.py"   # Hub's refusal codes: which end a chat run at once (harness_step.py)
+      - "orion/schemas/chat_turn_run.py"
       - "services/orion-cortex-orch/app/durable_runs.py"
       - "services/orion-hub/scripts/curiosity_investigation.py"
       - "services/orion-harness-governor/app/bus_listener.py"

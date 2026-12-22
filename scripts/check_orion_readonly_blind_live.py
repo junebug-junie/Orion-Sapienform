@@ -109,7 +109,9 @@ GRANT_FILES = (ROOT / "scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_
                # Schema fingerprints and per-node prediction-error history (issues #5524, #4354, #5553).
                ROOT / "scripts/sql/2026-12-20_grant_orion_readonly_fingerprints_and_pe_history.sql",
                # Shared model-call budget views (issues #5159, #5575).
-               ROOT / "scripts/sql/2026-12-20_grant_orion_readonly_model_call_budget.sql")
+               ROOT / "scripts/sql/2026-12-20_grant_orion_readonly_model_call_budget.sql",
+               # The refused calls behind those counts (issue #5620).
+               ROOT / "scripts/sql/2026-12-22_grant_orion_readonly_model_call_budget_refusal.sql")
 # Copy-paste apply. The turn-record file is checked forward (GRANT_FILES) but left out of this line:
 # it revokes the public turn tables, and running it before Hub is on the new grant check blocks every
 # self-inquiry run. Issue #4958 owns that apply: deploy Hub, then that file, then this gate.
@@ -350,7 +352,8 @@ FALLBACK_VIEW_SQL = (
 )
 # Orion's own choices. The key sweep looks for arm-shaped names only, so it would not notice the rank or the situation
 # coming back (Orion's review of PR #5344). This reads the live view: that it hides no row, its columns, the fields inside each
-# option, and that the options are in key order.
+# option, and that the options are in key order. Each option is compared with the one before it by lag(), not by a self-join:
+# the planner ran that join as a nested loop over 25,467 options and it hit the 120 s limit (issue #5584).
 CHOICE_VIEW = "orion_scope.personality_choice"
 CHOICE_VIEW_SQL = f"""
 WITH option AS (
@@ -368,8 +371,8 @@ SELECT CASE
   WHEN EXISTS (SELECT 1 FROM field WHERE name NOT IN ('key', 'text', 'detail')) THEN 'option fields'
   WHEN EXISTS (SELECT 1 FROM option WHERE coalesce(key, '') = '') THEN 'option without a key'
   WHEN EXISTS (SELECT 1 FROM {CHOICE_VIEW} WHERE alternatives = '[]'::jsonb) THEN 'choice without options'
-  WHEN EXISTS (SELECT 1 FROM option a JOIN option b ON b.choice_id = a.choice_id AND b.n = a.n + 1
-                WHERE b.key COLLATE "C" < a.key COLLATE "C") THEN 'option order'
+  WHEN EXISTS (SELECT 1 FROM (SELECT key, lag(key) OVER (PARTITION BY choice_id ORDER BY n) AS before FROM option) s
+                WHERE key COLLATE "C" < before COLLATE "C") THEN 'option order'
   ELSE 'ok' END
 """
 # The camera-naming view (issues #5374, #5488). The forward check proves the view is readable, not what it shows

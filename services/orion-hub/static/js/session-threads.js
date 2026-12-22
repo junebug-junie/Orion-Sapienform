@@ -49,10 +49,6 @@
     return el;
   }
 
-  function scroll(container) {
-    if (container) container.scrollTop = container.scrollHeight;
-  }
-
   // One plain sentence for where a thread stands.
   function statusText(t) {
     switch (String(t.status || "")) {
@@ -106,16 +102,22 @@
     entry.detail.appendChild(turnRow(doc, turn));
   }
 
-  async function loadTurns(entry, doc, fetchFn) {
+  // news: the thread opened by itself, so chat follows its turns like any arrival. When
+  // her own click opened it she reads from the top, and the turns must not carry her past it.
+  async function loadTurns(entry, doc, fetchFn, news) {
+    let data = null;
     try {
       const resp = await fetchFn("/api/session-threads/" + encodeURIComponent(entry.thread.thread_id));
-      const data = resp.ok ? await resp.json() : null;
-      if (!data) throw new Error("not ok");
+      data = resp.ok ? await resp.json() : null;
+    } catch (_e) { data = null; }
+    const place = news ? global.OrionChatScroll.before(conversation(doc)) : null;
+    if (data) {
       (data.turns || []).forEach(function (t) { appendTurn(entry, doc, t); });
       entry.loaded = true;
-    } catch (_e) {
+    } else {
       entry.detail.appendChild(label(doc, "Could not load the turns.", "text-red-300"));
     }
+    if (place) place.settle();
   }
 
   // A failure is said above the chat, once per page: this lane is how Orion and the
@@ -185,6 +187,9 @@
     if (!frame || typeof frame !== "object" || frame.kind !== "session_thread_turn") return null;
     doc = doc || global.document;
     if (!foldReady()) { sayBroken(doc, NO_FOLD); return null; }
+    const container = conversation(doc);
+    if (!container) return null;
+    const place = global.OrionChatScroll.before(container);
     const div = renderThread({ thread_id: frame.thread_id, title: frame.title, status: frame.status,
       session_name: frame.session_name, pr_number: frame.pr_number }, doc, fetchFn);
     const entry = rows.get(String(frame.thread_id || ""));
@@ -196,13 +201,14 @@
       // Juniper asked for this review in chat: open the thread where she asked. Orion's review, or Hub's line
       // saying the asked-for round failed, so she learns the review is not coming yet.
       entry.detail.style.display = "";
-      if (!entry.loaded) loadTurns(entry, doc, fetchFn || global.fetch.bind(global));
+      if (!entry.loaded) loadTurns(entry, doc, fetchFn || global.fetch.bind(global), true);
     }
     if (frame.speaker === "orion" || asked) {
       // Orion's questions are the news: the line moves to the bottom of chat, where new things are.
-      const container = conversation(doc);
-      if (container && container.appendChild) { div.remove(); container.appendChild(div); scroll(container); }
+      // A thread she is reading stays put (chat-scroll.js).
+      place.toEnd(div);
     }
+    place.settle();
     return div;
   }
 
@@ -211,14 +217,17 @@
     fetchFn = fetchFn || global.fetch.bind(global);
     doc = doc || global.document;
     if (!foldReady()) { sayBroken(doc, NO_FOLD); return 0; }
+    const container = conversation(doc);
+    if (!container) return 0;
     try {
       const resp = await fetchFn("/api/session-threads?hours=" + RECENT_HOURS + "&limit=100");
       if (!resp.ok) { sayBroken(doc, listFailed("Hub answered " + resp.status)); return 0; }
       const data = await resp.json();
       const list = (data && data.threads) || [];
+      const place = global.OrionChatScroll.before(container);
       list.slice().sort(function (a, b) { return String(a.updated_at || "").localeCompare(String(b.updated_at || "")); })
         .forEach(function (t) { renderThread(t, doc, fetchFn); });
-      scroll(conversation(doc));
+      place.settle();
       return list.length;
     } catch (e) {
       sayBroken(doc, listFailed(String((e && e.message) || e)));

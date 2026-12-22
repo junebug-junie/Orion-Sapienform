@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from math import sqrt
 from typing import Iterable, Mapping, Sequence
+from orion.metrics.coupling_rules import BODY_CHANNEL_PREFIX
 
 logger = logging.getLogger(__name__)
 
@@ -114,8 +115,8 @@ class ChannelLinks:
         Members, not the merged name: ``x(+2 copies)`` is linked when any copy is. ``body:*`` members
         are sensor levels and are skipped.
         """
-        left = {m for m in a_members if not m.startswith("body:")}
-        right = {m for m in b_members if not m.startswith("body:")}
+        left = {m for m in a_members if not m.startswith(BODY_CHANNEL_PREFIX)}
+        right = {m for m in b_members if not m.startswith(BODY_CHANNEL_PREFIX)}
         if left & right:
             return LINK_SAME_TRAIL  # the same channel read twice
         pairs = [(a, b) for a in left for b in right]
@@ -143,11 +144,11 @@ class ChannelLinks:
         if self == ChannelLinks():
             return LINK_UNKNOWN  # nothing was read
         for side, other in ((a_members, b_members), (b_members, a_members)):
-            if all(m.startswith("body:") for m in side):
+            if all(m.startswith(BODY_CHANNEL_PREFIX) for m in side):
                 sent = any(self.publisher_share.get(m, {}).get(SENSOR_ORGAN, 0) >= PUBLISHER_SHARE_MIN for m in other)
                 if sent:
                     return LINK_SENSOR_SERVICE
-                tested = all(m.startswith("body:") for m in other) or self._testable(other)
+                tested = all(m.startswith(BODY_CHANNEL_PREFIX) for m in other) or self._testable(other)
                 return LINK_NONE if tested else LINK_UNKNOWN
         return LINK_NONE if self._testable(a_members) and self._testable(b_members) else LINK_UNKNOWN
 

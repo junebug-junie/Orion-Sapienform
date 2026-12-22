@@ -127,7 +127,8 @@ from orion.schemas.agenda import (
     PrimeAgendaChangedV1,
     PrimeAgendaV1,
 )
-from orion.schemas.exploration import ExplorationFindingV1, ExplorationWorkV1, LinkCandidateV1, WorkChainV1
+from orion.schemas.exploration import (ExplorationFindingV1, ExplorationPickAnswerV1, ExplorationPickRequestV1, ExplorationWorkV1,
+                                       LinkCandidateV1, WorkChainV1)
 from orion.schemas.scout import ScoutLookV1, ScoutRegionBaselineV1
 from orion.schemas.regulation import REGULATION_STATE_KIND, RegulationStateV1
 from orion.schemas.feeling import (
@@ -1806,6 +1807,9 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     # The explorers' ledger (issue #5157): Postgres only, written by orion-explorer. A stored finding is announced by its id
     # on orion:exploration:finding (ExplorationFindingStoredV1 below).
     "ExplorationWorkV1": ExplorationWorkV1,
+    # HTTP only: POST /exploration/pick on orion-durable-runs, asked by orion-explorer (issue #5619).
+    "ExplorationPickRequestV1": ExplorationPickRequestV1,
+    "ExplorationPickAnswerV1": ExplorationPickAnswerV1,
     "WorkChainV1": WorkChainV1,
     "ExplorationFindingV1": ExplorationFindingV1,
     "LinkCandidateV1": LinkCandidateV1,

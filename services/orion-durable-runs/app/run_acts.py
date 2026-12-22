@@ -240,6 +240,15 @@ def _horizon_sec(family: RunActFamily, state: dict[str, Any], opened_at: datetim
     return max(family.horizon_sec, remaining + DEADLINE_HORIZON_MARGIN_SEC)
 
 
+def run_parent_act_id(family: RunActFamily, state: dict[str, Any]) -> str | None:
+    """The act that caused this run (issue #5590), only where the run's own brief names it: a carried intention holds
+    Prime's take-on act (``IntentionCarryBriefV1.prime_act_id``), an investigate run that took Prime's question holds
+    that question's act (``CuriosityRunBriefV1.parent_act_id``). None for every other family; never guessed."""
+    key = {"intention_carry": "prime_act_id", "curiosity_investigate": "parent_act_id"}.get(family.family)
+    brief = state.get("brief") if isinstance(state.get("brief"), dict) else {}
+    return (str(brief.get(key) or "").strip() or None) if key else None
+
+
 def build_run_act(family: RunActFamily, state: dict[str, Any], *, opened_at: datetime, grant_entry_id: str) -> ActV1:
     run_id = str(state["run_id"])
     act = build_act(
@@ -250,6 +259,7 @@ def build_run_act(family: RunActFamily, state: dict[str, Any], *, opened_at: dat
                          basis=family.basis),
         object_ref=f"durable_run:{run_id}",
         test_before=f"gpu_pool_grant:{grant_entry_id}",
+        parent_act_id=run_parent_act_id(family, state),
     )
     return act
 
@@ -269,9 +279,10 @@ def opened_event(family: RunActFamily, state: dict[str, Any], *, opened_at: date
 
 # Exception classes whose failure means the work never ran: the request reached no listener, or the GPU pool gave no
 # seat. admitted_graph.failed_attempt writes last_error as "<ExceptionClass>: ..." (after "retry_skipped_insufficient_time: "
-# when the deadline left no room for a retry), so the class is read from that fixed position, never from the message.
-NOT_RUN_EXCEPTIONS = frozenset({"HarnessTurnNotRun", "RpcNoListener", "RpcPublishedToNobody", "LeaseUnavailable"})
-_RETRY_SKIPPED = "retry_skipped_insufficient_time: "
+# when the deadline left no room for a retry, or "deterministic: " when no retry could help), so the class is read from that fixed position, never from the message.
+NOT_RUN_EXCEPTIONS = frozenset({
+    "HarnessTurnNotRun", "HarnessTurnRefused", "RpcNoListener", "RpcPublishedToNobody", "LeaseUnavailable"})
+_ERROR_PREFIXES = ("retry_skipped_insufficient_time: ", "deterministic: ")
 
 
 def run_could_not_run(status: str, last_error: Any, attempt: Any = 0) -> bool:
@@ -287,8 +298,9 @@ def run_could_not_run(status: str, last_error: Any, attempt: Any = 0) -> bool:
         return False
     if last_error == "workflow_deadline":
         return not int(attempt or 0)
-    error = last_error[len(_RETRY_SKIPPED):] if last_error.startswith(_RETRY_SKIPPED) else last_error
-    return error.split(":", 1)[0] in NOT_RUN_EXCEPTIONS
+    for prefix in _ERROR_PREFIXES:
+        last_error = last_error.removeprefix(prefix)
+    return last_error.split(":", 1)[0] in NOT_RUN_EXCEPTIONS
 
 
 def closed_event(family: RunActFamily, state: dict[str, Any], *, status: str, opened_at: datetime,

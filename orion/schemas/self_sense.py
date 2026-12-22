@@ -74,6 +74,33 @@ def self_sense_run_budget_sec(
     return count * self_sense_question_share_sec(timeout_sec, count) + max(0.0, float(slack_sec))
 
 
+# Written into `notes` when a row's scores say nothing about how Orion describes themself: no
+# answer came back, or the turn could not read their self:definition. Every reader that shows or
+# averages the scores asks `scores_are_measurement` first (issue #5600).
+NOT_A_MEASUREMENT = "scores are not a measurement"
+# Not "old": an old definition is still Orion's own text, read successfully.
+UNMEASURED_DEFINITION_STATUSES = frozenset({"read_failed", "cached_after_read_failure"})
+# Written by the grader, never by the reader: the answer came back with no definition entry and no
+# status. The lane was empty, or a service in between predates the status. Which one is not known, so
+# the row is not a measurement. A healthy read always carries its entry_id.
+DEFINITION_NOT_RECORDED = "not_recorded"
+# Written by the host script only: the answer came over HTTP, and its turn record was not found or did
+# not name the definition, so whether the turn read it is not known here. It says nothing about the turn itself.
+DEFINITION_TRACE_NOT_READ = "trace_not_read"
+
+
+def scores_are_measurement(notes: object) -> bool:
+    """Pass ``row["notes"]``, never ``row.get("notes")``: a query that did not select `notes` must
+    raise, not show an unmeasured 0 as a score."""
+    return NOT_A_MEASUREMENT not in str(notes or "")
+
+
+def not_scored_reason(notes: object) -> str | None:
+    """Why the row is not a measurement: the note written just before the mark. None when it is one."""
+    before, mark, _ = str(notes or "").partition(NOT_A_MEASUREMENT)
+    return (before.rstrip("; ").rsplit("; ", 1)[-1] or NOT_A_MEASUREMENT) if mark else None
+
+
 def build_entry_id(run_id: str, question_key: str) -> str:
     return f"self-sense:{run_id}:{question_key}"
 

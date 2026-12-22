@@ -187,7 +187,8 @@ SELF_INQUIRY_PG_TABLES: tuple[tuple[str, str], ...] = (
         "self_sense_eval_log",
         "scores of your own chat self-descriptions: self_label_score (assistant/"
         "chatbot vocabulary, target 0), grounded_record_score (how many real "
-        "records you named), the full question and your actual answer text",
+        "records you named), the full question and your actual answer text; a row whose "
+        "notes say 'scores are not a measurement' was not graded",
     ),
 )
 
@@ -480,18 +481,30 @@ def _read_evidence_rows(reader: WorldviewReader, run_id: str) -> Optional[list[s
     return out[:SELF_DEFINITION_EVIDENCE_CAP]
 
 
-def read_self_definition(reader: WorldviewReader, run_id: str) -> Optional[SelfDefinition]:
-    """This run's definition, or None. Never raises -- None is the safe default.
+class BlankSelfDefinition(LookupError):
+    """The run wrote its `:SelfDefinition`, with no text and no `still_stands`."""
+
+
+def read_self_definition(
+    reader: WorldviewReader, run_id: str, *, strict: bool = False
+) -> Optional[SelfDefinition]:
+    """This run's definition, or None. Never raises by default -- None is the safe default.
+    With `strict`, None means only "nothing was written": a graph that did not answer raises, and a
+    blank node raises BlankSelfDefinition.
 
     Evidence is read element-wise with a second query (see
     `self_definition_evidence_cypher`); the stringified list from the first
     query is the fallback when that second read fails."""
     try:
         rows = reader.query(self_definition_for_run_cypher(run_id))
-    except (WorldviewUnavailable, ValueError):
+    except (WorldviewUnavailable, ValueError):  # ValueError: no query was sent, so nothing was read
+        if strict:
+            raise
         return None
     definition = build_self_definition(rows[0]) if rows else None
     if definition is None:
+        if strict and rows:
+            raise BlankSelfDefinition(run_id)
         return None
     unwound = _read_evidence_rows(reader, run_id)
     if unwound:

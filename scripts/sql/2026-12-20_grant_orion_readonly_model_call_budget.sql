@@ -28,7 +28,11 @@
 -- larger than refused_24h. call_swept (the sweeper took the slot back first) is the budget saying no,
 -- so refused_24h and refused_events_24h both count it.
 -- In model_call_budget_event, consumed with refund_reason 'swept_sent' was counted without a receipt: it was sent
--- and its caller never came back. exploration_share_effective NULL means no caller has ever asked the counter.
+-- and its caller never came back. refunded with 'held_too_long' was never sent and its run, still live, had held it
+-- for 24 hours. exploration_share_effective NULL means no caller has ever asked the counter.
+-- A held (reserved) call counts in every *_used_24h column however old it is. A consumed call counts for 24 hours
+-- from the later of reserved_at and consumed_at (issue #5676). refunded_24h counts by refunded_at, the time the
+-- call went back. The same rule is _counts_today and ACTIVE_COUNTS_SQL in orion/exploration/call_budget.py.
 -- New columns are appended at the end of both views so CREATE OR REPLACE VIEW stays idempotent.
 -- In scripts/check_orion_readonly_blind_live.py GRANT_FILES since issue #5575. Applied live before
 -- refused_work_24h and dispatched_at were added (issue #5619, issue #5620): run it again to get those columns. It adds no new grant.
@@ -65,50 +69,31 @@ CREATE OR REPLACE VIEW orion_scope.model_call_budget_status AS
       now() AS as_of,
       (EXTRACT(HOUR FROM now() AT TIME ZONE 'America/Denver') >= 6
        AND EXTRACT(HOUR FROM now() AT TIME ZONE 'America/Denver') < 19) AS is_daytime_denver,
+      COUNT(*) FILTER (WHERE e.counts_today)::integer AS total_used_24h,
+      COUNT(*) FILTER (WHERE e.counts_today AND e.use_kind = 'replicant')::integer AS replicant_used_24h,
+      COUNT(*) FILTER (WHERE e.counts_today AND e.use_kind = 'explorer')::integer AS explorer_used_24h,
+      COUNT(*) FILTER (WHERE e.counts_today AND e.use_kind = 'investigation')::integer AS investigation_used_24h,
+      COUNT(*) FILTER (WHERE e.counts_today AND e.use_kind IN ('explorer', 'investigation'))::integer AS exploration_used_24h,
+      COUNT(*) FILTER (WHERE e.counts_today AND e.band_group = 'bands_0_1')::integer AS bands_0_1_used_24h,
+      COUNT(*) FILTER (WHERE e.counts_today AND e.band_group = 'band_2')::integer AS band_2_used_24h,
+      COUNT(*) FILTER (WHERE e.counts_today AND e.band_group = 'band_3')::integer AS band_3_used_24h,
+      COUNT(*) FILTER (WHERE e.counts_today AND e.band_group = 'bands_4_5')::integer AS bands_4_5_used_24h,
       COUNT(*) FILTER (
-        WHERE e.status <> 'refunded' AND e.reserved_at > now() - interval '24 hours' AND e.reserved_at <= now()
-      )::integer AS total_used_24h,
-      COUNT(*) FILTER (
-        WHERE e.status <> 'refunded' AND e.use_kind = 'replicant'
-          AND e.reserved_at > now() - interval '24 hours' AND e.reserved_at <= now()
-      )::integer AS replicant_used_24h,
-      COUNT(*) FILTER (
-        WHERE e.status <> 'refunded' AND e.use_kind = 'explorer'
-          AND e.reserved_at > now() - interval '24 hours' AND e.reserved_at <= now()
-      )::integer AS explorer_used_24h,
-      COUNT(*) FILTER (
-        WHERE e.status <> 'refunded' AND e.use_kind = 'investigation'
-          AND e.reserved_at > now() - interval '24 hours' AND e.reserved_at <= now()
-      )::integer AS investigation_used_24h,
-      COUNT(*) FILTER (
-        WHERE e.status <> 'refunded' AND e.use_kind IN ('explorer', 'investigation')
-          AND e.reserved_at > now() - interval '24 hours' AND e.reserved_at <= now()
-      )::integer AS exploration_used_24h,
-      COUNT(*) FILTER (
-        WHERE e.status <> 'refunded' AND e.band_group = 'bands_0_1'
-          AND e.reserved_at > now() - interval '24 hours' AND e.reserved_at <= now()
-      )::integer AS bands_0_1_used_24h,
-      COUNT(*) FILTER (
-        WHERE e.status <> 'refunded' AND e.band_group = 'band_2'
-          AND e.reserved_at > now() - interval '24 hours' AND e.reserved_at <= now()
-      )::integer AS band_2_used_24h,
-      COUNT(*) FILTER (
-        WHERE e.status <> 'refunded' AND e.band_group = 'band_3'
-          AND e.reserved_at > now() - interval '24 hours' AND e.reserved_at <= now()
-      )::integer AS band_3_used_24h,
-      COUNT(*) FILTER (
-        WHERE e.status <> 'refunded' AND e.band_group = 'bands_4_5'
-          AND e.reserved_at > now() - interval '24 hours' AND e.reserved_at <= now()
-      )::integer AS bands_4_5_used_24h,
-      COUNT(*) FILTER (
-        WHERE e.status <> 'refunded' AND e.hourly_claimed_at IS NOT NULL
+        WHERE e.status <> 'refunded'
           AND e.hourly_claimed_at > now() - interval '1 hour' AND e.hourly_claimed_at <= now()
       )::integer AS hourly_used_1h,
       COUNT(*) FILTER (
         WHERE e.status = 'refunded'
-          AND e.reserved_at > now() - interval '24 hours' AND e.reserved_at <= now()
+          AND e.refunded_at > now() - interval '24 hours' AND e.refunded_at <= now()
       )::integer AS refunded_24h
-    FROM public.model_call_budget_event e
+    FROM (
+      SELECT b.*,
+             b.status <> 'refunded' AND b.reserved_at <= now()
+             AND (b.status = 'reserved'
+                  OR b.reserved_at > now() - interval '24 hours'
+                  OR b.consumed_at > now() - interval '24 hours') AS counts_today
+      FROM public.model_call_budget_event b
+    ) e
   ),
   effective_share AS (
     SELECT latest.share::integer AS exploration_share_effective,

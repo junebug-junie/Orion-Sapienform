@@ -128,6 +128,10 @@ def test_close_says_ran_false_only_from_the_runs_terminal_state(status, last_err
 @pytest.mark.parametrize("error,not_run", [
     ("rpc:RpcNoListener", True), ("rpc:RpcPublishedToNobody", True), ("no_bus", True),
     ("rpc:TimeoutError", False), ("fcc_timeout", False), (None, False),
+    # Hub refused a durable chat turn before running it (issue #5683).
+    ("chat_durable_disabled", True), ("chat_durable_no_gpu_hold", True), ("chat_message_unknown", True),
+    ("chat_message_given_to_live", True), ("chat_message_other_session", True),
+    ("chat_message_claim_expired", True), ("chat_message_path_unreadable", True),
 ])
 def test_a_turn_that_never_reached_hub_raises_the_not_run_class(error, not_run):
     # #4125: the class (not the message) carries "never ran", from the runner's own error code.
@@ -143,7 +147,13 @@ def test_a_turn_that_never_reached_hub_raises_the_not_run_class(error, not_run):
         asyncio.run(run_harness_step(run_turn, state, step_key="turn", prompt="p", correlation_id="c-1",
                                      timeout_sec=5.0, source_tag="t", session_id="s"))
     assert isinstance(info.value, HarnessTurnNotRun) is not_run
-    assert run_acts.run_could_not_run("failed", f"{type(info.value).__name__}: {info.value}") is not_run
+    # As failed_attempt writes it: "deterministic: " in front when no retry can help.
+    from app.admitted_graph import is_deterministic
+    for_good = error in {"chat_message_unknown", "chat_message_given_to_live", "chat_message_other_session",
+                         "chat_message_claim_expired"}
+    assert is_deterministic(info.value) is for_good
+    prefix = "deterministic: " if for_good else ""
+    assert run_acts.run_could_not_run("failed", f"{prefix}{type(info.value).__name__}: {info.value}") is not_run
 
 
 def test_a_deadline_after_a_failed_attempt_is_not_said():
@@ -421,3 +431,32 @@ def test_dream_day_runs_bet_output_used_and_session_roundup_never_does():
     assert roundup.actor == "durable.session_roundup" and roundup.expect.signal_id == "artifact_produced"
     inv = run_acts.build_run_act(FAMILIES["curiosity_investigate"], state, opened_at=T0, grant_entry_id="g:1")
     assert inv.expect.signal_id == "artifact_produced" and inv.expect.horizon_sec == 86400.0
+
+
+def test_shared_run_act_ids_match_the_families_that_open_them():
+    """Hub and the now readers compute a run's act id without this service (#5591); it must be the same act."""
+    from orion.grammar.durable_run_acts import DURABLE_RUN_ACTORS
+
+    from app.run_acts import FAMILIES
+
+    assert DURABLE_RUN_ACTORS == {k: (FAMILIES[k].actor, FAMILIES[k].verb) for k in DURABLE_RUN_ACTORS}
+
+
+def test_a_carried_intention_names_primes_take_on_act_as_its_parent():
+    from datetime import datetime, timezone
+
+    from app.run_acts import FAMILIES, build_run_act
+    from orion.prime.intention import make_act
+
+    prime = make_act("c1", source="turn_promise", horizon_sec=3600.0)
+    at = datetime(2026, 12, 22, tzinfo=timezone.utc)
+
+    def act(family, brief):
+        return build_run_act(FAMILIES[family], {"run_id": "r1", "brief": brief}, opened_at=at, grant_entry_id="g1")
+
+    assert act("intention_carry", {"prime_act_id": prime.act_id}).parent_act_id == prime.act_id
+    assert act("intention_carry", {}).parent_act_id is None
+    assert act("journal_compose", {"prime_act_id": prime.act_id}).parent_act_id is None
+    # An investigate run that took Prime's question (Hub puts the question's act on the brief).
+    assert act("curiosity_investigate", {"parent_act_id": prime.act_id}).parent_act_id == prime.act_id
+    assert act("curiosity_investigate", {}).parent_act_id is None

@@ -232,8 +232,9 @@ with and without closet heat (paired test), these slopes, and the daily residual
 `config/prediction/experiment_queue.v1.yaml`, 2026-12-22, issue #3291). Today it holds one thing: new world pulse
 reads, for four random 40-minute blocks out of eight, from about 06:20 Denver time, to measure what reading costs in
 GPU watts on circe. Rules: at most two experiments a day in total, one a day per candidate, the cabinet heat guard, and
-a funded `prediction.experiment` bid. A refusal ends the day. It stops once the pooled answer is within 20 W (about 12
-usable mornings), and waits 7 days after 3 runs in a row with no usable result. Each result becomes one
+a funded `prediction.experiment` bid. A refusal ends the day, also when only the want ledger has
+it. The queue stops once the pooled answer is within 20 W (about 14 usable mornings), and waits 7 days after 3 runs in a
+row with no usable result. Each result becomes one
 `experiment_result` experience for Orion. `GET /experiments/queue` shows what it would run next and why;
 `POST /experiments/runner/abort` stops a run (the queue does not start another that day);
 `PREDICTION_EXPERIMENT_QUEUE_ENABLED=false` turns it off.

@@ -27,8 +27,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from app.causal import CausalError
 from app.experiment_runner import ACTIVE_KEY, LOCK_KEY, TOWN_HOLD_SCHEDULE_KEY, RunnerRefused
-from app.run_cap import LEDGER_SETTLE, SUBJECTS, pooled, subject_of, usable
-from app.town_hold import EXP_FAMILY, PRODUCER, default_bid, default_release
+from app.run_cap import LEDGER_SETTLE, SUBJECTS, pooled, shape, subject_of, usable
+from app.town_hold import EXP_FAMILY, PRODUCER, default_release
 from orion.physiology.binding import NO_ANSWER_REASONS
 
 logger = logging.getLogger("orion-prediction.experiment_queue")
@@ -36,6 +36,13 @@ logger = logging.getLogger("orion-prediction.experiment_queue")
 DAY_KEY = "orion:prediction:experiment:queue:day_over"   # a refusal outlives a restart: {"day", "reason"}
 FINISH_WITHIN = timedelta(days=2)
 HISTORY = 200
+BID_TIMEOUT_SEC = 5.0   # one bid a day, off the event loop: wait for the answer rather than miss a no
+
+
+def default_bid(want: Any) -> Any:
+    from orion.physiology.client import bid
+
+    return bid(want, timeout_sec=BID_TIMEOUT_SEC)
 
 
 class Candidate(BaseModel):
@@ -114,7 +121,9 @@ class ExperimentQueue:
         self.guard_spec = effects._spec(cfg.guard_series_id, "target")
         self.want_id: str | None = None
         self.last: dict[str, Any] = {"at": None, "note": None, "error": None}
-        self._unfinished: list[str] | None = None   # runs a restart left without their analysis
+        self._over: dict[str, str] | None = None    # today's no, kept here first: a failed Redis write must not lose it
+        self._over_saved = False
+        self._gave_up: set[str] = set()             # finished runs that can never be analyzed
         self._task: asyncio.Task | None = None
 
     def clock(self) -> datetime:
@@ -175,6 +184,10 @@ class ExperimentQueue:
 
     async def _ask_and_start(self, c: Candidate, now: datetime) -> str:
         want = self._want(c, now)
+        # A no can reach the ledger after our call timed out, or be all that is left after Redis lost its key.
+        no = await self._to_thread(self.effects.store.want_refusal, want.want_id, sorted(NO_ANSWER_REASONS))
+        if no:
+            return await self._end_day(now, f"{c.action} was not funded ({no})")
         self.want_id = want.want_id
         decision = await self._to_thread(self._bid, want)
         if decision is None or decision.reason in NO_ANSWER_REASONS:
@@ -216,13 +229,26 @@ class ExperimentQueue:
         return c.start_window[0] <= now.astimezone(self.tz).time() < c.start_window[1]
 
     async def _end_day(self, now: datetime, reason: str) -> str:
-        await self.redis.set(DAY_KEY, json.dumps({"day": self._day(now).isoformat(), "reason": reason}), ex=86400)
+        self._over, self._over_saved = {"day": self._day(now).isoformat(), "reason": reason}, False
+        await self._save_over()
         return f"no more today: {reason}"
 
+    async def _save_over(self) -> None:
+        try:
+            await self.redis.set(DAY_KEY, json.dumps(self._over), ex=86400)
+            self._over_saved = True
+        except Exception as exc:  # noqa: BLE001 -- this process still knows; the next tick saves it again
+            logger.warning("experiment_queue_day_over_not_saved %s: %s", type(exc).__name__, exc)
+
     async def _day_over(self, now: datetime) -> str | None:
+        today = self._day(now).isoformat()
+        if self._over is not None and self._over["day"] == today:
+            if not self._over_saved:
+                await self._save_over()
+            return self._over["reason"]
         raw = await self.redis.get(DAY_KEY)
         doc = json.loads(raw) if raw else {}
-        return doc.get("reason") if doc.get("day") == self._day(now).isoformat() else None
+        return doc.get("reason") if doc.get("day") == today else None
 
     # --- the order -------------------------------------------------------------------------------
     def rank(self, now: datetime) -> list[dict]:
@@ -234,7 +260,9 @@ class ExperimentQueue:
 
     def _judge(self, c: Candidate, now: datetime, recent: list[dict], today: list[dict]) -> dict:
         rows = [r for r in self.effects.store.effects(c.action, c.series_id) if usable(r)]
-        known = pooled([r for r in rows if usable(r, now, timedelta(days=self.cfg.max_result_age_days))])
+        same = shape(c.block_min, c.burn_in_min, c.max_off_run)   # another block shape answers another question
+        known = pooled([r for r in rows if r["details"].get("shape") == same
+                        and usable(r, now, timedelta(days=self.cfg.max_result_age_days))])
         half = known["half_width"] if known else None
         unsure = 1.0 if half is None else half / (half + c.precision)
         mine = [e for e in recent if (e["action"], e["series_id"]) == (c.action, c.series_id)]
@@ -255,31 +283,33 @@ class ExperimentQueue:
         return {"candidate": c, "action": c.action, "series_id": c.series_id, "result": known, "uncertainty": unsure,
                 "priority": unsure * c.daily_load_slot_seconds, "misses_in_a_row": misses, "skip": skip}
 
-    # --- a run a restart left without its analysis ------------------------------------------------
+    # --- a finished run without its analysis --------------------------------------------------------
     async def _finish(self, now: datetime) -> None:
-        """The runner waits 15 minutes for the act ledger before it analyzes. A restart in that wait leaves every
-        block done and no result: analyze it here, once."""
-        if self._unfinished is None:
-            self._unfinished = await self._to_thread(self._left_over, now)
-        for eid in list(self._unfinished):
-            exp = await self._to_thread(self.effects.store.experiment, eid)
-            if now < _dt(exp["design"]["blocks"][-1]["end"]) + LEDGER_SETTLE:
-                continue
-            self._unfinished.remove(eid)
+        """The runner waits 15 minutes for the act ledger before it analyzes. A restart, an abort or a database error
+        there leaves every block done and no result. Looked for on every idle tick, so one failure is tried again."""
+        for eid in await self._to_thread(self._left_over, now):
             try:
                 await self._to_thread(self.effects.analyze_experiment, eid)
                 logger.warning("experiment_queue_finished_left_over id=%s", eid)
-            except CausalError as exc:
+            except CausalError as exc:   # the run itself cannot be analyzed: asking again changes nothing
+                self._gave_up.add(eid)
                 logger.warning("experiment_queue_left_over_not_analyzed id=%s %s", eid, exc)
+            except Exception:  # noqa: BLE001 -- the next tick tries again
+                logger.warning("experiment_queue_left_over_failed id=%s", eid, exc_info=True)
 
     def _left_over(self, now: datetime) -> list[str]:
         store, out = self.effects.store, []
         for e in store.experiments(status="designed", limit=HISTORY):
-            if subject_of(e["action"]) is None or now - _dt(e["created_at"]) > FINISH_WITHIN:
+            eid = str(e["experiment_id"])
+            if (subject_of(e["action"]) is None or eid in self._gave_up or now - _dt(e["created_at"]) > FINISH_WITHIN
+                    or now < _dt(e["design"]["blocks"][-1]["end"]) + LEDGER_SETTLE):
                 continue
+            stored = [r for r in store.effects(e["action"], e["series_id"]) if str(r.get("experiment_id")) == eid]
+            if stored and all(r["effect"] is None for r in stored):
+                continue   # analyzed, and the data gave no estimate
             done = [r for r in store.interventions(experiment_id=e["experiment_id"], limit=1000) if r.get("arm")]
             if len(done) >= e["design"]["n_blocks"]:
-                out.append(str(e["experiment_id"]))
+                out.append(eid)
         return out
 
     async def status(self) -> dict:

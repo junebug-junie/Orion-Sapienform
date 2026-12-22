@@ -6,7 +6,9 @@ from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
+from scipy import stats
 
 from app import run_cap
 from app.causal import CausalError
@@ -33,7 +35,7 @@ def _cfg(**top):
 
 class Market:
     def __init__(self, *answers):
-        self.answers, self.wants, self.released = list(answers), [], []
+        self.answers, self.wants, self.released, self.refused_late = list(answers), [], [], None
 
     def bid(self, want):
         self.wants.append(want)
@@ -53,12 +55,13 @@ def _queue(*answers, cfg=None, resting=frozenset(), guard=True, **world):
         (e for e in store.exps.values() if status in (None, e["status"])), key=lambda e: e["created_at"], reverse=True)
     fx.guard = lambda spec: {"safe": guard, "reason": "ok" if guard else "too likely to overheat"}
     m = Market(*answers)
+    store.want_refusal = lambda want_id, no_answer: m.refused_late if m.refused_late not in no_answer else None
     q = ExperimentQueue(fx, runner, redis, cfg or _cfg(), bid=m.bid, release=m.release, resting=lambda: resting,
                         to_thread=_direct)
     return q, m, runner, store, redis, clock
 
 
-def _past(store, clock, days, usable=True, half=30.0, effect=40.0, status="analyzed"):
+def _past(store, clock, days, usable=True, half=30.0, effect=40.0, status="analyzed", block_min=40):
     at, eid = clock() - timedelta(days=days), f"old-{days}"
     store.exps[eid] = {"experiment_id": eid, "action": ACTION, "series_id": "test.watts", "created_at": at,
                        "status": status, "design": {"n_blocks": 8, "blocks": []}}
@@ -66,7 +69,9 @@ def _past(store, clock, days, usable=True, half=30.0, effect=40.0, status="analy
         store.effect_rows.append({"action": ACTION, "series_id": "test.watts", "experiment_id": eid, "effect": effect,
                                   "ci_lo": effect - half, "ci_hi": effect + half, "p_value": 0.1, "n": 8,
                                   "estimate_id": f"r{days}", "claim_kind": "experimental_effect", "created_at": at,
-                                  "details": {"estimator": run_cap.ESTIMATOR, "manipulation": {"verdict": "passed"}}})
+                                  "details": {"estimator": run_cap.ESTIMATOR, "manipulation": {"verdict": "passed"},
+                                              "se": half / stats.t.ppf(0.975, 6), "dof": 6.0,
+                                              "shape": run_cap.shape(block_min, 15, 2)}})
 
 
 def test_a_funded_run_starts_finishes_and_gives_its_reservation_back():
@@ -151,15 +156,150 @@ def test_two_rows_today_are_the_whole_day_whoever_made_them():
 def test_it_stops_when_the_answer_is_good_enough_and_starts_again_when_it_is_old():
     q, m, _, store, _, clock = _queue()
     for d in (1, 2):
-        _past(store, clock, d)                    # two of +-30 pool to +-21: not there yet
+        _past(store, clock, d, half=35.0)         # two of +-35 pool to +-22: not there yet
     (r,) = q.rank(clock())
-    assert r["skip"] is None and r["result"]["half_width"] == pytest.approx(30 / 2 ** 0.5) and r["uncertainty"] < 0.6
-    _past(store, clock, 3)                        # three pool to +-17
+    assert r["skip"] is None and r["result"]["half_width"] == pytest.approx(22.0, abs=0.1) and r["uncertainty"] < 0.6
+    _past(store, clock, 3, half=35.0)             # three pool to +-17
     assert "known well enough" in q.rank(clock())[0]["skip"]
     assert q.rank(clock() + timedelta(days=100))[0]["uncertainty"] == 1.0
     best = q.effects.best_effect(ACTION, "test.watts")
-    assert best["n"] == 3 and best["effect"] == pytest.approx(40) and best["ci_hi"] == pytest.approx(40 + 30 / 3 ** 0.5)
+    assert best["n"] == 3 and best["effect"] == pytest.approx(40) and best["ci_hi"] == pytest.approx(57.35, abs=0.1)
     assert "with reading running as normal, test.watts is +40.0" in best["summary"]
+
+
+def test_runs_that_disagree_or_had_another_block_shape_do_not_count_as_a_good_answer():
+    q, _, _, store, _, clock = _queue()
+    for d, effect in ((1, -20.0), (2, 40.0), (3, 100.0)):
+        _past(store, clock, d, half=5.0, effect=effect)
+    r = q.rank(clock())[0]                        # each run is sure of itself; together they are not
+    assert r["skip"] is None and r["result"]["half_width"] == pytest.approx(stats.t.ppf(0.975, 2) * 60 / 3 ** 0.5)
+    q, _, _, store, _, clock = _queue()
+    for d in (2, 3, 4):
+        _past(store, clock, d, half=5.0, block_min=60)
+    r = q.rank(clock())[0]
+    assert r["skip"] is None and r["result"] is None and r["misses_in_a_row"] == 0
+    _past(store, clock, 1, effect=7.0)
+    assert q.effects.best_effect(ACTION, "test.watts")["n"] == 1
+
+
+def test_the_pooled_interval_misses_the_truth_about_one_time_in_twenty_at_most():
+    rng, miss, n = np.random.default_rng(5), 0, 1500
+    for _ in range(n):
+        x = rng.normal(0, 50, (12, 8))
+        va, vb = x[:, :4].var(1, ddof=1) / 4, x[:, 4:].var(1, ddof=1) / 4
+        rows = [{"effect": e, "details": {"se": s, "dof": d}} for e, s, d in zip(
+            x[:, :4].mean(1) - x[:, 4:].mean(1), np.sqrt(va + vb), (va + vb) ** 2 / (va ** 2 / 3 + vb ** 2 / 3))]
+        p = run_cap.pooled(rows)
+        miss += not p["ci_lo"] <= 0 <= p["ci_hi"]
+    assert miss / n < 0.05                        # weighting by each run's own precision missed 8% here
+
+
+def test_a_no_is_kept_when_redis_cannot_save_it():
+    q, m, _, store, redis, clock = _queue("price", "funded")
+    real, down = redis.set, [True]
+
+    async def flaky(key, *a, **k):
+        if key == DAY_KEY and down[0]:
+            raise ConnectionError("down")
+        return await real(key, *a, **k)
+
+    redis.set = flaky
+
+    async def go():
+        assert "not funded (price)" in await q.tick()
+        clock.t += timedelta(minutes=2)
+        assert "no more today" in await q.tick() and DAY_KEY not in redis.data
+        down[0] = False
+        assert "no more today" in await q.tick()
+
+    asyncio.run(go())
+    assert len(m.wants) == 1 and not store.exps and DAY_KEY in redis.data
+
+
+def test_a_no_that_came_after_our_call_gave_up_is_still_a_no():
+    q, m, _, store, redis, clock = _queue(None, "funded")
+
+    async def go():
+        assert "no answer" in await q.tick()
+        m.refused_late = "price"                  # the ledger has it now
+        clock.t += timedelta(minutes=2)
+        return await q.tick()
+
+    assert "not funded (price)" in asyncio.run(go())
+    assert len(m.wants) == 1 and not store.exps and DAY_KEY in redis.data
+
+
+def test_an_unreadable_ledger_asks_for_nothing():
+    q, m, _, store, *_ = _queue()
+
+    def broken(*a):
+        raise ConnectionError("down")
+
+    store.want_refusal = broken
+    with pytest.raises(ConnectionError):
+        asyncio.run(q.tick())
+    assert not m.wants and not store.exps
+
+
+@pytest.mark.parametrize("breaks", ["starts", "insert_effect", "set_experiment_status"])
+def test_a_finished_run_gets_its_one_result_after_a_database_error(breaks):
+    q, m, runner, store, _, clock = _queue()
+    name = "act_starts" if breaks == "starts" else breaks
+    real, fails = getattr(store, name), [2]       # the runner's own try, then the queue's first
+
+    def flaky(*a, **k):
+        if fails[0]:
+            fails[0] -= 1
+            raise ConnectionError("down")
+        return real(*a, **k)
+
+    async def go():
+        await _run_with_break()
+        for _ in range(4):
+            clock.t += timedelta(minutes=2)
+            await q.tick()
+
+    async def _run_with_break():
+        setattr(store, name, flaky)
+        await _run(runner)
+
+    asyncio.run(go())
+    (exp,) = store.exps.values()
+    assert exp["status"] == "analyzed" and len(store.effect_rows) == 1 and not m.wants and fails == [0]
+
+
+def test_an_abort_while_waiting_for_the_ledger_still_gets_a_result():
+    q, _, runner, store, _, clock = _queue()
+
+    async def go():
+        settle = runner._settle
+
+        async def aborted(until):
+            raise asyncio.CancelledError
+
+        runner._settle = aborted
+        with pytest.raises(asyncio.CancelledError):
+            await _run(runner)
+        runner._settle = settle
+        await q.tick()
+        assert not store.effect_rows              # the ledger has not settled yet
+        clock.t += timedelta(minutes=16)
+        await q.tick()
+
+    asyncio.run(go())
+    (exp,) = store.exps.values()
+    assert exp["status"] == "analyzed" and len(store.effect_rows) == 1
+
+
+def test_a_cancel_during_the_wait_is_not_swallowed():
+    _, _, runner, _, redis, clock = _queue()
+
+    async def cancelled(*a, **k):
+        raise asyncio.CancelledError
+
+    redis.eval, runner.state = cancelled, SimpleNamespace(experiment_id="e")
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(runner._settle(clock() + timedelta(minutes=15)))
 
 
 def test_three_runs_with_nothing_usable_wait_a_week():

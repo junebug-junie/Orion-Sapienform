@@ -496,7 +496,10 @@ class ExperimentRunner:
     async def _settle(self, until: datetime) -> None:
         """Wait with the lock held, so no other run starts and changes the same machines. The key is already gone."""
         while (left := (until - self.clock()).total_seconds()) > 0:
-            await self._safe(self.redis.eval(LUA_REFRESH, 1, LOCK_KEY, self.state.experiment_id, self.lock_ttl))
+            try:   # not _safe: it would swallow a cancel here, and a shutdown would wait out the 15 minutes
+                await self.redis.eval(LUA_REFRESH, 1, LOCK_KEY, self.state.experiment_id, self.lock_ttl)
+            except Exception as exc:  # noqa: BLE001 -- the lock only keeps other runs away
+                logger.warning("experiment_runner_settle_refresh_failed %s: %s", type(exc).__name__, exc)
             await self._sleep(min(self.tick, left))
 
     def manipulation_check(self, exp: dict, logged: list[dict]) -> dict:

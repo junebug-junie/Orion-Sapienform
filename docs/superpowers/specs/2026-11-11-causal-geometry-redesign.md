@@ -217,8 +217,11 @@ total, behind the heat guard. Memory consolidation and Orion's games stay out.
 | `circe.gpu_watts_total` | about 85 W | about 11 to 14 |
 
 So the outcome is circe's total GPU watts, where all of reading's lanes run, and the precision is 20 W.
-The first idea, 10 W on the chassis, would have taken more than 150 mornings. Pooled over 7 or 14 runs,
-the 95% interval missed zero about 6% of the time. On those mornings, one more active read went with
+The first idea, 10 W on the chassis, would have taken more than 150 mornings. The table's mornings weight
+each run by its own precision. Review found that this trusts runs that look quiet by luck, so runs now count
+equally, with the wider of the within-run and between-run intervals. With the queue's own early stop, it takes
+about 14 mornings (11 to 17) and misses zero 2 to 3% of the time; the weighted version missed 6.5%
+(`evals/run_run_cap_precision_replay_eval.py`). On those mornings, one more active read went with
 about +20 W of GPU power (a correlation, not the experiment's answer).
 
 **Limits:** held reads catch up in the next ON block, so ON minus OFF overstates what reading costs on a

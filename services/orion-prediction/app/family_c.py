@@ -460,7 +460,16 @@ class EffectTable:
         return out
 
     def build(self) -> dict:
-        exps = self.store.experiments(status="analyzed")
+        from app.run_cap import subject_of, usable
+
+        exps, left_out = [], {}
+        for e in self.store.experiments(status="analyzed"):
+            if subject_of(str(e["action"])) is not None and not any(
+                    usable(r) for r in self.store.effects(e["action"], e["series_id"])
+                    if str(r.get("experiment_id")) == str(e["experiment_id"])):
+                left_out[str(e["experiment_id"])] = "its start counts do not show that the hold worked"
+                continue
+            exps.append(e)
         per, errors = [], {}
         runs = self.runs(exps)
         for (_action, run_id), nights in runs.items():
@@ -479,7 +488,7 @@ class EffectTable:
                 errors[eid] = f"{type(exc).__name__}: {exc}"[:300]
         pooled = pool_rows(per)
         return {"method": METHOD_RANDOMISED, "estimator": ESTIMATOR, "experiments": [str(e["experiment_id"]) for e in exps],
-                "errors": errors, "n_rows": len(pooled),
+                "errors": errors, "left_out": left_out, "n_rows": len(pooled),
                 "n_with_estimate": sum(1 for r in pooled if r.estimate is not None),
                 "rows": [r.as_dict() for r in pooled],
                 "note": ("Rows come only from randomised switchback experiments. One experiment measured many "

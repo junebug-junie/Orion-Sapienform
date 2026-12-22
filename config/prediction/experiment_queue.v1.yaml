@@ -20,4 +20,4 @@ candidates:
     max_off_run: 2
     start_window: ["06:10", "06:50"] # local; the run ends by about 12:15, inside reading's busy hours
     daily_load_slot_seconds: 59700   # GPU slot-seconds a day, 7 days to 2026-12-22
-    precision: 20                    # W, half-width of the pooled 95% interval; about 12 usable mornings
+    precision: 20                    # W, half-width of the pooled 95% interval; about 14 usable mornings (11 to 17)

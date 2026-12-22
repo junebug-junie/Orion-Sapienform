@@ -219,6 +219,8 @@ class Effects:
             # One result per experiment, ever: each stored row becomes one experience for Orion.
             for r in self.store.effects(exp["action"], exp["series_id"]):
                 if str(r.get("experiment_id")) == str(experiment_id) and r["effect"] is not None:
+                    if exp["status"] == "designed":   # stored, but the status write after it failed
+                        self.store.set_experiment_status(experiment_id, "analyzed")
                     return {**r, "already_stored": True}
             if planned and max(planned).to_pydatetime() + LEDGER_SETTLE > self.engine.clock():
                 raise CausalError(f"act starts reach the ledger late; analyze {LEDGER_SETTLE} after the last block")
@@ -244,11 +246,13 @@ class Effects:
             if subject is not None:
                 est.details.update(result_details(exp, subject, spec.unit, est,
                                                   start_check(self.store, subject, blocks)))
+        row = self.store.insert_effect({"action": exp["action"], "series_id": spec.series_id,
+                                        "claim_kind": est.claim_kind, "experiment_id": experiment_id,
+                                        "effect": est.effect, "ci_lo": est.ci_lo, "ci_hi": est.ci_hi,
+                                        "p_value": est.p_value, "n": est.n, "details": est.details})
+        if est.effect is not None:   # last: "analyzed" without a stored result would never be looked at again
             self.store.set_experiment_status(experiment_id, "analyzed")
-        return self.store.insert_effect({"action": exp["action"], "series_id": spec.series_id,
-                                         "claim_kind": est.claim_kind, "experiment_id": experiment_id,
-                                         "effect": est.effect, "ci_lo": est.ci_lo, "ci_hi": est.ci_hi,
-                                         "p_value": est.p_value, "n": est.n, "details": est.details})
+        return row
 
     @staticmethod
     def _match_design(exp: dict, logged: list[dict], tolerance_min: float = 2.0) -> list[dict]:
@@ -346,6 +350,7 @@ class Effects:
         exp = [r for r in rows if r["claim_kind"] == "experimental_effect"]
         subject = subject_of(action)
         if exp and subject is not None:   # one morning is a wide interval: the answer is all the runs together
+            exp = [r for r in exp if r["details"].get("shape") == exp[0]["details"].get("shape")]   # the newest run's
             p = pooled(exp)
             return {"action": action, "series_id": series_id, "unit": spec.unit, "claim_kind": "experimental_effect",
                     "effect": p["effect"], "ci_lo": p["ci_lo"], "ci_hi": p["ci_hi"],

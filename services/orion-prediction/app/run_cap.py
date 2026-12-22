@@ -87,7 +87,9 @@ def result_details(exp: Mapping[str, Any], subject: Subject, unit: str, est: Any
                f"{exp['series_id']} was {est.effect:+.1f} {unit} (95% {est.ci_lo:+.1f}..{est.ci_hi:+.1f}, "
                f"p={est.p_value:.2f}). Held work catches up in the next block, so a normal day may differ less. "
                f"Check: {checked}.")
-    return {"estimator": ESTIMATOR, "effect_z": est.effect / se if se else None, "manipulation": dict(check),
+    d = exp["design"]
+    return {"estimator": ESTIMATOR, "shape": shape(d["block_min"], exp["burn_in_min"], d.get("max_off_run")),
+            "effect_z": est.effect / se if se else None, "manipulation": dict(check),
             "experiment_ids": [str(exp["experiment_id"])], "summary": summary}
 
 
@@ -96,17 +98,31 @@ def usable(row: Mapping[str, Any], now: datetime | None = None, max_age: timedel
     d = row.get("details") or {}
     if d.get("estimator") != ESTIMATOR or (d.get("manipulation") or {}).get("verdict") != PASSED:
         return False
-    if any(row.get(k) is None for k in ("effect", "ci_lo", "ci_hi")):
+    if any(row.get(k) is None for k in ("effect", "ci_lo", "ci_hi")) or d.get("se") is None or d.get("dof") is None:
         return False
     return max_age is None or pd.Timestamp(row["created_at"]).to_pydatetime() >= now - max_age
 
 
+def shape(block_min: Any, burn_in_min: Any, max_off_run: Any) -> dict:
+    """What two runs must share to be pooled: held reads catch up differently in another block shape."""
+    return {"block_min": block_min, "burn_in_min": burn_in_min, "max_off_run": max_off_run}
+
+
 def pooled(rows: Sequence[Mapping[str, Any]]) -> dict | None:
-    """Several runs' results as one, each weighted by its precision. Replayed on 21 December mornings with nothing held,
-    the pooled 95% interval of 7 or 14 runs missed zero about 6% of the time (5% is exact)."""
+    """Several runs' results as one: their plain mean, with the wider of two 95% intervals. One comes from the noise
+    inside the runs; the other, from 3 runs on, from how much the runs differ. Weighting each run by its own precision
+    trusted runs that looked quiet by luck. The queue stops as soon as the interval is narrow enough, which favours
+    lucky narrow ones. Replayed with that stop on 21 December mornings with nothing held, this interval missed zero
+    2 to 3% of the time, the weighted one 6.5% (evals/run_run_cap_precision_replay_eval.py)."""
+    from scipy import stats
+
     if not rows:
         return None
-    half = np.maximum([(float(r["ci_hi"]) - float(r["ci_lo"])) / 2 for r in rows], 1e-9)
-    w = 1 / half ** 2
-    effect, h = float(np.sum(w * [float(r["effect"]) for r in rows]) / np.sum(w)), float(1 / np.sqrt(np.sum(w)))
-    return {"effect": effect, "half_width": h, "ci_lo": effect - h, "ci_hi": effect + h, "runs": len(rows)}
+    x = np.array([float(r["effect"]) for r in rows])
+    se = np.array([float(r["details"]["se"]) for r in rows])
+    dof = sum(float(r["details"]["dof"]) for r in rows)
+    k, effect = len(rows), float(x.mean())
+    h = float(stats.t.ppf(0.975, dof) * np.sqrt(np.sum(se ** 2)) / k)
+    if k >= 3:
+        h = max(h, float(stats.t.ppf(0.975, k - 1) * x.std(ddof=1) / np.sqrt(k)))
+    return {"effect": effect, "half_width": h, "ci_lo": effect - h, "ci_hi": effect + h, "runs": k}

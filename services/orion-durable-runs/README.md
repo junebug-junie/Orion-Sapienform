@@ -2338,7 +2338,7 @@ A `PoolTimeout` inside a step is parked and replayed (`pool_wait:N/M` in `last_e
 | Reserved call | Given back |
 |---|---|
 | its hour is claimed, not sent | 31 minutes after the claim |
-| sent (`dispatched_at` is set) | never: 31 minutes after the send it is counted as `consumed` |
+| sent (`dispatched_at` is set) | never: 31 minutes after the send it is counted as `consumed` with `refund_reason = 'swept_sent'` (no receipt) |
 | planned by a run that is over | at the next pass |
 | planned by a run that is still going | not by the sweeper |
 | planned by an id `durable_admission_runs` does not hold | 4 hours after it was reserved |

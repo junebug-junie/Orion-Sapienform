@@ -54,7 +54,9 @@ Rules enforced here:
   - ``mark_dispatched`` also stamps ``dispatched_at`` in the row, so a crash does not lose it. It raises, and the
     call must not be sent, when the row was already sent, was swept, or has no hour. A new guard on a row that was
     already sent is refused (``call_not_reserved``): a resumed run takes a fresh reservation. A sent row that
-    nobody settles is counted by the sweeper (``consumed``), not given back.
+    nobody settles is counted by the sweeper (``consumed``), not given back. That row reads ``refund_reason =
+    'swept_sent'``: counted because the model may have run, with no receipt. If its caller answers late, a
+    receipt clears the marker and a pre-model error gives the call back.
   - Planned call ids are unique, so one run can plan more than once under the same ``plan_batch_id``. Calls an
     earlier plan did not use stay reserved while that run is live: refund them before planning again.
   - A planned call that reaches a model without ``claim_hourly_slot`` is still counted in the hour it was
@@ -127,6 +129,7 @@ ROLLING_HOUR_WINDOW = timedelta(hours=1)
 DEFAULT_HOURLY_STALE_AFTER_SEC = 1860.0
 DEFAULT_UNCLAIMED_STALE_AFTER_SEC = 14400.0
 REASON_ORPHANED = "orphaned"
+REASON_SWEPT_SENT = "swept_sent"  # counted by the sweeper without a receipt: sent, and its caller never came back
 # Refusal rows older than this are deleted, except the newest one: it carries the latest share stamp (issue #5620).
 REFUSAL_RETENTION = timedelta(days=7)
 
@@ -168,6 +171,9 @@ REFUSAL_REASONS: frozenset[str] = CALLER_MISTAKE_REASONS | {
     REASON_DAYTIME_HOURLY_EXHAUSTED,
     REASON_CALL_SWEPT,
 }
+
+# States only the sweeper writes. A caller that was slow, not dead, may still settle these rows.
+SWEPT_STATES = frozenset({("refunded", REASON_ORPHANED), ("consumed", REASON_SWEPT_SENT)})
 
 
 def _unclaimable_reason(status: str, refund_reason: Optional[str]) -> str:
@@ -1042,12 +1048,14 @@ class InMemoryCallBudget:
         ev = self._events.get(call_id)
         if ev is None:
             return False
-        if ev.status != "reserved" and not (
-            ev.status == "refunded" and ev.refund_reason == REASON_ORPHANED
-        ):
+        if ev.status != "reserved" and (ev.status, ev.refund_reason) not in SWEPT_STATES:
             return False
         self._events[call_id] = replace(
-            ev, status="consumed", hourly_claimed_at=ev.hourly_claimed_at or utc_now, consumed_at=utc_now
+            ev,
+            status="consumed",
+            hourly_claimed_at=ev.hourly_claimed_at or utc_now,
+            consumed_at=utc_now,
+            refund_reason=None if ev.refund_reason == REASON_SWEPT_SENT else ev.refund_reason,
         )
         return True
 
@@ -1058,10 +1066,10 @@ class InMemoryCallBudget:
         *,
         reason: str = "not_reached_model",
     ) -> bool:
-        """Refund a reserved call that never reached a model so it no longer consumes quota."""
+        """Refund a call that never reached a model: a reserved one, or one the sweeper counted without a receipt."""
         utc_now = _require_aware_utc(now, "now")
         ev = self._events.get(call_id)
-        if ev is None or ev.status != "reserved":
+        if ev is None or (ev.status != "reserved" and (ev.status, ev.refund_reason) != ("consumed", REASON_SWEPT_SENT)):
             return False
         self._events[call_id] = replace(
             ev, status="refunded", consumed_at=None, refunded_at=utc_now, refund_reason=reason
@@ -1106,6 +1114,8 @@ class InMemoryCallBudget:
         )
         sent = {cid for cid in hourly_stale if self._events[cid].dispatched_at is not None}
         counted = tuple(cid for cid in hourly_stale if cid in sent and self.mark_consumed(cid, utc_now))
+        for cid in counted:
+            self._events[cid] = replace(self._events[cid], refund_reason=REASON_SWEPT_SENT)
         hourly_done = tuple(
             cid for cid in hourly_stale
             if cid not in sent and self.refund_call(cid, utc_now, reason=REASON_ORPHANED)
@@ -1633,19 +1643,22 @@ MARK_CONSUMED_SQL = """
 UPDATE model_call_budget_event
 SET status = 'consumed',
     consumed_at = %(now)s,
-    hourly_claimed_at = COALESCE(hourly_claimed_at, %(now)s)
+    hourly_claimed_at = COALESCE(hourly_claimed_at, %(now)s),
+    refund_reason = NULLIF(refund_reason, 'swept_sent')
 WHERE call_id = %(call_id)s
-  AND (status = 'reserved' OR (status = 'refunded' AND refund_reason = 'orphaned'))
+  AND (status = 'reserved' OR (status = 'refunded' AND refund_reason = 'orphaned')
+       OR (status = 'consumed' AND refund_reason = 'swept_sent'))
 RETURNING call_id
 """
 
 REFUND_CALL_SQL = """
 UPDATE model_call_budget_event
 SET status = 'refunded',
+    consumed_at = NULL,
     refunded_at = %(now)s,
     refund_reason = %(reason)s
 WHERE call_id = %(call_id)s
-  AND status = 'reserved'
+  AND (status = 'reserved' OR (status = 'consumed' AND refund_reason = 'swept_sent'))
 RETURNING call_id
 """
 
@@ -1671,7 +1684,8 @@ RETURNING call_id
 SWEEP_COUNT_SENT_CALLS_SQL = """
 UPDATE model_call_budget_event
 SET status = 'consumed',
-    consumed_at = %(now)s
+    consumed_at = %(now)s,
+    refund_reason = 'swept_sent'
 WHERE call_id = ANY(%(call_ids)s)
   AND status = 'reserved'
   AND dispatched_at IS NOT NULL

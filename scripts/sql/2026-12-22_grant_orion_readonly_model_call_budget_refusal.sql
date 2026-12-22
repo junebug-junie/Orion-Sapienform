@@ -10,7 +10,8 @@
 --
 -- One row is one piece of work refused for one reason in one clock hour. attempts says how often it asked.
 -- Rows written before v3 have no work_key or last_refused_at; the view fills in refusal_id and refused_at.
--- Rows are deleted seven days after the last attempt (the newest row always stays).
+-- Shows the last seven days. The table also keeps its newest row for longer, because it carries the latest share
+-- stamp; the view hides that row once it is old, so it never reads as a current refusal.
 -- Named columns only, so any column added later stays hidden until listed here.
 -- Checked against orion/dream/introspect_sql.py and orion/sky_trail/blind.py: no experiment arm or blind column.
 -- Idempotent.
@@ -33,7 +34,8 @@ CREATE OR REPLACE VIEW orion_scope.model_call_budget_refusal AS
          r.caller_ref,
          r.call_id,
          COALESCE(r.work_key, r.refusal_id) AS work_key
-    FROM public.model_call_budget_refusal r;
+    FROM public.model_call_budget_refusal r
+   WHERE COALESCE(r.last_refused_at, r.refused_at) > now() - interval '7 days';
 
 REVOKE ALL ON public.model_call_budget_refusal FROM orion_readonly;
 GRANT USAGE ON SCHEMA orion_scope TO orion_readonly;

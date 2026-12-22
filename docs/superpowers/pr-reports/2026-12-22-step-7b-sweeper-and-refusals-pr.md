@@ -151,30 +151,42 @@ The code review skill ran in a subagent at high effort. It found nothing blockin
   - Fix: corrected in the v2 migration and the 2026-12-20 grant file.
   - Evidence: the diff
 
+From Orion's review, round 1:
+
+- Finding: a call counted on suspicion looked the same as a call with a receipt.
+  - Fix: the sweeper stamps `refund_reason = 'swept_sent'`. A late receipt clears it, and a late "no model was reached" gives the call back.
+  - Evidence: `_check_a_late_answer_settles_a_call_counted_without_a_receipt`, in memory and on real Postgres
+- Finding: the newest refusal row is kept for its share stamp and could read as a current refusal months later.
+  - Fix: Orion's view shows only the last 7 days.
+  - Evidence: the real Postgres test in `orion/exploration/tests/test_call_budget.py`
+- Finding: the deploy order left two services undeployable for a while.
+  - Fix: a new order, below.
+  - Evidence: read from the scripts, not run
+
+After these fixes: 221 passed (counter, role SQL, read-view and sky tests) and 9 passed (sweeper), on a throwaway Postgres 15.
+
 ## Restart required
 
-Each step needs Juniper's yes. The order matters.
+Each step needs Juniper's yes. The order matters. The SQL goes in after the merge and before the pull, so `orion-durable-runs` and `orion-hub` are never left undeployable (Orion's question 6).
 
-1. Merge, then pull on the primary checkout. The pull is itself a deploy. For this branch the planner lists `orion-durable-runs`, `orion-hub`, `orion-explorer` and `orion-prediction`. The pull should also apply v3. `orion-durable-runs` and `orion-hub` should be refused at this point, because their grants do not exist yet; their old containers keep running. That comes from reading `scripts/check_service_role_ready.py`, not from a run.
-2. Check that v3 landed. If this prints nothing, stop and read `~/.orion/applied_migrations.log`:
-
-```bash
-docker exec -u postgres orion-athena-sql-db psql -U postgres -d conjourney -Atc "select column_name from information_schema.columns where table_name='model_call_budget_event' and column_name='dispatched_at'"
-```
-
-3. Apply the views, then the service grants:
+1. Merge. Do not pull yet.
+2. From a worktree that matches `origin/main`, apply v3, then the views, then the service grants:
 
 ```bash
+docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < services/orion-sql-db/manual_migration_model_call_budget_v3.sql
 python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-20_grant_orion_readonly_model_call_budget.sql
 python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-22_grant_orion_readonly_model_call_budget_refusal.sql
 docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-22_grant_model_call_budget_refusal_services.sql
 ```
 
-4. Deploy the two services. Restarting Hub cuts off any chat reply in progress:
+3. Pull on the primary checkout soon after. Until then the live read check may report the new view as a grant it does not know. The pull is the deploy. For this branch the planner lists `orion-durable-runs`, `orion-hub`, `orion-explorer` and `orion-prediction`. Restarting Hub cuts off any chat reply in progress.
+4. If the pull happens first anyway, `orion-durable-runs` and `orion-hub` should be refused and keep running on their old code. Then apply step 2 and run:
 
 ```bash
 ORION_DEPLOY_ASK="<services, what stops, how long>" scripts/rebuild_services_from_git_diff.sh --services 'orion-durable-runs orion-hub'
 ```
+
+This order comes from reading the scripts. It has not been run.
 
 5. Check `call_budget_sweeper` on `orion-durable-runs` `/health`: `passes` goes up and `last_error` is empty.
 6. Add the new view file to `GRANT_FILES` in `scripts/check_orion_readonly_blind_live.py`. Doing it earlier makes the next deploy fail.
@@ -185,8 +197,8 @@ ORION_DEPLOY_ASK="<services, what stops, how long>" scripts/rebuild_services_fro
   - Concern: no caller uses the counter, so its main path has only been proven in tests.
   - Mitigation: issue #5619 stays open for the first caller and the live proof.
 - Severity: medium
-  - Concern: between the pull and the grants, `orion-durable-runs` and `orion-hub` cannot be deployed, including for other people's changes.
-  - Mitigation: do steps 1 to 4 in one sitting.
+  - Concern: if the pull comes before the grants, `orion-durable-runs` and `orion-hub` cannot be deployed, including for other people's changes.
+  - Mitigation: apply the SQL between the merge and the pull, as in step 2.
 - Severity: low
   - Concern: if the new code ran without v3, every cleanup pass would fail.
   - Mitigation: v3 is marked as required by `orion-durable-runs`, so the deploy is refused without it. A failed pass shows on `/health` and does not stop the service.

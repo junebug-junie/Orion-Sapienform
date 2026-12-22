@@ -45,6 +45,7 @@ from orion.exploration.call_budget import (
     REASON_EXPLORATION_SHARE_EXHAUSTED,
     REASON_EXPLORATION_SHARE_ZERO,
     REASON_ORPHANED,
+    REASON_SWEPT_SENT,
     REFUND_CALL_SQL,
     REFUSAL_REASONS,
     SELECT_EVENT_FOR_CLAIM_SQL,
@@ -639,8 +640,10 @@ class _FakePostgresConn:
             r = self.rows.get(p["call_id"])
             if r and (
                 r["status"] == "reserved"
-                or (r["status"] == "refunded" and r["refund_reason"] == REASON_ORPHANED)
+                or (r["status"], r["refund_reason"]) in call_budget.SWEPT_STATES
             ):
+                if r["refund_reason"] == REASON_SWEPT_SENT:
+                    r["refund_reason"] = None
                 r["status"] = "consumed"
                 r["consumed_at"] = p["now"]
                 if r["hourly_claimed_at"] is None:
@@ -649,8 +652,8 @@ class _FakePostgresConn:
             return _FakeCursor(None)
         if sql == REFUND_CALL_SQL:
             r = self.rows.get(p["call_id"])
-            if r and r["status"] == "reserved":
-                r["status"] = "refunded"
+            if r and (r["status"] == "reserved" or (r["status"], r["refund_reason"]) == ("consumed", REASON_SWEPT_SENT)):
+                r["status"], r["consumed_at"] = "refunded", None
                 r["refunded_at"] = p["now"]
                 r["refund_reason"] = p["reason"]
                 return _FakeCursor({"call_id": r["call_id"]})
@@ -688,7 +691,7 @@ class _FakePostgresConn:
             sent = [r for r in map(self.rows.get, p["call_ids"])
                     if r and r["status"] == "reserved" and r.get("dispatched_at")]
             for r in sent:
-                r["status"], r["consumed_at"] = "consumed", p["now"]
+                r["status"], r["consumed_at"], r["refund_reason"] = "consumed", p["now"], REASON_SWEPT_SENT
             return _FakeCursor(rows=[{"call_id": r["call_id"]} for r in sent])
         raise AssertionError(f"unexpected SQL: {sql}")
 
@@ -1302,7 +1305,7 @@ def test_sql_migration_v1_and_v2_are_additive_idempotent_and_pass_drift_gate() -
     assert check is not None
     assert set(re.findall(r"'(\w+)'", check.group(1))) == REFUSAL_REASONS
     in_code = {v for k, v in vars(call_budget).items() if k.startswith("REASON_")}
-    assert in_code - {REASON_ORPHANED} == REFUSAL_REASONS
+    assert in_code - {REASON_ORPHANED, REASON_SWEPT_SENT} == REFUSAL_REASONS
     assert "GRANT " not in sql_v2
     assert "CREATE OR REPLACE VIEW" not in sql_v2
 
@@ -1468,6 +1471,25 @@ def _check_a_crash_after_the_send(store: Any, t0: datetime, status: Any) -> None
     assert status(cid) == "consumed" and store.snapshot(stale).total_used_24h == 1
 
 
+def _check_a_late_answer_settles_a_call_counted_without_a_receipt(store: Any, t0: datetime, status: Any) -> None:
+    """The sweeper marks what it counted on suspicion. A late receipt clears the mark; a pre-model error refunds."""
+    def sent_then_swept(run: str) -> str:
+        cid = store.reserve_planned_calls("replicant", band=2, count=1, now=t0, plan_batch_id=run).call_ids[0]
+        guard_reserved_call(store, cid, now=t0).__enter__().mark_dispatched()
+        return cid
+
+    receipt, refused = sent_then_swept("run-r"), sent_then_swept("run-x")
+    stale = t0 + timedelta(seconds=DEFAULT_HOURLY_STALE_AFTER_SEC)
+    assert set(store.sweep_orphaned_reservations(stale).counted_call_ids) == {receipt, refused}
+    assert (status(receipt, "refund_reason"), status(refused, "refund_reason")) == (REASON_SWEPT_SENT,) * 2
+    assert store.mark_consumed(receipt, stale) is True and store.mark_consumed(receipt, stale) is False
+    assert (status(receipt), status(receipt, "refund_reason")) == ("consumed", None)
+    assert store.refund_call(receipt, stale) is False  # receipted: final
+    assert store.refund_call(refused, stale, reason="pre_model:no_pool_grant") is True
+    assert (status(refused), status(refused, "consumed_at")) == ("refunded", None)
+    assert store.snapshot(stale).total_used_24h == 1
+
+
 def _check_a_late_send_gets_its_own_31_minutes(store: Any, t0: datetime, status: Any) -> None:
     cid = store.reserve_planned_calls("replicant", band=2, count=1, now=t0).call_ids[0]
     assert store.claim_hourly_slot(cid, t0).allowed is True
@@ -1506,12 +1528,16 @@ def _check_a_refused_plan_counts_under_its_run(store: Any, t0: datetime) -> None
 
 
 @pytest.mark.parametrize("backend", ["memory", "postgres"])
-@pytest.mark.parametrize("check", [_check_a_crash_after_the_send, _check_a_late_send_gets_its_own_31_minutes])
+@pytest.mark.parametrize("check", [
+    _check_a_crash_after_the_send,
+    _check_a_late_answer_settles_a_call_counted_without_a_receipt,
+    _check_a_late_send_gets_its_own_31_minutes,
+])
 def test_a_sent_call_is_remembered_in_the_row(backend: str, check: Any) -> None:
     store, conn = _make_store(backend, CallBudgetConfig())
 
-    def status(cid: str) -> str:
-        return conn.rows[cid]["status"] if conn is not None else store.get_event(cid).status
+    def status(cid: str, col: str = "status") -> Any:
+        return conn.rows[cid][col] if conn is not None else getattr(store.get_event(cid), col)
 
     check(store, _denver(2026, 12, 20, 22, 0), status)
 
@@ -1730,12 +1756,16 @@ def test_real_postgres_v1_v2_views_and_call_budget_lifecycle_if_throwaway_db_con
             assert store.mark_consumed(planned.call_ids[0], now) is True
             assert store.snapshot(now).hourly_used_1h == used + 1
             # The same crash, late-send, replan and refused-plan checks as above, on real SQL.
-            def status(cid: str) -> str:
+            def status(cid: str, col: str = "status") -> Any:
                 return conn.execute(
-                    "SELECT status FROM orion_scope.model_call_budget_event WHERE call_id = %s", (cid,)
+                    f"SELECT {col} FROM orion_scope.model_call_budget_event WHERE call_id = %s", (cid,)
                 ).fetchone()[0]
 
-            for check in (_check_a_crash_after_the_send, _check_a_late_send_gets_its_own_31_minutes):
+            for check in (
+                _check_a_crash_after_the_send,
+                _check_a_late_answer_settles_a_call_counted_without_a_receipt,
+                _check_a_late_send_gets_its_own_31_minutes,
+            ):
                 conn.execute("TRUNCATE public.model_call_budget_event")
                 check(store, _denver(2026, 12, 20, 22, 0), status)
             # That check left a refusal in the past, which the retention check at the end would count.
@@ -1780,6 +1810,15 @@ def test_real_postgres_v1_v2_views_and_call_budget_lifecycle_if_throwaway_db_con
                     "SELECT work_key, last_refused_at, attempts FROM orion_scope.model_call_budget_refusal "
                     "WHERE refusal_id = 'pre-v3'"
                 ).fetchone() == ("pre-v3", now, 1)
+            # The kept share stamp can be months old. Orion's row view does not show it as a current refusal.
+            conn.execute(
+                "UPDATE public.model_call_budget_refusal SET refused_at = %(old)s WHERE refusal_id = 'pre-v3'",
+                {"old": now - timedelta(days=8)},
+            )
+            assert conn.execute(
+                "SELECT count(*) FROM orion_scope.model_call_budget_refusal WHERE refusal_id = 'pre-v3'"
+            ).fetchone() == (0,)
+            conn.execute("DELETE FROM public.model_call_budget_refusal WHERE refusal_id = 'pre-v3'")
             # The two service logins hold exactly what the sweeper, the upsert and Hub's read need.
             held = conn.execute(
                 "SELECT has_table_privilege('orion_durable_runs', 'public.model_call_budget_refusal', p), "

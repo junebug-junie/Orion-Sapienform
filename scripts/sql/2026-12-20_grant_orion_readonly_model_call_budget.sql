@@ -27,6 +27,8 @@
 -- and call_not_reserved are caller mistakes: they stay in refused_by_reason_24h, so its sum can be
 -- larger than refused_24h. call_swept (the sweeper took the slot back first) is the budget saying no,
 -- so refused_24h and refused_events_24h both count it.
+-- In model_call_budget_event, consumed with refund_reason 'swept_sent' was counted without a receipt: it was sent
+-- and its caller never came back. exploration_share_effective NULL means no caller has ever asked the counter.
 -- New columns are appended at the end of both views so CREATE OR REPLACE VIEW stays idempotent.
 -- In scripts/check_orion_readonly_blind_live.py GRANT_FILES since issue #5575. Applied live before
 -- refused_work_24h and dispatched_at were added (issue #5619, issue #5620): run it again to get those columns. It adds no new grant.

@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 let resized = null;
 globalThis.ResizeObserver = class { constructor(f) { resized = f; } observe() {} };
 require('./chat-scroll.js');
-const { before } = globalThis.OrionChatScroll;
+const { before, measure } = globalThis.OrionChatScroll;
 
 // A thread 300 px tall holding `content` px. scrollTop clamps, as in a browser.
 function thread(content, top) {
@@ -72,6 +72,42 @@ test('news that lands while another tab hides the thread is shown on return, onl
     grow(el, 100);
     el.clientHeight = 300;
     el._top = top;
+    resized();
+    assert.equal(el.scrollTop, want);
+  }
+});
+
+test('a row she may be reading is not moved while another tab hides the thread', () => {
+  const el = thread(1000, 200);
+  const seen = row(el, 100, 400);
+  el.rows = [seen, row(el, 900, 950)];
+  before(el);
+  el.clientHeight = 0;
+  before(el).toEnd(seen);
+  assert.equal(el.rows[0], seen);
+});
+
+test('text she opened at the bottom does not count as the bottom: no late picture, no return from a tab moves her', async () => {
+  for (const how of ['click', 'measure']) {   // measure: the text arrived after the click
+    const el = thread(1000, 700);
+    before(el);
+    if (how === 'click') el.on.click();
+    el.scrollHeight += 2000;
+    if (how === 'measure') measure(el);
+    await new Promise((r) => setTimeout(r, 5));
+    el.scrollHeight += 400;
+    el.on.load();
+    assert.equal(el.scrollTop, 700, how);
+    resized();
+    assert.equal(el.scrollTop, 700, how);
+  }
+});
+
+test('a new width that rewraps the text taller keeps the bottom in view, unless she scrolled up', () => {
+  for (const [top, want] of [[700, 950], [200, 200]]) {
+    const el = thread(1000, top);
+    before(el);
+    el.scrollHeight = 1250;
     resized();
     assert.equal(el.scrollTop, want);
   }

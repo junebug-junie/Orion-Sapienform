@@ -244,10 +244,20 @@
         return undefined;
       }
       detail.style.display = "";
-      return onOpen ? onOpen() : undefined;
+      const opened = onOpen ? onOpen() : undefined;
+      if (!opened || typeof opened.then !== "function") return opened;
+      return opened.then(function () { global.OrionChatScroll.measure(conversation(doc)); });
     });
     // The line keeps its own handler, so foldFromBody gets no onLine.
     foldFromBody(root, line, detail, doc, null);
+  }
+
+  // A summary line she is reading stays, and the live row lands at the end like any news.
+  // The consult's next live turn removes it once it is off screen.
+  function dropSummary(container, consultId, place) {
+    Array.prototype.slice.call(container.children || []).forEach(function (n) {
+      if (n.dataset && n.dataset.role === "consult-summary" && n.dataset.consultId === consultId && !place.reading(n)) n.remove();
+    });
   }
 
   function renderTurn(frame, doc, fetchFn) {
@@ -264,11 +274,7 @@
     // A consult shown as a summary line at page load whose turns arrive live: the live chain
     // replaces it, and a later page-load pass must not paint the summary again.
     shownSummaries.add(consultId);
-    container.children && Array.prototype.slice.call(container.children).forEach(function (n) {
-      if (n.dataset && n.dataset.role === "consult-summary" && n.dataset.consultId === consultId) {
-        n.remove();
-      }
-    });
+    dropSummary(container, consultId, place);
     let chain = findChain(container, consultId);
     const isNew = !chain;
     if (!chain) {
@@ -482,12 +488,9 @@
     const container = conversation(doc);
     if (!container || !consultId || shownBriefs.has(consultId)) return null;
     shownBriefs.add(consultId);
+    const place = global.OrionChatScroll.before(container);
     // A consult shown as a summary line at page load whose brief arrives live: the brief replaces it.
-    container.children && Array.prototype.slice.call(container.children).forEach(function (n) {
-      if (n.dataset && n.dataset.role === "consult-summary" && n.dataset.consultId === consultId) {
-        n.remove();
-      }
-    });
+    dropSummary(container, consultId, place);
     const div = doc.createElement("div");
     div.className = "mb-4 p-3 rounded border border-amber-500/60 bg-slate-800/60";
     div.dataset.role = "consult-brief";
@@ -624,6 +627,7 @@
         row.appendChild(body(doc, t.text || t.error || ""));
         talk.appendChild(row);
       });
+      global.OrionChatScroll.measure(container);
     });
     actions.appendChild(show);
 
@@ -634,7 +638,6 @@
     div.appendChild(status);
     div.appendChild(ticket);
     div.appendChild(transcript);
-    const place = global.OrionChatScroll.before(container);
     container.appendChild(div);
     place.settle();
     return div;
@@ -731,12 +734,14 @@
   // Oldest first, so the newest ends up at the bottom like the rest of chat.
   async function loadRecentConsults(fetchFn, doc) {
     fetchFn = fetchFn || global.fetch.bind(global);
+    const container = conversation(doc);
+    if (!container) return 0;
     try {
       const resp = await fetchFn("/api/consults?recent_hours=" + RECENT_HOURS + "&limit=100");
       if (!resp.ok) return 0;
       const data = await resp.json();
       const rows = (data && data.consults) || [];
-      const place = global.OrionChatScroll.before(conversation(doc || global.document));
+      const place = global.OrionChatScroll.before(container);
       // The API puts waiting briefs first (so the limit never drops one); show oldest first.
       rows.slice().sort(function (a, b) { return String(a.created_at || "").localeCompare(String(b.created_at || "")); }).forEach(function (c) {
         if (c.status === "brief_sent" && !c.decision && c.brief_text) renderBrief(String(c.consult_id), c.brief_text, doc, fetchFn, c);

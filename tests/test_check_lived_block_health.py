@@ -114,3 +114,14 @@ def test_a_citation_whose_row_is_gone_or_changed_fails() -> None:
     for rows in ([], [{**row, "response": "something else"}]):
         report = health.citation_report(lambda _sql, rows=rows: rows)
         assert not report["pass"] and report["problems"]
+
+
+def test_definition_tally_fails_on_a_failed_read_and_on_an_empty_window_but_not_on_an_old_one():
+    """Issue #5600."""
+    healthy = [(True, None, None), (True, "old", None), (False, None, None)]
+    out = health.tally_definition(healthy)
+    assert out["pass"] and out["degraded"] == 0 and out["statuses"] == {"old": 1} and out["with_definition"] == 2
+    out = health.tally_definition(healthy + [(False, "read_failed", "unreachable"), (True, "cached_after_read_failure", None)])
+    assert not out["pass"] and out["degraded"] == 2 and out["read_errors"] == {"unreachable": 1, "-": 1}
+    assert not health.tally_definition([(False, None, None)])["pass"]
+    assert not health.tally_definition([])["pass"]

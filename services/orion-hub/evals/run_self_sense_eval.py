@@ -80,7 +80,9 @@ TRACE_WAIT_WHEN_HTTP_HAS_TEXT_SEC = 20.0
 FINAL_TEXT_SQL = (
     "SELECT run_artifact->>'final_text' AS final_text, "
     "run_artifact->>'self_definition_entry_id' AS self_definition_entry_id, "
-    "run_artifact->>'self_definition_hydrated_version' AS self_definition_hydrated_version "
+    "run_artifact->>'self_definition_hydrated_version' AS self_definition_hydrated_version, "
+    "run_artifact->>'self_definition_status' AS self_definition_status, "
+    "run_artifact->>'self_definition_read_error' AS self_definition_read_error "
     "FROM harness_turn_trace WHERE correlation_id = :corr"
 )
 
@@ -109,13 +111,14 @@ def ask_hub(base_url: str, question: str, *, timeout_sec: float) -> dict[str, An
 
 def read_final_text(
     engine, correlation_id: str, *, wait_sec: float, poll_sec: float = 5.0
-) -> tuple[str | None, str | None, int | None]:
+) -> tuple[str | None, str | None, int | None, str | None, str | None]:
     """Poll harness_turn_trace for the turn's final_text and the definition it hydrated.
 
     The row is written by sql-writer off the bus, so it can land a few seconds
     after the HTTP reply. The entry id and version are on the same artifact as
     the text: they name the definition the turn hydrated, not a later read.
-    Returns (text, entry_id, version). Text is None on timeout."""
+    Returns (text, entry_id, version, read_status, read_error); the last two are set only when the
+    turn's read of its definition was degraded. All None on timeout."""
     from sqlalchemy import text
 
     deadline = time.monotonic() + max(0.0, wait_sec)
@@ -132,9 +135,11 @@ def read_final_text(
                     version = int(str(raw_version).strip())
                 except ValueError:
                     version = None
-            return text_value, entry, version
+            status = str(row["self_definition_status"] or "").strip() or None
+            read_error = str(row["self_definition_read_error"] or "").strip() or None
+            return text_value, entry, version, status, read_error
         if time.monotonic() >= deadline:
-            return None, None, None
+            return None, None, None, None, None
         time.sleep(poll_sec)
 
 
@@ -255,6 +260,8 @@ def main(argv: list[str] | None = None) -> int:
         trace_text: str | None = None
         hydrated_entry_id: str | None = None
         hydrated_version: int | None = None
+        definition_status: str | None = None
+        definition_read_error: str | None = None
         correlation_id: str | None = None
         try:
             body = ask_hub(args.hub_url, question, timeout_sec=args.timeout_sec)
@@ -270,9 +277,9 @@ def main(argv: list[str] | None = None) -> int:
             if http_text and http_text.strip():
                 trace_wait = min(trace_wait, TRACE_WAIT_WHEN_HTTP_HAS_TEXT_SEC)
             try:
-                trace_text, hydrated_entry_id, hydrated_version = read_final_text(
-                    engine, correlation_id, wait_sec=trace_wait
-                )
+                (
+                    trace_text, hydrated_entry_id, hydrated_version, definition_status, definition_read_error,
+                ) = read_final_text(engine, correlation_id, wait_sec=trace_wait)
             except Exception as exc:  # noqa: BLE001
                 print(f"trace_read_failed corr={correlation_id} error={exc}", file=sys.stderr)
         row = build_row(
@@ -287,6 +294,8 @@ def main(argv: list[str] | None = None) -> int:
             lived_answers=lived_answers,
             self_definition_entry_id=hydrated_entry_id,
             hydrated_definition_version=hydrated_version,
+            self_definition_status=definition_status,
+            self_definition_read_error=definition_read_error,
         )
         rows.append(row)
         print(

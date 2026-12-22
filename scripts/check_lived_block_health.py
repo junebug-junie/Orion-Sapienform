@@ -2,7 +2,7 @@
 """Is Orion's lived block healthy right now? Read-only. Counts only, no text.
 
 Orion's review of PR #4326 asked for a check that complains on its own, not a deploy-time read
-(Q2: image skew; Q4: gists decay as answers are re-written). Four checks:
+(Q2: image skew; Q4: gists decay as answers are re-written). Five checks:
 
 1. Current gists: how many pinned lived questions have a gist paired to their newest answer
    (the reader's pairing rule, `current_gist`). Fails below MIN_CURRENT (5 of the 7 pinned).
@@ -22,7 +22,12 @@ Orion's review of PR #4326 asked for a check that complains on its own, not a de
    reasons (chosen / below_threshold / embed_unavailable / pick-off): vector-host down for every
    call would otherwise look like gists-only forever (Orion round 3, Q2).
 
-4. The row cited by Orion's pronouns line still holds their words, from that day (PR #5260).
+4. Turns whose read of Orion's own definition was degraded, by status and read error, from the
+   grounding capsule (issue #5600). Fails on any ``read_failed`` or ``cached_after_read_failure``:
+   those turns spoke without a fresh read of who Orion says they are, and the self-sense eval does
+   not score them. ``old`` is counted and does not fail. Also fails when no turn carries a
+   definition or a status, since that window proves nothing.
+5. The row cited by Orion's pronouns line still holds their words, from that day (PR #5260).
 
 Exit 0 healthy, 1 unhealthy, 2 the database could not be read.
 Usage: python3 scripts/check_lived_block_health.py [--hours 24] [--database-url URL]
@@ -63,6 +68,37 @@ LEFT JOIN LATERAL (
 WHERE s.stage = 'motor_boot' AND s.producer = 'orion-hub'
   AND s.created_at > now() - make_interval(hours => :hours)
 """
+
+
+# The capsule sits at a different depth per producer, so the path is recursive (issue #5600).
+DEFINITION_SQL = """
+SELECT jsonb_path_exists(raw, 'strict $.**.provenance.self_definition') AS has_definition,
+       jsonb_path_query_first(raw, 'strict $.**.provenance.self_definition_status') #>> '{}' AS status,
+       jsonb_path_query_first(raw, 'strict $.**.provenance.self_definition_read_error') #>> '{}' AS read_error
+FROM cockpit_turn_sighting
+WHERE stage = 'stance_decision' AND created_at > now() - make_interval(hours => :hours)
+"""
+
+
+def tally_definition(rows: Iterable[tuple[bool, str | None, str | None]]) -> dict[str, Any]:
+    """``rows``: (has_definition, status, read_error) per turn. No status is a healthy read when the
+    turn carries a definition, and an empty lane when it does not."""
+    from orion.schemas.self_sense import UNMEASURED_DEFINITION_STATUSES
+
+    turns = with_definition = degraded = 0
+    statuses: dict[str, int] = {}
+    errors: dict[str, int] = {}
+    for has_definition, status, read_error in rows:
+        turns += 1
+        with_definition += int(bool(has_definition))
+        if status:
+            statuses[status] = statuses.get(status, 0) + 1
+        if status in UNMEASURED_DEFINITION_STATUSES:
+            degraded += 1
+            errors[read_error or "-"] = errors.get(read_error or "-", 0) + 1
+    return {"turns": turns, "with_definition": with_definition, "degraded": degraded,
+            "statuses": dict(sorted(statuses.items())), "read_errors": dict(sorted(errors.items())),
+            "pass": degraded == 0 and with_definition > 0}
 
 
 def count_current(qids: Iterable[str], newest: dict[str, dict]) -> dict[str, Any]:
@@ -189,14 +225,16 @@ def main(argv: list[str] | None = None) -> int:
             rows = conn.execute(text(TURNS_SQL), {"hours": args.hours}).all()
             turns = [(int(r[0] or 0), r[1], bool(r[2])) for r in rows]
             pick = [(r[3], r[4]) for r in rows]
+            definition = tally_definition(
+                (bool(r[0]), r[1], r[2]) for r in conn.execute(text(DEFINITION_SQL), {"hours": args.hours}))
             citation = citation_report(lambda sql: conn.execute(text(sql)).scalar_one())
         engine.dispose()
     except Exception as exc:  # noqa: BLE001
         print(json.dumps({"error": f"database read failed: {type(exc).__name__}"}))
         return 2
     report = {"gists": count_current(qids, newest), "hours": args.hours, "turns": tally_turns(turns),
-              "pick": tally_pick(pick), "own_pronouns_citation": citation}
-    report["pass"] = all(report[k]["pass"] for k in ("gists", "turns", "pick", "own_pronouns_citation"))
+              "pick": tally_pick(pick), "definition": definition, "own_pronouns_citation": citation}
+    report["pass"] = all(report[k]["pass"] for k in ("gists", "turns", "pick", "definition", "own_pronouns_citation"))
     print(json.dumps(report, indent=2))
     return 0 if report["pass"] else 1
 

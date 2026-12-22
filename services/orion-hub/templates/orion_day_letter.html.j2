@@ -135,7 +135,7 @@
 {{ heading("Self-sense answers") }}
 <tr><td style="padding:0 28px 8px 28px;" data-section="self-sense">
 {% for a in self_sense %}
-{{ item_title(a.question, a.when ~ " · self-label " ~ a.self_label ~ ", grounded-record " ~ a.grounded) }}
+{{ item_title(a.question, a.when ~ (" · not scored" if a.self_label is none and a.grounded is none else " · self-label " ~ a.self_label ~ ", grounded-record " ~ a.grounded)) }}
 {{ a.answer }}
 {% endfor %}
 </td></tr>

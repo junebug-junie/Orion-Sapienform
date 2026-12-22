@@ -57,6 +57,7 @@ from orion.memory.pages.fold import (
     _as_date, _norm, date_parts, render_text, sentence_numbers, unbacked_numbers,
 )
 from orion.memory.pages.origin import _LOSS_STATED, PAGE_ORIGIN, check_origin_page, memory_loss_refs
+from orion.schemas.self_sense import scores_are_measurement
 
 REPO = Path(__file__).resolve().parents[4]
 DEFAULT_OUT_DIR = Path.home() / ".orion" / "evals"
@@ -315,6 +316,8 @@ def summarize_self_sense(rows: Iterable[Mapping[str, Any]], cutoff: datetime,
     ``window`` on either side of the cutoff count."""
     groups: dict[str, list[Mapping[str, Any]]] = {}
     for r in rows:
+        if not scores_are_measurement(r.get("notes")):
+            continue  # no answer, or the turn could not read Orion's definition (issue #5600)
         if window is not None and not (cutoff - window <= r["created_at"] < cutoff + window):
             continue
         when = "after" if r["created_at"] >= cutoff else "before"
@@ -344,7 +347,7 @@ _FETCH_SQL = {
 }
 _VERSIONS_SQL = ("SELECT version, created_at, content, evidence_refs FROM self_concept_history "
                  "WHERE concept_id = %(cid)s ORDER BY version, created_at")
-_SELF_SENSE_SQL = ("SELECT created_at, answer_source, answer_text, self_label_score, grounded_record_score "
+_SELF_SENSE_SQL = ("SELECT created_at, answer_source, answer_text, self_label_score, grounded_record_score, notes "
                    "FROM self_sense_eval_log WHERE question_key = 'what_are_you'")
 
 

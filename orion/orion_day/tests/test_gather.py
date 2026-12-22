@@ -267,3 +267,13 @@ def test_walkway_day_absent_or_failing_costs_only_its_own_section():
     material = _gather(fx.FakeConn(fail={"walkway_day"}))
     assert material.walkway_day is None and material.sources["walkway_day"].status == "error"
     assert material.curiosity_runs
+
+
+def test_a_self_sense_answer_not_measured_keeps_its_words_and_loses_its_scores():
+    """Issue #5600: the turn could not read self:definition."""
+    row = {**fx.SELF_SENSE[0], "notes": "self_definition_status=read_failed; scores are not a measurement"}
+    conn = fx.FakeConn()
+    conn.fetch_map[gather.SELF_SENSE_SQL] = ("self_sense", [row])
+    [answer] = _gather(conn).self_sense
+    assert answer.answer_text == row["answer_text"]
+    assert (answer.self_label_score, answer.grounded_record_score) == (None, None)

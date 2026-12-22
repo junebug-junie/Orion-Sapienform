@@ -57,6 +57,7 @@ from orion.harness.cut_short import TEXT_TOOL_CALL_CODE, TurnFindings, build_cut
 from orion.harness.last_tool_fetch_cache import publish_last_tool_fetch, read_last_tool_fetch
 from orion.person_model.person import own_pronouns_line, own_pronouns_report
 from orion.substrate.relational.adapters.self_definition_ctx import (
+    definition_read_status_from_capsule,
     definition_stamp_from_capsule,
     lived_block_report,
 )
@@ -176,6 +177,9 @@ class HarnessMotorResult:
     # reads the run artifact; it does not ask which row is current then.
     self_definition_entry_id: str | None = None
     self_definition_hydrated_version: int | None = None
+    # Set only when that read was degraded (old | cached_after_read_failure | read_failed).
+    self_definition_status: str | None = None
+    self_definition_read_error: str | None = None
     # Whether the CLI continued the session this attempt asked to resume.
     # Shape: session_resume.continuation_record. None when this drive had no
     # resume key. Chat has none, including a chat reply that resumes a held final.
@@ -672,6 +676,9 @@ class HarnessRunner:
         self_definition_entry_id, self_definition_hydrated_version = definition_stamp_from_capsule(
             thought.grounding_capsule
         )
+        self_definition_status, self_definition_read_error = definition_read_status_from_capsule(
+            thought.grounding_capsule
+        )
 
         try:
             await publish_harness_run_step(
@@ -1115,6 +1122,8 @@ class HarnessRunner:
                 source_fetches=reading_tracker.source_fetches(),
                 self_definition_entry_id=self_definition_entry_id,
                 self_definition_hydrated_version=self_definition_hydrated_version,
+                self_definition_status=self_definition_status,
+                self_definition_read_error=self_definition_read_error,
                 session_continuation=session_continuation,
             )
 
@@ -1187,5 +1196,7 @@ class HarnessRunner:
             source_fetches=reading_tracker.source_fetches(),
             self_definition_entry_id=self_definition_entry_id,
             self_definition_hydrated_version=self_definition_hydrated_version,
+            self_definition_status=self_definition_status,
+            self_definition_read_error=self_definition_read_error,
             session_continuation=session_continuation,
         )

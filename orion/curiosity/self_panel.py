@@ -19,6 +19,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Optional
 
+from orion.schemas.self_sense import scores_are_measurement
+
 # Keep in sync with orion/curiosity/self_inquiry.py -- not imported from there
 # to avoid this Postgres-only module depending on that module's graph/Cypher
 # surface for one string constant.
@@ -160,9 +162,16 @@ _LATEST_EVAL_RUN_SQL = (
     "SELECT run_id FROM self_sense_eval_log ORDER BY created_at DESC LIMIT 1"
 )
 _EVAL_ROWS_SQL = (
-    "SELECT question_key, question, self_label_score, grounded_record_score, answer_source "
+    "SELECT question_key, question, self_label_score, grounded_record_score, answer_source, notes "
     "FROM self_sense_eval_log WHERE run_id = $1 ORDER BY created_at ASC LIMIT $2"
 )
+
+
+def _measured_score(row: Any, key: str) -> Optional[int]:
+    """None when the row says its scores are not a measurement (issue #5600)."""
+    if row[key] is None or not scores_are_measurement(row["notes"]):
+        return None
+    return int(row[key])
 
 
 async def read_self_panel(pool: Any) -> SelfPanelView:
@@ -205,10 +214,8 @@ async def read_self_panel(pool: Any) -> SelfPanelView:
         SelfSenseEvalRow(
             question_key=str(r["question_key"] or ""),
             question=str(r["question"] or ""),
-            self_label_score=(int(r["self_label_score"]) if r["self_label_score"] is not None else None),
-            grounded_record_score=(
-                int(r["grounded_record_score"]) if r["grounded_record_score"] is not None else None
-            ),
+            self_label_score=_measured_score(r, "self_label_score"),
+            grounded_record_score=_measured_score(r, "grounded_record_score"),
             answer_source=str(r["answer_source"] or ""),
         )
         for r in eval_rows

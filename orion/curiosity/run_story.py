@@ -60,7 +60,7 @@ from uuid import NAMESPACE_URL, uuid5
 from orion.curiosity.journal import OUTREACH_TAG
 from orion.curiosity.self_inquiry import LINE_INVESTIGATE, LINE_SELF_INQUIRY
 from orion.curiosity.worldview import _as_bool, _as_float, _as_int, hop_order_key
-from orion.schemas.self_sense import SELF_SENSE_QUESTIONS
+from orion.schemas.self_sense import SELF_SENSE_QUESTIONS, scores_are_measurement
 
 logger = logging.getLogger("orion.curiosity.run_story")
 
@@ -783,6 +783,13 @@ def _outcome_kind(*, status: str, reach: ReachOut, wrote: int) -> str:
     return OUTCOME_FINISHED
 
 
+def _measured_score(row: dict[str, Any], key: str) -> Optional[int]:
+    """None when the row says its scores are not a measurement (issue #5600)."""
+    if row.get(key) is None or not scores_are_measurement(row.get("notes")):
+        return None
+    return _as_int(row[key], 0)
+
+
 def _starting_prior_for_slot(
     *,
     help_rows: list[dict[str, Any]],
@@ -1221,8 +1228,8 @@ def build_stories(rows: RunStoryRows) -> dict[str, RunStory]:
                 "question": _text(s.get("question"), 500),
                 "answer_text": _text(s.get("answer_text"), _NOTE_LIMIT),
                 "answer_source": _text(s.get("answer_source"), 60),
-                "self_label_score": _as_int(s["self_label_score"], 0) if s.get("self_label_score") is not None else None,
-                "grounded_record_score": _as_int(s["grounded_record_score"], 0) if s.get("grounded_record_score") is not None else None,
+                "self_label_score": _measured_score(s, "self_label_score"),
+                "grounded_record_score": _measured_score(s, "grounded_record_score"),
             }))
 
         journals = sorted(slot["journals"], key=lambda r: _ms(r.get("created_at")) or 0)
@@ -1329,8 +1336,8 @@ def build_stories(rows: RunStoryRows) -> dict[str, RunStory]:
                      if r.get("self_definition_version") is not None), None),
                 "scores": [
                     {"question_key": _text(r.get("question_key"), 60),
-                     "self_label_score": _as_int(r["self_label_score"], 0) if r.get("self_label_score") is not None else None,
-                     "grounded_record_score": _as_int(r["grounded_record_score"], 0) if r.get("grounded_record_score") is not None else None}
+                     "self_label_score": _measured_score(r, "self_label_score"),
+                     "grounded_record_score": _measured_score(r, "grounded_record_score")}
                     for r in answered_sense_rows
                 ],
             }

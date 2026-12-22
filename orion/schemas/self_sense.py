@@ -74,6 +74,18 @@ def self_sense_run_budget_sec(
     return count * self_sense_question_share_sec(timeout_sec, count) + max(0.0, float(slack_sec))
 
 
+# Written into `notes` when a row's scores say nothing about how Orion describes themself: no
+# answer came back, or the turn could not read their self:definition. Every reader that shows or
+# averages the scores asks `scores_are_measurement` first (issue #5600).
+NOT_A_MEASUREMENT = "scores are not a measurement"
+# Not "old": an old definition is still Orion's own text, read successfully.
+UNMEASURED_DEFINITION_STATUSES = frozenset({"read_failed", "cached_after_read_failure"})
+
+
+def scores_are_measurement(notes: object) -> bool:
+    return NOT_A_MEASUREMENT not in str(notes or "")
+
+
 def build_entry_id(run_id: str, question_key: str) -> str:
     return f"self-sense:{run_id}:{question_key}"
 

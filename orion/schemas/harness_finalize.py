@@ -621,6 +621,12 @@ class HarnessRunV1(BaseModel):
     # reading whichever definition is current at score time.
     self_definition_entry_id: str | None = None
     self_definition_hydrated_version: int | None = None
+    # Issue #5600. How that read went, when it was degraded: old | cached_after_read_failure |
+    # read_failed, and why (permission_denied | unreachable | error | reader_off). None means a
+    # healthy read, or a governor that predates the field. Query run_artifact->>'self_definition_status'.
+    # No consumer validates this model with extra="forbid", so old readers drop the keys.
+    self_definition_status: str | None = None
+    self_definition_read_error: str | None = None
     # Whether the CLI continued the session this drive passed to --resume.
     # requested_session_id is the id this drive passed to --resume or --session-id.
     # reported_session_id is the id on that drive's result event. continued is

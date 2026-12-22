@@ -89,6 +89,8 @@ async def test_the_run_record_names_the_definition_the_capsule_hydrated() -> Non
         "provenance": {
             **make_grounding_capsule().provenance,
             "self_definition": {"entry_id": "self-definition:abc", "version": 116},
+            "self_definition_status": "cached_after_read_failure",
+            "self_definition_read_error": "unreachable",
         },
     })
     thought = make_thought().model_copy(update={"grounding_capsule": capsule})
@@ -99,6 +101,8 @@ async def test_the_run_record_names_the_definition_the_capsule_hydrated() -> Non
     result = await HarnessRunner(AsyncMock(), fcc_runner=_mock_fcc_runner).run(request)
     assert result.self_definition_entry_id == "self-definition:abc"
     assert result.self_definition_hydrated_version == 116
+    assert result.self_definition_status == "cached_after_read_failure"
+    assert result.self_definition_read_error == "unreachable"
 
 
 @pytest.mark.asyncio

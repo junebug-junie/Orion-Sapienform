@@ -165,13 +165,22 @@ def test_eval_rows_are_scoped_to_the_single_latest_run() -> None:
     conn = _FakeConn(
         eval_run_id="20260909T051243Z-aa07f6",
         eval_rows=[
-            {"question_key": "what_are_you", "question": "q1", "self_label_score": 1, "grounded_record_score": 3, "answer_source": "harness_trace"},
+            {"question_key": "what_are_you", "question": "q1", "self_label_score": 1, "grounded_record_score": 3, "answer_source": "harness_trace", "notes": None},
         ],
     )
     view = asyncio.run(read_self_panel(_FakePool(conn)))
     assert view.latest_eval_run_id == "20260909T051243Z-aa07f6"
     assert len(view.latest_eval) == 1
     assert view.latest_eval[0].question_key == "what_are_you"
+
+
+def test_scores_marked_not_a_measurement_are_not_shown() -> None:
+    """Issue #5600."""
+    conn = _FakeConn(eval_run_id="r1", eval_rows=[
+        {"question_key": "k", "question": "q", "self_label_score": 0, "grounded_record_score": 3,
+         "answer_source": "http", "notes": "self_definition_status=read_failed; scores are not a measurement"}])
+    row = asyncio.run(read_self_panel(_FakePool(conn))).latest_eval[0]
+    assert (row.self_label_score, row.grounded_record_score) == (None, None)
 
 
 def test_no_eval_rows_ever_run_yet() -> None:
@@ -186,7 +195,7 @@ def test_to_payload_round_trips_every_field() -> None:
         history=[_row(2, ["ev1", "ev2"])],
         journals=[{"created_at": datetime(2026, 9, 8, tzinfo=timezone.utc), "body": "wrote this"}],
         eval_run_id="r1",
-        eval_rows=[{"question_key": "k", "question": "q", "self_label_score": 0, "grounded_record_score": 3, "answer_source": "harness_trace"}],
+        eval_rows=[{"question_key": "k", "question": "q", "self_label_score": 0, "grounded_record_score": 3, "answer_source": "harness_trace", "notes": None}],
     )
     view = asyncio.run(read_self_panel(_FakePool(conn)))
     payload = to_payload(view)

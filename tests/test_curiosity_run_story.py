@@ -1034,3 +1034,20 @@ def test_about_ignores_self_sense_placeholder_prompt_on_investigate_misroute() -
     about = build_stories(rows)[run_id].about
     assert about["source"] == "finding"
     assert "self_sense_eval_log" in about["text"]
+
+
+def test_a_self_sense_row_marked_not_a_measurement_keeps_its_answer_and_shows_no_score() -> None:
+    """Issue #5600: the turn could not read self:definition, so its scores are not shown."""
+    note = "self_definition_status=read_failed(unreachable); scores are not a measurement"
+    rows = RunStoryRows(self_sense=[
+        {"run_id": "deg", "created_at": _at(i), "question_key": k, "question": q, "answer_text": "...",
+         "answer_source": "http", "self_label_score": 0, "grounded_record_score": 4,
+         "notes": note if i == 0 else "motor_steps=9"}
+        for i, (k, q) in enumerate(SELF_SENSE_QUESTIONS)
+    ])
+    story = build_stories(rows)["deg"]
+    assert story.run.self_sense["questions_answered"] == len(SELF_SENSE_QUESTIONS)
+    scores = [(s["self_label_score"], s["grounded_record_score"]) for s in story.run.self_sense["scores"]]
+    assert scores[0] == (None, None) and set(scores[1:]) == {(0, 4)}
+    assert story.timeline[0].data["grounded_record_score"] is None
+    assert story.timeline[0].data["answer_text"] == "..."

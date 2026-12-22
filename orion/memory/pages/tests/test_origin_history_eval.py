@@ -161,6 +161,9 @@ def test_self_sense_splits_before_and_after_the_first_page():
                                   "states_memory_loss": 0, "answered": 1}
     assert out["after:http"]["n"] == 2 and out["after:http"]["states_memory_loss"] == 1
     assert out["after:http"]["mean_grounded_record"] == 3.0
+    # A row whose scores are not a measurement never moves the mean (issue #5600).
+    marked = {**rows[2], "grounded_record_score": 90, "notes": "x; scores are not a measurement"}
+    assert summarize_self_sense(rows + [marked], cut) == out
 
 
 def test_aggregates_carry_no_text_or_ids():

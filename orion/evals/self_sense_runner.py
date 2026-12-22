@@ -33,6 +33,8 @@ from orion.evals.self_sense import (
     self_label_score,
 )
 from orion.schemas.self_sense import (
+    NOT_A_MEASUREMENT,
+    UNMEASURED_DEFINITION_STATUSES,
     KIND_SELF_SENSE_EVAL_WRITE,
     SelfSenseEvalV1,
     build_entry_id,
@@ -147,6 +149,8 @@ def build_row(
     self_definition_entry_id: str | None = None,
     hydrated_definition_version: int | None = None,
     empty_reason: str | None = None,
+    self_definition_status: str | None = None,
+    self_definition_read_error: str | None = None,
 ) -> SelfSenseEvalV1:
     """Pick the answer source (trace beats HTTP; empty is 'none'), score it,
     and build the row. Pure: no network, no database.
@@ -171,11 +175,19 @@ def build_row(
     notes: list[str] = []
     if source == "none":
         if empty_reason and empty_reason.startswith("skipped_insufficient_time"):
-            notes.append(f"question_not_asked={empty_reason}; scores are not a measurement")
+            notes.append(f"question_not_asked={empty_reason}; {NOT_A_MEASUREMENT}")
         elif empty_reason:
-            notes.append(f"question_interrupted={empty_reason}; scores are not a measurement")
+            notes.append(f"question_interrupted={empty_reason}; {NOT_A_MEASUREMENT}")
         else:
-            notes.append("answer_empty_from_both_sources; scores are not a measurement")
+            notes.append(f"answer_empty_from_both_sources; {NOT_A_MEASUREMENT}")
+    definition_status = str(self_definition_status or "").strip()
+    if definition_status:
+        # The turn could not read Orion's definition, or answered from a cached copy after a failed
+        # read: its scores are marked. An "old" definition was read, so it is noted and still counts.
+        why = str(self_definition_read_error or "").strip()
+        notes.append(f"self_definition_status={definition_status}" + (f"({why})" if why else ""))
+        if definition_status in UNMEASURED_DEFINITION_STATUSES and source != "none":
+            notes[-1] += f"; {NOT_A_MEASUREMENT}"
     if source != "harness_trace" and correlation_id and trace_missing_after_sec is not None:
         notes.append(f"trace_missing_after={trace_missing_after_sec:.0f}s")
     if motor_steps is not None:

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import pytest
+
 from orion.evals.self_sense_runner import build_row, hydrated_definition_from_artifact
-from orion.schemas.self_sense import SelfSenseEvalV1
+from orion.schemas.self_sense import SelfSenseEvalV1, scores_are_measurement
 
 _COMMON = dict(
     run_id="20261202T120514Z-abc123",
@@ -75,3 +77,19 @@ def test_an_old_eval_row_still_validates() -> None:
     row = SelfSenseEvalV1.model_validate(old)
     assert row.self_definition_entry_id is None
     assert row.self_definition_version == 115
+
+
+@pytest.mark.parametrize("status", ["read_failed", "cached_after_read_failure"])
+def test_a_turn_that_could_not_read_the_definition_is_marked_not_a_measurement(status) -> None:
+    row = build_row(**_COMMON, self_definition_version=115, self_definition_status=status,
+                    self_definition_read_error="unreachable")
+    assert row.answer_text == "I am a mesh."  # the words are kept, only the scores are marked
+    assert f"self_definition_status={status}(unreachable)" in row.notes
+    assert not scores_are_measurement(row.notes)
+
+
+def test_an_old_or_healthy_definition_read_is_still_a_measurement() -> None:
+    old = build_row(**_COMMON, self_definition_version=115, self_definition_status="old")
+    assert "self_definition_status=old" in old.notes and scores_are_measurement(old.notes)
+    healthy = build_row(**_COMMON, self_definition_version=115)
+    assert "self_definition_status" not in (healthy.notes or "") and scores_are_measurement(healthy.notes)

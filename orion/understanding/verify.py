@@ -5,8 +5,13 @@ refused and counted under one ``UnderstandingRefusalReason``.
 
 * A citation that was never a stored event, or is of a kind outside ALLOWED_KINDS, refuses the whole claim. A stored one
   that has expired or cannot be read is only left out; the claim is refused when none is left.
-* A previous claim that is not carried is always listed as dropped, with a reason.
-* A picture whose only change is wording is ``nothing_changed``. A run with no claim left is ``no_valid_claims``.
+* One claim per set of links (events, concern, thread). A second claim on the same links is the first in other words, and
+  is refused as ``duplicate_claim``.
+* A refused claim changes nothing: the claim it was to replace stands as it was, while its own evidence does.
+* In a new version, a previous claim that is not carried is always listed as dropped, with a reason.
+* A picture whose only change is wording is ``nothing_changed``. A run with no claim left is ``no_valid_claims``. Such a
+  miss still drops the previous claims code can stand behind dropping: evidence gone, the claim itself no longer passes,
+  or the model said it no longer holds. It never drops one only because the model left it out.
 """
 
 from __future__ import annotations
@@ -28,6 +33,7 @@ EVIDENCE_MAX_AGE = timedelta(days=180)
 RESTATEMENT_MIN = 0.85
 UNKNOWN_KIND = "unknown"  # refused_citations_by_kind key for an id that is no stored event
 MODEL_DROP_REASONS = frozenset({"superseded", "contradicted", "resolved"})  # the evidence_* reasons are code's to give
+NOT_RETURNED = "the model did not return it"
 
 _WORD = re.compile(r"\w+")
 
@@ -56,6 +62,8 @@ class Verified:
     claims: tuple[UnderstandingClaimV1, ...] = ()
     dropped: tuple[UnderstandingDroppedClaimV1, ...] = ()
     refused_claims_by_reason: dict[str, int] = field(default_factory=dict)
+    # The part of refused_claims_by_reason that hit a previous claim as it stood, not something the model wrote.
+    refused_carried_by_reason: dict[str, int] = field(default_factory=dict)
     refused_citations_by_kind: dict[str, int] = field(default_factory=dict)
 
 
@@ -81,6 +89,36 @@ def _links(claim: UnderstandingClaimV1) -> tuple[frozenset[str], Optional[str], 
     return frozenset(c.event_id for c in claim.citations), claim.concern_id, claim.open_thread_ref
 
 
+def _standing(event_id: str, *, events: Mapping[str, Mapping[str, Any]], bodies: Mapping[str, Mapping[str, Any]],
+              as_of: datetime, once_cited: Collection[str]) -> tuple[Optional[str], Optional[str]]:
+    """(what is wrong with this citation or None, its evidence text as it reads now)."""
+    event = events.get(event_id)
+    if event is None:
+        return ("evidence_expired" if event_id in once_cited else "unresolved_ref"), None
+    if str(event["source_kind"]) not in ALLOWED_KINDS:
+        # A kind that left the allowlist after the picture cited it is a lost citation, not an invention.
+        return ("unreadable_evidence" if event_id in once_cited else "disallowed_kind"), None
+    if as_of - event["occurred_at"] > EVIDENCE_MAX_AGE:
+        return "evidence_expired", None
+    evidence = evidence_text(event, bodies.get(event_id))
+    return (None, evidence.text) if evidence.readable else ("unreadable_evidence", None)
+
+
+def standing_text(previous: Sequence[UnderstandingClaimV1], *, events: Mapping[str, Mapping[str, Any]],
+                  bodies: Mapping[str, Mapping[str, Any]], as_of: datetime) -> dict[str, str]:
+    """event_id -> today's words of each event the previous claims cite that can still be cited.
+
+    For the prompt (prompt.build_prompt). The label stored with a citation is what the event said then: a memory
+    invalidated since would keep being shown. ``events`` and ``bodies`` as for ``verify``."""
+    cited = {cite.event_id for c in previous for cite in c.citations}
+    out: dict[str, str] = {}
+    for event_id in cited:
+        problem, words = _standing(event_id, events=events, bodies=bodies, as_of=as_of, once_cited=cited)
+        if problem is None and words:
+            out[event_id] = words
+    return out
+
+
 def verify(
     candidates: Optional[Sequence[CandidateClaim]],
     *,
@@ -104,22 +142,15 @@ def verify(
     before = {c.claim_id: c for c in previous}
     once_cited = {cite.event_id for c in previous for cite in c.citations}
     refused: Counter[str] = Counter()
+    refused_carried: Counter[str] = Counter()
     bad_cites: Counter[str] = Counter()
-    refused_carry: dict[str, str] = {}
+    rewrites: dict[str, str] = {}  # previous claim -> why the claim written to replace it was refused
+    failed: dict[str, str] = {}  # previous claim -> why it no longer passes as it stood
     kept: list[UnderstandingClaimV1] = []
     carried: set[str] = set()
 
     def standing(event_id: str) -> tuple[Optional[str], Optional[str]]:
-        """(what is wrong with this citation or None, its evidence text)."""
-        event = events.get(event_id)
-        if event is None:
-            return ("evidence_expired" if event_id in once_cited else "unresolved_ref"), None
-        if str(event["source_kind"]) not in ALLOWED_KINDS:
-            return "disallowed_kind", None
-        if as_of - event["occurred_at"] > EVIDENCE_MAX_AGE:
-            return "evidence_expired", None
-        evidence = evidence_text(event, bodies.get(event_id))
-        return (None, evidence.text) if evidence.readable else ("unreadable_evidence", None)
+        return _standing(event_id, events=events, bodies=bodies, as_of=as_of, once_cited=once_cited)
 
     def check(cand: CandidateClaim, parent: Optional[UnderstandingClaimV1]) -> UnderstandingClaimV1 | str:
         text = " ".join(str(cand.text or "").split())
@@ -158,16 +189,14 @@ def verify(
             open_thread_ref=cand.open_thread_ref or None, carried_from_claim_id=parent.claim_id if parent else None)
 
     declared = {c.carried_from_claim_id for c in candidates}
-    for cand in candidates:
-        parent = before.get(cand.carried_from_claim_id or "")
-        if parent is not None and parent.claim_id in carried:
-            parent = None  # two claims cannot both be the same earlier one
+
+    def admit(cand: CandidateClaim, parent: Optional[UnderstandingClaimV1]) -> Optional[str]:
+        """Puts the claim in the picture, or says why not."""
         got = check(cand, parent)
         if isinstance(got, str):
-            refused[got] += 1
-            if parent is not None:
-                refused_carry.setdefault(parent.claim_id, got)
-            continue
+            return got
+        if any(_links(k) == _links(got) for k in kept):
+            return "duplicate_claim"
         if got.carried_from_claim_id is None:
             # The model often forgets to say it carried a claim. The same evidence and links means it did.
             same = [c for c in previous if c.claim_id not in carried and c.claim_id not in declared
@@ -177,31 +206,58 @@ def verify(
         if got.carried_from_claim_id is not None:
             carried.add(got.carried_from_claim_id)
         kept.append(got)
+        return None
 
-    counts = dict(refused_claims_by_reason=dict(refused), refused_citations_by_kind=dict(bad_cites))
+    for cand in candidates:
+        parent = before.get(cand.carried_from_claim_id or "")
+        if parent is not None and parent.claim_id in carried:
+            parent = None  # two claims cannot both be the same earlier one
+        why = admit(cand, parent)
+        if why is None:
+            continue
+        refused[why] += 1
+        if parent is None:
+            continue
+        if cand == as_candidate(parent):
+            refused_carried[why] += 1
+            failed.setdefault(parent.claim_id, why)
+        else:
+            rewrites.setdefault(parent.claim_id, why)
+    for claim_id in rewrites:
+        if claim_id in carried or claim_id in failed:
+            continue
+        why = admit(as_candidate(before[claim_id]), before[claim_id])
+        if why is not None:
+            refused[why] += 1
+            refused_carried[why] += 1
+            failed[claim_id] = why
+
+    counts = dict(refused_claims_by_reason=dict(refused), refused_carried_by_reason=dict(refused_carried),
+                  refused_citations_by_kind=dict(bad_cites))
+    said = {d.claim_id: d for d in model_drops}
+
+    def gone(old: UnderstandingClaimV1) -> tuple[UnderstandingDroppedClaimV1, bool]:
+        """(why a previous claim leaves the picture, whether code stands behind that when no new version is stored)."""
+        problems = {standing(c.event_id)[0] for c in old.citations}
+        lost = problems - {None}
+        drop = said.get(old.claim_id)
+        detail: Optional[str] = None
+        proven = True
+        if None not in problems:
+            reason = "evidence_expired" if lost == {"evidence_expired"} else "evidence_unreadable"
+        elif drop is not None and drop.reason in MODEL_DROP_REASONS:
+            reason, detail = drop.reason, (" ".join(str(drop.detail or "").split())[:200] or None)
+        elif old.claim_id in failed:
+            reason = "superseded" if not lost else "evidence_expired" if lost == {"evidence_expired"} else "evidence_unreadable"
+            detail = f"what is left of it did not pass: {failed[old.claim_id]}"
+        else:
+            reason, detail, proven = "superseded", NOT_RETURNED, False
+        return UnderstandingDroppedClaimV1(claim_id=old.claim_id, reason=reason, detail=detail), proven
+
     if not kept:
-        return Verified("no_valid_claims", **counts)
+        proven_gone = tuple(drop for drop, proven in map(gone, previous) if proven)
+        return Verified("no_valid_claims", dropped=proven_gone, **counts)
     if previous and len(kept) == len(previous) == len(carried) and all(
             _links(c) == _links(before[c.carried_from_claim_id]) for c in kept):
         return Verified("nothing_changed", **counts)
-
-    said = {d.claim_id: d for d in model_drops}
-    dropped: list[UnderstandingDroppedClaimV1] = []
-    for old in previous:
-        if old.claim_id in carried:
-            continue
-        problems = {standing(c.event_id)[0] for c in old.citations}
-        drop = said.get(old.claim_id)
-        detail: Optional[str]
-        if problems == {"evidence_expired"}:
-            reason, detail = "evidence_expired", None
-        elif None not in problems:
-            reason, detail = "evidence_unreadable", None
-        elif old.claim_id in refused_carry:
-            reason, detail = "superseded", f"its new version was refused: {refused_carry[old.claim_id]}"
-        elif drop is not None and drop.reason in MODEL_DROP_REASONS:
-            reason, detail = drop.reason, (" ".join(str(drop.detail or "").split())[:200] or None)
-        else:
-            reason, detail = "superseded", "the model did not return it"
-        dropped.append(UnderstandingDroppedClaimV1(claim_id=old.claim_id, reason=reason, detail=detail))
-    return Verified("version", tuple(kept), tuple(dropped), **counts)
+    return Verified("version", tuple(kept), tuple(gone(old)[0] for old in previous if old.claim_id not in carried), **counts)

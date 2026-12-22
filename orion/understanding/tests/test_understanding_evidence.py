@@ -92,6 +92,9 @@ def test_faculty_change_names_the_faculty():
 
 def test_a_label_of_only_numbers_is_not_content():
     assert evidence_text(ev("prediction_surprise", label="0.31 / 12")).reason == "numbers_only"
+    assert evidence_text(ev("vision_percept", label="12")).reason == "fields_missing"  # a template kind too
+    assert evidence_text(ev("vision_percept", label="12", entities=["chair"])).readable
+    assert evidence_text(ev("vision_percept", label="a chair by the door")).readable
 
 
 @pytest.mark.parametrize("kind", sorted(LABEL_DEPENDENT_KINDS))

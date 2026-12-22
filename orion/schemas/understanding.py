@@ -6,6 +6,8 @@ Design: docs/superpowers/specs/2026-12-21-understanding-step1a-shadow-design.md 
 * Every claim cites at least one stored ``temporal_self_event``. A citation's ``label`` is code-rendered evidence text
   (orion/understanding/evidence.py), never the raw ``label`` column and never model-written.
 * A run that yields no version is an ``UnderstandingMissV1`` with its reason. It is never an empty version.
+* A miss can still take claims out of the picture: the ones whose evidence is gone, and the ones the model said no longer
+  hold. So the picture is the latest version's claims without those a later miss dropped.
 """
 
 from __future__ import annotations
@@ -33,6 +35,7 @@ UnderstandingRefusalReason = Literal[
     "empty_claim",
     "restatement_only",
     "unreadable_evidence",
+    "duplicate_claim",
 ]
 
 
@@ -91,4 +94,5 @@ class UnderstandingMissV1(_Forbid):
     refused_claims_by_reason: dict[UnderstandingRefusalReason, int] = Field(default_factory=dict)
     gathered_by_kind: dict[str, int] = Field(default_factory=dict)
     refused_citations_by_kind: dict[str, int] = Field(default_factory=dict)
+    dropped_claims: list[UnderstandingDroppedClaimV1] = Field(default_factory=list)
     detail: Optional[str] = None

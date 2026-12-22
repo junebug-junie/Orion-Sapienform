@@ -27,7 +27,7 @@ PRIOR_ENTRIES_MAX = 3
 
 @dataclass(frozen=True)
 class EvidenceRule:
-    """``fields``: payload keys that must hold content. For ``template`` kinds a non-blank label also counts."""
+    """``fields``: payload keys that must hold content. For ``template`` kinds a label with words in it also counts."""
 
     source: ContentSource
     fields: tuple[str, ...] = ()
@@ -190,10 +190,11 @@ def evidence_text(event: Mapping[str, Any], body: Optional[Mapping[str, Any]] = 
         return no("no_content")
     if kind in LABEL_DEPENDENT_KINDS and not own:
         return no("label_missing")
-    if rule.source == "label" and not any(ch.isalpha() for ch in own):
+    worded = any(ch.isalpha() for ch in own)  # a label of digits alone says nothing, on any kind
+    if rule.source == "label" and not worded:
         return no("numbers_only")
     fields_held = all(_has_content(payload.get(f)) for f in rule.fields)
-    if rule.source == "template" and not own and not fields_held:
+    if rule.source == "template" and not worded and not fields_held:
         return no("fields_missing")
     if rule.source == "label" and rule.fields:
         if not fields_held:

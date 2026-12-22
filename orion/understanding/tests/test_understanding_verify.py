@@ -6,7 +6,7 @@ import pytest
 
 from orion.schemas.understanding import UnderstandingClaimV1
 from orion.understanding.verify import CandidateClaim as C
-from orion.understanding.verify import ModelDrop, claim_id_for, restates, verify
+from orion.understanding.verify import NOT_RETURNED, ModelDrop, claim_id_for, restates, standing_text, verify
 
 NOW = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
 TEXT = "Juniper is waiting on the cabinet fan before the next run."
@@ -70,7 +70,86 @@ def test_refusals(candidate, reason, kind):
 
 
 def test_length_bounds_are_inclusive():
-    assert len(run([C("x" * 12, ("a",)), C("y" * 280, ("a",))]).claims) == 2
+    assert len(run([C("x" * 12, ("a",)), C("y" * 280, ("b",))]).claims) == 2
+
+
+def test_evidence_expires_after_180_days_and_not_at_180():
+    for extra, outcome in ((timedelta(0), "version"), (timedelta(seconds=1), "no_valid_claims")):
+        edge = {**EVENTS, "edge": ev("edge", age=timedelta(days=180) + extra)}
+        assert run([C(TEXT, ("edge",))], events=edge).outcome == outcome
+
+
+def test_long_evidence_and_a_long_drop_detail_are_cut_to_fit_the_contract():
+    long_chat = {**BODIES, "chat": {"prompt": "is the fan here? " * 60, "response": "not yet"}}
+    prev = picture(C(TEXT, ("a", "chat")), bodies=long_chat)
+    assert len(prev[0].citations[1].label) == 280
+    got = run([C("Orion wants a calmer workshop.", ("b",))], prev, bodies=long_chat,
+              drops=[ModelDrop(prev[0].claim_id, "resolved", "the fan came " * 50)])
+    assert len(got.dropped[0].detail) == 200
+
+
+def test_a_second_claim_on_the_same_links_is_a_duplicate():
+    got = run([C(TEXT, ("a", "b")), C(TEXT, ("b", "a")), C("The cabinet fan is what Juniper still waits for.", ("a", "b"))])
+    assert len(got.claims) == 1 and got.refused_claims_by_reason == {"duplicate_claim": 2}
+    prev = picture(C(TEXT, ("a", "b")))
+    kept = C(TEXT, ("a", "b"), carried_from_claim_id=prev[0].claim_id)
+    got = run([kept, C("The cabinet fan is what Juniper still waits for.", ("a", "b"))], prev)
+    assert (got.outcome, got.refused_claims_by_reason) == ("nothing_changed", {"duplicate_claim": 1})
+
+
+def test_a_refused_rewrite_leaves_the_old_claim_standing():
+    prev = picture(C(TEXT, ("a",)), C("Orion wants a calmer workshop.", ("b",)))
+    one, two = (c.claim_id for c in prev)
+    for bad in (C("short", ("a",), carried_from_claim_id=one), C(TEXT, ("made_up",), carried_from_claim_id=one)):
+        got = run([bad, C("Orion wants a calmer workshop.", ("b",), carried_from_claim_id=two)], prev)
+        assert got.outcome == "nothing_changed" and sum(got.refused_claims_by_reason.values()) == 1
+        assert got.refused_carried_by_reason == {}
+        assert run([bad], prev).dropped[0].claim_id == two  # the other claim was left out; the rewritten one stays
+        assert [c.carried_from_claim_id for c in run([bad], prev).claims] == [one]
+
+
+def test_a_miss_drops_only_what_code_can_stand_behind():
+    prev = picture(C("Juniper chose the quieter fan model.", ("mem",)), C(TEXT, ("a",)))
+    mem, fan = (c.claim_id for c in prev)
+    invalid = {**BODIES, "mem": {"statement": "Juniper ordered a fan.", "invalid_at": NOW}}
+    invented = [C("Orion wants a calmer workshop.", ("made_up",))]
+    # the model left both claims out and wrote one that is refused: nothing leaves on its word alone
+    got = run(invented, prev)
+    assert (got.outcome, got.dropped) == ("no_valid_claims", ())
+    # evidence gone, or the model said why: the claim leaves even though no version is stored
+    got = run(invented, prev, bodies=invalid, drops=[ModelDrop(fan, "resolved", "the fan came")])
+    assert got.outcome == "no_valid_claims"
+    assert [(d.claim_id, d.reason, d.detail) for d in got.dropped] == [(mem, "evidence_unreadable", None), (fan, "resolved", "the fan came")]
+    # the picture's last claim can leave: an empty reply with a drop, and "nothing changed" over an invalidated memory
+    assert [d.reason for d in run([], prev[1:], drops=[ModelDrop(fan, "contradicted")]).dropped] == ["contradicted"]
+    got = run(None, prev[:1], bodies=invalid)
+    assert (got.outcome, [d.reason for d in got.dropped]) == ("no_valid_claims", ["evidence_unreadable"])
+    assert got.refused_carried_by_reason == got.refused_claims_by_reason == {"unreadable_evidence": 1}
+
+
+def test_a_claim_that_no_longer_passes_on_what_is_left_says_so():
+    prev = picture(C("The fan order is late again.", ("a", "mem")))
+    invalid = {**BODIES, "mem": {"statement": "Juniper ordered a fan.", "invalid_at": NOW}}
+    got = run(None, prev, bodies=invalid)
+    assert got.outcome == "no_valid_claims"
+    assert [(d.reason, d.detail) for d in got.dropped] == [("evidence_unreadable", "what is left of it did not pass: restatement_only")]
+
+
+def test_a_cited_event_whose_kind_left_the_allowlist_is_lost_not_invented():
+    prev = picture(C(TEXT, ("a", "b")))
+    moved = {**EVENTS, "b": {**EVENTS["b"], "source_kind": "gpu_wait"}}
+    got = run(None, prev, events=moved)
+    assert got.outcome == "version" and [c.event_id for c in got.claims[0].citations] == ["a"]
+    assert run([C(TEXT, ("a", "gpu"))], prev).refused_claims_by_reason == {"disallowed_kind": 1}
+
+
+def test_standing_text_is_what_cited_events_say_today():
+    prev = picture(C(TEXT, ("a", "mem")), C("Orion wants a calmer workshop.", ("b", "old2")),
+                   events={**EVENTS, "old2": ev("old2", age=timedelta(days=179))})
+    assert set(standing_text(prev, events=EVENTS, bodies=BODIES, as_of=NOW)) == {"a", "mem", "b"}  # old2 is gone
+    invalid = {**BODIES, "mem": {"statement": "Juniper ordered a fan.", "invalid_at": NOW}}
+    got = standing_text(prev, events=EVENTS, bodies=invalid, as_of=NOW)
+    assert set(got) == {"a", "b"} and got["a"] == "prime thought: the fan order is late again"
 
 
 def test_a_concern_or_a_second_readable_event_makes_it_more_than_a_restatement():
@@ -125,16 +204,16 @@ def test_every_previous_claim_that_is_not_carried_says_why():
     got = run([C("A new link between fan and dream.", ("a", "b")), C("short", ("a",), carried_from_claim_id=ids[0])], prev,
               drops=[ModelDrop(ids[1], "resolved", "it was cleaned"), ModelDrop("nobody", "resolved")])
     assert [(d.claim_id, d.reason, d.detail) for d in got.dropped] == [
-        (ids[0], "superseded", "its new version was refused: empty_claim"),
         (ids[1], "resolved", "it was cleaned"),
-        (ids[2], "superseded", "the model did not return it"),
+        (ids[2], "superseded", NOT_RETURNED),
     ]
+    assert [c.carried_from_claim_id for c in got.claims] == [None, ids[0]]  # the refused rewrite changed nothing
 
 
 def test_the_model_cannot_claim_evidence_reasons():
     prev = picture(C(TEXT, ("a",)))
     got = run([C("Orion wants a calmer workshop.", ("b",))], prev, drops=[ModelDrop(prev[0].claim_id, "evidence_expired")])
-    assert (got.dropped[0].reason, got.dropped[0].detail) == ("superseded", "the model did not return it")
+    assert (got.dropped[0].reason, got.dropped[0].detail) == ("superseded", NOT_RETURNED)
 
 
 def test_a_carried_claim_outlives_the_concern_but_loses_the_link():

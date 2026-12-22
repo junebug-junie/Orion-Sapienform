@@ -51,6 +51,9 @@ jobs:
           grep -v '^faster-whisper' services/orion-hub/requirements.txt > /tmp/hub-requirements.txt
           python -m pip install -r /tmp/hub-requirements.txt -r requirements-dev.txt \
             "fakeredis[lua]>=2.23,<3" "mcp>=1,<2" "pytest-timeout>=2.3,<3"
+      - name: Node must be here
+        # The page tests skip when node is missing. Fail instead, so a skip never reads as green.
+        run: node --version
       - name: Run services/orion-hub/tests
         env:
           PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/services/orion-hub

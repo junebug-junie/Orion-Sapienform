@@ -129,6 +129,16 @@ def lived_retry_issue(board: Any, state: Any, today: str) -> Optional[int]:
     return None
 
 
+def placed_concern(state: Any, issue: int) -> Optional[tuple[str, bool]]:
+    """(concern id, holds a slot) for the chore Prime holds or has waiting now, else None."""
+    ref = event_ref(issue)
+    for seated, group in ((True, "concerns"), (False, "waiting")):
+        for concern in getattr(state, group, None) or []:
+            if getattr(concern, "event_ref", None) == ref:
+                return str(concern.concern_id), seated
+    return None
+
+
 def refusal_from_answer(state: Any, intentions: Any, answer: Any) -> Optional[int]:
     """A drop of a seated chore that was not taken on. Letting go of a running turn is not a no."""
     drops = getattr(getattr(answer, "concerns", None), "drop", None) or []

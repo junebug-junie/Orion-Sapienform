@@ -896,6 +896,8 @@ class ExperienceCitesV1(_Forbid):
     cites: list[str] = Field(default_factory=list, max_length=32)  # event ids, bare or "experience:<id>"
     # Optional grammar_acts.act_id for act-producing callers (issues #5567, #5591). Accepts ``act_<hex>`` or
     # ``act:act_<hex>``. Stored beside citing_ref, never over it; ignored on code-marked cites (``|`` in citing_ref).
+    # DEPLOY ORDER: orion-durable-runs before any sender (orion-hub, orion-thought). An older durable-runs writes this
+    # id over citing_ref, with no error, and the row cannot be repaired. Do not roll durable-runs back alone.
     citing_act_id: Optional[str] = Field(default=None, max_length=200)
 
     @field_validator("citing_act_id", mode="before")

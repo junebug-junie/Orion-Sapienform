@@ -22,7 +22,7 @@ from app.dream_day_graph import (
 from app.dream_day_poll import DreamDayTicker, dreamt_day, next_run_id
 from app.dream_day_store import concerns_from_state
 from app.harness_step import HarnessStepFailed
-from app.run_acts import closed_event, run_act_family
+from app.run_acts import FAMILIES, build_run_act, closed_event, run_act_family
 from orion.memory.dream_day import (
     NO_TRACE_NOTE, ParsedAnswer, answer_refs, build_memories, canonical_ref, check_answer, day_window,
     dream_memory_id, experience_cites, grade, night_window, parse_answer,
@@ -557,6 +557,9 @@ def test_a_night_reads_the_day_writes_memories_and_records_cites():
         fields = world.stored["fields"]
         assert fields["day"] == DAY and fields["day_refs"] == [CYCLE] and fields["now_shown_id"] == "shown-1"
         assert world.cites == [("shown-1", [EXP], "dream_day:2026-11-17")]
+        # The act the ledger holds for this run (run_acts.py), not just any id (#5591).
+        assert world.cite_acts == [build_run_act(FAMILIES["dream_day"], {"run_id": RUN_ID}, opened_at=T0,
+                                                 grant_entry_id="g").act_id]
         detail = finish_detail(result)
         assert detail["line"] == "dream_day" and detail["memories_written"] == 1 and detail["produced"]
         assert detail["read_unread"] == [] and detail["cites"]["used"] == 1

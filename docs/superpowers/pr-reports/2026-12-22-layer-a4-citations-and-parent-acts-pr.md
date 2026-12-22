@@ -1,0 +1,146 @@
+## Why this exists
+
+When Orion paints something after reading an article, the system could not say so as a link between the two acts. The table for such links, `act_links`, held almost only Prime's own links, because the other organs never said which act was doing the citing, and new acts rarely said which act had asked for them.
+
+## The broader arc
+
+The December 2 design, Layer A4: a lasting record of which of Orion's acts led to which. The arc is trying to finish a chain across organs that Orion can read back.
+
+## What came before
+
+- PR #5583 built the table and the writer. This gives that writer more to write.
+- PR #5654 is only the main commit this branch started from. It is not related.
+
+## Related tickets
+
+- Organs other than Prime do not say which act made a citation: issue #5591. This does part of it.
+- Few acts name the act that caused them, so links rarely cross organs: issue #5590. This does part of it.
+- Nothing reads the link table: issue #5605. This adds a proposal page only, no code.
+- One test on main is already red and is not from this branch: issue #5687.
+
+## What this changes
+
+- When a curiosity run, painting, day dream, reminiscence or game line cites an earlier experience, the act that made the citation is stored next to it. The link table can then tie the two.
+- Three kinds of act now name what asked for them: work Orion carries after taking something on, a curiosity run that took Prime's question, and a reading that a curiosity run or an earlier reading asked for.
+
+## What this does not do
+
+- Nothing reads the links yet. [The proposal](https://github.com/junebug-junie/Orion-Sapienform/blob/feat/layer-a4-citations-and-parent-acts/docs/superpowers/specs/2026-12-22-act-links-letter-reader-design.md) suggests the daily letter, and waits for Juniper and Orion.
+- Old citations stay unlinked, except where they already resolved.
+- It does not turn on the FalkorDB copy of the graph. That stays off on purpose (issue #5568).
+- **Not verified on the running system.** Nothing is deployed.
+
+## Summary
+
+- New nullable column `experience_use.citing_act_id`. The citing act is stored beside `citing_ref`, never over it.
+- Five senders pass it: curiosity, painting, day dream, reminiscence, game lines.
+- The link writer drops a citing act that the act ledger does not hold.
+- `parent_act_id` is set for the three kinds of act above. A failed lookup opens the act with no parent.
+- A proposal for one reader of the table.
+
+## Outcome moved
+
+More organs can appear in `act_links`. From the last 30 days of citations that point at an act, about 29 non-Prime ones exist, and up to 22 come from organs wired here. Before this, all 13 `cites` rows were Prime's.
+
+## Current architecture
+
+Live on 2026-12-22: 110 links. 24 `caused` (all from Prime's question to curiosity), 73 `caused_candidate`, 13 `cites` (all Prime's).
+
+## Architecture touched
+
+orion-durable-runs (store, link writer, run acts), orion-hub (curiosity, readings, game lines), orion-thought (painting), and the shared schemas.
+
+## Files changed
+
+- `orion/grammar/durable_run_acts.py`: the act id of a durable run, for callers that only hold the run id
+- `orion/temporal_self/now.py`, `orion/schemas/temporal_self.py`: the citing act has its own field
+- `orion/grammar/act_links.py`, `services/orion-durable-runs/app/act_links_sync.py`: the ledger check
+- `orion/schemas/durable_run.py`, `services/orion-durable-runs/app/run_acts.py`: a run's parent act
+- `services/orion-hub/scripts/`: the senders, and the parent of a reading
+- `services/orion-thought/app/`: the painting's act
+- `services/orion-sql-db/manual_migration_experience_use_citing_act_v1.sql`: the column
+
+## Schema / bus / API changes
+
+- Added: `experience_use.citing_act_id`; optional `CuriosityRunBriefV1.parent_act_id`; optional `ExperienceUseRowV1.citing_act_id`.
+- Removed: none.
+- Renamed: none.
+- Behavior changed: `POST /temporal-self/now/use` used to write a given `citing_act_id` over `citing_ref`. It no longer does. No live row was written that way (0 rows start with `act:`).
+- Differs from the text of issue #5591, which asked for `act:<id>` inside `citing_ref`. Two readers match on the run's own ref there (the field goal verdict and the experience graph), so overwriting it would break them.
+- Compatibility notes: see the deploy order below.
+
+## Env/config changes
+
+None. No new grant: the existing grants are on whole tables, so they cover the new column.
+
+## Tests run
+
+```text
+orion-durable-runs, 12 touched or related files, on a throwaway Postgres 16: 171 passed
+orion-thought, 2 painting files: 85 passed
+orion-hub, 4 touched files: 85 passed
+Before the review fixes: orion-durable-runs full 1527 passed, 284 skipped (no test database)
+                         orion-hub curiosity/reading/game selection 1674 passed, 98 skipped
+                         shared schemas, grammar, curiosity, readings, temporal_self 1470 passed, 1 failed (issue #5687, on main)
+```
+
+## Evals run
+
+None. This change writes trace rows and changes no model prompt or choice, so no eval covers it.
+
+## Docker/build/smoke checks
+
+```text
+Images not built. Gates passed: migration required-by, table writers, integration seam, personal terms, git diff --check.
+```
+
+## Review findings fixed
+
+- Finding: deploying Hub or orion-thought before orion-durable-runs would overwrite `citing_ref` for good, with no error.
+  - Fix: the order is written here and beside the schema field.
+  - Evidence: `orion/schemas/temporal_self.py`, `ExperienceCitesV1`.
+- Finding: without the migration, the error named two other files.
+  - Fix: the 503 text names the new file too.
+  - Evidence: `services/orion-durable-runs/app/main.py`, `_now_read`.
+- Finding: no test checked the id that the day dream and the painting send, and none read the column back.
+  - Fix: tests for both, and one that posts a cite and reads the column on real Postgres.
+  - Evidence: `test_dream_day.py`, `test_painting_now.py`, `test_experience_now_postgres.py`.
+- Finding: the README did not mention the new request field.
+  - Fix: added.
+  - Evidence: `services/orion-durable-runs/README.md`.
+- Checked by the reviewer: the computed act ids match the live ledger for 46 of 46 citing curiosity runs, 33 of 33 Prime questions, and every painting, dream, reminiscence and game line sampled.
+
+## Restart required
+
+A deploy needs Juniper's yes. The order matters:
+
+1. The migration. One `ADD COLUMN`. It fits the post-pull auto-apply rules (not run yet).
+2. orion-cortex-orch and orion-durable-runs.
+3. orion-hub and orion-thought.
+
+If step 3 goes first, citations lose their run's ref for good, and a curiosity run that took Prime's question is refused. Do not roll orion-durable-runs back alone.
+
+## Risks / concerns
+
+- Severity: medium
+- Concern: the deploy order above. A pull that rebuilds the services in another order would do the damage.
+- Mitigation: nothing in code stops it, so the person who deploys has to hold it.
+
+- Severity: low
+- Concern: one wired link will rarely appear. A curiosity run has asked for a reading 3 times ever, last on 2026-11-21. Issue #5590 asks for a live row from each kind within 7 days, and this one will probably miss that.
+- Mitigation: the lookup is tested. Its live proof waits for the next such reading.
+
+- Severity: low
+- Concern: one reading leading to another will add about 40 `caused_candidate` rows a day (1,158 in the last 30 days), far more than every other kind.
+- Mitigation: they are marked as same-organ links, and the proposed reader skips them.
+
+Left out, with reasons:
+
+- Of issue #5591: `dream_carry` has no act of its own. Field goals and projects are cited by code, not by Orion. Reverie waits on issue #5543.
+- Of issue #5590: an attention win writes no act, so there is nothing to name. Promises already name their parent. A reading asked for in a chat, by the World Pulse or by Juniper gets no parent.
+
+## PR link
+
+Added after opening.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

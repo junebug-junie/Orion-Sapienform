@@ -137,8 +137,8 @@ class CuriosityNow:
 
     async def record_turn_cites(self, run_id: str, text: Optional[str], *, act_id: Optional[str] = None) -> Optional[dict]:
         """Close the run's read: POST the turn's cites (at most 3, possibly none) against the run's shown row.
-        Call only when the turn's model produced ``text``. ``act_id``: the run's act, stored beside each cite (#5591). The endpoint's verdict, or None when nothing was
-        posted or the post failed. Never raises."""
+        Call only when the turn's model produced ``text``. ``act_id``: the run's act, stored beside each cite
+        (#5591). The endpoint's verdict, or None when nothing was posted or the post failed. Never raises."""
         try:
             if not (self.enabled and self.root and run_id and str(text or "").strip()):
                 return None

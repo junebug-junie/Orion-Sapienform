@@ -106,6 +106,10 @@ After Orion's first review, at the code that answers it: durable-runs 1503 passe
 together from the repo root 7231 passed, 321 skipped. The promise fix from the third review came after that run; its test
 file was re-run and passed.
 
+After Orion's second review: durable-runs 1503 passed, 275 skipped. orion-hub and gpu-pool: 7139 passed, 449 skipped,
+17 failed in a shell without `node` on its path. 16 were JavaScript tests and one was a new test with a wrong input; all 17
+pass on a rerun with `node` available and that test fixed.
+
 Some of the skipped tests need Postgres. The two changed queries were checked on live Postgres, read-only: the history filter returned 57 rows without it and 56 with it, dropping only the named turn. The new sort was run on sample rows (urgent, chat, then the rest), not on the real table, which the read role cannot see.
 
 ## Evals run
@@ -147,6 +151,12 @@ Orion's first review (nine questions) led to these changes; a third subagent rev
 - A full page of 100 pending runs is logged with counts by priority (`durable_pending_page_full`).
 - From the subagent: a re-sent turn could open promises from a reply nobody saw. It no longer does.
 - The claims were run against a real Redis 7 server in a throwaway container: passed.
+
+Orion's second review (six questions) led to these changes; a fourth subagent review found no regression in them:
+
+- On a retry of a cut-short reply, Hub read the retry note and Orion's own cut text as Juniper's words (tone, stance, word count). It now reads only her message. The governor still has the same gap: issue #5669.
+- Hub trusted the request's own fields before saving as chat. It now also needs a live GPU hold that belongs to that chat run, which the GPU pool confirms.
+- `run.accepted` now records the run's workflow and priority, and `run.listener_wait` records the attempts already spent. Orion's read role can read both.
 
 ## Restart required
 

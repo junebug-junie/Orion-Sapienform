@@ -7954,6 +7954,16 @@ class CuriosityInvestigation:
                 ok=False,
                 error="chat_durable_disabled",
             )
+        if chat_persist and request.gpu_lease is None:
+            # The pool vouches for the run: its hold must be live and held by this chat run (checked just below).
+            # A request with no hold never came from an admitted chat.orion_turn run, so nothing is saved for it.
+            logger.warning("durable_chat_turn_refused_no_hold run=%s corr=%s", request.run_id, request.correlation_id)
+            return CuriosityTurnResultV1(
+                run_id=request.run_id,
+                correlation_id=request.correlation_id,
+                ok=False,
+                error="chat_durable_no_gpu_hold",
+            )
         key = f"{request.run_id}:{request.correlation_id}"
         if request.gpu_lease is not None:
             # Stage 4: the pool is the fence. Refuse a hold that is gone, re-granted (stale

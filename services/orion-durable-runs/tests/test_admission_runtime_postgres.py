@@ -491,6 +491,9 @@ def test_list_pending_pages_urgent_rows_first_so_a_long_backlog_cannot_hide_one(
         legacy = request("pending-legacy-0").model_dump(mode="json")
         legacy["admission"] = None                                   # no admission at all: sorts as background
         await store.submit(legacy)
+        accepted = [(await store.history(r))[0]["detail"] for r in ("pending-chat-1", "pending-legacy-0")]
+        assert [(d["workflow"], d["priority"]) for d in accepted] == [
+            ("curiosity.investigate", "interactive"), ("curiosity.investigate", "background")]
         assert [r["run_id"] for r in await store.list_pending(limit=3)] == ["pending-u-1", "pending-chat-1", "pending-bg-0"]
         assert [r["run_id"] for r in await store.list_pending()] == ["pending-u-1", "pending-chat-1", "pending-bg-0", "pending-bg-1", "pending-bg-2", "pending-legacy-0"]
     asyncio.run(with_database(scenario))

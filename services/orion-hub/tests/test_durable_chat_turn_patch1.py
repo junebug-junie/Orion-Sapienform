@@ -22,6 +22,7 @@ if str(HUB_ROOT) not in sys.path:
 from orion.core.bus.bus_schemas import AttachmentRefV1, BaseEnvelope, ServiceRef
 from orion.core.bus.codec import OrionCodec
 from orion.grammar.promise_view import PromiseView
+from orion.gpu_pool.client import durable_run_holder
 from orion.hub import turn_orchestrator
 from orion.hub.durable_chat_submit import (
     build_durable_chat_run_request,
@@ -36,7 +37,8 @@ from orion.schemas.chat_turn_run import (
 )
 from orion.schemas.cortex.contracts import CortexClientResult
 from orion.schemas.durable_run import CuriosityTurnRequestV1
-from orion.schemas.harness_finalize import FinalizeReflectionV1, HarnessRunV1
+from orion.schemas.gpu_pool import GpuLeaseRefV1
+from orion.schemas.harness_finalize import FinalizeReflectionV1, HarnessRunV1, PromiseV1
 
 
 class _FakeRedis:
@@ -158,6 +160,84 @@ async def test_persist_as_absent_keeps_no_write_on_unified_turn(monkeypatch):
     assert "persist_correlation_id" not in captured
 
 
+def _hold(chat_corr: str, *, holder: str | None = None) -> GpuLeaseRefV1:
+    return GpuLeaseRefV1(lease_id="hold-1", generation=1, role="chat",
+                         holder=holder or durable_run_holder(chat_turn_run_id(chat_corr)))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hold", ["none", "another_run", "ended"])
+async def test_a_chat_turn_without_its_own_live_gpu_hold_never_runs(monkeypatch, hold):
+    """The request's own fields can be forged; the GPU pool's answer is not the sender's to give."""
+    ci, chat_corr = _make_curiosity(chat_durable_enabled=True), str(uuid4())
+    gen = AsyncMock(return_value=("should not run", {}))
+    monkeypatch.setattr(ci, "_generate", gen)
+    monkeypatch.setattr("orion.gpu_pool.client.lease_status",
+                        AsyncMock(return_value=SimpleNamespace(status="released", reason=None, grant=None)))
+    ref = {"none": None, "ended": _hold(chat_corr),
+           "another_run": _hold(chat_corr, holder="durable-runs:session-roundup-1")}[hold]
+    req = CuriosityTurnRequestV1(
+        run_id=chat_turn_run_id(chat_corr), correlation_id="attempt-1", prompt="Hello", timeout_sec=300.0,
+        session_id="sess-1", source_tag=CHAT_ORION_TURN_TAG, persist_as="chat", chat_correlation_id=chat_corr,
+        gpu_lease=ref)
+    if hold == "none":
+        res = await ci._turn_result_for(req, hold_lock=False)
+        assert (res.ok, res.error) == (False, "chat_durable_no_gpu_hold")
+    else:
+        with pytest.raises(ValueError, match="gpu lease rejected"):
+            await ci._turn_result_for(req, hold_lock=False)
+    gen.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", ["is the camera up?", None])
+async def test_a_retry_never_reads_orions_cut_text_as_junipers_words(monkeypatch, stored):
+    """The retry prompt carries Orion's own cut text. Only Juniper's message is observed and appraised."""
+    class _Stop(Exception):
+        pass
+
+    seen: dict[str, Any] = {}
+
+    async def _appraise(**kw):
+        seen["appraised"] = kw["user_message"]
+        raise _Stop
+
+    monkeypatch.setattr(turn_orchestrator, "_run_pre_turn_appraisal", _appraise)
+    sent = "Your earlier attempt was cut short. I am so sorry, I failed.\n--- The turn ---\nis the camera up?"
+    with pytest.raises(_Stop):
+        await turn_orchestrator.execute_unified_turn(
+            bus=_FakeBus(), correlation_id="attempt-2", session_id="sess-1", user_message=sent,
+            payload={"mode": "orion"}, stored_user_message=stored,
+            emit_observation_fn=lambda *, surface_text, source_id: seen.update(observed=surface_text))
+    assert seen == {"observed": stored or sent, "appraised": stored or sent}
+
+
+@pytest.mark.asyncio
+async def test_a_retrys_stance_judges_junipers_message_and_sees_it_once(monkeypatch):
+    class _Stop(Exception):
+        pass
+
+    seen: dict[str, Any] = {}
+
+    def _stance_request(**kw):
+        seen.update(kw)
+        raise _Stop
+
+    monkeypatch.setattr(turn_orchestrator, "_run_pre_turn_appraisal", AsyncMock(return_value=(None, {})))
+    monkeypatch.setattr(turn_orchestrator, "StanceReactRequestV1", _stance_request)
+    with pytest.raises(_Stop):
+        await turn_orchestrator.execute_unified_turn(
+            bus=_FakeBus(), correlation_id="attempt-2", session_id="sess-1",
+            user_message="Your earlier attempt was cut short. I am so sorry, I failed.\nis the camera up?",
+            payload={"mode": "orion"}, stored_user_message="is the camera up?",
+            continuity_messages=[{"role": "assistant", "content": "Morning."},
+                                 {"role": "user", "content": "is the camera up?"}],
+            emit_observation_fn=lambda **_kw: None)
+    assert seen["user_message"] == seen["stance_inputs"]["user_message"] == "is the camera up?"
+    recent = str(seen["stance_inputs"]["recent_conversation"])
+    assert "Morning." in recent and "is the camera up?" not in recent
+
+
 @pytest.mark.asyncio
 async def test_persist_as_chat_wires_chat_metadata_continuity_and_persist_id(monkeypatch):
     ci = _make_curiosity(chat_durable_enabled=True)
@@ -201,8 +281,9 @@ async def test_persist_as_chat_wires_chat_metadata_continuity_and_persist_id(mon
         chat_caller_outside_docker=True,
         chat_user_message="Original question",
         chat_retry_remains=True,
-        fcc_model_label="llamacpp:agent",
+        gpu_lease=_hold("00000000-0000-4000-8000-000000000002"),
     )
+    monkeypatch.setattr("scripts.curiosity_investigation.validate_hold_ref", AsyncMock())
     res = await ci._turn_result_for(req, hold_lock=False)
     assert res.ok is True
     assert res.text == "Real chat reply."
@@ -211,7 +292,7 @@ async def test_persist_as_chat_wires_chat_metadata_continuity_and_persist_id(mon
     assert captured["payload"]["user_id"] == "juniper"
     assert captured["payload"]["surface_context"] == {"surface": "hub_chat"}
     assert captured["payload"]["attachments"][0]["sha256"] == "c" * 64
-    assert captured["payload"]["fcc_model_label"] == "llamacpp:agent"
+    assert captured["payload"]["gpu_lease"]["holder"] == "durable-runs:chat-00000000-0000-4000-8000-000000000002"
     assert captured["payload"]["resume_key"] == f"{chat_turn_run_id('00000000-0000-4000-8000-000000000002')}:chat"
     assert captured["correlation_id"] == "attempt-2-corr"
     # Bound as live chat is, so the reading and introspect tools work.
@@ -695,6 +776,37 @@ async def test_a_resent_turn_never_opens_promises_from_a_reply_nobody_saw(monkey
 
 
 _ACT_KW = dict(session_id="sess-1", source_label="hub_orion", client_meta=None)
+
+
+@pytest.mark.asyncio
+async def test_a_partly_failed_promise_batch_is_not_marked_done_and_reopens_under_the_same_ids(monkeypatch):
+    """First pass: one act out, one failed. A second pass sends both again; the ledger keeps the first open."""
+    from orion.grammar.promise_acts import promise_act_id, promise_ref
+
+    chat_corr, redis, sent = str(uuid4()), _FakeRedis(), []
+
+    async def _publish(_bus, event, **_kw):
+        sent.append(event.act.act_id)
+        if len(sent) == 2:
+            raise ConnectionError("bus blip")
+
+    monkeypatch.setattr("orion.grammar.publish.publish_grammar_event", _publish)
+    reflection = _make_run().reflection.model_copy(
+        update={"promises_made": [
+            PromiseV1(quote=q, offer=False, doer="orion", force="commits", act=q, done_when="it is in a later reply")
+            for q in ("I will check the camera logs tonight.", "I will send you the closet readings tomorrow.")]})
+
+    async def _run():
+        return await turn_orchestrator._publish_promise_acts(
+            _FakeBus(redis=redis), correlation_id=chat_corr, durable=True, reflection=reflection,
+            promise_view=SimpleNamespace(offers=[], open_promises=[]), **_ACT_KW)
+
+    first = await _run()
+    assert (first["published"], first["failed"]) == (1, 1) and redis.keys == {}
+    second = await _run()
+    assert (second["published"], second["failed"]) == (2, 0) and redis.keys
+    assert sent[:2] == sent[2:] == [promise_act_id(promise_ref(chat_corr, i)) for i in (0, 1)]
+    assert await _run() is None
 
 
 @pytest.mark.asyncio

@@ -63,7 +63,7 @@ def test_reading_turn_pool_timeout_waits_and_completes_without_spending_an_attem
         assert parked["listener_in_flight_resends"] == 1, "shares the duplicate-safe replay cap"
         assert parked["last_error"].startswith("pool_wait:1/2: ")
         assert ("run.listener_wait", {"waits": 1, "case": POOL_TIMEOUT, "retry_at": parked["hold"]["retry_at"],
-                                      "error": POOL_ERR}) in world.events
+                                      "error": POOL_ERR, "attempts_spent": 0}) in world.events
 
         world.now += timedelta(seconds=61)
         world.pool_status = "queued"

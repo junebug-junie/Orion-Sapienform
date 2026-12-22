@@ -109,7 +109,11 @@ class DurableRunRegistryStore:
             inserted = await (await conn.execute("INSERT INTO durable_admission_runs(run_id,request,created_at,updated_at) VALUES (%s,%s,%s,%s) ON CONFLICT(run_id) DO NOTHING RETURNING *",
                                                 (run_id, Jsonb(request), now, now))).fetchone()
             if inserted:
-                await self._event(conn, run_id, "run.accepted", {}, event_id=f"accepted:{run_id}", now=now)
+                # Readable by orion_readonly, which cannot read ``request`` (it holds prompts): a census of pending
+                # runs by priority and workflow joins this event to durable_admission_runs.terminal IS NULL.
+                facts = {"workflow": request.get("workflow"),
+                         "priority": (request.get("admission") or {}).get("priority") or "background"}
+                await self._event(conn, run_id, "run.accepted", facts, event_id=f"accepted:{run_id}", now=now)
                 return inserted
             row = await (await conn.execute("SELECT * FROM durable_admission_runs WHERE run_id=%s", (run_id,))).fetchone()
             def comparable(value):

@@ -287,7 +287,8 @@ async def listener_wait(admission: AdmissionDeps, state: dict, exc: BaseExceptio
     logger.warning("durable_listener_wait run=%s case=%s waits=%s retry_in=%.0fs err=%s", state.get("run_id"),
                    case, count, delay, err)
     await admission.event(state, "run.listener_wait",
-                          {"waits": count, "case": case, "retry_at": at, "error": str(err)[:300]})
+                          {"waits": count, "case": case, "retry_at": at, "error": str(err)[:300],
+                           "attempts_spent": int(state.get("attempt") or 0)})    # unchanged by this wait
     update = {**released, **waiting, counter: count, "last_error": error,
               "hold": {"retry_at": at, LISTENER_WAIT_HOLD_KEY: count, "case": case}, **(extra or {})}
     if waiting.get("status") == "retrying":

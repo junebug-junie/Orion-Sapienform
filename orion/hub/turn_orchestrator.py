@@ -1311,16 +1311,19 @@ async def _execute_unified_turn_body(
         # work-class route once here so no caller's chat label can send a chat-class attach.
         resolved_fcc_model_label = f"{FCC_LLAMACPP_MODEL_PREFIX}{GPU_LEASE_ROUTE}"
 
+    # What Juniper said. On a durable chat retry of a cut-short reply, ``user_message`` also carries the retry note
+    # and Orion's own cut text: that must never be read as her words (her tone, her word count).
+    heard_message = user_message if stored_user_message is None else stored_user_message
     if emit_observation_fn is not None:
         try:
-            emit_observation_fn(surface_text=user_message, source_id=session_id or "anonymous")
+            emit_observation_fn(surface_text=heard_message, source_id=session_id or "anonymous")
         except Exception:
             logger.debug("emit_observation hook failed corr=%s", correlation_id, exc_info=True)
     else:
         try:
             from orion.mind.substrate_emit import emit_observation
 
-            emit_observation(surface_text=user_message, source_id=session_id or "anonymous")
+            emit_observation(surface_text=heard_message, source_id=session_id or "anonymous")
         except Exception:
             logger.debug("emit_observation failed corr=%s", correlation_id, exc_info=True)
 
@@ -1361,7 +1364,7 @@ async def _execute_unified_turn_body(
         bus=bus,
         correlation_id=correlation_id,
         session_id=session_id,
-        user_message=user_message,
+        user_message=heard_message,
         continuity_messages=continuity_messages,
         settings=cfg,
         gpu_lease=turn_gpu_lease,
@@ -1460,7 +1463,7 @@ async def _execute_unified_turn_body(
     if history_only:
         last = history_only[-1]
         last_content = str(last.get("content") or "").strip() if isinstance(last, dict) else None
-        if last_content is not None and last_content == user_message.strip():
+        if last_content is not None and last_content == heard_message.strip():
             history_only = history_only[:-1]
     recent_turns = build_turn_window(
         history_only, max_turns=HARNESS_RECENT_TURNS_MAX, keep_timestamps=True
@@ -1470,7 +1473,7 @@ async def _execute_unified_turn_body(
     # stance_inputs["harness_user_message"] below also takes the stance view:
     # every stance_inputs key is rendered into the stance prompt, and the full
     # message is exactly what a stance view leaves out.
-    stance_view = (stance_view_message or "").strip()
+    stance_view = (stance_view_message or stored_user_message or "").strip()    # a chat retry: judge her message
     stance_user_message = appraisal or stance_view or user_message
     stance_inputs: dict[str, Any] = {"user_message": stance_user_message}
     if utterance_origin in ("juniper", "orion"):
@@ -1635,7 +1638,7 @@ async def _execute_unified_turn_body(
             bus=bus,
             correlation_id=correlation_id,
             session_id=session_id,
-            user_message=user_message,
+            user_message=heard_message,
             repair_bundle=repair_bundle,
             stance_disposition="stance_timeout",
             stance_disposition_reasons=[timeout_reason],
@@ -1682,7 +1685,7 @@ async def _execute_unified_turn_body(
             bus=bus,
             correlation_id=correlation_id,
             session_id=session_id,
-            user_message=user_message,
+            user_message=heard_message,
             repair_bundle=repair_bundle,
             stance_disposition=thought.disposition,
             stance_disposition_reasons=thought.disposition_reasons,
@@ -1701,7 +1704,7 @@ async def _execute_unified_turn_body(
         bus=bus,
         correlation_id=correlation_id,
         session_id=session_id,
-        user_message=user_message,
+        user_message=heard_message,
         repair_bundle=repair_bundle,
         stance_disposition=thought.disposition,
         stance_disposition_reasons=thought.disposition_reasons,
@@ -1718,7 +1721,7 @@ async def _execute_unified_turn_body(
     prime_task = asyncio.create_task(_build_prime_block(bus, settings=cfg, correlation_id=correlation_id))
     situation_bundle = await _build_situation_prompt_fragment(
         session_id=session_id,
-        user_message=user_message,
+        user_message=heard_message,
         payload=payload,
         settings=cfg,
         correlation_id=correlation_id,

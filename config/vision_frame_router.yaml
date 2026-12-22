@@ -75,7 +75,7 @@ streams:
     # Opt-in identity_face secondary dispatch (2026-08-26, docs/superpowers/
     # specs/2026-08-21-...-design.md section 4/6.1) -- deliberately NOT in
     # defaults.triggered above; see policy.py's decide_identity docstring for
-    # why a global default would be wrong here. carbon stays opted out.
+    # why a global default would be wrong here.
     triggered:
       task_type: retina_fast
       trigger_labels: [person, dog]

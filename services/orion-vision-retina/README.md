@@ -380,6 +380,22 @@ does not reset the camera's encoder.
 
 Settings live in `app/settings.py` (Pydantic). Schemas: `orion/schemas/vision.py` (`VisionFramePointerPayload`) — already in `orion/schemas/registry.py`; this service does not register new schema types.
 
+### Laptop webcam instance, carbon (2026-12-22)
+
+Setup and off switch: `docs/operations/carbon-webcam.md`. A webcam (`RETINA_SOURCE_TYPE=webcam`) is often blind
+on purpose, so `app/eye_state.py` decides whether it can see before anything is published:
+
+| `eye_state` in system health | Meaning |
+|---|---|
+| `seeing` | pictures are going out |
+| `paused` | the file `paused` exists in `RETINA_PAUSE_HOST_DIR`; the camera is released, so a video call can have it |
+| `covered` | the picture is black (99th percentile brightness at or below `RETINA_COVERED_MAX_BRIGHTNESS`): lid, shutter, no light |
+| `no_frame` | the camera is missing, busy or failing |
+
+A blind webcam publishes no frame. `orion-vision-window` turns 120 s of silence into presence `unknown`, so Orion
+reads "I can't see", never "nobody is there". A black picture would have read as an empty chair. Other source types are
+unchanged and report `eye_state: null`.
+
 ## Run locally
 
 ```bash

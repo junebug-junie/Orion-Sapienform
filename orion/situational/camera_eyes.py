@@ -61,7 +61,7 @@ CAMERA_EYES_DEADLINE_SEC = 2.0
 # orion-thought (tests/test_camera_eyes.py pins this).
 DEFAULT_CAMERA_DESCRIPTIONS: dict[str, dict[str, Any]] = {
     "cam0": {"name": "your office camera", "view": "the office where Juniper works", "outside": False},
-    "carbon": {"name": "the laptop webcam", "view": "Juniper at her laptop", "outside": False},
+    "carbon": {"name": "the laptop webcam", "view": "whoever is at Juniper's laptop", "outside": False},
     "walkway": {
         "name": "your outdoor camera",
         "view": "the community walkway, the street and our patio",

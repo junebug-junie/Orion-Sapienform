@@ -104,7 +104,7 @@ def test_hub_perception_defaults_on_with_cortex_exec_stream_defaults() -> None:
     assert cfg.perception_max_age_seconds == 900
     # Same room cameras and street camera cortex-exec reads by default.
     assert cfg.perception_stream_ids == ["carbon", "cam0"]
-    assert cfg.street_stream_ids == ["doorbell", "walkway", "cam0"]
+    assert cfg.street_stream_ids == ["doorbell", "walkway", "cam0", "carbon"]
 
 
 def test_hub_flag_false_is_the_kill_switch() -> None:
@@ -288,8 +288,9 @@ def test_worst_case_perception_fits_the_live_7200_cap_with_every_caution(monkeyp
     # at once, each with its own framing; the 7200 cap below still holds.
     # 2026-11-04: 2250 with the office camera (cam0) as a third framed part;
     # the hard 7200 cap is what protects the prompt, and still holds.
+    # 2026-12-22: 2801 with the laptop webcam (carbon) as a fourth part.
     added = len(on_text) - len(off_text)
-    assert 0 < added < 2600, added
+    assert 0 < added < 3100, added
     assert len(on_text) <= 7200
 
 

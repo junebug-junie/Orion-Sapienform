@@ -339,7 +339,8 @@ def test_same_trail_pair_is_not_published_as_a_lead(monkeypatch) -> None:
     plumbing = frozenset(("bus:req", "bus:reply(+1 copies)"))
     assert len(filtered) == 2 and plumbing not in filtered
     assert any("removed: 1 of 3 scored, 1 of the top 3" in n for n in notes)
-    assert any("are kept: 0 of the 2 rows here" in n for n in notes)
+    assert all(e.link in ("none", "unknown") and e.wildcard is False for e in filtered.values())
+    assert any("traffic link of the 2 rows kept" in n and "0 with a pooled channel" in n for n in notes)
 
     def boom(*a, **k):
         raise RuntimeError("db down")
@@ -347,5 +348,6 @@ def test_same_trail_pair_is_not_published_as_a_lead(monkeypatch) -> None:
     unfiltered, notes = cycle(boom)
     assert len(unfiltered) == 3 and plumbing in unfiltered
     assert any("NOT removed" in n for n in notes)
+    assert all(e.link is None and e.wildcard is None for e in unfiltered.values())
     # BH q is over the full family either way, so filtering cannot make a survivor look stronger.
     assert all(filtered[k].bh_q == unfiltered[k].bh_q for k in filtered)

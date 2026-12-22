@@ -40,7 +40,7 @@ import numpy as np
 
 from orion.substrate import whole_body_structure as wbs
 from orion.substrate.causal_geometry_channels import TWO_SIDED_BUS_CHANNELS
-from orion.substrate.causal_geometry_links import members_by_name
+from orion.substrate.causal_geometry_links import is_pooled, members_by_name
 
 WINDOW_BUCKETS = wbs.BUCKETS_PER_DAY  # 24 h of 5-minute buckets
 SPAN_DAYS = 7  # channel rule and shifted null draw from the last 7 days of surprise
@@ -66,10 +66,7 @@ class PairReading:
 
     @property
     def wildcard(self) -> bool:
-        """A channel that can gain a member. ``reply:*`` and ``result:*`` do not: their star is a request id."""
-        return any(
-            "*" in m and "reply" not in m and "result" not in m for m in (*self.body_members, *self.mind_members)
-        )
+        return is_pooled((*self.body_members, *self.mind_members))
 
 
 @dataclass(frozen=True)

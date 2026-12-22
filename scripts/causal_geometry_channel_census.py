@@ -9,8 +9,8 @@ Not in CI (needs live Postgres). After deploying field-digester + sql-writer:
 Prints source row counts, kept channels by prefix (body/bus/mind/world), and
 channels dropped for missingness or constancy. Does not run pairwise scoring.
 
-Then runs the message-link read (issue #4869) on the same window and exits 1 when no kept pair
-shares a message trail: request and reply pairs always do, so none means the read or a channel name broke.
+Then runs the message-link read (issue #4869) on the same window and exits 1 when no channel
+is sent by the sensor service, or no kept pair shares a message trail: request and reply pairs always do, so none means the read or a channel name broke.
 """
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from orion.substrate.causal_geometry_channels import fetch_surprise_channels  # noqa: E402
 from orion.substrate.causal_geometry_engine import DEFAULT_WINDOW_HOURS  # noqa: E402
-from orion.substrate.causal_geometry_links import LINK_SAME_TRAIL, load_links  # noqa: E402
+from orion.substrate.causal_geometry_links import LINK_SAME_TRAIL, SENSOR_ORGAN, load_links  # noqa: E402
 
 
 def _postgres_uri() -> str:
@@ -87,6 +87,9 @@ def main() -> int:
     print("bus_pair_links: " + " ".join(f"{k}={n}" for k, n in sorted(found.items())))
     if not found[LINK_SAME_TRAIL]:
         print("FAIL: no pair shares a message trail; the link read or the channel names are broken", file=sys.stderr)
+        return 1
+    if not any(SENSOR_ORGAN in by for by in links.publisher_share.values()):
+        print(f"FAIL: no channel is sent by {SENSOR_ORGAN!r}; sensor_service labels are broken", file=sys.stderr)
         return 1
     return 0
 

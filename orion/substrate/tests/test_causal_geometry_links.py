@@ -160,3 +160,12 @@ def test_the_loader_and_the_links_give_a_channel_the_same_name(monkeypatch):
     trails = links.trail_rows([("turn-1", '["orion:a", "orion:b"]')], turn_ids=["turn-1"])
     assert {name for row in trails for name in row[:2]} == set(loaded) == {"bus:orion:a", "bus:orion:b", "mind:turns"}
     assert "'bus:' ||" in links.SQL_PUBLISHERS  # the third reader builds the same prefix in SQL
+
+
+def test_the_sensor_service_has_the_name_it_publishes_under():
+    """A rename there would turn every sensor_service label into none (review of PR #5651)."""
+    from pathlib import Path
+
+    env = Path(__file__).resolve().parents[3] / "services/orion-biometrics/.env_example"
+    names = [ln.split("=", 1)[1].strip() for ln in env.read_text().splitlines() if ln.startswith("SERVICE_NAME=")]
+    assert names == [links.SENSOR_ORGAN]

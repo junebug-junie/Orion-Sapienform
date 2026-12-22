@@ -24,6 +24,7 @@ import logging
 import math
 import re
 import time
+from collections import Counter
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -40,7 +41,7 @@ from orion.schemas.causal_geometry import (
     CausalGeometrySnapshotV1,
     CausalGeometrySnapshotV2,
 )
-from orion.substrate.causal_geometry_links import LINK_SAME_PUBLISHER, LINK_SAME_TRAIL, ChannelLinks
+from orion.substrate.causal_geometry_links import LINK_SAME_TRAIL, ChannelLinks, is_pooled
 
 logger = logging.getLogger(__name__)
 
@@ -729,18 +730,17 @@ def rank_scored_pairs(pair_results: Sequence[PairResult]) -> List[PairResult]:
     return scored
 
 
-def linked_pairs(
+def pair_labels(
     pair_results: Sequence[PairResult], links: ChannelLinks, members: Mapping[str, Sequence[str]]
 ) -> Dict[Tuple[str, str], str]:
-    """Pairs tied by message traffic -> how (issue #4869). ``same_trail``: they carry the same correlation ids,
-    one job seen twice, not a lead."""
-    found = {
-        (r.channel_a, r.channel_b): links.link(
+    """What message traffic says about each pair (issue #4869). ``same_trail``: they carry the same correlation
+    ids, one job seen twice, not a lead."""
+    return {
+        (r.channel_a, r.channel_b): links.classify(
             members.get(r.channel_a, [r.channel_a]), members.get(r.channel_b, [r.channel_b])
         )
         for r in pair_results
     }
-    return {pair: how for pair, how in found.items() if how}
 
 
 def build_edges_v2(
@@ -750,11 +750,14 @@ def build_edges_v2(
     window_end: datetime,
     top_n: int = DEFAULT_TOP_EDGES,
     exclude: AbstractSet[Tuple[str, str]] = frozenset(),
+    labels: Optional[Mapping[Tuple[str, str], str]] = None,
+    members: Optional[Mapping[str, Sequence[str]]] = None,
 ) -> List[CausalGeometryEdgeV2]:
     """Publish the top `top_n` scored pairs by P(real). No BH alpha gate.
 
     `exclude` holds (channel_a, channel_b) pairs that never take a slot. BH q is still computed
     over every scored pair, so dropping pairs does not make the rest look stronger.
+    `labels` puts each pair's traffic link on its row, so a reader can skip the ones it does not trust.
     Every published row is `observed_lead`.
     """
     _assign_bh_qvalues(pair_results)
@@ -774,6 +777,10 @@ def build_edges_v2(
                 window_end=window_end,
                 claim_kind=CAUSAL_GEOMETRY_CLAIM_OBSERVED_LEAD,
                 bh_q=result.bh_q,
+                link=(labels or {}).get((result.channel_a, result.channel_b)),
+                wildcard=None if labels is None else any(
+                    is_pooled((members or {}).get(ch, [ch])) for ch in (result.channel_a, result.channel_b)
+                ),
             )
         )
     return edges
@@ -1114,10 +1121,11 @@ def build_snapshot_v2(
         apply_fdr=False,
         deadline_monotonic=deadline_monotonic,
     )
-    linked = linked_pairs(pair_results, links, members or {}) if links is not None else {}
-    plumbing = {pair for pair, how in linked.items() if how == LINK_SAME_TRAIL}
+    labels = pair_labels(pair_results, links, members or {}) if links is not None else None
+    plumbing = {pair for pair, how in (labels or {}).items() if how == LINK_SAME_TRAIL}
     edges = build_edges_v2(
-        pair_results, window_start=window_start, window_end=window_end, top_n=top_n, exclude=plumbing
+        pair_results, window_start=window_start, window_end=window_end, top_n=top_n, exclude=plumbing,
+        labels=labels, members=members,
     )
     divergence = build_divergence(edges, pair_results, topology, min_samples=min_samples)
 
@@ -1134,11 +1142,13 @@ def build_snapshot_v2(
             f"{sum(p in plumbing for p in ranked)} of {len(ranked)} scored, "
             f"{sum(p in plumbing for p in ranked[:top_n])} of the top {min(top_n, len(ranked))} before the cut."
         )
-        kept = [p for p in ranked if p not in plumbing][:top_n]
+        kinds = Counter(e.link for e in edges)
         notes.append(
-            f"same-sender pairs (one service sends at least a quarter of both channels) are kept: "
-            f"{sum(linked.get(p) == LINK_SAME_PUBLISHER for p in kept)} of the {len(kept)} rows here. "
-            f"One service's clock or outage can move both."
+            f"traffic link of the {len(edges)} rows kept: "
+            + ", ".join(f"{kind}={n}" for kind, n in sorted(kinds.items()))
+            + f"; {sum(bool(e.wildcard) for e in edges)} with a pooled channel; {sum(e.lag_sec == 0 for e in edges)} at "
+            "lag 0, which moved together and show no direction. unknown could not be tested and may still be one job "
+            "seen twice; same_publisher shares a sender, whose clock or outage can move both."
         )
     if table_row_counts:
         before = table_row_counts.get("meta:channels_before_copy_merge")

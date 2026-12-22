@@ -75,6 +75,15 @@
     return notes.some((note) => typeof note === 'string' && note.includes('P(real)'));
   }
 
+  // What message traffic says about a pair (issue #4869). Only the first two explain the number away.
+  const PAIR_LINK_TEXT = {
+    same_trail: 'same messages',
+    same_publisher: 'same sender',
+    sensor_service: 'sent by the sensor service',
+    none: 'no traffic link found',
+    unknown: 'not tested',
+  };
+
   function renderEdgesTable(container, edges, { isV2 } = { isV2: false }) {
     if (!container) return;
     container.textContent = '';
@@ -98,12 +107,12 @@
 
     const scoreHeader = isV2 ? 'P(real)' : 'legacy p-value';
     const headers = isV2
-      ? ['source_id', 'target_id', 'lag_sec', 'strength', scoreHeader, 'BH q', 'claim_kind', 'n_samples']
+      ? ['source_id', 'target_id', 'lag_sec', 'strength', scoreHeader, 'BH q', 'traffic link', 'pooled channel', 'claim_kind', 'n_samples']
       : ['source_id', 'target_id', 'lag_sec', 'strength', scoreHeader, 'claim_kind', 'n_samples'];
     const { table, tbody } = buildTable(headers);
     for (const edge of sorted) {
       const values = isV2
-        ? [edge?.source_id, edge?.target_id, edge?.lag_sec, edge?.strength, edge?.significance, edge?.bh_q, edge?.claim_kind, edge?.n_samples]
+        ? [edge?.source_id, edge?.target_id, edge?.lag_sec, edge?.strength, edge?.significance, edge?.bh_q, PAIR_LINK_TEXT[edge?.link] ?? edge?.link, edge?.wildcard ? 'yes' : null, edge?.claim_kind, edge?.n_samples]
         : [edge?.source_id, edge?.target_id, edge?.lag_sec, edge?.strength, edge?.significance, edge?.claim_kind, edge?.n_samples];
       appendRow(tbody, values, 'border-b border-gray-800 text-gray-300');
     }
@@ -309,15 +318,6 @@
     if (!feature || typeof feature !== 'object') return [null, null, null];
     return [fmtNum(feature.z, 2), drawsBeaten(feature), feature.channels ?? null];
   }
-
-  // What message traffic says about a pair (issue #4869). Only the first two explain the number away.
-  const PAIR_LINK_TEXT = {
-    same_trail: 'same messages',
-    same_publisher: 'same sender',
-    sensor_service: 'sent by the sensor service',
-    none: 'no traffic link found',
-    unknown: 'not tested',
-  };
 
   // The strongest body x mind pairs of the newest hour that names any.
   function renderTopPairs(target, rows) {

@@ -25,6 +25,10 @@ class CausalGeometryEdgeV1(BaseModel):
     window_end: datetime
 
 
+# What message traffic says about a pair of channels (issue #4869, orion/substrate/causal_geometry_links.py).
+TrafficLink = Literal["same_trail", "same_publisher", "sensor_service", "none", "unknown"]
+
+
 class CausalGeometryEdgeV2(BaseModel):
     """Layer 1 lead row. `significance` is P(real) = 1 - time-shift p, not a p-value.
 
@@ -53,6 +57,9 @@ class CausalGeometryEdgeV2(BaseModel):
             "None if this pair was never scored."
         ),
     )
+    # None: the link read failed, or the row is from before issue #4869. `unknown` could not be tested.
+    link: TrafficLink | None = None
+    wildcard: bool | None = None  # one side pools several channels, such as orion:signals:*
 
 
 class CausalGeometryDivergenceEntryV1(BaseModel):
@@ -146,7 +153,7 @@ class StructurePairV1(BaseModel):
     body: str
     mind: str
     r: float = Field(ge=-1.0, le=1.0)
-    link: Literal["same_trail", "same_publisher", "sensor_service", "none", "unknown"]
+    link: TrafficLink
     wildcard: bool = False
 
 

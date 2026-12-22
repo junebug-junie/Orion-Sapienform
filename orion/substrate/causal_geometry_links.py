@@ -245,6 +245,12 @@ def load_links_twice(uri: str, window_start: datetime, window_end: datetime) -> 
         return load_links(uri, window_start, window_end)
 
 
+def is_pooled(members: Sequence[str]) -> bool:
+    """A channel that counts several as one and can gain a member. ``reply:*`` and ``result:*`` do not: their
+    star is a request id."""
+    return any("*" in m and "reply" not in m and "result" not in m for m in members)
+
+
 def members_by_name(names: Sequence[str], groups: Sequence[Sequence[str]]) -> dict[str, list[str]]:
     """Merged channel name -> its members, from ``merge_named_copies`` (``info["groups"]``)."""
     by_first = {g[0]: list(g) for g in groups}

@@ -25,6 +25,9 @@ REPEAT_WINDOW = timedelta(hours=24)
 # How ``asked_by`` begins when Prime or Juniper asked for the look: by itself, or by an answer that says to look there first.
 DIRECTION_REF = "agenda_direction:"
 ASKED_FOR = (REQUEST_REF, DIRECTION_REF)
+# A model may choose a tied step only in this activation of Prime: none at rest (issue #5707 asks), and none while a thought needs the lane.
+# The explorer reads it before it asks, and orion-durable-runs again just before it sends the call.
+PICK_ACTIVATION = "gathering"
 
 # The context has not passed its replay (step 3b of the design). The patch that shows it passed changes this line, and that patch
 # must also store the closing time of the comparison of modes before the first context-led look.
@@ -177,6 +180,6 @@ def public_work(work: Mapping[str, Any], hidden: Iterable[str], *, hide: bool) -
 
 
 __all__ = [
-    "ASKED_FOR", "CONTEXT_LED_WAITS", "ChainLimits", "DIRECTION_REF", "DOMAINS", "MODE_TEST_TOO_SHORT", "REPLAY_PASSED", "Start", "db_time_left", "draw_mode", "due_domains",
+    "ASKED_FOR", "CONTEXT_LED_WAITS", "ChainLimits", "DIRECTION_REF", "DOMAINS", "MODE_TEST_TOO_SHORT", "PICK_ACTIVATION", "REPLAY_PASSED", "Start", "db_time_left", "draw_mode", "due_domains",
     "full_pass_days", "held_down", "mode_shares", "pick_start", "public_work", "waited", "why_refused",
 ]

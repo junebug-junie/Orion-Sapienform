@@ -741,6 +741,11 @@ services:
       - public.chat_history_log
       - public.harness_turn_trace
       - public.orion_want_event
+    - at: orion/exploration/labels.py:LABELS_SQL
+      tables:
+      - public.episode_memory
+      - public.episode_memory_referent
+      - public.temporal_self_event
     tables:
     - name: public.exploration_finding
       privileges: [INSERT, SELECT]

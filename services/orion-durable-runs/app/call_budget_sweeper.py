@@ -7,8 +7,13 @@ one is counted. Then it deletes refusals older than seven days.
 
 A planned call carries the durable run id that planned it (``plan_batch_id``). This service owns the run registry,
 so it can say whether that run is over: a finished run's unsent calls go back at once, a running run keeps
-them however long it waits for the Denver hour, and an id the registry has never seen waits for the four-hour
-ceiling.
+them for at most 24 hours while it waits for the Denver hour, and an id the registry has never seen waits for the
+four-hour ceiling.
+
+Why the 24 hours (issue #5676): held calls always count, and a live run is not sure to close. After a crash the next
+process drives every run whose ``terminal`` is NULL, and ``finish_projection`` closes it when the graph ends, its
+deadline passes, it is cancelled, or it keeps failing to resume. A paused run, and a run with no deadline that waits
+for a card, reach none of those.
 """
 
 from __future__ import annotations
@@ -56,6 +61,7 @@ def run_once(dsn: str, *, connect: Callable[[str], AbstractContextManager[Any]] 
             "refunded": len(swept.refunded_call_ids),
             "hourly_refunded": swept.hourly_refunded,
             "unclaimed_refunded": swept.unclaimed_refunded,
+            "held_too_long_refunded": swept.held_too_long_refunded,
             "sent_counted": len(swept.counted_call_ids),
             "refusals_pruned": None,
             "prune_error": None,
@@ -90,9 +96,10 @@ class CallBudgetSweeper:
         self.last, self.last_error = report, report["prune_error"]
         if report["prune_error"]:
             logger.warning("call_budget_prune_failed error=%s", report["prune_error"])
-        logger.info("call_budget_sweep refunded=%s hourly=%s unclaimed=%s sent_counted=%s refusals_pruned=%s",
+        logger.info("call_budget_sweep refunded=%s hourly=%s unclaimed=%s held_too_long=%s sent_counted=%s "
+                    "refusals_pruned=%s",
                     report["refunded"], report["hourly_refunded"], report["unclaimed_refunded"],
-                    report["sent_counted"], report["refusals_pruned"])
+                    report["held_too_long_refunded"], report["sent_counted"], report["refusals_pruned"])
         return report
 
     async def run_forever(self, stop: asyncio.Event) -> None:

@@ -40,6 +40,7 @@ from app.harness_step import (
     TURN_REPLY_GRACE_SEC, HarnessStepFailed, RunTurn, harness_step_correlation_id, run_harness_step, step_detail,
 )
 from orion.harness.cut_short import CUT_SHORT_CODES
+from orion.hub.chat_turn_path import REFUSED_LIVE
 from orion.schemas.consult_turn_run import (
     CONSULT_ORION_TURN_STEP_KEY, CONSULT_ORION_TURN_TAG, ConsultOrionTurnBriefV1,
 )
@@ -136,6 +137,8 @@ def kept_cut_short(state: dict[str, Any], step_key: str) -> dict[str, Any] | Non
     steps = state.get("steps") or {}
     if not carried or step_key in steps:
         return None
+    if REFUSED_LIVE in str(state.get("last_error") or ""):
+        return None    # another reply is saved for this message; this text would be a second one (issue #5683)
     text = f"{CUT_SHORT_LABEL}\n{carried}"
     record = {"step_key": step_key, "text": text, "final_len": len(text), "debug": {},
               "turn_correlation_id": (state.get("harness_turn_meta") or {}).get("turn_correlation_id"),

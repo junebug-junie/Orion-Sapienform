@@ -40,6 +40,13 @@ from typing import Any, Awaitable, Callable, Literal
 
 from app.graph import HARNESS_META_DETAIL_KEYS, _gpu_lease, timed_turn
 from orion.core.bus.async_service import RpcNoListener
+from orion.hub.chat_turn_path import (
+    CHAT_PATH_UNREADABLE,
+    REFUSED_EXPIRED,
+    REFUSED_LIVE,
+    REFUSED_SESSION,
+    REFUSED_UNKNOWN,
+)
 from orion.schemas.durable_run import CuriosityTurnRequestV1, CuriosityTurnResultV1
 
 RunTurn = Callable[[CuriosityTurnRequestV1], Awaitable[CuriosityTurnResultV1]]
@@ -70,14 +77,19 @@ class HarnessStepFailed(RuntimeError):
         self.partial_draft = partial_draft
 
 
-# Turn errors the runner itself writes when the turn never reached Hub or lost it to a restart
-# (runner.py run_turn: "no_bus", and "rpc:<exception class>" for the bus's no-listener errors).
-TURN_NOT_RUN_ERRORS = frozenset({"no_bus", "rpc:RpcNoListener", "rpc:RpcPublishedToNobody"})
+# Turn errors for a turn that never ran. The runner writes the first three when the turn never reached Hub or
+# lost it to a restart (runner.py run_turn: "no_bus", and "rpc:<exception class>" for the bus's no-listener
+# errors). Hub writes the rest when it refuses a durable chat turn before running it.
+TURN_NOT_RUN_ERRORS = frozenset({
+    "no_bus", "rpc:RpcNoListener", "rpc:RpcPublishedToNobody",
+    "chat_durable_disabled", "chat_durable_no_gpu_hold",
+    REFUSED_UNKNOWN, REFUSED_LIVE, REFUSED_SESSION, REFUSED_EXPIRED, CHAT_PATH_UNREADABLE,
+})
 
 
 class HarnessTurnNotRun(HarnessStepFailed):
-    """A HarnessStepFailed whose turn never ran: the runner's own error code says the request reached no
-    Hub (TURN_NOT_RUN_ERRORS). Same retry policy as its base; the class name is what run_acts reads to
+    """A HarnessStepFailed whose turn never ran: the error code says the request reached no Hub, or Hub
+    refused it before running it (TURN_NOT_RUN_ERRORS). Same retry policy as its base; the class name is what run_acts reads to
     close the run's act with ran=False (#4125). A turn that ran and came back empty, refused, cut short
     or without its receipt stays a plain HarnessStepFailed: that is a real miss."""
 

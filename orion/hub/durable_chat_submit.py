@@ -9,6 +9,8 @@ Design: docs/superpowers/specs/2026-11-25-durable-chat-turns-design.md.
 * Submission goes through ``orion:cortex:request`` (``context.metadata.durable_run``) so
   ``orion-cortex-orch`` records ``verb=durable:chat.orion_turn`` and obtains the durable-runs
   registration receipt.
+* The message is claimed for the run first (``orion/hub/chat_turn_path.py``), and every outcome says
+  whether live chat may answer it instead (``live_may_answer``), so it never gets two replies.
 * If ``orion-cortex-orch`` is briefly restarting, Hub retries the exact same request (same run id,
   same serialized bytes) up to ``max_attempts``.
 """
@@ -22,6 +24,7 @@ from typing import Any, Awaitable, Callable
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
+from orion.hub.chat_turn_path import claim_durable, take_over_for_live
 from orion.llm.routes import turn_route_for_model_label
 from orion.schemas.chat_turn_run import (
     CHAT_ORION_TURN_WORKFLOW,
@@ -88,6 +91,7 @@ def build_durable_chat_run_request(
 
 async def submit_durable_chat_turn(
     bus: Any,
+    pool: Any,
     brief: ChatOrionTurnBriefV1,
     *,
     source: ServiceRef,
@@ -104,13 +108,30 @@ async def submit_durable_chat_turn(
     ``deadline_at`` ends the run even if it never gets a GPU. Take it from the message's own time, never from
     the clock at submit: a re-submit is the same run, and the first submission's deadline stays.
 
+    ``live_may_answer`` in the result is the only permission to fall back to live chat (issue #5683). It is True
+    when this call sent nothing, or when nobody confirmed the run and no turn of it had begun (it is refused from
+    then on). It is False when the run was accepted, when its turn already began, when the message already has an
+    answer, or when the database could not say. "This call sent nothing" says nothing about an earlier call:
+    submit a message once.
+
     Built once before the retry loop so every retry sends the exact same ``run_id`` and identical
     serialized request dict (idempotent at durable-runs).
     """
     request = build_durable_chat_run_request(brief, deadline_at=deadline_at)
     run_id = request.run_id
     if bus is None:
-        return {"accepted": False, "run_id": run_id, "attempts": 0, "error": "no_bus"}
+        return {"accepted": False, "run_id": run_id, "attempts": 0, "error": "no_bus", "live_may_answer": True}
+    chat_corr = brief.chat_correlation_id
+    try:
+        claimed = await claim_durable(pool, chat_correlation_id=chat_corr, session_id=brief.session_id)
+    except Exception as exc:  # noqa: BLE001 -- nothing was sent, so live chat can not collide with this run
+        logger.warning("durable_chat_claim_failed run=%s err=%s", run_id, exc, exc_info=True)
+        return {"accepted": False, "run_id": run_id, "attempts": 0,
+                "error": f"claim_failed: {type(exc).__name__}: {exc}", "live_may_answer": True}
+    if not claimed:
+        logger.info("durable_chat_claim_refused run=%s", run_id)
+        return {"accepted": False, "run_id": run_id, "attempts": 0,
+                "error": "message_already_taken", "live_may_answer": False}
 
     # Serialized once before retrying: same run_id, same bytes across retries.
     serialized_request = request.model_dump(mode="json", exclude_none=True)
@@ -167,6 +188,7 @@ async def submit_durable_chat_turn(
             )
             return {
                 "accepted": True,
+                "live_may_answer": False,
                 "run_id": run_id,
                 "attempts": attempt,
                 "verb": result.get("verb"),
@@ -191,9 +213,16 @@ async def submit_durable_chat_turn(
         if attempt < attempts and retry_delay_sec > 0:
             await sleep_fn(retry_delay_sec)
 
+    # No receipt is not proof of no run: it may be queued, or its turn may be running. The row decides.
+    try:
+        live_may_answer = await take_over_for_live(pool, chat_correlation_id=chat_corr)
+    except Exception:  # noqa: BLE001 -- unknown: the run may still answer, so live chat must not
+        logger.warning("durable_chat_take_over_failed run=%s", run_id, exc_info=True)
+        live_may_answer = False
     return {
         "accepted": False,
         "run_id": run_id,
         "attempts": attempts,
         "error": last_error,
+        "live_may_answer": live_may_answer,
     }

@@ -22,6 +22,8 @@ REFUSED_UNKNOWN = "chat_message_unknown"
 REFUSED_LIVE = "chat_message_given_to_live"
 REFUSED_SESSION = "chat_message_other_session"
 REFUSED_EXPIRED = "chat_message_claim_expired"
+# The table could not be read, so nobody knows who holds the message: the durable turn does not run.
+CHAT_PATH_UNREADABLE = "chat_message_path_unreadable"
 
 _CLAIM_SQL = """
 INSERT INTO chat_turn_path (chat_correlation_id, path, session_id)

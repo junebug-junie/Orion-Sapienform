@@ -14,7 +14,7 @@ import uuid
 from collections import deque
 from copy import deepcopy
 from datetime import date, datetime, timezone
-from typing import Any, Dict, Iterable, Optional, Tuple, Type
+from typing import Any, Dict, Iterable, Mapping, Optional, Tuple, Type
 
 from sqlalchemy import func, inspect, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -1638,6 +1638,33 @@ def _safe_set(obj: Any, field: str, value: Any) -> None:
         setattr(obj, field, value)
 
 
+def _reply_verdict(sess: Any, model_cls: type, values: Mapping[str, Any]) -> str:
+    """May this write touch the saved chat row? One message gets one reply (issue #5683).
+
+    ``refused``: the row already holds a reply that another writer produced (live chat, or another durable
+    run), or a later attempt of the same run did. ``newer_attempt``: this run replaces its own earlier text.
+    ``ok``: anything else. Live chat over live chat is NULL against NULL, so it is always ``ok``.
+
+    The caller holds ``_lock_chat_history_row`` for this id, so the answer stays true until it commits.
+    """
+    row = sess.query(model_cls.response, model_cls.reply_run_id, model_cls.reply_attempt).filter(
+        model_cls.id == values["id"]).first()
+    if row is None or not str(row[0] or "").strip():
+        return "ok"
+    run_id, attempt = values.get("reply_run_id") or None, int(values.get("reply_attempt") or 0)
+    saved_run_id, saved_attempt = row[1] or None, int(row[2] or 0)
+    if saved_run_id != run_id or (run_id and attempt < saved_attempt):
+        logger.warning(
+            "chat_reply_refused id=%s saved_by=%s saved_attempt=%s refused_writer=%s refused_attempt=%s",
+            values["id"], saved_run_id or "live", saved_attempt, run_id or "live", attempt)
+        return "refused"
+    if run_id and attempt > saved_attempt:
+        logger.info("chat_reply_newer_attempt id=%s run=%s attempt=%s -> %s",
+                    values["id"], run_id, saved_attempt, attempt)
+        return "newer_attempt"
+    return "ok"
+
+
 def _ensure_chat_history_from_message(
     correlation_id: str,
     session_id: str | None,
@@ -1648,8 +1675,13 @@ def _ensure_chat_history_from_message(
     client_meta: Any,
     model: str | None = None,
     speaker: str | None = None,
-) -> None:
+    reply_run_id: str | None = None,
+    reply_attempt: int | None = None,
+) -> bool:
     """Merge a single chat message into its turn's chat_history_log row.
+
+    False: another writer's reply is saved there (``_reply_verdict``), so nothing was written and the
+    caller must not write its chat_message row either. True otherwise.
 
     Runs in its OWN session, deliberately. This used to share the caller's
     session with the ``chat_message`` write, which meant a conflict raised here
@@ -1659,8 +1691,9 @@ def _ensure_chat_history_from_message(
     never be able to take the message itself down with it.
     """
     if not correlation_id:
-        return
+        return True
     rid = str(correlation_id)
+    writer = {"id": rid, "reply_run_id": reply_run_id, "reply_attempt": reply_attempt}
 
     values: dict[str, Any] = {"id": rid, "correlation_id": rid}
     # Only the half this message actually carries. The other half stays absent
@@ -1669,6 +1702,11 @@ def _ensure_chat_history_from_message(
         values["prompt"] = content
     elif role == "assistant":
         values["response"] = content
+        # Stamped only with the reply itself: a user line that named the run could make a refused run look
+        # like the writer of a live reply.
+        if reply_run_id:
+            values["reply_run_id"] = reply_run_id
+            values["reply_attempt"] = reply_attempt
         # `model`/`speaker` were already present on ChatHistoryMessageV1 and
         # already reaching this function's caller (room_claude_relay sets
         # `model`, everything sets `speaker`) but were silently dropped here --
@@ -1680,7 +1718,7 @@ def _ensure_chat_history_from_message(
         if response_identity:
             values["response_identity"] = response_identity
     else:
-        return
+        return True
     if session_id:
         values["session_id"] = str(session_id)
     if memory_status:
@@ -1700,8 +1738,16 @@ def _ensure_chat_history_from_message(
         # wrote. Reproduces the old per-field `if not existing.<col>` guards.
         _lock_chat_history_row(own_sess, values["id"])
         model_cls = _resolve_chat_history_model_cls(own_sess, values)
-        upsert_chat_history_row(own_sess, values, incoming_wins=False, model_cls=model_cls)
+        verdict = _reply_verdict(own_sess, model_cls, writer)
+        if verdict == "refused":
+            own_sess.rollback()
+            return False
+        # A newer attempt's reply replaces the run's own earlier text here too, or the row and the
+        # chat_message row could end on different attempts.
+        replaces = verdict == "newer_attempt" and role == "assistant"
+        upsert_chat_history_row(own_sess, values, incoming_wins=replaces, model_cls=model_cls)
         own_sess.commit()
+        return True
     except Exception:
         own_sess.rollback()
         raise
@@ -2126,7 +2172,7 @@ def _write_row(sql_model_cls, data: dict) -> bool:
                 memory_status = data.get("memory_status")
                 memory_tier = data.get("memory_tier")
                 if corr_id and role in ("user", "assistant") and isinstance(content, str) and content.strip():
-                    _ensure_chat_history_from_message(
+                    accepted = _ensure_chat_history_from_message(
                         correlation_id=str(corr_id),
                         session_id=str(session_id) if session_id else None,
                         role=role,
@@ -2136,7 +2182,12 @@ def _write_row(sql_model_cls, data: dict) -> bool:
                         client_meta=client_meta,
                         model=data.get("model"),
                         speaker=data.get("speaker"),
+                        reply_run_id=data.get("reply_run_id"),
+                        reply_attempt=data.get("reply_attempt"),
                     )
+                    if not accepted:
+                        # The merge below replaces by message id: it would swap the text Juniper saw.
+                        return False
             except Exception as ex:
                 # Its own session now, so this really is contained: the
                 # chat_message write below still commits.
@@ -2245,6 +2296,9 @@ def _write_row(sql_model_cls, data: dict) -> bool:
                 # source IS NULL and exactly one of prompt/response.
                 _lock_chat_history_row(sess, filtered_data["id"])
                 model_cls = _resolve_chat_history_model_cls(sess, filtered_data)
+                if _reply_verdict(sess, model_cls, filtered_data) == "refused":
+                    sess.rollback()
+                    return False
                 upsert_chat_history_row(sess, filtered_data, model_cls=model_cls)
                 sess.commit()
                 return True

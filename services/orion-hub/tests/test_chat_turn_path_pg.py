@@ -1,0 +1,178 @@
+"""One message gets one path, against a REAL Postgres (issue #5683).
+
+Runs the real migration file and the real claim SQL. ``ORION_TEST_PG_URI`` must be a throwaway database:
+these tests DROP chat_turn_path and both chat tables.
+
+    docker run -d --rm --name pg -e POSTGRES_PASSWORD=t -p 127.0.0.1:55511:5432 postgres:16-alpine
+    ORION_TEST_PG_URI=postgresql://postgres:t@127.0.0.1:55511/postgres pytest tests/test_chat_turn_path_pg.py
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+import pytest_asyncio
+
+from orion.core.bus.bus_schemas import ServiceRef
+from orion.core.bus.codec import OrionCodec
+from orion.hub import chat_turn_path as path
+from orion.hub.durable_chat_submit import submit_durable_chat_turn
+from orion.schemas.chat_turn_run import CHAT_ORION_TURN_WORKFLOW, ChatOrionTurnBriefV1
+
+PG = os.getenv("ORION_TEST_PG_URI", "")
+pytestmark = pytest.mark.skipif(not PG, reason="ORION_TEST_PG_URI not set (throwaway Postgres only)")
+MIGRATION = Path(__file__).resolve().parents[3] / "services/orion-sql-db/manual_migration_chat_turn_path_v1.sql"
+
+
+@pytest_asyncio.fixture
+async def pool():
+    asyncpg = pytest.importorskip("asyncpg")
+    pool = await asyncpg.create_pool(PG, min_size=1, max_size=8)
+    async with pool.acquire() as conn:
+        await conn.execute("DROP TABLE IF EXISTS chat_turn_path, chat_history_log, aitown_chat_history_log")
+        for table in ("chat_history_log", "aitown_chat_history_log"):
+            await conn.execute(f"CREATE TABLE {table} (id varchar primary key, prompt text, response text)")
+        for _ in range(2):    # applied twice: the deploy may run it again
+            await conn.execute(MIGRATION.read_text())
+    yield pool
+    await pool.close()
+
+
+async def _claim(pool, corr, session="s1"):
+    return await path.claim_durable(pool, chat_correlation_id=corr, session_id=session)
+
+
+async def _begin(pool, corr, session="s1"):
+    return await path.begin_durable_turn(pool, chat_correlation_id=corr, session_id=session)
+
+
+async def _take(pool, corr):
+    return await path.take_over_for_live(pool, chat_correlation_id=corr)
+
+
+async def _saved(pool, corr, response):
+    async with pool.acquire() as conn:
+        await conn.execute("INSERT INTO chat_history_log (id, response) VALUES ($1, $2)", corr, response)
+
+
+@pytest.mark.asyncio
+async def test_a_claimed_message_runs_and_every_retry_may_run(pool):
+    assert await _claim(pool, "m1") is True
+    assert await _begin(pool, "m1") is None
+    assert await _begin(pool, "m1") is None
+    assert await _claim(pool, "m1") is True    # the same message submitted again is the same run
+
+
+@pytest.mark.asyncio
+async def test_a_message_live_chat_already_answered_can_not_be_claimed(pool):
+    await _saved(pool, "m1", "the live reply")
+    assert await _claim(pool, "m1") is False
+    assert await _begin(pool, "m1") == path.REFUSED_UNKNOWN
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("response", ["", None])
+async def test_a_row_with_only_junipers_words_can_still_be_claimed(pool, response):
+    await _saved(pool, "m1", response)
+    assert await _claim(pool, "m1") is True
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_message_is_refused(pool):
+    assert await _begin(pool, "never-claimed") == path.REFUSED_UNKNOWN
+
+
+@pytest.mark.asyncio
+async def test_live_takes_over_first_then_the_durable_turn_is_refused(pool):
+    await _claim(pool, "m1")
+    assert await _take(pool, "m1") is True
+    assert await _begin(pool, "m1") == path.REFUSED_LIVE
+    assert await _take(pool, "m1") is False    # one live answer, not two
+    assert await _claim(pool, "m1") is False
+
+
+@pytest.mark.asyncio
+async def test_the_durable_turn_begins_first_then_live_may_not_answer(pool):
+    await _claim(pool, "m1")
+    assert await _begin(pool, "m1") is None
+    assert await _take(pool, "m1") is False
+    assert await _begin(pool, "m1") is None
+
+
+@pytest.mark.asyncio
+async def test_when_both_race_exactly_one_wins(pool):
+    for n in range(60):
+        corr = f"race-{n}"
+        await _claim(pool, corr)
+        calls = [_begin(pool, corr), _take(pool, corr)]
+        if n % 2:
+            took, refused = await asyncio.gather(*reversed(calls))
+        else:
+            refused, took = await asyncio.gather(*calls)
+        assert (refused is None) != took, (corr, refused, took)
+
+
+@pytest.mark.asyncio
+async def test_another_session_can_not_use_the_claim(pool):
+    await _claim(pool, "m1", "s1")
+    assert await _claim(pool, "m1", "s2") is False
+    assert await _begin(pool, "m1", "s2") == path.REFUSED_SESSION
+    assert await _take(pool, "m1") is True    # the refused turn did not mark it begun
+
+
+@pytest.mark.asyncio
+async def test_an_old_claim_can_not_rewrite_an_old_reply(pool):
+    await _claim(pool, "m1")
+    async with pool.acquire() as conn:
+        await conn.execute("UPDATE chat_turn_path SET claimed_at = now() - interval '6 days 1 minute'")
+    assert await _begin(pool, "m1") == path.REFUSED_EXPIRED
+
+
+class _SilentOrch:
+    """cortex-orch never answers. ``on_send`` is what happened to the run meanwhile."""
+
+    def __init__(self, on_send=None):
+        self.codec, self.on_send, self.sent = OrionCodec(), on_send, 0
+
+    async def rpc_request(self, *_a, **_kw):
+        self.sent += 1
+        if self.on_send is not None:
+            await self.on_send()
+        raise TimeoutError("no receipt")
+
+
+async def _submit(bus, pool, corr):
+    brief = ChatOrionTurnBriefV1(chat=CHAT_ORION_TURN_WORKFLOW, chat_correlation_id=corr, session_id="s1",
+                                 message="hello", timeout_sec=900.0)
+    return await submit_durable_chat_turn(
+        bus, pool, brief, source=ServiceRef(name="hub", version="0", node="athena"),
+        deadline_at=datetime(2026, 12, 23, tzinfo=timezone.utc), max_attempts=2, retry_delay_sec=0.0)
+
+
+@pytest.mark.asyncio
+async def test_a_lost_receipt_hands_the_message_to_live_and_the_run_is_refused(pool):
+    corr = str(uuid4())
+    out = await _submit(_SilentOrch(), pool, corr)
+    assert (out["accepted"], out["live_may_answer"]) == (False, True)
+    assert await _begin(pool, corr) == path.REFUSED_LIVE
+
+
+@pytest.mark.asyncio
+async def test_a_lost_receipt_for_a_run_that_already_began_keeps_live_out(pool):
+    corr = str(uuid4())
+    out = await _submit(_SilentOrch(on_send=lambda: _begin(pool, corr)), pool, corr)
+    assert (out["accepted"], out["live_may_answer"]) == (False, False)
+    assert await _begin(pool, corr) is None
+
+
+@pytest.mark.asyncio
+async def test_an_answered_message_is_never_submitted(pool):
+    corr, bus = str(uuid4()), _SilentOrch()
+    await _saved(pool, corr, "the live reply")
+    out = await _submit(bus, pool, corr)
+    assert (out["accepted"], out["live_may_answer"], bus.sent) == (False, False, 0)

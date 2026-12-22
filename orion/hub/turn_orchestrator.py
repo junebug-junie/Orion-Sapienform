@@ -32,6 +32,7 @@ from orion.hub.turn_request import build_orion_turn_request
 from orion.harness.cut_short import GOVERNOR_RESTART_CUT_CODE, GOVERNOR_RESTART_CUT_TEXT, is_cut_short_code
 from orion.schemas.context_exec import ContextExecPermissionV1
 from orion.gpu_pool.placement import discovered_role, placement_from_lease
+from orion.schemas.chat_turn_run import chat_turn_run_id
 from orion.situational.context import build_situation_for_ctx, hub_settings_to_runtime_namespace
 from orion.harness.attachment_staging import (
     harness_attachment_fields,
@@ -1251,6 +1252,7 @@ async def _execute_unified_turn_body(
     persist_correlation_id: str | None = None,
     stored_user_message: str | None = None,
     chat_retry_remains: bool = False,
+    persist_attempt: int | None = None,
 ) -> list[dict[str, Any]]:
     """Orion capability: unified Hub chat turn.
 
@@ -2079,6 +2081,7 @@ async def _execute_unified_turn_body(
             persist_correlation_id=persist_correlation_id,
             stored_user_message=stored_user_message,
             chat_retry_remains=chat_retry_remains,
+            persist_attempt=persist_attempt,
         )
         degraded_frame = {
             "type": "turn_degraded",
@@ -2120,6 +2123,7 @@ async def _execute_unified_turn_body(
         persist_correlation_id=persist_correlation_id,
         stored_user_message=stored_user_message,
         chat_retry_remains=chat_retry_remains,
+        persist_attempt=persist_attempt,
     )
     await _finish_cockpit(run, success=True)
     return _with_staged_count(_success_frames(
@@ -2167,6 +2171,7 @@ async def _publish_unified_turn_chat_history(
     persist_correlation_id: str | None = None,
     stored_user_message: str | None = None,
     chat_retry_remains: bool = False,
+    persist_attempt: int | None = None,
 ) -> None:
     """Orion capability: unified-turn persistence after successful handoff.
 
@@ -2195,6 +2200,8 @@ async def _publish_unified_turn_chat_history(
     so retries stay idempotent. ``stored_user_message`` preserves Juniper's
     original text when a cut-short retry wraps ``user_message`` with a retry
     preamble. ``chat_retry_remains``: see ``_durable_chat_withhold_reason``.
+    ``persist_attempt``: the run's attempt number. It and the run id are stamped on every envelope, so
+    orion-sql-writer can refuse to replace a reply another writer saved (issue #5683).
 
     Persists the finalized turn only after the governor returned final text:
     chat-history envelopes (so sql-writer lands chat_history_log rows) and a
@@ -2282,6 +2289,10 @@ async def _publish_unified_turn_chat_history(
     # it as the user half. The spoken reply is the assistant half. The model
     # still received the instruction as this turn's user_message.
     clock_line = turn_origin == "car_clock"
+    reply_writer: dict[str, Any] = (
+        {"reply_run_id": chat_turn_run_id(persist_id), "reply_attempt": persist_attempt}
+        if persist_correlation_id else {}
+    )
     persisted_user_message = user_message if stored_user_message is None else stored_user_message
     stored_prompt = "" if clock_line else persisted_user_message
     envelopes = []
@@ -2298,6 +2309,7 @@ async def _publish_unified_turn_chat_history(
                 memory_status="accepted",
                 memory_tier="ephemeral",
                 client_meta=dict(client_meta) if client_meta else None,
+                **reply_writer,
             )
         )
     envelopes.append(
@@ -2312,6 +2324,7 @@ async def _publish_unified_turn_chat_history(
             message_id=f"{persist_id}:assistant",
             reasoning_trace=reasoning_trace,
             client_meta=dict(client_meta) if client_meta else None,
+            **reply_writer,
         )
     )
     env_turn = build_chat_turn_envelope(
@@ -2329,6 +2342,7 @@ async def _publish_unified_turn_chat_history(
         reasoning_trace=reasoning_trace,
         thinking_source="orion_unified_turn",
         turn_origin=turn_origin,
+        **reply_writer,
     )
     # A durable turn (persist_correlation_id) can be sent again after Hub died or a publish failed. It is
     # marked done only AFTER both publishes, so a failed or cancelled one is written by the retry, never

@@ -74,6 +74,8 @@ _agenda_recorder_task: asyncio.Task | None = None
 surprise_nudge: Any = None  # app.prime_presence.SurpriseNudge: tells Prime a surprise was stored
 rhythm_measure: Any = None  # app.rhythm_measure_loop.RhythmMeasureLoop while the service is enabled
 _rhythm_measure_task: asyncio.Task | None = None
+project_sessions: Any = None  # app.project_session_loop.ProjectSessionLoop while ORION_HECATE_PROJECT_SESSIONS_ENABLED
+_project_sessions_task: asyncio.Task | None = None
 situation: Any = None
 temporal_self: Any = None
 claude_limits: Any = None   # app.physiology_store.ClaudeLimitCache while the physiology node runs
@@ -567,11 +569,23 @@ def _build_feeling() -> dict:
     async def load_feeling_seed(now):
         return await feeling_store.load_recent_transitions(_checkpointer_cm, now)
 
+    async def load_feeling_rollup(day_id: str):
+        return await feeling_store.load_daily_rollup(_checkpointer_cm, day_id)
+
+    async def record_feeling_rollup(delta):
+        return await feeling_store.record_daily_rollup(
+            _checkpointer_cm,
+            delta,
+            retention_days=feeling_store.ROLLUP_RETENTION_DAYS,
+        )
+
     return {
         "read_feeling_inputs": read_inputs,
         "project_feeling": project_feeling,
         "record_feeling_transition": record_feeling_transition,
         "load_feeling_seed": load_feeling_seed,
+        "load_feeling_rollup": load_feeling_rollup,
+        "record_feeling_rollup": record_feeling_rollup,
         "feeling_news_config": news_cfg,
         "feeling_tz_name": s.orion_situation_timezone,
     }
@@ -830,6 +844,7 @@ async def lifespan(app: FastAPI):
     global checkpoint_prune, _checkpoint_prune_task
     global core_pages, _core_pages_task, _market_refresh_task
     global rhythm_measure, _rhythm_measure_task
+    global project_sessions, _project_sessions_task
     global experience_graph, _experience_graph_task
     global act_links_sync, _act_links_sync_task
     global presence_recorder, _presence_recorder_task, surprise_nudge, agenda_recorder, _agenda_recorder_task
@@ -1029,6 +1044,136 @@ async def lifespan(app: FastAPI):
 
                 dream_day = DreamDayTicker(settings=_settings, pool=admission.pool, submit=admission.submit)
                 _dream_day_task = asyncio.create_task(dream_day.run_forever(_stop))
+        if _settings.hecate_project_sessions_enabled:
+            from app.project_session_loop import ProjectSessionLoop
+            from app.project_session_store import ProjectSessionStore
+            from orion.gpu_pool.placement import fetch_pool_state
+            from orion.projects.hecate_session import HECATE_LANE, load_config, notify_channels_for
+
+            session_cfg = load_config(_settings.hecate_project_sessions_config_path)
+
+            async def _fetch_pool() -> Any:
+                if rpc_bus is None:
+                    return None
+                try:
+                    return await fetch_pool_state(
+                        rpc_bus, source=_settings.service_name, timeout_sec=2.0, include_leases=True
+                    )
+                except Exception:  # noqa: BLE001
+                    return None
+
+            async def _probe_agent_deep() -> bool:
+                pool_st = await _fetch_pool()
+                if not isinstance(pool_st, dict):
+                    return False
+                role_up = False
+                for role in pool_st.get("roles") or ():
+                    if isinstance(role, dict) and role.get("role") == HECATE_LANE:
+                        role_up = str(role.get("status") or "").lower() in ("confirmed", "static")
+                        break
+                if not role_up or rpc_bus is None:
+                    return False
+                # Spec 5.2: wait until agent-deep answers a real model request (via cortex).
+                try:
+                    from orion.schemas.cortex.contracts import (
+                        CortexClientContext,
+                        CortexClientRequest,
+                        LLMMessage,
+                        RecallDirective,
+                    )
+
+                    corr = uuid.uuid4()
+                    reply_ch = f"orion:cortex:result:{corr}"
+                    req = CortexClientRequest(
+                        mode="brain",
+                        route_intent="none",
+                        verb="chat_quick",
+                        packs=[],
+                        recall=RecallDirective(enabled=False),
+                        options={
+                            "llm_route": HECATE_LANE,
+                            "max_tokens": 4,
+                            "temperature": 0.0,
+                            "chat_template_kwargs": {"enable_thinking": False},
+                            "purpose": "hecate_session_ready_probe",
+                        },
+                        context=CortexClientContext(
+                            messages=[LLMMessage(role="user", content="Reply with OK.")],
+                            raw_user_text="Reply with OK.",
+                            session_id="hecate_session_probe",
+                            user_id="system",
+                        ),
+                    )
+                    env = BaseEnvelope(
+                        kind="cortex.orch.request",
+                        source=ServiceRef(
+                            name=_settings.service_name,
+                            version=_settings.service_version,
+                            node=_settings.node_name,
+                        ),
+                        correlation_id=corr,
+                        reply_to=reply_ch,
+                        payload=req.model_dump(mode="json"),
+                    )
+                    msg = await rpc_bus.rpc_request(
+                        _settings.cortex_request_channel, env, reply_channel=reply_ch, timeout_sec=30.0
+                    )
+                    decoded = rpc_bus.codec.decode(msg.get("data"))
+                    if not decoded.ok or decoded.envelope is None:
+                        return False
+                    payload = decoded.envelope.payload if isinstance(decoded.envelope.payload, dict) else {}
+                    return bool(payload.get("ok") and str(payload.get("final_text") or "").strip())
+                except Exception:  # noqa: BLE001
+                    return False
+
+            async def _run_status(run_id: str) -> Optional[dict[str, Any]]:
+                if admission is None:
+                    return None
+                try:
+                    rec = await admission.status(run_id)
+                except KeyError:
+                    return None
+                if not isinstance(rec, dict):
+                    return None
+                hold = rec.get("hold") if isinstance(rec.get("hold"), dict) else {}
+                return {
+                    "status": str(rec.get("status") or ""),
+                    "lease_id": str(hold.get("lease_id") or ""),
+                }
+
+            async def _notify_juniper(title: str, body: str) -> bool:
+                url = (_settings.hecate_session_notify_url or "").strip()
+                if not url:
+                    return False
+                from orion.notify.client import NotifyClient
+                from orion.schemas.notify import NotificationRequest
+
+                token = (_settings.hecate_session_notify_api_token or "").strip() or None
+                client = NotifyClient(url, api_token=token)
+                req = NotificationRequest(
+                    source_service=_settings.service_name,
+                    event_kind="hecate_project_session",
+                    severity="warning",
+                    title=title[:140],
+                    body_text=body[:1200],
+                    channels_requested=notify_channels_for(datetime.now(timezone.utc), session_cfg),
+                    dedupe_key=f"hecate_project_session:{title}"[:120],
+                )
+                res = await asyncio.to_thread(client.send, req)
+                return bool(getattr(res, "ok", False))
+
+            project_sessions = ProjectSessionLoop(
+                store=ProjectSessionStore(lambda: _checkpointer_cm),
+                redis_of=lambda: rpc_bus.redis if rpc_bus is not None else None,
+                pool_state_fetcher=_fetch_pool,
+                model_prober=_probe_agent_deep,
+                run_status_reader=_run_status,
+                notifier=_notify_juniper,
+                cfg=session_cfg,
+                tick_sec=_settings.hecate_project_sessions_tick_sec,
+            )
+            _project_sessions_task = asyncio.create_task(
+                project_sessions.run_forever(_stop), name="project-sessions")
         if _settings.orion_bus_enabled:
             patterns = [_settings.request_channel, RESOURCE_EVENT_CHANNEL]
             if admission is not None:
@@ -1072,6 +1217,8 @@ async def lifespan(app: FastAPI):
             _reminiscence_task.cancel()
         if _dream_day_task is not None:
             _dream_day_task.cancel()
+        if _project_sessions_task is not None:
+            _project_sessions_task.cancel()
         if _rhythm_measure_task is not None:
             _rhythm_measure_task.cancel()
         if _experience_graph_task is not None:
@@ -1137,6 +1284,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="orion-durable-runs", lifespan=lifespan)
 app.include_router(rhythm_router)
+from app.project_session_loop import build_project_session_router
+app.include_router(build_project_session_router(lambda: project_sessions))
 
 
 @app.get("/health")
@@ -1174,6 +1323,7 @@ async def health() -> dict[str, Any]:
         "surprise_nudge": ({"sent": surprise_nudge.sent, "last_error": surprise_nudge.last_error}
                            if surprise_nudge is not None else None),
         "rhythm_measure": rhythm_measure.health() if rhythm_measure is not None else None,
+        "project_sessions": project_sessions.health() if project_sessions is not None else None,
         # Core memory pages: the last page:juniper fold tick (decision, version, check; no text). Kept as
         # its own key so existing readers of /health see the same shape.
         "core_page_fold": core_pages["juniper"].health() if "juniper" in core_pages else None,
@@ -1553,7 +1703,26 @@ async def feeling_state():
         "shadow": True,
         "age_sec": round(age, 1),
         "frame": frame.model_dump(mode="json"),
+        "daily_rollup": await _feeling_daily_rollup_today(),
     }
+
+
+async def _feeling_daily_rollup_today() -> Optional[dict]:
+    """Today's feeling_daily_rollup row (issue #5636), or None when Postgres is unreachable or the
+    table is missing. A day with no row yet comes back with zero counts and ``updated_at: null``."""
+    from zoneinfo import ZoneInfo
+
+    from app import feeling_store
+
+    if _checkpointer_cm is None:
+        return None
+    day_id = datetime.now(ZoneInfo(_settings.orion_situation_timezone)).date().isoformat()
+    try:
+        rollup = await asyncio.wait_for(feeling_store.load_daily_rollup(_checkpointer_cm, day_id), timeout=2.0)
+    except Exception:  # noqa: BLE001 - the frame stays readable when the rollup read fails
+        logger.warning("feeling_state_rollup_read_failed day_id=%s", day_id, exc_info=True)
+        return None
+    return None if rollup is None else feeling_store.serialize_daily_rollup(rollup)
 
 
 @app.get("/self_monitor/state")
@@ -1692,7 +1861,7 @@ from orion.temporal_self.now import SHADOW_NOW_EXCLUDED_KINDS
 async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Optional[str] = None,
                             include: Optional[str] = None,
                             held: Annotated[Optional[list[str]], Query()] = None):
-    """Orion's now for one reading organ: at most NOW_MAX_ITEMS (24) experiences of OTHER organs recorded since ``since``
+    """Orion's now for one reading organ: at most min(TEMPORAL_SELF_NOW_MAX_ITEMS, NOW_MAX_ITEMS) experiences of OTHER organs recorded since ``since``
     (default: the organ's cursor, the cut-off of its last CLOSED read, else 24 h), at most 2 per organ, every organ a seat before any gets a
     second (orion.temporal_self.now.build_now). Every call stores one ``experience_shown`` row; its ``shown_id`` is
     what cites are checked against, and closing it (``POST /temporal-self/now/use``, zero or more cites) is what
@@ -1705,7 +1874,7 @@ async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Op
     from uuid import uuid4
 
     from orion.integration.organs import load_organs
-    from orion.schemas.temporal_self import NOW_MAX_PER_ORGAN
+    from orion.schemas.temporal_self import NOW_MAX_ITEMS, NOW_MAX_PER_ORGAN
     from orion.temporal_self.now import NO_CHOICE_ORGANS, build_now
 
     store = _now_store()
@@ -1756,7 +1925,9 @@ async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Op
     shuffled = draws and random.random() < share
     placed: dict[str, list[str]] = {}
     now = build_now(rows, organ, since=lo, as_of=as_of, shown_id=uuid4().hex, registry=registry,
-                    reader_run_ref=(run_ref or None) and run_ref[:300], candidates_total=total, pinned=pinned,
+                    reader_run_ref=(run_ref or None) and run_ref[:300],
+                    max_items=min(_settings.temporal_self_now_max_items, NOW_MAX_ITEMS),
+                    candidates_total=total, pinned=pinned,
                     held=held_refs, arc_subjects=arc_subjects, shuffle=random.shuffle if shuffled else None,
                     placed=placed)
     # Every read is stored. It moves the organ's cursor only once the reader closes it (POST /now/use), and an

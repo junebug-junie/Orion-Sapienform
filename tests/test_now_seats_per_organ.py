@@ -34,6 +34,9 @@ def test_now_has_a_seat_for_every_emitting_organ():
 def test_a_reader_that_pins_rows_still_seats_every_other_organ():
     # Pins (Prime hunger) take seats from the total cap; the reader's own organ is never shown.
     assert NOW_MAX_ITEMS - NOW_MAX_PINNED >= len(EMITTING) - 1
+    # Also verify headroom covers shadow-excluded organs (e.g. Feeling Patch 2) once un-excluded.
+    all_emitting = [o for o in REG.organs if REG.kinds_of(o)]
+    assert NOW_MAX_ITEMS - NOW_MAX_PINNED >= len(all_emitting) - 1
 
 
 def _row(eid: str, kind: str, *, kind_total: int) -> dict:
@@ -50,7 +53,9 @@ def test_busy_chat_keeps_its_seat_when_every_organ_has_rows_and_a_rare_one_arriv
             kind = REG.kinds_of(organ)[0]
             total = 500 if organ == "chat" else 1
             rows += [_row(f"{kind}:{j}", kind, kind_total=total) for j in range(NOW_MAX_PER_ORGAN + 1)]
-        now = build_now(rows, reader, since=T - timedelta(hours=24), as_of=T, shown_id="s", registry=REG)
+        # The ceiling, not the served default (NOW_DEFAULT_MAX_ITEMS, 24 while attention test 2026-12-b is open).
+        now = build_now(rows, reader, since=T - timedelta(hours=24), as_of=T, shown_id="s", registry=REG,
+                        max_items=NOW_MAX_ITEMS)
         seated = {i.organ for i in now.items}
         assert seated == set(EMITTING) - {reader}, sorted(set(EMITTING) - {reader} - seated)
         assert len(now.items) == min(NOW_MAX_ITEMS, NOW_MAX_PER_ORGAN * (len(EMITTING) - 1))

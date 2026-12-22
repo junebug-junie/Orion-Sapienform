@@ -223,6 +223,8 @@ def test_get_paints_progress_and_lived_writes_the_event_before_the_day():
     refused = client.post("/api/chores/lived", json={"verb": "taken", "issue": 4, "day": TODAY})
     assert refused.status_code == 422
 
+    assert "concern_id" not in seen[0]["payload"] and "seated" not in seen[0]["payload"]
+
     def fail(_body):
         return False
 
@@ -234,6 +236,26 @@ def test_get_paints_progress_and_lived_writes_the_event_before_the_day():
     board = client.get("/api/chores").json()
     assert board["offered_issue"] == 4
     assert "one open issue a day" in board["not_running"]
+
+
+def test_an_offered_row_names_primes_concern_and_whether_it_held_a_slot():
+    """Orion's review of PR #5603, round 3 Q2: the row alone must join to grammar_acts."""
+    seen = []
+    client, _redis = _client(FakeRedis(), writer=lambda body: seen.append(body) or True)
+    res = client.post("/api/chores/lived", json={
+        "verb": "offered", "issue": 4, "day": TODAY, "concern_id": CID, "seated": False})
+    assert res.json() == {"stored": True}
+    assert seen[0]["payload"]["concern_id"] == CID
+    assert seen[0]["payload"]["seated"] is False
+    event = temporal_sources.chore({"event_id": seen[0]["event_id"], "occurred_at": NOW,
+                                    "payload_json": seen[0]["payload"]})
+    assert event.payload["concern_id"] == CID
+    assert event.payload["seated"] is False
+    # Refusals do not store offer-only fields even if a caller passes them.
+    ref_res = client.post("/api/chores/lived", json={
+        "verb": "refused", "issue": 4, "day": TODAY, "concern_id": CID, "seated": True})
+    assert ref_res.json() == {"stored": True}
+    assert "concern_id" not in seen[1]["payload"] and "seated" not in seen[1]["payload"]
 
 
 def test_reading_the_board_writes_a_taken_row_the_order_lost():

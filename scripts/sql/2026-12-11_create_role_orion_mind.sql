@@ -87,6 +87,7 @@ GRANT SELECT ON public.memory_cards TO orion_mind;
 GRANT SELECT, INSERT, UPDATE ON public.orion_project TO orion_mind;
 GRANT SELECT ON public.orion_project_choice TO orion_mind;
 GRANT SELECT ON public.orion_project_idea TO orion_mind;
+GRANT SELECT ON public.orion_project_session TO orion_mind;
 GRANT SELECT, INSERT ON public.orion_project_step TO orion_mind;
 GRANT SELECT ON public.substrate_attention_self_model TO orion_mind;
 GRANT SELECT ON public.temporal_self_event TO orion_mind;
@@ -94,7 +95,7 @@ GRANT SELECT ON public.temporal_self_event TO orion_mind;
 COMMIT;
 
 -- Undo (after the service is back on another DSN):
---   REVOKE ALL ON public.chat_history_log, public.curiosity_focus_request, public.curiosity_offer_plans, public.curiosity_run_outcomes, public.episode_memory, public.episode_memory_referent, public.exploration_work, public.grammar_acts, public.harness_turn_trace, public.journal_entries, public.memory_cards, public.orion_project, public.orion_project_choice, public.orion_project_idea, public.orion_project_step, public.substrate_attention_self_model, public.temporal_self_event FROM orion_mind;
+--   REVOKE ALL ON public.chat_history_log, public.curiosity_focus_request, public.curiosity_offer_plans, public.curiosity_run_outcomes, public.episode_memory, public.episode_memory_referent, public.exploration_work, public.grammar_acts, public.harness_turn_trace, public.journal_entries, public.memory_cards, public.orion_project, public.orion_project_choice, public.orion_project_idea, public.orion_project_session, public.orion_project_step, public.substrate_attention_self_model, public.temporal_self_event FROM orion_mind;
 --   REVOKE USAGE ON SCHEMA public FROM orion_mind;
 --   REVOKE CONNECT ON DATABASE conjourney FROM orion_mind;
 --   DROP ROLE orion_mind;

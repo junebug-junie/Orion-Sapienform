@@ -323,6 +323,7 @@ services:
     - public.attention_salience_trace
     - public.cabinet_ambient_spike
     - public.chat_history_log
+    - public.closet_env_sample
     - public.curiosity_finding_bet
     - public.curiosity_focus_request
     - public.curiosity_offer_decisions
@@ -407,14 +408,6 @@ services:
       at: orion/body_atlas/sources.py:SQL_REDUCERS
       why: the body atlas runs its queries through ReadOnlyPsql, which logs in as orion_readonly
         (tests/test_sql_grant_scan.py checks that)
-    - table: public.orion_project_idea
-      at: orion/prime/project_choice.py:IDEAS_SQL
-      why: needs_reader calls horizon_for, which holds the choosing adapter. That tick never
-        runs this query. Prime reads it on the mind role (shared_writers on this table).
-    - table: public.orion_project_idea
-      at: orion/dig/project_shelf.py:TURN_CHANGED_IDEA_SQL
-      why: the same reach. The physiology tick does not ask whether a turn changed an idea.
-        Hub reads that row on its own SELECT.
     - table: public.orion_project_choice
       at: orion/prime/intention_sources/project_choice.py:LAST_SHOWN_SQL
       why: the same reach. The physiology tick does not read the last choice. Hub reads it.
@@ -531,6 +524,9 @@ services:
     - name: public.experience_use
       privileges: [INSERT, DELETE, SELECT]
       ref: services/orion-durable-runs/app/temporal_self_store.py
+    - name: public.feeling_daily_rollup
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-durable-runs/app/feeling_store.py
     - name: public.memory_page_fold_attempt
       privileges: [INSERT, SELECT]
       ref: orion/memory/pages/guard_sql.py
@@ -559,6 +555,20 @@ services:
       - service: orion-hub
         privileges: [UPDATE, SELECT]
         ref: services/orion-hub/scripts/orion_day_mailer.py
+    - name: public.orion_project_session
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-durable-runs/app/project_session_store.py
+      shared_writers:
+      - service: orion-hub
+        privileges: [SELECT]
+        select_only:
+          why: Hub reads recent hecate sessions to build the choosing turn. durable-runs is the only writer.
+        ref: orion/prime/intention_sources/project_choice.py
+      - service: orion-mind
+        privileges: [SELECT]
+        select_only:
+          why: Prime reaches the choosing-turn adapter, which reads recent hecate sessions. durable-runs is the only writer.
+        ref: orion/prime/intention_sources/project_choice.py
     - name: public.personality_choice
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/personality_store.py
@@ -2008,6 +2018,11 @@ services:
         select_only:
           why: Prime's tick reads unstarted ideas to decide whether a choosing turn is due. sql-writer is the only insert.
         ref: orion/prime/project_choice.py
+      - service: orion-durable-runs
+        privileges: [SELECT]
+        select_only:
+          why: durable-runs reaches the project-step adapter, which reads needs_hecate from the idea row. sql-writer is the only insert.
+        ref: orion/prime/intention_sources/project_step.py
     - name: public.orion_project_choice
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/models/orion_project_shelf.py

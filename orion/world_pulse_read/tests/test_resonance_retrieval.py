@@ -1,0 +1,112 @@
+"""Retrieval that stays affordable as reads pile up (issue #4893)."""
+import asyncio
+import random
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from orion.introspect.semantic_index import IndexPass, SearchConfig, doc_hash
+from orion.world_pulse_read import resonance_retrieval as rt
+from orion.world_pulse_read import resonance_similarity as rs
+from orion.world_pulse_read.resonance import PoolDoc
+
+NOW = datetime(2026, 12, 22, 17, tzinfo=timezone.utc)
+CFG = SearchConfig("http://chroma", "http://embed", rt.THREAD_COLLECTION, 0.6)
+
+
+def _vectors(n, seed):
+    r = random.Random(seed)
+    return [[r.gauss(0.3, 1.0) for _ in range(16)] for _ in range(n)]
+
+
+def _by_definition(pool, queries, histories, near):
+    """The scoring as resonance_similarity spells it out, one vector at a time."""
+    mu = rs.mean_vector([v for _, v in pool] + queries + histories)
+    q = rs.center(rs.mean_vector([rs.center(v, mu) for v in queries]), [0.0] * len(mu))
+    refs = [rs.center(h, mu) for h in histories]
+    out = []
+    for _, v in [*pool, *near]:
+        v = rs.center(v, mu)
+        out.append((rs.dot(q, v), rs.rank_score(q, v, rs.hub_from_sims([rs.dot(v, h) for h in refs]))))
+    return mu, out
+
+
+@pytest.mark.parametrize("n_history", [0, 3, 25])
+def test_numpy_scores_equal_the_definition(n_history):
+    pool = [(PoolDoc("dream", str(i), "s", "x"), v) for i, v in enumerate(_vectors(40, 1))]
+    near = [(PoolDoc("open_thread", str(i), "s", "x"), v) for i, v in enumerate(_vectors(5, 2))]
+    queries, histories = _vectors(3, 3), _vectors(n_history, 4)
+    scored, mu, hubs = rt.score_pool(pool, queries, histories, near)
+    want_mu, want = _by_definition(pool, queries, histories, near)
+    assert mu == pytest.approx(want_mu)
+    assert [s.centered_cos for s in scored] == pytest.approx([w[0] for w in want])
+    assert [s.rank for s in scored] == pytest.approx([w[1] for w in want])
+    assert len(hubs) == 45
+
+
+def test_a_doc_equal_to_the_mean_scores_zero_not_nan():
+    same = [(PoolDoc("dream", str(i), "s", "x"), [1.0, 2.0]) for i in range(3)]
+    scored, _, _ = rt.score_pool(same, [[1.0, 2.0]], [])
+    assert [(s.centered_cos, s.rank) for s in scored] == [(0.0, 0.0)] * 3
+
+
+def _threads(n):
+    return [{"seed_id": f"s{i}", "stage2_completed_at": NOW - timedelta(hours=i), "threads": ["first", " ", "second"]}
+            for i in range(n)]
+
+
+class _Index:
+    """The index as the writer leaves it: only what was published before."""
+
+    def __init__(self, monkeypatch, stored):
+        self.stored, self.batches, self.where = dict(stored), [], None
+        monkeypatch.setattr(rt, "index_docs", self.index_docs)
+        monkeypatch.setattr(rt, "nearest", self.nearest)
+        monkeypatch.setattr(rt, "collection_rows", self.collection_rows)
+
+    async def index_docs(self, docs, cfg, *, batch, **_):
+        assert cfg.collection == rt.THREAD_COLLECTION
+        stale = [d for d in docs if self.stored.get(d[0]) != doc_hash(d[1], d[2])]
+        self.batches.append([d[0] for d in stale[:batch]])
+        done = len(stale[:batch])
+        return IndexPass(indexed=done, pending=len(stale) - done)
+
+    async def nearest(self, client, cfg, vector, n, *, where):
+        self.where = where
+        return [("own-thread#open_thread0", 0.99)] + [(ref, 0.5) for ref in self.stored]
+
+    async def collection_rows(self, client, base, name, *, ids):
+        return [{"id": i, "doc": "", "meta": {"content_hash": self.stored[i]}, "vec": [1.0]} for i in ids]
+
+
+def _pool(threads):
+    return asyncio.run(rt.open_thread_pool(CFG, None, None, None, threads, [[1.0], [2.0]], now=NOW))
+
+
+def test_a_thread_is_embedded_once_and_only_eligible_ones_are_offered(monkeypatch):
+    index = _Index(monkeypatch, {f"s{i}#open_thread{j}": doc_hash(t, {}) for i in range(3) for j, t in ((0, "first"), (2, "second"))})
+    pool, basis = _pool(_threads(3))
+    assert index.batches == [[]]  # nothing new, nothing embedded
+    assert basis == {"eligible": 6, "not_indexed": 0}
+    assert {d.ref_id for d, _ in pool} == set(index.stored)  # the read's own thread is not eligible
+    assert index.where == {"completed_ts": {"$gte": (NOW - timedelta(days=60)).timestamp()}}
+
+
+def test_new_threads_are_embedded_newest_first_within_the_budget(monkeypatch):
+    monkeypatch.setattr(rt, "THREAD_INDEX_BATCH", 3)
+    monkeypatch.setattr(rt, "THREAD_HASH_PAGE", 2)
+    index = _Index(monkeypatch, {})
+    pool, basis = _pool(_threads(3))
+    assert [r for b in index.batches for r in b] == ["s0#open_thread0", "s0#open_thread2", "s1#open_thread0"]
+    assert (pool, basis) == ([], {"eligible": 6, "not_indexed": 3})
+
+
+def test_a_thread_whose_text_changed_is_not_offered_on_its_old_vector(monkeypatch):
+    _Index(monkeypatch, {"s0#open_thread0": "old-hash", "s0#open_thread2": doc_hash("second", {})})
+    pool, _ = _pool(_threads(1))
+    assert [d.ref_id for d, _ in pool] == ["s0#open_thread2"]
+
+
+def test_no_threads_asks_the_index_for_nothing(monkeypatch):
+    monkeypatch.setattr(rt, "nearest", None)
+    assert _pool([]) == ([], {"eligible": 0, "not_indexed": 0})

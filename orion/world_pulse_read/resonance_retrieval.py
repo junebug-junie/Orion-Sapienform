@@ -8,21 +8,36 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
 
 import httpx
+import numpy as np
 
-from orion.introspect.semantic_index import SearchConfig, SearchUnavailableError, embed, index_docs, doc_hash
+from orion.introspect.semantic_index import (
+    SearchConfig, SearchUnavailableError, doc_hash, embed, index_docs, nearest,
+)
 from orion.schemas.reading import SourceFetchEvidenceV1
 from orion.schemas.reading_resonance import ReadingResonanceRunBriefV1
 from orion.world_pulse_read.fetch_text import load_retained_texts
 from orion.world_pulse_read.resonance import PoolDoc, ReadInput, ScoredDoc, build_packet
 from orion.world_pulse_read.resonance_records import Falkor, worldview_pool, atlas_hydrate
-from orion.world_pulse_read.resonance_similarity import center, dot, hub_from_sims, mean_vector, rank_score, CENTERED_OFFER_FLOOR
+from orion.world_pulse_read.resonance_similarity import CENTERED_OFFER_FLOOR, HUB_K
+
+logger = logging.getLogger(__name__)
 
 WORLDVIEW_COLLECTION = "orion_worldview_beliefs"
+# Open threads of the last 60 days grew from a few hundred to 17,252 (2026-12-22). Embedding
+# them all again for every read would take about 25 minutes at 86 ms each, so each thread is
+# embedded once into this index and a read asks only for its nearest ones.
+THREAD_COLLECTION = "orion_reading_open_threads"
+THREAD_WINDOW_DAYS = 60
+THREAD_INDEX_BATCH = 200  # new embeddings per read, newest threads first
+THREAD_HASH_PAGE = 2000  # ids per stored-hash lookup
+THREAD_NEAREST = 200  # asked per query text; the read's own thread is dropped after
+THREAD_SHORTLIST = 60  # scored; the packet keeps 3
 COLLECTIONS = {"orion_memory_crystallizations": "crystallization", "orion_curiosity": "curiosity_finding",
                "orion_dreams": "dream", "orion_atlas_concepts": "atlas_concept"}
 
@@ -44,7 +59,8 @@ async def collection_rows(client, base: str, name: str, *, ids=None):
             query["ids"] = ids
         resp = await client.post(f"{base.rstrip('/')}/api/v1/collections/{coll}/get", json=query)
         resp.raise_for_status()
-        body = resp.json()
+        # A page with vectors is ~11 MB of JSON: decode it off the event loop.
+        body = await asyncio.to_thread(json.loads, resp.content)
         columns = [body[k] for k in ("ids", "documents", "metadatas", "embeddings")]
         if len({len(c) for c in columns}) != 1:
             raise SearchUnavailableError("resonance index columns mismatch")
@@ -71,6 +87,45 @@ async def worldview_index(conn, fk, cfg, client, bus, source):
     return [(d, vectors[i]["vec"]) for i, d in by_id.items()]
 
 
+async def open_thread_pool(cfg, client, bus, source, threads, queries, *, now: datetime):
+    """The open threads nearest to this read, with their vectors, and what the index still lacks.
+
+    ``threads`` are the eligible rows (newest first), so the text and the right to be offered
+    come from Postgres; the index only says which are near. A thread not indexed yet cannot be
+    offered: the count is logged and frozen with the brief.
+    """
+    docs, records = {}, []
+    for t in threads:
+        for i, value in enumerate(obj(t["threads"]) or []):
+            text = value if isinstance(value, str) else json.dumps(value)
+            if text.strip():
+                ref = f"{t['seed_id']}#open_thread{i}"
+                docs[ref] = PoolDoc("open_thread", ref, "pg:world_pulse_read_seed.stage2_result_json.open_threads", text)
+                records.append((ref, text[:2000], {"seed_id": t["seed_id"],
+                                                   "completed_ts": t["stage2_completed_at"].timestamp()}))
+    if not records:
+        return [], {"eligible": 0, "not_indexed": 0}
+    left, pending = THREAD_INDEX_BATCH, 0
+    for start in range(0, len(records), THREAD_HASH_PAGE):
+        done = await index_docs(records[start:start + THREAD_HASH_PAGE], cfg, client=client, bus=bus, source=source,
+                                doc_prefix="resonance-thread", batch=left)
+        left -= done.indexed
+        pending += done.pending
+    basis = {"eligible": len(records), "not_indexed": pending}
+    if pending:
+        logger.info("resonance_open_threads_not_indexed_yet eligible=%d not_indexed=%d", len(records), pending)
+    since = {"completed_ts": {"$gte": (now - timedelta(days=THREAD_WINDOW_DAYS)).timestamp()}}
+    best: dict[str, float] = {}
+    for q in queries:
+        for ref, sim in await nearest(client, cfg, q, THREAD_NEAREST, where=since):
+            if ref in docs:
+                best[ref] = max(sim, best.get(ref, sim))
+    short = sorted(best, key=lambda ref: (-best[ref], ref))[:THREAD_SHORTLIST]
+    want = {ref: doc_hash(docs[ref].excerpt[:2000], {}) for ref in short}
+    rows = await collection_rows(client, cfg.chroma_url, cfg.collection, ids=short)
+    return [(docs[r["id"]], r["vec"]) for r in rows if r["meta"].get("content_hash") == want[r["id"]]], basis
+
+
 async def prepare_brief(conn, seed_id: str, *, cfg: SearchConfig, graph_url: str, bus, source,
                         now: datetime, lane="agent", max_tokens=900, substrate_store=None):
     row = await conn.fetchrow("SELECT *, root_request_id::text AS root FROM world_pulse_read_seed "
@@ -95,18 +150,6 @@ async def prepare_brief(conn, seed_id: str, *, cfg: SearchConfig, graph_url: str
                     ref = r["meta"].get("crystallization_id") or r["meta"].get("node_id") or r["id"]
                     store = {"crystallization": "pg:memory_crystallizations", "atlas_concept": "falkor:orion_substrate:Concept"}.get(kind, f"chroma:{collection} (primary)")
                     pool.append((PoolDoc(kind, str(ref), store, r["doc"]), r["vec"]))
-            threads = await conn.fetch("SELECT seed_id, root_request_id::text AS root, title, url, "
-                "stage2_result_json->'open_threads' AS threads FROM world_pulse_read_seed "
-                "WHERE stage2_status='done' AND stage2_completed_at >= $1 AND stage2_completed_at < $2 "
-                "AND seed_id <> $3 AND (root_request_id IS NULL OR root_request_id::text IS DISTINCT FROM $4)",
-                now - timedelta(days=60), row["stage2_completed_at"], seed_id, row["root"])
-            for t in threads:
-                for i, value in enumerate(obj(t["threads"]) or []):
-                    text = value if isinstance(value, str) else json.dumps(value)
-                    if text.strip():
-                        pool.append((PoolDoc("open_thread", f"{t['seed_id']}#open_thread{i}",
-                            "pg:world_pulse_read_seed.stage2_result_json.open_threads", text),
-                            (await embed(client, cfg, text[:2000], doc_prefix="resonance-thread"))[0]))
             for t in await conn.fetch("SELECT arc_id, arc_json FROM temporal_self_arc WHERE kind='concern' AND status='open'"):
                 arc = obj(t["arc_json"])
                 text = str(arc.get("subject_label") or "").strip() or (json.dumps(arc["body"]) if arc.get("body") else "")
@@ -116,12 +159,20 @@ async def prepare_brief(conn, seed_id: str, *, cfg: SearchConfig, graph_url: str
             query_texts = [read.learned] + [str(c.get("claim") or "") for c in s2.get("candidate_priors", [])]
             query_texts = [t[:2000] for t in query_texts if t.strip()][:6] or [(read.summary or read.title or read.url)[:2000]]
             queries = [(await embed(client, cfg, t, doc_prefix="resonance-query"))[0] for t in query_texts]
+            threads = await conn.fetch("SELECT seed_id, stage2_completed_at, "
+                "stage2_result_json->'open_threads' AS threads FROM world_pulse_read_seed "
+                "WHERE stage2_status='done' AND stage2_completed_at >= $1 AND stage2_completed_at < $2 "
+                "AND seed_id <> $3 AND (root_request_id IS NULL OR root_request_id::text IS DISTINCT FROM $4) "
+                "ORDER BY stage2_completed_at DESC",
+                now - timedelta(days=THREAD_WINDOW_DAYS), row["stage2_completed_at"], seed_id, row["root"])
+            near_threads, thread_basis = await open_thread_pool(replace(cfg, collection=THREAD_COLLECTION), client, bus,
+                                                                source, threads, queries, now=now)
             history = await conn.fetch("SELECT handoff_json->>'what_i_learned' AS text FROM world_pulse_read_seed "
                 "WHERE stage2_completed_at >= $1 AND stage2_completed_at < $2 AND seed_id <> $3 "
                 "ORDER BY stage2_completed_at DESC LIMIT 100", now - timedelta(days=14), row["stage2_completed_at"], seed_id)
             histories = [(await embed(client, cfg, str(r["text"])[:2000], doc_prefix="resonance-history"))[0]
                          for r in history if str(r["text"] or "").strip()]
-            scored, mu, hubs = await asyncio.to_thread(score_pool, pool, queries, histories)
+            scored, mu, hubs = await asyncio.to_thread(score_pool, pool, queries, histories, near_threads)
             hydrated = await hydrate_ranked(conn, fk, scored, excluded_evidence)
             packet = build_packet(read, hydrated, built_at=now)
             if substrate_store is not None:
@@ -137,24 +188,43 @@ async def prepare_brief(conn, seed_id: str, *, cfg: SearchConfig, graph_url: str
             packet = packet.model_copy(update={"candidates": [c.model_copy(update={"recent_packet_count": offered.get((c.ref_kind, c.ref_id), 0)}) for c in packet.candidates]})
             return ReadingResonanceRunBriefV1(packet=packet, reading_request=reading_request, retained_texts=read.retained_texts,
                 llm_route=lane, max_tokens=max_tokens,
-                retrieval_basis={"mean": mu, "hub_scores": hubs, "offer_floor": CENTERED_OFFER_FLOOR,
-                                 "history_reads": len(histories)})
+                retrieval_basis={"mean": mu, "offer_floor": CENTERED_OFFER_FLOOR, "history_reads": len(histories),
+                                 "pool": len(pool), "open_threads": thread_basis,
+                                 "hub_scores": {k: hubs[k] for c in packet.candidates
+                                                if (k := f"{c.ref_kind}:{c.ref_id}") in hubs}})
     finally:
         await asyncio.to_thread(fk.r.close)
 
 
-def score_pool(pool, queries, histories):
-    """CPU work stays off Hub's event loop; normalize each history vector exactly once."""
-    mu = mean_vector([v for _, v in pool] + queries + histories)
-    q = center(mean_vector([center(v, mu) for v in queries]), [0.0] * len(mu))
-    history_vectors = [center(h, mu) for h in histories]
-    scored, hubs = [], {}
-    for d, v in pool:
-        v = center(v, mu)
-        hub = hub_from_sims([dot(v, h) for h in history_vectors])
-        hubs[f"{d.ref_kind}:{d.ref_id}"] = hub
-        scored.append(ScoredDoc(d, dot(q, v), rank_score(q, v, hub)))
-    return scored, mu, hubs
+def score_pool(pool, queries, histories, near=()):
+    """Score the pool as resonance_similarity defines it, in numpy: ten thousand docs against a
+    hundred histories in plain Python would hold Hub's interpreter for minutes.
+
+    ``near`` docs were already picked for being close to this read, so they are scored but left
+    out of the corpus mean: they would pull it toward the read and hide what is near it.
+    """
+    def unit(m):
+        d = m - mu
+        n = np.linalg.norm(d, axis=1, keepdims=True)
+        return np.divide(d, n, out=d, where=n > 0)
+
+    basis = np.asarray([v for _, v in pool] + list(queries) + list(histories), dtype=np.float64)
+    mu = basis.mean(axis=0)
+    q = unit(np.asarray(queries, dtype=np.float64)).mean(axis=0)
+    norm = float(np.linalg.norm(q))
+    q = q / norm if norm > 0 else q
+    docs = [*pool, *near]
+    vectors = unit(np.asarray([v for _, v in docs], dtype=np.float64))
+    cos = vectors @ q
+    if histories:
+        k = min(HUB_K, len(histories))
+        sims = vectors @ unit(np.asarray(histories, dtype=np.float64)).T
+        hub = np.partition(sims, sims.shape[1] - k, axis=1)[:, -k:].mean(axis=1)
+    else:
+        hub = np.zeros(len(docs))
+    scored = [ScoredDoc(d, float(c), float(c - h / 2.0)) for (d, _), c, h in zip(docs, cos, hub)]
+    hubs = {f"{d.ref_kind}:{d.ref_id}": float(h) for (d, _), h in zip(docs, hub)}
+    return scored, mu.tolist(), hubs
 
 
 async def hydrate_ranked(conn, fk, scored, excluded_evidence):

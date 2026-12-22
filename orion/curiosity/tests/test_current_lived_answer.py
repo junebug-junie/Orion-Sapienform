@@ -142,3 +142,28 @@ def test_question_keyed_mint_is_read_and_blank_one_is_logged(caplog):
     assert pairs["questions"] == [{"qid": "lived.q1", "text": "which weights does it read?"}]
     assert [d.ref_id for d in docs if d.ref_kind == "lived_question"] == ["lived.q1"]
     assert "resonance_self_question_mint_dropped count=1" in caplog.text and "lived.q2" in caplog.text
+
+
+class _FalkorNoIds(_Falkor):
+    """Live shape on 2026-12-22 (#4893): a Prior whose id sits under `id`, a Prior with none, a mint with none."""
+
+    def rows(self, graph, cypher, **params):
+        if "MATCH (p:Prior) RETURN" in cypher:
+            assert "coalesce(p.prior_id, p.id) AS id" in cypher
+            row = {"status": None, "conf": None, "tt": None}
+            return [{"id": "under-id", "claim": "kept", **row}, {"id": None, "claim": "nameless belief", **row}]
+        if "SelfQuestionMint" in cypher:
+            return [{"qid": None, "text": None, "question": "a question with no id"},
+                    {"qid": "lived.q1", "text": "which weights does it read?", "question": None}]
+        return super().rows(graph, cypher, **params)
+
+
+def test_records_without_an_id_are_dropped_and_logged_not_fatal(caplog):
+    with caplog.at_level("WARNING", logger="orion.world_pulse_read.resonance_records"):
+        docs, _, _ = rr.worldview_pool(_FalkorNoIds())
+    assert all(isinstance(d.ref_id, str) and d.ref_id for d in docs)
+    sorted(docs, key=lambda d: (d.ref_kind, d.ref_id))  # what worldview_index does; None raised TypeError here
+    assert [d.ref_id for d in docs if d.ref_kind == "self_prior"] == ["under-id"]
+    assert [d.ref_id for d in docs if d.ref_kind == "lived_question"] == ["lived.q1"]
+    assert "resonance_prior_dropped count=1 reason=no_id" in caplog.text and "nameless belief" in caplog.text
+    assert "a question with no id" in caplog.text

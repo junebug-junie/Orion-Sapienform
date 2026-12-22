@@ -1194,6 +1194,15 @@ def _plan_with_now(env, shown_id):
     return compute
 
 
+def test_the_painting_act_id_is_keyed_on_the_run_and_a_hop_on_its_index(env):
+    """The cites name this id (#5591), so its key is a contract with the ledger, for a painting and for a dream hop."""
+    from orion.grammar.acts import stable_act_id
+
+    plain, hop = _req("prepare"), _dream_req("prepare")
+    assert env.steps._painting_act(plain).act_id == stable_act_id("thought.painting", "make", plain.run_id)
+    assert env.steps._painting_act(hop).act_id == stable_act_id("thought.dream_hop", "make", f"{hop.run_id}:hop:1")
+
+
 @pytest.mark.asyncio
 async def test_prepare_that_wins_the_freeze_closes_its_read(env, monkeypatch):
     closed: list = []

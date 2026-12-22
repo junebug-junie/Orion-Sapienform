@@ -79,6 +79,10 @@ class ActLinksSyncPass:
     # None when the post-commit drop-count read failed: unknown, never a false zero.
     hidden_by_blind_gate: Optional[BlindGateDropCounts]
     skipped_reason: Optional[str] = None
+    # Cites in this pass's window that name a citing act, and how many of those acts the ledger does not hold (no
+    # link). All of them missing = the senders or the act writer are broken, not a quiet week (PR #5689 review).
+    cites_with_act: int = 0
+    cites_act_not_in_ledger: int = 0
 
     def as_log_dict(self) -> dict[str, Any]:
         return {
@@ -91,6 +95,8 @@ class ActLinksSyncPass:
                 None if self.hidden_by_blind_gate is None else self.hidden_by_blind_gate.as_log_dict()
             ),
             "skipped_reason": self.skipped_reason,
+            "cites_with_act": self.cites_with_act,
+            "cites_act_not_in_ledger": self.cites_act_not_in_ledger,
         }
 
 
@@ -175,6 +181,8 @@ async def run_act_links_sync_once(
         if unseen:
             ledger_ids |= {str(r["act_id"]) for r in await _fetch_rows(conn, _PARENT_GRAMMAR_ACTS_SQL, act_ids=unseen)}
         cites_links = derive_cites_links(use_rows, event_to_act_id=ref_map, known_act_ids=ledger_ids)
+        named = [str(r["citing_act_id"]) for r in use_rows if r.get("citing_act_id")]
+        not_in_ledger = sum(1 for a in named if a not in ledger_ids)
         all_links = [*caused_links, *cites_links]
 
         inserted = await async_upsert_act_links(conn, all_links)
@@ -205,11 +213,16 @@ async def run_act_links_sync_once(
         pruned=pruned,
         hidden_by_blind_gate=hidden,
         skipped_reason=skipped_reason,
+        cites_with_act=len(named),
+        cites_act_not_in_ledger=not_in_ledger,
     )
     logger.info(
-        "act_links_sync_pass inserted=%d pruned=%d hidden_by_blind_gate=%s skipped_reason=%s run_at=%s",
+        "act_links_sync_pass inserted=%d pruned=%d cites_with_act=%d cites_act_not_in_ledger=%d "
+        "hidden_by_blind_gate=%s skipped_reason=%s run_at=%s",
         result.inserted,
         result.pruned,
+        result.cites_with_act,
+        result.cites_act_not_in_ledger,
         "unknown" if hidden is None else hidden.as_log_dict(),
         result.skipped_reason,
         result.run_at.isoformat(),

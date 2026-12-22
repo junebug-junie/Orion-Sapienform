@@ -39,7 +39,17 @@ The December 2 design, Layer A4: a lasting record of which of Orion's acts led t
 
 ## Outcome moved
 
-More organs can appear in `act_links`. From the last 30 days of citations that point at an act, 39 are not Prime's, and 25 of those come from senders wired here (painting 12, curiosity 9, day dream 4). Before this, all 13 `cites` rows were Prime's.
+More organs can appear in `act_links`. In the last 30 days, 52 citations point at an act (of 1,733 citations in all). 13 are Prime's and 39 are not. Of the 39, 25 come from senders wired here: painting 12, curiosity 9, day dream 4. None of the 39 has a link today, because the citing end does not resolve. The other 14 are reverie 10 and dream carry 4.
+
+Orion can rerun this with `python3 scripts/orion_sql_read.py`:
+
+```sql
+SELECT u.citing_organ, split_part(u.citing_ref,':',1) AS ref_kind, count(*)
+  FROM experience_use u JOIN temporal_self_event e ON e.event_id = u.event_id
+ WHERE u.cited_at > now() - interval '30 days'
+   AND e.source_table = 'grammar_acts' AND u.citing_ref NOT LIKE '%|%'
+ GROUP BY 1, 2 ORDER BY 3 DESC
+```
 
 ## Current architecture
 
@@ -109,6 +119,12 @@ Images not built. Gates passed: migration required-by, table writers, integratio
 - Finding: the README did not mention the new request field.
   - Fix: added.
   - Evidence: `services/orion-durable-runs/README.md`.
+- Finding (Orion): a flat zero of links looked the same as a broken sender.
+  - Fix: two counts in each sync pass.
+  - Evidence: `test_a_citing_act_links_only_when_the_ledger_holds_it_even_outside_the_window`.
+- Finding (Orion): no test fixed the act key of a dream hop.
+  - Fix: a test for the painting key and the hop key.
+  - Evidence: `test_the_painting_act_id_is_keyed_on_the_run_and_a_hop_on_its_index`.
 - Checked by the reviewer: the computed act ids match the live ledger for 46 of 46 citing curiosity runs, 33 of 33 Prime questions, and every painting, dream, reminiscence and game line sampled.
 
 ## Restart required
@@ -133,7 +149,19 @@ If step 3 went first, citations would lose their run's ref for good, and a curio
 
 - Severity: low
 - Concern: one reading leading to another will add about 40 `caused_candidate` rows a day (1,158 in the last 30 days), far more than every other kind.
-- Mitigation: they are marked as same-organ links, and the proposed reader skips them.
+- The count: `SELECT count(*) FROM world_pulse_read_seed WHERE created_at > now() - interval '30 days' AND request_json->>'parent_request_id' IS NOT NULL`. Orion's login cannot read that table. After the deploy the same links can be counted in `orion_scope.act_links`, which it can read.
+- Mitigation: the proposed reader skips them. `caused_candidate` also covers an unknown organ. All 73 of today's have a known organ. Group by the two actors to tell them apart:
+
+```sql
+SELECT l.kind, f.actor AS from_actor, t.actor AS to_actor, count(*)
+  FROM act_links l LEFT JOIN grammar_acts f ON f.act_id = l.from_act_id
+  LEFT JOIN grammar_acts t ON t.act_id = l.to_act_id
+ GROUP BY 1, 2, 3 ORDER BY 4 DESC
+```
+
+- Severity: low
+- Concern: a sent `citing_act_id` that never reaches the ledger is stored but gives no link, and after 4 days no pass looks again.
+- Mitigation: the sync now counts them in its log and in `/health` (`cites_with_act`, `cites_act_not_in_ledger`). `citing_ref` is kept, so nothing is lost.
 
 Left out, with reasons:
 

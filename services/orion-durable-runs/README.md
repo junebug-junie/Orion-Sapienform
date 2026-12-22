@@ -1339,7 +1339,9 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
   `ExperienceUseResultV1`. Cites are checked against the shown row; at most 3 valid ones per shown row,
   across calls (the row is locked while deciding), are stored in `experience_use`; the rest are counted
   and dropped. Re-sending a stored cite stores nothing. `citing_act_id` is the act whose run made the cite: it is stored
-  in its own column beside `citing_ref`, and the `act_links` sync skips it when `grammar_acts` does not hold that act. Every call closes the read (`experience_shown.closed_at`,
+  in its own column beside `citing_ref`, and the `act_links` sync skips it when `grammar_acts` does not hold that act. Each `act_links_sync_pass` log line and `/health` give
+  `cites_with_act` and `cites_act_not_in_ledger` for the last 4 days: 0 with an act means nobody sent one, and all of
+  them missing means the senders or the act writer are broken. Every call closes the read (`experience_shown.closed_at`,
   first close wins; `cites` may be empty): it moves the organ's cursor to the read's cut-off, never backwards
   (max over closed reads; a since= read never moves it). Readers close only when their model call ran: reverie,
   curiosity, dream, play (retro lines) and Prime (Prime keeps its own since=, so its close only records "read,

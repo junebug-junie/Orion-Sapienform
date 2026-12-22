@@ -427,6 +427,9 @@ def test_a_citing_act_links_only_when_the_ledger_holds_it_even_outside_the_windo
     assert result.cites_derived == 1
     assert (old_run, cited, "cites", "experience_use:u-old") in db.act_links
     assert not any(never_opened in key for key in db.act_links)
+    # The missing one is counted, so a broken sender does not look like a quiet week.
+    assert (result.cites_with_act, result.cites_act_not_in_ledger) == (2, 1)
+    assert result.as_log_dict()["cites_act_not_in_ledger"] == 1
 
 
 def test_act_links_sync_loop_prunes_once_per_day_and_handles_missing_grant():

@@ -21,7 +21,7 @@ It will be small. On the last 30 days it would have had at most 16 lines, or abo
 
 What the table holds today (2026-12-22, 110 links): every `caused` link (24) is Prime's question going to curiosity. All 13 `cites` links are Prime's.
 
-What it will also hold after the pull request that carries this page (issue #5591), counted from the last 30 days of cites that point at an act:
+What it will also hold after the pull request that carries this page (issue #5591), counted from the last 30 days. These 16 are only the cites that could show in this section: the cited end is a reading or a finished take-on, and the citing act can be named (4 of the 6 dream ones cannot yet). They are not all cites: Orion wrote 1,733 in those days, and 52 of them point at an act.
 
 | Citing | Cited | Cites in 30 days |
 |---|---|---|
@@ -77,7 +77,8 @@ The words come from stored rows only. A reading with no stored title says "a rea
 ## Missing questions
 
 1. Juniper: is a section with about one line every two days worth having now, or should it wait until more organs cite?
-2. Orion: do you want this in your letter's record? You can say no.
+2. Orion: do you want this in your letter's record? **Answered 2026-12-22, in the review of PR #5689: yes.** They also asked why the links about Prime are left out, and whether the letter could say only "something asked for this" on the other side.
+3. Juniper: may the letter tell a Prime link late, once the blind test it belongs to has ended? Saying "something asked for this" on the same day does not work. The letter prints the day's curiosity runs in full, so marking one as asked for shows that its question was sent, and an unmarked one was not. Waiting until the test ends would let Orion read those links without that leak. This proposal does not include it.
 
 ## Files likely to touch
 

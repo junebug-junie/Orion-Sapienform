@@ -436,5 +436,41 @@ async def test_tick_once_does_not_clobber_concurrent_attach_run_and_clears_phant
     assert store.rows[sid].active_run_id is None
 
 
+def test_http_plan_status_closes_idle_running_session_without_host_mount():
+    store = FakeStore()
+    sid = "hsess_plan00000001"
+    store.rows[sid] = OrionProjectSessionV1(
+        session_id=sid,
+        project_id="proj_plan",
+        state="running",
+        asked_at=T0 - 10 * MIN,
+        woke_at=T0 - 8 * MIN,
+        ready_at=T0 - 6 * MIN,
+        end_by=T0 + 172 * MIN,
+        active_run_id="run-done",
+        updated_at=T0 - 1 * MIN,
+    )
+    loop = ProjectSessionLoop(
+        store=store,
+        redis_of=lambda: None,
+        pool_state_fetcher=lambda: _async({"leases": []}),
+        run_status_reader=lambda rid: _async("completed"),
+        clock=lambda: T0,
+        cfg=load_config(DEFAULT_CONFIG_PATH),
+    )
+    app = FastAPI()
+    app.include_router(build_project_session_router(lambda: loop))
+    client = TestClient(app)
+
+    r = client.post("/project-sessions/project/proj_plan/plan-status", json={"plan_has_next_step": False})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is True
+    assert body["state"] == "closing"
+    assert body["end_reason"] == "no_next_step"
+    assert store.rows[sid].steps_run == 1
+    assert store.rows[sid].active_run_id is None
+
+
 async def _async(val: Any) -> Any:
     return val

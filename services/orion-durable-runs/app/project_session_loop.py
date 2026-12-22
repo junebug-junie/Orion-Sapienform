@@ -177,6 +177,36 @@ class ProjectSessionLoop:
             await self._store.save(updated)
             return updated
 
+    async def report_plan_status(self, project_id: str, *, has_next_step: bool) -> Optional[OrionProjectSessionV1]:
+        """Hub reports whether ``PLAN.md`` still names a next step after closing a step.
+
+        Hub already mounts ``/mnt/orion-fcc:ro``; durable-runs never needs a host bind mount
+        just to inspect ``PLAN.md``. When ``has_next_step`` is False on an idle running session,
+        move it directly to ``closing`` (``end_reason='no_next_step'``) and persist in Postgres.
+        """
+        async with self._start_lock:
+            active_all = await self._store.list_active()
+            row = next((s for s in active_all if s.project_id == project_id), None)
+            if row is None or row.state != "running":
+                return row
+            if has_next_step:
+                return row
+            step_running, row = await self._active_step_running(row)
+            if step_running:
+                await self._store.save(row)
+                return row
+            now = self._clock()
+            updated = row.model_copy(
+                update={
+                    "state": "closing",
+                    "closing_at": now,
+                    "end_reason": "no_next_step",
+                    "updated_at": now,
+                }
+            )
+            await self._store.save(updated)
+            return updated
+
     async def start_session(self, req: ProjectSessionStartRequestV1) -> ProjectSessionStartResultV1:
         """Check weekly budget + strict cabinet heat, then reuse or open an ``orion_project_session``."""
         async with self._start_lock:
@@ -486,6 +516,21 @@ def build_project_session_router(loop_provider: Callable[[], Optional[ProjectSes
             raise HTTPException(status_code=503, detail="project_sessions_not_started")
         since = loop._clock() - timedelta(days=max(1, min(days, 90)))
         return await loop._store.list_recent(since=since)
+
+    @router.post("/project/{project_id}/plan-status")
+    async def report_project_plan_status(project_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        loop = loop_provider()
+        if loop is None:
+            raise HTTPException(status_code=503, detail="project_sessions_not_started")
+        if "plan_has_next_step" not in (body or {}):
+            raise HTTPException(status_code=422, detail="plan_has_next_step is required")
+        row = await loop.report_plan_status(project_id, has_next_step=bool(body["plan_has_next_step"]))
+        return {
+            "ok": True,
+            "session_id": row.session_id if row is not None else None,
+            "state": row.state if row is not None else None,
+            "end_reason": row.end_reason if row is not None else None,
+        }
 
     @router.post("/{session_id}/attach-run", response_model=OrionProjectSessionV1)
     async def attach_project_session_run(session_id: str, body: dict[str, Any]) -> OrionProjectSessionV1:

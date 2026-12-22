@@ -36,8 +36,6 @@ services:
       # The daily reminiscence counts main's commits per week in the dig's clone (read-only), so quiet weeks
       # join onto the next week with a commit (app/reminiscence_ledger.py week_for, the dig's own rule).
       - ${REMINISCENCE_REPO_DIR:-/mnt/orion-fcc/repo}:${REMINISCENCE_REPO_DIR:-/mnt/orion-fcc/repo}:ro
-      # Hecate project sessions (spec 2026-12-16 part 3): read PLAN.md to see when a project has no next step.
-      - ${ORION_PROJECTS_ROOT_HOST:-/mnt/orion-fcc/projects}:${ORION_PROJECTS_ROOT:-/mnt/orion-fcc/projects}:ro
     environment:
       - PROJECT=${PROJECT}
       - SERVICE_NAME=${SERVICE_NAME:-orion-durable-runs}

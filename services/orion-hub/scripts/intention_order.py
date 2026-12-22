@@ -98,6 +98,7 @@ from orion.dig.project_now import read_project_now
 from orion.prime.intention import MIN_RUN_ROOM_SEC, adapter_for, carry_prompt
 from orion.prime.intention_sources import project_choice as project_choice_adapter
 from orion.prime.intention_sources import project_step as project_step_adapter
+from orion.projects.hecate_session import plan_has_next_step
 from orion.prime.intention_sources.chore import record_orion_rank
 from orion.schemas.intention import (
     INTENTION_CARRY_STEP_KEY,
@@ -551,6 +552,32 @@ class IntentionDesk:
 
         await asyncio.to_thread(_post)
 
+    async def _report_hecate_plan_status(self, project_id: str, workdir: str) -> None:
+        """Tell durable-runs when ``PLAN.md`` has no next step so any active hecate session closes."""
+        if not self._durable_runs_url or not workdir:
+            return
+        plan_status, plan_text = read_plan(workdir)
+        if plan_status not in ("ok", "too_long"):
+            return
+        if plan_has_next_step(plan_text):
+            return
+        import json as _json
+        from urllib.error import HTTPError, URLError
+        from urllib.request import Request, urlopen
+
+        def _post() -> None:
+            url = f"{self._durable_runs_url.rstrip('/')}/project-sessions/project/{project_id}/plan-status"
+            req = Request(url, data=_json.dumps({"plan_has_next_step": False}).encode("utf-8"),
+                          headers={"Content-Type": "application/json"}, method="POST")
+            try:
+                with urlopen(req, timeout=5.0):
+                    pass
+            except (HTTPError, URLError, OSError) as exc:
+                logger.warning("project_session_plan_status_failed project=%s err=%s",
+                               project_id, type(exc).__name__)
+
+        await asyncio.to_thread(_post)
+
     def _remember_project_step(self, order: IntentionOrderV1,
                                src: IntentionSourceV1) -> tuple[Optional[str], Optional[bool]]:
         """(HEAD, read_ok) before the carry is spawned.
@@ -995,6 +1022,8 @@ class IntentionDesk:
                 return self._deliver_result(req, "failed", detail=detail)
             return self._deliver_result(req, "unavailable", detail=detail)
         produced = int(existing.produced) == 1
+        if workdir:
+            await self._report_hecate_plan_status(pid, workdir)
         # The step's own note (the commit subject, or why the credit was refused) rides the
         # detail so Prime's intention close carries the same words the experience row holds.
         note_s = " ".join(str(existing.note or "").split())

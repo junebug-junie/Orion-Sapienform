@@ -85,7 +85,7 @@ Before this change, `project_step` intentions ran on the default local lane with
 - `services/orion-durable-runs/app/project_session_loop.py`: async loop, concurrency lock on `start_session`, FastAPI router (`/project-sessions/*`), and `/attach-run`
 - `services/orion-durable-runs/app/project_session_store.py`: psycopg3 store for `orion_project_session`, cabinet heat, closet temp, and project info
 - `services/orion-durable-runs/app/settings.py`: env settings for hecate project sessions
-- `services/orion-durable-runs/docker-compose.yml`: pass new env vars and mount `/mnt/orion-fcc/projects:ro`
+- `services/orion-durable-runs/docker-compose.yml`: pass new `ORION_HECATE_*` env vars (no new host bind mount; Hub already mounts `/mnt/orion-fcc:ro` and reports `PLAN.md` completion via `POST /project-sessions/project/{project_id}/plan-status`)
 - `services/orion-durable-runs/tests/test_project_session_loop.py`: async loop, store row-decoding, concurrency, and refusal persistence tests
 - `services/orion-hub/Dockerfile`: copy `config/projects` into the Hub image
 - `services/orion-hub/scripts/intention_order.py`: gate `needs_hecate` steps on `/project-sessions/start`, wait until `running`, cap horizon/timeout at `step_cutoff_at`, route to `agent-deep`, and attach `run_id` after submit
@@ -198,6 +198,10 @@ No container build or live deploy run (requires Juniper's approval).
   7. `tick_once` had a lost-update race with `attach_run`, `_run_status` did not catch `KeyError` from `admission.status` (dead phantom-run cleanup), `_probe_agent_deep` ran memory recall on every probe, and `closing` did not guard against `active_step_running=True`.
   - Fix: Added `last_seen_ts` first in `read_hecate_heartbeat`; passed `severity="warning"` + `channels_requested=["in_app", "email"]` to `NotificationRequest`; switched Hub cutoff floor to `MIN_HECATE_STEP_ROOM_SEC = 60.0` and mapped 404/422 to `unavailable`; enforced one active session globally (`orion_project_session_one_active_uq` + `list_active` check) and live `check_running_heat` on running-session reuse; excluded pre-ready `wake_failed` from weekly budget; tightened `needs_hecate_flag` with word-bounded negative + explicit positive matching; expanded `plan_has_next_step` and `project_plan.py` prompt; serialized `tick_once` state saves under `_start_lock`, caught `KeyError` in `_run_status`, disabled recall on `_probe_agent_deep`, and waited on `active_step_running` before shutdown in `closing`.
   - Evidence: `orion/projects/tests/` + `test_project_plan.py` + `test_project_choice.py` (44 passed), `services/orion-durable-runs/tests/test_project_session_loop.py` + `test_personality_loop.py` (50 passed), `services/orion-hub/tests/test_intention_order.py` (57 passed), static/role/grant/drift gates (282 passed), and `sync_local_env_from_example.py --check` ok.
+
+- Finding: Static repo gates flagged four unregistered thermal readers (`check_body_economy_contract.py`), `ORION_HECATE_PROJECT_SESSIONS_TICK_SEC` missing from `config/rhythm/clocks.yaml`, and a new `/mnt/orion-fcc/projects:ro` bind mount on `orion-durable-runs` (`check_host_reach.py --require-base`).
+  - Fix: Registered the four hecate thermal modules in `config/physiology/contract.yaml` (`spinal` readers for `hecate_session.py`/`project_session_loop.py`, `sources` for `orion_project_session.py`/`project_session_store.py`), added the `ORION_HECATE_PROJECT_SESSIONS_TICK_SEC` exemption in `config/rhythm/clocks.yaml`, removed the `/mnt/orion-fcc/projects:ro` bind mount from `orion-durable-runs`, and had `orion-hub` (which already mounts `/mnt/orion-fcc:ro`) report `plan_has_next_step=false` to `POST /project-sessions/project/{project_id}/plan-status` when closing a step.
+  - Evidence: `check_body_economy_contract.py`, `check_rhythm_registry.py`, `check_host_reach.py --require-base`, and `test_http_plan_status_closes_idle_running_session_without_host_mount` all pass.
 
 ## Restart required
 

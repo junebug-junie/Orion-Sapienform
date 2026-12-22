@@ -67,7 +67,7 @@ Workflow step: a chat message no longer waits for a deep or agent turn. Shown by
 
 ## Files changed
 
-40 files and this report. That is past the usual 20. Splitting it (governor side first, then Hub) was offered to Juniper and had no answer, so it is one draft, as she first approved. It can still be split.
+42 files and this report. That is past the usual 20. Splitting it (governor side first, then Hub) was offered to Juniper and had no answer, so it is one draft, as she first approved. It can still be split.
 
 - `services/orion-hub/scripts/turn_lanes.py`: new. Order, count, stop, and what happens when the page leaves.
 - `services/orion-hub/scripts/websocket_handler.py`: the reader hands messages to lanes; the turn code runs per lane. Much of its diff is moved lines.

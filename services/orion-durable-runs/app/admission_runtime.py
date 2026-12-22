@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections import Counter
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -1938,9 +1939,8 @@ class AdmissionRuntime:
         rows = await self.store.list_pending()
         if (full := len(rows) >= PENDING_PAGE) != self._pending_page_full:    # logged when it changes, not every tick
             self._pending_page_full = full
-            by_priority = {p: sum((_priority(r) or "background") == p for r in rows)
-                           for p in ("urgent", "interactive", "system", "background")}
-            logger.warning("durable_pending_page_full full=%s limit=%s by_priority=%s", full, PENDING_PAGE, by_priority)
+            logger.warning("durable_pending_page_full full=%s limit=%s by_priority=%s", full, PENDING_PAGE,
+                           dict(Counter(str(_priority(r)) for r in rows)))
         urgent = {row["run_id"] for row in rows if _priority(row) == "urgent"}
         urgent_cap = int(self.holds.cfg.defaults.urgent_max_concurrent) if urgent else 0
         if urgent_cap <= 0:

@@ -287,9 +287,13 @@ def test_the_actions_half_of_the_strip_wraps_independently() -> None:
     """Presence / Ask Claude / Solo sit in their own wrapping group so a long
     row breaks in a sensible place instead of one ragged line."""
     html = _html()
-    strip = _slice(html, 'for="recallToggle"', 'id="operatorToolsBar"')
-    assert strip.count("flex-wrap") >= 1
-    assert 'id="presenceStatusChip"' in strip
+    # 2026-12-22 (tidier home): Ask Claude sits on the settings line, Solo in the status line above.
+    line = _slice(html, 'class="hub-turn-line"', 'id="hubTurnSettings"')
+    assert 'id="askClaudeButton"' in line and 'id="gpuLeasesOpen"' in line
+    assert 'id="presenceStatusChip"' in _slice(html, 'id="operatorToolsBar"', 'id="hubChatMenu"')
+    css = (REPO_ROOT / "services/orion-hub/static/css/hub-home.css").read_text(encoding="utf-8")
+    for rule in (".hub-turn-line {", ".hub-chat-status, .hub-chat-status__dots, .hub-chat-status__more {"):
+        assert "flex-wrap: wrap" in css.split(rule, 1)[1].split("}", 1)[0], rule
 
 
 # --- Outreach provenance "why I spoke" -------------------------------------

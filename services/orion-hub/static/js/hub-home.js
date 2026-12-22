@@ -1,0 +1,297 @@
+(function (global) {
+  // Hub home, tidier layout (2026-12-22). This file moves nothing and draws no Orion words of its own:
+  // every count and teaser is read from what the older modules already wrote into the page
+  // (app.js, vision-asks.js, chores.js, people.js, memory-pages.js, projects.js, wants.js).
+  //   - top bar: three buttons with counts that open pop-ups (attention, notifications, schedules)
+  //   - World Pulse ticker and reader, from GET /api/world-pulse/latest
+  //   - six tiles over one swipeable deck, which can also open large
+  //   - chat card: "Orion is asking", the more menu, the turn settings line
+  //   - Walkway stories / history as two tabs of one card
+  const UNKNOWN = "–";
+  const NOT_LOADED = /loading|could not|can't reach|did not load|went wrong/i;
+
+  function leadingNumber(text) {
+    const m = /^\s*(\d+)/.exec(String(text || ""));
+    return m ? Number(m[1]) : null;
+  }
+
+  function scheduleCount(text, hidden) { return hidden ? 0 : leadingNumber(text) || 0; }
+
+  // rows: how many cards the list holds; status: the card's own status line.
+  function tileCount(kind, status, rows) {
+    if (kind === "chores") { const n = leadingNumber(status); return n === null ? UNKNOWN : String(n); }
+    if (!rows && (!String(status || "").trim() || NOT_LOADED.test(status))) return UNKNOWN;
+    return String(rows);
+  }
+
+  function sectionName(category) { return String(category || "").replace(/_/g, " ").trim(); }
+
+  // Stories with a title only: a blank headline is not shown.
+  function pulseStories(payload) {
+    const digest = payload && payload.digest;
+    const items = digest && Array.isArray(digest.items) ? digest.items : [];
+    return items.filter(function (i) { return i && String(i.title || "").trim(); }).map(function (i) {
+      return {
+        section: sectionName(i.category), title: String(i.title).trim(),
+        summary: String(i.summary || "").trim(), why: String(i.why_it_matters || "").trim(),
+      };
+    });
+  }
+
+  function pulseSections(stories) {
+    return stories.map(function (s) { return s.section; }).filter(function (s, i, all) { return s && all.indexOf(s) === i; });
+  }
+
+  // The day of the run, as the run wrote it. Nothing when it wrote none.
+  function pulseDate(payload) {
+    const d = (payload && payload.digest) || {}, r = (payload && payload.run) || {};
+    const m = /^\d{4}-\d{2}-\d{2}/.exec(String(d.date || d.generated_at || r.date || ""));
+    return m ? m[0] : "";
+  }
+
+  function storyQuote(story) {
+    return ["> World Pulse: " + story.title].concat(story.summary ? ["> " + story.summary.replace(/\s*\n\s*/g, " ")] : []).join("\n") + "\n\n";
+  }
+
+  function settingsSummary(s) {
+    const on = function (v) { return v ? "on" : "off"; };
+    return ["Recall " + on(s.recall), "No-write " + on(s.noWrite), "TTS " + on(s.tts), "Social room " + on(s.room), s.posture]
+      .filter(Boolean).join(" · ");
+  }
+
+  const api = {
+    scheduleCount: scheduleCount, tileCount: tileCount, pulseStories: pulseStories, pulseSections: pulseSections,
+    pulseDate: pulseDate, storyQuote: storyQuote, settingsSummary: settingsSummary, mount: mount,
+  };
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+  global.OrionHubHome = api;
+
+  function el(doc, tag, cls, text) {
+    const n = doc.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined) n.textContent = text;
+    return n;
+  }
+
+  function mount(doc, win) {
+    const $ = function (id) { return doc.getElementById(id); };
+    const text = function (id) { const n = $(id); return n ? n.textContent.trim() : ""; };
+    const watch = function (id, fn, attrs) {
+      const n = $(id);
+      if (!n) return;
+      const opts = { childList: true, subtree: true, characterData: true };
+      if (attrs) { opts.attributes = true; opts.attributeFilter = ["class", "hidden"]; }
+      new win.MutationObserver(fn).observe(n, opts);
+      fn();
+    };
+
+    // ---- pop-ups ----
+    let open = null, opener = null;
+    function closePop() {
+      if (!open) return;
+      if (open === $("hubDecks")) { open.classList.remove("is-large"); open.removeAttribute("role"); open.removeAttribute("aria-modal"); $("hubDeckLarge").textContent = "Open larger"; }
+      else open.hidden = true;
+      open = null;
+      doc.body.classList.remove("hub-pop-open");
+      if (opener && opener.focus) opener.focus();
+      opener = null;
+    }
+    function openPop(node, from) {
+      if (!node) return;
+      closePop();
+      open = node; opener = from || null;
+      if (node === $("hubDecks")) { node.classList.add("is-large"); node.setAttribute("role", "dialog"); node.setAttribute("aria-modal", "true"); $("hubDeckLarge").textContent = "Close"; $("hubDeckLarge").focus(); }
+      else { node.hidden = false; const p = node.querySelector(".hub-pop__panel"); if (p) p.focus(); }
+      doc.body.classList.add("hub-pop-open");
+    }
+    doc.querySelectorAll("[data-hub-pop-open]").forEach(function (b) {
+      b.addEventListener("click", function () { openPop($(b.getAttribute("data-hub-pop-open")), b); });
+    });
+    doc.querySelectorAll(".hub-pop").forEach(function (p) {
+      p.addEventListener("click", function (ev) { if (ev.target === p || ev.target.closest("[data-hub-pop-close]")) closePop(); });
+    });
+    win.addEventListener("hashchange", closePop);
+
+    // ---- top bar counts ----
+    function badge(id, value) {
+      const n = $(id);
+      if (!n) return;
+      n.textContent = String(value);
+      n.classList.toggle("is-zero", value === 0 || value === "0");
+      const b = n.closest("[data-hub-label]");
+      if (b) b.setAttribute("aria-label", b.getAttribute("data-hub-label") + ": " + value);
+    }
+    watch("attentionCount", function () { badge("hubCountAttention", Number(text("attentionCount")) || 0); });
+    // Notification cards are the only rounded rows; the "none" line, the divider and the "hidden" note are not.
+    watch("notificationList", function () { badge("hubCountNotifications", $("notificationList").querySelectorAll(":scope > .rounded-lg").length); });
+    watch("scheduleAttentionSummary", function () {
+      badge("hubCountSchedules", scheduleCount(text("scheduleAttentionSummary"), $("scheduleAttentionSummary").classList.contains("hidden")));
+    }, true);
+
+    // ---- tiles and decks ----
+    const body = $("hubDeckBody");
+    const KINDS = {
+      asks: ["visionAsksStatus", "visionAsksList", "[data-ask-id]"], chores: ["choresStatus", null, ""],
+      people: ["peopleStatus", "peopleList", "[data-person-id]"], pages: ["memoryPagesStatus", "memoryPagesTabs", "button"],
+      projects: ["projectsStatus", "projectsList", "[data-project-id]"], wants: ["wantsStatus", "wantsList", "[data-want-id]"],
+    };
+    function rail() { const k = KINDS[body.getAttribute("data-deck")]; return k && k[1] && k[1] !== "memoryPagesTabs" ? $(k[1]) : null; }
+    function pick(kind) {
+      body.setAttribute("data-deck", kind);
+      doc.querySelectorAll("[data-hub-tile]").forEach(function (t) { t.setAttribute("aria-pressed", String(t.getAttribute("data-hub-tile") === kind)); });
+      const list = rail();
+      if (list) list.scrollLeft = 0;
+      $("hubDeckPrev").hidden = $("hubDeckNext").hidden = !list;
+    }
+    if (body) {
+      doc.querySelectorAll("[data-hub-tile]").forEach(function (tile) {
+        const kind = tile.getAttribute("data-hub-tile"), k = KINDS[kind];
+        tile.addEventListener("click", function () { pick(kind); });
+        const paint = function () {
+          const list = k[1] && $(k[1]);
+          const rows = !list ? 0 : Array.from(list.children).filter(function (c) { return c.matches(k[2]) || c.querySelector(k[2]); }).length;
+          const n = tileCount(kind, text(k[0]), rows);
+          tile.querySelector("[data-hub-tile-count]").textContent = n;
+          tile.querySelector("[data-hub-tile-teaser]").textContent = text(k[0]);
+          if (kind === "asks") { badge("hubAsksCount", n); $("hubAsksButton").classList.toggle("is-quiet", n === "0" || n === UNKNOWN); }
+        };
+        watch(k[0], paint);
+        if (k[1]) watch(k[1], paint);
+      });
+      const step = function (d) { const l = rail(); if (l) l.scrollBy({ left: d * Math.max(240, l.clientWidth * 0.8), behavior: "smooth" }); };
+      $("hubDeckPrev").addEventListener("click", function () { step(-1); });
+      $("hubDeckNext").addEventListener("click", function () { step(1); });
+      $("hubDeckLarge").addEventListener("click", function (ev) { if (open === $("hubDecks")) closePop(); else openPop($("hubDecks"), ev.currentTarget); });
+      $("hubAsksButton").addEventListener("click", function (ev) { pick("asks"); openPop($("hubDecks"), ev.currentTarget); });
+      pick("asks");
+    }
+
+    // ---- chat card ----
+    const more = $("hubChatMoreButton"), menu = $("hubChatMenu");
+    function setMenu(on) { menu.hidden = !on; more.setAttribute("aria-expanded", String(on)); }
+    if (more && menu) {
+      more.addEventListener("click", function () { setMenu(menu.hidden); });
+      menu.addEventListener("click", function (ev) { if (ev.target.closest("button")) setMenu(false); });
+      doc.addEventListener("click", function (ev) { if (!menu.hidden && !menu.contains(ev.target) && !more.contains(ev.target)) setMenu(false); });
+      // The live-turn Cockpit button sits in this menu: a dot says it is there.
+      watch("cockpitLiveButton", function () { more.classList.toggle("has-live", !$("cockpitLiveButton").classList.contains("hidden")); }, true);
+    }
+    const setBtn = $("hubTurnSettingsButton"), setBox = $("hubTurnSettings");
+    if (setBtn && setBox) {
+      setBtn.addEventListener("click", function () { setBox.hidden = !setBox.hidden; setBtn.setAttribute("aria-expanded", String(!setBox.hidden)); });
+      const paintSettings = function () {
+        const on = function (id) { const n = $(id); return !!(n && n.checked); };
+        const sel = $("socialRedactionPostureSelect");
+        const next = settingsSummary({ recall: on("recallToggle"), noWrite: on("noWriteToggle"), tts: on("textToSpeechToggle"), room: on("socialRoomToggle"),
+          posture: sel && sel.selectedOptions[0] ? sel.selectedOptions[0].textContent.trim() : "" });
+        if ($("hubTurnSettingsSummary").textContent !== next) $("hubTurnSettingsSummary").textContent = next;
+      };
+      setBox.addEventListener("change", paintSettings);
+      paintSettings();
+      // app.js also sets these switches from code, which fires no event.
+      win.setInterval(function () { if (!doc.hidden) paintSettings(); }, 2000);
+    }
+
+    // ---- walkway tabs ----
+    const pane = $("walkwayPane");
+    if (pane) pane.querySelectorAll("[data-walkway-tab]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        pane.setAttribute("data-tab", b.getAttribute("data-walkway-tab"));
+        pane.querySelectorAll("[data-walkway-tab]").forEach(function (x) { x.setAttribute("aria-pressed", String(x === b)); });
+      });
+    });
+
+    // ---- World Pulse ----
+    let stories = [], filter = "";
+    function askAbout(story) {
+      const input = $("chatInput");
+      if (!input) return;
+      input.value = storyQuote(story) + input.value; // into the box, never sent
+      input.dispatchEvent(new win.Event("input", { bubbles: true }));
+      opener = null;
+      closePop();
+      input.focus();
+    }
+    function paintReader() {
+      const chips = $("hubPulseFilters"), cards = $("hubPulseCards");
+      chips.replaceChildren(); cards.replaceChildren();
+      const sections = pulseSections(stories);
+      if (stories.length) [""].concat(sections).forEach(function (s) {
+        const b = el(doc, "button", "hub-seg", s || "All");
+        b.type = "button";
+        b.setAttribute("aria-pressed", String(s === filter));
+        b.addEventListener("click", function () { filter = s; paintReader(); });
+        chips.appendChild(b);
+      });
+      stories.filter(function (s) { return !filter || s.section === filter; }).forEach(function (s) {
+        const c = el(doc, "article", "hub-pulse-card");
+        if (s.section) c.appendChild(el(doc, "div", "hub-kicker", s.section));
+        c.appendChild(el(doc, "h3", "", s.title));
+        if (s.summary) c.appendChild(el(doc, "p", "", s.summary));
+        if (s.why) { const w = el(doc, "p", "hub-pulse-why"); w.append(el(doc, "strong", "", "Why it matters: "), s.why); c.appendChild(w); }
+        const ask = el(doc, "button", "hub-button", "Ask Orion about this");
+        ask.type = "button";
+        ask.addEventListener("click", function () { askAbout(s); });
+        c.appendChild(ask);
+        cards.appendChild(c);
+      });
+    }
+    function paintTicker() {
+      const track = $("hubTickerTrack");
+      track.replaceChildren();
+      $("hubTickerAll").textContent = stories.length ? "Read all " + stories.length : "Read";
+      if (!stories.length) { track.classList.add("is-still"); track.appendChild(el(doc, "span", "hub-ticker__note", text("worldPulseStatus"))); return; }
+      track.classList.remove("is-still");
+      // Two copies make the loop seamless; the second is hidden from readers and the Tab key.
+      [false, true].forEach(function (copy) {
+        const run = el(doc, "div", "hub-ticker__run");
+        if (copy) run.setAttribute("aria-hidden", "true");
+        stories.forEach(function (s) {
+          const b = el(doc, "button", "hub-ticker__item");
+          b.type = "button";
+          if (copy) b.tabIndex = -1;
+          if (s.section) b.appendChild(el(doc, "span", "hub-kicker", s.section));
+          b.appendChild(el(doc, "span", "", s.title));
+          b.addEventListener("click", function () { filter = s.section; paintReader(); openPop($("hubPopPulse"), b); });
+          run.appendChild(b);
+        });
+        track.appendChild(run);
+      });
+      track.style.animationDuration = Math.max(40, stories.length * 9) + "s";
+    }
+    let loadedFor = null;
+    async function onPulseStatus() {
+      const line = text("worldPulseStatus");
+      if (line === loadedFor) return;
+      loadedFor = line;
+      let payload = null;
+      // app.js writes "Run <id>..." once it has a run. Read the same run here for the ticker.
+      if (/^Run /.test(line)) {
+        try { const r = await win.fetch("/api/world-pulse/latest"); payload = r.ok ? await r.json() : null; } catch (_e) { payload = null; }
+        if (loadedFor !== line) return;
+      }
+      stories = pulseStories(payload); filter = "";
+      $("hubTickerDate").textContent = stories.length ? pulseDate(payload) : "";
+      paintTicker(); paintReader();
+    }
+    if ($("hubTickerTrack")) {
+      watch("worldPulseStatus", onPulseStatus);
+      const pause = $("hubTickerPause");
+      pause.addEventListener("click", function () {
+        const on = $("hubTickerTrack").classList.toggle("is-paused");
+        const label = on ? "Play the ticker" : "Pause the ticker";
+        pause.textContent = on ? "▶" : "❚❚";
+        pause.setAttribute("aria-label", label); pause.title = label;
+      });
+    }
+
+    doc.addEventListener("keydown", function (ev) {
+      if (ev.key !== "Escape" || ev.defaultPrevented) return;
+      if (menu && !menu.hidden) { setMenu(false); more.focus(); } else closePop();
+    });
+  }
+
+  if (global.document && global.document.addEventListener) {
+    global.document.addEventListener("DOMContentLoaded", function () { mount(global.document, global); });
+  }
+})(typeof window !== "undefined" ? window : globalThis);

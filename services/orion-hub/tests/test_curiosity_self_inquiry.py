@@ -2176,4 +2176,37 @@ def test_blind_self_now_material_also_steps_aside(monkeypatch) -> None:
     monkeypatch.setattr(type(loop), "_gather_self_now_material", _blind_gather)
     now = datetime(2026, 12, 22, 4, 0, tzinfo=timezone.utc)
     assert asyncio.run(loop._self_inquire(now=now, run_id=RUN, correlation_id="c", done_today=0)) == "self_now_material_unreadable"
-    assert [q.question_id for q in asyncio.run(real_pool(loop, [sn], now=now + timedelta(hours=1)))] == []
+    from scripts.curiosity_investigation import SELF_NOW_BLIND_BACKOFF_SEC
+    # A blind-source skip waits short: out of the draw inside the window, back after it.
+    assert [q.question_id for q in asyncio.run(real_pool(loop, [sn], now=now + timedelta(seconds=SELF_NOW_BLIND_BACKOFF_SEC - 60)))] == []
+    assert [q.question_id for q in asyncio.run(real_pool(loop, [sn], now=now + timedelta(seconds=SELF_NOW_BLIND_BACKOFF_SEC + 60)))] == ["self.now"]
+
+
+def test_self_now_backoff_survives_a_hub_restart_through_redis() -> None:
+    from datetime import timedelta
+    from orion.curiosity.self_question_pool import SelfQuestion
+    from scripts.curiosity_investigation import _SELF_NOW_BACKOFF_KEY, SELF_NOW_START_BACKOFF_SEC
+
+    class _Redis:
+        def __init__(self):
+            self.store, self.ttl = {}, {}
+
+        async def get(self, k):
+            return self.store.get(k)
+
+        async def set(self, k, v, ex=None):
+            self.store[k] = v
+            self.ttl[k] = ex
+
+    bus = _FakeBus()
+    bus.redis = _Redis()
+    now = datetime(2026, 12, 22, 4, 0, tzinfo=timezone.utc)
+    first = _self_loop(bus, reader=_DefinitionReader(), conn=_GrantConn(), self_now_enabled=True)
+    asyncio.run(first._set_self_now_backoff(now, SELF_NOW_START_BACKOFF_SEC))
+    assert bus.redis.ttl[_SELF_NOW_BACKOFF_KEY] == SELF_NOW_START_BACKOFF_SEC
+
+    # A fresh process (restart) holds nothing in memory but reads the step-aside from Redis.
+    second = _self_loop(bus, reader=_DefinitionReader(), conn=_GrantConn(), self_now_enabled=True)
+    sn = SelfQuestion("self.now", "Who am I now?", "anatomy", True, "juniper", "open", 0, None, words_by="orion")
+    anat = SelfQuestion("anatomy.made_of", STANDING_QUESTION, "anatomy", True, "juniper", "open", 1, now, words_by="juniper")
+    assert [q.question_id for q in asyncio.run(second._self_now_pool([sn, anat], now=now + timedelta(hours=1)))] == ["anatomy.made_of"]

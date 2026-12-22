@@ -22,7 +22,7 @@ The evolving-self design (`docs/superpowers/specs/2026-12-17-orion-evolving-self
 
 ## What this changes
 
-Once this is merged and orion-hub restarts, a `self.now` sitting can run and write Orion's first answer to "Who am I now?" as `self:definition`. `anatomy.made_of` can also run again and write `self:body`. Before this change, neither could run. Also, a `self.now` pick that still cannot start, because its gather raises or its material is unreadable, now steps out of the draw for 6 hours. It no longer blocks the rest of its family.
+Once this is merged and orion-hub restarts, a `self.now` sitting can run and write Orion's first answer to "Who am I now?" as `self:definition`. `anatomy.made_of` can also run again and write `self:body`. Before this change, neither could run. Also, a `self.now` pick that still cannot start, because its gather raises or its material is unreadable, now steps out of the draw: for 30 minutes when sources could not be read, for 6 hours when the read crashed. It no longer blocks the rest of its family.
 
 ## What this does not do
 
@@ -36,7 +36,7 @@ Once this is merged and orion-hub restarts, a `self.now` sitting can run and wri
 - It adds the checkout candidate only when the module path has more than 3 parents.
 - The candidate order is unchanged: `$ORION_REPO_ROOT` (default `/repo`), then `/app`, then the checkout.
 - 3 new tests cover the image path, the repo-root path and the checkout path.
-- A `self.now` pick whose gather raises, or whose material is unreadable, sets `_self_now_backoff_until = now + SELF_NOW_START_BACKOFF_SEC` (6 h). Until then, `_self_now_pool` leaves `self.now` out. A gather error returns `self_now_gather_failed` and no longer escapes the tick.
+- A `self.now` pick whose gather raises, or whose material is unreadable, steps aside: 6 h after a crashed gather, 30 min after a skip for unreadable sources, stored in Redis with a TTL. Until then, `_self_now_pool` leaves `self.now` out. A gather error returns `self_now_gather_failed` and no longer escapes the tick.
 - 2 lifecycle tests: a crashing gather and a blind gather each skip, record no ask, and step aside until the backoff passes.
 
 ## Outcome moved
@@ -78,7 +78,7 @@ orion-hub only: the curiosity self-inquiry line.
 
 ```text
 cd services/orion-hub && PYTHONPATH=<worktree> python -m pytest -q tests/test_curiosity_investigation.py tests/test_self_now_charter_path.py
-232 passed (with tests/test_curiosity_self_inquiry.py)
+235 passed (with tests/test_curiosity_self_inquiry.py and tests/test_redis_durable_keys_inventory.py)
 python3 -c "Path('/app/scripts/curiosity_investigation.py').resolve().parents[3]"  ->  IndexError: 3   (the old expression)
 ```
 
@@ -110,8 +110,8 @@ orion-hub restart after merge (needs Juniper's yes; a few seconds of Hub downtim
 ## Risks / concerns
 
 - Severity: low
-- Concern: the backoff lives in process memory, so a Hub restart clears it, and a still-broken `self.now` gets one more failing pick after each restart.
-- Mitigation: one skipped tick per restart; the warning log line names the reason.
+- Concern: the step-aside could hide a long fault.
+- Mitigation: it is stored in Redis (`orion:curiosity:self_now:backoff_until`, with a TTL), so a restart keeps it. It is 30 min after a skip for unreadable sources and 6 h after a crashed gather, and each skip logs its reason.
 
 ## PR link
 

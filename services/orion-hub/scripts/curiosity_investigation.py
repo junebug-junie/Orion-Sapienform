@@ -1005,7 +1005,12 @@ def _with_header_first(preamble: str, prompt: str) -> str:
 
 
 # How long a self.now pick that could not start stays out of the draw (see _self_now_pool).
+# A raised gather is a code fault and waits long; a blind-source skip is often a short outage
+# (the body atlas self-heals in ~10 min) and waits short. Stored in Redis with a TTL so a Hub
+# restart does not clear it (PR #5653, Orion's round 2).
 SELF_NOW_START_BACKOFF_SEC = 6 * 3600
+SELF_NOW_BLIND_BACKOFF_SEC = 30 * 60
+_SELF_NOW_BACKOFF_KEY = "orion:curiosity:self_now:backoff_until"
 
 _CHARTER_REL = Path("docs") / "charter" / "orion-bill-of-rights.md"
 
@@ -4293,6 +4298,34 @@ class CuriosityInvestigation:
         """Where Hub reads Orion's bill of rights for ``self.now`` article titles."""
         return charter_file_path(module_file=__file__, repo_root=os.environ.get("ORION_REPO_ROOT", ""))
 
+    async def _load_self_now_backoff(self) -> None:
+        """Read the step-aside time from Redis when this process holds none (e.g. after a restart)."""
+        if self._self_now_backoff_until is not None:
+            return
+        redis = getattr(self._bus, "redis", None)
+        if redis is None:
+            return
+        try:
+            raw = await redis.get(_SELF_NOW_BACKOFF_KEY)
+            if raw is None:
+                return
+            if isinstance(raw, bytes):
+                raw = raw.decode("utf-8", errors="replace")
+            until = datetime.fromisoformat(str(raw).strip())
+            self._self_now_backoff_until = until if until.tzinfo else until.replace(tzinfo=timezone.utc)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("curiosity_self_now_backoff_read_failed err=%s", exc)
+
+    async def _set_self_now_backoff(self, now: datetime, seconds: int) -> None:
+        self._self_now_backoff_until = now + timedelta(seconds=seconds)
+        redis = getattr(self._bus, "redis", None)
+        if redis is None:
+            return
+        try:
+            await redis.set(_SELF_NOW_BACKOFF_KEY, self._self_now_backoff_until.isoformat(), ex=int(seconds))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("curiosity_self_now_backoff_write_failed err=%s", exc)
+
     async def _read_self_now_refusal_note(self) -> str:
         redis = getattr(self._bus, "redis", None)
         if redis is not None:
@@ -4347,6 +4380,7 @@ class CuriosityInvestigation:
         """
         if not self.self_now_enabled:
             return [q for q in pool if not is_self_now_question(q.question_id)]
+        await self._load_self_now_backoff()
         if self._self_now_backoff_until is not None and now < self._self_now_backoff_until:
             logger.info("curiosity_self_now_backoff until=%s", self._self_now_backoff_until.isoformat())
             return [q for q in pool if not is_self_now_question(q.question_id)]
@@ -4600,7 +4634,7 @@ class CuriosityInvestigation:
             try:
                 self_now_material = await self._gather_self_now_material(now=now)
             except Exception as exc:  # noqa: BLE001 -- a crash here must not block the family
-                self._self_now_backoff_until = now + timedelta(seconds=SELF_NOW_START_BACKOFF_SEC)
+                await self._set_self_now_backoff(now, SELF_NOW_START_BACKOFF_SEC)
                 logger.warning(
                     "curiosity_self_now_skipped run=%s reason=gather_failed err=%s backoff_until=%s",
                     run_id, f"{type(exc).__name__}: {exc}", self._self_now_backoff_until.isoformat(),
@@ -4613,7 +4647,7 @@ class CuriosityInvestigation:
                 "previous" in self_now_material.unreadable
                 or len(self_now_material.unreadable) >= 4
             ):
-                self._self_now_backoff_until = now + timedelta(seconds=SELF_NOW_START_BACKOFF_SEC)
+                await self._set_self_now_backoff(now, SELF_NOW_BLIND_BACKOFF_SEC)
                 logger.warning(
                     "curiosity_self_now_skipped run=%s reason=material_unreadable sources=%s backoff_until=%s",
                     run_id, ",".join(sorted(self_now_material.unreadable)),

@@ -19,6 +19,28 @@ def test_write_turn_docker_config_sets_header(tmp_path: Path) -> None:
     assert "auths" in cfg
 
 
+def test_write_turn_docker_config_preserves_home_docker_config(tmp_path: Path, monkeypatch) -> None:
+    """Orion review round 2 Q5: base ~/.docker/config.json settings survive per-turn writes and clears."""
+    home = tmp_path / "home"
+    (home / ".docker").mkdir(parents=True)
+    (home / ".docker" / "config.json").write_text(
+        json.dumps({"credsStore": "desktop", "currentContext": "custom", "HttpHeaders": {"X-Keep": "yes"}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HOME", str(home))
+    turn_dir = write_turn_docker_config(tmp_path / "slot", "corr-10")
+    cfg = json.loads((turn_dir / "config.json").read_text(encoding="utf-8"))
+    assert cfg["credsStore"] == "desktop"
+    assert cfg["currentContext"] == "custom"
+    assert cfg["HttpHeaders"] == {"X-Keep": "yes", "X-Orion-Turn": "corr-10"}
+
+    write_turn_docker_config(tmp_path / "slot", "")
+    cleared = json.loads((turn_dir / "config.json").read_text(encoding="utf-8"))
+    assert cleared["credsStore"] == "desktop"
+    assert cleared["currentContext"] == "custom"
+    assert cleared["HttpHeaders"] == {"X-Keep": "yes"}
+
+
 def test_docker_config_env_empty_without_corr(tmp_path: Path) -> None:
     assert docker_config_env("", tmp_path) == {}
     env = docker_config_env("c2", tmp_path)

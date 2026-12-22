@@ -15,7 +15,7 @@
 --
 -- Read-only grant, not under services/orion-sql-db/: GRANT is not on the post-pull auto-apply
 -- allowlist. Apply (from the host):
---   docker exec orion-athena-sql-db psql -U postgres -d conjourney -c "GRANT SELECT ON public.episode_memory_evidence TO orion_readonly;"
+--   docker exec -u postgres orion-athena-sql-db psql -U postgres -d conjourney -c "GRANT SELECT ON public.episode_memory_evidence TO orion_readonly;"
 
 BEGIN;
 

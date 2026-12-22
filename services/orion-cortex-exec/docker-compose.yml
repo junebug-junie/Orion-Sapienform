@@ -191,10 +191,10 @@ services:
       ENDOGENOUS_RUNTIME_SQL_READ_ENABLED: ${ENDOGENOUS_RUNTIME_SQL_READ_ENABLED:-true}
       # One role, orion_cortex_exec. Every DSN this process opens comes from
       # CORTEX_EXEC_PG_DSN. Keys left only in env_file would keep a superuser URL.
-      POSTGRES_URI: ${CORTEX_EXEC_PG_DSN}
-      ENDOGENOUS_RUNTIME_SQL_DATABASE_URL: ${CORTEX_EXEC_PG_DSN}
-      SUBSTRATE_FELT_STATE_DATABASE_URL: ${CORTEX_EXEC_PG_DSN}
-      ORION_AUTONOMY_STATE_DB_URL: ${CORTEX_EXEC_PG_DSN}
+      POSTGRES_URI: ${CORTEX_EXEC_PG_DSN:?set CORTEX_EXEC_PG_DSN in services/orion-cortex-exec/.env}
+      ENDOGENOUS_RUNTIME_SQL_DATABASE_URL: ${CORTEX_EXEC_PG_DSN:?set CORTEX_EXEC_PG_DSN in services/orion-cortex-exec/.env}
+      SUBSTRATE_FELT_STATE_DATABASE_URL: ${CORTEX_EXEC_PG_DSN:?set CORTEX_EXEC_PG_DSN in services/orion-cortex-exec/.env}
+      ORION_AUTONOMY_STATE_DB_URL: ${CORTEX_EXEC_PG_DSN:?set CORTEX_EXEC_PG_DSN in services/orion-cortex-exec/.env}
       # Same value as the bind-mount source/target above (not the separate legacy ORION_REPO_ROOT key --
       # see .env_example for the 2026-08-12 rename note).
       ORION_REPO_ROOT: ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}
@@ -213,7 +213,7 @@ services:
       AUTONOMY_SUBJECT_MAX_WORKERS: ${AUTONOMY_SUBJECT_MAX_WORKERS:-2}
       AUTONOMY_GOAL_EXECUTION_ENABLED: ${AUTONOMY_GOAL_EXECUTION_ENABLED:-false}
       ORION_ACTION_OUTCOME_STORE_PATH: ${ORION_ACTION_OUTCOME_STORE_PATH:-/tmp/orion-action-outcomes.json}
-      ORION_ACTION_OUTCOME_DB_URL: ${CORTEX_EXEC_PG_DSN}
+      ORION_ACTION_OUTCOME_DB_URL: ${CORTEX_EXEC_PG_DSN:?set CORTEX_EXEC_PG_DSN in services/orion-cortex-exec/.env}
       AUTONOMY_SUBQUERY_MAX_WORKERS: ${AUTONOMY_SUBQUERY_MAX_WORKERS:-3}
       AUTONOMY_CHAT_STANCE_SUBQUERY_MAX_WORKERS: ${AUTONOMY_CHAT_STANCE_SUBQUERY_MAX_WORKERS:-1}
       AUTONOMY_DRIVES_QUERY_LIMIT: ${AUTONOMY_DRIVES_QUERY_LIMIT:-80}

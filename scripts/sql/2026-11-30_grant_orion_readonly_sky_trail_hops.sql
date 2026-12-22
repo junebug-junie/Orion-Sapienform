@@ -37,7 +37,7 @@
 -- ORION_POST_PULL_READONLY_VIEW=0). It never applies while the live view shows "arm".
 --
 -- Apply (from the host):
---   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-11-30_grant_orion_readonly_sky_trail_hops.sql
+--   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-11-30_grant_orion_readonly_sky_trail_hops.sql
 
 BEGIN;
 

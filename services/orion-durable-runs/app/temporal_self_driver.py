@@ -40,7 +40,8 @@ _PRIORITY = {"chat_turn": 3, "tick": 1, "boot": 0}
 RETIRE_LOOKBACK_DAYS = 31
 CARRIED_KEYS = ("regulation", "last_inputs", "last_juniper_turn_at", "immune", "strain_causes_seen",
                 "strain_row_at", "strain_causes_now", "physiology_at", "physiology_prices",
-                "binding_episodes", "self_monitor_at", "self_monitor")
+                "binding_episodes", "self_monitor_at", "self_monitor",
+                "feeling_news", "feeling_arousal_failures")
 
 
 def day_id_for(at: datetime, tz: ZoneInfo) -> str:
@@ -95,6 +96,7 @@ class TemporalSelfDriver:
         self.last_immune: Optional[dict] = None    # the immune node's carried summary
         self.last_physiology: Optional[dict] = None   # the physiology node's last summary
         self.last_self_monitor: Optional[dict] = None  # the self_monitor node's last summary
+        self.last_feeling: Optional[dict] = None      # the feeling shadow node's last summary
         self._retired_for: Optional[str] = None
 
     # --- intake -------------------------------------------------------------------------------
@@ -187,6 +189,8 @@ class TemporalSelfDriver:
         monitor = out.get("self_monitor")
         if isinstance(monitor, dict) and monitor.get("summary") is not None:
             self.last_self_monitor = monitor.get("summary")
+        if out.get("feeling") is not None:
+            self.last_feeling = out.get("feeling")
         transition = out.get("transition")
         if transition:
             a = self.latest.arousal
@@ -200,4 +204,5 @@ class TemporalSelfDriver:
         return {"steps": self.steps, "arousal_level": a.arousal_level if a else None,
                 "since": a.since.isoformat() if a else None, "queued": self._queue.qsize(),
                 "last_error": self.last_error, "chronicle": self.last_chronicle, "immune": self.last_immune,
-                "physiology": self.last_physiology, "self_monitor": self.last_self_monitor}
+                "physiology": self.last_physiology, "self_monitor": self.last_self_monitor,
+                "feeling": self.last_feeling}

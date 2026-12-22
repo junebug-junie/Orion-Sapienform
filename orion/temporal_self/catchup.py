@@ -50,7 +50,10 @@ SENSING_KINDS: frozenset[str] = frozenset({
     "field_dominance_run", "consolidation_window_close", "retro_look",
 })
 # prime_thought is this reader itself. reverie_chain and expectation_verdict are retired. rhythm_measure is a census.
-EXCLUDED_KINDS: frozenset[str] = frozenset({"prime_thought", "reverie_chain", "expectation_verdict", "rhythm_measure"})
+# feeling_transition is Patch 1 shadow-only (excluded from Prime catch-up until Patch 2 after test 2026-12-b).
+EXCLUDED_KINDS: frozenset[str] = frozenset({
+    "prime_thought", "reverie_chain", "expectation_verdict", "rhythm_measure", "feeling_transition",
+})
 
 SPLIT_KIND = "curiosity_run"
 MIN_GAP_SEC = 1

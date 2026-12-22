@@ -22,6 +22,7 @@ import argparse
 import os
 import sys
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 import yaml
 
@@ -32,9 +33,12 @@ if str(REPO_ROOT) not in sys.path:
 from orion.postgres.checkpoint_setup import PINNED_CHECKPOINT_LATEST, version_sql  # noqa: E402
 from orion.postgres.role_ready import (  # noqa: E402
     CHECKPOINT_SCHEMA,
+    dedicated_dsn_key,
+    env_value,
     grants_verdict,
     ledger_verdict,
     password_verdict,
+    read_probe_verdict,
     role_present_verdict,
     role_sql_files,
     unknown_verdict,
@@ -157,7 +161,72 @@ def ledger_state(conn, schema: str) -> tuple[bool, int | None]:
         cur.close()
 
 
-def run(service: str, repo: Path, *, connect=None) -> int:
+def open_service_connection(dsn: str):
+    """Connect as the service's own role from its .env DSN, translating Docker-only host to host PG."""
+    try:
+        import psycopg2
+    except ImportError:
+        raise ConnectError("psycopg2 is not installed in this python; cannot probe service reads")
+    try:
+        parsed = urlsplit(dsn)
+        host = parsed.hostname or "localhost"
+        port = parsed.port or 5432
+    except ValueError:
+        raise ConnectError("invalid DSN format") from None
+    if host == "orion-athena-sql-db":
+        host = os.environ.get("ORION_PG_HOST", "localhost")
+        port = int(os.environ.get("ORION_PG_PORT", "55432"))
+    dbname = (parsed.path or "/conjourney").lstrip("/") or "conjourney"
+    user = unquote(parsed.username or "")
+    password = unquote(parsed.password or "")
+    try:
+        conn = psycopg2.connect(
+            host=host,
+            port=port,
+            user=user,
+            password=password,
+            dbname=dbname,
+            connect_timeout=5,
+            options="-c statement_timeout=5000",
+        )
+    except Exception as exc:
+        pgcode = getattr(exc, "pgcode", None)
+        first = " ".join(str(exc).split())
+        if pgcode in ("28P01", "28000") or "authentication failed" in first.lower():
+            raise PermissionError(f"role {user} could not authenticate to {host}:{port}/{dbname} ({pgcode or 'auth'})")
+        raise ConnectError(f"could not connect as {user} to {host}:{port}/{dbname}: {first}")
+    try:
+        conn.set_session(readonly=True, autocommit=True)
+    except Exception:
+        conn.close()
+        raise
+    return conn
+
+
+def probe_service_reads(conn, reg: dict, service: str) -> tuple[list[str], int]:
+    """Execute ``SELECT 1 FROM schema.table LIMIT 1`` as the service role for every SELECT relation."""
+    grants = grants_for(reg, service)
+    select_tables = sorted(table for table, privs in grants.items() if "SELECT" in privs)
+    failures: list[str] = []
+    cur = conn.cursor()
+    try:
+        for table in select_tables:
+            schema, name = table.split(".", 1) if "." in table else ("public", table)
+            q_schema = '"' + schema.replace('"', '""') + '"'
+            q_name = '"' + name.replace('"', '""') + '"'
+            try:
+                cur.execute(f"SELECT 1 FROM {q_schema}.{q_name} LIMIT 1")
+                cur.fetchone()
+            except Exception as exc:  # noqa: BLE001
+                pgcode = getattr(exc, "pgcode", None) or type(exc).__name__
+                msg = " ".join(str(exc).splitlines()[:1]).strip()
+                failures.append(f"{table} ({pgcode}: {msg})")
+    finally:
+        cur.close()
+    return failures, len(select_tables)
+
+
+def run(service: str, repo: Path, *, connect=None, probe_reads: bool = False, probe_connect=None) -> int:
     reg = yaml.safe_load((repo / "config" / "integration" / "postgres_table_writers.yaml").read_text(
         encoding="utf-8")) or {}
     entry = (reg.get("services") or {}).get(service)
@@ -199,14 +268,39 @@ def run(service: str, repo: Path, *, connect=None) -> int:
             return led.code
         if led is not None:
             print(led.line)
+    if probe_reads:
+        key = dedicated_dsn_key(entry or {})
+        dsn = env_value(env_text, key) if key else None
+        try:
+            sconn = (probe_connect or open_service_connection)(dsn or "")
+            try:
+                failures, probed = probe_service_reads(sconn, reg, service)
+            finally:
+                sconn.close()
+        except PermissionError as exc:
+            print(f"role gate [{service}]: {exc}", file=sys.stderr)
+            return 1
+        except Exception as exc:  # noqa: BLE001
+            verdict = unknown_verdict(service, " ".join(str(exc).split()) or type(exc).__name__)
+            print(verdict.line, file=sys.stderr)
+            return verdict.code
+        probed_verdict = read_probe_verdict(service, role, failures, probed)
+        print(probed_verdict.line, file=sys.stderr if probed_verdict.code else sys.stdout)
+        if probed_verdict.code:
+            return probed_verdict.code
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--service", required=True)
+    ap.add_argument(
+        "--probe-reads",
+        action="store_true",
+        help="Connect as the service role from its .env DSN and run SELECT 1 LIMIT 1 on every SELECT relation.",
+    )
     args = ap.parse_args(argv)
-    return run(args.service, REPO_ROOT)
+    return run(args.service, REPO_ROOT, probe_reads=args.probe_reads)
 
 
 if __name__ == "__main__":

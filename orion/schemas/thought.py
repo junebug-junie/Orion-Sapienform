@@ -177,6 +177,24 @@ class LivedFullAnswerV1(BaseModel):
     runner_up: str | None = None
 
 
+class SelfRecordV1(BaseModel):
+    """One self record from the shared reader (``self:showing:chat``, ``self:body`` pointer).
+
+    ADDITIVE on ``GroundingCapsuleV1`` (spec 2026-12-17, Part 5, Patch 3): an older reader drops
+    unknown fields and an older producer sends ``None``."""
+
+    concept_id: str
+    text: str = ""
+    version: int | None = None
+    entry_id: str = ""
+    written_at: str | None = None
+    age_days: float | None = None
+    is_old: bool = False
+    status: Literal["fresh", "old", "cached_after_read_failure", "read_failed", "absent"] = "fresh"
+    last_read_at: str | None = None
+    status_note: str = ""
+
+
 class GroundingCapsuleV1(BaseModel):
     """Bounded self-context for the unified turn: identity + relationship + policy + PCR digests."""
 
@@ -202,6 +220,10 @@ class GroundingCapsuleV1(BaseModel):
     # says what was shown and why.
     lived_gists: list[LivedGistV1] = Field(default_factory=list)
     lived_full: LivedFullAnswerV1 | None = None
+    # Shared self reader (spec 2026-12-17, Part 5, Patch 3): chat showing note (whole, never cut)
+    # and one-line self:body pointer (metadata only). ADDITIVE like core_pages and lived_gists.
+    showing_note: SelfRecordV1 | None = None
+    self_body: SelfRecordV1 | None = None
 
 
 class AutonomySliceV1(BaseModel):

@@ -35,7 +35,7 @@
 -- Those lines reopen the table.
 --
 -- Apply (from the host, primary checkout on main, after Hub is running this change):
---   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-11_blind_turn_record_arm_keys.sql
+--   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-11_blind_turn_record_arm_keys.sql
 --
 -- If a later migration adds a column to either table, add it to the view below and re-apply
 -- (tests/test_orion_readonly_turn_record_arm_blind_sql.py fails until you do).

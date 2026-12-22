@@ -639,3 +639,86 @@ def test_harness_motor_instruction_imperative_forward() -> None:
     assert HARNESS_RESPOND_TO_TASK in instruction
     assert f"over {HARNESS_MOTOR_MAX_READ_LINES} lines" in instruction
     assert "rg/Grep" in instruction
+
+
+def test_harness_prefix_and_self_state_formatters_work_without_sqlalchemy() -> None:
+    """Regression for the 2026-12-21 live harness-governor outage:
+    services/orion-harness-governor intentionally ships psycopg2-binary without
+    SQLAlchemy. Importing orion.harness.prefix and compiling a prompt with
+    showing_note / self_body must never import sqlalchemy."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    repo = Path(__file__).resolve().parents[3]
+    script = """
+import sys
+
+class _BlockSQLAlchemy:
+    def find_spec(self, fullname, path, target=None):
+        if fullname == "sqlalchemy" or fullname.startswith("sqlalchemy."):
+            raise ModuleNotFoundError(f"No module named {fullname!r}", name=fullname)
+        return None
+
+sys.meta_path.insert(0, _BlockSQLAlchemy())
+sys.modules["sqlalchemy"] = None
+
+from orion.harness.prefix import compile_harness_prefix
+from orion.harness.tests.fixtures import make_grounding_capsule, make_thought
+from orion.schemas.harness_finalize import HarnessRepairOverlayV1
+from orion.schemas.thought import SelfRecordV1
+from orion.self_state.formatting import format_body_pointer_line, format_showing_lines
+
+assert "orion.self_state.reader" not in sys.modules
+
+from orion.self_state import reader as reader_mod
+
+showing = SelfRecordV1(
+    concept_id="self:showing:chat",
+    text="In chat I answer directly first.",
+    version=2,
+    entry_id="show-2",
+    written_at="2026-12-20T18:00:00+00:00",
+    status="fresh",
+)
+body = SelfRecordV1(
+    concept_id="self:body",
+    text="",
+    version=4,
+    entry_id="body-4",
+    written_at="2026-12-20T12:00:00+00:00",
+    status="fresh",
+)
+assert format_showing_lines(showing)[1] == "In chat I answer directly first."
+assert reader_mod.format_showing_lines is format_showing_lines
+body_line = format_body_pointer_line(body)
+assert body_line is not None and "self:body, v4, written 2026-12-20" in body_line
+assert reader_mod.format_body_pointer_line is format_body_pointer_line
+
+thought = make_thought(
+    imperative="Answer Juniper.",
+    grounding_capsule=make_grounding_capsule(
+        identity_summary=["In my own words: I am Orion."],
+        showing_note=showing,
+        self_body=body,
+    ),
+)
+prompt = compile_harness_prefix(
+    thought,
+    repair_overlay=HarnessRepairOverlayV1(),
+    user_message="hello",
+)
+assert "In chat I answer directly first." in prompt
+assert "What I am made of (self:body, v4, written 2026-12-20)" in prompt
+"""
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(repo)
+    res = subprocess.run(
+        [sys.executable, "-P", "-c", script],
+        cwd=str(repo),
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 0, f"stdout={res.stdout}\nstderr={res.stderr}"

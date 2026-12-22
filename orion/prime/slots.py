@@ -55,6 +55,7 @@ from orion.attention.concern_contest import (
 )
 from orion.prime.state import (
     CARRIED_PROMISE_WHO,
+    CONCERN_OUTCOME_DISPLACED_PREFIX,
     MAX_CONCERNS,
     MAX_RECENT_OUTCOMES,
     PROJECT_EVENT_PREFIX,
@@ -168,11 +169,11 @@ def seat_or_wait(state: PrimeStateV1, c: PrimeConcernV1, now: datetime) -> tuple
 def displace(state: PrimeStateV1, held: PrimeConcernV1, by: PrimeConcernV1, *, now: datetime,
              held_score: Optional[float], by_score: Optional[float], reason: str) -> PrimeStateV1:
     """Close ``held`` (end ``displaced``, both scores and the reason in the note) and free its slot for ``by``."""
-    note = (f"displaced: by {by.concern_id}; score {score_words(held_score)} held vs {score_words(by_score)} new; "
+    note = (f"{CONCERN_OUTCOME_DISPLACED_PREFIX} by {by.concern_id}; score {score_words(held_score)} held vs {score_words(by_score)} new; "
             f"{reason}")
     state = close_concern(state, held, end="displaced", now=now, note=note)
     state = state.model_copy(update={"concerns": [c for c in state.concerns if c.concern_id != held.concern_id]})
-    return note_change(state, f"concern displaced ({note[len('displaced: '):][:160]}): {held.text[:100]!r} gave its "
+    return note_change(state, f"concern displaced ({note[len(CONCERN_OUTCOME_DISPLACED_PREFIX) + 1:][:160]}): {held.text[:100]!r} gave its "
                               f"slot to {by.text[:100]!r}",
                        code="concern_displaced", ref=f"prime_concern:{held.concern_id}", at=now)
 

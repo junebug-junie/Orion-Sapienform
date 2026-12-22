@@ -13,10 +13,15 @@ from datetime import datetime, timedelta, timezone
 
 from orion.integration.organs import load_organs
 from orion.schemas.temporal_self import NOW_MAX_ITEMS, NOW_MAX_PER_ORGAN
-from orion.temporal_self.now import NOW_MAX_PINNED, build_now
+from orion.temporal_self.now import NOW_MAX_PINNED, SHADOW_NOW_EXCLUDED_KINDS, build_now
 
 REG = load_organs()
-EMITTING = [o for o in REG.organs if REG.kinds_of(o)]
+# Shadow-excluded organs (e.g. Feeling Patch 1) never take a seat in GET /temporal-self/now;
+# once Patch 2 removes a kind from SHADOW_NOW_EXCLUDED_KINDS, this gate immediately enforces its seat.
+EMITTING = [
+    o for o in REG.organs
+    if any(k not in SHADOW_NOW_EXCLUDED_KINDS for k in REG.kinds_of(o))
+]
 T = datetime(2026, 12, 9, 12, tzinfo=timezone.utc)
 
 

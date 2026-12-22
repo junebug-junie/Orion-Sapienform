@@ -12,7 +12,7 @@ import os
 import shutil
 import time
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Collection, Mapping, Optional
 
 logger = logging.getLogger("orion.harness.turn_docker_config")
 
@@ -39,7 +39,8 @@ def write_turn_docker_config(turn_dir: Path, correlation_id: str,
     """Write config.json with HttpHeaders[X-Orion-Turn]=correlation_id. Returns the dir."""
     turn_dir.mkdir(parents=True, exist_ok=True)
     cfg = dict(base if base is not None else base_docker_config())
-    headers = dict(cfg.get("HttpHeaders") or {})
+    raw_headers = cfg.get("HttpHeaders")
+    headers = dict(raw_headers) if isinstance(raw_headers, Mapping) else {}
     if correlation_id:
         headers[TURN_HEADER] = correlation_id
     else:
@@ -56,14 +57,15 @@ def write_turn_docker_config(turn_dir: Path, correlation_id: str,
 
 
 def cleanup_stale_docker_configs(state_dir: Path, *, ttl_sec: float = DOCKER_CONFIG_TTL_SEC,
-                                 now: Optional[float] = None) -> int:
-    """Remove ``docker-config-*`` dirs older than ``ttl_sec``. Returns how many removed."""
+                                 now: Optional[float] = None, pattern: str = "docker-config-*",
+                                 keep: Collection[Path] = ()) -> int:
+    """Remove dirs matching ``pattern`` older than ``ttl_sec``, except ``keep``. Returns how many removed."""
     now = time.time() if now is None else now
     removed = 0
     if not state_dir.is_dir():
         return 0
-    for path in state_dir.glob("docker-config-*"):
-        if not path.is_dir():
+    for path in state_dir.glob(pattern):
+        if path in keep or not path.is_dir():
             continue
         try:
             age = now - path.stat().st_mtime

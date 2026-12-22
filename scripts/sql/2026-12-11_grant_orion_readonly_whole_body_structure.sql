@@ -5,7 +5,7 @@
 -- had to be taken on our word. This opens that table for SELECT only.
 --
 -- Not auto-applied. Operator, from the host, after the table exists:
---   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 \
+--   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 \
 --     < scripts/sql/2026-12-11_grant_orion_readonly_whole_body_structure.sql
 
 BEGIN;

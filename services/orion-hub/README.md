@@ -1602,11 +1602,16 @@ up?", Orion's words recorded via `words_by = 'orion'`) writes `self:definition` 
 `change_note` and structured `kind:id` cite checks (`orion/curiosity/self_now_cites.py`), while
 `anatomy.made_of` ("What am I, and what am I made of?") writes `self:body` (`entry_id =
 self-body:<run_id>`). Hub leaves `self.now` out of the draw when `HUB_CURIOSITY_SELF_NOW_ENABLED=false`,
-when its `last_asked_at` is under 24 hours old, or when no part-2 record
-(`orion/curiosity/self_now_gather.py`) is newer than the last `self.now` version. A `moved` or
-`no_prior` `self.now` version requires at least one counted `kind:id` cite that opens in Postgres
-and is not Orion's own words; an `unchanged` version (`still_stands = true` with empty text, or
-identical text) needs no cite. Lookup failures retry and keep the draft marked "could not be
+when its `last_asked_at` is under 24 hours old, or when no change-meaningful source in
+`MATERIAL_FRESHNESS_QUERIES` (`orion/curiosity/self_now_gather.py` — lived answers whose
+normalized text changed, took-on / let-go, Juniper's corrections, and `page:origin`; excluding
+always-on `chat` and routine `personality_choice`, issue #5527) is newer than the standing
+`self.now` version's write or reaffirmation (`GREATEST(created_at, COALESCE(reaffirmed_at, created_at))`).
+A `moved` or `no_prior` `self.now` version requires at least one counted `kind:id` cite that opens
+in Postgres and is a structured record or Juniper's words — "a record, not prose" (issue #5528);
+an `unchanged` sitting (`still_stands = true` with empty text, or identical text) needs no cite
+and stamps `reaffirmed_at` / `reaffirmed_count` / `reaffirmed_run_id` in place on the standing
+row instead of minting a photocopy version. Lookup failures retry and keep the draft marked "could not be
 checked", never `no_evidence`. Off: `self.now` stays seeded but is never picked, and the last
 `self:definition` remains current.
 

@@ -1,4 +1,4 @@
-"""Shared model-call budget counter for replicants, explorers, and investigations (Step 7a, issue #5159).
+"""Shared model-call budget counter for replicants, explorers, and investigations (Step 7a/7b, issue #5159).
 
 Design: ``docs/superpowers/specs/2026-12-15-prime-presence-mesh-design.md``, section "Model calls"
 and "Missing questions".
@@ -14,7 +14,7 @@ Rules enforced here:
 - Rolling 24-hour band limits: bands 0-1 = 100, band 2 = 250, band 3 = 150, bands 4-5 = 100.
 - Daytime hourly limit: at most 15 calls per rolling 1-hour window between 06:00 and 19:00
   ``America/Denver`` (uncapped hourly at night, 19:00 to 06:00 Denver).
-- Reserve & refund semantics:
+- Reserve, consume, refund, and orphan-sweeper semantics (issue #5570):
   - A GPU hold is not a call: ten calls inside one GPU hold create ten rows and count as ten.
   - A reserved call that never reaches a model (pre-model refusal/cancellation/hold expiry, or a
     gateway early error such as ``gpu_pool_unavailable`` / ``resource_lease_rejected`` with
@@ -23,30 +23,66 @@ Rules enforced here:
   - A call that reaches a model (a normal reply, an upstream model error, or a post-grant gateway
     timeout/recall such as ``caller_budget_exhausted`` / ``gpu_pool_recalled`` with ``served_by``
     set) is marked ``consumed`` and stays counted even if the model call fails.
-  - Refund is the caller's duty. The caller that reserves a row must, in a ``finally`` path,
-    classify the gateway outcome with ``gateway_outcome_reached_model(...)`` and call
-    ``mark_consumed`` when the call reached a model, or ``refund_call`` when it did not. Step 7a
-    ships no sweeper: a row orphaned by a crash stays ``reserved`` and counts against every limit
-    until ``reserved_at`` leaves the rolling 24-hour window (the hourly slot frees after 1 hour).
-    A stale-reservation sweeper is tracked for Step 7b (issue #5570), before any caller reserves.
-  - An investigation can reserve its planned calls up front against the 24h total, band, and
-    exploration share (``reserve_planned_calls``), then claim hourly slots one call at a time
-    (``claim_hourly_slot``), waiting when the Denver daytime hour is full.
+  - Callers wrap ``reserve -> dispatch`` with ``reserved_model_call(...)`` (or
+    ``guard_reserved_call(...)`` for an already-reserved planned call), whose ``finally`` path
+    settles via ``mark_consumed`` if the call reached a model (classified by
+    ``gateway_outcome_reached_model(...)`` or explicit confirmation), else ``refund_call``.
+  - One reservation covers one single model attempt, never a retry loop: callers must settle via
+    ``mark_consumed`` or ``refund_call`` before retrying and take a fresh reservation for any retry.
+  - ``sweep_orphaned_reservations(...)`` refunds stale ``reserved`` rows with reason ``'orphaned'``
+    on both ``InMemoryCallBudget`` and ``PostgresCallBudget``: hourly-claimed rows (including all
+    one-shot ``reserve_call`` / ``reserved_model_call`` rows, which stamp ``hourly_claimed_at`` at
+    reserve time) after ``hourly_stale_after_sec`` (default 1860s = 31 min: 900s seat wait + 600s
+    read timeout + margins for one single model attempt), and planned unclaimed rows
+    (``plan_batch_id is not None`` and ``hourly_claimed_at is None``) when their plan batch is no
+    longer live (``live_plan_ids`` / ``is_batch_live``). A confirmed-live planned batch is NOT
+    swept at the 4h fallback ceiling so long daytime investigations waiting on the 15/h Denver cap
+    survive; ``unclaimed_stale_after_sec`` applies only when no liveness signal is supplied (or to
+    an unclaimed row without a ``plan_batch_id``).
+  - A swept row is a guess that the caller died. If that caller was only slow and its call reached a
+    model, ``mark_consumed`` takes the row back from ``refunded/orphaned`` to ``consumed``, so the call
+    is counted. If the freed slot was reused meanwhile, the count shows both calls and may pass a limit.
+    The row keeps ``refund_reason = 'orphaned'`` and ``refunded_at`` (the sweep time), so
+    ``consumed`` + ``orphaned`` reads as "swept, then reached a model".
+  - A planned call that reaches a model without ``claim_hourly_slot`` is still counted in the hour it was
+    consumed, so an hour can read above 15. That is a caller that skipped the gate, not a free call:
+    refusing to count it would hide a real model call.
+- Effective share & counted-not-carded refusals (issue #5571):
+  - Each reservation stamps ``exploration_share_at_reserve`` and each refusal records an
+    append-only row in ``model_call_budget_refusal`` with ``exploration_share_at_refusal``.
+  - ``BudgetSnapshot`` and ``orion_scope.model_call_budget_status`` expose
+    ``exploration_share_effective`` (latest stamped share; ``None``/``NULL`` before any caller
+    runs), ``exploration_share_min_24h`` / ``exploration_share_max_24h`` (24h stamp spread, so
+    disagreement between callers or a mid-day change is visible), ``refused_24h`` (calls refused by
+    the budget via ``SUM(requested_count)``), ``refused_by_reason_24h`` (calls refused per reason
+    via ``SUM(requested_count)``), and ``refused_events_24h`` (budget refusal rows via ``COUNT(*)``)
+    without polluting active call counts.
+  - ``REFUSAL_REASONS`` is the whole vocabulary of refusal reasons, and v2's CHECK holds the same list.
+    ``refused_24h`` and ``refused_events_24h`` leave out ``CALLER_MISTAKE_REASONS`` (a claim on a call
+    that is gone or already settled); ``refused_by_reason_24h`` keeps them, so its sum can be larger. A
+    claim on a call the sweeper took back is ``call_swept`` and does count: the budget said no, not the
+    caller.
+  - ``refund_reason`` on an event is a different field and stays free text: ``orphaned``,
+    ``not_reached_model``, ``pre_model_no_response``, ``pre_model:<gateway error>``,
+    ``caller_exception:<class>``, or a caller's own words.
 """
 
 from __future__ import annotations
 
+import json
 import logging
+import math
 import os
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Iterable, Literal, Mapping, Optional, Sequence
+from typing import Any, Callable, Iterable, Literal, Mapping, Optional, Sequence
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 logger = logging.getLogger(__name__)
 
 TABLE_NAME = "model_call_budget_event"
+REFUSAL_TABLE_NAME = "model_call_budget_refusal"
 # Advisory transaction lock key so concurrent writers serialize budget checks + inserts cleanly.
 CALL_BUDGET_LOCK_KEY = 6001201501
 
@@ -64,9 +100,17 @@ DAYTIME_TZ = ZoneInfo(DAYTIME_TZ_NAME)
 ROLLING_DAY_WINDOW = timedelta(hours=24)
 ROLLING_HOUR_WINDOW = timedelta(hours=1)
 
+# Stale-reservation sweeper defaults (issue #5570):
+# - Hourly-claimed rows: 31 min = 900s seat wait + model read + margins.
+# - Planned unclaimed rows: 4h fallback ceiling when no liveness signal is supplied (or plan_batch_id is None).
+DEFAULT_HOURLY_STALE_AFTER_SEC = 1860.0
+DEFAULT_UNCLAIMED_STALE_AFTER_SEC = 14400.0
+REASON_ORPHANED = "orphaned"
+
 UseKind = Literal["replicant", "explorer", "investigation"]
 BandGroup = Literal["bands_0_1", "band_2", "band_3", "bands_4_5"]
 CallStatus = Literal["reserved", "consumed", "refunded"]
+RefusalOp = Literal["reserve_call", "reserve_planned_calls", "claim_hourly_slot"]
 
 COUNTED_USES: tuple[UseKind, ...] = ("replicant", "explorer", "investigation")
 EXPLORATION_USES: frozenset[str] = frozenset({"explorer", "investigation"})
@@ -87,6 +131,28 @@ REASON_DAILY_TOTAL_EXHAUSTED = "daily_total_exhausted"
 REASON_DAYTIME_HOURLY_EXHAUSTED = "daytime_hourly_exhausted"
 REASON_CALL_NOT_FOUND = "call_not_found"
 REASON_CALL_NOT_RESERVED = "call_not_reserved"
+REASON_CALL_SWEPT = "call_swept"  # the sweeper took the slot back before the caller claimed its hour
+
+# Not the budget saying no: the caller claimed a call that does not exist or is already settled.
+CALLER_MISTAKE_REASONS: frozenset[str] = frozenset({REASON_CALL_NOT_FOUND, REASON_CALL_NOT_RESERVED})
+# Every value model_call_budget_refusal.reason may hold. A new one needs a migration for the CHECK in
+# manual_migration_model_call_budget_v2.sql.
+REFUSAL_REASONS: frozenset[str] = CALLER_MISTAKE_REASONS | {
+    REASON_EXPLORATION_SHARE_ZERO,
+    REASON_EXPLORATION_SHARE_EXHAUSTED,
+    REASON_BAND_LIMIT_EXHAUSTED,
+    REASON_DAILY_TOTAL_EXHAUSTED,
+    REASON_DAYTIME_HOURLY_EXHAUSTED,
+    REASON_CALL_SWEPT,
+}
+
+
+def _unclaimable_reason(status: str, refund_reason: Optional[str]) -> str:
+    """Why a call that is no longer reserved cannot claim an hour: swept (ours) or settled (the caller's)."""
+    if status == "refunded" and refund_reason == REASON_ORPHANED:
+        return REASON_CALL_SWEPT
+    return REASON_CALL_NOT_RESERVED
+
 
 # Gateway raw.error codes that fail BEFORE a model ever receives the request (served_by is None).
 # These MUST trigger refund_call(); post-grant errors like "timeout" (caller_budget_exhausted) and
@@ -158,6 +224,15 @@ def _require_aware_utc(dt: datetime, name: str = "now") -> datetime:
     if dt.tzinfo is None or dt.utcoffset() is None:
         raise ValueError(f"{name} must be timezone-aware; got naive datetime {dt!r}")
     return dt.astimezone(timezone.utc)
+
+
+def _validate_positive_seconds(value: float, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a positive finite number of seconds; got {value!r}")
+    fval = float(value)
+    if not math.isfinite(fval) or fval <= 0.0:
+        raise ValueError(f"{name} must be a positive finite number of seconds; got {value!r}")
+    return fval
 
 
 @dataclass(frozen=True)
@@ -254,11 +329,29 @@ class CallBudgetEvent:
     caller_ref: Optional[str] = None
     gpu_lease_id: Optional[str] = None
     plan_batch_id: Optional[str] = None
+    exploration_share_at_reserve: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class CallBudgetRefusal:
+    """One counted-not-carded refusal row in ``model_call_budget_refusal``."""
+
+    refusal_id: str
+    refused_at: datetime
+    op: RefusalOp
+    reason: str
+    exploration_share_at_refusal: int
+    use_kind: Optional[UseKind] = None
+    band: Optional[int] = None
+    band_group: Optional[BandGroup] = None
+    requested_count: int = 1
+    caller_ref: Optional[str] = None
+    call_id: Optional[str] = None
 
 
 @dataclass(frozen=True)
 class BudgetSnapshot:
-    """Current rolling usage and remaining capacity at ``as_of``."""
+    """Current rolling usage, remaining capacity, effective share, and 24h refusals at ``as_of``."""
 
     as_of: datetime
     total_used_24h: int
@@ -274,6 +367,12 @@ class BudgetSnapshot:
     hourly_remaining_1h: Optional[int]
     is_daytime_denver: bool
     config: CallBudgetConfig
+    exploration_share_effective: Optional[int] = None
+    refused_24h: int = 0
+    refused_by_reason_24h: Mapping[str, int] = field(default_factory=dict)
+    refused_events_24h: int = 0
+    exploration_share_min_24h: Optional[int] = None
+    exploration_share_max_24h: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -300,7 +399,21 @@ class HourlyClaimResult:
     snapshot: BudgetSnapshot
 
 
-# --- Pure budget evaluation (zero I/O) --------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class SweepResult:
+    """Outcome of sweeping stale orphaned ``reserved`` rows."""
+
+    refunded_call_ids: tuple[str, ...]
+    hourly_refunded: int
+    unclaimed_refunded: int
+    checked_at: datetime
+
+    @property
+    def total_refunded(self) -> int:
+        return len(self.refunded_call_ids)
+
+
+# --- Pure budget evaluation & staleness classification (zero I/O) -----------------------------------------------------
 
 
 def is_denver_daytime(now: datetime, *, config: Optional[CallBudgetConfig] = None) -> bool:
@@ -316,8 +429,9 @@ def evaluate_snapshot(
     now: datetime,
     *,
     config: Optional[CallBudgetConfig] = None,
+    refusals: Iterable[CallBudgetRefusal] = (),
 ) -> BudgetSnapshot:
-    """Compute rolling 24h and 1h counts from ``events`` at ``now``."""
+    """Compute rolling 24h/1h counts, effective exploration share, and 24h refusals at ``now``."""
     cfg = config or CallBudgetConfig()
     utc_now = _require_aware_utc(now, "now")
     day_cutoff = utc_now - ROLLING_DAY_WINDOW
@@ -330,10 +444,35 @@ def evaluate_snapshot(
     band_used: dict[str, int] = {group: 0 for group in BAND_GROUPS}
     hourly_used = 0
 
+    latest_share_ts: Optional[datetime] = None
+    latest_share_priority = 2
+    latest_share_val: Optional[int] = None
+    share_min_24h: Optional[int] = None
+    share_max_24h: Optional[int] = None
+
+    def _observe_share(ts: datetime, priority: int, share: int) -> None:
+        nonlocal latest_share_ts, latest_share_priority, latest_share_val
+        nonlocal share_min_24h, share_max_24h
+        if ts > utc_now:
+            return
+        if (
+            latest_share_ts is None
+            or ts > latest_share_ts
+            or (ts == latest_share_ts and priority < latest_share_priority)
+        ):
+            latest_share_ts = ts
+            latest_share_priority = priority
+            latest_share_val = share
+        if day_cutoff < ts <= utc_now:
+            share_min_24h = share if share_min_24h is None else min(share_min_24h, share)
+            share_max_24h = share if share_max_24h is None else max(share_max_24h, share)
+
     for ev in events:
+        reserved_utc = _require_aware_utc(ev.reserved_at, "reserved_at")
+        if ev.exploration_share_at_reserve is not None:
+            _observe_share(reserved_utc, 0, ev.exploration_share_at_reserve)
         if ev.status == "refunded":
             continue
-        reserved_utc = _require_aware_utc(ev.reserved_at, "reserved_at")
         if day_cutoff < reserved_utc <= utc_now:
             total_used += 1
             if ev.use_kind == "replicant":
@@ -347,6 +486,18 @@ def evaluate_snapshot(
             claimed_utc = _require_aware_utc(ev.hourly_claimed_at, "hourly_claimed_at")
             if hour_cutoff < claimed_utc <= utc_now:
                 hourly_used += 1
+
+    refused_24h = 0
+    refused_events_24h = 0
+    refused_by_reason: dict[str, int] = {}
+    for ref in refusals:
+        refused_utc = _require_aware_utc(ref.refused_at, "refused_at")
+        _observe_share(refused_utc, 1, ref.exploration_share_at_refusal)
+        if day_cutoff < refused_utc <= utc_now:
+            if ref.reason not in CALLER_MISTAKE_REASONS:
+                refused_24h += ref.requested_count
+                refused_events_24h += 1
+            refused_by_reason[ref.reason] = refused_by_reason.get(ref.reason, 0) + ref.requested_count
 
     exploration_used = explorer_used + investigation_used
     daytime = is_denver_daytime(utc_now, config=cfg)
@@ -371,6 +522,12 @@ def evaluate_snapshot(
         hourly_remaining_1h=hourly_remaining,
         is_daytime_denver=daytime,
         config=cfg,
+        exploration_share_effective=latest_share_val,
+        refused_24h=refused_24h,
+        refused_by_reason_24h=refused_by_reason,
+        refused_events_24h=refused_events_24h,
+        exploration_share_min_24h=share_min_24h,
+        exploration_share_max_24h=share_max_24h,
     )
 
 
@@ -408,7 +565,69 @@ def check_reservation_refusal(
     return None
 
 
-# --- Pure in-memory counter (tests, local simulation) -----------------------------------------------------------------
+def _classify_stale_reserved(
+    reserved_rows: Iterable[tuple[str, datetime, Optional[datetime], Optional[str]]],
+    now: datetime,
+    *,
+    hourly_stale_after_sec: float = DEFAULT_HOURLY_STALE_AFTER_SEC,
+    unclaimed_stale_after_sec: float = DEFAULT_UNCLAIMED_STALE_AFTER_SEC,
+    live_plan_ids: Optional[Iterable[str]] = None,
+    is_batch_live: Optional[Callable[[str], bool]] = None,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Partition candidate ``status='reserved'`` rows into ``(hourly_stale_ids, unclaimed_stale_ids)``.
+
+    Rules (issue #5570):
+    - Hourly-claimed rows (``hourly_claimed_at is not None`` — includes all one-shot ``reserve_call``
+      / ``reserved_model_call`` rows, which stamp ``hourly_claimed_at`` at reserve time, plus planned
+      rows that have claimed an hourly slot): stale once
+      ``hourly_claimed_at <= now - hourly_stale_after_sec`` (default 1860s = 31 min). Never swept by
+      plan-batch liveness.
+    - Planned unclaimed rows (``hourly_claimed_at is None`` and ``plan_batch_id is not None``):
+      - When a liveness signal (``live_plan_ids`` and/or ``is_batch_live``) is supplied: stale
+        immediately if the plan batch is reported not live; if confirmed live, NOT swept by the
+        ``unclaimed_stale_after_sec`` fallback ceiling so long daytime investigations waiting on the
+        15/h Denver limit survive.
+      - When no liveness signal is supplied: stale once
+        ``reserved_at <= now - unclaimed_stale_after_sec`` (fallback ceiling).
+    - Non-batch unclaimed rows (``hourly_claimed_at is None`` and ``plan_batch_id is None``):
+      never swept by batch liveness; stale only once ``reserved_at <= now - unclaimed_stale_after_sec``.
+    """
+    utc_now = _require_aware_utc(now, "now")
+    hourly_sec = _validate_positive_seconds(hourly_stale_after_sec, "hourly_stale_after_sec")
+    unclaimed_sec = _validate_positive_seconds(unclaimed_stale_after_sec, "unclaimed_stale_after_sec")
+    hourly_cutoff = utc_now - timedelta(seconds=hourly_sec)
+    unclaimed_cutoff = utc_now - timedelta(seconds=unclaimed_sec)
+
+    if isinstance(live_plan_ids, (str, bytes)):
+        raise TypeError("live_plan_ids must be an iterable of batch IDs, not str/bytes")
+    has_liveness = live_plan_ids is not None or is_batch_live is not None
+    live_set = frozenset(live_plan_ids) if live_plan_ids is not None else None
+    batch_live_cache: dict[str, bool] = {}
+
+    hourly_stale: list[str] = []
+    unclaimed_stale: list[str] = []
+    for call_id, reserved_at, hourly_claimed_at, plan_batch_id in reserved_rows:
+        reserved_utc = _require_aware_utc(reserved_at, "reserved_at")
+        if hourly_claimed_at is not None:
+            claimed_utc = _require_aware_utc(hourly_claimed_at, "hourly_claimed_at")
+            if claimed_utc <= hourly_cutoff:
+                hourly_stale.append(call_id)
+            continue
+
+        if has_liveness and plan_batch_id is not None:
+            batch_live = True
+            if live_set is not None:
+                batch_live = plan_batch_id in live_set
+            if batch_live and is_batch_live is not None:
+                if plan_batch_id not in batch_live_cache:
+                    batch_live_cache[plan_batch_id] = bool(is_batch_live(plan_batch_id))
+                batch_live = batch_live_cache[plan_batch_id]
+            if not batch_live:
+                unclaimed_stale.append(call_id)
+        elif reserved_utc <= unclaimed_cutoff:
+            unclaimed_stale.append(call_id)
+
+    return tuple(hourly_stale), tuple(unclaimed_stale)
 
 
 def _log_refusal(
@@ -442,22 +661,93 @@ def _log_refusal(
     )
 
 
+def _log_sweep(result: SweepResult, *, reason: str) -> None:
+    """Emit a structured INFO log line whenever orphaned reservations are swept."""
+    if result.total_refunded <= 0:
+        return
+    sample = ",".join(result.refunded_call_ids[:20])
+    logger.info(
+        "model_call_budget_swept_orphans total_refunded=%d hourly_refunded=%d "
+        "unclaimed_refunded=%d reason=%s checked_at=%s call_ids=%s",
+        result.total_refunded,
+        result.hourly_refunded,
+        result.unclaimed_refunded,
+        reason,
+        result.checked_at.isoformat(),
+        sample,
+    )
+
+
+# --- Pure in-memory counter (tests, local simulation) -----------------------------------------------------------------
+
+
 class InMemoryCallBudget:
     """Zero-I/O reference implementation of the shared model-call counter."""
 
     def __init__(self, config: Optional[CallBudgetConfig] = None) -> None:
         self.config = config or CallBudgetConfig()
         self._events: dict[str, CallBudgetEvent] = {}
+        self._refusals: list[CallBudgetRefusal] = []
 
     @property
     def events(self) -> tuple[CallBudgetEvent, ...]:
         return tuple(self._events.values())
 
+    @property
+    def refusals(self) -> tuple[CallBudgetRefusal, ...]:
+        return tuple(self._refusals)
+
     def get_event(self, call_id: str) -> Optional[CallBudgetEvent]:
         return self._events.get(call_id)
 
     def snapshot(self, now: datetime) -> BudgetSnapshot:
-        return evaluate_snapshot(self._events.values(), now, config=self.config)
+        return evaluate_snapshot(
+            self._events.values(),
+            now,
+            config=self.config,
+            refusals=self._refusals,
+        )
+
+    def _record_refusal(
+        self,
+        *,
+        utc_now: datetime,
+        op: RefusalOp,
+        reason: str,
+        use_kind: Optional[UseKind] = None,
+        band: Optional[int] = None,
+        band_group: Optional[BandGroup] = None,
+        requested_count: int = 1,
+        caller_ref: Optional[str] = None,
+        call_id: Optional[str] = None,
+    ) -> BudgetSnapshot:
+        self._refusals.append(
+            CallBudgetRefusal(
+                refusal_id=f"mcr-{uuid4().hex}",
+                refused_at=utc_now,
+                op=op,
+                reason=reason,
+                exploration_share_at_refusal=self.config.exploration_share,
+                use_kind=use_kind,
+                band=band,
+                band_group=band_group,
+                requested_count=requested_count,
+                caller_ref=caller_ref,
+                call_id=call_id,
+            )
+        )
+        snap = self.snapshot(utc_now)
+        _log_refusal(
+            op=op,
+            reason=reason,
+            snap=snap,
+            use_kind=use_kind,
+            band=band,
+            count=requested_count,
+            caller_ref=caller_ref,
+            call_id=call_id,
+        )
+        return snap
 
     def reserve_call(
         self,
@@ -476,16 +766,18 @@ class InMemoryCallBudget:
         snap = self.snapshot(utc_now)
         refusal = check_reservation_refusal(snap, validated_use, group, count=1, claim_hourly=True)
         if refusal is not None:
-            _log_refusal(
+            after = self._record_refusal(
+                utc_now=utc_now,
                 op="reserve_call",
                 reason=refusal,
-                snap=snap,
                 use_kind=validated_use,
                 band=band,
+                band_group=group,
+                requested_count=1,
                 caller_ref=caller_ref,
                 call_id=call_id,
             )
-            return ReservationResult(allowed=False, call_ids=(), reason=refusal, snapshot=snap)
+            return ReservationResult(allowed=False, call_ids=(), reason=refusal, snapshot=after)
         cid = call_id or f"mc-{uuid4().hex}"
         if cid in self._events:
             raise ValueError(f"call_id {cid!r} already exists")
@@ -499,6 +791,7 @@ class InMemoryCallBudget:
             hourly_claimed_at=utc_now,
             caller_ref=caller_ref,
             gpu_lease_id=gpu_lease_id,
+            exploration_share_at_reserve=self.config.exploration_share,
         )
         return ReservationResult(
             allowed=True,
@@ -531,16 +824,17 @@ class InMemoryCallBudget:
         snap = self.snapshot(utc_now)
         refusal = check_reservation_refusal(snap, validated_use, group, count=count, claim_hourly=False)
         if refusal is not None:
-            _log_refusal(
+            after = self._record_refusal(
+                utc_now=utc_now,
                 op="reserve_planned_calls",
                 reason=refusal,
-                snap=snap,
                 use_kind=validated_use,
                 band=band,
-                count=count,
+                band_group=group,
+                requested_count=count,
                 caller_ref=caller_ref,
             )
-            return ReservationResult(allowed=False, call_ids=(), reason=refusal, snapshot=snap)
+            return ReservationResult(allowed=False, call_ids=(), reason=refusal, snapshot=after)
         batch_id = plan_batch_id or f"mcb-{uuid4().hex}"
         ids: list[str] = []
         for idx in range(count):
@@ -558,6 +852,7 @@ class InMemoryCallBudget:
                 caller_ref=caller_ref,
                 gpu_lease_id=gpu_lease_id,
                 plan_batch_id=batch_id,
+                exploration_share_at_reserve=self.config.exploration_share,
             )
             ids.append(cid)
         return ReservationResult(
@@ -573,28 +868,36 @@ class InMemoryCallBudget:
         ev = self._events.get(call_id)
         snap = self.snapshot(utc_now)
         if ev is None:
-            _log_refusal(op="claim_hourly_slot", reason=REASON_CALL_NOT_FOUND, snap=snap, call_id=call_id)
-            return HourlyClaimResult(allowed=False, call_id=call_id, reason=REASON_CALL_NOT_FOUND, snapshot=snap)
-        if ev.status != "reserved":
-            _log_refusal(
+            after = self._record_refusal(
+                utc_now=utc_now,
                 op="claim_hourly_slot",
-                reason=REASON_CALL_NOT_RESERVED,
-                snap=snap,
+                reason=REASON_CALL_NOT_FOUND,
+                call_id=call_id,
+            )
+            return HourlyClaimResult(allowed=False, call_id=call_id, reason=REASON_CALL_NOT_FOUND, snapshot=after)
+        if ev.status != "reserved":
+            reason = _unclaimable_reason(ev.status, ev.refund_reason)
+            after = self._record_refusal(
+                utc_now=utc_now,
+                op="claim_hourly_slot",
+                reason=reason,
                 use_kind=ev.use_kind,
                 band=ev.band,
+                band_group=ev.band_group,
                 caller_ref=ev.caller_ref,
                 call_id=call_id,
             )
-            return HourlyClaimResult(allowed=False, call_id=call_id, reason=REASON_CALL_NOT_RESERVED, snapshot=snap)
+            return HourlyClaimResult(allowed=False, call_id=call_id, reason=reason, snapshot=after)
         if ev.hourly_claimed_at is not None:
             return HourlyClaimResult(allowed=True, call_id=call_id, reason=None, snapshot=snap)
         if snap.is_daytime_denver and snap.hourly_used_1h >= self.config.daytime_hourly_limit:
-            _log_refusal(
+            after = self._record_refusal(
+                utc_now=utc_now,
                 op="claim_hourly_slot",
                 reason=REASON_DAYTIME_HOURLY_EXHAUSTED,
-                snap=snap,
                 use_kind=ev.use_kind,
                 band=ev.band,
+                band_group=ev.band_group,
                 caller_ref=ev.caller_ref,
                 call_id=call_id,
             )
@@ -602,7 +905,7 @@ class InMemoryCallBudget:
                 allowed=False,
                 call_id=call_id,
                 reason=REASON_DAYTIME_HOURLY_EXHAUSTED,
-                snapshot=snap,
+                snapshot=after,
             )
         self._events[call_id] = CallBudgetEvent(
             call_id=ev.call_id,
@@ -618,14 +921,23 @@ class InMemoryCallBudget:
             caller_ref=ev.caller_ref,
             gpu_lease_id=ev.gpu_lease_id,
             plan_batch_id=ev.plan_batch_id,
+            exploration_share_at_reserve=ev.exploration_share_at_reserve,
         )
         return HourlyClaimResult(allowed=True, call_id=call_id, reason=None, snapshot=self.snapshot(utc_now))
 
     def mark_consumed(self, call_id: str, now: datetime) -> bool:
-        """Mark a reserved call as having reached a model (stays counted even if the call fails)."""
+        """Mark a call as having reached a model (stays counted even if the call fails).
+
+        Accepts a ``reserved`` row, or one the sweeper refunded as ``orphaned`` while its caller was slow.
+        A swept row keeps its sweep time and ``orphaned`` reason.
+        """
         utc_now = _require_aware_utc(now, "now")
         ev = self._events.get(call_id)
-        if ev is None or ev.status != "reserved":
+        if ev is None:
+            return False
+        if ev.status != "reserved" and not (
+            ev.status == "refunded" and ev.refund_reason == REASON_ORPHANED
+        ):
             return False
         self._events[call_id] = CallBudgetEvent(
             call_id=ev.call_id,
@@ -636,11 +948,12 @@ class InMemoryCallBudget:
             reserved_at=ev.reserved_at,
             hourly_claimed_at=ev.hourly_claimed_at or utc_now,
             consumed_at=utc_now,
-            refunded_at=None,
-            refund_reason=None,
+            refunded_at=ev.refunded_at,
+            refund_reason=ev.refund_reason,
             caller_ref=ev.caller_ref,
             gpu_lease_id=ev.gpu_lease_id,
             plan_batch_id=ev.plan_batch_id,
+            exploration_share_at_reserve=ev.exploration_share_at_reserve,
         )
         return True
 
@@ -670,6 +983,7 @@ class InMemoryCallBudget:
             caller_ref=ev.caller_ref,
             gpu_lease_id=ev.gpu_lease_id,
             plan_batch_id=ev.plan_batch_id,
+            exploration_share_at_reserve=ev.exploration_share_at_reserve,
         )
         return True
 
@@ -681,6 +995,247 @@ class InMemoryCallBudget:
         reason: str = "not_reached_model",
     ) -> int:
         return sum(1 for cid in call_ids if self.refund_call(cid, now, reason=reason))
+
+    def sweep_orphaned_reservations(
+        self,
+        now: datetime,
+        *,
+        hourly_stale_after_sec: float = DEFAULT_HOURLY_STALE_AFTER_SEC,
+        unclaimed_stale_after_sec: float = DEFAULT_UNCLAIMED_STALE_AFTER_SEC,
+        live_plan_ids: Optional[Iterable[str]] = None,
+        is_batch_live: Optional[Callable[[str], bool]] = None,
+    ) -> SweepResult:
+        """Refund stale ``status='reserved'`` rows with ``reason='orphaned'`` and restore quota."""
+        utc_now = _require_aware_utc(now, "now")
+        candidates = sorted(
+            (
+                (ev.call_id, ev.reserved_at, ev.hourly_claimed_at, ev.plan_batch_id)
+                for ev in self._events.values()
+                if ev.status == "reserved"
+            ),
+            key=lambda item: (item[1], item[0]),
+        )
+        hourly_stale, unclaimed_stale = _classify_stale_reserved(
+            candidates,
+            utc_now,
+            hourly_stale_after_sec=hourly_stale_after_sec,
+            unclaimed_stale_after_sec=unclaimed_stale_after_sec,
+            live_plan_ids=live_plan_ids,
+            is_batch_live=is_batch_live,
+        )
+        hourly_done = tuple(
+            cid for cid in hourly_stale if self.refund_call(cid, utc_now, reason=REASON_ORPHANED)
+        )
+        unclaimed_done = tuple(
+            cid for cid in unclaimed_stale if self.refund_call(cid, utc_now, reason=REASON_ORPHANED)
+        )
+        result = SweepResult(
+            refunded_call_ids=hourly_done + unclaimed_done,
+            hourly_refunded=len(hourly_done),
+            unclaimed_refunded=len(unclaimed_done),
+            checked_at=utc_now,
+        )
+        _log_sweep(result, reason=REASON_ORPHANED)
+        return result
+
+
+# --- Caller try/finally guard helpers (issue #5570) -------------------------------------------------------------------
+
+
+class CallReservationGuard:
+    """Context manager ensuring a reserved model call is always consumed or refunded in ``finally``.
+
+    Construct via :func:`reserved_model_call` (reserves a new single call on ``__enter__``) or
+    :func:`guard_reserved_call` (wraps an already-reserved planned ``call_id``).
+    """
+
+    def __init__(
+        self,
+        budget: Any,
+        *,
+        call_id: Optional[str] = None,
+        reservation: Optional[ReservationResult] = None,
+        reserve_fn: Optional[Callable[[datetime], ReservationResult]] = None,
+        default_now: Optional[datetime] = None,
+        clock: Optional[Callable[[], datetime]] = None,
+    ) -> None:
+        self.budget = budget
+        self._call_id: Optional[str] = call_id
+        self._reservation: Optional[ReservationResult] = reservation
+        self._reserve_fn = reserve_fn
+        self._default_now = _require_aware_utc(default_now, "now") if default_now is not None else None
+        self._clock = clock
+        self._reached_model: Optional[bool] = None
+        self._refund_reason: Optional[str] = None
+        self._settled: bool = False
+        self._outcome: Optional[Literal["consumed", "refunded", "already_settled"]] = None
+
+    def _resolve_now(self) -> datetime:
+        if self._clock is not None:
+            return _require_aware_utc(self._clock(), "clock()")
+        if self._default_now is not None:
+            return self._default_now
+        return datetime.now(timezone.utc)
+
+    @property
+    def call_id(self) -> Optional[str]:
+        return self._call_id
+
+    @property
+    def reservation(self) -> Optional[ReservationResult]:
+        return self._reservation
+
+    @property
+    def allowed(self) -> bool:
+        return self._call_id is not None
+
+    @property
+    def reached_model(self) -> Optional[bool]:
+        return self._reached_model
+
+    @property
+    def settled(self) -> bool:
+        return self._settled
+
+    @property
+    def outcome(self) -> Optional[Literal["consumed", "refunded", "already_settled"]]:
+        return self._outcome
+
+    @property
+    def refund_reason(self) -> Optional[str]:
+        return self._refund_reason
+
+    def confirm_reached_model(self) -> None:
+        """Confirm that the call reached a model (will settle via ``mark_consumed``)."""
+        self._reached_model = True
+        self._refund_reason = None
+
+    def mark_refund(self, reason: str = "not_reached_model") -> None:
+        """Mark the call as not having reached a model (will settle via ``refund_call``)."""
+        self._reached_model = False
+        self._refund_reason = reason
+
+    def record_gateway_outcome(
+        self,
+        raw: Optional[Mapping[str, Any]],
+        *,
+        served_by: Optional[str] = None,
+    ) -> bool:
+        """Classify a gateway response with ``gateway_outcome_reached_model`` and record settlement intent."""
+        reached = gateway_outcome_reached_model(raw, served_by=served_by)
+        if reached:
+            self.confirm_reached_model()
+            return True
+        err = str((raw or {}).get("error") or "").strip() if isinstance(raw, Mapping) else ""
+        reason = f"pre_model:{err}" if err else "pre_model_no_response"
+        self.mark_refund(reason)
+        return False
+
+    def settle(
+        self,
+        now: Optional[datetime] = None,
+        *,
+        default_refund_reason: str = "not_reached_model",
+    ) -> Optional[Literal["consumed", "refunded", "already_settled"]]:
+        """Settle the reservation idempotently (``mark_consumed`` or ``refund_call``)."""
+        if self._settled or self._call_id is None:
+            return self._outcome
+        settle_at = _require_aware_utc(now, "now") if now is not None else self._resolve_now()
+        if self._reached_model is True:
+            changed = bool(self.budget.mark_consumed(self._call_id, settle_at))
+            if changed:
+                self._outcome = "consumed"
+            else:
+                logger.warning(
+                    "model_call_budget_guard_already_settled call_id=%s intended=consumed",
+                    self._call_id,
+                )
+                self._outcome = "already_settled"
+        else:
+            reason = self._refund_reason or default_refund_reason
+            self._refund_reason = reason
+            changed = bool(self.budget.refund_call(self._call_id, settle_at, reason=reason))
+            if changed:
+                self._outcome = "refunded"
+            else:
+                logger.warning(
+                    "model_call_budget_guard_already_settled call_id=%s intended=refunded reason=%s",
+                    self._call_id,
+                    reason,
+                )
+                self._outcome = "already_settled"
+        self._settled = True
+        return self._outcome
+
+    def __enter__(self) -> "CallReservationGuard":
+        if self._reserve_fn is not None and self._reservation is None:
+            res = self._reserve_fn(self._resolve_now())
+            self._reservation = res
+            self._call_id = res.call_id if res.allowed else None
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> Literal[False]:
+        if not self._settled and self._call_id is not None:
+            default_reason = (
+                f"caller_exception:{exc_type.__name__}" if exc_type is not None else "not_reached_model"
+            )
+            try:
+                self.settle(default_refund_reason=default_reason)
+            except Exception:
+                if exc_type is not None:
+                    logger.exception(
+                        "model_call_budget_guard_settle_failed call_id=%s during_exc=%s",
+                        self._call_id,
+                        exc_type.__name__,
+                    )
+                else:
+                    raise
+        return False
+
+
+def reserved_model_call(
+    budget: Any,
+    use_kind: str,
+    band: int,
+    now: Optional[datetime] = None,
+    *,
+    caller_ref: Optional[str] = None,
+    gpu_lease_id: Optional[str] = None,
+    call_id: Optional[str] = None,
+    clock: Optional[Callable[[], datetime]] = None,
+) -> CallReservationGuard:
+    """Reserve one call on ``__enter__`` and guarantee ``mark_consumed`` or ``refund_call`` on ``__exit__``."""
+    return CallReservationGuard(
+        budget,
+        reserve_fn=lambda reserve_at: budget.reserve_call(
+            use_kind,
+            band,
+            reserve_at,
+            caller_ref=caller_ref,
+            gpu_lease_id=gpu_lease_id,
+            call_id=call_id,
+        ),
+        default_now=now,
+        clock=clock,
+    )
+
+
+def guard_reserved_call(
+    budget: Any,
+    call_id: str,
+    *,
+    now: Optional[datetime] = None,
+    clock: Optional[Callable[[], datetime]] = None,
+) -> CallReservationGuard:
+    """Wrap an already-reserved ``call_id`` (e.g., after ``claim_hourly_slot``) in a ``finally`` settlement guard."""
+    if not isinstance(call_id, str) or not call_id.strip():
+        raise ValueError(f"call_id must be a non-empty string; got {call_id!r}")
+    return CallReservationGuard(
+        budget,
+        call_id=call_id,
+        default_now=now,
+        clock=clock,
+    )
 
 
 # --- Postgres-backed counter ------------------------------------------------------------------------------------------
@@ -726,6 +1281,79 @@ WHERE status <> 'refunded'
   )
 """
 
+BUDGET_STATUS_META_SQL = """
+WITH effective_share AS (
+    SELECT latest.share::integer AS exploration_share_effective
+    FROM (
+        (
+            SELECT exploration_share_at_reserve AS share,
+                   reserved_at AS observed_at,
+                   0 AS source_priority
+            FROM model_call_budget_event
+            WHERE exploration_share_at_reserve IS NOT NULL
+              AND reserved_at <= %(now)s
+            ORDER BY reserved_at DESC
+            LIMIT 1
+        )
+        UNION ALL
+        (
+            SELECT exploration_share_at_refusal AS share,
+                   refused_at AS observed_at,
+                   1 AS source_priority
+            FROM model_call_budget_refusal
+            WHERE refused_at <= %(now)s
+            ORDER BY refused_at DESC
+            LIMIT 1
+        )
+    ) latest
+    ORDER BY latest.observed_at DESC, latest.source_priority ASC
+    LIMIT 1
+),
+refusal_counts AS (
+    SELECT
+        COALESCE(SUM(requested_count), 0)::integer AS refused_24h,
+        COUNT(*)::integer AS refused_events_24h
+    FROM model_call_budget_refusal
+    WHERE refused_at > %(day_cutoff)s AND refused_at <= %(now)s
+      AND reason NOT IN ('call_not_found', 'call_not_reserved')
+),
+refusal_by_reason AS (
+    SELECT COALESCE(jsonb_object_agg(grouped.reason, grouped.cnt), '{}'::jsonb) AS refused_by_reason_24h
+    FROM (
+        SELECT reason, COALESCE(SUM(requested_count), 0)::integer AS cnt
+        FROM model_call_budget_refusal
+        WHERE refused_at > %(day_cutoff)s AND refused_at <= %(now)s
+        GROUP BY reason
+    ) grouped
+),
+share_spread_24h AS (
+    SELECT
+        MIN(s.share)::integer AS exploration_share_min_24h,
+        MAX(s.share)::integer AS exploration_share_max_24h
+    FROM (
+        SELECT exploration_share_at_reserve AS share
+        FROM model_call_budget_event
+        WHERE exploration_share_at_reserve IS NOT NULL
+          AND reserved_at > %(day_cutoff)s AND reserved_at <= %(now)s
+        UNION ALL
+        SELECT exploration_share_at_refusal AS share
+        FROM model_call_budget_refusal
+        WHERE refused_at > %(day_cutoff)s AND refused_at <= %(now)s
+    ) s
+)
+SELECT
+    es.exploration_share_effective,
+    rc.refused_24h,
+    rbr.refused_by_reason_24h,
+    rc.refused_events_24h,
+    ss.exploration_share_min_24h,
+    ss.exploration_share_max_24h
+FROM refusal_counts rc
+CROSS JOIN refusal_by_reason rbr
+CROSS JOIN share_spread_24h ss
+LEFT JOIN effective_share es ON TRUE
+"""
+
 INSERT_EVENT_SQL = """
 INSERT INTO model_call_budget_event (
     call_id,
@@ -737,7 +1365,8 @@ INSERT INTO model_call_budget_event (
     hourly_claimed_at,
     caller_ref,
     gpu_lease_id,
-    plan_batch_id
+    plan_batch_id,
+    exploration_share_at_reserve
 ) VALUES (
     %(call_id)s,
     %(use_kind)s,
@@ -748,12 +1377,41 @@ INSERT INTO model_call_budget_event (
     %(hourly_claimed_at)s,
     %(caller_ref)s,
     %(gpu_lease_id)s,
-    %(plan_batch_id)s
+    %(plan_batch_id)s,
+    %(exploration_share_at_reserve)s
+)
+"""
+
+INSERT_REFUSAL_SQL = """
+INSERT INTO model_call_budget_refusal (
+    refusal_id,
+    refused_at,
+    op,
+    use_kind,
+    band,
+    band_group,
+    requested_count,
+    reason,
+    exploration_share_at_refusal,
+    caller_ref,
+    call_id
+) VALUES (
+    %(refusal_id)s,
+    %(refused_at)s,
+    %(op)s,
+    %(use_kind)s,
+    %(band)s,
+    %(band_group)s,
+    %(requested_count)s,
+    %(reason)s,
+    %(exploration_share_at_refusal)s,
+    %(caller_ref)s,
+    %(call_id)s
 )
 """
 
 SELECT_EVENT_FOR_CLAIM_SQL = """
-SELECT call_id, status, hourly_claimed_at
+SELECT call_id, status, hourly_claimed_at, use_kind, band, band_group, caller_ref, refund_reason
 FROM model_call_budget_event
 WHERE call_id = %(call_id)s
 """
@@ -772,7 +1430,7 @@ SET status = 'consumed',
     consumed_at = %(now)s,
     hourly_claimed_at = COALESCE(hourly_claimed_at, %(now)s)
 WHERE call_id = %(call_id)s
-  AND status = 'reserved'
+  AND (status = 'reserved' OR (status = 'refunded' AND refund_reason = 'orphaned'))
 RETURNING call_id
 """
 
@@ -786,6 +1444,23 @@ WHERE call_id = %(call_id)s
 RETURNING call_id
 """
 
+SELECT_RESERVED_FOR_SWEEP_SQL = """
+SELECT call_id, reserved_at, hourly_claimed_at, plan_batch_id
+FROM model_call_budget_event
+WHERE status = 'reserved'
+ORDER BY reserved_at ASC, call_id ASC
+"""
+
+SWEEP_REFUND_CALLS_SQL = """
+UPDATE model_call_budget_event
+SET status = 'refunded',
+    refunded_at = %(now)s,
+    refund_reason = %(reason)s
+WHERE call_id = ANY(%(call_ids)s)
+  AND status = 'reserved'
+RETURNING call_id
+"""
+
 
 def _row_value(row: Any, key: str, index: int) -> Any:
     if isinstance(row, Mapping):
@@ -793,13 +1468,26 @@ def _row_value(row: Any, key: str, index: int) -> Any:
     return row[index]
 
 
+def _normalize_refused_by_reason(raw: Any) -> dict[str, int]:
+    if raw is None:
+        return {}
+    if isinstance(raw, str):
+        parsed = json.loads(raw)
+    elif isinstance(raw, Mapping):
+        parsed = raw
+    else:
+        return {}
+    return {str(k): int(v) for k, v in parsed.items()}
+
+
 def snapshot_from_counts_row(
     row: Any,
     now: datetime,
     *,
     config: CallBudgetConfig,
+    meta_row: Any = None,
 ) -> BudgetSnapshot:
-    """Build a ``BudgetSnapshot`` from a row returned by ``ACTIVE_COUNTS_SQL``."""
+    """Build a ``BudgetSnapshot`` from rows returned by ``ACTIVE_COUNTS_SQL`` and ``BUDGET_STATUS_META_SQL``."""
     utc_now = _require_aware_utc(now, "now")
     total_used = int(_row_value(row, "total_used_24h", 0) or 0)
     replicant_used = int(_row_value(row, "replicant_used_24h", 1) or 0)
@@ -819,6 +1507,31 @@ def snapshot_from_counts_row(
         for group in BAND_GROUPS
     }
     hourly_remaining = max(0, config.daytime_hourly_limit - hourly_used) if daytime else None
+
+    exploration_share_effective: Optional[int] = None
+    refused_24h = 0
+    refused_by_reason_24h: dict[str, int] = {}
+    refused_events_24h = 0
+    exploration_share_min_24h: Optional[int] = None
+    exploration_share_max_24h: Optional[int] = None
+    if meta_row is not None:
+        raw_share = _row_value(meta_row, "exploration_share_effective", 0)
+        exploration_share_effective = int(raw_share) if raw_share is not None else None
+        refused_24h = int(_row_value(meta_row, "refused_24h", 1) or 0)
+        refused_by_reason_24h = _normalize_refused_by_reason(
+            _row_value(meta_row, "refused_by_reason_24h", 2)
+        )
+        if isinstance(meta_row, Mapping):
+            refused_events_24h = int(meta_row.get("refused_events_24h") or 0)
+            raw_min = meta_row.get("exploration_share_min_24h")
+            raw_max = meta_row.get("exploration_share_max_24h")
+        else:
+            refused_events_24h = int(meta_row[3] or 0) if len(meta_row) > 3 else 0
+            raw_min = meta_row[4] if len(meta_row) > 4 else None
+            raw_max = meta_row[5] if len(meta_row) > 5 else None
+        exploration_share_min_24h = int(raw_min) if raw_min is not None else None
+        exploration_share_max_24h = int(raw_max) if raw_max is not None else None
+
     return BudgetSnapshot(
         as_of=utc_now,
         total_used_24h=total_used,
@@ -834,6 +1547,12 @@ def snapshot_from_counts_row(
         hourly_remaining_1h=hourly_remaining,
         is_daytime_denver=daytime,
         config=config,
+        exploration_share_effective=exploration_share_effective,
+        refused_24h=refused_24h,
+        refused_by_reason_24h=refused_by_reason_24h,
+        refused_events_24h=refused_events_24h,
+        exploration_share_min_24h=exploration_share_min_24h,
+        exploration_share_max_24h=exploration_share_max_24h,
     )
 
 
@@ -850,16 +1569,66 @@ class PostgresCallBudget:
 
     def _read_snapshot(self, now: datetime) -> BudgetSnapshot:
         utc_now = _require_aware_utc(now, "now")
-        cur = self.conn.execute(
+        day_cutoff = utc_now - ROLLING_DAY_WINDOW
+        hour_cutoff = utc_now - ROLLING_HOUR_WINDOW
+        row = self.conn.execute(
             ACTIVE_COUNTS_SQL,
             {
                 "now": utc_now,
-                "day_cutoff": utc_now - ROLLING_DAY_WINDOW,
-                "hour_cutoff": utc_now - ROLLING_HOUR_WINDOW,
+                "day_cutoff": day_cutoff,
+                "hour_cutoff": hour_cutoff,
+            },
+        ).fetchone()
+        meta_row = self.conn.execute(
+            BUDGET_STATUS_META_SQL,
+            {
+                "now": utc_now,
+                "day_cutoff": day_cutoff,
+            },
+        ).fetchone()
+        return snapshot_from_counts_row(row, utc_now, config=self.config, meta_row=meta_row)
+
+    def _record_refusal_in_tx(
+        self,
+        *,
+        utc_now: datetime,
+        op: RefusalOp,
+        reason: str,
+        use_kind: Optional[str] = None,
+        band: Optional[int] = None,
+        band_group: Optional[str] = None,
+        requested_count: int = 1,
+        caller_ref: Optional[str] = None,
+        call_id: Optional[str] = None,
+    ) -> BudgetSnapshot:
+        self.conn.execute(
+            INSERT_REFUSAL_SQL,
+            {
+                "refusal_id": f"mcr-{uuid4().hex}",
+                "refused_at": utc_now,
+                "op": op,
+                "use_kind": use_kind,
+                "band": band,
+                "band_group": band_group,
+                "requested_count": requested_count,
+                "reason": reason,
+                "exploration_share_at_refusal": self.config.exploration_share,
+                "caller_ref": caller_ref,
+                "call_id": call_id,
             },
         )
-        row = cur.fetchone()
-        return snapshot_from_counts_row(row, utc_now, config=self.config)
+        after = self._read_snapshot(utc_now)
+        _log_refusal(
+            op=op,
+            reason=reason,
+            snap=after,
+            use_kind=use_kind,
+            band=band,
+            count=requested_count,
+            caller_ref=caller_ref,
+            call_id=call_id,
+        )
+        return after
 
     def snapshot(self, now: datetime) -> BudgetSnapshot:
         return self._read_snapshot(now)
@@ -882,16 +1651,18 @@ class PostgresCallBudget:
             snap = self._read_snapshot(utc_now)
             refusal = check_reservation_refusal(snap, validated_use, group, count=1, claim_hourly=True)
             if refusal is not None:
-                _log_refusal(
+                after = self._record_refusal_in_tx(
+                    utc_now=utc_now,
                     op="reserve_call",
                     reason=refusal,
-                    snap=snap,
                     use_kind=validated_use,
                     band=band,
+                    band_group=group,
+                    requested_count=1,
                     caller_ref=caller_ref,
                     call_id=call_id,
                 )
-                return ReservationResult(allowed=False, call_ids=(), reason=refusal, snapshot=snap)
+                return ReservationResult(allowed=False, call_ids=(), reason=refusal, snapshot=after)
             cid = call_id or f"mc-{uuid4().hex}"
             self.conn.execute(
                 INSERT_EVENT_SQL,
@@ -905,6 +1676,7 @@ class PostgresCallBudget:
                     "caller_ref": caller_ref,
                     "gpu_lease_id": gpu_lease_id,
                     "plan_batch_id": None,
+                    "exploration_share_at_reserve": self.config.exploration_share,
                 },
             )
             after = self._read_snapshot(utc_now)
@@ -931,16 +1703,17 @@ class PostgresCallBudget:
             snap = self._read_snapshot(utc_now)
             refusal = check_reservation_refusal(snap, validated_use, group, count=count, claim_hourly=False)
             if refusal is not None:
-                _log_refusal(
+                after = self._record_refusal_in_tx(
+                    utc_now=utc_now,
                     op="reserve_planned_calls",
                     reason=refusal,
-                    snap=snap,
                     use_kind=validated_use,
                     band=band,
-                    count=count,
+                    band_group=group,
+                    requested_count=count,
                     caller_ref=caller_ref,
                 )
-                return ReservationResult(allowed=False, call_ids=(), reason=refusal, snapshot=snap)
+                return ReservationResult(allowed=False, call_ids=(), reason=refusal, snapshot=after)
             batch_id = plan_batch_id or f"mcb-{uuid4().hex}"
             ids: list[str] = []
             for idx in range(count):
@@ -957,6 +1730,7 @@ class PostgresCallBudget:
                         "caller_ref": caller_ref,
                         "gpu_lease_id": gpu_lease_id,
                         "plan_batch_id": batch_id,
+                        "exploration_share_at_reserve": self.config.exploration_share,
                     },
                 )
                 ids.append(cid)
@@ -970,31 +1744,54 @@ class PostgresCallBudget:
             row = self.conn.execute(SELECT_EVENT_FOR_CLAIM_SQL, {"call_id": call_id}).fetchone()
             snap = self._read_snapshot(utc_now)
             if row is None:
-                _log_refusal(op="claim_hourly_slot", reason=REASON_CALL_NOT_FOUND, snap=snap, call_id=call_id)
+                after = self._record_refusal_in_tx(
+                    utc_now=utc_now,
+                    op="claim_hourly_slot",
+                    reason=REASON_CALL_NOT_FOUND,
+                    call_id=call_id,
+                )
                 return HourlyClaimResult(
-                    allowed=False, call_id=call_id, reason=REASON_CALL_NOT_FOUND, snapshot=snap
+                    allowed=False, call_id=call_id, reason=REASON_CALL_NOT_FOUND, snapshot=after
                 )
             status = _row_value(row, "status", 1)
             claimed_at = _row_value(row, "hourly_claimed_at", 2)
+            row_use_kind = _row_value(row, "use_kind", 3)
+            row_band = _row_value(row, "band", 4)
+            row_band_group = _row_value(row, "band_group", 5)
+            row_caller_ref = _row_value(row, "caller_ref", 6)
             if status != "reserved":
-                _log_refusal(op="claim_hourly_slot", reason=REASON_CALL_NOT_RESERVED, snap=snap, call_id=call_id)
+                reason = _unclaimable_reason(status, _row_value(row, "refund_reason", 7))
+                after = self._record_refusal_in_tx(
+                    utc_now=utc_now,
+                    op="claim_hourly_slot",
+                    reason=reason,
+                    use_kind=row_use_kind,
+                    band=row_band,
+                    band_group=row_band_group,
+                    caller_ref=row_caller_ref,
+                    call_id=call_id,
+                )
                 return HourlyClaimResult(
-                    allowed=False, call_id=call_id, reason=REASON_CALL_NOT_RESERVED, snapshot=snap
+                    allowed=False, call_id=call_id, reason=reason, snapshot=after
                 )
             if claimed_at is not None:
                 return HourlyClaimResult(allowed=True, call_id=call_id, reason=None, snapshot=snap)
             if snap.is_daytime_denver and snap.hourly_used_1h >= self.config.daytime_hourly_limit:
-                _log_refusal(
+                after = self._record_refusal_in_tx(
+                    utc_now=utc_now,
                     op="claim_hourly_slot",
                     reason=REASON_DAYTIME_HOURLY_EXHAUSTED,
-                    snap=snap,
+                    use_kind=row_use_kind,
+                    band=row_band,
+                    band_group=row_band_group,
+                    caller_ref=row_caller_ref,
                     call_id=call_id,
                 )
                 return HourlyClaimResult(
                     allowed=False,
                     call_id=call_id,
                     reason=REASON_DAYTIME_HOURLY_EXHAUSTED,
-                    snapshot=snap,
+                    snapshot=after,
                 )
             self.conn.execute(STAMP_HOURLY_CLAIM_SQL, {"call_id": call_id, "now": utc_now})
             after = self._read_snapshot(utc_now)
@@ -1032,3 +1829,57 @@ class PostgresCallBudget:
         reason: str = "not_reached_model",
     ) -> int:
         return sum(1 for cid in call_ids if self.refund_call(cid, now, reason=reason))
+
+    def sweep_orphaned_reservations(
+        self,
+        now: datetime,
+        *,
+        hourly_stale_after_sec: float = DEFAULT_HOURLY_STALE_AFTER_SEC,
+        unclaimed_stale_after_sec: float = DEFAULT_UNCLAIMED_STALE_AFTER_SEC,
+        live_plan_ids: Optional[Iterable[str]] = None,
+        is_batch_live: Optional[Callable[[str], bool]] = None,
+    ) -> SweepResult:
+        """Refund stale ``status='reserved'`` rows with ``reason='orphaned'`` inside one advisory-locked transaction."""
+        utc_now = _require_aware_utc(now, "now")
+        _validate_positive_seconds(hourly_stale_after_sec, "hourly_stale_after_sec")
+        _validate_positive_seconds(unclaimed_stale_after_sec, "unclaimed_stale_after_sec")
+        with self.conn.transaction():
+            self.conn.execute(LOCK_SQL, {"lock_key": CALL_BUDGET_LOCK_KEY})
+            raw_rows = self.conn.execute(SELECT_RESERVED_FOR_SWEEP_SQL).fetchall()
+            candidates = [
+                (
+                    str(_row_value(r, "call_id", 0)),
+                    _row_value(r, "reserved_at", 1),
+                    _row_value(r, "hourly_claimed_at", 2),
+                    _row_value(r, "plan_batch_id", 3),
+                )
+                for r in raw_rows
+            ]
+            hourly_stale, unclaimed_stale = _classify_stale_reserved(
+                candidates,
+                utc_now,
+                hourly_stale_after_sec=hourly_stale_after_sec,
+                unclaimed_stale_after_sec=unclaimed_stale_after_sec,
+                live_plan_ids=live_plan_ids,
+                is_batch_live=is_batch_live,
+            )
+            to_refund = hourly_stale + unclaimed_stale
+            if to_refund:
+                refunded_rows = self.conn.execute(
+                    SWEEP_REFUND_CALLS_SQL,
+                    {"call_ids": list(to_refund), "now": utc_now, "reason": REASON_ORPHANED},
+                ).fetchall()
+                refunded_set = {str(_row_value(r, "call_id", 0)) for r in refunded_rows}
+                hourly_done = tuple(cid for cid in hourly_stale if cid in refunded_set)
+                unclaimed_done = tuple(cid for cid in unclaimed_stale if cid in refunded_set)
+            else:
+                hourly_done = ()
+                unclaimed_done = ()
+        result = SweepResult(
+            refunded_call_ids=hourly_done + unclaimed_done,
+            hourly_refunded=len(hourly_done),
+            unclaimed_refunded=len(unclaimed_done),
+            checked_at=utc_now,
+        )
+        _log_sweep(result, reason=REASON_ORPHANED)
+        return result

@@ -51,5 +51,5 @@ def test_header_inventories_every_granted_column():
 
 def test_file_says_hand_applied_and_carries_check_and_undo():
     assert "Hand-applied. Not a migration" in SQL
-    assert "docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1" in SQL
+    assert "docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1" in SQL
     assert "has_column_privilege('orion_readonly', 'public.durable_admission_runs', 'request', 'SELECT');   -- f" in SQL

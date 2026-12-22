@@ -30,12 +30,12 @@ import pytest
 # right-trimmed by Postgres, hence the optional group.
 CANONICAL = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d{1,6})?\+00$")
 
-_DSN = os.getenv(
-    "ORION_TEST_DATABASE_URL", "postgresql://postgres:postgres@127.0.0.1:55432/conjourney"
-)
+_DSN = os.getenv("ORION_TEST_DATABASE_URL", "").strip()
 
 
 def _engine():
+    if not _DSN:
+        return None
     try:
         from sqlalchemy import create_engine
     except ImportError:

@@ -45,3 +45,34 @@ def with_application_name(dsn: str, application_name: str) -> str:
         return dsn
     joiner = "&" if "?" in dsn else "?"
     return f"{dsn}{joiner}application_name={quote(application_name)}"
+
+
+def _has_sqlstate(exc: BaseException, target: str) -> bool:
+    """True when exc or an explicit wrapper chain (.orig / __cause__) carries the target SQLSTATE.
+
+    Intentionally skips __context__ (Orion PR #5634 review Q10): an older unrelated exception
+    in an implicit chain must not mislabel a later failure.
+    """
+    seen: set[int] = set()
+    stack: list[BaseException] = [exc]
+    while stack:
+        cur = stack.pop()
+        if id(cur) in seen:
+            continue
+        seen.add(id(cur))
+        if getattr(cur, "pgcode", None) == target or getattr(cur, "sqlstate", None) == target:
+            return True
+        for nxt in (getattr(cur, "orig", None), cur.__cause__):
+            if isinstance(nxt, BaseException) and id(nxt) not in seen:
+                stack.append(nxt)
+    return False
+
+
+def is_permission_denied(exc: BaseException) -> bool:
+    """True when a psycopg2 / asyncpg / SQLAlchemy exception carries Postgres SQLSTATE 42501."""
+    return _has_sqlstate(exc, "42501")
+
+
+def is_statement_timeout(exc: BaseException) -> bool:
+    """True when a psycopg2 / asyncpg / SQLAlchemy exception carries Postgres SQLSTATE 57014 (query_canceled)."""
+    return _has_sqlstate(exc, "57014")

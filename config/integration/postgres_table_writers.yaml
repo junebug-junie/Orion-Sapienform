@@ -204,9 +204,15 @@ services:
     - public.orion_biometrics_summary
     - public.reverie_question
     - public.self_concept_history
+    - public.substrate_active_node_pressure_projection
+    - public.substrate_attention_broadcast_projection
     - public.substrate_attention_schema
     - public.substrate_embodied_presence
+    - public.substrate_endogenous_curiosity_candidates
+    - public.substrate_episode_summaries
+    - public.substrate_execution_trajectory_projection
     - public.substrate_field_state
+    - public.substrate_transport_bus_projection
     - public.vision_events
     - public.vision_individual
     - public.vision_individual_sighting
@@ -413,6 +419,9 @@ services:
       at: orion/prime/intention_sources/project_choice.py:LAST_SHOWN_SQL
       why: the same reach. The physiology tick does not read the last choice. Hub reads it.
     tables:
+    - name: public.act_links
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-durable-runs/app/act_links_sync.py
     - name: public.physiology_need_relief
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/relief_store.py
@@ -538,6 +547,9 @@ services:
       ref: orion/memory/episode/supersede.py
     - name: public.model_call_budget_event
       privileges: [INSERT, UPDATE, SELECT]
+      ref: orion/exploration/call_budget.py
+    - name: public.model_call_budget_refusal
+      privileges: [INSERT, SELECT]
       ref: orion/exploration/call_budget.py
     - name: public.orion_day_letter
       privileges: [INSERT, SELECT]
@@ -885,13 +897,14 @@ services:
     # - orion/grammar/query.py (via services/orion-hub/scripts/grammar_atlas_routes.py): grammar_atoms,
     #   grammar_compactions, grammar_edges, grammar_projections, grammar_temporal_hops, grammar_traces
     # - orion/sky_trail/relations.py SCOPED_VIEWS (inner_sky_routes.py and curiosity_investigation.py
-    #   SELF_INQUIRY_GRANTS_SQL): all 21 orion_scope.* views (also grants USAGE ON SCHEMA orion_scope)
+    #   SELF_INQUIRY_GRANTS_SQL): all 24 orion_scope.* views (also grants USAGE ON SCHEMA orion_scope)
     # - orion/curiosity/self_inquiry.py SELF_INQUIRY_PG_TABLES (_read_self_ledger): chat_stance_belief_log,
     #   self_knowledge_items, substrate_reverie_chain, substrate_reverie_thought
     # - orion/prediction/signal_history_sql.py (node_history_introspect_listener.py): substrate_node_signal_history
     # - services/orion-hub/scripts/substrate_biometrics_routes.py: substrate_node_biometrics_projection
     # durable_run_workflow is a public view.
     reads:
+    - orion_scope.act_links
     - orion_scope.attention_loop_outcome
     - orion_scope.cockpit_turn_sighting
     - orion_scope.dream_day
@@ -903,6 +916,8 @@ services:
     - orion_scope.memory_concept_relation_decisions
     - orion_scope.memory_crystallizations
     - orion_scope.mind_run_phase
+    - orion_scope.model_call_budget_event
+    - orion_scope.model_call_budget_status
     - orion_scope.orion_day_correction
     - orion_scope.personality_choice
     - orion_scope.personality_evidence
@@ -1279,7 +1294,11 @@ services:
       ref: services/orion-hub/scripts/retro_watch.py
     - name: public.self_concept_history
       privileges: [UPDATE, SELECT]
-      ref: services/orion-hub/scripts/backfill_self_answer_full_text.py
+      # Live UPDATE path: Hub stamps reaffirmed_at / reaffirmed_count / reaffirmed_run_id on
+      # standing self.now rows (services/orion-hub/scripts/curiosity_investigation.py via
+      # orion/curiosity/self_now_gather.py REAFFIRM_SELF_DEFINITION_SQL, issue #5527), in addition
+      # to the one-shot backfill script services/orion-hub/scripts/backfill_self_answer_full_text.py.
+      ref: services/orion-hub/scripts/curiosity_investigation.py
       primary_basis: direct code write
       shared_writers:
       - service: orion-sql-writer
@@ -1686,9 +1705,6 @@ services:
     - name: public.act_downstream_use
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/act_downstream_use.py
-    - name: public.act_links
-      privileges: [INSERT, UPDATE, DELETE, SELECT]
-      ref: orion/grammar/act_links.py
     - name: public.action_outcomes
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/models/action_outcome.py
@@ -1700,7 +1716,7 @@ services:
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/models/fallback_alert_state.py
     - name: public.bus_fallback_log
-      privileges: [INSERT, UPDATE, SELECT]
+      privileges: [INSERT, UPDATE, SELECT, DELETE]
       ref: services/orion-sql-writer/app/main.py
     - name: public.bus_tract
       privileges: [INSERT, SELECT, UPDATE, DELETE]

@@ -78,7 +78,7 @@ GRANT SELECT, INSERT, UPDATE ON public.action_outcomes TO orion_sql_writer;
 GRANT SELECT, INSERT, UPDATE ON public.aitown_chat_history_log TO orion_sql_writer;
 GRANT SELECT, INSERT ON public.attention_loop_outcome TO orion_sql_writer;
 GRANT SELECT, INSERT, UPDATE ON public.bus_fallback_alert_state TO orion_sql_writer;
-GRANT SELECT, INSERT, UPDATE ON public.bus_fallback_log TO orion_sql_writer;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.bus_fallback_log TO orion_sql_writer;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.bus_tract TO orion_sql_writer;
 GRANT SELECT, INSERT, UPDATE ON public.bus_traffic_rollup_5m TO orion_sql_writer;
 GRANT SELECT, INSERT, UPDATE ON public.cabinet_ambient_spike TO orion_sql_writer;

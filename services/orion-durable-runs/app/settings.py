@@ -260,6 +260,13 @@ class Settings(BaseSettings):
     # Link writers, the working context and its snapshots, every 15 minutes (app/experience_graph.py). false: no new
     # links or snapshots, GET /working-context is 404; stored rows stay.
     experience_graph_enabled: bool = Field(True, alias="EXPERIENCE_GRAPH_ENABLED")
+    # Layer A2 serialized FalkorDB projection into orion_experience (app/experience_graph_falkor.py, issue #5568).
+    # Ships false until lasting-node writers produce pair_count >= 5 and live FalkorDB sync is enabled.
+    experience_graph_falkor_enabled: bool = Field(False, alias="EXPERIENCE_GRAPH_FALKOR_ENABLED")
+    # Layer A4 periodic act_links writer, daily >= 90-day pruner, and blind-gate drop count logger
+    # (app/act_links_sync.py, issue #5567). false: loop does not start; stored rows stay.
+    act_links_sync_enabled: bool = Field(True, alias="ACT_LINKS_SYNC_ENABLED")
+    act_links_retention_days: int = Field(90, ge=90, alias="ACT_LINKS_RETENTION_DAYS")
     # Prime's presence: store each change orion-mind saves in Redis, tell Prime when the chronicle stored a surprise, and store
     # how long each surprise waited (app/prime_presence.py, issue #5156). false: none of the three.
     prime_presence_enabled: bool = Field(True, alias="PRIME_PRESENCE_ENABLED")
@@ -633,6 +640,30 @@ class Settings(BaseSettings):
     # rhythm_measure into temporal_self_event. The measure table can still be
     # written. Leave this false until the now readers know the census.
     rhythm_census_emit_enabled: bool = Field(False, alias="RHYTHM_CENSUS_EMIT_ENABLED")
+    # Feeling Patch 1 shadow runtime (docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md).
+    # Runs inside temporal_self.update on the existing ~120 s + chat-turn cadence, caching FeelingFrameV1
+    # in Redis orion:feeling:latest (TTL FEELING_REDIS_TTL_SEC) and persisting budgeted feeling_transition
+    # rows in temporal_self_event. Live joins to Attention/Understanding/Prime remain OFF until Patch 2.
+    # false -> node skipped, GET /feeling/state answers 503, no Redis cache writes, no transition rows.
+    feeling_shadow_enabled: bool = Field(True, alias="FEELING_SHADOW_ENABLED")
+    feeling_redis_ttl_sec: int = Field(360, gt=0, alias="FEELING_REDIS_TTL_SEC")
+    feeling_news_min_gap_sec: float = Field(1800.0, ge=0.0, alias="FEELING_NEWS_MIN_GAP_SEC")
+    feeling_news_max_per_day: int = Field(8, ge=1, le=48, alias="FEELING_NEWS_MAX_PER_DAY")
+    feeling_news_reserved_for_news: int = Field(2, ge=0, le=24, alias="FEELING_NEWS_RESERVED_FOR_NEWS")
+    feeling_news_salient_valence: float = Field(0.30, gt=0.12, le=1.0, alias="FEELING_NEWS_SALIENT_VALENCE")
+    feeling_news_salient_activation: float = Field(0.60, gt=0.30, le=1.0, alias="FEELING_NEWS_SALIENT_ACTIVATION")
+    feeling_news_recovery_hold_sec: float = Field(1200.0, ge=0.0, alias="FEELING_NEWS_RECOVERY_HOLD_SEC")
+    feeling_news_stagnation_reminder_sec: float = Field(
+        14400.0, ge=60.0, alias="FEELING_NEWS_STAGNATION_REMINDER_SEC"
+    )
+
+    @field_validator("feeling_news_reserved_for_news")
+    @classmethod
+    def _feeling_reserved_lt_max_per_day(cls, v: int, info):
+        cap = info.data.get("feeling_news_max_per_day", 8)
+        if v >= cap:
+            raise ValueError("FEELING_NEWS_RESERVED_FOR_NEWS must be strictly less than FEELING_NEWS_MAX_PER_DAY")
+        return v
     request_channel: str = DURABLE_RUN_REQUEST_CHANNEL
     state_channel: str = DURABLE_RUN_STATE_CHANNEL
 

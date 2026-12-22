@@ -6,7 +6,9 @@
   // spec). Hub holds it and answers with a RECEIPT at once; Orion reads every
   // held thread together once an hour and comes back with questions.
   //
-  // One collapsed line per thread: title, sender session, status. A click
+  // One collapsed line per thread: title, sender session, status. The line pins
+  // to the top while its open text scrolls, and a click anywhere in that text
+  // folds it (consult.js foldable, loaded before this file). A click on the line
   // opens its turns, each under one of three labels: "Session", "Hub receipt"
   // (Hub's own words: never shown as Orion's) and "Orion". Turns arrive live
   // on the chat socket as kind "session_thread_turn"; Hub chat keeps no history
@@ -135,14 +137,14 @@
     div.dataset.threadId = threadId;
     const line = doc.createElement("button");
     line.type = "button";
-    line.className = "text-left text-xs text-slate-400 hover:text-slate-200";
+    line.className = "consult-chain-pin block w-full text-left text-xs text-slate-400 hover:text-slate-200";
     const detail = doc.createElement("div");
+    detail.className = "cursor-pointer";
+    detail.title = "Click the text or the top line to fold. Drag to copy.";
     detail.style.display = "none";
     entry = { div: div, line: line, detail: detail, thread: Object.assign({}, t), loaded: false, turnIds: new Set() };
     line.textContent = lineText(entry.thread);
-    line.addEventListener("click", async function () {
-      if (detail.style.display !== "none") { detail.style.display = "none"; return; }
-      detail.style.display = "";
+    global.OrionConsult.foldable(div, line, detail, doc, async function () {
       if (!entry.loaded) await loadTurns(entry, doc, fetchFn);
     });
     div.appendChild(line);

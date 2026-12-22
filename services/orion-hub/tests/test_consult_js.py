@@ -119,6 +119,46 @@ def test_show_the_conversation_lists_the_turns():
     assert got == ["hi", "why?"]
 
 
+def test_a_click_in_a_briefs_words_folds_them_and_keeps_the_buttons():
+    got = _node("""
+      const div = api.renderBrief("c3", "Fix the lease. Long words.", doc, fetchFn);
+      const words = div.children[0], line = words.children[0], detail = words.children[2];
+      const text = all(detail).find(n => n.textContent === "Fix the lease. Long words.");
+      const before = detail.style.display || "";
+      words.handlers.click({detail: 1, target: text});
+      const folded = detail.style.display;
+      line.handlers.click({detail: 1, target: line});
+      return [before, line.textContent, folded, buttons().length, detail.style.display];
+    """)
+    assert got == ["", "Orion & Claude → Juniper · Fix the lease.", "none", 5, ""]
+
+
+def test_a_click_in_a_briefs_conversation_folds_it_to_a_line_that_outlives_the_buttons():
+    got = _node("""
+      const div = api.renderBrief("c3", "b", doc, fetchFn);
+      await byText("Show the conversation").handlers.click();
+      const line = byText("Conversation"), talk = line.parent.children[1];
+      const text = all(talk).find(n => n.textContent === "why?");
+      line.parent.handlers.click({detail: 1, target: text});
+      const folded = talk.style.display;
+      await byText("Yes").handlers.click();
+      await new Promise(r => setTimeout(r, 0));
+      line.handlers.click({detail: 1, target: line});
+      return [line.textContent, folded, talk.style.display, buttons().map(b => b.textContent)];
+    """)
+    assert got == ["Conversation · 2 turns", "none", "", ["Conversation · 2 turns"]]
+
+
+def test_a_conversation_that_does_not_load_keeps_its_button():
+    got = _node("""
+      api.renderBrief("c3", "b", doc, async () => ({ok: false}));
+      const show = byText("Show the conversation");
+      await show.handlers.click();
+      return [show.textContent, show.disabled];
+    """)
+    assert got == ["Show the conversation (could not load it, try again)", False]
+
+
 def test_live_turns_of_one_consult_fold_into_one_line_and_a_click_opens_the_chain():
     got = _node("""
       globalThis.document = doc;

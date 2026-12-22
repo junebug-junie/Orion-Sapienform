@@ -14,11 +14,13 @@ import pytest
 
 HUB = Path(__file__).resolve().parents[1]
 JS = HUB / "static" / "js" / "session-threads.js"
+CONSULT_JS = HUB / "static" / "js" / "consult.js"  # holds the shared fold rule
 
 FAKE_DOM = r"""
 function el(tag) {
   const node = {tag, children: [], dataset: {}, style: {}, handlers: {}, _text: "", className: "", value: "",
     appendChild(c) { if (c.parent) c.parent.children = c.parent.children.filter(x => x !== c); c.parent = node; node.children.push(c); return c; },
+    contains(other) { return other === node || node.children.some(c => c.contains(other)); },
     get childNodes() { return node.children; },
     addEventListener(k, f) { node.handlers[k] = f; },
     remove() { if (node.parent) { node.parent.children = node.parent.children.filter(x => x !== node); node.parent = null; } },
@@ -57,7 +59,7 @@ def _node(body: str):
     node = shutil.which("node")
     if not node:
         pytest.skip("node not available")
-    script = (FAKE_DOM + f"require({json.dumps(str(JS))}); const api = globalThis.OrionSessionThreads;\n"
+    script = (FAKE_DOM + f"require({json.dumps(str(CONSULT_JS))}); require({json.dumps(str(JS))}); const api = globalThis.OrionSessionThreads;\n"
               + "(async () => { const out = await (async () => {" + body + "})();"
               + " process.stdout.write(JSON.stringify(out)); })();")
     proc = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30, check=False)
@@ -96,6 +98,24 @@ def test_a_click_opens_the_turns_with_their_speaker_labels_and_a_second_click_cl
     assert got[3] == ["Spec sent: docs/superpowers/specs/x.md",
                       "Also posted on the pull request: https://github.com/o/r/pull/12#issuecomment-1"]
     assert got[5] == 3 and got[6] == 1   # reopened: no duplicate turns, no second fetch
+
+
+def test_a_click_in_the_open_text_folds_the_thread_and_a_drag_does_not():
+    got = _node("""
+      await api.loadRecent(fetchFn, doc);
+      const div = thread("t2"), line = div.children[0], detail = div.children[1];
+      await line.handlers.click({detail: 1, target: line});
+      const text = all(detail).find(n => n.textContent === "Please read.");
+      div.handlers.mousedown({clientX: 0, clientY: 0, target: text});
+      div.handlers.click({detail: 1, clientX: 40, clientY: 0, target: text});
+      const afterDrag = detail.style.display;
+      div.handlers.mousedown({clientX: 40, clientY: 0, target: text});
+      div.handlers.click({detail: 1, clientX: 40, clientY: 0, target: text});
+      const afterClick = detail.style.display;
+      await line.handlers.click({detail: 1, target: line});
+      return [afterDrag, afterClick, detail.style.display, line.className.split(" ").includes("consult-chain-pin")];
+    """)
+    assert got == ["", "none", "", True]
 
 
 def test_a_live_frame_makes_or_updates_the_line_and_orions_turn_moves_it_to_the_bottom():
@@ -144,6 +164,8 @@ def test_the_page_links_the_asset_and_app_js_hands_it_the_frames():
     template = (HUB / "templates" / "index.html").read_text(encoding="utf-8")
     assert '<script src="/static/js/session-threads.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>' in template
     assert 'id="conversation"' in template and JS.is_file()
+    # The fold rule lives in consult.js, so it must load first.
+    assert template.index("/static/js/consult.js?") < template.index("/static/js/session-threads.js?")
     app_js = (HUB / "static" / "js" / "app.js").read_text(encoding="utf-8")
     handler = app_js.index("d.kind === 'session_thread_turn'")
     assert "window.OrionSessionThreads.onFrame(d)" in app_js[handler:handler + 500]

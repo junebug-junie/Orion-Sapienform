@@ -5,7 +5,7 @@ is answered here, and the chat websocket is a mock, so no Hub, bus or database i
 page-load summary comes from a mocked GET /api/consults?recent_hours=48; the live consult arrives
 as consult_turn frames on the mock socket, the same rail a real consult uses.
 
-For the page-load summary line and for a live 40-turn consult, it checks:
+For the page-load summary line, a live 40-turn consult and a session thread, it checks:
 
   1. A click on the line opens the text; the line then pins to the top of the thread while the
      text scrolls under it.
@@ -13,6 +13,9 @@ For the page-load summary line and for a live 40-turn consult, it checks:
   3. A drag keeps the text open and selects words.
   4. On a page-load summary, a drag that is released outside the row, then Enter on the line, folds it.
   5. A double-click folds on the first click. Its second click is dropped before any element sees it.
+
+For a brief, it checks that a click in its words, and in its opened conversation, folds that text,
+leaves the line in view and keeps the answer buttons.
 
 It also measures, without failing on it, what a chat message that lands right after a fold does to
 the folded line's place (app.js scrolls the thread to the bottom on every message; issue #4953).
@@ -86,6 +89,15 @@ def run() -> int:
         if path_only == "/api/consults/s1":
             return route.fulfill(status=200, body=json.dumps({"turns": _turns("Summary")}),
                                  content_type="application/json")
+        if path_only == "/api/consults/b1":
+            return route.fulfill(status=200, body=json.dumps({"turns": _turns("Brief")}), content_type="application/json")
+        if path_only == "/api/session-threads":
+            return route.fulfill(status=200, content_type="application/json", body=json.dumps({"threads": [
+                {"thread_id": "t1", "title": "feat: a long review", "session_name": "wt-a", "status": "asked",
+                 "pr_number": 12, "updated_at": "2026-12-09T01:00:00Z"}]}))
+        if path_only == "/api/session-threads/t1":
+            return route.fulfill(status=200, content_type="application/json", body=json.dumps({"turns": [
+                {"turn_id": f"u{t['turn_no']}", "speaker": "orion", "body": t["text"], "meta": {}} for t in _turns("Thread")]}))
         if path_only == "/api/session":
             return route.fulfill(status=200, body=json.dumps({"session_id": "sess-smoke"}), content_type="application/json")
         if path_only.startswith("/api/"):
@@ -230,6 +242,39 @@ def run() -> int:
         load()
         scenario("live consult", '#conversation [data-role="consult-chain"]', "[data-consult-preview]", "[data-consult-detail]")
 
+        load()
+        scenario("session thread", '#conversation [data-role="session-thread"]', "button", ":scope > div:last-child")
+
+        # A brief: its words are one long block, and its conversation opens under its buttons.
+        load()
+        frame({"kind": "consult_brief", "consult_id": "b1", "llm_response": "Fix the lease. " + "Words of the brief. " * 1500})
+        page.wait_for_selector('[data-role="consult-brief"]')
+        page.locator("[data-brief-line]").evaluate("e => e.scrollIntoView({block: 'start'})")
+        page.evaluate("() => { document.getElementById('conversation').scrollTop += 600; }")
+        page.wait_for_timeout(150)
+
+        def click_mid_thread() -> None:
+            box = page.locator("#conversation").bounding_box()
+            page.mouse.click(box["x"] + 80, box["y"] + box["height"] / 2)
+            page.wait_for_timeout(100)
+
+        in_view = """(e) => { const c = document.getElementById('conversation').getBoundingClientRect();
+            const r = e.getBoundingClientRect(); return r.bottom > c.top && r.top < c.bottom; }"""
+        click_mid_thread()
+        check(not page.locator("[data-brief-detail]").is_visible(), "brief: a click in its words folds them")
+        check(page.locator("[data-brief-line]").evaluate(in_view), "brief: its line is in view after the fold")
+        check(page.get_by_role("button", name="Yes", exact=True).is_visible(), "brief: its buttons stay")
+        page.get_by_role("button", name="Show the conversation").click()
+        talk = page.get_by_role("button", name="Conversation · 40 turns")
+        talk.wait_for()
+        talk.evaluate("e => e.scrollIntoView({block: 'start'})")
+        page.evaluate("() => { document.getElementById('conversation').scrollTop += 600; }")
+        page.wait_for_timeout(150)
+        click_mid_thread()
+        check(not talk.locator("xpath=following-sibling::div").is_visible(), "brief conversation: a click in its text folds it")
+        check(talk.evaluate(in_view), "brief conversation: its line is in view after the fold")
+
+        load()
         # Measured, not asserted: a chat message right after a fold (issue #4953).
         root, line_sel, detail_sel = '#conversation [data-role="consult-chain"]', "[data-consult-preview]", "[data-consult-detail]"
         page.evaluate("([root, s]) => document.querySelector(root).querySelector(s).scrollIntoView({block: 'start'})", [root, line_sel])

@@ -25,6 +25,7 @@ on:
       - "services/orion-hub/scripts/projects_routes.py"
       - "services/orion-hub/static/js/projects.js"
       - "services/orion-hub/tests/*projects*"
+      - "services/orion-hub/tests/test_chat_turn_path_pg.py"
       - "services/orion-thought/Dockerfile"
       - "services/orion-thought/app/mind_enrichment.py"   # test_mind_run_failure_integration.py
       - "scripts/sql/2026-12-16_grant_orion_readonly_mind_run_phase.sql"   # same test reads its view
@@ -65,6 +66,7 @@ on:
       - "services/orion-hub/scripts/projects_routes.py"
       - "services/orion-hub/static/js/projects.js"
       - "services/orion-hub/tests/*projects*"
+      - "services/orion-hub/tests/test_chat_turn_path_pg.py"
       - "services/orion-thought/Dockerfile"
       - "services/orion-thought/app/mind_enrichment.py"   # test_mind_run_failure_integration.py
       - "scripts/sql/2026-12-16_grant_orion_readonly_mind_run_phase.sql"   # same test reads its view
@@ -428,5 +430,26 @@ jobs:
             services/orion-sql-writer/tests/test_chat_history_client_meta_pg.py | tee chat_meta_pg.out
           if grep -q "SKIPPED" chat_meta_pg.out; then
             echo "chat-row client_meta Postgres test skipped -- ORION_TEST_PG_URI wiring is broken" >&2
+            exit 1
+          fi
+      # One message gets one reply (issue #5683): the claim on chat_turn_path, and the refusal at the save.
+      # Both files DROP the chat tables, so they get their own database.
+      - name: Run one-reply-per-message Postgres tests (must not skip)
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/one_reply_test
+        run: |
+          set -o pipefail
+          python - <<'PY'
+          import psycopg2
+          conn = psycopg2.connect("postgresql://postgres:postgres@localhost:5432/conjourney")
+          conn.autocommit = True
+          conn.cursor().execute("CREATE DATABASE one_reply_test")
+          PY
+          PYTHONPATH=.:services/orion-sql-writer python -m pytest -q -rs -p no:cacheprovider \
+            services/orion-sql-writer/tests/test_one_reply_per_message_pg.py | tee one_reply_pg.out
+          (cd services/orion-hub && PYTHONPATH=../..:. python -m pytest -q -rs -p no:cacheprovider \
+            tests/test_chat_turn_path_pg.py) | tee -a one_reply_pg.out
+          if grep -q "SKIPPED" one_reply_pg.out; then
+            echo "one-reply-per-message Postgres tests skipped -- ORION_TEST_PG_URI wiring is broken" >&2
             exit 1
           fi

@@ -1569,10 +1569,14 @@ def test_the_final_frame_carries_the_definition_the_turn_hydrated() -> None:
         grounding_status="grounded",
         self_definition_entry_id="self-definition:abc",
         self_definition_hydrated_version=116,
+        self_definition_status="cached_after_read_failure",
+        self_definition_read_error="unreachable",
     )
     final = next(f for f in _success_frames(run, correlation_id="c-def") if f["type"] == "final")
     assert final["self_definition_entry_id"] == "self-definition:abc"
     assert final["self_definition_hydrated_version"] == 116
+    assert final["self_definition_status"] == "cached_after_read_failure"
+    assert final["self_definition_read_error"] == "unreachable"
 
 
 def test_the_final_frame_omits_a_definition_the_turn_did_not_hydrate() -> None:
@@ -1587,6 +1591,7 @@ def test_the_final_frame_omits_a_definition_the_turn_did_not_hydrate() -> None:
     final = next(f for f in _success_frames(run, correlation_id="c-none") if f["type"] == "final")
     assert "self_definition_entry_id" not in final
     assert "self_definition_hydrated_version" not in final
+    assert "self_definition_status" not in final and "self_definition_read_error" not in final
 
 
 @pytest.mark.asyncio

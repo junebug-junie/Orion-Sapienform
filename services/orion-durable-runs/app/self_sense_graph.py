@@ -270,6 +270,8 @@ def make_nodes(deps: Deps) -> dict[str, Callable[[SelfSenseRunState], Awaitable[
                     motor_steps=debug.get("harness_step_count"),
                     self_definition_entry_id=debug.get("self_definition_entry_id"),
                     hydrated_definition_version=debug.get("self_definition_hydrated_version"),
+                    self_definition_status=debug.get("self_definition_status"),
+                    self_definition_read_error=debug.get("self_definition_read_error"),
                     empty_reason=empty_reason,
                 )
             )

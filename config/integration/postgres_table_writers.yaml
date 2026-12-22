@@ -1071,6 +1071,9 @@ services:
       - service: orion-durable-runs
         privileges: [UPDATE, SELECT]
         ref: services/orion-durable-runs/app/pr_review_brief_store.py
+    - name: public.chat_turn_path
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: orion/hub/chat_turn_path.py
     - name: public.curiosity_finding_bet
       privileges: [INSERT, SELECT]
       ref: services/orion-hub/scripts/curiosity_finding_bets.py

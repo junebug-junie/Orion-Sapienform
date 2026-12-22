@@ -1,7 +1,10 @@
 # orion-explorer
 
 Between Prime's thoughts, explorers follow what is already joined in Orion's records and write down what they find. One look is at
-most 6 steps. Nothing here calls a model, so it takes no GPU time and no cortex route.
+most 6 steps. Code picks the next step. When several are equally good it may ask orion-durable-runs
+(`POST /exploration/pick`, `EXPLORER_PICK_URL`) for one small model call: at most 8 options that code lists, or stop. The step stores the options
+shown, what code would have taken (`code_took`), what the model took, and the reason when there was no answer; code's step then stands. How many a day is
+`MODEL_CALL_EXPLORATION_SHARE` on orion-durable-runs, 0 until Juniper raises it.
 
 Design: `docs/superpowers/specs/2026-12-15-prime-presence-mesh-design.md`, sections 3 to 9. Issue #5157, tasks C6 to C12, and issue #5158, tasks D2 and D7.
 

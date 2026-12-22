@@ -17,6 +17,7 @@ from orion.core.bus.bus_service_chassis import ChassisConfig, HeartbeatOnly, Hun
 from orion.core.bus.rpc_health_publish import RpcHealthPublisher
 from orion.schemas.chat_history import CHAT_HISTORY_TURN_KIND
 from orion.schemas.claude_limit import CLAUDE_LIMIT_KIND
+from orion.schemas.exploration import ExplorationPickAnswerV1, ExplorationPickRequestV1
 from orion.schemas.durable_run import (
     DURABLE_RUN_RECEIPT_KIND,
     DURABLE_RUN_REQUEST_KIND,
@@ -69,6 +70,7 @@ act_links_sync: Any = None    # app.act_links_sync.ActLinksSyncLoop while ACT_LI
 _act_links_sync_task: asyncio.Task | None = None
 call_budget_sweeper: Any = None  # app.call_budget_sweeper.CallBudgetSweeper while MODEL_CALL_SWEEPER_ENABLED
 _call_budget_sweeper_task: asyncio.Task | None = None
+exploration_picker: Any = None  # app.exploration_pick.ExplorationPicker: the model call for an explorer's tied next steps
 presence_recorder: Any = None  # app.prime_presence.PresenceRecorder: stores each change of Prime's presence
 _presence_recorder_task: asyncio.Task | None = None
 agenda_recorder: Any = None  # app.prime_agenda.AgendaRecorder: copies each changed item of Prime's work agenda
@@ -849,7 +851,7 @@ async def lifespan(app: FastAPI):
     global project_sessions, _project_sessions_task
     global experience_graph, _experience_graph_task
     global act_links_sync, _act_links_sync_task
-    global call_budget_sweeper, _call_budget_sweeper_task
+    global call_budget_sweeper, _call_budget_sweeper_task, exploration_picker
     global presence_recorder, _presence_recorder_task, surprise_nudge, agenda_recorder, _agenda_recorder_task
     from app.runner import DurableRunner
 
@@ -929,6 +931,10 @@ async def lifespan(app: FastAPI):
                 call_budget_sweeper.run_forever(_stop), name="call-budget-sweeper")
         else:
             logger.info("call_budget_sweeper_not_started reason=MODEL_CALL_SWEEPER_ENABLED=false")
+        from app.exploration_pick import ExplorationPicker
+
+        exploration_picker = ExplorationPicker(_checkpoint_dsn(), _settings.exploration_call_share, market=lambda: market,
+                                               call=lambda *a, **kw: runner.verb_payload(*a, **kw))
         if _settings.prime_presence_enabled and _settings.orion_bus_enabled:
             from app.prime_presence import PresenceRecorder, SurpriseNudge
 
@@ -1335,6 +1341,7 @@ async def health() -> dict[str, Any]:
         "call_budget_sweeper": (call_budget_sweeper.health() if call_budget_sweeper is not None
                                 else {"enabled": False}),
         "model_call_exploration_share": _settings.exploration_call_share,
+        "exploration_pick": exploration_picker.health() if exploration_picker is not None else None,
         "prime_presence": presence_recorder.health() if presence_recorder is not None else None,
         "prime_agenda": agenda_recorder.health() if agenda_recorder is not None else None,
         "surprise_nudge": ({"sent": surprise_nudge.sent, "last_error": surprise_nudge.last_error}
@@ -1609,6 +1616,14 @@ async def physiology_bid(want: dict, object_text: Optional[str] = Query(default=
     # HTTP_EMBED_WAIT_SEC here; past it, care 0 for this bid (the embed is cached once it lands).
     decision = await market.bid(parsed, object_text=object_text, embed_wait_sec=HTTP_EMBED_WAIT_SEC)
     return decision.model_dump(mode="json")
+
+
+@app.post("/exploration/pick", response_model=ExplorationPickAnswerV1)
+async def exploration_pick(ask: ExplorationPickRequestV1) -> ExplorationPickAnswerV1:
+    """Which of an explorer's tied next steps to take (issue #5619). Always answers: a refusal names its reason."""
+    if exploration_picker is None:
+        raise HTTPException(503, "not started")
+    return await exploration_picker.pick(ask)
 
 
 @app.get("/physiology/relief")

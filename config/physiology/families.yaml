@@ -594,6 +594,18 @@ families:
     # verbs: substrate.inspect, substrate.observe, substrate.summarize
     lanes: [fast]
     placement: one_of
+  explore.step:
+    # An explorer whose next steps are tied asks a small model to choose (issue #5619; services/orion-durable-runs/app/exploration_pick.py).
+    # TIER 2 IS THE SPEC'S PROPOSAL: a new family's tier is Juniper's call (2026-12-15 presence design, "Body economy").
+    # Its bids BIND: funded or queued_at_pool runs the call, any other answer keeps code's step. It closes no act, so hunger counts from
+    # the want's own open: the last pick that ran. 1080 s: 80 picks a day, spread evenly.
+    # verbs: explore_next_step
+    tier: 2
+    priority: background
+    deferrable_window_s: 1080
+    lanes: [fast]
+    placement: one_of
+    hunger_from: want_opened
   attention.win:
     # What just won Orion's attention, offered to Prime (attention winner design 2026-12-15, patch 3;
     # services/orion-durable-runs/app/attention_win_offers.py). The want holds no slot; Prime's thought pays for itself.

@@ -62,6 +62,7 @@ protected_paths:
   # 2026-11-18, game company patch 3: every line Orion says to a person who plays bids here (only funded lines run),
   # listed below as bidder.
   - {glob: "services/orion-hub/scripts/retro_commentary.py", organ: "choice (binding bid site: Orion's line in a person's game)"}
+  - {glob: "services/orion-durable-runs/app/exploration_pick.py", organ: "choice (binding bid site: an explorer's tied next step)"}
 
 readers:
   # --- spinal: hardware safety. The 34 C reflex and hardware-watch. ---
@@ -166,6 +167,10 @@ readers:
     role: bidder
     reason: "Orion's look at a person's game screen BINDS (game company patch 2, hub.retro_watch) -- only a funded bid runs a look (orion.physiology.binding names the producer). Reads no regulation or price state of its own; the heat reason it shows on the game page is the pool's own refusal text."
     note: "2026-11-18, already the Patch D shape (stricter: deferred and no answer skip the look)"
+  - module: services/orion-durable-runs/app/exploration_pick.py
+    role: bidder
+    reason: "An explorer's model pick BINDS (issue #5619, explore.step) -- a funded or queued_at_pool bid runs one small call (orion.physiology.binding names the producer). Reads no regulation or price state of its own."
+    note: "2026-12-22, already the Patch D shape (other deferrals and no answer keep code's step)"
   - module: services/orion-hub/scripts/retro_commentary.py
     role: bidder
     reason: "Orion's line to a person who plays BINDS (game company patch 3, hub.retro_commentary) -- a funded or queued_at_pool bid runs a line turn (orion.physiology.binding names the producer). Reads no regulation or price state of its own; a heat refusal is the GPU pool's own refusal of its system hold."

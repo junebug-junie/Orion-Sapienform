@@ -49,6 +49,9 @@ BINDING_PRODUCERS = frozenset({
     # Game company patch 3 (hub.retro_commentary, 2026-11-18), services/orion-hub/scripts/retro_commentary.py. A line runs
     # on ``funded`` or ``queued_at_pool`` (bind_verdict); every other deferral and no answer skip it (a late line is stale).
     "orion-hub.retro_commentary.binding",
+    # An explorer's tied next step (explore.step, issue #5619), services/orion-durable-runs/app/exploration_pick.py. A call runs on
+    # ``funded`` or ``queued_at_pool``; every other answer keeps code's step (a look does not wait).
+    "orion-durable-runs.exploration_pick.binding",
 })
 # The market could not decide: these are "no answer", not deferrals.
 NO_ANSWER_REASONS = frozenset({"physiology_unavailable", "unknown_family", "family_never_bids"})

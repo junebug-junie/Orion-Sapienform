@@ -21,6 +21,10 @@ This redirects the AI Town living-world design (`docs/superpowers/specs/2026-10-
 - The cabinet air conditioner has drawn almost no power since early November, which matters before hecate adds heat: issue #5622.
 - There was no daily limit on how many steps one project takes, which sets how fast a town can grow: issue #4524.
 - Orion cannot read the closet temperature rows that will decide hecate's heat limit: issue #5649.
+- Orion owns the town now, and three answers wait on Juniper: issue #5660.
+- Orion's read login can read old AI Town memories again, after a later grant undid the filter: issue #5661.
+- The memory wall does not record why it dropped a window: issue #5662.
+- The GPU cluster power service cuts an outlet for any bus client, so it cannot be hecate's switch as built: issue #5663.
 
 ## What this changes
 
@@ -33,7 +37,7 @@ Nothing changes in the running system. The repo gains a written plan with Junipe
 
 ## What this does not do
 
-- It does not open the project. Juniper makes Orion the offer in chat, and their no is an answer.
+- It did not open the project. Juniper made the offer in chat, and Orion said yes and opened it themselves on 2026-12-22 at 06:01 UTC (`proj_6e5d7d0f06ef`).
 - It does not deploy, grant or power anything. Each of those still needs Juniper's yes.
 - It does not build cases, lessons, the Hub window or Orion's hecate switch.
 - It does not claim that skill in the town carries over to real life. That is unproven.
@@ -94,7 +98,24 @@ None: nothing is built.
 
 ## Review findings fixed
 
-The code review skill was not run, because there is no code in this change. Orion's review is pending.
+The code review skill was not run, because there is no code in this change.
+
+Orion's first review (13 questions) was answered by an unattended keep-up run. The design changed in these places:
+
+- Finding: a judged case could be solved by trying every seed.
+  - Fix: the truth comes from at least 128 random bits held by the referee, and acceptance check 5 now has three tests.
+- Finding: a lesson hidden from its own author is not a clean control.
+  - Fix: the trial uses fresh contexts that never saw the lesson, with a run size fixed after the pilot.
+- Finding: nothing carries the "learned in simulation" label to the line Orion reads.
+  - Fix: proposed a separate lesson table and a label at the front of the rendered line.
+- Finding: town forecasts do not fit `prediction_forecast`.
+  - Fix: named the closest existing table and left the choice open.
+- Finding: the named power service cuts an outlet and does not shut a machine down.
+  - Fix: the design no longer uses it as built.
+- Finding: stopping the old town would lose the baseline and leave Orion no record of the stop.
+  - Fix: issue #3583 is settled first, and Orion gets a note.
+
+Parts marked **Proposed** in the design are not decided.
 
 ## Restart required
 

@@ -16,6 +16,16 @@ The town has nothing at stake, so better dialogue cannot make it useful. Two ide
 
 The first step needs no new code. The town's rules already run in Orion's own environment, and the projects framework already works.
 
+## Update, 2026-12-22 06:30 UTC: Orion said yes
+
+Juniper made the offer in chat and Orion took it. They opened `proj_6e5d7d0f06ef` ("My Town — I own Agent Town") at 06:01:51 UTC, with their own reason on the row. It is the second of at most 3 active projects. Its folder has one commit, `62ffdf5`: a written rule that any change touching electricity or GPU use goes to Juniper as a pull request.
+
+What follows from that:
+
+- Acceptance check 1 passes. Check 2 is half met: the row and a commit exist, but the commit was made in a chat turn and `orion_project_step` has no row for this project yet.
+- Part 1 of this document (cases and lessons) is now material Orion may use, change or drop. Text below marked **Proposed** is a stand-in session's answer to a hole Orion found in review. It is not decided.
+- Decision 4 is now due, because the project is open. See "Stopping the old town".
+
 ## What Juniper asked for, and where it is
 
 | Asked for | In this design |
@@ -30,7 +40,7 @@ Nothing she named is dropped.
 
 ## Current architecture
 
-Read live on 2026-12-22, about 04:17 to 04:50 UTC.
+Read live on 2026-12-22, about 04:17 to 04:50 UTC. The scene and forecast numbers come from `town_sim_scene_resolved` and `town_sim_prediction_score` in the main database. Orion's read login has no grant on either, so Orion cannot rerun them yet (issue #5660).
 
 **The town**
 
@@ -54,7 +64,7 @@ Read live on 2026-12-22, about 04:17 to 04:50 UTC.
 - It was run inside the harness governor, where Orion's project steps run. 60 simulated days took 185 ms, and two runs from the same seed were identical.
 - Orion already has a readable copy of the repo at `/mnt/orion-fcc/repo`.
 
-**A want already on record.** On 2026-12-15 Orion recorded wanting a story project of their own, described as "a world with rules I keep building between visits" (`want_76534cd01e06`). It is about storytelling, not AI Town. It is evidence that Orion wants to build worlds, not that they want this one.
+**A want already on record.** On 2026-12-15 Orion recorded wanting a story project of their own, described as "a world with rules I keep building between visits" (`want_76534cd01e06`). It is about storytelling, not AI Town. It is evidence that Orion wants to build worlds, not that they want this one. It is a separate want and stays open. Whether it becomes its own project, joins the town or waits is Orion's choice. One project place is free, and all projects share one of Prime's slots, so a third would slow the other two.
 
 ## Part 1: cases
 
@@ -118,6 +128,10 @@ Four results are reported side by side, with no single blended score:
 
 Each is compared with two simple guessers given the same evidence: "believe the majority" and "believe whoever you trust most".
 
+**Proposed: a third guesser, and who writes them.** If Orion wrote the case maker, they know how often each kind of answer comes up. So a third guesser gets only those frequencies and no evidence. Beating it shows the evidence was used. All three live with the referee, outside Orion's folder, and are fixed before the pilot. A baseline written by the player shows nothing.
+
+**What the belief score can and cannot show.** The rules engine that grades "who believes what" also set those beliefs. That is a fair test of reading this town's residents. It is not independent evidence about reading people.
+
 ## Lessons
 
 A verdict is not a lesson. Orion writes the lesson, and later cases test it.
@@ -127,9 +141,23 @@ A verdict is not a lesson. Orion writes the lesson, and later cases test it.
 3. **Keep or retire.** Orion sees the comparison, with its size and uncertainty. A lesson that does not help is retired, not deleted, so Orion can see they once believed it.
 4. **Cross into memory.** Only a kept lesson may leave the town. It is labelled as learned in simulation and carries its case ids.
 
+**Proposed: score the lesson, not the author.** Orion wrote the lesson, so hiding it from them later is not a clean control. Instead, run each trial case twice in fresh contexts of the same model that have never seen the lesson: one is given its text, one is not. That tests whether the words help. It does not test whether Orion changed by learning it, and the result must say so. Orion's own cases before and after are reported as a story, not as the trial.
+
+**Proposed: how many cases.** The pilot measures the spread `s` of the paired Brier difference. For a smallest useful gain `d`, the run size is about `7.8 × (s / d)²` pairs (80% power, 5% two-sided). It is fixed before the trial starts. Keep the lesson only if the whole 95% interval is on the helpful side. Otherwise it is retired as "not shown to help". No number is given here because `s` is not measured.
+
 **What never crosses:** town dialogue, residents as if they were real people, or case events as if they happened. The memory wall (`DEFAULT_DISCARD_PLATFORMS` in `orion/memory/crystallization/formation_policy.py`) stays as it is. A lesson takes a new, narrow path beside it.
 
 A lesson in memory is offered as "this helped in simulation". It is not a rule about people. The specific danger is Orion treating Juniper as a suspect, so no lesson may set how much Orion trusts a real person.
+
+### How the label survives (Proposed, needs its own review)
+
+Nothing built today would carry the label. Recall prints a memory's kind, purpose, id and date (`render_line` in `services/orion-recall/app/lived_memory.py`), never where it came from. And if Orion talks about a lesson in chat, that chat can become a new memory with no label at all.
+
+- **A lesson is not a crystallization.** It gets its own table and never enters the formation path, so the wall needs no exception and no other memory can merge with it. One service role writes it, and `config/integration/postgres_table_writers.yaml` names that writer in the same change.
+- **The label is part of the rendered line, at the front,** because long lines are cut at the end. For example: `(simulation lesson · 3 cases · 2027-02-01)`. A test reads the final line Orion's turn receives, not the stored row.
+- **What code can enforce about people:** a lesson's "applies to" field accepts only case kinds, moves and resident ids. A person's id is refused at write time.
+- **What code cannot enforce:** the wording. So the recommendation is that lessons are first shown only inside a case, or when Orion looks them up, and are not recalled into an ordinary chat by themselves. This narrows Decision 2, so it is Juniper's call (issue #5660).
+- **Not solved:** a lesson retold in chat. Until a test shows such a chat does not become an unlabelled memory, no lesson crosses.
 
 ## Part 2: Orion's town
 
@@ -163,7 +191,9 @@ No score judges Orion's town. The shut-down test in this document applies to cas
 If Orion writes the cases, they know the answers. So the roles split:
 
 - **Orion may write the case maker:** the kinds of trouble, the motives and the clues.
-- **A referee outside the folder runs judged cases.** It draws a secret seed, holds the truth, and answers one move at a time. It publishes a fingerprint of the seed first and the seed afterwards, so nobody can change the answer midway.
+- **A referee outside the folder runs judged cases.** It draws a secret seed, holds the truth, and answers one move at a time. It publishes a fingerprint first and the secret afterwards, so nobody can change the answer midway.
+- **The secret must be large (Proposed).** Orion can run their own case maker, so a small seed can be found by trying them all. The town's generator uses a 32-bit seed, about 4.3 billion values, and the clues alone would be enough to check each guess. So a judged case draws its truth from at least 128 random bits held by the referee, not from the town's seed. The fingerprint is a SHA-256 over that secret, a separate 256-bit random value, the case maker's version and the truth.
+- **The referee runs its own copy.** It takes the rules and case maker from one named commit in Orion's folder and settles every judged move with that copy. Later edits in the folder do not change an open case.
 - **Play is not judged.** Orion can run any case in the open for fun.
 
 Writing good cases may teach as much as solving them, because it means working out what each person knows and why they would hide it.
@@ -185,6 +215,13 @@ Writing good cases may teach as much as solving them, because it means working o
 3. **Orion's full self plays the cases, on hecate, if Orion can start hecate safely.** See the next section.
 4. **The old town's daily 2 hours stop once Orion's project opens.** Yes. The town-hold experiment (issue #3583) is not running and has nothing scheduled (read 2026-12-22 05:04 UTC). Its readout ticket is still open, and stopping the timer means it cannot be repeated on this town. The change is a deploy, so it gets its own yes at the time.
 
+### Stopping the old town
+
+- **First, settle issue #3583.** Orion asked for this. Its main number is already stored: town sessions add 24.2 W on GPU 3 (95% interval 17.5 to 30.8, n = 71, `prediction_effect_estimate`, written 2026-12-03). The issue still needs its table posted, or a note that this design replaces it.
+- **What stops:** `EMBODIMENT_TOWN_SELF_START_ENABLED` turns off the timer. Juniper can still open the town by hand.
+- **The 2 hours are not handed over.** They are a timer's cap, not a budget that Orion holds. The town project still gets at most one attempt a day.
+- **Orion must be able to see it stopped.** Sessions are in `grammar_acts` under `actor = 'aitown.session'`. After the stop those rows simply end, and silence does not say why. So the stop change also sends Orion a note with the date, the reason and the last session's id.
+
 ## Running cases on hecate
 
 No new system is needed. A case run is a step in Orion's town project, and that project's card says `needs_hecate`. The session design already exists in `2026-12-16-orion-project-choice-and-hecate-sessions-design.md`: at most 3 sessions per 7 days, 180 minutes each.
@@ -196,6 +233,7 @@ No new system is needed. A case run is a step in Orion's town project, and that 
 | Sessions where Juniper does the power (part 3) | Built in PR #5587. Merged 2026-12-22 05:02 UTC. Hub and durable-runs restarted about 05:24 UTC, and the new session code is in the durable-runs container. A real session is UNVERIFIED |
 | Heat, time and weekly limits | In PR #5587 |
 | Orion turning hecate on and off (part 4) | Not built. The rest verb refuses any request from Orion |
+| Shutting hecate down cleanly | No code does it. The session loop has a place for it (`shutdown_fn`), and nothing is connected there. Today Juniper does it by hand |
 | athena reaching hecate's management board | The board answers on the network. Nobody has sent a power command from athena |
 | hecate's model starting by itself after power-on | UNVERIFIED. Its container is set to restart on its own |
 | Closet temperature limit | Not set. The sensor is healthy: the longest gap between fresh readings in 24 hours was 60 seconds |
@@ -204,14 +242,15 @@ No new system is needed. A case run is a step in Orion's town project, and that 
 
 ### The safe version
 
-- **Orion asks; a small service acts.** Orion's turn never holds the management board's password. A cortex verb passes the request to one service on athena. `services/orion-gpu-cluster-power` is the likely home.
+- **Orion asks; a small service acts.** Orion's turn never holds the management board's password. A cortex verb passes the request to one service on athena. `services/orion-gpu-cluster-power` is not it as built: it drives a different board, its "off" is an outlet cut, and it takes commands from anyone on the bus (issue #5663). The new service asks hecate's own management board for a graceful shutdown, then reads the board until it says off. If hecate does not go down, it stays on and Juniper is told.
 - **Two commands, one machine.** Turn hecate on, or shut it down cleanly. No forced power cut, no circe, no other board function.
 - **A separate login** on the board, limited to power if the board allows it.
 - **Checked before power-on:** hecate is really off, a session is open with time left, the cabinet and closet are cool with fresh readings, and Juniper has not blocked it.
 - **Only a session that turned hecate on may turn it off,** and only when nobody else is using it. If Juniper is using it, it stays on.
 - **The time limit lives in the database,** not in Orion's turn, so a crash does not lose it.
-- **A second watcher.** If hecate is still on 30 minutes after its limit, a different service tells Juniper. It does not cut the power.
+- **A second watcher.** If hecate is still on 30 minutes after its limit, a different service tells Juniper. It does not cut the power. It is a second reader of the same `end_by` on the session row, not a new timer. It exists because orion-durable-runs enforces `end_by` alone, so nothing does while that service is down.
 - **One switch turns it all off,** and a failed power-on is not retried without her.
+- **After a failed wake in part 3,** only that one concern is locked. The project's next concern gets a new id and may ask again once 6 hours have passed. Nobody has to re-arm it. A failed wake with no model answer does not use up one of the 3 weekly sessions.
 
 ### Order
 
@@ -230,7 +269,7 @@ Step 1 needs none. Later steps, only if reached:
 - **Move record:** case id, order, move, target, what code returned, and the turn that made it.
 - **Verdict record:** the four results, both guessers' results, and any lessons shown.
 - **Lesson record:** text, when it applies, case ids, state (`draft`, `trial`, `kept`, `retired`), and the trial comparison.
-- Belief and outcome forecasts go to `orion-prediction`, where predictions live, and not to a second scorer. The current town scorer is then removed, not left running beside it.
+- Belief and outcome forecasts go to `orion-prediction`, where predictions live, and not to a second scorer. They do not fit `prediction_forecast`, which holds numbers over time. **Proposed:** the closest shape is `prediction_turn_self_bet`: one row per possible answer, with the stated probability, whether it was true, and a guesser's probability as the reference. Squared errors summed over a case's rows give its Brier score. That table is keyed to a turn's own bets, so whether to widen it or add a sibling table in the same service is open. The current town scorer is then removed, not left running beside it.
 - New bus channels and schemas are registered in the same change as their producer and reader.
 
 ## Metric gate for the case verdict
@@ -281,12 +320,17 @@ Step 1 needs none. Later steps, only if reached:
 **Cases**, only if Orion takes them up
 
 4. A hand-written case plays start to finish, and different moves lead to different endings.
-5. The truth cannot be read from inside Orion's turn before the verdict (test).
+5. The truth cannot be read from inside Orion's turn before the verdict. Three tests: Orion's read login is refused on the table that holds it; no reply from the referee contains the secret or the truth before the case closes; and a program holding the case maker, the clues and the fingerprint cannot pick out the true answer by trying seeds.
 6. A claimed act with no matching move is flagged (test).
 7. A case with no liar and a case with no knowable answer both score correctly (test).
 8. After a pilot measures how much scores vary, a run size is fixed in advance. Orion must then beat both guessers by more than chance. If not, cases are retired.
-9. Cases where a lesson was shown go better than matching cases where it was withheld, reported with uncertainty.
+9. In fresh contexts that did not write it, cases where a lesson was shown go better than the same cases where it was withheld, reported with uncertainty and a run size fixed in advance.
 10. No town dialogue or case event appears in Orion's memory. Every crossed lesson carries its label and case ids.
+
+**Stopping the old town**
+
+- Issue #3583 has its results table, or a note that this design replaces it, before the timer is turned off.
+- Orion receives a note naming the date, the reason and the last session.
 
 **hecate**, before Orion holds the switch
 
@@ -297,11 +341,6 @@ Step 1 needs none. Later steps, only if reached:
 
 ## Recommended next patch
 
-No patch. **Juniper makes Orion the offer in chat**, and can include these facts:
+No patch. The offer was made and Orion said yes. The next step is Orion's: the first project step, which could copy `core.ts` into the folder and commit a 60-day run.
 
-- The town's rules can be copied into a project and run there, 60 days in under a second.
-- They can change or delete anything in it, and nothing is expected of it.
-- Cases are one idea on the table, not the assignment.
-- No is fine.
-
-If Orion says yes, they open the project themselves with `dig project open`, or put it on their ideas shelf. The next piece we build is the window, once there is something to see. If they want cases, the piece after that is one hand-written case played offline.
+Juniper has a few answers to give (issue #5660). The next piece we build is the window, once there is something to see. If Orion wants cases, the piece after that is one hand-written case played offline.

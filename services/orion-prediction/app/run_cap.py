@@ -1,0 +1,101 @@
+"""Run-cap experiments: hold one act family's new starts during the OFF blocks, and check that it worked.
+
+An action ``run_cap:<family>`` holds ``orion:physiology:run_cap:<family>`` (``RunCapOverrideV1``) in the OFF arm. The
+family's own controller obeys it at its start gate and never stops work already running. AI Town's holds are not
+here: ``app/town_hold.py`` runs those on its own schedule.
+
+A family is in ``SUBJECTS`` only after Juniper's yes. World pulse reading: 2026-12-22 (issue #3291).
+Design: docs/superpowers/specs/2026-11-11-causal-geometry-redesign.md ("Patch 5 design").
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any, Mapping, Sequence
+from zoneinfo import ZoneInfo
+
+import numpy as np
+import pandas as pd
+
+ACTION_PREFIX = "run_cap:"
+ESTIMATOR = "run_cap_switchback"
+KNOB = "hold_starts"
+PASSED, NOT_SHOWN = "passed", "not_shown"
+# An act's row reaches the ledger after it starts: at most 748 s late from 10 to 21 December 2026. Counting starts
+# earlier than this misses the last block's.
+LEDGER_SETTLE = timedelta(minutes=15)
+LOCAL = ZoneInfo("America/Denver")
+
+
+@dataclass(frozen=True)
+class Subject:
+    family: str
+    actor: str    # its acts in grammar_acts
+    verb: str
+    starts: str   # plain words for what an OFF block holds
+    normal: str   # plain words for the ON arm
+
+
+SUBJECTS: dict[str, Subject] = {
+    "hub.world_pulse_read": Subject("hub.world_pulse_read", "hub.world_pulse_read", "look",
+                                    "new world pulse reads", "reading running as normal"),
+}
+
+
+def subject_of(action: str) -> Subject | None:
+    """The family this module may hold for ``action``, else None (a vision or an AI Town action)."""
+    return SUBJECTS.get(action[len(ACTION_PREFIX):]) if (action or "").startswith(ACTION_PREFIX) else None
+
+
+def start_check(store: Any, subject: Subject, blocks: Sequence[Mapping[str, Any]]) -> dict:
+    """Did the hold change anything? Acts started per block, ON minus OFF, with a Welch 95% interval.
+
+    A start inside an OFF block is not proof of a broken hold: the ledger dates an act when its run began work, so
+    one queued before the block can start in it. The count decides, not any single start."""
+    from scipy import stats
+
+    spans = [(pd.Timestamp(b["start"]).to_pydatetime(), pd.Timestamp(b["end"]).to_pydatetime(), b["arm"])
+             for b in blocks]
+    starts = store.act_starts(subject.actor, subject.verb, min(s for s, _, _ in spans), max(e for _, e, _ in spans))
+    counts: dict[str, list[int]] = {"on": [], "off": []}
+    for b0, b1, arm in spans:
+        counts[arm].append(sum(1 for t in starts if b0 <= t < b1))
+    out: dict[str, Any] = {"starts_on": counts["on"], "starts_off": counts["off"], "diff": None, "ci_lo": None,
+                           "ci_hi": None, "verdict": NOT_SHOWN}
+    on, off = np.asarray(counts["on"], float), np.asarray(counts["off"], float)
+    if len(on) < 2 or len(off) < 2:
+        return out
+    va, vb = on.var(ddof=1) / len(on), off.var(ddof=1) / len(off)
+    se, diff = math.sqrt(va + vb), float(on.mean() - off.mean())
+    dof = (va + vb) ** 2 / (va ** 2 / (len(on) - 1) + vb ** 2 / (len(off) - 1)) if se > 0 else 1.0
+    half = float(stats.t.ppf(0.975, dof)) * se
+    out.update(diff=diff, ci_lo=diff - half, ci_hi=diff + half, verdict=PASSED if diff - half > 0 else NOT_SHOWN)
+    return out
+
+
+def result_details(exp: Mapping[str, Any], subject: Subject, unit: str, est: Any, check: Mapping[str, Any]) -> dict:
+    """What makes a stored estimate this experiment's one result (Orion's ``experiment_result`` experience)."""
+    first = pd.Timestamp(exp["design"]["blocks"][0]["start"]).tz_convert(LOCAL)
+    se = est.details.get("se")
+    n_off = sum(1 for b in exp["design"]["blocks"] if b["arm"] == "off")
+    verdict = check["verdict"]
+    checked = ("the hold worked" if verdict == PASSED
+               else "the start counts do not show that the hold worked, so this says nothing about the cost")
+    summary = (f"Experiment on {first:%Y-%m-%d}: {subject.starts} were held in {n_off} of "
+               f"{exp['design']['n_blocks']} random {exp['design']['block_min']}-minute blocks. With {subject.normal}, "
+               f"{exp['series_id']} was {est.effect:+.1f} {unit} (95% {est.ci_lo:+.1f}..{est.ci_hi:+.1f}, "
+               f"p={est.p_value:.2f}). Held work catches up in the next block, so a normal day may differ less. "
+               f"Check: {checked}.")
+    return {"estimator": ESTIMATOR, "effect_z": est.effect / se if se else None, "manipulation": dict(check),
+            "experiment_ids": [str(exp["experiment_id"])], "summary": summary}
+
+
+def usable(row: Mapping[str, Any], now: datetime | None = None, max_age: timedelta | None = None) -> bool:
+    """A stored result that measured something: an estimate from a run whose hold worked, not too old."""
+    d = row.get("details") or {}
+    if d.get("estimator") != ESTIMATOR or (d.get("manipulation") or {}).get("verdict") != PASSED:
+        return False
+    if any(row.get(k) is None for k in ("effect", "ci_lo", "ci_hi")):
+        return False
+    return max_age is None or pd.Timestamp(row["created_at"]).to_pydatetime() >= now - max_age

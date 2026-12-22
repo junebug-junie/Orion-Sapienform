@@ -307,6 +307,13 @@ class PostgresStore:
             "AND opened_at < %s AND (closed_at IS NULL OR closed_at > %s) ORDER BY opened_at",
             [until, since], EVENT_READ_TIMEOUT_MS)
 
+    def act_starts(self, actor: str, verb: str, since: datetime, until: datetime) -> list[datetime]:
+        """When each act of one actor started, in [since, until)."""
+        rows = self._read_only(
+            "SELECT opened_at FROM grammar_acts WHERE actor = %s AND verb = %s AND opened_at >= %s AND opened_at < %s "
+            "ORDER BY opened_at", [actor, verb, since, until], EVENT_READ_TIMEOUT_MS)
+        return [r["opened_at"] for r in rows]
+
     # --- model runs -----------------------------------------------------------------------
     def insert_runs(self, rows: list[dict]) -> None:
         cols = ("run_id", "selection_id", "series_id", "kind", "model", "fitted_at", "train_start", "train_end",

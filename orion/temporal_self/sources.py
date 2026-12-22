@@ -1397,7 +1397,8 @@ def replica_thought(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
 
 
 # One stored row = one finished run: a town-hold run's pooled nights, or one run-cap morning (orion-prediction
-# app/run_cap.py). ``run_cap_answer`` is the one row that ends a series of mornings, with all of them together. services/orion-durable-runs/app/temporal_self_sources.py builds its SQL from this tuple.
+# app/run_cap.py). ``run_cap_answer`` is the one row that ends a series of mornings, with all of them together.
+# services/orion-durable-runs/app/temporal_self_sources.py builds its SQL from this tuple.
 EXPERIMENT_RESULT_ESTIMATORS = ("family_c_pooled_run", "run_cap_switchback", "run_cap_answer")
 
 
@@ -1419,12 +1420,13 @@ def experiment_result(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV
     verdict = (details.get("manipulation") or {}).get("verdict")
     measured = _finite if verdict == "passed" else (lambda _: None)
     z = measured(details.get("effect_z"))
+    series_end = details["estimator"] == "run_cap_answer"   # at most 60 tries (experiment_queue.Candidate.max_runs)
     targets = details.get("targets") or {}
     lane = targets.get("lane.fast.tier1_hold_s") or {}
     return _event(
         kind="experiment_result", table="prediction_effect_estimate", ref=row.get("estimate_id"),
         at=row.get("created_at"), tz_name=tz_name, subject_ref=None,
-        related_refs=[f"prediction_experiment:{e}" for e in (details.get("experiment_ids") or [])][:8],
+        related_refs=[f"prediction_experiment:{e}" for e in (details.get("experiment_ids") or [])][:60 if series_end else 8],
         label=clip(details.get("summary") or f"{row.get('action')}: {row.get('series_id')} {row.get('effect')}"),
         verdict=verdict,
         payload={"action": row.get("action"), "series_id": row.get("series_id"),
@@ -1432,7 +1434,8 @@ def experiment_result(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV
                  "ci_hi": measured(row.get("ci_hi")), "p_value": measured(row.get("p_value")),
                  "effect_z": None if z is None else abs(z),
                  "nights": len(details["nights"]) if details.get("nights") is not None else None,
-                 "tier1_hold_s": measured(lane.get("estimate")), "run_id": details.get("run_id")},
+                 "tier1_hold_s": measured(lane.get("estimate")), "run_id": details.get("run_id"),
+                 **({k: details.get(k) for k in ("outcome", "tries", "too_old")} if series_end else {})},
     )
 
 

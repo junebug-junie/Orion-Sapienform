@@ -57,8 +57,9 @@ def _queue(*answers, cfg=None, resting=frozenset(), guard=True, **world):
         return await real_start(action, series_id, block_min, n_blocks, burn_in_min, 3 if seed is None else seed, *a, **k)
 
     runner.start = start
-    store.experiments = lambda status=None, limit=500: sorted(
-        (e for e in store.exps.values() if status in (None, e["status"])), key=lambda e: e["created_at"], reverse=True)
+    store.experiments = lambda status=None, limit=500, action=None, series_id=None: sorted(
+        (e for e in store.exps.values() if status in (None, e["status"]) and action in (None, e["action"])
+         and series_id in (None, e["series_id"])), key=lambda e: e["created_at"], reverse=True)[:limit]
     fx.guard = lambda spec: {"safe": guard, "reason": "ok" if guard else "too likely to overheat"}
     m = Market(*answers)
     store.want_refusal = lambda want_id, no_answer: m.refused_late if m.refused_late not in no_answer else None
@@ -161,7 +162,7 @@ def test_two_rows_today_are_the_whole_day_whoever_made_them():
     assert "2 experiments today already" in asyncio.run(q.tick()) and not m.wants
 
 
-def test_it_stops_when_the_answer_is_good_enough_and_starts_again_when_it_is_old():
+def test_it_stops_when_the_runs_together_are_good_enough():
     q, m, _, store, _, clock = _queue()
     for d in (1, 2):
         _past(store, clock, d, half=35.0)         # two of +-35 pool to +-22: not there yet
@@ -227,12 +228,116 @@ def test_a_series_that_never_gets_precise_stops_and_says_so(usable, says):
 
 
 def test_the_longest_final_answer_fits_what_orion_sees():
-    known = {"effect": -123.4, "se": 60.0, "ci_lo": -223.4, "ci_hi": 123.4, "runs": 30}
+    known = {"effect": -123.4, "se": 60.0, "ci_lo": -223.4, "ci_hi": 123.4, "runs": 30, "half_width": 123.4}
     for k in (None, known, {**known, "ci_hi": -23.4}):
         for answered in ((False,) if k is None else (True, False)):
-            row = run_cap.answer_row("run_cap:hub.world_pulse_read", "circe.gpu_watts_total", "W", k, [], answered=answered,
-                                     tries=30, shape={}, precision=20, max_runs=30)
-            assert len(row["details"]["summary"]) <= 200, row["details"]["summary"]
+            for old in (0, 29):
+                row = run_cap.answer_row("run_cap:hub.world_pulse_read", "circe.gpu_watts_total", "W", k, [],
+                                         answered=answered, tries=30, too_old=old, shape={}, precision=20, max_runs=30)
+                said = row["details"]["summary"]
+                assert len(said) <= 200, (len(said), said)
+                assert ("too old" in said) == bool(old) and ("catch up later" in said) == (k is not None and k["ci_hi"] < 0)
+
+
+def _answers(store):
+    return [r for r in store.effect_rows if r["details"]["estimator"] == run_cap.ESTIMATOR_ANSWER]
+
+
+@pytest.mark.parametrize("young, says", [(0, "all 4 usable mornings are too old"), (1, "3 are too old")])
+def test_a_stop_never_says_no_morning_worked_when_some_only_grew_old(young, says):
+    q, _, _, store, _, clock = _queue(cfg=_cfg(cand={"max_runs": 4}))
+    for d in ([5] if young else [101]) + [102, 103, 104]:
+        _past(store, clock, d, half=300.0)
+    asyncio.run(q.tick())
+    (row,) = _answers(store)
+    said = row["details"]["summary"]
+    assert says in said and "no morning showed" not in said and row["details"]["too_old"] == 4 - young
+
+
+def test_too_few_usable_mornings_is_not_called_imprecise():
+    q, _, _, store, _, clock = _queue(cfg=_cfg(cand={"max_runs": 3}))
+    for d in (1, 2, 3):
+        _past(store, clock, d, half=5.0, usable=d != 3)
+    asyncio.run(q.tick())
+    assert "(2 usable, too few)" in _answers(store)[0]["details"]["summary"]
+    with pytest.raises(ValueError):
+        _cfg(cand={"max_runs": 2})   # could never be answered
+
+
+def test_two_writers_give_the_answer_one_id():
+    def ended(**cand):
+        q, _, _, store, _, clock = _queue(cfg=_cfg(cand=cand))
+        for d in (1, 2, 3):
+            _past(store, clock, d, half=35.0)
+        asyncio.run(q.tick())
+        return _answers(store)[0]["estimate_id"]
+
+    assert ended() == ended() != ended(precision=25)
+
+
+def test_a_changed_question_after_a_stop_opens_only_when_that_can_help():
+    def after(n, **cand):
+        q.cfg = _cfg(cand={"max_runs": 4, **cand}, misses_before_wait=9)
+        asyncio.run(q.tick())
+        assert len(_answers(store)) == n and not m.wants
+        return q.rank(clock())[0]["skip"]
+
+    q, m, _, store, _, clock = _queue()
+    for d in (1, 2, 3, 4):
+        _past(store, clock, d, half=84.0)          # four of +-84 pool to about +-36
+    assert "closed (stopped)" in after(1)
+    clock.t += timedelta(minutes=1)
+    assert "closed (stopped)" in after(1, precision=5)
+    assert "most allowed" in after(1, precision=30)     # still not enough, and no new run: nothing to tell
+    assert "closed (answered)" in after(2, precision=60)
+    assert "closed (stopped)" in after(2, precision=10)
+
+
+def test_a_finer_question_after_an_answer_needs_a_new_run_before_it_ends():
+    q, m, _, store, _, clock = _queue(cfg=_cfg(cand={"max_runs": 3}))
+    for d in (1, 2, 3):
+        _past(store, clock, d, half=35.0)
+    asyncio.run(q.tick())
+    clock.t += timedelta(minutes=1)
+    q.cfg = _cfg(cand={"max_runs": 3, "precision": 5})
+    asyncio.run(q.tick())
+    assert len(_answers(store)) == 1 and "most allowed" in q.rank(clock())[0]["skip"] and not m.wants
+
+
+def test_only_runs_of_this_block_shape_count_as_tries_and_only_its_answer_closes():
+    q, _, _, store, _, clock = _queue(cfg=_cfg(cand={"max_runs": 3}))
+    for d in (1, 2, 3):
+        _past(store, clock, d, half=300.0, block_min=60)
+    assert q.rank(clock())[0]["tries"] == 0 and q.rank(clock())[0]["ends"] is None
+    q.cfg = _cfg(cand={"max_runs": 3, "block_min": 60})
+    asyncio.run(q.tick())
+    assert "closed" in q.rank(clock())[0]["skip"]
+    q.cfg = _cfg(cand={"max_runs": 3})
+    assert "closed" not in str(q.rank(clock())[0]["skip"])
+
+
+def test_other_experiments_do_not_push_old_tries_out_of_the_count():
+    q, _, _, store, _, clock = _queue()
+    for d in range(10, 15):
+        _past(store, clock, d, usable=False)
+    for i in range(250):
+        store.exps[f"v{i}"] = {"experiment_id": f"v{i}", "action": "vision.focus:walkway", "series_id": "test.temp",
+                               "created_at": clock() - timedelta(days=2, minutes=i), "status": "analyzed", "design": {}}
+    assert q.rank(clock())[0]["tries"] == 5
+
+
+def test_the_final_answer_links_every_morning_and_its_loudness_matches_its_interval():
+    from orion.temporal_self.sources import experiment_result
+
+    q, _, _, store, _, clock = _queue()
+    for d in range(1, 15):
+        _past(store, clock, d, half=10.0, effect=40.0 + (30 if d % 2 else -30))   # the runs differ more than their noise
+    asyncio.run(q.tick())
+    (row,) = _answers(store)
+    told = experiment_result(row)
+    assert len(told.related_refs) == 14 and told.payload["outcome"] == "answered" and told.payload["tries"] == 14
+    half = (row["ci_hi"] - row["ci_lo"]) / 2
+    assert told.payload["effect_z"] == pytest.approx(40 / (half / stats.t.ppf(0.975, 13)))
 
 
 def test_runs_that_disagree_or_had_another_block_shape_do_not_count_as_a_good_answer():

@@ -689,22 +689,24 @@ class PostgresStore:
         rows = self._all("SELECT * FROM prediction_experiment WHERE experiment_id = %s", (experiment_id,))
         return rows[0] if rows else None
 
-    def experiments(self, status: str | None = None, limit: int = 500) -> list[dict]:
-        if status:
-            return self._all("SELECT * FROM prediction_experiment WHERE status = %s ORDER BY created_at DESC LIMIT %s",
-                             (status, limit))
-        return self._all("SELECT * FROM prediction_experiment ORDER BY created_at DESC LIMIT %s", (limit,))
+    def experiments(self, status: str | None = None, limit: int = 500, action: str | None = None,
+                    series_id: str | None = None) -> list[dict]:
+        asked = {k: v for k, v in (("status", status), ("action", action), ("series_id", series_id)) if v}
+        where = " WHERE " + " AND ".join(f"{k} = %s" for k in asked) if asked else ""
+        return self._all(f"SELECT * FROM prediction_experiment{where} ORDER BY created_at DESC LIMIT %s",
+                         (*asked.values(), limit))
 
     def set_experiment_status(self, experiment_id: str, status: str) -> None:
         self._all("UPDATE prediction_experiment SET status = %s WHERE experiment_id = %s", (status, experiment_id))
 
     def insert_effect(self, row: dict) -> dict:
+        """A row that brings its own ``estimate_id`` is stored once: a second insert of that id changes nothing."""
         row = {"estimate_id": str(uuid.uuid4()), "created_at": datetime.now(timezone.utc),
                "intervention_id": None, "experiment_id": None, **row}
         self._all(
             "INSERT INTO prediction_effect_estimate (estimate_id, action, series_id, claim_kind, intervention_id, "
             "experiment_id, effect, ci_lo, ci_hi, p_value, n, details, created_at) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s)",
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s) ON CONFLICT (estimate_id) DO NOTHING",
             (row["estimate_id"], row["action"], row["series_id"], row["claim_kind"], row["intervention_id"],
              row["experiment_id"], row["effect"], row["ci_lo"], row["ci_hi"], row["p_value"], row["n"],
              _j(row["details"]), row["created_at"]))

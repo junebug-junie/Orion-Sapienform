@@ -203,6 +203,33 @@ From Orion's second review of PR #5666:
   - Fix: an answer needs at least 3 runs.
   - Evidence: `test_one_quiet_morning_cannot_close_the_question`
 
+From the third code review, on 966413a453:
+
+- Finding: a series that took over 90 days could tell Orion that no morning worked when some did and had only grown too old.
+  - Fix: the answer says how many usable mornings are too old, and says "no morning" only when there was none.
+  - Evidence: `test_a_stop_never_says_no_morning_worked_when_some_only_grew_old`
+- Finding: two copies of the service running at once could store the final answer twice.
+  - Fix: the answer's id is made from the question, and a second insert of that id does nothing. Checked with the real store code on a throwaway Postgres 16: two inserts, one row.
+  - Evidence: `test_two_writers_give_the_answer_one_id`
+- Finding: a coarser precision did not reopen a stopped series, and a finer one after an answer could end at once with no new run.
+  - Fix: a coarser precision reopens a stop, and a series is not told as stopped again without a new run.
+  - Evidence: `test_a_changed_question_after_a_stop_opens_only_when_that_can_help`, `test_a_finer_question_after_an_answer_needs_a_new_run_before_it_ends`
+- Finding: tries were counted among the newest 200 experiments of every kind, so other experiments could hide old tries.
+  - Fix: the queue reads its own experiments only.
+  - Evidence: `test_other_experiments_do_not_push_old_tries_out_of_the_count`
+- Finding: Orion's final experience linked only 8 mornings, and only its text said whether the series was answered or stopped.
+  - Fix: it links all of them, and carries the outcome, the tries and how many were too old.
+  - Evidence: `test_the_final_answer_links_every_morning_and_its_loudness_matches_its_interval`
+- Finding: a stop with one or two precise mornings was called imprecise, and `max_runs` accepted 1 or 2.
+  - Fix: it says "too few", and `max_runs` starts at 3.
+  - Evidence: `test_too_few_usable_mornings_is_not_called_imprecise`
+- Finding: the final answer dropped the warning that held work may catch up.
+  - Fix: a clear change carries it.
+  - Evidence: `test_the_longest_final_answer_fits_what_orion_sees`
+- Finding: three breaks in the ending rule left every test green.
+  - Fix: tests for the block shape of tries, the block shape of an answer, and the loudness.
+  - Evidence: `test_only_runs_of_this_block_shape_count_as_tries_and_only_its_answer_closes`
+
 ## Restart required
 
 After the merge, each with Juniper's yes, from the primary checkout, in this order:

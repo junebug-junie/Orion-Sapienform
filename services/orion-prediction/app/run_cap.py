@@ -9,7 +9,9 @@ Design: docs/superpowers/specs/2026-11-11-causal-geometry-redesign.md ("Patch 5 
 """
 from __future__ import annotations
 
+import json
 import math
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Mapping, Sequence
@@ -144,35 +146,50 @@ def pooled(rows: Sequence[Mapping[str, Any]]) -> dict | None:
 
 
 def answer_row(action: str, series_id: str, unit: str, known: Mapping[str, Any] | None, experiment_ids: Sequence[str],
-               *, answered: bool, tries: int, shape: Mapping[str, Any], precision: float, max_runs: int) -> dict:
+               *, answered: bool, tries: int, too_old: int, shape: Mapping[str, Any], precision: float,
+               max_runs: int) -> dict:
     """The end of a series, as one stored result and so one experience for Orion: the pooled answer, or that the tries
-    ran out first. ``usable`` never counts it as a run. Its shape, precision and max_runs say which question it closed."""
+    ran out first. ``usable`` never counts it as a run. Its shape, precision and max_runs say which question it closed,
+    and make its id, so a second writer cannot store it twice. ``too_old``: usable runs left out for their age."""
     subject = subject_of(action)
-    head = (f"Experiment finished after {known['runs']} usable mornings" if answered
-            else f"Experiment stopped after {tries} tries, before a precise answer")
-    if known is None:
+    if answered:
+        head = f"Experiment finished after {known['runs']} usable mornings"
+    elif known is None:
+        head = f"Experiment stopped after {tries} tries"
+    else:
+        why = "too few" if known["half_width"] <= precision else "imprecise"
+        head = f"Experiment stopped after {tries} tries ({known['runs']} usable, {why})"
+    if known is None and too_old:
+        summary = f"{head}: all {too_old} usable mornings are too old to count, so there is no answer."
+    elif known is None:
         summary = f"{head}: no morning showed that {subject.starts} were really held, so it says nothing about the cost."
     else:
         ci = f"(95% {known['ci_lo']:+.1f}..{known['ci_hi']:+.1f})"
         if known["ci_lo"] > 0 or known["ci_hi"] < 0:
-            summary = f"{head}: {series_id} was {known['effect']:+.1f} {unit} {ci} with {subject.normal}, against holding it."
+            summary = f"{head}: {series_id} was {known['effect']:+.1f} {unit} {ci} with {subject.normal}, vs held."
+            caveat = " Held work may catch up later."
         else:
             summary = (f"{head}: no clear change in {series_id} from {subject.normal}. "
                        f"Best guess {known['effect']:+.1f} {unit} {ci}.")
+            caveat = ""   # catching up can only make a change look bigger
+        summary += (f" {too_old} are too old." if too_old else "") + caveat
     k = known or {}
-    return {"action": action, "series_id": series_id, "claim_kind": "experimental_effect", "effect": k.get("effect"),
+    asked = json.dumps([action, series_id, dict(shape), float(precision), max_runs], sort_keys=True)
+    return {"estimate_id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"{ESTIMATOR_ANSWER}:{asked}")), "action": action, "series_id": series_id, "claim_kind": "experimental_effect", "effect": k.get("effect"),
             "ci_lo": k.get("ci_lo"), "ci_hi": k.get("ci_hi"), "p_value": None, "n": k.get("runs", 0),
             "details": {"estimator": ESTIMATOR_ANSWER, "outcome": "answered" if answered else "stopped", "tries": tries,
-                        "shape": dict(shape), "precision": precision, "max_runs": max_runs,
+                        "too_old": too_old, "shape": dict(shape), "precision": precision, "max_runs": max_runs,
                         "effect_z": k["effect"] / k["se"] if k.get("se") else None,
                         "manipulation": {"verdict": PASSED if known else NOT_SHOWN},
                         "experiment_ids": list(experiment_ids), "summary": summary}}
 
 
 def closes(row: Mapping[str, Any], shape: Mapping[str, Any], precision: float, max_runs: int) -> bool:
-    """Does this stored answer end the question as the queue file asks it now? A finer precision, more tries or another
-    block shape in that reviewed file asks a new one. Time alone never does."""
+    """Does this stored answer end the question as the queue file asks it now? Another block shape in that reviewed file
+    (not the number of blocks) asks a new one. So does a finer precision after an answer, and more tries or a coarser
+    precision after a stop. Time alone never does."""
     d = row.get("details") or {}
     if d.get("estimator") != ESTIMATOR_ANSWER or d.get("shape") != shape:
         return False
-    return d["precision"] <= precision if d["outcome"] == "answered" else d["max_runs"] >= max_runs
+    return d["precision"] <= precision if d["outcome"] == "answered" else (
+        d["max_runs"] >= max_runs and d["precision"] >= precision)

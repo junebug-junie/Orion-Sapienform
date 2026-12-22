@@ -189,7 +189,9 @@ total, behind the heat guard. Memory consolidation and Orion's games stay out.
 2. A queue loop in orion-prediction. Order = uncertainty times daily GPU load. Uncertainty is
    h / (h + precision), where h is the pooled 95% half-width of the usable results; no result yet
    counts as 1. A series ends when at least three runs together are precise enough, or after 30 tries (`max_runs`).
-   Its one final answer is stored and told to Orion, and only a change to the queue file asks again. Three runs in a row with no usable result wait 7 days. A Layer 1 lead ranks nothing yet,
+   Its one final answer is stored and told to Orion, and only a change to the queue file asks again: another block
+   shape (not the number of blocks), a finer precision after an answer, more tries or a coarser precision after a stop. A run
+   older than 90 days no longer counts toward the answer, and the answer says how many were left out. Three runs in a row with no usable result wait 7 days. A Layer 1 lead ranks nothing yet,
    because none starts at a switch.
 3. The top candidate inside its window places one `prediction.experiment` bid. Only `funded` starts
    it. A refusal ends the day, also across a restart; no answer is asked again next tick. One run a day

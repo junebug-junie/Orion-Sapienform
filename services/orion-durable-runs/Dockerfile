@@ -43,6 +43,8 @@ COPY config/integration/organs.yaml /app/config/integration/organs.yaml
 # load config/rhythm/clocks.yaml beside gpu_pool.yaml. Without this COPY the
 # live container has no /app/config/rhythm and the registry fails to load.
 COPY config/rhythm /app/config/rhythm
+# Hecate project sessions (spec 2026-12-16 section 5, part 3): one config file for all limits.
+COPY config/projects /app/config/projects
 COPY services/orion-durable-runs /app
 
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8121"]

@@ -32,7 +32,7 @@ would send to the model and checks it is something a mind could act on honestly:
 * starved_try  -- after a try that never reached the model, the next frame says so in Prime's own outcome
                lines, and that line is not a change (it cannot wake Prime by itself).
 * processes    -- the most that WHAT YOUR PROCESSES ARE DOING can show stays under PROCESSES_CHAR_CAP, and says how much is left out;
-* now          -- (integration patch 3) a full now (NOW_MAX_ITEMS items, 24 since #4752, TemporalNowV1-valid, labels at the 200-char cap) adds
+* now          -- (integration patch 3) a full now (NOW_MAX_ITEMS items, 32 since #5637, TemporalNowV1-valid, labels at the 200-char cap) adds
                the WHAT YOUR ORGANS LIVED section with every item's [experience:<id>], the frame stays under
                NOW_FRAME_CHAR_CAP, the dashboard's runs are not in the frame, and apply_answer keeps only shown cites, at most 3;
                and (#3425) the system prompt's JSON reply template itself carries the top-level experience refs.
@@ -59,10 +59,12 @@ from orion.prime.thought import FrameInputs, PrimeAnswerV1, apply_answer, build_
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "prime_inputs_live_2026-10-30.json"
 FRAME_CHAR_CAP = 12000
-# The frame with a worst-case full now (#4752: 24 items, every label at the 200-char cap, every item with refs): about
-# 3.5k tokens. Live 24 h nows rendered 5.6k chars mean, 6.2k max for the whole section (2026-12-09 measurement, PR
-# report), so a real frame stays near 8.5k.
-NOW_FRAME_CHAR_CAP = 14000
+# Live 24-item cap during attention winner test 2026-12-b (Orion PR #5640 R1 Q4: keep pinning <14k).
+NOW_24_FRAME_CHAR_CAP = 14000
+# The frame with a worst-case full now (#4752 -> #5637: 32 items, every label at the 200-char cap, every item with
+# refs): 16.9k chars (~4.2k tokens). Real 24 h nows are much shorter (5.6k mean at 24 items, PR #4752), and durable-runs
+# keeps TEMPORAL_SELF_NOW_MAX_ITEMS=24 while attention winner test 2026-12-b is open.
+NOW_FRAME_CHAR_CAP = 18000
 # WHAT YOUR PROCESSES ARE DOING (issue #5158) comes on top of that frame, with every part of it full: about 3k tokens more.
 PROCESSES_CHAR_CAP = 9000
 
@@ -234,24 +236,34 @@ def run() -> list[tuple[str, bool, str]]:
     s_frame = build_frame(starved, _inputs(data))
     results.append(("starved_try", line in s_frame and [c.text for c in starved.pending_changes] == ["quiet: nothing has woken me for 6 hours"]
                     and len(s_frame) <= FRAME_CHAR_CAP, "the no-seat line is shown, and is not a change"))
+    results.append(_now_check(state, data, n_items=24, cap=NOW_24_FRAME_CHAR_CAP, name="now_24"))
     results.append(_now_check(state, data))
     return results
 
 
-def _now_check(state: PrimeStateV1, data: dict) -> tuple[str, bool, str]:
+def _now_check(
+    state: PrimeStateV1,
+    data: dict,
+    *,
+    n_items: int | None = None,
+    cap: int = NOW_FRAME_CHAR_CAP,
+    name: str = "now",
+) -> tuple[str, bool, str]:
     """A full now in the frame (integration patch 3), built through the real contract (TemporalNowV1)."""
     from orion.schemas.temporal_self import NOW_LABEL_MAX, NOW_MAX_ITEMS, TemporalNowV1
 
+    count = NOW_MAX_ITEMS if n_items is None else n_items
     inputs = _inputs(data)
     kinds = ["reading_turn", "curiosity_run", "vision_percept", "prediction_surprise", "reverie_question", "street_event"]
     organs = ["reading", "curiosity", "camera", "prediction", "reverie", "street"]
     items = [{"event_id": f"{kinds[i % 6]}:cortex-{i:02d}-8580502e-e6ac-5b06-90c9-0f244b9d51ab", "organ": organs[i % 6],
               "source_kind": kinds[i % 6], "label": ("x" * NOW_LABEL_MAX), "related_refs": [f"act:act_{i:032x}"] * 8,
-              "occurred_at": (inputs.now - timedelta(minutes=5 * i)).isoformat(), "salience": round(1 - i / (2 * NOW_MAX_ITEMS), 2),
-              "surprise_nats": 3.25 if i % 6 == 3 else None} for i in range(NOW_MAX_ITEMS)]
+              "occurred_at": (inputs.now - timedelta(minutes=5 * i)).isoformat(), "salience": round(1 - i / (2 * count), 2),
+              "surprise_nats": 3.25 if i % 6 == 3 else None} for i in range(count)]
     now = TemporalNowV1.model_validate({"shown_id": "eval-shown", "reader_organ": "prime", "since": inputs.now.isoformat(),
-                                        "as_of": inputs.now.isoformat(), "items": items, "candidates": 40,
-                                        "dropped_by_organ_cap": 20, "dropped_by_total_cap": 8}).model_dump(mode="json")
+                                        "as_of": inputs.now.isoformat(), "items": items, "candidates": 60,
+                                        "dropped_by_organ_cap": 20, "dropped_by_total_cap": 8,
+                                        "max_items": count}).model_dump(mode="json")
     inputs.orion_now = now
     frame = build_frame(state, inputs)
     ids = [i["event_id"] for i in now["items"]]
@@ -268,9 +280,9 @@ def _now_check(state: PrimeStateV1, data: dict) -> tuple[str, bool, str]:
     in_template = ('"refs": [] | [{"kind": "experience"' in template
                    and template.index('"refs": [] |') < template.index('"move": null |')
                    and template.rstrip().endswith('"id": "..."}]}}'))
-    ok = (shown_all and len(frame) <= NOW_FRAME_CHAR_CAP and "(28 more were recorded and not shown" in frame
+    ok = (shown_all and len(frame) <= cap and f"(28 more were recorded and not shown: at most 2 per organ, {count} in all)" in frame
           and not any(f"run {r}" in frame for r in runs) and applied.experience_cites == ids[:3] and in_template)
-    return ("now", ok, f"{len(frame)} chars (cap {NOW_FRAME_CHAR_CAP}); {len(ids)} ids shown={shown_all}; "
+    return (name, ok, f"{len(frame)} chars (cap {cap}); {len(ids)} ids shown={shown_all}; "
                        f"cites kept {len(applied.experience_cites)} of 6 (1 not shown, cap 3); "
                        f"cite in reply template={in_template}")
 

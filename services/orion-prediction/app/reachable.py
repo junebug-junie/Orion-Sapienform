@@ -72,8 +72,9 @@ stay in either way: they are Juniper's prior.
 
 Outreach arm (issue #3944): every forecast also stores p_no_outreach, the served model refit without the past
 hours Orion's own outreach touched. Her reply to a poke is a true positive for "will she write", and the
-wrong lesson for whatever timed the poke. THE RULE: code that times outreach reads p_no_outreach, only when
-fit.outreach_arm is "excluded_train" (outreach_timing_p does both), and never p.
+wrong lesson for whatever timed the poke. THE RULE: code that times outreach reads p_no_outreach and never p.
+It is NULL unless fit.outreach_arm is "excluded_train", a real fit. orion/prediction/outreach_timing.py is the
+reader to import; GET /reachable gives the same number as current.outreach_timing_p.
 tests/test_reachable_forecast_readers.py fails when a new reader of this forecast appears.
 Spec: docs/superpowers/specs/2026-12-06-reachable-outreach-confound-design.md.
 
@@ -97,6 +98,7 @@ from scipy.special import expit
 from app.backtest import paired_gap
 from orion.prediction.grading import calibration as grading_calibration
 from orion.prediction.grading import log_loss  # always clipped with P_CLIP here; evals read R.log_loss
+from orion.prediction.outreach_timing import OUTREACH_FIT, outreach_timing_p
 
 logger = logging.getLogger("orion-prediction.reachable")
 
@@ -149,7 +151,6 @@ HUB_REACH = HUB_GAP + HUB_BACK               # how far before the origin the hub
 # read P(hub better) 0.996 with it dropped, an exact tie with it kept).
 HUB_LOOKING = ("hub_lt15m", "hub_15_60m")
 _NO_HUB = np.array([f not in HUB_LOOKING for f in FEATURES])
-OUTREACH_FIT = "excluded_train"              # fit.outreach_arm when p_no_outreach is a real fit (#3944)
 HUB_MIN_DAYS = 14                            # the first pre-registered live read (#3945); none shown before
 HUB_MIN_ON_HOURS = 20                        # fewer hours with a looking input on: the Hub barely ran, no P
 FULL_DAY_HOURS = 20                          # a local day with fewer graded hours is a stub (deploy day, outage)
@@ -487,7 +488,7 @@ def forecast(messages: Sequence[datetime], origin: datetime,
     if not len(ts):
         p0 = PRIOR_POS / PRIOR_HOURS
         return {**out, "p": p0, "p_state": p0, "p_baseline": p0, "p_no_hub": p0,
-                "p_no_outreach": p0 if has_outreach else None}
+                "p_no_outreach": None}
     # Fixed window, not "from the first message": live reads exactly LOOKBACK of messages, and the
     # replay must train on the same rows (review 2026-11-10).
     start = o_ns - int(LOOKBACK.total_seconds() * 1e9)
@@ -510,15 +511,19 @@ def forecast(messages: Sequence[datetime], origin: datetime,
     out["typing_log_covered"] = origin_known
     out["fit"] = {**out["fit"], "arm": "state_fallback", "typing_log_covered": origin_known}
     if has_outreach:
-        natural = known & ~_exposed(hours, _ns_sorted(outreach, o_ns))
+        out_ns = _ns_sorted(outreach, o_ns)
+        natural = known & ~_exposed(hours, out_ns)
         out["fit"].update({
             "outreach_arm": "state_fallback",
+            # 0 for long = the Hub stopped stamping client_meta.unsolicited, not a quiet Orion: the mask is then
+            # empty and p_no_outreach is p again
+            "n_outreach_read": int(len(out_ns)),
             "n_train_outreach_excluded": int(known.sum() - natural.sum()),
             # the examples a cold-hour outreach timer would lean on: no floor yet (issue #4583), so show them
             "n_train_cold_positives": int(y[known & (b >= COLD_BUCKET)].sum()),
             "n_train_cold_positives_kept": int(y[natural & (b >= COLD_BUCKET)].sum())})
     fallback = {"p": p_state, "p_state": p_state, "p_baseline": base, "p_no_hub": p_state,
-                "p_no_outreach": p_state if has_outreach else None}
+                "p_no_outreach": None}
     if not origin_known or y[known].sum() == 0:
         return {**out, **fallback}
     beta = fit_logit(X[known], y[known], w[known])
@@ -531,9 +536,9 @@ def forecast(messages: Sequence[datetime], origin: datetime,
     b2 = fit_logit(X[known][:, _NO_HUB], y[known], w[known], _PRIOR_MEAN[_NO_HUB], _PRIOR_STRENGTH[_NO_HUB])
     p_no_hub = None if b2 is None else float(expit(b2[0] + x0[_NO_HUB] @ b2[1:]))
     # The outreach arm (#3944): same columns, weights and priors, only the hours no outreach touched. With no
-    # message left in them, or a failed fit, it stays state_fallback, which outreach timing must refuse.
+    # message left in them, or a failed fit, it stays state_fallback and p_no_outreach is None: never a stand-in.
     b3 = fit_logit(X[natural], y[natural], w[natural]) if has_outreach and y[natural].sum() else None
-    p_no_outreach = fallback["p_no_outreach"] if b3 is None else float(expit(b3[0] + x0 @ b3[1:]))
+    p_no_outreach = None if b3 is None else float(expit(b3[0] + x0 @ b3[1:]))
     # Both arms' fitted coefficients, so a reader can see where the gap comes from (intercept and
     # hub_unknown shift when the looking columns leave; Orion's review of #4099).
     coef = lambda b, names: {"bias": round(float(b[0]), 4), **{k: round(float(v), 4) for k, v in zip(names, b[1:])}}  # noqa: E731
@@ -543,14 +548,6 @@ def forecast(messages: Sequence[datetime], origin: datetime,
         out["fit"].update({"outreach_arm": OUTREACH_FIT, "coef_no_outreach": coef(b3, FEATURES)})
     return {**out, "p": p, "p_state": p_state, "p_baseline": base, "p_no_hub": p_no_hub,
             "p_no_outreach": p_no_outreach}
-
-
-def outreach_timing_p(row: dict) -> float | None:
-    """The only number outreach timing may act on: p_no_outreach from a real fit on hours no outreach touched.
-    None = do not time outreach on this hour (fallback, prior, not read, or a row from before the column)."""
-    if (row.get("fit") or {}).get("outreach_arm") != OUTREACH_FIT:
-        return None
-    return row.get("p_no_outreach")
 
 
 def outcome(messages: Iterable[datetime], origin: datetime) -> tuple[bool, int]:
@@ -619,7 +616,9 @@ def outreach_vs_served(rows: Sequence[dict]) -> dict:
     excluded_train, the hours outreach timing would have to refuse. The loss comparison uses the
     excluded_train rows only. Descriptive: no bar, and a worse loss on exposed hours is expected (the arm
     does not know about the poke). ``log_loss.baseline`` is the base rate on the same hours: the arm is worth
-    reading only while it beats that. ``natural`` / ``exposed`` need mark_outreach; None without it."""
+    reading only while it beats that. ``natural`` / ``exposed`` need mark_outreach; None without it.
+    ``no_outreach_seen``: over MIN_DAYS days with not one exposed hour. Read it as "the outreach stamp is missing",
+    since the arm then equals p; ``last_exposed_origin`` shows a stamp that stopped partway."""
     named = [r for r in rows if (r.get("fit") or {}).get("outreach_arm")]
     arms: dict = {}
     for r in named:
@@ -627,6 +626,7 @@ def outreach_vs_served(rows: Sequence[dict]) -> dict:
         arms[arm] = arms.get(arm, 0) + 1
     fitted = [r for r in named if outreach_timing_p(r) is not None]
     marked = any("outreach" in r for r in fitted)
+    touched = [r for r in fitted if r.get("outreach")]
 
     def one(sub):
         arm, served = _day_means(sub, "p_no_outreach"), _day_means(sub, "p")
@@ -641,8 +641,10 @@ def outreach_vs_served(rows: Sequence[dict]) -> dict:
 
     return {"arms": arms, "fallback_rate": 1 - arms.get(OUTREACH_FIT, 0) / len(named) if named else None,
             "all": one(fitted), "cold": one([r for r in fitted if r["state_bucket"] >= COLD_BUCKET]),
-            "natural": one([r for r in fitted if not r["outreach"]]) if marked else None,
-            "exposed": one([r for r in fitted if r["outreach"]]) if marked else None}
+            "natural": one([r for r in fitted if not r.get("outreach")]) if marked else None,
+            "exposed": one(touched) if marked else None,
+            "no_outreach_seen": (not touched and len(_day_means(fitted, "p")) >= MIN_DAYS) if marked else None,
+            "last_exposed_origin": max((r["origin"] for r in touched), default=None)}
 
 
 def hub_vs_no_hub(rows: Sequence[dict]) -> dict:
@@ -824,7 +826,8 @@ class Reachable:
         current = max(latest, key=lambda r: r["origin"]) if latest else None
         v = self._verdict(now)
         if current is not None:
-            current = {**current, "served_p": served_p(current, current["served"])}
+            current = {**current, "served_p": served_p(current, current["served"]),
+                       "outreach_timing_p": outreach_timing_p(current)}
         # Integrity only (#3926): not a forecast input. Fresh so a GET is not stuck on the hourly cache.
         silent = self.silent_tracker(now, fresh=True, log=False)
         return {"model": MODEL, "baseline": BASELINE, "current": current, "grade": v,

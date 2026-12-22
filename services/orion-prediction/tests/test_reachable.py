@@ -514,6 +514,8 @@ def test_outreach_arm_equals_served_when_there_was_no_outreach():
 def test_train_mask_has_the_grade_edges_and_sees_nothing_from_the_origin_on():
     msgs, origin = _bursty(60), _afternoon(61)
     h = origin - timedelta(days=5)
+    # nothing from the origin on: true by construction (training hours end at the origin); pinned here so a
+    # change to that shows. The before-origin filter in forecast is a second lock this cannot tell apart.
     dropped = lambda m: R.forecast(msgs, origin, outreach=[h + timedelta(minutes=m)])["fit"]["n_train_outreach_excluded"]  # noqa: E731
     assert dropped(0) == 2           # its own hour, and the next (the poke is 60 min before it)
     assert dropped(-5) == 3          # h-1, h, and h+1: exactly 65 min before h+1 still counts
@@ -534,9 +536,41 @@ def test_every_way_the_outreach_arm_is_not_a_fit_is_refused_for_timing():
     all_poked = R.forecast(msgs, origin, typed, outreach=[m - timedelta(minutes=1) for m in msgs])
     assert [f["fit"]["outreach_arm"] for f in (prior, unread, down, all_poked)] == \
         ["prior", "unavailable", "state_fallback", "state_fallback"]
-    assert unread["p_no_outreach"] is None and all_poked["p_no_outreach"] == all_poked["p_state"]
+    # never a stand-in: "not NULL" alone is the whole rule for a reader in SQL or over HTTP
+    assert all(f["p_no_outreach"] is None for f in (prior, unread, down, all_poked))
     assert all_poked["fit"]["arm"] == "rules" and all_poked["fit"]["n_train_cold_positives_kept"] == 0
     assert all(R.outreach_timing_p(f) is None for f in (prior, unread, down, all_poked, {"p": 0.5}))
+    assert R.outreach_timing_p({"p_no_outreach": 0.4, "fit": {"outreach_arm": "state_fallback"}}) is None
+
+
+def test_grade_flags_an_outreach_stamp_that_went_missing():
+    # The Hub stops stamping client_meta.unsolicited: the read is empty, the arm still says excluded_train, and
+    # p_no_outreach is p. The count and the flag are what tell that from a clean forecast.
+    msgs, pokes = _replies_follow_pokes(45, seed=2)
+
+    def grade(seen, days):
+        rows = []
+        for h in range(24 * 10, 24 * (10 + days), 5):      # 5, not 6: every hour of the day comes up
+            o = T0 + timedelta(hours=h)
+            rows.append({**R.forecast(msgs, o, outreach=seen), "happened": R.outcome(msgs, o)[0]})
+        return rows, R.verdict(R.mark_outreach(rows, seen))["outreach_vs_served"]
+
+    rows, v = grade([], 30)
+    assert all(r["p_no_outreach"] == r["p"] and r["fit"]["n_outreach_read"] == 0 for r in rows)
+    assert v["fallback_rate"] == 0 and v["no_outreach_seen"] is True and v["last_exposed_origin"] is None
+    assert grade([], 10)[1]["no_outreach_seen"] is False          # too few days to say
+    rows, v = grade(pokes, 30)
+    assert rows[-1]["fit"]["n_outreach_read"] == sum(1 for t in pokes if t < rows[-1]["origin"]) > 0
+    assert v["no_outreach_seen"] is False
+    assert v["last_exposed_origin"] == max(r["origin"] for r in R.mark_outreach(rows, pokes) if r["outreach"])
+    assert R.verdict(rows)["outreach_vs_served"]["no_outreach_seen"] is None      # never marked
+
+
+def test_grade_survives_a_row_the_marking_missed():
+    msgs, pokes = _replies_follow_pokes(20)
+    rows = [{**R.forecast(msgs, T0 + timedelta(days=d), outreach=pokes), "happened": False} for d in (12, 13)]
+    v = R.verdict([*R.mark_outreach(rows[:1], pokes), rows[1]])["outreach_vs_served"]
+    assert v["natural"]["n_hours"] + v["exposed"]["n_hours"] == 2
 
 
 def test_grade_reports_the_outreach_arm_and_its_fallback_rate():
@@ -683,6 +717,8 @@ def test_tick_issues_once_per_hour_only_early_and_settles_after_grace():
     assert row["features"]["hub_15_60m"] and not row["features"]["hub_lt15m"] and not row["features"]["hub_unknown"]
     assert row["p_no_hub"] is not None and row["fit"]["hub_window"] == R.HUB_WINDOW
     live = rc.live(o + timedelta(hours=1, minutes=12))
+    cur = live["current"]                                         # outreach timing can follow the rule over HTTP
+    assert cur["outreach_timing_p"] == R.outreach_timing_p(cur) == cur["p_no_outreach"]
     assert live["current"]["served_p"] > 0 and live["grade"]["all"]["vs_baseline"] is None
     # Message at o-30m sits in [03:00-15m, 03:00)? No — silent check is per origin; the 03:00
     # origin's window is [02:45, 03:00). Store also has a hub minute at o-40m (outside) and at

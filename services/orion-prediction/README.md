@@ -363,14 +363,16 @@ days -0.054 (P 0.97) and -0.027 (P 0.95). The first sign of cold-hour skill. Fit
 Outreach arm (2026-12-22, #3944). If Orion timed outreach on `p`, her replies to that outreach would
 teach `p` it was right. So every row also stores `p_no_outreach`: the served model refit without the
 past hours an unsolicited Orion message touched (`[h-65m, h+1h)`, `reachable._exposed`, the same
-predicate the grade uses). **Code that times outreach reads `reachable.outreach_timing_p(row)`, never
-`p`.** It returns None unless `fit.outreach_arm` is `excluded_train`; `state_fallback` and `prior`
-rows hold a stand-in. `tests/test_reachable_forecast_readers.py` (static gate) fails on a new
+predicate the grade uses). **Code that times outreach reads
+`orion.prediction.outreach_timing.outreach_timing_p(row)`, or `current.outreach_timing_p` on
+`GET /reachable`, never `p`.** `p_no_outreach` is NULL unless `fit.outreach_arm` is `excluded_train`. `tests/test_reachable_forecast_readers.py` (static gate) fails on a new
 unexplained reader of this forecast. `GET /reachable` `grade.outreach_vs_served` reports the arm
 counts, `fallback_rate`, and the clean arm against the served one and the base rate on all, cold,
 natural and exposed hours. Replay `--days 41 --until 2026-12-22T22:00:00+00:00`: 454 of 977 hours
 exposed, fallback rate 0.7%, cold log loss 0.264 (clean) vs 0.256 (served) vs 0.305 (base); the clean
 arm is slightly worse than the served one (cold P(clean better) 0.02) and still beats the base rate.
+`no_outreach_seen: true` in that grade means the Hub's outreach stamp has gone missing. About a quarter
+of her known replies (25 of 101) come later than the mask reaches and still train the clean arm.
 It removes training examples, not inputs: "hours since her last message" can still come from a reply
 to outreach. Spec `docs/superpowers/specs/2026-12-06-reachable-outreach-confound-design.md`.
 

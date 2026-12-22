@@ -19,15 +19,16 @@ report. Training and serving still used every hour.
 
 **Built: option (b).** Every hourly row now also stores `p_no_outreach`: the served model refit at
 the same origin without the past hours Orion's own unsolicited messages touched. That is the only
-number an outreach timer may read, and only when the row says it came from a real fit
-(`fit.outreach_arm = excluded_train`). `reachable.outreach_timing_p(row)` does both checks. The
+number an outreach timer may read. It is NULL unless it came from a real fit
+(`fit.outreach_arm = excluded_train`). A timer gets it from `outreach_timing_p` in
+`orion/prediction/outreach_timing.py`, or from `current.outreach_timing_p` on `GET /reachable`. The
 served `p` is unchanged and stays for the grade and for every other reader.
 
 **How the rule is kept.** No outreach code reads this forecast today. The live trigger is
 `tension_outreach_trigger.current_run` (wired in `services/orion-hub/scripts/main.py`). A rule
 written only in a spec gets buried, so `tests/test_reachable_forecast_readers.py` (a static CI gate)
-fails whenever a new file names the forecast's table, module or HTTP path, until someone adds the
-file to its list with a reason. The failure message states the rule and points here.
+fails whenever a new file names the forecast's table, column, helper or HTTP path (env templates
+included), until someone adds the file to its list with a reason. The failure message states the rule and points here.
 
 Options (a) and (c) are not built. See "Not built" below.
 
@@ -74,8 +75,8 @@ one fit the Hub coefficient is not smaller without the outreach hours.
 ## What counts as outreach
 
 `store.ORION_OUTREACH_SQL`: every `chat_message` assistant row with
-`metadata.client_meta.unsolicited = true`. No session filter (issue #4582). With no browser attached,
-outreach is stored under session `orion_outreach` (`HUB_ENDOGENOUS_OUTREACH_FALLBACK_SESSION_ID`),
+`metadata.client_meta.unsolicited = true`. No session filter (issue #4582). When no browser session is
+known (no browser attached, or an open page that has not sent a message yet), outreach is stored under session `orion_outreach` (`HUB_ENDOGENOUS_OUTREACH_FALLBACK_SESSION_ID`),
 and under `orion_journal` before November. The old filter dropped those. `JUNIPER_MESSAGE_SQL` still
 excludes `orion_*`, because those rows are not Juniper's messages.
 
@@ -98,7 +99,9 @@ that predicate. The training mask and the grade (`mark_outreach`) both call it, 
 drift apart.
 
 - The hour that contains the message is exposed.
-- The next hour is exposed when the message sits in the 65 min before it.
+- The next hour is always exposed too: the message is at most 60 min before it. The hour after that is
+  exposed only when the message landed in the last 5 min of its hour. So one message exposes 2 hours,
+  or 3.
 - The hour before is not exposed when the message falls at or after that hour's end.
 - Exposure is about Orion's send, not "her message was a reply", so dropping exposed hours does not
   select on the outcome.
@@ -117,18 +120,20 @@ At each origin:
 5. The origin itself is never dropped from serving. Exposure at the origin is a policy input for a
    timer, not a missing forecast.
 
-When the arm is not a real fit, the row says so and `outreach_timing_p` returns None:
+When the arm is not a real fit, `p_no_outreach` is NULL and the row says why. There is no stand-in
+number, so "not NULL" is the whole rule for a reader in SQL or over HTTP:
 
 | `fit.outreach_arm` | When | `p_no_outreach` holds |
 |---|---|---|
 | `excluded_train` | the fit ran on unexposed hours | the fitted number |
-| `state_fallback` | the origin's typing log is uncovered, or no message is left in the unexposed hours, or the fit failed | `p_state`, a stand-in |
-| `prior` | no past messages at all | the 2% prior, a stand-in |
+| `state_fallback` | the origin's typing log is uncovered, or no message is left in the unexposed hours, or the fit failed | NULL |
+| `prior` | no past messages at all | NULL |
 | `unavailable` | outreach times were not read | NULL |
 
 Rows from before the column have NULL and no `outreach_arm`; they are refused too.
 
-Each row's `fit` also carries `n_train_outreach_excluded` (past hours left out),
+Each row's `fit` also carries `n_outreach_read` (outreach messages read; zero for long means the Hub
+stopped stamping them, and the arm is then a copy of `p`), `n_train_outreach_excluded` (past hours left out),
 `n_train_cold_positives` and `n_train_cold_positives_kept` (cold message hours before and after the
 mask), and `coef_no_outreach` when the fit ran.
 
@@ -151,6 +156,8 @@ Descriptive. No bar.
 - `all`, `cold`, `natural` (not exposed), `exposed`: on the `excluded_train` rows only, the log loss
   of `p_no_outreach`, of the served `p`, and of the base rate on the same hours, plus the daily gap,
   its standard error and `prob_better` (the chance the clean arm is the better forecast).
+- `no_outreach_seen`: true when 20 or more graded days hold not one exposed hour. Read it as "the
+  outreach stamp is missing". `last_exposed_origin` shows a stamp that stopped partway.
 - `hub_vs_no_hub.no_outreach` and `n_hours_outreach` from PR #4099 stay. Their counts change when
   this deploys, because the session filter is gone.
 
@@ -159,10 +166,11 @@ Nothing renders these on a page. They are in the JSON of `GET /reachable` only.
 ## Measured: replay, 2026-12-22
 
 `evals/run_reachable_replay_eval.py --days 41 --until 2026-12-22T22:00:00+00:00`, read-only, run in
-the service image with this branch mounted. 984 hours from 2026-11-11 22:00Z. Run twice, same
-numbers.
+the service image with this branch mounted. 984 hours from 2026-11-11 22:00Z. Run three times, same
+numbers, the last time after the review fixes.
 
-- **Almost half the hours are outreach-touched.** 454 of 977 fitted hours are exposed (46%). Under
+- **Almost half the hours are outreach-touched.** 454 of the 977 hours where the clean arm was a real
+  fit are exposed (46%). (The replay's `hub_paired` block says 449 of 960: full local days only.) Under
   the old filter and the earlier 20-day window it read 135 of 480 (28%).
 - **Fallback rate 0.7%.** 977 `excluded_train`, 7 `state_fallback`. All 7 are the hours the typing
   log did not cover. The mask never emptied the fit.
@@ -189,6 +197,22 @@ Log loss, lower is better. What it says:
 
 ## Known limits
 
+- **About a quarter of her known replies to outreach still train the clean arm.** Exposure is timed by
+  Orion's send, but an in-app message waits until she opens the Hub. Read 2026-12-22, last 120 days:
+  101 of her messages carry `in_reply_to` pointing at an unsolicited message. Half came within 0.8 h, a
+  quarter after more than 2.1 h, a tenth after more than 5 h. 25 of the 101 landed in an hour the mask
+  calls natural. So the clean arm weakens loop 1; it does not remove it. A longer reach catches more
+  and costs more:
+
+  | Reach before the hour | Replies still in natural hours | Exposed hours (41 days) | Cold examples kept |
+  |---|---|---|---|
+  | 65 min (built) | 25 of 101 | 47% | 31 of 78 |
+  | 3 h | 11 of 101 | 69% | 19 of 78 |
+  | 6 h | 2 of 101 | 88% | 4 of 78 |
+
+  65 min stays, because 6 h leaves almost nothing to learn from. Dropping exactly the hours of her
+  late replies is not an option: that selects on the outcome. Option (c), random no-outreach hours, is
+  what measures what is left of the loop. Replies she did not mark as replies are not in these counts.
 - **Inputs can still carry outreach.** The mask removes exposed hours as training examples. It does
   not clean the inputs. If she answers a poke at 14:15, the hours from 16:00 on are not exposed, and
   their "hours since her last message" comes from that reply. The same holds for the origin's own
@@ -201,7 +225,8 @@ Log loss, lower is better. What it says:
 
 ## Consumer contract
 
-- A timer reads `reachable.outreach_timing_p(row)`. None means: do not time outreach on this hour.
+- A timer reads `orion.prediction.outreach_timing.outreach_timing_p(row)`, or
+  `current.outreach_timing_p` on `GET /reachable`. None means: do not time outreach on this hour.
 - It never reads `p`.
 - Its pull request names option (b), and (c) if a hold-out ships with it, and adds its file to
   `READERS` in `tests/test_reachable_forecast_readers.py` with the reason.
@@ -219,8 +244,9 @@ Log loss, lower is better. What it says:
 
 ## Files
 
+- `orion/prediction/outreach_timing.py`: `outreach_timing_p`, the reader any service can import
 - `services/orion-prediction/app/reachable.py`: `_exposed`, the third fit in `forecast`,
-  `outreach_timing_p`, `outreach_vs_served`, `mark_outreach` on the shared predicate
+  `outreach_vs_served`, `mark_outreach` on the shared predicate
 - `services/orion-prediction/app/store.py`: the column; `ORION_OUTREACH_SQL` without the session
   filter
 - `services/orion-sql-db/manual_migration_prediction_reachable_forecast_v3.sql`
@@ -244,7 +270,8 @@ Log loss, lower is better. What it says:
    until deploy.
 2. Replies that only follow pokes move `p` and leave `p_no_outreach` where it was. Test:
    `test_replies_to_outreach_move_p_and_not_p_no_outreach`.
-3. The train mask has the grade's edges and sees nothing from the origin on. A message stored under
+3. The train mask has the grade's edges. It sees nothing from the origin on, by construction: training
+   hours end at the origin. A message stored under
    `orion_outreach` counts. Tests: `test_train_mask_has_the_grade_edges_and_sees_nothing_from_the_origin_on`,
    `test_outreach_sql_counts_messages_sent_with_no_browser_open`.
 4. Live `GET /reachable` shows `grade.outreach_vs_served` with the arm counts and the fallback rate.
@@ -255,14 +282,18 @@ Log loss, lower is better. What it says:
 7. A new reader of the forecast fails CI until it is explained. Test:
    `tests/test_reachable_forecast_readers.py`.
 
-Each of these tests was seen to fail on 2026-12-22 with its claim broken in the code: the mask
-removed, the session filter put back, the arm check removed from `outreach_timing_p`, the 65 min
+These tests were seen to fail on 2026-12-22 with their claims broken in the code: a stand-in number
+stored in each no-fit case, the missing-stamp flag switched off, the number left out of
+`GET /reachable`, the mask removed, the session filter put back, the arm check removed from `outreach_timing_p`, the 65 min
 reach removed, a fallback labelled as a fit, the fallback rate pinned to zero, and a new unexplained
 reader added.
 
 ## After merge
 
-1. Apply migration v3, then restart `orion-prediction`. Both need Juniper's yes.
+1. Apply migration v3 first, then restart `orion-prediction`. Both need Juniper's yes. The order
+   matters: the service checks the column at boot, and without it no forecast family starts, not only
+   this one. The migration fits the post-pull auto-apply allow-list; that it applies there is UNVERIFIED
+   until `~/.orion/applied_migrations.log` shows it.
 2. Read one new row: `p_no_outreach` set and `fit.outreach_arm = excluded_train`.
 3. Read `grade.outreach_vs_served` on `GET /reachable`: the arm counts and `fallback_rate`.
 4. Run `python3 scripts/check_orion_readonly_blind_live.py`.

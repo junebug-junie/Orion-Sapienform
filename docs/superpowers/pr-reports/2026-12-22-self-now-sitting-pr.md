@@ -1,0 +1,156 @@
+## Why this exists
+
+When Orion answers "Who am I now?", nothing records what Orion could not see while answering. Hub gathers the material first. If one to three sources cannot be read, the sitting still runs, and Orion is told which ones are missing. After that the list is gone, apart from a Docker log line that the next deploy deletes. So a half-blind answer looks the same as a whole one. A refused draft leaves nothing that lasts, and neither does a question that was picked but could not start.
+
+## The broader arc
+
+The evolving-self design (`docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md`). Orion keeps a changing answer to "who am I now", and chat and Prime show it. In the end it replaces the hand-written lines in `orion_identity.yaml`. Patch 4 removes those lines, and it waits on a 14-day trial of these answers. This record is what the trial counts.
+
+## What came before
+
+- PR #5525 added the `self.now` sitting. This adds its record.
+- PR #5585 made an unchanged answer stamp the old version again instead of adding a copy. That is why the record is kept per sitting: an unchanged answer has no version of its own.
+- PR #5653 fixed the crash that stopped every `self.now` sitting, and made a stuck `self.now` step aside. This extends the step-aside to the two `showing` questions. Orion's review of that pull request asked for most of what is here.
+
+## Related tickets
+
+- Keep what each sitting could not see, and which charter titles it was shown: issue #5678. Juniper approved the design and its defaults on 2026-12-22.
+- Keep why a picked question could not start: issue #5682.
+- A `showing` question that cannot be read is picked again on every tick and blocks the others: issue #5672.
+- Keep why a sitting stored nothing, even after a later sitting succeeds: issue #5596.
+- The trial's rule is Juniper's to decide: issue #5679. This only counts for it.
+- Found in review and not fixed here: a failed read of the cites makes a well-cited answer look uncited, issue #5694.
+
+Fixes #5678
+Fixes #5682
+Fixes #5672
+Fixes #5596
+
+## What this changes
+
+- Each `self.now` sitting has one row that says what Orion could not see, which charter titles Orion was shown, how it ended, and why.
+- `python3 scripts/check_self_now_gate.py` says where the 14-day trial stands. Partly blind answers are listed by missing source and do not count toward the 7.
+- `showing.chat` and `showing.prime` now step aside for 30 minutes when their numbers cannot be read, so other questions and naming sittings go on.
+- A question that could not start keeps the time, the reason and a count.
+
+## What this does not do
+
+- It is not verified on the running system. Nothing is deployed, and neither database grant is applied.
+- It does not change what Orion is asked or shown, the cite checks, or the rule for skipping a sitting.
+- It does not store Orion's words, and it does not mark older versions by guessing. A sitting from before the deploy has no row and does not count for the trial.
+- It does not judge how good an answer is.
+- Orion's sitting prompt does not mention the new table.
+
+## Summary
+
+- New table `self_now_sitting`, one row per sitting. Hub writes it before the turn is sent and completes it by run id, so a Hub restart in between does not lose it.
+- Outcomes are `stored`, `reaffirmed` and `refused`, with a reason. No outcome means it never finished.
+- "No answer was written" is only recorded when the graph was read. If the graph was down, the row says it could not be checked.
+- Three new columns on `curiosity_self_questions` for a pick that could not start. The ask count does not move.
+- One step-aside for all three questions, kept per question.
+- A read-only script that counts the trial.
+
+## Outcome moved
+
+Before: 0 of the trial's facts could be read back after a deploy. After: every sitting that starts leaves a row, whatever happens next. Live proof is owed after the deploy.
+
+## Current architecture
+
+`_gather_self_now_material` in Hub builds the material and a map of failed sources. The answer arrives minutes later, in process or through the durable-runs finish event. It is stored, stamped on the old version, or refused. The refusal reason went to one Redis key that the next stored answer deletes. The step-aside covered `self.now` only.
+
+## Architecture touched
+
+orion-hub's curiosity self-inquiry line, and the shared helpers in `orion/curiosity`. Hub writes the table directly, not over the bus: the first row must exist before the turn goes out, and Hub already writes the run's decision row this way.
+
+## Files changed
+
+- `services/orion-sql-db/manual_migration_self_now_sitting_v1.sql`: the table and the three columns
+- `scripts/sql/2026-12-22_grant_orion_hub_self_now_sitting.sql`, `scripts/sql/2026-12-22_grant_orion_readonly_self_now_sitting.sql`: the two grants, not applied
+- `scripts/sql/2026-12-11_create_role_orion_hub.sql`: the same Hub grant in the role file
+- `orion/curiosity/self_now_sitting.py`: the two writes and the outcomes
+- `orion/curiosity/self_now.py`, `self_now_gather.py`: the charter file's hash
+- `orion/curiosity/self_inquiry.py`: the answer reader can say "the graph did not answer"
+- `orion/curiosity/self_question_pool.py`: the skip write
+- `orion/curiosity/finding_bet.py`: Orion's finding bets may not be graded on the new table
+- `services/orion-hub/scripts/curiosity_investigation.py`: the start and end writes, and the step-aside
+- `scripts/check_self_now_gate.py`: the trial's counts
+- `config/integration/postgres_table_writers.yaml`: Hub is the table's writer
+- `services/orion-hub/README.md`, `.github/workflows/self-question-door-tests.yml`
+- Tests: `test_self_now_sitting.py`, `test_self_now_sitting_pg.py`, `test_check_self_now_gate.py`, and changes in `test_curiosity_self_inquiry.py` and `test_self_now_gather.py`
+
+## Schema / bus / API changes
+
+- Added: table `self_now_sitting`; `curiosity_self_questions.last_skip_at`, `last_skip_reason`, `skip_count`
+- Removed: none
+- Renamed: Redis key `orion:curiosity:self_now:backoff_until` becomes `orion:curiosity:self_question:backoff_until:<question_id>`. The old key expires by itself within 6 hours.
+- Behavior changed: `showing.*` steps aside when unreadable
+- Compatibility notes: until the migration and the Hub grant are applied, the writes fail with a warning and sittings run as before
+
+## Env/config changes
+
+None.
+
+## Tests run
+
+```text
+Hub curiosity, door and sitting tests, with a throwaway Postgres 16: 812 passed
+tests/test_check_self_now_gate.py + orion/curiosity/tests/test_self_now_gather.py: 16 passed
+orion/curiosity + orion/self_state: 538 passed, 31 skipped, 1 failed (run before the review fixes)
+  failed: test_every_intention_lane_writer_is_denied, about orion_project_session. Not touched here; filed as issue #5687
+role and read-grant SQL tests: 214 passed, 45 skipped
+orion-durable-runs, self and definition tests: 147 passed, 52 skipped
+```
+
+19 deliberate breaks of the code each turned at least one test red. Examples: the start write removed, a crash not recorded, a graph outage called "no answer", an ending overwritten, a blind answer counted.
+
+## Evals run
+
+None. This stores and counts facts. It does not change what a model is asked.
+
+## Docker/build/smoke checks
+
+Not run. The gate script was run against the live database before the migration: "CANNOT CHECK: relation self_now_sitting does not exist", exit 2, as intended.
+
+## Review findings fixed
+
+- Finding: with the graph down, the row said "no answer written". The test missed it because it raised an error the real reader never lets out.
+  - Fix: the reader can raise, and Hub records "could not be checked: graph". The test raises the real error.
+  - Evidence: undoing the fix turns the test red.
+- Finding: a turn that returned no text left its row unfinished on the in-process path.
+  - Fix: it ends as `refused`, `empty_generation`.
+  - Evidence: `test_a_turn_that_returns_no_text_ends_its_sitting`.
+- Finding: one sitting could be counted as both unfinished and unmarked.
+  - Fix: the script also matches on the run id.
+  - Evidence: the Postgres test has that case.
+- Finding: the list of runs with a failed read could grow.
+  - Fix: a run is dropped from it when its answer is handled.
+  - Evidence: the test checks the list is empty.
+- Finding: a failed read of the cites is stored as `no_independent_cite`.
+  - Fix: not here. The cause is older and also sits in orion-durable-runs. Filed as issue #5694.
+
+## Restart required
+
+orion-hub, after the migration and the Hub grant. Each step needs Juniper's yes. In order:
+
+```bash
+docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < services/orion-sql-db/manual_migration_self_now_sitting_v1.sql
+docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-22_grant_orion_hub_self_now_sitting.sql
+python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-22_grant_orion_readonly_self_now_sitting.sql
+python3 scripts/check_orion_readonly_blind_live.py
+```
+
+Then the normal Hub deploy. The deploy also applies the migration by itself. If Hub restarts before its grant, a sitting that starts in between has no row and does not count.
+
+## Risks / concerns
+
+- Severity: low
+- Concern: if the Hub grant is forgotten, every sitting goes unrecorded and only a log line says so.
+- Mitigation: the script then says the clock has not started. After the deploy, check for the first row.
+
+- Severity: low
+- Concern: one source that stays broken stalls the trial.
+- Mitigation: intended. The script names the source.
+
+## PR link
+
+Added after opening.

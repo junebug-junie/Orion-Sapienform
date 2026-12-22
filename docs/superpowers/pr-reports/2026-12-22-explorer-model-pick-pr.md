@@ -128,6 +128,7 @@ After Orion's second round and a merge of main, without Postgres:
 test_exploration_pick.py, test_verb_text.py            37 passed, 1 skipped
 orion/physiology/tests, orion/exploration             588 passed, 1 skipped
 services/orion-explorer/tests                          13 passed, 111 skipped (they need Postgres; CI runs them)
+After Orion's third round (refusals by reason in the explorer's /health) and a second merge of main: see CI on this pull request
 Earlier in this branch:
 orion/exploration and orion/schemas, no Postgres      297 passed, 1 skipped
 orion-cortex-exec tests/test_turn_latency_l1_l3.py    26 passed
@@ -240,7 +241,7 @@ python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-20_grant_orion
 ```
 
 3. Pull on the primary checkout. **The pull is the deploy, and it is a wide one.** The planner lists 18 services, mostly because shared schema and body files changed: `orion-actions`, `orion-cortex-exec`, `orion-cortex-orch`, `orion-dream`, `orion-durable-runs`, `orion-embodiment`, `orion-explorer`, `orion-hardware-watch`, `orion-harness-governor`, `orion-hub`, `orion-llm-gateway`, `orion-memory-consolidation`, `orion-mind`, `orion-prediction`, `orion-self-experiments`, `orion-sql-writer`, `orion-thought` and `orion-topic-foundry`. Restarting Hub cuts off any chat reply in progress.
-4. Check `/health` on `orion-durable-runs`: `exploration_pick` shows a share of 0. On `orion-explorer`, `model_picks` counts refusals only.
+4. Check `/health` on `orion-durable-runs`: `exploration_pick` shows a share of 0. On `orion-explorer`, `model_picks` counts refusals only, and `refused_by_reason` splits them.
 
 This order comes from reading the scripts. It has not been run.
 

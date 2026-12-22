@@ -54,7 +54,7 @@ NUL = re.compile(r"(?<!\\)((?:\\\\)*)\\u0000")    # the one character a text col
 PRESENCE_OFF, DATABASE_TIME, A_WORKER, AGENDA_UNREAD = "presence_off", "database_time", "a_worker", "agenda_unread"
 GRAPH_THINGS = ("referent", "graph_node")
 PICK_WALL_SEC = 150.0               # a look with less wall time left than one model pick may take does not ask for one
-START_WORDLESS = "no_labels: the start has no words"     # true for the whole look, so the look does not read words again
+START_WORDLESS = "start_wordless: the start has no words"     # true for the whole look, so the look does not read words again
 PICK_REST = timedelta(minutes=5)    # after a refusal no tie is asked about for this long: at a share of 0 each one would cost a read and a call
 
 PresenceNow = Callable[[], Awaitable[tuple[str, str, str]]]
@@ -91,6 +91,7 @@ class Coordinator:
         self._opened: dict[str, datetime] = {}
         self.tell, self.told, self.tell_error = tell, 0, None
         self.pick, self.picks = pick, {"picked": 0, "stopped": 0, "refused": 0}
+        self.pick_refusals: dict[str, int] = {}     # the word before the colon of each reason -> how often, since boot
         self._pick_after: Optional[datetime] = None
         self.proposer = proposer
         self.clock_kinds, self.organ_of = dict(clock_kinds), organ_of
@@ -560,8 +561,11 @@ class Coordinator:
             asked.outcome, asked.model_took, asked.reason = "refused", None, f"unasked: {type(exc).__name__}: {str(exc)[:200]}"
         # Without words nothing was asked, and the next tie may have them: resting here would cost picks (18.8 a day down to 11.3, replayed
         # on 7 days of looks).
-        if asked.outcome == "refused" and not str(asked.reason).startswith("no_labels"):
-            self._pick_after = self.now() + PICK_REST
+        if asked.outcome == "refused":
+            why = str(asked.reason).split(":")[0]
+            self.pick_refusals[why] = self.pick_refusals.get(why, 0) + 1
+            if why not in ("no_labels", "start_wordless"):
+                self._pick_after = self.now() + PICK_REST
         self.picks[asked.outcome] += 1
         return asked
 
@@ -745,7 +749,7 @@ class Coordinator:
 
     def health(self) -> dict[str, Any]:
         return {**self.last, "running": len(self._running), "starts": len(self.starts), "last_error": self.last_error,
-                "agenda": self._agenda_health(), "model_picks": dict(self.picks), "findings_told": self.told, "tell_error": self.tell_error,
+                "agenda": self._agenda_health(), "model_picks": {**self.picks, "refused_by_reason": dict(self.pick_refusals)}, "findings_told": self.told, "tell_error": self.tell_error,
                 "asked_look_error": self.asked_error, "asked_looks_waiting": len(self.asked_waiting),
                 "scout_looks": self.store.looks_error or "ok", "scouts_shadow": self.s.scouts_shadow, "starts_unread": self.readers.starts_unread, "graph": self.readers.graph_state(),
                 "possible_links_error": self.proposer.last_error if self.proposer else None}

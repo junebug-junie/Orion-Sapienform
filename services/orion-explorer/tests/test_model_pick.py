@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.coordinator import PICK_REST
+from app.coordinator import PICK_REST, START_WORDLESS
 from conftest import NOW, play as play_at_rest
 from orion.schemas.exploration import ExplorationPickAnswerV1
 from test_coordinator import all_work
@@ -97,7 +97,7 @@ def test_a_thing_without_words_is_not_shown():
 def test_a_start_without_words_is_read_once_in_a_look():
     work, _, asked = look(says("picked", 0), wordless="s")
     picks = [s.pick for s in work.steps_json]
-    assert asked == [] and picks[0].reason == "no_labels: the start has no words"
+    assert asked == [] and picks[0].reason == START_WORDLESS
     assert picks[1:] == [None] * 3 and work.steps_json[1].took == M + "b"      # b and c were a tie too
 
 
@@ -123,6 +123,7 @@ def test_after_a_refusal_no_tie_is_asked_about_for_a_while():
             clock.on(days=2)
             await run(co, clock)
             assert len(asked) == len(words) == 2
+            assert co.health()["model_picks"] == {"picked": 0, "stopped": 0, "refused": 2, "refused_by_reason": {"exploration_share_zero": 2}}
         finally:
             type(world).labels = real
     play(go)

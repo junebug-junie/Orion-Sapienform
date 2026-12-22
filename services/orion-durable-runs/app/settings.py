@@ -412,6 +412,8 @@ class Settings(BaseSettings):
         "/app/config/projects/hecate_sessions.yaml", alias="ORION_HECATE_PROJECT_SESSIONS_CONFIG_PATH")
     hecate_session_notify_url: str = Field(
         "http://orion-athena-notify:7140", alias="ORION_HECATE_SESSION_NOTIFY_URL")
+    hecate_session_notify_api_token: str = Field(
+        "", alias="ORION_HECATE_SESSION_NOTIFY_API_TOKEN")
     # The most a bid waits for its want text's embedding; past it, care 0 (reason embed_failed). Cached by text.
     physiology_personality_embed_timeout_sec: float = Field(
         1.0, gt=0.0, le=10.0, alias="PHYSIOLOGY_PERSONALITY_EMBED_TIMEOUT_SEC")

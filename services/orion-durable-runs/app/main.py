@@ -1048,7 +1048,9 @@ async def lifespan(app: FastAPI):
             from app.project_session_loop import ProjectSessionLoop
             from app.project_session_store import ProjectSessionStore
             from orion.gpu_pool.placement import fetch_pool_state
-            from orion.projects.hecate_session import HECATE_LANE, load_config
+            from orion.projects.hecate_session import HECATE_LANE, load_config, notify_channels_for
+
+            session_cfg = load_config(_settings.hecate_project_sessions_config_path)
 
             async def _fetch_pool() -> Any:
                 if rpc_bus is None:
@@ -1146,14 +1148,16 @@ async def lifespan(app: FastAPI):
                 from orion.notify.client import NotifyClient
                 from orion.schemas.notify import NotificationRequest
 
-                client = NotifyClient(url)
+                token = (_settings.hecate_session_notify_api_token or "").strip() or None
+                client = NotifyClient(url, api_token=token)
                 req = NotificationRequest(
                     source_service=_settings.service_name,
                     event_kind="hecate_project_session",
                     severity="warning",
                     title=title[:140],
                     body_text=body[:1200],
-                    channels_requested=["in_app", "email"],
+                    channels_requested=notify_channels_for(datetime.now(timezone.utc), session_cfg),
+                    dedupe_key=f"hecate_project_session:{title}"[:120],
                 )
                 res = await asyncio.to_thread(client.send, req)
                 return bool(getattr(res, "ok", False))
@@ -1165,7 +1169,7 @@ async def lifespan(app: FastAPI):
                 model_prober=_probe_agent_deep,
                 run_status_reader=_run_status,
                 notifier=_notify_juniper,
-                cfg=load_config(_settings.hecate_project_sessions_config_path),
+                cfg=session_cfg,
                 tick_sec=_settings.hecate_project_sessions_tick_sec,
             )
             _project_sessions_task = asyncio.create_task(

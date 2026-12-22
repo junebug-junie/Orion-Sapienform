@@ -113,6 +113,7 @@ Before this change, `project_step` intentions ran on the default local lane with
   - `ORION_HECATE_PROJECT_SESSIONS_TICK_SEC=30.0`
   - `ORION_HECATE_PROJECT_SESSIONS_CONFIG_PATH=/app/config/projects/hecate_sessions.yaml`
   - `ORION_HECATE_SESSION_NOTIFY_URL=http://orion-athena-notify:7140`
+  - `ORION_HECATE_SESSION_NOTIFY_API_TOKEN=` (optional bearer token passed to `NotifyClient`; empty when `orion-notify` `API_TOKEN` is unset)
 - Removed keys: none
 - Renamed keys: none
 - `.env_example` updated: yes (`services/orion-durable-runs/.env_example`)
@@ -162,8 +163,8 @@ No container build or live deploy run (requires Juniper's approval).
 ## Review findings fixed
 
 - Finding: `ProjectSessionStore` indexed rows as tuples while `orion-durable-runs` opens psycopg3 connections with `row_factory=dict_row`.
-  - Fix: Added `_row_dict` / `_first_value` helpers in `services/orion-durable-runs/app/project_session_store.py` supporting both `Mapping` and tuple rows, and fixed `orion_biometrics_summary.timestamp` UTC comparison format.
-  - Evidence: `services/orion-durable-runs/tests/test_project_session_loop.py` (`test_store_decodes_dict_row_and_tuple_rows`).
+  - Fix: Added `_row_to_session` / `_col` helpers in `services/orion-durable-runs/app/project_session_store.py` supporting both `Mapping` and tuple rows, and fixed `orion_biometrics_summary.timestamp` UTC comparison format.
+  - Evidence: `services/orion-durable-runs/tests/test_project_session_loop.py` (`test_store_reads_dict_rows_and_notifier_exception_does_not_500`).
 - Finding: `fetch_pool_state` hardcoded `include_leases=False`, so other `agent-deep` leases would never be seen.
   - Fix: Added `include_leases: bool = False` to `orion/gpu_pool/placement.py` and passed `include_leases=True` in `services/orion-durable-runs/app/main.py`.
   - Evidence: `orion/gpu_pool/placement.py`, `services/orion-durable-runs/app/main.py`.
@@ -180,11 +181,11 @@ No container build or live deploy run (requires Juniper's approval).
   - Fix: Hub now returns `unavailable` when session `state != "running"`, caps `horizon_at` and `timeout_sec` to `step_cutoff_at`, and attaches `run_id` via `POST /project-sessions/{session_id}/attach-run` only after `durable.submit` succeeds.
   - Evidence: `services/orion-hub/scripts/intention_order.py`, `orion/projects/tests/test_hecate_session_wiring.py`.
 - Finding: `orion_durable_runs` lacked `SELECT` on `public.closet_env_sample`, and concurrent `start_session` calls could race past the one-active-session guard.
-  - Fix: Added `GRANT SELECT ON public.closet_env_sample TO orion_durable_runs` in `scripts/sql/2026-12-20_grant_orion_durable_runs_project_session.sql`, added partial unique index `orion_project_session_one_active_per_project_uq` in `manual_migration_orion_project_v7.sql`, and guarded `start_session` with `asyncio.Lock`.
-  - Evidence: `services/orion-durable-runs/tests/test_project_session_loop.py` (`test_start_session_serializes_concurrent_calls`).
-- Finding: Thermal refusal did not persist a refused row with `heat_verdict`, `orion-durable-runs/docker-compose.yml` did not mount `/mnt/orion-fcc/projects:ro`, and `dig project` `USAGE` omitted `sessions`.
-  - Fix: Persisted `end_reason="refused"` with `heat_verdict` on thermal refusal, added `/mnt/orion-fcc/projects:ro` mount in compose, and added `project sessions` to `USAGE`.
-  - Evidence: `services/orion-durable-runs/tests/test_project_session_loop.py` (`test_thermal_refusal_persists_refused_row`), `services/orion-durable-runs/docker-compose.yml`, `orion/dig/project.py`.
+  - Fix: Added `GRANT SELECT ON public.closet_env_sample TO orion_durable_runs` in `scripts/sql/2026-12-20_grant_orion_durable_runs_project_session.sql`, added global partial unique index `orion_project_session_one_active_uq` in `manual_migration_orion_project_v7.sql`, and guarded `start_session`, `attach_run`, `report_plan_status`, and `tick_once` state saves with `asyncio.Lock`.
+  - Evidence: `services/orion-durable-runs/tests/test_project_session_loop.py` (`test_tick_once_does_not_clobber_concurrent_attach_run_and_clears_phantom_run`, `test_start_refused_when_another_project_holds_active_session`).
+- Finding: Thermal refusal did not persist a refused row with `heat_verdict`, and `dig project` `USAGE` omitted `sessions`.
+  - Fix: Persisted `end_reason="refused"` with `heat_verdict` on hot thermal refusal (while keeping missing/stale sensor blinks retryable `unavailable`), and added `project sessions` to `USAGE`.
+  - Evidence: `services/orion-durable-runs/tests/test_project_session_loop.py` (`test_start_heat_degraded_unavailable_and_hot_refused_and_fourth_session`), `orion/dig/project.py`.
 - Finding: GitHub CI on head `f150bb62d1` failed Static repo gates (`HecateSessionConfigV1` undeclared), apply (`orion_durable_runs` missing `orion_project_session` grants; `orion_sql_writer` missing `act_links` because the role file lagged the registry), and durable-runs lifespan tests (`FileNotFoundError` for `/app/config/projects/hecate_sessions.yaml`). After those, Static repo gates would also fail Hub `orion_scope.act_links` / model-call-budget scoped-view grants that main already lacked.
   - Fix: Declared the config schema in `DECLARED_WRITERS`, merged `origin/main` and resolved conflicts in `.env_example` and `docker-compose.yml`, regenerated the role SQL from the writer registry, recorded Hub/mind/durable-runs session reads, and let a missing container config path fall back only to the repo file.
   - Evidence: GitHub job logs for Static repo gates, apply, and durable-runs; local 282 passed across static/role/grant/drift/personal-term gates; 50 passed on `test_project_session_loop.py` + `test_personality_loop.py`.
@@ -202,6 +203,10 @@ No container build or live deploy run (requires Juniper's approval).
 - Finding: Static repo gates flagged four unregistered thermal readers (`check_body_economy_contract.py`), `ORION_HECATE_PROJECT_SESSIONS_TICK_SEC` missing from `config/rhythm/clocks.yaml`, and a new `/mnt/orion-fcc/projects:ro` bind mount on `orion-durable-runs` (`check_host_reach.py --require-base`).
   - Fix: Registered the four hecate thermal modules in `config/physiology/contract.yaml` (`spinal` readers for `hecate_session.py`/`project_session_loop.py`, `sources` for `orion_project_session.py`/`project_session_store.py`), added the `ORION_HECATE_PROJECT_SESSIONS_TICK_SEC` exemption in `config/rhythm/clocks.yaml`, removed the `/mnt/orion-fcc/projects:ro` bind mount from `orion-durable-runs`, and had `orion-hub` (which already mounts `/mnt/orion-fcc:ro`) report `plan_has_next_step=false` to `POST /project-sessions/project/{project_id}/plan-status` when closing a step.
   - Evidence: `check_body_economy_contract.py`, `check_rhythm_registry.py`, `check_host_reach.py --require-base`, and `test_http_plan_status_closes_idle_running_session_without_host_mount` all pass.
+
+- Finding: Orion Round 2 review caught an unbounded 21-minute wake-failure email loop (plus `POST /notify` bypassing quiet hours), missing/stale cabinet heat at start returning permanent `refused` instead of retryable `unavailable`, missing `api_token` wiring and unrecorded notification delivery outcomes on the session row, and stale test/index names in this PR report.
+  - Fix: Added per-concern `wake_failed` refusal and 360-minute `wake_failed_cooldown_minutes`, quiet-hours deferral at start plus `in_app`-only channels during 22:00-07:00 America/Denver and `dedupe_key` on `NotificationRequest`, mapped degraded (missing/stale) start heat checks to retryable `unavailable` (reserving `refused` + persisted row for genuinely hot), wired `ORION_HECATE_SESSION_NOTIFY_API_TOKEN`, recorded `start_notify` / `end_notify` outcomes in `leases_seen` + `notified_juniper_at`, and aligned all test/index names in this report.
+  - Evidence: `orion/projects/tests/test_hecate_session.py` (`test_quiet_hours_and_wake_failed_cooldown_bound_juniper_emails`), `services/orion-durable-runs/tests/test_project_session_loop.py` (`test_quiet_hours_defers_wake_and_wake_failed_stops_retry_spam`, `test_start_heat_degraded_unavailable_and_hot_refused_and_fourth_session`), `orion/projects/tests/test_hecate_session_wiring.py` (`test_notify_request_triggers_email_delivery_for_hecate_project_session`).
 
 ## Restart required
 

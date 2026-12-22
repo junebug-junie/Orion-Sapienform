@@ -24,8 +24,10 @@ from orion.projects.hecate_session import (
     check_running_heat,
     check_start_heat,
     compute_weekly_budget,
+    is_quiet_hours,
     load_config,
     plan_has_next_step,
+    wake_failed_refusal,
 )
 from orion.rest_mode.state import QUIET_AFTER, host_of, status_of
 from orion.rest_mode.store import RestReader
@@ -216,7 +218,9 @@ class ProjectSessionLoop:
         now = self._clock()
         try:
             active_all = await self._store.list_active()
-            budget = await self.budget()
+            since = now - timedelta(days=self._cfg.window_days)
+            recent = await self._store.list_recent(since=since)
+            budget = compute_weekly_budget(recent, now=now, cfg=self._cfg)
         except Exception as exc:  # noqa: BLE001
             return ProjectSessionStartResultV1(
                 ok=False, status="unavailable", detail=f"store: {type(exc).__name__}: {exc}"
@@ -294,6 +298,24 @@ class ProjectSessionLoop:
                 ok=False, status="refused", detail=refusal, budget=budget
             )
 
+        wake_refusal = wake_failed_refusal(recent, concern_id=req.concern_id, now=now, cfg=self._cfg)
+        if wake_refusal is not None:
+            return ProjectSessionStartResultV1(
+                ok=False, status="refused", detail=wake_refusal, budget=budget
+            )
+
+        if is_quiet_hours(now, self._cfg):
+            return ProjectSessionStartResultV1(
+                ok=False,
+                status="unavailable",
+                detail=(
+                    f"hecate session deferred during quiet hours "
+                    f"({self._cfg.quiet_hours_start:02d}:00-{self._cfg.quiet_hours_end:02d}:00 "
+                    f"{self._cfg.quiet_hours_tz}); not paging Juniper"
+                ),
+                budget=budget,
+            )
+
         prev_state, temp_c, age_sec = await self._store.read_cabinet_heat(
             now=now, max_age_sec=self._cfg.max_reading_age_sec
         )
@@ -305,7 +327,16 @@ class ProjectSessionLoop:
             cfg=self._cfg,
         )
         if not heat_ok:
-            # Record the thermal refusal verdict on a non-counted ended row so Orion can inspect it.
+            if heat_verdict.degraded:
+                # Missing/stale/unknown-age sensor blink: start no session, return retryable unavailable
+                # so Prime retries on its 60 s cadence instead of permanently closing the intention.
+                return ProjectSessionStartResultV1(
+                    ok=False,
+                    status="unavailable",
+                    detail=f"hecate session unavailable (thermal gate): {heat_verdict.reason}",
+                    budget=budget,
+                )
+            # Genuinely hot (>= 32 C or waiting to cool <= 30.5 C): record the refusal on a non-counted ended row.
             refused_row = OrionProjectSessionV1(
                 project_id=req.project_id,
                 concern_id=req.concern_id,
@@ -340,12 +371,23 @@ class ProjectSessionLoop:
             updated_at=now,
         )
         await self._store.insert(session)
-        await self._safe_notify(
+        sent = await self._safe_notify(
             f"Hecate session requested ({session.session_id})",
             f"Project {req.project_id} opened a hecate session (part 3: Juniper powers hecate on/off). "
             f"Weekly allowance remaining before this session: "
             f"{budget.sessions_left}/{budget.sessions_max} sessions.",
         )
+        session = session.model_copy(
+            update={
+                "notified_juniper_at": now if sent else None,
+                "leases_seen": {
+                    **(session.leases_seen or {}),
+                    "start_notify": {"ok": sent, "at": now.isoformat()},
+                },
+                "updated_at": now,
+            }
+        )
+        await self._store.save(session)
         return ProjectSessionStartResultV1(
             ok=True,
             status="opened",
@@ -451,6 +493,7 @@ class ProjectSessionLoop:
                     await self._store.save(updated)
 
                 post_updates: dict[str, Any] = {}
+                end_notify_record: Optional[dict[str, Any]] = None
                 for action in actions:
                     if action.kind == "dispatch_step" and self._step_dispatcher is not None:
                         run_id = await self._step_dispatcher(updated)
@@ -467,13 +510,19 @@ class ProjectSessionLoop:
                             f"Hecate session {updated.session_id} ({updated.state})",
                             action.detail,
                         )
+                        end_notify_record = {"ok": sent, "at": now.isoformat()}
                         if sent:
                             post_updates["notified_juniper_at"] = now
 
-                if post_updates:
+                if post_updates or end_notify_record is not None:
                     async with self._start_lock:
                         latest = await self._store.get(updated.session_id)
                         if latest is not None:
+                            if end_notify_record is not None:
+                                post_updates["leases_seen"] = {
+                                    **(latest.leases_seen or {}),
+                                    "end_notify": end_notify_record,
+                                }
                             await self._store.save(latest.model_copy(update=post_updates))
             except Exception as exc:  # noqa: BLE001
                 self._last_error = f"{type(exc).__name__}: {exc}"

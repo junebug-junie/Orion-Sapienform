@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal, Mapping, Optional, Sequence
+from zoneinfo import ZoneInfo
 
 import yaml
 
@@ -200,6 +201,61 @@ def format_budget_line(budget: HecateSessionBudgetV1) -> str:
         f"{budget.sessions_left} of {budget.sessions_max} sessions, "
         f"{hours_left:.1f} of {hours_max:.1f} hours ({budget.minutes_left:.0f} min)."
     )
+
+
+def is_quiet_hours(now: datetime, cfg: HecateSessionConfigV1) -> bool:
+    """True when ``now`` falls inside Juniper's quiet hours (default 22:00-07:00 America/Denver)."""
+    start, end = int(cfg.quiet_hours_start), int(cfg.quiet_hours_end)
+    if start == end:
+        return False
+    local_hour = now.astimezone(ZoneInfo(cfg.quiet_hours_tz)).hour
+    if start > end:
+        return local_hour >= start or local_hour < end
+    return start <= local_hour < end
+
+
+def notify_channels_for(now: datetime, cfg: HecateSessionConfigV1) -> list[str]:
+    """Notification channels for a hecate session notice: suppress email during quiet hours."""
+    if is_quiet_hours(now, cfg):
+        return ["in_app"]
+    return ["in_app", "email"]
+
+
+def wake_failed_refusal(
+    sessions: Sequence[OrionProjectSessionV1],
+    *,
+    concern_id: str,
+    now: datetime,
+    cfg: HecateSessionConfigV1,
+) -> Optional[str]:
+    """Refuse a new session when wake already failed for this concern or within the cooldown window.
+
+    Prevents Prime's 60-second ``unavailable`` retry loop from repeatedly opening sessions and
+    emailing Juniper when hecate stays powered off.
+    """
+    cid = (concern_id or "").strip()
+    if cid:
+        for s in sessions:
+            if s.end_reason == "wake_failed" and s.concern_id == cid:
+                return (
+                    f"hecate session refused: wake already failed for concern {cid} "
+                    f"(session {s.session_id}); not paging Juniper again"
+                )
+    if cfg.wake_failed_cooldown_minutes > 0:
+        cooldown_cutoff = now - timedelta(minutes=cfg.wake_failed_cooldown_minutes)
+        recent_fail = [
+            s for s in sessions
+            if s.end_reason == "wake_failed" and (s.ended_at or s.asked_at) >= cooldown_cutoff
+        ]
+        if recent_fail:
+            newest = max(recent_fail, key=lambda s: s.ended_at or s.asked_at)
+            ref_at = newest.ended_at or newest.asked_at
+            mins_ago = max(0, int((now - ref_at).total_seconds() // 60))
+            return (
+                f"hecate session refused: previous wake failed {mins_ago} min ago "
+                f"(session {newest.session_id}, cooldown {cfg.wake_failed_cooldown_minutes} min)"
+            )
+    return None
 
 
 def _finite(value: Optional[float]) -> Optional[float]:
@@ -522,12 +578,11 @@ def advance_session(
 
         if now - session.asked_at >= timedelta(minutes=cfg.wake_grace_minutes):
             upd.update(state="ended", ended_at=now, end_reason="wake_failed")
-            if session.notified_juniper_at is None:
-                actions.append(SessionAction(
-                    "notify_juniper",
-                    f"hecate session {session.session_id} for {session.project_id} ended: "
-                    f"no heartbeat within {cfg.wake_grace_minutes} min",
-                ))
+            actions.append(SessionAction(
+                "notify_juniper",
+                f"hecate session {session.session_id} for {session.project_id} ended: "
+                f"no heartbeat within {cfg.wake_grace_minutes} min",
+            ))
             return session.model_copy(update=upd), actions
 
         return session.model_copy(update=upd), actions
@@ -539,12 +594,11 @@ def advance_session(
         ref_t = session.woke_at or session.asked_at
         if now - ref_t >= timedelta(minutes=cfg.wake_grace_minutes):
             upd.update(state="ended", ended_at=now, end_reason="wake_failed")
-            if session.notified_juniper_at is None:
-                actions.append(SessionAction(
-                    "notify_juniper",
-                    f"hecate session {session.session_id} for {session.project_id} ended: "
-                    f"agent-deep did not answer within {cfg.wake_grace_minutes} min",
-                ))
+            actions.append(SessionAction(
+                "notify_juniper",
+                f"hecate session {session.session_id} for {session.project_id} ended: "
+                f"agent-deep did not answer within {cfg.wake_grace_minutes} min",
+            ))
             return session.model_copy(update=upd), actions
         actions.append(SessionAction("probe_model", "check agent-deep model readiness"))
         return session.model_copy(update=upd), actions
@@ -595,8 +649,10 @@ def advance_session(
     other = other_agent_deep_leases(obs.pool_state, session_lease_ids=set(session.active_lease_ids))
 
     if session.woken_by != "session":
+        prev_leases = dict(session.leases_seen or {})
         upd.update(
             leases_seen={
+                **prev_leases,
                 "checked_at": now.isoformat(),
                 "decision": "no_shutdown_not_woken_by_session",
                 "woken_by": session.woken_by,
@@ -606,18 +662,17 @@ def advance_session(
             state="ended",
             ended_at=now,
         )
-        if session.notified_juniper_at is None:
-            still_running_note = (
-                " Note: a project step is still finishing on agent-deep — wait for it before powering off."
-                if obs.active_step_running
-                else ""
-            )
-            actions.append(SessionAction(
-                "notify_juniper",
-                f"hecate session {session.session_id} for {session.project_id} ended "
-                f"({session.end_reason or 'done'}, steps={session.steps_run}, woken_by={session.woken_by}). "
-                f"Hecate was left on for Juniper to power off.{still_running_note}",
-            ))
+        still_running_note = (
+            " Note: a project step is still finishing on agent-deep — wait for it before powering off."
+            if obs.active_step_running
+            else ""
+        )
+        actions.append(SessionAction(
+            "notify_juniper",
+            f"hecate session {session.session_id} for {session.project_id} ended "
+            f"({session.end_reason or 'done'}, steps={session.steps_run}, woken_by={session.woken_by}). "
+            f"Hecate was left on for Juniper to power off.{still_running_note}",
+        ))
         return session.model_copy(update=upd), actions
 
     # woken_by == "session" (Part 4 shutdown path, guarded & tested here in Part 3).
@@ -626,9 +681,11 @@ def advance_session(
         return session.model_copy(update=upd), actions
 
     if obs.active_step_running:
+        prev_leases = dict(session.leases_seen or {})
         if now - closing_at >= timedelta(minutes=cfg.close_lease_wait_minutes):
             upd.update(
                 leases_seen={
+                    **prev_leases,
                     "checked_at": now.isoformat(),
                     "decision": "kept_on_active_step_still_running",
                     "active_step_running": True,
@@ -639,14 +696,14 @@ def advance_session(
                 end_reason="other_lease_kept_on",
             )
             actions.append(SessionAction("clear_resting", "remove resting mark; project step still running"))
-            if session.notified_juniper_at is None:
-                actions.append(SessionAction(
-                    "notify_juniper",
-                    f"hecate session {session.session_id} left hecate on: its own project step is still "
-                    f"running after {cfg.close_lease_wait_minutes} min closing wait.",
-                ))
+            actions.append(SessionAction(
+                "notify_juniper",
+                f"hecate session {session.session_id} left hecate on: its own project step is still "
+                f"running after {cfg.close_lease_wait_minutes} min closing wait.",
+            ))
             return session.model_copy(update=upd), actions
         upd["leases_seen"] = {
+            **prev_leases,
             "checked_at": now.isoformat(),
             "decision": "waiting_for_active_step",
             "active_step_running": True,
@@ -656,26 +713,29 @@ def advance_session(
 
     if obs.pool_state is None:
         # Cannot prove nobody else is using hecate when pool state is unread.
+        prev_leases = dict(session.leases_seen or {})
         upd["leases_seen"] = {
+            **prev_leases,
             "checked_at": now.isoformat(),
             "decision": "pool_state_unread",
             "other_leases": [],
         }
         if now - closing_at >= timedelta(minutes=cfg.close_lease_wait_minutes):
             actions.append(SessionAction("clear_resting", "pool state unread past close wait; leave hecate on"))
-            if session.notified_juniper_at is None:
-                actions.append(SessionAction(
-                    "notify_juniper",
-                    f"hecate session {session.session_id} could not read GPU pool state for "
-                    f"{cfg.close_lease_wait_minutes} min; hecate stayed on.",
-                ))
+            actions.append(SessionAction(
+                "notify_juniper",
+                f"hecate session {session.session_id} could not read GPU pool state for "
+                f"{cfg.close_lease_wait_minutes} min; hecate stayed on.",
+            ))
             upd.update(state="ended", ended_at=now, end_reason="pool_unread_kept_on")
         return session.model_copy(update=upd), actions
 
     if other:
+        prev_leases = dict(session.leases_seen or {})
         if now - closing_at >= timedelta(minutes=cfg.close_lease_wait_minutes):
             upd.update(
                 leases_seen={
+                    **prev_leases,
                     "checked_at": now.isoformat(),
                     "decision": "kept_on_other_lease",
                     "other_leases": other,
@@ -685,13 +745,12 @@ def advance_session(
                 end_reason="other_lease_kept_on",
             )
             actions.append(SessionAction("clear_resting", "remove resting mark; another lease still running"))
-            if session.notified_juniper_at is None:
-                actions.append(SessionAction(
-                    "notify_juniper",
-                    f"hecate session {session.session_id} left hecate on: "
-                    f"{len(other)} other lease(s) still running on agent-deep after "
-                    f"{cfg.close_lease_wait_minutes} min.",
-                ))
+            actions.append(SessionAction(
+                "notify_juniper",
+                f"hecate session {session.session_id} left hecate on: "
+                f"{len(other)} other lease(s) still running on agent-deep after "
+                f"{cfg.close_lease_wait_minutes} min.",
+            ))
             return session.model_copy(update=upd), actions
 
         upd["leases_seen"] = {
@@ -730,10 +789,13 @@ __all__ = [
     "classify_woken_by",
     "compute_weekly_budget",
     "format_budget_line",
+    "is_quiet_hours",
     "load_config",
     "needs_hecate_flag",
+    "notify_channels_for",
     "other_agent_deep_leases",
     "plan_has_next_step",
     "resolve_config_path",
     "session_duration_minutes",
+    "wake_failed_refusal",
 ]

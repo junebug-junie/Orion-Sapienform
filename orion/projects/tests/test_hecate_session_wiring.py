@@ -166,7 +166,9 @@ def test_notify_request_triggers_email_delivery_for_hecate_project_session():
 
     main_src = (REPO_ROOT / "services/orion-durable-runs/app/main.py").read_text(encoding="utf-8")
     assert 'event_kind="hecate_project_session"' in main_src
-    assert 'channels_requested=["in_app", "email"]' in main_src
+    assert "channels_requested=notify_channels_for(" in main_src
+    assert "api_token=token" in main_src
+    assert "dedupe_key=" in main_src
 
     req = NotificationRequest(
         source_service="orion-durable-runs",
@@ -179,6 +181,10 @@ def test_notify_request_triggers_email_delivery_for_hecate_project_session():
     ok, reason = should_send_email(req)
     assert ok is True
     assert reason == "channels_requested=email"
+
+    req_quiet = req.model_copy(update={"channels_requested": ["in_app"]})
+    ok_q, _ = should_send_email(req_quiet)
+    assert ok_q is False
 
 
 @pytest.mark.asyncio

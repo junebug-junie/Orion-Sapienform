@@ -15,11 +15,14 @@ from orion.projects.hecate_session import (
     classify_woken_by,
     compute_weekly_budget,
     format_budget_line,
+    is_quiet_hours,
     load_config,
     needs_hecate_flag,
+    notify_channels_for,
     other_agent_deep_leases,
     plan_has_next_step,
     resolve_config_path,
+    wake_failed_refusal,
 )
 from orion.rest_mode.state import observe_heartbeats, request_wake, set_status
 from orion.schemas.orion_project_session import HecateSessionConfigV1, OrionProjectSessionV1
@@ -187,6 +190,35 @@ def test_wake_failed_before_ready_does_not_burn_weekly_budget():
     assert budget.sessions_used == 2
     assert budget.sessions_left == 1
     assert budget.minutes_used == pytest.approx(105.0)
+
+
+def test_quiet_hours_and_wake_failed_cooldown_bound_juniper_emails():
+    cfg = _cfg()
+    # 2026-12-20 06:00 UTC = 23:00 MST (America/Denver) -> quiet hours.
+    night = datetime(2026, 12, 20, 6, 0, tzinfo=timezone.utc)
+    # 2026-12-20 18:00 UTC = 11:00 MST (America/Denver) -> daytime.
+    day = datetime(2026, 12, 20, 18, 0, tzinfo=timezone.utc)
+    assert is_quiet_hours(night, cfg) is True
+    assert notify_channels_for(night, cfg) == ["in_app"]
+    assert is_quiet_hours(day, cfg) is False
+    assert notify_channels_for(day, cfg) == ["in_app", "email"]
+
+    wf = _session(
+        session_id="hsess_wf0000000001",
+        concern_id="c_same",
+        state="ended",
+        asked_at=day - timedelta(minutes=30),
+        ended_at=day - timedelta(minutes=10),
+        end_reason="wake_failed",
+    )
+    # Same concern is always refused even after cooldown.
+    r_same = wake_failed_refusal([wf], concern_id="c_same", now=day + timedelta(hours=12), cfg=cfg)
+    assert r_same is not None and "c_same" in r_same
+    # Different concern inside 360-minute cooldown is refused.
+    r_cool = wake_failed_refusal([wf], concern_id="c_other", now=day, cfg=cfg)
+    assert r_cool is not None and "360 min" in r_cool
+    # Different concern after 360-minute cooldown is allowed again.
+    assert wake_failed_refusal([wf], concern_id="c_other", now=day + timedelta(hours=7), cfg=cfg) is None
 
 
 # --- Acceptance check 7: 4th session in 7 days refused; 180 min end; survives restart; other lease wins ---

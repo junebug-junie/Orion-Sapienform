@@ -12,7 +12,8 @@ from app.project_session_loop import ProjectSessionLoop, build_project_session_r
 from orion.projects.hecate_session import DEFAULT_CONFIG_PATH, load_config
 from orion.schemas.orion_project_session import OrionProjectSessionV1, ProjectSessionStartRequestV1
 
-T0 = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+# 18:00 UTC = 11:00 AM America/Denver (outside 22:00-07:00 quiet hours).
+T0 = datetime(2026, 12, 20, 18, 0, tzinfo=timezone.utc)
 MIN = timedelta(minutes=1)
 
 
@@ -112,6 +113,8 @@ async def test_loop_start_wake_ready_run_and_restart_survival():
     assert res.ok and res.status == "opened" and res.session_id
     sid = res.session_id
     assert len(notes) == 1  # Juniper notified on Part 3 start
+    assert store.rows[sid].notified_juniper_at == T0
+    assert (store.rows[sid].leases_seen or {}).get("start_notify", {}).get("ok") is True
 
     # Tick 1 at T0+2m: heartbeat seen -> waking
     now[0] = T0 + 2 * MIN
@@ -144,10 +147,11 @@ async def test_loop_start_wake_ready_run_and_restart_survival():
     assert store.rows[sid].shutdown_at is None
     assert shutdowns == []
     assert len(notes) == 2
+    assert (store.rows[sid].leases_seen or {}).get("end_notify", {}).get("ok") is True
 
 
 @pytest.mark.asyncio
-async def test_start_refused_on_missing_heat_and_fourth_session():
+async def test_start_heat_degraded_unavailable_and_hot_refused_and_fourth_session():
     store = FakeStore()
     store.cab_temp = None
     store.cab_age = None
@@ -158,9 +162,19 @@ async def test_start_refused_on_missing_heat_and_fourth_session():
         clock=lambda: T0,
         cfg=load_config(DEFAULT_CONFIG_PATH),
     )
+    # Missing/stale cabinet reading is retryable unavailable (starts no session, writes no refused row).
     res = await loop.start_session(ProjectSessionStartRequestV1(project_id="proj_1"))
-    assert not res.ok and res.status == "refused"
+    assert not res.ok and res.status == "unavailable"
     assert "no_cabinet_reading" in (res.detail or "")
+    assert store.rows == {}
+
+    # Genuinely hot (>= 32 C) is a hard refusal and persists a refused row with heat_verdict.
+    store.cab_temp = 32.5
+    store.cab_age = 10.0
+    res_hot = await loop.start_session(ProjectSessionStartRequestV1(project_id="proj_1"))
+    assert not res_hot.ok and res_hot.status == "refused"
+    assert res_hot.session_id and store.rows[res_hot.session_id].end_reason == "refused"
+    assert store.rows[res_hot.session_id].heat_verdict is not None
 
     # Restore fresh reading, but fill 3 sessions in last 7 days -> 4th refused with "3/3".
     store.cab_temp = 26.0
@@ -179,6 +193,56 @@ async def test_start_refused_on_missing_heat_and_fourth_session():
     res2 = await loop.start_session(ProjectSessionStartRequestV1(project_id="proj_1"))
     assert not res2.ok and res2.status == "refused"
     assert "3/3" in (res2.detail or "")
+
+
+@pytest.mark.asyncio
+async def test_quiet_hours_defers_wake_and_wake_failed_stops_retry_spam():
+    store = FakeStore()
+    notes: list[tuple[str, str]] = []
+
+    async def notify(title: str, body: str) -> bool:
+        notes.append((title, body))
+        return True
+
+    # 2026-12-20 06:00 UTC = 23:00 America/Denver -> quiet hours defers with unavailable, no email.
+    night = datetime(2026, 12, 20, 6, 0, tzinfo=timezone.utc)
+    now = [night]
+    loop = ProjectSessionLoop(
+        store=store,
+        redis_of=lambda: None,
+        pool_state_fetcher=lambda: _async(None),
+        notifier=notify,
+        clock=lambda: now[0],
+        cfg=load_config(DEFAULT_CONFIG_PATH),
+    )
+    r_night = await loop.start_session(ProjectSessionStartRequestV1(project_id="proj_q", concern_id="c_q"))
+    assert not r_night.ok and r_night.status == "unavailable"
+    assert "quiet hours" in (r_night.detail or "")
+    assert notes == [] and store.rows == {}
+
+    # Daytime: session opens, wakes fail after 20 min, then repeat start on same concern is refused.
+    now[0] = T0
+    r_open = await loop.start_session(ProjectSessionStartRequestV1(project_id="proj_q", concern_id="c_q"))
+    assert r_open.ok and r_open.status == "opened" and r_open.session_id
+    assert len(notes) == 1
+
+    now[0] = T0 + 21 * MIN
+    await loop.tick_once()
+    assert store.rows[r_open.session_id].end_reason == "wake_failed"
+    assert len(notes) == 2
+
+    # Prime retries 60 s later -> refused (stops unbounded 21-min email loop).
+    now[0] = T0 + 22 * MIN
+    r_retry = await loop.start_session(ProjectSessionStartRequestV1(project_id="proj_q", concern_id="c_q"))
+    assert not r_retry.ok and r_retry.status == "refused"
+    assert "wake already failed" in (r_retry.detail or "")
+    assert len(notes) == 2
+
+    # Different concern within 360 min cooldown is also refused.
+    r_other = await loop.start_session(ProjectSessionStartRequestV1(project_id="proj_other", concern_id="c_other"))
+    assert not r_other.ok and r_other.status == "refused"
+    assert "cooldown" in (r_other.detail or "")
+    assert len(notes) == 2
 
 
 def test_http_router_start_and_budget():
@@ -293,6 +357,9 @@ async def test_store_reads_dict_rows_and_notifier_exception_does_not_500():
     )
     res = await loop.start_session(ProjectSessionStartRequestV1(project_id="proj_ok"))
     assert res.ok and res.status == "opened"
+    # Failed notification delivery is recorded explicitly on the session row.
+    assert res.session_id and fake.rows[res.session_id].notified_juniper_at is None
+    assert (fake.rows[res.session_id].leases_seen or {}).get("start_notify", {}).get("ok") is False
 
 
 @pytest.mark.asyncio

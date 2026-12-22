@@ -17,6 +17,15 @@ close_lease_wait_minutes: 15
 # How long a session waits for hecate's heartbeat and first real model answer before ending as wake_failed.
 wake_grace_minutes: 20
 
+# Cooldown after a wake_failed session before another new session can page Juniper (6 hours).
+# A repeat attempt on the same concern_id is always refused once wake_failed occurs.
+wake_failed_cooldown_minutes: 360
+
+# Quiet hours (matching services/orion-notify/app/policy/rules.yaml): no new wake requests or emails while Juniper sleeps.
+quiet_hours_tz: America/Denver
+quiet_hours_start: 22
+quiet_hours_end: 7
+
 # Cabinet thermal thresholds (32 C hot, 30.5 C re-arm, 34 C critical, 300 s max age)
 # are owned by orion/autonomy/thermal_gate.py and imported directly (not duplicated here).
 # Running session ends after this many minutes without a fresh cabinet reading.

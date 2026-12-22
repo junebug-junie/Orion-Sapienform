@@ -6861,6 +6861,7 @@ let chatTurnTimer = null;
           turnId: m.correlation_id || m.message_id,
           mode: 'orion',
           unsolicited: true,
+          attachments: m.attachments || null,
         });
         bubble = conversationDiv.lastElementChild;
       }
@@ -7949,11 +7950,12 @@ let chatTurnTimer = null;
     const img = document.getElementById('imageLightboxImg');
     const caption = document.getElementById('imageLightboxCaption');
     if (!box || !img || !ref) return;
-    img.src = `${ATTACHMENT_ENDPOINT}/${ref.sha256}`;
+    img.src = ref.src || `${ATTACHMENT_ENDPOINT}/${ref.sha256}`;
     img.alt = ref.filename || 'attachment';
     if (caption) {
       const dims = ref.width && ref.height ? `${ref.width}x${ref.height}` : '';
-      const size = window.ChatAttachments ? window.ChatAttachments.formatBytes(ref.bytes) : `${ref.bytes} B`;
+      const size = !ref.bytes ? ''
+        : (window.ChatAttachments ? window.ChatAttachments.formatBytes(ref.bytes) : `${ref.bytes} B`);
       caption.textContent = [ref.filename, dims, size].filter(Boolean).join(' · ');
     }
     box.classList.remove('hidden');
@@ -7977,7 +7979,8 @@ let chatTurnTimer = null;
     const strip = document.createElement('div');
     strip.className = 'om-msg-attachments';
     refs.forEach((ref) => {
-      if (!ref || !ref.sha256) return;
+      // Orion's own pictures live in another store; orion-picture.js draws them.
+      if (!ref || !ref.sha256 || ref.origin === 'daydream') return;
       const thumb = document.createElement('img');
       thumb.className = 'om-msg-thumb';
       thumb.src = `${ATTACHMENT_ENDPOINT}/${ref.sha256}`;
@@ -8210,6 +8213,9 @@ let chatTurnTimer = null;
     const attachmentStrip = buildMessageAttachmentStrip(meta);
     if (attachmentStrip) div.appendChild(attachmentStrip);
     if (!workflowOnlyTurn) div.appendChild(body);
+    const orionPicture = sender === 'Orion' && window.OrionPicture
+      ? window.OrionPicture.buildFigures(meta, openImageLightbox) : null;
+    if (orionPicture) div.appendChild(orionPicture);
     const prov = meta.outreachProvenance || meta.outreach_provenance || null;
     if (prov && typeof prov === 'object' && (prov.prompt_text || prov.promptText)) {
       const details = document.createElement('details');
@@ -8244,7 +8250,7 @@ let chatTurnTimer = null;
         // header is not (the modal has its own title), and neither are the
         // trace/feedback action rows -- cloned buttons would be dead controls.
         expandBtn.addEventListener('click', () =>
-          openChatMessageExpandModal(sender, [attachmentStrip, body], displayText),
+          openChatMessageExpandModal(sender, [attachmentStrip, body, orionPicture], displayText),
         );
         msgActions.appendChild(expandBtn);
       }
@@ -11836,6 +11842,7 @@ let chatTurnTimer = null;
                 mode: d.mode || 'orion',
                 unsolicited: true,
                 outreachProvenance: d.outreach_provenance || null,
+                attachments: d.attachments || null,
               });
             }
             return;

@@ -2337,7 +2337,9 @@ def api_chat_messages(
             timeout=10,
         )
         resp.raise_for_status()
-        return resp.json()
+        from scripts.chat_pictures import add_pictures
+
+        return add_pictures(resp.json())
     except Exception as exc:
         # 502, not []: the tray treats an empty list as "nothing is open" and
         # would hide live Orion messages while orion-notify is down.

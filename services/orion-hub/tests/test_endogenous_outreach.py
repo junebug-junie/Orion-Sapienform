@@ -3685,6 +3685,10 @@ _REF = {
 }
 
 
+# What Juniper's chat draws: the permanent file by hash, whatever Orion could see.
+_SHOWN = {"origin": "daydream", "sha256": _SHA, "caption": _PAINTING}
+
+
 def _frame(state: str, *, ref: bool = True):
     from scripts.daydream_frame import FrameResolve
 
@@ -3868,7 +3872,7 @@ def test_a_lone_daydream_send_carries_one_live_picture(monkeypatch) -> None:
     assert generated[0]["extras"]["attachments"] == [_REF]
     assert SEEING_NOTE in generated[0]["prompt"]
     _one_attachment(generated)
-    assert history[0]["meta_extra"] == {"attach": {"sha256": _SHA, "state": "live"}}
+    assert history[0]["meta_extra"] == {"attach": {"sha256": _SHA, "state": "live"}, "attachments": [_SHOWN]}
     assert history[0]["text"] == "The missing planet is brass."
     assert result["picture_generate"] == "first"
 
@@ -4047,7 +4051,7 @@ def test_a_failed_rewrite_still_sends_the_first_text(monkeypatch) -> None:
     assert result["attach"]["state"] == "reposted"
     assert result["picture_generate"] == "not_shown"
     assert history[0]["text"] == "I keep picturing it."
-    assert history[0]["meta_extra"] is None
+    assert history[0]["meta_extra"] == {"attachments": [_SHOWN]}  # no claim that Orion saw it
     assert len(generated) == 2 and len(looked) == 1
     _one_attachment(generated)
 
@@ -4159,7 +4163,7 @@ def test_a_later_quiet_hour_keeps_the_first_text(monkeypatch) -> None:
     assert result["attach"]["state"] == "reposted"
     assert result["picture_generate"] == "not_shown"
     assert history[0]["text"] == "I keep picturing it."
-    assert history[0]["meta_extra"] is None
+    assert history[0]["meta_extra"] == {"attachments": [_SHOWN]}  # no claim that Orion saw it
     assert len(generated) == 2
 
 
@@ -4196,7 +4200,7 @@ def test_a_store_failure_does_not_block_the_message(monkeypatch) -> None:
     result = asyncio.run(outreach.maybe_outreach())
     assert result["reason"] == "sent"
     assert "attach" not in result
-    assert history[0]["meta_extra"] is None
+    assert history[0]["meta_extra"] == {"attachments": [_SHOWN]}  # no claim that Orion saw it
     assert len(looked) == 1
 
 
@@ -4219,3 +4223,51 @@ def test_history_keeps_the_attach_sha_and_drops_nothing_into_the_caption_slot(mo
     assert seen["meta"]["unsolicited"] is True
     assert seen["meta"]["attach"] == {"sha256": _SHA, "state": "live"}
     assert "caption" not in seen["meta"]["attach"]
+
+
+def _listen(outreach):
+    queue: asyncio.Queue = asyncio.Queue()
+    outreach._connections["pic"] = {"queue": queue, "session_id": "sess"}
+    return queue
+
+
+@pytest.mark.parametrize("state", ["live", "missing", "repost_refused"])
+def test_juniper_gets_the_picture_live_and_stored_whatever_orion_saw(monkeypatch, state) -> None:
+    outreach, _looked, _generated, history = _install_daydream_tick(
+        monkeypatch, ["The missing planet is brass.\nWhy Juniper: it is how the hour went."], _frame(state),
+    )
+    queue = _listen(outreach)
+    assert asyncio.run(outreach.maybe_outreach())["reason"] == "sent"
+    assert queue.get_nowait()["attachments"] == [_SHOWN]
+    assert history[0]["meta_extra"]["attachments"] == [_SHOWN]
+
+
+def test_a_kept_first_text_still_shows_juniper_the_picture(monkeypatch) -> None:
+    """The live case of 2026-12-22 15:11Z: not_shown, so the row had no hash at all."""
+    outreach, _looked, _generated, history = _install_daydream_tick(
+        monkeypatch,
+        ["Pick: 1\nI keep picturing it.\nWhy Juniper: it is mine.", "no reason on this one"],
+        _frame("reposted"), extra_topic=True,
+    )
+    result = asyncio.run(outreach.maybe_outreach())
+    assert result["picture_generate"] == "not_shown"
+    assert "attach" not in history[0]["meta_extra"]
+    assert history[0]["meta_extra"]["attachments"] == [_SHOWN]
+
+
+def test_another_topic_or_the_flag_off_shows_no_picture(monkeypatch) -> None:
+    outreach, _looked, _generated, history = _install_daydream_tick(
+        monkeypatch, ["Pick: 2\nThe gate read stayed with me.\nWhy Juniper: she asked about it."],
+        _frame("live"), extra_topic=True,
+    )
+    queue = _listen(outreach)
+    assert asyncio.run(outreach.maybe_outreach())["reason"] == "sent"
+    assert "attachments" not in queue.get_nowait()
+    assert not (history[0]["meta_extra"] or {}).get("attachments")
+
+    outreach, _looked, _generated, history = _install_daydream_tick(
+        monkeypatch, ["The missing planet is brass.\nWhy Juniper: it is how the hour went."],
+        _frame("live"), image=False,
+    )
+    assert asyncio.run(outreach.maybe_outreach())["reason"] == "sent"
+    assert not (history[0]["meta_extra"] or {}).get("attachments")

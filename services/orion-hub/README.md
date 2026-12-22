@@ -842,6 +842,15 @@ out). The newest **usable** caption inside a **12h** window goes into the
 prompt with a coarse relative age, explicitly framed as Orion's own so the
 generated text cannot thank Juniper for a picture she never sent.
 
+**The picture shows under the message (2026-12-22, issue #4059).** A message about a daydream carries
+`client_meta.attachments = [{origin: "daydream", sha256, caption}]`, and the live frame carries the same
+list. `static/js/orion-picture.js` draws it from `/api/reverie/visual/image/{sha256}`, the permanent
+store. A missing file shows the caption and "picture no longer on disk". Replying from the tray after a
+reload shows it too: `scripts/chat_pictures.py` adds the list to `/api/chat/messages`, and falls back to
+`attach.sha256` for older rows. `client_meta.attach` is a separate fact: whether *Orion* was shown the
+picture on that turn. `ORION_OUTREACH_DAYDREAM_IMAGE=false` turns both off for new messages. Reply text
+still cannot name an image: the allowlist in `chat-markdown.js` is unchanged.
+
 **One caption, not a list — and that is a measured retraction, not caution.**
 The first version of this lane shipped the last 3 *distinct* captions,
 de-duplicated by Jaccard token overlap at 0.2. Measured against all 328 live

@@ -2884,6 +2884,7 @@ class EndogenousOutreach:
         correlation_id = picture["correlation_id"]
         prompt = picture["prompt"]
         message_attach = picture["message_attach"]
+        show_juniper = picture["show_juniper"]
 
         # Mint decision_id + capsule only once delivery is certain (after
         # abandoned agent-lane retries inside `_generate`, after PASS /
@@ -2907,6 +2908,7 @@ class EndogenousOutreach:
             model=gen_debug.get("fcc_model_label"),
             provenance=provenance,
             meta_extra={"attach": message_attach} if message_attach else None,
+            pictures=[show_juniper] if show_juniper else None,
         )
         if chosen_topic is not None and chosen_topic.on_sent is not None:
             try:
@@ -3702,6 +3704,17 @@ class EndogenousOutreach:
         if frame is not None and _sending_daydream(chosen_topic, topics, ctx):
             if shown or frame.state in UNSHOWN_RECORD_STATES:
                 message_attach = frame.message()
+        # What Juniper sees. Not the same fact as message_attach (what Orion was shown): the
+        # picture is in the permanent store even when this turn could not look at it.
+        show_juniper = None
+        if self.daydream_image and _sending_daydream(chosen_topic, topics, ctx):
+            from scripts.chat_pictures import daydream_picture
+
+            _age, caption, newest_sha = _daydream_parts(ctx.daydream)
+            topic_sha = str(getattr(chosen_topic, "artifact_sha256", "") or "")
+            # The newest caption belongs to the newest painting only.
+            same = not topic_sha or topic_sha == newest_sha
+            show_juniper = daydream_picture(topic_sha or newest_sha, caption if same else "")
         picture_generate = None
         sending = frame is not None and _sending_daydream(chosen_topic, topics, ctx)
         if sending and shown:
@@ -3715,7 +3728,7 @@ class EndogenousOutreach:
             "drop": False, "text": text, "why": why_juniper, "debug": gen_debug,
             "correlation_id": correlation_id, "prompt": prompt,
             "message_attach": message_attach, "frame": frame,
-            "picture_generate": picture_generate,
+            "picture_generate": picture_generate, "show_juniper": show_juniper,
         }
 
     async def _look_daydream(
@@ -4151,14 +4164,19 @@ class EndogenousOutreach:
         notification_type: Optional[str] = None,
         provenance: Optional[Dict[str, Any]] = None,
         meta_extra: Optional[Dict[str, Any]] = None,
+        pictures: Optional[List[Dict[str, Any]]] = None,
     ) -> None:
+        """``pictures``: display records (``chat_pictures``) for the live bubble and the stored row."""
         message_id = str(uuid4())
+        if pictures:
+            meta_extra = {**dict(meta_extra or {}), "attachments": list(pictures)}
         self._push_to_sockets(
             text=text,
             session_id=session_id,
             correlation_id=correlation_id,
             message_id=message_id,
             provenance=provenance,
+            extra={"attachments": list(pictures)} if pictures else None,
         )
         await self._publish_history(
             text=text,

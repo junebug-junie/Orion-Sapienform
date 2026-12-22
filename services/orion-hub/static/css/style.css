@@ -485,6 +485,17 @@ input[type=range]::-moz-range-thumb {
   cursor: zoom-in;
 }
 .om-msg-thumb:hover { border-color: rgba(129, 140, 248, 0.8); }
+/* Fixed height: the chat must not jump when the picture finishes loading. */
+.om-orion-picture { margin: 0.5rem 0; }
+.om-orion-picture img {
+  height: 16rem;
+  max-width: 100%;
+  object-fit: contain;
+  object-position: left;
+  border-radius: 0.5rem;
+  cursor: zoom-in;
+}
+.om-orion-picture-gone { font-size: 0.75rem; color: rgb(156, 163, 175); }
 
 /* Placeholder shown where a remote image in a reply was refused. */
 .om-img-blocked {

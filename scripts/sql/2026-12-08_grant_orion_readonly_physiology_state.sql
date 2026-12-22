@@ -17,7 +17,7 @@
 -- physiology_need_relief does not exist yet. Patch 3 creates it and ships its own grant.
 --
 -- Juniper (from the host):
---   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-08_grant_orion_readonly_physiology_state.sql
+--   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-08_grant_orion_readonly_physiology_state.sql
 --
 -- Check:
 --   SELECT has_table_privilege('orion_readonly', 'public.physiology_state', 'SELECT');

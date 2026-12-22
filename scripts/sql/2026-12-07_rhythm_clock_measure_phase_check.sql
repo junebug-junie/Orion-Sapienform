@@ -9,7 +9,7 @@
 -- Apply AFTER services/orion-sql-db/manual_migration_rhythm_clock_measure_v2.sql.
 -- The coverage check names source_coverage_sec, which v2 adds.
 --
---   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-07_rhythm_clock_measure_phase_check.sql
+--   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-07_rhythm_clock_measure_phase_check.sql
 --
 -- NOT VALID, and this file does not VALIDATE CONSTRAINT.
 -- Rows written under the old check can store a phase whose median gap is

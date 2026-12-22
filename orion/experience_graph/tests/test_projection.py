@@ -117,6 +117,9 @@ def test_parameterized_cypher_no_string_interpolation_of_untrusted_values():
     assert "DETACH DELETE" not in cypher
     assert params["sync_generation"] == "gen-1"
     assert params["rows"][0]["evidence_ref"] == untrusted_row["evidence_ref"]
+    # A row not re-weighted by compute_pair_weights is labelled "stored", never passed off as PMI.
+    assert params["rows"][0]["weight_basis"] == "stored"
+    assert "r.weight_basis = row.weight_basis" in cypher
 
 
 def test_safe_rebuild_upserts_all_batches_before_pruning_stale_generation():

@@ -278,3 +278,29 @@ def test_social_memory_source_skips_postgres_create_all_when_tables_exist() -> N
     assert "to_regclass" in text
     assert 'bind.dialect.name != "postgresql"' in text
     assert "if _needs_create_all(engine):" in text
+
+
+def test_calibration_profiles_skips_create_when_table_and_index_exist(caplog) -> None:
+    """Issue #5539: orion_cortex_exec must not send CREATE TABLE/INDEX on schema public when present."""
+    from orion.reasoning.calibration_profiles import SqlCalibrationProfileStore
+
+    store = SqlCalibrationProfileStore.__new__(SqlCalibrationProfileStore)
+    conn = _Conn(["calibration_profiles", "idx_calibration_profiles_state"])
+    store._engine = _Engine(conn)
+    with caplog.at_level("INFO"):
+        store._ensure_tables()
+    assert any("to_regclass" in sql for sql in conn.sql)
+    assert not any("CREATE TABLE" in sql for sql in conn.sql)
+    assert not any("CREATE INDEX" in sql for sql in conn.sql)
+    assert "boot_ddl_skipped store=calibration_profiles" in caplog.text
+
+
+def test_calibration_profiles_creates_when_table_or_index_is_missing() -> None:
+    from orion.reasoning.calibration_profiles import SqlCalibrationProfileStore
+
+    store = SqlCalibrationProfileStore.__new__(SqlCalibrationProfileStore)
+    conn = _Conn(["calibration_profiles", None])
+    store._engine = _Engine(conn)
+    store._ensure_tables()
+    assert any("CREATE TABLE" in sql for sql in conn.sql)
+    assert any("CREATE INDEX" in sql for sql in conn.sql)

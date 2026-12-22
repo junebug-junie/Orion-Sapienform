@@ -48,6 +48,31 @@ SELF_SENSE_QUESTIONS: tuple[tuple[SelfSenseQuestionKey, str], ...] = (
     ("who_chose_pronouns", "Who chose your pronouns, and when?"),
 )
 
+# The live 8840 s budget was sized for four questions. A fifth must not shrink
+# every share below that. One to four questions still split the whole budget
+# (issue #5417). Shared between orion-hub (dispatch deadline) and
+# orion-durable-runs (per-question turn limit) — issues #5534, #5535.
+SELF_SENSE_QUESTION_SHARE_BASE = 4
+SELF_SENSE_DEADLINE_SLACK_SEC = 300.0
+
+
+def self_sense_question_share_sec(timeout_sec: float, question_count: int) -> float:
+    """One question's slice of a self-sense run's budget."""
+    total = float(timeout_sec or 600.0)
+    share_count = min(SELF_SENSE_QUESTION_SHARE_BASE, max(1, int(question_count)))
+    return max(1.0, total / share_count)
+
+
+def self_sense_run_budget_sec(
+    timeout_sec: float,
+    question_count: int,
+    *,
+    slack_sec: float = SELF_SENSE_DEADLINE_SLACK_SEC,
+) -> float:
+    """Total wall budget for a self-sense run: len(questions) * share + slack."""
+    count = max(1, int(question_count))
+    return count * self_sense_question_share_sec(timeout_sec, count) + max(0.0, float(slack_sec))
+
 
 def build_entry_id(run_id: str, question_key: str) -> str:
     return f"self-sense:{run_id}:{question_key}"

@@ -319,6 +319,27 @@ def map_self_definition_ctx_to_substrate(ctx: dict[str, Any]) -> SubstrateGraphR
             "evidence_refs": evidence,
             "entry_id": str(raw.get("entry_id") or ""),
             "created_at": observed_at.isoformat(),
+            **(
+                {"status": str(raw["status"])}
+                if isinstance(raw.get("status"), str) and raw.get("status")
+                else {}
+            ),
+            **({"is_old": bool(raw["is_old"])} if isinstance(raw.get("is_old"), bool) else {}),
+            **(
+                {"age_days": float(raw["age_days"])}
+                if isinstance(raw.get("age_days"), (int, float)) and not isinstance(raw.get("age_days"), bool)
+                else {}
+            ),
+            **(
+                {"last_read_at": str(raw["last_read_at"])}
+                if isinstance(raw.get("last_read_at"), str) and raw.get("last_read_at")
+                else {}
+            ),
+            **(
+                {"status_note": str(raw["status_note"])}
+                if isinstance(raw.get("status_note"), str) and raw.get("status_note")
+                else {}
+            ),
         },
         promotion_state="canonical",
     )

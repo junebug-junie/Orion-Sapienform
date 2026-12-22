@@ -11,7 +11,7 @@
 -- Idempotent: re-running is safe.
 --
 -- Apply (from the host):
---   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-11-24_grant_orion_readonly_prediction_joint_surprise.sql
+--   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-11-24_grant_orion_readonly_prediction_joint_surprise.sql
 
 BEGIN;
 

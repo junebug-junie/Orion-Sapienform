@@ -61,3 +61,17 @@ def test_the_new_form_passes() -> None:
     assert not old_form("docker exec -u postgres -i orion-athena-sql-db psql -U postgres")
     assert not old_form("docker exec --user postgres orion-athena-sql-db psql")
     assert not old_form('["docker", "exec", "-u", "postgres", "-i", SQL_DB, "psql"]')
+
+
+def test_scripts_sql_headers_use_postgres_os_user_for_superuser_psql() -> None:
+    """Issue #4833: copy-paste apply/verify commands in scripts/sql/*.sql must include -u postgres."""
+    exec_pg = re.compile(
+        r"docker\s+exec\b(?P<args>(?:(?!docker|`).){0,220}?)\bpsql\b[^\n]*-U\s+postgres\b"
+    )
+    bad: list[str] = []
+    for path in sorted((REPO / "scripts" / "sql").glob("*.sql")):
+        text = path.read_text(encoding="utf-8")
+        for m in exec_pg.finditer(text):
+            if not AS_POSTGRES.search(m.group("args")):
+                bad.append(f"{path.name}: {m.group(0)}")
+    assert bad == []

@@ -24,7 +24,7 @@
 -- Apply AFTER services/orion-sql-db/manual_migration_curiosity_finding_bet_v1.sql (the table must exist).
 --
 -- Juniper (from the host):
---   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-09_grant_orion_readonly_curiosity_finding_bet.sql
+--   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-09_grant_orion_readonly_curiosity_finding_bet.sql
 --
 -- Check:
 --   SELECT has_table_privilege('orion_readonly', 'public.curiosity_finding_bet', 'SELECT');

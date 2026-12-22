@@ -8,7 +8,7 @@
 -- expose Juniper's chat to the FCC sandbox; column grant matches the SQL.
 --
 -- Not auto-applied. Operator, from the host:
---   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 \
+--   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 \
 --     < scripts/sql/2026-12-06_grant_orion_readonly_causal_geometry.sql
 
 BEGIN;

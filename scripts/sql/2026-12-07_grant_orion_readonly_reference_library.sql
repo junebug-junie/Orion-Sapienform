@@ -2,7 +2,7 @@
 -- Orion reads the shelf copy with the same role as the other dig tables.
 --
 -- Juniper (from the host):
---   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney \
+--   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney \
 --     < scripts/sql/2026-12-07_grant_orion_readonly_reference_library.sql
 
 GRANT SELECT ON public.reference_document TO orion_readonly;

@@ -58,7 +58,7 @@
 --
 -- Not a migration: GRANT / CREATE VIEW are not on the post-pull auto-apply allowlist. Idempotent.
 -- Apply (from the host):
---   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-11_orion_scope_grammar_acts_hide_replica_plans.sql
+--   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-11_orion_scope_grammar_acts_hide_replica_plans.sql
 --
 -- Verify:
 --   SELECT has_table_privilege('orion_readonly', 'orion_scope.grammar_acts', 'SELECT');  -- t

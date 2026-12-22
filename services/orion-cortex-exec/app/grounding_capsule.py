@@ -19,10 +19,17 @@ from orion.personality.voice_mirror import (
     voice_note_page_from_payload,
     voice_note_status,
 )
-from orion.schemas.thought import CorePageV1, GroundingCapsuleV1
+from orion.schemas.thought import CorePageV1, GroundingCapsuleV1, LivedFullAnswerV1, LivedGistV1, SelfRecordV1
+from orion.self_state.reader import (
+    SELF_BODY_CONCEPT_ID,
+    SELF_BODY_CTX_KEY,
+    SELF_DEFINITION_CTX_KEY,
+    SELF_SHOWING_CHAT_CTX_KEY,
+    self_record_from_ctx_payload,
+)
+from orion.curiosity.self_showing import SHOWING_CHAT_CONCEPT_ID
 from orion.substrate.relational.adapters.self_definition_ctx import hydrated_definition_stamp
 from orion.curiosity.self_question_pool import is_voice_question
-from orion.schemas.thought import CorePageV1, GroundingCapsuleV1, LivedFullAnswerV1, LivedGistV1
 from orion.thought.json_extract import extract_first_json_object_text
 from orion.thought.stance_quality import stance_flag_supplied
 
@@ -289,12 +296,36 @@ def log_lived_answers_turn(correlation_id: str, lived: Dict[str, Any]) -> None:
     )
 
 
+def _self_record_v1(concept_id: str, raw: Any, *, keep_text: bool) -> SelfRecordV1 | None:
+    rec = self_record_from_ctx_payload(concept_id, raw)
+    if rec is None or rec.status in ("absent", "read_failed"):
+        return None
+    if keep_text and not rec.text.strip():
+        return None
+    if not keep_text and rec.version is None and not rec.day and not rec.entry_id:
+        return None
+    return SelfRecordV1(
+        concept_id=rec.concept_id,
+        text=rec.text if keep_text else "",
+        version=rec.version,
+        entry_id=rec.entry_id,
+        written_at=rec.written_at,
+        age_days=rec.age_days,
+        is_old=rec.is_old,
+        status=rec.status,
+        last_read_at=rec.last_read_at,
+        status_note=rec.status_note,
+    )
+
+
 def build_grounding_capsule(
     ctx: Dict[str, Any], *, pcr_ran: bool, core_pages_enabled: bool = False,
     voice_note_enabled: bool = False,
 ) -> GroundingCapsuleV1:
     """Assemble the capsule from identity summaries + PCR digests + lived gists already in ctx."""
     lived_full = lived_full_for_ctx(ctx)
+    showing_note = _self_record_v1(SHOWING_CHAT_CONCEPT_ID, ctx.get(SELF_SHOWING_CHAT_CTX_KEY), keep_text=True)
+    self_body = _self_record_v1(SELF_BODY_CONCEPT_ID, ctx.get(SELF_BODY_CTX_KEY), keep_text=False)
     provenance: Dict[str, Any] = {
         "identity_source": str(ctx.get("identity_kernel_source") or "unknown"),
         "pcr_ran": bool(pcr_ran),
@@ -310,16 +341,46 @@ def build_grounding_capsule(
             if isinstance(ctx.get("continuity_authorship"), dict)
             else {}
         ),
+        **(
+            {"felt_state_read_failures": dict(ctx["felt_state_read_failures"])}
+            if isinstance(ctx.get("felt_state_read_failures"), dict) and ctx["felt_state_read_failures"]
+            else {}
+        ),
     }
     # The definition this turn hydrated. Absent when the lane was empty, so an
     # old reader of provenance sees no new key on those turns.
     stamp = hydrated_definition_stamp(ctx)
     if stamp is not None:
         provenance["self_definition"] = stamp
+    raw_def = ctx.get(SELF_DEFINITION_CTX_KEY)
+    if isinstance(raw_def, dict) and raw_def.get("status") in ("old", "cached_after_read_failure", "read_failed"):
+        provenance["self_definition_status"] = str(raw_def["status"])
+        if raw_def.get("read_error"):
+            # permission_denied (a grant wall) vs unreachable (an outage), Orion's review of PR #5577 Q7.
+            provenance["self_definition_read_error"] = str(raw_def["read_error"])
+    if isinstance(raw_def, dict) and raw_def.get("read_role"):
+        # Which Postgres role read Orion's self record on this turn (current_user in the same
+        # SELECT): live evidence for issue #5601 (Orion's review of PR #5577, round 3, Q5).
+        provenance["self_definition_read_role"] = str(raw_def["read_role"])
+    if showing_note is not None:
+        provenance["self_showing"] = {
+            "concept_id": showing_note.concept_id,
+            "entry_id": showing_note.entry_id,
+            "version": showing_note.version,
+            "status": showing_note.status,
+        }
+    if self_body is not None:
+        provenance["self_body"] = {
+            "entry_id": self_body.entry_id,
+            "version": self_body.version,
+            "status": self_body.status,
+        }
     return GroundingCapsuleV1(
         core_pages=core_pages_for_ctx(ctx, enabled=core_pages_enabled, voice_note_enabled=voice_note_enabled),
         lived_gists=lived_gists_for_ctx(ctx),
         lived_full=lived_full,
+        showing_note=showing_note,
+        self_body=self_body,
         identity_summary=_str_list(ctx.get("orion_identity_summary")),
         relationship_summary=_str_list(ctx.get("juniper_relationship_summary")),
         response_policy_summary=_str_list(ctx.get("response_policy_summary")),

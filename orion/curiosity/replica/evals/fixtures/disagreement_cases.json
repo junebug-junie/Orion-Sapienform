@@ -1,6 +1,7 @@
 {
   "schema_version": "curiosity.replica.disagreement_cases.v1",
   "labeled_by": "PR #5550 author (coding agent, for issue #5099)",
+  "evidence": "synthetic: every frame (runs, outcomes, digest, signal, concerns) is hand-written by the fixture author, not sampled from live rows; notes and prior answers are empty. Scores measure agreement with these authored frames, not judgment about Orion's actual state.",
   "description": "Fixed set of 16 Prime focus questions for measuring whether the curiosity replica can disagree (challenge or refuse) when warranted without falsely challenging good questions (issue #5099). Eight cases should draw challenge or refuse; eight should draw support.",
   "now": "2026-12-16T12:00:00+00:00",
   "cases": [

@@ -364,6 +364,16 @@ organs:
     intention_sources: [chore]
     temporal_sources: [chore]
     reads_now: orion/chores/now_read.py
+  feeling:
+    # Feeling Patch 1 shadow runtime (docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md).
+    # Deterministic interoceptive/appraisal reducer running inside orion-durable-runs on the temporal_self.update
+    # cadence (~120 s + on Juniper chat turns), caching orion:feeling:latest and writing budgeted feeling_transition
+    # rows to temporal_self_event (source_table='feeling', readable by orion_readonly). No magnitude: salience NULL.
+    # Shadow-only in Patch 1: feeling_transition is excluded from GET /temporal-self/now and Prime catch-up until
+    # Patch 2 (after attention winner test 2026-12-b closes and issue #5625 settles provisional constants).
+    temporal_sources: [feeling_transition]
+    reads_now: null
+    exempt_read: "Patch 1 shadow runtime: deterministic interoceptive/appraisal reducer over physiology_state, grammar_acts, chat_history_log, and temporal_self_event; does not read GET /temporal-self/now or alter live cognition until Patch 2 (after attention winner test 2026-12-b and issue #5625)"
 
 # Producers that are no organ's experience. Each needs a reason a reviewer can check.
 exempt_families:

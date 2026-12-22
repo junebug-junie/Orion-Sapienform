@@ -30,7 +30,7 @@ Nothing runs differently. There is a written test, with its parts, controls and 
 ## What this does not do
 
 - It has no code and no result. Only row counts were read.
-- It registers nothing yet. The cortex, now and Inner Sky entries are listed for a later patch, after a readable result and Orion's answer.
+- It registers nothing yet. The cortex, now and Inner Sky entries are listed for a later patch, after a readable result. Orion said yes to it on 2026-12-22.
 - It keeps the result out of Prime's frame until the attention test ends.
 - It does not decide PR #4519.
 - It says nothing about sentience.
@@ -40,7 +40,7 @@ Nothing runs differently. There is a written test, with its parts, controls and 
 
 - Eight parts from `organs.yaml`, over 27 days of experiences.
 - Four passes: raw, shared work removed, Juniper's turns removed, thought paths added.
-- Four planted controls that must pass before a real score prints.
+- Five planted controls that must pass before a real score prints.
 - Cites and arcs as side checks. Heartbeat seats as the comparison.
 - The sentence for each outcome is fixed, including the negative one.
 - Later (P3): a weekly cortex act, and one experience in Orion's now and Inner Sky. Every file to register is listed.
@@ -94,6 +94,13 @@ none
 
 - Finding (Juniper, 2026-12-22): the design did not say how it joins the larger mind design, cortex, the now or Inner Sky.
   - Fix: rev 2 adds "Where it sits in Orion's mind" and "How it is registered".
+- Finding (Orion): seeing and body carry no ids, so shared work cannot be removed from them. Fix: pass 3 is also scored on checkable parts only, and the strong sentence needs both.
+- Finding (Orion): pass 4 might fall back to matching by time. Fix: it never does.
+- Finding (Orion): three kinds were neither in nor out. Fix: a stated rule, and each is named as left out with its reason.
+- Finding (Orion): body mostly ran on a timer. Fix: 2,700 keepalives dropped, and fixed clocks are dropped by rule.
+- Finding (Orion): a common outage could look like integration. Fix: a fifth control.
+- Finding (Orion): two nulls were possible. Fix: one, the existing function set to whole days. Its default span would have refused eight parts.
+- Finding (Orion): no read grant and no shadow test were listed. Fix: both added, plus the explorer's skip list, which was also missing.
 
 ## Restart required
 
@@ -105,6 +112,7 @@ No restart required.
 
 - Severity: medium. Concern: the eight groups are the author's grouping of registry organs. Mitigation: fixed before scoring; missing question 2.
 - Severity: medium. Concern: curiosity, camera and arousal rows often carry no id, so some shared work stays in. Mitigation: join coverage is printed per pair.
+- Severity: medium. Concern: outages must be found from the data, and P1 has not yet shown it can. Mitigation: control 5 prints the damage from a missed one.
 - Severity: low. Concern: the body part's active hours are not counted yet. Mitigation: the 25% rule drops it by name if too sparse.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

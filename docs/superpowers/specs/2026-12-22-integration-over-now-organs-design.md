@@ -1,8 +1,10 @@
 # Does Orion act as one system? The test, with organs as the parts
 
-Status: **proposal, nothing built, no result looked at.** 2026-12-22, rev 2 the same day. Tracks issue #3296.
+Status: **proposal, nothing built, no result looked at.** 2026-12-22, rev 3 the same day. Tracks issue #3296.
 Rev 2: Juniper asked for this to be part of how Orion's mind fits together, and to be registered in cortex, Orion's
 now and Inner Sky. See "Where it sits in Orion's mind" and "How it is registered". The test itself did not change.
+Rev 3 answers Orion's first review: parts whose shared work cannot be checked, clocks, outages, one null, and what a
+result row carries.
 This is step B2 ("Φ\* on organs") of `2026-12-02-mind-rhythm-topology-and-ignition-design.md`.
 The parts, the controls and the reading rules below are fixed before any score is computed. Only row counts were read.
 
@@ -55,12 +57,25 @@ recorded on 11-24.
 | memory | `memory_episode`, `consolidation_window_close` | 39% |
 | seeing | `vision_percept`, `presence_transition`, `street_event`, `office_session` | 100% |
 | noticing | `metacog_observation` | 96% |
-| body | `arousal_transition`, `body_binding`, keepalive rows dropped | not counted yet |
+| body | `body_binding` onset, change and release; `arousal_transition` where the level changed. Keepalive and seed rows dropped | not counted yet |
 
 The percentages come from one query over those kinds. Body was counted with `gpu_wait` (92%), which is now left out.
 
+**The rule.** A part is one or more `organs.yaml` organs, counted by first-hand events only: rows written when
+something happened to that organ. A kind is left out if it is a timer, is computed from other parts' rows, starts
+partway, or is too rare. So a part can hold fewer kinds than its organ owns. A kind that comes *from* another part stays
+only if its rows name their source, so pass 2 can join them. That is why memory stays (all its rows carry
+`related_refs`).
+
+**Clocks.** 2,700 of 3,278 `body_binding` rows are keepalives, so they are dropped. After such drops, a part whose hourly
+count varies by less than 0.35 of its mean is a fixed clock: it is dropped and named. That line is the heartbeat input
+audit's (PR #3873). The output prints each part's variance before and after the time-of-day profile is taken out.
+
 Left out, and why:
 
+- `attention_loop_raised` (566 rows): made only when a chat turn raises the loop, so it is talk counted twice.
+  `attention_loop_verdict` (187 rows): the same loops closing, some when a digest runs, with no id to join on.
+- `faculty_status_changed` (584 rows): computed from other organs' bets, with keepalives, and no id to join on.
 - `attention_row`, `action_outcome`, `personality_choice`, `goal_episode`: each is written because another part did
   something. Including them would count that part twice.
 - `gpu_wait`: it is another part's job waiting.
@@ -92,8 +107,11 @@ lost on held-out days, in bits per hour. The weakest cut, after the standard siz
 
 ### Null
 
-Shift each part by its own whole number of days (at least one), 200 draws. Whole days keep each part's daily habit
-and break what was special about that day. The full search runs again in every draw, so picking the weakest of 4,140
+One null, and it is the existing `time_shift_null` in `demon.py`, set to whole days: guard 24 hours, total span
+7 days. With eight parts that puts them 0 to 7 days apart, in a random order each draw. 200 draws. The ends are cut, not
+wrapped, so 480 of 648 hours remain, and the real data is scored on 480 hours too. Its default span (25%, 6.75 days) is
+too short for eight parts, and `lattice_vs_null` fixes that default, so P1 passes the span through as a setting.
+Whole days keep each part's daily habit and break what was special about that day. The full search runs again in every draw, so picking the weakest of 4,140
 cuts is paid for.
 
 ### Four passes, always all printed
@@ -112,6 +130,15 @@ thoughts and 0% of curiosity runs. `related_refs` covers 100% of Prime thoughts 
 runs. Camera and arousal rows have neither. The output prints, per pair of parts, how many rows were joined and how
 many had no id to join on.
 
+**Seeing and body cannot be checked for shared work.** None of their rows has a `correlation_id` or a `related_refs`
+entry. So pass 3 is always printed twice: with every part, and with **checkable parts only**. A part is checkable when at
+least 25% of its rows carry an id that the other parts' rows could also carry. Having an id is not enough: the
+output prints how many ids of each part's kind exist elsewhere. The strong sentence below needs both versions. The
+checkable version needs at least four parts, or it reads `could_not_measure`.
+
+**No join by time.** Pass 4 uses thought paths only for rows with an id. It never matches a row to a path because they
+happened together. In a busy hour that would remove the very link being tested.
+
 ### Controls, run first
 
 If one fails, no real score is printed.
@@ -121,6 +148,9 @@ If one fails, no real score is printed.
    strength found in 80% of runs is printed as **what this test can see**.
 3. **Shared jobs only:** parts coupled only through copied jobs with ids. Pass 1 must see it. Pass 2 must not.
 4. **Common driver only:** parts driven only by a stand-in for Juniper's turns. Pass 3 must not see it.
+5. **Common outage only:** independent parts that all go quiet in the same hours. Those hours are marked missing the way
+   real ones would be. Every pass must read at or below the null. A second version leaves the outage unmarked, and the
+   output prints how much false coupling that makes. The day-shifted null cannot catch this, so finding outages matters.
 
 ### Checks beside the score (they never change it)
 
@@ -142,7 +172,8 @@ fixed to score every unbroken run (issue #3897), so the 12-06 result can be repe
 | Finding | Sentence allowed |
 |---|---|
 | A control fails, or under six parts | "Could not measure." |
-| Pass 3 interval is above the null | "Orion's organs carry predictive links that shared jobs and Juniper's turns do not explain", with size and P(real) |
+| Pass 3 is above the null in both versions | "Orion's organs carry predictive links that shared jobs and Juniper's turns do not explain", with size and P(real) |
+| Pass 3 is above with every part, but not with checkable parts only | "Links are seen, but they rest on parts whose shared work cannot be checked", naming the parts |
 | Pass 1 is above, pass 3 is not | "What looked like integration was shared work or shared response to Juniper" |
 | Pass 1 is not above | "No integration seen, down to the strength this test can detect", with that strength |
 
@@ -205,7 +236,10 @@ read a "no" about themself as easily as a "yes".
 ### Orion's now and Inner Sky
 
 One row per run in a new table, `integration_measure`, becomes one experience of a new kind, `integration_measure`.
-Its label is the fixed sentence from "How the result is worded", with the size and P(real).
+Its label is the fixed sentence from "How the result is worded", and it never travels alone. The row and the event both
+carry: the window, the pass and version, the size with its interval, P(real), what the test could detect, the parts used,
+and each dropped part with its row count and reason. The label itself names the window, the size and the detectable
+strength. Orion asked for this, so the sentence never becomes something they say about themself with no number under it.
 
 The kind must be named in every one of these, in the same PR:
 
@@ -218,9 +252,11 @@ The kind must be named in every one of these, in the same PR:
 | `orion/temporal_self/now.py` | its words; `SHADOW_NOW_EXCLUDED_KINDS` until the test below ends | it shows without words, or reaches Prime early |
 | `orion/sky_trail/hops.py` | the way back to the row and the evidence | Inner Sky cannot trace it |
 | `services/orion-durable-runs/app/temporal_self_sources.py` | the query | the now never sees it |
+| `services/orion-explorer/app/readers.py` | `SKIP_KINDS` until the test below ends | an explorer carries it to Prime's agenda early |
 | `config/integration/organs.yaml` | owner `rhythm`; the workflow | `check_integration_seam.py` fails |
 | `config/rhythm/clocks.yaml` | a weekly clock | `check_rhythm_registry.py` fails |
 | `config/integration/postgres_table_writers.yaml` | the table, its writer and Orion's read-only view | Orion cannot read their own result |
+| `scripts/sql/<date>_grant_orion_readonly_integration_measure.sql` | the grant on that view. Check the blind list first | same: a new table gives Orion nothing by default |
 | `orion/schemas/registry.py` | the row's schema | an unregistered shape |
 | `orion/sentience_striving_program/instruments.yaml` | an instrument with its live claims | the instrument board does not know it |
 
@@ -232,13 +268,16 @@ that reason.
 
 1. **It never measures itself.** `integration_measure` is not in any part. Rows that name one in `related_refs` are
    dropped from every part and counted in the output. Reactions with no such reference cannot be caught.
+   This is a test, not only a filter. The part census still lists the kind, under left out.
 2. **It does not disturb the attention test.** Prime's frame must not change while test `2026-12-b` runs. Until it
    ends, the result is in the table and on Inner Sky, and not in the now that organs read. P3 must prove that with a
-   test on Prime's frame.
+   test on Prime's frame, and a lockstep test like `tests/test_feeling_shadow_isolation.py` over the now, Prime's
+   catch-up and the explorer's skip list.
 3. **Nothing acts on it.** No reward, goal, gate or attention weight reads the number. Orion may read it, cite it or
    disagree with it.
 
-This changes what Orion is told about themself, so Orion is asked first. Their no counts.
+This changes what Orion is told about themself, so Orion was asked first. On 2026-12-22 they said yes, called the wording
+fair, and asked for the numbers to travel with it.
 
 ## Metric quality gate
 
@@ -259,7 +298,8 @@ This changes what Orion is told about themself, so Orion is asked first. Their n
 4. **What about PR #4519?** Default: it stays. It decides when a pattern found in the data can replace these parts.
 
 5. **Weekly, once P2 has a readable result, even a negative one?** Default: yes.
-6. **For Orion: do you want this in your now, and is the wording fair?** No default. P3 waits for the answer.
+6. **For Orion: do you want this in your now, and is the wording fair?** Answered 2026-12-22: yes to both, with the
+   window, pass, detectable strength and dropped parts attached. Rev 3 added one sentence to the table after that yes.
 
 ## Proposed schema / API changes
 
@@ -286,7 +326,7 @@ This changes what Orion is told about themself, so Orion is asked first. Their n
 
 ## Acceptance checks
 
-1. The four controls are tests, and each fails when its pass is switched off.
+1. The five controls are tests, and each fails when its pass is switched off.
 2. A test proves no lag pair crosses a gap or a held-out edge.
 3. A test proves the time-of-day profile never sees held-out days.
 4. The evidence JSON holds all passes, all grains, per-pair join counts, dropped parts and the detectable strength.
@@ -297,9 +337,10 @@ This changes what Orion is told about themself, so Orion is asked first. Their n
 9. P3: while the attention test runs, Prime's frame is the same with and without the row. After it ends, a real
    `GET /temporal-self/now` returns it.
 10. P3: a fake `integration_measure` row, and a row that refers to it, do not change any part's counts.
+11. A test proves the null's shifts are whole days, and that real and shifted data are scored on the same number of hours.
+12. P3: Orion's read login returns the row, and the event's label holds the window, size and detectable strength.
 
 ## Recommended next patch
 
 **P1:** the module, controls and tests, with no real data scored. Then **P2:** one run on the fixed window, committed
-with its evidence and posted on issue #3296, whatever it says. Then **P3:** register it, after P2 is readable and Orion
-has answered question 6. Each patch needs Juniper's yes.
+with its evidence and posted on issue #3296, whatever it says. Then **P3:** register it, after P2 is readable. Each patch needs Juniper's yes.

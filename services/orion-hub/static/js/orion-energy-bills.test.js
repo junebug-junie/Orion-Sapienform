@@ -26,7 +26,7 @@ test("a replaced bill has landed only once the new copy is on file", () => {
 
 test("server errors read as sentences", () => {
   assert.equal(bills.errorText({ detail: "No." }), "No.");
-  assert.equal(bills.errorText({ detail: { code: "already_on_file", message: "On file." } }), "On file.");
+  assert.equal(bills.errorText({ detail: { code: "replace", message: "On file." } }), "On file.");
   assert.equal(bills.errorText({ detail: [{ loc: ["body", "kwh_billed"], msg: "too small" }] }), "kWh billed: too small");
   assert.match(bills.errorText(null), /Nothing was saved/);
 });

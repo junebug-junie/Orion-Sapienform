@@ -27,9 +27,17 @@ _FULL_DATE = rf"({_MON})\s+(\d{{1,2}}),?\s+(\d{{4}})"
 _BILLING_DATE = re.compile(rf"billing date\W*{_FULL_DATE}", re.IGNORECASE)
 _DUE_DATE = re.compile(rf"(?:due date|due by|due on)\W*{_FULL_DATE}", re.IGNORECASE)
 # Two decimals exactly: a rate (0.098332) or a percent (1.17%) is not an amount.
-_MONEY = re.compile(r"(?<![\d.,])(-?)\s*\$?\s*(-?)(\d{1,3}(?:,\d{3})+|\d+)\.(\d{2})(?![\d%])(?!\s*%)(-?)")
+# No open-ended \\s* here: on a long run of spaces it takes minutes and holds the whole process.
+# A minus counts only when it touches the number; "(1.86)", "1.86-" and "1.86 CR" are negative too.
+_MONEY = re.compile(
+    r"(?<![\w.,])(\(?-?)\$?(-?)(\d{1,3}(?:,\d{3})+|\d+)\.(\d{2})(?![\d%])(?! %)(-|\)| ?CR\b)?", re.IGNORECASE)
+_SPACES = re.compile(r"[^\S\n]+")
+MAX_TEXT_CHARS = 200_000
+# A rider's own dates ("Sep 18 to Sep 23") are not the billing period.
+MIN_PERIOD_DAYS = 20
 _KWH = re.compile(r"(?<![\d.,])(\d{1,3}(?:,\d{3})+|\d+)\s*kwh\b", re.IGNORECASE)
 _TOTAL_KWH = re.compile(r"\b(?:total|used)\b", re.IGNORECASE)
+_NOT_THIS_BILL = re.compile(r"\b(?:average|avg|per day|daily|last|previous|prior)\b", re.IGNORECASE)
 _TOTAL = re.compile(r"\b(?:total new charges|new charges|total current charges|current charges)\b", re.IGNORECASE)
 _DUE = re.compile(r"\b(?:total amount due|amount due|total due)\b", re.IGNORECASE)
 # First match wins, so "Energy Balancing Account" is an adjustment before "energy charge" is tried.
@@ -72,13 +80,17 @@ def _date(month: str, day: str, year: int) -> Optional[date]:
         return None
 
 
-def _amount(line: str) -> Optional[float]:
-    found = list(_MONEY.finditer(line))
-    if not found:
-        return None
-    lead, inner, whole, cents, trail = found[-1].groups()
-    value = float(f"{whole.replace(',', '')}.{cents}")
-    return -value if "-" in (lead + inner + trail) else value
+def _amounts(line: str) -> list[float]:
+    out = []
+    for lead, inner, whole, cents, trail in _MONEY.findall(line):
+        value = float(f"{whole.replace(',', '')}.{cents}")
+        negative = "-" in lead + inner or trail == "-" or trail.strip().upper() == "CR" or ("(" in lead and trail == ")")
+        out.append(-value if negative else value)
+    return out
+
+
+def _kwhs(line: str) -> list[float]:
+    return [float(n.replace(",", "")) for n in _KWH.findall(line)]
 
 
 def _period(text: str, billing_date: Optional[date]) -> Optional[tuple[date, date]]:
@@ -92,7 +104,7 @@ def _period(text: str, billing_date: Optional[date]) -> Optional[tuple[date, dat
             continue
         start_year = int(y1) if y1 else end_year - (1 if _month(m1) > _month(m2) else 0)
         start, end = _date(m1, d1, start_year), _date(m2, d2, end_year)
-        if start and end and start < end:
+        if start and end and (end - start).days >= MIN_PERIOD_DAYS:
             found.add((start, end))
     return found.pop() if len(found) == 1 else None
 
@@ -102,6 +114,7 @@ def _only(values: list[float]) -> Optional[float]:
 
 
 def read_bill_text(text: str) -> BillRead:
+    text = _SPACES.sub(" ", text[:MAX_TEXT_CHARS])
     out: dict[str, Any] = {}
     notes: list[str] = []
     billed = _BILLING_DATE.search(text)
@@ -120,43 +133,41 @@ def read_bill_text(text: str) -> BillRead:
     block_kwh = 0.0
     stated_kwh: list[float] = []
     for line in text.splitlines():
-        amount = _amount(line)
-        kwh = _KWH.search(line)
+        amounts, kwhs = _amounts(line), _kwhs(line)
+        # Every figure on the line counts, so a line with two different ones settles nothing.
         if _TOTAL.search(line):
-            if amount is not None:
-                totals.append(amount)
+            totals.extend(amounts)
             continue
         if _DUE.search(line):
-            if amount is not None:
-                dues.append(amount)
+            dues.extend(amounts)
             continue
         name = next((n for n, pattern in _LINES if pattern.search(line)), None)
-        if name is not None and amount is not None:
-            sums[name] = round(sums.get(name, 0.0) + amount, 2)
-            if name == "energy_charge" and kwh:
-                block_kwh += float(kwh[1].replace(",", ""))
-        elif kwh and _TOTAL_KWH.search(line):
-            stated_kwh.append(float(kwh[1].replace(",", "")))
+        if name is not None and amounts:
+            sums[name] = round(sums.get(name, 0.0) + amounts[-1], 2)
+            if name == "energy_charge" and kwhs:
+                block_kwh += kwhs[0]
+        elif kwhs and _TOTAL_KWH.search(line) and not _NOT_THIS_BILL.search(line):
+            stated_kwh.extend(kwhs)
 
     total, amount_due = _only(totals), _only(dues)
     if total is not None:
         out["current_charges"] = total
     if amount_due is not None:
         out["amount_due"] = amount_due
-    kwh_seen = stated_kwh + ([block_kwh] if block_kwh else [])
+    # A line this bill does not print adds nothing to the sum, but stays unknown in the result.
+    adds_up = bool(sums) and total is not None and abs(round(sum(sums.values()) - total, 2)) <= SUM_TOLERANCE_USD
+    # Block kWh is whole only when the charges are: a missed second block also breaks the sum.
+    kwh_seen = stated_kwh + ([block_kwh] if block_kwh and adds_up else [])
     kwh_billed = _only(kwh_seen)
     if kwh_billed is not None:
         out["kwh_billed"] = kwh_billed
     elif kwh_seen:
         notes.append("The bill's kWh figures did not agree with each other, so kWh is left blank.")
 
-    if sums:
-        # A line this bill does not print adds nothing to the sum, but stays unknown in the result.
-        gap = None if total is None else round(sum(sums.values()) - total, 2)
-        if gap is not None and abs(gap) <= SUM_TOLERANCE_USD:
-            out.update(sums)
-        else:
-            notes.append("The charge lines found did not add up to the bill's total, so they are left blank.")
+    if adds_up:
+        out.update(sums)
+    elif sums:
+        notes.append("The charge lines found did not add up to a clear total, so they are left blank.")
     return BillRead(
         fields=out,
         missing=tuple(n for n in (*REQUIRED_FIELDS, "taxes") if n not in out),

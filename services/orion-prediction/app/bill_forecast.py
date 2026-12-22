@@ -133,8 +133,14 @@ def build_ledger(tariff: Tariff, tz: ZoneInfo, cycle_start_day: int, intervals: 
 
 
 def read_dates(bills: Iterable[EnergyBillActualV1]) -> list[date]:
-    out: set[date] = set()
+    # A re-issued bill keeps its start but can move its end; the old end was not a meter read.
+    newest: dict[date, EnergyBillActualV1] = {}
     for b in bills:
+        cur = newest.get(b.billing_period_start)
+        if cur is None or b.retrieved_at > cur.retrieved_at:
+            newest[b.billing_period_start] = b
+    out: set[date] = set()
+    for b in newest.values():
         out.update((b.billing_period_start, b.billing_period_end))
     return sorted(out)
 

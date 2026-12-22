@@ -2,6 +2,10 @@
 bills (see test_energy_tariff.py), but no real bill's text was available when this was written."""
 from __future__ import annotations
 
+import time
+
+import pytest
+
 from orion.energy.bill_text import charges_gap_usd, read_bill_text
 
 BILL = """Billing Date: Oct 20, 2026   Due Date: Nov 15, 2026
@@ -59,3 +63,29 @@ def test_unrelated_text_finds_nothing() -> None:
 
 def test_an_absent_line_is_unknown_not_zero() -> None:
     assert charges_gap_usd({"current_charges": 10.0, "energy_charge": 9.0}) is None
+
+
+@pytest.mark.parametrize("line,key", [
+    ("Current charges 427.39 Previous balance 554.99", "current_charges"),
+    ("New charges $427.39 due by Nov 15, 2026 after which late fee of 5.00", "current_charges"),
+    ("Total usage last month 3,772 kWh this month 3,106 kWh", "kwh_billed"),
+    ("You used 100 kWh per day on average", "kwh_billed"),
+    ("Energy Charge - Block 1 for 400 kWh 36.56", "kwh_billed"),
+    ("Schedule 92 for Sep 18, 2026 to Sep 23, 2026", "billing_period_start"),
+])
+def test_an_unclear_line_is_left_blank(line: str, key: str) -> None:
+    assert key not in read_bill_text(line).fields
+
+
+@pytest.mark.parametrize("line,total", [
+    ("Current Charges - 427.39", 427.39), ("Current Charges -$427.39", -427.39),
+    ("Total New Charges $10.00 CR", -10.0), ("Total New Charges ($10.00)", -10.0),
+])
+def test_signs(line: str, total: float) -> None:
+    assert read_bill_text(line).fields["current_charges"] == total
+
+
+def test_a_long_run_of_spaces_is_quick() -> None:
+    started = time.monotonic()
+    read_bill_text("Service" + " " * 50_000 + "Total")
+    assert time.monotonic() - started < 1.0

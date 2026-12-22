@@ -153,6 +153,13 @@ def test_match_bill_uses_the_ledgers_read_snap_and_prefers_the_latest_reissue():
     assert B.match_bill(date(2026, 9, 18), [a]) is None
 
 
+def test_a_reissued_bills_old_end_date_is_not_a_meter_read():
+    first = EnergyBillActualV1(**_bill(date(2026, 10, 19), date(2026, 11, 18), 3000.0))
+    fixed = EnergyBillActualV1(**{**_bill(date(2026, 10, 19), date(2026, 11, 17), 3000.0),
+                                  "retrieved_at": first.retrieved_at + timedelta(days=1)})
+    assert B.read_dates([first, fixed]) == B.read_dates([fixed, first]) == [date(2026, 10, 19), date(2026, 11, 17)]
+
+
 def test_settlement_uses_the_pre_tax_basis_and_a_bill_without_tax_cannot_settle_dollars():
     row = {"kwh_lo80": 2900.0, "kwh_hi80": 3100.0, "usd_lo80": 90.0, "usd_hi80": 96.0}
     now = datetime(2026, 11, 22, tzinfo=UTC)

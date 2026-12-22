@@ -55,6 +55,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(routes, "_bills_query", bills)
     monkeypatch.setattr(routes, "_today", lambda: date(2026, 12, 22))
     monkeypatch.setattr(routes.settings, "HUB_ENERGY_BILL_INBOX_DIR", str(tmp_path), raising=False)
+    routes._landing.clear()
     app = FastAPI()
     app.include_router(routes.router)
     return TestClient(app)
@@ -121,6 +122,7 @@ def test_saved_bill_is_the_file_orion_energy_reads(client, tmp_path) -> None:
     ({"billing_period_end": "2027-01-18"}, 422),
     ({"billing_period_end": "2026-12-25", "billing_period_start": "2026-11-20"}, 422),
     ({"billing_period_start": "2026-10-10"}, 422),
+    ({"billing_period_start": "2026-10-29"}, 409),
     ({"billing_period_start": "2026-09-18", "billing_period_end": "2026-10-19"}, 409),
     ({"energy_charge": 300, "customer_charge": 12, "adjustments": 30, "fees": 0.16, "credits": -0.5}, 422),
     ({"kwh_billed": 0}, 422),
@@ -142,3 +144,20 @@ def test_missing_mount_saves_nothing_and_says_so(client, tmp_path, monkeypatch) 
     res = client.post("/api/energy/bills", json=NOVEMBER)
     assert res.status_code == 503 and "nothing was saved" in res.json()["detail"]
     assert not gone.exists()
+
+
+def test_a_bill_after_a_missing_one_saves_once_confirmed(client) -> None:
+    december = {**NOVEMBER, "billing_period_start": "2026-11-18", "billing_period_end": "2026-12-18"}
+    res = client.post("/api/energy/bills", json=december)
+    assert res.status_code == 409 and res.json()["detail"]["code"] == "confirm_dates"
+    assert client.post("/api/energy/bills", json={**december, "confirm_dates": True}).status_code == 200
+    assert client.post("/api/energy/bills", json=NOVEMBER).status_code == 200
+
+
+def test_a_bill_still_on_its_way_counts_as_on_file(client, tmp_path) -> None:
+    assert client.post("/api/energy/bills", json=NOVEMBER).status_code == 200
+    again = client.post("/api/energy/bills", json={**NOVEMBER, "kwh_billed": 5})
+    assert again.status_code == 409 and again.json()["detail"]["code"] == "replace"
+    fixed = {**NOVEMBER, "billing_period_end": "2026-11-17", "replace": True}
+    assert client.post("/api/energy/bills", json=fixed).status_code == 200
+    assert [p.name for p in tmp_path.iterdir()] == ["hub-bill-2026-10-19-to-2026-11-17.json"]

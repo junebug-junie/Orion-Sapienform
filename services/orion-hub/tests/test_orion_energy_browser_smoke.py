@@ -179,8 +179,8 @@ def test_a_pdf_fills_the_form_and_save_puts_the_bill_on_file():
         assert "Still needed: kWh billed" in page.inner_text("#oeBillMsg") and saved == []
         page.fill('[name="kwh_billed"]', "2800")
         page.click("#oeBillSave")
-        page.wait_for_function("() => document.getElementById('oeBillMsg').textContent === 'Bill saved and on file.'")
-        assert saved == [{"replace": False, "billing_period_start": "2026-10-19", "billing_period_end": "2026-11-18",
+        page.wait_for_function("() => document.getElementById('oeBillWait').textContent === 'Bill for Oct 19, 2026 to Nov 18, 2026: saved and on file.'")
+        assert saved == [{"billing_period_start": "2026-10-19", "billing_period_end": "2026-11-18",
                           "current_charges": 360, "kwh_billed": 2800}]
         assert "$360.00" in page.inner_text("#oeBillList") and page.inner_text("#oeBillMissing") == ""
         browser.close()

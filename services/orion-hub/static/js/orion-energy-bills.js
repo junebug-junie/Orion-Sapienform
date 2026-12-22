@@ -93,7 +93,8 @@
   function init(doc) {
     var el = function (id) { return doc.getElementById(id); };
     var form = el("oeBillForm"), msg = el("oeBillMsg"), save = el("oeBillSave"), pdf = el("oeBillPdf");
-    var replacing = false;
+    var CONFIRM = { replace: "Replace the bill on file", confirm_dates: "Dates are right, save it" };
+    var confirmed = {};
 
     el("oeBillFields").innerHTML = FIELDS.map(function (f) {
       return '<label class="block text-[11px] text-gray-400">' + esc(f.label) + (f.required ? " (needed)" : "") +
@@ -106,9 +107,16 @@
       msg.className = "text-xs mt-2 " + (tone === "bad" ? "text-red-400" : tone === "good" ? "text-emerald-400" : "text-gray-300");
     }
 
-    function setReplacing(on) {
-      replacing = on;
-      save.textContent = on ? "Replace the bill on file" : "Save bill";
+    function clearConfirmed() {
+      confirmed = {};
+      save.textContent = "Save bill";
+    }
+
+    // Its own line, and it names the bill: the next bill's form may already be open by then.
+    function sayWait(payload, text, tone) {
+      var line = el("oeBillWait");
+      line.textContent = "Bill for " + fmtDay(payload.billing_period_start) + " to " + fmtDay(payload.billing_period_end) + ": " + text;
+      line.className = "text-xs mt-2 " + (tone === "bad" ? "text-red-400" : tone === "good" ? "text-emerald-400" : "text-gray-300");
     }
 
     function openForm(fields) {
@@ -116,7 +124,7 @@
         var v = fields[f.name];
         form.elements[f.name].value = v === undefined || v === null ? "" : v;
       });
-      setReplacing(false);
+      clearConfirmed();
       form.classList.remove("hidden");
     }
 
@@ -136,9 +144,9 @@
 
     function waitFor(payload, submittedAt, deadline) {
       return refresh().then(function (bills) {
-        if (landed(bills, payload, submittedAt)) { say("Bill saved and on file.", "good"); return; }
+        if (landed(bills, payload, submittedAt)) { sayWait(payload, "saved and on file.", "good"); return; }
         if (Date.now() > deadline) {
-          say("The bill was handed over but has not shown up on file after 3 minutes. Check the orion-energy log.", "bad");
+          sayWait(payload, "handed over, but not on file after 3 minutes. Check the orion-energy log.", "bad");
           return;
         }
         setTimeout(function () { waitFor(payload, submittedAt, deadline); }, POLL_MS);
@@ -148,7 +156,7 @@
     el("oeBillUpload").onclick = function () { pdf.click(); };
     el("oeBillType").onclick = function () { openForm({}); say("Copy the numbers from the bill. Leave blank what it doesn't show."); };
     el("oeBillCancel").onclick = function () { form.classList.add("hidden"); say(""); };
-    form.oninput = function () { if (replacing) setReplacing(false); };
+    form.oninput = clearConfirmed;
 
     pdf.onchange = function () {
       var file = pdf.files && pdf.files[0];
@@ -180,20 +188,21 @@
       say("Saving…");
       fetch("/api/energy/bills", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(Object.assign({ replace: replacing }, payload)),
+        body: JSON.stringify(Object.assign({}, confirmed, payload)),
       })
         .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, body: j }; }); })
         .catch(function () { return { ok: false, body: null }; })
         .then(function (res) {
           save.disabled = false;
           if (!res.ok) {
-            var known = res.body && res.body.detail && res.body.detail.code === "already_on_file";
-            setReplacing(!!known);
-            say(errorText(res.body) + (known ? " Press the button again to replace it." : ""), "bad");
+            var code = res.body && res.body.detail && res.body.detail.code;
+            if (CONFIRM[code]) { confirmed[code] = true; save.textContent = CONFIRM[code]; }
+            say(errorText(res.body), "bad");
             return;
           }
           form.classList.add("hidden");
-          say("Handed over. It shows up below within about a minute…");
+          say("");
+          sayWait(payload, "handed over. It shows up below within about a minute…");
           return waitFor(payload, res.body.submitted_at, Date.now() + WAIT_MS);
         });
     };

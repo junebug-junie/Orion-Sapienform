@@ -257,6 +257,7 @@ def test_the_letter_is_shown_what_orion_took_on_and_marks_exactly_what_it_was_sh
         assert calls == [["c-1"], ["c-1"]] and world.marked == ["c-1"]
         detail = finish_detail(snap.values)
         assert detail["letter_inputs"] == 1 and detail["letter_inputs_unread"] is False
+        assert detail["letter_inputs_cited"] == 0   # this letter names no [intention:<id>]
     asyncio.run(scenario())
 
 

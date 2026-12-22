@@ -109,21 +109,34 @@ CITE_LETTER_INPUTS = (
     "When a sentence uses one, copy its [intention:<id>] into the same sentence, exactly as shown.")
 
 
+# Any bracketed ref, of a kind the letter knows or not: [arc:7], [event:x], [intention:y].
+_ANY_REF = re.compile(r"\[([a-z_]+:[^\]\s]+)\]")
+
+
 def letter_input_lines(inputs: Sequence[Mapping[str, Any]]) -> str:
-    """The section, or "" with no inputs. Each reply is quoted line by line, so its own headings stay inside it."""
+    """The section, or "" with no inputs. Each reply is quoted line by line, so its own headings stay inside it.
+
+    A bracketed ref inside a reply is put in round brackets, as the chat text is (day_input.py): the letter was shown the
+    reply, not the record the reply names, so the only ref this section offers to cite is the reply's own. The cut counts
+    the quote marks too, so LETTER_INPUT_CHARS holds whatever the reply's line lengths are."""
     if not inputs:
         return ""
     out = [LETTER_INPUTS_HEADING]
     for row in inputs:
         at = row["stored_at"]
         when = at.strftime("%Y-%m-%d %H:%MZ") if isinstance(at, datetime) else str(at)
-        text = str(row["reply_text"]).strip()
-        if len(text) > LETTER_INPUT_CHARS:
-            text = text[:LETTER_INPUT_CHARS].rstrip() + "\n(cut here: the reply was longer)"
+        text = _ANY_REF.sub(r"(\1)", str(row["reply_text"]).strip())
+        quoted = "\n".join(f"> {line}".rstrip() for line in text.splitlines())
+        if len(quoted) > LETTER_INPUT_CHARS:
+            quoted = quoted[:LETTER_INPUT_CHARS].rstrip() + "\n> (cut here: the reply was longer)"
         what = "something that won my attention" if row["source"] == "attention_win" else str(row["source"])
-        out.append(f"### [{row['ref']}] I took on {what}; my reply was stored {when}\n"
-                   + "\n".join(f"> {line}".rstrip() for line in text.splitlines()))
+        out.append(f"### [{row['ref']}] I took on {what}; my reply was stored {when}\n{quoted}")
     return "\n\n".join(out)
+
+
+def cited_inputs(letter: str, inputs: Sequence[Mapping[str, Any]]) -> int:
+    """How many of the replies it was shown the letter cites, each by its own [intention:<id>]."""
+    return sum(1 for ref in {str(row["ref"]) for row in inputs} if f"[{ref}]" in (letter or ""))
 
 
 def missed_lines(brief: OrionDayRunBriefV1) -> list[str]:
@@ -199,5 +212,5 @@ def split_letter(text: str) -> LetterParts:
     return LetterParts(note, items, "\n".join(f"- {t}" for t in items))
 
 
-__all__ = ["CITE_LETTER_INPUTS", "CITE_ROUNDUP", "LETTER_INPUTS_HEADING", "LETTER_INPUTS_MAX", "LETTER_INPUT_CHARS", "ROUNDUP_MARK", "LetterParts", "MAX_THREADS", "NO_THREADS_MD", "THREADS_HEADING", "THREAD_CHARS", "WRITING_INSTRUCTIONS",
+__all__ = ["CITE_LETTER_INPUTS", "cited_inputs", "CITE_ROUNDUP", "LETTER_INPUTS_HEADING", "LETTER_INPUTS_MAX", "LETTER_INPUT_CHARS", "ROUNDUP_MARK", "LetterParts", "MAX_THREADS", "NO_THREADS_MD", "THREADS_HEADING", "THREAD_CHARS", "WRITING_INSTRUCTIONS",
            "build_letter_prompt", "letter_input_lines", "missed_lines", "split_letter"]

@@ -83,10 +83,12 @@ def test_the_context_asked_for_holds_a_full_section_of_orions_own_replies():
     from orion.orion_day.budget import CHARS_PER_TOKEN
     from orion.orion_day.letter_turn import CITE_LETTER_INPUTS, LETTER_INPUT_CHARS, LETTER_INPUTS_MAX, letter_input_lines
 
-    row = {"source": "attention_win", "ref": "intention:" + "a" * 16, "stored_at": datetime(2026, 9, 29, tzinfo=timezone.utc),
-           "reply_text": ("x" * 79 + "\n") * (LETTER_INPUT_CHARS // 40)}
-    section = letter_input_lines([row] * LETTER_INPUTS_MAX) + CITE_LETTER_INPUTS
-    assert len(section) / CHARS_PER_TOKEN <= LETTER_INPUTS_TOKENS
+    # Short lines too: each line gains a quote mark, and 20-character bullets once pushed a full section past the reserve.
+    for line in ("x" * 79, "- " + "x" * 18, "x", ""):
+        row = {"source": "attention_win", "ref": "intention:" + "a" * 16, "stored_at": datetime(2026, 9, 29, tzinfo=timezone.utc),
+               "reply_text": "start\n" + (line + "\n") * LETTER_INPUT_CHARS + "end"}
+        section = letter_input_lines([row] * LETTER_INPUTS_MAX) + CITE_LETTER_INPUTS
+        assert len(section) / CHARS_PER_TOKEN <= LETTER_INPUTS_TOKENS, repr(line)
 
 
 def test_request_requires_admission_and_a_matching_brief():

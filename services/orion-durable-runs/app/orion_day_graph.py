@@ -53,7 +53,7 @@ from app.harness_step import (
 )
 from orion.journaler.schemas import JournalEntryWriteV1
 from orion.orion_day.budget import chronology_citations, extract_refs, gate_event_refs
-from orion.orion_day.letter_turn import MAX_THREADS, NO_THREADS_MD, build_letter_prompt, split_letter
+from orion.orion_day.letter_turn import MAX_THREADS, NO_THREADS_MD, build_letter_prompt, cited_inputs, split_letter
 from orion.schemas.temporal_self import DayCitationCheckV1
 from orion.temporal_self.citations import check_arc_citations
 from orion.schemas.orion_day import (
@@ -116,6 +116,8 @@ class OrionDayState(TypedDict, total=False):
     # The orion_letter_input rows this letter was shown (correlation ids), and whether that read failed.
     letter_input_ids: list[str]
     letter_inputs_unread: bool
+    # How many of them the letter cites by [intention:<id>]. Reported, not enforced.
+    letter_inputs_cited: int
     letter_written: bool
     persisted: bool
     persist_outcome: str | None
@@ -314,6 +316,7 @@ def finish_detail(state: dict) -> dict[str, Any]:
                                           ("carry_forward", state.get("carry_forward_arc_citations"))) if c},
         "letter_inputs": len(state.get("letter_input_ids") or []),
         "letter_inputs_unread": bool(state.get("letter_inputs_unread")),
+        "letter_inputs_cited": int(state.get("letter_inputs_cited") or 0),
         "letter_attempts": step.get("attempts"),
         "harness_step_count": (step.get("debug") or {}).get("harness_step_count"),
         "hold_takebacks": int(state.get("hold_takebacks") or 0),
@@ -355,9 +358,11 @@ def build_orion_day_graph(deps: OrionDayDeps, admission: AdmissionDeps, checkpoi
                 source_tag=ORION_DAY_LETTER_SOURCE_TAG, session_id=ORION_DAY_LETTER_SESSION_ID,
                 retrieval_query=f"my day {brief.letter_date.isoformat()}", require_lookup=False)
             # Inside the attempt: a too-short letter is a failed attempt, never a checkpointed one.
-            return {"record": record, "gated": check_letter(record["text"], brief),
+            gated = check_letter(record["text"], brief)
+            return {"record": record, "gated": gated,
                     "inputs": {"letter_input_ids": [str(r["correlation_id"]) for r in inputs],
-                               "letter_inputs_unread": unread}}
+                               "letter_inputs_unread": unread,
+                               "letter_inputs_cited": cited_inputs(f"{gated['note_md']}\n{gated['carry_forward_md']}", inputs)}}
 
         try:
             result = await admission.execute({**state, "step_correlation_id": correlation_id}, operation)

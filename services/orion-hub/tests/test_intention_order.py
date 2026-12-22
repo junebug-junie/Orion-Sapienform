@@ -489,11 +489,22 @@ def test_next_letter_stores_the_reply_once_and_answers_with_the_row_as_proof():
 def test_next_letter_stores_nothing_without_a_finished_reply():
     for run, status in (({"status": "running"}, "not_ready"), ({"status": "failed", "error": "x"}, "failed"), (None, "failed"),
                         ({**CARRIED_WIN, "harness_steps": {"carry": {"text": " "}}}, "failed"),
-                        ({**CARRIED_WIN, "harness_steps": {"carry": {"text": "Nothing to say about it.\n\nPASS"}}}, "failed"),
+                        ({**CARRIED_WIN, "harness_steps": {"carry": {"text": "PASS"}}}, "failed"),
+                        ({**CARRIED_WIN, "harness_steps": {"carry": {"text": "**PASS.**\n"}}}, "failed"),
                         ({**CARRIED_WIN, "carry": {}}, "unavailable")):
         d, _ = _letter_desk(run)
         assert asyncio.run(d.deliver(_letter_req())).status == status
         assert d.conn.inputs == {}
+
+
+def test_next_letter_keeps_a_report_that_has_a_pass_line_in_it():
+    """The carry prompt never offers PASS as an answer. A line that says a check passed is part of what Orion found."""
+    for text in ("Sensor self-check:\nPASS\n\nThe reading held for two hours.",
+                 "## Pass\nI compared both runs.", "I looked at both runs. The second came back clean. PASS"):
+        d, _ = _letter_desk({**CARRIED_WIN, "harness_steps": {"carry": {"text": text}}})
+        res = asyncio.run(d.deliver(_letter_req()))
+        assert res.status == "already_delivered" and res.stored
+        assert [row[3] for row in d.conn.inputs.values()] == [text]
 
 
 def test_next_letter_waits_for_a_missing_table_and_fails_on_a_refused_value():

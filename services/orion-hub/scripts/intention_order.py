@@ -117,7 +117,7 @@ from orion.schemas.intention import (
     IntentionSourceV1,
 )
 from scripts.chore_events import write_chore_event
-from scripts.endogenous_outreach import is_pass_response
+from scripts.endogenous_outreach import pass_shape
 from scripts.orion_day_order import DurableUnavailable
 
 logger = logging.getLogger("orion-hub.intention_order")
@@ -846,9 +846,11 @@ class IntentionDesk:
         text = str(step.get("text") or "").replace("\x00", "").strip()
         if not text:
             return self._deliver_result(req, "failed", detail="the run completed with no reply text")
-        # The chat route's PASS check. Its other content check is not used here: it asks whether an internal signal Orion
-        # names is active right now, and this reply is about a reading that won their attention earlier.
-        if is_pass_response(text):
+        # Refused: a reply that is nothing but the word PASS. The carry prompt never offers PASS as an answer, so a report with
+        # a PASS line in it (a check that passed) is a finding, and the chat route's wider PASS check would throw it away.
+        # The chat route's other content check is not used here either: it asks whether an internal signal Orion names is
+        # active right now, and this reply is about a reading that won their attention earlier.
+        if pass_shape(text) == "bare":
             return self._deliver_result(req, "failed", detail="the reply was a PASS: nothing to put in the letter")
         source = str((run.get("carry") or {}).get("source") or "")
         if not source:

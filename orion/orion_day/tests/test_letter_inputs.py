@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+from orion.orion_day.budget import extract_refs
 from orion.orion_day.letter_turn import (
-    CITE_LETTER_INPUTS, LETTER_INPUT_CHARS, LETTER_INPUTS_HEADING, build_letter_prompt,
+    CITE_LETTER_INPUTS, LETTER_INPUT_CHARS, LETTER_INPUTS_HEADING, build_letter_prompt, cited_inputs, letter_input_lines,
 )
 from orion.orion_day.tests.test_letter_turn import _brief
 
@@ -33,5 +34,20 @@ def test_an_input_is_shown_as_something_orion_did_with_its_ref_and_time():
 def test_a_long_reply_is_cut_and_says_so():
     brief, _ = _brief()
     prompt = build_letter_prompt(brief, [{**ROW, "reply_text": "x" * (LETTER_INPUT_CHARS + 50)}])
-    assert "x" * LETTER_INPUT_CHARS in prompt and "x" * (LETTER_INPUT_CHARS + 1) not in prompt
+    # The cut counts the "> " in front of the line, so the quoted reply is LETTER_INPUT_CHARS long.
+    assert "> " + "x" * (LETTER_INPUT_CHARS - 2) + "\n" in prompt and "x" * (LETTER_INPUT_CHARS - 1) not in prompt
     assert "cut here: the reply was longer" in prompt
+
+
+def test_a_ref_inside_a_reply_is_not_offered_to_the_letter_as_a_record():
+    """The carry prompt asks for record ids, so a reply names them. The letter was shown the reply, not those records."""
+    row = {**ROW, "reply_text": "I used [arc:7] and [event:zz9]. See also [intention:bbbbbbbbbbbbbbbb]."}
+    section = letter_input_lines([row])
+    assert "(arc:7)" in section and "(event:zz9)" in section and "(intention:bbbbbbbbbbbbbbbb)" in section
+    assert extract_refs(section) == [] and section.count("[intention:") == 1   # only the reply's own ref is left to cite
+
+
+def test_the_letter_is_counted_for_each_reply_it_cites_by_its_own_ref():
+    other = {**ROW, "correlation_id": "c2", "ref": "intention:cccccccccccccccc"}
+    assert cited_inputs("I looked into the humidity [intention:aaaaaaaaaaaaaaaa], twice [intention:aaaaaaaaaaaaaaaa].", [ROW, other]) == 1
+    assert cited_inputs("Nothing cited, though (intention:aaaaaaaaaaaaaaaa) is named.", [ROW, other]) == 0

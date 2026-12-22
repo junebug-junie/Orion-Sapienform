@@ -1395,6 +1395,7 @@ async def websocket_endpoint(websocket: WebSocket):
             # A rest note (orion/rest_mode/notes.py) was sent by a button: it answers no outreach.
             if bus and not no_write:
                 reply_stamp = rest_note_meta(data) or await reply_stamp_for_session(session_id)
+                reply_stamp = lanes.first_to_answer(message, reply_stamp)
             # Deterministic chat claim for a named PR: do not enter the unified FCC turn.
             if client_mode in ("orion", "agent"):
                 from scripts.pr_review_claim_chat import handle_pr_review_claim_chat
@@ -2176,7 +2177,9 @@ async def websocket_endpoint(websocket: WebSocket):
                 council_debug = _extract_council_debug_from_result(resp)
                 if council_debug:
                     ws_payload["council_debug"] = council_debug
-            await websocket.send_json(await _with_biometrics(ws_payload, cache=biometrics_cache))
+            # TurnSocket: a page that left must not cost the reply its save, which is further down.
+            await TurnSocket(websocket, correlation_id=trace_id).send_json(
+                await _with_biometrics(ws_payload, cache=biometrics_cache))
 
             # NO AUTO-INVITE TO CLAUDE HERE, DELIBERATELY. Removed 2026-09-08
             # on Juniper's call: this block used to ship every Orion reply --

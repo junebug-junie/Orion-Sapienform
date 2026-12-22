@@ -63,6 +63,8 @@ class LaneMessage:
     # False once it runs in a way Hub cannot end (a Quick or Story turn, or a turn whose reply is already
     # here). Still waiting for its lane, it can always be taken back.
     can_stop: bool = True
+    # The unprompted message of Orion's this one is stamped as answering (first_to_answer).
+    answers_outreach: Optional[str] = None
 
 
 @dataclass(eq=False)
@@ -134,6 +136,19 @@ class ConnectionLanes:
                 await lane.wake.wait()
             lane.current = lane.waiting.popleft()
             yield lane.current
+
+    def first_to_answer(self, message: LaneMessage, stamp: Dict[str, Any]) -> Dict[str, Any]:
+        """Only one of her messages is the answer to something Orion sent unprompted. The database shows
+        that it was answered only once that turn is over, so while it runs, a message on another lane would
+        be saved as the answer too."""
+        target = stamp.get("in_reply_to")
+        if target and any(
+            lane.current is not None and lane.current is not message and lane.current.answers_outreach == target
+            for lane in self.lanes.values()
+        ):
+            return {}
+        message.answers_outreach = target
+        return stamp
 
     async def stop(
         self,

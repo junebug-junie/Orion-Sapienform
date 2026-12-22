@@ -424,3 +424,69 @@ def test_a_refresh_on_a_real_server_lets_the_turn_finish(hub):
             await serving
 
     asyncio.run(main())
+
+
+def test_only_the_first_of_two_open_turns_is_her_answer_to_an_outreach(hub, monkeypatch):
+    """The database shows the outreach as answered only once a turn is saved, so both would be stamped."""
+    async def stamp(_sid):
+        return {"in_reply_to": "out-1", "in_reply_to_source": "curiosity_outreach"}
+    monkeypatch.setattr(wh, "reply_stamp_for_session", stamp)
+    monkeypatch.setattr(hub.main, "bus", object())
+    import orion.hub.turn_orchestrator as orch
+    meta, inner = {}, orch.run_unified_turn
+
+    async def spy(websocket, **kwargs):
+        meta[kwargs["user_message"]] = (kwargs.get("client_meta") or {}).get("in_reply_to")
+        return await inner(websocket, **kwargs)
+    monkeypatch.setattr(orch, "run_unified_turn", spy)
+
+    async def scenario(page, model):
+        page.send(_msg("yes, tell me", DEEP, no_write=False))
+        await _until(lambda: model.started == ["yes, tell me"])
+        page.send(_msg("what is for lunch", no_write=False))
+        await _until(lambda: len(model.started) == 2)
+        assert meta == {"yes, tell me": "out-1", "what is for lunch": None}
+        model.crash("yes, tell me")
+        await _until(lambda: page.closed() == ["yes, tell me"])
+        page.send(_msg("as I said, yes", DEEP, no_write=False))
+        await _until(lambda: len(model.started) == 3)
+        assert meta["as I said, yes"] == "out-1", "the turn that held it died unsaved, so it is free again"
+    hub(scenario)
+
+
+def test_a_quick_reply_is_saved_when_the_page_left_before_it_came(hub, monkeypatch):
+    saved, asked, answer = [], asyncio.Event(), asyncio.Event()
+
+    async def no_stamp(_sid):
+        return {}
+
+    async def save(_bus, envelopes, *_a, **_k):
+        saved.extend(e.payload.get("role") if isinstance(e.payload, dict) else e.payload.role for e in envelopes)
+
+    class _Cortex:
+        async def chat(self, *_a, **_k):
+            asked.set()
+            await answer.wait()
+            return SimpleNamespace(cortex_result=None, final_text="the quick reply", model_dump=lambda **_k: {})
+
+    class _Bus:
+        async def publish(self, *_a, **_k): ...
+
+    async def nothing(*_a, **_k): ...
+    monkeypatch.setattr(wh, "reply_stamp_for_session", no_stamp)
+    monkeypatch.setattr(wh, "publish_chat_history", save)
+    monkeypatch.setattr(wh, "publish_chat_turn", nothing)
+    monkeypatch.setattr(wh, "hub_effective_chat_text", lambda _r: "the quick reply")
+    monkeypatch.setattr(hub.main, "bus", _Bus())
+    monkeypatch.setattr(hub.main, "cortex_client", _Cortex())
+    for name in ("ENABLE_PRE_TURN_APPRAISAL", "PUBLISH_HUB_CHAT_GRAMMAR", "HUB_HISTORY_ALL_CHATS_ENABLED"):
+        monkeypatch.setattr(wh.settings, name, False, raising=False)
+
+    async def scenario(page, _model):
+        page.send({"text_input": "hi", "mode": "brain", "session_id": "sid-lanes", "disable_tts": True})
+        await asyncio.wait_for(asked.wait(), 5)
+        page.leave()
+        await _until(lambda: page.client_state == WebSocketState.DISCONNECTED)
+        answer.set()
+        await _until(lambda: "assistant" in saved)
+    hub(scenario)

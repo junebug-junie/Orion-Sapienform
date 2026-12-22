@@ -131,8 +131,20 @@ def test_a_missing_fold_rule_or_a_failed_load_is_said_above_the_chat_once():
       api.onFrame({kind: "session_thread_turn", thread_id: "t9", turn_id: "u9", speaker: "session", text: "x"}, doc, fetchFn);
       return [failed, n, said()];
     """)
-    assert got == [["Session threads could not load: Hub answered 503. Reload the page to try again."], 0,
+    assert got == [["Session threads from the last 48 hours could not load: Hub answered 503. "
+                    "New ones still show here as they arrive. Reload the page to get the rest."], 0,
                    ["Session threads could not load: consult.js is missing or old. Reload the page to try again."]]
+
+
+def test_a_live_turn_after_a_failed_list_still_shows_and_the_notice_stays_true():
+    got = _node("""
+      await api.loadRecent(async () => ({ok: false, status: 503}), doc);
+      api.onFrame({kind: "session_thread_turn", thread_id: "t9", turn_id: "u9", speaker: "session", text: "x",
+                   title: "feat: live", status: "held"}, doc, fetchFn);
+      return [lines().length, card.children.filter(n => n !== conv).map(n => n.textContent)];
+    """)
+    assert got[0] == 1 and len(got[1]) == 1
+    assert "last 48 hours could not load" in got[1][0] and "New ones still show here" in got[1][0]
 
 
 def test_a_live_frame_makes_or_updates_the_line_and_orions_turn_moves_it_to_the_bottom():

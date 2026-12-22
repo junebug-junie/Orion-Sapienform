@@ -3319,11 +3319,23 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // The socket is gone, so no frame about these turns can arrive any more.
   function loseSocketTurns() {
-    turnTracker.running('ws').forEach((turn) => finishTurn(turn, {
-      note: 'connection lost',
-      title: 'The connection dropped, so the reply will not show up here. If Orion had already started, the turn finishes and is saved. If the message was still waiting for its lane, it was not answered: send it again.',
-      repaint: false,
-    }));
+    turnTracker.running('ws').forEach((turn) => {
+      // A voice message with no transcript yet has no line to write the note on.
+      if (!turn.node) {
+        appendMessage('System', 'The connection dropped before your voice message was written out. Orion may still answer it, but the reply will not show up here.', 'text-yellow-400');
+      }
+      finishTurn(turn, {
+        note: 'connection lost',
+        title: 'The connection dropped, so the reply will not show up here. If Orion had already started, the turn finishes and is saved. If the message was still waiting for its lane, it was not answered: send it again.',
+        repaint: false,
+      });
+    });
+  }
+
+  // A turn that failed or was put off must not end looking like an answered one.
+  function noteTurnProblem(frame, problem) {
+    const turn = turnTracker.find({ clientTurnId: frame.client_turn_id, correlationId: frame.correlation_id });
+    if (turn) turn.problem = problem;
   }
 
   function openCockpitForTurn(turn) {
@@ -10639,18 +10651,21 @@ document.addEventListener("DOMContentLoaded", () => {
     hubPairButtons.forEach((button) => {
       const on = mode === button.dataset.mode && (mode === 'orion' || selectedLlmRoute === button.dataset.route);
       button.setAttribute('aria-pressed', on ? 'true' : 'false');
+      button.classList.toggle('is-down', routeStatusIsDown(button.dataset.route));
     });
   }
 
   function applyHubPair(button) {
     const { mode, route } = button.dataset;
-    applyHubModeSelection(mode, { silent: true });
-    syncComputeSelection(route);
-    if (mode !== 'orion' && selectedLlmRoute !== route) {
-      updateStatus(`${route} is not in the Compute list right now, so Compute is on ${selectedLlmRoute}.`);
+    const listed = pickableComputeRouteIds().includes(route);
+    if (mode !== 'orion' && !listed) {
+      updateStatus(`${route} is not in the Compute list right now, so nothing was changed.`);
       return;
     }
-    updateStatus(`Next message: ${button.textContent.trim()}`);
+    applyHubModeSelection(mode, { silent: true });
+    if (listed) syncComputeSelection(route);
+    const down = routeStatusIsDown(route) ? `. ${route} is down, so Hub asks before it sends` : '';
+    updateStatus(`Next message: ${button.textContent.trim()}${down}`);
   }
 
   function applyHubModeSelection(modeKey, { silent = false } = {}) {
@@ -11923,6 +11938,7 @@ document.addEventListener("DOMContentLoaded", () => {
             ? window.OrionDraftRevision.findDraft(conversationDiv, d.correlation_id)
             : null;
           if (d.type === 'turn_deferred') {
+            noteTurnProblem(d, 'deferred');
             if (pendingDraftNode) window.OrionDraftRevision.settleWithoutFinal(pendingDraftNode);
             appendMessage(
               'System',
@@ -11940,6 +11956,7 @@ document.addEventListener("DOMContentLoaded", () => {
             return;
           }
           if (d.type === 'turn_error') {
+            noteTurnProblem(d, 'failed');
             // A turn that crashed reports itself, and then Hub reports the crash.
             if (d.phase === 'hub' && turnErrorsShown.has(d.correlation_id)) return;
             if (d.correlation_id) turnErrorsShown.add(d.correlation_id);
@@ -12034,10 +12051,8 @@ document.addEventListener("DOMContentLoaded", () => {
             return;
           }
           if (d.kind === 'turn_closed') {
-            finishTurn(
-              turnTracker.find({ clientTurnId: d.client_turn_id, correlationId: d.correlation_id }),
-              d.stopped ? { note: 'stopped' } : {},
-            );
+            const closing = turnTracker.find({ clientTurnId: d.client_turn_id, correlationId: d.correlation_id });
+            finishTurn(closing, { note: d.stopped ? 'stopped' : (closing && closing.problem) || '' });
             return;
           }
           if (d.kind === 'notification' && d.notification) {
@@ -12917,8 +12932,16 @@ document.addEventListener("DOMContentLoaded", () => {
       });
       try { if (src) src.stop(); } catch (_) { /* already stopped */ }
       isPlayingAudio = false;
+      noteSpeechOver();
       processAudioQueue();
     }, waitMs);
+  }
+
+  // Hub says when a reply starts to be spoken, never when it has been heard.
+  function noteSpeechOver() {
+    if (audioQueue.length || orionState !== 'speaking') return;
+    orionState = 'idle';
+    updateStatusBasedOnState();
   }
 
   function processAudioQueue() {
@@ -12993,6 +13016,7 @@ document.addEventListener("DOMContentLoaded", () => {
             if (canvasCtx) canvasCtx.clearRect(0, 0, visualizerCanvas.width, visualizerCanvas.height);
           }
           setVoiceBoxVisible(false);
+          noteSpeechOver();
           processAudioQueue();
         };
     } catch (e) {

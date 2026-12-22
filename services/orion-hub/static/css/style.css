@@ -546,6 +546,7 @@ input[type=range]::-moz-range-thumb {
   flex: 1 1 0; border: 1px solid rgb(55 65 81); border-radius: 0.25rem; padding: 0.25rem 0.5rem;
   font-size: 11px; font-weight: 600; color: rgb(209 213 219); background: rgb(17 24 39 / 0.8);
 }
+.hub-pair-button.is-down { opacity: 0.55; }
 .hub-pair-button:hover { border-color: rgb(107 114 128); }
 .hub-pair-button[aria-pressed="true"] { border-color: rgb(129 140 248); color: #fff; background: rgb(79 70 229 / 0.35); }
 

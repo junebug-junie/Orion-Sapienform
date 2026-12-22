@@ -490,3 +490,93 @@ def test_a_quick_reply_is_saved_when_the_page_left_before_it_came(hub, monkeypat
         answer.set()
         await _until(lambda: "assistant" in saved)
     hub(scenario)
+
+
+def test_a_spoken_message_is_answered_when_the_page_left_during_its_transcription(hub, monkeypatch):
+    heard, asked = asyncio.Event(), asyncio.Event()
+
+    class _Voice:
+        async def transcribe(self, _req):
+            asked.set()
+            await heard.wait()
+            return SimpleNamespace(text="spoken words", metadata={})
+    monkeypatch.setattr(hub.main, "tts_client", _Voice())
+
+    async def scenario(page, model):
+        spoken = {k: v for k, v in _msg("clip").items() if k != "text_input"}
+        page.send({**spoken, "audio": "AAAA"})
+        await asyncio.wait_for(asked.wait(), 5)
+        page.leave()
+        await _until(lambda: page.client_state == WebSocketState.DISCONNECTED)
+        heard.set()
+        await _until(lambda: model.started == ["spoken words"])
+    hub(scenario)
+
+
+def test_a_message_stopped_before_its_turn_claims_no_pr_review(hub, monkeypatch):
+    import scripts.pr_review_claim_chat as claims
+    claimed, reading, go = [], asyncio.Event(), asyncio.Event()
+
+    async def claim(prompt, **_kw):
+        claimed.append(prompt)
+        return {"ok": True, "text": "claimed"} if "review" in prompt else None
+
+    async def slow_history(history, **_kw):
+        reading.set()
+        await go.wait()
+        return history
+    monkeypatch.setattr(claims, "handle_pr_review_claim_chat", claim)
+    monkeypatch.setattr(wh, "blend_history_with_other_chats", slow_history)
+
+    async def scenario(page, model):
+        page.send(_msg("review PR #1234"))
+        await asyncio.wait_for(reading.wait(), 5)
+        stopped = await wh.cancel_turns_for_connection(page.connection_id, bus=None)
+        assert [m.client_turn_id for m in stopped] == ["review PR #1234"]
+        go.set()
+        await _until(lambda: page.closed() == ["review PR #1234"])
+        assert claimed == [] and model.started == []
+        page.send(_msg("hi"))
+        await _until(lambda: model.started == ["hi"])
+        assert await wh.cancel_turns_for_connection(page.connection_id, bus=None), "an ordinary turn can still be stopped"
+    hub(scenario)
+
+
+def test_the_car_quiet_clock_waits_for_her_turn_and_starts_when_it_is_over(hub, monkeypatch):
+    """Playback reports of an older reply are now read during her turn; before lanes they waited for its end."""
+    quiet_started = []
+    monkeypatch.setattr(wh.explore_talk, "is_car_socket", lambda _c: True)
+    monkeypatch.setattr(wh.explore_talk, "note_playback_done", quiet_started.append)
+    monkeypatch.setattr(wh.explore_talk.clock, "note_playback_done", quiet_started.append)
+    monkeypatch.setattr(wh.explore_talk, "note_car_turn_dispatch", lambda *_a, **_k: None)  # its own re-arm
+    monkeypatch.setattr(wh.explore_talk.store, "record", lambda *_a, **_k: None)
+
+    async def scenario(page, model):
+        await _until(lambda: page.frames)
+        wh.explore_talk._car_sockets[page.connection_id] = {"lease_id": None}
+        try:
+            wh._ACTIVE_TURNS_BY_CONNECTION[page.connection_id].submit(CHAT, _msg("hi"))
+            await _until(lambda: model.started == ["hi"])
+            assert wh.car_turn_running()
+            page.send({"type": "playback_done", "audio_origin": "car", "ok": True})
+            await _quiet()
+            assert quiet_started == []
+            model.finish("hi", "hello")
+            await _until(lambda: page.closed() == ["hi"])
+            assert quiet_started == [page.connection_id] and not wh.car_turn_running()
+            page.send({"type": "playback_done", "audio_origin": "car", "ok": True})
+            await _until(lambda: len(quiet_started) == 2)
+        finally:
+            wh.explore_talk._car_sockets.pop(page.connection_id, None)
+    hub(scenario)
+
+
+def test_a_stop_that_came_too_late_is_not_called_stopped(hub):
+    async def scenario(page, model):
+        page.send(_msg("late"))
+        await _until(lambda: model.started == ["late"])
+        assert await wh.cancel_turns_for_connection(page.connection_id, bus=None)
+        model.finish("late", "the whole reply")
+        await _until(lambda: page.closed() == ["late"])
+        assert next(f for f in page.frames if f.get("kind") == "turn_closed")["stopped"] is False
+    hub(scenario)

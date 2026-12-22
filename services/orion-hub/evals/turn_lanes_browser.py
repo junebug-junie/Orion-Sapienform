@@ -8,13 +8,15 @@ them is pinned by tests/test_turn_lanes.py.
 It checks:
 
   1. One click picks Agent + Deep, one click goes back to Orion + Chat, and a send really uses that pair.
-     When the deep route is not in the list, the button stays unlit and the status line says so.
+     When the deep route is not in the list, the button changes nothing and the status line says so.
+     When it is down, the click says that too.
   2. With a deep and a chat turn running, each message has its own clock, Stop and Cockpit.
   3. The chat reply ends only the chat turn. The deep clock keeps going and Stop stays.
   4. A message's own Stop asks to stop that one message, "Stop all" asks for all of them, and the status
      line does not stay on "Stopping..." when the closing frame comes first.
-  5. A crash that was already reported is not shown twice.
-  6. A spoken message gets its clock when its transcript arrives.
+  5. A crash that was already reported is not shown twice, and the message that failed says so.
+  6. A spoken message gets its clock when its transcript arrives. When a reply has been spoken, the status
+     line stops saying "Speaking..." while another turn still runs.
   7. When the socket drops, the clocks freeze and say so, and the reconnected page can send again.
   8. The HTTP path keeps its own clock.
 
@@ -27,10 +29,13 @@ Exit 0 on pass, 1 on any failed check.
 
 from __future__ import annotations
 
+import base64
+import io
 import json
 import mimetypes
 import sys
 import time
+import wave
 from pathlib import Path
 
 HUB = Path(__file__).resolve().parents[1]
@@ -77,7 +82,7 @@ def run(shot: str | None = None) -> int:
             return route.fulfill(status=404, body="")
         if path == "/api/llm-routes":
             body = {"default_route": "chat", "routes": [
-                {"id": rid, "status": "up", "served_by": "smoke", "backend": "smoke"} for rid in state["routes"]]}
+                {"id": rid, "status": state.get("status", {}).get(rid, "up"), "served_by": "smoke", "backend": "smoke"} for rid in state["routes"]]}
             return route.fulfill(status=200, body=json.dumps(body), content_type="application/json")
         if path == "/api/chat/turn/cancel":
             body = request.post_data_json
@@ -217,6 +222,11 @@ def run(shot: str | None = None) -> int:
         close(crashed, "corr-crash")
         check(page.locator("#conversation", has_text="it broke").count() == 1
               and "hub_turn_failed" not in page.inner_text("#conversation"), "a crash shows one error line")
+        failed = send("Failing question")
+        frame({"kind": "turn_started", "correlation_id": "corr-failed", "client_turn_id": failed["client_turn_id"], "mode": "orion"})
+        frame({"type": "turn_error", "phase": "harness", "error": "no answer", "correlation_id": "corr-failed"})
+        close(failed, "corr-failed")
+        check("failed" in clock("Failing question"), "the message that failed says so")
         frame({"type": "turn_error", "phase": "hub", "error": "hub_turn_failed", "correlation_id": "corr-crash-2", "state": "idle"})
         page.wait_for_timeout(100)
         check("hub_turn_failed" in page.inner_text("#conversation"), "a crash nothing else reported is shown")
@@ -235,6 +245,18 @@ def run(shot: str | None = None) -> int:
             page.wait_for_timeout(100)
             check(ticking("Spoken question"), "its clock appears with the transcript")
             close(spoken, "corr-voice")
+
+        # 6b, speech ends while another turn runs
+        slow = send("Slow question")
+        clip = io.BytesIO()
+        with wave.open(clip, "wb") as out:
+            out.setnchannels(1), out.setsampwidth(2), out.setframerate(8000), out.writeframes(b"\0\0" * 4000)
+        frame({"state": "speaking", "audio_response": base64.b64encode(clip.getvalue()).decode()})
+        page.wait_for_timeout(150)
+        check(status() == "Speaking...", f"a spoken reply says Speaking ({status()!r})")
+        page.wait_for_timeout(2500)
+        check(status() == "Processing...", f"after the speech the line is about the running turn ({status()!r})")
+        close(slow, None)
 
         # 7
         send("Cut off question")
@@ -255,6 +277,12 @@ def run(shot: str | None = None) -> int:
         page.click('[data-hub-pair][data-mode="agent"]')
         check(not pressed("agent") and DEEP in status() and "not in the Compute list" in status(),
               f"a missing deep route is said, not hidden ({status()!r})")
+        check(page.input_value("#hubModeSelect") == "orion" and page.input_value("#hubComputeSelect") == "chat",
+              "and it leaves Mode and Compute alone")
+        state["routes"], state["status"] = ["chat", "quick", DEEP], {DEEP: "down"}
+        load()
+        page.click('[data-hub-pair][data-mode="agent"]')
+        check(pressed("agent") and "is down" in status(), f"a deep route that is down is said at the click ({status()!r})")
 
         # 8
         page.evaluate("""() => { window.WebSocket = class {

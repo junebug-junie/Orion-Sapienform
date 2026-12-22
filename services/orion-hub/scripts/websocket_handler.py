@@ -1063,6 +1063,9 @@ async def websocket_endpoint(websocket: WebSocket):
         active_turn = lane.active_turn
         async for message in lanes.messages(lane):
             data = message.data
+            # Every frame of this turn goes through here: a page that left must not end the turn before its
+            # transcript is answered or its reply is saved.
+            page = TurnSocket(websocket, correlation_id=message.client_turn_id or "unnamed")
             mode = data.get("mode") or ("auto" if settings.HUB_AUTO_DEFAULT_ENABLED else "brain")
             client_mode = str(mode or "").strip().lower()
             disable_tts = data.get("disable_tts", False)
@@ -1156,7 +1159,7 @@ async def websocket_endpoint(websocket: WebSocket):
                     )
                 if tts_client:
                     try:
-                        await websocket.send_json(
+                        await page.send_json(
                             await _with_biometrics({"state": "processing"}, cache=biometrics_cache)
                         )
                         audio_format = (
@@ -1211,7 +1214,7 @@ async def websocket_endpoint(websocket: WebSocket):
                             }
                             if audio_debug:
                                 err_payload["audio_debug"] = audio_debug
-                            await websocket.send_json(
+                            await page.send_json(
                                 await _with_biometrics(
                                     err_payload,
                                     cache=biometrics_cache,
@@ -1231,7 +1234,7 @@ async def websocket_endpoint(websocket: WebSocket):
                         audio_debug = build_audio_debug(client_audio_meta=client_audio_meta)
                         if audio_debug:
                             timeout_payload["audio_debug"] = audio_debug
-                        await websocket.send_json(
+                        await page.send_json(
                             await _with_biometrics(
                                 timeout_payload,
                                 cache=biometrics_cache,
@@ -1250,7 +1253,7 @@ async def websocket_endpoint(websocket: WebSocket):
                         audio_debug = build_audio_debug(client_audio_meta=client_audio_meta)
                         if audio_debug:
                             fail_payload["audio_debug"] = audio_debug
-                        await websocket.send_json(
+                        await page.send_json(
                             await _with_biometrics(
                                 fail_payload,
                                 cache=biometrics_cache,
@@ -1258,7 +1261,7 @@ async def websocket_endpoint(websocket: WebSocket):
                         )
                         continue
                 else:
-                    await websocket.send_json(
+                    await page.send_json(
                         await _with_biometrics(
                             {"error": "STT service unavailable", "state": "idle"},
                             cache=biometrics_cache,
@@ -1299,7 +1302,7 @@ async def websocket_endpoint(websocket: WebSocket):
                                                      text=data.get("text_input") or data.get("text") or transcript)
 
             if not is_text_input:
-                await websocket.send_json(
+                await page.send_json(
                     await _with_biometrics(
                         {"transcript": transcript, "is_text_input": False,
                          "client_turn_id": message.client_turn_id},
@@ -1309,7 +1312,7 @@ async def websocket_endpoint(websocket: WebSocket):
 
             # 2. Chat Execution
             if not cortex_client:
-                await websocket.send_json(
+                await page.send_json(
                     await _with_biometrics(
                         {"error": "Cortex disconnected (Bus offline)", "state": "idle"},
                         cache=biometrics_cache,
@@ -1397,11 +1400,15 @@ async def websocket_endpoint(websocket: WebSocket):
                 reply_stamp = rest_note_meta(data) or await reply_stamp_for_session(session_id)
                 reply_stamp = lanes.first_to_answer(message, reply_stamp)
             # Deterministic chat claim for a named PR: do not enter the unified FCC turn.
-            if client_mode in ("orion", "agent"):
+            # A stopped message claims nothing (the stop check below ends it), and once the claim is being
+            # made there is nothing left to stop.
+            if client_mode in ("orion", "agent") and not message.stopped:
                 from scripts.pr_review_claim_chat import handle_pr_review_claim_chat
 
+                could_stop, message.can_stop = message.can_stop, False
                 claim_reply = await handle_pr_review_claim_chat(
                     transcript, correlation_id=trace_id, requested_by=f"chat:ws:{client_mode}")
+                message.can_stop = could_stop
                 if claim_reply is not None:
                     text = str(claim_reply.get("text") or "")
                     await _safe_ws_send_json(
@@ -1620,6 +1627,10 @@ async def websocket_endpoint(websocket: WebSocket):
                             trace_id,
                         )
 
+                if extract_unified_turn_final_text(orion_turn_frames):
+                    # The Stop came too late: the whole reply is on her page, so do not call it stopped.
+                    message.stopped = False
+
                 # Voice reply, orion lane. Confirmed live 2026-08-26 (real
                 # incident, corr=7dc1bab2-97a4-4390-89a2-cdd1fa4f0092): this
                 # lane's own `continue` above exits before EVER reaching the
@@ -1671,7 +1682,7 @@ async def websocket_endpoint(websocket: WebSocket):
             # Build outbound chat request through shared builder to keep WS/HTTP identical
             inactive = validate_single_verb_override(data, node_name=settings.NODE_NAME, prompt=transcript)
             if inactive:
-                await websocket.send_json(await _with_biometrics({"error": inactive.get("message") or inactive.get("error")}, cache=biometrics_cache))
+                await page.send_json(await _with_biometrics({"error": inactive.get("message") or inactive.get("error")}, cache=biometrics_cache))
                 continue
 
             continuity_messages = build_continuity_messages(
@@ -1697,7 +1708,7 @@ async def websocket_endpoint(websocket: WebSocket):
                     utterance_origin="juniper" if retro_origin == "juniper" else None,
                 )
             except HubRequestValidationError as exc:
-                await websocket.send_json(
+                await page.send_json(
                     await _with_biometrics(
                         {"error": str(exc), "error_code": exc.code},
                         cache=biometrics_cache,
@@ -2177,9 +2188,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 council_debug = _extract_council_debug_from_result(resp)
                 if council_debug:
                     ws_payload["council_debug"] = council_debug
-            # TurnSocket: a page that left must not cost the reply its save, which is further down.
-            await TurnSocket(websocket, correlation_id=trace_id).send_json(
-                await _with_biometrics(ws_payload, cache=biometrics_cache))
+            await page.send_json(await _with_biometrics(ws_payload, cache=biometrics_cache))
 
             # NO AUTO-INVITE TO CLAUDE HERE, DELIBERATELY. Removed 2026-09-08
             # on Juniper's call: this block used to ship every Orion reply --
@@ -2448,7 +2457,7 @@ async def websocket_endpoint(websocket: WebSocket):
             # with the unified lane above; also fixes the old inline slice,
             # which for turns=0 re-added the whole list instead of bounding.
             trim_history_window(history, turns)
-            await websocket.send_json(await _with_biometrics({"state": "idle"}, cache=biometrics_cache))
+            await page.send_json(await _with_biometrics({"state": "idle"}, cache=biometrics_cache))
 
     async def _report_lane_crash(lane: Lane, exc: Exception) -> None:
         """One turn failed. Before lanes this closed the whole socket; now only that turn ends."""
@@ -2470,9 +2479,15 @@ async def websocket_endpoint(websocket: WebSocket):
             ),
         )
 
+    car_playback_during_turn = False
+
     def _note_connection_idle() -> None:
+        nonlocal car_playback_during_turn
         if endogenous_outreach is not None:
             endogenous_outreach.note_idle(connection_id)
+        if car_playback_during_turn:
+            car_playback_during_turn = False
+            explore_talk.note_playback_done(connection_id)
 
     lanes = ConnectionLanes(
         run_lane=_run_lane,
@@ -2525,7 +2540,11 @@ async def websocket_endpoint(websocket: WebSocket):
                             chunk_index=_chunk_int("chunk_index"),
                             chunk_total=_chunk_int("chunk_total"),
                             device=str(data.get("device") or "").strip() or None,
+                            # Her turn cleared the quiet clock. An older reply still playing must not
+                            # start it again under her; it starts when her turn is over.
+                            start_quiet=lanes.idle,
                         )
+                        car_playback_during_turn |= bool(data.get("ok")) and not lanes.idle
                     continue
                 if not bool(getattr(settings, "HUB_EXPLORE_TALK_ENABLED", False)):
                     explore_talk.refuse_car_claim(
@@ -2785,9 +2804,6 @@ async def run_car_clock_line(
 
 
 def car_turn_running() -> bool:
-    """Any live turn on any socket -- the gate that keeps the next clock line
-    from starting while a turn is in flight."""
-    return any(
-        lanes.any_turn.get("correlation_id")
-        for lanes in _ACTIVE_TURNS_BY_CONNECTION.values()
-    )
+    """Any unfinished message on any socket -- the gate that keeps the next clock line
+    from starting while a turn is in flight, or while her words are still being written out."""
+    return any(not lanes.idle for lanes in _ACTIVE_TURNS_BY_CONNECTION.values())

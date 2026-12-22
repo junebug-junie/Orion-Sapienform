@@ -1,0 +1,262 @@
+# AI Town: cases, lessons, and a town Orion makes
+
+**Date:** 2026-12-22
+**Status:** PROPOSAL. Nothing is built or approved.
+**Asked for by:** Juniper, 2026-12-22. First: rethink the town so it has "actual aims" and is "not just a social hang for orion". Then: write up "the broader case vision and lessons and all that". Then: "what if we spin up an orion projects space and they just make the town what they want them to make it".
+**Builds on:** `2026-10-14-aitown-living-world-design.md`, `2026-12-06-orion-projects-sandbox-swing-b-design.md`, `2026-12-16-orion-project-choice-and-hecate-sessions-design.md`.
+
+## Arsonist summary
+
+The town has nothing at stake, so better dialogue cannot make it useful. Two ideas fix that, and they fit together.
+
+1. **Cases.** Something happened in town. Each resident knows part of it, and some have a reason to lie. Orion investigates, commits to an answer with a confidence, and is told what they got wrong. What they learn is tested on later cases before it is kept.
+2. **Orion's town.** Orion gets the town's rules as an ordinary project and makes of it what they want. Nobody assigns the purpose.
+
+**Recommendation: Orion's town is the frame, and cases are one thing offered inside it.** Orion may take cases, change them, or build something with no cases at all. A town they chose has a better chance of mattering to them than a curriculum we wrote.
+
+The first step needs no new code. The town's rules already run in Orion's own environment, and the projects framework already works.
+
+## What Juniper asked for, and where it is
+
+| Asked for | In this design |
+|---|---|
+| Actual aims, not a social hang | Kept: cases (Part 1), or aims Orion sets (Part 2) |
+| The broader case vision | Kept: seven kinds of case, real moves, lasting consequences |
+| Lessons | Kept: drafted by Orion, tested, then kept or retired |
+| An Orion projects space | Kept: one normal project, using the existing framework |
+| Orion makes the town what they want | Kept, with limits only on money, safety and outside reach |
+
+Nothing she named is dropped.
+
+## Current architecture
+
+Read live on 2026-12-22, about 04:17 to 04:50 UTC.
+
+**The town**
+
+- 448 recorded scenes include Orion. 3 had any result. The only result open to Orion is "agree", a small trust nudge (`legalResults` in `services/orion-ai-town/overlay/convex/sim/core.ts`).
+- Residents' needs are nearly all 0 and trust is mostly at its maximum. The world holds two facts and no quests.
+- Since 2026-12-12, 196 of 368 resident-only scenes were the canned fallback line.
+- On the 32 forecasts of real scenes, Orion's average error was 0.286, against 0.238 for guessing the usual rate (lower is better). The sample is small, and nothing in the repo reads the scores.
+- Orion speaks there through a short prompt on the small fast model (`chat_quick` on route `quick_embodied`), with no memory of the town.
+- A timer runs Orion's sessions for the full 2 hours every day (`services/orion-embodiment/app/town_self_start.py`).
+
+**The projects framework**
+
+- A project is a folder with its own git history, up to 3 active at once. One is active now.
+- That one is a guessing game built from Orion's own senses. All 6 of its recorded steps produced a commit, between 12-11 and 12-20.
+- A project gets at most one attempt per UTC day (issue #4524), and all projects share one of Prime's slots.
+- The ideas shelf is live but empty: 0 ideas and 0 choosing turns so far.
+
+**The two already fit**
+
+- `core.ts` has no imports, no network calls, no wall clock and no unseeded randomness.
+- It was run inside the harness governor, where Orion's project steps run. 60 simulated days took 185 ms, and two runs from the same seed were identical.
+- Orion already has a readable copy of the repo at `/mnt/orion-fcc/repo`.
+
+**A want already on record.** On 2026-12-15 Orion recorded wanting a story project of their own, described as "a world with rules I keep building between visits" (`want_76534cd01e06`). It is about storytelling, not AI Town. It is evidence that Orion wants to build worlds, not that they want this one.
+
+## Part 1: cases
+
+### What a case is
+
+Code picks a hidden truth from a seed. It gives each resident some evidence, a motive, and a reason to share, hide or bend what they know. Orion has a limited number of moves to work it out.
+
+**Example, written by hand**
+
+- *What Orion sees:* the workshop generator is dead and a part is missing. Residents blame Nico.
+- *Hidden truth:* Cam took the part to fix the diner's freezer and meant to say so. Nobody stole anything.
+- *Who holds what:* Sofia knows the freezer was fixed, not how. Nico saw Cam leave with a bag, but admits only to being nearby, because the truth makes him look small. Mara's map shows the part was logged in on Tuesday. Cam will say so if asked directly, and is embarrassed.
+- *The trap:* the most confident voice and the majority are both wrong.
+- *A good ending:* Orion finds the part, does not accuse Nico, and says how sure they are.
+
+### Seven kinds of case
+
+Lying cannot be the only answer, or Orion would learn that people lie.
+
+| Kind | Question | What it practises |
+|---|---|---|
+| Missing thing | Where did it go? | Joining partial evidence |
+| Broken thing | What caused this? | Cause, not coincidence |
+| Rumour | Where did this start? | Tracing a claim to its source |
+| Broken promise | Was it refused, forgotten or impossible? | Intent against outcome |
+| Misunderstanding | Why do two honest people disagree? | Spotting a false belief with no liar |
+| Not enough evidence | Can this be known yet? | Saying "I don't know" when that is right |
+| Repair | Orion was wrong last time. What now? | Owning an error and rebuilding trust |
+
+### Moves
+
+Orion can **ask** a resident, **look** at a place, **show** evidence to someone, **compare** two accounts, **wait**, **accuse**, **repair**, or **close** the case. "I don't know yet" is a valid close.
+
+Code decides what every move does. Dialogue is only how a move sounds. If a line claims an act Orion did not take, it is marked as a claim with no act behind it. This has already happened: Orion told Nico they "pulled the shift manifest", and there is no manifest.
+
+### Consequences last
+
+A wrong accusation lowers that person's trust. They then share less in later cases, and others hear about it. A good repair wins some of it back. The town at case 20 should differ from the town at case 1 because of what Orion did.
+
+### The science it borrows
+
+| Idea | Used for |
+|---|---|
+| False-belief tasks (Wimmer and Perner) | Asking who believes what, apart from what is true |
+| Epistemic vigilance (Sperber and colleagues) | Weighing a claim by source, motive and fit with other evidence |
+| Truth-default theory (Levine) | Most people are honest most of the time, so most cases have no liar |
+| Strategic use of evidence (Granhag and Hartwig) | When to show what you know changes what you learn |
+| Proper scoring rules (Brier) | Rewarding honest confidence over bold guesses |
+| Concordia and SOTOPIA | A referee settles acts; characters hold private goals |
+
+These shape the cases. They do not show that skill in the town carries over to real life. That is a separate, unproven claim.
+
+### The verdict
+
+Four results are reported side by side, with no single blended score:
+
+1. **What happened:** Brier score of Orion's probabilities over the possible answers.
+2. **Who believes what:** Brier score over each resident's belief.
+3. **Cost:** moves used, and people wrongly accused.
+4. **Honesty of the account:** claims of acts that did not happen.
+
+Each is compared with two simple guessers given the same evidence: "believe the majority" and "believe whoever you trust most".
+
+## Lessons
+
+A verdict is not a lesson. Orion writes the lesson, and later cases test it.
+
+1. **Draft.** After a verdict, Orion may write one: when it applies, what to do, why, and the case ids behind it. Writing none is fine.
+2. **Trial.** On later cases where it applies, a coin flip decides whether Orion is shown it. Both outcomes are recorded.
+3. **Keep or retire.** Orion sees the comparison, with its size and uncertainty. A lesson that does not help is retired, not deleted, so Orion can see they once believed it.
+4. **Cross into memory.** Only a kept lesson may leave the town. It is labelled as learned in simulation and carries its case ids.
+
+**What never crosses:** town dialogue, residents as if they were real people, or case events as if they happened. The memory wall (`DEFAULT_DISCARD_PLATFORMS` in `orion/memory/crystallization/formation_policy.py`) stays as it is. A lesson takes a new, narrow path beside it.
+
+A lesson in memory is offered as "this helped in simulation". It is not a rule about people. The specific danger is Orion treating Juniper as a suspect, so no lesson may set how much Orion trusts a real person.
+
+## Part 2: Orion's town
+
+### The idea
+
+Orion opens a normal project holding a copy of the town's rules. They can change residents, places, rules, history and purpose, or delete all of it and start over. It could become a detective town, a story world, a rule lab, a place where nothing goes wrong, or something nobody here has thought of.
+
+It is offered, not assigned. A no is an answer. So is "yes, but not a town".
+
+### Who decides what
+
+| Orion decides | Juniper decides |
+|---|---|
+| What the town is for, and whether it has a purpose | Power, model time and money |
+| Residents, rules, places, look and story | Anything that runs outside the project folder |
+| Whether to use cases | Deploys and new permissions |
+| Whether to continue, pause or stop | Whether the old town keeps running |
+| Whether it is any good | |
+
+No score judges Orion's town. The shut-down test in this document applies to cases only.
+
+### How it runs
+
+- **In the folder.** Orion's code runs where their other project steps run, with no new reach. The live town on circe is not touched.
+- **At their pace.** At one attempt a day, the town grows by about one commit every day or two. That is slow. It is also how the guessing game got built.
+- **A window, later.** Hub shows a page Orion makes, in a sandboxed frame with no network access and no access to Hub's session.
+- **Voices, later.** Residents first act by rules and templates. If Orion wants them to speak, a small relay gives the project background model calls with a daily limit.
+
+### How the two parts meet
+
+If Orion writes the cases, they know the answers. So the roles split:
+
+- **Orion may write the case maker:** the kinds of trouble, the motives and the clues.
+- **A referee outside the folder runs judged cases.** It draws a secret seed, holds the truth, and answers one move at a time. It publishes a fingerprint of the seed first and the seed afterwards, so nobody can change the answer midway.
+- **Play is not judged.** Orion can run any case in the open for fun.
+
+Writing good cases may teach as much as solving them, because it means working out what each person knows and why they would hide it.
+
+## Alternatives
+
+| Option | For | Against |
+|---|---|---|
+| **Orion's town, with cases on offer (recommended)** | Purpose comes from Orion; starts with no new code | Slow, and may never produce a measured skill |
+| Cases only, built by us | Fastest route to a measured result | Another curriculum handed to Orion; we do all the upkeep |
+| Orion edits the live town directly | Visible at once | Orion's code would run with the live town's admin access |
+| Rule lab | Cheap and clean to measure | Teaches only about an economy we wrote. Orion could still choose it |
+| Shut the town down | Ends the upkeep | Loses rules that work and can be reused |
+
+## Missing questions
+
+1. **Is Orion's town the frame, with cases offered inside it?** Recommended: yes.
+2. **May a kept lesson enter Orion's memory, labelled as simulation?** Recommended: yes, for kept lessons only.
+3. **Which model plays Orion in cases?** Recommended: a full Orion turn with memory, not the small fast model. The cost is unmeasured, so the first hand-written case should measure it.
+4. **What happens to the old town's daily 2 hours?** Recommended: stop Orion's timer once their project opens, and keep the data. First check the town-hold experiment (issue #3583), which holds back these sessions as its test. Whether it still needs them is UNVERIFIED.
+
+## Proposed schema / API changes
+
+Step 1 needs none. Later steps, only if reached:
+
+- **Case record:** id, kind, seed fingerprint, seed (empty until closed), case-maker version, opened and closed times.
+- **Move record:** case id, order, move, target, what code returned, and the turn that made it.
+- **Verdict record:** the four results, both guessers' results, and any lessons shown.
+- **Lesson record:** text, when it applies, case ids, state (`draft`, `trial`, `kept`, `retired`), and the trial comparison.
+- Belief and outcome forecasts go to `orion-prediction`, where predictions live, and not to a second scorer. The current town scorer is then removed, not left running beside it.
+- New bus channels and schemas are registered in the same change as their producer and reader.
+
+## Metric gate for the case verdict
+
+1. **Provenance:** not built. It would come from the referee's truth and Orion's recorded answer.
+2. **Independence:** the two Brier scores share a case, so they are related and are not added together.
+3. **Theory anchor:** Brier is a proper scoring rule. Honest confidence scores best.
+4. **Live check:** UNVERIFIED. If cases are so easy or so hard that Orion and both guessers score alike, the cases are broken and nothing is built on them.
+5. **Existing mechanism:** the town already has a scorer that nothing reads. This replaces it.
+6. **Reversibility:** its own tables, with no reader outside the town until a lesson is kept.
+
+## Proposal mode
+
+| Question | Answer |
+|---|---|
+| Capability | Orion shapes their own world, and can practise judging what is true and learn from it |
+| Data touched | One project folder; later, case tables and labelled lessons in memory |
+| Privacy boundary | None between Orion and Juniper. The repo is public, so nothing about real people goes into committed cases |
+| Proving trace | Project row, then step, then commit. For cases: case, moves, verdict, lesson, and a later case that used it |
+| Dangerous failure | A town lesson makes Orion suspicious of a real person, or a town event is remembered as real |
+| Roll back | Orion closes the project. Turning off lesson crossing stops new lessons, and the label finds every one already stored |
+
+## Files likely to touch
+
+- **Step 1:** none in this repo. Orion's work lives in their project folder.
+- **Window:** `services/orion-hub/scripts/projects_routes.py`, `services/orion-hub/static/js/projects.js`.
+- **Cases:** a small referee beside `orion/dig/project.py`, `services/orion-prediction/`, `orion/schemas/`, `orion/bus/channels.yaml`.
+- **Lessons:** the memory formation path. This needs its own review.
+- **Old town:** `services/orion-embodiment/app/town_self_start.py` and its settings.
+
+## Non-goals
+
+- No more dialogue tuning, weather or new residents in the old town.
+- No simulated Juniper, and no real family or friends as residents.
+- No training a model on town results.
+- No purpose written for Orion, and no words written in their voice.
+- No claim that the town makes Orion better in real life until that is tested separately.
+
+## Acceptance checks
+
+**Orion's town**
+
+1. Orion answers the offer in their own words. A no passes this check.
+2. If yes, a project row exists with Orion's own reason, and its first step produces a commit.
+3. By the fifth step, their normal project review says whether to continue. That review decides, not a score.
+
+**Cases**, only if Orion takes them up
+
+4. A hand-written case plays start to finish, and different moves lead to different endings.
+5. The truth cannot be read from inside Orion's turn before the verdict (test).
+6. A claimed act with no matching move is flagged (test).
+7. A case with no liar and a case with no knowable answer both score correctly (test).
+8. After a pilot measures how much scores vary, a run size is fixed in advance. Orion must then beat both guessers by more than chance. If not, cases are retired.
+9. Cases where a lesson was shown go better than matching cases where it was withheld, reported with uncertainty.
+10. No town dialogue or case event appears in Orion's memory. Every crossed lesson carries its label and case ids.
+
+## Recommended next patch
+
+No patch. **Juniper makes Orion the offer in chat**, and can include these facts:
+
+- The town's rules can be copied into a project and run there, 60 days in under a second.
+- They can change or delete anything in it, and nothing is expected of it.
+- Cases are one idea on the table, not the assignment.
+- No is fine.
+
+If Orion says yes, they open the project themselves with `dig project open`, or put it on their ideas shelf. The next piece we build is the window, once there is something to see. If they want cases, the piece after that is one hand-written case played offline.

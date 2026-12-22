@@ -7116,7 +7116,6 @@ class CuriosityInvestigation:
             "correlation_id": correlation_id,
             "session_id": session_id or self.session_id,
             "user_message": prompt,
-            "utterance_origin": chat_utterance_origin if chat_persist else "orion",
             "mind_appraisal_text": appraisal,
             "retrieval_query": turn_retrieval_query,
             # no_write (every turn but a durable chat turn): the journal entry below is the
@@ -7169,7 +7168,11 @@ class CuriosityInvestigation:
                 turn_kwargs["stored_user_message"] = chat_user_message
         try:
             frames = await asyncio.wait_for(
-                execute_unified_turn(**turn_kwargs),
+                execute_unified_turn(
+                    # Spelled out here, not in turn_kwargs: tests/test_mind_tier_by_caller.py reads it.
+                    utterance_origin=chat_utterance_origin if chat_persist else "orion",
+                    **turn_kwargs,
+                ),
                 timeout=turn_timeout,
             )
         except (TimeoutError, asyncio.TimeoutError):

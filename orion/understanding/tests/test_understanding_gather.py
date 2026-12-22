@@ -42,6 +42,19 @@ def test_an_event_about_a_held_concern_comes_first():
     assert got.events[0].event_id == "old" and got.events[0].held_refs == ("old",)
 
 
+def test_an_event_on_a_held_arcs_subject_comes_first():
+    rows = [ev("fresh", "dream_day", "a quiet workshop", minutes=1), ev("old", minutes=600, subject_ref="subject:fan")]
+    assert run(rows, held=["arc:a1"]).events[0].event_id == "fresh"
+    assert run(rows, held=["arc:a1"], arc_subjects={"a1": "subject:fan"}).events[0].held_refs == ("arc:a1",)
+
+
+def test_the_seat_limit_holds_and_only_the_last_review_round_of_a_pull_request_is_offered():
+    rounds = [ev(f"round{n}", "body_change_review", f"round {n} on the fan change", minutes=60 - n,
+                 payload_json={"pr_number": 7, "round_index": n}) for n in (1, 2)]
+    assert [e.event_id for e in run(rounds).events] == ["round2"]
+    assert len(run([*rounds, ev("thought"), ev("dream", "dream_day", "a quiet workshop")], max_events=2).events) == 2
+
+
 def test_a_lost_label_is_reported_and_a_window_with_nothing_is_empty():
     assert run([ev("blank", label="")]).label_lost_by_kind == {"prime_thought": 1}
     assert run([]).events == ()

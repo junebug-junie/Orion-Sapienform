@@ -69,6 +69,11 @@ def test_reading_needs_the_journal_words_not_only_a_url():
     assert "coverage fell" in evidence_text(event, {"body": "The article says coverage fell."}).text
 
 
+def test_a_reading_that_lost_its_label_is_unreadable_even_with_its_journal_words():
+    got = evidence_text(ev("reading_turn"), {"body": "I liked the part about tides."})
+    assert (got.readable, got.reason) == (False, "label_missing")
+
+
 def test_curiosity_shows_priors_and_never_the_arm():
     event = ev("curiosity_run", arm="dream_seeded", n_tested=3, n_moved=1, n_formed=1)
     priors = [{"prior_id": "self:same", "before": 0.8, "after": 0.8}, {"prior_id": "self:new", "before": None, "after": 0.55},

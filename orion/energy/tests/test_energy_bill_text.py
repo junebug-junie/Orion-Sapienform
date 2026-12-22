@@ -169,3 +169,10 @@ def test_a_late_fee_is_a_fee() -> None:
     read = read_bill_text(NOVEMBER.replace("Total New Charges 338.78", "Late Payment Charge 0.0100000 3.98\nTotal New Charges 342.76")
                           .replace("New Charges +338.78", "New Charges +342.76"))
     assert read.fields["fees"] == 4.14 and read.missing == ()
+
+
+def test_a_rider_no_pattern_names_is_never_filed_under_another() -> None:
+    new = "Wildfire Fund Surcharge\n for 30 day(s) 0.0100000 2.76\nTotal New Charges 341.54"
+    read = read_bill_text(NOVEMBER.replace("Total New Charges 338.78", new).replace("New Charges +338.78", "New Charges +341.54"))
+    assert "adjustments" not in read.fields and "taxes" in read.missing
+    assert "did not add up" in read.notes[0]

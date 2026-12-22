@@ -220,6 +220,9 @@ From the third code review, on 966413a453:
 - Finding: Orion's final experience linked only 8 mornings, and only its text said whether the series was answered or stopped.
   - Fix: it links all of them, and carries the outcome, the tries and how many were too old.
   - Evidence: `test_the_final_answer_links_every_morning_and_its_loudness_matches_its_interval`
+- Finding: a series could be stored as stopped while its last run was still waiting for its analysis. Found in the re-check of these fixes.
+  - Fix: a stop waits until that run has a result or can no longer get one.
+  - Evidence: `test_a_stop_waits_while_the_last_try_can_still_be_analyzed`
 - Finding: a stop with one or two precise mornings was called imprecise, and `max_runs` accepted 1 or 2.
   - Fix: it says "too few", and `max_runs` starts at 3.
   - Evidence: `test_too_few_usable_mornings_is_not_called_imprecise`

@@ -236,14 +236,14 @@ def test_the_longest_final_answer_fits_what_orion_sees():
                                          answered=answered, tries=30, too_old=old, shape={}, precision=20, max_runs=30)
                 said = row["details"]["summary"]
                 assert len(said) <= 200, (len(said), said)
-                assert ("too old" in said) == bool(old) and ("catch up later" in said) == (k is not None and k["ci_hi"] < 0)
+                assert ("too old" in said) == bool(old) and ("may catch up" in said) == (k is not None and k["ci_hi"] < 0)
 
 
 def _answers(store):
     return [r for r in store.effect_rows if r["details"]["estimator"] == run_cap.ESTIMATOR_ANSWER]
 
 
-@pytest.mark.parametrize("young, says", [(0, "all 4 usable mornings are too old"), (1, "3 are too old")])
+@pytest.mark.parametrize("young, says", [(0, "every usable morning (4) is too old"), (1, "Left out: 3 too old")])
 def test_a_stop_never_says_no_morning_worked_when_some_only_grew_old(young, says):
     q, _, _, store, _, clock = _queue(cfg=_cfg(cand={"max_runs": 4}))
     for d in ([5] if young else [101]) + [102, 103, 104]:
@@ -262,6 +262,25 @@ def test_too_few_usable_mornings_is_not_called_imprecise():
     assert "(2 usable, too few)" in _answers(store)[0]["details"]["summary"]
     with pytest.raises(ValueError):
         _cfg(cand={"max_runs": 2})   # could never be answered
+
+
+def test_a_stop_waits_while_the_last_try_can_still_be_analyzed():
+    q, _, _, store, _, clock = _queue(cfg=_cfg(cand={"max_runs": 3}))
+    for d in (1, 2, 3):
+        _past(store, clock, d, usable=d != 1, status="designed" if d == 1 else "analyzed")
+    last = store.exps["old-1"]
+    last["design"].update(n_blocks=1, blocks=[{"end": last["created_at"].isoformat()}])
+    store.interventions = lambda **k: [{"arm": "on"}]
+
+    def fails(eid):
+        raise RuntimeError("the database is away")
+
+    q.effects.analyze_experiment = fails
+    asyncio.run(q.tick())
+    assert q._left_over(clock()) == ["old-1"] and not _answers(store)
+    clock.t += timedelta(days=2)          # past FINISH_WITHIN it will never come
+    asyncio.run(q.tick())
+    assert _answers(store)[0]["details"]["outcome"] == "stopped"
 
 
 def test_two_writers_give_the_answer_one_id():

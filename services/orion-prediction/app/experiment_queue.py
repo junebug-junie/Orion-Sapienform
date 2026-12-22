@@ -300,7 +300,8 @@ class ExperimentQueue:
         if closed is None and enough:
             ends = "answered"
         elif (closed is None and len(tries) >= c.max_runs and tried_since     # nothing new: nothing to tell again
-              and self._day(tries[0]["created_at"]) != self._day(now)):       # the last one may still get its result
+              and self._day(tries[0]["created_at"]) != self._day(now)        # the last one may still get its result
+              and str(tries[0]["experiment_id"]) not in self._left_over(now)):
             ends = "stopped"
         if closed is not None:
             skip = f"this question is closed ({closed['details']['outcome']})"

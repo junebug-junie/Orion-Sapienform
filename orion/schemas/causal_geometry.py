@@ -145,7 +145,7 @@ class StructurePairV1(BaseModel):
     publishes a real share of both), `sensor_service` (a sensor level against a channel orion-biometrics,
     which reads the sensors, also sends: a warning, not an explanation), `none` (tested, and none of these holds), `unknown`
     (the link read failed, or one side is read from a table with no publisher or ids).
-    `wildcard` is True when either side pools several channels (`orion:signals:*`, not `reply:*`): a new member
+    `wildcard` is True when either side pools several channels (`orion:effect:*`, not `reply:*`): a new member
     joining it steps the count up, and that reads as surprise until the 14-day profile catches up.
     """
 

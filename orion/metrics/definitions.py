@@ -6,9 +6,9 @@ someone starts messing in there", without a liveness verdict attached.
 WHAT A "DEFINITION" IS HERE
 ---------------------------
 Not the YAML text. A metric's definition is the resolved projection of it --
-what `orion.metrics.lineage.build_graph()` already produces from the four
+what `orion.metrics.lineage.build_graph()` already produces from the
 registries (field channel glossary, inner-state registry, organ registry, bus
-channels.yaml). Diffing at that layer rather than at the file layer is what
+channels.yaml, and the sources listed in orion/metrics/__init__.py). Diffing at that layer rather than at the file layer is what
 makes the alert readable:
 
 - reordering `producer_services` / `consumer_services` / `causal_parent_organs`,

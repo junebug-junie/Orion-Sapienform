@@ -137,15 +137,15 @@ def test_body_mind_names_its_strongest_pairs():
     mind[-288:, 1] -= 2.0 * body[-288:, 2]  # a negative tie that lives only in the scored day
     copy = mind[:, 1] + 1e-4 * rng.standard_normal(SPAN)
     res = np.column_stack([body, mind, copy])
-    names = [f"body:{i}" for i in range(4)] + ["bus:a", "bus:orion:signals:*", "bus:c", "bus:d", "bus:copy"]
+    names = [f"body:{i}" for i in range(4)] + ["bus:a", "bus:orion:effect:*", "bus:c", "bus:d", "bus:copy"]
     group = {n: ("body" if n.startswith("body:") else "mind") for n in names}
     r, _ = live.body_mind_coupling(np.abs(res) + 1, res, names, group, rng=np.random.default_rng(21))
     assert len(r.top_pairs) == live.TOP_PAIRS  # 4 x 4 pairs, cut to 10
     top = r.top_pairs[0]
-    assert (top.body, top.mind) == ("body:2", "bus:orion:signals:*(+1 copies)")
+    assert (top.body, top.mind) == ("body:2", "bus:orion:effect:*(+1 copies)")
     assert top.r < -0.7
-    assert top.mind_members == ("bus:orion:signals:*", "bus:copy") and top.wildcard
-    assert not any(p.wildcard for p in r.top_pairs if "signals" not in p.mind)
+    assert top.mind_members == ("bus:orion:effect:*", "bus:copy") and top.wildcard
+    assert not any(p.wildcard for p in r.top_pairs if "effect" not in p.mind)
     assert [abs(p.r) for p in r.top_pairs] == sorted((abs(p.r) for p in r.top_pairs), reverse=True)
 
 
@@ -186,3 +186,17 @@ def test_a_channel_both_sides_send_is_left_out_of_body_mind_coupling():
     other = ["bus:orion:other" if n == "bus:orion:spark:signal" else n for n in names]
     kept, _ = live.body_mind_coupling(x + 10, x, other, dict(zip(other, group.values())), rng=np.random.default_rng(22))
     assert kept.z_and_p_real()[0] > 5
+
+
+def test_the_pooled_signals_channel_is_left_out_of_body_mind_coupling():
+    """Issue #5674: it copies camera, body and mind messages into one count that was filed as mind."""
+    rng = np.random.default_rng(23)
+    x = rng.standard_normal((SPAN, 4))
+    x[:, 2] = x[:, 0] + 0.4 * x[:, 2]
+    names = ["body:a", "body:b", "bus:orion:signals:*", "mind:c"]
+    group = dict(zip(names, ["body", "body", "mind", "mind"]))
+    r, why = live.body_mind_coupling(x + 10, x, names, group, rng=np.random.default_rng(24))
+    assert why is None and r.channels_by_group == {"body": 2, "mind": 1, "world": 0}
+    other = ["bus:orion:other" if n == "bus:orion:signals:*" else n for n in names]
+    kept, _ = live.body_mind_coupling(x + 10, x, other, dict(zip(other, group.values())), rng=np.random.default_rng(24))
+    assert kept.z_and_p_real()[0] > 5 > r.z_and_p_real()[0]

@@ -39,6 +39,7 @@ import warnings
 import numpy as np
 
 from orion.substrate import whole_body_structure as wbs
+from orion.substrate.causal_geometry_channels import TWO_SIDED_BUS_CHANNELS
 from orion.substrate.causal_geometry_links import members_by_name
 
 WINDOW_BUCKETS = wbs.BUCKETS_PER_DAY  # 24 h of 5-minute buckets
@@ -193,11 +194,13 @@ def body_mind_coupling(
     n_null: int = N_NULL,
     rng: np.random.Generator,
 ) -> tuple[FeatureReading | None, str | None]:
-    """Cross-group total correlation, body vs mind, over the whole-body block."""
+    """Cross-group total correlation, body vs mind, over the whole-body block.
+
+    Channels sent by both sides (``TWO_SIDED_BUS_CHANNELS``) are left out before the copy merge."""
     present = _present_in_window(res_span, window)
     sel = [
         int(j) for j in wbs.select_channels(res_span)
-        if present[j] and is_active(raw_span[:, j], names[j])
+        if present[j] and is_active(raw_span[:, j], names[j]) and names[j] not in TWO_SIDED_BUS_CHANNELS
     ]
     if len(sel) < 2:
         return None, "body_mind_coupling: fewer than 2 channels pass the channel rules (90% of the span, 75% of the window, active counts)"

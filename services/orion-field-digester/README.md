@@ -140,8 +140,10 @@ Only the features the Patch 2 replay gate kept are published
   both), `none`, or `unknown` (the link read failed, or a side is read from a table with no ids and no
   sender). `wildcard` marks a channel that pools several (`orion:signals:*`): a new member raises
   its count, and that reads as surprise for up to 14 days. The coupling value itself is not filtered.
-  Known defect: `orion:spark:signal` is filed as body, but orion-equilibrium-service sends half of
-  it, so one service sits on both sides. The pair shows as `same_publisher`.
+  `orion:spark:signal` is left out of this feature (issue #5650): orion-biometrics and
+  orion-equilibrium-service each send half of it, so one service sat on both sides. Rows from before
+  that change read higher (median z 4.43 against 2.88 over 24 sampled hours) and have a different
+  `channel_set_hash`; do not compare across it.
 
 Layer 1 (`causal_geometry_snapshots`, once a day) uses the same check to drop `same_trail` pairs
 before it keeps its top 50, because a request and its reply are one job, not a lead. BH q still covers

@@ -164,3 +164,25 @@ def test_a_new_member_of_a_pooled_channel_reads_as_surprise_for_14_days_then_fad
     assert np.isclose(res[joined], step)
     assert np.isclose(res[joined + PROFILE_DAYS // 2], step / 2)
     assert abs(res[joined + PROFILE_DAYS]) < 1e-9
+
+
+def test_a_channel_both_sides_send_is_left_out_of_body_mind_coupling():
+    """Issue #5650: orion-equilibrium-service sends half of orion:spark:signal (filed as body) and all
+    of orion:equilibrium:snapshot (mind), so one clock read as body and mind moving together."""
+    rng = np.random.default_rng(21)
+    clock = rng.standard_normal(SPAN)
+    x = rng.standard_normal((SPAN, 6))
+    names = ["body:a", "body:b", "bus:orion:spark:signal", "bus:orion:equilibrium:snapshot", "mind:c", "mind:d"]
+    x[:, 2] = clock + 0.4 * x[:, 2]
+    x[:, 3] = clock + 0.4 * x[:, 3]
+    group = dict(zip(names, ["body", "body", "body", "mind", "mind", "mind"]))
+    kw = dict(rng=np.random.default_rng(22))
+    r, why = live.body_mind_coupling(x + 10, x, names, group, **kw)
+    assert why is None
+    assert r.channels_by_group == {"body": 2, "mind": 3, "world": 0}
+    assert all("spark:signal" not in m for p in r.top_pairs for m in p.body_members)
+    assert abs(r.z_and_p_real()[0]) < 3
+    # The same data under another name is read as strong coupling: the exclusion is what removes it.
+    other = ["bus:orion:other" if n == "bus:orion:spark:signal" else n for n in names]
+    kept, _ = live.body_mind_coupling(x + 10, x, other, dict(zip(other, group.values())), rng=np.random.default_rng(22))
+    assert kept.z_and_p_real()[0] > 5

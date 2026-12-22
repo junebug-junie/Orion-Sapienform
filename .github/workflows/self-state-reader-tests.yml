@@ -24,6 +24,8 @@ on:
       - "orion/schemas/thought.py"
       - "orion/substrate/relational/adapters/self_definition_ctx.py"
       - "orion/curiosity/run_story.py"
+      - "orion/curiosity/self_panel.py"
+      - "orion/curiosity/tests/test_self_panel.py"
       - "tests/test_curiosity_run_story.py"
       - "scripts/check_lived_block_health.py"
       - "tests/test_check_lived_block_health.py"
@@ -55,6 +57,8 @@ on:
       - "orion/schemas/thought.py"
       - "orion/substrate/relational/adapters/self_definition_ctx.py"
       - "orion/curiosity/run_story.py"
+      - "orion/curiosity/self_panel.py"
+      - "orion/curiosity/tests/test_self_panel.py"
       - "tests/test_curiosity_run_story.py"
       - "scripts/check_lived_block_health.py"
       - "tests/test_check_lived_block_health.py"
@@ -131,6 +135,7 @@ jobs:
       - name: Self-sense rows that are not a measurement, and the lived block check
         run: |
           python -m pytest -q -p no:cacheprovider orion/evals/tests/test_self_sense_definition_stamp.py \
+            orion/curiosity/tests/test_self_panel.py \
             tests/test_curiosity_run_story.py tests/test_check_lived_block_health.py
       - name: Self-definition provenance and chat stance (cortex-exec)
         shell: bash

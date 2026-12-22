@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from orion.evals.self_sense_runner import build_row
-from orion.schemas.self_sense import SelfSenseEvalV1, scores_are_measurement
+from orion.schemas.self_sense import SelfSenseEvalV1, not_scored_reason, scores_are_measurement
 
 _COMMON = dict(
     run_id="20261202T120514Z-abc123",
@@ -99,3 +99,11 @@ def test_an_answer_with_no_definition_entry_and_no_status_is_not_a_measurement()
     assert "self_definition_status=not_recorded" in row.notes and not scores_are_measurement(row.notes)
     unanswered = build_row(**{**_COMMON, "http_text": ""}, self_definition_version=115)
     assert "not_recorded" not in unanswered.notes and not scores_are_measurement(unanswered.notes)
+
+
+def test_a_raw_exception_in_the_reason_is_not_cut_at_its_semicolons() -> None:
+    row = build_row(run_id="r", question_key="what_are_you", question="q", http_text="", trace_text=None,
+                    correlation_id=None, self_definition_version=1,
+                    empty_reason="skipped_insufficient_time: RuntimeError: upstream 503; retry later")
+    assert not_scored_reason(row.notes) == (
+        "question_not_asked=skipped_insufficient_time: RuntimeError: upstream 503, retry later")

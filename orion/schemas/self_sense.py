@@ -84,8 +84,8 @@ UNMEASURED_DEFINITION_STATUSES = frozenset({"read_failed", "cached_after_read_fa
 # status. The lane was empty, or a service in between predates the status. Which one is not known, so
 # the row is not a measurement. A healthy read always carries its entry_id.
 DEFINITION_NOT_RECORDED = "not_recorded"
-# Written by the host script only: the answer came over HTTP and its turn record was never read, so
-# whether the turn read the definition is not known here. It says nothing about the turn itself.
+# Written by the host script only: the answer came over HTTP, and its turn record was not found or did
+# not name the definition, so whether the turn read it is not known here. It says nothing about the turn itself.
 DEFINITION_TRACE_NOT_READ = "trace_not_read"
 
 

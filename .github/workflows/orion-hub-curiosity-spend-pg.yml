@@ -13,6 +13,7 @@ on:
       - "services/orion-sql-db/manual_migration_curiosity_spend_v1.sql"
       - "services/orion-sql-db/manual_migration_curiosity_replica_plan_v1.sql"
       - "scripts/check_lived_block_health.py"
+      - "orion/schemas/self_sense.py"
       - "tests/test_lived_block_definition_sql_pg.py"
       - ".github/workflows/orion-hub-curiosity-spend-pg.yml"
   push:
@@ -23,6 +24,7 @@ on:
       - "services/orion-sql-db/manual_migration_curiosity_spend_v1.sql"
       - "services/orion-sql-db/manual_migration_curiosity_replica_plan_v1.sql"
       - "scripts/check_lived_block_health.py"
+      - "orion/schemas/self_sense.py"
       - "tests/test_lived_block_definition_sql_pg.py"
       - ".github/workflows/orion-hub-curiosity-spend-pg.yml"
 

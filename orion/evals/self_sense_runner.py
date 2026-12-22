@@ -165,6 +165,8 @@ def build_row(
     grounded = grounded_records(answer)
     notes: list[str] = []
     if source == "none":
+        # It can hold a raw exception. "; " separates notes, and `not_scored_reason` splits on it.
+        empty_reason = str(empty_reason or "").replace(";", ",")
         if empty_reason and empty_reason.startswith("skipped_insufficient_time"):
             notes.append(f"question_not_asked={empty_reason}; {NOT_A_MEASUREMENT}")
         elif empty_reason:

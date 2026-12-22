@@ -125,7 +125,8 @@ def read_final_text(
     after the HTTP reply. The entry id and version are on the same artifact as
     the text: they name the definition the turn hydrated, not a later read.
     Returns (text, entry_id, version, read_status, read_error); the last two are set only when the
-    turn's read of its definition was degraded. All None on timeout."""
+    turn's read of its definition was degraded. On timeout the text is None, and the rest is what a
+    record with no text said, or None when there was no record."""
     from sqlalchemy import text
 
     deadline = time.monotonic() + max(0.0, wait_sec)
@@ -133,7 +134,9 @@ def read_final_text(
         with engine.connect() as conn:
             row = conn.execute(text(FINAL_TEXT_SQL), {"corr": correlation_id}).mappings().fetchone()
         text_value = str(row["final_text"]).strip() if row and isinstance(row["final_text"], str) else ""
-        if text_value:
+        if text_value or time.monotonic() >= deadline:
+            if not row:
+                return None, None, None, None, None
             entry = str(row["self_definition_entry_id"] or "").strip() or None
             raw_version = row["self_definition_hydrated_version"]
             version = None
@@ -144,9 +147,7 @@ def read_final_text(
                     version = None
             status = str(row["self_definition_status"] or "").strip() or None
             read_error = str(row["self_definition_read_error"] or "").strip() or None
-            return text_value, entry, version, status, read_error
-        if time.monotonic() >= deadline:
-            return None, None, None, None, None
+            return text_value or None, entry, version, status, read_error
         time.sleep(poll_sec)
 
 
@@ -288,7 +289,7 @@ def main(argv: list[str] | None = None) -> int:
                 ) = read_final_text(engine, correlation_id, wait_sec=trace_wait)
             except Exception as exc:  # noqa: BLE001
                 print(f"trace_read_failed corr={correlation_id} error={exc}", file=sys.stderr)
-        if not trace_text and http_text and http_text.strip():
+        if not trace_text and http_text and http_text.strip() and not (definition_status or hydrated_entry_id):
             definition_status = DEFINITION_TRACE_NOT_READ
         row = build_row(
             run_id=run_id,

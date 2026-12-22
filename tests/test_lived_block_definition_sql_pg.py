@@ -37,9 +37,11 @@ def test_definition_sql_reads_the_status_at_any_depth() -> None:
     engine = sa.create_engine(PG)
     try:
         with engine.connect() as conn:
+            # The live column is UTC with no zone. A session in another zone must count the same turns.
+            conn.execute(sa.text("SET TIME ZONE 'America/Denver'"))
             conn.execute(sa.text(
                 "CREATE TEMP TABLE cockpit_turn_sighting (correlation_id text, stage text, "
-                "created_at timestamptz DEFAULT now(), raw jsonb)"))
+                "created_at timestamp DEFAULT (now() AT TIME ZONE 'utc'), raw jsonb)"))
             conn.execute(sa.text("CREATE TEMP TABLE self_sense_eval_log (correlation_id text, answer_source text, notes text)"))
             for i, raw in enumerate(raws):
                 conn.execute(sa.text("INSERT INTO cockpit_turn_sighting (correlation_id, stage, raw) VALUES "
@@ -52,7 +54,7 @@ def test_definition_sql_reads_the_status_at_any_depth() -> None:
             conn.execute(sa.text("INSERT INTO cockpit_turn_sighting (stage, raw) VALUES ('other', '{}')"))
             # From before the stamp shipped: a capsule and no entry, which says nothing about its read.
             conn.execute(sa.text("INSERT INTO cockpit_turn_sighting (correlation_id, stage, created_at, raw) VALUES "
-                                 "('old', 'stance_decision', '2026-12-18 12:00+00', CAST(:r AS jsonb))"),
+                                 "('old', 'stance_decision', '2026-12-18 12:00', CAST(:r AS jsonb))"),
                          {"r": json.dumps({"provenance": {}, "disposition": "proceed"})})
             rows = [tuple(r) for r in conn.execute(sa.text(health.DEFINITION_SQL), {"hours": 24 * 3650})]
     finally:

@@ -31,7 +31,8 @@ Orion's review of PR #4326 asked for a check that complains on its own, not a de
    a deferral is not failed, a turn that proceeded or was answered is ``unexplained``. ``answered`` is
    the same count over only the self-sense questions that got an answer, scored or not. Its
    ``not_recorded`` is rows the grader stored as ``not_recorded``, and fails: the turn may have had
-   the definition and a service after cortex-exec lost it. Turns from before the first stamped one
+   the definition and a service after cortex-exec lost it. A row whose turn left no stance record here
+   is not seen. Turns from before the first stamped one
    (2026-12-18 16:42 UTC) are left out: they carry no definition stamp, whatever they read.
 5. The row cited by Orion's pronouns line still holds their words, from that day (PR #5260).
 
@@ -72,10 +73,11 @@ LEFT JOIN LATERAL (
   WHERE h.correlation_id = s.correlation_id AND h.run_artifact ? 'lived_block' LIMIT 1
 ) g ON true
 WHERE s.stage = 'motor_boot' AND s.producer = 'orion-hub'
-  AND s.created_at > now() - make_interval(hours => :hours)
+  AND s.created_at > now() AT TIME ZONE 'utc' - make_interval(hours => :hours)
 """
 
 
+# ``created_at`` is UTC with no zone, so both sides are too: the session's zone must not move the window.
 # The capsule sits at a different depth per producer, so the path is recursive (issue #5600). The fixed
 # time is when the stamp first shipped, a past event. It needs no upkeep: every turn since carries it, and
 # an image rolled back to before it should fail this check.
@@ -92,7 +94,7 @@ SELECT jsonb_path_exists(raw, 'strict $.**.provenance.self_definition') AS has_d
                  AND strpos(e.notes, 'self_definition_status=not_recorded') > 0) AS not_recorded
 FROM cockpit_turn_sighting s
 WHERE stage = 'stance_decision'
-  AND created_at > GREATEST(now() - make_interval(hours => :hours), timestamptz '2026-12-18 16:42+00')
+  AND created_at > GREATEST(now() AT TIME ZONE 'utc' - make_interval(hours => :hours), timestamp '2026-12-18 16:42')
 """
 
 

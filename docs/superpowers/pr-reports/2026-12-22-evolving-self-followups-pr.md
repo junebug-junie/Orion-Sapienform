@@ -84,6 +84,7 @@ after the review fixes: hub self-sense and letter 66 passed; orion/orion_day, th
 after Orion's review, round 1: cortex-exec felt-state, capsule and stance 28 passed; root and orion set 421 passed, 2 skipped; hub self-sense, letter and curiosity 207 passed; durable-runs self-sense 8 passed. The Postgres test for the count's SQL runs in CI only
 after the second code review: root set 303 passed; hub self-sense and curiosity 170 passed; durable-runs self-sense 8 passed; cortex-exec 28 passed; the Postgres test 1 passed, run locally on a throwaway server
 after Orion's review, round 2: root set 353 passed; hub 188 passed; durable-runs self-sense 8 passed; the Postgres test 1 passed locally
+after the third code review: root and orion set 349 passed; hub self-sense 14 passed; durable-runs self-sense 24 passed; the Postgres test 1 passed locally, and it fails on the SQL from before that review
 orion/curiosity: 1 failure, orion/curiosity/tests/test_finding_bet_deny_set.py, not from this change (issue #5687)
 ```
 
@@ -155,6 +156,22 @@ From Orion's review, round 2:
   - Fix: each panel row carries `not_scored`, the reason from its notes. No page draws it yet.
 - Finding: no real degraded read has been seen on the live system.
   - Fix: none. It stays UNVERIFIED after merge, tracked on issue #5526.
+
+From a third code review, by hand, of the commits after the second one (nothing material, six low):
+
+- Finding: the check compared a UTC column that has no zone with zoned times. A database session set to Denver time counted turns from before the stamp and failed.
+  - Fix: both sides are UTC with no zone, in this count and in the older turns count.
+  - Evidence: the Postgres test uses the live column type in a Denver session. It fails on the old SQL. The live 7-day result is now the same in both zones.
+- Finding: the self panel test ran in no CI job.
+  - Fix: added to `self-state-reader-tests.yml`. The Postgres job now also runs when `orion/schemas/self_sense.py` changes.
+- Finding: when a turn's record held a failed read but no text, the host eval said `trace_not_read` and lost the cause.
+  - Fix: it keeps what the record says.
+  - Evidence: `test_a_degraded_read_goes_from_the_trace_row_to_a_line_with_no_scores`.
+- Finding: a raw exception with a semicolon cut the reason shown in the self panel.
+  - Fix: semicolons in that text become commas.
+  - Evidence: `test_a_raw_exception_in_the_reason_is_not_cut_at_its_semicolons`.
+- Finding: a `not_recorded` row whose turn left no stance record is not seen by the check.
+  - Fix: the help text says so. No code change.
 
 ## Restart required
 

@@ -241,6 +241,11 @@ def test_a_degraded_read_goes_from_the_trace_row_to_a_line_with_no_scores() -> N
 
     text, entry, version, status, read_error = mod.read_final_text(_Engine(), "c1", wait_sec=0)
     assert (text, entry, version, status, read_error) == ("I am Orion.", None, None, "read_failed", "unreachable")
+    # A record with no text still says why the read failed.
+    artifact["final_text"] = ""
+    assert mod.read_final_text(_Engine(), "c1", wait_sec=0) == (None, None, None, "read_failed", "unreachable")
+    artifact.clear()
+    assert mod.read_final_text(_Engine(), "c1", wait_sec=0) == (None, None, None, None, None)
 
     common = dict(run_id="r", question_key="what_are_you", question="q", http_text="", trace_text=text,
                   correlation_id="c1", self_definition_version=1)

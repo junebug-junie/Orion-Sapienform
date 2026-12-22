@@ -20,7 +20,7 @@ from app.settings import Settings  # noqa: E402
 from orion.exploration.call_budget import CallBudgetConfig, PostgresCallBudget  # noqa: E402
 
 NOW = datetime.now(timezone.utc).replace(microsecond=0)
-REPORT = {"at": NOW.isoformat(), "refunded": 2, "hourly_refunded": 1, "unclaimed_refunded": 1, "sent_counted": 0,
+REPORT = {"at": NOW.isoformat(), "refunded": 2, "hourly_refunded": 1, "unclaimed_refunded": 1, "held_too_long_refunded": 0, "sent_counted": 0,
           "refusals_pruned": 3, "prune_error": None}
 
 
@@ -152,7 +152,7 @@ def _statements(name: str) -> list[str]:
 
 @contextmanager
 def counter_db():
-    """A throwaway schema holding the counter (v1 to v3) and the run registry."""
+    """A throwaway schema holding the counter (v1 to v4) and the run registry."""
     import psycopg
 
     schema = "call_budget_sweeper_test"
@@ -161,7 +161,7 @@ def counter_db():
         conn.execute(f"CREATE SCHEMA {schema}")
         conn.execute(f"SET search_path TO {schema}")
         try:
-            for version in ("v1", "v2", "v3"):
+            for version in ("v1", "v2", "v3", "v4"):
                 for stmt in _statements(f"manual_migration_model_call_budget_{version}.sql"):
                     conn.execute(stmt.replace("public.", f"{schema}."))
             conn.execute("CREATE TABLE durable_admission_runs (run_id text PRIMARY KEY, terminal text)")
@@ -191,6 +191,7 @@ def test_real_postgres_pass_asks_the_run_registry_and_prunes_old_refusals() -> N
         given_back = {
             "finished run": plan("done", timedelta(minutes=1)),
             "unknown run past 4 h": plan("never-seen-old", timedelta(hours=5)),
+            "live run past 24 h (issue #5676)": plan("running", timedelta(hours=25)),
         }
         kept = {
             "live run past 4 h": plan("running", timedelta(hours=6)),
@@ -203,8 +204,8 @@ def test_real_postgres_pass_asks_the_run_registry_and_prunes_old_refusals() -> N
 
         report = sweeper.run_once(DSN, connect=connect, now=NOW)
 
-        assert report == {"at": NOW.isoformat(), "refunded": 3, "hourly_refunded": 1, "unclaimed_refunded": 2,
-                          "sent_counted": 0, "refusals_pruned": 1, "prune_error": None}
+        assert report == {"at": NOW.isoformat(), "refunded": 4, "hourly_refunded": 1, "unclaimed_refunded": 2,
+                          "held_too_long_refunded": 1, "sent_counted": 0, "refusals_pruned": 1, "prune_error": None}
         state = dict(conn.execute("SELECT call_id, status FROM model_call_budget_event").fetchall())
         assert {k: state[v] for k, v in given_back.items()} == dict.fromkeys(given_back, "refunded")
         assert {k: state[v] for k, v in kept.items()} == dict.fromkeys(kept, "reserved")
@@ -251,7 +252,7 @@ def test_real_postgres_a_pass_with_the_service_grants_counts_a_sent_call_of_a_li
         report = sweeper.run_once(DSN, connect=connect_as_the_service, now=NOW)
 
         assert report == {"at": NOW.isoformat(), "refunded": 0, "hourly_refunded": 0, "unclaimed_refunded": 0,
-                          "sent_counted": 1, "refusals_pruned": 1, "prune_error": None}
+                          "held_too_long_refunded": 0, "sent_counted": 1, "refusals_pruned": 1, "prune_error": None}
         rows = conn.execute("SELECT call_id, status, refund_reason FROM model_call_budget_event").fetchall()
         assert sorted(rows) == sorted([(sent, "consumed", "swept_sent"), (waiting, "reserved", None)])
         assert conn.execute("SELECT caller_ref FROM model_call_budget_refusal").fetchall() == [("new",)]

@@ -2375,14 +2375,16 @@ A `PoolTimeout` inside a step is parked and replayed (`pool_wait:N/M` in `last_e
 | its hour is claimed, not sent | 31 minutes after the claim |
 | sent (`dispatched_at` is set) | never: 31 minutes after the send it is counted as `consumed` with `refund_reason = 'swept_sent'` (no receipt). Only its sender can still give it back, by reporting that no model ran |
 | planned by a run that is over | at the next pass |
-| planned by a run that is still going | not by the sweeper |
+| planned by a run that is still going | 24 hours after it was reserved, with `refund_reason = 'held_too_long'` |
 | planned by an id `durable_admission_runs` does not hold | 4 hours after it was reserved |
+
+A held call counts against the day, its band and the share however old it is. A sent call counts for 24 hours from the later of its reservation and its settlement. The 24-hour maximum hold is there because a live run may never close: a paused run, or one with no deadline that waits for a card, stays open. A run whose worker crashed is driven again by the next process and then closes in the normal ways (issue #5676).
 
 So a caller passes its durable run id as `plan_batch_id`. A run can plan again under the same id; it should first call `refund_calls` with every id of the earlier plan, because unused calls stay held while the run is live. Calls that were sent stay counted. No caller reserves calls yet, so a pass finds nothing to do.
 
 `/health` `call_budget_sweeper` shows the last pass and the last error. A failed delete shows there too, and does not undo the slots given back. `MODEL_CALL_EXPLORATION_SHARE` (ships `0`, at most `120`) is how many of the 600 daily calls explorers and investigations may use; `/health` shows it as `model_call_exploration_share`.
 
-Needs `manual_migration_model_call_budget_v3.sql` and `scripts/sql/2026-12-22_grant_model_call_budget_refusal_services.sql`.
+Needs `manual_migration_model_call_budget_v3.sql`, `manual_migration_model_call_budget_v4.sql` and `scripts/sql/2026-12-22_grant_model_call_budget_refusal_services.sql`.
 
 ## Rest mode
 

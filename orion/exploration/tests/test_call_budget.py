@@ -45,6 +45,7 @@ from orion.exploration.call_budget import (
     REASON_EXPLORATION_SHARE_EXHAUSTED,
     REASON_EXPLORATION_SHARE_ZERO,
     REASON_ORPHANED,
+    REASON_HELD_TOO_LONG,
     REASON_SWEPT_SENT,
     REFUND_CALL_SQL,
     REFUSAL_REASONS,
@@ -251,7 +252,8 @@ def test_rolling_24h_total_ceiling_600_and_exact_rolling_window_expiry() -> None
     t0 = _denver(2026, 12, 20, 21, 0)
 
     for _ in range(600):
-        assert budget.reserve_call("replicant", band=2, now=t0).allowed is True
+        made = budget.reserve_call("replicant", band=2, now=t0)
+        assert made.allowed is True and budget.mark_consumed(made.call_id, t0) is True
 
     # At t0 + 23h 59m 59s, still full (no midnight reset). Check band 3 (0 used in band 3) so
     # the 600 daily total ceiling itself is what refuses, not band 2's limit.
@@ -481,7 +483,11 @@ class _FakePostgresConn:
             hour_cutoff = p["hour_cutoff"]
             active_day = [
                 r for r in self.rows.values()
-                if r["status"] != "refunded" and day_cutoff < r["reserved_at"] <= now
+                if r["reserved_at"] <= now
+                and (
+                    r["status"] == "reserved"
+                    or (r["status"] == "consumed" and (r["reserved_at"] > day_cutoff or r["consumed_at"] > day_cutoff))
+                )
             ]
             active_hour = [
                 r for r in self.rows.values()
@@ -987,7 +993,7 @@ def test_orphan_sweeper_full_lifecycle_crash_restores_all_quotas(
         "model_call_budget_swept_orphans" in rec.message
         and "total_refunded=1" in rec.message
         and "hourly_refunded=1" in rec.message
-        and "reason=orphaned" in rec.message
+        and "held_too_long_refunded=0" in rec.message
         and crashed_id in rec.message
         for rec in caplog.records
     )
@@ -1307,7 +1313,7 @@ def test_sql_migration_v1_and_v2_are_additive_idempotent_and_pass_drift_gate() -
     assert check is not None
     assert set(re.findall(r"'(\w+)'", check.group(1))) == REFUSAL_REASONS
     in_code = {v for k, v in vars(call_budget).items() if k.startswith("REASON_")}
-    assert in_code - {REASON_ORPHANED, REASON_SWEPT_SENT} == REFUSAL_REASONS
+    assert in_code - {REASON_ORPHANED, REASON_HELD_TOO_LONG, REASON_SWEPT_SENT} == REFUSAL_REASONS
     assert "GRANT " not in sql_v2
     assert "CREATE OR REPLACE VIEW" not in sql_v2
 
@@ -1320,6 +1326,71 @@ def test_sql_migration_v3_adds_the_work_columns_and_is_safe_to_auto_apply() -> N
     for col in ("work_key text", "attempts integer NOT NULL DEFAULT 1", "last_refused_at timestamptz"):
         assert f"ADD COLUMN IF NOT EXISTS {col};" in sql_v3
     assert "GRANT " not in sql_v3
+
+
+def test_sql_migration_v4_indexes_consumed_at_and_is_safe_to_auto_apply() -> None:
+    sql_v4 = (REPO / "services/orion-sql-db/manual_migration_model_call_budget_v4.sql").read_text(encoding="utf-8")
+    assert drift.auto_apply_refusals(sql_v4, {"model_call_budget_event", "model_call_budget_refusal"}) == []
+    rb4 = drift.parse_required_by(sql_v4)
+    assert rb4 is not None and rb4.errors == [] and rb4.services == ("orion-durable-runs",)
+
+
+# --- Issue #5676: a call held longer than 24 hours ----------------------------------------------------------------------
+
+
+def _check_a_call_held_past_24_hours(store: Any, now: datetime) -> None:
+    """Planned 25 h ago: counts while held, counts for 24 h from the send, and goes back at the maximum hold."""
+    before = store.snapshot(now)
+    sent, waiting, late = store.reserve_planned_calls(
+        "investigation", band=3, count=3, now=now - timedelta(hours=25), plan_batch_id="held-run"
+    ).call_ids
+
+    def used(at: datetime) -> tuple[int, int, int]:
+        s = store.snapshot(at)
+        return (
+            s.total_used_24h - before.total_used_24h,
+            s.exploration_used_24h - before.exploration_used_24h,
+            s.band_used_24h["band_3"] - before.band_used_24h["band_3"],
+        )
+
+    assert used(now) == (3, 3, 3)
+    assert store.claim_hourly_slot(sent, now).allowed and store.mark_dispatched(sent, now)
+    assert store.mark_consumed(sent, now) is True
+    assert used(now) == (3, 3, 3)
+
+    # The run is live, so under 24 h of hold nothing goes back; past it only the unsent calls do.
+    fresh = store.reserve_planned_calls(
+        "investigation", band=3, count=1, now=now - timedelta(hours=23, minutes=59), plan_batch_id="held-run"
+    ).call_ids
+    swept = store.sweep_orphaned_reservations(now, live_plan_ids={"held-run"})
+    assert sorted(swept.refunded_call_ids) == sorted((waiting, late))
+    assert (swept.held_too_long_refunded, swept.unclaimed_refunded, swept.hourly_refunded) == (2, 0, 0)
+    assert used(now) == (2, 2, 2)
+    assert store.claim_hourly_slot(waiting, now).reason == REASON_CALL_SWEPT
+    # A caller that skipped the claim and did reach a model is still counted.
+    assert store.mark_consumed(late, now) is True
+    assert used(now) == (3, 3, 3)
+
+    assert store.refund_calls(fresh, now) == 1
+    assert used(now + timedelta(hours=23, minutes=59)) == (2, 2, 2)
+    assert used(now + timedelta(hours=24)) == (0, 0, 0)
+
+
+@pytest.mark.parametrize("backend", ["memory", "postgres"])
+def test_a_call_held_past_24_hours_still_counts_and_goes_back_at_the_maximum_hold(backend: str) -> None:
+    store, conn = _make_store(backend, CallBudgetConfig(exploration_share=120))
+    _check_a_call_held_past_24_hours(store, _denver(2026, 12, 20, 22, 0))
+    reasons = [r["refund_reason"] for r in conn.rows.values()] if conn else [e.refund_reason for e in store.events]
+    assert sorted(str(r) for r in reasons) == ["None", "held_too_long", "held_too_long", "not_reached_model"]
+
+
+def test_a_call_settled_after_the_asked_moment_was_still_held_at_that_moment() -> None:
+    # Two services' clocks can differ: a call consumed a second "from now" is not a free call.
+    store = InMemoryCallBudget(CallBudgetConfig())
+    now = _denver(2026, 12, 20, 22, 0)
+    cid = store.reserve_planned_calls("replicant", band=3, count=1, now=now - timedelta(hours=30)).call_ids[0]
+    assert store.mark_consumed(cid, now + timedelta(seconds=1)) is True
+    assert store.snapshot(now).total_used_24h == 1
 
 
 # --- Step 7b (issue #5620): refused work, not retries; retention -------------------------------------------------------
@@ -1637,6 +1708,7 @@ def test_real_postgres_v1_v2_views_and_call_budget_lifecycle_if_throwaway_db_con
     v1_sql = (REPO / "services/orion-sql-db/manual_migration_model_call_budget_v1.sql").read_text(encoding="utf-8")
     v2_sql = (REPO / "services/orion-sql-db/manual_migration_model_call_budget_v2.sql").read_text(encoding="utf-8")
     v3_sql = (REPO / "services/orion-sql-db/manual_migration_model_call_budget_v3.sql").read_text(encoding="utf-8")
+    v4_sql = (REPO / "services/orion-sql-db/manual_migration_model_call_budget_v4.sql").read_text(encoding="utf-8")
     ro_sql = (REPO / "scripts/sql/2026-12-20_grant_orion_readonly_model_call_budget.sql").read_text(encoding="utf-8")
     ro_sql += (REPO / "scripts/sql/2026-12-22_grant_orion_readonly_model_call_budget_refusal.sql").read_text(
         encoding="utf-8"
@@ -1657,7 +1729,7 @@ def test_real_postgres_v1_v2_views_and_call_budget_lifecycle_if_throwaway_db_con
             for stmt in _stmts(v1_sql):
                 conn.execute(stmt)
             for _ in range(2):
-                for stmt in _stmts(v2_sql) + _stmts(v3_sql):
+                for stmt in _stmts(v2_sql) + _stmts(v3_sql) + _stmts(v4_sql):
                     conn.execute(stmt)
             for _ in range(2):
                 for stmt in _stmts(ro_sql) + _stmts(svc_sql):
@@ -1781,6 +1853,30 @@ def test_real_postgres_v1_v2_views_and_call_budget_lifecycle_if_throwaway_db_con
                     f"SELECT {col} FROM orion_scope.model_call_budget_event WHERE call_id = %s", (cid,)
                 ).fetchone()[0]
 
+            # Issue #5676: the view and the code agree on every daily count, for calls older than 24 h too.
+            conn.execute("TRUNCATE public.model_call_budget_event")
+            store.config = CallBudgetConfig(exploration_share=120)
+            now = conn.execute("SELECT now()").fetchone()[0]
+            old = now - timedelta(hours=25)
+            held, used_late, used_old, back = store.reserve_planned_calls("explorer", band=2, count=4, now=old).call_ids
+            assert store.mark_consumed(used_old, old) and store.mark_consumed(used_late, now)
+            assert store.refund_call(back, now)
+            assert store.reserve_planned_calls("replicant", band=5, count=2, now=now).allowed
+            assert store.reserve_planned_calls("investigation", band=0, count=1, now=old).allowed
+            assert store.reserve_planned_calls("replicant", band=3, count=1, now=now).allowed
+            code = store.snapshot(now)
+            assert (code.total_used_24h, code.explorer_used_24h, code.investigation_used_24h) == (6, 2, 1)
+            assert conn.execute(
+                "SELECT total_used_24h, replicant_used_24h, explorer_used_24h, investigation_used_24h, "
+                "exploration_used_24h, bands_0_1_used_24h, band_2_used_24h, band_3_used_24h, bands_4_5_used_24h, "
+                "hourly_used_1h, refunded_24h FROM orion_scope.model_call_budget_status"
+            ).fetchone() == (
+                code.total_used_24h, code.replicant_used_24h, code.explorer_used_24h, code.investigation_used_24h,
+                code.exploration_used_24h, *(code.band_used_24h[g] for g in call_budget.BAND_GROUPS),
+                code.hourly_used_1h, 1,
+            )
+            conn.execute("TRUNCATE public.model_call_budget_event")
+            _check_a_call_held_past_24_hours(store, now)
             for check in (
                 _check_a_crash_after_the_send,
                 _check_a_late_answer_settles_a_call_counted_without_a_receipt,

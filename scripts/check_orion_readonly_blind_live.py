@@ -109,7 +109,9 @@ GRANT_FILES = (ROOT / "scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_
                # Schema fingerprints and per-node prediction-error history (issues #5524, #4354, #5553).
                ROOT / "scripts/sql/2026-12-20_grant_orion_readonly_fingerprints_and_pe_history.sql",
                # Shared model-call budget views (issues #5159, #5575).
-               ROOT / "scripts/sql/2026-12-20_grant_orion_readonly_model_call_budget.sql")
+               ROOT / "scripts/sql/2026-12-20_grant_orion_readonly_model_call_budget.sql",
+               # The refused calls behind those counts (issue #5620).
+               ROOT / "scripts/sql/2026-12-22_grant_orion_readonly_model_call_budget_refusal.sql")
 # Copy-paste apply. The turn-record file is checked forward (GRANT_FILES) but left out of this line:
 # it revokes the public turn tables, and running it before Hub is on the new grant check blocks every
 # self-inquiry run. Issue #4958 owns that apply: deploy Hub, then that file, then this gate.

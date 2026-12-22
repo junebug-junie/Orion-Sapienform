@@ -1,0 +1,155 @@
+## Why this exists
+
+Hub chat jumped to the bottom every time anything landed in it, even when Juniper had scrolled up to read. She lost her place on every new message.
+
+## The broader arc
+
+No epic covers this. It is upkeep on Hub chat, next to two designs whose rows land there: consults (`docs/superpowers/specs/2026-11-11-consult-claude-before-juniper-design.md`), where Orion takes a question to Claude before Juniper, and session threads (`docs/superpowers/specs/2026-11-15-session-threads-design.md`), where coding sessions send Orion their work to review.
+
+## What came before
+
+- PR #4917 let a click in a consult's text fold it and kept the folded line in view. That held only until the next message, which is how this problem was measured.
+- PR #5665 gave session threads and briefs the same fold. The same jump then moved those lines too.
+
+## Related tickets
+
+- Hub chat jumps to the bottom on every new message, even when she has scrolled up to read: issue #4953. This closes it.
+- Nobody has yet watched a consult fold in Juniper's own browser: issue #4722. This does not close that.
+
+Fixes #4953
+
+## What this changes
+
+If Juniper is at the bottom of Hub chat, it follows new messages as before. If she has scrolled up, nothing that lands moves the text she is reading. Her own message always takes her to the bottom.
+
+A consult, summary or session thread she has on screen while scrolled up stays where it is, instead of moving to the end when it gets a new turn.
+
+## What this does not do
+
+It does not tell her that something new landed below while she reads. It was tested only in Chromium, not in her own browser. It is not on the running Hub.
+
+## Summary
+
+- New `chat-scroll.js`: chat follows only if the thread was within 40 px of its bottom before the new row landed.
+- All four scripts that write to the chat thread use it: `app.js`, `consult.js`, `session-threads.js` and `agent-claude-trace.js`. A test refuses a direct jump to the end in any of them.
+- News that lands while another Hub tab hides chat, pictures that load late, a taller composer and a narrower window all keep the bottom in view, only if she was there.
+- Text she opens at the bottom counts as reading, so nothing carries her past it.
+- A review she asked for in chat is followed when its turns load.
+- If she is reading a page-load summary when that consult goes live, the summary stays and the live row lands at the end. The next live turn removes the summary once she has left it.
+
+## Outcome moved
+
+A message landing after a fold used to push the folded line 792 px out of view (measured in issue #4953). It now moves 0 px.
+
+## Current architecture
+
+Each script set the thread's scroll to its end after adding a row, with no check of where she was. The live harness steps did this on every step, which the ticket had not listed.
+
+## Architecture touched
+
+Hub's chat page scripts only. `index.html` loads `chat-scroll.js` before the four scripts that use it, and a test checks that order.
+
+## Files changed
+
+- `services/orion-hub/static/js/chat-scroll.js`: the rule.
+- `services/orion-hub/static/js/chat-scroll.test.js`: its unit tests.
+- `services/orion-hub/static/js/app.js`: messages, draft previews, and the reply that replaces a draft.
+- `services/orion-hub/static/js/consult.js`: consult turns, briefs, summaries.
+- `services/orion-hub/static/js/session-threads.js`: session threads and reviews she asked for.
+- `services/orion-hub/static/js/agent-claude-trace.js`: live harness steps.
+- `services/orion-hub/templates/index.html`: loads the new script.
+- `services/orion-hub/tests/test_consult_js.py`, `test_session_threads_js.py`: load the new script; check the order and the ban on direct jumps.
+- `services/orion-hub/evals/consult_fold_browser.py`: the real-browser checks.
+- `services/orion-hub/README.md`: the rule in words.
+
+## Schema / bus / API changes
+
+- Added: none
+- Removed: none
+- Renamed: none
+- Behavior changed: page scrolling only.
+- Compatibility notes: none.
+
+## Env/config changes
+
+None. No `.env_example` changed.
+
+## Tests run
+
+```text
+node --test static/js/chat-scroll.test.js   (services/orion-hub)
+13 passed
+pytest tests/test_consult_js.py tests/test_session_threads_js.py tests/test_agent_claude_trace_js.py
+       tests/test_hub_ui_layout_pass.py tests/test_draft_first_display.py tests/test_paint_notice.py
+146 passed
+```
+
+## Evals run
+
+```text
+python services/orion-hub/evals/consult_fold_browser.py   (headless Chromium, mocked API and socket)
+ok: all 86 checks passed
+
+The same check with one rule broken on purpose, in a scratch copy each time. Rows marked (1) ran on the
+first commit and rows marked (2) on the second, not on the final code:
+always follow (the old rule)                         11 failed (1)
+never follow                                         11 failed (1)
+summary removed while she reads it                    2 failed (2)
+no re-measure after opened turns load                 1 failed (2)
+no re-pin when the thread changes size                3 failed (2)
+asked-for review not followed                         1 failed (2)
+page-load threads not followed                        1 failed (2)
+the second commit's chat-scroll.js                    3 failed, twice
+any click counts as leaving the bottom                1 failed
+```
+
+## Docker/build/smoke checks
+
+None run. No image, compose or dependency change.
+
+## Review findings fixed
+
+- Finding: an open page-load summary was removed while she read it, when a live turn or brief for that consult arrived.
+  - Fix: it stays while it is on her screen.
+  - Evidence: two new browser checks; the text moves 0 px.
+- Finding: after she opened a thread at the bottom, a late picture or a switch between Hub tabs carried her to the end.
+  - Fix: her place is measured again after each click and after opened turns load.
+  - Evidence: two new browser checks; the thread stays at 3209 px.
+- Finding: a narrower window left the bottom, and chat stopped following.
+  - Fix: a size change keeps the bottom in view if she was there.
+  - Evidence: new browser check, gap 0 px after the resize and after the next message.
+- Finding: a review she asked for opened by itself and its turns loaded late, which stopped chat following.
+  - Fix: the thread follows those turns.
+  - Evidence: new browser check, gap 0 px.
+- Finding (second pass, caused by the fixes above): opening a consult in a short chat brought in a scrollbar, and the resize threw her to its end.
+  - Fix: a resize during her own click does not move her.
+  - Evidence: new browser check with real scrollbars, top 0 px. The code before this fix fails it.
+- Finding (second pass, caused by the fixes above): a message or a click while a picture was still downloading stopped chat following.
+  - Fix: only a scroll up, or text she opens, counts as leaving the bottom.
+  - Evidence: two new browser checks with a slow picture, gap 0 px. The code before this fix fails both.
+- Finding: page-load threads and the composer's height had no browser check.
+  - Fix: one check each.
+  - Evidence: both fail with the rule removed.
+
+## Restart required
+
+```text
+No container restart for these files: the running Hub mounts static/ and templates/ from the primary checkout.
+They arrive with a pull on that checkout, which counts as a deploy and needs Juniper's yes. Then reload the page.
+```
+
+## Risks / concerns
+
+- Severity: low
+- Concern: when a row above her is removed or moves, her text stays still only because the browser holds it (scroll anchoring). This was seen in Chromium only.
+- Mitigation: rows on her screen are never moved or removed. In a browser without anchoring, a row above her could still shift her text by its own height.
+- Severity: low
+- Concern: if she is reading a page-load summary when that consult's brief arrives, the summary stays beside the brief with its old status until she reloads.
+- Mitigation: the brief itself is current.
+- Severity: low
+- Concern: a reply can land below while she reads, with nothing on screen to say so.
+- Mitigation: none here. A small "new messages below" button would fix it.
+
+## PR link
+
+PR_LINK

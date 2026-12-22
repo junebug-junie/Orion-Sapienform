@@ -253,7 +253,8 @@
   }
 
   // A summary line she is reading stays, and the live row lands at the end like any news.
-  // The consult's next live turn removes it once it is off screen.
+  // The consult's next live turn removes it once it is off screen; beside a brief, which
+  // has no next turn, it stays until she reloads.
   function dropSummary(container, consultId, place) {
     Array.prototype.slice.call(container.children || []).forEach(function (n) {
       if (n.dataset && n.dataset.role === "consult-summary" && n.dataset.consultId === consultId && !place.reading(n)) n.remove();

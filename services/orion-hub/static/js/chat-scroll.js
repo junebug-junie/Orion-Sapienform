@@ -12,7 +12,7 @@
   // Used by app.js, consult.js, session-threads.js and agent-claude-trace.js.
 
   const NEAR_PX = 40;
-  const states = new WeakMap();   // element -> {following, top}
+  const states = new WeakMap();   // element -> {following, top, clicked}
 
   function shown(el) { return el.clientHeight > 0; }
 
@@ -42,16 +42,25 @@
         else if (el.scrollTop < st.top) st.following = false;
         st.top = el.scrollTop;
       });
-      // A click can open or fold text, which moves the bottom without a scroll. Measure
-      // once the click has done its work; capture, so no button can swallow it.
-      el.addEventListener("click", function () { global.setTimeout(function () { measure(el); }, 0); }, true);
+      // A click can open text, which moves the bottom without a scroll: she reads from
+      // its top. Look once the click has done its work; capture, so no button can
+      // swallow it. Opening can also show a scrollbar and so resize the thread first,
+      // and the observer below must not pin her then.
+      el.addEventListener("click", function () {
+        const height = el.scrollHeight;
+        st.clicked = true;
+        global.setTimeout(function () {
+          st.clicked = false;
+          if (shown(el) && el.scrollHeight > height) measure(el);
+        }, 0);
+      }, true);
       // load does not bubble, so this listens on the way down.
       el.addEventListener("load", function () { if (st.following && shown(el)) pin(el, st); }, true);
     }
     if (typeof global.ResizeObserver === "function") {
       new global.ResizeObserver(function () {
         // Back from another tab, the composer took height, or a new width rewrapped the text.
-        if (st.following && shown(el)) pin(el, st);
+        if (st.following && !st.clicked && shown(el)) pin(el, st);
       }).observe(el);
     }
     return st;
@@ -76,7 +85,10 @@
 
   // force: go to the bottom wherever she was. Only for her own message.
   function before(el, opts) {
-    const st = measure(el);
+    const st = watch(el);
+    // Only ever turn following on here. A picture still downloading already has its
+    // height, so she can be off the bottom without having left it.
+    if (shown(el) && atBottom(el)) st.following = true;
     const follow = !!(opts && opts.force) || st.following;
     // A row she has on screen while scrolled up: moving or removing it takes its text away.
     function reading(row) { return !follow && inView(el, row); }

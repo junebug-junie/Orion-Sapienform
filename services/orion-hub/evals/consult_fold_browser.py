@@ -29,10 +29,15 @@ Exit 0 on pass, 1 on any failed check.
 
 from __future__ import annotations
 
+import http.server
 import json
 import mimetypes
+import os
+import struct
 import sys
+import threading
 import time
+import zlib
 from pathlib import Path
 
 HUB = Path(__file__).resolve().parents[1]
@@ -55,11 +60,40 @@ def _turns(prefix: str) -> list:
     ]
 
 
+def slow_picture_url() -> str:
+    """A 400x500 PNG that stops halfway for 1.5 s: the page knows its height long before it has loaded."""
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+
+    rows = b"".join(b"\0" + os.urandom(400 * 3) for _ in range(500))
+    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 400, 500, 8, 2, 0, 0, 0))
+           + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+    class Slow(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(png)))
+            self.end_headers()
+            self.wfile.write(png[: len(png) // 2])
+            self.wfile.flush()
+            time.sleep(1.5)
+            self.wfile.write(png[len(png) // 2:])
+
+        def log_message(self, *args) -> None:
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Slow)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return f"http://127.0.0.1:{server.server_address[1]}/slow.png"
+
+
 def run() -> int:
     from playwright.sync_api import sync_playwright
 
     failures: list = []
     index_html = render_index()
+    slow_picture = slow_picture_url()
 
     def check(cond: bool, label: str) -> None:
         print(("PASS " if cond else "FAIL ") + label)
@@ -77,6 +111,8 @@ def run() -> int:
         path_only = path.split("?", 1)[0]
         if path_only in ("/", "/index.html"):
             return route.fulfill(status=200, body=index_html, content_type="text/html")
+        if path_only == "/api/chat/attachments/smoke-slow":
+            return route.continue_(url=slow_picture)
         if path_only == "/api/chat/attachments/smoke-late":
             time.sleep(0.3)   # after the message is on the page
             return route.fulfill(status=200, content_type="image/svg+xml",
@@ -540,6 +576,25 @@ def run() -> int:
         page.wait_for_timeout(200)
         check(g <= 1 and page.evaluate(gap) <= 1, f"at the bottom: a review she asked for is followed, and so is the next message (gap {g}, then {page.evaluate(gap)})")
 
+        # Something happens while a picture is halfway: it has its height but has not loaded.
+        for name in ("a live harness step", "a click in the chat"):
+            fresh()
+            frame({"kind": "orion_paint", "correlation_id": "p3", "llm_response": "Painted.\n\n![painted](/api/chat/attachments/smoke-slow)"})
+            page.wait_for_function("() => { window.pic = document.querySelector('#conversation img'); return window.pic && window.pic.naturalHeight === 500; }")
+            # Off the bottom, because the picture took its height, and not by her doing.
+            halfway = page.evaluate("() => !window.pic.complete") and page.evaluate(gap) > 40
+            if name == "a click in the chat":
+                page.evaluate("() => document.querySelector('#conversation').lastElementChild.click()")
+            else:
+                frame({"kind": "claude_step", "correlation_id": "slow", "step": step})
+            page.wait_for_function("() => window.pic.complete")
+            page.wait_for_timeout(200)
+            g = page.evaluate(gap)
+            say("After the picture. " + long)
+            page.wait_for_timeout(200)
+            check(halfway and g <= 1 and page.evaluate(gap) <= 1,
+                  f"at the bottom: {name} while a picture is halfway does not stop chat following (gap {g}, then {page.evaluate(gap)})")
+
         # More page-load threads than fit: the page opens at the newest.
         many_threads["on"] = True
         page.goto("http://hub.smoke/")
@@ -547,6 +602,31 @@ def run() -> int:
         page.wait_for_timeout(300)
         tall = page.evaluate("() => { const c = document.getElementById('conversation'); return c.scrollHeight - c.clientHeight; }")
         check(tall > 200 and page.evaluate(gap) <= 1, f"page load with 40 threads opens at the newest (thread overflows by {tall} px, gap {page.evaluate(gap)})")
+
+        # Headless Chromium hides scrollbars. With real ones, opening a consult in a short chat brings one in,
+        # which narrows the thread. She must stay at the top of what she opened.
+        many_threads["on"] = False
+        wide = p.chromium.launch(ignore_default_args=["--hide-scrollbars"])
+        page = wide.new_page(viewport={"width": 1440, "height": 1000})
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        # The resize and the click's own look race. Hold the look back, so the resize always comes first.
+        page.add_init_script("const later = window.setTimeout; window.setTimeout = (f, ms, ...a) => later(f, ms || 80, ...a);")
+        page.route_web_socket("**/ws", lambda ws: sockets.append(ws))
+        page.route("**/*", handle)
+        sockets.clear()
+        page.goto("http://hub.smoke/")
+        page.wait_for_selector('#conversation [data-role="consult-summary"]', timeout=20000)
+        page.wait_for_timeout(1000)
+        for t in _turns("Live"):
+            frame({"kind": "consult_turn", "consult_id": "c1", "speaker": t["speaker"], "turn_no": t["turn_no"], "llm_response": t["text"]})
+        page.wait_for_timeout(300)
+        width = "() => document.getElementById('conversation').clientWidth"
+        w, g = page.evaluate(width), page.evaluate(gap)
+        page.locator("[data-consult-preview]").click()
+        page.wait_for_timeout(300)
+        check(g == 0 and page.evaluate(width) < w and page.evaluate(scroll_top) == 0,
+              f"opening a consult in a short chat: the scrollbar it brings does not move her (width {w} -> {page.evaluate(width)}, top {page.evaluate(scroll_top)})")
+        wide.close()
 
         check(not errors, f"no page errors ({errors[:2]})")
         browser.close()

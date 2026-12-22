@@ -103,6 +103,29 @@ test('text she opened at the bottom does not count as the bottom: no late pictur
   }
 });
 
+test('a picture still downloading has its height already: news and a click then do not stop chat following', async () => {
+  const el = thread(1000, 700);
+  before(el);
+  el.scrollHeight += 500;
+  el.on.click();
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(grow(el, 100), 1300);
+  el.on.load();
+  assert.equal(el.scrollTop, 1300);
+});
+
+test('a scrollbar that opening text brings in resizes the thread, and does not carry her to the end', async () => {
+  const el = thread(300, 0);
+  before(el);
+  el.on.click();
+  el.scrollHeight = 5000;
+  resized();   // before the click's own look
+  assert.equal(el.scrollTop, 0);
+  await new Promise((r) => setTimeout(r, 5));
+  resized();
+  assert.equal(el.scrollTop, 0);
+});
+
 test('a new width that rewraps the text taller keeps the bottom in view, unless she scrolled up', () => {
   for (const [top, want] of [[700, 950], [200, 200]]) {
     const el = thread(1000, top);

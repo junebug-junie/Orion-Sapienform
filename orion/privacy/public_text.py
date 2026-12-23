@@ -30,9 +30,10 @@ _LABEL_NOTE = re.compile(r"\s*(?:[(,]|\s[-–—]\s|['’]s\s+[a-z]|\s(?:from|at
 _WHOSE = re.compile(r"^(?:Juniper|Orion)['’]s\s+(?:[a-z]\w*\s+)*")   # "Juniper's friend Quillon"
 # Words of a label that say nothing about whether it is a name: "Ana de Quillon", "Mia and Zoe", "Quillon #2".
 _JOINERS = re.compile(r"(?:and|y|e|de|da|do|dos|du|di|del|della|der|den|la|le|van|von|bin|al|ter|#?\d+|[^\w]+)$")
-# A card's "The Mailman", "Dr Quillon" or "Person 3" must not hide every "The", "Dr" and "Person". Juniper and Orion are
-# the public names of this project.
-_NOT_NAMES = frozenset({"juniper", "orion", "person", "visitor", "stranger", "guest", "neighbor", "unknown", "kid", "child",
+# The public names of this project: the only people a public text may name (the query of the person table relies on this).
+PUBLIC_NAMES = frozenset({"juniper", "orion"})
+# A card's "The Mailman", "Dr Quillon" or "Person 3" must not hide every "The", "Dr" and "Person".
+_NOT_NAMES = PUBLIC_NAMES | frozenset({"person", "visitor", "stranger", "guest", "neighbor", "unknown", "kid", "child",
                         "boy", "girl", "man", "woman", "worker", "the",
                         "mrs", "mr", "ms", "dr", "st", "de", "la", "le", "it", "my", "mom", "dad"})
 _JSON_ESCAPE = re.compile(r"\\(?:u([0-9a-fA-F]{4})|([nrt]))")
@@ -98,5 +99,5 @@ def lines_with_names(text: str, hashes: set[str], people: Collection[str] = ()) 
     return [n for n, line in enumerate(text.split("\n"), 1) if holds_name(line, hashes, people)]
 
 
-__all__ = ["LEFT_OUT", "holds_name", "leave_names_out", "lines_with_names", "load_hashes", "load_terms", "name_hashes",
+__all__ = ["LEFT_OUT", "PUBLIC_NAMES", "holds_name", "leave_names_out", "lines_with_names", "load_hashes", "load_terms", "name_hashes",
            "unescaped"]

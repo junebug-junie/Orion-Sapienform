@@ -84,7 +84,32 @@ def test_the_loaded_guard_carries_the_names_of_people_orion_knows(monkeypatch):
     monkeypatch.setattr(mesh_edge, "_cache", {})
     assert mesh_edge.load_guard("postgresql://x").names == {_h("quillon")}
     assert mesh_edge.PERSON_NAMES_SQL in asked
-    assert all(role in mesh_edge.PERSON_NAMES_SQL for role in ("'interlocutor'", "'self'", "'animal'"))
+
+    # Orion, PR #5795: a read that gives no names (a view or grant that hides rows) holds every write, like an empty list
+    for rows in ([], [{"text": "Mail carrier"}]):
+        monkeypatch.setattr(Cur, "execute", lambda self, sql, rows=rows: setattr(self, "rows", rows if sql == mesh_edge.PERSON_NAMES_SQL else []))
+        monkeypatch.setattr(mesh_edge, "_cache", {})
+        with pytest.raises(mesh_edge.MeshEdgeUnavailable, match="no names"):
+            mesh_edge.load_guard("postgresql://x")
+        assert "could not be checked" in hook.decide(_bash("gh pr comment 5 -b fine"), guard_loader=lambda: mesh_edge.load_guard("postgresql://x"))
+
+
+def test_only_pets_and_cards_marked_not_a_person_are_left_unprotected():
+    """Orion, PR #5795: the role column takes any text. A role or status nobody planned for keeps the name protected, and so
+    does a second row with Juniper's role: only PUBLIC_NAMES says who may be named."""
+    import sqlite3
+
+    from orion.memory.mesh_edge import PERSON_NAMES_SQL
+
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE person (display_name, role, status)")
+    db.executemany("INSERT INTO person VALUES (?, ?, ?)", [
+        ("Juniper", "interlocutor", "active"), ("Orion", "self", "active"), ("Rex", "animal", "active"),
+        ("Scarecrow", "other", "not_a_person"), ("Quillon", "interlocutor", "active"), ("Vantreese", "Animal", "active"),
+        ("Zorblax", "visitor", "active"), ("Tamsin", None, None), ("Bexley", "other", "Not_A_Person")])
+    names = pub.name_hashes(r[0] for r in db.execute(PERSON_NAMES_SQL))
+    assert names == {_h(n) for n in ("quillon", "vantreese", "zorblax", "tamsin", "bexley")}
+    assert not pub.holds_name("Juniper asked Orion", set(), names)
 
 
 @pytest.mark.parametrize("label,text", [
@@ -292,6 +317,48 @@ def test_the_other_shell_tools_own_folder_and_separate_shells(listed, tmp_path):
                  "requests.get('https://api.' + 'github.com' + path)"):
         assert held(tmp_path, language="python", code=code) is None, code
     assert held(tmp_path, language="python", code="re.sub(r'gh[pousr]_', '', x); print('gh failed: e')") is None
+
+
+HUB_POST = "requests.post('http://localhost:8080/api/x', json={'pr': 'github'})"
+
+
+def test_a_program_that_writes_to_a_written_out_address_elsewhere_runs_and_a_held_one_says_why(listed):
+    """Orion, PR #5795: a program that posts to Hub while the word github is in it."""
+    def held(code, **kw):
+        return hook.decide({"tool_name": CTX + "execute", "tool_input": {"language": "python", "code": code}}, guard_loader=_guard, **kw)
+
+    for ro in (False, True):
+        assert held(HUB_POST, gh_read_only=ro) is None
+        assert held(f"x = requests.get('{API}')\nhttpx.request('POST', f'http://hub:8080/api/{{x}}')", gh_read_only=ro) is None
+        for code in (HUB_POST + f"\nrequests.post('{API}', json=b)", "requests.post(f'http://{h}/x', json={'pr': 'github'})",
+                     "requests.post('http://localhost' + rest, json={'pr': 'github'})", "requests.post('https://uploads.github.com/x', data=b)"):
+            msg = held(code, gh_read_only=ro)
+            assert msg and "names GitHub" in msg and "such as Hub" in msg and "$program" not in msg, code
+
+
+@pytest.mark.parametrize("command,refused", [
+    (f"HUB=http://localhost:8080; curl -s {API}; curl -X POST \"$HUB/api/x\" -d '{{}}'", False),
+    (f"HUB=http://localhost:8080\ncurl -s {API} > /tmp/a\ncurl -X POST ${{HUB}}/api/x -d @/tmp/a", False),
+    (f"curl -s {API}; curl -X POST $HUB/api/x -d '{{}}'", True),
+    (f"HUB=http://localhost:8080; HUB={API}; curl -X POST $HUB -d '{{}}'", True),
+    (f"HUB=http://localhost:8080; for HUB in {API}; do curl -X POST $HUB -d x; done", True),
+    (f"HUB=http://localhost:8080; read HUB <<< {API}; curl -X POST $HUB -d x", True),
+    (f"U={API}; curl -X POST $U -d x", True)])
+def test_a_curl_to_an_address_set_in_the_same_command(listed, command, refused):
+    assert bool(hook.decide(_bash(command), gh_read_only=True)) is refused
+    assert hook.is_github_write(command) is refused
+
+
+@pytest.mark.parametrize("command,refused", [
+    ("git push --no-verify", True), ("git -c core.hooksPath=/dev/null push origin HEAD", True), ("cd x && GIT_CONFIG_COUNT=0 git push", True),
+    ("export GIT_CONFIG_COUNT=0; git push", True), ("unset GIT_CONFIG_COUNT && git push", True), ("env -u GIT_CONFIG_COUNT git push", True),
+    ("bash -c 'git push --no-verify'", True), ("env -i git push", True),
+    ("git push -u origin HEAD", False), ("git commit -m 'why --no-verify and core.hooksPath are out' && git push", False),
+    ("git commit --no-verify -m x; git push", False), ("echo 'git push --no-verify'", False), ("grep -n core.hooksPath f; git push", False)])
+def test_a_push_typed_to_skip_the_names_check_is_blocked(command, refused):
+    assert hook.push_skips_check(command) is refused
+    msg = hook.decide(_bash(command), guard_loader=_guard)
+    assert bool(msg) is refused and (not refused or "turns off the check" in msg)
 
 
 def test_a_read_only_turn_judges_the_other_shell_tool_from_its_own_folder():

@@ -29,7 +29,7 @@ No broader arc found. I searched the specs folder and the issue list for privacy
 - It does not see a GitHub write made inside a script file or a Python program started from Bash. A program given to the context-mode tool is held when it names GitHub or its token and makes a write call; one that names neither is not seen. A push from any of them is still checked.
 - The lines of code files in a push are checked against the hashed list only. Test data is full of ordinary first names. Messages, authors, branch and file names, and Markdown and text files are checked against both.
 - A card label that does not look like a name ("Mail carrier", or a name in small letters) protects nobody. The log says how many there are.
-- `git push --no-verify` skips the push check. This stops accidents, not intent.
+- A push typed to skip the push check (`--no-verify`, `-c core.hooksPath`, `GIT_CONFIG_...`) is refused. One that skips it inside a script is not seen. This stops accidents, not intent.
 - It does not check coding sessions' own posts, and it does not clean up older posts.
 - Nothing is live until Juniper says yes to a deploy.
 
@@ -71,7 +71,7 @@ orion-hub (round-up posts, consult tickets), orion-harness-governor (image, hook
 - Added: none
 - Removed: none
 - Renamed: none
-- Behavior changed: `gh workflow run` now counts as a GitHub write
+- Behavior changed: `gh workflow run` now counts as a GitHub write; `orion_session_turn.meta` can hold `public_receipt`
 - Compatibility notes: none
 
 ## Env/config changes
@@ -141,6 +141,24 @@ Orion's first review (2026-12-23):
 - Finding: a context-mode program that puts GitHub's address together, or reads it from a variable, passed.
   - Fix: a program that names GitHub or its token and makes a write call is held. One that names neither is a listed limit.
   - Evidence: `test_the_other_shell_tools_own_folder_and_separate_shells`. UNVERIFIED: how often this holds one of Orion's real programs by mistake.
+
+Orion's second review (2026-12-23):
+
+- Finding: a read of the person table that gives no names left that half of the check empty, with only a log line.
+  - Fix: it holds every GitHub write, and email to anyone but Juniper, the same as a missing list.
+  - Evidence: `test_the_loaded_guard_carries_the_names_of_people_orion_knows`
+- Finding: who may be named was written both in the query and in the prompt.
+  - Fix: `PUBLIC_NAMES` decides for the check; the query no longer leaves out a role for it.
+  - Evidence: `test_only_pets_and_cards_marked_not_a_person_are_left_unprotected`
+- Finding: `git -c` skipped the push check.
+  - Fix: a push typed that way is refused.
+  - Evidence: `test_a_push_typed_to_skip_the_names_check_is_blocked`
+- Finding: a program or curl call that writes to Hub was held when GitHub was named nearby, and the reason named a `gh` call nobody made.
+  - Fix: a call whose address is written out and is not GitHub's runs. A held program is told what set the check off.
+  - Evidence: `test_a_program_that_writes_to_a_written_out_address_elsewhere_runs_and_a_held_one_says_why`, `test_a_curl_to_an_address_set_in_the_same_command`
+- Finding: an answer the check kept off GitHub looked like one never written.
+  - Fix: the turn keeps `meta.public_receipt` (why, or how many lines had names left out), and the Hub page shows it. Nothing retries it yet.
+  - Evidence: the held-comment test in `test_session_roundup_loop.py`, and `test_a_turn_says_when_its_github_copy_was_held_or_had_names_left_out`
 
 ## Restart required
 

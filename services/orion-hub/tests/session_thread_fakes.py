@@ -15,7 +15,7 @@ from scripts import session_roundup_loop as srl
 
 STORE_FUNCTIONS = ("intake_precheck", "add_message", "recent_threads", "threads_for_pr", "pr_numbers_with_threads", "get_thread", "thread_turns", "threads_with_status",
                    "roundup_exists", "mark_round", "release_threads", "store_answer", "fail_round", "requeue_unparsed",
-                   "set_pr_comment_url", "set_post_merge_issue_url", "pending_for", "mark_delivered", "add_hub_line",
+                   "set_pr_comment_url", "set_post_merge_issue_url", "set_public_receipt", "pending_for", "mark_delivered", "add_hub_line",
                    "load_review_brief", "upsert_review_brief_pending", "drop_pending_review_brief",
                    "load_prior_review_reason", "fail_pending_review_brief")
 
@@ -241,6 +241,9 @@ class FakeStore:
     async def set_post_merge_issue_url(self, pool, turn_id, url):
         next(u for u in self.turns if u["turn_id"] == turn_id)["meta"]["post_merge_issue_url"] = url
 
+    async def set_public_receipt(self, pool, turn_id, receipt):
+        next(u for u in self.turns if u["turn_id"] == turn_id)["meta"]["public_receipt"] = dict(receipt)
+
     async def set_pr_comment_url(self, pool, turn_id, url):
         next(u for u in self.turns if u["turn_id"] == turn_id)["pr_comment_url"] = url
 
@@ -451,10 +454,13 @@ class FakeCommenter:
         self.issues: List[tuple] = []
         self.branches: List[Any] = []
         self.fail = fail
+        self.receipt: Dict[str, Any] = {}   # what the privacy check reports
         self.states: Dict[int, Any] = dict(states or {})   # pr number -> "open" / "closed" / "merged"
         self.state_reads: List[int] = []
 
-    async def open_issue(self, title, body, *, labels=()):
+    async def open_issue(self, title, body, *, labels=(), receipt=None):
+        if receipt is not None:
+            receipt.update(self.receipt)
         self.issues.append((title, body, list(labels)))
         return None if self.fail else f"https://github.com/o/r/issues/{9000 + len(self.issues)}"
 
@@ -462,7 +468,9 @@ class FakeCommenter:
         self.state_reads.append(pr_number)
         return self.states.get(pr_number)
 
-    async def post(self, pr_number, body, *, branch=None):
+    async def post(self, pr_number, body, *, branch=None, receipt=None):
+        if receipt is not None:
+            receipt.update(self.receipt)
         self.branches.append(branch)
         self.posts.append((pr_number, body))
         if self.fail:

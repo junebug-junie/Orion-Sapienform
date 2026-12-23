@@ -77,9 +77,10 @@ GUARD_MEMORY_SQL = (
     "FROM person_fact f LEFT JOIN person p ON p.person_id = f.person_id"
 )
 
-# Everyone Orion knows. ``Juniper`` and ``Orion`` are the public names of this project; pets and cards Juniper marked
-# "not a person" are not people.
-PERSON_NAMES_SQL = ("SELECT display_name AS text FROM person WHERE coalesce(role, 'other') NOT IN ('interlocutor', 'self', 'animal') "
+# Everyone Orion knows, except pets and cards Juniper marked "not a person". Juniper's and Orion's own rows are read too:
+# ``PUBLIC_NAMES`` (orion/privacy/public_text.py) is the one place that says which names are public, so a second row with
+# their role is still protected. A role or status in any other spelling keeps its row protected.
+PERSON_NAMES_SQL = ("SELECT display_name AS text FROM person WHERE role IS DISTINCT FROM 'animal' "
                     "AND status IS DISTINCT FROM 'not_a_person'")
 
 # DSN env keys tried in order. All already exist in the services that write at the mesh edge
@@ -360,6 +361,8 @@ def _load_sync(dsn: str) -> MeshEdgeGuard:
     guard.names = name_hashes(labels)
     # A label that gives no name ("Mail carrier") protects nobody: how many, never which.
     logger.info("mesh_edge_people labels=%d without_a_name=%d", len(labels), sum(not name_hashes([x]) for x in labels))
+    if not guard.names:   # like an empty hashed list: a check that knows nobody checks nothing (a view or grant that hides rows)
+        raise MeshEdgeUnavailable(f"the person table gave no names ({len(labels)} rows)")
     return guard
 
 
@@ -382,6 +385,8 @@ def load_guard(dsn: Optional[str] = None, *, ttl_sec: float = CACHE_TTL_SEC) -> 
     except Exception as exc:  # noqa: BLE001
         logger.warning("mesh_edge_guard_load_failed err=%s load_ms=%d", type(exc).__name__,
                        (time.monotonic() - started) * 1000)
+        if isinstance(exc, MeshEdgeUnavailable):
+            raise
         raise MeshEdgeUnavailable(f"mesh-edge guard load failed: {type(exc).__name__}") from exc
     # Size and cost of every (re)load, so growth of the guarded set is visible (thread cf5d4218097a).
     logger.info("mesh_edge_guard_loaded rows=%d sentences=%d phrases=%d shingles=%d load_ms=%d",

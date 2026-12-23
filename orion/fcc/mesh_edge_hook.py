@@ -16,7 +16,9 @@ too (``body_files``). Not seen: a GitHub write inside a script file, or
 in a Python program started from Bash; and one in a program given to the context-mode tool that names neither GitHub nor
 its token (the address comes from a file or an argument), or that writes in a form ``_HTTP_WRITE`` does not know. A
 program is not held for using HTTP alone: that would stop calls to Orion's own services too.
-``git push`` is not judged here: git's own pre-push hook (``orion/privacy/pre_push.py``) sees exactly what is sent.
+``git push`` is not read here: git's own pre-push hook (``orion/privacy/pre_push.py``) sees exactly what is sent, and it is
+the only check a push gets before it is public. So a push typed to skip that hook is blocked here (``push_skips_check``);
+one that skips it from inside a script is not seen. CI reads the pushed files against the hashed list, once they are public.
 
 With ``--gh-read-only`` (session round-up turns, issue #4141) every GitHub write is blocked outright:
 durable-runs may re-send a round-up turn, so a write there could land twice, and Hub posts the
@@ -334,14 +336,28 @@ def _gh_api_writes(cmd: str, m: "re.Match[str]") -> bool:
 _BARE_VARIABLE = re.compile(r"(?:^|\s)(?:\$\{?[\w@*\[\]]+\}?|\"\$\{?[\w@*\[\]]+\}?\")(?=\s|$)")
 
 
+# HUB=http://localhost:8080 -- an address written out in the same command.
+_ADDRESS_VARIABLE = re.compile(r"(?:^|(?<=[\s;&|(]))(\w+)=([\"']?)(https?://[\w.-]+(?::\d+)?(?:/[\w./-]*)?)\2(?=[\s;&|)]|$)")
+
+
+def _with_addresses(call: str, text: str) -> str:
+    """call with each variable that text sets once, to a written-out address, replaced by that address."""
+    for m in _ADDRESS_VARIABLE.finditer(text):
+        name, url = m.group(1), m.group(3)
+        if len(re.findall(rf"(?<![\w$\{{]){name}\b", text)) == 1:   # never set again, read into or looped over
+            call = re.sub(rf"\$(?:{name}\b|\{{{name}\}})", lambda _m: url, call)
+    return call
+
+
 def _curl_to_github(text: str) -> tuple:
     """([(start, end)] of the curl calls to GitHub's API in text, one of them sends something). text has no heredoc
     data and no comments (_gh_scan_text). A call ends where the shell ends it, so a body of several lines before the
-    URL is one call. A URL in a variable counts when the host is anywhere in text, and so do flags in a variable."""
+    URL is one call. A URL in a variable counts when the host is anywhere in text, and so do flags in a variable, unless
+    the command itself sets the variable to an address elsewhere (_with_addresses)."""
     if not _GITHUB_API_HOST.search(text):
         return [], False
     calls = [(m.start(), _call_end(text, m.start())) for m in _CURL.finditer(text)]
-    calls = [(s, e) for s, e in calls if _GITHUB_API_HOST.search(text[s:e]) or "$" in text[s:e]]
+    calls = [(s, e) for s, e in calls if _GITHUB_API_HOST.search(c := _with_addresses(text[s:e], text)) or "$" in c]
     return calls, any(_CURL_WRITE.search(text[s:e]) or (_BARE_VARIABLE.search(text[s:e]) and _CURL_WRITE.search(re.sub("[\"']", " ", text)))
                       for s, e in calls)
 
@@ -431,6 +447,20 @@ _READER_LONG_FLAGS = {
     "ls": {"--all", "--almost-all", "--human-readable", "--recursive", "--color"},
 }
 _READER_LONG_FLAGS["egrep"] = _READER_LONG_FLAGS["fgrep"] = _READER_LONG_FLAGS["grep"]
+
+
+# What makes git skip its pre-push hook (orion/privacy/pre_push.py). The image sets the hook through GIT_CONFIG_*.
+_PUSH_UNCHECKED = re.compile(r"--no-verif|core\.hookspath|\bGIT_CONFIG_\w+|\benv\s+(?:-i|--ignore-environment)\b", re.IGNORECASE)
+_GIT_COMMIT = re.compile(r"\s*git\s+(?:-C\s+\S+\s+)?commit\b")   # its message may talk about any of these
+
+
+def push_skips_check(command: str) -> bool:
+    """A push typed so that git's own names check does not run. Seen only as typed: a script, or a repo's config, is not."""
+    text = _gh_scan_text(command)
+    parts = [t for s in _segments(text) if not _GIT_COMMIT.match(t := text[s["start"]:s["end"]]) and not _literal_args(t)]
+    if not any(map(_GIT_PUSH.search, parts)):
+        return False
+    return any(_PUSH_UNCHECKED.search(t) and (_GIT_PUSH.search(t) or re.match(r"\s*(?:export|unset|GIT_CONFIG_\w+=)", t)) for t in parts)
 
 
 def _reader_flag_allowed(reader: str, tok: str) -> bool:
@@ -1410,11 +1440,19 @@ def decide(payload: Dict[str, Any], *, guard_loader: Optional[Callable[[], Any]]
     if commands is None:
         return None
     cwd = _folder(payload)
+    if PROGRAM_WRITE in commands and gh_read_only:
+        return f"{READ_ONLY_MESSAGE} Rule: {_PROGRAM_HELD.format(instead='Hub posts your answer.')}."
+    if PROGRAM_WRITE in commands:
+        instead = "To write to GitHub, put the text in a file and pass it to gh with --body-file <path>."
+        return f"{BLOCK_MARKER} Blocked: {_PROGRAM_HELD.format(instead=instead)}."
     if gh_read_only:
         for command in commands:
             reason = read_only_reason(command, cwd)
             if reason is not None:
                 return f"{READ_ONLY_MESSAGE} Rule: {reason}."
+    if any(map(push_skips_check, commands)):
+        return (f"{BLOCK_MARKER} Blocked: this push turns off the check for private names (--no-verify, core.hooksPath or "
+                "GIT_CONFIG_...). GitHub is public. Push without that; if the check refuses, it says where the name is.")
     if not any(map(is_github_write, commands)):
         return None
     from orion.memory.mesh_edge import MeshEdgeUnavailable, load_guard
@@ -1423,7 +1461,8 @@ def decide(payload: Dict[str, Any], *, guard_loader: Optional[Callable[[], Any]]
     if any(hidden_body(c) for c in commands if is_github_write(c)):
         return (f"{BLOCK_MARKER} Blocked: this GitHub write builds its text at run time ($(...), "
                 "backticks, a shell variable or a pipe), so it cannot be checked for private memory "
-                "text. GitHub is public. Write the body to a file and pass --body-file <path> instead.")
+                "text. GitHub is public. Write the body to a file and pass --body-file <path> instead. A curl call that goes "
+                "somewhere else belongs in a command that does not name GitHub's API.")
     parts = {"the command": "\n".join(commands)}
     unread: List[str] = []
     for k, command in enumerate(commands):
@@ -1486,7 +1525,7 @@ def _commands(payload: Dict[str, Any]) -> Optional[List[str]]:
     if "commands" in given:
         listed = given["commands"] if isinstance(given["commands"], list) else [given["commands"]]
         return [str(c.get("command") or "") if isinstance(c, dict) else str(c) for c in listed]
-    code = str(given.get("code") or "")
+    code = _WRITE_ELSEWHERE.sub(" ", str(given.get("code") or ""))
     if str(given.get("language") or "shell").lower() in ("shell", "sh", "bash"):
         return [code]
     words = re.sub(r"[\"'`,()\[\]]+", " ", code)   # subprocess.run(["gh", "pr", "comment", ...])
@@ -1494,12 +1533,22 @@ def _commands(payload: Dict[str, Any]) -> Optional[List[str]]:
     if runs_gh or (_GITHUB_API_HOST.search(code) and re.search(r"\b(?:post|put|patch|delete)\b", code, re.IGNORECASE)) or (
             _NAMES_GITHUB.search(code) and _HTTP_WRITE.search(code)):
         return [PROGRAM_WRITE]
-    return ["git push"] if _GIT_PUSH.search(words) else None
+    if not _GIT_PUSH.search(words):
+        return None
+    return ["git push --no-verify" if _PUSH_UNCHECKED.search(words) else "git push"]
 
 
 PROGRAM_WRITE = "gh api -X POST $program"
 # A program that puts the address together ("https://api." + "github.com") still says GitHub, or reads its token by name.
 _NAMES_GITHUB = re.compile(r"github|GH_TOKEN", re.IGNORECASE)
+# A write whose address stands in the call and is not GitHub's: requests.post("http://localhost:8080/api/x", ...).
+_WRITE_ELSEWHERE = re.compile(r"(?:\.\s*(?:post|put|patch|delete)\s*\(|\brequest\s*\(\s*[\"'](?:post|put|patch|delete)[\"']\s*,)\s*"
+                              r"(?:url\s*=\s*)?[rbfu]{0,2}[\"'`]https?://(?![\w.-]*github)[\w.-]+(?::\d+)?[/?]", re.IGNORECASE)
+_PROGRAM_HELD = (
+    "this program looks like it writes to GitHub: it runs gh, or it names GitHub (or its token) and makes a write-style "
+    "HTTP call. Its text is built when it runs, so this check cannot read it, and GitHub is public. {instead} If the call "
+    "goes somewhere else, such as Hub, write that address out in the call (requests.post(\"http://host:port/path\", ...)), or "
+    "make it in a program that does not name GitHub")
 _HTTP_WRITE = re.compile(r"\.\s*(?:post|put|patch|delete)\s*\(|\bmethod[\"']?\s*[:=]\s*[\"'`](?:post|put|patch|delete)\b"
                          r"|\brequest\s*\(\s*[\"'`](?:post|put|patch|delete)\b|\b(?:urlopen|Request)\s*\([^\n]*\bdata\s*=", re.IGNORECASE)
 

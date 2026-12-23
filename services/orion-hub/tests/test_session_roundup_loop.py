@@ -668,11 +668,14 @@ def test_pr_comments_can_be_switched_off_and_a_failed_comment_keeps_the_turn(mod
         b = (await send_pr(w, pr=22, branch="feat/b"))["thread"]["thread_id"]
         w.clock.to_next_hour()
         w.commenter.fail = True
+        w.commenter.receipt = {"not_posted": "mesh_edge_unavailable"}
         w.durable.replies = [answer((b, "1. q for b?"))]
         tick = await w.loop.tick()
         assert tick["asked"] == 1 and tick["pr_comments"] == 0 and len(w.commenter.posts) == 1
         thread, turns = await state(w, b)
         assert thread["status"] == "asked" and turns[-1]["body"] == "1. q for b?" and turns[-1]["pr_comment_url"] is None
+        # Orion, PR #5795: a held answer must not look like one never written. The turn says why, where Orion can read it.
+        assert turns[-1]["meta"]["public_receipt"] == {"not_posted": "mesh_edge_unavailable"}
 
     run(mode, monkeypatch, scenario)
 
@@ -1047,15 +1050,19 @@ def test_a_private_name_is_left_out_of_the_comment_and_the_issue_and_the_rest_is
     async def go():
         ok = srl.GitHubCommenter("o/r", token_provider=lambda: "tok", guard_loader=lambda: guard,
                                  hashes_loader=lambda: {_h("zorblax")})
-        assert await ok.post(5, "1. Zorblax and Quillon lean in.\n2. How long are crops kept?", branch="feat/a")
-        assert await ok.open_issue("Zorblax's crops", "Quillon too")
+        receipts = [{}, {}, {}, {}, {}]
+        assert await ok.post(5, "1. Zorblax and Quillon lean in.\n2. How long are crops kept?", branch="feat/a", receipt=receipts[0])
+        assert await ok.open_issue("Zorblax's crops", "Quillon too", receipt=receipts[1])
+        assert await ok.post(5, "all clear", branch="feat/a", receipt=receipts[2])
         down = srl.GitHubCommenter("o/r", token_provider=lambda: "tok", guard_loader=lambda: guard,
                                    hashes_loader=missing)
-        assert await down.post(5, "harmless", branch="feat/a") is None
-        assert await down.open_issue("harmless", "harmless") is None
+        assert await down.post(5, "harmless", branch="feat/a", receipt=receipts[3]) is None
+        assert await down.open_issue("harmless", "harmless", receipt=receipts[4]) is None
+        why = {"not_posted": "private_names_unavailable:ValueError"}
+        assert receipts == [{"lines_left_out": 1}, {"lines_left_out": 2}, {}, why, why]
 
     asyncio.run(go())
-    assert len(sent) == 2
+    assert len(sent) == 3
     assert not any(n in json.dumps(sent).lower() for n in ("zorblax", "quillon"))
     assert LEFT_OUT in sent[0]["body"] and "2. How long are crops kept?" in sent[0]["body"]
     assert LEFT_OUT in sent[1]["title"]

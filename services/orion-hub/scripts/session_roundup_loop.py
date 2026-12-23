@@ -696,6 +696,14 @@ async def set_post_merge_issue_url(pool, turn_id: str, url: str) -> None:
         "to_jsonb($2::text)) WHERE turn_id = $1", turn_id, url)
 
 
+async def set_public_receipt(pool, turn_id: str, receipt: Dict[str, Any]) -> None:
+    """What the privacy check did to this turn's public copy, in the turn's meta (``public_receipt``), where Orion and
+    the Hub page can read it: ``not_posted`` or ``lines_left_out``. Never a name, only counts and reasons."""
+    await pool.execute(
+        "UPDATE orion_session_turn SET meta = jsonb_set(COALESCE(meta, '{}'::jsonb), '{public_receipt}', $2::jsonb) "
+        "WHERE turn_id = $1", turn_id, json.dumps(receipt))
+
+
 async def set_pr_comment_url(pool, turn_id: str, url: str) -> None:
     await pool.execute("UPDATE orion_session_turn SET pr_comment_url = $2 WHERE turn_id = $1", turn_id, url)
 
@@ -819,15 +827,26 @@ class GitHubCommenter:
             logger.info("session_thread_names_left_out lines=%d", held)
         return [t for t, _ in copies], None
 
-    async def post(self, pr_number: int, body: str, *, branch: Optional[str] = None) -> Optional[str]:
+    async def _checked(self, receipt: Dict[str, Any], *texts: str) -> Optional[List[str]]:
+        """``public_copy`` with its outcome in ``receipt``: ``not_posted`` (why) or ``lines_left_out`` (how many)."""
+        copies, refusal = await self.public_copy(*texts)
+        left_out = sum(a != b for was, now in zip(texts, copies) for a, b in zip(was.split("\n"), now.split("\n")))
+        if refusal or left_out:
+            receipt.update({"not_posted": refusal} if refusal else {"lines_left_out": left_out})
+        return None if refusal else copies
+
+    async def post(self, pr_number: int, body: str, *, branch: Optional[str] = None,
+                   receipt: Optional[Dict[str, Any]] = None) -> Optional[str]:
         """The comment's URL, or None when it was not posted (no token, no repo, API error, or the
         number is not an OPEN pull request whose head branch is ``branch``: a session names the PR
-        number, so Hub checks it before Orion's account writes anywhere)."""
+        number, so Hub checks it before Orion's account writes anywhere). ``receipt`` is filled with what the
+        privacy check did (_checked)."""
         import httpx
 
-        copies, refusal = await self.public_copy(body)
-        if refusal:
-            logger.warning("session_thread_pr_comment_skipped pr=%s why=%s", pr_number, refusal)
+        receipt = {} if receipt is None else receipt
+        copies = await self._checked(receipt, body)
+        if copies is None:
+            logger.warning("session_thread_pr_comment_skipped pr=%s why=%s", pr_number, receipt["not_posted"])
             return None
         (body,) = copies
         token = (self._token_provider() or "").strip()
@@ -859,14 +878,16 @@ class GitHubCommenter:
             return None
 
 
-    async def open_issue(self, title: str, body: str, *, labels: Sequence[str] = ()) -> Optional[str]:
+    async def open_issue(self, title: str, body: str, *, labels: Sequence[str] = (),
+                         receipt: Optional[Dict[str, Any]] = None) -> Optional[str]:
         """One issue on the configured repo, as Orion (a merged PR's post-merge findings). Its URL, or None
         when it was not filed (privacy refusal, no token, API error)."""
         import httpx
 
-        copies, refusal = await self.public_copy(title, body)
-        if refusal:
-            logger.warning("session_thread_issue_skipped why=%s", refusal)
+        receipt = {} if receipt is None else receipt
+        copies = await self._checked(receipt, title, body)
+        if copies is None:
+            logger.warning("session_thread_issue_skipped why=%s", receipt["not_posted"])
             return None
         title, body = copies
         token = (self._token_provider() or "").strip()
@@ -2652,8 +2673,11 @@ class SessionRoundupLoop:
                 return False
             body = core.pr_comment_body(thread_id=thread["thread_id"], questions=questions)
         try:
+            receipt: Dict[str, Any] = {}
             url = await self._commenter.post(
-                int(thread["pr_number"]), body, branch=thread.get("branch"))
+                int(thread["pr_number"]), body, branch=thread.get("branch"), receipt=receipt)
+            if receipt:
+                await set_public_receipt(pool, turn["turn_id"], receipt)
             if not url:
                 return False
             await set_pr_comment_url(pool, turn["turn_id"], url)
@@ -2674,7 +2698,10 @@ class SessionRoundupLoop:
         try:
             title, body = core.post_merge_issue(pr_number=int(thread["pr_number"]), thread_id=thread["thread_id"],
                                                 findings=answer.text)
-            url = await self._commenter.open_issue(title, body, labels=["follow-up", area])
+            receipt: Dict[str, Any] = {}
+            url = await self._commenter.open_issue(title, body, labels=["follow-up", area], receipt=receipt)
+            if receipt:
+                await set_public_receipt(pool, turn["turn_id"], receipt)
             if not url:
                 return False
             await set_post_merge_issue_url(pool, turn["turn_id"], url)

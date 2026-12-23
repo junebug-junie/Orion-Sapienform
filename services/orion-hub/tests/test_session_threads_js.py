@@ -53,6 +53,10 @@ const fetchFn = async (url) => {
     {turn_id: "u2", speaker: "hub", body: "Hub received this message. Orion has NOT read it yet.", meta: {receipt: true}},
     {turn_id: "u3", speaker: "orion", body: "1. Why hourly?", meta: {}, pr_comment_url: "https://github.com/o/r/pull/12#issuecomment-1"},
   ]})};
+  if (url === "/api/session-threads/held") return {ok: true, json: async () => ({thread: {}, turns: [
+    {turn_id: "h1", speaker: "orion", body: "q", meta: {public_receipt: {not_posted: "mesh_edge_unavailable"}}},
+    {turn_id: "h2", speaker: "orion", body: "q", meta: {public_receipt: {lines_left_out: 2}}},
+  ]})};
   if (url === "/api/session-threads/bad") return {ok: false, json: async () => ({})};
   return {ok: true, json: async () => ({thread: {}, turns: []})};
 };
@@ -102,6 +106,16 @@ def test_a_click_opens_the_turns_with_their_speaker_labels_and_a_second_click_cl
     assert got[3] == ["Spec sent: docs/superpowers/specs/x.md",
                       "Also posted on the pull request: https://github.com/o/r/pull/12#issuecomment-1"]
     assert got[5] == 3 and got[6] == 1   # reopened: no duplicate turns, no second fetch
+
+
+def test_a_turn_says_when_its_github_copy_was_held_or_had_names_left_out():
+    got = _node("""
+      api.onFrame({kind: "session_thread_turn", thread_id: "held", turn_id: "h0", speaker: "session", text: "x", title: "t", status: "asked"}, doc, fetchFn);
+      await thread("held").children[0].handlers.click();
+      return all(thread("held").children[1]).map(n => n.textContent).filter(t => t.startsWith("Not posted") || t.startsWith("Private names"));
+    """)
+    assert got == ["Not posted on GitHub: the privacy check held it (mesh_edge_unavailable).",
+                   "Private names left out of the GitHub copy, lines: 2"]
 
 
 def test_a_click_in_the_open_text_folds_the_thread_and_a_drag_does_not():

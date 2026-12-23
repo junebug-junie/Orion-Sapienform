@@ -113,7 +113,8 @@ RUN mkdir -p /usr/local/share/orion-git-hooks \
          ln -s /app/orion/privacy/git_hook.sh "/usr/local/share/orion-git-hooks/$h" || exit 1; done \
     && chmod +x /app/orion/privacy/git_hook.sh
 # From the environment, not a config file: a repo's own core.hooksPath (husky) would win over a file. git -c still wins
-# over both (orion/fcc/sandbox_sync.py turns hooks off that way).
+# over both (orion/fcc/sandbox_sync.py turns hooks off that way, and never pushes). The hook on Orion's shell commands holds a
+# push typed that way (push_skips_check in orion/fcc/mesh_edge_hook.py); a script that does it is not seen.
 ENV GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/usr/local/share/orion-git-hooks
 
 # Orion AI Town MCP server (python3 -m orion_aitown_mcp when HARNESS_AITOWN_ENABLED)

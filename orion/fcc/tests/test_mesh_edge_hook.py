@@ -187,6 +187,8 @@ def _fake_psycopg2(monkeypatch, *, denied_table: str):
                 raise _PermissionDenied(f"permission denied for table {denied_table}")
             if "self_concept_history" in sql:
                 self.rows = [{"concept_id": "page:juniper", "content": SENTENCE}]
+            elif "display_name AS text FROM person WHERE" in sql:
+                self.rows = [{"text": "Quillon"}]
             else:
                 self.rows = [{"source": "episode_memory:1", "text": "A lived memory sentence with enough words."}]
 

@@ -1,0 +1,163 @@
+## Why this exists
+
+When Orion fixes something their own daily letter named, a merge does not show that the fix works. The old code may still be running, or the fix may be wrong. Today nobody goes back to look. This offers Orion that look, and tells Juniper in chat what they found.
+
+## The broader arc
+
+The daily-letter self-fix chore, designed in PR #5608 (`docs/superpowers/specs/2026-12-20-daily-letter-chore-and-prime-slots-design.md`). This is part 3 of 3: the check after the merge.
+
+## What came before
+
+- PR #5608 is the design.
+- PR #5769 is part 1: Prime, the slow loop between conversations, holds 7 concerns instead of 3.
+- PR #5802 is part 2: Orion can take on one fix from a daily letter. This branch sits on it and must merge after it. While this is a draft its base is part 2's branch, so the diff shows part 3 only.
+
+## Related tickets
+
+- Juniper settled the 14 days, and the two extra tries after a deploy, in issue #5612; this uses those values.
+- The start order for deploys was meant to be temporary, and this needs it too: issue #5714.
+
+## What this changes
+
+- When a letter fix is merged, Orion may be offered a check of it. They can take it on, or drop it. A no ends it, and that check is never offered again.
+- A yes starts one turn that looks at the running system. Hub tells Juniper in chat that it started, and the answer comes into the same chat.
+- The answer is one of three: it works, it is not running yet, or it is still broken.
+- "It works" counts only with something Hub can look up: a dig or a query that this turn ran, or a stored record newer than the containers that run the fix. The check's own records do not count. Hub also looks at the containers: if the fix is not running yet, the yes is stored as "not deployed".
+- "Not running yet" is offered again six hours later, up to three tries. After that it waits for a deploy, and gets at most two more tries. After 14 days with no answer it ends as not verified.
+- "Still broken" ends the check. It opens no second pull request; Juniper decides what is next.
+- A confirmed fix is passed once to Curiosity, with the question whether anything Orion believed because of the old bug needs another look.
+
+## What this does not do
+
+- It does not deploy, restart, merge or open a pull request.
+- It does not judge how good the evidence is. A query that finds nothing still counts as one that ran; the task tells Orion it is no proof.
+- It sees only athena's containers. A fix for another machine counts as running once athena has pulled it.
+- If a pull request changes only comments in one service, that service is not rebuilt, so the fix reads as not deployed until something else rebuilds it.
+- A check whose run failed, or never got a GPU, is not tried again.
+- If orion-mind restarts while Hub cannot store a no, that no is respected but not recorded.
+
+## Summary
+
+- `orion/chores/letter_verify.py`: the rules, with no I/O. How a check stands is worked out from the stored `letter_chore` rows, so a lost Redis string loses no answer.
+- `services/orion-hub/scripts/letter_verify_desk.py`: the merge, the offer, the deploy signal, the verdict, the note to Curiosity.
+- The run goes through Cortex, at system priority, as family `durable.intention` (tier 1).
+- The verdict is stored only after the reply is in the chat.
+- Same switch as part 2: `PRIME_LETTER_CHORE_ENABLED`.
+
+## Outcome moved
+
+None yet; UNVERIFIED until it is live. After the deploy, count `temporal_self_event` rows with `source_kind='letter_chore'` and verdict `verified_fixed`, `still_broken`, `not_deployed`, `verify_unclear` or `unverified_expired`.
+
+## Current architecture
+
+Part 2 ends at the pull request. Nothing reads the merge.
+
+## Architecture touched
+
+orion-hub (merge, offer, order, verdict), orion-mind (offer, no, close), orion-durable-runs and orion-cortex-orch (one new source name in the brief), Curiosity's focus and its replica.
+
+**Where this differs from the design:**
+
+- The design asked only for evidence from after the merge. A merge is not a deploy, so an id must be newer than the containers that run the fix. An older one is stored as "not deployed" and tried again.
+- A deploy counts only when every touched service on athena has a build from after the pull that brought the merge. The design said "the fixed service". For a mounted file or a compose change, a new container is enough.
+- A dig or a query that reads the check's own rows is refused too.
+
+## Files changed
+
+- `orion/chores/letter_verify.py`, `orion/prime/intention_sources/letter_verify.py`: the rules, the task, the source.
+- `services/orion-hub/scripts/`: `letter_verify_desk.py` (new), `letter_chore_desk.py`, `intention_order.py`, `chore_routes.py`, `chore_events.py`, `curiosity_replica_plan.py`.
+- `services/orion-mind/app/prime_loop.py`, `replica_loop.py`: the offer, the no, the close, and the replica's answer to a check's focus.
+- `orion/curiosity/focus.py`, `orion/schemas/curiosity_replica.py`: true words for a focus that Hub queued.
+- `orion/harness/reading_receipts.py`: a query can be a receipt.
+- READMEs, `organs.yaml`, `redis_durable_keys.yaml`, `service_rebuild_paths.yaml`, one workflow's paths.
+
+## Schema / bus / API changes
+
+- Added: intention source `letter_verify` and route `letter_verify_chat`; verbs `verify_offered`, `verify_refused`, `verify_ended` and field `ref` on `POST /api/chores/letter/lived`; `verify` in `GET /api/chores/letter/status`; two optional fields on a pending Curiosity focus.
+- Removed, renamed: none.
+- Behavior changed: `SourceFetchEvidenceV1.result_chars` is also set for a lone `psql` query.
+- Compatibility notes: an older orion-durable-runs or orion-cortex-orch refuses the new source, so both start before orion-hub. An older orion-mind cannot read a plan request whose focus came from a check; that lasts only until it is deployed. No table, channel or migration.
+
+## Env/config changes
+
+- Added, removed, renamed keys: none.
+- `.env_example` updated: not needed.
+- local `.env` synced: not needed.
+- skipped keys requiring operator action: none.
+
+## Tests run
+
+```text
+services/orion-hub/tests, the whole folder (before the second fixes): 6629 passed, 344 skipped, 1 failed (below)
+services/orion-hub (letter check, letter fix, orders; final code): 181 passed
+services/orion-mind/tests, the whole folder (before the second fixes, which do not touch it): 700 passed
+orion/chores orion/curiosity orion/prime (final code): 1366 passed, 31 skipped, 1 failed (below)
+```
+
+Two failures, neither in code this changes: `test_energy_bill_routes::test_pdf_fills_fields_and_saves_nothing` fails on this machine and passed in CI for part 2; `test_finding_bet_deny_set::test_every_intention_lane_writer_is_denied` was failing before.
+
+Deliberate breaks, one at a time: 54 on the first version. 34 were caught, tests were added, and 4 still pass; each is a second guard or makes no difference on this Python. 15 on the first fixes: 14 caught, and a test was added for the other. 13 on the second fixes: 12 caught, and the other is a second guard.
+
+## Evals run
+
+```text
+None. No eval covers how good a check is; that needs real runs.
+```
+
+## Docker/build/smoke checks
+
+```text
+Not built. No dependency, port or compose change.
+Read-only, against the live machine:
+- every SELECT ran on live Postgres
+- the deploy signal read 93 containers. For five pull requests merged earlier it named the services, when the merge was
+  pulled and when the last service started with it; origin/main, not pulled at that time, read as not there
+- git, the rebuild list and docker image inspect all answer inside the live Hub container
+```
+
+## Review findings fixed
+
+Two reviews by one subagent, by hand (the review skill was not used). The second looked at the fixes of the first.
+
+- Finding: a record that the check's own turn made passed as proof, because it named the turn only in columns that were not read. So did a dig or a query of the check's own rows, and Hub's own start notice.
+  - Fix: every id column is read, and own rows are refused in each form.
+  - Evidence: `test_evidence_that_does_not_hold_is_unclear_and_curiosity_is_not_told`, `test_the_real_evidence_queries_carry_every_id_a_row_has`.
+- Finding: a yes given before the deploy ended the check for good.
+  - Fix: Hub looks at the containers before it stores a yes.
+  - Evidence: `test_a_yes_while_the_fix_does_not_run_is_not_deployed_and_tried_again`, `test_proof_from_the_old_container_is_tried_again`.
+- Finding: one rebuilt service of several, a build from before the pull, or a deploy the last try had already seen each used up an extra try.
+  - Fix: all touched services, the time of the pull from git's own log, and the time the turn got its GPU.
+  - Evidence: `test_every_touched_service_must_be_new_and_the_last_one_counts`, `test_anything_less_than_a_new_build_keeps_it_waiting`.
+- Finding (second review): a fix that also changed a test, a README or a compose file could never be confirmed, and a docker that did not answer read as "runs elsewhere".
+  - Fix: such paths ask for no new image, and an unread machine is asked again.
+  - Evidence: `test_a_compose_change_needs_a_new_container_and_a_test_needs_nothing`, `test_a_yes_is_judged_later_when_the_machine_could_not_be_read`.
+- Not changed: a no that Hub could not store is lost if orion-mind restarts first. The no still holds. Part 2 has the same gap.
+
+The second fixes had no third review.
+
+## Restart required
+
+Each needs Juniper's yes. On top of part 2, a pull would rebuild 12 services:
+
+```text
+orion-actions orion-cortex-exec orion-cortex-orch orion-dream orion-explorer orion-harness-governor
+orion-prediction orion-sql-writer orion-durable-runs orion-hub orion-thought orion-mind
+```
+
+The order that matters: orion-durable-runs and orion-cortex-orch, then orion-hub, then orion-mind.
+
+## Risks / concerns
+
+- Severity: medium
+  - Concern: "it works" is said by Orion and only partly checked. A dig or a query proves that they looked, not that they read it right.
+  - Mitigation: the reply is in Juniper's chat with what they saw, and the stored row names the evidence.
+- Severity: low
+  - Concern: a service that is touched, runs on athena and failed to rebuild keeps a working fix at "not deployed".
+  - Mitigation: that is a failed deploy, and Hub's deploy card shows it.
+- Issues opened: none. Issues closed: none.
+
+## PR link
+
+Opened as a draft; see the next commit.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

@@ -23,6 +23,7 @@ The daily-letter self-fix chore, designed in PR #5608 (`docs/superpowers/specs/2
 - The day after a letter is written, Orion may be offered it once: "may name something in this repo worth fixing". Orion can take it on, or drop it. A no is stored and the letter is never offered again.
 - A yes starts one turn of at most two hours. Orion reads the whole letter with a new read-only command, `dig day-letter <date> <part>`, and fixes at most one thing in a new worktree. It ends in a pull request, "nothing to fix", or "blocked".
 - "Nothing to fix" only counts when Hub can see that every part of the letter really reached that turn.
+- A pull request only counts when GitHub says Orion opened it after the run was ordered.
 - The run waits behind board chores and promises for the GPU. If it never gets one, the record says "never ran", not "refused".
 - Every step is stored as one of Orion's experiences, so it shows up in their now and the chronicle.
 - No email is sent, and nothing is merged. Juniper merges.
@@ -104,7 +105,7 @@ services/orion-durable-runs (before the second fixes, which do not touch it): 15
 services/orion-cortex-orch tests/test_durable_run_dispatch.py: 19 passed
 ```
 
-The one known failure is not from this change: `test_finding_bet_deny_set::test_every_intention_lane_writer_is_denied`. The governor has another: `test_fcc_warm_pool_wiring::test_start_passes_settings_into_pool_config`. orion-cortex-orch as a whole folder has 34 failures, the same names with and without this branch.
+The one known failure is not from this change (issue #5687; the same table, `orion_project_session`, on main and here): `test_finding_bet_deny_set::test_every_intention_lane_writer_is_denied`. The governor has another: `test_fcc_warm_pool_wiring::test_start_passes_settings_into_pool_config`. orion-cortex-orch as a whole folder has 34 failures, the same names with and without this branch.
 
 Deliberate breaks, one at a time: 16 on the first version (15 caught; the pipe check in `is_sole_dig_command` survived and looks redundant, not proven), 15 on the first fixes (13 caught, tests added for the other 2, both now caught), 17 on the second fixes (all caught).
 
@@ -151,7 +152,14 @@ Second review, of those fixes, 11 findings:
   - Evidence: `test_result_chars_is_left_out_when_the_turn_did_not_receive_the_output`.
 - Not changed: when a run is paused for a body session, its deadline moves later and Prime's does not. A pause of over an hour near the end means Prime closes first and cancels the run. Rare, and the record is still right.
 
-The second fixes had no third review.
+Orion's review, 11 questions. Two found real gaps:
+
+- Finding: a link to any pull request in this repo counted as the fix, also an older one or somebody else's.
+  - Fix: Hub asks GitHub who opened it and when. Not Orion, or before the order: "unclear". If GitHub does not answer, Hub asks again later.
+  - Evidence: `test_a_link_to_a_pull_request_this_run_did_not_open_is_unclear`, `test_a_pull_request_github_did_not_answer_for_is_asked_again`.
+- Finding: nothing showed that Claude Code really marks a sub-agent's calls, and if it stopped, a sub-agent's reads would count as the turn's own.
+  - Fix: after a turn starts a sub-agent, no call counts until that mark has been seen.
+  - Evidence: a real stream from Claude Code 2.1.357, the governor's version, kept as a fixture; `test_without_claude_codes_mark_no_call_after_a_sub_agent_starts_counts`.
 
 ## Restart required
 
@@ -176,7 +184,7 @@ The order that matters: orion-durable-runs, orion-cortex-orch and orion-harness-
   - Mitigation: keep both sets and rerun `check_attention_test_reads.py --write`. PR #5775 does not conflict.
 - Severity: low
   - Concern: Orion's pull request is public, and the letter is private. The name check covers what Hub stores, not what Orion writes on GitHub.
-  - Mitigation: the task forbids letter text and names, and tells Orion to run `check_personal_terms.py` before a push.
+  - Mitigation: the task forbids letter text and names, and tells Orion to run `check_personal_terms.py` before a push. PR #5795 enforces it: it stops a push or a GitHub post that holds a private name. Deploy it before this, or together. It does not catch a private fact told without a name.
 - Issues opened: none. Issues closed: none.
 
 ## PR link

@@ -143,6 +143,29 @@ def test_only_the_last_line_decides(last, kind):
     assert lc.read_reply(f"BLOCKED: an earlier line\n{URL}\nwork\n{last}\n\n" if last else "")["kind"] == kind
 
 
+def pull(**kw):
+    return {"user": {"login": lc.ORION_GITHUB_LOGIN}, "created_at": (NOW + timedelta(hours=1)).isoformat(), **kw}
+
+
+@pytest.mark.parametrize("record, words", [
+    (pull(), None), (pull(state="closed", draft=True), None), (pull(created_at=NOW.isoformat()), None),
+    (None, "no pull request"), (pull(user={"login": "junebug-junie"}), "not opened by Orion"), (pull(user=None), "not opened by Orion"),
+    (pull(created_at=(NOW - timedelta(minutes=1)).isoformat()), "during this run"), (pull(created_at=None), "during this run")])
+def test_only_a_pull_request_orion_opened_in_this_run_is_its_fix(record, words):
+    said = lc.pull_not_from_run(record, ordered_at=NOW)
+    assert said is None if words is None else words in said
+
+
+def test_a_run_with_no_order_time_cannot_claim_a_pull_request():
+    assert lc.pull_not_from_run(pull(), ordered_at=None)
+
+
+def test_orions_github_user_is_the_one_field_notes_know():
+    from orion.body_atlas.field_notes import ORION_GITHUB_LOGIN
+
+    assert lc.ORION_GITHUB_LOGIN == ORION_GITHUB_LOGIN
+
+
 def test_the_notes_are_told_apart_by_their_first_words():
     cases = {
         "review": ("pull request ", True, "carried"), "nothing_to_fix": ("nothing to fix: ", True, "carried"),

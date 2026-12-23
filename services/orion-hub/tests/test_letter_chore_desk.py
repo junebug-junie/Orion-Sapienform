@@ -45,6 +45,8 @@ from scripts.letter_chore_desk import (  # noqa: E402
     RECEIPTS_SQL,
     RUN_EVENTS_SQL,
     LetterChoreDesk,
+    LetterChoreUnavailable,
+    fetch_named_pull,
 )  # noqa: E402
 
 NOW = datetime(2026, 12, 22, 18, 0, tzinfo=timezone.utc)
@@ -96,6 +98,15 @@ class World:
         self.redis, self.http = FakeRedis(), Http()
         self.run, self.runs_down, self.store_rows, self.kick = None, False, True, ("accepted", None)
         self.kicked = []
+        self.pull = {"user": {"login": lc.ORION_GITHUB_LOGIN}, "created_at": (NOW + timedelta(hours=1)).isoformat()}
+        self.pulls_read = []
+
+    # GitHub
+    async def named_pull(self, url):
+        self.pulls_read.append(url)
+        if isinstance(self.pull, Exception):
+            raise self.pull
+        return self.pull
 
     # asyncpg
     def acquire(self):
@@ -151,7 +162,8 @@ class World:
 
     def desk(self, hashes=lambda: {_h("zebulon")}):
         return LetterChoreDesk(pool_provider=lambda: self, redis_provider=lambda: self.redis, durable_runs_url="http://dr",
-                               clock=lambda: NOW, event_writer=self.write, hashes_loader=hashes, http=self.http)
+                               clock=lambda: NOW, event_writer=self.write, hashes_loader=hashes, http=self.http,
+                               named_pull=self.named_pull)
 
     def intentions(self, **kw):
         return IntentionDesk(pool_provider=lambda: self, durable=self, clock=lambda: NOW, outreach_provider=kw.pop("outreach_provider", lambda: None),
@@ -367,6 +379,52 @@ def test_a_pull_request_is_a_review_and_its_cites_close_the_now(world):
     # Asked again after a restart: the same answer, no second row, no second close.
     again = go(world.intentions().deliver(deliver_req()))
     assert again.detail == result.detail and len(world.rows) == 2 and len(world.http.posts) == 1
+
+
+@pytest.mark.parametrize("pull", [
+    None, {"user": {"login": "junebug-junie"}, "created_at": (NOW + timedelta(hours=1)).isoformat()},
+    {"user": {"login": lc.ORION_GITHUB_LOGIN}, "created_at": (NOW - timedelta(days=3)).isoformat()}])
+def test_a_link_to_a_pull_request_this_run_did_not_open_is_unclear(world, pull):
+    ordered(world)
+    world.run, world.traces, world.pull = completed(URL), [trace()], pull
+    assert go(world.intentions().deliver(deliver_req())).detail.startswith("unclear: ")
+    assert world.pulls_read == [URL] and world.verdicts() == ["taken", "unclear"]
+    assert "pr_url" not in world.rows[-1]["payload"]
+
+
+def test_a_pull_request_github_did_not_answer_for_is_asked_again(world):
+    ordered(world)
+    world.run, world.traces, good = completed(URL), [trace()], world.pull
+    world.pull = LetterChoreUnavailable("the pull request is unread: http 502")
+    first = go(world.intentions().deliver(deliver_req()))
+    assert (first.status, first.stored) == ("unavailable", False) and world.rows == []
+    world.pull = good
+    assert go(world.intentions().deliver(deliver_req())).detail == f"pull request {URL}"
+
+
+@pytest.mark.parametrize("answer, found", [((404, {"message": "Not Found"}), None), ((200, {"number": 5800}), {"number": 5800})])
+def test_githubs_answer_about_the_named_pull_request(monkeypatch, answer, found):
+    async def fetch(owner, repo, number, token):
+        assert (f"{owner}/{repo}", number, token) == (turn.DEFAULT_REPO, 5800, "t")
+        return answer
+
+    monkeypatch.setenv("ORION_GITHUB_TOKEN", "t")
+    monkeypatch.setattr(chore_routes, "fetch_pull", fetch)
+    assert go(fetch_named_pull(URL)) == found
+
+
+@pytest.mark.parametrize("token, answer", [("", (200, {})), ("t", (403, {})), ("t", (200, None)), ("t", TimeoutError())])
+def test_an_unread_pull_request_is_never_taken_for_a_missing_one(monkeypatch, token, answer):
+    async def fetch(*args):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setenv("ORION_GITHUB_TOKEN", token)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.setattr(chore_routes, "fetch_pull", fetch)
+    with pytest.raises(LetterChoreUnavailable):
+        go(fetch_named_pull(URL))
 
 
 def test_nothing_to_fix_counts_only_after_the_whole_letter(world):

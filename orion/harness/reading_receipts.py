@@ -106,6 +106,10 @@ class _PendingCall:
     sole_command: bool = False
 
 
+# Claude Code's tool that starts a sub-agent ("Task" is its older name).
+_SUB_AGENT_TOOLS = frozenset({"Agent", "Task"})
+
+
 def _parent_tool_use_id(step: dict[str, Any]) -> Any:
     """Set by Claude Code on a sub-agent's messages: the Agent call it runs under. None for the turn's own."""
     raw = step.get("raw")
@@ -685,8 +689,14 @@ class ReadingReceiptTracker:
         self._successful_fetch_urls: list[str] = []
         self._successful_fetches: list[SourceFetchEvidenceV1] = []
         self._anonymous_id = 0
+        # Only Claude Code's own mark tells a sub-agent's call from this turn's. After the turn starts one, no call
+        # counts as this turn's own until that mark has been seen, so a Claude Code that stops setting it fails closed.
+        self._started_sub_agent = False
+        self._saw_sub_agent_mark = False
 
     def observe(self, step: dict[str, Any]) -> None:
+        if _parent_tool_use_id(step):
+            self._saw_sub_agent_mark = True
         for block in _content_blocks(step):
             block_type = str(block.get("type") or "")
             if block_type == "tool_use":
@@ -706,6 +716,9 @@ class ReadingReceiptTracker:
         name = str(block.get("name") or "")
         arguments = block.get("input")
         tool_use_id = self._tool_use_id(block)
+        if name in _SUB_AGENT_TOOLS:
+            self._started_sub_agent = True
+        own = own and (self._saw_sub_agent_mark or not self._started_sub_agent)
         if name == _RECOMMEND_TOOL:
             args = arguments if isinstance(arguments, dict) else {}
             raw_url = str(args.get("url") or "").strip()

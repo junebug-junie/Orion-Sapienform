@@ -48,7 +48,9 @@ NEWER_SOURCES = ("attention_win", "own_choice")
 
 
 def without_sources(record: dict[str, Any], sources: tuple[str, ...] = NEWER_SOURCES) -> dict[str, Any]:
-    return {**record, **{k: [e for e in record.get(k, []) if e.get("source") not in sources] for k in ("open", "done")}}
+    """``record`` as an image from before ``sources`` can read it. ``carry_ref`` came with own_choice, so it goes too."""
+    return {**record, **{k: [{f: v for f, v in e.items() if f != "carry_ref"} for e in record.get(k, [])
+                             if e.get("source") not in sources] for k in ("open", "done")}}
 
 
 def main() -> int:

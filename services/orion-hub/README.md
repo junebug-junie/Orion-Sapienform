@@ -4287,6 +4287,10 @@ order and emails the result. Hub's old letter timer is retired.
   it from the turn's first `cockpit_turn_sighting` row and its reply from `harness_turn_trace`. Both are delivered as above.
   Every accepted take-on, on any route, passes `IntentionDesk._accepted` once (log `intention_submitted`). No new grant:
   `orion_hub` already reads both tables.
+- **An order sent again** (every source, 2026-12-23): Hub asks orion-durable-runs for the run before an adapter may refuse. When
+  it exists the answer is `exists` with the run's own route and first deadline (`GET /runs/<id>`, `carry`), even if the source can
+  no longer be read. When orion-durable-runs is away the answer is `unavailable`, not a refusal. A run is never given a deadline
+  later than the order's `horizon_at`.
 - **The run** (orion-durable-runs) writes the letter as one unified turn (session
   `orion_day_letter`; Hub does not frame it as a curiosity run) and persists the row.
 - **Email** (`scripts/orion_day_mailer.py` decides when; `scripts/orion_day_email.py`,

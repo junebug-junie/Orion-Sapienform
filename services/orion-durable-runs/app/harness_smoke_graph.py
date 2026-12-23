@@ -199,12 +199,13 @@ def intention_carry_finish_detail(state: dict[str, Any]) -> dict[str, Any]:
 
 # Slim facts Hub needs to close a project_step without the carry prompt (GET /runs ``carry``).
 _CARRY_VIEW_KEYS = (
-    "source", "route", "workdir", "quote_ref", "head_before", "head_before_ok", "concern_id",
+    "source", "route", "workdir", "quote_ref", "head_before", "head_before_ok", "concern_id", "route_target", "horizon_at",
 )
 
 
 def intention_carry_view(brief: Any) -> dict[str, Any]:
-    """The carry brief fields Hub's notes_only close reads. The prompt stays off this view."""
+    """The carry brief fields Hub reads: for its notes_only close, and to answer a re-sent order with the run's own route
+    and deadline. The prompt stays off this view."""
     if not isinstance(brief, dict):
         return {}
     out: dict[str, Any] = {}

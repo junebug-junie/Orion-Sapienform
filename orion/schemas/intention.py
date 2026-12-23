@@ -127,7 +127,9 @@ class IntentionOrderV1(_Model):
     # Hub puts 7200 on the brief. Hub is last: it accepts the order and writes the row.
     timeout_sec: float = Field(default=INTENTION_TURN_TIMEOUT_SEC, ge=60.0, le=7200.0)
     # The latest deadline Prime's take-on act can wait for. Hub never gives the run a later one, so an order answered
-    # late cannot finish after its act closed. (A pause for a body session still moves a run's own deadline later.) Sent for a letter_chore only: an older orion-hub answers 422.
+    # late cannot finish after its act closed. (A pause for a body session still moves a run's own deadline later.) Sent for a letter_chore, an own_choice and an
+    # attention_win: an orion-hub from before PR #5769 answers 422, which Prime retries. orion-durable-runs never sees this key: the
+    # brief and the run's deadline carry the smaller of the two times, under the names they always had.
     horizon_at: Optional[AwareDatetime] = None
     # What the concern says (PrimeConcernV1.text). Sent for ``own_choice`` only: Hub has no other way to know it, and an
     # older orion-hub answers 422 to an unknown key.

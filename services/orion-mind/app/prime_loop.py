@@ -205,7 +205,7 @@ from orion.prime import day_dream as dd
 from orion.prime import day_letter as dl
 from orion.prime import hunger as hg
 from orion.prime import intention as it
-from orion.prime.intention_sources import own_choice
+from orion.prime.intention_sources import attention_win, own_choice
 from orion.prime import project_choice as project_choice
 from orion.prime import project_concerns as project_concerns
 from orion.prime import sitting as sw
@@ -1881,6 +1881,7 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
                 return  # Hub could not say whether it ever ran: asked again next check
             if op.source == letter_chore.SOURCE:
                 note = f"the carry run ended {status}"  # its error text is not checked for private names
+            op = op.model_copy(update={"run_status": status})
             await self._close_intention(op, now, outcome="not_carried", produced=False, note=never or note, letter_told=asked)
             return
         op = op.model_copy(update={"run_status": "completed"})
@@ -2045,11 +2046,25 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
                                     note=f"the letter fix was not delivered: {result.status} ({result.detail or 'no detail'})")
 
     def _concern_words(self, op: it.PrimeIntentionOpenV1) -> Optional[str]:
-        """The concern's text, for the general take-on only. Read from Prime's state, not saved on the intention: a
-        concern stays held while its take-on is open, and the saved record holds no more words than it must."""
+        """The concern's text, for the general take-on only. Read from Prime's state, not saved on the intention: the saved
+        record holds no more words than it must. A concern Prime let go after its turn answered it is in the record of ended
+        concerns, words and all, so an order whose answer was lost can still be sent again."""
         if op.source != own_choice.SOURCE:
             return None
-        return next((c.text for c in self.state.concerns if c.concern_id == op.concern_id), None)
+        return next((c.text for c in (*self.state.concerns, *reversed(self.state.concern_record))
+                     if c.concern_id == op.concern_id), None)
+
+    @staticmethod
+    def _latest_deadline(op: it.PrimeIntentionOpenV1) -> Optional[datetime]:
+        """The latest deadline a run may get from an order sent only now. A general take-on and an attention win count their
+        day from the order, so an order answered hours late would outlive the act. None: the source keeps its own rule."""
+        if op.source == letter_chore.SOURCE:
+            return op.horizon_at
+        if op.source not in (own_choice.SOURCE, attention_win.SOURCE):
+            return None
+        # A pause moves horizon_at, never the act's own end.
+        act_end = op.taken_at + timedelta(seconds=op.act_horizon_sec - it.ACT_GRACE_SEC)
+        return min(op.horizon_at, act_end)
 
     async def _order_intention(self, op: it.PrimeIntentionOpenV1, now: datetime) -> None:
         order = IntentionOrderV1(concern_id=op.concern_id, event_ref=op.event_ref, run_id=op.run_id,
@@ -2057,7 +2072,7 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
                                  timeout_sec=it.turn_timeout_sec(
                                      op.event_ref, float(getattr(self.s, "PRIME_INTENTION_TURN_TIMEOUT_SEC",
                                                                  INTENTION_TURN_TIMEOUT_SEC))),
-                                 horizon_at=op.horizon_at if op.source == letter_chore.SOURCE else None,
+                                 horizon_at=self._latest_deadline(op),
                                  concern_text=self._concern_words(op))
         data, err = await self._post(f"{self.s.PRIME_HUB_URL.rstrip('/')}{INTENTION_ORDER_PATH}",
                                      order.model_dump(mode="json", exclude_none=True))
@@ -2079,6 +2094,8 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         logger.info("prime_intention_ordered concern=%s run=%s status=%s detail=%s", op.concern_id, op.run_id,
                     result.status, result.detail or "-")
         if result.status == "refused":
+            # An earlier unanswered order may still have started a run (an older Hub refuses before it looks).
+            op = op.model_copy(update={"order_status": op.order_status or "refused"})
             await self._close_intention(op, now, outcome="not_carried", produced=False,
                                         note=f"Hub refused the order: {result.detail or 'refused'}")
             return
@@ -2244,6 +2261,18 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         except Exception as exc:  # noqa: BLE001
             logger.warning("prime_project_choice_clock_unwritten err=%s", type(exc).__name__)
 
+    async def _cancel_run(self, op: it.PrimeIntentionOpenV1) -> None:
+        """Stop a run whose reply nobody will deliver (review m4): it would hold agent share, beside the next take-on's run.
+        One try. A miss is logged and never stops the close: the run then ends by itself, at its own deadline at the latest.
+        orion-durable-runs leaves a run that already ended as it is."""
+        _data, err = await self._post(f"{self.s.PRIME_DURABLE_RUNS_URL.rstrip('/')}/runs/{op.run_id}/cancel", {})
+        if err is None or "HTTP Error 404" in err:  # 404: the order never started one
+            logger.info("prime_intention_run_cancel concern=%s run=%s order=%s err=%s", op.concern_id, op.run_id,
+                        op.order_status or "-", err or "-")
+        else:
+            logger.warning("prime_intention_run_cancel_failed concern=%s run=%s order=%s err=%s", op.concern_id, op.run_id,
+                           op.order_status or "-", err)
+
     async def _close_intention(self, op: it.PrimeIntentionOpenV1, now: datetime, *, outcome: it.IntentionOutcome,
                                produced: bool, note: str, pinged: Optional[bool] = None, letter_told: bool = False) -> None:
         """Close the make act (kept open and retried next check if the publish fails), then record the end.
@@ -2258,10 +2287,8 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
                 "outcome": outcome, "produced": produced, "note": note[:500], "pinged": pinged}}))
             logger.info("prime_intention_close_failed concern=%s (tried again next check)", op.concern_id)
             return
-        if outcome in ("let_go", "expired") and op.order_status in ("submitted", "exists") and not is_letter:
-            # The run would hold tier-1 agent share for a reply nobody delivers (review m4). Best effort.
-            _data, err = await self._post(f"{self.s.PRIME_DURABLE_RUNS_URL.rstrip('/')}/runs/{op.run_id}/cancel", {})
-            logger.info("prime_intention_run_cancel concern=%s run=%s err=%s", op.concern_id, op.run_id, err or "-")
+        if not is_letter and it.run_may_live(op, now):
+            await self._cancel_run(op)
         self.intentions = it.finish(self.intentions, op, outcome=outcome, note=note, now=now, pinged=pinged)
         if produced:
             # The hand-back normally settled it when the carry turn completed; pub/sub is not durable.
@@ -2326,7 +2353,7 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         if self._intentions_on():
             inputs.take_on = True
             inputs.intentions = it.frame_lines(self.intentions, now)
-            inputs.no_take_on = it.no_take_on_ids(self.intentions, self.state.concerns)
+            inputs.no_take_on = it.no_take_on_ids(self.intentions, self.state.concerns, now)
         if self._personality_line_on():
             inputs.tending, inputs.tending_error = await self._read_tending(now)
         self._line_facts = al.no_winner("the line is off")  # every thought: never the last thought's winner

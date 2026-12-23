@@ -129,7 +129,7 @@ def test_a_carried_promise_does_not_hold_back_a_win():
                     not_before=None, now=T0)
     c = win("a", SAME_1)
     assert it.take_on_refusal(c.concern_id, PrimeStateV1(concerns=[c, promise()]), st, T0, enabled=True) is None
-    assert c.concern_id not in it.no_take_on_ids(st, [c])
+    assert c.concern_id not in it.no_take_on_ids(st, [c], T0)
 
 
 def test_the_frame_offers_no_second_win_while_one_is_open_and_offers_it_again_after():
@@ -137,7 +137,7 @@ def test_the_frame_offers_no_second_win_while_one_is_open_and_offers_it_again_af
     state = PrimeStateV1(concerns=[first, waiting, promise()])
 
     def offered(st):
-        frame = build_frame(state, FrameInputs(now=T0, take_on=True, no_take_on=it.no_take_on_ids(st, state.concerns)))
+        frame = build_frame(state, FrameInputs(now=T0, take_on=True, no_take_on=it.no_take_on_ids(st, state.concerns, T0)))
         lines = [line for line in frame.splitlines() if "you can take this on" in line]
         return {c.concern_id for c in state.concerns if any(c.concern_id in line for line in lines)}
 

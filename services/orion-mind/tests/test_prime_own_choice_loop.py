@@ -5,11 +5,14 @@ services/orion-hub/tests/test_intention_order.py."""
 from __future__ import annotations
 
 import asyncio
+import urllib.error
 from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
 
+from orion.prime.acts import settle_concern
+from orion.prime.intention_sources import own_choice
 from orion.prime.state import PrimeConcernV1, PrimeStateV1
 from orion.schemas.intention import IntentionOrderV1, intention_run_id
 from test_prime_attention_win_loop import make_acts, think
@@ -87,3 +90,167 @@ def test_a_second_general_take_on_waits_and_a_not_before_past_a_day_is_refused()
     late = rt_with(concern(A, None), answer=take(A, not_before=(T0 + timedelta(days=5)).isoformat()), source="own_choice")
     asyncio.run(late.tick())
     assert late.orders == [] and make_acts(late) == [] and any("too close" in x for x in late.state.recent_outcomes)
+
+
+# --- an order whose answer was lost, and closes that could leave a run working for nobody ---------------------------------
+
+LETTER, DREAM, RUN = "orion_day_letter:2026-12-19#thread1", "dream_day:2026-12-19#new0", f"http://dr:8121/runs/{intention_run_id(A)}"
+
+
+def with_runs(rt, *, lose=(), cancel=None, down=lambda: False):
+    """Hub and durable-runs that keep the runs they started. ``lose``: the order calls (1, 2, ...) whose answer never arrives,
+    although the run started. ``cancel``: what a cancel raises for a run that exists; one that does not is a 404."""
+    rt.runs, rt.cancels, plain = {}, [], rt.post_json
+
+    def post_json(url, body):
+        if url.endswith("/cancel"):
+            rt.cancels.append(url)
+            if url.split("/")[-2] not in rt.runs:
+                raise urllib.error.HTTPError(url, 404, "Not Found", None, None)
+            if cancel is not None:
+                raise cancel
+            return {}
+        if not url.endswith("/api/intention/run"):
+            return plain(url, body)
+        if down():
+            raise ConnectionError("hub is away")
+        order = IntentionOrderV1.model_validate(body)
+        rt.orders.append(order)
+        exists = order.run_id in rt.runs
+        if not exists:
+            src = own_choice.adapt(order.event_ref, {"concern_text": order.concern_text or "a win"}, why=order.why, now=rt.clock_box["now"])
+            if isinstance(src, str):
+                return {"concern_id": order.concern_id, "status": "refused", "detail": src}
+            rt.runs[order.run_id] = min(src.horizon_at, order.horizon_at) if order.horizon_at else src.horizon_at
+        if len(rt.orders) in lose:
+            raise TimeoutError("the answer was lost")
+        return {"concern_id": order.concern_id, "run_id": order.run_id, "status": "exists" if exists else "submitted",
+                "source": "own_choice", "route": "next_letter", "horizon_at": rt.runs[order.run_id].isoformat()}
+
+    rt.post_json = post_json
+    return rt
+
+
+def drop(cid):
+    return {"reading": "enough", "concerns": {"drop": [{"concern_id": cid, "why": "not now"}]}}
+
+
+def unreadable(rt):
+    plain = rt.get_json
+
+    def get_json(url):
+        if url == RUN:
+            raise ConnectionError("durable-runs is away")
+        return plain(url)
+    rt.get_json = get_json
+
+
+def check(rt, minutes):
+    rt.clock_box["now"] = T0 + timedelta(minutes=minutes)
+    asyncio.run(rt._intention_upkeep(rt.clock_box["now"]))
+
+
+def test_letting_go_of_an_order_whose_answer_was_lost_cancels_the_run_it_started():
+    rt = with_runs(rt_with(concern(A, LETTER), concern(B, DREAM), answer=take(A), source="own_choice"), lose=range(1, 9))
+    asyncio.run(rt.tick())
+    assert rt.intentions.open[0].order_status == "unavailable" and list(rt.runs) == [intention_run_id(A)]
+    think(rt, T0 + timedelta(minutes=10), drop(A))
+    assert rt.intentions.open == [] and rt.intentions.done[-1].outcome == "let_go"
+    assert rt.cancels == [f"{RUN}/cancel"]
+
+
+def test_an_order_that_never_reached_hub_is_cancelled_too_and_the_404_is_quiet(caplog):
+    caplog.set_level("INFO")
+    rt = with_runs(rt_with(concern(A, LETTER), answer=take(A), source="own_choice"), down=lambda: True)
+    asyncio.run(rt.tick())
+    think(rt, T0 + timedelta(minutes=10), drop(A))
+    assert rt.cancels == [f"{RUN}/cancel"] and rt.intentions.open == []
+    assert [r.levelname for r in caplog.records if r.message.startswith("prime_intention_run_cancel")] == ["INFO"]
+
+
+@pytest.mark.parametrize("cancel", [None, ConnectionError("away"), urllib.error.HTTPError("u", 500, "boom", None, None)])
+def test_a_run_nobody_can_read_is_cancelled_when_it_is_given_up_and_a_failed_cancel_does_not_stop_the_close(cancel, caplog):
+    rt = with_runs(rt_with(concern(A, LETTER), answer=take(A), source="own_choice"), cancel=cancel)
+    asyncio.run(rt.tick())
+    unreadable(rt)
+    for i in range(1, 32):
+        check(rt, 2 * i)
+    [done] = rt.intentions.done
+    assert rt.intentions.open == [] and done.outcome == "not_carried" and "could not be read" in done.note
+    assert rt.cancels == [f"{RUN}/cancel"] and make_acts(rt)[-1][0] == "act_closed"
+    assert any("prime_intention_run_cancel_failed" in r.message and r.levelname == "WARNING" for r in caplog.records) == (cancel is not None)
+
+
+@pytest.mark.parametrize("status", ["completed", "failed"])
+def test_a_run_that_ended_is_never_cancelled(status):
+    rt = with_runs(rt_with(concern(A, LETTER), answer=take(A), source="own_choice", run="running"))
+    asyncio.run(rt.tick())
+    rt.pages[RUN] = {"status": status}
+    check(rt, 5)
+    assert [d.outcome for d in rt.intentions.done] == ["carried" if status == "completed" else "not_carried"] and rt.cancels == []
+
+
+def test_a_take_on_still_waiting_for_its_own_not_before_has_no_run_to_cancel():
+    rt = with_runs(rt_with(concern(A, LETTER), answer=take(A, not_before=(T0 + timedelta(hours=3)).isoformat()), source="own_choice"))
+    asyncio.run(rt.tick())
+    think(rt, T0 + timedelta(minutes=10), drop(A))
+    assert rt.intentions.done[-1].outcome == "let_go" and rt.cancels == [] and rt.orders == []
+
+
+def answered_and_dropped(**kw):
+    """The run answered the concern, Prime tidied it away, and the order's answer never arrived."""
+    rt = with_runs(rt_with(concern(A, LETTER), answer=take(A), source="own_choice"), **kw)
+    asyncio.run(rt.tick())
+    rt.state, _ = settle_concern(rt.state, A, arm="treated", produced=True, now=T0, note="answered in the carry turn")
+    think(rt, T0 + timedelta(minutes=10), drop(A))
+    assert [c.concern_id for c in rt.state.concerns] == [] and rt.intentions.open[0].detached and rt.cancels == []
+    return rt
+
+
+def test_an_order_sent_again_after_the_concern_is_gone_still_has_its_words_and_delivers_the_reply():
+    rt = answered_and_dropped(lose=(1, 2))
+    rt.pages[RUN] = {"status": "completed"}
+    for i in (13, 15, 17):
+        check(rt, i)
+    assert {o.concern_text for o in rt.orders} == {"the closet fan sounds different"}
+    assert len(rt.deliveries) == 1 and rt.intentions.done[-1].outcome == "carried" and len(rt.runs) == 1
+    assert "closet fan" not in rt.intentions.model_dump_json()       # the words stay where they already were
+
+
+def test_a_detached_take_on_is_not_cancelled_when_its_run_cannot_be_read():
+    rt = answered_and_dropped()
+    unreadable(rt)
+    for i in range(6, 40):
+        check(rt, 2 * i)
+    assert "could not be read" in rt.intentions.done[-1].note and rt.cancels == []
+
+
+@pytest.mark.parametrize("ref", [LETTER, "attention_win:11111111-0000-0000-0000-000000000000"])
+def test_an_order_answered_hours_late_cannot_give_the_run_a_deadline_past_its_act(ref):
+    box = {"down": True}
+    rt = with_runs(rt_with(concern(A, ref), answer=take(A), source="own_choice"), down=lambda: box["down"])
+    asyncio.run(rt.tick())
+    act_end = T0 + timedelta(seconds=rt.intentions.open[0].act_horizon_sec)
+    box["down"] = False
+    check(rt, 20 * 60)
+    [order] = rt.orders
+    assert order.horizon_at == T0 + timedelta(hours=24)
+    assert rt.runs[intention_run_id(A)] == rt.intentions.open[0].horizon_at == T0 + timedelta(hours=24) < act_end
+
+
+def test_a_pause_does_not_move_the_deadline_past_the_act_either():
+    from orion.prime import presence as pres
+
+    box = {"down": True}
+    rt = with_runs(rt_with(concern(A, LETTER), answer=take(A), source="own_choice"), down=lambda: box["down"])
+    asyncio.run(rt.tick())
+    rt.intentions = pres.stop_intention_clocks(rt.intentions, T0, T0 + timedelta(hours=5))
+    box["down"] = False
+    check(rt, 6 * 60)
+    assert rt.orders[0].horizon_at == T0 + timedelta(hours=24) and rt.intentions.open[0].order_status == "submitted"
+
+
+def test_a_promise_sends_no_deadline_of_its_own():
+    rt = rt_with(concern(A, TURN, turn_who="consult"), answer=take(A), source="turn_promise")
+    asyncio.run(rt.tick())
+    assert rt.orders[0].horizon_at is None

@@ -538,6 +538,62 @@ def test_a_general_order_with_no_pool_still_runs_and_a_resend_starts_nothing():
     assert res.status == "exists" and res.horizon_at == NOW + timedelta(hours=21) and d.durable.submitted == []
 
 
+FIRST = NOW - timedelta(hours=3)
+
+
+@pytest.mark.parametrize("ref,text,row,refusal,carry,horizon", [
+    ("orion_day_letter:2026-11-12#thread1", None, None, "did not say what the concern is",
+     {"source": "own_choice", "route": "next_letter"}, FIRST + timedelta(hours=24)),
+    (f"attention_win:{WIN}", None, None, "no offered win",
+     {"source": "attention_win", "route": "next_letter", "horizon_at": (FIRST + timedelta(hours=20)).isoformat()}, FIRST + timedelta(hours=20)),
+    (f"turn:{CORR}", None, None, "", {"source": "turn_promise", "route": "chat_thread", "route_target": SESSION,
+                                      "horizon_at": "2026-11-15T07:08:40Z"}, datetime(2026, 11, 15, 7, 8, 40, tzinfo=timezone.utc)),
+    (f"turn:{CORR}", None, {**ROW, "session_id": "orion_intention"}, "loop guard", {"source": "turn_promise", "route": "next_letter"}, None),
+    ("project:proj_aaaaaaaaaaaa", None, None, "", {"source": "project_step", "route": "notes_only"}, FIRST + timedelta(days=7)),
+])
+def test_an_order_for_a_run_that_exists_follows_it_even_when_the_adapter_would_refuse(ref, text, row, refusal, carry, horizon):
+    """The first answer was lost. A refusal now would throw away a reply that may be finished."""
+    asked = order(event_ref=ref, concern_text=text)
+    none, _ = _letter_desk(None, row=row)
+    refused = asyncio.run(none.order(asked))
+    assert refused.status == "refused" and refusal in refused.detail and none.durable.submitted == []   # no run: still refused
+    d, _ = _letter_desk({"status": "completed", "created_at": FIRST.isoformat(), "carry": carry}, row=row)
+    res = asyncio.run(d.order(asked))
+    assert (res.status, res.run_id, res.source, res.route) == ("exists", intention_run_id(CID), carry["source"], carry["route"])
+    assert res.route_target == carry.get("route_target") and res.horizon_at == horizon and d.durable.submitted == []
+
+
+def test_a_run_that_cannot_say_where_its_reply_goes_is_asked_again_and_never_refused():
+    d, _ = _letter_desk({"status": "completed", "carry": {"source": "turn_promise", "route": "chat_thread"}}, row=None)
+    res = asyncio.run(d.order(order()))      # an orion-durable-runs from before route_target was in the view
+    assert res.status == "unavailable" and "does not say where its reply goes" in res.detail
+    down = desk(row=None, durable=Durable(down=True))
+    assert asyncio.run(down.order(order())).status == "unavailable"      # whether a run exists is not known: no refusal yet
+
+
+def test_the_exists_answer_says_the_route_the_run_was_ordered_with():
+    """The adapter can read the source differently later. The run keeps the way it was sent."""
+    d = desk(run={"status": "completed", "created_at": FIRST.isoformat(), "carry": {"source": "turn_promise", "route": "next_letter"}})
+    res = asyncio.run(d.order(order()))
+    assert res.status == "exists" and res.route == "next_letter" and res.route_target is None
+
+
+@pytest.mark.parametrize("ref,row", [("dream_day:2026-11-12#new0", None), (f"attention_win:{WIN}", WIN_ROW)])
+def test_the_run_never_gets_a_later_deadline_than_the_order_allows(ref, row):
+    latest = NOW + timedelta(hours=5)
+    asked = order(event_ref=ref, concern_text="the fan", horizon_at=latest)
+    d, _ = _letter_desk(None, row=row)
+    res = asyncio.run(d.order(asked))
+    req = DurableRunRequestV1.model_validate(d.durable.submitted[0])
+    assert res.status == "submitted" and res.horizon_at == req.brief.horizon_at == req.admission.deadline_at == latest
+    late = {"status": "running", "created_at": NOW.isoformat(), "carry": {"source": "x", "route": "next_letter",
+                                                                         "horizon_at": (latest + timedelta(hours=9)).isoformat()}}
+    again, _ = _letter_desk(late, row=row)
+    assert asyncio.run(again.order(asked)).horizon_at == latest
+    full, _ = _letter_desk(None, row=row)
+    assert "no room" in asyncio.run(full.order(asked.model_copy(update={"horizon_at": NOW + timedelta(hours=1)}))).detail
+
+
 def test_a_brief_that_breaks_its_contract_does_not_quote_what_orion_wrote(monkeypatch):
     from scripts import intention_order as mod
 

@@ -317,8 +317,14 @@ def test_the_refusals_of_an_attention_win_reach_the_letter_in_words():
                       not_before=None, now=now)
     from orion.prime.thought import NO_WORDS_LEFT
 
+    twin = own2.model_copy(update={"concern_id": "f" * 16})
+    act = it.make_act(twin.concern_id, source="own_choice", horizon_sec=3600)
+    ended = it.take_on(it.PrimeIntentionsStateV1(), twin, why="w", thought_id="t", act=act, horizon_sec=3600, not_before=None, now=now)
+    ended = it.finish(ended, ended.open[0], outcome="let_go", note="x", now=now)
     for reason, words in ((it.take_on_refusal("d" * 16, state, busy, now, enabled=True), "following up something else I held"),
                           (it.take_on_refusal("e" * 16, state, busy, now, enabled=True), "already doing something I took on"),
+                          (it.take_on_refusal("d" * 16, state.model_copy(update={"concerns": [own2]}), ended, now, enabled=True),
+                           "less than a day before"),
                           (NO_WORDS_LEFT, "no words left")):
         assert words in ws.refused_words(reason), reason
     # Older days' records still read.

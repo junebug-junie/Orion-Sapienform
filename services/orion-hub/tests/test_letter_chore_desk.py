@@ -294,6 +294,17 @@ def test_a_resent_order_follows_the_run_that_exists_and_keeps_its_deadline(world
     assert world.kicked == [] and world.verdicts() == ["taken"]
 
 
+def test_a_resent_order_follows_its_run_even_when_the_letter_can_no_longer_be_read(world):
+    ordered = NOW - timedelta(hours=5)
+    world.letters = {}
+    assert go(world.intentions().order(order())).status == "refused" and world.verdicts() == []
+    world.run = {"status": "completed", "created_at": ordered.isoformat(),
+                 "carry": {"source": lc.SOURCE, "route": lc.ROUTE, "route_target": DAY}}
+    result = go(world.intentions().order(order()))
+    assert result.status == "exists" and result.route == lc.ROUTE and result.route_target == DAY
+    assert result.horizon_at == ordered + timedelta(hours=24) and world.verdicts() == ["taken"] and world.kicked == []
+
+
 def test_disabled_admission_is_said_out_loud_and_is_never_a_refusal(world, caplog):
     world.kick = ("disabled", ADMISSION_DISABLED)
     with caplog.at_level("WARNING"):

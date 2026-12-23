@@ -145,6 +145,7 @@ _REFUSED = (  # (a mark in the refusal, the words for it): the refusal itself is
     ("already carried out; a carry does not start another", "it was about something I had already taken on, and one take-on does not start another"),
     ("already carrying something that won my attention", "I was already carrying something that won my attention, and I carry one at a time"),
     ("already carrying something I chose to follow up", "I was already following up something else I held, and I carry one at a time"),
+    ("about this same thing, and that ended", "I had taken on the same thing less than a day before"),
     ("no words left once the ids", "my question had no words left once the references in it were taken out"),
     ("nothing can carry that concern out", "what I wanted to take on is not a kind of concern I can take on"),
     ("I hold no concern", "I was no longer holding what I wanted to act on"),

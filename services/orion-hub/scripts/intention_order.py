@@ -419,8 +419,8 @@ class IntentionDesk:
             **({"source": src.source, "horizon_at": src.horizon_at, "route": src.route,
                 "route_target": src.route_target} if src is not None else {}))
 
-    async def _order_locked(self, order: IntentionOrderV1) -> IntentionOrderResultV1:
-        adapter = adapter_for(order.event_ref)
+    async def _read_source(self, order: IntentionOrderV1, adapter: Any) -> IntentionSourceV1 | IntentionOrderResultV1:
+        """The adapter's source, or the answer that stops an order for a run that does not exist yet."""
         if adapter is own_choice_adapter:
             row: Any = {"concern_text": order.concern_text}  # nothing to read: Orion looks the source up themselves
         else:
@@ -437,29 +437,56 @@ class IntentionDesk:
         src = adapter.adapt(order.event_ref, row, why=order.why, now=self._clock())
         if isinstance(src, str):
             return self._result(order, "refused", detail=src)
-        src = _within_act(order, src)
+        return _within_act(order, src)
+
+    async def _follow_run(self, order: IntentionOrderV1, adapter: Any,
+                          read: IntentionSourceV1 | IntentionOrderResultV1, existing: Any) -> IntentionOrderResultV1:
+        """``exists``, with the route and deadline the run was ordered with. The run says both itself (its ``carry`` view); an
+        orion-durable-runs from before it did is answered from the adapter, when the adapter still can."""
+        view = existing if isinstance(existing, Mapping) else {}
+        carry = view.get("carry") if isinstance(view.get("carry"), Mapping) else {}
+        src = read if isinstance(read, IntentionSourceV1) else None
+        route = carry.get("route") or (src.route if src is not None else None)
+        target = carry.get("route_target") or (src.route_target if src is not None and src.route == route else None)
+        if route is None or (target is None and route not in ("next_letter", "notes_only")):
+            # Prime cannot deliver without it. Asked again; never refused, the run is real.
+            return self._result(order, "unavailable", detail="the run exists and does not say where its reply goes "
+                                f"({getattr(read, 'detail', None) or 'no detail'})")
+        # The run keeps the deadline it was first ordered with: a re-send must not move it. A chore has no order_horizon:
+        # Prime's act still uses the concern's own 24 h, and the two hours stay the timeout.
+        ordered_at = _parse_ts(view.get("created_at"))
+        count = getattr(adapter, "order_horizon", None) or getattr(adapter, "ordered_horizon", None)
+        horizon = _parse_ts(carry.get("horizon_at"))
+        if horizon is None and ordered_at is not None and count is not None:
+            horizon = count(ordered_at)
+        if horizon is None and src is not None:
+            horizon = src.horizon_at
+        if horizon is not None and order.horizon_at is not None:
+            horizon = min(horizon, order.horizon_at)
+        if adapter.SOURCE == "chore":
+            await self._record_chore_rank(order)
+        if adapter.SOURCE == letter_chore.SOURCE and self._letter_desk is not None:
+            await self._letter_desk.taken(order, target, at=ordered_at)
+        if src is None:
+            logger.info("intention_order_followed_run run=%s adapter_said=%s", order.run_id, (read.detail or read.status)[:200])
+        return IntentionOrderResultV1(
+            concern_id=order.concern_id, run_id=order.run_id, status="exists", source=adapter.SOURCE, horizon_at=horizon,
+            route=route, route_target=target)
+
+    async def _order_locked(self, order: IntentionOrderV1) -> IntentionOrderResultV1:
+        adapter = adapter_for(order.event_ref)
         try:
-            # Before the horizon check: a re-sent order for a run that already exists must follow it (review m3).
+            # Before anything may refuse: a re-sent order for a run that already exists must follow it (review m3). Prime
+            # sends an order again when its answer was lost, and a refusal then would throw the finished reply away.
             existing = await self.durable.get_run(order.run_id)
-            if existing is not None:
-                # The run keeps the deadline it was first ordered with: a re-send must not move it.
-                ordered_at = _parse_ts(existing.get("created_at")) if isinstance(existing, Mapping) else None
-                from_order = getattr(adapter, "order_horizon", None)
-                if ordered_at is not None and from_order is not None:
-                    src = _within_act(order, src.model_copy(update={"horizon_at": from_order(ordered_at)}))
-                elif ordered_at is not None and src.source == "chore":
-                    # A resend must not push the day-long deadline out. This is not order_horizon:
-                    # Prime's act still uses the concern's own 24 h, and the two hours stay the timeout.
-                    pinned = getattr(adapter, "ordered_horizon", None)
-                    if pinned is not None:
-                        src = src.model_copy(update={"horizon_at": pinned(ordered_at)})
-                if src.source == "chore":
-                    await self._record_chore_rank(order)
-                if src.source == letter_chore.SOURCE and self._letter_desk is not None:
-                    await self._letter_desk.taken(order, src.route_target, at=ordered_at)
-                return self._result(order, "exists", src=src)
         except DurableUnavailable as exc:
             return self._result(order, "unavailable", detail=f"durable_runs: {exc}")
+        read = await self._read_source(order, adapter)
+        if existing is not None:
+            return await self._follow_run(order, adapter, read, existing)
+        if isinstance(read, IntentionOrderResultV1):
+            return read
+        src = read
         if self._clock() >= src.horizon_at - timedelta(seconds=MIN_RUN_ROOM_SEC):
             return self._result(order, "refused", src=src,
                                 detail=f"the concern's horizon ({src.horizon_at.isoformat()}) leaves no room for a run")

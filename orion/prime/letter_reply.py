@@ -19,4 +19,15 @@ def cut(text: Any, cap: int) -> str:
     return text if len(text) <= cap else text[:cap - 3].rstrip() + "..."
 
 
-__all__ = ["REPLY_FOR_LETTER", "ROUTE", "cut"]
+def one_line(text: Any) -> str:
+    """The words on one line: a held text cannot start a paragraph of its own in the prompt."""
+    return " ".join(str(text or "").split())
+
+
+def quoted(text: Any, cap: int) -> str:
+    """``text`` as one quoted line. Its own double quotes become single, so it cannot close the quote; empty stays empty."""
+    line = cut(one_line(text).replace('"', "'"), cap)
+    return f'"{line}"' if line else ""
+
+
+__all__ = ["REPLY_FOR_LETTER", "ROUTE", "cut", "one_line", "quoted"]

@@ -126,7 +126,7 @@ class World:
         if sql == MOMENTS_SQL:
             return sorted(({"day": r["payload"]["day"], "verdict": r["verdict"], "occurred_at": r["occurred_at"],
                             **{k: r["payload"].get(k) for k in ("pr_url", "reason", "merged_at", "merge_commit_sha", "evidence",
-                                                                "act_id", "attempt", "pr_number")}}
+                                                                "act_id", "attempt", "pr_number", "looked_at")}}
                            for r in self.rows if r["occurred_at"] >= arg), key=lambda r: r["occurred_at"])
         assert sql == RUN_EVENTS_SQL and arg == RUN
         return self.run_events

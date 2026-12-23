@@ -129,7 +129,7 @@ start_before:
     - orion-hub
     - orion-thought
   # Hub's curiosity brief can carry parent_act_id (issue #5590). An old orch refuses the whole brief.
-  # First deploy only, like the two above (issue #5714). A fix from a daily letter (letter_chore) needs both orders too:
+  # First deploy only, like the two above (issue #5714). A fix from a daily letter (letter_chore) and its live check (letter_verify) need both orders too:
   # an old orion-durable-runs or orion-cortex-orch refuses its brief.
   orion-cortex-orch:
     - orion-hub

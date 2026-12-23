@@ -71,13 +71,30 @@ def test_fourteen_days_end_it_and_a_running_turn_gets_two_more():
 
 
 @pytest.mark.parametrize("built,created,tried,ok", [
-    (1, 1, None, True), (-1, 1, None, False),  # an image from before the merge
+    (1, 1, None, True), (-1, 1, None, False),  # an image from before the pull
     (1, 3, 2, True), (1, 1, 2, False)])        # the last try could already see this container
 def test_only_a_new_build_in_a_new_container_is_a_deploy(built, created, tried, ok):
     builds = [("orion-hub", MERGED + built * H, MERGED + created * H)]
     tried_at = None if tried is None else MERGED + tried * H
-    assert lv.deployed_since(builds, ["orion-hub"], merged_at=MERGED, tried_at=tried_at) is ok
-    assert not lv.deployed_since(builds, ["orion-mind"], merged_at=MERGED, tried_at=tried_at)
+    assert lv.deployed_since(builds, ["orion-hub"], pulled_at=MERGED, tried_at=tried_at) is ok
+    assert not lv.deployed_since(builds, ["orion-mind"], pulled_at=MERGED, tried_at=tried_at)
+
+
+def test_every_touched_service_that_runs_here_must_be_new():
+    hub, mind = ("orion-hub", MERGED + H, MERGED + H), ("orion-mind", MERGED - H, MERGED - H)
+    wanted = ["orion-hub", "orion-mind", "only-on-circe"]
+    assert not lv.deployed_since([hub, mind], wanted, pulled_at=MERGED)
+    later = ("orion-mind", MERGED + 3 * H, MERGED + 3 * H)
+    assert lv.deployed_since([hub, later], wanted, pulled_at=MERGED, tried_at=MERGED + 2 * H)
+    # A second container of the same service (a stock Redis, say) keeps its old image.
+    assert lv.deployed_since([hub, ("orion-hub", MERGED - 99 * H, MERGED - H)], ["orion-hub"], pulled_at=MERGED)
+
+
+def test_a_deploy_from_the_turns_time_in_the_queue_is_one_it_saw():
+    taken = row("verify_taken", 3, 14)
+    assert lv.state_of([DONE, taken, row("not_deployed", 3, 20)])["tried_at"] == MERGED + 14 * H
+    looked = row("not_deployed", 3, 20, looked_at=(MERGED + 19 * H).isoformat())
+    assert lv.state_of([DONE, taken, looked])["tried_at"] == MERGED + 19 * H
 
 
 @pytest.mark.parametrize("verdict", ["verify_refused", "verified_fixed", "still_broken", "verify_unclear", "verify_never_ran",
@@ -118,7 +135,7 @@ def test_an_id_must_be_newer_than_the_merge_looked_up_and_not_the_checks_own():
     fresh = {"at": MERGED + H, "text": "prime make"}
 
     def refusal(stored=fresh, receipts=seen):
-        return lv.id_refusal(ident, stored, merged_at=MERGED, receipts=receipts, chain=chain)
+        return lv.id_refusal(ident, stored, since=MERGED, receipts=receipts, chain=chain)
 
     assert refusal() is None
     assert "not stored" in refusal(None)
@@ -128,6 +145,17 @@ def test_an_id_must_be_newer_than_the_merge_looked_up_and_not_the_checks_own():
         own = lv.concern_id_for(DAY, PR, attempt)
         assert "own record" in refusal({**fresh, "text": f"durable_run:intention-{own}"})
     assert "own record" in refusal({**fresh, "text": lc.concern_id_for(DAY)})
+    assert "own record" in refusal({**fresh, "text": lv.start_correlation_id(PR, 5)})  # Hub's own start notice
+
+
+def test_a_command_that_reads_the_checks_own_story_is_known():
+    chain = lv.chain_ids(DAY, PR)
+    for own in (f"dig act {lv.concern_id_for(DAY, PR, 2)}", "sql SELECT * FROM temporal_self_event WHERE source_kind='letter_chore'",
+                f"dig days {lv.event_ref(DAY, PR, 1)}"):
+        assert lv.own_record(own, chain)
+    assert not lv.own_record("sql SELECT letter_date FROM orion_day_letter", chain)
+    assert lv.opened_act("dig act act_0123456789") == lv.opened_act("dig act act:act_0123456789") == "act_0123456789"
+    assert lv.opened_act("dig acts --last 5") is None and lv.opened_act("dig act a b") is None
 
 
 def test_how_primes_act_closes():

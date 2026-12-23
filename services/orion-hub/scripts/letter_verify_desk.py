@@ -15,7 +15,7 @@ import asyncio
 import json
 import logging
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import PurePosixPath
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional
 
@@ -47,11 +47,14 @@ ACT_EXISTS_SQL = "SELECT 1 FROM grammar_acts WHERE act_id = $1"
 EVIDENCE_SQL = {
     "act": ("SELECT coalesce(opened_at, closed_at) AS at, concat_ws(' ', object_ref, correlation_id, trace_id, parent_act_id) AS text "
             "FROM grammar_acts WHERE act_id = $1"),
-    "experience": ("SELECT occurred_at AS at, source_kind, concat_ws(' ', source_ref, subject_ref, payload_json::text) AS text "
+    "experience": ("SELECT occurred_at AS at, source_kind, concat_ws(' ', source_ref, subject_ref, correlation_id, "
+                   "array_to_string(related_refs, ' '), payload_json::text) AS text "
                    "FROM temporal_self_event WHERE event_id = $1"),
     "corr": ("SELECT created_at AS at, workflow AS text FROM harness_turn_trace WHERE correlation_id = $1 "
              "ORDER BY created_at DESC LIMIT 1"),
 }
+# When the turn began to look: its last GPU grant. A deploy from its time in the queue is one it saw.
+GRANTED_SQL = "SELECT max(generated_at) FROM durable_resource_events WHERE run_id = $1 AND event = 'run.resource_granted'"
 _FRACTION = re.compile(r"\.(\d+)")
 _VERBS = ("verify_offered", "verify_refused")
 
@@ -257,20 +260,55 @@ class LetterVerifyDesk:
                 logger.warning("letter_verify_deploy_unread day=%s err=%s", day, type(exc).__name__)
 
     async def _deployed(self, day: str, st: Mapping[str, Any], card: Mapping[str, Any]) -> bool:
-        """The merge is in the checkout deploys are built from, and a service it touches was built and started since."""
-        code, _ = await self._runner(["git", "-c", f"safe.directory={REPO}", "-C", REPO, "merge-base", "--is-ancestor",
-                                      st["sha"] or "-", "HEAD"])
-        if code != 0:
+        """The merge is in the checkout deploys are built from, and the services it touches were built and started since."""
+        pulled_at = await self._pulled_at(st)
+        if pulled_at is None:
             return False
+        services = await self._services(day, st, card)
+        if not services:
+            return st["rearms"] == 0  # nothing is built for it, so the checkout itself is the deploy: one more try
+        return lv.deployed_since(await self._builds(), services, pulled_at=pulled_at, tried_at=st["tried_at"])
+
+    async def _runs_since(self, day: str, st: Mapping[str, Any], card: Mapping[str, Any]) -> Optional[datetime]:
+        """The time a proof of this fix must be newer than, or None while the fix does not run. The merge itself when
+        every touched service runs on another machine: Hub cannot see those."""
+        services = await self._services(day, st, card)
+        builds = await self._builds() if services else []
+        if services and not any(name in services for name, _, _ in builds):
+            return st["merged_at"]
+        pulled_at = await self._pulled_at(st)
+        if pulled_at is None or (services and not lv.deployed_since(builds, services, pulled_at=pulled_at)):
+            return None
+        return pulled_at
+
+    async def _git(self, *args: str) -> tuple[int, str]:
+        code, out = await self._runner(["git", "-c", f"safe.directory={REPO}", "-C", REPO, *args])
+        if code == -1:
+            raise LetterChoreUnavailable("the checkout could not be read")
+        return code, out
+
+    async def _pulled_at(self, st: Mapping[str, Any]) -> Optional[datetime]:
+        """When the checkout first held the merge, from git's own log of where HEAD was. None while it does not."""
+        sha = st["sha"] or "-"
+        if (await self._git("merge-base", "--is-ancestor", sha, "HEAD"))[0] != 0:
+            return None
+        since, heads = await self._git("rev-list", "--ancestry-path", f"{sha}..HEAD"), await self._git(
+            "log", "-g", "-n", "1000", "--date=unix", "--format=%H %gd", "HEAD")
+        holds = {sha, *since[1].split()}
+        found = (re.fullmatch(r"(\w+) .*@\{(\d+)\}", line) for line in heads[1].splitlines())
+        times = [int(m.group(2)) for m in found if m and m.group(1) in holds]
+        if not times:
+            raise LetterChoreUnavailable("git does not say when the merge was pulled")
+        return max(st["merged_at"], datetime.fromtimestamp(min(times), timezone.utc))
+
+    async def _services(self, day: str, st: Mapping[str, Any], card: Mapping[str, Any]) -> list[str]:
         services = card.get("services")
         if services is None:
             services = await self._touched(st["pr_url"])
             if services is None:
-                return False
+                raise LetterChoreUnavailable("the services this fix touches could not be read")
             await self._desk._note(day, verify={"services": services})
-        if not services:
-            return st["rearms"] == 0  # nothing is built for it, so the checkout itself is the deploy: one more try
-        return lv.deployed_since(await self._builds(), services, merged_at=st["merged_at"], tried_at=st["taken_at"])
+        return services
 
     async def _touched(self, url: str) -> Optional[list[str]]:
         paths = await self._files_reader(url)
@@ -284,7 +322,9 @@ class LetterVerifyDesk:
 
     async def _builds(self) -> list[tuple[str, datetime, datetime]]:
         """(service, image built, container created) for every running container of a compose service."""
-        _, out = await self._runner(["docker", "ps", "-q", "--no-trunc"])
+        code, out = await self._runner(["docker", "ps", "-q", "--no-trunc"])
+        if code != 0:
+            raise LetterChoreUnavailable("the containers could not be read")
         ids = out.split()
         if not ids:
             return []
@@ -407,15 +447,21 @@ class LetterVerifyDesk:
             if st["status"] == "unverified_expired":
                 return {"detail": lv.delivery_detail("verify_unclear", "it answered after its 14 days", attempt=attempt)}
             reply = lv.read_reply(text)
-            kind, reason, chars = reply["kind"], reply["reason"], None
+            kind, reason, chars, looked_at = reply["kind"], reply["reason"], None, None
             if kind == "verified_fixed":
                 turns = await self._desk._sql("fetch", RECEIPTS_SQL, lv.workflow_of(req.concern_id))
                 turn = ((run.get("harness_steps") or {}).get(INTENTION_CARRY_STEP_KEY) or {}).get("turn_correlation_id")
                 if not turns or (turn and not any(str(r["correlation_id"]) == str(turn) for r in turns)):
                     return {"not_ready": "the turn's own record is not stored yet"}
-                refusal, chars = await self._weigh(day, st, reply["evidence"], turns)
-                if refusal:
+                since = await self._runs_since(day, st, await self._card(day))
+                refusal, chars = (None, None) if since is None else await self._weigh(day, st, reply["evidence"], turns, since)
+                if since is None:
+                    kind, reason = "not_deployed", "it said fixed, but not every service this fix touches runs a build with the merge"
+                elif refusal:
                     kind, reason = "verify_unclear", f"it said fixed, but {refusal}"
+            if kind == "not_deployed":
+                granted = await self._desk._sql("fetchval", GRANTED_SQL, req.run_id)
+                looked_at = granted.isoformat() if granted is not None else None
             # Checked whole and cut after: a name cut in half is not found.
             reason = self._desk.clean(reason)[: lc.REASON_CAP]
             evidence = self._desk.clean(reply["evidence"])[:EVIDENCE_CAP]
@@ -423,26 +469,34 @@ class LetterVerifyDesk:
             # The same row again is a no-op, so a yes whose row was lost gets it here.
             await self._event(day, "verify_taken", st, attempt, at=ordered_at, act_id=act, run_id=req.run_id)
             await self._event(day, kind, st, attempt, act_id=act, run_id=req.run_id, reason=reason, evidence=evidence,
-                              result_chars=chars)
+                              result_chars=chars, looked_at=looked_at)
             logger.info("letter_verify_settled day=%s pr=%s attempt=%s run=%s verdict=%s", day, st["pr"], attempt, req.run_id, kind)
             return {"detail": lv.delivery_detail(kind, reason, attempt=attempt)}
 
-    async def _weigh(self, day: str, st: Mapping[str, Any], ref: str, turns: list[Any]) -> tuple[Optional[str], Optional[int]]:
+    async def _weigh(self, day: str, st: Mapping[str, Any], ref: str, turns: list[Any],
+                     since: datetime) -> tuple[Optional[str], Optional[int]]:
         """(why this evidence does not count or None, how much output the named command gave)."""
         receipts = [x for r in turns for x in (_loads(r["receipts"]) or [])]
+        own = lv.chain_ids(day, st["pr"]) | {str(r["correlation_id"]) for r in turns if r["correlation_id"]}
         if not ref:
             return "it named no evidence", None
-        named = lv.evidence_id(ref)
+        named, chars = lv.evidence_id(ref), None
         if named is None:
             chars = lv.command_receipt(ref, receipts)
-            return (None if chars else "no command of this turn matches its evidence"), chars
+            if not chars:
+                return "no command of this turn matches its evidence", None
+            if lv.own_record(ref, own):
+                return "the evidence is this check's own record", chars
+            act = lv.opened_act(ref)
+            if act is None:
+                return None, chars
+            named = ("act", act)
         kind, ident = named
         found = await self._desk._sql("fetchrow", EVIDENCE_SQL[kind], ident)
         row = dict(found) if found is not None else None
         if row is not None and row.get("source_kind") == "letter_chore":
             return "the evidence is this check's own record", None
-        own = lv.chain_ids(day, st["pr"]) | {str(r["correlation_id"]) for r in turns if r["correlation_id"]}
-        return lv.id_refusal(ident, row, merged_at=st["merged_at"], receipts=receipts, chain=own), None
+        return lv.id_refusal(ident, row, since=since, receipts=receipts, chain=own), chars
 
 
 __all__ = ["ACT_EXISTS_SQL", "EVIDENCE_SQL", "LetterVerifyDesk", "docker_time", "read_files", "read_pull", "run_command"]

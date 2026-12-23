@@ -49,6 +49,8 @@ _ENDINGS = (("verified_fixed", re.compile(r"^FIXED_CONFIRMED:\s*(\S.*)$")),
             ("not_deployed", re.compile(r"^NOT_DEPLOYED:\s*(\S.*)$")),
             ("still_broken", re.compile(r"^STILL_BROKEN:\s*(\S.*)$")))
 _EVIDENCE = re.compile(r"^EVIDENCE:\s*(\S.*)$")
+_DIG_ACT = re.compile(r"dig act (?:act:)?(\S+)")
+_OWN_ROWS = re.compile(r"letter_(?:chore|verify|fix)", re.IGNORECASE)
 _ID_REF = re.compile(r"(act|experience|corr):(\S{6,200})")
 
 
@@ -123,7 +125,7 @@ def state_of(rows: Iterable[Mapping[str, Any]]) -> Optional[dict[str, Any]]:
         return None
     st: dict[str, Any] = {"status": "pending", "attempt": 1, "next_offer_at": merged_at, "merged_at": merged_at,
                           "sha": done.get("merge_commit_sha") or "", "pr_url": done.get("pr_url") or "",
-                          "pr": int(done.get("pr_number") or 0), "rearms": 0, "taken_at": None, "ended_at": None, "summary": "", "evidence": ""}
+                          "pr": int(done.get("pr_number") or 0), "rearms": 0, "taken_at": None, "tried_at": None, "ended_at": None, "summary": "", "evidence": ""}
     for row in rows:
         verdict = row.get("verdict")
         if verdict not in VERDICTS:
@@ -141,7 +143,8 @@ def state_of(rows: Iterable[Mapping[str, Any]]) -> Optional[dict[str, Any]]:
             if st["status"] in ("pending", "offered", "waiting_deploy"):
                 st.update(status="taken", taken_at=at)
         elif verdict == "not_deployed":
-            st.update(summary=row.get("reason") or "")
+            # When that turn began to look: a deploy from its time in the GPU queue is one it saw.
+            st.update(summary=row.get("reason") or "", tried_at=_when(row.get("looked_at")) or st["taken_at"])
             if attempt < RETRY_ATTEMPTS and at + RETRY < merged_at + RETRY_WINDOW:
                 st.update(status="pending", attempt=attempt + 1, next_offer_at=at + RETRY)
             else:
@@ -181,15 +184,18 @@ def rearmed(st: Mapping[str, Any], *, deployed: bool, now: datetime) -> Optional
     return int(st["attempt"]) + 1
 
 
-def deployed_since(builds: Iterable[tuple[str, datetime, datetime]], services: Iterable[str], *, merged_at: datetime,
-                   tried_at: Optional[datetime]) -> bool:
-    """A touched service runs an image built after the merge, in a container made after the last try began.
+def deployed_since(builds: Iterable[tuple[str, datetime, datetime]], services: Iterable[str], *, pulled_at: datetime,
+                   tried_at: Optional[datetime] = None) -> bool:
+    """Every touched service that runs here has an image built after the merge was pulled, and at least one of those
+    containers was made after the last try began.
 
-    ``builds``: (service, image built, container created). A restart changes neither, so it does not count. A container
-    the last try could already see does not count twice."""
+    ``builds``: (service, image built, container created). A restart changes neither, so it does not count. A build from
+    before the pull has the old code. One new service of several is a deploy that is not finished."""
     wanted = set(services)
-    return any(name in wanted and built > merged_at and (tried_at is None or created > tried_at)
-               for name, built, created in builds)
+    here = {name for name, _, _ in builds if name in wanted}
+    new = [(name, created) for name, built, created in builds if name in wanted and built > pulled_at]
+    return bool(here) and here == {name for name, _ in new} and (
+        tried_at is None or any(created > tried_at for _, created in new))
 
 
 # --- the turn -----------------------------------------------------------------------------------
@@ -216,9 +222,10 @@ def carry_instructions(day: str, pr: int, attempt: int, *, why: str, pr_url: str
         f"The pull request: {pr_url}\nTitle: {' '.join(title.split()) or '(not read)'}\n"
         f"Merge commit: {sha or '(not read)'}, merged at {merged_at}. This is try {attempt}.\n\n"
         "1. Read what the pull request changed, and what should be different in the running system because of it.\n"
-        "2. Look at the running system: a row, an act, an experience or a turn made AFTER the merge that shows the new "
-        "behavior, or the old one. Code, a passing test or a merged branch is not proof. An empty result is not proof.\n"
-        "3. A merge is not a deploy. If the running services do not have the change yet, say NOT_DEPLOYED.\n"
+        "2. Look at the running system: a row, an act, an experience or a turn made AFTER the running services got the "
+        "merge, that shows the new behavior, or the old one. Code, a passing test or a merged branch is not proof. An empty result is not proof.\n"
+        "3. A merge is not a deploy. If the running services do not have the change yet, say NOT_DEPLOYED. Hub looks at the "
+        "containers too: a FIXED_CONFIRMED from before the deploy is stored as not deployed.\n"
         "Change nothing: no deploy, no restart, no new pull request. If it is still broken, say so; Juniper decides what is next.\n\n"
         "Your reply is posted in Juniper's Hub chat. Write to her: what you looked at, what you saw, and what it means.\n\n"
         "The last line of your reply is exactly one of:\n"
@@ -227,7 +234,7 @@ def carry_instructions(day: str, pr: int, attempt: int, *, why: str, pr_url: str
         "STILL_BROKEN: <one line, technical>\n\n"
         "FIXED_CONFIRMED needs this line directly above it, with ONE reference:\n"
         "EVIDENCE: act:<act id> | experience:<event id> | corr:<correlation id> | dig <arguments> | sql <query>\n"
-        "Hub checks it. An id must be from after the merge, must not be this check's own, and must appear in a dig or a "
+        "Hub checks it. It must not be this check's own record. An id must be from after the merge was pulled, and must appear in a dig or a "
         "psql \"$ORION_CURIOSITY_PG_DSN\" command you ran yourself in this turn. For dig and sql, repeat the arguments or "
         f"the query exactly as you ran it (under {QUERY_CAP} characters), as the only command of its Bash call: no pipe, "
         "no redirect, not in the background. Without that, the check ends unclear.\n\n"
@@ -308,21 +315,33 @@ def looked_up(ident: str, receipts: Iterable[Any]) -> bool:
 def chain_ids(day: str, pr: int) -> set[str]:
     """Every id of the fix and of its checks. None of them can be proof that the fix works."""
     concerns = [fix_concern_id(day), *(concern_id_for(day, pr, k) for k in range(1, MAX_ATTEMPTS + 1))]
-    return {x for cid in concerns for x in (cid, intention_run_id(cid), intention_correlation_id(cid))}
+    return {x for cid in concerns for x in (cid, intention_run_id(cid), intention_correlation_id(cid))} | {
+        start_correlation_id(pr, k) for k in range(1, MAX_ATTEMPTS + 1)}
+
+
+def own_record(ref: str, own: Iterable[str]) -> bool:
+    """This dig or query reads the check's own story: an id of it, or the rows that letter fixes and checks write."""
+    return bool(_OWN_ROWS.search(ref)) or any(x in ref for x in own)
+
+
+def opened_act(ref: str) -> Optional[str]:
+    """The act that ``dig act <id>`` opens. It is held to the same rules as ``act:<id>``."""
+    found = _DIG_ACT.fullmatch(ref or "")
+    return found.group(1) if found else None
 
 
 def workflow_of(concern_id: str) -> str:
     return f"{INTENTION_CARRY_TAG}:{concern_id}"
 
 
-def id_refusal(ident: str, row: Optional[Mapping[str, Any]], *, merged_at: datetime, receipts: Iterable[Any],
+def id_refusal(ident: str, row: Optional[Mapping[str, Any]], *, since: datetime, receipts: Iterable[Any],
                chain: Iterable[str]) -> Optional[str]:
-    """Why a stored row cannot be the evidence, or None. ``row``: its time ``at`` and every id it carries, ``text``."""
+    """Why a stored row cannot be the evidence, or None. ``since``: when the merge reached the running checkout. ``row``: its time ``at`` and every id it carries, ``text``."""
     if row is None:
         return "the evidence id is not stored anywhere"
     at = _when(row.get("at"))
-    if at is None or at <= merged_at:
-        return "the evidence is from before the merge"
+    if at is None or at <= since:
+        return "the evidence is from before the merge was pulled"
     if not looked_up(ident, receipts):
         return "the evidence id is in no command this turn ran"
     text = f"{ident} {row.get('text') or ''}"
@@ -360,7 +379,7 @@ def focus_why(day: str, evidence: str) -> str:
 __all__ = [
     "ENDS", "HORIZON_SEC", "MAX_ATTEMPTS", "MAX_REARMS", "PREFIX", "ROUTE", "SOURCE", "TELL_CURIOSITY", "TIMEOUT_SEC",
     "VERDICTS", "answerable", "attempt_end", "carry_instructions", "chain_ids", "close_from_detail", "command_receipt", "concern_for", "concern_id_for", "decide", "delivery_detail",
-    "deployed_since", "due", "event_ref", "evidence_id", "focus_question", "focus_why", "id_refusal", "is_over", "looked_up",
+    "deployed_since", "due", "event_ref", "evidence_id", "focus_question", "focus_why", "id_refusal", "is_over", "looked_up", "opened_act", "own_record",
     "parse_ref", "read_reply", "rearmed", "refusal_from_answer", "start_correlation_id", "start_notice", "state_of",
     "workflow_of", "worth_sending",
 ]

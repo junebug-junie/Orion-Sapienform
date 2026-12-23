@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from datetime import timedelta
 
 import pytest
@@ -19,12 +20,12 @@ from orion.curiosity.focus import FocusRefused
 from orion.schemas.intention import IntentionDeliverV1, IntentionOrderV1, intention_correlation_id, intention_run_id
 from scripts.intention_order import DELIVERED_SQL
 from scripts.letter_chore_desk import RECEIPTS_SQL, RUN_EVENTS_SQL
-from scripts.letter_verify_desk import ACT_EXISTS_SQL, EVIDENCE_SQL, docker_time
+from scripts.letter_verify_desk import ACT_EXISTS_SQL, EVIDENCE_SQL, GRANTED_SQL, docker_time
 
 PR = 5800
 URL = f"https://github.com/{DEFAULT_REPO}/pull/{PR}"
 MERGED = NOW - timedelta(hours=1)
-H = timedelta(hours=1)
+H, M = timedelta(hours=1), timedelta(minutes=1)
 SESSION = "juniper-tab"
 ACT = "act_0123456789abcdef01234567"
 PSQL = "psql '$ORION_CURIOSITY_PG_DSN' -Atc \"SELECT x FROM t WHERE id = 'act_live_row_1'\""
@@ -43,11 +44,13 @@ class Out:
 
     def __init__(self, world):
         self.world, self.sent, self.reason, self.offers, self.recorded = world, True, "sent", [], []
+        self.keys = []
 
     def juniper_session_id(self):
         return self.world.session
 
     async def economy_admit(self, *, door, key, **kw):
+        self.keys.append(key)
         return True, {}
 
     async def economy_done(self, **kw):
@@ -71,7 +74,8 @@ class CheckWorld(World):
         self.now, self.session, self.chat, self.out = NOW, SESSION, set(), Out(self)
         self.pull = {"merged_at": MERGED.isoformat(), "merge_commit_sha": "abc123", "title": "Fix the gate"}
         self.evidence, self.acts, self.commands = {}, {ACT}, []
-        self.ancestor, self.files, self.built, self.created, self.touched = 0, ["orion/x.py"], MERGED, MERGED, "orion-hub\n"
+        self.ancestor, self.files, self.built, self.created, self.touched = 0, ["orion/x.py"], MERGED + 10 * M, MERGED + 10 * M, "orion-hub\n"
+        self.pulled, self.granted, self.docker_down = MERGED + 5 * M, None, False
         self.add("review", None, NOW - 5 * H, pr_url=URL)
 
     def add(self, verdict, attempt, at, **more):
@@ -86,6 +90,8 @@ class CheckWorld(World):
     async def fetchval(self, sql, *args):
         if sql == DELIVERED_SQL:
             return 1 if args in self.chat else None
+        if sql == GRANTED_SQL:
+            return self.granted
         if sql == ACT_EXISTS_SQL:
             return 1 if args[0] in self.acts else None
         return await super().fetchval(sql, *args)
@@ -111,12 +117,17 @@ class CheckWorld(World):
 
     async def command(self, argv):
         self.commands.append(argv)
+        if argv[0] == "git" and "log" in argv:  # HEAD held the merge from the second line on
+            return 0, "".join(f"{sha} HEAD@{{{int(at.timestamp())}}}\n" for sha, at in (
+                ("head9", self.pulled + 90 * H), ("next1", self.pulled), ("old00", MERGED - H)))
+        if argv[0] == "git" and "rev-list" in argv:
+            return 0, "head9\nnext1\n"
         if argv[0] == "git":
             return self.ancestor, ""
         if argv[0] == "python3":
             return 0, self.touched
         if argv[1] == "ps":
-            return 0, "c1\nc2\n"
+            return (1, "") if self.docker_down else (0, "c1\nc2\n")
         if argv[1] == "inspect":
             return 1, (f'"{self.created.isoformat()}" sha256:i "/mnt/scripts/x/services/orion-hub"\n'
                        f'"{self.created.isoformat()}" sha256:other ""\n')
@@ -150,8 +161,15 @@ class CheckWorld(World):
         return lc.card_of(self.progress, DAY).get("verify") or {}
 
 
+# In a run of the whole folder another test can load Hub's scripts anew. The desks import each other late, so without this
+# they would get a second copy, whose errors the routes do not know.
+SCRIPTS = {name: mod for name, mod in sys.modules.items() if name == "scripts" or name.startswith("scripts.")}
+
+
 @pytest.fixture
 def world(monkeypatch):
+    for name, mod in SCRIPTS.items():
+        monkeypatch.setitem(sys.modules, name, mod)
     w = CheckWorld()
     w.focus, w.focus_error = [], None
 
@@ -218,8 +236,16 @@ def test_no_merge_time_is_no_merge_and_never_stops_the_offer_of_a_fix(world, pul
     assert (got["verify"], got["day"], got["error"]) == (None, DAY, None) and len(world.rows) == 1
 
 
+def test_the_check_of_the_older_letter_is_offered_first(world):
+    world.status()
+    older = "2026-12-20"
+    world.write({"event_id": "older", "verdict": "done", "occurred_at": MERGED, "payload": {
+        "day": older, "pr_number": 5799, "pr_url": URL, "merged_at": MERGED.isoformat(), "merge_commit_sha": "abc"}})
+    assert world.status()["verify"] == lv.event_ref(older, 5799, 1)
+
+
 def test_a_slow_github_is_left_for_the_next_poll(world, monkeypatch):
-    monkeypatch.setattr("scripts.letter_verify_desk.GITHUB_BUDGET_SEC", 0.01)
+    monkeypatch.setitem(type(world.desk().verify).status.__globals__, "GITHUB_BUDGET_SEC", 0.01)
 
     async def slow(url):
         await asyncio.sleep(5)
@@ -248,6 +274,8 @@ def test_an_offer_and_a_no_are_stored_by_attempt_and_a_no_ends_it(world):
         r = c.post("/api/chores/letter/lived", json={"verb": verb, "day": DAY, "ref": ref(), "seated": True})
         assert r.json() == {"stored": True}
     assert world.verdicts()[2:] == ["verify_offered", "verify_refused"] and world.last()[1]["attempt"] == 1
+    late = c.post("/api/chores/letter/lived", json={"verb": "verify_refused", "day": DAY, "ref": ref()})
+    assert late.json() == {"stored": True}  # its answer was lost, and Prime sends it again
     assert world.status()["verify"] is None
     assert go(world.intentions().order(order())).status == "refused"
 
@@ -276,6 +304,13 @@ def test_the_check_goes_through_cortex_at_system_priority_and_its_start_is_told_
     world.run, world.session = {"status": "running", "created_at": NOW.isoformat()}, "another-tab"
     again = go(world.intentions().order(order()))
     assert again.status == "exists" and again.route_target == SESSION and len(world.out.offers) == 1
+
+
+def test_a_run_that_already_exists_is_stored_as_taken_and_told(world):
+    world.status()
+    world.run = {"status": "running", "created_at": NOW.isoformat()}  # Cortex took it, and its answer was lost
+    assert go(world.intentions().order(order())).status == "exists" and world.kicked == []
+    assert world.last()[0] == "verify_taken" and world.rows[-1]["occurred_at"] == NOW and len(world.out.offers) == 1
 
 
 def test_a_held_start_notice_is_written_to_the_chat_and_a_refused_one_is_not(world):
@@ -307,6 +342,7 @@ def test_a_confirmed_fix_is_told_once_then_stored_with_its_evidence_and_passed_t
     assert kind == "verified_fixed" and body["evidence"].startswith("sql SELECT x") and body["result_chars"] == 40
     assert (body["pr_number"], body["pr_url"], body["act_id"], body["attempt"]) == (PR, URL, ACT, 1)
     assert [o["correlation_id"] for o in world.out.offers].count(order().correlation_id) == 1
+    assert len(world.out.keys) == len(set(world.out.keys)) == 2  # the start notice does not use up the reply's own send
     n = len(world.rows)
     assert go(world.intentions().deliver(deliver())).detail == result.detail and len(world.rows) == n  # after a restart
     world.now += H
@@ -326,18 +362,22 @@ def test_nothing_is_stored_before_the_reply_is_in_the_chat(world):
 
 
 @pytest.mark.parametrize("evidence", [
-    "act:<act id>", "act:act_unknown_1", "14 rows", "act:act_old_0001", "act:act_not_named", "corr:turn-9", "act:act_own_take_on",
-    "experience:letter_chore:own", "sql SELECT something else", ""])
+    "act:<act id>", "act:act_unknown_1", "14 rows", "act:act_old_0001", "act:act_not_named", "corr:turn-9", "act:act_own_take_on", "act:act_same_turn",
+    "experience:letter_chore:own", "sql SELECT something else", "",
+    "act:act_before_pull", "dig act act_before_pull", "dig act act_own_take_on", "dig mind-now --turn turn-9",
+    "sql SELECT * FROM temporal_self_event WHERE source_kind = 'letter_chore'"])
 def test_evidence_that_does_not_hold_is_unclear_and_curiosity_is_not_told(world, evidence):
     running(world)
     fresh = NOW + timedelta(minutes=5)
     world.evidence = {
         "act_old_0001": {"at": MERGED - H, "text": ""}, "act_not_named": {"at": fresh, "text": ""},
         "turn-9": {"at": fresh, "text": f"intention_carry:{cid()}"}, "act_own_take_on": {"at": fresh, "text": f"intention:{cid()}"},
-        "letter_chore:own": {"at": fresh, "source_kind": "letter_chore", "text": ""}}
+        "act_before_pull": {"at": MERGED + 2 * M, "text": ""}, "act_same_turn": {"at": fresh, "text": "turn-9"}, "letter_chore:own": {"at": fresh, "source_kind": "letter_chore", "text": ""}}
     seen = [f"python -P -m orion.dig act {x}" for x in world.evidence if x != "act_not_named"]
     line = f"EVIDENCE: {evidence}\n" if evidence else ""
-    result = verdict(world, f"{line}FIXED_CONFIRMED: it works", commands=[PSQL, *seen])
+    result = verdict(world, f"{line}FIXED_CONFIRMED: it works", commands=[
+        PSQL, *seen, "python -P -m orion.dig mind-now --turn turn-9",
+        "psql x -Atc \"SELECT * FROM temporal_self_event WHERE source_kind = 'letter_chore'\""])
     assert result.detail.startswith("unclear: it said fixed, but ") and world.last()[0] == "verify_unclear"
     world.status()
     assert world.focus == []
@@ -349,6 +389,56 @@ def test_a_stored_row_from_after_the_merge_that_the_turn_looked_up_counts(world)
     assert verdict(world, "EVIDENCE: act:act_live_row_1\nFIXED_CONFIRMED: ok").detail == "verified fixed: ok"
 
 
+def test_a_dig_of_one_stored_act_from_after_the_pull_counts(world):
+    running(world)
+    world.evidence = {"act_live_row_1": {"at": NOW, "text": "prime make"}}
+    said = verdict(world, "EVIDENCE: dig act act_live_row_1\nFIXED_CONFIRMED: ok", commands=["python -P -m orion.dig act act_live_row_1"])
+    assert said.detail == "verified fixed: ok" and world.last()[1]["result_chars"] == 40
+
+
+def test_the_real_evidence_queries_carry_every_id_a_row_has():
+    # In one live week every metacog_observation and gpu_wait row named its turn only in correlation_id.
+    for column in ("source_ref", "subject_ref", "correlation_id", "related_refs", "payload_json"):
+        assert column in EVIDENCE_SQL["experience"]
+    for column in ("object_ref", "correlation_id", "trace_id", "parent_act_id"):
+        assert column in EVIDENCE_SQL["act"]
+
+
+@pytest.mark.parametrize("change", ["not pulled", "old build", "built before the pull"])
+def test_a_yes_while_the_fix_does_not_run_is_not_deployed_and_tried_again(world, change):
+    running(world)
+    if change == "not pulled":
+        world.ancestor = 1
+    elif change == "old build":
+        world.built = world.created = MERGED - H
+    else:
+        world.pulled = MERGED + 20 * M
+    world.granted = NOW + 5 * M
+    said = verdict(world, FIXED)
+    assert said.detail.startswith("not deployed (attempt 1): it said fixed, but")
+    assert world.last()[0] == "not_deployed" and world.last()[1]["looked_at"] == world.granted.isoformat()
+    world.now += 7 * H
+    assert world.status()["verify"] == ref(2) and world.focus == []
+
+
+def test_a_yes_is_judged_later_when_the_machine_could_not_be_read(world):
+    running(world)
+    replied(world, FIXED)
+    world.docker_down = True
+    desk = world.intentions()
+    go(desk.deliver(deliver()))
+    assert go(desk.deliver(deliver())).status == "unavailable" and world.last()[0] == "verify_taken"
+    world.docker_down = False
+    assert go(desk.deliver(deliver())).detail.startswith("verified fixed: ")
+
+
+@pytest.mark.parametrize("touched", ["orion-voice\n", ""])
+def test_a_fix_hub_sees_no_container_of_is_judged_by_its_evidence(world, touched):
+    running(world)
+    world.touched = touched
+    assert verdict(world, FIXED).detail == "verified fixed: the gate holds"
+
+
 def test_the_turns_own_record_must_be_stored_before_a_yes_is_judged(world):
     running(world)
     replied(world, FIXED)
@@ -356,6 +446,52 @@ def test_the_turns_own_record_must_be_stored_before_a_yes_is_judged(world):
     desk = world.intentions()
     go(desk.deliver(deliver()))
     assert go(desk.deliver(deliver())).status == "not_ready" and world.last()[0] == "verify_taken"
+
+
+@pytest.mark.parametrize("turn, stored", [(None, []), ("turn-9", [{"correlation_id": "turn-1", "receipts": "[]"}])])
+def test_a_record_of_another_turn_is_not_this_turns_record(world, turn, stored):
+    running(world)
+    replied(world, FIXED, turn=turn)
+    world.traces = stored
+    desk = world.intentions()
+    go(desk.deliver(deliver()))
+    assert go(desk.deliver(deliver())).status == "not_ready"
+
+
+def test_a_yes_whose_row_was_lost_is_stored_with_the_verdict(world):
+    running(world)
+    world.rows = [r for r in world.rows if r["verdict"] != "verify_taken"]
+    replied(world, FIXED)
+    world.run["carry"] = {"prime_act_id": ACT}
+    desk = world.intentions()
+    go(desk.deliver(deliver()))
+    go(desk.deliver(deliver()))
+    assert world.verdicts()[-2:] == ["verify_taken", "verified_fixed"]
+    assert [r["payload"]["act_id"] for r in world.rows[-2:]] == [ACT, ACT]
+
+
+def test_a_late_reply_does_not_change_how_the_attempt_ended(world):
+    running(world)
+    world.run_events = [{"event": "run.resource_granted", "detail": None}]
+    world.client().post("/api/chores/letter/lived", json={"verb": "verify_ended", "day": DAY, "ref": ref()})
+    assert verdict(world, FIXED).detail.startswith("unclear: ") and "verified_fixed" not in world.verdicts()
+
+
+def test_a_reply_after_the_check_expired_is_told_and_changes_nothing(world):
+    running(world)
+    world.now = MERGED + timedelta(days=16)
+    world.status()
+    assert world.last()[0] == "unverified_expired"
+    ended = {"verb": "verify_ended", "day": DAY, "ref": ref()}
+    assert world.client().post("/api/chores/letter/lived", json=ended).json() == {"stored": False, "ran": True}
+    n = len(world.rows)
+    assert verdict(world, FIXED).detail == "unclear: it answered after its 14 days" and len(world.rows) == n
+
+
+def test_a_private_name_in_the_evidence_is_not_stored(world):
+    running(world)
+    said = verdict(world, "EVIDENCE: dig open Zebulon\nFIXED_CONFIRMED: ok", commands=["python -P -m orion.dig open Zebulon"])
+    assert said.detail == "verified fixed: ok" and "ebulon" not in json.dumps(world.rows, default=str)
 
 
 def test_still_broken_is_told_and_ends_it_without_a_second_pull_request(world):
@@ -372,6 +508,8 @@ def test_a_failed_run_never_passes_its_error_text_on(world):
 
 @pytest.mark.parametrize("events, answer, kind", [
     ([], {"stored": True, "ran": False, "reason": "no record of the run"}, "verify_never_ran"),
+    ([{"event": "run.economy_held", "detail": json.dumps({"reason": "Zebulon"})}],
+     {"stored": True, "ran": False, "reason": "held by the body economy ([a private name])"}, "verify_never_ran"),
     ([{"event": "run.resource_granted", "detail": None}], {"stored": False, "ran": True}, "verify_unclear")])
 def test_a_run_that_ended_without_an_answer_says_whether_it_ran(world, events, answer, kind):
     running(world)
@@ -412,7 +550,7 @@ def test_a_new_build_of_a_touched_service_allows_one_more_try(world):
     assert go(world.intentions().order(order(4))).route_target == "tonight"
 
 
-@pytest.mark.parametrize("change", ["restart", "built before the last try", "not pulled", "files unread", "resolver failed"])
+@pytest.mark.parametrize("change", ["restart", "built before the last try", "in the queue", "not pulled", "files unread", "resolver failed"])
 def test_anything_less_than_a_new_build_keeps_it_waiting(world, change):
     waiting(world)
     world.built = world.created = MERGED + 18 * H
@@ -420,6 +558,8 @@ def test_anything_less_than_a_new_build_keeps_it_waiting(world, change):
         world.built = world.created = MERGED - H
     elif change == "built before the last try":
         world.built = world.created = MERGED + 2 * H
+    elif change == "in the queue":  # the last try waited for a GPU until after this deploy
+        world.rows[-1]["payload"]["looked_at"] = (MERGED + 19 * H).isoformat()
     elif change == "not pulled":
         world.ancestor = 1
     elif change == "files unread":
@@ -435,6 +575,14 @@ def test_anything_less_than_a_new_build_keeps_it_waiting(world, change):
     assert world.status()["verify"] is None and "rearm_attempt" not in world.card
     if change == "not pulled":
         assert {c[0] for c in world.commands} == {"git"}
+
+
+def test_a_file_named_like_an_option_never_reaches_the_command(world):
+    waiting(world)
+    world.files = ["--exec", "orion/x.py"]
+    world.status()
+    [argv] = [c for c in world.commands if c[0] == "python3"]
+    assert argv[-2:] == ["--paths", "orion/x.py"]
 
 
 def test_a_fix_no_service_is_built_for_gets_one_more_try_only(world):

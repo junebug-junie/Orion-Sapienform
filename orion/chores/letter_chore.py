@@ -275,7 +275,7 @@ def label(verdict: str, day: str) -> str:
 
 
 _PAYLOAD_TEXT = {"concern_id": 64, "act_id": 200, "run_id": 80, "pr_url": 500, "reason": REASON_CAP, "merged_at": 40,
-                 "merge_commit_sha": 64, "evidence": 600}
+                 "merge_commit_sha": 64, "evidence": 600, "looked_at": 40}
 _PAYLOAD_COUNTS = ("note_md_chars", "carry_forward_chars", "letter_parts", "letter_parts_read", "attempt", "pr_number",
                    "result_chars")
 

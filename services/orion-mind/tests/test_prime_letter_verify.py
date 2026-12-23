@@ -60,6 +60,15 @@ def test_a_no_is_told_with_its_reference_and_the_check_is_not_offered_again():
     rt._letter_offer_checked_at = None
     asyncio.run(rt._letter_chore_offer(T0 + timedelta(minutes=20)))
     assert not any(c.event_ref == REF for c in (*rt.state.concerns, *rt.state.waiting))
+    assert rt.lived[-1]["verb"] == "verify_refused"
+
+
+def test_a_check_waits_while_prime_holds_a_fix():
+    rt = check(held=False)
+    rt.state = PrimeStateV1(concerns=[lc.concern_for("2026-12-20", T0)])
+    asyncio.run(rt._letter_chore_offer(T0))
+    assert [c.event_ref for c in (*rt.state.concerns, *rt.state.waiting)] == ["letter_fix:2026-12-20"]
+    assert not any(b["verb"].startswith("verify_") for b in rt.lived)
 
 
 def test_an_answer_hub_did_not_store_is_sent_for_three_days():

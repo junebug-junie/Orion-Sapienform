@@ -283,7 +283,11 @@ def test_live_export_and_score_on_real_rows(pg, tmp_path, monkeypatch, capsys) -
     got = json.loads(out.read_text())
     keys = ("person_crops", "looked", "adaface_faces", "facenet_faces", "failed", "off")
     assert [tuple(c[k] for k in keys) for c in got["coverage"]] == [(9, 9, 9, 9, 0, 0), (13, 10, 9, 10, 1, 2)]
-    assert export.clock(got["coverage"]) == {"walkway": {"counted_days": 1, "ready": False}}   # 10 of 13 is under 90%
+    first = NOW.date() - timedelta(days=1)
+    clock = export.clock(got["coverage"], first + timedelta(days=27))
+    assert clock["cameras"] == {"walkway": {"counted_days": 1, "ready": False}}   # 10 of 13 is under 90%
+    assert clock["ends_on"] == str(first + timedelta(days=28)) and clock["past_end"] is False
+    assert export.clock(got["coverage"], first + timedelta(days=28))["past_end"] is True and export.clock([], first) == {}
     assert got["unread"]["walkway"] == {"crops": 15, "facenet": 0, "adaface": 1, "body": 0}   # a face only facenet found
     c = got["clues"]["adaface"]["0.05"]["walkway"]
     assert (c["strangers"], c["known_visits"], c["right"], c["wrong"]) == (3, 8, 8, 0)

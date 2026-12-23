@@ -431,7 +431,7 @@ camera, with its own checks and its own silence.
 - graphics memory and time per picture are measured before and after. The vision host runs on the Tesla T10. Measured so far, on the
   spare Tesla P4: 386 MB reserved at 8 faces, 79 to 160 ms for one person. The T10 had 2,147 MB free on 2026-12-23. Its time is
   read from the `[VISION_TASK]` lines before and after the deploy. The first rule here was "if detection slows by more than 10%, it moves". Averaged over all pictures that can
-  never trip, because under 2% of them have a person. So the number that decides is `run_ms_mean` on `/health`, the model's own time per picture
+  never trip, because under 2% of them have a person. So the number that decides is `run_ms_mean_last_100` on `/health`, the model's own time per picture
   with a person, after 100 such pictures. Above 250 ms it is switched off and moved. 250 ms is proposed (the P4 needed 79 to 160 ms for one
   person), and Juniper may set another. AdaFace does not load when that would leave the host
   under its own memory gate, because the gate stops every detection

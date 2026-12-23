@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -93,17 +94,21 @@ def face_file(ref, files: dict):
     return files.get(ref.split(":")[-1]) if ref else None
 
 
-CLOCK_DAYS, CLOCK_LOOKED = 14, 0.9
+CLOCK_DAYS, CLOCK_LOOKED, RUN_DAYS = 14, 0.9, 28
 
 
-def clock(coverage: list) -> dict:
+def clock(coverage: list, today: date) -> dict:
     """Per camera: days that count (AdaFace looked at 90% of the person crops) of the 14 needed. A day with no person
     crop has no row and does not count. The run ends 28 calendar days after the first look, ready or not (README)."""
+    if not coverage:
+        return {}
     days: dict = {}
     for c in coverage:
         days.setdefault(c["cam"], 0)
         days[c["cam"]] += c["looked"] >= CLOCK_LOOKED * c["person_crops"]
-    return {cam: {"counted_days": n, "ready": n >= CLOCK_DAYS} for cam, n in sorted(days.items())}
+    ends = date.fromisoformat(min(c["day"] for c in coverage)) + timedelta(days=RUN_DAYS)
+    return {"ends_on": ends.isoformat(), "past_end": today >= ends,
+            "cameras": {cam: {"counted_days": n, "ready": n >= CLOCK_DAYS} for cam, n in sorted(days.items())}}
 
 
 def live_rows(rows: list, person: dict, touched_groups: set) -> list:
@@ -143,7 +148,7 @@ def main() -> int:
                         for r in conn.execute(COVERAGE, {"model": model, "tz": pm.PersonModelConfig().local_tz})]
             for c in coverage:
                 print("coverage", c)
-            print("clock", clock(coverage))
+            print("clock", clock(coverage, datetime.now(tz).date()))
             rows = live_rows(conn.execute(LIVE_QUERY, {"model": model}).fetchall(), person, touched)
         ids = [] if live else list(person)
         for i in range(0, len(ids), 1000):

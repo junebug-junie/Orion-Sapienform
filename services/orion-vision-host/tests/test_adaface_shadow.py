@@ -177,7 +177,7 @@ def test_it_gives_its_memory_back_before_a_detection_is_refused() -> None:
 
     assert asyncio.run(sched.submit(task)) == "cuda:0" and sched.hard_floor_refusals_total == 0
     st = sh.status()
-    assert st["state"] == "failed" and st["releases"] == 1 and st["last_error"].startswith("released:")
+    assert st["state"] == "failed" and st["releases"] == 1 and st["last_release_at"] and st["last_error"].startswith("released:")
     assert sh.warm("cuda:0") is False                                        # not straight back in
     now[0], spare[0] = 601.0, 399
     assert sh.warm("cuda:0") is False                                        # still no room
@@ -286,7 +286,9 @@ def test_health_says_what_a_pass_costs() -> None:
     sh = ada.AdafaceShadow(enabled=True, weights_path="/x", loader=lambda p, d: model)
     sh.face_fn("cpu")([Image.new("RGB", (200, 200))])
     st = sh.status()
-    assert st["runs"] == 1 and 0 < st["run_ms_mean"] == st["run_ms_max"]
+    assert st["runs"] == 1 and 0 < st["run_ms_mean_last_100"] == st["run_ms_max"] and st["counting_since"]
+    sh.recent_ms.extend([10.0] * 100 + [400.0] * 100)                        # weeks of fast passes, then a slow stretch
+    assert sh.status()["run_ms_mean_last_100"] == 400.0
 
 
 def test_straighten_puts_the_eyes_where_training_had_them() -> None:

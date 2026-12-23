@@ -26,6 +26,8 @@ import gc
 import hashlib
 import threading
 import time
+from collections import deque
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
@@ -99,6 +101,10 @@ def load_osnet(weights_path: Path, device: str):
     return model
 
 
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
 class ShadowModel:
     """Lazy, per-device model with a failure state that never raises to the caller.
     OsnetShadow below and app/adaface_shadow.AdafaceShadow say which model."""
@@ -132,7 +138,10 @@ class ShadowModel:
         self.vectors = 0
         self.failures = 0
         self.releases = 0
-        self.runs, self.run_ms_total, self.run_ms_max = 0, 0.0, 0.0
+        self.runs, self.run_ms_max = 0, 0.0
+        self.recent_ms: deque = deque(maxlen=100)       # a slow week must not hide behind fast ones
+        self.since = _utc_now()                         # every counter here starts again with the process
+        self.last_release_at: Optional[str] = None
         self.spare_mb_at_load: Optional[int] = None   # left above the host's gate, read just before the last load try
         self.vram_mb: Dict[str, float] = {}
         if not self.enabled:
@@ -185,6 +194,7 @@ class ShadowModel:
             self._models.clear()
             self.vram_mb.clear()
             self.releases += 1
+            self.last_release_at = _utc_now()
             self.last_error = f"released: {why}"[:300]
         finally:
             self._lock.release()
@@ -206,7 +216,7 @@ class ShadowModel:
             ms = (time.perf_counter() - started) * 1000.0
             with self._lock:
                 self.runs += 1
-                self.run_ms_total += ms
+                self.recent_ms.append(ms)
                 self.run_ms_max = max(self.run_ms_max, ms)
             return out
         except Exception as exc:
@@ -234,9 +244,11 @@ class ShadowModel:
             "vectors": self.vectors,
             "failures": self.failures,
             "releases": self.releases,
+            "last_release_at": self.last_release_at,
+            "counting_since": self.since,
             "spare_mb_at_load": self.spare_mb_at_load,
             "runs": self.runs,
-            "run_ms_mean": round(self.run_ms_total / self.runs, 1) if self.runs else None,
+            "run_ms_mean_last_100": round(sum(self.recent_ms) / len(self.recent_ms), 1) if self.recent_ms else None,
             "run_ms_max": round(self.run_ms_max, 1) if self.runs else None,
             "last_error": self.last_error,
         }

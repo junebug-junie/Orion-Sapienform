@@ -148,8 +148,10 @@ Orion's review, round 1 (answered on the pull request):
 - The writer stored a vector with missing numbers. Fix: it needs all five and exactly 512 values, or stores none.
 - The reader check ran only on some pull requests and skipped SQL files. Fix: it runs on every one and covers them.
 - Round 2: a crashed pass counted as "off". Fix: it is stored as `failed:<model id>`, and coverage counts looked, failed and off apart.
-- Round 2: the memory release had only been tested with stand-ins. Fix: `release_drill.py` ran the real model, scheduler and memory gate on the Tesla P4. It passed.
+- Round 2: the memory release had only been tested with stand-ins. Fix: `release_drill.py` ran the real model, scheduler and memory gate on the Tesla P4. It passed. **The release is verified on that spare card only. On the live card (T10) it stays unverified until it really fires.**
 - Round 2: nothing counted the 14 days, and a run without enough faces had no end. Fix: the export counts them, and the run ends after 28 calendar days either way.
+- Round 3: counters reset silently on a restart, and a lifetime average hid a slow week. Fix: `/health` shows `counting_since`, and the deciding number covers the last 100 passes.
+- Round 3: a missed end was invisible. Fix: the export prints the end date, and Orion can query it with the read grant.
 - Nobody knew how many faces to expect. Measured on last week's saved pictures: see Risks.
 
 ## Restart required
@@ -164,13 +166,13 @@ After it:
 
 1. Apply `scripts/sql/2026-12-23_grant_orion_readonly_face_supply.sql` under Juniper's standing yes for merged read grants, blind lists first.
 2. `/health` `models.adaface_shadow.state` = loaded, `spare_mb_at_load` posted on the pull request, `gpu_hard_floor_refusals_total` still 0. Then one live row with an `adaface_embedding`.
-3. Compare `inference_s` of `retina_fast` in the `[VISION_TASK]` lines, median and 95th percentile, over the same 13 hours of the day. Before: 24,516 tasks from 07:02Z to 19:55Z on 2026-12-23, median 0.802 s, 95th percentile 1.955 s (the machine was overloaded). That shows whether detection as a whole got slower. `run_ms_mean` on `/health` decides about this model (above 250 ms: off).
+3. Compare `inference_s` of `retina_fast` in the `[VISION_TASK]` lines, median and 95th percentile, over the same 13 hours of the day. Before: 24,516 tasks from 07:02Z to 19:55Z on 2026-12-23, median 0.802 s, 95th percentile 1.955 s (the machine was overloaded). That shows whether detection as a whole got slower. `run_ms_mean_last_100` on `/health` decides about this model (above 250 ms: off).
 
 ## Risks / concerns
 
 - Severity: medium
 - Concern: time on the live card (T10) is unknown. By the P4's numbers a picture with one person takes about 9% to 19% longer. Only 595 pictures in 7 days had a person, against about 42,000 detections a day.
-- Mitigation: the design's "10% slower" rule could never trip as an average, because under 2% of pictures have a person. The deciding number is now `run_ms_mean` on `/health` after 100 pictures with a person. Above 250 ms, `VISION_ADAFACE_ENABLED=false`. That line is proposed, and Juniper may set another.
+- Mitigation: the design's "10% slower" rule could never trip as an average, because under 2% of pictures have a person. The deciding number is now `run_ms_mean_last_100` on `/health` after 100 pictures with a person. Above 250 ms, `VISION_ADAFACE_ENABLED=false`. That line is proposed, and Juniper may set another.
 
 - Severity: medium
 - Concern: the walkway will give few faces. In last week's saved pictures the looser finder found 13 in 170, none 40 px or larger, and today's filter found 0. A 1% bar needs 100 strangers, so 14 days will not give the walkway a bar.

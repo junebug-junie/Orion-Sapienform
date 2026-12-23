@@ -564,7 +564,9 @@ reads it, and no name comes from it. Design: `docs/superpowers/specs/2026-12-23-
   Drill on a real card, without touching the live host: `services/orion-sql-writer/evals/face_model_trial/release_drill.py`. Passed on the P4 on 2026-12-23
   (977 MB left with the model loaded, 1,231 MB after it let go, the task ran).
 - **A crashed pass** writes `failed:<model id>`, so "off", "failed" and "looked, no face" are three different rows.
-- **Cost on `/health`:** `models.adaface_shadow` has `runs`, `run_ms_mean`, `run_ms_max` and `spare_mb_at_load`. At most 8 crops per
+- **Counters start again with the process.** `counting_since` says when. `run_ms_mean_last_100` covers the last 100 passes only, so a slow week shows. A release
+  that a restart wiped from `/health` still shows in the data: person crops with no model id between crops that have one.
+- **Cost on `/health`:** `models.adaface_shadow` has `runs`, `run_ms_mean_last_100`, `run_ms_max` and `spare_mb_at_load`. At most 8 crops per
   picture (`crop_embedding_max_per_frame`). One finder pass per person crop, then one batch for all faces and one for their mirror images.
 - **Check after a deploy:** `models.adaface_shadow.state` is `loaded`, and `gpu_hard_floor_refusals_total` stays at 0.
 - **Deploy last:** migration (`manual_migration_vision_adaface_v1.sql`) -> orion-sql-writer -> orion-vision-window ->

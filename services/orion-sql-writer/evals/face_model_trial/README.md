@@ -20,7 +20,15 @@ Score a camera after 14 counted days.
 
 **How it ends:** 28 calendar days after the first look, whatever the clock says. Then the result is posted per camera: "has a bar", or "too few strangers"
 with the count. If no camera has a bar, step 1 ends as "not enough data". The rows stay, no name is ever spoken from them, and step 2 does not start on
-these numbers. Running longer is then a new decision for Juniper, not an automatic extension.
+these numbers. The export prints `ends_on` and `past_end`. Orion can see the end without anyone running it, once the read grant is applied:
+
+```sql
+SELECT min(observed_at) AS first_look, min(observed_at) + interval '28 days' AS ends, now() >= min(observed_at) + interval '28 days' AS past_end
+FROM vision_crop_observation WHERE adaface_model_id IS NOT NULL;
+```
+
+`past_end` true and no outcome on pull request #5835 means the end was missed. The weekly post holds the clock, `run_ms_mean_last_100`, `run_ms_max`,
+`releases` and `counting_since`. Running longer is then a new decision for Juniper, not an automatic extension.
 
 **What to expect, measured before the deploy** (2026-12-23, person boxes of the last 7 days, the looser finder on their saved 160-pixel copies):
 

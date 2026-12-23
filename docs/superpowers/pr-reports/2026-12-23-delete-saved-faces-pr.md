@@ -23,7 +23,7 @@ out of that store. It does not finish the arc.
 - PR #2709 split a group when Juniper said a picture was someone else. Its split records keep copies of the old
   averages, so a delete has to clean those too.
 - PR #5747 put the laptop camera live and saves its visitors. Orion raised the missing delete in its review.
-- PR #5766 (open) would train on the kept pictures of the other cameras. That is why the expiry is not on for them.
+- PR #5766 (merged) is the design that would train on the kept pictures of the other cameras. That is why the expiry is not on for them.
 
 ## Related tickets
 
@@ -129,6 +129,17 @@ services/orion-vision-host, in its own image: pytest tests/test_picture_files.py
 The vision-host tests need torch and do not run in CI. Its whole folder has 5 failures in `test_run_identity_face.py`,
 the same 5 on main in that image. Breaking the code on purpose, 14 ways (before the review fixes): the tests caught 13;
 the 14th (a lock kept after "busy") got a stricter test that catches it.
+
+Those runs are from before main was merged in on 2026-12-23 (278 commits, one conflict, in the generated metric lock,
+rebuilt with `check_definition_drift.py --update`). After the merge, only the tests listed in the next block were
+repeated by hand; CI covers the Postgres and browser ones.
+
+```text
+services/orion-hub: pytest test_saved_pictures_routes, test_people_routes, test_ask_routes,
+  test_motion_story_routes                                                     120 passed, 44 skipped
+services/orion-sql-writer: pytest test_vision_saved_delete*, test_vision_individuals*   31 passed, 31 skipped (need Postgres)
+tests/test_metric_definition_drift.py                                           63 passed
+```
 
 ## Evals run
 

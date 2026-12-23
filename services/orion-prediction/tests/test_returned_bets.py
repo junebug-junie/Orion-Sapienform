@@ -115,8 +115,8 @@ def test_the_real_sql_counts_and_stores_the_answer_once():
             bets, outcomes = _world(10, 7)
             bets.append({**bets[0], "run_id": "held", "status": "happened", "returned_at": None, "returned_run_id": None,
                          "returned_prior_ids": None, "prior_ids": ["bh"]})
-            bets.append({**bets[0], "run_id": "void", "status": "void", "returned_at": None})
-            bets.append({**bets[0], "run_id": "none", "returned_at": None, "prior_ids": None})
+            bets.append({**bets[0], "run_id": "void", "status": "void", "returned_at": None, "returned_run_id": None})
+            bets.append({**bets[0], "run_id": "none", "returned_at": None, "returned_run_id": None, "prior_ids": None})
             for b in bets:
                 conn.execute("INSERT INTO curiosity_finding_bet (run_id, line, placed_at, status, observable, expected_op, "
                              "expected_a, deadline, stated_p, prior_ids, returned_at, returned_run_id, "
@@ -139,6 +139,9 @@ def test_the_real_sql_counts_and_stores_the_answer_once():
         store = PostgresStore(scoped)
         assert store.finding_bet_naming(NOW - timedelta(days=60)) == {"placed": 14, "named": 13, "linked": 12}
         assert store.finding_bet_naming(NOW) == {"placed": 1, "named": 1, "linked": 0}
+        readme = (SQL.parent / "orion-prediction/README.md").read_text().split("## Lost bets that came back")[1]
+        [count] = store._all(readme.split("```sql\n")[1].split("```")[0].strip().rstrip(";"))
+        assert (count["lost_and_shown_again"], count["of_those_tested_again"]) == (10, 7)
         assert check_returned_bets(store, NOW)["answered"] is True
         assert check_returned_bets(store, NOW + timedelta(days=1)) == {"answered": True}
         [row] = store._all("SELECT * FROM prediction_effect_estimate")

@@ -106,9 +106,11 @@ All eight steps in one pull request. They only make sense together.
 - **A lost bet lengthens the list instead of taking another belief's place.** The replica may choose five beliefs for the top of one kind of run, and two returned bets would have cut its last pick on those runs only. The limit of 2, shared with article challenges, is unchanged.
 - **No new table for the verdict, and no new read grant.** It is one `prediction_effect_estimate` row (`details.estimator = 'returned_bets_answer'`). Orion's read role already reads that table, and the timeline already turns its result rows into `experiment_result` events. Its `claim_kind` is `observational_effect`, because nothing was randomised.
 - **The first ten fair tries are read, not the first ten to finish.** Reading the first to finish would favour the ones tested quickly. A fair try is a miss first shown within a day of its grade, to a run that finished. The answer waits until all ten are 7 days old, so the held bets of the same weeks get their full 7 days too.
+- **There is an answer either way.** If ten fair tries are not in by 2027-03-01, the row says `too_few` with the counts so far. Orion asked what happens if ten never come.
+- **The running count is readable before that.** Orion's own role can run the query in `services/orion-prediction/README.md` ("Lost bets that came back").
 - **A retest counts only for a belief the run was shown,** by that run or one that finished after it. `returned_prior_ids` records which belief that was.
 - **"5 of 15" is not told to Orion as a before-and-after.** It counted every belief a run touched. The held bets are the comparison.
 - **Many misses will never be shown.** There are two places, a note can hold one for 7 days, and the biggest surprise goes first, as Orion chose. In a simulated month with one linked miss a day and no retests, 18 of 28 were never shown, mostly those between 55% and 75%. The count of misses never shown is in `/health` and in the answer. Giving each miss one turn before any repeats would fix this, and it is Orion's question to answer.
-- **The words are fixed in code:** 7 or more of 10 is `works`, 4 or fewer is `adds_nothing`, 5 or 6 is `unclear`.
+- **The words are fixed in code:** 7 or more of 10 is `works`, 4 or fewer is `adds_nothing`, 5 or 6 is `unclear`, and `too_few` means ten never came.
 - **More than two named beliefs link nothing,** with a reason. Code does not choose for Orion.
 - **A belief with an article challenge and a lost bet** takes one place and shows the article. Its line still counts the lost bet.

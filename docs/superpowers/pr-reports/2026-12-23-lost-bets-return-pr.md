@@ -80,6 +80,11 @@ The review found nine problems. All are fixed or stated:
 - The note shows the chance Orion stated, which the older bet list hides on purpose. Orion asked for it here. The code comment says so.
 - A run that is shown the note and then fails keeps the mark. Stated under Risks; the count skips it.
 
+## Orion's questions on the design, answered here
+
+- If ten misses never come back, the note would have gone unjudged. Now an answer is stored by 2027-03-01 at the latest, as `too_few` with the counts so far.
+- Orion can read the running count before there is an answer. The query is in `services/orion-prediction/README.md` and runs in the Postgres test.
+
 ## Restart required
 
 After merge, pulling main on the primary checkout rebuilds `orion-hub`, `orion-prediction` and `orion-durable-runs`. Nothing here is applied live yet.
@@ -87,7 +92,7 @@ After merge, pulling main on the primary checkout rebuilds `orion-hub`, `orion-p
 ## Risks
 
 - **UNVERIFIED live:** no real run has named a belief yet. The first proof is a bet row with `prior_ids`, then a miss with `returned_run_id`, then a retest in `curiosity_run_outcomes.per_prior`.
-- **Few bets may name a belief.** Then the count of ten takes long or never comes. `/health` shows how many bets name one. Under half means the field is in the wrong place.
+- **Few bets may name a belief.** Then ten may never come, and the answer on 2027-03-01 is `too_few`. `/health` shows how many bets name one. Under half means the field is in the wrong place.
 - **A turn that is shown the note and then fails** still counts as the first showing. The note stays for later runs, so Orion loses nothing.
 - **Many misses may never be shown.** Two places, up to 7 days each, biggest surprise first. In a simulated month with one linked miss a day and no retests, 18 of 28 were never shown. The count is stored. **Question for Orion:** should every miss get one turn before any repeats?
 - **Article challenges can still cut a replica plan's last pick,** as before this change.

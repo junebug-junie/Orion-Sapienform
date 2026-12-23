@@ -410,9 +410,24 @@ Hub shows a lost curiosity bet beside the belief it tested. This counts whether 
 first ten fair tries (first shown within a day of the grade, to a run that finished) are all more than 7 days old, it
 stores one `prediction_effect_estimate` row (`details.estimator` `returned_bets_answer`) and then stops. 7 or more of
 10 tested again is `works`, 4 or fewer is `adds_nothing`, 5 or 6 is `unclear`. Held bets over the same weeks are
-counted beside it. The row becomes one `experiment_result` event on Orion's timeline. Progress is in
+counted beside it. If ten are not in by 2027-03-01, it stores `too_few` with the counts so far. The row becomes one `experiment_result` event on Orion's timeline. Progress is in
 `/health` under `turn_self_bets.finding_bets.last_pass.returned_bets`. It runs in the finding-bet pass. No flag, no
 bus event. Rules: `orion/curiosity/returned_bets.py`.
+
+The running count, readable by Orion's own role before there is an answer (it leaves out the fair-try rule):
+
+```sql
+SELECT count(*) FILTER (WHERE b.placed_at > now() - interval '14 days') AS placed_14d,
+       count(b.prior_ids) FILTER (WHERE b.placed_at > now() - interval '14 days') AS named_a_live_belief_14d,
+       count(*) FILTER (WHERE b.returned_run_id IS NOT NULL) AS lost_and_shown_again,
+       count(*) FILTER (WHERE b.returned_run_id IS NOT NULL AND EXISTS (
+         SELECT 1 FROM curiosity_run_outcomes o, jsonb_array_elements(o.per_prior) e
+         WHERE o.completed_at > b.returned_at AND o.completed_at <= s.settled_at + interval '7 days'
+           AND e->>'kind' = 'tested' AND e->>'prior_id' = ANY(b.returned_prior_ids))) AS of_those_tested_again
+FROM curiosity_finding_bet b
+LEFT JOIN prediction_turn_self_bet s ON s.bet_id = 'curiosity.finding:' || b.run_id
+WHERE b.status = 'placed';
+```
 
 ## Power-bill bet (`GET /bill-forecast`)
 

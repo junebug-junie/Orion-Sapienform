@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
 from orion.curiosity.finding_bet import P_MAX, Expected, bet_id_for, bet_surprisal
@@ -117,7 +117,10 @@ WORKS_AT_LEAST = 7
 ADDS_NOTHING_AT_MOST = 4
 SHOWN_WITHIN = timedelta(days=1)   # a miss first shown later had too little time left to be a fair try
 RETURNED_BETS_ESTIMATOR = "returned_bets_answer"   # prediction_effect_estimate.details.estimator of the one answer row
-VERDICT_WORDS = {"works": "works", "adds_nothing": "adds nothing", "unclear": "is unclear"}
+# Without this, a note that rarely comes back would never be judged at all. About 60 days after the build.
+ANSWER_BY = datetime(2027, 3, 1, tzinfo=timezone.utc)
+VERDICT_WORDS = {"works": "works", "adds_nothing": "adds nothing", "unclear": "is unclear",
+                 "too_few": "happened too rarely to judge"}
 
 
 def _retests(prior_ids: Iterable[str], outcomes: Sequence[Mapping[str, Any]], since: datetime, until: datetime,
@@ -138,7 +141,9 @@ def judge_returns(bets: Sequence[Mapping[str, Any]], outcomes: Sequence[Mapping[
 
     A fair try is a miss first shown within SHOWN_WITHIN of its grade, to a run that finished. A retest counts only for
     a belief that run was shown, by that run or by one that finished after it: a run already under way when the note
-    first appeared never saw it."""
+    first appeared never saw it.
+
+    At ANSWER_BY the answer is ``too_few`` if ten are not in, with whatever counts there are."""
     done = {o["run_id"]: o["completed_at"] for o in outcomes}
     misses = [b for b in bets if b["status"] == "not_happened"]
     fair = sorted((b for b in misses if b["returned_run_id"] in done
@@ -147,16 +152,19 @@ def judge_returns(bets: Sequence[Mapping[str, Any]], outcomes: Sequence[Mapping[
                       for b in misses)
     out: dict[str, Any] = {"returned": len(fair), "never_shown": never_shown, "verdict": None}
     first = fair[:VERDICT_MISSES]
-    if len(first) < VERDICT_MISSES or now <= max(b["settled_at"] for b in first) + RETURN_WINDOW:
-        return out
+    enough = len(first) == VERDICT_MISSES and now > max(b["settled_at"] for b in first) + RETURN_WINDOW
+    if not enough:
+        if now < ANSWER_BY:
+            return out
+        first = [b for b in first if now > b["settled_at"] + RETURN_WINDOW]
     tests = [_retests(b["returned_prior_ids"] or (), outcomes, done[b["returned_run_id"]],
                       b["settled_at"] + RETURN_WINDOW, b["returned_run_id"]) for b in first]
     retested = sum(map(bool, tests))
     pairs = [(e["before"], e["after"]) for es in tests for e in es
              if e.get("before") is not None and e.get("after") is not None]
-    lo, hi = min(b["settled_at"] for b in first), max(b["settled_at"] for b in first)
-    held = [b for b in bets if b["status"] == "happened" and lo <= b["settled_at"] <= hi]
-    verdict = ("works" if retested >= WORKS_AT_LEAST
+    graded = [b["settled_at"] for b in first]
+    held = [b for b in bets if b["status"] == "happened" and graded and min(graded) <= b["settled_at"] <= max(graded)]
+    verdict = ("too_few" if not enough else "works" if retested >= WORKS_AT_LEAST
                else "adds_nothing" if retested <= ADDS_NOTHING_AT_MOST else "unclear")
     out.update(verdict=verdict, returned=len(first), missed_retested=retested, held_read=len(held),
                held_retested=sum(bool(_retests(b["prior_ids"], outcomes, b["settled_at"], b["settled_at"] + RETURN_WINDOW))

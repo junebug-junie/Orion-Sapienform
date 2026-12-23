@@ -209,6 +209,17 @@ def test_there_is_no_answer_before_ten_or_before_their_seven_days_are_over():
     assert judged(ten, last + timedelta(days=7, minutes=1))["verdict"] == "works"
 
 
+def test_too_few_returns_still_get_an_answer_by_the_fixed_date():
+    """Orion's question: a note that rarely comes back must not sit unjudged for ever."""
+    before, after = rb.ANSWER_BY - timedelta(minutes=1), rb.ANSWER_BY
+    assert judged([lost(0, (0.8, 0.6))], before)["verdict"] is None
+    v = judged([lost(0, (0.8, 0.6)), lost(1)], after)
+    assert (v["verdict"], v["returned"], v["missed_retested"]) == ("too_few", 2, 1)
+    none = judged([], after)
+    assert (none["verdict"], none["returned"], none["held_read"]) == ("too_few", 0, 0)
+    assert "happened too rarely to judge: 0 of 0" in rb.verdict_summary(none, {"placed": 80, "named": 0, "linked": 0})
+
+
 def test_only_the_first_ten_to_return_are_read():
     assert judged([lost(i) for i in range(10)] + [lost(i, (0.8, 0.6)) for i in range(10, 20)])["missed_retested"] == 0
 

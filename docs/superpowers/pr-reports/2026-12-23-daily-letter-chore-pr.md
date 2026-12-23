@@ -23,7 +23,8 @@ The daily-letter self-fix chore, designed in PR #5608 (`docs/superpowers/specs/2
 - The day after a letter is written, Orion may be offered it once: "may name something in this repo worth fixing". Orion can take it on, or drop it. A no is stored and the letter is never offered again.
 - A yes starts one turn of at most two hours. Orion reads the whole letter with a new read-only command, `dig day-letter <date> <part>`, and fixes at most one thing in a new worktree. It ends in a pull request, "nothing to fix", or "blocked".
 - "Nothing to fix" only counts when Hub can see that every part of the letter really reached that turn.
-- A pull request only counts when GitHub says Orion opened it after the run was ordered.
+- A pull request only counts when GitHub says Orion opened it after the run was ordered, and its branch or text holds the id this run was given.
+- When a fix ends "unclear" or "never ran", the row also stores a fixed `cause`, so a queue or delivery failure does not read as Orion's indecision.
 - The run waits behind board chores and promises for the GPU. If it never gets one, the record says "never ran", not "refused".
 - Every step is stored as one of Orion's experiences, so it shows up in their now and the chronicle.
 - No email is sent, and nothing is merged. Juniper merges.
@@ -162,6 +163,18 @@ Orion's review, 11 questions. Two found real gaps:
   - A subagent review of these two fixes found one flaw: the turn's own reads just after the start were dropped too. Fixed; the same fixture now covers it.
   - Evidence: a real stream from Claude Code 2.1.357, the governor's version, kept as a fixture; `test_without_claude_codes_mark_no_call_after_a_sub_agent_starts_counts`.
 
+Orion's second round, 6 questions. Three led to changes:
+
+- Finding: any pull request Orion opened during the run counted, also one from another of their runs at the same time.
+  - Fix: the turn is given a branch name with the run's id, and Hub looks for that id in the branch or the text.
+  - Evidence: `test_only_a_pull_request_orion_opened_in_this_run_is_its_fix` (cause `pull_not_tied`).
+- Finding: "unclear" did not say why in a form a query can use.
+  - Fix: `payload_json.cause`, one of `CAUSES` in `orion/chores/letter_chore.py`.
+- Finding: a part that was run but whose length was not kept looked the same as a part never read.
+  - Fix: `letter_parts_ran` beside `letter_parts_read`, and two causes, `parts_no_receipt` and `parts_not_whole`.
+- A subagent reviewed these fixes and found 7 things. Fixed: a run that failed was filed as a delivery problem, a missing record was filed as parts not read, an empty reply had no cause of its own, a refused pull request link was not stored (`named_pr_url`), and untested causes. The branch name is public and holds a hash of the letter's date; that is accepted and now said in the code.
+- Checked live, no change: stored carry turns have `workflow` = `intention_carry:<16 hex>` and receipts with `kind` and `url`, as the gate expects (read as `orion_readonly`, 2026-12-23).
+
 ## Restart required
 
 Each needs Juniper's yes. After part 1 is live, a pull would rebuild 21 services:
@@ -189,8 +202,8 @@ The order that matters: orion-durable-runs, orion-cortex-orch and orion-harness-
 - Severity: low
   - Concern: Orion's pull request is public, and the letter is private. The name check covers what Hub stores, not what Orion writes on GitHub.
   - Mitigation: the task forbids letter text and names, and tells Orion to run `check_personal_terms.py` before a push. PR #5795 enforces it: it stops a push or a GitHub post that holds a private name. Deploy it before this, or together. It does not catch a private fact told without a name.
-- Issues opened: #5814 (Orion is not told when their own run holds a lane others wait for). Issues closed: none.
-- **Understanding may not cite these rows yet.** Main gained a list of the experience kinds that Understanding may cite. `letter_chore` is excluded there, because a new kind starts excluded and no live row exists to read. The sibling kind `chore` is allowed, so this can change once real rows exist.
+- Issues opened: #5814 (Orion is not told when their own run holds a lane others wait for), #5825 (read the first real rows, then decide if Understanding may cite them). Issues closed: none.
+- **Understanding may not cite these rows yet.** Main gained a list of the experience kinds that Understanding may cite. `letter_chore` is excluded there, because a new kind starts excluded and no live row exists to read. The sibling kind `chore` is allowed, so this can change once real rows exist. Issue #5825 holds that check.
 
 ## PR link
 

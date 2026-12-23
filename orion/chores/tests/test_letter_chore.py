@@ -106,7 +106,7 @@ def test_every_part_received_whole_counts():
 def test_a_part_that_did_not_come_back_whole_fails_nothing_to_fix_closed(rows):
     read = lc.parts_read(rows, DAY, LENGTHS)
     assert read == [1, 2]
-    verdict = lc.judge(lc.read_reply("NOTHING_TO_FIX: all quiet"), parts=3, read=read)
+    verdict = lc.judge(lc.read_reply("NOTHING_TO_FIX: all quiet"), parts=3, read=read, ran=lc.parts_ran(rows, DAY, LENGTHS))
     assert verdict["kind"] == "unclear" and "2 of 3" in verdict["reason"]
     assert lc.close_from_detail(lc.delivery_detail(verdict)) == {"outcome": "not_carried", "produced": False}
 
@@ -145,20 +145,52 @@ def test_only_the_last_line_decides(last, kind):
 
 
 def pull(**kw):
-    return {"user": {"login": lc.ORION_GITHUB_LOGIN}, "created_at": (NOW + timedelta(hours=1)).isoformat(), **kw}
+    return {"user": {"login": lc.ORION_GITHUB_LOGIN}, "head": {"ref": f"fix/{lc.branch_name(DAY)}"}, "body": "A fix.", "created_at": (NOW + timedelta(hours=1)).isoformat(), **kw}
 
 
-@pytest.mark.parametrize("record, words", [
-    (pull(), None), (pull(state="closed", draft=True), None), (pull(created_at=NOW.isoformat()), None),
-    (None, "no pull request"), (pull(user={"login": "junebug-junie"}), "not opened by Orion"), (pull(user=None), "not opened by Orion"),
-    (pull(created_at=(NOW - timedelta(minutes=1)).isoformat()), "during this run"), (pull(created_at=None), "during this run")])
-def test_only_a_pull_request_orion_opened_in_this_run_is_its_fix(record, words):
-    said = lc.pull_not_from_run(record, ordered_at=NOW)
-    assert said is None if words is None else words in said
+OTHER = {"ref": "fix/something-else"}
+
+
+@pytest.mark.parametrize("record, cause", [
+    (pull(), None), (pull(head={"ref": f"fix/{lc.branch_name(DAY)}-2"}), None),
+    (pull(head=OTHER, body=f"For run {lc.concern_id_for(DAY)}."), None),
+    # Orion's own, opened during the run, but another run's: a board chore can overlap a letter fix.
+    (pull(head=OTHER), "pull_not_tied"), (pull(head=None, body=None), "pull_not_tied"),
+    (pull(head={"ref": f"fix/{lc.branch_name('2026-12-01')}"}), "pull_not_tied"), (pull(state="closed", draft=True), None), (pull(created_at=NOW.isoformat()), None),
+    (None, "pull_not_found"), (pull(user={"login": "junebug-junie"}), "pull_not_orions"), (pull(user=None), "pull_not_orions"),
+    (pull(created_at=(NOW - timedelta(minutes=1)).isoformat()), "pull_not_in_run"), (pull(created_at=None), "pull_not_in_run")])
+def test_only_a_pull_request_orion_opened_in_this_run_is_its_fix(record, cause):
+    said = lc.pull_not_from_run(record, day=DAY, ordered_at=NOW)
+    assert (said and said[0]) == cause and (cause is None or cause in lc.CAUSES)
+
+
+@pytest.mark.parametrize("rows, cause", [
+    ([], "parts_no_receipt"), (whole()[:2], "parts_no_receipt"),
+    ([*whole()[:2], receipt(3)], "parts_not_whole"),            # run, but no length: a sub-agent may have received it
+    ([*whole()[:2], receipt(3, chars=299)], "parts_not_whole"),  # run, and cut by one character
+])
+def test_a_part_that_was_run_but_not_proven_whole_differs_from_one_with_no_receipt(rows, cause):
+    verdict = lc.judge(lc.read_reply("NOTHING_TO_FIX: quiet"), parts=3, read=lc.parts_read(rows, DAY, LENGTHS),
+                       ran=lc.parts_ran(rows, DAY, LENGTHS))
+    assert (verdict["kind"], verdict["cause"]) == ("unclear", cause) and cause in lc.CAUSES
+
+
+def test_a_real_part_cut_by_one_character_is_not_whole():
+    """The header line counts on both sides, so it cannot make up for text that is missing."""
+    from datetime import date
+
+    from orion.dig.day_letter import part_lengths, received_chars, render_part, split_letter
+
+    text = "An invented line about a gate.\n" * 400
+    day, parts = date.fromisoformat(DAY), split_letter(text)
+    lengths = part_lengths(day, text)
+    printed = render_part(day, parts, 1).strip()
+    assert lc.parts_read([receipt(1, chars=received_chars(printed))], DAY, lengths) == [1]
+    assert lc.parts_read([receipt(1, chars=received_chars(printed[:-1]))], DAY, lengths) == []
 
 
 def test_a_run_with_no_order_time_cannot_claim_a_pull_request():
-    assert lc.pull_not_from_run(pull(), ordered_at=None)
+    assert lc.pull_not_from_run(pull(), day=DAY, ordered_at=None)[0] == "pull_not_in_run"
 
 
 def test_orions_github_user_is_the_one_their_turns_are_started_with():
@@ -228,7 +260,8 @@ def test_the_task_names_every_part_and_the_rules_and_not_the_letter():
     assert src.horizon_at == NOW + timedelta(hours=24) and adapter.TIMEOUT_SEC == 7200
     parts = src.prompt.count("python -P -m orion.dig day-letter")
     assert parts == 4 and lc.dig_command(DAY, 4) in src.prompt
-    for words in ("- the gate thread", "AT MOST ONE", "scripts/new_worktree.sh", "scripts/check_personal_terms.py",
+    for words in ("- the gate thread", "AT MOST ONE", f"scripts/new_worktree.sh fix letter-{lc.concern_id_for(DAY)}.",
+                  f"put {lc.concern_id_for(DAY)} in the text", "could not push it", "scripts/check_personal_terms.py",
                   "Never merge", "NOTHING_TO_FIX: <reason>", "BLOCKED: <reason>", "note_md_chars 14400"):
         assert words in src.prompt
     assert "invented words. invented words." not in src.prompt

@@ -99,7 +99,8 @@ class World:
         self.redis, self.http = FakeRedis(), Http()
         self.run, self.runs_down, self.store_rows, self.kick = None, False, True, ("accepted", None)
         self.kicked = []
-        self.pull = {"user": {"login": lc.ORION_GITHUB_LOGIN}, "created_at": (NOW + timedelta(hours=1)).isoformat()}
+        self.pull = {"user": {"login": lc.ORION_GITHUB_LOGIN}, "created_at": (NOW + timedelta(hours=1)).isoformat(),
+                     "head": {"ref": f"fix/{lc.branch_name(DAY)}"}, "body": "A fix."}
         self.pulls_read = []
 
     # GitHub
@@ -151,6 +152,7 @@ class World:
 
     # the rest
     def write(self, body):
+        assert body["payload"].get("cause") in (None, *lc.CAUSES)
         if self.store_rows:
             self.rows.append(body)
         return self.store_rows
@@ -380,15 +382,19 @@ def test_a_pull_request_is_a_review_and_its_cites_close_the_now(world):
     assert again.detail == result.detail and len(world.rows) == 2 and len(world.http.posts) == 1
 
 
-@pytest.mark.parametrize("pull", [
-    None, {"user": {"login": "junebug-junie"}, "created_at": (NOW + timedelta(hours=1)).isoformat()},
-    {"user": {"login": lc.ORION_GITHUB_LOGIN}, "created_at": (NOW - timedelta(days=3)).isoformat()}])
-def test_a_link_to_a_pull_request_this_run_did_not_open_is_unclear(world, pull):
+@pytest.mark.parametrize("pull, cause", [
+    (None, "pull_not_found"),
+    ({"user": {"login": "junebug-junie"}, "created_at": (NOW + timedelta(hours=1)).isoformat()}, "pull_not_orions"),
+    ({"user": {"login": lc.ORION_GITHUB_LOGIN}, "created_at": (NOW - timedelta(days=3)).isoformat()}, "pull_not_in_run"),
+    ({"user": {"login": lc.ORION_GITHUB_LOGIN}, "created_at": (NOW + timedelta(hours=1)).isoformat(),
+      "head": {"ref": "fix/a-board-chore"}, "body": ""}, "pull_not_tied")])
+def test_a_link_to_a_pull_request_this_run_did_not_open_is_unclear(world, pull, cause):
     ordered(world)
     world.run, world.traces, world.pull = completed(URL), [trace()], pull
     assert go(world.intentions().deliver(deliver_req())).detail.startswith("unclear: ")
     assert world.pulls_read == [URL] and world.verdicts() == ["taken", "unclear"]
-    assert "pr_url" not in world.rows[-1]["payload"]
+    assert "pr_url" not in world.rows[-1]["payload"] and world.rows[-1]["payload"]["cause"] == cause
+    assert world.rows[-1]["payload"]["named_pr_url"] == URL
 
 
 def test_a_pull_request_github_did_not_answer_for_is_asked_again(world):
@@ -435,12 +441,44 @@ def test_nothing_to_fix_counts_only_after_the_whole_letter(world):
     assert world.verdicts()[-1] == "nothing_to_fix"
 
 
-@pytest.mark.parametrize("traces", [[trace([1, 2])], [trace(chars=10)], [{"correlation_id": "turn-1", "receipts": None}]])
-def test_nothing_to_fix_without_the_whole_letter_is_unclear(world, traces):
+@pytest.mark.parametrize("traces, cause, ran", [
+    ([trace([1, 2])], "parts_no_receipt", 2), ([trace(chars=10)], "parts_not_whole", len(LENGTHS)),
+    ([{"correlation_id": "turn-1", "receipts": None}], "receipts_missing", None),
+    ([{"correlation_id": "turn-1", "receipts": "[]"}], "parts_no_receipt", 0)])
+def test_nothing_to_fix_without_the_whole_letter_is_unclear(world, traces, cause, ran):
     ordered(world)
     world.run, world.traces = completed("NOTHING_TO_FIX: it is all fixed"), traces
     detail = go(world.intentions().deliver(deliver_req())).detail
     assert detail.startswith("unclear: ") and world.verdicts()[-1] == "unclear"
+    assert (world.rows[-1]["payload"]["cause"], world.rows[-1]["payload"].get("letter_parts_ran")) == (cause, ran)
+
+
+def test_a_reply_with_no_answer_at_its_end_says_so_as_a_cause(world):
+    ordered(world)
+    world.run, world.traces = completed("I looked around."), [trace()]
+    go(world.intentions().deliver(deliver_req()))
+    assert world.rows[-1]["payload"]["cause"] == "reply_malformed"
+    assert lc.read_reply(" \n")["cause"] == "reply_empty"
+
+
+@pytest.mark.parametrize("events, let_go, verdict, cause", [
+    (["run.resource_granted", "run.failed"], False, "unclear", "run_failed"),
+    (["run.resource_granted", "run.cancelled"], False, "unclear", "run_cancelled"),
+    (["run.resource_granted"], True, "unclear", "let_go"), ([], False, "never_ran", "no_record"),
+    (["run.waiting_resource", "run.cancelled"], False, "never_ran", "no_gpu")])
+def test_a_run_that_left_no_reply_says_why(world, events, let_go, verdict, cause):
+    ordered(world)
+    world.run_events = [{"event": e, "detail": None} for e in events]
+    go(world.desk().lived("never_ran", DAY, let_go=let_go))
+    assert (world.verdicts()[-1], world.rows[-1]["payload"]["cause"]) == (verdict, cause)
+    assert all(f"'{e}'" in RUN_EVENTS_SQL for e in events)  # Hub really asks for these events
+
+
+def test_an_answer_that_stands_has_no_cause(world):
+    ordered(world)
+    world.run, world.traces = completed(URL), [trace()]
+    go(world.intentions().deliver(deliver_req()))
+    assert world.verdicts()[-1] == "review" and "cause" not in world.rows[-1]["payload"]
 
 
 def test_parts_read_in_an_earlier_attempt_count(world):
@@ -497,6 +535,7 @@ def test_a_run_that_never_got_a_gpu_is_never_ran_and_not_a_no(world):
     world.run_events = [{"event": "run.economy_held", "detail": json.dumps({"reason": "outbid"})}]
     got = world.client().post("/api/chores/letter/lived", json={"verb": "never_ran", "day": DAY}).json()
     assert got == {"stored": True, "ran": False, "reason": "held by the body economy (outbid)"}
+    assert world.rows[-1]["payload"]["cause"] == "no_gpu"
     assert world.verdicts() == ["never_ran"] and world.progress["refused_days"] == [] and world.progress["taken_days"] == [DAY]
     assert world.http.posts[0]["cites"] == []
 
@@ -508,6 +547,7 @@ def test_a_run_that_did_get_a_gpu_is_not_never_ran(world):
     assert got == {"stored": False, "ran": True}
     # Its reply was never delivered: the letter ends unclear, once, and not as "taken" for good.
     assert world.verdicts() == ["unclear"] and world.rows[0]["payload"]["reason"] == ENDED_REASON
+    assert world.rows[0]["payload"]["cause"] == "reply_not_delivered"
     world.client().post("/api/chores/letter/lived", json={"verb": "never_ran", "day": DAY})
     assert world.verdicts() == ["unclear"] and lc.card_of(world.progress, DAY)["state"] == "unclear"
 
@@ -597,7 +637,7 @@ def test_a_slow_delivery_and_a_never_ran_cannot_both_end_it(world):
 def test_letting_go_before_it_ran_says_so(world):
     ordered(world)
     got = world.client().post("/api/chores/letter/lived", json={"verb": "never_ran", "day": DAY, "let_go": True}).json()
-    assert got["reason"] == LET_GO_REASON == world.rows[-1]["payload"]["reason"]
+    assert got["reason"] == LET_GO_REASON == world.rows[-1]["payload"]["reason"] and world.rows[-1]["payload"]["cause"] == "let_go"
     # Asked again: the same end, not a second one.
     world.run_events = [{"event": "run.resource_granted", "detail": None}]
     again = world.client().post("/api/chores/letter/lived", json={"verb": "never_ran", "day": DAY}).json()

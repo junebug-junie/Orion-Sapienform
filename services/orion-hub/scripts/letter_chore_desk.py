@@ -33,7 +33,8 @@ LETTER_SQL = "SELECT letter_date, run_id, note_md, carry_forward_md FROM orion_d
 RECEIPTS_SQL = ("SELECT correlation_id, run_artifact->'source_fetches' AS receipts FROM harness_turn_trace "
                 "WHERE workflow = $1")
 RUN_EVENTS_SQL = ("SELECT event, payload->'detail' AS detail FROM durable_resource_events WHERE run_id = $1 "
-                  "AND event IN ('run.resource_granted', 'run.economy_held', 'run.waiting_resource') "
+                  "AND event IN ('run.resource_granted', 'run.economy_held', 'run.waiting_resource', "
+                  "'run.failed', 'run.cancelled') "
                   "ORDER BY generated_at, entry_id")
 
 
@@ -192,16 +193,19 @@ class LetterChoreDesk:
             return {"stored": False, "ran": True}
         run_id = intention_run_id(lc.concern_id_for(day))
         rows = await self._sql("fetch", RUN_EVENTS_SQL, run_id)
-        reason = lc.never_ran_reason([{"event": r["event"], "detail": _loads(r["detail"])} for r in rows])
+        events = [{"event": r["event"], "detail": _loads(r["detail"])} for r in rows]
+        reason = lc.never_ran_reason(events)
         if reason is None:
             ended = LET_GO_RUNNING_REASON if let_go else ENDED_REASON
             await self._event(day, "unclear", {"concern_id": lc.concern_id_for(day), "act_id": card.get("act_id"),
-                                               "run_id": run_id, "reason": ended})
+                                               "run_id": run_id, "reason": ended,
+                                               "cause": "let_go" if let_go else lc.ended_cause(events)})
             await self._note(day, verdict="unclear", reason=ended)
             await self._close_now(day, card, [])
             return {"stored": False, "ran": True}
         facts = {"concern_id": lc.concern_id_for(day), "act_id": card.get("act_id"), "run_id": run_id,
-                 "reason": LET_GO_REASON if let_go else clean_reason(reason, hashes_loader=self._hashes_loader)}
+                 "reason": LET_GO_REASON if let_go else clean_reason(reason, hashes_loader=self._hashes_loader),
+                 "cause": "let_go" if let_go else "no_record" if reason == lc.NO_RECORD else "no_gpu"}
         await self._event(day, "never_ran", facts)
         await self._note(day, verdict="never_ran", reason=facts["reason"])
         await self._close_now(day, card, [])
@@ -265,19 +269,22 @@ class LetterChoreDesk:
         if not rows or (turn and not any(str(r["correlation_id"]) == str(turn) for r in rows)):
             return {"not_ready": "the turn's own record is not stored yet"}
         lengths = lc.part_lengths(date.fromisoformat(day), whole_letter(*letter))
-        read = lc.parts_read([x for r in rows for x in (_loads(r["receipts"]) or [])], day, lengths)
-        verdict = lc.judge(lc.read_reply(text, repo=repo_name()), parts=len(lengths), read=read)
+        lists = [found for r in rows if isinstance(found := _loads(r["receipts"]), list)]
+        receipts = [x for found in lists for x in found]
+        ran = lc.parts_ran(receipts, day, lengths) if lists else None
+        read = lc.parts_read(receipts, day, lengths)
+        verdict = lc.judge(lc.read_reply(text, repo=repo_name()), parts=len(lengths), read=read, ran=ran)
         if verdict["kind"] == "review":
             # Unread is asked again later, never guessed: a link alone does not show that this run opened it.
-            not_ours = lc.pull_not_from_run(await self._named_pull(verdict["url"]), ordered_at=ordered_at)
+            not_ours = lc.pull_not_from_run(await self._named_pull(verdict["url"]), day=day, ordered_at=ordered_at)
             if not_ours:
-                verdict = {"kind": "unclear", "reason": not_ours}
+                verdict = {"kind": "unclear", "cause": not_ours[0], "reason": not_ours[1], "named": verdict["url"]}
         if verdict.get("reason"):
             verdict["reason"] = clean_reason(verdict["reason"], hashes_loader=self._hashes_loader)[: lc.REASON_CAP]
         facts = {"concern_id": req.concern_id, "act_id": card.get("act_id"), "run_id": req.run_id,
                  "pr_url": verdict.get("url"), "reason": verdict.get("reason"),
-                 "note_md_chars": len(letter[0]), "carry_forward_chars": len(letter[1]),
-                 "letter_parts": len(lengths), "letter_parts_read": len(read)}
+                 "cause": verdict.get("cause"), "named_pr_url": verdict.get("named"), "note_md_chars": len(letter[0]), "carry_forward_chars": len(letter[1]),
+                 "letter_parts": len(lengths), "letter_parts_ran": len(ran) if ran is not None else None, "letter_parts_read": len(read)}
         if day not in progress["taken_days"]:
             await self._note(day, verdict="taken")
         # The same row again is a no-op, so a yes whose row was lost gets it here.
@@ -285,8 +292,8 @@ class LetterChoreDesk:
         await self._event(day, verdict["kind"], facts)
         await self._note(day, verdict=verdict["kind"], pr=verdict.get("url"), reason=verdict.get("reason"))
         await self._close_now(day, card, lc.cited(text, card.get("shown_event_ids") or []))
-        logger.info("letter_chore_delivered day=%s run=%s verdict=%s parts=%s read=%s", day, req.run_id, verdict["kind"],
-                    len(lengths), len(read))
+        logger.info("letter_chore_delivered day=%s run=%s verdict=%s cause=%s parts=%s ran=%s read=%s", day, req.run_id,
+                    verdict["kind"], verdict.get("cause"), len(lengths), facts["letter_parts_ran"], len(read))
         return {"detail": lc.delivery_detail(verdict)}
 
     async def _close_now(self, day: str, card: Mapping[str, Any], cites: list[str]) -> None:

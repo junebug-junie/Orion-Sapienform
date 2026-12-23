@@ -95,7 +95,7 @@ scripts/check_personal_terms.py: no personal terms in tracked files
 
 ```text
 The push check over 1,051 real commits from main, with the live list of people: 4 places held, 5.7 s.
-Replay of Orion's real shell calls, main against this branch: Bash 29,319 calls, refused 53 before and 44 now; in round-ups 17,053 calls, 38 before and 36 now. Context-mode, never checked before: 2 of 1,807 held, 16 of 2,142 in round-ups. (Counted before the last four small fixes, which hold less.)
+Replay of Orion's real shell calls, main against this branch: Bash 29,319 calls, refused 53 before and 44 now; in round-ups 17,053 calls, 38 before and 36 now. Context-mode, never checked before: 2 of 1,807 held, 16 of 2,142 in round-ups. (Counted before the last four small fixes.)
 The hook over 274 real GitHub writes from Orion's shell history (first review of these fixes): 2 newly held as unreadable, both rightly (a Python program had written the file).
 ```
 

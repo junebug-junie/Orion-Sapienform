@@ -13,50 +13,55 @@ PR #4539 added the clean number that leaves out hours Orion's own messages touch
 ## Related tickets
 
 - Chat messages carry the reply's end time, so the forecast learns the wrong hours: issue #5797. Fixes #5797 only after a live slow turn shows the send time, so this PR does not close it by itself.
+- A durable chat turn that retries saves her message at the retry's start: issue #5805. It must be fixed before durable chat turns are switched on.
 - The 28-day read of the clean number: issue #4124. It should be read with corrected times beside the stored ones.
 
 ## What this changes
 
-A saved message now carries the time it reached Hub, also when it waited behind another turn. The reply keeps the time it ended. The forecast grades an hour 150 minutes after it ends instead of 10.
+A saved message now carries the time it reached Hub, also when it waited behind another turn. The reply keeps the time it ended. The forecast grades an hour 300 minutes after it ends instead of 10.
 
 ## What this does not do
 
-It does not rewrite old messages or stored forecasts. Her row is still saved only when the reply ends, so an hour's forecast cannot see a message whose reply is still running. A message that never got a reply is still not saved. A durable chat turn that retries gets the start of that attempt, because its brief has no send time; nothing submits durable chat turns today.
+It does not rewrite old messages or stored forecasts. Her row is still saved only when the reply ends, so an hour's forecast cannot see a message whose reply is still running. A message that never got a reply is still not saved. A durable chat turn that retries gets the start of that attempt, because its brief has no send time (issue #5805); nothing submits durable chat turns today. A reply that takes longer than 300 minutes, lane wait included, is still graded as a silent hour.
 
 ## Summary
 
 - `LaneMessage.received_at` is set when the message comes off the socket and goes through `run_unified_turn(user_sent_at=...)` to the user row only.
 - A caller that passes none gets the start of the turn. The older HTTP lane passes its request time.
-- `SETTLE_GRACE` 10 → 150 min. An hour is settled once, and the row now lands late but dated early. At 10 min those hours would be graded silent for good.
-- `run_reachable_replay_eval.py --send-times` grades old and corrected times side by side.
+- `SETTLE_GRACE` 10 → 300 min. An hour is settled once, and the row now lands late but dated early. At 10 min those hours would be graded silent for good. Hub lets one reply run 149 min, and a message can first wait behind another turn on its lane; 300 covers about two such replies.
+- `run_reachable_replay_eval.py --send-times` grades old and corrected times side by side, on rows saved before or after this fix.
 
 ## Outcome moved
 
-Replay to 2026-12-23 07:00Z. 447 of 461 messages have a known send time (first cockpit step); 14 keep the stored time. 68 of the 447 move to another hour. None would be saved after the new settle time.
+Replay to 2026-12-23 07:00Z. 448 of 461 messages have a known send time (first cockpit step); 13 keep the stored time. 68 of the 448 move to another hour. None would be saved after the new settle time.
 
 | 60 days, model vs base rate (gap per day, chance it is better) | all hours | cold hours |
 |---|---|---|
-| replay on stored times | -0.163, >0.999 | -0.039, 0.995 |
-| replay on send times | -0.144, >0.999 | -0.028, 0.942 |
-| 1,007 rows the service stored, as settled | -0.176, >0.999 | -0.053, 0.998 |
-| the same rows on true outcomes (39 flip) | -0.153, >0.999 | -0.023, 0.759 |
+| replay on stored times | -0.163, >0.999 | -0.030, 0.985 |
+| replay on send times | -0.144, >0.999 | -0.005, 0.562 |
+| 1,007 rows the service stored, as settled | -0.176, >0.999 | -0.042, 0.993 |
+| the same rows on true outcomes (39 flip) | -0.153, >0.999 | +0.001, 0.491 |
 
-The forecast still beats the base rate over all hours. For cold hours, the ones outreach timing needs, the stored grade was too good: 0.998 becomes 0.759.
+Every line uses the same cold hours: no message sent in the 3 h before, by the send times. The service picks them from its own stored times and shows -0.053, 0.998 today.
+
+The forecast still beats the base rate over all hours. **For cold hours, the ones outreach timing needs, nothing shows that it does.** Averaged per day the gap is zero (standard error 0.049). Averaged per hour the model is still ahead (log loss 0.272 against 0.306), so this is "not shown", not "shown to be useless".
 
 The attention alarm (`silent_tracker`): 7 silent of 20 message hours on stored times, 0 of 21 on send times. The late stamps caused it, not the attention tracker.
 
 ## Tests run
 
 ```text
-services/orion-hub: tests touching the turn, socket and history code: 1881 passed, 40 skipped
-services/orion-prediction: tests/test_reachable.py: 50 passed
+services/orion-hub: every test file that drives a turn, the socket or the history rows: 1260 passed, 18 skipped
+services/orion-hub/tests/test_chat_send_time.py: 5 passed
+services/orion-prediction/tests/test_reachable.py: 51 passed
 ```
+
+Deleting the send time from the main socket lane, the older socket lane or the older HTTP lane makes that lane's test fail.
 
 ## Evals run
 
 ```text
 run_reachable_replay_eval.py --days 60 --until 2026-12-23T07:00:00+00:00 --send-times FILE   (table above)
-run_reachable_replay_eval.py --days 1  --until 2026-12-23T07:00:00+00:00 --send-times FILE   (silent_tracker)
 ```
 
 ## Env/config changes
@@ -65,7 +70,21 @@ None. No schema, channel or migration change: `ChatHistoryMessageV1.timestamp` a
 
 ## Review findings fixed
 
-PENDING: the code review had not come back when this was written.
+The code review skill was not available to the reviewing subagent, so it reviewed by hand and with mutations. No blockers.
+
+- Finding: the main chat lane could drop the send time and every test stayed green.
+  - Fix: the test also enters at `run_unified_turn`. The two older lanes got a test each.
+  - Evidence: each of the three fails when its line is deleted.
+- Finding: a 150 min wait was shorter than Hub allows (149 min for the reply alone, before any lane wait).
+  - Fix: 300 min.
+  - Evidence: `test_tick_issues_once_per_hour_only_early_and_settles_after_grace`.
+- Finding: the replay picked cold hours separately for each arm, so the cold numbers compared different hours.
+  - Fix: one set, by the send times, with the hour counts printed.
+  - Evidence: the table above. This changed the answer: 0.759 became 0.491.
+- Finding: the replay matched messages by save time, which would be wrong for rows saved after the deploy.
+  - Fix: it matches by turn id and works on both.
+  - Evidence: `test_send_time_replay_reads_a_row_saved_after_the_fix`.
+- Finding: a retried durable chat turn takes the retry's start. Not live. Filed as issue #5805.
 
 ## Restart required
 
@@ -74,4 +93,5 @@ orion-hub and orion-prediction, together or prediction first. Hub first would gr
 ## Risks / concerns
 
 - Medium: grades mix old and new stamps until the old rows age out (120 days of training, 14 days for the attention alarm).
+- Low: `orion/substrate/causal_geometry_channels.py` reads the same time as "when she wrote". From the deploy on its readings line up with her sending, not with the reply's end, so a comparison across the deploy date mixes the two.
 - Low: PR #5763 edits `turn_orchestrator.py` and `chat_history.py` too, so whichever merges second may conflict.

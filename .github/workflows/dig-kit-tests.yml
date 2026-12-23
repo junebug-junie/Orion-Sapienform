@@ -3,6 +3,7 @@ name: dig-kit-tests
 on:
   pull_request:
     paths:
+      - "scripts/sql/**"   # a new orion_scope view must be in SCOPED_VIEWS (issue #5711)
       - "orion/grammar/output_used_families.py"   # act-open helper (#3953 Patch 1b)
       - "config/grammar/**"
       - "orion/dig/**"
@@ -52,6 +53,7 @@ on:
   push:
     branches: [main]
     paths:
+      - "scripts/sql/**"   # a new orion_scope view must be in SCOPED_VIEWS (issue #5711)
       - "orion/grammar/output_used_families.py"   # act-open helper (#3953 Patch 1b)
       - "config/grammar/**"
       - "orion/dig/**"

@@ -2,7 +2,7 @@
 
 ## Why this exists
 
-The check that stops one of Orion's preferences from taking over has not been able to give a verdict since the 17:36 UTC restart on 2026-12-23. It needs about 1,600 short texts turned into vectors. It allows each one 1 second, and the machine that does it takes 3.5 to 4.8 seconds today. So nearly every request times out, the answer is thrown away, and the next round asks for the same texts again, about 80 to 90 times a minute.
+The check that stops one of Orion's preferences from taking over could not give a verdict for three hours after the 17:36 UTC restart on 2026-12-23. It needs about 1,600 short texts turned into vectors. It allows each one 1 second, and the machine that does it took 3.5 to 4.8 seconds while athena was short of CPU. So most requests timed out, the answers were thrown away, and the next round asked for the same texts again, about 80 to 90 times a minute. It recovered at 20:42 UTC, once the CPU was free. It will happen again at the next restart on a busy day.
 
 ## The broader arc
 
@@ -25,7 +25,7 @@ After a restart, Orion's preferences count again within about 20 seconds of the 
 ## What this does not do
 
 - It does not make the embedder faster.
-- It does not keep vectors or caps across a restart. After each restart nothing is capped until 80% of the shown options are read. At today's speed that is at least 40 to 55 minutes. (No tendency was capped in any refresh since the restart.)
+- It does not keep vectors or caps across a restart. After each restart nothing is capped until 80% of the shown options are read. At 0.08 s a text (21:54 UTC) that is a minute or two. At the 3.5 to 4.8 s seen at 19:40 UTC it is at least 40 to 55 minutes. (No tendency was capped in any refresh since the restart.)
 - It does not change how long a bid waits (1 second), or the rule for when a preference is capped.
 - It does not make vector-host drop requests whose caller has gone.
 
@@ -43,7 +43,7 @@ After a restart, Orion's preferences count again within about 20 seconds of the 
 
 Requests to the embedder per refresh when it is down: 3, before one for every missing text. On a slow embedder each text is asked for once, before again on every refresh. Both are shown by tests with a fake embedder. The live numbers are still to be measured.
 
-Live, before (2026-12-23): 1,221 failed guard requests in the 15 minutes to 19:40 UTC. Shown options still unread: 3,714 of 5,459 in the first refresh, 3,705 of 5,576 two hours later. Three single requests to the embedder took 4.8, 3.5 and 3.8 s at 19:40 UTC.
+Live, before (2026-12-23): 1,221 failed guard requests in the 15 minutes to 19:40 UTC. Shown options still unread: 3,714 of 5,459 in the first refresh, 3,705 of 5,576 two hours later. Then load fell: the first verdict came at 20:42 UTC and everything was read by 21:06 UTC, still on the old code. Three single requests to the embedder took 4.8, 3.5 and 3.8 s at 19:40 UTC.
 
 ## Current architecture
 
@@ -84,6 +84,8 @@ git diff --check                                        clean
 
 The 297 skipped tests were not looked into.
 
+Merged with PR #5837 (at 0dce6d98a) in a temporary worktree: no conflict, 1615 passed, 297 skipped.
+
 With the old reader put back, 7 tests fail, among them the slow-embedder and dead-embedder ones. With the old wiring in `main.py`, the wiring test fails. Removing each of these turned its own test red: the stop, the failed-last order, the most-shown-first order, the cancel on close, the kept cap, the shared request.
 
 ## Evals run
@@ -122,11 +124,17 @@ ORION_DEPLOY_ASK="rebuild and restart orion-durable-runs for issue #5829" bash s
 Live check, then close issue #5829:
 
 - `/health` shows a personality `snapshot_at` within about a minute of the start.
-- `guard_embed_failed` falls from refresh to refresh.
-- `caps_kept` turns false.
+- `personality_values_guard_fill` reports no more failures than a few per refresh, and `guard_embed_failed` falls from refresh to refresh.
+- `caps_kept` turns false: within a few minutes at normal speed, about an hour if the embedder is as slow as on 2026-12-23.
 
 ## Risks / concerns
 
+- Severity: low
+- Concern: a deploy on a quiet day does not show the slow case live. Only tests with a fake slow embedder do.
+- Mitigation: the refresh and fill log lines show it the next time the embedder is slow.
+- Severity: low
+- Concern: on a slow day the first bid on a new text still gets care 0; only a later bid on that text has the vector. 55 of 1,375 care-arm bids on 2026-12-23 failed this way, against 5 to 21 a day on the six days before.
+- Mitigation: none here. The cause is the embedder's speed, issue #5830.
 - Severity: low
 - Concern: the fill keeps one request at vector-host for an hour or more after a restart, so a bid's text can wait behind one guard text.
 - Mitigation: before, two were always waiting, without end. The fill ends when the cache is full.

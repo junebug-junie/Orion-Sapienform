@@ -58,7 +58,7 @@ def test_no_album_or_a_thin_one_is_unsure_never_a_misfit():
 
 
 @pytest.mark.parametrize("score, lead, want", [
-    (0.60, 0.01, vf.FITS), (0.60, None, vf.FITS), (0.59, 0.30, vf.UNSURE),
+    (0.60, 0.01, vf.FITS), (0.60, None, vf.UNSURE), (0.59, 0.30, vf.UNSURE),
     (0.80, 0.0, vf.UNSURE),              # as much like somebody else: not said to be her
     (0.39, 0.10, vf.MISFIT), (0.41, 0.0, vf.UNSURE),
     (0.55, -0.16, vf.MISFIT), (0.55, -0.14, vf.UNSURE), (None, None, vf.UNSURE)])
@@ -70,6 +70,34 @@ def test_a_refused_picture_that_is_closer_lowers_the_score():
     refused = {"Juniper": {1: crops(0, 6), -1: crops(0, 1, tilt=1.0, tag="no")}, "Sibling": {1: crops(1, 6)}}
     look = seen(0, tilt=1.0)
     assert vf.scores(look, "Juniper", refused)[0] < vf.scores(look, "Juniper", album())[0]
+
+
+def test_nobody_to_compare_with_is_not_a_fit():
+    alone = {"Juniper": {1: crops(0, 6)}, "Sibling": {1: crops(1, vf.MIN_ALBUM_FACES - 1)}}
+    r = vf.read_visit(seen(0), "Juniper", alone)
+    assert r.score == pytest.approx(1.0) and r.lead is None and r.verdict == vf.UNSURE and r.album == 6
+
+
+# ---------------------------------------------------------------- "who is here now"
+
+
+def test_somebody_who_just_took_the_chair_ends_the_name_though_the_average_still_fits():
+    look, newest = seen(0, 30) + seen(1, 6), seen(1, 6)
+    assert vf.read_visit(look, "Juniper", album()).verdict == vf.FITS
+    for held in (False, True):
+        r = vf.read_now(look, newest, "Juniper", album(), held=held)
+        assert r.verdict == vf.UNSURE and r.newest == pytest.approx(0.0)
+    assert vf.read_now(look, seen(0, 6), "Juniper", album()).verdict == vf.FITS
+    assert vf.read_now(look, seen(1, vf.MIN_FACES - 1), "Juniper", album()).verdict == vf.FITS   # too few to say
+
+
+@pytest.mark.parametrize("score, lead, held, want", [
+    (0.61, 0.01, False, vf.FITS), (0.61, -0.05, False, vf.UNSURE), (0.61, -0.05, True, vf.FITS),
+    (0.56, 0.05, True, vf.FITS), (0.54, 0.05, True, vf.UNSURE), (0.61, -0.07, True, vf.UNSURE),
+    (0.61, None, True, vf.UNSURE), (0.30, 0.05, True, vf.MISFIT)])
+def test_a_verdict_is_held_over_a_small_dip_only(monkeypatch, score, lead, held, want):
+    monkeypatch.setattr(vf, "scores", lambda *_a, **_k: (score, lead))
+    assert vf.read_now(seen(0), [], "Juniper", album(), held=held).verdict == want
 
 
 # ---------------------------------------------------------------- what "who" says

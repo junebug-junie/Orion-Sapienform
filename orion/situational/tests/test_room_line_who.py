@@ -42,7 +42,7 @@ def room(monkeypatch):
                     "identity_uncertain": uncertain, "row_updated_at": now - timedelta(seconds=row_age)}
         monkeypatch.setattr(situation_mod, "fetch_presence_resolved",
                             lambda ids, *, max_age_seconds: PresenceResolution("carbon", presence, True))
-        monkeypatch.setattr(situation_mod, "fetch_room_visits", lambda: visits or {})
+        monkeypatch.setattr(situation_mod, "fetch_room_visits", lambda: visits)
         monkeypatch.setattr(situation_mod, "fetch_latest_percept", lambda **_: percept or {
             "scene_summary": COUNCIL, "observed_at": now - timedelta(seconds=30)})
         monkeypatch.setattr(situation_mod, "fetch_newest_caption", lambda s, *, fresh_sec: None if caption_age is None else {
@@ -61,7 +61,7 @@ def room(monkeypatch):
 
 def test_who_then_the_caption_then_its_age(room):
     line, text, asked = room(visits=visit())
-    assert line == (f'- Room (seen 4 min ago): Juniper (from the face) has been in view for 37 minutes. '
+    assert line == (f'- Room (seen 4 min ago): In view now: Juniper (from the face). Someone has been in view for 37 minutes. '
                     f'Caption of one frame: "{CAPTION}"')
     assert "not live" in text and COUNCIL not in line
     assert asked == [] and "is that you" not in text     # a look that fits is not also a question
@@ -69,7 +69,7 @@ def test_who_then_the_caption_then_its_age(room):
 
 def test_probably_stays_a_guess_and_may_still_ask(room):
     line, _, asked = room(visits=visit("Juniper (probably)", "prior"))
-    assert "Juniper (probably) has been in view" in line and asked == ["unmatched_face"]
+    assert "In view now: Juniper (probably). Someone has been" in line and asked == ["unmatched_face"]
 
 
 def test_a_name_from_earlier_does_not_silence_an_unmatched_face_now(room):
@@ -78,10 +78,12 @@ def test_a_name_from_earlier_does_not_silence_an_unmatched_face_now(room):
 
 
 def test_someone_unknown_and_no_visit_row(room):
-    assert "Someone I don't know has been in view" in room(visits=visit("someone I don't know", None))[0]
-    assert "Someone has been in view" in room(visits={})[0]
+    assert "In view now: someone I don't know. Someone has been" in room(visits=visit("someone I don't know", None))[0]
+    for none in ({}, None):
+        line = room(visits=none)[0]
+        assert ": Someone has been in view" in line and "now:" not in line
     line, _, asked = room(visits=visit("Juniper (from the face) and someone I don't know", "face", True))
-    assert "and someone I don't know have been in view" in line and asked == ["unmatched_face"]
+    assert "In view now: Juniper (from the face) and someone I don't know." in line and asked == ["unmatched_face"]
 
 
 def test_a_live_face_match_still_speaks_first(room):
@@ -129,8 +131,9 @@ class _Rows:
 def test_readers_fail_open_and_a_missing_grant_warns_once(monkeypatch, caplog):
     monkeypatch.setattr(reader, "_visits_read_warned", False)
     with caplog.at_level("WARNING"):
-        assert reader.fetch_room_visits(engine=_Rows(boom=True)) == {}
-        assert reader.fetch_room_visits(engine=_Rows(boom=True)) == {}
+        assert reader.fetch_room_visits(engine=_Rows(boom=True)) is None
+        assert reader.fetch_room_visits(engine=_Rows(boom=True)) is None
+    assert reader.fetch_room_visits(engine=_Rows()) == {}
     assert sum("room_visits_read_failed" in r.message for r in caplog.records) == 1
     assert reader.fetch_newest_caption("carbon", fresh_sec=900, engine=_Rows(boom=True)) is None
     assert reader.fetch_newest_caption("", fresh_sec=900, engine=_Rows()) is None
@@ -140,3 +143,32 @@ def test_the_caption_is_bounded_and_dated():
     t = datetime(2026, 12, 23, 19, 0, tzinfo=timezone.utc)
     got = reader.fetch_newest_caption("carbon", fresh_sec=900, now=t, engine=_Rows([("word " * 200, t)]))
     assert got["observed_at"] == t and len(got["scene_summary"]) < reader.CAPTION_MAX_CHARS + 40
+    assert got["scene_summary"].endswith('word..."')            # cut between words
+    got = reader.fetch_newest_caption("carbon", fresh_sec=900, now=t, engine=_Rows([('a sign that says "open"', t)]))
+    assert got["scene_summary"] == "Caption of one frame: \"a sign that says 'open'\""
+
+
+def test_the_camera_list_says_the_same_as_the_room_line():
+    now = datetime(2026, 12, 23, 19, 0, tzinfo=timezone.utc)
+    seen = [{"individual_id": "p1", "kind": "person", "last_at": now, "guess": "Juniper"},
+            {"individual_id": "d1", "kind": "dog", "last_at": now}]
+    args = dict(sightings=seen, expectations=[], unresolved=[], patio=[], now=now, tz=timezone.utc, camera="laptop")
+    assert "probably Juniper (my guess" in " ".join(reader.summarize_street(**args))
+    text = " ".join(reader.summarize_street(**args, room_visit=visit()["carbon"]))
+    assert "On the laptop in the last 10 minutes: Juniper (from the face)." in text
+    assert "my guess" not in text and "unfamiliar person" not in text and "dog" in text
+
+
+def test_diagnostics_tell_an_unread_row_from_no_visit(monkeypatch):
+    from orion.situational.context import _resolve_presence_and_identity_ask
+
+    monkeypatch.setattr(situation_mod, "fetch_presence_resolved", lambda ids, *, max_age_seconds: PresenceResolution(
+        "carbon", {"state": "present", "since_sec": 60.0, "row_updated_at": datetime.now(timezone.utc)}, True))
+    cfg = SimpleNamespace(perception_stream_ids=["carbon"], perception_stream_id="carbon",
+                          identity_ask_max_presence_age_seconds=300)
+    for visits, want in ((None, "unread"), ({}, "no_fresh_row"), (visit(), "face"),
+                         (visit("someone I don't know", None), "unknown_person")):
+        monkeypatch.setattr(situation_mod, "fetch_room_visits", lambda v=visits: v)
+        diag = SimpleNamespace(provider_status={}, provider_errors={})
+        asyncio.run(_resolve_presence_and_identity_ask(cfg, diag, allow_identity_ask=False))
+        assert diag.provider_status["perception_who"] == want

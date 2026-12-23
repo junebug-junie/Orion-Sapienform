@@ -12,12 +12,17 @@ same face model. ``--ungrouped`` leaves those out too: the harsher count. Both a
 * other people:   right = misfit, wrong = fits (they would be called that person)
 * unnamed groups: passers-by at the outdoor cameras, same reading as other people
 * laptop now:     faces nobody labelled. NOT truth. Shown apart, never used to pick a bar.
+
+``--rooms`` replays the live reading instead: every visit of the last 30 days at the room cameras, minute by
+minute, with the pictures of that day left out. How many visits have enough faces, how long each verdict
+stood, how often it changed. Nobody labelled those minutes, so it says how OFTEN, not how RIGHT.
 """
 from __future__ import annotations
 
 import argparse
 import sys
 from collections import Counter, defaultdict
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -26,7 +31,8 @@ for p in (HERE.parents[1], HERE.parents[3]):
     sys.path.insert(0, str(p))
 
 from app import visit_faces as vf  # noqa: E402
-from app.vision_person_model import Crop, unit  # noqa: E402
+from app.vision_person_model import PEOPLE_KINDS, Crop, unit  # noqa: E402
+from orion.vision.room_visit import LOOK  # noqa: E402
 
 UNNAMED_SQL = """
 SELECT c.crop_id, c.individual_id, c.observed_at, c.stream_id, c.face_embedding FROM vision_crop_observation c
@@ -52,6 +58,52 @@ def held_out(album, day, groups=frozenset()):
     return out
 
 
+ROOM_VISITS_SQL = """
+SELECT stream_id, started_at, COALESCE(ended_at, last_seen_at) AS ended_at FROM vision_office_session
+WHERE stream_id = ANY(:st) AND started_at >= now() - interval '30 days' ORDER BY started_at
+"""
+ROOM_FACES_SQL = """
+SELECT crop_id, observed_at, face_embedding FROM vision_crop_observation
+WHERE stream_id = :s AND observed_at >= :lo AND observed_at <= :hi AND face_embedding IS NOT NULL AND label = ANY(:k)
+ORDER BY observed_at DESC
+"""
+
+
+def spread(faces):
+    """The same thinning as VISIT_FACES_SQL."""
+    return faces[:: max(1, -(-len(faces) // vf.MAX_FACES))][: vf.MAX_FACES]
+
+
+def rooms(conn, album, person, tz, streams) -> None:
+    from sqlalchemy import text
+
+    out = defaultdict(Counter)
+    for stream, start, end in conn.execute(text(ROOM_VISITS_SQL), {"st": streams}).fetchall():
+        end = min(end, datetime.now(timezone.utc))
+        rows = [(at, Crop(cid, vf.VISIT_CLUSTER, "", {vf.FACE: unit(v)}, stream)) for cid, at, v in conn.execute(
+            text(ROOM_FACES_SQL), {"s": stream, "lo": start - timedelta(minutes=1), "hi": end, "k": list(PEOPLE_KINDS)})]
+        kept = held_out(album, start.astimezone(tz).date().isoformat())
+        c, last, t = out[stream], None, start + timedelta(minutes=1)
+        c["visits"] += 1
+        c["3+ faces"] += len(rows) >= vf.MIN_FACES
+        c["8+ faces"] += len(rows) >= vf.MISFIT_MIN_FACES
+        whole = vf.read_visit(spread([f for _, f in rows]), person, kept).verdict
+        c[f"visit {whole}"] += 1
+        while t <= end + timedelta(minutes=1):
+            now = [f for at, f in rows if t - LOOK <= at <= t]
+            read = vf.read_now(spread(now), spread([f for at, f in rows if t - vf.NEWEST <= at <= t]), person, kept,
+                               held=last == vf.FITS)
+            c[f"min {read.verdict}"] += 1
+            c["changes"] += last is not None and last != read.verdict
+            last, t = read.verdict, t + timedelta(minutes=1)
+    cols = ["visits", "3+ faces", "8+ faces", "visit fits", "visit unsure", "visit misfit", "min fits", "min unsure",
+            "min misfit", "changes"]
+    print("room cameras, last 30 days (min = minutes a verdict stood; misfit counts only with one person in view)")
+    print(f"{'camera':<8}" + "".join(f"{c:>14}" for c in cols))
+    for stream in streams:
+        print(f"{stream:<8}" + "".join(f"{out[stream][c]:>14}" for c in cols))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dsn", required=True)
@@ -60,6 +112,7 @@ def main() -> int:
     ap.add_argument("--tz", default="America/Denver")
     ap.add_argument("--ungrouped", action="store_true", help="also leave out pictures already grouped with the visit")
     ap.add_argument("--sweep", action="store_true", help="also print other bars")
+    ap.add_argument("--rooms", action="store_true", help="replay the last 30 days at the room cameras")
     a = ap.parse_args()
     from sqlalchemy import create_engine, text
 
@@ -67,6 +120,9 @@ def main() -> int:
     eng = create_engine(a.dsn, connect_args={"options": "-c default_transaction_read_only=on -c statement_timeout=60000"})
     with eng.connect() as conn:
         album = vf.load_face_album(conn, tz)
+        if a.rooms:
+            rooms(conn, album, a.person, tz, ["cam0", a.laptop_stream])
+            return 0
         ids = [c.crop_id for s in album.values() for c in s.get(1, [])]
         stream = dict(conn.execute(text(STREAMS_SQL), {"i": ids}).fetchall())
         unnamed = conn.execute(text(UNNAMED_SQL), {"st": ["doorbell", "walkway", "cam0"]}).fetchall()

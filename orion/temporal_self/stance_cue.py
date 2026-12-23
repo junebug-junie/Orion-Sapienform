@@ -13,8 +13,8 @@ A frame warning "broadcast log silent" drops the attention clauses (the record o
 attends to has stopped) and keeps the rest.
 
 An open ``company`` arc (seam S1: someone at the room camera) adds "Someone has been here since
-21:02 [arc:<id>]", or, when the arc says who, "Juniper (from the face) has been here since ...": the
-ground stays beside the name.
+21:02 [arc:<id>]", or, when the visit's own row says who is there now, "Someone has been here since
+21:02, now Juniper (from the face)": the ground stays beside the name.
 
 A strain arc (strain loop part 1) adds "Strained since Sat 12:07 (GPU jobs backed up, cabinet too
 hot) [arc:<id>]" while it is open, or "Was strained 12:07 to 14:30 (...) [arc:<id>]" for today's
@@ -58,6 +58,7 @@ from orion.schemas.temporal_self import (
     TemporalSelfStanceCueV1,
 )
 from orion.retro.sitting import SITTING_SUBJECT_PREFIX
+from orion.vision.room_visit import NOW_PREFIX
 from orion.temporal_self.day import DEFAULT_TZ, as_utc, day_id_for, day_phase_for, day_window
 
 DEFAULT_MAX_AGE_SEC = 900.0
@@ -142,9 +143,10 @@ def _previous_clause(now: datetime, arc: ArcSummaryV1) -> str:
 
 def _company_clause(frame: TemporalSelfFrameV1, tz_name: str) -> tuple[str, list[ArcSummaryV1]] | None:
     """Someone at the room camera right now (an open company arc). Says who only when the arc has a
-    label: a name from a confirmed identity row, or the visit's own words with their ground, "Juniper
-    (from the face)", which durable-runs adds while serving the frame. Otherwise "Someone". A
-    stretch carried over midnight began before the day did: said so, not "00:00"."""
+    label: a name from a confirmed identity row, or the visit's own words with their ground, "now:
+    Juniper (from the face)", which durable-runs adds while serving the frame. Those are about the last
+    minutes and the stretch may be hours, so they are said apart. Otherwise "Someone". A stretch
+    carried over midnight began before the day did: said so, not "00:00"."""
     arc = frame.active_by_kind.get("company")
     if arc is None or arc.status != "open":
         opened = [a for a in frame.arcs_today if a.kind == "company" and a.status == "open"]
@@ -152,7 +154,8 @@ def _company_clause(frame: TemporalSelfFrameV1, tz_name: str) -> tuple[str, list
     if arc is None:
         return None
     label = arc.subject_label.strip()
-    who = (label[:1].upper() + label[1:]) if label else "Someone"
+    now_words = label[len(NOW_PREFIX):] if label.startswith(NOW_PREFIX) else ""
+    who = (label[:1].upper() + label[1:]) if label and not now_words else "Someone"
     began = as_utc(arc.began_at)
     assert began is not None
     if began <= day_window(frame.day_id, tz_name)[0]:
@@ -161,8 +164,8 @@ def _company_clause(frame: TemporalSelfFrameV1, tz_name: str) -> tuple[str, list
         since = began.astimezone(ZoneInfo(tz_name)).strftime("%H:%M")
     # The laptop travels: someone in front of it is not "here" in any room Orion knows.
     where = "in front of the laptop" if arc.subject_ref == "carbon" else "here"
-    have = "have" if " and " in who else "has"
-    return f"{who} {have} been {where} since {since} {_ref(arc)}.", [arc]
+    now_text = f", now {now_words}" if now_words else ""
+    return f"{who} has been {where} since {since}{now_text} {_ref(arc)}.", [arc]
 
 
 # The regulation step's strain causes (``orion.regulation.arousal.STRAIN_CAUSES``) in plain words.

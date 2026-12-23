@@ -872,12 +872,16 @@ because the laptop travels, and it opens no card about anyone. Each row holds:
   Juniper"s, and never stands in for a head a name or a stranger record already explains. A people count
   only counts when at least 2 windows held it (`CROWDED_MIN_WINDOWS`: one frame with a doubled box is not a
   second person). An unsure score for anyone in the album reads "(maybe)", not "someone I don't know".
-  The visit's faces check the guess (`app/visit_faces.py`, 2026-12-23): up to 40 faces from the last 30 minutes
-  with faces are averaged and compared with the person's labelled pictures (`vision_person_exemplar`, read live
+  The visit's faces check the guess (`app/visit_faces.py`, 2026-12-23): up to 40 faces spread over the visit
+  are averaged and compared with the person's labelled pictures (`vision_person_exemplar`, read live
   each pass: a label added or taken back counts within a minute). They fit -> "Juniper (from the face)". They are
   clearly not hers, and one person is in view -> "someone I don't know". In between, or under 3 faces ->
   "(probably)" stays. Nobody but the prior's person is ever named this way. The reading is in `who.face`.
-  Bars and how sure they are: `evals/run_visit_face_eval.py` (read-only, counts only).
+  `who` is about the whole visit (its head count is the most people the visit ever held). While the visit is open,
+  `who.now` is the same reading over the last 10 minutes only: chat reads that and nothing else
+  (`orion/vision/room_visit.py`). There "fits" also needs the newest 2 minutes to look like her, so a chair she left does
+  not keep her name, and a verdict is held over a small dip. `who.face_changes` keeps each change of that verdict.
+  Bars and how sure they are: `evals/run_visit_face_eval.py` (read-only, counts only; `--rooms` replays the last 30 days at the room cameras).
   Known limit: a lone stranger whose face is not seen well still reads "Juniper (probably)".
 - **timeline**: the stream's `camera_caption` rows (frame time from `frame_ts:`), opener "The person in the image
   is" removed, consecutive repeats folded (`last_at` = the last one). Council `visual_observation` rows are not activity.

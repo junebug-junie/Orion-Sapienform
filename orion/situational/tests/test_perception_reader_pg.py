@@ -165,10 +165,9 @@ def _visits_table(engine):
 
 
 def test_the_open_visit_says_who_and_a_missing_table_says_nothing(engine):
-    assert perception_reader.fetch_room_visits() == {}
+    assert perception_reader.fetch_room_visits() is None
     _visits_table(engine)
-    who = {"people": [{"name": "Juniper", "basis": "face"}], "unknown": 0, "prior_dominant": "juniper",
-           "face": {"last_at": str(NOW)}}
+    who = {"now": {"people": [{"name": "Juniper", "basis": "face"}], "unknown": 0, "prior_dominant": "juniper"}}
     with engine.begin() as conn:
         for sid, stream, ended in (("a", "carbon", None), ("b", "cam0", NOW)):
             conn.execute(text(

@@ -13,8 +13,9 @@ NOW = datetime(2026, 12, 23, 19, 30, tzinfo=timezone.utc)
 
 
 def who(*people, unknown=0, usual="juniper"):
-    return {"people": [{"name": n, "basis": b} for n, b in people], "unknown": unknown, "prior_dominant": usual,
-            "face": {"last_at": str(NOW - timedelta(minutes=2))}}
+    now = {"people": [{"name": n, "basis": b} for n, b in people], "unknown": unknown, "prior_dominant": usual}
+    # The whole visit says something else: it is never said as now.
+    return {"people": [{"name": "Juniper", "basis": "named"}], "unknown": 3, "prior_dominant": usual, "now": now}
 
 
 @pytest.mark.parametrize("stored, words, basis, several", [
@@ -43,24 +44,9 @@ def test_a_row_the_writer_stopped_refreshing_says_nothing():
     assert not current_visits([row(w=who(("Juniper", "prior")))], NOW)["carbon"].seen
 
 
-def test_a_face_seen_long_ago_is_a_guess_again():
-    old = {**who(("Juniper", "face")), "face": {"last_at": str(NOW - timedelta(minutes=31))}}
-    for w in (old, {**old, "face": None}):
-        v = current_visits([row(w=w)], NOW)["carbon"]
-        assert v.words == "Juniper (probably)" and not v.seen
-
-
-@pytest.mark.parametrize("ground", ["named", "matched"])
-def test_an_old_name_or_match_does_not_cover_whoever_sits_there_now(ground):
-    def words(minutes, verdict=None):
-        w = {"people": [{"name": "Juniper", "basis": ground, "last_at": str(NOW - timedelta(minutes=minutes))}],
-             "unknown": 0, "prior_dominant": "juniper", "face": {"verdict": verdict, "last_at": str(NOW)}}
-        return current_visits([row(w=w)], NOW)["carbon"]
-
-    assert words(29).basis == ground and words(29, "misfit").basis == ground
-    assert words(31).words == "Juniper (probably)" and not words(31).seen
-    assert words(31, "fits").words == "Juniper (from the face)"
-    assert words(31, "misfit").words == "someone I don't know"
+def test_a_row_without_now_says_nothing():
+    whole = {k: v for k, v in who(("Juniper", "face")).items() if k != "now"}
+    assert who_words(whole) == ("", None, False) and current_visits([row(w=whole)], NOW) == {}
 
 
 def arc(status="open", label="", kind="company", ref="carbon"):
@@ -80,9 +66,9 @@ def cue(a, w=None):
 
 
 def test_the_day_cue_says_who_and_on_what_ground():
-    assert "Juniper (from the face) has been in front of the laptop since 11:37 [arc:a1]." in cue(arc())[1]
-    assert "Someone I don't know has been in front of the laptop" in cue(arc(), who(unknown=1))[1]
-    assert "Juniper (probably) and someone I don't know have been" in cue(arc(), who(("Juniper", "prior"), unknown=1))[1]
+    assert "Someone has been in front of the laptop since 11:37, now Juniper (from the face) [arc:a1]." in cue(arc())[1]
+    assert "since 11:37, now someone I don't know [arc:a1]" in cue(arc(), who(unknown=1))[1]
+    assert "now Juniper (probably) and someone I don't know [arc:a1]" in cue(arc(), who(("Juniper", "prior"), unknown=1))[1]
 
 
 def test_only_an_open_unlabelled_company_arc_of_that_camera_is_labelled():

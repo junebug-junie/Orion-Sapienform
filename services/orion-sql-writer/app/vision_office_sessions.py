@@ -36,6 +36,10 @@ Since 2026-12-23 the visit's faces check that guess (``app/visit_faces.py``): th
 person's own labelled pictures. A match reads "Juniper (from the face)". Faces that are clearly not
 theirs take the guess away: "someone I don't know". Anything between leaves "(probably)".
 
+``who`` is about the whole visit: its head count is the most people the visit ever held. While the visit is
+open, ``who.now`` says the same thing about the last ten minutes only (``who_now``), and that is what chat
+reads. ``who.face_changes`` keeps each time the "now" verdict changed.
+
 Pure functions first, then the database cycle. No LLM: the timeline is the
 captions' own words with the "The person in the image is" opener removed.
 """
@@ -52,7 +56,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
 
 from app.visit_faces import FITS, MISFIT, UNSURE, FaceRead
-from orion.vision.room_visit import BASIS_WORDS
+from orion.vision.room_visit import BASIS_WORDS, LOOK
 
 logger = logging.getLogger("sql-writer.vision_office_sessions")
 
@@ -586,6 +590,7 @@ def _peak(conn, stream: str, lo: datetime, hi: datetime) -> Tuple[Optional[int],
 # per window (orion-vision-window projection.py), so one frame with a doubled box, a mirror or a monitor
 # would otherwise read as a second person and open a card about Juniper's own crop.
 CROWDED_MIN_WINDOWS = 2
+FACE_CHANGES_CAP = 50
 
 
 def sustained_peak(counts: Sequence[int], min_windows: int = CROWDED_MIN_WINDOWS) -> int:
@@ -605,7 +610,7 @@ def _stored(conn, stream: str, lo: datetime) -> Dict[str, dict]:
     from sqlalchemy import text
 
     return {r.session_id: dict(r._mapping) for r in conn.execute(text(
-        f"SELECT session_id, status, ask_id FROM {TABLE} WHERE stream_id = :s AND started_at >= :lo"),
+        f"SELECT session_id, status, ask_id, who, updated_at FROM {TABLE} WHERE stream_id = :s AND started_at >= :lo"),
         {"s": stream, "lo": lo - timedelta(seconds=PRE_SLACK_SEC)})}
 
 
@@ -629,10 +634,11 @@ OFFICE_ASKED_TODAY_SQL = (
 
 
 def face_of_visit(conn, stream: str, lo: datetime, hi: datetime, prior: Mapping[str, float],
-                  tz: ZoneInfo, cache: Optional[dict] = None) -> Optional[FaceRead]:
-    """What the visit's faces say about the person this camera's prior names, or None when there is
+                  tz: ZoneInfo, cache: Optional[dict] = None, now: bool = False, held: bool = False) -> Optional[FaceRead]:
+    """What the faces of [lo, hi] say about the person this camera's prior names, or None when there is
     nobody to ask about or the read failed (logged; the visit then keeps its "(probably)"). ``cache``
-    holds the album for one pass: it is read only when a visit has enough faces."""
+    holds the album for one pass: it is read only when a visit has enough faces. ``now``: the stricter
+    reading of who is here now (``visit_faces.read_now``)."""
     from app import visit_faces as vf
     from app.vision_person_model import PRIOR_DOMINANCE
 
@@ -645,15 +651,62 @@ def face_of_visit(conn, stream: str, lo: datetime, hi: datetime, prior: Mapping[
             faces, last_at = vf.visit_faces(conn, stream, lo, hi)
             if len(faces) >= vf.MIN_FACES and "album" not in cache:
                 cache["album"] = vf.load_face_album(conn, tz)
+            newest = vf.visit_faces(conn, stream, hi - vf.NEWEST, hi)[0] if now and len(faces) >= vf.MIN_FACES else []
     except Exception as exc:  # noqa: BLE001
         logger.warning("office_visit_face_read_failed stream=%s error=%s: %s", stream, type(exc).__name__, exc)
         return None
-    return vf.read_visit(faces, person, cache.get("album") or {}, last_at)
+    album = cache.get("album") or {}
+    return vf.read_now(faces, newest, person, album, last_at, held) if now else vf.read_visit(faces, person, album, last_at)
+
+
+def _reading(read: FaceRead) -> dict:
+    """The reading behind the words, so a wrong one can be traced. Never the vectors."""
+    def r3(x: Optional[float]) -> Optional[float]:
+        return None if x is None else round(x, 3)
+
+    return {"verdict": read.verdict, "faces": read.faces, "last_at": read.last_at, "score": r3(read.score),
+            "lead": r3(read.lead), "newest": r3(read.newest), "album": read.album}
+
+
+def _stored_who(prev: Optional[Mapping[str, Any]]) -> dict:
+    who = (prev or {}).get("who")
+    if isinstance(who, str):
+        try:
+            who = json.loads(who)
+        except ValueError:
+            who = None
+    return who if isinstance(who, dict) else {}
+
+
+def who_now(conn, span: Span, now: datetime, prior: Mapping[str, float], tz: ZoneInfo, known: Sequence[str],
+            cache: Optional[dict], prev: Optional[Mapping[str, Any]]) -> dict:
+    """``who_of_session`` over the last LOOK of an open visit: the records, the head count and the faces of
+    those minutes only. Two people an hour ago are not two people now, and a name given to somebody not seen
+    for ten minutes does not cover whoever sits there."""
+    from app.vision_person_model import PRIOR_DOMINANCE
+
+    lo = max(span.started_at - timedelta(seconds=PRE_SLACK_SEC), now - LOOK)
+    last = _stored_who(prev).get("now")
+    last = last if isinstance(last, dict) else {}
+    # A verdict is held only from the pass just before, not across a stop of this writer.
+    held = (last.get("face") or {}).get("verdict") == FITS and prev is not None and \
+        prev.get("updated_at") is not None and now - prev["updated_at"] <= LOOK
+    records, props, _ = _records(conn, span.stream_id, lo, now)
+    peak, _ = _peak(conn, span.stream_id, lo, now)
+    read = face_of_visit(conn, span.stream_id, lo, now, prior, tz, cache, now=True, held=held)
+    who = who_of_session(records, peak_people=peak, props=props, prior=prior, dominance=PRIOR_DOMINANCE,
+                         known_names=known, face=read.verdict if read else UNSURE)
+    out = {k: who[k] for k in ("text", "unknown", "unknown_reason", "peak_people", "prior_dominant")}
+    out["people"] = [{"name": p["name"], "basis": p["basis"]} for p in who["people"]]
+    if read is not None:
+        out["face"] = _reading(read)
+    return out
 
 
 def compute_session(conn, span: Span, now: datetime, cfg: OfficeSessionsConfig,
-                    prior: Mapping[str, float], cache: Optional[dict] = None) -> Tuple[dict, List[Record], Dict[str, List[Tuple]], Dict[str, bool]]:
-    """Read the visit's rows and build the row to store (no write)."""
+                    prior: Mapping[str, float], cache: Optional[dict] = None,
+                    prev: Optional[Mapping[str, Any]] = None) -> Tuple[dict, List[Record], Dict[str, List[Tuple]], Dict[str, bool]]:
+    """Read the visit's rows and build the row to store (no write). ``prev``: the row stored last pass."""
     end = span.ended_at or now
     lo = span.started_at - timedelta(seconds=PRE_SLACK_SEC)
     hi = end + timedelta(seconds=POST_SLACK_SEC)
@@ -662,19 +715,20 @@ def compute_session(conn, span: Span, now: datetime, cfg: OfficeSessionsConfig,
     peak, crowded = _peak(conn, span.stream_id, lo, hi)
     from app.vision_person_model import PRIOR_DOMINANCE
 
-    read = face_of_visit(conn, span.stream_id, lo, hi, prior, ZoneInfo(cfg.local_tz), cache)
+    tz, known, cache = ZoneInfo(cfg.local_tz), album_names(conn), {} if cache is None else cache
+    read = face_of_visit(conn, span.stream_id, lo, hi, prior, tz, cache)
     who = who_of_session(records, peak_people=peak, props=props, prior=prior, dominance=PRIOR_DOMINANCE,
-                         known_names=album_names(conn), face=read.verdict if read else UNSURE)
-    for p in who["people"]:
-        if p["basis"] in ("named", "matched"):   # when the record that carries the name was last seen, for "now"
-            name = p["name"].strip().casefold()
-            p["last_at"] = max((s[2] for r in records if name == str(r.label or r.guess or "").strip().casefold()
-                                for s in sightings.get(r.individual_id, [])), default=None)
+                         known_names=known, face=read.verdict if read else UNSURE)
     if read is not None:
-        # The reading behind the words, so a wrong one can be traced. Never the vectors.
-        who["face"] = {"verdict": read.verdict, "faces": read.faces, "last_at": read.last_at,
-                       "score": None if read.score is None else round(read.score, 3),
-                       "lead": None if read.lead is None else round(read.lead, 3)}
+        who["face"] = _reading(read)
+    changes = list(_stored_who(prev).get("face_changes") or [])
+    if span.ended_at is None:
+        who["now"] = who_now(conn, span, now, prior, tz, known, cache, prev)
+        verdict = (who["now"].get("face") or {}).get("verdict")
+        if verdict is not None and (not changes or changes[-1].get("verdict") != verdict):
+            changes.append({"at": now, **{k: who["now"]["face"][k] for k in ("verdict", "score", "lead", "newest")}})
+    if changes:
+        who["face_changes"] = changes[-FACE_CHANGES_CAP:]
     place = PLACE_WORDS.get(span.stream_id, f"view of {span.stream_id}")
     overlap = {iid: _overlaps(s, crowded) for iid, s in sightings.items()}
     settled = span.ended_at is not None and now >= span.ended_at + timedelta(seconds=cfg.settle_sec)
@@ -775,7 +829,7 @@ def run_office_sessions(conn, now: datetime, cfg: OfficeSessionsConfig, icfg,
             if prev is not None and prev["status"] == "closed":
                 continue
             row, records, sightings, overlap = compute_session(conn, span, now, cfg, prior_by_stream.get(stream) or {},
-                                                             cache)
+                                                             cache, prev)
             order = ask_candidates(records, row["_who"], overlap) + [
                 r.individual_id for r in records if r.label and r.label.strip()]
             row["imgs"] = json.dumps(_session_images(conn, order, now, icfg))

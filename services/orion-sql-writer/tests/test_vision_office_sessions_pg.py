@@ -422,16 +422,18 @@ def test_someone_elses_face_at_the_laptop_stops_the_guess_and_opens_no_card(pg) 
 
 
 @needs_pg
-def test_a_long_visit_reads_a_bounded_spread_of_its_newest_faces(pg) -> None:
+def test_a_long_visit_reads_a_bounded_spread_of_its_faces(pg) -> None:
     from app import visit_faces as vf
 
     with pg.begin() as conn:
         for i in range(500):
             crop(conn, f"v{i}", i * 10, face(0))
         faces, last = vf.visit_faces(conn, "cam0", at(-60), at(6000))
+        recent, _ = vf.visit_faces(conn, "cam0", at(4990 - 600), at(4990))
     assert len(faces) <= vf.MAX_FACES and last == at(4990)
     nums = sorted(int(c.crop_id[1:]) for c in faces)
-    assert nums[0] >= 499 - 180 and nums[-1] == 499 and nums[-1] - nums[0] > 150   # the last 30 minutes, spread
+    assert nums[0] < 20 and nums[-1] == 499
+    assert min(int(c.crop_id[1:]) for c in recent) == 499 - 60 and len(recent) <= vf.MAX_FACES
 
 
 @needs_pg
@@ -447,14 +449,56 @@ def test_a_failed_face_read_keeps_the_guess_and_the_visit(pg, monkeypatch) -> No
 
 
 @needs_pg
-def test_a_named_person_carries_when_that_record_was_last_seen(pg) -> None:
+def test_now_is_the_last_ten_minutes_not_the_visits_worst_window(pg) -> None:
+    """Two people an hour ago, one face that is not hers now: now says so, the visit keeps its own count."""
+    with pg.begin() as conn:
+        presence(conn, [("absent", None, -600), ("present", "absent", 0)] +
+                 [("present", "present", s) for s in range(600, 3601, 600)])
+        two_albums(conn)
+        for sec, n in ((60, 2), (66, 2), (3500, 1), (3560, 1)):
+            counts(conn, sec, n)
+        for i in range(10):
+            crop(conn, f"v{i}", 3100 + i * 40, face(1))
+    run(pg, at(3600))
+    who = sessions(pg)[0]["who"]
+    assert who["peak_people"] == 2 and who["text"] == "Juniper (probably) and someone I don't know"
+    assert who["now"]["peak_people"] == 1 and who["now"]["text"] == "someone I don't know"
+    assert who["now"]["face"]["verdict"] == "misfit"
+
+
+@needs_pg
+def test_a_name_covers_now_only_while_that_record_is_seen(pg) -> None:
     from sqlalchemy import text
 
     with pg.begin() as conn:
+        presence(conn, [("absent", None, -600), ("present", "absent", 0), ("present", "present", 600),
+                        ("present", "present", 1200)])
+        record(conn, "r1", [(20, 300)], label="Juniper", guess=None)
+    run(pg, at(800))
+    who = sessions(pg)[0]["who"]
+    assert who["now"]["text"] == who["text"] == "Juniper"
+    run(pg, at(1300))
+    who = sessions(pg)[0]["who"]
+    assert who["text"] == "Juniper" and who["now"]["text"] == "Juniper (probably)"
+
+
+@needs_pg
+def test_each_change_of_the_face_verdict_is_kept_and_the_closed_row_has_no_now(pg) -> None:
+    with pg.begin() as conn:
         juniper_visit(conn)
-        conn.execute(text("UPDATE vision_individual SET label = 'Juniper' WHERE individual_id = 'r1'"))
-        want = conn.execute(text("SELECT max(ended_at) FROM vision_individual_sighting WHERE individual_id = 'r1'")).scalar()
-        every = conn.execute(text("SELECT max(ended_at) FROM vision_individual_sighting")).scalar()
-    run(pg, at(200))
-    (p,) = sessions(pg)[0]["who"]["people"]
-    assert p["basis"] == "named" and datetime.fromisoformat(p["last_at"]) == want and want < every
+        two_albums(conn)
+        for i in range(10):
+            crop(conn, f"a{i}", 20 + i * 5, face(0))
+    run(pg, at(60))
+    run(pg, at(120))
+    with pg.begin() as conn:
+        for i in range(5):
+            crop(conn, f"b{i}", 200 + i * 5, face(1))        # somebody else takes the chair
+    run(pg, at(230))
+    who = sessions(pg)[0]["who"]
+    assert [c["verdict"] for c in who["face_changes"]] == ["fits", "unsure"]
+    assert who["now"]["text"] == "Juniper (probably)" and who["now"]["face"]["newest"] < 0.5
+    run(pg, at(5000))
+    (row,) = sessions(pg)
+    assert row["status"] == "closed" and "now" not in row["who"]
+    assert [c["verdict"] for c in row["who"]["face_changes"]] == ["fits", "unsure"]

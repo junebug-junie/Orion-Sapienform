@@ -33,7 +33,7 @@ from orion.situational.street_material import (
     split_caption_sql,
     street_caption_line,
 )
-from orion.vision.room_visit import OPEN_VISITS_SQL, RoomVisit, current_visits
+from orion.vision.room_visit import LOOK, OPEN_VISITS_SQL, RoomVisit, current_visits
 from orion.vision.motion_story_gate import gate_passed, gate_verdicts_sql, tally_from_counts
 from orion.vision.walkway_rollup import LIVING_KINDS, count_range, local_midnight, split_note, window_peak
 
@@ -281,13 +281,14 @@ def fetch_latest_percept(
 _visits_read_warned = False
 
 
-def fetch_room_visits(*, now: datetime | None = None, engine: Any | None = None) -> dict[str, RoomVisit]:
-    """stream -> who is at that room camera now (`orion/vision/room_visit.py`). Fail-open to {}: the
-    Room line then says "Someone", as it did before. A role without the read says so once, not every turn."""
+def fetch_room_visits(*, now: datetime | None = None, engine: Any | None = None) -> dict[str, RoomVisit] | None:
+    """stream -> who is at that room camera now (`orion/vision/room_visit.py`). None when it could not be
+    read: the Room line then says "Someone", as it did before, and the brief's diagnostics say "unread", so a
+    missing grant is not mistaken for an empty room. The log says it once, not every turn."""
     global _visits_read_warned
     engine = engine if engine is not None else _get_engine()
     if engine is None:
-        return {}
+        return None
     try:
         with engine.connect() as conn:
             rows = [dict(r._mapping) for r in conn.execute(text(OPEN_VISITS_SQL))]
@@ -295,7 +296,7 @@ def fetch_room_visits(*, now: datetime | None = None, engine: Any | None = None)
     except Exception as exc:  # noqa: BLE001 -- fail-open by contract
         logger.log(logging.DEBUG if _visits_read_warned else logging.WARNING, "situation_room_visits_read_failed err=%s", exc)
         _visits_read_warned = True
-        return {}
+        return None
 
 
 def fetch_newest_caption(
@@ -327,7 +328,9 @@ def fetch_newest_caption(
     if row is None:
         return None
     observed_at = row[1] if row[1].tzinfo else row[1].replace(tzinfo=timezone.utc)
-    words = " ".join(str(row[0]).split())[:CAPTION_MAX_CHARS].rstrip()
+    words = " ".join(str(row[0]).split()).replace('"', "'")   # the caption stands in double quotes
+    if len(words) > CAPTION_MAX_CHARS:
+        words = words[:CAPTION_MAX_CHARS].rsplit(" ", 1)[0].rstrip(" ,;:.") + "..."
     return {"scene_summary": f'Caption of one frame: "{words}"', "observed_at": observed_at}
 
 
@@ -557,7 +560,8 @@ def presence_fragment(
 
     `visit`, when the visit's own row says who (`fetch_room_visits`), is used when there is no such
     match. Its words carry their ground: "Juniper (from the face)", "Juniper (probably)", "someone I
-    don't know".
+    don't know". They are about the last minutes, the duration is how long SOMEBODY has been in view, so
+    the two are said apart: nobody checked that it was the same person all along.
 
     Public (promoted from `orion.situational.context`'s own private copy,
     2026-08-25) so a second caller -- `endogenous_outreach.py`'s presence-
@@ -570,15 +574,16 @@ def presence_fragment(
     duration = coarse_duration(since_sec)
     # Enrolled label from the DB: one line, bounded, and placeholders are not names.
     name = " ".join(str(subject or "").split())[:40]
-    have = "has"
     if name.lower() in _NOT_A_NAME:
         who, tag = "Someone", ""
         if visit is not None and visit.words:
-            who, have = visit.words[:1].upper() + visit.words[1:], "have" if visit.several else "has"
+            if state == "present":
+                return f"In view now: {visit.words}. Someone has been in view for {duration}."
+            who = visit.words[:1].upper() + visit.words[1:]
     else:
         who, tag = name[:1].upper() + name[1:], " (matched by face)"
     if state == "present":
-        return f"{who} {have} been in view for {duration}{tag}."
+        return f"{who} has been in view for {duration}{tag}."
     return f"{who} stepped out of view {duration} ago{tag}."
 
 
@@ -932,6 +937,7 @@ def _plural(kind: str) -> str:
 # splits a person). Anything not listed (vehicle, bicycle, stroller, ...) is a
 # thing and keeps its count. One list, shared with the rollups.
 _LIVING_KINDS = LIVING_KINDS
+_PERSON_KINDS = frozenset({"person", "man", "woman", "child", "kid"})
 
 
 def _recurring_phrase(kind: str, days: list[int]) -> str:
@@ -1219,6 +1225,7 @@ def summarize_street(
     stationary_people: int | Mapping[str, int] | None = None,
     stories: list[dict[str, Any]] | None = None,
     individual_windows: Mapping[str, dict[str, Any]] | None = None,
+    room_visit: RoomVisit | None = None,
 ) -> list[str]:
     """Pure: rows in, a few short plain-English lines out.
 
@@ -1235,6 +1242,8 @@ def summarize_street(
     `individual_windows` maps an individual id to its
     `_STREET_INDIVIDUAL_WINDOWS_SQL` row (None: unread; individuals keep the
     older wording, which can make no absence claim for an old window).
+    `room_visit` is the visit going on at a room camera: its words say who is there, the same as the Room
+    line of the same brief, instead of a second guess from the person records.
     """
     lines: list[str] = []
     camera = (camera or "").strip() or "camera"
@@ -1256,6 +1265,9 @@ def summarize_street(
         lines.append(caption)
 
     # 1. Who is around (last 15 minutes).
+    if room_visit is not None and room_visit.words:
+        lines.append(f"On the {camera} in the last {int(LOOK.total_seconds() // 60)} minutes: {room_visit.words}.")
+        sightings = [r for r in sightings or [] if str(r.get("kind") or "").strip() not in _PERSON_KINDS]
     living = sorted({str(r.get("kind") or "").strip() for r in sightings or []} & _LIVING_KINDS)
     peaks: dict[str, int] | None = None
     if people_windows is not None:
@@ -1597,6 +1609,8 @@ def fetch_street_summary(
         except Exception as exc:  # noqa: BLE001
             logger.info("situation_street_patio_decode_failed err=%s", exc)
 
+    # Only a room camera has visits; the street's own people never read as one.
+    visit = (fetch_room_visits(now=now, engine=engine) or {}).get(stream_id) if sightings else None
     try:
         lines = summarize_street(
             sightings=sightings,
@@ -1613,6 +1627,7 @@ def fetch_street_summary(
             stationary_people={str(r.get("kind") or ""): int(r.get("n") or 0) for r in stationary_rows or []},
             stories=stories,
             individual_windows=individual_windows,
+            room_visit=visit,
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning("situation_street_summarize_failed err=%s", exc)

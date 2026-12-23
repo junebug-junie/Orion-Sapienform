@@ -51,7 +51,7 @@ from orion.telemetry.cabinet_snapshot_merge import (
     device_label_from_sources,
     load_merged_cabinet_sensors,
 )
-from orion.vision.room_visit import RoomVisit
+from orion.vision.room_visit import LOOK, RoomVisit
 from orion.weather import openmeteo
 from orion.schemas.situation import (
     AffectContextV1,
@@ -1770,7 +1770,11 @@ async def _resolve_presence_and_identity_ask(
     someone_present = bool(fresh and presence and presence.get("state") == "present")
     visit = None
     if fresh and presence and presence.get("state") in ("present", "recent"):
-        visit = (await asyncio.to_thread(fetch_room_visits)).get(str(stream_id))
+        visits = await asyncio.to_thread(fetch_room_visits)
+        visit = (visits or {}).get(str(stream_id))
+        # "unread" (no grant, no table) and "no_fresh_row" (the writer stopped) both leave the line at "Someone".
+        diagnostics.provider_status["perception_who"] = (
+            "unread" if visits is None else "no_fresh_row" if visit is None else visit.basis or "unknown_person")
 
     if confirmed or (someone_present and visit is not None and visit.seen and not visit.several
                      and (visit.basis == "face" or not identity_uncertain)):
@@ -2016,8 +2020,9 @@ async def _build_room_perception_context(
     if state in ("present", "recent") and reading.stream_id and not (percept or {}).get("named_scene"):
         within = float(cfg.perception_max_age_seconds)
         if reading.visit is not None and reading.visit.started_at is not None:
-            # Not a caption of whoever was there before this visit.
-            within = min(within, (datetime.now(timezone.utc) - reading.visit.started_at).total_seconds() + 60.0)
+            # From the same minutes as the name beside it, and never of whoever was there before this visit.
+            within = min(within, LOOK.total_seconds(),
+                         (datetime.now(timezone.utc) - reading.visit.started_at).total_seconds() + 60.0)
         percept = await asyncio.to_thread(
             fetch_newest_caption, reading.stream_id, fresh_sec=within
         ) or percept

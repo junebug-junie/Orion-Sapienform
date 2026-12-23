@@ -44,8 +44,7 @@ class _Pool:
 
 def visit(age=20):
     return {"stream_id": "carbon", "started_at": NOW, "updated_at": NOW - timedelta(seconds=age),
-            "who": {"people": [{"name": "Juniper", "basis": "face"}], "unknown": 0, "prior_dominant": "juniper",
-                    "face": {"last_at": NOW.isoformat()}}}
+            "who": {"now": {"people": [{"name": "Juniper", "basis": "face"}], "unknown": 0, "prior_dominant": "juniper"}}}
 
 
 def frame(arc=ARC):
@@ -60,7 +59,7 @@ def read(stored, visits):
 def test_an_open_company_arc_is_served_with_who_and_the_ground():
     got, _ = read(frame(), [visit()])
     assert got["arcs_today"][0]["subject_label"] == got["active_by_kind"]["company"]["subject_label"] == \
-        "Juniper (from the face)"
+        "now: Juniper (from the face)"
 
 
 @pytest.mark.parametrize("visits", [[], [visit(age=3600)], RuntimeError("relation does not exist")])

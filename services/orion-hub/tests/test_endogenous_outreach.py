@@ -219,6 +219,20 @@ def _install_fake_engine(monkeypatch, rows):
     return captured
 
 
+def test_the_camera_line_says_who_in_the_visit_rows_words(monkeypatch) -> None:
+    from orion.vision.room_visit import RoomVisit
+
+    visits = {"cam0": RoomVisit("cam0", None, "Juniper (from the face)", "face")}
+    for name, value in (("fetch_presence", lambda sid, *, engine=None: {"state": "present", "since_sec": 60.0}),
+                        ("fetch_room_visits", lambda *, engine=None: visits)):
+        monkeypatch.setitem(_fetch_embodied_presence.__globals__, name, value)
+    _install_fake_scripts_settings(monkeypatch, ENDOGENOUS_OUTREACH_PERCEPTION_STREAM_ID="cam0")
+    _install_fake_scripts_pg_engine(monkeypatch, engine=object())
+    assert _fetch_embodied_presence()["visit"].words == "Juniper (from the face)"
+    visits = None   # the read failed: "Someone", as before
+    assert "visit" not in _fetch_embodied_presence()
+
+
 def test_fetch_embodied_presence_uses_configured_stream_id_and_shared_engine(monkeypatch) -> None:
     # Patches the exact global namespace `_fetch_embodied_presence` itself
     # closes over (via `__globals__`), not a fresh `import

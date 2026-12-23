@@ -23,7 +23,7 @@ The bars were chosen with ``evals/run_visit_face_eval.py``, on other days than t
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Dict, List, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
@@ -39,10 +39,19 @@ FITS, MISFIT, UNSURE = "fits", "misfit", "unsure"
 VISIT_CLUSTER = "visit"
 # Fewer faces than this say nothing (one frame can catch a blur, a photo or a person on a screen).
 MIN_FACES = 3
-# The faces read per visit: at most this many, spread over the last FACE_SPAN before the newest one. Faces
-# seconds apart are one look; spread, they are many. Bounded however long the visit is.
+# The faces read per stretch: at most this many, spread over it. Faces seconds apart are one look; spread,
+# they are many. Bounded however long the stretch is.
 MAX_FACES = 40
-FACE_SPAN = timedelta(minutes=30)
+# "Who is here now" also asks the newest minutes alone. Somebody who has just taken the chair is a small part
+# of a ten-minute average: without this the average can keep her name on a chair she left.
+NEWEST = timedelta(minutes=2)
+NEWEST_AT = 0.55
+NEWEST_LEAD = -0.10
+# A verdict of "fits" is held on a slightly lower bar than it was reached on, or a lead near zero flips the
+# words from one minute to the next (22 times in 190 minutes on 2026-12-23, against 10 with the hold and the
+# check of the newest minutes: ``run_visit_face_eval.py --rooms``).
+HOLD_AT = 0.55
+HOLD_LEAD = -0.06
 # Newest album faces kept per person. The largest album had 96 in December 2026.
 ALBUM_FACES_PER_PERSON = 200
 # A person with fewer face pictures than this is not compared: the best of two pictures is luck.
@@ -67,6 +76,8 @@ class FaceRead:
     score: Optional[float] = None
     lead: Optional[float] = None     # over the best other person in the album
     last_at: Optional[datetime] = None
+    album: int = 0                   # labelled faces of that person it was compared with
+    newest: Optional[float] = None   # score of the newest minutes alone (only read for "now")
 
 
 Album = Dict[str, Dict[int, List[Crop]]]
@@ -81,7 +92,7 @@ def judge(score: Optional[float], lead: Optional[float], faces: int, *, fits_at:
           misfit_below: float = MISFIT_BELOW, misfit_lead: float = MISFIT_LEAD) -> str:
     if score is None or faces < MIN_FACES:
         return UNSURE
-    if score >= fits_at and (lead is None or lead > 0):
+    if score >= fits_at and lead is not None and lead > 0:   # no second person to compare with: not sure
         return FITS
     if faces >= MISFIT_MIN_FACES and (score < misfit_below or (lead is not None and lead < -misfit_lead)):
         return MISFIT
@@ -110,10 +121,30 @@ def scores(faces: Sequence[Crop], person: str, album: Album, cfg: PersonModelCon
 
 
 def read_visit(faces: Sequence[Crop], person: str, album: Album, last_at: Optional[datetime] = None) -> FaceRead:
+    size = len(album.get(_person_key(album, person) or "", {}).get(1, []))
     if len(faces) < MIN_FACES:
-        return FaceRead(UNSURE, len(faces), last_at=last_at)
+        return FaceRead(UNSURE, len(faces), last_at=last_at, album=size)
     score, lead = scores(faces, person, album)
-    return FaceRead(judge(score, lead, len(faces)), len(faces), score, lead, last_at)
+    return FaceRead(judge(score, lead, len(faces)), len(faces), score, lead, last_at, size)
+
+
+def read_now(faces: Sequence[Crop], newest: Sequence[Crop], person: str, album: Album,
+             last_at: Optional[datetime] = None, held: bool = False) -> FaceRead:
+    """``read_visit`` for "who is here now". ``held``: the pass before said "fits", so a small dip keeps it.
+    ``newest``: the faces of the last NEWEST minutes. When they do not look like the person, the average
+    of the longer stretch is about somebody who may have left: never "fits"."""
+    read = read_visit(faces, person, album, last_at)
+    if read.score is None or read.lead is None:
+        return read
+    verdict = read.verdict
+    if held and verdict == UNSURE and read.score >= HOLD_AT and read.lead > HOLD_LEAD:
+        verdict = FITS
+    score = lead = None
+    if len(newest) >= MIN_FACES:
+        score, lead = scores(newest, person, album)
+        if verdict == FITS and score is not None and (score < NEWEST_AT or (lead is not None and lead <= NEWEST_LEAD)):
+            verdict = UNSURE
+    return replace(read, verdict=verdict, newest=score)
 
 
 # --------------------------------------------------------------------------- database
@@ -124,9 +155,6 @@ WITH f AS (
   FROM vision_crop_observation
   WHERE stream_id = :s AND observed_at >= :lo AND observed_at <= :hi AND face_embedding IS NOT NULL
     AND label = ANY(:k)
-    AND observed_at >= (SELECT max(observed_at) FROM vision_crop_observation WHERE stream_id = :s
-                        AND observed_at >= :lo AND observed_at <= :hi AND face_embedding IS NOT NULL
-                        AND label = ANY(:k)) - CAST(:span AS interval)
 )
 SELECT c.crop_id, c.observed_at, c.face_embedding FROM f JOIN vision_crop_observation c USING (crop_id)
 WHERE (f.rn - 1) % GREATEST(1, CAST(ceil(f.n / CAST(:cap AS float8)) AS int)) = 0
@@ -146,11 +174,12 @@ SELECT person_label, crop_id, polarity, individual_id, observed_at, face_embeddi
 
 
 def visit_faces(conn, stream: str, lo: datetime, hi: datetime) -> "tuple[List[Crop], Optional[datetime]]":
+    """(at most MAX_FACES faces spread over [lo, hi], newest first; when the newest was seen)."""
     from sqlalchemy import text
 
     from app.vision_person_model import PEOPLE_KINDS
 
-    rows = conn.execute(text(VISIT_FACES_SQL), {"s": stream, "lo": lo, "hi": hi, "span": FACE_SPAN,
+    rows = conn.execute(text(VISIT_FACES_SQL), {"s": stream, "lo": lo, "hi": hi,
                                                "cap": MAX_FACES, "k": list(PEOPLE_KINDS)}).fetchall()
     return ([Crop(r[0], VISIT_CLUSTER, "", {FACE: unit(r[2])}, stream) for r in rows],
             max((r[1] for r in rows), default=None))

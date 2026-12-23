@@ -23,6 +23,7 @@ shutter needs her hands.
 With the name guess on (step 2 of the deploy order), one person alone at the laptop reads "Juniper (probably)". The faces of
 the visit then check that guess against the pictures Juniper labelled (`services/orion-sql-writer/app/visit_faces.py`): they
 fit -> "Juniper (from the face)"; they are clearly someone else's -> "someone I don't know"; not clear -> "(probably)" stays.
+Chat says who is there from the last ten minutes only. The laptop's row for the whole visit is a record of the visit.
 The office camera works the same way. Known limit: a person whose face is not seen well still reads "(probably)", and a wrong
 visit cannot be corrected at the laptop (issue #5754): no card
 opens, and the motion-story page shows only the walkway and the doorbell. Leaving `carbon` out of

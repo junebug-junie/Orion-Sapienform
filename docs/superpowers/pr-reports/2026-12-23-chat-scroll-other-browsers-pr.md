@@ -83,11 +83,13 @@ node --test static/js/chat-scroll.test.js
 
 ```text
 python services/orion-hub/evals/consult_fold_browser.py   (mocked API and socket, nothing live)
-Clean runs, 111 of 111 each time:
-GitHub runner:                      Chromium 10 of 10, Firefox 10 of 10, WebKit 10 of 10
-athena at a load of 200 to 306:     Chromium 2 of 2, Firefox 3 of 3, WebKit 5 of 5
-Then Orion's second review added one check and stricter self-tests. Since then, 112 of 112 once in each browser
-on athena at a load of 165 to 220.
+On the final code (e4dfec0eca), GitHub runner, run 51455387025 (throwaway commit 8a3e140893: only the workflow differs):
+                                    Chromium      Firefox       WebKit
+clean, 112 of 112 checks            10 of 10      10 of 10      10 of 10
+row.focus() after a harness step    5 of 5 fail   5 of 5 fail   5 of 5 fail, each names agent-claude-trace.js
+WebKit is Playwright's Linux build, not Safari itself.
+Before Orion's second review, with 111 checks: 30 of 30 clean on GitHub (run 51407485383, code 85ec6e4430), and
+10 of 10 on athena at a load of 200 to 306.
 The page with real scrollbars is the only one Firefox opens in a window, on a virtual screen. It measured 1440 x 1000.
 All widths here come from these test browsers, not from Juniper's.
 WebKit is Playwright's Linux build, not Safari itself.
@@ -99,6 +101,7 @@ two focus() calls a frame apart, WebKit                     failed, names both (
 the trap's look before the next scroll removed, WebKit      2 failed: "a focus, then a scroll back: 1 of 2"
 the trap reports without a file name, WebKit                3 failed: each page's self-test
 Firefox with no screen                                      1 failed: the scrollbar check
+no frame is ever drawn, WebKit                              stops: "the browser draws a frame within 20 s"
 the trap's hidden-chat guard removed, WebKit                3 failed: "a focus, then chat is hidden: 2 of 1"
 
 Before the waits followed drawn frames, at a load of about 200: two clean WebKit runs each failed 1 of 111,
@@ -133,6 +136,9 @@ None. No service code changed.
   - Evidence: 5 of 5 in each browser, the whole new message below the view until the next one.
 - Finding (Orion's review): two branches of the late `focus()` code had no guard in CI; the scrollbar check ran in Chromium only; `bottom_gap()` could hide a slow return to the bottom; the env key could change the pytest run; Playwright was not pinned; the job was never seen red.
   - Fix: all six.
+  - Evidence: the runs above.
+- Finding (Orion's third review): a frame that never comes would hang the job; the repeat runs were not on the final code.
+  - Fix: the check stops after 20 s without a frame; the check step may take 10 minutes and the job 30; the runs were repeated.
   - Evidence: the runs above.
 - Finding (Orion's second review): Firefox could lose its scrollbar and stay green; nothing showed the window's real size; nothing in CI checked that a report names its file.
   - Fix: all three.

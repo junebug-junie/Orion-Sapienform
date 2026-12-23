@@ -313,7 +313,7 @@
         <div class="hub-pop__head"><h2>Pending attention</h2><button type="button" class="hub-button" data-hub-pop-close>Close</button></div>
 <div class="bg-gray-900 rounded-2xl shadow-lg p-5 space-y-3">
           <div class="flex items-center justify-between">
-            <div class="text-xs uppercase tracking-wide text-gray-500">Pending Attention</div>
+            <div class="hub-said-above text-xs uppercase tracking-wide text-gray-500">Pending Attention</div>
             <div class="flex items-center gap-2">
               <span id="attentionCount" class="text-[10px] text-gray-500">0</span>
               <button
@@ -335,7 +335,7 @@
 <div id="hubNotificationsPanel" class="bg-gray-900 rounded-2xl shadow-lg p-5 space-y-3" data-notification-batch-threshold="5" title="Notifications reflect server recent events; refresh reloads the Hub cache, not full history.">
           <div class="flex items-center justify-between">
             <div class="flex items-center gap-2">
-              <div class="text-xs uppercase tracking-wide text-gray-500">Notifications</div>
+              <div class="hub-said-above text-xs uppercase tracking-wide text-gray-500">Notifications</div>
               
             </div>
             <div class="flex items-center gap-2">
@@ -366,7 +366,7 @@
 <div class="w-full bg-gray-900 rounded-2xl shadow-lg p-5 space-y-3">
         <div class="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h3 class="text-lg font-semibold text-white">Workflow Schedules</h3>
+            <h3 class="hub-said-above text-lg font-semibold text-white">Workflow Schedules</h3>
             <div id="scheduleInventoryMeta" class="text-[11px] text-gray-400">Durable schedule inventory from Actions.</div>
           </div>
           <div class="flex items-center gap-2">
@@ -408,7 +408,7 @@
     <div id="appPanels">
       <section id="hub" data-panel="hub">
         <div id="hubTabPanel" class="flex flex-col gap-6">
-      <!-- World Pulse ticker (2026-12-22): headlines from GET /api/world-pulse/latest. hub-home.js. -->
+      <!-- World Pulse ticker (2026-12-22): headlines of the run app.js loaded. hub-home.js. -->
       <section id="hubTicker" class="hub-ticker" aria-label="Daily World Pulse">
         <button type="button" class="hub-ticker__label" data-hub-pop-open="hubPopPulse" aria-haspopup="dialog">World Pulse <span id="hubTickerDate"></span></button>
         <div class="hub-ticker__wrap"><div id="hubTickerTrack" class="hub-ticker__track"></div></div>
@@ -766,12 +766,12 @@
            picks the deck and fills each tile from what the card's own module wrote. --> 
       <section id="hubDecks" class="hub-decks" aria-label="Orion's cards">
         <div class="hub-tiles">
-          <button type="button" class="hub-tile" data-hub-tile="asks" aria-pressed="true"><span class="hub-tile__top"><span>Orion is asking</span><span class="hub-tile__count" data-hub-tile-count>–</span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
-          <button type="button" class="hub-tile" data-hub-tile="chores" aria-pressed="false"><span class="hub-tile__top"><span>Chores</span><span class="hub-tile__count" data-hub-tile-count>–</span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
-          <button type="button" class="hub-tile" data-hub-tile="people" aria-pressed="false"><span class="hub-tile__top"><span>People Orion knows</span><span class="hub-tile__count" data-hub-tile-count>–</span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
-          <button type="button" class="hub-tile" data-hub-tile="pages" aria-pressed="false"><span class="hub-tile__top"><span>Orion's memory pages</span><span class="hub-tile__count" data-hub-tile-count>–</span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
-          <button type="button" class="hub-tile" data-hub-tile="projects" aria-pressed="false"><span class="hub-tile__top"><span>Orion's projects</span><span class="hub-tile__count" data-hub-tile-count>–</span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
-          <button type="button" class="hub-tile" data-hub-tile="wants" aria-pressed="false"><span class="hub-tile__top"><span>Orion's wants</span><span class="hub-tile__count" data-hub-tile-count>–</span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
+          <button type="button" class="hub-tile" data-hub-tile="asks" aria-pressed="true"><span class="hub-tile__top"><span>Orion is asking</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">waiting</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
+          <button type="button" class="hub-tile" data-hub-tile="chores" aria-pressed="false"><span class="hub-tile__top"><span>Chores</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">open</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
+          <button type="button" class="hub-tile" data-hub-tile="people" aria-pressed="false"><span class="hub-tile__top"><span>People Orion knows</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">by name</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
+          <button type="button" class="hub-tile" data-hub-tile="pages" aria-pressed="false"><span class="hub-tile__top"><span>Orion's memory pages</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">pages</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
+          <button type="button" class="hub-tile" data-hub-tile="projects" aria-pressed="false"><span class="hub-tile__top"><span>Orion's projects</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">active</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
+          <button type="button" class="hub-tile" data-hub-tile="wants" aria-pressed="false"><span class="hub-tile__top"><span>Orion's wants</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">held</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
         </div>
         <div id="hubDeckBody" class="hub-deck-body" data-deck="asks">
           <div class="hub-deck-bar">

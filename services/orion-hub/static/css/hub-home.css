@@ -30,7 +30,7 @@ html { scroll-padding-top: 4.5rem; }
 .hub-pop__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 .hub-pop__head h2 { font-size: 20px; font-weight: 700; color: #fff; }
 /* the pop-up's own title says it already */
-.hub-pop__head + div > :first-child > div:first-child:not(:has(*)), #hubNotificationsPanel > :first-child > :first-child, #hubPopSchedules h3 { visibility: hidden; height: 0; }
+.hub-said-above { visibility: hidden; height: 0; }
 #attentionList, #notificationList, #scheduleInventoryList { max-height: none; }
 /* The notify settings drawer's own Close was under the top bar (z 40). */
 #settingsPanel { z-index: 48; }
@@ -40,6 +40,7 @@ body.hub-pop-open { overflow: hidden; }
 .hub-ticker { display: flex; align-items: stretch; min-width: 0; border: 1px solid #1f2937; border-radius: 12px; background: #0f172a; overflow: hidden; }
 .hub-ticker__label { flex: none; padding: 0 14px; background: #1e1b4b; color: #e0e7ff; font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
 #hubTickerDate { font-weight: 500; letter-spacing: 0; color: #c7d2fe; }
+#hubTickerDate.is-old { color: #fcd34d; }
 .hub-ticker__wrap { flex: 1 1 0; min-width: 0; overflow: hidden; }
 .hub-ticker__track { display: flex; width: max-content; animation: hub-tick 90s linear infinite; }
 .hub-ticker__track.is-still { animation: none; }
@@ -122,7 +123,9 @@ body.hub-pop-open { overflow: hidden; }
 .hub-tile:hover { border-color: #6366f1; }
 .hub-tile[aria-pressed="true"] { border-color: #818cf8; background: #1e1b4b; }
 .hub-tile__top { width: 100%; display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 14px; font-weight: 600; }
+.hub-tile__num { white-space: nowrap; }
 .hub-tile__count { font-size: 22px; font-weight: 700; }
+.hub-tile__unit { font-size: 11px; font-weight: 500; color: #9ca3af; }
 .hub-tile[data-hub-tile="asks"] .hub-tile__count { color: #fcd34d; }
 .hub-tile__teaser { font-size: 12px; color: #d1d5db; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .hub-deck-body { position: relative; min-width: 0; }
@@ -158,9 +161,10 @@ body.hub-pop-open { overflow: hidden; }
   .hub-waiting button { padding: 0 6px; gap: 3px; }
   .hub-deck-bar { position: static; margin-bottom: 8px; }
   .hub-deck-body > :not(.hub-deck-bar) > :first-child { padding-right: 0; }
-  #hubTickerDate, .hub-ticker__all { display: none; }
+  #hubTickerDate:not(.is-old), .hub-ticker__all { display: none; }
   .hub-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .hub-composer-sep { display: none; }
+  .hub-tile__top { flex-direction: column; gap: 0; }
 }
 /* On a phone the way to the other tabs comes before the clock. */
 @media (max-width: 479px) {

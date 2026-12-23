@@ -16,6 +16,8 @@ No broader arc found. I searched the design specs with "hub" in their name and t
 ## Related tickets
 
 - Someone still has to prove on the live Hub that a chat turn and a deep turn run side by side: issue #5723. This moves the buttons that proof clicks, and does not do the proof.
+- World Pulse summaries only repeat the headline, so a story card has little to read: issue #5767. The reader hides the repeats. It does not write better text.
+- Text quoted into the chat is stored as Juniper's own words: issue #5768. This puts the run id into the quote. The rest needs a decision.
 
 ## What this changes
 
@@ -33,13 +35,15 @@ For Orion, their open questions are counted beside the chat, not further down th
 
 - It does not change what any panel loads, saves or sends. Controls were moved with their ids kept.
 - It does not link a World Pulse story to its source. The digest sends no link.
-- It is not verified on the running Hub. The ticker has only been seen with made-up stories, because the live Hub had no World Pulse run to show at 2026-12-23 01:55Z. The voice bar has not been seen with real sound.
+- It does not make the stories richer. The digest's summaries repeat the headline (issue #5767).
+- It is not verified on the running Hub. The ticker was drawn on a test page with the real digest of 2026-12-22. The voice bar has not been seen with real sound.
 
 ## Summary
 
 - `templates/index.html`: home tab rebuilt by moving existing elements.
-- New `static/js/hub-home.js` and `static/css/hub-home.css`. `app.js` and `style.css` are untouched.
-- `hub-home.js` fetches only World Pulse. Other counts are read from what the older modules already wrote into the page.
+- New `static/js/hub-home.js` and `static/css/hub-home.css`. `style.css` is untouched. `app.js` gains an event with the World Pulse run it loaded, and a mark on each tray row.
+- `hub-home.js` fetches nothing. Counts are read from what the older modules already wrote into the page.
+- `orion-world-pulse`: `GET /api/world-pulse/latest` answers from the stored runs after a restart. Before, it forgot every run and said "No runs".
 - A count that could not be loaded shows "–", never 0.
 - New layout and browser tests. Existing tests follow the moved elements.
 
@@ -53,7 +57,7 @@ One template with a long home tab. Each panel has its own script, which finds it
 
 ## Architecture touched
 
-The `orion-hub` home tab only: template, one new script, one new stylesheet.
+The `orion-hub` home tab, and one read route of `orion-world-pulse`. That route reads a table its login could already read. No new grant.
 
 ## Files changed
 
@@ -63,11 +67,14 @@ The `orion-hub` home tab only: template, one new script, one new stylesheet.
 - `services/orion-hub/static/js/orion-abilities.js`: one comment
 - `services/orion-hub/evals/orion_message_tray_browser.py`, `evals/orion_abilities_browser.py` and ten existing test files: follow the moved elements
 - `services/orion-hub/README.md`: the home layout
+- `services/orion-hub/static/js/app.js`: the World Pulse event and the tray row mark
+- `services/orion-world-pulse/app/routers/runs.py`, `app/services/source_health.py`, `tests/test_latest_after_restart.py`, `README.md`: latest run after a restart
+- `.github/workflows/schedule-browser-smoke.yml`: runs the new browser tests
 
 ## Schema / bus / API changes
 
 - Added / removed / renamed: none
-- Behavior changed: the page calls `GET /api/world-pulse/latest` a second time after `app.js` has loaded a run
+- Behavior changed: after a restart `GET /api/world-pulse/latest` returns the newest stored real run. It returns 503, not 404, when the database cannot be read
 - Compatibility notes: a tab that is already open keeps the old page until it is reloaded
 
 ## Env/config changes
@@ -77,12 +84,19 @@ None.
 ## Tests run
 
 ```text
-cd services/orion-hub && pytest tests -q      (main merged in, commit cef15aa8e)
+cd services/orion-hub && pytest tests -q      (commit cef15aa8e, before Orion's review; browser tests ran, not skipped)
 2 failed, 6563 passed, 308 skipped in 630.45s
 
 pytest services/orion-hub/tests/test_check_async_routes_not_blocking.py -q      (from the repo root)
 12 passed in 3.86s
+
+After Orion's review:
+pytest services/orion-world-pulse/tests -q                         158 passed
+pytest services/orion-hub/tests/test_hub_home_browser_smoke.py     14 passed
+node --test services/orion-hub/static/js/hub-home.test.js          10 passed
 ```
+
+The stored-run query was run read-only against the live database, inside the running container. It returned the 2026-12-22 run with 16 stories.
 
 The two failures are not from this change:
 
@@ -131,9 +145,24 @@ No image was built. The real template and scripts were drawn in headless Chromiu
 
 The review ran before main was merged in. The merge placed PR #5715's two buttons and joined two checks in one eval. Both evals above ran after it.
 
+Orion's review, fixed on this branch:
+
+- Finding: the ticker would be empty after every World Pulse restart, though the runs are stored.
+  - Fix: the route answers from the stored runs.
+  - Evidence: `test_latest_after_restart.py`, and the query above.
+- Finding: an empty ticker could show a run id, the page parsed one payload twice, and the date ran a day behind.
+  - Fix: one event from `app.js`; the ticker says in words why it is empty, shows the day the digest was made, and says when it is over a day and a half old.
+  - Evidence: `hub-home.test.js`, `test_a_ticker_with_no_run_says_so`
+- Finding: a count line that could not be read gave 0, and the bell counted rows by a styling class.
+  - Fix: it gives "–"; rows carry `data-tray-row`.
+  - Evidence: `hub-home.test.js`, `test_a_list_that_did_not_load_is_unknown_and_not_zero`
+- Finding: the new browser tests did not run in CI.
+  - Fix: added to `schedule-browser-smoke.yml`, which fails when they skip.
+  - Evidence: that workflow on this pull request.
+
 ## Restart required
 
-The Hub reads `templates/` and `static/` from the primary checkout, so a pull there can put the new page live at once. That pull is a deploy and needs Juniper's yes. It also rebuilds `orion-hub`, which cuts off any reply in flight.
+The Hub reads `templates/` and `static/` from the primary checkout, so a pull there can put the new page live at once. That pull is a deploy and needs Juniper's yes. It also rebuilds `orion-hub`, which cuts off any reply in flight, and `orion-world-pulse`, which should not restart around its daily run at 13:00Z. Order: the new page shows on the next load right after the pull, and the restarts follow. A page that is already open does not change until it is reloaded.
 
 ```bash
 git pull

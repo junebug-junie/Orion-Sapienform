@@ -13,6 +13,10 @@ Bring-up, source strategies, curation policy, and rollback: [`docs/world_pulse_d
 
 Full list with defaults: `.env_example` and `app/settings.py`.
 
+## After a restart
+
+`GET /api/world-pulse/latest` answers from this process's own runs. When there are none yet, it answers with the newest stored run (`world_pulse_run`, not a dry run, with a digest), read with `WORLD_PULSE_PG_DSN`. 404 means no run is stored. 503 means the database could not be read.
+
 ## arXiv source
 
 `arxiv_research` pulls up to 4 new papers a day from cs.AI, cs.LG, cs.CL, q-bio.NC via the official export API (>= 3 s between requests, honest User-Agent), deduped against what Orion already read. See the arXiv section of `docs/world_pulse_dev.md`.

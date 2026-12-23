@@ -95,7 +95,7 @@ def test_a_story_goes_into_the_chat_box_and_is_not_sent(browser):
     page.wait_for_function("() => document.getElementById('hubTickerAll').textContent === 'Read all 3'")
     page.click("#hubTickerAll")
     page.locator("#hubPulseCards article").nth(1).get_by_role("button", name="Ask Orion about this").click()
-    assert page.locator("#chatInput").input_value() == "> World Pulse: [Story 1]\n> [Summary]\n\n"
+    assert page.locator("#chatInput").input_value() == "> World Pulse (run r1): [Story 1]\n> [Summary]\n\n"
     assert not page.locator("#hubPopPulse").is_visible()
     assert "World Pulse" not in page.locator("#conversation").inner_text()
     page.close()
@@ -212,12 +212,18 @@ def test_a_redrawn_card_keeps_its_reading_place(browser):
 def test_a_failed_run_keeps_the_last_headlines(browser):
     page, _ = _open(browser, 1440, 1000)
     page.wait_for_function("() => document.getElementById('hubTickerAll').textContent === 'Read all 3'")
-    for line in ("Starting world pulse run...", "World pulse run failed."):
-        page.evaluate("t => { document.getElementById('worldPulseStatus').textContent = t; }", line)
-        page.wait_for_timeout(100)
-        assert page.locator("#hubTickerAll").inner_text() == "Read all 3", line
-    page.evaluate("() => { document.getElementById('worldPulseStatus').textContent = 'Failed to load world pulse.'; }")
-    page.wait_for_function("() => document.getElementById('hubTickerAll').textContent === 'Read'")
+    page.click("#hubTickerAll")
+    page.click("#worldPulseRunButton")  # POST /api/world-pulse/run answers 503
+    page.wait_for_function("() => document.getElementById('worldPulseStatus').textContent === 'World pulse run failed.'")
+    assert page.locator("#hubTickerAll").inner_text() == "Read all 3"
+    assert page.locator("#hubPulseCards article").count() == 3
+    page.close()
+
+
+def test_a_ticker_with_no_run_says_so(browser):
+    page, _ = _open(browser, 1440, 1000, **{"world-pulse/latest": {"run": {"run_id": "r9", "status": "failed"}, "digest": {"items": []}}})
+    page.wait_for_function("() => document.getElementById('worldPulseStatus').textContent.startsWith('Run r9')")
+    assert page.locator("#hubTickerTrack").inner_text() == "The World Pulse of an unknown day has no stories."
     page.close()
 
 

@@ -3,7 +3,7 @@
   // every count and teaser is read from what the older modules already wrote into the page
   // (app.js, vision-asks.js, chores.js, people.js, memory-pages.js, projects.js, wants.js).
   //   - top bar: three buttons with counts that open pop-ups (attention, notifications, schedules)
-  //   - World Pulse ticker and reader, from GET /api/world-pulse/latest
+  //   - World Pulse ticker and reader, from the run app.js loaded (event orion:world-pulse)
   //   - six tiles over one swipeable deck, which can also open large
   //   - chat card: "Orion is asking", the more menu, the turn settings line
   //   - Walkway stories / history as two tabs of one card
@@ -19,7 +19,8 @@
   function scheduleCount(text, hidden, status) {
     if (/^Loading/.test(status)) return null;
     if (!/^Last refresh/.test(status)) return UNKNOWN;
-    return hidden ? 0 : leadingNumber(text) || 0;
+    const n = hidden ? 0 : leadingNumber(text);
+    return n === null ? UNKNOWN : n;
   }
 
   // rows: how many cards the list holds; status: the card's own status line.
@@ -34,17 +35,23 @@
     return String(rows);
   }
 
-  function sectionName(category) { return String(category || "").replace(/_/g, " ").trim(); }
+  function sectionName(category) {
+    return String(category || "").replace(/_/g, " ").trim().replace(/\b(us|ai|gpu)\b/g, function (w) { return w.toUpperCase(); });
+  }
+
+  // What a line says beyond the headline. The digest often repeats the headline and adds "(1 articles across 1 sources)".
+  function beyond(title, line) {
+    const s = String(line || "").trim();
+    return s.indexOf(title) === 0 ? s.slice(title.length).replace(/^[\s.(]+|[\s)]+$/g, "") : s;
+  }
 
   // Stories with a title only: a blank headline is not shown.
   function pulseStories(payload) {
     const digest = payload && payload.digest;
     const items = digest && Array.isArray(digest.items) ? digest.items : [];
     return items.filter(function (i) { return i && String(i.title || "").trim(); }).map(function (i) {
-      return {
-        section: sectionName(i.category), title: String(i.title).trim(),
-        summary: String(i.summary || "").trim(), why: String(i.why_it_matters || "").trim(),
-      };
+      const title = String(i.title).trim(), summary = beyond(title, i.summary), why = beyond(title, i.why_it_matters);
+      return { section: sectionName(i.category), title: title, summary: summary, why: why === summary ? "" : why };
     });
   }
 
@@ -52,15 +59,24 @@
     return stories.map(function (s) { return s.section; }).filter(function (s, i, all) { return s && all.indexOf(s) === i; });
   }
 
-  // The day of the run, as the run wrote it. Nothing when it wrote none.
-  function pulseDate(payload) {
-    const d = (payload && payload.digest) || {}, r = (payload && payload.run) || {};
-    const m = /^\d{4}-\d{2}-\d{2}/.exec(String(d.date || d.generated_at || r.date || ""));
-    return m ? m[0] : "";
+  // The day the run was made, and its age once that is more than a day and a half: old news must say so.
+  function pulseDay(payload, now) {
+    const made = new Date(String((payload && payload.digest && payload.digest.generated_at) || ""));
+    if (isNaN(made)) return { text: "", old: false };
+    const hours = (now - made) / 3600000, days = Math.round(hours / 24);
+    return { text: made.toLocaleDateString("en-US", { month: "short", day: "numeric" }) + (hours > 36 ? " · " + days + " days old" : ""), old: hours > 36 };
   }
 
-  function storyQuote(story) {
-    return ["> World Pulse: " + story.title].concat(story.summary ? ["> " + story.summary.replace(/\s*\n\s*/g, " ")] : []).join("\n") + "\n\n";
+  // payload undefined: app.js has not said yet; null: it found no run, and its status line says why.
+  function pulseNote(payload, status, now) {
+    if (payload === undefined) return "Loading World Pulse…";
+    if (payload === null) return status;
+    return "The World Pulse of " + (pulseDay(payload, now).text || "an unknown day") + " has no stories.";
+  }
+
+  function storyQuote(story, runId) {
+    // The run id goes with the words, so a claim can be traced to its run later.
+    return ["> World Pulse" + (runId ? " (run " + runId + ")" : "") + ": " + story.title].concat(story.summary ? ["> " + story.summary.replace(/\s*\n\s*/g, " ")] : []).join("\n") + "\n\n";
   }
 
   function settingsSummary(s) {
@@ -71,7 +87,7 @@
 
   const api = {
     scheduleCount: scheduleCount, tileCount: tileCount, pulseStories: pulseStories, pulseSections: pulseSections,
-    pulseDate: pulseDate, storyQuote: storyQuote, settingsSummary: settingsSummary, mount: mount,
+    pulseDay: pulseDay, pulseNote: pulseNote, storyQuote: storyQuote, settingsSummary: settingsSummary, mount: mount,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   global.OrionHubHome = api;
@@ -156,10 +172,10 @@
       if (b) b.setAttribute("aria-label", b.title);
     }
     // Both lists stay empty until their first good load: they write a "none" line when there is nothing.
+    const counted = function (n) { return n === null ? UNKNOWN : n; };
     const drawn = function (id) { return $(id).childElementCount > 0; };
-    watch("attentionList", function () { badge("hubCountAttention", drawn("attentionList") ? leadingNumber(text("attentionCount")) || 0 : UNKNOWN); });
-    // Notification cards are the only rounded rows; the "none" line, the divider and the "hidden" note are not.
-    watch("notificationList", function () { badge("hubCountNotifications", drawn("notificationList") ? $("notificationList").querySelectorAll(":scope > .rounded-lg").length : UNKNOWN); });
+    watch("attentionList", function () { badge("hubCountAttention", drawn("attentionList") ? counted(leadingNumber(text("attentionCount"))) : UNKNOWN); });
+    watch("notificationList", function () { badge("hubCountNotifications", drawn("notificationList") ? $("notificationList").querySelectorAll("[data-tray-row]").length : UNKNOWN); });
     const paintSchedules = function () {
       const n = scheduleCount(text("scheduleAttentionSummary"), $("scheduleAttentionSummary").classList.contains("hidden"), text("scheduleInventoryStatus"));
       if (n !== null) badge("hubCountSchedules", n);
@@ -252,11 +268,11 @@
     });
 
     // ---- World Pulse ----
-    let stories = [], filter = "";
+    let stories = [], filter = "", pulse;
     function askAbout(story) {
       const input = $("chatInput");
       if (!input) return;
-      input.value = storyQuote(story) + input.value; // into the box, never sent
+      input.value = storyQuote(story, pulse && ((pulse.digest || {}).run_id || (pulse.run || {}).run_id)) + input.value; // into the box, never sent
       input.dispatchEvent(new win.Event("input", { bubbles: true }));
       opener = null;
       closePop();
@@ -290,7 +306,7 @@
       const track = $("hubTickerTrack");
       track.replaceChildren();
       $("hubTickerAll").textContent = stories.length ? "Read all " + stories.length : "Read";
-      if (!stories.length) { track.classList.add("is-still"); track.appendChild(el(doc, "span", "hub-ticker__note", text("worldPulseStatus"))); return; }
+      if (!stories.length) { track.classList.add("is-still"); track.appendChild(el(doc, "span", "hub-ticker__note", pulseNote(pulse, text("worldPulseStatus"), new Date()))); return; }
       track.classList.remove("is-still");
       // Two copies make the loop seamless; the second is hidden from readers and the Tab key.
       [false, true].forEach(function (copy) {
@@ -309,26 +325,21 @@
       });
       track.style.animationDuration = Math.max(40, stories.length * 9) + "s";
     }
-    let loadedFor = null, load = 0;
-    async function onPulseStatus() {
-      const line = text("worldPulseStatus");
-      if (line === loadedFor) return;
-      loadedFor = line;
-      // A run that is starting or has failed changes nothing about the last stories; its line shows in the reader.
-      if (stories.length && /^(Starting world pulse run|World pulse run failed)/.test(line)) return;
-      const mine = ++load;
-      let payload = null;
-      // app.js writes "Run <id>..." once it has a run. Read the same run here for the ticker.
-      if (/^Run /.test(line)) {
-        try { const r = await win.fetch("/api/world-pulse/latest"); payload = r.ok ? await r.json() : null; } catch (_e) { payload = null; }
-        if (mine !== load) return;
-      }
-      stories = pulseStories(payload); filter = "";
-      $("hubTickerDate").textContent = stories.length ? pulseDate(payload) : "";
-      paintTicker(); paintReader();
+    function paintDay() {
+      const day = pulseDay(stories.length ? pulse : null, new Date());
+      $("hubTickerDate").textContent = day.text;
+      $("hubTickerDate").classList.toggle("is-old", day.old);
+    }
+    // app.js sends this once per load. A run that is starting or has failed sends nothing, so the last stories stay.
+    function onPulse(payload) {
+      pulse = payload;
+      stories = pulseStories(pulse); filter = "";
+      paintDay(); paintTicker(); paintReader();
     }
     if ($("hubTickerTrack")) {
-      watch("worldPulseStatus", onPulseStatus);
+      win.addEventListener("orion:world-pulse", function (ev) { onPulse(ev.detail); });
+      onPulse(undefined);
+      win.setInterval(paintDay, 3600000); // a page left open overnight
       const pause = $("hubTickerPause");
       pause.addEventListener("click", function () {
         const on = $("hubTickerTrack").classList.toggle("is-paused");

@@ -28,6 +28,7 @@ test("schedule count is 0 only after a good refresh with nothing waiting", () =>
   assert.equal(home.scheduleCount("", true, "Last refresh: 9:00"), 0);
   assert.equal(home.scheduleCount("", true, "Schedule list failed (503)"), "–");
   assert.equal(home.scheduleCount("", true, "Loading schedules…"), null);
+  assert.equal(home.scheduleCount("Several schedules need attention", false, "Last refresh: 9:00"), "–");
 });
 
 test("the ticker shows only stories with a headline, and no filler", () => {
@@ -36,14 +37,13 @@ test("the ticker shows only stories with a headline, and no filler", () => {
     { category: "ai_technology", title: "B" }] } };
   const stories = home.pulseStories(payload);
   assert.deepEqual(stories.map((s) => s.title), ["A", "B"]);
-  assert.deepEqual(home.pulseSections(stories), ["ai technology"]);
-  assert.equal(home.pulseDate(payload), "2026-12-22");
+  assert.deepEqual(home.pulseSections(stories), ["AI technology"]);
   assert.deepEqual(home.pulseStories(null), []);
-  assert.equal(home.pulseDate({}), "");
 });
 
 test("asking about a story quotes it and leaves the question to Juniper", () => {
   assert.equal(home.storyQuote({ title: "A", summary: "one\ntwo" }), "> World Pulse: A\n> one two\n\n");
+  assert.equal(home.storyQuote({ title: "A", summary: "" }, "r1"), "> World Pulse (run r1): A\n\n");
   assert.equal(home.storyQuote({ title: "A", summary: "" }), "> World Pulse: A\n\n");
 });
 
@@ -52,4 +52,27 @@ test("turn settings line names every switch", () => {
     "Recall on · No-write off · TTS off · Social room on · Strict");
   // The posture is only sent while the social room is on (app.js), so it is only named then.
   assert.equal(home.settingsSummary({ recall: true, room: false, posture: "Strict" }), "Recall on · No-write off · TTS off · Social room off");
+});
+
+test("the ticker names the day a digest was made, and says when it is old", () => {
+  const p = { run: {}, digest: { date: "2026-12-21", generated_at: "2026-12-22T19:00:00Z", items: [] } };
+  assert.deepEqual(home.pulseDay(p, new Date("2026-12-23T19:00:00Z")), { text: "Dec 22", old: false });
+  assert.deepEqual(home.pulseDay(p, new Date("2026-12-25T19:00:00Z")), { text: "Dec 22 · 3 days old", old: true });
+  assert.deepEqual(home.pulseDay(null, new Date()), { text: "", old: false });
+});
+
+test("an empty ticker says why in words, never a run id", () => {
+  const now = new Date("2026-12-22T20:00:00Z");
+  assert.equal(home.pulseNote(undefined, "No run loaded.", now), "Loading World Pulse…");
+  assert.equal(home.pulseNote(null, "No world pulse run available.", now), "No world pulse run available.");
+  assert.equal(home.pulseNote({ run: { run_id: "4f2a" }, digest: { generated_at: "2026-12-22T19:00:00Z" } }, "Run 4f2a", now),
+    "The World Pulse of Dec 22 has no stories.");
+});
+
+test("a line that only repeats the headline is not shown again", () => {
+  const line = "A bill passes (1 articles across 1 sources)";
+  const story = (summary, why) => home.pulseStories({ digest: { items: [{ title: "A bill passes", summary: summary, why_it_matters: why }] } })[0];
+  assert.deepEqual(story(line, line), { section: "", title: "A bill passes", summary: "1 articles across 1 sources", why: "" });
+  assert.equal(story("A bill passes", "It caps exports.").summary, "");
+  assert.equal(story("A bill passes", "It caps exports.").why, "It caps exports.");
 });

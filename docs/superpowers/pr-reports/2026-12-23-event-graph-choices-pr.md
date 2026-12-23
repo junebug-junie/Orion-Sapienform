@@ -32,6 +32,9 @@ Juniper can start on the ten stories after this merges, because no step waits fo
 - **Wrong times are only reported.**
 - **Causes before drafts.** On the two "group first" stories Juniper writes down causes and meanings, or ticks that she sees none, before a draft is made. The result says how many causes only appeared after the draft, and how many of those the draft had. This decides nothing.
 - **Events from other stories.** Each chat is offered up to 3 events that the same builder made from the tuning stories. Joining one counts as a blend, and so does a sentence that rests on a link of one. The limit is 0. Any other new link to one is a wrong link.
+- **Joins are counted twice.** The builder's code counts what it took from other stories, and the scorer counts again from the graph as it was before. If they disagree there is no result.
+- **The report also says** how many events each story was offered, how many other links were drawn to another story, and a hash of the model seat's settings.
+- **Before she locks,** the page lists tuning stories that share a person or a place with another story, because they could be the same event.
 - **A builder changed after a pass** needs six new stories and has two tries. If both fail, the builder that passed stays.
 - **One addition Juniper did not choose:** the tuning stories are offered other stories' events too, each from the tuning stories before it. A wrong join then shows before it costs one of the two held-out tries.
 
@@ -53,7 +56,8 @@ Only `orion/memory/events/` and its one script. No service imports it.
 - `orion/memory/events/score.py`: the new row, the new counts, and the comparison of causes before and after a draft
 - `orion/memory/events/store.py`: `OPEN_CHOICES` is gone, first causes are saved, and a pass closes a round
 - `orion/memory/events/runner.py`: picks the other stories' events, and keeps them when a run is carried on
-- `orion/memory/events/page.py`: the lines for causes and meanings on the first grouping page
+- `orion/memory/events/page.py`: the lines for causes and meanings on the first grouping page, and the same-event list
+- `orion/memory/events/checks.py`: a small event that is dropped leaves nothing in the account of the event around it
 - `orion/memory/events/evals/story_page_browser.py` and `orion/memory/events/tests/`: the checks
 - `scripts/event_graph_story_test.py`: says plainly which stories wait for Juniper
 - `orion/memory/README.md` and the spec: the same rules in words
@@ -61,7 +65,7 @@ Only `orion/memory/events/` and its one script. No service imports it.
 ## Schema / bus / API changes
 
 - Added, removed, renamed: none in `orion/schemas`, nothing on the bus
-- Compatibility notes: the private file of a first grouping has a new required field, `causes`. An older file would not load. None existed on 2026-12-23 at 19:05 UTC, because no story had been started.
+- Compatibility notes: the private file of a first grouping has a new required field, `causes`. An older file is refused with the name of the field. The folder `~/.orion/event-graph-gold` did not exist on the host on 2026-12-23 at 19:58 UTC, so there is none.
 
 ## Env/config changes
 
@@ -70,8 +74,9 @@ None.
 ## Tests run
 
 ```text
-pytest orion/memory/events      PENDING
-pytest orion/memory             3766 passed, 56 skipped
+pytest orion/memory/events      288 passed, 1 skipped (needs a test database)
+pytest the rest of orion/memory 3485 passed, 55 skipped
+2,000 rounds of random answers  11,167 chats with outside events, 6,699 joins: the two counts never disagreed
 ```
 
 ## Evals run
@@ -99,7 +104,32 @@ A subagent reviewed the first commit.
 - Finding: a first grouping saved before this change would not load.
   - Fix: none. No such file exists.
 
-No second reviewer read the fixes.
+Orion's first review, seven questions:
+
+- Finding: only the builder's own code counted joins.
+  - Fix: the scorer counts again from the saved graph.
+  - Evidence: `test_joins_are_counted_twice_and_a_difference_gives_no_result`
+- Finding: nothing recorded what the model seat was set to.
+  - Fix: a hash of its profile and server defaults is saved with every answer.
+  - Evidence: `test_the_settings_of_the_seat_are_recorded`
+- Finding: a story that was offered nothing looked like one that refused.
+  - Fix: the count is on each story's line.
+- Finding: the same-event risk rested on one line of text.
+  - Fix: the page lists the pairs to look at.
+  - Evidence: `test_locking_then_judging_from_the_page`
+- Finding: no test saved a first look with no causes, and an old file would fail unclearly.
+  - Fix: a test for each.
+
+A second subagent reviewed all fixes up to that point:
+
+- Finding: a mixed story could pass. A small event inside another story's event was dropped for its title, but a sentence about it stayed in the outer event, uncounted. The live builder would have kept that sentence too.
+  - Fix: titles are settled first, so no sentence can cite a dropped event's details.
+  - Evidence: `test_a_small_event_that_is_dropped_leaves_nothing_in_the_account_of_the_event_around_it`
+- Finding: a run carried on under other seat settings reported only the first.
+  - Fix: both are reported.
+  - Evidence: `test_a_run_carried_on_under_other_seat_settings_reports_both`
+
+Nobody else reviewed those last two fixes.
 
 ## Restart required
 
@@ -111,13 +141,19 @@ No restart required.
 
 - Severity: medium
   - Concern: if a tuning story is about the same event as a held-out one, joining them is right, and the test would call it a blend.
-  - Mitigation: the page asks Juniper to check this before she locks. Code cannot see it.
+  - Mitigation: the page lists the pairs that share a person or a place and asks her to check before she locks. It cannot see a pair that shares neither.
 - Severity: low
   - Concern: the other stories' events are chosen to be tempting. Those that share a person or place with the chat come first, but with four tuning stories there may be none.
   - Mitigation: the result says how many were offered, not how tempting they were.
 - Severity: low
-  - Concern: the builder's hash does not see what `config/llm_profiles.yaml` or the server's `agent-defaults.json` say. A change there is another builder, and the check does not notice.
-  - Mitigation: each report has its date, so the history of those files shows it.
+  - Concern: CI does not fail when the seat's settings change after a pass.
+  - Mitigation: their hash is in the report, and the spec has Patch 2 compare it before the shadow period. It shows what the repo says, not what a running server loaded.
+- Severity: medium
+  - Concern: nothing ties a pass to the model's weights. A new file under the same name leaves no trace.
+  - Mitigation: none yet.
+- Severity: low
+  - Concern: if the two counts of joins ever disagree, that held-out run is stuck and needs a person to sort out.
+  - Mitigation: random answers did not produce it.
 - UNVERIFIED: the model seat's check under a real GPU lease. No real model has been run.
 
 ## PR link

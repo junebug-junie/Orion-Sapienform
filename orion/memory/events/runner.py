@@ -165,7 +165,7 @@ def run(inputs: InputStore, gold: GoldStore, part: Part, ask: Ask, *, seat: Opti
         run_id = f"{part}-{now():%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:6]}"
         gold.record("started", run_id=run_id, part=part, set_id=allowed["set_id"], builder_sha=sha,
                     scorer_sha=scorer_sha(), prompt_sha=prompt_sha(), prompt_version=prompt_version(), stories=ids,
-                    tuning_run=tuning_run, seat_config_sha=seat_config_sha())
+                    tuning_run=tuning_run)
     ask = _only(ask, is_builder_model, "the builder is the distiller's model, and this was another one")
     for story_id in ids:
         story = inputs.load(story_id)
@@ -177,7 +177,7 @@ def run(inputs: InputStore, gold: GoldStore, part: Part, ask: Ask, *, seat: Opti
                 continue
             built = build_story(story, ask, others=others)
             write_private(path, json.dumps({   # saved before anything is scored
-                "graph": built.graph.model_dump(mode="json"), "failed": built.failed, "seat": seat,
+                "graph": built.graph.model_dump(mode="json"), "failed": built.failed, "seat": seat, "seat_config_sha": seat_config_sha(),
                 "conversations": [{"conversation_id": c.conversation_id, "outcome": c.outcome, "dropped": dict(c.dropped),
                                    "raw": c.raw, "models": c.models, "longest_prompt": c.longest_prompt,
                                    "longest_answer": c.longest_answer, "outside_offered": c.outside_offered,
@@ -203,7 +203,7 @@ def other_stories(inputs: InputStore, gold: GoldStore, tuning_run: str) -> list[
 
 
 # What the record keeps of a result, and all that ``public_report`` gives away: counts, shares and model names.
-TOTALS = ("verdict", "models", "seats", "rows", "shares", "by_story", "stories", "runs_each", "judgements", "pronouns_decided_by",
+TOTALS = ("verdict", "models", "seats", "seat_config_shas", "rows", "shares", "by_story", "stories", "runs_each", "judgements", "pronouns_decided_by",
           "answers_cut_off", "longest_prompt_tokens", "longest_answer_tokens", "answer_limit_tokens", "drafted_by",
           "outside_events_offered", "outside_events_joined_worst", "sentences_from_another_story_worst", "links_to_another_story_worst", "times_that_differ_worst", "left_out_details_kept_worst", "her_first_grouping_against_her_corrections",
           "drafts_against_her_corrections", "scorer_changed_since_the_run_began")
@@ -218,7 +218,7 @@ def public_report(gold: GoldStore, part: Part) -> dict[str, Any]:
         raise Refused(f"No {part.replace('_', '-')} run has finished yet, so there is nothing to report.")
     start = _started(gold, last["run_id"])
     return {"run_id": last["run_id"], "part": start["part"], "set_id": start["set_id"], "started_at": start["at"], "result_at": last["at"],
-            **{k: start[k] for k in ("builder_sha", "seat_config_sha", "prompt_sha", "prompt_version")}, "scorer_sha": last["scorer_sha"],
+            **{k: start[k] for k in ("builder_sha", "prompt_sha", "prompt_version")}, "scorer_sha": last["scorer_sha"],
             **{k: last[k] for k in TOTALS}, "models": [_model_name(m) for m in last["models"]], "record_line_before_this_result": last["after"],
             "about_the_drafts": DRAFTS_SHARE_A_FAMILY,
             "held_out_runs_so_far": [r["verdict"] or "UNFINISHED" for r in held_out_outcomes(ledger)]}
@@ -258,7 +258,7 @@ def score_saved(inputs: InputStore, gold: GoldStore, run_id: str) -> dict[str, A
         refuse_if_changed(inputs, gold, next(e for e in gold.ledger() if e["what"] == "locked" and e["set_id"] == start["set_id"]))
     judgements = gold.judgements()
     stories, dropped, outcomes, models, steering, drafts, asked = [], Counter(), Counter(), set(), [], [], {}
-    seats, drafted_by, longest, offered = set(), set(), Counter(), 0
+    seats, seat_configs, drafted_by, longest, offered = set(), set(), set(), Counter(), 0
     for story_id in start["stories"]:
         story, corrected = inputs.load(story_id), gold.gold(story_id)
         if corrected is None or not corrected.right:
@@ -279,6 +279,7 @@ def score_saved(inputs: InputStore, gold: GoldStore, run_id: str) -> dict[str, A
                                   outside_linked=sum((Counter(c["outside_linked"]) for c in chats), Counter())))
             asked.update({i.key: i.kind for i in judgement_items(story, built, corrected.graph)})
             seats.add(" / ".join(str(v) for v in saved["seat"].values()) if saved["seat"] else "not recorded")
+            seat_configs.add(saved["seat_config_sha"])
             for c in saved["conversations"]:
                 longest |= Counter(prompt=c["longest_prompt"], answer=c["longest_answer"])   # the larger of each
                 dropped.update(c["dropped"])
@@ -296,7 +297,7 @@ def score_saved(inputs: InputStore, gold: GoldStore, run_id: str) -> dict[str, A
             "models": sorted(models) or ["no answer said which model gave it"], **verdict(stories, stories_needed=N_HELD_OUT if start["part"] == "held_out" else N_TUNING),
             "judgements": {"questions": len(asked), "answered": sum(k in judgements for k in asked),
                            "said_wrong": dict(sorted(Counter(kind for k, kind in asked.items() if judgements.get(k)).items()))},
-            "seats": sorted(seats), "drafted_by": sorted(drafted_by), "answer_limit_tokens": MAX_TOKENS,
+            "seats": sorted(seats), "seat_config_shas": sorted(seat_configs), "drafted_by": sorted(drafted_by), "answer_limit_tokens": MAX_TOKENS,
             "longest_prompt_tokens": longest["prompt"] or None, "longest_answer_tokens": longest["answer"] or None,
             "outside_events_offered": offered,   # over every chat and run
             "answers_cut_off": dropped[f"unreadable:{CUT_OFF}"],

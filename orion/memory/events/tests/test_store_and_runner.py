@@ -995,7 +995,7 @@ def test_the_settings_of_the_seat_are_recorded(tmp_path, builder, monkeypatch):
     inputs, gold = ready(tmp_path)
     runner.run(inputs, gold, "tuning", Recorded())
     sha = runner.seat_config_sha()
-    assert runner.public_report(gold, "tuning")["seat_config_sha"] == sha
+    assert runner.public_report(gold, "tuning")["seat_config_shas"] == [sha]
     (tmp_path / "repo" / "config").mkdir(parents=True)
     defaults = tmp_path / "repo" / "services/orion-llamacpp-host/strata/agent-defaults.json"
     defaults.parent.mkdir(parents=True)
@@ -1013,3 +1013,36 @@ def test_a_file_from_an_older_version_names_the_field_and_no_story_text(tmp_path
     path.write_text(json.dumps({k: v for k, v in json.loads(path.read_text()).items() if k != "causes"}))
     with pytest.raises(Refused, match=r"^blank/saturday.json does not fit this version of the test. Wrong or missing: causes\.$"):
         gold.blank("saturday")
+
+
+def test_a_small_event_that_is_dropped_leaves_nothing_in_the_account_of_the_event_around_it():
+    """Its title and its detail both name someone unknown, so it goes. Before, a sentence about it stayed in the other story's event."""
+    raw = STORIES["rehearsal"].model_dump(mode="json")
+    raw["conversations"][0]["details"][1]["statement"] = "Juniper told me it hailed at Marlowe Hall."
+    chat = type(STORIES["rehearsal"]).model_validate(raw)
+    other, right = for_tuning("ferry")
+    said = answer([{"key": "e1", "title": "Juniper missed the ferry", "details": [], "account": [
+                       {"text": "Juniper missed the ferry and it hailed all evening.", "cites": ["o1", "d2"], "links": []}]},
+                   {"key": "n1", "title": "Trouble at Marlowe Hall", "details": ["d2"], "inside": "e1", "account": []}],
+                  [{"key": "k1", "from": "p3", "relation": "involved", "to": "e1", "role": "did", "basis": "orion_reading"}], none=["d1", "d3"])
+    built = build_mod.build_story(chat, Recorded({"rehearsal": said}), others=[(other, right)])
+    [one] = built.conversations
+    assert built.dropped["event_without_title"] == 1 and built.dropped["link_without_join"] == 1
+    assert "hailed" not in one.with_outside.model_dump_json() and built.graph.events == [] and built.graph.links == []
+
+
+@pytest.mark.tuning_first
+def test_a_run_carried_on_under_other_seat_settings_reports_both(tmp_path, builder, monkeypatch):
+    inputs, gold = ready(tmp_path)
+    calls, model = [], Recorded()
+
+    def recalled(prompt, temperature):
+        calls.append(1)
+        if len(calls) > 3:
+            raise LaneRecalled("owner waits")
+        return model(prompt, temperature)
+    monkeypatch.setattr(runner, "seat_config_sha", lambda: "old")
+    with pytest.raises(LaneRecalled):
+        runner.run(inputs, gold, "tuning", recalled)
+    monkeypatch.setattr(runner, "seat_config_sha", lambda: "new")
+    assert runner.run(inputs, gold, "tuning", Recorded())["seat_config_shas"] == ["new", "old"]

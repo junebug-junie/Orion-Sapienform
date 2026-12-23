@@ -27,6 +27,7 @@ from orion.self_state.operational import (
 logger = logging.getLogger("orion-durable-runs.operational_self")
 
 REFRESH_SEC = 600.0
+DISABLE_RETRY_SEC = 30.0
 STATEMENT_TIMEOUT = "5s"
 
 MONITOR_SQL = "SELECT computed_at, state_json FROM substrate_self_monitor_history ORDER BY computed_at DESC LIMIT 1"
@@ -45,6 +46,8 @@ REST_SQL = """
 SELECT DISTINCT ON (subject_ref) event_id, occurred_at, label, payload_json FROM temporal_self_event
 WHERE source_kind = 'rest_transition' ORDER BY subject_ref, occurred_at DESC
 """
+# How far the Temporal Self fold has read: machine and car changes after this are not stored yet.
+WATERMARK_SQL = "SELECT watermark FROM temporal_self_state WHERE state_id = 'orion'"
 CAR_LINK_SQL = """
 SELECT event_id, kind, observed_at FROM embodied_body_event
 WHERE kind = ANY(%(kinds)s) ORDER BY observed_at DESC LIMIT 1
@@ -57,6 +60,7 @@ async def read_rows(pool: Any, now: datetime) -> dict[str, Any]:
         "monitor_rows": (MONITOR_SQL, {}),
         "transition_rows": (TRANSITIONS_SQL, {"kinds": list(TRANSITION_KINDS), "since": now - TRANSITION_WINDOW}),
         "host_rows": (HOSTS_SQL, {"since": (now - HOST_WINDOW).astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")}),
+        "watermark_rows": (WATERMARK_SQL, {}),
         "rest_rows": (REST_SQL, {}),
         "car_link_rows": (CAR_LINK_SQL, {"kinds": list(CAR_LINK_KINDS)}),
     }
@@ -125,7 +129,11 @@ class OperationalSelf:
             await self.refresh("change")
 
     async def write_disabled(self) -> None:
-        try:
-            await self._redis().set(OPERATIONAL_SELF_REDIS_KEY, disabled_state(self._now()).model_dump_json())
-        except Exception:  # noqa: BLE001
-            logger.warning("operational_self_disable_failed", exc_info=True)
+        """Until it lands: with one failed try, the last live snapshot would go on printing."""
+        while True:
+            try:
+                await self._redis().set(OPERATIONAL_SELF_REDIS_KEY, disabled_state(self._now()).model_dump_json())
+                return
+            except Exception:  # noqa: BLE001
+                logger.warning("operational_self_disable_failed retry_in_sec=%s", DISABLE_RETRY_SEC, exc_info=True)
+            await asyncio.sleep(DISABLE_RETRY_SEC)

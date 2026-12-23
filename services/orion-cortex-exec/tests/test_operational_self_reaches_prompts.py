@@ -7,10 +7,11 @@ from pathlib import Path
 from jinja2 import Environment
 from jinja2.meta import find_undeclared_variables
 
-from app.grounding_capsule import build_grounding_capsule
+from app.grounding_capsule import build_grounding_capsule, context_provenance_for_ctx
 from orion.harness.prefix import _format_grounding_self_block
 from orion.schemas.context_provenance import CONTEXT_PROVENANCE_REGISTRY
 from orion.schemas.thought import GroundingCapsuleV1
+from orion.self_state import operational
 from orion.self_state.operational import OPERATIONAL_SELF_CTX_KEY, build_state, disabled_state, operational_lines
 
 REPO = Path(__file__).resolve().parents[3]
@@ -20,7 +21,7 @@ DEFINITION = "In my own words, written during my own self-inquiry (v149, 2026-12
 def _payload(state=None, **kw):
     now = datetime.now(timezone.utc)
     state = state or build_state(
-        now=now, monitor_rows=[], transition_rows=[], rest_rows=[], car_link_rows=[], pool_state=None,
+        now=now, monitor_rows=[], transition_rows=[], watermark_rows=[], rest_rows=[], car_link_rows=[], pool_state=None,
         host_rows=[{"node": "athena", "last_seen": now - timedelta(minutes=1)}])
     return {"state": state.model_dump(mode="json"), "reason": "fresh", **kw}
 
@@ -43,11 +44,16 @@ def test_chat_prints_it_under_its_own_heading_and_leaves_my_own_words_alone():
     assert "- Not known: my self-monitor record does not exist (absent)." in lines[head:]
 
 
-def test_no_snapshot_is_said_in_chat_and_the_switch_off_says_nothing():
+def test_no_snapshot_is_said_in_chat_and_the_switch_off_says_nothing(monkeypatch):
     text = "\n".join(_format_grounding_self_block(build_grounding_capsule(
         _ctx({"state": None, "reason": "absent"}), pcr_ran=False)))
     assert "- Not known: my live self-state record does not exist (absent)." in text
-    off = build_grounding_capsule(_ctx(_payload(disabled_state(datetime.now(timezone.utc)))), pcr_ran=False)
+    monkeypatch.setattr(operational, "_fetch_raw", lambda: disabled_state(datetime.now(timezone.utc)).model_dump_json())
+    operational.reset_operational_cache_for_tests()
+    ctx = _ctx(operational.read_operational_payload())
+    operational.reset_operational_cache_for_tests()
+    off = build_grounding_capsule(ctx, pcr_ran=False)
+    assert OPERATIONAL_SELF_CTX_KEY not in context_provenance_for_ctx(ctx)   # so no "live" hazard from it either
     assert off.operational_self == [] and "operational_self" not in off.provenance
     before = build_grounding_capsule({"orion_identity_summary": [DEFINITION]}, pcr_ran=False)
     assert _format_grounding_self_block(off) == _format_grounding_self_block(before)

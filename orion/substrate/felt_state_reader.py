@@ -539,6 +539,7 @@ class SubstrateFeltStateReader:
                     SELF_DEFINITION_CONCEPT_ID, READ_ERROR_READER_OFF, "felt_state_reader_disabled",
                 )
                 ctx[SELF_DEFINITION_CTX_KEY] = reader_off_definition_payload(READ_ERROR_READER_OFF)
+            _hydrate_operational_self(ctx, lanes)
             return
 
         requested_self = (
@@ -659,6 +660,14 @@ def _get_reader() -> SubstrateFeltStateReader:
     return _READER
 
 
+def _hydrate_operational_self(ctx: dict, lanes: tuple[str, ...] | None) -> None:
+    """The live operational self-state is a Redis read, so it does not go away with this Postgres reader."""
+    from orion.self_state.operational import OPERATIONAL_SELF_CTX_KEY, read_operational_payload
+
+    if (lanes is None or OPERATIONAL_SELF_CTX_KEY in lanes) and ctx.get(OPERATIONAL_SELF_CTX_KEY) is None:
+        ctx[OPERATIONAL_SELF_CTX_KEY] = read_operational_payload()
+
+
 def _mark_hydrate_unavailable(ctx: dict, *, lanes: tuple[str, ...] | None, exc: BaseException, reason: str) -> None:
     """Stamp explicit failure markers when reader construction itself fails (e.g. missing DSN, #5601)."""
     failures = ctx.get(FELT_STATE_READ_FAILURES_CTX_KEY)
@@ -674,6 +683,7 @@ def _mark_hydrate_unavailable(ctx: dict, *, lanes: tuple[str, ...] | None, exc: 
         ctx[LIVED_ANSWERS_READ_FAILED_KEY] = True
         ctx[LIVED_ANSWERS_READ_ERROR_KEY] = type(exc).__name__
     try:
+        _hydrate_operational_self(ctx, lanes)
         from orion.self_state.reader import (
             READ_ERROR_OTHER,
             SELF_DEFINITION_CONCEPT_ID,

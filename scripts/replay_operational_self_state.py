@@ -8,7 +8,8 @@ For each hour it builds the snapshot from the rows that existed then, through th
 2. no hour with a missing or old source prints that source as fine;
 3. how much text a chat turn would have carried.
 
-Models are not replayed: nothing stores which model each route served.
+Not replayed, because nothing stores their past: which model each route served, and how far behind the
+Temporal Self fold was (taken as up to date).
 
     .venv/bin/python scripts/replay_operational_self_state.py --days 14 --show 2
 
@@ -89,6 +90,7 @@ def main() -> int:
             now=at, monitor_rows=monitor, transition_rows=events[bisect.bisect_left(
                 times["events"], at - TRANSITION_WINDOW):],
             host_rows=[{"node": n, "last_seen": t} for n, t in seen.items()],
+            watermark_rows=[{"watermark": at}],
             rest_rows=[r for r in events if r["source_kind"] == "rest_transition"],
             car_link_rows=_until(data["links"], times["links"], at)[-1:], pool_state=None)
         lines = operational_lines({"state": state.model_dump(mode="json"), "reason": "fresh"}, now=at)

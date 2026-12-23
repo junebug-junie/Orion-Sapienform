@@ -86,6 +86,8 @@ on:
       - "scripts/sql/2026-12-15_grant_orion_readonly_rhythm.sql"   # applied for real in test_experience_graph_postgres.py
       - "scripts/replay_working_context.py"
       - "orion/self_monitor/**"
+      - "orion/self_state/**"   # app/operational_self.py builds with orion/self_state/operational.py
+      - "orion/schemas/operational_self.py"
       - "orion/schemas/self_monitor.py"
       - "orion/prediction/**"
       - "services/orion-sql-db/manual_migration_self_monitor_history_v1.sql"
@@ -306,6 +308,8 @@ on:
       - "scripts/sql/2026-12-15_grant_orion_readonly_rhythm.sql"   # applied for real in test_experience_graph_postgres.py
       - "scripts/replay_working_context.py"
       - "orion/self_monitor/**"
+      - "orion/self_state/**"   # app/operational_self.py builds with orion/self_state/operational.py
+      - "orion/schemas/operational_self.py"
       - "orion/schemas/self_monitor.py"
       - "orion/prediction/**"
       - "services/orion-sql-db/manual_migration_self_monitor_history_v1.sql"

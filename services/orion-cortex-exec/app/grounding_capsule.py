@@ -407,8 +407,6 @@ def _rendered_provenance(ctx: Dict[str, Any], *, core_pages_enabled: bool, voice
         hidden.update(_CORE_PAGE_CTX_KEYS)
     if not voice_note_enabled:
         hidden.update((VOICE_NOTE_CTX_KEY, VOICE_NOTE_STALE_CTX_KEY))
-    if not operational_lines(ctx.get(OPERATIONAL_SELF_CTX_KEY)):   # switched off: the prompt prints nothing
-        hidden.add(OPERATIONAL_SELF_CTX_KEY)
     return {k: v for k, v in context_provenance_for_ctx(ctx).items() if k not in hidden}
 
 

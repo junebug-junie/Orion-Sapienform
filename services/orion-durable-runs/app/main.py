@@ -996,6 +996,8 @@ async def lifespan(app: FastAPI):
         if _settings.temporal_self_enabled and _settings.orion_bus_enabled:
             temporal_self = _build_temporal_self(saver)
             await temporal_self.start(_stop)
+        elif _settings.orion_bus_enabled and not _settings.operational_self_state_enabled:
+            _build_operational_self()   # off must be written even when nothing here would refresh it
         if _settings.personality_enabled:
             personality = _build_personality()
             await personality.start(_stop)

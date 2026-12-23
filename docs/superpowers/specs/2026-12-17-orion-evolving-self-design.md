@@ -275,7 +275,9 @@ Today, stance and reverie already read `project_track_record_cue` (`orion/self_m
 - **Timing is minutes, not seconds.** Faculties are judged hourly and shown at once. A car or machine row waits for the Temporal Self fold, which reads 5 minutes behind on a 2-minute tick. The snapshot is also rebuilt every 10 minutes, so a machine that goes quiet shows.
 - **The stance prompt leaves out the failing faculties.** Its MY TRACK RECORD section already prints them.
 - **`self.now` does not show it yet.** Patch 4's trial is counting `self.now` answers, and new material part way through would mix two versions of the question. Patch 7 is where operational facts reach that sitting. This leaves that part of acceptance check 7 open.
-- **Switched off:** one snapshot that says so is written at start, and both prompts print nothing.
+- **Switched off:** one snapshot that says so is written at start, retried until it lands, and both prompts print nothing.
+- **Each part is judged when it is printed.** Machines, models and the change list count as old after 30 minutes, the self-monitor record after 3 hours. The change list is known only while the Temporal Self fold is up to date (`temporal_self_state.watermark`), because machine and car rows reach it through that fold. A machine that stopped reporting while the rest record can't be trusted reads "whether it is resting is not known", never "silent".
+- **Journal entries do not copy it.** The metacog gate keeps the snapshot's time and drops its lines.
 - **The replay cannot test everything.** `scripts/replay_operational_self_state.py` has no car link rows to read (there are none), and nothing stores which model a route served. Fixtures cover both.
 
 ### 9. Active contradiction checks against standing self-claims (rev 6, patch 7)

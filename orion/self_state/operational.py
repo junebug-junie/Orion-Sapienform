@@ -42,6 +42,9 @@ TRANSITION_WINDOW = timedelta(hours=24)
 MAX_TRANSITIONS = 48
 HOST_WINDOW = timedelta(days=7)      # a machine with no reading in this long is not listed
 HOST_SILENT_SEC = 900.0
+# Machines, models and the change list describe this moment, so they are old much sooner. The chronicle
+# reads 5 minutes behind on a 2-minute tick and the snapshot is rebuilt every 10, so 30 means it stopped.
+LIVE_MAX_AGE_SEC = 1800.0
 TRANSITION_KINDS: Mapping[str, str] = {
     "faculty_status_changed": "faculty", "rest_transition": "host", "embodied_body_event": "car"}
 CAR_LINK_KINDS = ("link_lost", "link_restored", "fault")
@@ -115,7 +118,7 @@ def _capabilities(rows: Rows, flips: Mapping[str, int], now: datetime,
         for r in ranked_notable(state.faculties)]
 
 
-def _hosts(rows: Rows, rest_rows: Rows, now: datetime) -> tuple[OperationalSourceV1, list[OperationalHostV1]]:
+def _hosts(rows: Rows, rest_rows: Rows, rest_current: bool, now: datetime) -> tuple[OperationalSourceV1, list[OperationalHostV1]]:
     if isinstance(rows, Exception):
         return _unknown("read_failed"), []
     seen = {str(r["node"]): at for r in rows if r.get("node") and (at := _utc(r.get("last_seen")))}
@@ -137,7 +140,9 @@ def _hosts(rows: Rows, rest_rows: Rows, now: datetime) -> tuple[OperationalSourc
     def status(host: str, at: datetime) -> str:
         if (now - at).total_seconds() <= HOST_SILENT_SEC:
             return "up"
-        return "resting" if host in resting else "silent"
+        if host in resting:
+            return "resting"
+        return "silent" if rest_current and not isinstance(rest_rows, Exception) else "quiet"
 
     return _fresh(newest), [OperationalHostV1(host=h, status=status(h, at), last_seen=at)
                             for h, at in sorted(seen.items())]
@@ -160,9 +165,10 @@ def _models(pool_state: Union[Mapping[str, Any], None, Exception], now: datetime
     except Exception:  # noqa: BLE001 - a shape this code does not know is not a healthy pool
         logger.warning("operational_self_pool_state_unparseable", exc_info=True)
         return _unknown("unparseable"), []
-    routes = [OperationalRouteV1(route=str(r["id"]), status=str(r["status"]), model=model_name(r.get("model")))
-              for r in view["routes"] if r.get("status") not in (None, "unknown")]
-    return (_fresh(now), routes) if routes else (_unknown("absent"), [])
+    routes = [OperationalRouteV1(route=str(r["id"]), status=str(r.get("status") or "unknown"), model=model_name(r.get("model")))
+              for r in view["routes"]]
+    known = any(r.status != "unknown" for r in routes)
+    return (_fresh(now), routes) if known else (_unknown("absent"), [])
 
 
 def _car_link(rows: Rows) -> tuple[OperationalSourceV1, Optional[OperationalCarLinkV1]]:
@@ -178,22 +184,32 @@ def _car_link(rows: Rows) -> tuple[OperationalSourceV1, Optional[OperationalCarL
                                             evidence_ref=f"embodied_body_event:{row['event_id']}")
 
 
-def build_state(*, now: datetime, monitor_rows: Rows, transition_rows: Rows, host_rows: Rows, rest_rows: Rows,
-                car_link_rows: Rows, pool_state: Union[Mapping[str, Any], None, Exception],
+def _change_list(transition_rows: Rows, watermark_rows: Rows, now: datetime) -> OperationalSourceV1:
+    """Whether "nothing changed" can be believed. Machine and car rows arrive only while the Temporal Self
+    fold runs, so its watermark is the newest moment this list can speak for."""
+    if isinstance(transition_rows, Exception) or isinstance(watermark_rows, Exception):
+        return _unknown("read_failed")
+    read_to = _utc(watermark_rows[0].get("watermark")) if watermark_rows else None
+    if read_to is None:
+        return _unknown("absent")
+    return _fresh(read_to) if (now - read_to).total_seconds() <= LIVE_MAX_AGE_SEC else _unknown("stale", read_to)
+
+
+def build_state(*, now: datetime, monitor_rows: Rows, transition_rows: Rows, watermark_rows: Rows, host_rows: Rows,
+                rest_rows: Rows, car_link_rows: Rows, pool_state: Union[Mapping[str, Any], None, Exception],
                 ) -> OperationalSelfStateV1:
     """Rows -> snapshot. An input that is an exception is a source that could not be read."""
     now = _utc(now)
-    if isinstance(transition_rows, Exception):
-        transitions_source, changes = _unknown("read_failed"), []
-    else:
-        transitions_source = _fresh(now)
+    transitions_source = _change_list(transition_rows, watermark_rows, now)
+    changes: list[OperationalTransitionV1] = []
+    if not isinstance(transition_rows, Exception):
         changes = sorted((t for t in map(_transition, transition_rows)
                           if t is not None and now - TRANSITION_WINDOW < t.at <= now),
                          key=lambda t: (t.at, t.evidence_ref), reverse=True)
     kept = changes[:MAX_TRANSITIONS]
     flips = Counter(t.subject for t in changes if t.kind == "faculty")
     capabilities, notable = _capabilities(monitor_rows, flips, now)
-    hosts_source, hosts = _hosts(host_rows, rest_rows, now)
+    hosts_source, hosts = _hosts(host_rows, rest_rows, transitions_source.known, now)
     models_source, routes = _models(pool_state, now)
     car_link_source, car_link = _car_link(car_link_rows)
     return OperationalSelfStateV1(
@@ -214,10 +230,10 @@ def disabled_state(now: datetime) -> OperationalSelfStateV1:
 _CACHE_SEC = 30.0
 _TIMEOUT_SEC = 0.5
 _lock = threading.Lock()
-_cache: Optional[tuple[float, dict[str, Any]]] = None
+_cache: Optional[tuple[float, Optional[dict[str, Any]]]] = None
 
 
-def _payload(raw: Any) -> dict[str, Any]:
+def _payload(raw: Any) -> Optional[dict[str, Any]]:
     if raw is None:
         return {"state": None, "reason": "absent"}
     try:
@@ -225,7 +241,7 @@ def _payload(raw: Any) -> dict[str, Any]:
     except Exception:  # noqa: BLE001 - a snapshot this code cannot read is unknown, never healthy
         logger.warning("operational_self_unparseable", exc_info=True)
         return {"state": None, "reason": "unparseable"}
-    return {"state": state.model_dump(mode="json"), "reason": "fresh"}
+    return {"state": state.model_dump(mode="json"), "reason": "fresh"} if state.enabled else None
 
 
 def _fetch_raw() -> Any:
@@ -242,9 +258,11 @@ def _fetch_raw() -> Any:
         client.close()
 
 
-def read_operational_payload() -> dict[str, Any]:
-    """``{"state": <snapshot>|None, "reason": ...}`` for ctx. Never raises. Cached for 30 s; a failed read
-    keeps the last snapshot this process got, whose own time still says how old it is."""
+def read_operational_payload() -> Optional[dict[str, Any]]:
+    """``{"state": <snapshot>|None, "reason": ...}`` for ctx; None when the switch is off, so the turn holds
+    no key at all. Never raises. Cached for 30 s; a failed read keeps the last snapshot this process got,
+    whose own time still says how old it is. The read blocks like the reader's SQL beside it, but a turn
+    reaches this process over the same Redis, so one that is down brings no turn to hold up."""
     global _cache
     with _lock:
         cached = _cache
@@ -254,7 +272,8 @@ def read_operational_payload() -> dict[str, Any]:
         payload = _payload(_fetch_raw())
     except Exception as exc:  # noqa: BLE001 - an unread record is "not known"
         logger.warning("operational_self_read_failed err=%s", type(exc).__name__)
-        payload = cached[1] if cached is not None and cached[1]["state"] else {"state": None, "reason": "read_failed"}
+        kept = cached is not None and (cached[1] is None or cached[1]["state"])
+        payload = cached[1] if kept else {"state": None, "reason": "read_failed"}
     with _lock:
         _cache = (time.monotonic(), payload)
     return payload
@@ -287,6 +306,13 @@ def _not_known(what: str, reason: str, as_of: Optional[datetime], now: datetime)
         return f"Not known: {what} is {_age(as_of, now)} old (stale), last written {_clock(as_of, now)}."
     seen = f", last written {_clock(as_of, now)}" if as_of is not None else ""
     return f"Not known: {what} {_WHY.get(reason, 'is missing')} ({reason}){seen}."
+
+
+def _why_old(source: OperationalSourceV1, limit: float, now: datetime) -> Optional[str]:
+    """None while the section may be read as current, else why not: judged now, not when it was built."""
+    if not source.known:
+        return source.reason
+    return "stale" if source.as_of is None or (now - source.as_of).total_seconds() > limit else None
 
 
 def _join(items: Sequence[str]) -> str:
@@ -331,8 +357,8 @@ def operational_lines(payload: Any, *, now: Optional[datetime] = None, track_rec
 
     out, unknown = [], []
     caps = state.capabilities
-    if not caps.known or (now - caps.as_of).total_seconds() > MAX_AGE_SEC:
-        unknown.append(_not_known("my self-monitor record", caps.reason if not caps.known else "stale", caps.as_of, now))
+    if why := _why_old(caps, MAX_AGE_SEC, now):
+        unknown.append(_not_known("my self-monitor record", why, caps.as_of, now))
     elif track_record:
         said = [f.sentence for f in state.notable if f.sentence][:SHOWN_FACULTIES]
         n = len(state.notable)
@@ -343,35 +369,38 @@ def operational_lines(payload: Any, *, now: Optional[datetime] = None, track_rec
             out.append(f"Nothing in my track record is marked failing or off (checked {_clock(caps.as_of, now)}).")
         else:
             out.append(f"{n} in my track record still marked failing or off, but this week's numbers no longer show it.")
-    if not state.transitions_source.known:
-        unknown.append(_not_known("my list of recent changes", state.transitions_source.reason,
-                                  state.transitions_source.as_of, now))
-    elif state.recent_transitions:
+    if why := _why_old(state.transitions_source, LIVE_MAX_AGE_SEC, now):
+        unknown.append(_not_known("my list of recent changes", why, state.transitions_source.as_of, now))
+    elif not state.recent_transitions:
+        out.append("No changes were recorded in the last 24 hours.")
+    if state.recent_transitions:   # stored rows stay true when the list may be missing newer ones
         big = [t for t in state.recent_transitions if _worth_showing(t)]
         shown = [_changed(t, now) for t in big[:SHOWN_TRANSITIONS]]
         rest = len(state.recent_transitions) - len(shown) + state.transitions_dropped
-        more = f"{rest} other small status change{'' if rest == 1 else 's'}" if len(big) <= len(shown) else f"{rest} more"
+        more = f"{rest} other small status change{'' if rest == 1 else 's'}" if (
+            len(big) <= len(shown) and not state.transitions_dropped) else f"{rest} more"
         text = "; ".join(shown + ([more] if rest else []))
         if state.transitions_dropped and state.oldest_kept_at:
             text += f" ({state.transitions_dropped} not kept, from before {_clock(state.oldest_kept_at, now)})"
         out.append(f"Changed in the last 24 hours: {text}.")
-    if not state.hosts_source.known:
-        unknown.append(_not_known("the newest reading from my machines", state.hosts_source.reason,
-                                  state.hosts_source.as_of, now))
+    if why := _why_old(state.hosts_source, LIVE_MAX_AGE_SEC, now):
+        unknown.append(_not_known("the newest reading I have from my machines", why, state.hosts_source.as_of, now))
     else:
         parts = [f"{_join(names)} {word}" for status, word in (("up", "up"), ("resting", "resting"))
                  if (names := [h.host for h in state.hosts if h.status == status])]
         parts += [f"{h.host} silent since {_clock(h.last_seen, now)}" for h in state.hosts if h.status == "silent"]
+        parts += [f"{h.host} not reporting since {_clock(h.last_seen, now)}, and whether it is resting is not known"
+                  for h in state.hosts if h.status == "quiet"]
         out.append(f"My machines: {'; '.join(parts)}.")
-    if not state.models_source.known:
-        unknown.append(_not_known("the list of models serving me", state.models_source.reason,
-                                  state.models_source.as_of, now))
+    if why := _why_old(state.models_source, LIVE_MAX_AGE_SEC, now):
+        unknown.append(_not_known("the list of models serving me", why, state.models_source.as_of, now))
     else:
         by_model: dict[str, list[str]] = {}
         for r in state.routes:
             if r.route in SHOWN_ROUTES:
                 on = f"on {r.model}" if r.status == "up" and r.model else (
-                    "up, model not reported" if r.status == "up" else r.status.replace("_", " "))
+                    "up, model not reported" if r.status == "up" else
+                    "not known" if r.status == "unknown" else r.status.replace("_", " "))
                 by_model.setdefault(on, []).append(r.route)
         if by_model:
             out.append(f"Models serving me: {'; '.join(f'{_join(v)} {k}' for k, v in by_model.items())}.")
@@ -394,7 +423,7 @@ def operational_provenance(payload: Any) -> dict[str, Any]:
 
 
 __all__ = [
-    "CAR_LINK_KINDS", "HOST_WINDOW", "KEY_TTL_SEC", "MAX_AGE_SEC", "MAX_TRANSITIONS", "OPERATIONAL_SELF_CTX_KEY",
+    "CAR_LINK_KINDS", "HOST_WINDOW", "KEY_TTL_SEC", "LIVE_MAX_AGE_SEC", "MAX_AGE_SEC", "MAX_TRANSITIONS", "OPERATIONAL_SELF_CTX_KEY",
     "OPERATIONAL_SELF_REDIS_KEY", "TRANSITION_KINDS", "TRANSITION_WINDOW", "build_state", "disabled_state", "model_name",
     "operational_lines", "operational_provenance", "read_operational_payload", "reset_operational_cache_for_tests",
 ]

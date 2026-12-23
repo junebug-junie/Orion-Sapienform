@@ -38,6 +38,12 @@ on:
       - "orion/substrate/tests/test_felt_state_self_definition_lane.py"
       - "orion/hub/association.py"
       - "services/orion-mind/app/prime_loop.py"
+      - "orion/schemas/operational_self.py"
+      - "orion/schemas/context_provenance.py"
+      - "orion/self_monitor/**"
+      - "orion/harness/prefix.py"
+      - "orion/cognition/prompts/stance_react.j2"
+      - "services/orion-cortex-exec/tests/test_operational_self_reaches_prompts.py"
       - ".github/workflows/self-state-reader-tests.yml"
   push:
     branches: [main]
@@ -73,6 +79,12 @@ on:
       - "orion/substrate/tests/test_felt_state_self_definition_lane.py"
       - "orion/hub/association.py"
       - "services/orion-mind/app/prime_loop.py"
+      - "orion/schemas/operational_self.py"
+      - "orion/schemas/context_provenance.py"
+      - "orion/self_monitor/**"
+      - "orion/harness/prefix.py"
+      - "orion/cognition/prompts/stance_react.j2"
+      - "services/orion-cortex-exec/tests/test_operational_self_reaches_prompts.py"
       - ".github/workflows/self-state-reader-tests.yml"
 
 jobs:
@@ -155,4 +167,5 @@ jobs:
           set -euo pipefail
           python -m pytest -q -p no:cacheprovider tests/test_grounding_capsule_self_definition_provenance.py \
             tests/test_chat_stance_self_definition.py \
+            tests/test_operational_self_reaches_prompts.py \
             tests/test_substrate_felt_state_reader.py

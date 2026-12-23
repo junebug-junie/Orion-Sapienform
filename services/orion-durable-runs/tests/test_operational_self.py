@@ -54,7 +54,7 @@ def _organ(redis, monkeypatch, reads, now=lambda: NOW):
     async def read_rows(_pool, _now):
         reads.append(1)
         await asyncio.sleep(0)
-        return dict(monitor_rows=[], transition_rows=[], host_rows=[], rest_rows=[], car_link_rows=[])
+        return dict(monitor_rows=[], transition_rows=[], watermark_rows=[], host_rows=[], rest_rows=[], car_link_rows=[])
 
     monkeypatch.setattr(mod, "read_rows", read_rows)
     return OperationalSelf(pool=lambda: None, redis=lambda: redis, pool_state=_no_pool_state, now=now)
@@ -128,7 +128,14 @@ def test_a_redis_that_is_down_is_reported_and_raises_nowhere(monkeypatch):
         organ = _organ(redis, monkeypatch, [])
         assert await organ.refresh("tick") is None
         assert organ.last_error.startswith("ConnectionError") and organ.last_written_at is None
-        await organ.write_disabled()
+        monkeypatch.setattr(mod, "DISABLE_RETRY_SEC", 0)
+        off = asyncio.create_task(organ.write_disabled())
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert not off.done() and not redis.values
+        redis.fail = False   # it keeps trying, or the old snapshot would go on printing
+        await off
+        assert redis.state().enabled is False
 
     asyncio.run(main())
 
@@ -158,6 +165,8 @@ def test_rows_to_snapshot_on_postgres_and_a_lost_key_comes_back_the_same():
             for host, ago in (("athena", 1), ("hecate", 200), ("gone", 60 * 24 * 9)):
                 await conn.execute("INSERT INTO orion_biometrics_summary VALUES (%s, %s, %s)",
                                    (host, host, str(now - timedelta(minutes=ago))))
+            await conn.execute("CREATE TABLE temporal_self_state (state_id text, watermark timestamptz)")
+            await conn.execute("INSERT INTO temporal_self_state VALUES ('orion', %s)", (now - timedelta(minutes=6),))
             await conn.execute("CREATE TABLE embodied_body_event (event_id text, kind text, observed_at timestamptz)")
             await conn.execute("INSERT INTO embodied_body_event VALUES ('pbs-1', 'link_lost', %s), "
                                "('pbs-2', 'control_changed', %s)", (now - timedelta(days=3), now))
@@ -184,6 +193,7 @@ def test_rows_to_snapshot_on_postgres_and_a_lost_key_comes_back_the_same():
         assert [(f.faculty, f.status, f.flips_24h) for f in state.notable] == [(broken.faculty, "broken", 1)]
         assert [t.evidence_ref for t in state.recent_transitions] == [rows[0]["event_id"], "rest:2", "rest:1"]
         assert {h.host: h.status for h in state.hosts} == {"athena": "up", "hecate": "resting"}
+        assert (state.transitions_source.known, state.transitions_source.as_of) == (True, now - timedelta(minutes=6))
         assert state.car_link.evidence_ref == "embodied_body_event:pbs-1"
         assert (state.models_source.known, state.models_source.reason) == (False, "read_failed")
 

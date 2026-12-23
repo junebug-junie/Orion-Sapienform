@@ -60,6 +60,7 @@ def _pool(monkeypatch, routes):
 
 def _build(**kw):
     base = dict(now=NOW, monitor_rows=_monitor(_record()), transition_rows=[],
+                watermark_rows=[{"watermark": _ago(minutes=6)}],
                 host_rows=[{"node": "athena", "last_seen": "2026-12-23 05:19:34.13+00"}], rest_rows=[],
                 car_link_rows=[], pool_state=None)
     return op.build_state(**{**base, **kw})
@@ -174,7 +175,65 @@ def test_a_quiet_machine_is_resting_only_when_a_rest_was_recorded():
 def test_all_machines_quiet_at_once_is_the_readings_that_stopped():
     state = _build(host_rows=[{"node": "athena", "last_seen": _ago(hours=1)}, {"node": "circe", "last_seen": _ago(hours=1)}])
     assert state.hosts_source.reason == "stale" and state.hosts == []
-    assert "- Not known: the newest reading from my machines is 60 min old (stale), last written 04:20 UTC." in _lines(state)
+    assert "- Not known: the newest reading I have from my machines is 60 min old (stale), last written 04:20 UTC." in _lines(state)
+
+
+@pytest.mark.parametrize("watermark_rows, words", [
+    ([{"watermark": _ago(hours=2)}], "my list of recent changes is 2 h old (stale), last written 03:20 UTC"),
+    ([], "my list of recent changes does not exist (absent)"),
+    (RuntimeError("down"), "my list of recent changes could not be read (read_failed)"),
+])
+def test_a_fold_that_stopped_is_said_and_a_quiet_machine_may_be_resting(watermark_rows, words):
+    hosts = [{"node": "athena", "last_seen": _ago(minutes=1)}, {"node": "hecate", "last_seen": _ago(hours=4)}]
+    text = "\n".join(_lines(_build(watermark_rows=watermark_rows, host_rows=hosts, transition_rows=[_flip()])))
+    assert f"- Not known: {words}." in text and "No changes" not in text
+    assert "went from reliable to broken" in text   # a stored change stays true
+    assert "hecate not reporting since 01:20 UTC, and whether it is resting is not known" in text and "silent" not in text
+
+
+def test_a_rest_record_that_could_not_be_read_is_not_silence():
+    hosts = [{"node": "athena", "last_seen": _ago(minutes=1)}, {"node": "hecate", "last_seen": _ago(hours=4)}]
+    assert {h.host: h.status for h in _build(host_rows=hosts, rest_rows=RuntimeError("timeout")).hosts} == {
+        "athena": "up", "hecate": "quiet"}
+
+
+def test_no_changes_is_said_from_a_list_that_is_up_to_date():
+    assert "- No changes were recorded in the last 24 hours." in _lines(_build())
+
+
+def test_what_was_true_of_this_moment_is_old_after_half_an_hour(monkeypatch):
+    pool = _pool(monkeypatch, [{"id": "chat", "status": "up", "model": "m.gguf"}])
+    text = "\n".join(_lines(_build(pool_state=pool), now=NOW + timedelta(minutes=50)))
+    assert "My machines" not in text and "Models serving me" not in text and "No changes" not in text
+    for record in ("the newest reading I have from my machines", "the list of models serving me", "my list of recent changes"):
+        assert f"Not known: {record} is 5" in text
+
+
+def test_changes_pushed_out_of_the_list_are_not_called_small():
+    rows = [_flip(faculty=f"act.x{i}", to="unknown", at=_ago(minutes=i + 1)) for i in range(50)]
+    rows += [_flip(faculty=f"act.y{i}", at=_ago(hours=2 + i)) for i in range(2)]
+    text = "\n".join(_lines(_build(transition_rows=rows)))
+    assert "small" not in text and "52 more (4 not kept" in text
+
+
+@pytest.mark.parametrize("lanes, there", [(None, True), ((op.OPERATIONAL_SELF_CTX_KEY,), True), (("orion_lived_answers",), False)])
+def test_it_does_not_vanish_with_the_postgres_reader(monkeypatch, lanes, there):
+    from orion.substrate import felt_state_reader as fsr
+
+    raw = _build().model_dump_json()
+    monkeypatch.setattr(op, "_fetch_raw", lambda: raw)
+    ctx: dict = {}
+    fsr._mark_hydrate_unavailable(ctx, lanes=lanes, exc=RuntimeError("no dsn"), reason="no_dsn")
+    assert bool(ctx.get(op.OPERATIONAL_SELF_CTX_KEY)) is there
+
+
+def test_the_switch_off_puts_no_key_content_on_a_turn_also_through_a_failed_read(monkeypatch):
+    clock, raws = [100.0], [op.disabled_state(NOW).model_dump_json()]
+    monkeypatch.setattr(op.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(op, "_fetch_raw", lambda: raws.pop())
+    assert op.read_operational_payload() is None
+    clock[0] += 31
+    assert op.read_operational_payload() is None   # raws is empty: that read raised
 
 
 def test_the_car_link_says_what_the_last_row_says_and_never_up_for_want_of_a_loss():
@@ -199,8 +258,9 @@ def test_models_are_named_plainly_and_a_dead_lane_is_not_up(monkeypatch):
         {"id": "agent", "status": "up", "model": "Big-Model-Q3-00001-of-00002.gguf"},
         {"id": "quick", "status": "down", "model": None}, {"id": "metacog", "status": "unknown", "model": None}])
     state = _build(pool_state=pool)
-    assert "- Models serving me: chat and agent on Big-Model-Q3; quick down." in _lines(state)
-    assert "metacog" not in {r.route for r in state.routes}
+    assert "- Models serving me: chat and agent on Big-Model-Q3; quick down; metacog not known." in _lines(state)
+    nothing = _build(pool_state=_pool(monkeypatch, [{"id": "chat", "status": "unknown"}]))
+    assert "- Not known: the list of models serving me does not exist (absent)." in _lines(nothing)
 
 
 def test_the_reader_caches_and_keeps_the_last_snapshot_through_a_failed_read(monkeypatch):

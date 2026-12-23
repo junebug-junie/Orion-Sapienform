@@ -39,13 +39,15 @@ class OperationalFacultyV1(_Forbid):
 
 class OperationalHostV1(_Forbid):
     host: str
-    status: Literal["up", "resting", "silent"]   # silent: no readings, and no rest was recorded
+    # silent: no readings, and no rest was recorded. quiet: no readings, and the rest record could not be
+    # read or is behind, so it may be resting.
+    status: Literal["up", "resting", "silent", "quiet"]
     last_seen: AwareDatetime
 
 
 class OperationalRouteV1(_Forbid):
     route: str
-    status: str                   # the pool's own word: up | down | resting | operator_closed
+    status: str                   # the pool's own word: up | down | resting | operator_closed | unknown
     model: Optional[str] = None   # file or folder name; None when nothing is loaded or reported
 
 

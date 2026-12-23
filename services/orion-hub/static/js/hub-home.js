@@ -8,14 +8,19 @@
   //   - chat card: "Orion is asking", the more menu, the turn settings line
   //   - Walkway stories / history as two tabs of one card
   const UNKNOWN = "–";
-  const NOT_LOADED = /loading|could not|can't reach|did not load|went wrong/i;
+  const NOT_LOADED = /loading|could not|can't reach|did not load|went wrong|not set up/i;
 
   function leadingNumber(text) {
     const m = /^\s*(\d+)/.exec(String(text || ""));
     return m ? Number(m[1]) : null;
   }
 
-  function scheduleCount(text, hidden) { return hidden ? 0 : leadingNumber(text) || 0; }
+  // status: the schedule list's own line. null: a refresh is under way, so what is shown stands.
+  function scheduleCount(text, hidden, status) {
+    if (/^Loading/.test(status)) return null;
+    if (!/^Last refresh/.test(status)) return UNKNOWN;
+    return hidden ? 0 : leadingNumber(text) || 0;
+  }
 
   // rows: how many cards the list holds; status: the card's own status line.
   function tileCount(kind, status, rows) {
@@ -96,6 +101,9 @@
       if (!open) return;
       if (open === $("hubDecks")) { open.classList.remove("is-large"); open.removeAttribute("role"); open.removeAttribute("aria-modal"); $("hubDeckLarge").textContent = "Open larger"; }
       else open.hidden = true;
+      // The bell counts what the severity filter shows, so a filter does not outlive its pop-up.
+      const sieve = open === $("hubPopNotifications") && $("notificationFilter");
+      if (sieve && sieve.value !== "all") { sieve.value = "all"; sieve.dispatchEvent(new win.Event("change", { bubbles: true })); }
       open = null;
       doc.body.classList.remove("hub-pop-open");
       if (opener && opener.focus) opener.focus();
@@ -115,7 +123,13 @@
     doc.querySelectorAll(".hub-pop").forEach(function (p) {
       p.addEventListener("click", function (ev) { if (ev.target === p || ev.target.closest("[data-hub-pop-close]")) closePop(); });
     });
-    win.addEventListener("hashchange", closePop);
+    win.addEventListener("hashchange", function () {
+      // Reply and "Open chat" from another tab: app.js focuses the chat box before its tab is shown, which does nothing.
+      const toChat = win.location.hash === "#chat" && (open === $("hubPopAttention") || open === $("hubPopNotifications"));
+      if (toChat) opener = null;
+      closePop();
+      if (toChat && $("chatInput")) win.setTimeout(function () { $("chatInput").focus(); }, 0);
+    });
     // Reply on a message, and anything else that puts the cursor in the chat box, needs the chat in sight.
     if ($("chatInput")) $("chatInput").addEventListener("focus", function () { opener = null; closePop(); });
     // Notify settings is a side drawer that lies under the pop-ups, so its pop-up makes way.
@@ -138,14 +152,20 @@
       n.textContent = String(value);
       n.classList.toggle("is-zero", value === 0 || value === "0");
       const b = n.closest("[data-hub-label]");
-      if (b) b.setAttribute("aria-label", b.getAttribute("data-hub-label") + ": " + value);
+      if (b) b.title = b.getAttribute("data-hub-label") + ": " + (value === UNKNOWN ? "not loaded" : value);
+      if (b) b.setAttribute("aria-label", b.title);
     }
-    watch("attentionCount", function () { badge("hubCountAttention", Number(text("attentionCount")) || 0); });
+    // Both lists stay empty until their first good load: they write a "none" line when there is nothing.
+    const drawn = function (id) { return $(id).childElementCount > 0; };
+    watch("attentionList", function () { badge("hubCountAttention", drawn("attentionList") ? leadingNumber(text("attentionCount")) || 0 : UNKNOWN); });
     // Notification cards are the only rounded rows; the "none" line, the divider and the "hidden" note are not.
-    watch("notificationList", function () { badge("hubCountNotifications", $("notificationList").querySelectorAll(":scope > .rounded-lg").length); });
-    watch("scheduleAttentionSummary", function () {
-      badge("hubCountSchedules", scheduleCount(text("scheduleAttentionSummary"), $("scheduleAttentionSummary").classList.contains("hidden")));
-    }, true);
+    watch("notificationList", function () { badge("hubCountNotifications", drawn("notificationList") ? $("notificationList").querySelectorAll(":scope > .rounded-lg").length : UNKNOWN); });
+    const paintSchedules = function () {
+      const n = scheduleCount(text("scheduleAttentionSummary"), $("scheduleAttentionSummary").classList.contains("hidden"), text("scheduleInventoryStatus"));
+      if (n !== null) badge("hubCountSchedules", n);
+    };
+    watch("scheduleAttentionSummary", paintSchedules, true);
+    watch("scheduleInventoryStatus", paintSchedules);
 
     // ---- tiles and decks ----
     const body = $("hubDeckBody");
@@ -162,6 +182,16 @@
       if (list) list.scrollLeft = 0;
       $("hubDeckPrev").hidden = $("hubDeckNext").hidden = !list;
     }
+    // The older modules redraw their cards every minute. Each card scrolls by itself here, so its place is put back.
+    function keepPlaces(list, sel) {
+      if (!list) return;
+      const attr = sel.slice(1, -1), places = new Map();
+      const idOf = function (card) { const n = card.matches(sel) ? card : card.querySelector(sel); return n && n.getAttribute(attr); };
+      list.addEventListener("scroll", function (ev) { if (ev.target.parentElement === list) places.set(idOf(ev.target), ev.target.scrollTop); }, true);
+      new win.MutationObserver(function () {
+        Array.from(list.children).forEach(function (c) { const at = places.get(idOf(c)); if (at && !c.scrollTop) c.scrollTop = at; });
+      }).observe(list, { childList: true });
+    }
     if (body) {
       doc.querySelectorAll("[data-hub-tile]").forEach(function (tile) {
         const kind = tile.getAttribute("data-hub-tile"), k = KINDS[kind];
@@ -176,6 +206,7 @@
         };
         watch(k[0], paint);
         if (k[1]) watch(k[1], paint);
+        if (k[1] && kind !== "pages") keepPlaces($(k[1]), k[2]);
       });
       const step = function (d) { const l = rail(); if (l) l.scrollBy({ left: d * Math.max(240, l.clientWidth * 0.8), behavior: "smooth" }); };
       $("hubDeckPrev").addEventListener("click", function () { step(-1); });
@@ -278,16 +309,19 @@
       });
       track.style.animationDuration = Math.max(40, stories.length * 9) + "s";
     }
-    let loadedFor = null;
+    let loadedFor = null, load = 0;
     async function onPulseStatus() {
       const line = text("worldPulseStatus");
       if (line === loadedFor) return;
       loadedFor = line;
+      // A run that is starting or has failed changes nothing about the last stories; its line shows in the reader.
+      if (stories.length && /^(Starting world pulse run|World pulse run failed)/.test(line)) return;
+      const mine = ++load;
       let payload = null;
       // app.js writes "Run <id>..." once it has a run. Read the same run here for the ticker.
       if (/^Run /.test(line)) {
         try { const r = await win.fetch("/api/world-pulse/latest"); payload = r.ok ? await r.json() : null; } catch (_e) { payload = null; }
-        if (loadedFor !== line) return;
+        if (mine !== load) return;
       }
       stories = pulseStories(payload); filter = "";
       $("hubTickerDate").textContent = stories.length ? pulseDate(payload) : "";

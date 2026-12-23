@@ -146,6 +146,20 @@ Hub also publishes a bus-native `SystemHealthV1` heartbeat to `orion:system:heal
 
 Hub communicates exclusively via the **Orion Bus** using `BaseEnvelope` and strict Pydantic schemas.
 
+### 0. Home page layout (`static/js/hub-home.js`, `static/css/hub-home.css`)
+
+The home tab shows things in this order:
+
+1. **Top bar.** Three buttons with counts: attention, notifications, schedules. Each opens a pop-up that holds the full old panel.
+2. **World Pulse ticker.** One line of headlines from `GET /api/world-pulse/latest`. "Read all" opens a reader with one card per story and a filter per section.
+3. **Inner Sky beside the chat.** In the chat card, action-only buttons sit in the three-dot menu, and Recall, No-write, TTS and Social room fold into one "Turn settings" line. A dot on the three-dot menu means a turn is running and its Cockpit button is inside.
+4. **Six tiles over one row of cards:** Orion's questions, chores, people, memory pages, projects, wants. "Open larger" gives the row the whole screen.
+5. **Orion's Vision,** with walkway stories and walkway history as two tabs of one card.
+
+`hub-home.js` fetches World Pulse and nothing else. Every other count is read from what the older modules (`app.js`, `vision-asks.js`, `chores.js`, `people.js`, `memory-pages.js`, `projects.js`, `wants.js`) wrote into the page, so those modules still own their lists. A count it cannot read shows as `–`, never as `0`.
+
+Keep element ids when you move things: the older modules find their elements by id. `tests/test_hub_home_layout.py` fails on an id used twice. `tests/test_hub_home_browser_smoke.py` drives the page in a real browser.
+
 ### 1. Chat & Cognition
 
 *   **Intake**: `orion-cortex-gateway:request`

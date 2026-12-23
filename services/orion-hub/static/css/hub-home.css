@@ -101,6 +101,7 @@ body.hub-pop-open { overflow: hidden; }
 .hub-chat-frame #conversation { border: 0; border-radius: 0; background: none; }
 .hub-composer { flex: none; border-top: 1px solid #374151; background: #030712; padding: 8px; }
 .hub-composer #attachmentStatus:empty { display: none; }
+.hub-composer > :not(#composerRow) { margin-bottom: 8px; }
 #composerRow { flex-wrap: wrap; }
 #composerRow > .flex-1 { flex: 1 0 100%; order: 0; }
 #composerRow #chatInput { min-height: 3.5rem; border-color: transparent; background: transparent; }
@@ -129,9 +130,9 @@ body.hub-pop-open { overflow: hidden; }
 .hub-deck-body[data-deck="pages"] > #memoryPagesCard, .hub-deck-body[data-deck="projects"] > #projectsCard, .hub-deck-body[data-deck="wants"] > #wantsCard { display: block; padding: 0; background: none; box-shadow: none; }
 .hub-deck-bar { position: absolute; top: 0; right: 0; z-index: 1; display: flex; gap: 6px; }
 .hub-deck-body > :not(.hub-deck-bar) > :first-child { flex-wrap: wrap; justify-content: flex-start; gap: 4px 14px; min-height: 36px; padding-right: 14rem; }
-:is(#visionAsksList, #peopleList, #projectsList, #wantsList) { display: flex; align-items: flex-start; gap: 14px; margin-top: 12px; padding-bottom: 8px; max-height: none; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x proximity; scrollbar-width: thin; scrollbar-color: #374151 transparent; }
+:is(#visionAsksList, #peopleList, #projectsList, #wantsList) { display: flex; align-items: flex-start; gap: 14px; margin-top: 12px; padding-bottom: 8px; max-height: none !important; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x proximity; scrollbar-width: thin; scrollbar-color: #374151 transparent; }
 :is(#visionAsksList, #peopleList, #projectsList, #wantsList) > * { flex: 0 0 min(22rem, 88%); max-height: 28rem; overflow-y: auto; margin: 0 !important; scroll-snap-align: start; }
-/* a photo question keeps its Send in sight */
+/* a photo question keeps its Send in sight; vision-asks.js caps the list for its old upright shape, hence !important above */
 #visionAsksList > * { max-height: none; }
 .hub-decks.is-large { position: fixed; inset: 0; z-index: 45; overflow: auto; border-radius: 0; padding: 1.25rem max(18px, calc((100vw - 80rem) / 2)) 18px; }
 .hub-decks.is-large .hub-tiles, .hub-decks.is-large #hubDeckPrev, .hub-decks.is-large #hubDeckNext { display: none; }
@@ -141,10 +142,10 @@ body.hub-pop-open { overflow: hidden; }
 .hub-decks.is-large #visionAsksList img { max-height: 24rem !important; }
 
 /* Orion's Vision */
-.hub-vision-stage { position: relative; }
-.hub-vision-stage #visionDockedContainer { margin-top: 0; }
-.hub-vision-title { position: absolute; z-index: 2; top: 10px; left: 14px; text-shadow: 0 1px 4px #000; pointer-events: none; }
-.hub-vision-controls { position: absolute; z-index: 2; left: 10px; right: 10px; bottom: 10px; display: flex; flex-wrap: wrap; gap: 6px; padding: 6px; border-radius: 12px; background: rgba(11, 17, 32, 0.85); width: fit-content; max-width: calc(100% - 20px); }
+/* Title and controls stand above the picture: its top left corner holds the LIVE / STALE badge. */
+.hub-vision-stage { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
+.hub-vision-stage #visionDockedContainer { order: 3; flex: 0 0 100%; margin-top: 0; }
+.hub-vision-controls { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
 .walkway-pane__tabs { display: flex; gap: 6px; margin-bottom: 8px; }
 .walkway-pane:not(:has(> #walkwayStoriesCard:not(.hidden), > #walkwayHistoryCard:not(.hidden))) { display: none; }
 .walkway-pane[data-tab="stories"] > #walkwayHistoryCard, .walkway-pane[data-tab="history"] > #walkwayStoriesCard { display: none; }

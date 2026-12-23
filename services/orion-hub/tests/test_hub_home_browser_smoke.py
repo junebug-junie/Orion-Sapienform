@@ -26,15 +26,15 @@ API = {
 }
 
 
-def _handle(route):
+def _handle(route, api=API):
     path = re.sub(r"^https?://[^/]+", "", route.request.url).split("?")[0]
     if path == "/":
         html = (HUB / "templates" / "index.html").read_text(encoding="utf-8").replace("{{NOTIFY_TOAST_SECONDS}}", "8")
         return route.fulfill(body=re.sub(r"\{\{\w+\}\}", "", html), content_type="text/html")
     if path.startswith("/static/") and (HUB / path[1:]).is_file():
         return route.fulfill(body=(HUB / path[1:]).read_bytes(), content_type=mimetypes.guess_type(path)[0] or "text/plain")
-    if path in API:
-        return route.fulfill(body=json.dumps(API[path]), content_type="application/json")
+    if path in api:
+        return route.fulfill(body=json.dumps(api[path]), content_type="application/json")
     return route.fulfill(status=503, body="{}", content_type="application/json")
 
 
@@ -46,16 +46,17 @@ def browser():
         b.close()
 
 
-def _open(browser, width: int, height: int):
+def _open(browser, width: int, height: int, **more):
+    api = {**API, **{f"/api/{k}": v for k, v in more.items()}}
     page = browser.new_page(viewport={"width": width, "height": height})
     sockets: list = []
     page.route_web_socket("**/ws", lambda ws: sockets.append(ws))
     # Tailwind is the page's layout; everything else outside stays unreached.
     page.route(re.compile(r"^(?!http://hub\.test).*"), lambda r: r.continue_() if "cdn.tailwindcss.com" in r.request.url
                else r.fulfill(status=204, body=""))
-    page.route("http://hub.test/**", _handle)
+    page.route("http://hub.test/**", lambda r: _handle(r, api))
     page.goto("http://hub.test/", wait_until="domcontentloaded")
-    page.wait_for_function("() => document.getElementById('hubAsksCount').textContent === '2'")
+    page.wait_for_function("n => document.getElementById('hubAsksCount').textContent === n", arg=str(len(api["/api/asks"]["asks"])))
     page.wait_for_function("() => getComputedStyle(document.getElementById('hubTopBar')).height === '56px'")
     return page, sockets
 
@@ -136,4 +137,95 @@ def test_a_phone_keeps_the_section_launcher_when_orion_has_messages(browser):
     assert boxes[0][0] >= 0 and boxes[0][1] <= boxes[1][0] and boxes[2][1] <= 360, boxes
     page.locator("#hubTabLauncherButton").click()
     assert page.locator("#hubTabLauncherModal").is_visible()
+    page.close()
+
+
+NOTE = {"notification_id": "n1", "event_kind": "system.note", "severity": "info", "title": "[Note]", "body_text": "[Body]",
+        "created_at": "2026-12-22T12:00:00+00:00"}
+WAITING = {"attention_id": "at1", "reason": "[Reason]", "message": "[Message]", "severity": "info", "created_at": "2026-12-22T12:00:00+00:00"}
+
+
+def _count(page, which: str) -> str:
+    return page.locator(f"#hubCount{which}").inner_text()
+
+
+def test_a_list_that_did_not_load_is_unknown_and_not_zero(browser):
+    page, _ = _open(browser, 1440, 1000)
+    page.wait_for_function("() => !/^Loading/.test(document.getElementById('scheduleInventoryStatus').textContent)")
+    assert [_count(page, w) for w in ("Attention", "Notifications", "Schedules")] == ["–", "–", "–"]
+    page.close()
+    page, _ = _open(browser, 1440, 1000, attention=[], notifications=[NOTE])
+    page.wait_for_function("() => document.getElementById('hubCountAttention').textContent === '0'")
+    page.wait_for_function("() => document.getElementById('hubCountNotifications').textContent === '1'")
+    page.close()
+
+
+def test_the_bell_does_not_keep_a_filter_after_its_tray_closes(browser):
+    page, _ = _open(browser, 1440, 1000, notifications=[NOTE])
+    page.wait_for_function("() => document.getElementById('hubCountNotifications').textContent === '1'")
+    page.click('[data-hub-pop-open="hubPopNotifications"]')
+    page.select_option("#notificationFilter", "critical")
+    page.wait_for_function("() => document.getElementById('hubCountNotifications').textContent === '0'")
+    page.keyboard.press("Escape")
+    page.wait_for_function("() => document.getElementById('hubCountNotifications').textContent === '1'")
+    page.close()
+
+
+def test_open_chat_from_another_tab_puts_the_cursor_in_the_chat_box(browser):
+    page, _ = _open(browser, 1440, 1000, attention=[WAITING])
+    page.evaluate("() => { location.hash = 'memory'; }")
+    page.wait_for_selector("#chatInput", state="hidden")
+    page.click('[data-hub-pop-open="hubPopAttention"]')
+    page.locator("#attentionList").get_by_role("button", name="Open chat").click()
+    page.wait_for_function("() => document.activeElement === document.getElementById('chatInput')")
+    assert not page.locator("#hubPopAttention").is_visible()
+    page.close()
+
+
+def test_a_tall_third_question_is_not_cut_off(browser):
+    asks = [{**API["/api/asks"]["asks"][0], "ask_id": f"a{i}", "memory_statement": "[Line]\n" * (60 if i == 2 else 1)} for i in range(3)]
+    asks[2]["question"] = "[Long question] " * 200
+    page, _ = _open(browser, 1440, 1000, asks={"ok": True, "asks": asks})
+    tall, box, inline = page.evaluate("""() => { const l = document.getElementById('visionAsksList');
+        return [Math.max(...[...l.children].map(c => c.offsetHeight)), l.clientHeight, l.style.maxHeight]; }""")
+    assert inline, "vision-asks.js no longer caps its list, so this test proves nothing"
+    assert tall > float(inline.removesuffix("px")) and box >= tall, (tall, box, inline)
+    page.close()
+
+
+def test_a_redrawn_card_keeps_its_reading_place(browser):
+    page, _ = _open(browser, 1440, 1000)
+    page.click('[data-hub-tile="projects"]')
+    draw = """() => { const l = document.getElementById('projectsList'); l.replaceChildren();
+        for (let i = 0; i < 9; i++) { const c = document.createElement('div'); c.setAttribute('data-project-id', 'p' + i);
+          const t = document.createElement('div'); t.style.height = '1200px'; c.appendChild(t); l.appendChild(c); } }"""
+    page.evaluate(draw)
+    page.evaluate("() => { const l = document.getElementById('projectsList'); l.scrollLeft = 400; l.children[1].scrollTop = 150; }")
+    page.wait_for_timeout(200)
+    page.evaluate(draw)
+    page.wait_for_timeout(200)
+    assert page.evaluate("() => [...document.getElementById('projectsList').children].map(c => c.scrollTop)")[:3] == [0, 150, 0]
+    assert page.evaluate("() => document.getElementById('projectsList').scrollLeft") > 0
+    page.close()
+
+
+def test_a_failed_run_keeps_the_last_headlines(browser):
+    page, _ = _open(browser, 1440, 1000)
+    page.wait_for_function("() => document.getElementById('hubTickerAll').textContent === 'Read all 3'")
+    for line in ("Starting world pulse run...", "World pulse run failed."):
+        page.evaluate("t => { document.getElementById('worldPulseStatus').textContent = t; }", line)
+        page.wait_for_timeout(100)
+        assert page.locator("#hubTickerAll").inner_text() == "Read all 3", line
+    page.evaluate("() => { document.getElementById('worldPulseStatus').textContent = 'Failed to load world pulse.'; }")
+    page.wait_for_function("() => document.getElementById('hubTickerAll').textContent === 'Read'")
+    page.close()
+
+
+@pytest.mark.parametrize("width", [1440, 360])
+def test_nothing_lies_over_the_camera_picture(browser, width):
+    page, _ = _open(browser, width, 1000)
+    picture = page.locator("#visionDockedContainer").bounding_box()
+    for part in (".hub-vision-stage h2", ".hub-vision-controls"):
+        box = page.locator(part).bounding_box()
+        assert box["y"] + box["height"] <= picture["y"], (part, box, picture)
     page.close()

@@ -92,7 +92,7 @@ roles:
   # agent runs Strata like chat (2026-10-31), at 131072 like agent-gpu2. Rollback: drop `backend: strata`.
   # judge co-owns gpu1 (2026-11-12) for the same reason as memory_distill: as a borrower, rule 5
   # would hold every judge call behind any queued agent lease (curiosity holds queue there all day).
-  agent:      {kind: llm, backend: strata, cards: [gpu1], owner: [agent, memory_distill, judge], port: 8015}
+  agent:      {kind: llm, backend: strata, cards: [gpu1], owner: [agent, memory_distill, judge, understanding_judge], port: 8015}
   agent-gpu2: {kind: llm, cards: [gpu2], owner: agent, port: 8016,   # diffusion reclaims gpu2 via evicts
                # How long gpu2 may stay borrowed from diffusion once the pool loaded it (was
                # DURABLE_RUNS_ELASTIC_MAX_BORROW_SEC): then holds are recalled and the seat unloads.
@@ -187,6 +187,11 @@ classes:   # roles that may serve a class, in preference order; nothing big spil
   # Juniper lends it (rule 9), never the gpu2 seat or hecate. Wait, not backlog: nobody resumes a
   # judge call later. Rollback: delete this class, its route and the owner entry on `agent`.
   judge:          {roles: [agent, chat], on_unavailable: wait}
+  # The check of Orion's standing picture (2026-12-23, Understanding Step 1a, issue #5743): at most 40 calls a day of
+  # about 22 s. Same seat rules as judge, for the same reason, but its own class: it may never delay a turn's judge
+  # through the live route, and it is not exempt from the turn cap. Never gpu2 or hecate. Wait, not backlog: its own
+  # loop asks again. Rollback: UNDERSTANDING_SHADOW_ENABLED=false, then delete this class, its route and the owner entry.
+  understanding_judge: {roles: [agent, chat], on_unavailable: wait}
   # Operator work (evals, benches, probes Juniper or an agent starts by hand; 2026-11-12, design
   # docs/superpowers/specs/2026-11-12-leased-evals-and-server-refusal-design.md, Phase 1). Not Orion's
   # own acts: no role names these classes as owner, so they are borrowers everywhere -- an owner that
@@ -256,6 +261,9 @@ routes:    # what llm-gateway callers say -> class (+ priority). Every gateway r
   # named before (route `agent`): ahead of background holds (it may use their gaps, H3), behind
   # Juniper's turn and the senses. Shed by the heat reflex like any one-shot system call.
   judge: {class: judge, priority: system}
+  # system, not background: a background call cannot use the gaps of a running hold (H3) and would never run
+  # (orion/gpu_pool/priority_ceiling.py records that for judge). It may recall a run that only borrows gpu1.
+  understanding_judge: {class: understanding_judge, priority: system}
   # hecate's 27B (2026-10-08): its own card, always this route's; others borrow it only while lent.
   agent-deep: {class: agent-deep, priority: system}
   deep.thinker.v1: {class: agent-deep, priority: system}

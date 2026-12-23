@@ -1,0 +1,149 @@
+"""The grader's loop on the real five tables. Only the judge model and Prime's saved state are faked.
+Needs ORION_ADMISSION_TEST_DSN (a disposable database; CI has one)."""
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import sys
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+from test_admission_runtime_postgres import DSN, with_database
+from understanding_world import MINUTE, add_event, add_turn, bus, counts, make_tables, now_utc, rows
+
+from app.understanding_grade import GRADE_ROUTE, RETRY_AFTER, UnderstandingGrader
+from app.understanding_store import persist, version_id_for
+from orion.schemas.understanding import UnderstandingCitationV1, UnderstandingClaimV1, UnderstandingVersionV1
+
+pytestmark = pytest.mark.skipif(not DSN, reason="isolated ORION_ADMISSION_TEST_DSN required")
+HOUR = timedelta(hours=1)
+CLAIM = "Juniper asked me to listen for the fan, and I have not done it yet."
+
+
+class Judge:
+    def __init__(self, verdict="not_supported", model="strata", **reply):
+        self.verdict, self.model, self.reply, self.calls = verdict, model, reply, []
+
+    async def __call__(self, verb, metadata, route, **kwargs):
+        prompt = metadata["understanding_grade_prompt"]
+        self.calls.append((route, prompt, kwargs))
+        n = len(re.findall(r"^Pair \d+$", prompt, re.M))
+        return {"ok": True, "metadata": {"model": self.model},
+                "final_text": json.dumps({"verdicts": {str(i): self.verdict for i in range(1, n + 1)}}), **self.reply}
+
+
+async def world(pool, runs=1):
+    """Versions that each cite one turn, a turn 30 h before it (hard) and thoughts 3 days before (easy)."""
+    await make_tables(pool)
+    t = now_utc() - 5 * MINUTE
+    cited = await add_turn(pool, "now", at=t)
+    await add_turn(pool, "before", at=t - 30 * HOUR, message="Is the soup recipe saved?", reply="It is.")
+    for i in range(3):
+        await add_event(pool, f"prime_thought:{i}", label=f"I wondered about {['rain', 'chess', 'ants'][i]}", at=t - 72 * HOUR)
+    # Repeated words, and one within 24 h: neither may be a wrong pair.
+    await add_event(pool, "prime_thought:r1", label="the same words", at=t - 80 * HOUR)
+    await add_event(pool, "prime_thought:r2", label="the same words", at=t - 90 * HOUR)
+    await add_event(pool, "prime_thought:near", label="something close by", at=t - 2 * HOUR)
+    parent = None
+    for i in range(runs):
+        cite = UnderstandingCitationV1(event_id=cited, source_kind="chat_turn", occurred_at=t, label="words")
+        version = UnderstandingVersionV1(
+            version_id=version_id_for(f"r{i}"), parent_version_id=parent, created_at=t + i * MINUTE / 10, trigger_kind="chat_turn",
+            trigger_ref=cited, model_id="qwen-9b", route="metacog_background", elapsed_ms=1.0,
+            claims=[UnderstandingClaimV1(claim_id=f"c{i}", claim_text=CLAIM, citations=[cite])])
+        await persist(pool, f"r{i}", version)
+        parent = version.version_id
+    return cited
+
+
+def grader(pool, judge, **kwargs):
+    return UnderstandingGrader(pool, lambda: bus().redis, judge, **kwargs)
+
+
+def go(scenario):
+    asyncio.run(with_database(lambda pool, saver, store: scenario(pool)))
+
+
+def test_a_version_is_graded_once_with_two_easy_and_one_hard_wrong_pair():
+    async def scenario(pool):
+        cited = await world(pool)
+        before, judge = await counts(pool), Judge()
+        g = grader(pool, judge)
+        assert await g.look() == 1 and await g.look() == 0
+        [(route, prompt, kwargs)] = judge.calls
+        assert route == GRADE_ROUTE and "gpu_lease" not in kwargs and prompt.count("Claim: ") == 4
+        checks = await rows(pool, "SELECT * FROM understanding_grader_check ORDER BY pair_tier, wrong_event_id")
+        assert [c["pair_tier"] for c in checks] == ["easy", "easy", "hard"]
+        assert {c["wrong_event_id"] for c in checks[:2]} < {f"prime_thought:{i}" for i in range(3)}
+        assert checks[2]["wrong_event_id"] == "chat_turn:before" and checks[2]["same_kind"] and checks[2]["hours_to_nearest_citation"] == 30.0
+        assert cited not in {c["wrong_event_id"] for c in checks}
+        [grade] = await rows(pool, "SELECT * FROM understanding_version_grade")
+        assert (grade["grade_status"], grade["judge_model_id"], grade["producer_model_id"]) == ("graded", "strata", "qwen-9b")
+        assert grade["grade_summary"]["claims"]["c0"]["verdict"] == "not_supported"
+        assert await counts(pool) == before, "grading adds no version, claim, miss or event"
+    go(scenario)
+
+
+def test_the_producers_own_model_is_no_judge():
+    async def scenario(pool):
+        await world(pool)
+        assert await grader(pool, Judge(model="qwen-9b")).look() == 0
+        assert {r["judge_verdict"] for r in await rows(pool, "SELECT judge_verdict FROM understanding_grader_check")} == {"same_model_skipped"}
+        [lag] = await rows(pool, "SELECT * FROM understanding_version_grade")
+        assert (lag["grade_status"], lag["lag_reason"]) == ("not_checked_yet", "same_model_skipped")
+        # A later judge still scores the same pairs.
+        assert await grader(pool, Judge()).look() == 1
+    go(scenario)
+
+
+def gateway(error, reason):
+    return {"ok": False, "status": "fail", "steps": [{"result": {"LLMGatewayService": {
+        "raw": {"error": error, "details": {"reason": reason}}}}}]}
+
+
+@pytest.mark.parametrize("reply,reason", [
+    (gateway("gpu_pool_unavailable", "shed:cabinet_hot"), "heat_shed"), (gateway("gpu_pool_unavailable", "queue_timeout"), "no_seat"),
+    ({"ok": False, "status": "fail"}, "judge_error"), ({"final_text": "I think they are fine."}, "judge_error"),
+    ({"final_text": json.dumps({"verdicts": {"1": "supported"}})}, "judge_error")])
+def test_a_grade_that_did_not_happen_says_why_once(reply, reason):
+    async def scenario(pool):
+        await world(pool)
+        clock = [now_utc()]
+        g = grader(pool, Judge(**reply), now=lambda: clock[0])
+        await g.look()
+        await g.look()
+        assert len(g.call.calls) == 1, "not asked again before its time"
+        clock[0] += RETRY_AFTER + MINUTE
+        await g.look()
+        assert len(g.call.calls) == 2
+        assert [r["lag_reason"] for r in await rows(pool, "SELECT * FROM understanding_version_grade")] == [reason]
+        assert await rows(pool, "SELECT * FROM understanding_grader_check") == []
+    go(scenario)
+
+
+def test_it_waits_while_juniper_waits_for_a_turn():
+    async def scenario(pool):
+        await world(pool)
+        await rows(pool, "INSERT INTO durable_admission_runs (run_id, request, created_at, updated_at) VALUES "
+                         "('t', '{\"workflow\": \"chat.orion_turn\"}', now(), now()) RETURNING run_id")
+        judge = Judge()
+        assert await grader(pool, judge).look() == 0 and judge.calls == []
+        assert [r["lag_reason"] for r in await rows(pool, "SELECT * FROM understanding_version_grade")] == ["turn_active"]
+    go(scenario)
+
+
+def test_a_judge_that_says_yes_to_everything_throws_every_version_out():
+    async def scenario(pool):
+        await world(pool, runs=10)
+        g = grader(pool, Judge("supported"))
+        while await g.look():
+            pass
+        thrown = await rows(pool, "SELECT * FROM understanding_version_grade WHERE thrown_out")
+        assert len(thrown) == 10 and "20 of 20 wrong pairs" in thrown[0]["thrown_out_reason"]
+        assert (await counts(pool))["understanding_version"] == 10, "the versions themselves are never changed"
+    go(scenario)

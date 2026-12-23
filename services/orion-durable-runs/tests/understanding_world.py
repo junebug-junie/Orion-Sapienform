@@ -16,7 +16,7 @@ CREATE TABLE temporal_self_event (event_id text PRIMARY KEY, source_kind text NO
   ingested_at timestamptz NOT NULL, label text, verdict text, related_refs text[] NOT NULL DEFAULT '{}',
   payload_json jsonb NOT NULL DEFAULT '{}'::jsonb, salience double precision, surprise_nats double precision,
   source_table text, source_ref text, correlation_id text, subject_ref text);
-CREATE TABLE temporal_self_arc (arc_id text PRIMARY KEY, kind text, subject_ref text NOT NULL, began_at timestamptz,
+CREATE TABLE temporal_self_arc (arc_id text PRIMARY KEY, kind text, subject_ref text NOT NULL, began_at timestamptz, ended_at timestamptz,
   arc_json jsonb NOT NULL DEFAULT '{}'::jsonb);
 CREATE TABLE chat_history_log (id text PRIMARY KEY, prompt text, response text);
 CREATE TABLE episode_memory (memory_id uuid PRIMARY KEY, statement text, invalid_at timestamptz);

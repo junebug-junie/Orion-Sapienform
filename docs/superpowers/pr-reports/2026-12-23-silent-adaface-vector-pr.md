@@ -1,6 +1,6 @@
 ## Why this exists
 
-Orion's cameras cannot tell who people are, and the face model running now is a large part of why. A newer one names about three to five times as many known visits right in an offline test. This change stores the newer model's answer beside the old one, silently, so the two can be compared on real passers-by before anything is believed.
+Orion's cameras cannot tell who people are, and the face model running now is a large part of why. In an offline test a newer one named 40 of 103 known visits right and gave a name to one stranger. Today's model named 14 right and gave a name to six strangers. This change stores the newer model's answer beside the old one, silently, so the two can be compared on real passers-by before anything is believed.
 
 ## The broader arc
 

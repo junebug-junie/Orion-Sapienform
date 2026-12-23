@@ -309,6 +309,7 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
     "hub_browse": lambda p: (f"Hub browse ({p['path']})" if p.get("path") else "Hub browse"),
     "chore": lambda p: (f"{p.get('verdict') or 'chore'} issue #{p.get('issue')}"
                         if p.get("issue") is not None else "a chore"),
+    "letter_chore": lambda p: f"{p.get('verdict') or 'moment'} of a fix from the daily letter of {p.get('day') or 'an unknown day'}",
     "memory_episode": lambda p: f"memory episode ({p.get('purpose') or 'no purpose'})",
     "consolidation_window_close": lambda p: f"memory window closed ({p.get('close_reason')})",
     "chat_turn": lambda p: f"chat turn by {p.get('speaker') or 'unknown'}" + _attach_words(p) + _shown_words(p),

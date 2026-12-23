@@ -1178,6 +1178,15 @@ async def _build_prime_block(bus: Any, *, settings: Any, correlation_id: str) ->
         return None
 
 
+def _prime_block_counts(prime_block: Any) -> dict[str, int]:
+    """What the block left out, for harness_turn_trace. Empty (unknown) when Prime was not really shown."""
+    if prime_block is None or getattr(prime_block, "status", None) != "ok":
+        return {}
+    return {"prime_block_dropped_lines": prime_block.dropped_lines,
+            "prime_block_dropped_concerns": prime_block.dropped_concerns,
+            "prime_block_cut_concerns": prime_block.cut_concerns}
+
+
 def _log_prime_citations(prime_block: Any, final_text: Any, *, correlation_id: str) -> None:
     """Count the reply's Prime refs against the block it was shown (orion/prime/block.py
     check_prime_citations): one log line per turn, like temporal_self_day_citations. Never raises."""
@@ -1947,6 +1956,7 @@ async def _execute_unified_turn_body(
         chat_correlation_id=persist_correlation_id,
         situation_prompt_fragment=situation_prompt_fragment,
         prime_block=prime_block.text if prime_block is not None else None,
+        **_prime_block_counts(prime_block),
         draft_preview=bool(draft_preview),
         open_promises=list(promise_view.open_promises) if promise_view is not None else [],
         pending_offers=promise_view.offer_quotes if promise_view is not None else [],

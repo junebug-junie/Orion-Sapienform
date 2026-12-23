@@ -713,6 +713,9 @@ by another carry's close and never scaled by the family's mean outcome. A fresh 
 orion-sql-writer, orion-hub, orion-actions and orion-cortex-orch before this service, and orion-mind last.
 `brief.promised_at` (#3640) is additive on `extra="forbid"`: deploy THIS service before orion-hub (an older one answers
 422; Hub reports `unavailable` and Prime re-sends). Roll back orion-hub before this service.
+A carry whose brief source is `letter_chore` (one fix from a daily letter) is its own family, `durable.letter_chore`,
+tier 2 (`background`, prior weight 0.7): it bids behind board chores and promises, and its bid binds too. Its act is 1
+whenever the run completes; the verdict is in Prime's act note and in the `letter_chore` experience row.
 
 ### Admitted Orion's Day letter (`orion_day.letter`): Prime's end-of-day turn (2026-11-12)
 
@@ -1846,6 +1849,11 @@ Design: docs/superpowers/specs/2026-12-15-attention-winner-steers-design.md. Rea
    The arm is drawn once and stored.
 4. **The clock** starts only after a first offer, with no coin, is funded and wakes a thought (`prime_thought_attention.woke_ref`)
    that recorded what it could read. Without that list there is no guard, so there is no clock.
+   No offer goes out before the newest thought could read exactly what `config/attention_win_test.json` lists: a pull restarts this service before
+   orion-mind, and the old Prime must not start the clock. Until then a win that would have been the proof is stored as `prime_not_ready`,
+   `/health` `attention_wins.prime_reads` names what is missing or extra, and Orion's row says `waiting for the new Prime`. A live `.env` that
+   differs from the example holds the test there: fix the live setting. If the live value is meant, change `.env_example`, run
+   `check_attention_test_reads.py --write` and set a new test id (ask Juniper).
    It must wake one within 30 minutes: an orion-mind without the `attention.win` rule also wakes on it, but at 90 minutes. So
    deploy orion-mind first, with one exception: when the same change also starts a new test, build both images, stop orion-mind, start
    orion-durable-runs, then start orion-mind. Otherwise a thought from the old orion-mind can start the new clock, and the new

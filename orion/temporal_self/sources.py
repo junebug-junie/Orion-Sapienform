@@ -1074,6 +1074,28 @@ def chore(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     )
 
 
+def letter_chore(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """temporal_self_event rows Hub wrote for one moment of a fix picked from a daily letter (experience only).
+
+    The stored id is rebuilt from the payload, so a re-read conflicts with the row already there. A row that cannot
+    be read is logged by its id shape, never by its text.
+    """
+    from orion.chores import letter_chore as lc
+
+    event_id = str(row.get("event_id") or "")
+    body = _json(row.get("payload_json"))
+    body = body if isinstance(body, dict) else {}
+    verdict, day = body.get("verdict"), lc.letter_day(lc.event_ref(str(body.get("day") or "")))
+    if verdict not in lc.VERDICTS or day is None or event_id != lc.event_id(day, verdict):
+        _log.warning("letter_chore_row_dropped event_id=%s verdict=%s", event_id[:80], str(verdict)[:40])
+        return None
+    return _event(
+        kind="letter_chore", table="hub", ref=event_id[len(lc.EVENT_PREFIX):], at=row.get("occurred_at"), tz_name=tz_name,
+        subject_ref=lc.SUBJECT_REF, verdict=verdict, label=lc.label(verdict, day),
+        payload=lc.payload(day=day, verdict=verdict, facts=body),
+    )
+
+
 REST_EVENT_PREFIX = "rest_transition:"
 _REST_WORDS = {"resting": "went to rest", "waking": "is waking", "awake": "is awake again"}
 
@@ -2481,6 +2503,7 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "rest_transition": rest_transition,
     "exploration_finding": exploration_finding,
     "chore": chore,
+    "letter_chore": letter_chore,
     "feeling_transition": feeling_transition,
 }
 
@@ -2497,7 +2520,7 @@ EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime
                                    "personality_choice", "goal_episode", "project_step", "rhythm_measure",
                                    "hub_browse", "room_arrival", "finding_bet", "orion_want",
                                    "replica_thought", "body_change_review", "rest_transition",
-                                   "exploration_finding", "chore", "feeling_transition"})
+                                   "exploration_finding", "chore", "letter_chore", "feeling_transition"})
 EXPERIENCE_ONLY_TABLES = frozenset({"grammar_acts", "prediction_exceedance", "prediction_effect_estimate",
                                     "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
                                     "field_goal_episode", "orion_project_step", "rhythm_clock_measure",

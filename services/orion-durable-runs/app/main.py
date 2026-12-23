@@ -1025,15 +1025,15 @@ async def lifespan(app: FastAPI):
                 logger.warning("attention_win_reader_not_started reason=%s", "no_market" if market is None else "no_db")
             else:
                 from app.attention_win_offers import AttentionWinOffers
-                from orion.prime.reads import open_test_id
+                from orion.prime.reads import expected_reads, open_test_id
 
                 try:
-                    test_id = open_test_id()
+                    test_id, expects = open_test_id(), expected_reads()
                 except Exception as exc:  # noqa: BLE001 -- no test is better than one under a made-up id
                     logger.error("attention_win_reader_not_started reason=no_test_id err=%s", type(exc).__name__)
                 else:
                     attention_wins = AttentionWinOffers(
-                        test_id=test_id, tick_sec=_settings.attention_win_offers_tick_sec,
+                        test_id=test_id, expects=expects, tick_sec=_settings.attention_win_offers_tick_sec,
                         pool_getter=lambda: _checkpointer_cm, market_getter=lambda: market)
                     _attention_wins_task = asyncio.create_task(attention_wins.run(_stop))
         if _settings.orion_core_pages_enabled:
@@ -1942,7 +1942,7 @@ async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Op
     content (Prime hunger, at most 3, other organs only); they are pinned first, so citing one is valid.
     ``held`` (repeatable, #3783): refs of what the reader holds (Prime: each concern's event_ref, ``arc:<id>``,
     ``prime_concern:<id>``). Rows of the last 24 h whose own ids match one exactly rank first and name the ref
-    (``held_refs``). No ``held``: the body is exactly the old one."""
+    (``held_refs``), and the body says how many refs arrived (``held_used``). No ``held``: the body is exactly the old one."""
     from datetime import datetime, timedelta, timezone
     from uuid import uuid4
 
@@ -1975,7 +1975,10 @@ async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Op
     pinned.sort(key=lambda r: pin_ids.index(str(r["event_id"])) if str(r["event_id"]) in pin_ids else len(pin_ids))
     from orion.temporal_self.now import ARC_REF_PREFIX, NOW_MAX_HELD_REFS, held_lookup
 
-    held_refs = [h.strip()[:500] for h in (held or []) if h and h.strip()][:NOW_MAX_HELD_REFS]
+    held_refs = [h.strip()[:500] for h in (held or []) if h and h.strip()]
+    if len(held_refs) > NOW_MAX_HELD_REFS:  # never in silence: a held concern past the cut cannot rank first
+        logger.warning("temporal_self_now_held_cut organ=%s given=%s kept=%s", organ, len(held_refs), NOW_MAX_HELD_REFS)
+        held_refs = held_refs[:NOW_MAX_HELD_REFS]
     arc_subjects: dict[str, str] = {}
     if held_refs:
         arc_ids = [h[len(ARC_REF_PREFIX):] for h in held_refs if h.startswith(ARC_REF_PREFIX)]
@@ -2012,7 +2015,9 @@ async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Op
                                        shuffle_share=share))
     if organ == "prime" and run_ref and experience_graph is not None:
         experience_graph.snapshot_soon(run_ref[:300])  # what was within reach as this thought began
-    return now.model_dump(mode="json")
+    if held_refs:
+        return now.model_copy(update={"held_used": len(held_refs)}).model_dump(mode="json")
+    return now.model_dump(mode="json", exclude={"held_used"})
 
 
 @app.get("/working-context")

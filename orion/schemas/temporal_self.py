@@ -220,6 +220,11 @@ TemporalSourceKind = Literal[
     # do not use that list. It does not answer 422.
     # An older Hub 422s the order; Prime retries.
     "chore",
+    # One moment of a fix picked from a written daily letter (orion/chores/letter_chore.py): offered, refused, taken,
+    # review, nothing_to_fix, blocked, unclear, never_ran. Hub inserts the row (source_table hub). Experience only, no
+    # magnitude: salience NULL. ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers (orion-thought,
+    # orion-prediction) and orion-durable-runs before orion-hub writes the first one.
+    "letter_chore",
     # Feeling Patch 1 shadow transition (docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md):
     # one budgeted feeling transition (onset, escalation, valence_up, valence_shift, stagnation, recovered)
     # written by orion-durable-runs' feeling shadow node (source_table 'feeling'). Experience only (no arc folds it).
@@ -661,7 +666,7 @@ NOW_MAX_PER_ORGAN = 2
 NOW_MAX_CITES = 3
 NOW_RELATED_REFS_CAP = 8
 NOW_HELD_REFS_CAP = 4
-NOW_MAX_HELD_REFS = 12  # refs a reader may pass as held= (Prime: 3 slots x event_ref, arc, concern id; with room)
+NOW_MAX_HELD_REFS = 24  # refs a reader may pass as held= (Prime: 7 slots x event_ref, arc, concern id; with room)
 
 # An experience_use row's ``citing_ref`` is the citing run's own output ref. A cite CODE wrote (not the reader's
 # model) appends a mark and what it came through: "<run ref>|seed:<seed ref>" (reverie, #4090: a shown row the
@@ -766,6 +771,9 @@ class TemporalNowV1(_Forbid):
     # None: a server built before this field (its cap was NOW_DEFAULT_MAX_ITEMS). No upper bound: a newer server's
     # larger cap must not blank this reader's now.
     max_items: int | None = Field(default=None, ge=1)
+    # How many of the refs the reader sent (``held=``) this read ranked with, so a reader can tell "nothing it holds was in
+    # the window" from "its refs never arrived" (Orion, PR #5769). Left out of the body when no ref arrived.
+    held_used: int | None = Field(default=None, ge=1)
 
 
 def coerce_temporal_now(raw: Any) -> Optional[TemporalNowV1]:

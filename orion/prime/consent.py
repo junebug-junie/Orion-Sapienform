@@ -6,7 +6,8 @@ process (orion-mind, ``app/prime_consent.py``) with Prime's own present in the f
 turn costs minutes; a Prime thought waits for the body economy and a refractory interval.
 
 The frame is capped at ``FRAME_CAP`` characters in code, so a world-pulse-sized prompt can never reach
-this route. The answer is one JSON object; anything else is a no ("Orion's answer did not parse").
+this route. Prime's block is rendered to the room the rest leaves (``prime_block_room``), so what does not fit is
+dropped line by line and the block says so, instead of losing its end. The answer is one JSON object; anything else is a no ("Orion's answer did not parse").
 
 The act: actor ``prime``, verb ``infer``, ``object_ref`` ``claude_tools:consent:<call_id>``, so the
 self-monitor faculty is ``act.prime.infer.consent`` (orion/self_monitor/adapters.py ``act_faculty``)
@@ -72,6 +73,14 @@ def consent_act(call_id: str, *, horizon_sec: float) -> ActV1:
     )
 
 
+_PRESENT_HEAD = "YOUR PRESENT (Prime)\n"
+
+
+def prime_block_room(req: PrimeConsentRequestV1) -> int:
+    """How many characters of Prime's block fit beside this ask: the ``cap`` to render it with."""
+    return max(0, FRAME_CAP - len(build_consent_frame(req, None)) - len(_PRESENT_HEAD) - len("\n\n"))
+
+
 def build_consent_frame(req: PrimeConsentRequestV1, prime_block: Optional[str]) -> str:
     """At most FRAME_CAP characters. Sections lose their free text before the ask itself is touched."""
     who = req.topic_from or "someone"
@@ -99,7 +108,8 @@ def build_consent_frame(req: PrimeConsentRequestV1, prime_block: Optional[str]) 
     )
     parts.append("YOUR HISTORY\n" + "\n".join(history))
     if prime_block:
-        parts.insert(0, "YOUR PRESENT (Prime)\n" + _clip_lines(prime_block, 700))
+        # Rendered to this room already; the clip only guards the ask against a caller that did not.
+        parts.insert(0, _PRESENT_HEAD + _clip_lines(prime_block, prime_block_room(req)))
     parts.append("Answer with the one JSON object.")
     frame = "\n\n".join(parts)
     if len(frame) > FRAME_CAP:  # only reachable if the fields above grow; never send more than promised
@@ -109,7 +119,7 @@ def build_consent_frame(req: PrimeConsentRequestV1, prime_block: Optional[str]) 
 
 def _clip_lines(text: str, n: int) -> str:
     text = (text or "").strip()
-    return text if len(text) <= n else text[: n - 1] + "…"
+    return text if len(text) <= n else text[: max(0, n - 1)] + "…"
 
 
 def parse_consent_answer(parsed: Any) -> tuple[Optional[dict[str, str]], Optional[str]]:
@@ -140,4 +150,5 @@ __all__ = [
     "consent_act",
     "consent_object_ref",
     "parse_consent_answer",
+    "prime_block_room",
 ]

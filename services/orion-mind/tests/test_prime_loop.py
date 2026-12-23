@@ -1072,6 +1072,7 @@ def test_the_runtime_contest_seats_a_chat_promise_past_dead_promises():
     assert len(rt.turn_record.turn_concerns_opened_at) == 1
 
 
+@pytest.mark.usefixtures("three_slots")
 def test_the_runtime_contest_moves_a_dead_promise_back_to_waiting_and_logs_it(caplog):
     """Orion's review, PR #4770 round 3: all 3 slots full, so the move must run through the runtime and its log line."""
     from orion.prime.state import PrimeConcernV1
@@ -1093,6 +1094,7 @@ def test_the_runtime_contest_moves_a_dead_promise_back_to_waiting_and_logs_it(ca
     assert any("moved=1111111111111111>3333333333333333" in r.getMessage() for r in caplog.records)
 
 
+@pytest.mark.usefixtures("three_slots")
 def test_the_runtime_logs_a_kept_project_once_while_the_contest_stays_blocked(caplog):
     """Orion's review, PR #4904 round 2: a blocked contest repeats every tick; kept= is logged only when it changes."""
     from orion.prime.state import PrimeConcernV1

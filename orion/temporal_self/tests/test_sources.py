@@ -599,3 +599,20 @@ def test_exceedance_surprisal_needs_enough_paths_to_be_an_estimate():
            "probability": 0.0, "n_paths": 0, "series_id": "s", "name": "n", "threshold": 1.0}
     e = S.prediction_surprise(row)
     assert e is not None and e.payload["surprise_nats"] is None
+
+
+def _queried_kinds(tree: ast.AST) -> set[str]:
+    return {n.args[0].value for n in ast.walk(tree)
+            if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "SourceQuery"
+            and n.args and isinstance(n.args[0], ast.Constant)}
+
+
+def test_every_active_source_kind_has_a_query_in_the_chronicle():
+    """A kind with an adapter and no query is never read: the row is written and nobody sees it."""
+    from typing import get_args
+
+    from orion.schemas.temporal_self import TemporalSourceKind
+
+    path = Path(__file__).resolve().parents[3] / "services/orion-durable-runs/app/temporal_self_sources.py"
+    queried = _queried_kinds(ast.parse(path.read_text(encoding="utf-8")))
+    assert set(get_args(TemporalSourceKind)) - S.RETIRED_KINDS - queried == set()

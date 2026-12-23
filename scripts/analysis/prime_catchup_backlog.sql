@@ -22,7 +22,7 @@ WITH floor AS (
     AND e.source_kind IN (
       'body_change_review', 'chat_turn', 'chore', 'curiosity_run', 'day_letter', 'dream_day', 'embodied_action',
       'embodied_body_event', 'experiment_result', 'exploration_finding', 'finding_bet', 'goal_episode', 'intention_close',
-      'memory_episode', 'office_session', 'orion_want', 'personality_choice', 'project_step', 'reading_turn',
+      'letter_chore', 'memory_episode', 'office_session', 'orion_want', 'personality_choice', 'project_step', 'reading_turn',
       'replica_thought', 'rest_transition', 'retro_play', 'reverie_question', 'room_arrival', 'street_event',
       'visual_run')
     AND (e.source_kind <> 'curiosity_run' OR coalesce((e.payload_json->>'n_moved')::numeric, 0)

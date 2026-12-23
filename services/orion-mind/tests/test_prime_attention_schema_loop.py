@@ -1,6 +1,8 @@
 """Prime reads the attention schema once per thought (choice-as-EFE Step 2a, S2.1 and S2.3's frame half)."""
 from __future__ import annotations
 
+import pytest
+
 import asyncio
 from datetime import timedelta
 from types import SimpleNamespace
@@ -125,6 +127,7 @@ def test_an_offer_that_wakes_a_thought_is_its_woke_ref_and_is_in_its_list():
     assert rec["did_something"] is False and rec["line_absent"] == "the line is off"
 
 
+@pytest.mark.usefixtures("three_slots")
 def test_only_a_concern_is_still_something_and_so_is_one_that_waits_for_a_slot():
     add = {"reading": "r", "concerns": {"add": [{"text": "afternoon heat", "arc_id": "arc1"}]}, "move": None}
     assert _recorded(_rt(), add)[0]["did_something"] is True

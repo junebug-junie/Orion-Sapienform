@@ -623,8 +623,8 @@ exit 1 with a plain reason, never empty text.
 (Claude in Hub chat). The decisions are `orion/claude_tools/broker.py`; design
 `docs/superpowers/specs/2026-11-12-claude-hub-tools-orion-consent-design.md`.
 
-- **Tools (fixed table, `orion/claude_tools/registry.py`):** `prime_now` (category `prime`, the 600-char
-  Prime block) and `body_economy` (category `body`, `python -P -m orion.dig --dig claude-tools
+- **Tools (fixed table, `orion/claude_tools/registry.py`):** `prime_now` (category `prime`, the Prime block,
+  at most 1600 characters) and `body_economy` (category `body`, `python -P -m orion.dig --dig claude-tools
   body-economy ...` as an argument list, no shell, 15 s). Added 2026-11-25 (#3948): `consults`
   (category `consults`, `dig consult [<id>]`), `arc` (category `self`, `dig arc|act <id>`), and Orion's own
   introspect reads over the bus: `dreams`, `curiosity`, `reading_results` (category `memory`) and

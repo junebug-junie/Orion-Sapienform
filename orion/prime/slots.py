@@ -1,10 +1,10 @@
-"""Prime's 3 concern slots, decided by the concern contest (design 2026-11-17 patch 2, #3574; #3656). Pure, CPU only.
+"""Prime's 7 concern slots (3 until 2026-12-23), decided by the concern contest (design 2026-11-17 patch 2, #3574; #3656). Pure, CPU only.
 
 Design: docs/superpowers/specs/2026-11-17-prime-concerns-decided-by-attention-design.md. The rules live in
 orion/attention/concern_contest.py; this module applies them to ``PrimeStateV1``.
 
-* **Nothing is lost for lack of room.** A letter thread, a dream concern or a concern Prime named while all 3 slots
-  are full goes to ``state.waiting`` (at most ``WAITING_MAX``), not to oblivion. Live 11-17..11-23, 4 of 6 letters
+* **Nothing is lost for lack of room.** A letter thread, a dream concern or a concern Prime named while every slot
+  is full goes to ``state.waiting`` (at most ``WAITING_MAX``), not to oblivion. Live 11-17..11-23, 4 of 6 letters
   got 0 threads held ("5 threads, 0 now held as concerns, 5 without room") and the threads were forgotten.
 * **A waiting concern gets a free slot** on the next contest, best first, a letter at most ``LETTER_GROUP_CAP``.
 * **The contest** (``PRIME_CONCERN_CONTEST_ENABLED``): a waiting concern takes the slot of the weakest held concern
@@ -71,7 +71,7 @@ from orion.prime.state import (
 
 WAITING_MAX = 10
 # orion/prime/day_letter.py LETTER_EVENT_PREFIX and LETTER_CONCERNS_MAX (a test pins them together): a letter holds
-# at most 2 slots, so one letter never fills all 3.
+# at most 2 slots, so one letter never fills them.
 LETTER_EVENT_PREFIX = "orion_day_letter:"
 LETTER_GROUP_CAP = 2
 

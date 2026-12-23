@@ -148,6 +148,13 @@ FAMILIES: dict[str, RunActFamily] = {
         "artifact_produced (the durable run ends completed: the carry turn's reply checkpointed for Hub) by 43200s "
         "after its first GPU pool grant, or by the run's own admission deadline + 600s when that is later. "
         "ESTIMATE, not measured (no completed runs yet, 2026-11-13)"),
+    # A fix picked from a daily letter (2026-12-23, orion/chores/letter_chore.py): the same workflow, its own tier-2
+    # family. The run's deadline is 24 h after the order, so _horizon_sec gives deadline + 600 s when that is later.
+    "letter_chore": RunActFamily(
+        "letter_chore", "durable.letter_chore", "make", 43200.0,
+        "artifact_produced (the durable run ends completed, whatever the reply's verdict: a pull request, nothing to "
+        "fix, blocked or unclear) by 43200s after its first GPU pool grant, or by the run's own admission deadline + "
+        "600s when that is later. ESTIMATE, not measured (no completed runs yet, 2026-12-23)"),
     # Session threads (2026-11-15, orion/schemas/session_roundup_run.py): Orion's hourly read of the messages
     # coding sessions sent. Its OWN family, so a round-up never spends the consult family's hunger or history.
     # Tier 1 upkeep (Juniper 2026-11-30, config/physiology/families.yaml; it was tier 2, the design default).
@@ -183,7 +190,7 @@ def run_act_family(state: dict[str, Any]) -> RunActFamily | None:
     self_sense_eval (sense), journal.compose (make), reminiscence.episode (make; tier 2,
     design default 2026-11-07), pr.field_note (make; tier-1 upkeep, Juniper
     2026-11-04 -- named here so each note is an act with a measured cost), consult.orion_turn
-    (ask; tier 2, Juniper 2026-11-12), intention.carry (make; tier 1, Juniper 2026-11-13),
+    (ask; tier 2, Juniper 2026-11-12), intention.carry (make; tier 1, Juniper 2026-11-13; a letter_chore one is its own tier-2 family),
     session_roundup.orion_turn (ask; tier 1, Juniper 2026-11-30), dream.day (make; actor dream.cycle,
     the existing tier-1 family, graded by the run's own ``produced``). Excluded on purpose:
 
@@ -221,7 +228,7 @@ def run_act_family(state: dict[str, Any]) -> RunActFamily | None:
     if workflow == CONSULT_ORION_TURN_WORKFLOW:
         return FAMILIES["consult_orion_turn"]
     if workflow == INTENTION_CARRY_WORKFLOW:
-        return FAMILIES["intention_carry"]
+        return FAMILIES["letter_chore" if brief.get("source") == "letter_chore" else "intention_carry"]
     if workflow == SESSION_ROUNDUP_WORKFLOW:
         return FAMILIES["session_roundup"]
     if workflow == DREAM_DAY_WORKFLOW:
@@ -244,7 +251,7 @@ def run_parent_act_id(family: RunActFamily, state: dict[str, Any]) -> str | None
     """The act that caused this run (issue #5590), only where the run's own brief names it: a carried intention holds
     Prime's take-on act (``IntentionCarryBriefV1.prime_act_id``), an investigate run that took Prime's question holds
     that question's act (``CuriosityRunBriefV1.parent_act_id``). None for every other family; never guessed."""
-    key = {"intention_carry": "prime_act_id", "curiosity_investigate": "parent_act_id"}.get(family.family)
+    key = {"intention_carry": "prime_act_id", "letter_chore": "prime_act_id", "curiosity_investigate": "parent_act_id"}.get(family.family)
     brief = state.get("brief") if isinstance(state.get("brief"), dict) else {}
     return (str(brief.get(key) or "").strip() or None) if key else None
 

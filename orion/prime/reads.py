@@ -4,8 +4,9 @@ The attention winner test compares how often Prime acts. If what Prime reads cha
 different Primes. So orion-mind stores this list with every thought (``PrimeThoughtAttentionV1.prime_reads``), and
 orion-durable-runs stops the test when the list differs from the one it started with.
 
-The list holds the headers of the frame's sections, the moves Prime can make, what Prime can take on, the switches that change Prime without adding a
-section, and the few numbers that set how often Prime thinks. It is built from
+The list holds the headers of the frame's sections, the moves Prime can make, what Prime can take on, the switches that
+change Prime without adding a section, how many concerns Prime can hold, and the few numbers that set how often Prime
+thinks. It is built from
 the switches, plus the sections this thought was really shown. A section that shows only sometimes (a game sitting, the now) is
 therefore listed always while its switch is on, so an ordinary quiet hour is not a change. The words inside a section, and the
 wording of the prompt, are NOT compared. Neither is the model behind a route: the test's report
@@ -21,7 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from orion.prime.intention import ADAPTERS
-from orion.prime.state import PrimeStateV1
+from orion.prime.state import MAX_CONCERNS, PrimeStateV1
 from orion.prime.thought import MOVE_KINDS, FrameInputs, frame_sections
 
 # name in the list -> the setting. These change what wakes Prime, or what the prompt says, without a section of their own.
@@ -31,6 +32,7 @@ SWITCHES = {
     "switch: presence": "PRIME_PRESENCE_ENABLED",
     "switch: the dream's day plan": "PRIME_DREAM_DAY_ENABLED",
     "switch: the day letter": "PRIME_DAY_LETTER_ENABLED",  # a letter counts as a move
+    "switch: a fix from the daily letter": "PRIME_LETTER_CHORE_ENABLED",  # one concern a written letter
 }
 # The numbers that set how often Prime thinks, or how many of its questions are sent. Their value is in the name.
 AMOUNTS = ("PRIME_REFRACTORY_SEC", "PRIME_HUNGER_THRESHOLD", "PRIME_HUNGER_DAILY_BUDGET", "AGENDA_DAILY_BUDGET",
@@ -140,6 +142,7 @@ def prime_reads(settings: Any, state: PrimeStateV1, shown: Sequence[str] = ()) -
     if _on(settings, "PRIME_INTENTION_TAKE_ON_ENABLED"):  # a new source changes what Prime can do about a concern, and opens no section
         names.update(f"take on: {prefix.rstrip(':')}" for prefix in ADAPTERS)
     names.update(f"{name}={_amount(settings, name)}" for name in AMOUNTS)
+    names.add(f"MAX_CONCERNS={MAX_CONCERNS}")
     names.add(f"route: {_text(settings, 'PRIME_LLM_ROUTE') or 'unset'}")
     names.add(f"route when starved: {_text(settings, 'PRIME_STARVED_LLM_ROUTE') or 'unset'}")
     return sorted(names)

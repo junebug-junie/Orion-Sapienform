@@ -97,7 +97,7 @@ def test_hold_end_is_the_deferrable_window_or_before_the_runs_own_deadline():
 
 def test_only_curiosity_investigate_and_consult_turns_bind_and_only_with_the_flag_on():
     assert BINDING_FAMILIES == frozenset({"durable.curiosity_investigate", "durable.consult_orion_turn",
-                                          "durable.intention"})
+                                          "durable.intention", "durable.letter_chore"})
     consult = FAMS.get("durable.consult_orion_turn")
     # Tier 2 (Juniper 2026-11-12); a short window, so a held consult turn waits at most half an hour.
     assert consult.tier == 2 and 0 < consult.deferrable_window_s <= 1800
@@ -292,3 +292,13 @@ def test_flag_shadow_leaves_admission_exactly_as_before():
         assert not any(e["event"] in (HOLD_EVENT, RELEASE_EVENT) for e in await store.history(req.run_id))
         await rt.close()
     asyncio.run(with_database(scenario))
+
+
+def test_a_letter_fix_binds_in_the_open_market_behind_the_tier_one_carries():
+    """Spec 2026-12-20 Part 2 section 6; the prior weight is Juniper's (issue #5612)."""
+    letter, carry = FAMS.get("durable.letter_chore"), FAMS.get("durable.intention")
+    assert (letter.tier, letter.prior_weight, carry.tier) == (2, 0.7, 1)
+    assert letter.deferrable_window_s == 86400 and set(letter.lanes) == {"agent", "agent-gpu2", "agent-deep"}
+    assert letter.placement == "one_of"
+    for source, family in (("letter_chore", "durable.letter_chore"), ("chore", "durable.intention")):
+        assert binding_family({**_req("intention.carry", None), "brief": {"source": source}}, True) == family

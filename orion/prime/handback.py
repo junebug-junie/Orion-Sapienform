@@ -53,7 +53,7 @@ thoughts), and at most ``TURN_CONCERNS_PER_DAY`` opened in any 24 hours. A promi
 bound waits in ``state.waiting`` and opens when the bound clears (2026-11-24, #3656); the turn record says so. A promise
 made in a chat with Juniper is not held back by a promise that can never be carried (one from a curiosity run,
 consult, letter or game sitting: the take-on always refuses it), issue #3777. With
-all 3 slots full a promise pushes out the weakest held concern that is not a promise and not taken on
+every slot full a promise pushes out the weakest held concern that is not a promise and not taken on
 (orion/prime/slots.py). Never silently dropped.
 
 Turns Prime started (its curiosity question) still close the act that started them through the existing
@@ -388,7 +388,7 @@ def thread_refusal(state: PrimeStateV1, turns: PrimeTurnsStateV1, now: datetime,
                    exempt: frozenset[str] = frozenset(), room: bool = True,
                    for_who: Optional[str] = None) -> Optional[str]:
     """Why a thread a turn opened may not become a concern now (the loop guard), or None. ``room`` False: leave out
-    the 3-slot check (the hand-back seats a promise through orion/prime/slots.py ``seat_promise`` instead, #3656).
+    the free-slot check (the hand-back seats a promise through orion/prime/slots.py ``seat_promise`` instead, #3656).
     ``for_who``: the kind of turn that made the promise (see ``_open_turn_concerns``)."""
     if room and len(state.concerns) >= MAX_CONCERNS:
         return f"already holding {MAX_CONCERNS} concerns"
@@ -412,7 +412,7 @@ def fold_turn_signals(
     Pure and deterministic; a hop seen twice, or a finalize with no ingress, changes nothing. ``taken_on``:
     concerns Prime took on, which do not count toward ``TURN_CONCERNS_MAX_OPEN``.
 
-    A promise is never lost for lack of room (#3656; orion/prime/slots.py ``seat_promise``): with all 3 slots full it
+    A promise is never lost for lack of room (#3656; orion/prime/slots.py ``seat_promise``): with every slot full it
     pushes out the weakest held concern that is not a promise and not taken on (``contest`` on), else it waits in
     ``state.waiting``. A promise the loop guard holds back (one turn concern held, or 4 opened in 24 h) waits too and
     opens when the bound clears (the runtime's contest, ``promise_bound``). The turn record says which

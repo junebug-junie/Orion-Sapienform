@@ -117,7 +117,9 @@ from scripts.curiosity_finding_register import judge_finding as _door_judge_find
 from scripts.orion_day_mailer import OrionDayMailer
 from scripts.orion_day_built import BuiltDayReader
 from scripts.orion_day_order import ORION_SELF_DIR, DurableRunsClient, OrionDayOrderDesk, build_orion_day_order_router
+from scripts.cortex_kickoff import CortexKickoff
 from scripts.intention_order import IntentionDesk, build_intention_router
+from scripts.letter_chore_desk import LetterChoreDesk
 from scripts.endogenous_outreach import EndogenousOutreach
 from orion.physiology.attention_pacing import JUNIPER_DAILY_CAP
 import scripts.tension_outreach_trigger as tension_outreach_trigger
@@ -2471,6 +2473,11 @@ app.include_router(build_orion_day_order_router(lambda: orion_day_order_desk))
 # Intentions Prime takes on (choice-as-EFE Step -1): Prime's carry orders and their delivery into the chat thread
 # (scripts/intention_order.py). The only path that submits an intention.carry run; Prime's
 # PRIME_INTENTION_TAKE_ON_ENABLED is the kill switch (no order is ever sent while it is off).
+letter_chore_desk = app.state.letter_chore_desk = LetterChoreDesk(
+    pool_provider=lambda: getattr(app.state, "memory_pg_pool", None),
+    redis_provider=lambda: bus.redis if bus is not None and getattr(bus, "enabled", False) else None,
+    durable_runs_url=settings.HUB_CURIOSITY_DURABLE_RUNS_URL,
+)
 intention_desk = IntentionDesk(
     pool_provider=lambda: getattr(app.state, "memory_pg_pool", None),
     durable=DurableRunsClient(settings.HUB_CURIOSITY_DURABLE_RUNS_URL),
@@ -2479,6 +2486,14 @@ intention_desk = IntentionDesk(
     # Read at call time: startup assigns the module global later.
     chore_redis_provider=lambda: bus.redis if bus is not None and getattr(bus, "enabled", False) else None,
     notify_provider=lambda: NotifyClient(settings.NOTIFY_BASE_URL, settings.NOTIFY_API_TOKEN or None),
+    letter_desk=letter_chore_desk,
+    cortex_kickoff=CortexKickoff(
+        bus_provider=lambda: bus,
+        source=ServiceRef(name=settings.SERVICE_NAME, version=settings.SERVICE_VERSION, node=settings.NODE_NAME),
+        request_channel=settings.CORTEX_ORCH_REQUEST_CHANNEL,
+        result_prefix=settings.CORTEX_ORCH_RESULT_PREFIX,
+        session_id="orion_intention",  # orion/schemas/intention.py INTENTION_SESSION_ID
+    ),
 )
 app.include_router(build_intention_router(lambda: intention_desk))
 app.include_router(motion_story_router)

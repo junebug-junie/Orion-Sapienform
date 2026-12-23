@@ -120,7 +120,7 @@ class IntentionOrderV1(_Model):
     # Hub puts 7200 on the brief. Hub is last: it accepts the order and writes the row.
     timeout_sec: float = Field(default=INTENTION_TURN_TIMEOUT_SEC, ge=60.0, le=7200.0)
     # The latest deadline Prime's take-on act can wait for. Hub never gives the run a later one, so an order answered
-    # late cannot finish after its act closed. Sent for a letter_chore only: an older orion-hub answers 422.
+    # late cannot finish after its act closed. (A pause for a body session still moves a run's own deadline later.) Sent for a letter_chore only: an older orion-hub answers 422.
     horizon_at: Optional[AwareDatetime] = None
 
 

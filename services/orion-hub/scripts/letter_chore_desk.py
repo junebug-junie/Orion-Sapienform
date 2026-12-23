@@ -38,10 +38,13 @@ RUN_EVENTS_SQL = ("SELECT event, payload->'detail' AS detail FROM durable_resour
 
 
 # The lasting record of what was offered and answered. The Redis string alone must not carry a no.
-MOMENTS_SQL = ("SELECT payload_json->>'day' AS day, verdict FROM temporal_self_event "
-               "WHERE source_kind = 'letter_chore' AND source_table = 'hub' AND occurred_at >= $1")
-MOMENTS_DAYS = lc.OFFER_DAYS + 3
+MOMENTS_SQL = ("SELECT payload_json->>'day' AS day, verdict, payload_json->>'pr_url' AS pr_url, "
+               "payload_json->>'reason' AS reason FROM temporal_self_event "
+               "WHERE source_kind = 'letter_chore' AND source_table = 'hub' AND occurred_at >= $1 ORDER BY occurred_at, event_id")
+MOMENTS_DAYS = lc.OFFER_DAYS + lc.ANSWER_DAYS + 2
 ENDED_REASON = "the run got a GPU, and its reply was never delivered"
+LET_GO_REASON = "Prime let it go before it ran"
+LET_GO_RUNNING_REASON = "Prime let it go while it ran"
 
 
 class LetterChoreUnavailable(RuntimeError):
@@ -75,6 +78,8 @@ class LetterChoreDesk:
         self._hashes_loader = hashes_loader
         self._http = http
         self._lock = asyncio.Lock()
+        # Held from reading how a letter stands to storing its end, so two answers cannot both end it.
+        self._end_lock = asyncio.Lock()
 
     # --- stores ---------------------------------------------------------------------------------
 
@@ -93,6 +98,14 @@ class LetterChoreDesk:
             return lc.progress_from_raw(await self._redis_provider().get(lc.PROGRESS_KEY))
         except Exception as exc:  # noqa: BLE001 -- a down bus (or none) is not an empty history
             raise LetterChoreUnavailable(f"letter progress unread: {type(exc).__name__}") from exc
+
+    async def _known(self) -> dict[str, Any]:
+        """The Redis string with every stored moment put back in. The string can be lost; the rows are the record."""
+        progress = await self._load()
+        for row in await self._sql("fetch", MOMENTS_SQL, self._clock() - timedelta(days=MOMENTS_DAYS)):
+            if row["day"] and row["verdict"] in lc.VERDICTS:
+                progress = lc.note(progress, row["day"], verdict=row["verdict"], pr=row["pr_url"], reason=row["reason"])
+        return progress
 
     async def _note(self, day: str, *, verdict: Optional[str] = None, **facts: Any) -> None:
         async with self._lock:
@@ -125,48 +138,50 @@ class LetterChoreDesk:
         """The latest written letter of the last 48 hours, and what already happened. ``error`` means: offer nothing."""
         try:
             found = await self._sql("fetchval", LATEST_SQL, *lc.offer_window(self._clock()))
-            progress = await self._load()
-            moments = await self._sql("fetch", MOMENTS_SQL, self._clock() - timedelta(days=MOMENTS_DAYS))
+            progress = await self._known()
         except LetterChoreUnavailable as exc:
             return {"day": None, "error": str(exc)}
-        for key, verdict in (("offered_days", "offered"), ("refused_days", "refused"), ("taken_days", "taken")):
-            progress[key] = sorted({*progress[key], *(m["day"] for m in moments if m["verdict"] == verdict and m["day"])})
         return {"day": found.isoformat() if found is not None else None, "error": None,
                 **{k: progress[k] for k in ("offered_days", "refused_days", "taken_days")},
                 "states": {day: card.get("state") for day, card in progress["letters"].items()}}
 
     async def lived(self, verb: str, day: str, *, concern_id: Optional[str] = None,
-                    seated: Optional[bool] = None) -> dict[str, Any]:
+                    seated: Optional[bool] = None, let_go: bool = False) -> dict[str, Any]:
         """Store one moment Prime saw. A day already offered stays valid after the 48 hours, for its answer."""
         if lc.letter_day(lc.event_ref(day)) is None:
             raise LetterChoreInvalid(f"not a letter date: {day!r}")
-        progress = await self._load()
+        progress = await self._known()
         known = day in progress["offered_days"] or day in progress["taken_days"]
         if not (known and verb != "offered") and not (
                 lc.in_offer_window(day, self._clock()) and await self._letter(day) is not None):
             raise LetterChoreInvalid(f"no letter written for {day} in the last 48 hours")
         if verb == "never_ran":
-            return await self._never_ran(day, lc.card_of(progress, day))
+            async with self._end_lock:
+                return await self._never_ran(day, lc.card_of(await self._known(), day), let_go=let_go)
         facts = {"concern_id": concern_id or lc.concern_id_for(day), "seated": seated if verb == "offered" else None}
         await self._event(day, verb, facts)
         await self._note(day, verdict=verb)
         return {"stored": True}
 
-    async def _never_ran(self, day: str, card: dict[str, Any]) -> dict[str, Any]:
+    async def _never_ran(self, day: str, card: dict[str, Any], *, let_go: bool = False) -> dict[str, Any]:
         """Prime's run ended with no delivered reply. Its own events say whether it ever got a GPU: if not, it never ran;
-        if it did, the letter ends unclear, so no letter stays "taken" for good."""
+        if it did, the letter ends unclear, so no letter stays "taken" for good. A letter that already ended keeps its end."""
+        if card.get("state") == "never_ran":
+            return {"stored": True, "ran": False, "reason": card.get("reason") or ""}
+        if card.get("state") in lc.DELIVERED:
+            return {"stored": False, "ran": True}
         run_id = intention_run_id(lc.concern_id_for(day))
         rows = await self._sql("fetch", RUN_EVENTS_SQL, run_id)
         reason = lc.never_ran_reason([{"event": r["event"], "detail": _loads(r["detail"])} for r in rows])
         if reason is None:
-            if card.get("state") not in lc.DELIVERED:
-                await self._event(day, "unclear", {"concern_id": lc.concern_id_for(day), "act_id": card.get("act_id"),
-                                                   "run_id": run_id, "reason": ENDED_REASON})
-                await self._note(day, verdict="unclear", reason=ENDED_REASON)
-                await self._close_now(day, card, [])
+            ended = LET_GO_RUNNING_REASON if let_go else ENDED_REASON
+            await self._event(day, "unclear", {"concern_id": lc.concern_id_for(day), "act_id": card.get("act_id"),
+                                               "run_id": run_id, "reason": ended})
+            await self._note(day, verdict="unclear", reason=ended)
+            await self._close_now(day, card, [])
             return {"stored": False, "ran": True}
         facts = {"concern_id": lc.concern_id_for(day), "act_id": card.get("act_id"), "run_id": run_id,
-                 "reason": clean_reason(reason, hashes_loader=self._hashes_loader)}
+                 "reason": LET_GO_REASON if let_go else clean_reason(reason, hashes_loader=self._hashes_loader)}
         await self._event(day, "never_ran", facts)
         await self._note(day, verdict="never_ran", reason=facts["reason"])
         await self._close_now(day, card, [])
@@ -210,8 +225,12 @@ class LetterChoreDesk:
 
     async def deliver(self, req: Any, run: Mapping[str, Any], *, ordered_at: Optional[datetime] = None) -> dict[str, Any]:
         """``{"detail"}`` when the verdict is stored, ``{"not_ready"}`` while the turn's record is not there yet."""
+        async with self._end_lock:
+            return await self._deliver(req, run, ordered_at=ordered_at)
+
+    async def _deliver(self, req: Any, run: Mapping[str, Any], *, ordered_at: Optional[datetime]) -> dict[str, Any]:
         day = req.route_target
-        progress = await self._load()
+        progress = await self._known()
         card = lc.card_of(progress, day)
         if card.get("state") in lc.DELIVERED:
             return {"detail": lc.delivery_detail({"kind": card["state"], "url": card.get("pr"), "reason": card.get("reason")})}

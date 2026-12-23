@@ -106,6 +106,12 @@ class _PendingCall:
     sole_command: bool = False
 
 
+def _parent_tool_use_id(step: dict[str, Any]) -> Any:
+    """Set by Claude Code on a sub-agent's messages: the Agent call it runs under. None for the turn's own."""
+    raw = step.get("raw")
+    return raw.get("parent_tool_use_id") if isinstance(raw, dict) else None
+
+
 def _content_blocks(step: dict[str, Any]) -> list[dict[str, Any]]:
     raw = step.get("raw") if isinstance(step.get("raw"), dict) else step
     if not isinstance(raw, dict):
@@ -674,7 +680,7 @@ class ReadingReceiptTracker:
         for block in _content_blocks(step):
             block_type = str(block.get("type") or "")
             if block_type == "tool_use":
-                self._observe_tool_use(block)
+                self._observe_tool_use(block, own=not _parent_tool_use_id(step))
             elif block_type == "tool_result":
                 self._observe_tool_result(block)
 
@@ -685,7 +691,8 @@ class ReadingReceiptTracker:
         self._anonymous_id += 1
         return f"missing-tool-use-id-{self._anonymous_id}"
 
-    def _observe_tool_use(self, block: dict[str, Any]) -> None:
+    def _observe_tool_use(self, block: dict[str, Any], *, own: bool = True) -> None:
+        """``own`` is False for a sub-agent's call: its output went to the sub-agent, not to this turn."""
         name = str(block.get("name") or "")
         arguments = block.get("input")
         tool_use_id = self._tool_use_id(block)
@@ -736,7 +743,9 @@ class ReadingReceiptTracker:
                     tool_name=name,
                     fetch_kind=reads[0][0],
                     invocations=reads,
-                    sole_command=len(reads) == 1 and is_sole_dig_command(args.get("command")),
+                    # A background call answers with a notice, not with the dig's output.
+                    sole_command=own and not args.get("run_in_background")
+                    and len(reads) == 1 and is_sole_dig_command(args.get("command")),
                 )
                 return
         if _is_self_model_introspect(name):

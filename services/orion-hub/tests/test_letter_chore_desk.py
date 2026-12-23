@@ -38,6 +38,7 @@ from scripts.cortex_kickoff import ADMISSION_DISABLED, CortexKickoff  # noqa: E4
 from scripts.intention_order import IntentionDesk, build_carry_request  # noqa: E402
 from scripts.letter_chore_desk import (  # noqa: E402
     ENDED_REASON,
+    LET_GO_REASON,
     LATEST_SQL,
     LETTER_SQL,
     MOMENTS_SQL,
@@ -123,7 +124,8 @@ class World:
             assert arg == f"intention_carry:{CID}"
             return self.traces
         if sql == MOMENTS_SQL:
-            return [{"day": r["payload"]["day"], "verdict": r["verdict"]} for r in self.rows if r["occurred_at"] >= arg]
+            return [{"day": r["payload"]["day"], "verdict": r["verdict"], "pr_url": r["payload"].get("pr_url"),
+                     "reason": r["payload"].get("reason")} for r in self.rows if r["occurred_at"] >= arg]
         assert sql == RUN_EVENTS_SQL and arg == RUN
         return self.run_events
 
@@ -475,6 +477,70 @@ def test_what_cortex_or_a_contract_says_is_checked_for_names(world, monkeypatch,
                         lambda *a, **k: IntentionDeliverV1.model_validate({"route": "Zebulon"}))
     detail = go(world.intentions().order(order())).detail
     assert "route: literal_error" in detail and "ebulon" not in detail
+
+
+@pytest.mark.parametrize("bus", [
+    Bus({"status": "fail", "error": {"message": "x" * 294 + " Zebulon said no"}}), Bus(exc=RuntimeError("x" * 280 + " Zebulon"))])
+def test_a_name_at_the_cut_of_cortexs_words_is_still_found(world, bus, caplog):
+    kickoff = CortexKickoff(bus_provider=lambda: bus, source=ServiceRef(name="orion-hub"), request_channel="c",
+                            result_prefix="r", session_id="s")
+    desk = world.intentions()
+    desk._cortex_kickoff = kickoff
+    with caplog.at_level("INFO"):
+        detail = go(desk.order(order())).detail
+    assert "Zeb" not in detail + caplog.text and detail.startswith("cortex: ")
+
+
+def test_a_failed_runs_own_error_is_not_repeated(world):
+    ordered(world)
+    world.run = {"status": "failed", "error": "the motor said Zebulon", "created_at": NOW.isoformat()}
+    assert go(world.intentions().deliver(deliver_req())).detail == "the run ended failed"
+
+
+def test_an_answer_is_stored_after_the_redis_string_was_lost_and_the_letter_is_old(world):
+    later = NOW + timedelta(days=2)
+    ordered(world)
+    world.write({"occurred_at": NOW, "verdict": "taken", "payload": {"day": DAY}})
+    world.redis.values.clear()
+    desk = world.desk()
+    desk._clock = lambda: later
+    assert not lc.in_offer_window(DAY, later)
+    assert go(desk.lived("never_ran", DAY))["ran"] is False and world.verdicts() == ["taken", "never_ran"]
+
+
+def test_an_ended_letter_keeps_its_one_end_when_the_redis_string_is_lost(world):
+    ordered(world)
+    world.run, world.traces = completed(URL), [trace()]
+    first = go(world.intentions().deliver(deliver_req())).detail
+    world.redis.values.clear()
+    world.run_events = [{"event": "run.resource_granted", "detail": None}]
+    assert go(world.desk().lived("never_ran", DAY)) == {"stored": False, "ran": True}
+    assert go(world.intentions().deliver(deliver_req())).detail == first == f"pull request {URL}"
+    assert world.verdicts() == ["taken", "review"]
+
+
+def test_a_slow_delivery_and_a_never_ran_cannot_both_end_it(world):
+    ordered(world)
+    world.run, world.traces = completed(URL), [trace()]
+    world.run_events = [{"event": "run.resource_granted", "detail": None}]
+    desk = world.desk()
+
+    async def both():
+        return await asyncio.gather(world.intentions(letter_desk=desk).deliver(deliver_req()), desk.lived("never_ran", DAY))
+
+    delivered, asked = go(both())
+    assert [v for v in world.verdicts() if v != "taken"] in (["review"], ["unclear"])
+    assert asked == {"stored": False, "ran": True} and delivered.stored is True
+
+
+def test_letting_go_before_it_ran_says_so(world):
+    ordered(world)
+    got = world.client().post("/api/chores/letter/lived", json={"verb": "never_ran", "day": DAY, "let_go": True}).json()
+    assert got["reason"] == LET_GO_REASON == world.rows[-1]["payload"]["reason"]
+    # Asked again: the same end, not a second one.
+    world.run_events = [{"event": "run.resource_granted", "detail": None}]
+    again = world.client().post("/api/chores/letter/lived", json={"verb": "never_ran", "day": DAY}).json()
+    assert again["reason"] == LET_GO_REASON and world.verdicts() == ["never_ran"]
 
 
 def test_a_name_at_the_cut_is_still_found(world):

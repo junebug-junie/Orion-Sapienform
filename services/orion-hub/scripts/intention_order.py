@@ -529,7 +529,7 @@ class IntentionDesk:
         except ValueError as exc:
             return self._result(order, "refused", detail=f"the order does not fit its contract: {_contract_words(exc)}")
         answer, said = await self._cortex_kickoff(request, label=f"letter fix {src.route_target}")
-        said = self._letter_desk.clean(said)
+        said = self._letter_desk.clean(said)[:300]
         if answer == "accepted":
             logger.info("intention_submitted run=%s corr=%s source=%s horizon=%s route=%s via=cortex", order.run_id,
                         order.correlation_id, src.source, src.horizon_at.isoformat(), src.route)
@@ -973,7 +973,7 @@ class IntentionDesk:
             return self._deliver_result(req, "failed", detail=f"run {req.run_id} not found")
         status = str(run.get("status") or "")
         if status in FAILED_RUN:
-            return self._deliver_result(req, "failed", detail=f"the run ended {status}: {run.get('error') or '-'}")
+            return self._deliver_result(req, "failed", detail=f"the run ended {status}")  # its error text is not checked for names
         if status != "completed":
             return self._deliver_result(req, "not_ready", detail=f"run {status or 'unknown'}")
         try:

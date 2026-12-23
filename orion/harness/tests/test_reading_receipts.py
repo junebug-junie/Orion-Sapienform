@@ -924,6 +924,21 @@ def test_result_chars_is_the_whole_output_of_a_dig_that_ran_alone():
     assert row.model_dump(mode="json")["result_chars"] == 17
 
 
+@pytest.mark.parametrize("how", ["sub-agent", "background"])
+def test_result_chars_is_left_out_when_the_turn_did_not_receive_the_output(how):
+    """A sub-agent's output went to the sub-agent; a background call answers with a notice."""
+    use = _bash_use("inv-1", "python -P -m orion.dig day-letter 2026-12-19 2")
+    if how == "sub-agent":
+        use["raw"]["parent_tool_use_id"] = "task-1"
+    else:
+        use["raw"]["message"]["content"][0]["input"]["run_in_background"] = True
+    tracker = ReadingReceiptTracker(None, record_internal_reads=True)
+    tracker.observe(use)
+    tracker.observe(_tool_result("inv-1", "x" * 5000))
+    [row] = tracker.source_fetches()
+    assert row.result_chars is None
+
+
 @pytest.mark.parametrize("command", [
     "python -P -m orion.dig day-letter 2026-12-19 2 | head -5",
     "python -P -m orion.dig day-letter 2026-12-19 2 | cat",

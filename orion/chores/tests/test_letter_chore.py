@@ -115,11 +115,13 @@ def test_a_letter_that_quotes_an_error_line_still_counts_as_read():
     assert lc.parts_read([*whole()[:2], receipt(3, chars=300, errors=1)], DAY, LENGTHS) == [1, 2, 3]
 
 
-def test_an_answer_is_sent_again_for_one_day_longer_than_an_offer():
+def test_an_answer_is_sent_again_for_three_days_longer_than_an_offer():
     first_too_late = datetime(2026, 12, 24, 8, tzinfo=timezone.utc)  # 01:00 in Denver, three days after the letter's day
     day = "2026-12-21"
     assert not lc.worth_storing("offered", day, first_too_late) and lc.worth_storing("refused", day, first_too_late)
-    assert not lc.worth_storing("refused", day, first_too_late + timedelta(days=1))
+    # Offered late on the 23rd, taken on the 24th, ended on the 25th: the end is still worth storing on the 26th.
+    assert lc.worth_storing("never_ran", day, first_too_late + timedelta(days=2))
+    assert not lc.worth_storing("refused", day, first_too_late + timedelta(days=3))
 
 
 def test_the_command_the_turn_is_told_to_run_is_the_one_that_counts():

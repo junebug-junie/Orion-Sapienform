@@ -486,6 +486,10 @@ def _timed_out(exc: BaseException) -> bool:
         isinstance(exc, urllib.error.URLError) and isinstance(getattr(exc, "reason", None), TimeoutError))
 
 
+# What Prime keeps to send again when Hub did not hear that Prime let a letter fix go. Hub's verb is never_ran.
+LETTER_LET_GO = "let_go"
+
+
 def _post_json(url: str, body: dict[str, Any], timeout: float = ORDER_HTTP_TIMEOUT_SEC) -> Any:
     req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), method="POST",
                                  headers={"Content-Type": "application/json"})
@@ -1811,7 +1815,6 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
                 self.intentions = it.update_open(self.intentions, op.model_copy(update={"detached": True}))
                 logger.info("prime_intention_detached concern=%s (dropped after its turn answered it)", op.concern_id)
                 continue
-            await self._letter_never_ran(op)  # Hub writes how the letter ended
             await self._close_intention(op, now, outcome="let_go", produced=False,
                                         note=f"{INTENTION_OUTCOME_LET_GO_PREFIX} {drop.why[:200] or 'no reason given'}")
 
@@ -1839,7 +1842,6 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
             return
         if op.order_status not in ("submitted", "exists"):
             if it.past_horizon(op, now):
-                await self._letter_never_ran(op)
                 await self._close_intention(op, now, outcome="expired", produced=False,
                                             note=f"never ordered before the horizon ({op.order_detail or 'no answer'})")
             elif it.order_due(op, now):
@@ -1863,9 +1865,8 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         status, note = it.run_terminal(run)
         if status is None:
             if it.past_horizon(op, now):
-                _asked, never = await self._letter_never_ran(op)
                 await self._close_intention(op, now, outcome="expired", produced=False,
-                                            note=never or f"the carry run was still {err or note} past the horizon")
+                                            note=f"the carry run was still {err or note} past the horizon")
             elif run is not None:
                 self.intentions = it.update_open(self.intentions, op.model_copy(update={"run_status": note}))
             return
@@ -1873,7 +1874,9 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
             asked, never = await self._letter_never_ran(op)
             if not asked and not it.past_horizon(op, now):
                 return  # Hub could not say whether it ever ran: asked again next check
-            await self._close_intention(op, now, outcome="not_carried", produced=False, note=never or note)
+            if op.source == letter_chore.SOURCE:
+                note = f"the carry run ended {status}"  # its error text is not checked for private names
+            await self._close_intention(op, now, outcome="not_carried", produced=False, note=never or note, letter_told=asked)
             return
         op = op.model_copy(update={"run_status": "completed"})
         self.intentions = it.update_open(self.intentions, op)
@@ -1975,29 +1978,43 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
     async def _remember_letter_lived(self, verb: str, day: str, now: datetime) -> None:
         """Tell Hub, and keep what it did not store. A no must not push out an offer that is still waiting."""
         body: dict[str, Any] = {"verb": verb, "day": day}
+        if verb == LETTER_LET_GO:
+            body = {"verb": "never_ran", "day": day, "let_go": True}
         placed = letter_chore.placed(self.state, day) if verb == "offered" else None
         if placed is not None:
             body["concern_id"], body["seated"] = placed
         data, err = await self._post(f"{self.s.PRIME_HUB_URL.rstrip('/')}/api/chores/letter/lived", body)
-        stored = data is not None and data.get("stored") is True
+        # "ran": Hub wrote how the letter ended, or already knew.
+        stored = data is not None and (data.get("stored") is True or data.get("ran") is True)
         if not stored:
             logger.info("prime_letter_chore_lived_unstored verb=%s day=%s err=%s", verb, day, err or data)
         self._letter_lived_pending = [p for p in self._letter_lived_pending if p != (verb, day)]
         if not stored and letter_chore.worth_storing(verb, day, now):
             self._letter_lived_pending.append((verb, day))
 
-    async def _letter_never_ran(self, op: it.PrimeIntentionOpenV1) -> tuple[bool, Optional[str]]:
+    async def _letter_never_ran(self, op: it.PrimeIntentionOpenV1, *, let_go: bool = False) -> tuple[bool, Optional[str]]:
         """(Hub answered, the note when the run never got a GPU). Never a refusal: Prime said yes and got no turn.
         Any other source is (True, None)."""
         day = letter_chore.letter_day(op.event_ref)
         if day is None:
             return True, None
         data, err = await self._post(f"{self.s.PRIME_HUB_URL.rstrip('/')}/api/chores/letter/lived",
-                                     {"verb": "never_ran", "day": day})
+                                     {"verb": "never_ran", "day": day, **({"let_go": True} if let_go else {})})
         if data is None:
             logger.info("prime_letter_chore_never_ran_unanswered day=%s err=%s", day, err)
             return False, None
         return True, (f"never ran: {data.get('reason') or 'queued at the pool'}" if data.get("stored") is True else None)
+
+    async def _end_letter(self, op: it.PrimeIntentionOpenV1, outcome: str, note: str) -> str:
+        """Every close of a letter fix that delivered nothing passes here. The run is cancelled first, so it cannot
+        open a pull request nobody waits for. Then Hub writes how the letter ended; asked again later when it is away."""
+        _data, err = await self._post(f"{self.s.PRIME_DURABLE_RUNS_URL.rstrip('/')}/runs/{op.run_id}/cancel", {})
+        logger.info("prime_intention_run_cancel concern=%s run=%s err=%s", op.concern_id, op.run_id, err or "-")
+        asked, never = await self._letter_never_ran(op, let_go=outcome == "let_go")
+        day = letter_chore.letter_day(op.event_ref)
+        if not asked and day is not None:
+            self._letter_lived_pending.append((LETTER_LET_GO if outcome == "let_go" else "never_ran", day))
+        return f"{never}; {note}" if never and outcome != "let_go" else note
 
     async def _close_letter_chore_delivery(self, op: it.PrimeIntentionOpenV1, now: datetime,
                                            result: Optional[IntentionDeliverResultV1], err: Optional[str]) -> None:
@@ -2005,7 +2022,6 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         if result is None or result.status in ("unavailable", "not_ready"):
             detail = (err if result is None else (result.detail or result.status)) or "unavailable"
             if it.past_horizon(op, now):
-                await self._letter_never_ran(op)
                 await self._close_intention(op, now, outcome="not_carried", produced=False,
                                             note=f"the letter fix was not delivered before the horizon: {detail}")
                 return
@@ -2015,7 +2031,8 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         if result.status == "already_delivered" and result.stored:
             closed = letter_chore.close_from_detail(result.detail)
             await self._close_intention(op, now, outcome=closed["outcome"], produced=closed["produced"],
-                                        note=(result.detail or "unclear: no verdict")[:300], pinged=False)
+                                        note=(result.detail or "unclear: no verdict")[:300], pinged=False,
+                                        letter_told=True)
             return
         await self._close_intention(op, now, outcome="not_carried", produced=False,
                                     note=f"the letter fix was not delivered: {result.status} ({result.detail or 'no detail'})")
@@ -2211,8 +2228,12 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
             logger.warning("prime_project_choice_clock_unwritten err=%s", type(exc).__name__)
 
     async def _close_intention(self, op: it.PrimeIntentionOpenV1, now: datetime, *, outcome: it.IntentionOutcome,
-                               produced: bool, note: str, pinged: Optional[bool] = None) -> None:
-        """Close the make act (kept open and retried next check if the publish fails), then record the end."""
+                               produced: bool, note: str, pinged: Optional[bool] = None, letter_told: bool = False) -> None:
+        """Close the make act (kept open and retried next check if the publish fails), then record the end.
+        ``letter_told``: Hub already knows how this letter fix ended."""
+        is_letter = op.source == letter_chore.SOURCE
+        if is_letter and not letter_told and op.pending_close is None:
+            note = await self._end_letter(op, outcome, note)
         act = it.make_act(op.concern_id, source=op.source, horizon_sec=op.act_horizon_sec)
         if not await self._close(act, it.INTENTION_COMPONENT, produced=produced, note=note[:500]):
             # Only the close is retried next check, never the lifecycle (review M1).
@@ -2220,7 +2241,7 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
                 "outcome": outcome, "produced": produced, "note": note[:500], "pinged": pinged}}))
             logger.info("prime_intention_close_failed concern=%s (tried again next check)", op.concern_id)
             return
-        if outcome in ("let_go", "expired") and op.order_status in ("submitted", "exists"):
+        if outcome in ("let_go", "expired") and op.order_status in ("submitted", "exists") and not is_letter:
             # The run would hold tier-1 agent share for a reply nobody delivers (review m4). Best effort.
             _data, err = await self._post(f"{self.s.PRIME_DURABLE_RUNS_URL.rstrip('/')}/runs/{op.run_id}/cancel", {})
             logger.info("prime_intention_run_cancel concern=%s run=%s err=%s", op.concern_id, op.run_id, err or "-")

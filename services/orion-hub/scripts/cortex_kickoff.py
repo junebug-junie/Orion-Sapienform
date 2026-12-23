@@ -35,7 +35,9 @@ class CortexKickoff:
         self._timeout_sec = timeout_sec
 
     async def __call__(self, request: Any, *, label: str) -> tuple[str, Optional[str]]:
-        """``request`` is a DurableRunRequestV1. (answer, what Cortex said when it is not ``accepted``)."""
+        """``request`` is a DurableRunRequestV1. (answer, what Cortex said when it is not ``accepted``).
+
+        What it said is whole: the caller takes private names out before it cuts, because a cut name is not found."""
         bus = self._bus_provider()
         if bus is None or not getattr(bus, "enabled", False):
             return "unconfirmed", "the bus is down"
@@ -51,12 +53,12 @@ class CortexKickoff:
             decoded = bus.codec.decode(raw.get("data") if isinstance(raw, dict) else raw)
             result = decoded.envelope.payload if decoded.ok else None
         except Exception as exc:  # noqa: BLE001 -- a timeout or a dead bus: the caller asks again later
-            return "unconfirmed", f"{type(exc).__name__}: {exc}"[:300]
+            return "unconfirmed", f"{type(exc).__name__}: {exc}"
         result = result if isinstance(result, dict) else {}
         if result.get("status") == "accepted":
             return "accepted", None
         error = result.get("error") if isinstance(result.get("error"), dict) else {}
-        said = str(error.get("message") or result.get("status") or "no readable answer")[:300]
+        said = str(error.get("message") or result.get("status") or "no readable answer")
         return ("disabled" if ADMISSION_DISABLED in said else "unconfirmed"), said
 
 

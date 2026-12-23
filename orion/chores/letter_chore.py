@@ -36,6 +36,9 @@ REASON_CAP = 300
 NOW_ITEMS = 3
 
 VERDICTS = ("offered", "refused", "taken", "review", "nothing_to_fix", "blocked", "unclear", "never_ran")
+# An answer Hub did not store is sent again this many days after the letter may no longer be offered. A letter offered on
+# its last day can be taken on a day later, and its run ends a day after that.
+ANSWER_DAYS = 3
 # What a delivered reply can end as. ``never_ran`` is not one: no reply exists.
 DELIVERED = ("review", "nothing_to_fix", "blocked", "unclear")
 SUBJECT_REF = "orion:letter_chore"
@@ -48,7 +51,7 @@ _LABELS = {
     "nothing_to_fix": "read the daily letter of {day} and found nothing to fix",
     "blocked": "was blocked on a fix from the daily letter of {day}",
     "unclear": "a fix from the daily letter of {day} ended unclear",
-    "never_ran": "a fix from the daily letter of {day} never got its turn",
+    "never_ran": "a fix from the daily letter of {day} never ran",
 }
 
 _BLOCKED = re.compile(r"^BLOCKED:\s*(\S.*)$")
@@ -111,8 +114,10 @@ def in_offer_window(day: str, now: datetime) -> bool:
 
 
 def worth_storing(verb: str, day: str, now: datetime) -> bool:
-    """A moment Hub did not store is sent again: an offer while it may be made, an answer for one day longer."""
-    return in_offer_window(day, now) or (verb != "offered" and in_offer_window(day, now - timedelta(days=1)))
+    """A moment Hub did not store is sent again: an offer while it may be made, an answer for ANSWER_DAYS longer."""
+    first, last = offer_window(now)
+    first -= timedelta(days=0 if verb == "offered" else ANSWER_DAYS)
+    return _day(day) is not None and first <= date.fromisoformat(day) <= last
 
 
 def decide(status: Any, *, letter_open: bool, known_ids: Iterable[str]) -> Optional[str]:
@@ -266,8 +271,8 @@ def carry_instructions(day: str, *, why: str, repo: str, run_id: str, note_md: s
         f"The letter: letter_date {day}, run_id {run_id or '-'}, note_md_chars {len(note_md)}, "
         f"carry_forward_chars {len(carry_forward_md)}, {parts} part(s).\n"
         f"What it carried forward:\n{carried}\n\n"
-        "First read the whole letter. Run each line below as its own Bash call, exactly as written: no pipe, no "
-        "redirect, no second command. Hub checks the receipts, and a part that was not received whole does not count.\n"
+        "First read the whole letter yourself, not through a sub-agent. Run each line below as its own Bash call, "
+        "exactly as written: no pipe, no redirect, no second command, not in the background. Hub checks the receipts, and a part that was not received whole does not count.\n"
         f"{reads}\n\n"
         "Then pick AT MOST ONE concrete defect in this repo that the letter points at, and fix it. If nothing in it "
         "is a repo defect you can fix, that is a real answer: end with NOTHING_TO_FIX.\n"

@@ -25,7 +25,8 @@ POST /api/chores/lived
 GET /api/chores/letter/status, POST /api/chores/letter/lived
     A fix picked from a written daily letter (scripts/letter_chore_desk.py). It is not a card and is not in
     GET /api/chores. Status is the latest written letter of the last 48 hours and what already happened to it.
-    Lived takes {"verb": "offered" | "refused" | "never_ran", "day": "YYYY-MM-DD", "concern_id", "seated"}.
+    Lived takes {"verb": "offered" | "refused" | "never_ran", "day": "YYYY-MM-DD", "concern_id", "seated",
+    "let_go"}. never_ran asks how a run that delivered nothing ended; let_go says Prime ended it.
     422: no such written letter. 503: nothing was stored, send it again.
 
 Juniper's list is the Redis string orion:chores:board:juniper. Orion's list is
@@ -116,6 +117,7 @@ class LetterLivedBody(BaseModel):
     day: str = Field(min_length=10, max_length=10)
     concern_id: Optional[str] = Field(default=None, max_length=64)
     seated: Optional[bool] = None
+    let_go: bool = False
 
 
 def _letter_desk(request: Request) -> Any:
@@ -133,7 +135,8 @@ async def letter_status(request: Request) -> dict[str, Any]:
 @router.post("/letter/lived")
 async def letter_lived(body: LetterLivedBody, request: Request) -> dict[str, Any]:
     try:
-        return await _letter_desk(request).lived(body.verb, body.day, concern_id=body.concern_id, seated=body.seated)
+        return await _letter_desk(request).lived(body.verb, body.day, concern_id=body.concern_id, seated=body.seated,
+                                                 let_go=body.let_go)
     except LetterChoreInvalid as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except LetterChoreUnavailable as exc:

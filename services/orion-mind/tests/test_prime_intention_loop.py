@@ -157,6 +157,7 @@ def test_a_chore_order_is_two_hours_even_when_the_promise_budget_is_shorter():
     asyncio.run(rt.tick())
     [order] = rt.orders
     assert order.event_ref == "chore:4991"
+    assert order.horizon_at is None  # only a letter_chore names one: an older orion-hub answers 422 to the field
     assert order.timeout_sec == 7200.0
 
 

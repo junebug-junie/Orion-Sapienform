@@ -34,11 +34,12 @@ def make(answer=QUIET, *, held=True, on=True, lived=None, order="submitted", del
     rt.s = SimpleNamespace(**{**vars(rt.s), "PRIME_INTENTION_TAKE_ON_ENABLED": True, "PRIME_LETTER_CHORE_ENABLED": on})
     plain_get = rt.get_json
     rt.get_json = lambda url: pages[url] if url in pages else plain_get(url)
-    rt.pages, rt.lived, rt.orders = pages, [], []
+    rt.pages, rt.lived, rt.orders, rt.calls = pages, [], [], []
     if held:
         rt.state = PrimeStateV1(concerns=[lc.concern_for(DAY, T0 - timedelta(hours=2))], pending_changes=["a letter was offered"])
 
     def post_json(url, body):
+        rt.calls.append(url)
         if url == LIVED:
             rt.lived.append(body)
             answer_ = (lived or (lambda b: {"stored": True}))(body)
@@ -47,12 +48,16 @@ def make(answer=QUIET, *, held=True, on=True, lived=None, order="submitted", del
             return answer_
         if url.endswith("/api/intention/run"):
             rt.orders.append(body)
-            detail = "cortex_durable_admission_disabled" if order == "unavailable" else None
-            return {"concern_id": CID, "status": order, "detail": detail, "run_id": body["run_id"] if order == "submitted" else None,
+            if order == "off" and rt.clock_box["now"] >= T0 + timedelta(hours=22):
+                return {"concern_id": CID, "status": "refused", "detail": "the concern's horizon leaves no room for a run"}
+            detail = "cortex_durable_admission_disabled" if order in ("unavailable", "off") else None
+            return {"concern_id": CID, "status": "unavailable" if order == "off" else order, "detail": detail, "run_id": body["run_id"] if order == "submitted" else None,
                     **({"source": "letter_chore", "horizon_at": (T0 + timedelta(hours=24)).isoformat(),
                         "route": "letter_chore_pr", "route_target": DAY} if order == "submitted" else {})}
         if url.endswith("/api/intention/deliver"):
             return {"concern_id": CID, **deliver}
+        if url == f"{RUN}/cancel":
+            return {}
         raise AssertionError(url)
 
     rt.post_json = post_json
@@ -70,6 +75,10 @@ def verbs(rt):
 
 def closed(rt):
     return [a["outcome"] for kind, a in rt.bus.acts() if kind == "act_closed" and a["verb"] == "make"]
+
+
+def RAN(body):
+    return {"stored": False, "ran": True} if body["verb"] == "never_ran" else {"stored": True}
 
 
 def test_a_written_letter_is_offered_once_in_one_slot():
@@ -130,6 +139,18 @@ def test_a_no_hub_did_not_store_is_sent_again():
     assert verbs(rt) == ["refused", "refused"] and rt._letter_lived_pending == []
 
 
+def test_a_no_hub_did_not_store_is_kept_after_the_letter_may_no_longer_be_offered():
+    rt = make(lived=lambda b: None)
+    late = T0 + timedelta(days=2)
+    assert not lc.in_offer_window(DAY, late)
+    asyncio.run(rt._remember_letter_lived("offered", DAY, late))
+    assert rt._letter_lived_pending == []
+    asyncio.run(rt._remember_letter_lived("refused", DAY, late))
+    assert rt._letter_lived_pending == [("refused", DAY)]
+    asyncio.run(rt._remember_letter_lived("refused", DAY, late + timedelta(days=lc.ANSWER_DAYS)))
+    assert rt._letter_lived_pending == []
+
+
 def test_ageing_out_is_not_a_no():
     rt = make()
     rt.pages[STATUS]["offered_days"] = [DAY]
@@ -162,11 +183,13 @@ def test_a_run_that_never_got_a_gpu_closes_never_ran_and_is_not_a_no():
 
 
 def test_a_run_that_ran_and_failed_says_so():
-    rt = make(YES, lived=lambda b: {"stored": False, "ran": True} if b["verb"] == "never_ran" else {"stored": True})
-    rt.pages[RUN] = {"status": "failed", "error": "attempts spent"}
+    rt = make(YES, lived=RAN)
+    rt.pages[RUN] = {"status": "failed", "error": "the motor said Zebulon"}
     at(rt, 0)
     at(rt, 2)
-    assert "attempts spent" in closed(rt)[0]["note"]
+    # The run's own error text is not checked for private names, so the note does not carry it.
+    assert closed(rt)[0]["note"] == "the carry run ended failed"
+    assert verbs(rt).count("never_ran") == 1
 
 
 def test_the_close_waits_until_hub_can_say_whether_it_ran():
@@ -208,7 +231,50 @@ def test_letting_go_of_a_run_tells_hub_how_the_letter_ended():
     rt.state = rt.state.model_copy(update={"concerns": []})
     asyncio.run(rt._let_go_dropped(SimpleNamespace(concerns=SimpleNamespace(
         drop=[SimpleNamespace(concern_id=CID, why="enough")])), T0 + timedelta(minutes=3)))
-    assert verbs(rt)[-1] == "never_ran" and "refused" not in verbs(rt)
+    assert rt.lived[-1] == {"verb": "never_ran", "day": DAY, "let_go": True} and "refused" not in verbs(rt)
+    assert rt.calls[-2:] == [f"{RUN}/cancel", LIVED]  # stopped first, then asked how it ended
+    assert closed(rt)[0]["note"].startswith("let go:")
+
+
+def test_an_order_that_never_went_out_ends_never_ran_and_the_run_is_cancelled():
+    """Cortex stayed off. From hour 22 Hub answers that no room is left: that is not a no from Prime."""
+    rt = make(YES, order="off", lived=lambda b: {"stored": True, "ran": False, "reason": "no record of the run"})
+    at(rt, 0)
+    at(rt, 22 * 60 + 1)
+    assert verbs(rt).count("never_ran") == 1 and "refused" not in verbs(rt) and f"{RUN}/cancel" in rt.calls
+    assert closed(rt)[0]["note"].startswith("never ran: no record of the run; Hub refused the order: ")
+
+
+@pytest.mark.parametrize("case", ["unread", "failed delivery", "delivery past the horizon", "never answered"])
+def test_every_other_close_without_a_verdict_tells_hub_too(case):
+    deliver = {"status": "failed", "detail": "the letter is gone"} if case == "failed delivery" else {
+        "status": "not_ready", "detail": "no record"}
+    rt = make(YES, order="unavailable" if case == "never answered" else "submitted", deliver=deliver, lived=RAN)
+    if case != "unread":
+        rt.pages[RUN] = {"status": "completed"}
+    at(rt, 0)
+    if case == "unread":
+        for minute in range(2, 100, 2):
+            at(rt, minute)
+    else:
+        at(rt, 2 if case == "failed delivery" else 26 * 60)
+    assert len(closed(rt)) == 1 and verbs(rt).count("never_ran") == 1 and rt.intentions.open == []
+
+
+def test_an_ending_hub_did_not_hear_is_sent_again_until_it_answers():
+    rt = make(YES, lived=lambda b: None if b["verb"] == "never_ran" else {"stored": True})
+    rt.pages[RUN] = {"status": "running"}
+    at(rt, 0)
+    rt.state = rt.state.model_copy(update={"concerns": []})
+    asyncio.run(rt._let_go_dropped(SimpleNamespace(concerns=SimpleNamespace(
+        drop=[SimpleNamespace(concern_id=CID, why="enough")])), T0 + timedelta(minutes=3)))
+    assert len(closed(rt)) == 1 and rt._letter_lived_pending == [("let_go", DAY)]
+    asyncio.run(rt._letter_chore_offer(T0 + timedelta(minutes=4)))
+    assert rt.lived[-1] == {"verb": "never_ran", "day": DAY, "let_go": True} and rt._letter_lived_pending == [("let_go", DAY)]
+    usual = rt.post_json
+    rt.post_json = lambda url, body: {"stored": False, "ran": True} if url == LIVED else usual(url, body)
+    asyncio.run(rt._letter_chore_offer(T0 + timedelta(minutes=5)))
+    assert rt._letter_lived_pending == []
 
 
 def test_t0_is_the_day_after_the_letter():

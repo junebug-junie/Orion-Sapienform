@@ -8,7 +8,8 @@ refused and counted under one ``UnderstandingRefusalReason``.
 * One claim per set of links (events, concern, thread). A second claim on the same links is the first in other words, and
   is refused as ``duplicate_claim``.
 * A refused claim changes nothing: every claim it was to replace stands as it was, while its own evidence does. Only
-  a rewrite can take its place: of two on the same links the first is stored, and an earlier claim that waited there
+  a rewrite can take its place: of two on the same links the first is stored (one in the earlier claim's own words before
+  any other), and an earlier claim that waited there
   for its own rewrite is then "superseded".
 * A claim dropped as contradicted or resolved does not come back when its rewrite is refused: the model said that it no
   longer holds, whatever became of the new claim.
@@ -308,6 +309,8 @@ def verify(
     for old in previous:  # in the picture's own order, whatever order the model named them in
         if old.claim_id in stand and untouched(old):
             carry(old)
+    # An earlier claim in its own words comes first: another rewrite of it cannot take its identity.
+    rewrites.sort(key=lambda r: r[1].claim_text != r[0][0].claim_text)
     for olds, got in rewrites:
         # Two claims cannot both be the same earlier one.
         parent = next((old for old in olds if old.claim_id not in carried), None)

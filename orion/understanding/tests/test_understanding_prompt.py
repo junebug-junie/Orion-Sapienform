@@ -285,6 +285,31 @@ def test_only_a_shown_handle_is_cut_from_the_front(text, stored):
     assert parse({"claims": [{**ITEM, "text": text}]}).candidates[0].text == stored
 
 
+@pytest.mark.parametrize("text", [
+    "P1-P2 both rest on the fan being late.", "P1, P2 and the run all wait for the fan.", "P1: P2 and the run wait for the fan.",
+    "P1.5 volts is what the fan reads.", "P1-level incidents wait for the fan.", "P1 GPUs are what Juniper asked me about."])
+def test_a_shown_handle_that_is_a_word_of_the_claim_stays(text):
+    assert parse({"claims": [{**ITEM, "text": text}]}).candidates[0].text == text
+
+
+@pytest.mark.parametrize("lead", ["P1 — ", "P1 – ", "P1 - ", "P1: ", "P1 = ", "**P1** ", "**P1:** ", "(P1) ", "P1 [from E1] ", "P1 -> ", "P1 "])
+def test_a_handle_before_a_shown_claims_words_is_that_claim(lead):
+    got = parse({"claims": [{"text": lead + TEXT, "evidence": ["E1"]}]})
+    assert got.copied == 1 and [(c.text, c.carried_from_claim_id) for c in got.candidates] == [(TEXT, "uc_1")]
+
+
+def test_a_claim_in_its_own_words_keeps_its_identity_in_either_order():
+    previous = [old_claim("uc_1", "ev-a")]
+    shown = build_prompt([shown_event(e) for e in ("ev-a", "ev-b", "ev-c")], as_of=NOW, previous=previous, standing={},
+                         concerns=[Concern("k1", "is the fan late?")])
+    copy = {"text": TEXT, "evidence": ["E1", "E2"], "concern": "C1"}
+    new = {"text": NEW, "evidence": ["E3"], "replaces": "P1"}
+    for order in ([copy, new], [new, copy]):
+        got = verify(parse_reply(json.dumps({"claims": order}), shown).candidates, version_id="v", events=rows_for("ev-a", "ev-b", "ev-c"),
+                     bodies={}, concern_ids=["k1"], previous=previous, as_of=NOW)
+        assert {c.claim_text: c.carried_from_claim_id for c in got.claims} == {TEXT: "uc_1", NEW: None}
+
+
 def test_two_copies_with_two_new_concerns_keep_the_first_and_count_the_other():
     shown = build_prompt([shown_event("ev-a")], as_of=NOW, previous=[old_claim("uc_1", "ev-a")], standing={},
                          concerns=[Concern("k1", "is the fan late?"), Concern("k2", "is the room hot?")])

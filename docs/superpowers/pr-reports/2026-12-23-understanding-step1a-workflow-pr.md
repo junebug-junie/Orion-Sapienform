@@ -137,7 +137,7 @@ None. No image was built and nothing was started.
 
 ## Review findings fixed
 
-Three reviews by a subagent that ran the code. Every fix has a test.
+Four reviews by a subagent that ran the code. Every fix has a test.
 
 First review, 12 findings (63a0125225, 5a408de85a). The main ones:
 
@@ -184,7 +184,19 @@ Third review, of those fixes, 4 findings (1ee83afe64):
   - Fix: only runs since Prime came back count.
   - Evidence: the Prime test above.
 
-The fixes in 1ee83afe64 have not been reviewed again.
+Fourth review, of the fixes in 1ee83afe64, 3 findings:
+
+- Finding: a claim that begins with a shown handle as real words lost them ("P1-P2 both rest on..." became "P2 both rest on...").
+  - Fix: a handle is cut only before a space and never before a number or a second handle.
+  - Evidence: `test_a_shown_handle_that_is_a_word_of_the_claim_stays`.
+- Finding: a long dash or bold marks after the handle hid a word-for-word copy, so one claim was stored twice.
+  - Fix: a shown handle followed by a shown claim's words is that claim, whatever stands between.
+  - Evidence: `test_a_handle_before_a_shown_claims_words_is_that_claim`.
+- Finding: a copied claim kept its identity only when it came before the claim that replaces it.
+  - Fix: `verify` places a claim in its own words before other rewrites.
+  - Evidence: `test_a_claim_in_its_own_words_keeps_its_identity_in_either_order`.
+
+After these fixes: `orion/understanding` 292 passed, the Understanding tests in orion-durable-runs 72 passed. These last fixes have not been reviewed again.
 
 ## Restart required
 

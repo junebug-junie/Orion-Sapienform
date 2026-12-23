@@ -157,7 +157,12 @@ _AROUND_A_HANDLE = "[](){}<>\"'`."
 # What ``picture_line`` puts before a claim, when the model copies it into the text: "[from E1, E2; about C1]", and "P1" before
 # such a note or before the sentence itself.
 _HANDLE_NOTE = re.compile(rf"\s*[(\[](?:from |about )?[ECP]\d+(?:(?:[\s,;]|and|from|about)+[ECP]\d+)*(?:[\s,;]+{LET_GO})?[)\]]")
-_LEADING_HANDLE = re.compile(r"^\s*(P\d+)(?:\s*[-–:.,)]\s*|\s+(?=[(\[\"'A-Z]))")
+# After the bare handle only a new sentence is cut free ("P1 The fan"), and never before a number or a second handle: "P1-P2 both",
+# "P1.5 volts" and "P2 GPUs" are words of the claim.
+_LEADING_HANDLE = re.compile(
+    r"^\s*\**(P\d+)\**(?:\s*(?::(?!\**\s*P\d)|[-–—=.,)](?=\**\s)(?!\**\s+P?\d))\**\s*|\s+(?=[(\[\"']|I\b|[A-Z][a-z]))")
+_ANY_LEAD = re.compile(r"^\W*(P\d+)\b")
+_EDGES = re.compile(r"^\W+|\W+$")
 _FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.S)
 
 
@@ -274,6 +279,16 @@ def _same_text(text: str) -> str:
 def _claim_text(value: Any, shown: PromptInputs) -> str:
     if not isinstance(value, str):
         return ""
+    bare = _HANDLE_NOTE.sub("", value)
+    known = {_same_text(c.claim_text) for c in shown.previous.values()}
+    if _same_text(bare) in known:  # a claim's own words can begin like a handle
+        return bare.strip()
+    lead = _ANY_LEAD.match(bare)
+    if lead and lead[1] in shown.previous:  # a handle and then a shown claim's words are that claim, whatever stands between
+        rest = _EDGES.sub("", _same_text(bare[lead.end():]))
+        for claim in shown.previous.values():
+            if rest and rest == _EDGES.sub("", _same_text(claim.claim_text)):
+                return claim.claim_text
     lead = _LEADING_HANDLE.match(value)
     if lead and lead[1] in shown.previous:  # any other P and number is a word of the sentence: "P40 GPUs are ..."
         value = value[lead.end():]

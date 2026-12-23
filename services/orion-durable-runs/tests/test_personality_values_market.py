@@ -477,10 +477,11 @@ def test_a_bid_gives_up_on_a_slow_embed_but_the_next_bid_has_it():
         await v.refresh(NOW)
         a = await v.term(_care_want_id(), "street")
         await asyncio.sleep(0.1)
-        return a, await v.term(_care_want_id(), "street")
+        return a, await v.term(_care_want_id(), "street"), v.counts
 
-    a, b = asyncio.run(run())
+    a, b, counts = asyncio.run(run())
     assert a.care == 0.0 and a.reason == pv.REASON_EMBED_FAILED and b.care == pytest.approx(0.5)
+    assert counts["care_text_new"] == 1 and counts["care_text_cached"] == 1 and counts["embed_failed"] == 1
 
 
 def test_the_live_market_gives_the_embedder_longer_than_a_bid_waits(monkeypatch):

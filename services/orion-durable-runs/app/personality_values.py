@@ -187,7 +187,7 @@ class PersonalityValues:
         self._close: Optional[Callable[[], Awaitable[None]]] = None
         self._vec: OrderedDict[str, tuple[float, ...]] = OrderedDict()
         self.counts = {"refresh_ok": 0, "refresh_failed": 0, "care": 0, "care_zero": 0, "holdback": 0,
-                       "embed_failed": 0}
+                       "embed_failed": 0, "care_text_cached": 0, "care_text_new": 0}
         self.last_error: Optional[str] = None
 
     # --- reads ---------------------------------------------------------------------------------------
@@ -400,6 +400,8 @@ class PersonalityValues:
             return pv.CareResult(0.0, pv.REASON_UNREAD)
         if not snap.tendencies:
             return pv.CareResult(0.0, pv.REASON_NO_TENDENCY)
+        # Do bids repeat texts? The ledger does not keep them, so only this says whether the cache helps a bid.
+        self.counts["care_text_cached" if text in self._vec else "care_text_new"] += 1
         try:
             wait = self._embed_timeout if wait is None else min(wait, self._embed_timeout)
             # A short wait gives up on THIS bid, but the request finishes and fills the cache, so the same

@@ -1765,7 +1765,8 @@ Orion's choices set what Orion values. `app/personality_values.py` (reads) + `or
   by 0.6/share; logged `personality_values_tendency_capped`. The shown options are embedded by one background fill,
   one text at a time, most shown first; a refresh waits 20 s for it and judges what is read. While more than 20% of
   shown options are unread the previous caps stand (`caps_kept`). Caps live in memory, so after a restart nothing is
-  capped until 80% is read. Below 20% unread, a previous cap stands while the unread options could still decide it.
+  capped until 80% is read. `care_text_cached` and `care_text_new` in the market's `/health` count bids whose text was
+  already read, and not. Below 20% unread, a previous cap stands while the unread options could still decide it.
   The fill stops after 3 failures in a row until the next refresh (`personality_values_guard_fill`). Producers set `care_promoted` with
   `personality_values.care_promoted_keys(with, without, k)`, reading the "without" score off a decision with
   `personality_values.net_without_care(decision.warnings, decision.net)`.

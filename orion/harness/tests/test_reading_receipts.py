@@ -955,3 +955,20 @@ def test_result_chars_is_left_out_when_the_turn_did_not_receive_the_output(how):
 def test_result_chars_is_left_out_when_the_output_may_not_be_the_digs_own(command):
     rows = _internal_rows(command, body="x" * 5000)
     assert rows and all(r.result_chars is None and "result_chars" not in r.model_dump(mode="json") for r in rows)
+
+
+_SQL = 'psql "$ORION_CURIOSITY_PG_DSN" -At -c "SELECT count(*) FROM grammar_acts WHERE a > 1; "'
+
+
+def test_result_chars_is_the_whole_output_of_one_plain_query():
+    """The live check of a merged fix (orion/chores/letter_verify.py) may name a query as its evidence."""
+    [row] = _internal_rows(_SQL, body="42\n")
+    assert (row.kind, row.result_chars) == ("self_model", 2)
+
+
+@pytest.mark.parametrize("command", [
+    _SQL + " | head -1", _SQL + " > /tmp/x", _SQL + "; echo 42", _SQL + " &", "PGOPTIONS=x " + _SQL,
+    'psql "$ORION_CURIOSITY_PG_DSN" -c "SELECT 1$(echo 2)"', _SQL + "\n" + _SQL])
+def test_result_chars_is_left_out_when_the_output_may_not_be_the_querys_own(command):
+    rows = _internal_rows(command, body="42")
+    assert rows and all(r.result_chars is None for r in rows)

@@ -37,6 +37,10 @@ EXPIRES = timedelta(days=14)
 RUNNING_GRACE = timedelta(days=2)
 MAX_REARMS = 2
 MAX_ATTEMPTS = RETRY_ATTEMPTS + MAX_REARMS
+# What ends one attempt. ``unverified_expired`` ends the whole check and names none.
+ENDS = ("verified_fixed", "still_broken", "not_deployed", "verify_unclear", "verify_never_ran", "verify_refused")
+# Curiosity is told about a confirmed fix only while it is news.
+TELL_CURIOSITY = timedelta(hours=48)
 QUERY_CAP = 400  # the harness keeps 500 characters of a command (reading_receipts), and this one also holds psql's own
 
 _REF = re.compile(r"letter_verify:(\d{4}-\d{2}-\d{2}):pr([1-9]\d{0,8}):a([1-9])")
@@ -113,7 +117,7 @@ def state_of(rows: Iterable[Mapping[str, Any]]) -> Optional[dict[str, Any]]:
         return None
     st: dict[str, Any] = {"status": "pending", "attempt": 1, "next_offer_at": merged_at, "merged_at": merged_at,
                           "sha": done.get("merge_commit_sha") or "", "pr_url": done.get("pr_url") or "",
-                          "pr": int(done.get("pr_number") or 0), "rearms": 0, "taken_at": None, "summary": "", "evidence": ""}
+                          "pr": int(done.get("pr_number") or 0), "rearms": 0, "taken_at": None, "ended_at": None, "summary": "", "evidence": ""}
     for row in rows:
         verdict = row.get("verdict")
         if verdict not in VERDICTS:
@@ -138,8 +142,20 @@ def state_of(rows: Iterable[Mapping[str, Any]]) -> Optional[dict[str, Any]]:
                 st.update(status="waiting_deploy", next_offer_at=None)
             st["not_deployed_attempt"] = attempt
         else:
-            st.update(status=verdict, summary=row.get("reason") or "", evidence=row.get("evidence") or "")
+            st.update(status=verdict, ended_at=at, summary=row.get("reason") or "", evidence=row.get("evidence") or "")
     return st
+
+
+def attempt_end(rows: Iterable[Mapping[str, Any]], attempt: int) -> Optional[dict[str, Any]]:
+    """The stored row that ended this attempt, or None while it has none."""
+    return next((dict(r) for r in rows if r.get("verdict") in ENDS and r.get("attempt") == attempt), None)
+
+
+def answerable(st: Mapping[str, Any], attempt: int, *, rearm_attempt: Any = None) -> bool:
+    """Prime can answer for this attempt: it is the current one, or the one a deploy just allowed."""
+    if st["status"] == "waiting_deploy":
+        return attempt == st["attempt"] + 1 == rearm_attempt
+    return attempt == st["attempt"] and st["status"] in ("pending", "offered", "taken")
 
 
 def is_over(st: Mapping[str, Any], now: datetime) -> bool:
@@ -248,6 +264,7 @@ def _command_args(url: Any) -> tuple[str, Any]:
     if argv and argv[0].rsplit("/", 1)[-1] == "psql":
         queries = [argv[i + 1] for i, tok in enumerate(argv[:-1])
                    if tok == "--command" or (tok.startswith("-") and not tok.startswith("--") and tok.endswith("c"))]
+        queries += [tok.split("=", 1)[1] for tok in argv if tok.startswith("--command=")]
         if len(queries) == 1:
             return "sql", " ".join(queries[0].split()).rstrip("; ")
     return "", None
@@ -335,8 +352,8 @@ def focus_why(day: str, evidence: str) -> str:
 
 
 __all__ = [
-    "HORIZON_SEC", "MAX_ATTEMPTS", "MAX_REARMS", "PREFIX", "ROUTE", "SOURCE", "TIMEOUT_SEC", "VERDICTS", "carry_instructions",
-    "chain_ids", "close_from_detail", "command_receipt", "concern_for", "concern_id_for", "decide", "delivery_detail",
+    "ENDS", "HORIZON_SEC", "MAX_ATTEMPTS", "MAX_REARMS", "PREFIX", "ROUTE", "SOURCE", "TELL_CURIOSITY", "TIMEOUT_SEC",
+    "VERDICTS", "answerable", "attempt_end", "carry_instructions", "chain_ids", "close_from_detail", "command_receipt", "concern_for", "concern_id_for", "decide", "delivery_detail",
     "deployed_since", "due", "event_ref", "evidence_id", "focus_question", "focus_why", "id_refusal", "is_over", "looked_up",
     "parse_ref", "read_reply", "rearmed", "refusal_from_answer", "start_correlation_id", "start_notice", "state_of",
     "workflow_of",

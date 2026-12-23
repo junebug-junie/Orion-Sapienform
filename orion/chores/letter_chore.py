@@ -164,9 +164,13 @@ def unstored_offer(status: Any, state: Any) -> Optional[str]:
 
 def placed(state: Any, day: str) -> Optional[tuple[str, bool]]:
     """(concern id, holds a slot) for this letter in Prime's lists now, else None."""
+    return placed_ref(state, event_ref(day))
+
+
+def placed_ref(state: Any, ref: str) -> Optional[tuple[str, bool]]:
     for seated, group in ((True, "concerns"), (False, "waiting")):
         for concern in getattr(state, group, None) or []:
-            if getattr(concern, "event_ref", None) == event_ref(day):
+            if getattr(concern, "event_ref", None) == ref:
                 return str(concern.concern_id), seated
     return None
 
@@ -433,7 +437,7 @@ __all__ = [
     "VERIFY_VERDICTS", "card_of", "carry_instructions", "cited",
     "close_from_detail", "concern_for", "concern_id_for", "decide", "delivery_detail", "dig_command", "dump_progress",
     "empty_progress", "event_id", "event_ref", "in_offer_window", "judge", "label", "letter_day", "letter_is_open",
-    "never_ran_reason", "note", "now_block", "offer_window", "part_lengths", "parts_read", "payload", "placed",
+    "never_ran_reason", "note", "now_block", "offer_window", "part_lengths", "parts_read", "payload", "placed", "placed_ref",
     "progress_from_raw", "read_reply", "refusal_from_answer", "settled_kind", "unstored_offer",
     "worth_storing",
 ]

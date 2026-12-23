@@ -166,3 +166,39 @@ def test_the_stored_rows_keep_attempts_apart_and_a_merge_is_never_taken_back():
     assert lc.settled_kind(lc.card_of(progress, DAY)) == "review" and lc.card_of(progress, DAY)["state"] == "done"
     kept = lc.note(progress, DAY, verify={"route_target": "s1", "start_notified_attempt": 1, "junk": 1})
     assert lc.card_of(kept, DAY)["verify"] == {"route_target": "s1", "start_notified_attempt": 1}
+
+
+def test_an_attempt_ends_once_and_prime_answers_only_for_the_open_one():
+    rows = [DONE, *(row("not_deployed", k, 7 * k) for k in (1, 2, 3))]
+    assert lv.attempt_end(rows, 2)["verdict"] == "not_deployed" and lv.attempt_end(rows, 4) is None
+    assert lv.attempt_end([row("verify_taken", 1, 0)], 1) is None
+    waiting = lv.state_of(rows)
+    assert not lv.answerable(waiting, 4) and not lv.answerable(waiting, 3, rearm_attempt=4)
+    assert lv.answerable(waiting, 4, rearm_attempt=4)
+    open_ = lv.state_of(rows[:2])
+    assert lv.answerable(open_, 2) and not lv.answerable(open_, 1)
+    ended = lv.state_of([DONE, row("verified_fixed", 1, 1, reason="it works", evidence="act:x")])
+    assert ended["ended_at"] == MERGED + H and not lv.answerable(ended, 1)
+
+
+def test_the_real_receipt_of_a_query_can_carry_a_verdict():
+    """The query goes through the harness's own record, so the two readings of one command cannot drift apart."""
+    from orion.harness.reading_receipts import internal_bash_reads, is_sole_psql_command
+
+    sql = "SELECT count(*) FROM grammar_acts WHERE verb = 'make' AND n > 1"
+    for flag in (f'-Atc "{sql}"', f'--command="{sql}"'):
+        command = f'psql "$ORION_CURIOSITY_PG_DSN" {flag}'
+        [(kind, url)] = internal_bash_reads(command)
+        assert is_sole_psql_command(command)
+        assert lv.command_receipt(f"sql {sql};", [{"kind": kind, "url": url, "result_chars": 2, "result_error_lines": 0}]) == 2
+
+
+@pytest.mark.parametrize("verdict, attempt", [("not_deployed", 2), ("verified_fixed", 1), ("unverified_expired", None)])
+def test_a_checks_row_is_read_back_by_the_chronicle_with_its_attempt(verdict, attempt):
+    from orion.temporal_self.sources import letter_chore as adapter_
+
+    body = lc.payload(day=DAY, verdict=verdict, facts={"attempt": attempt, "pr_number": PR, "evidence": "act:x"})
+    stored = {"event_id": lc.event_id(DAY, verdict, attempt), "occurred_at": MERGED, "payload_json": body}
+    event = adapter_(stored)
+    assert event.event_id == stored["event_id"] and event.verdict == verdict
+    assert adapter_({**stored, "event_id": lc.event_id(DAY, verdict, 5) + "x"}) is None

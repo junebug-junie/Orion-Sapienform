@@ -108,8 +108,25 @@ def test_session_start_payload_and_silence(tmp_path, capsys, monkeypatch) -> Non
     crl.main(["--log", str(log), "--session-start"])
     payload = json.loads(capsys.readouterr().out)
     assert "orion-harness-governor" in payload["hookSpecificOutput"]["additionalContext"]
-    crl.main(["--log", str(tmp_path / "missing"), "--session-start"])
+    (tmp_path / "clean").write_text("")
+    crl.main(["--log", str(tmp_path / "clean"), "--session-start"])
     assert capsys.readouterr().out == ""
+
+
+def test_a_log_that_cannot_be_read_is_not_silence(tmp_path, capsys, monkeypatch) -> None:
+    """Orion's second review of PR #5762, question 1: in their container "no log" and "nothing is wrong" printed the same."""
+    missing = str(tmp_path / "missing")
+    crl.main(["--log", missing, "--session-start"])
+    text = json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]
+    assert missing in text and "not an all-clear" in text
+    (tmp_path / "clean").write_text("")
+    (tmp_path / "migrations").write_text(MIG_REFUSED)
+    monkeypatch.setattr(crl.os, "access", lambda path, _mode: not str(path).endswith("migrations"))   # chmod does not stop root
+    monkeypatch.setattr(crl, "_lines", lambda _path: [])
+    crl.main(["--log", str(tmp_path / "clean"), "--session-start"])
+    assert "migrations is not readable" in json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]
+    crl.main(["--log", missing, "--mark"])   # the rebuild script writes the log itself: nothing to say there
+    assert capsys.readouterr() == ("", "")
 
 
 # --- a post-run step stuck in the same failure (Orion's review of #4236, question 4) ---
@@ -381,7 +398,17 @@ def test_a_missing_migration_stays_reported_but_an_unknown_one_ages_out() -> Non
     assert len(crl.unapplied_migrations([held], lambda: {Path(MIG).name: "MISSING"}, now=month)) == 1
     [text] = crl.unapplied_migrations([held], lambda: None, now=DEC16)
     assert "the live check gave no answer" in text
-    assert crl.unapplied_migrations([held], lambda: None, now=month) == []
+    assert crl.unapplied_migrations([held], lambda: {}, now=month) == []   # it answered, and this checkout has no such file
+
+
+def test_a_live_check_that_cannot_run_is_said_for_as_long_as_it_lasts() -> None:
+    """Orion's second review of PR #5762, question 2: a dead check must not let a real failure go quiet after 72 h."""
+    month = DEC16 + 30 * 86400
+    lines = [MIG_REFUSED.replace("model_call_budget", f"m{i}") for i in range(7)]
+    by_hand = MIG_REFUSED.replace("REFUSED", "NEEDS-HUMAN")
+    [text] = crl.unapplied_migrations([*lines, by_hand], lambda: None, now=month)
+    assert "gave no answer here" in text and "7 older migration(s)" in text and "and 2 more" in text
+    assert crl.unapplied_migrations([by_hand], lambda: None, now=month) == []
 
 
 def test_the_live_check_reads_exit_1_as_an_answer_and_exit_2_as_none(tmp_path) -> None:

@@ -1489,3 +1489,14 @@ def test_the_refusal_reason_is_in_the_end_line(tmp_path: Path) -> None:
     assert completed.returncode == 1
     [end] = [line for line in _log_lines(tmp_path) if " END " in line]
     assert end.endswith("orion-a up -d --build reason=branch_is_not_main"), end
+
+
+def test_one_services_refusal_reason_never_lands_on_the_next_service(tmp_path: Path) -> None:
+    """Orion's second review of PR #5762, question 4. orion-a is refused by the real wrapper; orion-b fails without a reason."""
+    completed, _ = _run(tmp_path, plan="orion-a,build;orion-b,build", safe_build_body=(
+        "git init -q -b topic . && exec sh '" + str(ROOT / "scripts" / "safe_docker_build.sh") + "' \"$@\"\n"),
+        env_extra={"CLAUDECODE": "", "FAKE_FAIL_SERVICES": "orion-b"})
+    assert completed.returncode == 1
+    first, second = [line for line in _log_lines(tmp_path) if " END " in line]
+    assert first.endswith("orion-a up -d --build reason=branch_is_not_main"), first
+    assert second.endswith("orion-b up -d --build"), second

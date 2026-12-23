@@ -106,6 +106,10 @@ Coding-agent scripts and hooks, the post-pull deploy scripts, the PR field-note 
 Each ticket and each review finding with code has a test that was seen to fail with the old code put back, and passes now. The gap warning's added wording was not tried that way. A few guard tests pass on both: plain `--help` still needs no token, and a stray file with nothing to deploy stops nothing.
 
 ```text
+After Orion's second review: check_rebuild_log, deploy_permission_gate, rebuild_services_from_git_diff,
+      sql_migration_drift_gate, gh_shim, orion_session_thread_hooks                 650 passed
+      With the two scripts put back to the version before it, the new tests for questions 1, 2, 6 and 7 fail.
+
 After the second review: deploy_permission_gate, orion_session_thread_hooks              310 passed
                          services/orion-hub, the same session tests                    281 passed, 89 skipped
 check_rebuild_log.py --session-start with one refused migration in a test log: 0.7 s; with a live check that hangs: 6.2 s,
@@ -189,6 +193,21 @@ The code-review skill ran in a subagent.
 - Finding (questions 3 and 5): the session report was tested on hand-written lines only.
   - Fix: it now also reads lines the real scripts write, and the real `--json` output of the migration check.
   - Evidence: `test_the_session_report_reads_the_lines_the_real_scripts_write`, `test_the_session_start_report_reads_the_real_json_output`
+- Finding (Orion's second review, question 1): where the deploy log cannot be read, session start was as silent as when nothing is wrong.
+  - Fix: it says the log is not readable and that this is not an all-clear.
+  - Evidence: `test_a_log_that_cannot_be_read_is_not_silence`
+- Finding (question 2): with no database answer, a failed migration went quiet after 72 hours.
+  - Fix: one line names the files that cannot be judged, for as long as the check cannot run.
+  - Evidence: `test_a_live_check_that_cannot_run_is_said_for_as_long_as_it_lasts`
+- Finding (question 7): nothing noticed a flag missing from the deploy check's lists. `docker compose down --rmi --dry-run` passed as a dry run.
+  - Fix: the lists are compared with docker's own help and with the rebuild script's own flags, and one test holds the three copies of the help rule together.
+  - Evidence: `test_every_compose_flag_that_takes_a_value_is_listed`, `test_the_rebuild_scripts_flags_are_the_ones_the_gate_knows`, `test_the_three_copies_of_the_help_rule_agree`
+- Finding (questions 4 and 6): two services with one refusal, and the word INVALID, had no test.
+  - Fix: tests added; the code was right.
+  - Evidence: `test_one_services_refusal_reason_never_lands_on_the_next_service`, `test_the_session_start_report_reads_the_real_json_output`
+- Finding (third code review): `docker compose --workdir <dir> up -d` started containers without asking. Older than this branch; docker hides that flag from its help.
+  - Fix: the flag is listed.
+  - Evidence: a new case in `test_deploy_permission_gate.py`
 - Not changed: Hub's own backfill reads at most 300 files. No recent pull request is near that.
 
 ## Restart required
@@ -216,6 +235,9 @@ cd /mnt/scripts/Orion-Sapienform && git pull --ff-only
 - Severity: low
 - Concern: a git dry run right after a flag the deploy check does not know now needs Juniper's yes.
 - Mitigation: the common flags are listed; otherwise put `--dry-run` first.
+- Severity: low
+- Concern: `~/.orion/post_pull_rebuild.log` has no rotation. It is 1.3 MB after 68 days, and reading and parsing it takes about 0.17 s on athena at load 155.
+- Mitigation: none needed yet; at that growth it stays far under the hook's 10 s for years.
 - `.agents/wiki/deployments.md` does not describe the new stop or reports yet. Another branch is changing the wiki, so it was left alone.
 
 ## PR link

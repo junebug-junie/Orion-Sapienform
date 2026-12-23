@@ -23,6 +23,8 @@ step logs anything else.
 
 It also reports a pull that rebuilt nothing it should have (issue #5256), until a later run in this log rebuilds those
 services. At session start only, it reports a post-pull migration that did not land, after one occurrence, until the live check reads it as applied (issue #5630).
+Where a log or the database cannot be read, session start says that instead of staying silent. A missing migration log is not
+said: a host that never applied one has none.
 
   --mark           append a DIED line for each one, so it is reported once
                    (the rebuild script runs this at the start of every run)
@@ -62,6 +64,9 @@ MIGRATION = re.compile(r"^(?P<ts>\S+) (?P<kind>[A-Z][A-Z-]+) (?P<path>\S+\.sql) 
 LIVE_CHECK_TIMEOUT_S = 6   # the hook in .claude/settings.json gives this script 10 s
 BOARD_UP = re.compile(r"docker compose (?:\S+ )*?up\b")
 YES_WINDOW_S = 6 * 3600   # a yes to one git pull covers every service that pull deploys, over a long run
+# File statuses from orion/sql_migration_drift.py: these end a report, those keep it until they change. Every other word ages out.
+MIGRATION_LANDED = ("APPLIED", "SUPERSEDED", "SKIPPED")
+MIGRATION_BROKEN = ("MISSING", "INVALID")
 STUCK_VERDICTS = ("failed", "skipped")
 # Skips that are the intended state, not a step gone quiet: an operator's kill switch (reason=disabled), a host with
 # no sql-db (circe), a sandbox retry that is already queued. no_sql_db_container is the pre-round-2 wording of the circe
@@ -276,7 +281,8 @@ def unapplied_migrations(log_lines, live_status, *, now: float, max_age_hours: f
     """One text per migration whose newest line in the apply log is not APPLIED (refused, failed, held, or cut off while it
     waited for a backup), unless the live check reads it as applied. ``live_status()`` -> {file name: status}, or None when the database cannot be asked; it is called only
     when there is such a line. A file the live check cannot judge is reported for max_age_hours, not for good;
-    so is one that a person decides on (NEEDS-HUMAN: a DESTRUCTIVE file may stay unapplied on purpose)."""
+    so is one that a person decides on (NEEDS-HUMAN: a DESTRUCTIVE file may stay unapplied on purpose).
+    When the live check itself cannot run, one text names the older files for as long as that lasts."""
     newest = {}
     for raw in log_lines:
         if m := MIGRATION.match(raw.rstrip("\n")):
@@ -285,18 +291,26 @@ def unapplied_migrations(log_lines, live_status, *, now: float, max_age_hours: f
     if not open_ones:
         return []
     live = live_status()
-    out = []
+    out, unjudged = [], []
     for m in open_ones:
         status = "UNKNOWN (the live check gave no answer)" if live is None else \
             live.get(Path(m["path"]).name, "UNKNOWN (this checkout has no such file)")
-        if status in ("APPLIED", "SUPERSEDED", "SKIPPED"):
+        if status in MIGRATION_LANDED:
             continue
-        lasting = status in ("MISSING", "INVALID") and m["kind"] != "NEEDS-HUMAN"
+        lasting = status in MIGRATION_BROKEN and m["kind"] != "NEEDS-HUMAN"
         if not lasting and now - _when(m["ts"]) > max_age_hours * 3600:
+            if live is None and m["kind"] != "NEEDS-HUMAN":
+                unjudged.append(Path(m["path"]).name)
             continue
         out.append(f"Post-pull migration {m['path']} did not land ({m['kind']}) on {m['ts']}: {m['why'][:300] or 'no reason logged'}. "
                    f"The live check reads it as {status}. Tell Juniper; applying it by hand is a production write and "
                    f"needs her yes. See it: python3 scripts/check_sql_migrations_applied.py --file {Path(m['path']).name}")
+    if unjudged:
+        more = f" and {len(unjudged) - 5} more" if len(unjudged) > 5 else ""
+        out.append(f"The live migration check gave no answer here (no database, or it took over {LIVE_CHECK_TIMEOUT_S} s), so "
+                   f"{len(unjudged)} older migration(s) whose last log line is not APPLIED cannot be judged: "
+                   f"{', '.join(unjudged[:5])}{more}. They may have landed since. Ask where the database answers: "
+                   f"python3 scripts/check_sql_migrations_applied.py --since-days 0")
     return out
 
 
@@ -402,6 +416,12 @@ def main(argv=None) -> int:
     if not args.mark:   # a new run is starting: it plans what the last one left
         texts += undeployed_pull(lines, now=now, max_age_hours=args.max_age_hours)
     if args.session_start:
+        if not os.access(args.log, os.R_OK):   # silence here would read as "every deploy landed" (Orion, PR #5762)
+            texts.append(f"No readable deploy log at {args.log}, so this session start cannot say whether the last deploys "
+                         f"or their migrations landed. That is not an all-clear. The log is in ~/.orion on the host that deploys.")
+        elif os.path.exists(args.migration_log) and not os.access(args.migration_log, os.R_OK):
+            texts.append(f"The migration log {args.migration_log} is not readable, so this session start cannot say whether a "
+                         f"post-pull migration failed to land. That is not an all-clear.")
         texts += unapplied_migrations(_lines(args.migration_log), live_migration_status, now=now,
                                       max_age_hours=args.max_age_hours)
     texts += unasked_deploys(_lines(args.board), _lines(args.permission_log), now=now, max_age_hours=args.max_age_hours)

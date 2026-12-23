@@ -454,6 +454,15 @@ def test_the_session_start_report_reads_the_real_json_output(monkeypatch, capsys
            for name in (missing, next(n for n, s in live_now.items() if s == "APPLIED"))]
     [text] = reader.unapplied_migrations(log, lambda: live_now, now=NOW.timestamp())
     assert missing in text and "reads it as MISSING" in text
+    # Every status word, not only the ones this corpus shows: a renamed INVALID would turn a lasting report into 72 hours
+    # (Orion's second review, question 6).
+    source = (REPO_ROOT / "orion" / "sql_migration_drift.py").read_text()
+    [listed] = re.findall(r"status: str +# (APPLIED \|.*)", source)
+    words = set(listed.split(" | "))
+    assert words == set(re.findall(r'(?:\bstatus ?= ?|\belse )"([A-Z]+)"', source))
+    assert set(reader.MIGRATION_LANDED) <= words
+    assert set(reader.MIGRATION_BROKEN) == {
+        w for w in words if d.FileResult(name="x", in_window=True, changed_at=NOW, status=w).broken}
 
 
 def test_commit_times_reads_first_and_last_commit():

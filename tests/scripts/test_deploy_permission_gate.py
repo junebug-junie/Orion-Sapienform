@@ -178,6 +178,8 @@ DEPLOYS = [
     "docker compose run -d --name --dry-run hub",
     "docker compose run -d -e --dry-run hub",
     "docker compose up -d --no-attach --help",
+    "docker compose down --rmi --dry-run",
+    "docker compose --workdir /srv/x up -d",
 ]
 
 HARMLESS = [
@@ -216,6 +218,7 @@ HARMLESS = [
     "scripts/safe_docker_build.sh orion-hub build",
     "scripts/safe_docker_build.sh orion-hub logs --tail 50",
     "scripts/rebuild_services_from_git_diff.sh --dry-run",
+    "scripts/rebuild_services_from_git_diff.sh --list-only --dry-run",
     "ssh circe@circe 'docker ps; nvidia-smi'",
     "make check-single-consumer; make worktree-status; make prune-merged-worktrees",
     "systemctl status docker",
@@ -608,3 +611,69 @@ def test_installer_keeps_other_settings_repeats_safely_and_reverses(tmp_path):
     assert set(hooks) == {"PreToolUse", "SessionStart"}
     left = hooks["PreToolUse"]
     assert [g["hooks"] for g in left] == [[mine], other["hooks"]]
+
+
+# --- the lists of flags that take a value (Orion's second review of PR #5762, question 7) ---------------
+
+def _load(name: str, path: Path):
+    sys.path.insert(0, str(path.parent))
+    try:
+        spec = importlib.util.spec_from_file_location(name, path)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        spec.loader.exec_module(mod)
+        return mod
+    finally:
+        sys.path.remove(str(path.parent))
+
+
+def test_every_compose_flag_that_takes_a_value_is_listed():
+    """A flag missing here lets `--that-flag --dry-run` pass as a dry run, so docker's own help is the source.
+    Help does not show hidden flags (--workdir is one; DEPLOYS has it)."""
+    gate = _load("gate_flags", HOOK)
+
+    def value_flags(*verb: str) -> set[str]:
+        try:
+            proc = subprocess.run(["docker", "compose", *verb, "--help"], capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            pytest.skip("no docker compose here")
+        if proc.returncode or "--dry-run" not in proc.stdout:
+            pytest.skip("no docker compose here")
+        found = re.findall(r"^ +(?:(-\w), )?(--[\w-]+) [^\s-]\S*(?: {2,}|$)", proc.stdout, re.M)
+        return {flag for pair in found for flag in pair if flag}
+
+    top = value_flags()
+    assert {"-f", "--file", "--profile"} <= top   # the help was really parsed
+    assert top - gate.COMPOSE_VALUE_FLAGS == set()
+    assert "--name" in value_flags("run")
+    assert value_flags("run") - gate.COMPOSE_RUN_VALUE_FLAGS == set()
+    for verb in sorted(gate.COMPOSE_VERBS):
+        assert value_flags(verb) - gate.COMPOSE_VERB_VALUE_FLAGS == set(), verb
+
+
+def test_the_rebuild_scripts_flags_are_the_ones_the_gate_knows():
+    gate = _load("gate_flags", HOOK)
+    script = (ROOT / "scripts" / "rebuild_services_from_git_diff.sh").read_text()
+    body = script.split('while [ $# -gt 0 ]; do', 1)[1].split("\ndone\n", 1)[0]
+    arms = re.findall(r"^        (-[^\s)]*)\)\n(.*?)^            ;;$", body, re.M | re.S)
+    plain = {f for flags, code in arms if "shift" not in code for f in flags.split("|")}
+    assert plain == gate.REBUILD_PLAIN_FLAGS | {"-h", "--help"}
+    assert {f for flags, _ in arms for f in flags.split("|")} - plain == {"--base", "--services", "--recreate"}
+
+
+@pytest.mark.parametrize("args, is_help", [
+    (["pr", "merge", "--help"], True), (["pr", "merge", "5", "-h"], True), (["pr", "merge", "5", "--subject=x", "-h"], True),
+    (["pr", "merge", "5", "--subject", "-h"], False), (["pr", "merge", "5", "--squash", "--help"], False), (["pr", "merge", "5"], False),
+])
+def test_the_three_copies_of_the_help_rule_agree(tmp_path, args, is_help):
+    """gh_shim.sh (shell), pr_draft_gate.py and deploy_permission_gate.py each carry the rule from issue #4247."""
+    assert _load("gate_flags", HOOK)._says(args, {"-h", "--help"}) is is_help
+    assert _load("draft_gate_flags", HOOK.with_name("pr_draft_gate.py"))._is_help(args) is is_help
+    real = tmp_path / "gh"
+    real.write_text("#!/bin/sh\necho ran\n")
+    real.chmod(0o755)
+    (tmp_path / "bot.py").write_text("raise SystemExit(1)\n")   # no bot token: the shim refuses a write, not help
+    proc = subprocess.run(["sh", str(ROOT / "scripts" / "gh_shim.sh"), *args], capture_output=True, text=True,
+                          env={"PATH": os.environ["PATH"], "HOME": str(tmp_path), "CLAUDECODE": "1", "ORION_REAL_GH": str(real),
+                               "ORION_GH_BOT_SCRIPT": str(tmp_path / "bot.py")})
+    assert ("ran" in proc.stdout) is is_help, proc.stderr

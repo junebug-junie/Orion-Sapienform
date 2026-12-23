@@ -68,7 +68,7 @@ WRAPPERS = {
 SSH_VALUE_FLAGS = set("-b -c -D -E -e -F -I -i -J -L -l -m -O -o -p -Q -R -S -W -w".split())
 DOCKER_VALUE_FLAGS = {"-H", "--host", "-c", "--context", "--config", "-l", "--log-level"}
 COMPOSE_VALUE_FLAGS = {"-f", "--file", "-p", "--project-name", "--env-file", "--profile",
-                       "--project-directory", "--ansi", "--progress", "--parallel"}
+                       "--project-directory", "--workdir", "--ansi", "--progress", "--parallel"}
 COMPOSE_VERBS = {"up", "restart", "start", "stop", "down", "kill", "rm", "create", "pause", "unpause", "scale", "watch"}
 CONTAINER_VERBS = {"restart", "start", "stop", "kill", "rm", "remove", "update", "pause", "unpause", "rename"}
 SYSTEMCTL_VERBS = {"restart", "start", "stop", "reload", "try-restart", "reload-or-restart", "kill"}
@@ -423,11 +423,14 @@ def _skip_flags(words: list[str], value_flags: set[str]) -> tuple[list[str], lis
 # git pull and git merge flags that take no value, so a word right after one of them stands for itself.
 GIT_PLAIN_FLAGS = {"--ff", "--ff-only", "--no-ff", "--rebase", "--no-rebase", "-r", "-q", "--quiet", "-v", "--verbose", "-n",
                    "--no-edit", "--squash", "--no-commit", "--autostash", "--no-autostash", "--all", "--tags", "--prune"}
+REBUILD_PLAIN_FLAGS = {"--dry-run", "--list-only"}   # rebuild_services_from_git_diff.sh's own; it refuses a flag it does not know
+# The compose sets are checked against `docker compose --help` in tests/scripts/test_deploy_permission_gate.py. Help leaves out
+# hidden flags; --workdir (the old name of --project-directory) is one.
 # Flags after the verb that take a value. For `compose run` they end at the service name; the rest is its command.
 COMPOSE_RUN_VALUE_FLAGS = {"-e", "--env", "--env-from-file", "-l", "--label", "--name", "-p", "--publish", "-u", "--user",
                            "-v", "--volume", "-w", "--workdir", "--entrypoint", "--cap-add", "--cap-drop", "--pull"}
 COMPOSE_VERB_VALUE_FLAGS = {"-t", "--timeout", "--scale", "--attach", "--no-attach", "--exit-code-from", "--pull",
-                            "--wait-timeout", "-s", "--signal"}
+                            "--wait-timeout", "-s", "--signal", "--rmi"}
 
 
 def _not_values(flags: list[str], value_flags: set[str]) -> list[str]:
@@ -558,7 +561,7 @@ def _script(path: str, args: list[str], ctx: Ctx, kind: str) -> list[Finding]:
         return [Finding(f"{doing} {args[0]}", ctx, "up" if rest[0] == "up" else "", _script_top(path, ctx),
                         [f"services/{args[0]}/{file}"])]
     if name == "rebuild_services_from_git_diff.sh":
-        if _says(args, {"--dry-run", "--list-only", "-h", "--help"}):
+        if _says(args, {"--dry-run", "--list-only", "-h", "--help"}, REBUILD_PLAIN_FLAGS):
             return []
         named = " ".join(args) if "--services" in args else ""
         return [Finding(f"rebuilds and restarts services (the post-pull deploy run{' ' + named if named else ''})",

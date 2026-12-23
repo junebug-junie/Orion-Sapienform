@@ -33,9 +33,9 @@ import json
 from datetime import datetime, timedelta
 from typing import Any, Optional, Union
 
-from orion.prime.handback import WHO_WORDS, classify_who, concern_turn_who
-from orion.prime.intention_sources.letter_reply import REPLY_FOR_LETTER, cut as _cut
-from orion.prime.intention_sources.letter_reply import ROUTE as LETTER_ROUTE
+from orion.prime.handback import CONSULT_SESSION_PREFIX, WHO_WORDS, classify_who, concern_turn_who
+from orion.prime.letter_reply import REPLY_FOR_LETTER, cut as _cut
+from orion.prime.letter_reply import ROUTE as LETTER_ROUTE
 from orion.prime.state import PrimeConcernV1
 from orion.schemas.intention import INTENTION_SESSION_ID, IntentionSourceV1, aware
 from orion.schemas.promise_horizon import PROMISE_HORIZON_SEC
@@ -133,6 +133,13 @@ def _quote_ref(row: dict[str, Any], corr: str, index: int) -> str:
     return f"harness_turn_trace:{row.get('turn_id') or corr}#promises_made[{index}]"
 
 
+def _in_a_chat_with_juniper(row: dict[str, Any]) -> bool:
+    """A curiosity run's message to her, or a line spoken in a game, is stored in her chat. The reply still waits for the
+    letter: the turn is not a chat with her (``classify_who``), and the hand-back called it by its own kind."""
+    session = str(row.get("session_id") or "")
+    return bool(session) and not session.startswith((SYSTEM_SESSION_PREFIX, CONSULT_SESSION_PREFIX))
+
+
 def _for_the_letter(row: dict[str, Any], corr: str, who: str, promised_at: datetime,
                     why: str) -> Union[IntentionSourceV1, str]:
     """A promise made outside a chat with Juniper: do it, and leave the reply for the next daily letter."""
@@ -148,6 +155,7 @@ def _for_the_letter(row: dict[str, Any], corr: str, who: str, promised_at: datet
         f"Why I took it on now: {_cut(why, 600)}\n\n"
         "What I wrote in that turn:\n"
         f"{_cut(row.get('final_text') or row.get('response'), REPLY_CAP) or '(no text)'}\n\n"
+        + ("Those words went into a chat Juniper reads. " if _in_a_chat_with_juniper(row) else "") +
         "First I check whether that turn, or a later one, already did it: `python -P -m orion.dig` lists what I can open. "
         "If it is already done, I say so and what shows it, and I do not do it "
         "twice. If it is not, I do what I said I would do, now, as well as I honestly can. Times in what I said are "

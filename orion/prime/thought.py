@@ -1049,10 +1049,10 @@ def _split_experience(raw: list[Any]) -> tuple[list[Any], list[str], list[str]]:
 _TURN_REF_ALIASES = ("harness_turn_trace:",)
 
 
-def _concern_names(concerns: Sequence[PrimeConcernV1]) -> dict[str, str]:
-    """Every exact way a ref can name a held concern -> its concern_id: its event_ref, its own id (bare or
-    ``prime_concern:<id>``), its event_ref without the prefix (``<uuid>`` for ``turn:<uuid>``), and a turn's trace
-    row (``harness_turn_trace:<uuid>``). A short form two concerns share names neither."""
+def _concern_names(concerns: Sequence[PrimeConcernV1]) -> tuple[dict[str, str], dict[str, str]]:
+    """Every exact way a ref can name a held concern -> its concern_id. First the full names: its event_ref, its own id
+    (bare or ``prime_concern:<id>``). Then the short ones: its event_ref without the prefix (``<uuid>`` for
+    ``turn:<uuid>``), and a turn's trace row (``harness_turn_trace:<uuid>``). A short one two concerns share names neither."""
     names: dict[str, str] = {}
     short: dict[str, set[str]] = {}
     for c in concerns:
@@ -1061,29 +1061,25 @@ def _concern_names(concerns: Sequence[PrimeConcernV1]) -> dict[str, str]:
         if c.event_ref:
             names[c.event_ref] = c.concern_id
         if sep and tail:
-            short.setdefault(tail, set()).add(c.concern_id)
-            if prefix == "turn":
-                for alias in _TURN_REF_ALIASES:
-                    short.setdefault(alias + tail, set()).add(c.concern_id)
-    for key, ids in short.items():
-        if len(ids) == 1:
-            names.setdefault(key, next(iter(ids)))
-    return names
+            for key in (tail, *(alias + tail for alias in _TURN_REF_ALIASES if prefix == "turn")):
+                short.setdefault(key, set()).add(c.concern_id)
+    return names, {key: next(iter(ids)) for key, ids in short.items() if len(ids) == 1}
 
 
 def _split_concern_refs(raw: list[Any], concerns: Sequence[PrimeConcernV1]) -> tuple[list[Any], list[str]]:
     """(other items, concern_ids): a ref that names a held concern (``_concern_names``: a letter thread
     ``orion_day_letter:<date>#thread<i>``, a ``turn:`` ref with or without its prefix, a funded event) is not something
-    a curiosity run can open. Split off whatever kind it was written as (11-16 Prime wrote one as an act, #3609)."""
-    names = _concern_names(concerns)
+    a curiosity run can open. Split off whatever kind it was written as (11-16 Prime wrote one as an act, #3609). A
+    short name never takes a ref that has an arc's or an act's own shape: that one may open."""
+    names, short = _concern_names(concerns)
     rest: list[Any] = []
     named: list[str] = []
     for item in raw:
         rid = item.get("id") if isinstance(item, Mapping) else None
         rid = rid.strip() if isinstance(rid, str) else ""
-        if rid.startswith(_TURN_REF_ALIASES):
-            rid = rid.split("#", 1)[0]
         cid = names.get(rid)
+        if cid is None and not parse_openable_refs([item])[0]:
+            cid = short.get(rid.split("#", 1)[0] if rid.startswith(_TURN_REF_ALIASES) else rid)
         if cid is None:
             rest.append(item)
         elif cid not in named:
@@ -1091,16 +1087,17 @@ def _split_concern_refs(raw: list[Any], concerns: Sequence[PrimeConcernV1]) -> t
     return rest, named
 
 
-def _usable_refs(raw: Any) -> tuple[list[RefV1], list[str], list[str]]:
-    """(refs a run can be sent, experience cites, what was dropped and why). Never a refusal: one bad entry costs
-    only itself."""
+def _usable_refs(raw: Any, concerns: Sequence[PrimeConcernV1]) -> tuple[list[RefV1], list[str], list[str], list[str]]:
+    """(refs a run can be sent, experience cites, concern_ids named, what was dropped and why). Never a refusal: one bad
+    entry costs only itself. Experience cites are read first: a cite of the event a held concern is about is a cite."""
     if raw is None:
-        return [], [], []
+        return [], [], [], []
     if isinstance(raw, Mapping):
         raw = [raw]
     if not isinstance(raw, list):
-        return [], [], [f"refs is not a list of {{kind, id}}: {str(raw)[:60]!r}"]
+        return [], [], [], [f"refs is not a list of {{kind, id}}: {str(raw)[:60]!r}"]
     rest, cites, problems = _split_experience(raw)
+    rest, named = _split_concern_refs(rest, concerns)
     refs: list[RefV1] = []
     for item in rest:
         got, bad = parse_openable_refs([item])
@@ -1112,37 +1109,49 @@ def _usable_refs(raw: Any) -> tuple[list[RefV1], list[str], list[str]]:
                 problems.append(f"at most {MAX_REFS} refs; {ref.kind} {ref.id} left out")
             else:
                 refs.append(ref)
-    return refs, cites, problems
+    return refs, cites, named, problems
 
 
-# Glued to an id and meaningless without it: "turn:", "harness_turn_trace:", "run_" before; "_x", "#promises_made[0]" after.
-_BEFORE_ID = re.compile(r"(?:[A-Za-z][\w-]*[:/#]|[A-Za-z]\w*_)+$")
-_AFTER_ID = re.compile(r"(?:_\w+)?(?:#\w+(?:\[\d+\])?)?")
-_EMPTY_PAIR = re.compile(r"\(\s*[,;:]?\s*\)|\[\s*[,;:]?\s*\]|`\s*`|\"\s*\"")
+_OPENERS, _CLOSERS = "([{<\"'`", ")]}>\"'`"
+_BRACKETS = dict(zip(")]}>", "([{<"))
+_GONE = "\x00"   # stands where an id was, until the text around it is closed up
+_GONE_LIST = re.compile(_GONE + r"[\s,;]*(?:(?:and|or)\s+)?" + _GONE)
+_GONE_PAIR = re.compile(r"[(\[{<\"'`][\s,;:]*" + _GONE + r"[\s,;:]*[)\]}>\"'`]")
+_GONE_BEFORE_CLOSE = re.compile(r"\s*" + _GONE + r"(?=[,.;:?!)\]}>\"'`])")
+_GONE_AFTER_OPEN = re.compile(r"(?<=[(\[{])" + _GONE + r"\s*")
 _WORD = re.compile(r"[^\W\d_]{2,}")
 
 
+def _without_core(word: str) -> str:
+    """One word that holds an unwanted id: only the brackets, quotes and end marks around it stay. What is glued to the
+    id (``turn:``, a URL, ``#promises_made[0]``) means nothing without it."""
+    start, end = 0, len(word)
+    while start < end and word[start] in _OPENERS:
+        start += 1
+    while end > start and (word[end - 1] in ",.;:?!" or (
+            word[end - 1] in _CLOSERS and _BRACKETS.get(word[end - 1], _GONE) not in word[start:end])):
+        end -= 1
+    return word[:start] + _GONE + word[end:]
+
+
 def without_ids(text: str, tokens: Sequence[str]) -> str:
-    """``text`` with each id-looking word of ``tokens`` (lower case) taken out, along with what was glued to it, brackets
-    it leaves empty, and the spaces around it. Text that holds none of them comes back unchanged."""
+    """``text`` with every word that holds an id-looking token of ``tokens`` (lower case) taken out, along with a pair of
+    brackets or quotes that leaves empty, and the spaces around it. Text that holds none comes back unchanged. Works word
+    by word, so it takes linear time and leaves no part of an id behind."""
     gone = set(tokens)
-    out: list[str] = []
-    at = 0
-    for m in ID_TOKEN_RE.finditer(text):
-        if m.group(1).lower() not in gone or m.start() < at:
-            continue
-        before = text[at:m.start()]
-        glued = _BEFORE_ID.search(before)
-        out.append(before[:glued.start()] if glued else before)
-        at = _AFTER_ID.match(text, m.end()).end()
-    if not at:
+    words = re.split(r"(\s+)", text)
+    hit = [i for i, w in enumerate(words) if any(m.group(1).lower() in gone for m in ID_TOKEN_RE.finditer(w))]
+    if not hit:
         return text
-    said = "".join([*out, text[at:]])
-    while (cut := _EMPTY_PAIR.sub("", said)) != said:
-        said = cut
-    said = re.sub(r"[ \t]+([,.;:?!)\]])", r"\1", said)
-    said = re.sub(r"([(\[])[ \t]+", r"\1", said)
-    return re.sub(r"[ \t]{2,}", " ", said).strip()
+    for i in hit:
+        words[i] = _without_core(words[i])
+    said = "".join(words)
+    before = None
+    while before != said:
+        before = said
+        said = _GONE_PAIR.sub(_GONE, _GONE_LIST.sub(_GONE, said))
+    said = _GONE_AFTER_OPEN.sub("", _GONE_BEFORE_CLOSE.sub("", said))
+    return re.sub(r"\s*" + _GONE + r"\s*", " ", said).strip()
 
 
 NO_WORDS_LEFT = "the question has no words left once the ids a curiosity run cannot open are taken out"
@@ -1356,12 +1365,7 @@ def apply_answer(
             move = move.model_copy(update={"hours": clamp_hours(move.hours), "why": move.why[:600]})
     elif move is not None:
         # Paperwork never loses the move: every reference problem below is a warning.
-        raw_refs, concern_refs = move.refs, []
-        if isinstance(raw_refs, Mapping):
-            raw_refs = [raw_refs]
-        if isinstance(raw_refs, list):
-            raw_refs, concern_refs = _split_concern_refs(raw_refs, concerns)
-        refs, move_cites, ref_problems = _usable_refs(raw_refs)
+        refs, move_cites, concern_refs, ref_problems = _usable_refs(move.refs, concerns)
         if ref_problems:
             warnings.append("move refs dropped: " + "; ".join(ref_problems)[:300])
         cited.extend(c for c in move_cites if c not in cited)

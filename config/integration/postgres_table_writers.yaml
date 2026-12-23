@@ -414,6 +414,9 @@ services:
     - table: public.attention_win_offered
       at: orion/prime/intention_sources/attention_win.py:FETCH_SQL
       why: the same reach. Only Hub reads the offered win, when it orders the carry.
+    - table: public.cockpit_turn_sighting
+      at: orion/prime/intention_sources/turn_promise.py:FETCH_SQL
+      why: the same reach. Only Hub reads which kind of turn made a promise, when it orders the carry.
     tables:
     - name: public.act_links
       privileges: [INSERT, UPDATE, DELETE, SELECT]
@@ -1563,6 +1566,9 @@ services:
     - table: public.attention_win_offered
       at: orion/prime/intention_sources/attention_win.py:FETCH_SQL
       why: Prime imports the adapter for its horizon and its refusal. Only Hub calls fetch, when it orders the carry.
+    - table: public.cockpit_turn_sighting
+      at: orion/prime/intention_sources/turn_promise.py:FETCH_SQL
+      why: the same reason. Only Hub reads which kind of turn made a promise.
     tables: []
   orion-pageindex:
     writer: false

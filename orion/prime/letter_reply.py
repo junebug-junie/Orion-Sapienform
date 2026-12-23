@@ -1,4 +1,4 @@
-"""What every carry whose reply waits for the next daily letter (route ``next_letter``) shares. Not an adapter."""
+"""What every carry whose reply waits for the next daily letter (route ``next_letter``) shares (orion/prime/intention_sources/)."""
 
 from __future__ import annotations
 

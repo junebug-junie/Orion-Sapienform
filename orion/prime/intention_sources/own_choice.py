@@ -22,7 +22,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional, Union
 
-from orion.prime.intention_sources.letter_reply import REPLY_FOR_LETTER, ROUTE, cut
+from orion.prime.letter_reply import REPLY_FOR_LETTER, ROUTE, cut
 from orion.prime.state import PrimeConcernV1, concern_turn_who
 from orion.schemas.intention import IntentionSourceV1, aware
 

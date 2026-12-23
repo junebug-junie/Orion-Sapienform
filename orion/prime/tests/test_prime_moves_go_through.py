@@ -17,7 +17,7 @@ from orion.prime.state import PrimeConcernV1, PrimeNominationV1, PrimeStateV1
 from orion.prime.thought import (
     FrameInputs, NO_WORDS_LEFT, PrimeAnswerV1, apply_answer, build_frame, parse_answer, system_prompt, without_ids,
 )
-from orion.refs import RefV1
+from orion.refs import RefV1, id_tokens_not_in
 from orion.schemas.intention import INTENTION_SESSION_ID
 
 T0 = datetime(2026, 12, 20, 9, 0, tzinfo=timezone.utc)
@@ -97,12 +97,51 @@ def test_a_concern_id_in_the_text_is_taken_out_and_never_sent_as_an_arc():
     (f"What did [turn:{TURN}] find, really?", "What did find, really?"),
     (f"Did harness_turn_trace:{TURN}#promises_made[0] hold up?", "Did hold up?"),
     (f"Is run_{TURN} done; what next?", "Is done; what next?"),
-    (f"Compare {TURN} and {OTHER_TURN} for heat", "Compare and for heat"),
+    (f"Compare {TURN} and {OTHER_TURN} for heat", "Compare for heat"),
+    (f"Did https://example.org/x/{TURN}/files change the fan?", "Did change the fan?"),
+    (f'He said "yes" "no" about {TURN} ("{TURN}").', 'He said "yes" "no" about.'),
+    (f"What is mem-{TURN} for? (see {TURN})", "What is for? (see)"),
+    (f"Why {TURN}_{OTHER_TURN} now?", "Why now?"),
 ])
 def test_an_id_no_run_can_open_leaves_the_text_cleanly(text, clean):
     applied = ask(question=text)
     assert applied.move.question == clean and applied.refs == [] and applied.move_refusal is None
     assert any("out of the text" in w for w in applied.warnings)
+
+
+def test_a_long_name_with_many_underscores_does_not_stall_prime():
+    import time
+
+    text = "_".join(["part"] * 200) + f" {TURN} and why"
+    began = time.monotonic()
+    assert without_ids(text, [TURN]) == "_".join(["part"] * 200) + " and why"
+    assert time.monotonic() - began < 0.5
+
+
+def test_no_part_of_an_id_is_ever_left_behind():
+    import random
+
+    rng = random.Random(7)
+    bits = [TURN, OTHER_TURN, ARC, "heat", "(", ")", "[", "]", '"', "_", "-", ":", "#x[0]", ",", " ", " ", "turn:", "/", "'s", "?"]
+    for _ in range(3000):
+        text = "".join(rng.choice(bits) for _ in range(rng.randint(1, 14)))
+        strays = id_tokens_not_in(text, [])
+        said = without_ids(text, strays)
+        assert id_tokens_not_in(said, []) == [] and "\x00" not in said, text
+
+
+def test_a_cite_of_the_event_a_concern_is_about_is_still_a_cite():
+    event = f"curiosity_run:{TURN}"
+    answer, _ = parse_answer({"reading": "r", "move": {"kind": "curiosity_focus", "question": "Why is it warm?", "why": "w",
+                                                       "refs": [{"kind": "experience", "id": event}]}})
+    applied = apply_answer(PrimeStateV1(concerns=[held(ref=event)]), answer, now=T0, arc_ids=[], focus_pending=False,
+                           shown_experience=[event])
+    assert applied.experience_cites == [event] and applied.move.concern_id is None
+
+
+def test_a_ref_that_may_open_is_not_taken_for_a_concern_by_its_short_name():
+    applied = ask(held(ref=f"arc:{ARC}"), refs=[{"kind": "arc", "id": ARC}])
+    assert applied.refs == [RefV1(kind="arc", id=ARC)] and applied.move.concern_id is None
 
 
 def test_text_with_no_such_id_is_not_touched():
@@ -154,6 +193,7 @@ def test_a_promise_made_elsewhere_is_offered_and_its_reply_waits_for_the_letter(
                   "my next daily letter", TURN):
         assert words in src.prompt, words
     assert src.prompt.endswith("I make no new promise in this reply.")
+    assert ("a chat Juniper reads" in src.prompt) == (who == "play")   # its words were stored in her chat
     assert src.horizon_at == T0 + timedelta(hours=72) and src.quote_ref == f"harness_turn_trace:{TURN}#promises_made[0]"
 
 

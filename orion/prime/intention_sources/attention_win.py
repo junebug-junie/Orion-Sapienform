@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Optional, Union
 
 from orion.attention.win_offers import REF_PREFIX
-from orion.prime.intention_sources.letter_reply import REPLY_FOR_LETTER, ROUTE, cut
+from orion.prime.letter_reply import REPLY_FOR_LETTER, ROUTE, cut
 from orion.prime.state import PrimeConcernV1
 from orion.schemas.intention import IntentionSourceV1, aware
 

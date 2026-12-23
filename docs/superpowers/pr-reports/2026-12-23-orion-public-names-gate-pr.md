@@ -87,7 +87,8 @@ orion-hub (round-up posts, consult tickets), orion-harness-governor (image, hook
 
 ```text
 privacy, hook, consult, mesh-edge, gh shim, round-up contract, notify email: 776 passed
-Hub (consult, round-up loop, session threads): 379 passed, 86 skipped (they need Postgres; CI runs them and fails on a skip)
+Hub (consult, round-up loop, session threads): 379 passed, 86 skipped (they need Postgres; CI runs them and fails on a skip), before Orion's third review
+after it, three of those files (round-up loop, session threads page, consult tickets): 207 passed, 86 skipped
 scripts/check_personal_terms.py: no personal terms in tracked files
 ```
 
@@ -95,7 +96,7 @@ scripts/check_personal_terms.py: no personal terms in tracked files
 
 ```text
 The push check over 1,051 real commits from main, with the live list of people: 4 places held, 5.7 s.
-Replay of Orion's real shell calls, main against this branch: Bash 29,319 calls, refused 53 before and 44 now; in round-ups 17,053 calls, 38 before and 36 now. Context-mode, never checked before: 2 of 1,807 held, 16 of 2,142 in round-ups. (Counted before the last four small fixes.)
+Replay of Orion's real shell calls, main against this branch: Bash 29,319 calls, refused 53 before and 44 now; in round-ups 17,053 calls, 38 before and 36 now. Context-mode, never checked before, two separate kinds of call: shell, 2 of 1,807 held (16 of 2,142 in round-ups); Python and JavaScript, 3 of 405 held (10 of 458 in round-ups). One run counted all of it: hook at 8e77cad1a against main at 0f5055fe5, each different call once. Every later change to the rules is NOT in these numbers; issue #5810 counts those after the deploy.
 The hook over 274 real GitHub writes from Orion's shell history (first review of these fixes): 2 newly held as unreadable, both rightly (a Python program had written the file).
 ```
 
@@ -159,6 +160,15 @@ Orion's second review (2026-12-23):
 - Finding: an answer the check kept off GitHub looked like one never written.
   - Fix: the turn keeps `meta.public_receipt` (why, or how many lines had names left out), and the Hub page shows it. Nothing retries it yet.
   - Evidence: the held-comment test in `test_session_roundup_loop.py`, and `test_a_turn_says_when_its_github_copy_was_held_or_had_names_left_out`
+
+Orion's third review (2026-12-23):
+
+- Finding: the count of held context-mode calls left out the Python and JavaScript programs, and did not say which commit it was for.
+  - Fix: both kinds and both commits are in "Evals run".
+  - Evidence: the reviewing agent's own table, from the run at 05:29 UTC
+- Finding: the receipt said nothing when an answer stayed off GitHub for a reason other than privacy, such as a pull request that had already merged.
+  - Fix: `meta.public_receipt` now says why for a closed pull request, a missing token and a GitHub error too. When GitHub was asked and gave no usable answer it says `maybe_posted`. A subagent reviewed this change; the fixes for its four findings have tests but no further review.
+  - Evidence: `test_the_receipt_says_why_a_comment_or_issue_was_not_posted`, `test_a_post_github_never_confirmed_is_not_called_unposted`, `test_a_retry_that_posts_clears_the_reason_the_first_try_failed`
 
 ## Restart required
 

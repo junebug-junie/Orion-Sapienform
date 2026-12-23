@@ -697,8 +697,10 @@ async def set_post_merge_issue_url(pool, turn_id: str, url: str) -> None:
 
 
 async def set_public_receipt(pool, turn_id: str, receipt: Dict[str, Any]) -> None:
-    """What the privacy check did to this turn's public copy, in the turn's meta (``public_receipt``), where Orion and
-    the Hub page can read it: ``not_posted`` or ``lines_left_out``. Never a name, only counts and reasons."""
+    """What became of this turn's public copy when it was not simply posted whole, in the turn's meta
+    (``public_receipt``), where Orion and the Hub page can read it: ``not_posted`` (the privacy check, a pull request
+    that had closed, no token, a GitHub error), ``maybe_posted`` (GitHub gave no usable answer) or
+    ``lines_left_out``. Never a name, only counts and reasons."""
     await pool.execute(
         "UPDATE orion_session_turn SET meta = jsonb_set(COALESCE(meta, '{}'::jsonb), '{public_receipt}', $2::jsonb) "
         "WHERE turn_id = $1", turn_id, json.dumps(receipt))
@@ -835,12 +837,19 @@ class GitHubCommenter:
             receipt.update({"not_posted": refusal} if refusal else {"lines_left_out": left_out})
         return None if refusal else copies
 
+    @staticmethod
+    def _failed(receipt: Dict[str, Any], why: str, *, sent: bool = False) -> None:
+        """``why`` nothing was posted, alone in the receipt. ``sent``: GitHub was already asked to post and gave no
+        usable answer, so the post may be there (``maybe_posted``)."""
+        receipt.clear()
+        receipt["maybe_posted" if sent else "not_posted"] = why
+
     async def post(self, pr_number: int, body: str, *, branch: Optional[str] = None,
                    receipt: Optional[Dict[str, Any]] = None) -> Optional[str]:
         """The comment's URL, or None when it was not posted (no token, no repo, API error, or the
         number is not an OPEN pull request whose head branch is ``branch``: a session names the PR
         number, so Hub checks it before Orion's account writes anywhere). ``receipt`` is filled with what the
-        privacy check did (_checked)."""
+        privacy check did (_checked), and with why nothing was posted."""
         import httpx
 
         receipt = {} if receipt is None else receipt
@@ -851,31 +860,40 @@ class GitHubCommenter:
         (body,) = copies
         token = (self._token_provider() or "").strip()
         if not token or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", self.repo):
-            logger.warning("session_thread_pr_comment_skipped pr=%s why=%s", pr_number,
-                           "no_token" if not token else "bad_repo")
+            self._failed(receipt, "no_token" if not token else "bad_repo")
+            logger.warning("session_thread_pr_comment_skipped pr=%s why=%s", pr_number, receipt["not_posted"])
             return None
         headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
                    "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "orion-hub"}
+        sent = False
         try:
             async with httpx.AsyncClient(timeout=self.timeout_sec) as client:
                 pull = await client.get(f"{self.api_base}/repos/{self.repo}/pulls/{int(pr_number)}", headers=headers)
                 why = self.target_refusal(pull.status_code, pull.json() if pull.status_code == 200 else {}, branch)
                 if why:
+                    self._failed(receipt, why)
                     logger.warning("session_thread_pr_comment_skipped pr=%s why=%s", pr_number, why)
                     return None
+                sent = True
                 resp = await client.post(
                     f"{self.api_base}/repos/{self.repo}/issues/{int(pr_number)}/comments",
                     headers=headers, json={"body": body})
         except Exception as exc:  # noqa: BLE001 -- the turn is already stored
+            self._failed(receipt, f"github_error:{type(exc).__name__}",
+                         sent=sent and not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)))
             logger.warning("session_thread_pr_comment_failed pr=%s err=%s", pr_number, type(exc).__name__)
             return None
         if resp.status_code >= 300:
+            self._failed(receipt, f"github_refused:http_{resp.status_code}")
             logger.warning("session_thread_pr_comment_refused pr=%s http=%s", pr_number, resp.status_code)
             return None
         try:
-            return str(resp.json().get("html_url") or "") or None
+            url = str(resp.json().get("html_url") or "")
         except ValueError:
-            return None
+            url = ""
+        if not url:
+            self._failed(receipt, "no_url_in_the_answer", sent=True)
+        return url or None
 
 
     async def open_issue(self, title: str, body: str, *, labels: Sequence[str] = (),
@@ -892,7 +910,8 @@ class GitHubCommenter:
         title, body = copies
         token = (self._token_provider() or "").strip()
         if not token or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", self.repo):
-            logger.warning("session_thread_issue_skipped why=%s", "no_token" if not token else "bad_repo")
+            self._failed(receipt, "no_token" if not token else "bad_repo")
+            logger.warning("session_thread_issue_skipped why=%s", receipt["not_posted"])
             return None
         headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
                    "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "orion-hub"}
@@ -901,15 +920,21 @@ class GitHubCommenter:
                 resp = await client.post(f"{self.api_base}/repos/{self.repo}/issues", headers=headers,
                                          json={"title": title[:250], "body": body, "labels": list(labels)})
         except Exception as exc:  # noqa: BLE001
+            self._failed(receipt, f"github_error:{type(exc).__name__}",
+                         sent=not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)))
             logger.warning("session_thread_issue_failed err=%s", type(exc).__name__)
             return None
         if resp.status_code >= 300:
+            self._failed(receipt, f"github_refused:http_{resp.status_code}")
             logger.warning("session_thread_issue_refused http=%s", resp.status_code)
             return None
         try:
-            return str(resp.json().get("html_url") or "") or None
+            url = str(resp.json().get("html_url") or "")
         except ValueError:
-            return None
+            url = ""
+        if not url:
+            self._failed(receipt, "no_url_in_the_answer", sent=True)
+        return url or None
 
     async def pr_state(self, pr_number: int, *, timeout_sec: float = 5.0) -> Optional[str]:
         """``open``, ``closed`` or ``merged`` for a pull request of the configured repo, or None when
@@ -2651,13 +2676,14 @@ class SessionRoundupLoop:
         self._round_heads.pop(roundup_id, None)
         return {"applied": roundup_id, **counts}
 
-    async def _keep_receipt(self, pool, turn_id: str, receipt: Dict[str, Any]) -> None:
-        """Never fails the caller: what was posted, and its URL, must not be lost to a missing receipt."""
+    async def _keep_receipt(self, pool, turn: Dict[str, Any], receipt: Dict[str, Any]) -> None:
+        """Never fails the caller: what was posted, and its URL, must not be lost to a missing receipt. An empty
+        receipt is written only over an older one: a retry that posted clears the reason the first try failed."""
         try:
-            if receipt:
-                await set_public_receipt(pool, turn_id, receipt)
+            if receipt or (turn.get("meta") or {}).get("public_receipt"):
+                await set_public_receipt(pool, turn["turn_id"], receipt)
         except Exception as exc:  # noqa: BLE001
-            logger.warning("session_thread_receipt_not_kept turn=%s err=%s", turn_id, type(exc).__name__)
+            logger.warning("session_thread_receipt_not_kept turn=%s err=%s", turn["turn_id"], type(exc).__name__)
 
     async def _comment(self, pool, thread: Dict[str, Any], turn: Dict[str, Any], answer: core.ThreadAnswer) -> bool:
         """One PR comment for parsed questions, or for a no-questions answer. Never fails the round.
@@ -2686,7 +2712,7 @@ class SessionRoundupLoop:
                 int(thread["pr_number"]), body, branch=thread.get("branch"), receipt=receipt)
             if url:
                 await set_pr_comment_url(pool, turn["turn_id"], url)
-            await self._keep_receipt(pool, turn["turn_id"], receipt)
+            await self._keep_receipt(pool, turn, receipt)
             if not url:
                 return False
             logger.info("session_thread_pr_comment thread=%s pr=%s kind=%s url=%s",
@@ -2710,7 +2736,7 @@ class SessionRoundupLoop:
             url = await self._commenter.open_issue(title, body, labels=["follow-up", area], receipt=receipt)
             if url:
                 await set_post_merge_issue_url(pool, turn["turn_id"], url)
-            await self._keep_receipt(pool, turn["turn_id"], receipt)
+            await self._keep_receipt(pool, turn, receipt)
             if not url:
                 return False
             logger.info("session_thread_post_merge_issue thread=%s pr=%s url=%s", thread["thread_id"],

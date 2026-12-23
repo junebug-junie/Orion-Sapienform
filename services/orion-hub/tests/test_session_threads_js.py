@@ -56,6 +56,8 @@ const fetchFn = async (url) => {
   if (url === "/api/session-threads/held") return {ok: true, json: async () => ({thread: {}, turns: [
     {turn_id: "h1", speaker: "orion", body: "q", meta: {public_receipt: {not_posted: "mesh_edge_unavailable"}}},
     {turn_id: "h2", speaker: "orion", body: "q", meta: {public_receipt: {lines_left_out: 2}}},
+    {turn_id: "h3", speaker: "orion", body: "q", meta: {public_receipt: {not_posted: "pull_request_closed"}}},
+    {turn_id: "h4", speaker: "orion", body: "q", meta: {public_receipt: {maybe_posted: "github_error:ReadTimeout"}}},
   ]})};
   if (url === "/api/session-threads/bad") return {ok: false, json: async () => ({})};
   return {ok: true, json: async () => ({thread: {}, turns: []})};
@@ -112,10 +114,12 @@ def test_a_turn_says_when_its_github_copy_was_held_or_had_names_left_out():
     got = _node("""
       api.onFrame({kind: "session_thread_turn", thread_id: "held", turn_id: "h0", speaker: "session", text: "x", title: "t", status: "asked"}, doc, fetchFn);
       await thread("held").children[0].handlers.click();
-      return all(thread("held").children[1]).map(n => n.textContent).filter(t => t.startsWith("Not posted") || t.startsWith("Private names"));
+      return all(thread("held").children[1]).map(n => n.textContent).filter(t => t.startsWith("Not posted") || t.startsWith("May not") || t.startsWith("Private names"));
     """)
     assert got == ["Not posted on GitHub: the privacy check held it (mesh_edge_unavailable).",
-                   "Private names left out of the GitHub copy, lines: 2"]
+                   "Private names left out of the GitHub copy, lines: 2",
+                   "Not posted on GitHub: pull_request_closed.",
+                   "May not be on GitHub, no clear answer from it: github_error:ReadTimeout."]
 
 
 def test_a_click_in_the_open_text_folds_the_thread_and_a_drag_does_not():

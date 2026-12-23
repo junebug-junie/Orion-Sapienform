@@ -92,7 +92,9 @@
     const specs = turn.spec_paths || ((turn.meta && turn.meta.spec) || []).map(function (s) { return s.path; });
     if (specs && specs.length) row.appendChild(label(doc, "Spec sent: " + specs.join(", "), "text-slate-500"));
     const receipt = (turn.meta && turn.meta.public_receipt) || {};
-    if (receipt.not_posted) row.appendChild(label(doc, "Not posted on GitHub: the privacy check held it (" + receipt.not_posted + ").", "text-amber-400"));
+    const heldByPrivacy = /^(mesh_edge|private_names)_/.test(receipt.not_posted || "");
+    if (receipt.not_posted) row.appendChild(label(doc, "Not posted on GitHub: " + (heldByPrivacy ? "the privacy check held it (" + receipt.not_posted + ")." : receipt.not_posted + "."), "text-amber-400"));
+    if (receipt.maybe_posted) row.appendChild(label(doc, "May not be on GitHub, no clear answer from it: " + receipt.maybe_posted + ".", "text-amber-400"));
     if (receipt.lines_left_out) row.appendChild(label(doc, "Private names left out of the GitHub copy, lines: " + receipt.lines_left_out, "text-slate-500"));
     if (turn.pr_comment_url) row.appendChild(label(doc, "Also posted on the pull request: " + turn.pr_comment_url, "text-slate-500"));
     return row;

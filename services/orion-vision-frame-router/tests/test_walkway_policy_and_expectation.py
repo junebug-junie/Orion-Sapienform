@@ -257,3 +257,31 @@ def test_cameras_without_the_key_keep_crops_on_every_look() -> None:
     for stream in ("walkway", "cam0"):
         looks, crops = _crop_tasks(stream, 60)
         assert looks == len(crops) > 0, stream
+
+
+def _busy(n: int, stream: str = "carbon") -> RouterState:
+    state = RouterState()
+    for _ in range(4):  # cam0 looks at every 5th frame
+        state.mark_seen(stream)
+    for i in range(n):
+        state.mark_dispatched(correlation_id=f"x{i}", camera_id="other", image_path="/tmp/a.jpg",
+                              task_type="retina_fast", reply_to=f"r{i}", now=99.0, frame_ts=None)
+    return state
+
+
+def test_the_laptop_gives_way_and_no_other_camera_does() -> None:
+    """The live file: with 2 of 3 slots taken the laptop waits, and the office still looks."""
+    policy = _policy()
+    go = lambda stream, n: policy.decide(_env(stream), _busy(n, stream), now=100.0, image_path_exists=True)  # noqa: E731
+    assert go("carbon", 1).should_dispatch is True
+    assert go("carbon", 2).reason == "global_inflight_limit"
+    assert go("cam0", 2).should_dispatch is True
+    assert go("cam0", 3).reason == "global_inflight_limit"
+
+
+def test_the_laptop_face_check_gives_way_too() -> None:
+    policy, state = _policy(), RouterState()
+    state.record_activity("carbon", ["person"], now=100.0)
+    decision = policy.decide(_env("carbon"), state, now=100.5, image_path_exists=True)
+    assert policy.decide_identity(decision, camera_id="carbon", state=_busy(1), now=100.5) is True
+    assert policy.decide_identity(decision, camera_id="carbon", state=_busy(2), now=100.5) is False

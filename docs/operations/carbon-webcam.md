@@ -3,7 +3,9 @@
 The webcam on Juniper's laptop, `carbon-x1`, as one of Orion's live cameras. Stream id: `carbon`.
 
 **Starting, updating or stopping anything on the laptop needs Juniper's yes.** It is her personal machine. An agent on
-athena can reach it with `ssh juniper@carbon-x1`.
+athena can reach it with `ssh juniper@carbon-x1` (checked 2026-12-23; the August version of this page said SSH was refused,
+and that is no longer true). So whoever deploys can also do the laptop steps below, after her yes. Closing the lid or the
+shutter needs her hands.
 
 ## What it does
 
@@ -18,7 +20,8 @@ athena can reach it with `ssh juniper@carbon-x1`.
 - Notices someone it does not know, and opens **no** "Who is this?" card about them (`asks: false` in
   `config/vision_zones.yaml`).
 
-Known limit: one person alone at the laptop reads "Juniper (probably)", even if it is someone else. The office camera has
+Known limit, if Juniper turns the name guess on (step 2 of the deploy order): one person alone at the laptop reads
+"Juniper (probably)", even if it is someone else. The office camera has
 the same limit. A good face match does not help yet: a match may overrule "probably" only above a person's `accept_at`
 in `vision_person_bar`, and on 2026-12-23 nobody had one. At the laptop nothing can correct it either (issue #5754): no card
 opens, and the motion-story page shows only the walkway and the doorbell. Leaving `carbon` out of
@@ -79,9 +82,14 @@ timedatectl show -p NTPSynchronized                 # must say yes: a clock 20 s
 **Order matters when this is first deployed.** athena first, laptop last:
 
 1. Make sure no old camera program runs on the laptop. It would send black pictures, which read as "she left".
-2. On athena, add `carbon` to `config/person_model/camera_priors.local.yaml` (copy the lines from the example file). Without
-   it, Juniper alone reads as "someone I don't know".
+2. **Ask Juniper first: may the laptop guess a name?** Do not pick for her (issue #5754).
+   - Yes: on athena, add `carbon` to `config/person_model/camera_priors.local.yaml` (copy the lines from the example file).
+     One person alone reads "Juniper (probably)", a child leaning in too, and nothing can correct it yet.
+   - No, or no answer yet: leave the file alone. Everyone alone at the laptop, Juniper too, reads "someone I don't know".
+     She can say yes later; that needs a rebuild of `orion-sql-writer`.
 3. Deploy `orion-sql-writer` before `orion-vision-host`. The old sql-writer would open cards about people at the laptop.
+   Then check its log for `camera_cards quiet_streams=['carbon']`. If it says `camera_cards_blocked`, no camera can open a
+   card: stop and fix that before going on.
 4. Deploy the other athena and circe services, then update and start the laptop.
 
 **Changing it later.** `config/vision_zones.yaml` (`asks`, `rhythm`) and `config/person_model/` are copied into the
@@ -116,7 +124,9 @@ At the first start, before leaving it running:
 
    Before the laptop it read about 68 for `cam0`, and
    no hour of the week before averaged under 63. If `cam0` averages under 60 for an hour, the laptop is taking its place
-   (all cameras share 3 task slots, first come first served, and nothing ranks them). `walkway` reads about 90, but had an
+   (all cameras share 3 task slots, first come first served; the laptop already leaves one of them to the others,
+   `leave_free_slots: 1`). The first week's readings go on issue #5785: the session that deploys checks after the first
+   hour, then once a day. `walkway` reads about 90, but had an
    hour at 62 without the laptop, so it cannot be the trigger. The laptop is the one that should give way: in
    `config/vision_frame_router.yaml`, under `carbon`, set `min_seconds_between_tasks_per_camera` in both tiers and
    `crops_min_seconds_between` to 3.9, then recreate `orion-vision-frame-router`.

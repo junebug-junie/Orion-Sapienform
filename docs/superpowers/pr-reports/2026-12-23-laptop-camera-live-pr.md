@@ -15,11 +15,14 @@ Giving every home camera the same treatment: live view, captions, visits, and pe
 
 ## Related tickets
 
-None before this. Orion's review led to three new ones:
+None before this. Orion's reviews led to these:
 
 - issue #5753: no way to delete one saved face or crop, for any camera. Waits on Juniper.
 - issue #5754: a wrong name at the laptop cannot be corrected.
 - issue #5755: why the camera could not see is not stored.
+- issue #5770: one sit-down seen by two cameras counts as two in Orion's day letter. The lines now name the place; joining them is still open.
+- issue #5784: nobody is told when no camera can open a card.
+- issue #5785: the first week's check that the office camera keeps its pace.
 
 ## What this changes
 
@@ -36,7 +39,7 @@ Once deployed and started, with Juniper's yes:
 
 - It deploys nothing and starts nothing on the laptop. Both need Juniper's yes.
 - It records no video and no sound, and reads no emotions.
-- It cannot tell a lone child at the laptop from Juniper: that reads "Juniper (probably)", as in the office.
+- It does not decide whether the laptop may guess a name. The guess is off until Juniper says yes (issue #5754). If on, a lone child reads "Juniper (probably)", as in the office.
 - It does not treat the laptop as proof that she is home.
 - Orion does not send her a message because of a laptop visit. Only office visits do that.
 
@@ -84,7 +87,7 @@ The laptop published by content hash at one picture per 5 s (since 2026-09-09: n
 - Changed: `VISION_OFFICE_SESSIONS_STREAMS`, `CIRCE_QWEN_VISION_ARTIFACT_BROADCAST_STREAMS`, `WINDOW_CAPTION_GATE_STREAMS`, `ORION_SITUATION_STREET_STREAM_IDS` (each gains `carbon`), `ORION_CAMERA_DESCRIPTIONS` (no longer assumes it is Juniper)
 - `.env_example` updated: yes
 - local `.env` synced, `--check` exits 0: yes
-- needs an operator: `config/person_model/camera_priors.local.yaml` on athena needs the `carbon` lines; the laptop's own `.env` needs the values in the guide
+- needs Juniper's choice: `carbon` lines in `config/person_model/camera_priors.local.yaml` on athena turn the name guess on; without them it stays off. The laptop's own `.env` needs the values in the guide
 
 ## Tests run
 
@@ -110,6 +113,13 @@ orion-vision-frame-router                              136 passed
 orion-vision-retina test_eye_state                     13 passed
 orion-sql-writer asks, vision, office, rhythm          613 passed, 182 skipped
 orion-sql-writer office sessions on Postgres           10 passed
+```
+
+After Orion's third review (2026-12-23):
+
+```text
+orion/temporal_self + orion_day + vision + situational 1140 passed, 17 skipped
+orion-vision-frame-router                              138 passed
 ```
 
 ## Evals run
@@ -175,6 +185,15 @@ Not built. Nothing deployed.
 - Finding (Orion, second review): nothing stopped someone tuning crops past the 10 s gap that splits one person.
   - Fix: a test over the real config of both services, and a comment beside the number.
   - Evidence: `test_crops_stay_under_the_gap_that_splits_one_person_even_after_a_missed_look`
+- Finding (Orion, third review): two cameras on one sit-down give two day-letter lines, and neither named the place.
+  - Fix: each line names its place, and the day header says "counted per camera" when two cameras contributed.
+  - Evidence: `test_a_company_line_always_names_the_place`, `test_company_seen_by_two_cameras_is_not_counted_as_two_visits`
+- Finding (Orion, third review): the laptop gave way only by a hand retune.
+  - Fix: `leave_free_slots: 1`. It never takes the last of the three task slots.
+  - Evidence: `test_the_laptop_gives_way_and_no_other_camera_does`. That it keeps the office camera's pace is UNVERIFIED (issue #5785)
+- Finding (Orion, third review): the guide turned the name guess on by default.
+  - Fix: it says to ask Juniper first; no answer means off.
+  - Evidence: documentation only
 
 ## Load before the laptop
 
@@ -195,7 +214,7 @@ Nothing until Juniper says yes. Then, in this order:
 
 ```text
 1. laptop: make sure no old camera program runs
-2. athena: carbon lines in config/person_model/camera_priors.local.yaml
+2. ask Juniper whether the laptop may guess a name; only on yes, carbon lines in config/person_model/camera_priors.local.yaml
 3. orion-sql-writer
 4. orion-vision-host (athena, and the Qwen lane on circe), orion-vision-window, orion-vision-frame-router
 5. orion-durable-runs, orion-cortex-exec, orion-hub

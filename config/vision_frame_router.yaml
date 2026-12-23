@@ -167,6 +167,9 @@ streams:
     # how many pictures are kept, never who is who. To look less often, set both
     # tiers and this to 3.9.
     crops_min_seconds_between: 4.8
+    # The laptop gives way: one of the global max_inflight_total slots is never
+    # its own, so the other cameras always find one free of laptop work.
+    leave_free_slots: 1
     baseline:
       task_type: retina_fast
       # Time decides the pace, not the frame count: with every 5th frame, one

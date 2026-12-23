@@ -164,6 +164,9 @@ Tests: `tests/test_walkway_tiled_detect.py`.
 the camera's last task with crops (`FrameDispatchPolicy.apply_crop_spacing`). The detector looks
 as often as before. Only carbon sets it. Keep it well under orion-sql-writer's 10 s continuation gap.
 
+**Giving way (2026-12-23).** The stream-level `leave_free_slots` lowers `max_inflight_total` for that stream only
+(tasks and face checks), so the others always find a slot free of its work. Only carbon sets it (1 of 3).
+
 Per-stream overrides use the `streams:` block (e.g. `streams.cam0`). Legacy per-camera overrides remain under `cameras:` keyed by `camera_id`.
 
 ## Bus channels

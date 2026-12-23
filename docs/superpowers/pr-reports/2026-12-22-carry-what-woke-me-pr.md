@@ -223,8 +223,7 @@ A reviewer read the commit that names take-on sources in the guard and restarts 
 Whichever merges second has to merge main again. Checked on 2026-12-23.
 
 - PR #5748: `postgres_table_writers.yaml`, `scripts/sql/2026-12-11_create_role_orion_hub.sql`, `.github/workflows/orion-readonly-blind-guard.yml`.
-- PR #5731: `postgres_table_writers.yaml`, `scripts/sql/2026-12-11_create_role_orion_hub.sql`, `services/orion-hub/README.md`.
-- PR #5725 and PR #5747: `services/orion-hub/README.md`.
+- PR #5747: `services/orion-hub/README.md`.
 
 The Hub role file is generated. If it conflicts, render it again from the merged registry.
 
@@ -233,15 +232,16 @@ The Hub role file is generated. If it conflicts, render it again from the merged
 Each step waits for its own yes. Nothing here has run.
 
 ```bash
-# 1. table, then view and grants, then Orion's read grant
+# 1. BEFORE the pull: table, then view and grants, then Orion's read grant. Without the grants the pull refuses durable-runs and Hub.
 docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < services/orion-sql-db/manual_migration_orion_letter_input_v1.sql
 docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-22_grant_services_attention_win_carry.sql
 python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-22_grant_orion_readonly_orion_letter_input.sql
-# 2. build orion-hub, orion-durable-runs and orion-mind
-# 3. start the new orion-hub
-# 4. stop orion-mind, start the new orion-durable-runs, start the new orion-mind.
-#    Prime is off for that gap. With no old Prime running, no old thought can start the new test's clock.
-# 5. check, after the new orion-mind has stored a thought:
+# 2. BEFORE the pull: stop orion-mind. With no old Prime running, no old thought can start the new test's clock.
+# 3. git pull on the primary checkout. It rebuilds orion-durable-runs, then orion-hub, then orion-mind last
+#    (start_before in scripts/service_rebuild_paths.yaml), and any other service the merged commits touch.
+#    orion-mind must be last. The order of the other two does not matter: nothing reaches them until orion-mind offers a take-on.
+#    If durable-runs or Hub fails, orion-mind is skipped and stays stopped: fix that first, or start the old one again.
+# 4. check, after the new orion-mind has stored a thought:
 #    the newest prime_thought_attention.prime_reads holds "take on: attention_win", and
 #    attention_test_progress has 2026-12-c as proving or running (not changed) and 2026-12-b as replaced.
 ```

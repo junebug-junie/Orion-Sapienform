@@ -31,6 +31,15 @@ WHERE kind_rank <= {WINDOW_ROWS_PER_KIND}
 # Any kind on purpose: the verifier must see that a cited row is of a disallowed kind, not that it is missing.
 EVENTS_BY_ID_SQL = f"SELECT {_EVENT_COLUMNS} FROM temporal_self_event WHERE event_id = ANY(%(ids)s)"
 
+# Juniper's own turns that arrived after ``since``, newest first. Orion's messages to Juniper are chat_turn events too, with another
+# speaker and a blank prompt.
+JUNIPER_TURNS_SQL = """
+SELECT e.event_id, e.ingested_at FROM temporal_self_event e JOIN chat_history_log h ON h.id = e.source_ref
+WHERE e.source_kind = 'chat_turn' AND e.payload_json->>'speaker' = 'juniper' AND btrim(coalesce(h.prompt, '')) <> ''
+  AND e.ingested_at > %(since)s
+ORDER BY e.ingested_at DESC LIMIT %(n)s
+"""
+
 ARC_SUBJECTS_SQL = "SELECT arc_id, subject_ref FROM temporal_self_arc WHERE arc_id = ANY(%(ids)s)"
 
 # source kind -> (the event column that leads to its body, the statement). Each returns ``ref`` plus the body's columns

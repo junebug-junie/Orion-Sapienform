@@ -59,7 +59,7 @@ from orion.understanding.prompt import (  # noqa: E402
     PICTURE_AIM, Concern, PromptInputs, UnderstandingReplyError, build_prompt, judge_reply, parse_reply,
 )
 from orion.understanding.sql import (  # noqa: E402
-    ARC_SUBJECTS_SQL, BODY_SQL, EVENTS_BY_ID_SQL, WINDOW_EVENTS_SQL, bodies_by_event, body_params,
+    ARC_SUBJECTS_SQL, BODY_SQL, EVENTS_BY_ID_SQL, JUNIPER_TURNS_SQL, WINDOW_EVENTS_SQL, bodies_by_event, body_params,
 )
 from orion.understanding.verify import NOT_RETURNED, Verified, standing_text  # noqa: E402
 
@@ -72,12 +72,6 @@ SELECT e.* FROM unnest(%(kinds)s::text[]) AS k(kind)
 CROSS JOIN LATERAL (
   SELECT event_id, source_kind, occurred_at, label, verdict, payload_json, source_ref, correlation_id
   FROM temporal_self_event WHERE source_kind = k.kind ORDER BY occurred_at DESC LIMIT %(n)s) e
-"""
-# Juniper's own turns. Orion's messages to her are chat_turn events too, with another speaker and a blank prompt.
-TURNS_SQL = """
-SELECT e.event_id, e.ingested_at FROM temporal_self_event e JOIN chat_history_log h ON h.id = e.source_ref
-WHERE e.source_kind = 'chat_turn' AND e.payload_json->>'speaker' = 'juniper' AND btrim(coalesce(h.prompt, '')) <> ''
-ORDER BY e.ingested_at DESC LIMIT %(n)s
 """
 # A seat ends in one of three ways, and each end row carries held_ms. A seat that expired or was aborted and was not
 # granted again gets a 'released' row right after, with (nearly) the same held_ms: 159 leases in the 7 days to
@@ -454,7 +448,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             failed = [k["kind"] for k in kinds if not k["ok"]]
             print(f"\n{len(kinds)} kinds, {len(failed)} failed{': ' + ', '.join(failed) if failed else ''}")
             if args.turns:
-                turns = list(reversed(conn.execute(TURNS_SQL, {"n": args.turns}).fetchall()))
+                turns = list(reversed(conn.execute(JUNIPER_TURNS_SQL, {"since": "-infinity", "n": args.turns}).fetchall()))
                 print(f"\nreplaying {len(turns)} turns on {args.route}" + (" (no model call)" if args.no_model else ""))
 
                 def ask(prompt: str, corr: str) -> dict[str, Any]:

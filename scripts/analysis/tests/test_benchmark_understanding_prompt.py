@@ -270,7 +270,7 @@ class Session:
         self.statements.append(sql)
         if sql == "SHOW transaction_read_only":
             return Result([{"transaction_read_only": self.read_only}])
-        if sql == bench.TURNS_SQL:  # newest first, as the statement returns them
+        if sql == bench.JUNIPER_TURNS_SQL:  # newest first, as the statement returns them
             return Result({"event_id": f"t{m}", "ingested_at": NOW - timedelta(minutes=m)} for m in (10, 20, 30))
         if sql == bench.WINDOW_EVENTS_SQL and len(self.inner.windows) + 1 == self.fail_at_window:
             raise RuntimeError("the database went away")

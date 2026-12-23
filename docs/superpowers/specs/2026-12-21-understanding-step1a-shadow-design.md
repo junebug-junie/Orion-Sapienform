@@ -163,6 +163,7 @@ The pure rules and the benchmark differ from the text above in these ways. Where
 
 - `exploration_finding` is allowed but never readable for now. All 223 of its labels in 14 days were ids and joining words. So four kinds have content `none`: `dream_cycle`, `consolidation_window_close`, `visual_run` and `exploration_finding`.
 - The lost-label alert covers 21 kinds, not 19: `day_letter` and `exploration_finding` are added.
+- 16 kinds are excluded, not 15: `letter_chore` (PR #5802) was added after the design. New kinds start excluded, and it had no live row yet.
 - A chat turn whose message and reply hold no letter is unreadable.
 - An event with a hole in its words ("room presence None -> absent", 3 rows in 14 days) is unreadable. A label with words in it does not make up for a missing field.
 - **Two clocks, on purpose.** The window is by arrival (`ingested_at`), so an event stored late is still seen once. What may be cited is by when it happened (`occurred_at`, 180 days). An event too old to cite takes no seat.

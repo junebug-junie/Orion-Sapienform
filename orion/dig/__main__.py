@@ -86,6 +86,7 @@ path of a file with the full result; read only what you need from that file.
   thread <id>            one thread of that agenda: findings, evidence, shared sources, answers.
   turn-steps <chat> [<n>]  your tool calls + results in that chat's last n turns (1-5).
   take-ons [<days>]      sub-agents each take-on started.
+  day-letter <date> <part>  one part of that day's letter to Juniper; part 1 says how many there are.
   claude-grants [set <category> allow|ask|deny because <reason>]   what Claude in Hub may see.
   know <words>           your lived memories matching <words>; run it before saying you don't remember.
   library                every document on the shelf Juniper chose. A hit is a document, not a memory.
@@ -2593,6 +2594,26 @@ def cmd_turn_steps(session_id: str, turns: str, out: Out, runner=None) -> str:
     return capped(turn_steps.render(steps, session_id), tail=f"full steps: {path}")
 
 
+def cmd_day_letter(day: date, part: str, runner=None) -> str:
+    """One part of one written daily letter (orion/dig/day_letter.py). No file: the parts are the whole of it."""
+    from orion.body_atlas.sources import psql_rows
+    from orion.dig import day_letter
+    from orion.evals.model_replay.sandbox import ReadOnlyPsql
+
+    if not (part.isascii() and part.isdigit()):
+        raise DigError(f"day-letter: <part> must be a number, got {part!r}")
+    try:
+        rows = psql_rows(runner or ReadOnlyPsql(timeout_sec=60.0), day_letter.build_sql(day))
+    except RuntimeError as exc:
+        raise DigError(f"day-letter: {exc}") from exc
+    if not rows:
+        raise DigError(f"day-letter: no letter was written for {day}")
+    try:
+        return day_letter.render_part(day, day_letter.split_letter(day_letter.letter_of_row(rows[0])), int(part))
+    except ValueError as exc:
+        raise DigError(f"day-letter: {exc}") from exc
+
+
 def cmd_take_ons(days: str, out: Out, runner=None, find=None) -> str:
     """Each take-on (intention.carry run) and the sub-agents its carry turn started (orion/dig/take_ons.py)."""
     from orion.body_atlas.sources import psql_rows
@@ -2861,6 +2882,8 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_attention(a[0] if a else None, a[1] if len(a) == 2 else None, out)
         elif ns.command == "turn-steps" and len(a) in (1, 2):
             text = cmd_turn_steps(a[0], a[1] if len(a) == 2 else "2", out)
+        elif ns.command == "day-letter" and len(a) == 2:
+            text = cmd_day_letter(_parse_day(a[0]), a[1])
         elif ns.command == "take-ons" and len(a) <= 1:
             text = cmd_take_ons(a[0] if a else "7", out)
         elif ns.command == "claude-grants" and not a:

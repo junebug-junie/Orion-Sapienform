@@ -114,7 +114,9 @@ SEEN_MAX = 5000
 # Intention carry runs bind too (Juniper 2026-11-13, TIER 1): once Orion took a concern on, the whether is settled;
 # the reserved share keeps curiosity and consults from crowding it out, and the economy still picks the time inside
 # the concern's horizon (hold end = min(opened + 86400 s, horizon - 1800 s); never dropped).
-BINDING_FAMILIES = frozenset({"durable.curiosity_investigate", "durable.consult_orion_turn", "durable.intention"})
+# A fix picked from a daily letter binds too (tier 2, 2026-12-23): self-set work that waits for a quiet hour.
+BINDING_FAMILIES = frozenset({"durable.curiosity_investigate", "durable.consult_orion_turn", "durable.intention",
+                              "durable.letter_chore"})
 HOLD_DEADLINE_MARGIN_SEC = 1800.0   # a run with its own deadline is released this long before it
 HOLD_EVENT = "run.economy_held"
 # Patch 3b: reading's value-only bid (stage 1). The act is Hub's ``hub.world_pulse_read look``.

@@ -30,6 +30,7 @@ SWITCHES = {
     "switch: presence": "PRIME_PRESENCE_ENABLED",
     "switch: the dream's day plan": "PRIME_DREAM_DAY_ENABLED",
     "switch: the day letter": "PRIME_DAY_LETTER_ENABLED",  # a letter counts as a move
+    "switch: a fix from the daily letter": "PRIME_LETTER_CHORE_ENABLED",  # one concern a written letter
 }
 # The numbers that set how often Prime thinks, or how many of its questions are sent. Their value is in the name.
 AMOUNTS = ("PRIME_REFRACTORY_SEC", "PRIME_HUNGER_THRESHOLD", "PRIME_HUNGER_DAILY_BUDGET", "AGENDA_DAILY_BUDGET",

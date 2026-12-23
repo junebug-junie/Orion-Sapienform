@@ -27,7 +27,7 @@ DIG_WRITES = {
     "paint", "project", "reminisce", "want", "watch",
 }
 DIG_READS = {
-    "act", "arc", "attention", "body-economy", "capacities", "close", "compare", "consult", "days", "digs",
+    "act", "arc", "attention", "body-economy", "capacities", "close", "compare", "consult", "day-letter", "days", "digs",
     "field-notes", "gpt", "history", "inventory", "know", "library", "list", "mind-now", "name-organs", "open", "organs",
     "record", "review-brief", "review-briefs", "sky", "take-ons", "thread", "turn-steps",
     "wants",

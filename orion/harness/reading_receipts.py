@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 from orion.cognition.cortex_payload_extract import looks_like_error_text
-from orion.dig.invocation import command_position, dig_invocations, shell_tokens
+from orion.dig.invocation import command_position, dig_invocations, is_direct_dig_argv, shell_tokens
 from orion.schemas.reading import (
     DurableReadingReceiptV1,
     ReadingRecommendationOutcomeV1,
@@ -102,6 +102,18 @@ class _PendingCall:
     # internal_read, url/fetch_kind above only mirror invocations[0]; rows are
     # built from this list.
     invocations: list[tuple[SourceFetchKind, str]] = field(default_factory=list)
+    # internal_read from Bash only: the one dig command was the whole call, so the output is its own.
+    sole_command: bool = False
+
+
+# Claude Code's tool that starts a sub-agent ("Task" is its older name).
+_SUB_AGENT_TOOLS = frozenset({"Agent", "Task"})
+
+
+def _parent_tool_use_id(step: dict[str, Any]) -> Any:
+    """Set by Claude Code on a sub-agent's messages: the Agent call it runs under. None for the turn's own."""
+    raw = step.get("raw")
+    return raw.get("parent_tool_use_id") if isinstance(raw, dict) else None
 
 
 def _content_blocks(step: dict[str, Any]) -> list[dict[str, Any]]:
@@ -263,6 +275,20 @@ def internal_bash_reads(command: Any) -> list[tuple[SourceFetchKind, str]]:
         found.append((pos, 0, "self_model", identity))
     found.sort(key=lambda item: (item[0], item[1]))
     return [(kind, identity) for _, _, kind, identity in found]
+
+
+def is_sole_dig_command(command: Any) -> bool:
+    """True when a Bash call runs one plain dig command and nothing else.
+
+    A pipe, a redirect, a second command, a wrapper or a ``$(...)`` makes it False: the output is then not
+    known to be all of that command's own output.
+    """
+    if not isinstance(command, str) or _unquoted_shell_metachar(command) or "`" in command or "$(" in command:
+        return False
+    tokens = shell_tokens(command.strip())
+    if not tokens or not is_direct_dig_argv(tokens):
+        return False
+    return _argv_end(tokens, 0) == len(tokens)
 
 
 def self_model_bash_query(command: Any) -> str | None:
@@ -653,12 +679,19 @@ class ReadingReceiptTracker:
         self._successful_fetch_urls: list[str] = []
         self._successful_fetches: list[SourceFetchEvidenceV1] = []
         self._anonymous_id = 0
+        # Only Claude Code's own mark tells a sub-agent's call from this turn's. When a turn started a sub-agent and
+        # no mark was ever seen, the calls after that start may be either's, so none counts as this turn's own.
+        self._after_sub_agent_ids: set[str] = set()
+        self._started_sub_agent = False
+        self._saw_sub_agent_mark = False
 
     def observe(self, step: dict[str, Any]) -> None:
+        if _parent_tool_use_id(step):
+            self._saw_sub_agent_mark = True
         for block in _content_blocks(step):
             block_type = str(block.get("type") or "")
             if block_type == "tool_use":
-                self._observe_tool_use(block)
+                self._observe_tool_use(block, own=not _parent_tool_use_id(step))
             elif block_type == "tool_result":
                 self._observe_tool_result(block)
 
@@ -669,10 +702,15 @@ class ReadingReceiptTracker:
         self._anonymous_id += 1
         return f"missing-tool-use-id-{self._anonymous_id}"
 
-    def _observe_tool_use(self, block: dict[str, Any]) -> None:
+    def _observe_tool_use(self, block: dict[str, Any], *, own: bool = True) -> None:
+        """``own`` is False for a sub-agent's call: its output went to the sub-agent, not to this turn."""
         name = str(block.get("name") or "")
         arguments = block.get("input")
         tool_use_id = self._tool_use_id(block)
+        if name in _SUB_AGENT_TOOLS:
+            self._started_sub_agent = True
+        elif self._started_sub_agent:
+            self._after_sub_agent_ids.add(tool_use_id)
         if name == _RECOMMEND_TOOL:
             args = arguments if isinstance(arguments, dict) else {}
             raw_url = str(args.get("url") or "").strip()
@@ -720,6 +758,9 @@ class ReadingReceiptTracker:
                     tool_name=name,
                     fetch_kind=reads[0][0],
                     invocations=reads,
+                    # A background call answers with a notice, not with the dig's output.
+                    sole_command=own and not args.get("run_in_background")
+                    and len(reads) == 1 and is_sole_dig_command(args.get("command")),
                 )
                 return
         if _is_self_model_introspect(name):
@@ -793,6 +834,7 @@ class ReadingReceiptTracker:
                             tool_use_id=raw_id,
                             invocation_index=index,
                             result_error_lines=error_lines,
+                            result_chars=len(body.strip()) if pending.sole_command else None,
                         )
                     )
             return
@@ -829,7 +871,10 @@ class ReadingReceiptTracker:
         ``kind`` so Epic 1 can query them without treating them as outside
         fetches. Tool-trace evidence, not model prose -- see
         SourceFetchEvidenceV1."""
-        return list(self._successful_fetches)
+        if self._saw_sub_agent_mark or not self._after_sub_agent_ids:
+            return list(self._successful_fetches)
+        return [row.model_copy(update={"result_chars": None}) if row.tool_use_id in self._after_sub_agent_ids else row
+                for row in self._successful_fetches]
 
     def outcomes(self) -> list[ReadingRecommendationOutcomeV1]:
         outcomes: list[ReadingRecommendationOutcomeV1] = []

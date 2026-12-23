@@ -220,6 +220,11 @@ TemporalSourceKind = Literal[
     # do not use that list. It does not answer 422.
     # An older Hub 422s the order; Prime retries.
     "chore",
+    # One moment of a fix picked from a written daily letter (orion/chores/letter_chore.py): offered, refused, taken,
+    # review, nothing_to_fix, blocked, unclear, never_ran. Hub inserts the row (source_table hub). Experience only, no
+    # magnitude: salience NULL. ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers (orion-thought,
+    # orion-prediction) and orion-durable-runs before orion-hub writes the first one.
+    "letter_chore",
     # Feeling Patch 1 shadow transition (docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md):
     # one budgeted feeling transition (onset, escalation, valence_up, valence_shift, stagnation, recovered)
     # written by orion-durable-runs' feeling shadow node (source_table 'feeling'). Experience only (no arc folds it).

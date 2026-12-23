@@ -1865,6 +1865,7 @@ class EndogenousOutreach:
         self._bus: Any = None
         self._harness_rpc_bus: Any = None
         self._task: Optional[asyncio.Task] = None
+        self._mark_alarm: Optional[Any] = None
         # One outreach at a time: the background tick and the debug trigger
         # endpoint would otherwise both pass the cooldown gate while the other
         # is still inside _generate, and each only bumps the counters after
@@ -1952,6 +1953,18 @@ class EndogenousOutreach:
         # to `bus` itself only if no forked client was passed (test/direct
         # callers), same as the real call site's own `or bus`.
         self._harness_rpc_bus = harness_rpc_bus or bus
+        # Before the `enabled` check: readings, curiosity and the office door send through this object with the tick off.
+        if self.notify_client is None:
+            logger.warning("outreach_mark_alarm_skipped reason=no_notify_client")
+        elif self._mark_alarm is None:
+            try:    # a guard must not take outreach, or what main.py starts after it, down with it
+                from scripts.outreach_mark_alarm import OutreachMarkAlarm
+
+                alarm = OutreachMarkAlarm(self.notify_client)
+                alarm.start()
+                self._mark_alarm = alarm
+            except Exception:  # noqa: BLE001
+                logger.exception("outreach_mark_alarm_start_failed")
         if not self.enabled:
             logger.info("endogenous_outreach disabled")
             return
@@ -1968,6 +1981,9 @@ class EndogenousOutreach:
         )
 
     async def stop(self) -> None:
+        if self._mark_alarm is not None:
+            await self._mark_alarm.stop()
+            self._mark_alarm = None
         if self._task and not self._task.done():
             self._task.cancel()
             try:

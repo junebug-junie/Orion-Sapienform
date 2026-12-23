@@ -1048,6 +1048,19 @@ WHERE result_json ? 'grounding'
 ORDER BY decided_at DESC LIMIT 10;
 ```
 
+#### The lost-mark alarm (issue #5765)
+
+Every message Orion starts is saved with `client_meta.unsolicited = true`. The reachable forecast needs that
+mark to leave those hours out of its clean number. `scripts/outreach_mark_alarm.py` checks every 5 minutes that
+each `sent` row of the last 3 days (older than 10 minutes) has a marked chat row. If one does not, Juniper gets
+one attention notice, and the log says `outreach_mark_missing` (the row has no mark) or `outreach_row_missing` (no row at
+all). Each kind is told at most once a day, across restarts: it reads the notices already saved in `notify_requests`. If the check itself fails for 6 hours, she gets a
+notice about that, at most once a day. A pass that ran says `outreach_mark_check_ran` in the log every 6 hours. It starts from the send
+record, so a stretch where Orion chose to be quiet raises nothing. It cannot see a message whose send was never
+recorded (`record_in_thread`, the consult brief), or a notice that orion-notify accepted and then lost. It runs even
+when the outreach tick is off. It does not run without `NOTIFY_BASE_URL` (log: `outreach_mark_alarm_skipped`) or
+with `ORION_BUS_ENABLED` off (no outreach is sent then either: every door sends through the same object). With the decision log off it cannot check, which counts as the check failing.
+
 #### Evals
 
 `services/orion-hub/evals/` is this service's first eval directory. It exists

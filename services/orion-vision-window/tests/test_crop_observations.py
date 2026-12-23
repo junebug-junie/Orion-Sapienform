@@ -164,3 +164,25 @@ def test_osnet_shadow_fields_ride_along_and_are_omitted_while_empty() -> None:
         face_thumb_ref: Optional[str] = None
 
     OldCrop.model_validate(data["crops"][1])
+
+
+def test_adaface_shadow_fields_ride_along_and_an_old_writer_refuses_only_a_filled_crop() -> None:
+    """Why orion-sql-writer deploys first: VisionCropV1 refuses a field it does not know."""
+    import pytest
+    from pydantic import ValidationError, create_model
+
+    from app.main import _crop_payload
+    from orion.schemas.vision import VisionCropV1
+
+    sent = {"adaface_embedding": [0.0] * 511 + [1.0], "adaface_model_id": "adaface:x", "adaface_norm": 21.5,
+            "adaface_face_px": 33.0, "adaface_face_prob": 0.98}
+    objs = [VisionObject(label="person", score=0.9, box_xyxy=[1, 2, 3, 4], zone="walkway", embedding=VEC, **sent),
+            VisionObject(label="person", score=0.9, box_xyxy=[5, 6, 7, 8], zone="walkway", embedding=VEC)]
+    filled, empty = _crop_payload(build_crop_observation(_artifact(objs)))["crops"]
+    assert {k: filled.get(k) for k in sent} == sent
+    assert not set(sent) & set(empty)
+    OldCrop = create_model("OldCrop", __config__=VisionCropV1.model_config, **{
+        n: (f.annotation, f) for n, f in VisionCropV1.model_fields.items() if n not in sent})
+    OldCrop.model_validate(empty)
+    with pytest.raises(ValidationError, match="adaface_norm"):
+        OldCrop.model_validate(filled)

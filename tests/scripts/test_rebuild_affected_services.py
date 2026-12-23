@@ -1320,6 +1320,17 @@ def test_mapping_starts_the_writer_before_hub_and_durable_runs() -> None:
     assert planned.index("orion-sql-writer") < planned.index("orion-durable-runs")
 
 
+def test_mapping_starts_the_writer_before_the_vision_window_and_a_failed_writer_holds_it() -> None:
+    """An old writer refuses crop rows that carry a new vector field, and nothing replays them."""
+    import yaml
+
+    mod = _module()
+    order = yaml.safe_load((ROOT / "scripts" / "service_rebuild_paths.yaml").read_text(encoding="utf-8"))["start_before"]
+    assert mod.apply_start_before(["orion-vision-window", "orion-sql-writer"], order) == [
+        "orion-sql-writer", "orion-vision-window"]
+    assert mod.blocked_by_predecessor("orion-vision-window", ["orion-sql-writer"], order)
+
+
 def test_mapping_starts_the_governor_before_hub_and_a_failed_governor_holds_hub() -> None:
     """An old governor refuses the longer recent-message list a new Hub sends (PR #5715)."""
     import yaml

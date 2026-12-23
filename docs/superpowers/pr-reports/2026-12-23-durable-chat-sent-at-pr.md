@@ -56,6 +56,12 @@ None apply: this carries one field and changes no model call.
 
 Not urgent. orion-hub, orion-cortex-orch and orion-durable-runs, before anything submits a durable chat turn. The new field is only sent for `chat.orion_turn`, which nothing submits, so the order does not matter now. NOT DEPLOYED.
 
+## Risks
+
+- `orion/grammar/reply_base_rate.py` reads `chat_history_log.created_at`, the save time, and an outreach act is graded against it. A retried message would be saved later still. Not changed here.
+- Nothing in a saved row marks a send time that fell back to the turn's start; only the log warning `unified_turn_send_time_missing` does. A durable turn can not fall back: it is refused without the time.
+- UNVERIFIED live until the switch is deployed. The proof is a message answered on attempt 2 or later whose `chat_message` time equals the run's stored `sent_at`.
+
 ## Review findings fixed
 
 - Finding: the degraded save had no send-time test (from PR #5806).

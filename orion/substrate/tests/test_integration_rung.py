@@ -65,7 +65,7 @@ def rate(world, spec, which, runs=12, n_null=60) -> float:
 
 def test_parts_are_frozen():
     """Changing a part, a left-out kind or the window needs a dated revision of the spec, named here with the new hash."""
-    assert (ir.SPEC_REVISION, ir.parts_hash()) == ("2026-12-22-integration-over-now-organs-design rev 7", "ab43893ac121f7dc")
+    assert (ir.SPEC_REVISION, ir.parts_hash()) == ("2026-12-22-integration-over-now-organs-design rev 7", "802a477ceed9b333")
 
 
 def test_parts_and_left_out_do_not_overlap_and_cover_the_window():
@@ -317,6 +317,35 @@ def test_control_5_an_outage_must_be_marked(world):
     assert rate(world, ("outage_unmarked", None, ("1_raw",)), "1_raw") >= 0.3
 
 
+def test_short_outages_only_hit_parts_that_ever_fall_silent(world, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(ic.ir, "run_passes", lambda rows, *a, **k: seen.update(c=rows) or {})
+    monkeypatch.setattr(ic, "simulate", lambda models, g, rng: np.ones((g.n, len(models))))
+    ic.one_run(replace(world, can_fall_silent=(True, True, True, False)), ("outage_short", None, ()), 0)
+    zero = seen["c"] == 0
+    assert 10 <= zero[:, 0].sum() <= 2 * ic.SHORT_OUTAGES and not zero[:, 3].any()
+    assert (zero[:, 0] == zero[:, 1]).all() and (zero[:, 0] == zero[:, 2]).all()
+
+
+def test_an_hour_without_a_shared_service_is_missing(monkeypatch):
+    rp = script("integration_rung_replay")
+    hops = [[str(h), n] for h in range(648) for n in ("cortex-exec", "orion-hub", "llm-gateway", "orion-gpu-pool", "orion-durable-runs")
+            if not (h == 7 and n == "cortex-exec")]
+    monkeypatch.setattr(rp, "read", lambda q: hops if "hops" in q else [[str(h), "1"] for h in range(648) if h != 9])
+    down, rec = rp.missing_hours()
+    assert np.flatnonzero(down).tolist() == [7, 9]
+    assert rec["hours_silent_by_shared_service"]["cortex-exec"] == 1 and rec["hours_without_a_record"] == 1
+    monkeypatch.setattr(rp, "read", lambda q: [] if "hops" in q else [[str(h), "1"] for h in range(648)])
+    with pytest.raises(SystemExit):
+        rp.missing_hours()
+
+
+def test_the_real_score_uses_every_arrangement_once():
+    s = ir.draw_shifts(4, ir.EVERY_SHIFT, np.random.default_rng(0))
+    assert len(s) == 840 == len({tuple(r) for r in s}) and all(len(set(r)) == 4 for r in s.tolist())
+    assert len(ir.draw_shifts(5, ir.EVERY_SHIFT, np.random.default_rng(0))) == 2520
+
+
 def test_control_6_the_queue_needs_pass_3(world):
     spec = ("queue_others", ("over_twelve_hours", 0.75), ("2_copies", ir.HEADLINE, ir.STRICT, "juniper_only"))
     assert rate(world, spec, "2_copies") >= 0.8
@@ -327,7 +356,7 @@ def test_control_6_the_queue_needs_pass_3(world):
 def judged(*, leak=None, blind=False, hidden=(), outage=0.0, limit=0.5) -> dict:
     """judge() on made-up rates. ``leak`` is (kind, drive, pass) that stays above."""
     rate_ = lambda x: {"above": x, "median_bits": 0.0}  # noqa: E731
-    res = {(k, None): {p: rate_(0.0) for p in ic.LINKED} for k in ("independent", "outage", "outage_unmarked")}
+    res = {(k, None): {p: rate_(0.0) for p in ic.LINKED} for k in ("independent", "outage", "outage_unmarked", "outage_short")}
     res["outage", None]["1_raw"] = rate_(outage)
     res |= {(k, s): {p: rate_(0.0 if blind else 1.0) for p in ic.LINKED} for k in ("one_system", "one_system_own_queue") for s in (0.4, 0.8)}
     res["one_system_own_queue", 0.4][ir.STRICT] = rate_(0.2)
@@ -432,7 +461,7 @@ def test_the_sentence_is_picked_by_the_table():
     assert "down to the strength this test can detect (X)" in s()["sentence"]
     for v in (s(), s(**{"1": True, "2": True}), s(**{"3a": True, "3b": True})):
         assert "2 job ids shared" in v["sentence"] and "took out 3 rows" in v["sentence"]
-        assert "Talk, memory, body and noticing were not measured" in v["sentence"] and "2,157" in v["sentence"]
+        assert "Talk, memory, body and noticing were not measured" in v["sentence"]
     assert ir.sentence(None, refused="a control failed") == {"verdict": "could_not_measure", "sentence": "Could not measure.", "why": "a control failed"}
 
 
@@ -451,6 +480,12 @@ def test_the_sentence_says_what_is_not_ruled_out():
     assert "weekly rhythm" not in ir.sentence(both | {ir.SLOW: fake(1.0)})["sentence"]
     assert "in only 21% of simulated runs" in ir.sentence(both, strict_finds=0.21)["sentence"]
     assert "in only" not in ir.sentence(scores(), strict_finds=0.21)["sentence"]
+    assert "is not known" in ir.sentence(both)["sentence"]
+    assert "read as a link in 7% of simulated runs" in ir.sentence(both, outage_reads=0.07)["sentence"]
+    assert "outage" not in ir.sentence(scores(), outage_reads=0.07)["sentence"]
+    assert "Noticing: 5,236 rows" in ir.sentence(both, noticing=ir.noticing_text(5236, 2157, 32))["sentence"]
+    beside = ir.sentence(both, second="Second version.")["sentence"]
+    assert beside.startswith("Second version. ") and "printed beside it" not in beside
     assert "home but neither seen nor writing" in ir.sentence(both)["sentence"]
 
 
@@ -577,9 +612,13 @@ def test_the_real_run_refuses_after_a_failed_control_and_works_after_a_pass(worl
     def record(passed):
         seen = {ir.HEADLINE: {"strength": 0.4, "bits_per_step": 0.03}}
         c = {"passed": passed, "failures": [] if passed else ["4 juniper: leaks"],
-             "2_one_system": {"one_system": {"what_this_test_can_see": seen}, "strict_pass_finds_it_when_own_jobs_fill_the_queue": 0.2}}
+             "2_one_system": {"one_system": {"what_this_test_can_see": seen}, "strict_pass_finds_it_when_own_jobs_fill_the_queue": 0.2},
+             "5_outage": {"short_unmarked": {ir.HEADLINE: {"above": 0.03}}}}
         record_failed = {"passed": False}
-        return {"real_window_scored": False, "versions": {"main": {"controls": {"1.0h": c, "3.0h": record_failed}, "pass_2": {"shared_job_ids": 0, "rows_removed": 0}}}}
+        return {"real_window_scored": False, "census": {"metacog_observation": {"rows": 5000}},
+                "reach": {"metacog_observation": {"same_id_rows": 32}},
+                "count_queries": {"noticing": {"rows": [["transport", "whole route", "2000"], ["chat_turn", "", "9"]]}},
+                "versions": {"main": {"controls": {"1.0h": c, "3.0h": record_failed}, "pass_2": {"shared_job_ids": 0, "rows_removed": 0}}}}
 
     def read(sql):
         if "heartbeat_seat_rollup_5m" in sql:
@@ -599,13 +638,15 @@ def test_the_real_run_refuses_after_a_failed_control_and_works_after_a_pass(worl
     saved = []
     real.score_real(out, *args, seed=1, network_nulls=2, save=lambda: saved.append("checks_beside_the_score" in out["versions"]["main"]))
     main = out["versions"]["main"]
+    assert "Noticing: 5,000 rows, 2,000 summed over whole routes, 32 sharing" in out["sentence"]["sentence"]
+    assert main["scores"]["1.0h"]["1_raw"]["distinct_null_draws"] == 840
     assert saved == [False, True]  # the score is on disk before any side check runs
     assert main["scores"]["1.0h"]["1_raw"]["scored_pairs"] == 497 - 11  # ten missing hours touch eleven pairs
     assert main["scored_dates"].startswith("2026-11-25 to 2026-12-16 (21 days")
     assert not [k for k, v in main["checks_beside_the_score"].items() if "error" in v]
     assert out["real_window_scored"] and set(main["scores"]["1.0h"]) == set(ir.PASSES)
-    assert main["scores"]["3.0h"] == {"not_printed": "its own controls failed"}
-    assert main["scores"]["0.5h"] == {"not_printed": "its controls did not run"}
+    assert main["scores"]["3.0h"] == {"not_measured": "its own controls failed"}
+    assert main["scores"]["0.5h"] == {"not_measured": "its controls did not run"}
     assert set(main["checks_beside_the_score"]) == {"known_hand_offs", "cites", "arcs", "rest", "stability", "not_a_restatement", "joint_silence"}
     assert out["comparison_arm"]["complete_hours"] == 648 and main["network"]["decides"] is False
     assert "e^" not in out["sentence"]["sentence"] and "multiplies" in out["sentence"]["sentence"]
@@ -657,6 +698,8 @@ def test_a_controls_run_never_looks_at_how_the_real_parts_line_up(tmp_path, monk
                  for p, m in zip(NAMES, (1, 3, 1, 11)) for t in range(ir.WINDOW_HOURS) for i in range(rng.poisson(m * rng.gamma(2) / 2))]
 
     def read(sql):
+        if "bus_traffic_rollup_5m" in sql:
+            return [[str(h), n] for h in range(ir.WINDOW_HOURS) for ns in rp.SHARED_SERVICES.values() for n in ns]
         if "floor(" in sql:
             return [[str(h), "5"] for h in range(ir.WINDOW_HOURS)]
         if "FROM retro_sitting" in sql:

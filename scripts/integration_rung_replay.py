@@ -50,6 +50,8 @@ OTHER_HOLDERS = ("cortex-exec", "cortex-orch", "orion-topic-foundry", "orion-mem
 IN_WINDOW = f"occurred_at >= '{ir.WINDOW_START}' AND occurred_at < '{ir.WINDOW_END}'"
 HOURS = f"extract(epoch FROM occurred_at - '{ir.WINDOW_START}'::timestamptz) / 3600"
 
+SEED = 3296
+
 COUNT_QUERIES = {
     "noticing": """SELECT m.trigger_kind, CASE WHEN m.trigger_kind = 'transport' THEN
   CASE WHEN m.trigger_reason LIKE 'transport:rpc_timeout%' THEN 'one call' ELSE 'whole route' END END AS grain, count(*)
@@ -127,19 +129,38 @@ def load_sittings() -> tuple[np.ndarray, np.ndarray]:
     return np.array([float(a) for a, _ in got]), np.array([float(b) for _, b in got])
 
 
+# Every part goes through these. If one of them left no trace on the bus for an hour, no part's silence counts.
+SHARED_SERVICES = {"cortex-exec": ("cortex-exec", "orion-cortex-exec"), "hub": ("hub", "orion-hub"),
+                   "llm-gateway": ("llm-gateway",), "gpu-pool": ("orion-gpu-pool",), "durable-runs": ("orion-durable-runs",)}
+
+
 def missing_hours() -> tuple[np.ndarray, dict]:
-    """Hours in which the record itself was not being written. Judged from the two kinds that are written all the time
-    and are in no part, so a quiet part is never mistaken for an outage."""
+    """Hours to leave out: the record itself was not being written, or a service every part goes through was silent.
+    No part's own rows are used, so a quiet part is never mistaken for an outage."""
     got = read(f"""SELECT floor({HOURS})::int, count(*) FROM temporal_self_event
       WHERE source_kind IN ('attention_row', 'prediction_surprise') AND {IN_WINDOW} GROUP BY 1""")
-    seen = np.zeros(ir.WINDOW_HOURS, dtype=bool)
+    down = np.ones(ir.WINDOW_HOURS, dtype=bool)
     for h, _ in got:
-        seen[int(h)] = True
-    return ~seen, {
-        "how": "an hour is missing when neither attention_row nor prediction_surprise wrote a row in it",
-        "missing_hours": int((~seen).sum()),
-        "cannot_tell": "nothing Orion's login can read says when one part's own writer was down, so an outage of a single "
-                       "part reads as silence. The longest silence of each part is printed instead.",
+        down[int(h)] = False
+    no_record = int(down.sum())
+    hops = read(f"""SELECT DISTINCT floor(extract(epoch FROM bucket_start - '{ir.WINDOW_START}'::timestamptz) / 3600)::int, o
+      FROM bus_traffic_rollup_5m, jsonb_array_elements(hops) e, unnest(ARRAY[e->>'from_organ', e->>'to_organ']) o
+      WHERE bucket_start >= '{ir.WINDOW_START}' AND bucket_start < '{ir.WINDOW_END}'
+        AND o IN ({','.join(repr(n) for ns in SHARED_SERVICES.values() for n in ns)})""")
+    silent = {}
+    for service, names in SHARED_SERVICES.items():
+        up = np.zeros(ir.WINDOW_HOURS, dtype=bool)
+        up[[int(h) for h, o in hops if o in names]] = True
+        silent[service] = int((~up).sum())
+        down |= ~up
+    if down.mean() > 0.25:
+        raise SystemExit(f"{down.mean():.0%} of hours have no trace of a shared service: the bus record is not usable here")
+    return down, {
+        "how": "an hour is missing when neither attention_row nor prediction_surprise wrote a row in it, or when a service "
+               "every part goes through left no trace in bus_traffic_rollup_5m",
+        "missing_hours": int(down.sum()), "hours_without_a_record": no_record, "hours_silent_by_shared_service": silent,
+        "cannot_tell": "an outage of one part's own writer still reads as silence. equilibrium_service_transitions records "
+                       "each service going down, and Orion's login may not read it (issue #5627).",
     }
 
 
@@ -212,6 +233,7 @@ def main() -> int:
     t0 = time.time()
     out: dict = {
         "spec": ir.SPEC_REVISION, "changed_from_rev_6": list(ir.DEPARTURES), "generated_at": datetime.now(timezone.utc).isoformat(), "parts_hash": ir.parts_hash(),
+        "seeds": {"controls": "0 to runs - 1, mixed with the control's name", "real": SEED},
         "window": {"from": ir.WINDOW_START, "to": ir.WINDOW_END, "hours": ir.WINDOW_HOURS}, "real_window_scored": False,
         "count_queries": {k: {"sql": q, "rows": read(q)} for k, q in COUNT_QUERIES.items()},
     }
@@ -255,6 +277,7 @@ def main() -> int:
                 names=names, grid=grid, models=tuple(ic.fit_part(counts[:, i], grid.per_day) for i in range(len(names))),
                 causes=causes_on(grid, turns, seen, waits, ms, owner, names, sittings if outreach else None),
                 turns=turns, waits=waits, waited_ms=ms, wait_owner=owner,
+                can_fall_silent=tuple(checks[n].longest_silence_h >= 1 for n in names),
             )
             worlds[version, h] = (world, mine)
             c = ic.run_controls(world, pool_runner(world, args.workers), runs=args.runs)
@@ -269,7 +292,7 @@ def main() -> int:
     if args.score_real:
         from scripts.integration_rung_real import score_real  # kept apart so a controls run cannot reach it
         # Saved as soon as the scores exist, and again after the side checks: a real result is never lost.
-        score_real(out, worlds, down, to_grid, read, seed=3296, save=lambda: save(args.out, out))
+        score_real(out, worlds, down, to_grid, read, seed=SEED, save=lambda: save(args.out, out))
     out["runtime_s"] = round(time.time() - t0, 1)
     save(args.out, out)
     print(f"real window scored: {out['real_window_scored']}; runtime {out['runtime_s']} s; {args.out / 'results.json'}")

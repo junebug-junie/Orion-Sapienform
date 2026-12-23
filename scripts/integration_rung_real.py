@@ -150,7 +150,8 @@ def known_hand_offs(rows: Sequence[ir.Row], world: ic.World, missing: np.ndarray
     kept, _ = ir.drop_copies(rows)
     handed = ir.handed_on(kept)
     left = [r for i, r in enumerate(kept) if i not in handed]
-    again = ir.run_passes(left, world.names, world.grid, world.causes, missing=missing, seed=seed, passes=(ir.HEADLINE,))[ir.HEADLINE]
+    again = ir.run_passes(left, world.names, world.grid, world.causes, missing=missing, seed=seed, passes=(ir.HEADLINE,),
+                          n_null=ir.EVERY_SHIFT)[ir.HEADLINE]
     thoughts = [r for r in rows if r.part == "prime"]
     return {"rows_taken_out": len(handed), "by_part": dict(Counter(kept[i].part for i in handed)), "score_without_them": again.to_dict(),
             "prime_thoughts_with_no_stored_wake": sum(not r.woke for r in thoughts), "prime_thoughts": len(thoughts)}
@@ -190,12 +191,20 @@ def scored_dates(grid: ir.Grid) -> str:
     return f"{start:%Y-%m-%d} to {start + timedelta(days=days):%Y-%m-%d} ({days:.0f} days; the last {ir.SPAN_DAYS} only feed the null)"
 
 
+SECOND = ("Second version, with outreach as a fifth part. It never replaces the main result: outreach wrote in under a "
+          "quarter of the hours, below the line a part needs.")
+
+
 def score_real(out: dict, worlds: Mapping, down: np.ndarray, to_grid: Callable, read: Reader, *, seed: int,
                network_nulls: int = NETWORK_NULLS, save: Callable[[], None] = lambda: None) -> None:
     """Fills ``out``. A version whose main-grain controls failed is refused; another grain that failed is left out.
 
     Every score and the sentence are saved before any side check runs."""
     main_hours = ir.GRAINS[0]
+    noticing = ir.noticing_text(
+        out["census"]["metacog_observation"]["rows"],
+        sum(int(n) for _, grain, n in out["count_queries"]["noticing"]["rows"] if grain == "whole route"),
+        out["reach"]["metacog_observation"]["same_id_rows"])
     todo = []
     for version, rec in out["versions"].items():
         why = rec.get("refused")
@@ -208,18 +217,21 @@ def score_real(out: dict, worlds: Mapping, down: np.ndarray, to_grid: Callable, 
         for h in ir.GRAINS:
             controls = rec["controls"].get(f"{h}h")
             if controls is None or not controls["passed"]:
-                rec["scores"][f"{h}h"] = {"not_printed": "its controls did not run" if controls is None else "its own controls failed"}
+                rec["scores"][f"{h}h"] = {"not_measured": "its controls did not run" if controls is None else "its own controls failed"}
                 continue
             world, rows = worlds[version, h]
             missing = np.repeat(to_grid(down, world.grid)[:, None], len(world.names), axis=1)
-            scores = ir.run_passes(rows, world.names, world.grid, world.causes, missing=missing, seed=seed)
+            scores = ir.run_passes(rows, world.names, world.grid, world.causes, missing=missing, seed=seed,
+                                   n_null=ir.EVERY_SHIFT)
             out["real_window_scored"] = True
             rec["scores"][f"{h}h"] = {k: s.to_dict() for k, s in scores.items()}
             if h == main_hours:
                 rec["scored_dates"] = scored_dates(world.grid)
                 rec["result"] = ir.sentence(
                     scores, copies=rec["pass_2"], detectable=ic.detectable_text(controls),
-                    strict_finds=controls["2_one_system"]["strict_pass_finds_it_when_own_jobs_fill_the_queue"])
+                    strict_finds=controls["2_one_system"]["strict_pass_finds_it_when_own_jobs_fill_the_queue"],
+                    outage_reads=controls["5_outage"]["short_unmarked"][ir.HEADLINE]["above"], noticing=noticing,
+                    second="" if version == "main" else SECOND)
                 todo.append((version, rec, world, rows, missing, scores[ir.HEADLINE]))
     # Only the main version ever gives the sentence.
     out["sentence"] = out["versions"]["main"]["result"]

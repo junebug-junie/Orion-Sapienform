@@ -23,7 +23,9 @@ on held-out days, so this module has its own held-out linear score.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
+import math
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from typing import Iterable, Mapping, Sequence
@@ -39,7 +41,10 @@ DEPARTURES = (
     "every shared cause is taken out with its square as well, so one shape of response is not assumed",
     "3b takes out the other jobs' waits and all waits as separate causes",
     "a pass that also takes out weekends and slow drift is printed, and named in the sentence when the link goes with it",
-    "controls 4 and 6 have a fourth version, parts answering one after another; control 7 is new (weekend, level change)",
+    "controls 4 and 6 have two more versions, parts answering one after another and hours apart; control 7 is new (weekend, level change)",
+    "an hour in which a service every part goes through left no trace on the bus is marked missing",
+    "control 5 also has short unmarked outages, as long as that record leaves room for, and the sentence carries their rate",
+    "the real score is compared with every whole-day arrangement, not a sample of 200",
 )
 WINDOW_START = "2026-11-25T00:00:00+00:00"
 WINDOW_END = "2026-12-22T00:00:00+00:00"
@@ -50,6 +55,7 @@ GRAINS = (1.0, 0.5, 3.0)  # hours; the first is the main one
 SPAN_DAYS = 6
 BLOCK_DAYS = 3
 N_NULL = 200
+EVERY_SHIFT = 2520  # the real score: at least every arrangement of up to five parts, so nothing is sampled
 ABOVE = 0.975
 MIN_ACTIVE = 0.25
 CLOCK_CV = 0.35
@@ -98,7 +104,7 @@ def parts_hash() -> str:
         "parts": {k: list(v) for k, v in PARTS.items()}, "left_out": sorted(LEFT_OUT),
         "outreach_copies": list(OUTREACH_COPY_SOURCES), "presence": list(PRESENCE_KINDS),
         "window": [WINDOW_START, WINDOW_END], "min_active": MIN_ACTIVE, "clock_cv": CLOCK_CV,
-        "score": [list(GRAINS), SPAN_DAYS, BLOCK_DAYS, N_NULL, ABOVE], "passes": list(PASSES), "departures": list(DEPARTURES),
+        "score": [list(GRAINS), SPAN_DAYS, BLOCK_DAYS, N_NULL, EVERY_SHIFT, ABOVE], "passes": list(PASSES), "departures": list(DEPARTURES),
     }
     return hashlib.sha256(json.dumps(frozen, sort_keys=True).encode()).hexdigest()[:16]
 
@@ -378,9 +384,12 @@ def prepare(
 
 
 def draw_shifts(n: int, draws: int, rng: np.random.Generator, span_days: int = SPAN_DAYS) -> np.ndarray:
-    """(draws, parts): whole days, 0 to span_days, all different within a draw."""
+    """(draws, parts): whole days, 0 to span_days, all different within a draw. When ``draws`` covers every
+    arrangement there is (840 for four parts, 2,520 for five), each one comes once and nothing is sampled."""
     if n > span_days + 1:
         raise ValueError(f"draw_shifts: {n} parts do not fit in 0..{span_days} days")
+    if draws >= math.perm(span_days + 1, n):
+        return np.array(list(itertools.permutations(range(span_days + 1), n)))
     return np.stack([rng.permutation(span_days + 1)[:n] for _ in range(draws)])
 
 
@@ -594,11 +603,14 @@ def check_parts(counts: np.ndarray, names: Sequence[str], grid: Grid) -> dict[st
 
 # --- Wording ------------------------------------------------------------------------------------
 
-NOT_MEASURED = (
-    "Talk, memory, body and noticing were not measured in it. The version with outreach is printed beside it. "
-    "Noticing: 5,236 rows, 2,157 summed over whole routes, 32 sharing an id with a part or a chat turn. "
-    "Hours when Juniper was home but neither seen nor writing are still in it."
-)
+LEFT_OUT_TEXT = "Talk, memory, body and noticing were not measured in it."
+UNSEEN_TEXT = "Hours when Juniper was home but neither seen nor writing are still in it."
+
+
+def noticing_text(rows: int, whole_routes: int, same_id: int) -> str:
+    """Counted in the same run as the score, so a moved window can never print an old count."""
+    return (f"Noticing: {rows:,} rows, {whole_routes:,} summed over whole routes, {same_id:,} sharing an id with a part "
+            "or a chat turn.")
 
 
 def cause_of_loss(scores: Mapping[str, Score]) -> str:
@@ -617,12 +629,14 @@ def cause_of_loss(scores: Mapping[str, Score]) -> str:
 
 def sentence(
     scores: Mapping[str, Score] | None, *, copies: Mapping | None = None, detectable: str = "",
-    refused: str | None = None, strict_finds: float | None = None,
+    refused: str | None = None, strict_finds: float | None = None, outage_reads: float | None = None,
+    noticing: str = "", second: str = "",
 ) -> dict:
     """The one sentence the spec's table allows, chosen by code, with everything that must travel with it.
 
     ``strict_finds``: how often 3b still finds a planted link of the detectable strength when the parts' own
-    jobs fill the queue (control 2)."""
+    jobs fill the queue (control 2). ``outage_reads``: how often short unmarked outages read as a link (control 5).
+    ``second``: set for the version with outreach only, and says why it is not the main result."""
     if refused or not scores:
         return {"verdict": "could_not_measure", "sentence": "Could not measure.", "why": refused or "nothing was scored"}
     a, b, raw = scores[HEADLINE], scores[STRICT], scores["1_raw"]
@@ -643,16 +657,21 @@ def sentence(
     else:
         verdict = "none_seen"
         text = f"No integration seen, down to the strength this test can detect ({detectable or 'not known'}): {num(a)}."
-    if a.above and strict_finds is not None:
-        text += (f" When the parts' own jobs fill the queue, taking all waits out finds a real link of that size in only "
-                 f"{strict_finds:.0%} of simulated runs.")
+    if a.above:
+        text += " When the parts' own jobs fill the queue, " + (
+            "how often taking all waits out still finds a real link is not known." if strict_finds is None else
+            f"taking all waits out finds a real link of that size in only {strict_finds:.0%} of simulated runs.")
+        text += " Short outages nobody marked " + (
+            "were not tested." if outage_reads is None else
+            f"read as a link in {outage_reads:.0%} of simulated runs with no link.")
     if a.above and SLOW in scores and not scores[SLOW].above:
         text += (" The link is not seen once weekends and slow drift are taken out too, so a weekly rhythm or a lasting "
                  "change that all of them share is not ruled out.")
     c = copies or {"shared_job_ids": 0, "rows_removed": 0}
-    text += (f" Pass 2 found {c['shared_job_ids']} job ids shared between parts and took out {c['rows_removed']} rows. "
-             + NOT_MEASURED)
-    return {"verdict": verdict, "sentence": text}
+    text += f" Pass 2 found {c['shared_job_ids']} job ids shared between parts and took out {c['rows_removed']} rows. "
+    text += " ".join(t for t in (LEFT_OUT_TEXT, "" if second else "The version with outreach is printed beside it.",
+                                 noticing, UNSEEN_TEXT) if t)
+    return {"verdict": verdict, "sentence": f"{second} {text}" if second else text}
 
 
 # --- Checks beside the score (they never change it) ---------------------------------------------

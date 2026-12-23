@@ -33,6 +33,9 @@ MIN_TESTED = 0.50
 STRENGTHS = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.8, 1.0, 1.25, 1.5)
 DRIVES = (0.25, 0.5, 0.75, 1.0, 1.5)  # same scale, for a common driver
 OUTAGE_SHARE = 0.10
+# What the bus record leaves room for in this window: 14 silences of one to two hours, none longer, in the
+# services every part goes through (cortex-exec 8, hub 6; bus_traffic_rollup_5m, counted 2026-12-23).
+SHORT_OUTAGES = 14
 CORE = ("1_raw", "2_copies", ir.HEADLINE, ir.STRICT)
 SHARED = ("2_copies", ir.HEADLINE, ir.STRICT)
 LINKED = CORE + ("juniper_only", "queue_only", ir.SLOW)
@@ -136,20 +139,21 @@ class World:
     waits: np.ndarray  # hours, every GPU wait
     waited_ms: np.ndarray
     wait_owner: np.ndarray  # part name, or "everything else"
+    can_fall_silent: tuple[bool, ...] | None = None  # a part that wrote in every hour had no outage; None: any can
 
     def queue(self, mine: bool) -> tuple[np.ndarray, np.ndarray]:
         use = np.ones(len(self.waits), dtype=bool) if mine else ~np.isin(self.wait_owner, self.names)
         return self.waits[use], self.waited_ms[use]
 
 
-HOWS = ("same_hour", "two_hours_later", "over_twelve_hours", "one_after_another")
+HOWS = ("same_hour", "two_hours_later", "over_twelve_hours", "one_after_another", "hours_apart")
 
 
 def response(times: np.ndarray, grid: ir.Grid, how: str, n: int, weights: np.ndarray | None = None) -> np.ndarray:
     """(steps, parts): how a common driver reaches each part, scaled to mean 0 and spread 1.
 
     The first three are the spec's. In the fourth the parts answer 0, 1, 2 and 3 hours later, in turn: the
-    case that looks most like one part driving the next. None has the exact shape pass 3 takes out (it
+    case that looks most like one part driving the next. In the fifth they answer 0, 3, 7 and 11 hours later. None has the exact shape pass 3 takes out (it
     uses log(1 + x)), so the control also tests the misfit.
     """
     s = grid.starts
@@ -161,6 +165,8 @@ def response(times: np.ndarray, grid: ir.Grid, how: str, n: int, weights: np.nda
         cols = [np.sqrt(ir.between(times, s - 12, s, weights))] * n
     elif how == "one_after_another":
         cols = [at(i % 4) for i in range(n)]
+    elif how == "hours_apart":
+        cols = [at((0, 3, 7, 11)[i % 4]) for i in range(n)]
     else:
         cols = [at({"same_hour": 0, "two_hours_later": 2}[how])] * n
     d = np.stack(cols, axis=1)
@@ -203,6 +209,12 @@ def one_run(world: World, spec: tuple, seed: int, n_null: int = ir.N_NULL) -> di
         down = _outages(g, rng)
         counts[down] = 0
         missing = np.repeat(down[:, None], len(names), axis=1) if kind == "outage" else None
+    elif kind == "outage_short":
+        counts = simulate(world.models, g, rng)
+        down = np.zeros(g.n, dtype=bool)
+        for a in rng.integers(0, g.n, SHORT_OUTAGES):
+            down[a:a + int(rng.integers(1, 3) / min(g.hours, 1.0))] = True
+        counts[np.ix_(down, np.ones(len(names), bool) if world.can_fall_silent is None else np.array(world.can_fall_silent))] = 0
     else:
         raise ValueError(kind)
     if kind == "one_system_own_queue":
@@ -259,7 +271,7 @@ def run_controls(world: World, run: Runner, *, runs: int = RUNS) -> dict:
     specs += [(k, s, LINKED) for k in ("one_system", "one_system_own_queue") for s in STRENGTHS]
     specs += [("copies", None, ("1_raw", "2_copies")), ("copies_no_ids", None, ("1_raw", "2_copies"))]
     specs += [(k, (h, d), SHARED) for k in ("juniper", "queue_others", "queue_all") for h in HOWS for d in DRIVES]
-    specs += [("outage", None, CORE), ("outage_unmarked", None, CORE)]
+    specs += [("outage", None, CORE), ("outage_unmarked", None, CORE), ("outage_short", None, CORE)]
     specs += [(k, s, CORE + (ir.SLOW,)) for k in CHANGES for s in CHANGE_SIZES]
     flat = run([(spec, seed) for spec in specs for seed in range(runs)])
     chunks = {(spec[0], spec[1]): flat[i * runs:(i + 1) * runs] for i, spec in enumerate(specs)}
@@ -336,10 +348,15 @@ def judge(res: Mapping[tuple, dict], runs: int, limit: float) -> dict:
                                            "by_drive": {str(d): v for d, v in ladder.items()}}
         if not tested:
             fails.append(f"{label[0]} {kind}: not tested, the cause never shows in any version")
-    out["5_outage"] = {"marked": res["outage", None], "unmarked": res["outage_unmarked", None]}
+    out["5_outage"] = {"marked": res["outage", None], "unmarked": res["outage_unmarked", None],
+                       "short_unmarked": res["outage_short", None]}
     quiet("5 outage", res["outage", None], CORE)
     # Not a gate: pass 3 does not claim to stop these. The rates travel with the result.
     out["7_slow_changes"] = {f"{k}:{s}": res[k, s] for k in CHANGES for s in CHANGE_SIZES if (k, s) in res}
+    judged = [(rates[p]["above"], f"{k} at {d}, {p}") for label in ("4_juniper", "6_queue") for k, v in out[label].items()
+              for d, rates in v["by_drive"].items() if float(d) <= v["judged_up_to"]
+              for p in ((ir.STRICT,) if k.startswith("queue_all") else (ir.HEADLINE, ir.STRICT))]
+    out["worst_judged_leak"] = dict(zip(("above", "where"), max(judged)))
     out["failures"], out["passed"] = fails, not fails
     return out
 

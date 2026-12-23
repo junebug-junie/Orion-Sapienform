@@ -56,6 +56,11 @@ READERS = {
 # only random no-outreach hours measure what is left of the loop. Never list a timer in READERS.
 TIMERS: dict[str, str] = {}
 CLEAN = re.compile(r"\b(?:outreach_timing_p|p_no_outreach)\b")
+# The code that sends Juniper something she did not ask for. A file that names this and the forecast is a timer.
+SENDS = re.compile(r"\b(?:EndogenousOutreach|tension_outreach_trigger|endogenous_outreach|unsolicited)\b")
+# Describes both in prose and reads no row.
+DESCRIBES = {"orion/inner_state_registry.py"}
+HOLD_OUT = re.compile(r"hold_?out", re.I)
 # These make, store, serve or grade the clean number. Any other file that names it is a timer.
 MAKERS = {
     "orion/prediction/outreach_timing.py",
@@ -67,11 +72,28 @@ MAKERS = {
 }
 
 
+def _proves_hold_out(root: Path, timer: str, test: str) -> bool:
+    """A test file with a test whose name says hold-out, and that names the timer. It cannot tell whether that
+    test is any good, or whether the hold-out is random: the pull request's reviewers check that."""
+    if not (test.endswith(".py") and _is_test(test) and (root / test).is_file()):
+        return False
+    text = (root / test).read_text(encoding="utf-8")
+    names = re.findall(r"^\s*(?:async )?def (test_\w+)", text, re.M)
+    return any(HOLD_OUT.search(n) for n in names) and re.search(rf"\b{re.escape(Path(timer).stem)}\b", text) is not None
+
+
 def timer_problems(root: Path, readers: dict[str, str], timers: dict[str, str]) -> list[str]:
-    out = [f"{f} names the clean number: list it in TIMERS" for f in readers
-           if f not in MAKERS and CLEAN.search((root / f).read_text(encoding="utf-8"))]
-    return out + [f"{f}: {t!r} is not a test file" for f, t in timers.items()
-                  if not (t.endswith(".py") and _is_test(t) and (root / t).is_file())]
+    out = []
+    for f in readers:
+        if f in MAKERS:
+            continue
+        text = (root / f).read_text(encoding="utf-8")
+        if CLEAN.search(text):
+            out.append(f"{f} names the clean number: list it in TIMERS")
+        elif f not in DESCRIBES and SENDS.search(text):
+            out.append(f"{f} names the forecast and the outreach sender: list it in TIMERS")
+    return out + [f"{f}: {t!r} has no hold-out test that names it" for f, t in timers.items()
+                  if not _proves_hold_out(root, f, t)]
 
 
 def _is_test(path: str) -> bool:
@@ -115,15 +137,19 @@ def test_a_timer_ships_with_its_hold_out():
 def test_the_hold_out_check_catches_a_timer_without_one(tmp_path):
     files = {"helper.py": "p = outreach_timing_p(row)", "query.sql": "SELECT p_no_outreach FROM t",
              "services/orion-prediction/app/send.py": "outreach_timing_p(row)", "grader.py": "SELECT p FROM t",
-             "test_hold.py": "", "README.md": ""}
+             "sender.py": "EndogenousOutreach().send(row['p'])",
+             "test_hold.py": "import helper\ndef test_helper_hold_out_is_random(): ...",
+             "test_empty.py": "", "test_other.py": "import other\ndef test_holdout(): ...",
+             "test_talk.py": "import helper  # hold-out\ndef test_send(): ...", "README.md": ""}
     for name, text in files.items():
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text(text)
     check = lambda readers, timers: [p.split()[0].rstrip(":") for p in timer_problems(tmp_path, readers, timers)]  # noqa: E731
-    names = ["helper.py", "query.sql", "services/orion-prediction/app/send.py"]
+    names = ["helper.py", "query.sql", "services/orion-prediction/app/send.py", "sender.py"]
     assert check(dict.fromkeys([*names, "grader.py"], "a reason"), {}) == names
     assert check({}, {"helper.py": "test_hold.py"}) == []
-    assert check({}, {"a.py": "test_gone.py", "b.py": "README.md", "c.py": "helper.py"}) == ["a.py", "b.py", "c.py"]
+    for not_proof in ("test_gone.py", "README.md", "helper.py", "test_empty.py", "test_other.py", "test_talk.py"):
+        assert check({}, {"helper.py": not_proof}) == ["helper.py"], not_proof
 
 
 def test_the_scan_catches_the_ways_outreach_could_reach_for_it(tmp_path):

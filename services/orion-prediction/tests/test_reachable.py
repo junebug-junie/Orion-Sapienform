@@ -581,6 +581,14 @@ def test_grade_flags_an_outreach_stamp_that_went_missing():
     assert R.verdict(rows)["outreach_vs_served"]["no_outreach_seen"] is None      # never marked
 
 
+def test_grade_counts_the_hours_that_have_no_row():
+    msgs = _bursty(20)
+    row = lambda h: {**R.forecast(msgs, T0 + timedelta(hours=h)), "happened": False}  # noqa: E731
+    v = R.verdict([row(h) for h in (243, 240, 241, 246)])["missing_hours"]
+    assert v == {"n": 3, "last": T0 + timedelta(hours=245)}       # 242, 244, 245
+    assert R.verdict([row(240), row(241)])["missing_hours"] == R.verdict([])["missing_hours"] == {"n": 0, "last": None}
+
+
 def test_grade_survives_a_row_the_marking_missed():
     msgs, pokes = _replies_follow_pokes(20)
     rows = [{**R.forecast(msgs, T0 + timedelta(days=d), outreach=pokes), "happened": False} for d in (12, 13)]

@@ -169,7 +169,12 @@ Descriptive. No bar.
 - `hub_vs_no_hub.no_outreach` and `n_hours_outreach` from PR #4099 stay. Their counts change when
   this deploys, because the session filter is gone.
 
-Nothing renders these on a page. They are in the JSON of `GET /reachable` only.
+`grade.missing_hours` (beside this block) counts hours with no row at all, and names the last one. It tells
+"no forecast was made" from "a forecast was made and refused". An outage still running shows as an old
+`current.origin` instead.
+
+Nothing renders these on a page and nothing alerts on them. They are in the JSON of `GET /reachable`
+only. The alarm for a stamp that stops is a ticket (see "Not built").
 
 ## Measured: replay, 2026-12-22
 
@@ -256,6 +261,8 @@ Log loss, lower is better. What it says:
 
 ## Not built
 
+- **An alarm for a stamp that stops.** The signs are on the rows and in the grade; nobody is told. Issue #5765,
+  to be done before the first timer ships.
 - **Option (a), an `outreach_open` input on the served model.** 1 if an unsolicited send landed in
   `[origin - HUB_REACH, origin)`. It would give the poke its own coefficient so the Hub
   coefficients on the served model stop absorbing it. It lives on the diagnostic model only; a timer
@@ -305,7 +312,9 @@ Log loss, lower is better. What it says:
    `test_every_way_the_outreach_arm_is_not_a_fit_is_refused_for_timing`,
    `test_timing_refuses_an_hour_that_opens_with_outreach_already_waiting`.
 7. A new reader of the forecast fails CI until it is explained. Test:
-   `tests/test_reachable_forecast_readers.py`. So does a file that names the clean number and is
+   `tests/test_reachable_forecast_readers.py`. The hold-out's test must have `hold_out` in a
+   test's name and must name the timer; the gate cannot tell whether that test is good. A file that names both
+   the forecast and the outreach sender counts as a timer. So does a file that names the clean number and is
    not listed as a timer with its hold-out's test. A file that reads `p` and gives a false reason in `READERS`
    is not caught.
 

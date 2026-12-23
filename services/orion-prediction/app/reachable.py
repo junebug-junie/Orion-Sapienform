@@ -710,6 +710,16 @@ def calibration(rows: Sequence[dict], key: str = "p") -> list[dict]:
             for b in bins]
 
 
+def missing_hours(origins: Sequence[datetime]) -> list[datetime]:
+    """Hours between the first and last of ``origins`` with no row: the loop was down for all of ISSUE_SLACK. No row
+    can say so itself. An outage still running is after the last row; ``current.origin`` shows that one."""
+    have = set(origins)
+    if not have:
+        return []
+    n = int((max(have) - min(have)) / WINDOW)
+    return [h for h in (min(have) + i * WINDOW for i in range(n)) if h not in have]
+
+
 def verdict(rows: Iterable[dict]) -> dict:
     """``rows``: settled forecasts {origin, p, p_state, p_baseline, state_bucket, happened}.
 
@@ -718,7 +728,9 @@ def verdict(rows: Iterable[dict]) -> dict:
     state model and the base rate are reported for comparison. A consumer that acts on the forecast sets its own bar on ``prob_better`` from the
     cost of acting wrongly."""
     rows = [r for r in rows if r.get("happened") is not None]
-    out = {"all": _subset_verdict(rows), "cold": _subset_verdict([r for r in rows if r["state_bucket"] >= COLD_BUCKET])}
+    missing = missing_hours([r["origin"] for r in rows])
+    out = {"missing_hours": {"n": len(missing), "last": missing[-1] if missing else None},
+           "all": _subset_verdict(rows), "cold": _subset_verdict([r for r in rows if r["state_bucket"] >= COLD_BUCKET])}
     out["calibration"] = calibration(rows)
     out["hub_vs_no_hub"] = hub_vs_no_hub(rows)
     out["outreach_vs_served"] = outreach_vs_served(rows)

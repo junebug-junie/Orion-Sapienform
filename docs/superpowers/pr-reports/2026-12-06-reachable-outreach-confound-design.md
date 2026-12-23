@@ -97,7 +97,7 @@ tests/test_reachable_forecast_readers.py, orion/prediction/tests, test_self_moni
 services/orion-prediction/tests: 800 passed, 9 skipped, 27 failed. The 27 are test_heat_balance.py and
   test_events.py: "No module named statsmodels" in the host Python, not this change. CI has the module.
 After the second review's fixes: tests/test_reachable_forecast_readers.py: 2 passed
-After Orion's review: services/orion-prediction/tests/test_reachable.py 47 passed, tests/test_reachable_forecast_readers.py 4 passed;
+After Orion's review: services/orion-prediction/tests/test_reachable.py 48 passed, tests/test_reachable_forecast_readers.py 4 passed;
   five more deliberate breaks (the open check, the empty read, the 65 min edge, both missing-stamp flags) each failed a test
 ```
 
@@ -159,6 +159,10 @@ Live rows, the live grade and the migration: UNVERIFIED until deploy.
 - Finding (third review, of the fixes above): the first hold-out check missed a direct SQL read and orion-prediction's own files; `GET /reachable` could give last hour's timing number; `fallback_rate` no longer counted every refusal.
   - Fix: the check covers the column and all files; the timing number is empty until this hour's row exists; new `timing_refused_rate`.
   - Evidence: `test_the_hold_out_check_catches_a_timer_without_one`, `test_tick_issues_once_per_hour_only_early_and_settles_after_grace`, `test_grade_reports_the_outreach_arm_and_its_fallback_rate`
+
+- Finding (Orion, second round): the hold-out check accepted an empty file, an hour with no row left no trace, and nothing reads the missing-stamp signs.
+  - Fix: the hold-out's test must say so in a test's name and name the timer, and a file that names both the forecast and the outreach sender counts as a timer; `grade.missing_hours`; the alarm is issue #5765, not built here. The gate still cannot judge whether a hold-out test is good.
+  - Evidence: `test_the_hold_out_check_catches_a_timer_without_one`, `test_grade_counts_the_hours_that_have_no_row`
 
 ## Restart required
 

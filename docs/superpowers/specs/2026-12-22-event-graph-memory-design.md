@@ -182,6 +182,11 @@ A rejected or replaced detail must disappear from the block **and** from the acc
 
 **What this replaces.** Once it passes, the topic walk in `lived_links.py` and its 30-memory limit are deleted, not kept as a fallback. People and place records stay, because they say who is who.
 
+**Two other rules use the same file.** They must be moved on purpose in Patch 4, or they stop without an error.
+
+- **Ended memories give way to current ones.** On a present-tense question, `_present_yield` in `lived_memory.py` moves a memory that has ended below a current one about the same person or thing. It reads the walk's graph, and it is skipped when that graph is missing. In the 14 days to 2026-12-23 it ran on 3,303 of 4,623 recorded recalls and moved nothing. It keeps its own small lookup, with the 30-memory limit, because "both mention Juniper" does not make two memories the same subject.
+- **Finding names in a message.** `lived_entities.py` uses the same limit, but only when it cannot read who the two participants are. The number moves there with the two name helpers.
+
 **What carries older memories until their events exist.** Search alone, by meaning and exact words.
 
 - The 732 memories the walk cannot start from lose nothing, because search alone is what they have today. They also gain nothing until older events are filled in.
@@ -364,7 +369,7 @@ This spec adds no signal to any model, attention loop or score. The rates above 
 | 1 | `orion/schemas/memory_event.py`, `orion/memory/events/` (prompt input, checks, scoring), `orion/cognition/prompts/memory_event_build.j2`, invented stories, eval runner |
 | 2 | `services/orion-durable-runs/app/episode_distill_graph.py`, a migration in `services/orion-sql-db/`, role grants, `orion/memory/mesh_edge.py`, `orion/dig/`, `config/integration/cortex_routing.yaml` |
 | 3 | `orion/memory/episode/confirmation.py`, `services/orion-memory-consolidation/`, `services/orion-hub/scripts/ask_routes.py`, `services/orion-hub/static/js/vision-asks.js` |
-| 4 | `services/orion-recall/app/lived_memory.py`; delete `services/orion-recall/app/lived_links.py` and its settings; move the two name helpers `lived_entities.py` imports from it; update `evals/run_ended_yield_replay_eval.py` |
+| 4 | `services/orion-recall/app/lived_memory.py`; delete `services/orion-recall/app/lived_links.py` and its settings; move the two name helpers and the limit `lived_entities.py` imports from it; give the ended-memory rule its own lookup; update `evals/run_ended_yield_replay_eval.py` |
 
 ## Build order
 
@@ -419,6 +424,7 @@ Not known yet, and measured by Patches 1 and 2: GPU time per conversation, and w
 - [ ] Patch 4: the three-way recall run is in the report, split by whether the target has an event.
 - [ ] Patch 4: `orion.dig event` and the recall block show the same account and details for one event.
 - [ ] Patch 4: nothing in the repo still imports `lived_links`.
+- [ ] Patch 4: with the walk deleted, an ended memory still ranks below a current one about the same thing, and the trace says the rule ran.
 
 ## Recommended next patch
 

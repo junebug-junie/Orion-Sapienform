@@ -115,6 +115,8 @@ The code review skill was not run, because no code changed. These came from Orio
   - Fix: a different local model, never the builder's and never an outside one. Juniper's corrected version is the authority.
 - Finding: the readers of the new answer were not listed.
   - Fix: listed. This also turned up a second trap with card id prefixes.
+- Finding: deleting the topic walk would also have switched off the rule that ranks ended memories below current ones, without an error. Found by the unattended keep-up run.
+  - Fix: Patch 4 gives that rule its own lookup, and an acceptance check covers it.
 
 ## Restart required
 

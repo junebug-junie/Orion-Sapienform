@@ -1086,6 +1086,90 @@ def test_a_destructive_file_the_catalog_cannot_vouch_for_is_not_called_done(worl
     assert " DONE " not in world.log.read_text()
 
 
+@pytest.mark.parametrize("extra", ["SET lock_timeout = '5s';\n", "BEGIN TRANSACTION;\n", "\\echo dropping tz\n",
+                                   "COMMENT ON TABLE q IS 'x';\n"])
+def test_a_harmless_statement_beside_a_drop_does_not_hide_that_it_ran(world, extra):
+    a = world.add("manual_migration_a.sql", _DROP_TZ.replace("DROP", extra + "DROP"))
+    assert world.run([a]) == 0, world.lines
+    assert "already done (APPLIED)" in "\n".join(world.lines)
+
+
+def test_a_search_path_change_does_hide_it():
+    assert ap.leaves_no_trace("SET search_path = other;\nDROP TABLE IF EXISTS tz;")
+
+
+@pytest.mark.parametrize("make, drop", [
+    ("CREATE TABLE ta (id int);\nCREATE TABLE tb (id int);", "DROP TABLE IF EXISTS ta;"),
+    ("CREATE TABLE ta (id int, k text);", "ALTER TABLE ta DROP COLUMN IF EXISTS k;"),
+])
+def test_a_drop_is_not_done_while_the_file_that_makes_its_object_has_not_run(world, monkeypatch, make, drop):
+    _landed(monkeypatch, 1)
+    z = world.add("manual_migration_z.sql", HDR + make)
+    _landed(monkeypatch, 2)
+    a = world.add("manual_migration_a.sql", "-- DESTRUCTIVE\n" + drop)
+    assert world.run([z, a]) == 1
+    assert len(world.called()) == 1 and " DONE " not in world.log.read_text(), world.lines
+    assert "already done" not in "\n".join(world.lines)
+
+
+def test_a_drop_of_a_renamed_table_is_not_done_before_the_rename(world):
+    _set_state(world, tables=["t"])
+    a = world.add("manual_migration_a.sql", "-- DESTRUCTIVE\nALTER TABLE t RENAME TO t_old;")
+    b = world.add("manual_migration_b.sql", "-- DESTRUCTIVE\nDROP TABLE t_old;")
+    assert world.run([a, b]) == 1
+    assert "already done" not in "\n".join(world.lines) and " DONE " not in world.log.read_text()
+    _set_state(world, tables=["t_old"])   # a person runs a; b still has to run
+    assert world.run([a, b]) == 1
+    assert [ln.split()[2] for ln in world.log.read_text().splitlines() if " DONE " in ln] == [a]
+
+
+def test_a_table_rebuild_that_never_ran_holds_what_uses_the_new_table(world):
+    """The checker calls the rename superseded because c drops t_old later. Nothing has run."""
+    _set_state(world, tables=["t"])
+    paths = [world.add(f"manual_migration_{n}.sql", sql) for n, sql in (
+        ("a", "-- DESTRUCTIVE\nALTER TABLE t RENAME TO t_old;"),
+        ("b", HDR + "CREATE TABLE IF NOT EXISTS t (id int, k text);"),
+        ("c", "-- DESTRUCTIVE\nDROP TABLE t_old;"),
+        ("d", HDR + "ALTER TABLE t ADD COLUMN y int;"))]
+    assert world.run(paths) == 1 and world.called() == [], world.lines
+    assert " DONE " not in world.log.read_text()
+
+
+def test_a_file_that_says_it_is_superseded_still_holds_nothing(world):
+    _set_state(world, tables=["t", "tz"])
+    a = world.add("manual_migration_a.sql", "-- DESTRUCTIVE\n-- ORION-MIGRATION-SUPERSEDED-BY: manual_migration_b.sql\n"
+                  "DROP TABLE tz;")
+    b = world.add("manual_migration_b.sql", HDR + "ALTER TABLE t ADD COLUMN y int;")
+    assert world.run([a, b]) == 0, world.lines
+    assert len(world.called()) == 1
+
+
+def test_a_half_built_index_is_not_done(world, monkeypatch):
+    _set_state(world, tables=["t"], indexes=["ix_new"])
+    monkeypatch.setattr(d, "load_live_state", lambda conn: d.LiveState({"t"}, set(), {"ix_new": False}, set()))
+    a = world.add("manual_migration_a.sql", "-- DESTRUCTIVE\nDROP INDEX CONCURRENTLY IF EXISTS ix_old;\n"
+                  "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_new ON t (id);")
+    b = world.add("manual_migration_b.sql", HDR + "ALTER TABLE t ADD COLUMN y int;")
+    for paths in ([a, b], [b]):
+        assert world.run(paths) == 1 and world.called() == [], world.lines
+    assert " DONE " not in world.log.read_text()
+
+
+@pytest.mark.parametrize("sql, why", [
+    ("DROP TABLE IF EXISTS tz;\nCREATE TABLE tz (id bigint);", "a second run can lose data"),
+    ("DELETE FROM tz;", "it changes data"),
+])
+def test_a_hold_behind_a_file_that_must_not_run_twice_says_so(world, sql, why):
+    _set_state(world, tables=["tz"])
+    a = world.add("manual_migration_a.sql", "-- DESTRUCTIVE\n" + sql)
+    b = world.add("manual_migration_b.sql", HDR + "CREATE TABLE tb (id int);")
+    for paths in ([a, b], [b]):
+        assert world.run(paths) == 1
+        said = "\n".join(world.lines)
+        assert "comes first and may already have run" in said
+        assert "if manual_migration_a.sql already ran, do NOT run it again" in said and why in said
+
+
 def test_the_real_destructive_files_can_be_seen_done():
     files = [f for f in d.load_files(REPO_ROOT, {}) if d.is_destructive(f.text)]
     assert files and [f.name for f in files if ap.leaves_no_trace(f.text)] == []

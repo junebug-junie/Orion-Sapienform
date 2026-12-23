@@ -77,12 +77,13 @@ None. The grants a pull makes are the ones `config/integration/postgres_table_wr
 ## Tests run
 
 ```text
-448 passed: applier (unit and real Postgres), grants, check_rebuild_log, rebuild script, catch-up,
-  deploy migration gate, superuser login. Run on 62f57d3b8, less one test added and passed after it.
-53 passed: the role SQL and role gate suites, on a throwaway Postgres.
+554 passed: applier (unit and real Postgres), grants, check_rebuild_log, rebuild script, catch-up,
+  deploy migration gate, drift gate, superuser login, wiki. Run on 8d44becc1.
+218 passed: the applier's unit tests, on the last commit. The 554 were not run again after it.
+53 passed: the role SQL and role gate suites, on a throwaway Postgres, before the last two commits.
 ```
 
-Each fix from the two reviews was then taken out again, one at a time: 28 ways, and each made a test fail.
+Each review fix was then taken out again, one at a time: 52 ways, and each made a test fail.
 
 ## Evals run
 
@@ -122,6 +123,18 @@ Second review, of those fixes (6 found). All fixed, each with a test:
   - Fix: a destructive file is judged by its own effects.
   - Evidence: `test_a_drop_that_never_ran_is_not_called_done_when_a_later_file_makes_the_table_again`
 - Smaller: SQL keywords counted as shared tables, `EXISTS (` read as an unknown call, old log lines held files for no reason, and the view rule above missed a chain of views.
+
+Third review (3 found) and a fourth, of those fixes (5 found). All fixed, each with a test. No reviewer has checked the fourth round's fixes:
+
+- Finding: a finished drop read as missing again once a later file made the table again, so the pull asked for a second drop. A hold behind it could also last for good.
+  - Fix: the first run that sees a drop done writes a DONE line with a hash of the file's text. That ends the holds behind it.
+  - Evidence: `test_a_finished_drop_stays_done_when_the_next_file_got_only_half_way`, `test_a_hold_behind_a_drop_ends_when_the_drop_is_seen_done`
+- Finding: a destructive file that never ran could read as done, in five shapes: it drops and creates one object, it has a statement the schema cannot show, the file that makes its object has not run yet, a later drop in the repo made the checker call it superseded, or its new index is half built.
+  - Fix: each of these now reads as not done or unknown.
+  - Evidence: `test_a_destructive_file_the_catalog_cannot_vouch_for_is_not_called_done`, `test_a_drop_is_not_done_while_the_file_that_makes_its_object_has_not_run`, `test_a_table_rebuild_that_never_ran_holds_what_uses_the_new_table`, `test_a_half_built_index_is_not_done`
+- Finding: a hold message could lead a person to run a data-losing file twice.
+  - Fix: it says "may already have run" when that is unknown, and "do NOT run it again" when a second run can lose data.
+  - Evidence: `test_a_hold_behind_a_file_that_must_not_run_twice_says_so`
 
 ## Restart required
 

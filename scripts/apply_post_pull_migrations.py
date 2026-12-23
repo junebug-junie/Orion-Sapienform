@@ -43,9 +43,9 @@ for another service, and both services stayed refused). A held file holds in the
 whose reach cannot be read from its text holds every later file: DESTRUCTIVE, EXECUTE, a call that
 can run anything, a psql meta-command, or a statement this module does not know. So does a backup that
 outlasts the wait. Rollback, APPLIED and superseded files hold nothing, and neither does a DESTRUCTIVE
-file whose own drops and renames are all live. The schema cannot show whether a DESTRUCTIVE file ran when it
-changes data, when it drops and creates the same object, when it has any statement that is not a create,
-drop or rename, or when an applied later file made a dropped object again. So the first run that sees such
+file whose own drops and renames are all live, once every earlier file that makes what it drops is done. The schema cannot show whether a DESTRUCTIVE file ran when it
+changes data, when it drops and creates the same object, when it has a statement that does anything but
+create, drop, rename or comment, or when an applied later file made a dropped object again. So the first run that sees such
 a file done writes one DONE line in the durable log, with a hash of the file's text. From then on that text
 counts as applied, whatever later files make again.
 
@@ -386,17 +386,27 @@ def done_before(path: Path) -> set[tuple[str, str]]:
 
 
 def rerun_warning(name: str, files: list[drift.MigrationFile]) -> str:
-    """What to know before running a DESTRUCTIVE file whose dropped object a later file makes ("" = nothing)."""
+    """What to know before running a file that would lose data if it ran twice ("" = nothing)."""
     f = next((f for f in files if f.name == name), None)
-    if f is None or not drift.is_destructive(f.text):
+    if f is None:
         return ""
+    twice = f" (if {name} already ran, do NOT run it again: "
+    if drift.parse_migration(f.text).data_statements:
+        return twice + "it changes data)"
+    if not drift.is_destructive(f.text):
+        return ""
+    if leaves_no_trace(f.text):
+        return twice + "the schema cannot show all it does, and a second run can lose data)"
     drops = {(e.kind, e.name) for e in drift.parse_migration(f.text).effects if e.op == "drop"}
     made = {(e.kind, e.name) for x in files if (x.added_at, x.name) > (f.added_at, f.name)
             and not drift.is_rollback_file(x.name)
             for e in drift.parse_migration(x.text).effects if e.op == "create"}
     again = sorted(n for _, n in drops & made)
-    return (f" (if {name} already ran, do NOT run it again: it drops {', '.join(again[:3])}, "
-            "which a later file makes)") if again else ""
+    return twice + f"it drops {', '.join(again[:3])}, which a later file makes)" if again else ""
+
+
+def not_done(r: drift.FileResult | None) -> str:
+    return "is not applied" if r is not None and r.broken else "may already have run"
 
 
 def earlier_blockers(name: str, files: list[drift.MigrationFile], by_name: dict[str, drift.FileResult],
@@ -666,16 +676,19 @@ def container_running(env=os.environ) -> tuple[bool, str]:
     return True, ""
 
 
-_WRAPPER = re.compile(r"^(?:begin|commit|end|start transaction)$|^set local \w+ ?(?:=|to) ?\S+$", re.I)
+# Statements that leave nothing behind worth checking. Not every SET: search_path and role change what a DROP hits.
+_WRAPPER = re.compile(r"^(?:begin|commit|end)(?: transaction| work)?$|^start transaction$|^comment on |"
+                      r"^set (?:local |session )?(?:lock_timeout|statement_timeout|client_min_messages) ?(?:=|to) ?\S+$", re.I)
+_ECHO = re.compile(r"^[ \t]*\\echo\b", re.I)
 
 
 def leaves_no_trace(text: str) -> bool:
     """Whether the live catalog cannot show that all of this file ran: it changes data, drops and creates the
     same object, or has a statement (or one action of an ALTER TABLE) that is not a create, drop or rename."""
-    if any(drift._META.match(ln) and not drift._META_OK.match(ln) for ln in text.splitlines()):
+    if any(drift._META.match(ln) and not drift._META_OK.match(ln) and not _ECHO.match(ln) for ln in text.splitlines()):
         return True
     ops: dict[tuple[str, str], str] = {}
-    for st in drift.split_statements(text):
+    for st in drift.split_statements("\n".join(ln for ln in text.splitlines() if not _ECHO.match(ln))):
         if _WRAPPER.match(st.text):
             continue
         t = drift._ALTER_TABLE.match(st.text)
@@ -693,20 +706,34 @@ def leaves_no_trace(text: str) -> bool:
 
 def destructive_status(f: drift.MigrationFile, files: list[drift.MigrationFile], by_name: dict[str, drift.FileResult],
                        live: drift.LiveState) -> str:
-    """APPLIED, MISSING or UNKNOWN for a DESTRUCTIVE file, from its own effects. The checker's status is not
-    enough: when a later file creates a dropped table again, the checker blames nothing on the drop."""
+    """APPLIED, MISSING, INVALID or UNKNOWN for a DESTRUCTIVE file, from its own effects. The checker's status is
+    not enough: when a later file creates a dropped table again, the checker blames nothing on the drop.
+    ``by_name`` must already hold this verdict for every DESTRUCTIVE file that landed earlier."""
     pm = drift.parse_migration(f.text)
     after = [x for x in files if (x.added_at, x.name) > (f.added_at, f.name)
              and by_name[x.name].status in DONE and not drift.is_rollback_file(x.name)]
     undone_by = {(e.kind, e.name, e.op) for x in after for e in drift.parse_migration(x.text).effects}
     unsure = not pm.effects or leaves_no_trace(f.text)
-    for (kind, name), e in {(e.kind, e.name): e for e in pm.effects}.items():   # the last word on each object
-        if live.has(kind, name) == (e.op == "create"):
+    last = {(e.kind, e.name): e for e in pm.effects}   # the last word on each object
+    for (kind, name), e in last.items():
+        invalid = kind == "index" and e.op == "create" and live.indexes.get(name) is False
+        if live.has(kind, name) == (e.op == "create") and not invalid:
             continue
         if e.conditional or (kind, name, "drop" if e.op == "create" else "create") in undone_by:
             unsure = True
         else:
-            return "MISSING"
+            return "INVALID" if invalid else "MISSING"
+    # A dropped object can be absent because the earlier file that makes it has not run yet, not because this one has.
+    gone = {k for k, e in last.items() if e.op == "drop"}
+    gone |= {("table", name.split(".")[0]) for kind, name in gone if kind == "column"}
+    for x in files:
+        r = by_name[x.name]
+        if (x.added_at, x.name) >= (f.added_at, f.name) or r.status in DONE or drift.is_rollback_file(x.name):
+            continue
+        if any(e.op == "create" and (e.kind, e.name) in gone for e in drift.parse_migration(x.text).effects):
+            if r.broken:
+                return "MISSING"
+            unsure = True
     return "UNKNOWN" if unsure else "APPLIED"
 
 
@@ -721,11 +748,14 @@ def read_report(repo: Path, ref: str, connect_fn, done: set[tuple[str, str]] = f
         conn.close()
     report = drift.evaluate(files, live, window_days=None)
     by_name = {r.name: r for r in report.files}
-    status = {f.name: "APPLIED" if (f.name, text_hash(f.text)) in done else destructive_status(f, files, by_name, live)
-              for f in files
-              if drift.is_destructive(f.text) and by_name[f.name].status not in ("SUPERSEDED", "SKIPPED")}
-    for name, value in status.items():
-        by_name[name].status = value
+    for f in sorted(files, key=lambda f: (f.added_at, f.name)):
+        r = by_name[f.name]
+        # SUPERSEDED counts only when the file says so. The checker also infers it from a later DROP in the
+        # repo, whether or not either file ran.
+        if not drift.is_destructive(f.text) or r.status == "SKIPPED" or (
+                r.status == "SUPERSEDED" and drift._SUPERSEDED.search(f.text)):
+            continue
+        r.status = "APPLIED" if (f.name, text_hash(f.text)) in done else destructive_status(f, files, by_name, live)
     return files, report, live
 
 
@@ -890,7 +920,7 @@ def run(paths: list[str], *, repo: Path = REPO_ROOT, ref: str = "HEAD", dry_run:
             rc = 1
             it.outcome = "held"
             stuck.append(it)
-            waits = "; ".join(f"{name} comes first and is not applied, and {why}{rerun_warning(name, files)}"
+            waits = "; ".join(f"{name} comes first and {not_done(by_name.get(name))}, and {why}{rerun_warning(name, files)}"
                               for name, why in behind)
             out(f"  - {it.rel}: HELD, not applied -- {waits}; apply by hand afterwards: {it.manual}")
             for name, why in behind:

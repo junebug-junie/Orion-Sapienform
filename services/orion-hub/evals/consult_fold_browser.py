@@ -96,7 +96,7 @@ def slow_picture_url() -> str:
 # A scroll that the browser itself calls, such as setTimeout(row.scrollIntoView.bind(row)), has no page file on
 # its stack and counts too; this check's own writes are known by Playwright's frame. armed() below makes one
 # jump of each kind on every page, so a trap that is not there fails. Not seen: in WebKit, a focus()
-# with an allowed scroll in the same moment, before WebKit has moved; a scroll setter borrowed from another
+# with an allowed scroll in the same moment, before WebKit has moved, or one that moves chat later than two frames; a scroll setter borrowed from another
 # frame's prototype, reportValidity(), a second click on a link to the same #row, a page that loads with #row.
 TRAP = """(() => {
   const thread = () => document.getElementById('conversation');
@@ -175,7 +175,17 @@ JUMPS = """window.smokeJumps = (() => {
     'focus on an SVG': () => box.children[2].focus(),
     'a hash': () => { location.hash = row.id; },
     'called by the browser': () => { setTimeout(t.scrollTo.bind(t, 0, 50), 0); },
+    // Two reports: the focus's, and the scroll's that puts chat back before the trap's second frame.
+    'a focus, then a scroll back': () => { row.focus(); requestAnimationFrame(() => setTimeout(() => { t.scrollTop = 0; }, 0)); },
+    // One report, for the scroll. Hiding chat sets its scrollTop to 0, and that is not the focus's doing.
+    'a focus, then chat is hidden': () => {
+      t.scrollTop = 50; row.focus({ preventScroll: true });
+      const shown = t.style.display; t.style.display = 'none';
+      const back = n => (n ? requestAnimationFrame(() => back(n - 1)) : (t.style.display = shown));
+      back(4);
+    },
   };
+  window.smokeJumpsTwice = ['a focus, then a scroll back'];
   if (!row.scrollIntoViewIfNeeded) delete all.scrollIntoViewIfNeeded;   // Firefox
   if (!box.children[2].focus) delete all['focus on an SVG'];
   window.smokeJumpsOver = () => { box.remove(); history.replaceState(null, '', location.pathname); };
@@ -183,14 +193,13 @@ JUMPS = """window.smokeJumps = (() => {
 })();"""
 
 
-def run() -> int:
+def run(engine: str = "chromium") -> int:
+    if engine not in ("chromium", "firefox", "webkit"):
+        raise SystemExit(f"the browser must be chromium, firefox or webkit, not {engine!r}")
     from playwright.sync_api import sync_playwright
 
     # Newer Chromium refuses to let this page, which is not https, load the slow picture from 127.0.0.1.
     local_ok = ["--disable-features=LocalNetworkAccessChecks"]
-    engine = os.environ.get("CHAT_SCROLL_BROWSER", "").strip() or "chromium"
-    if engine not in ("chromium", "firefox", "webkit"):
-        raise SystemExit(f"CHAT_SCROLL_BROWSER must be chromium, firefox or webkit, not {engine!r}")
     failures: list = []
     index_html = render_index()
     slow_picture = slow_picture_url()
@@ -264,6 +273,7 @@ def run() -> int:
 
     with sync_playwright() as p:
         browser = getattr(p, engine).launch(args=local_ok if engine == "chromium" else [])
+        print(f"INFO browser: {engine} {browser.version}")
         page = browser.new_page(viewport={"width": 1440, "height": 1000})
         errors: list = []
         jumps: list = []
@@ -287,19 +297,20 @@ def run() -> int:
                 pg.evaluate("() => { document.activeElement.blur(); document.getElementById('conversation').scrollTop = 0; }")
                 wait(50)
                 was = len(jumps)
+                want = 2 if pg.evaluate("(kind) => window.smokeJumpsTwice.includes(kind)", kind) else 1
                 pg.evaluate("(kind) => window.smokeJumps[kind]()", kind)
                 for _ in range(40):   # a slow machine reports late, and one page holds timers back 80 ms
-                    if len(jumps) > was:
+                    if len(jumps) >= was + want:
                         break
                     wait(50)
-                wait(100)   # a second report would be wrong too
+                wait(100)   # one report too many would be wrong too
                 reported += len(jumps) - was
-                if len(jumps) != was + 1:
-                    missed.append(f"{kind}: {len(jumps) - was}")
+                if len(jumps) != was + want:
+                    missed.append(f"{kind}: {len(jumps) - was} of {want}")
             other = len(jumps) - before - reported   # reported while nothing was planted
             del jumps[before:]   # planted here, not the page's
             pg.evaluate("() => window.smokeJumpsOver()")
-            check(not missed and not other, f"{name}: the scroll trap reports each kind of stray jump once (wrong: {missed}, not planted: {other})")
+            check(not missed and not other, f"{name}: the scroll trap reports each kind of stray jump (wrong: {missed}, not planted: {other})")
 
         trap(page)
         page.on("pageerror", lambda exc: errors.append(str(exc)))
@@ -386,7 +397,7 @@ def run() -> int:
             wait(50)
             f = g()
             delta = page.evaluate("() => window.tapDelta")
-            print(f"INFO {name}: stationary click delta {delta} (headless Chromium, not her trackpad)")
+            print(f"INFO {name}: stationary click delta {delta} ({engine} driven by a script, not her trackpad)")
             check(not f["open"] and f["inView"], f"{name}: a click in the text folds at once and the line is in view (top {f['lineTop']:.0f})")
 
             s = open_and_scroll()
@@ -547,14 +558,6 @@ def run() -> int:
         # Everything that lands in chat: scrolled up, the text she reads does not move; at the bottom, chat follows.
         gap = "() => { const c = document.getElementById('conversation'); return Math.round(c.scrollHeight - c.scrollTop - c.clientHeight); }"
 
-        def bottom_gap() -> int:
-            # Chat is put back at the bottom just after the page is laid out again. Give a slow machine 3 s.
-            for _ in range(30):
-                if page.evaluate(gap) <= 1:
-                    break
-                wait(100)
-            return page.evaluate(gap)
-
         mark = """() => { const c = document.getElementById('conversation'); const top = c.getBoundingClientRect().top;
             window.readRow = Array.from(c.children).find(n => n.getBoundingClientRect().top >= top + 5); }"""
         row_top = "() => Math.round(window.readRow.getBoundingClientRect().top)"
@@ -632,7 +635,7 @@ def run() -> int:
             page.evaluate("() => { location.hash = '#hub'; }")
             page.locator("#conversation").wait_for(state="visible")
             wait(200)
-            g = page.evaluate(gap) if up else bottom_gap()
+            g = page.evaluate(gap)
             back = page.evaluate("() => document.getElementById('conversation').scrollTop")
             check(abs(back - top) <= 2 if up else g <= 1,
                   f"back from another tab, {'scrolled up: same place' if up else 'at the bottom: the new message is in view'} (top {top:.0f} -> {back:.0f}, gap {g})")
@@ -667,7 +670,7 @@ def run() -> int:
         fresh()
         page.set_viewport_size({"width": 1000, "height": 1000})
         wait(300)
-        g = bottom_gap()
+        g = page.evaluate(gap)
         say("After the resize. " + long)
         wait(200)
         check(g <= 1 and page.evaluate(gap) <= 1, f"at the bottom: a narrower window keeps the bottom and chat still follows (gap {g}, then {page.evaluate(gap)})")
@@ -886,12 +889,18 @@ def run() -> int:
 
         armed(page, "main page")
 
-        # Headless Chromium hides scrollbars. With real ones, opening a consult in a short chat brings one in,
+        # With a scrollbar that has a width, opening a consult in a short chat brings one in,
         # which narrows the thread. She must stay at the top of what she opened.
         many_threads["on"] = False
-        # Playwright's Firefox and WebKit draw scrollbars over the text, so the case cannot arise there.
-        chromium = engine == "chromium"
-        wide = getattr(p, engine).launch(args=local_ok if chromium else [], ignore_default_args=["--hide-scrollbars"] if chromium else None)
+        # Playwright hides scrollbars or draws them over the text. Each browser needs its own way to a real one:
+        # Firefox a window on a screen (xvfb-run in CI) and WebKit a style rule.
+        bars = engine != "firefox" or bool(os.environ.get("DISPLAY"))
+        how = {"chromium": {"args": local_ok, "ignore_default_args": ["--hide-scrollbars"]},
+               "firefox": {"headless": not bars, "firefox_user_prefs": {"ui.useOverlayScrollbars": 0, "widget.gtk.overlay-scrollbars.enabled": False}},
+               "webkit": {}}[engine]
+        if not bars:
+            print("INFO no DISPLAY: Firefox has no scrollbar with a width here, so that part is not tested. Use xvfb-run -a.")
+        wide = getattr(p, engine).launch(**how)
         page = wide.new_page(viewport={"width": 1440, "height": 1000})
         trap(page)
         page.on("pageerror", lambda exc: errors.append(str(exc)))
@@ -907,12 +916,15 @@ def run() -> int:
             frame({"kind": "consult_turn", "consult_id": "c1", "speaker": t["speaker"], "turn_no": t["turn_no"], "llm_response": t["text"]})
         wait(300)
         width = "() => document.getElementById('conversation').clientWidth"
+        if engine == "webkit":
+            page.add_style_tag(content="::-webkit-scrollbar { width: 15px; }")
+            wait(50)
         w, g = page.evaluate(width), page.evaluate(gap)
         page.locator("[data-consult-preview]").click()
         wait(300)
-        check(g == 0 and (page.evaluate(width) < w or not chromium) and page.evaluate(scroll_top) == 0,
-              f"opening a consult in a short chat: {'the scrollbar it brings does not move her' if chromium else 'she stays at its top (no scrollbar with a width here)'} (width {w} -> {page.evaluate(width)}, top {page.evaluate(scroll_top)})")
-        armed(page, "page with real scrollbars" if chromium else "second page")
+        check(g == 0 and (page.evaluate(width) < w or not bars) and page.evaluate(scroll_top) == 0,
+              f"opening a consult in a short chat: {'the scrollbar it brings does not move her' if bars else 'she stays at its top (no scrollbar with a width here)'} (width {w} -> {page.evaluate(width)}, top {page.evaluate(scroll_top)})")
+        armed(page, "page with real scrollbars" if bars else "second page")
         wide.close()
 
         # Without chat-scroll.js her message to Orion never leaves the page. The page must say so, not just keep it in the box.
@@ -944,4 +956,4 @@ def run() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(run())
+    sys.exit(run(os.environ.get("CHAT_SCROLL_BROWSER", "").strip() or "chromium"))

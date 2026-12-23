@@ -102,12 +102,30 @@ def _select_service_block(compose: dict[str, Any], service_dirname: str) -> tupl
     )
 
 
+def _load_compose(text: str) -> Any:
+    """The compose file with compose's own merge tags read: `!override X` is X, `!reset` is nothing."""
+    import yaml
+
+    class Loader(yaml.SafeLoader):
+        pass
+
+    def override(loader: Any, node: Any) -> Any:
+        if isinstance(node, yaml.SequenceNode):
+            return loader.construct_sequence(node, deep=True)
+        if isinstance(node, yaml.MappingNode):
+            return loader.construct_mapping(node, deep=True)
+        # Plain or quoted text. This checker reads only the ${VAR} names in it, so its YAML type does not matter.
+        return loader.construct_scalar(node)
+
+    Loader.add_constructor("!override", override)
+    Loader.add_constructor("!reset", lambda loader, node: None)
+    return yaml.load(text, Loader=Loader)  # noqa: S506 -- SafeLoader subclass
+
+
 def _read_compose_env_keys(path: Path, service_dirname: str) -> tuple[set[str], bool]:
     """Returns (keys exposed via `environment:`, has env_file directive) for the
     service block matching `service_dirname` inside `path`."""
-    import yaml
-
-    compose = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    compose = _load_compose(path.read_text(encoding="utf-8")) or {}
     _, block = _select_service_block(compose, service_dirname)
 
     keys: set[str] = set()

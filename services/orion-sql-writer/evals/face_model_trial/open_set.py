@@ -25,6 +25,15 @@ is Juniper's named clusters, and a cluster can hold a picture that joined on clo
 Input: a bundle directory from export.py + embed.py. Offline: no database, no network.
 
     python3 evals/face_model_trial/open_set.py <bundle dir> [--weighted] [--json out.json]
+    python3 evals/face_model_trial/open_set.py <export.py --live bundle> --live [--face-px LO HI] [--json out.json]
+
+--live answers with real strangers: groups in no album. Everything is per camera, each with that camera's own bar.
+Each clue is scored twice: on every crop it can read, and on the crops all three can read ("same crops"). Only the second
+compares the clues. "unread" counts the crops each clue could not read.
+One group is one stranger, however often it came by. Pairs the clusterer had grouped are left out ("hard"). A mix-up between two album people is "wrong", never a stranger.
+"lookalikes" hides each album person in turn from the finished albums, so a familiar face stays in the count.
+Before a bar is used, Juniper sees the best-scoring unnamed groups (--top). The ones she names join the
+albums: export again, and keep both outputs. Removing them alone would only loosen the bar.
 """
 from __future__ import annotations
 
@@ -234,6 +243,100 @@ def report(v: Visits, rounds: int = 1000, grouped: bool = False) -> dict:
     return out
 
 
+def live_report(meta: Sequence[dict], vec: np.ndarray, rate: float = 0.05, px: Optional[Tuple[float, float]] = None,
+               top: int = 20) -> Dict[str, dict]:
+    """Per camera, for one clue: the bar real strangers set there, and what it would do to the album people."""
+    groups: Dict[Tuple[int, Optional[str], str, str], List[int]] = defaultdict(list)
+    for i, m in enumerate(meta):
+        if np.isfinite(vec[i, 0]) and (px is None or px[0] <= (m.get("px") or 0) < px[1]):
+            groups[(m["p"], m["ind"], m["day"], str(m["cam"]))].append(i)
+    keys = list(groups)
+    if not keys:
+        return {}
+    x = np.array([_mean_unit(vec[ix]) for ix in groups.values()])
+    who = np.array([k[0] for k in keys])
+    album = who >= 0
+    v = Visits(who[album], np.array([k[1] or f"none:{n}" for n, k in enumerate(keys)])[album],
+               np.array([k[2] for k in keys])[album], {"clue": x[album]}, 0, np.array([k[3] for k in keys])[album])
+    known, lookalikes = scores(v, "clue") if album.any() else ([], [])
+    best: Dict[Tuple[str, str], Tuple[float, int]] = {}
+    for i in np.flatnonzero(~album) if album.any() else ():
+        s = x[album] @ x[i]
+        cam, group = keys[i][3], str(keys[i][1])
+        best[(cam, group)] = max(best.get((cam, group), (-2.0, -1)), (float(s.max()), int(who[album][s.argmax()])))
+    out = {}
+    for cam in sorted({k[3] for k in keys}):
+        mine = sorted(((s, p, g) for (c, g), (s, p) in best.items() if c == cam), reverse=True)
+        seen = [s for s, _, _ in mine]
+        bar = bar_at(seen, rate)
+        said = [k for k in known if k.cam == cam and k.score > bar]
+        hidden = [s for s in lookalikes if s.cam == cam]
+        out[cam] = {
+            "bar": bar if math.isfinite(bar) else None, "strangers": len(seen),
+            # each stranger against a bar set without them: the honest count
+            "strangers_named": sum(s > bar_at(seen[:i] + seen[i + 1:], rate) for i, s in enumerate(seen)),
+            "known_visits": sum(k.cam == cam for k in known),
+            "right": sum(k.right for k in said), "wrong": sum(not k.right for k in said),
+            "lookalike_visits": len(hidden), "lookalikes_named": sum(s.score > bar for s in hidden),
+            "top_unnamed": [{"group": g, "score": round(s, 3), "looks_like": p} for s, p, g in mine[:top]],
+        }
+    return out
+
+
+def norm_gap(live: np.ndarray, saved: np.ndarray) -> Optional[dict]:
+    """The quality length on the full-size frame against the same face's saved 160 px copy."""
+    both = np.isfinite(live) & np.isfinite(saved)
+    if not both.any():
+        return None
+    d = live[both] - saved[both]
+    return {"pairs": int(both.sum()), "live_minus_saved_median": round(float(np.median(d)), 2),
+            "p10": round(float(np.percentile(d, 10)), 2), "p90": round(float(np.percentile(d, 90)), 2)}
+
+
+def run_live(a: argparse.Namespace) -> int:
+    bundle = json.loads((a.bundle / "meta.json").read_text())
+    if not bundle.get("live"):
+        print("not a live bundle: export it with export.py --live")
+        return 2
+    meta = bundle["meta"]
+    with np.load(a.bundle / "vec.npz") as vec, np.load(a.bundle / "ada.npz") as ada:
+        clues, norm = {"facenet": vec["face"], "adaface": ada["emb"], "body": vec["body"]}, ada["qual"]
+    saved = a.bundle / "ada_saved.npz"
+    gap = None
+    if saved.exists():
+        with np.load(saved) as s:
+            gap = norm_gap(norm, s["qual"])
+    band = tuple(a.face_px) if a.face_px else None
+    readable = {clue: np.isfinite(x[:, 0]) for clue, x in clues.items()}
+    shared = np.logical_and.reduce(list(readable.values()))
+    unread = {cam: {"crops": len(ix), **{clue: int((~ok[ix]).sum()) for clue, ok in readable.items()}}
+              for cam in sorted({str(m["cam"]) for m in meta})
+              for ix in [[i for i, m in enumerate(meta) if str(m["cam"]) == cam]]}
+
+    def score(vectors: Dict[str, np.ndarray]) -> dict:
+        return {clue: {str(r): live_report(meta, x, r, band, a.top) for r in STRANGER_RATES} for clue, x in vectors.items()}
+
+    out = score(clues)
+    same = score({clue: np.where(shared[:, None], x, np.nan) for clue, x in clues.items()})
+    print(f"crops each clue could not read: {unread}")
+    print(f"face size band {band or 'all'}; quality length, full frame against saved copy: {gap or 'not measured'}")
+    for title, part in (("same crops", same), ("all it can read", out)):
+        for clue, rate, cam, c in ((q, r, cam, c) for q, by in part.items() for r, cams in by.items() for cam, c in cams.items()):
+            print(f"[{title}] {clue} bar at {rate} {cam}: right {c['right']}/{c['known_visits']} wrong {c['wrong']}; real strangers named "
+                  f"{c['strangers_named']}/{c['strangers']}; lookalikes named {c['lookalikes_named']}/{c['lookalike_visits']}; "
+                  f"bar {'none' if c['bar'] is None else round(c['bar'], 3)}")
+    for cam, c in out["adaface"][str(STRANGER_RATES[1])].items():
+        print(f"{cam}: best-scoring unnamed groups for Juniper: {[(t['group'], t['score']) for t in c['top_unnamed']]}")
+    if a.json:
+        # Counts only: group ids stay on the screen.
+        slim, slim_same = ({clue: {r: {cam: {k: v for k, v in c.items() if k != "top_unnamed"} for cam, c in cams.items()}
+                                   for r, cams in by_rate.items()} for clue, by_rate in part.items()} for part in (out, same))
+        a.json.write_text(json.dumps({"live": True, "face_px": band, "norm_gap": gap, "unread": unread,
+                                      "coverage": bundle.get("coverage"), "clues": slim,
+                                      "clues_same_crops": slim_same}, indent=1))
+    return 0
+
+
 def load_bundle(d: Path, weighted: bool = False) -> Tuple[Visits, Dict[str, Dict[str, int]]]:
     """``weighted``: average a visit's AdaFace vectors by their own length (its quality sign)."""
     meta = json.loads((d / "meta.json").read_text())["meta"]
@@ -249,7 +352,12 @@ def main() -> int:
     ap.add_argument("bundle", type=Path)
     ap.add_argument("--json", type=Path)
     ap.add_argument("--weighted", action="store_true", help="weight AdaFace vectors by their length")
+    ap.add_argument("--live", action="store_true", help="real strangers, from an export.py --live bundle")
+    ap.add_argument("--face-px", type=float, nargs=2, metavar=("LO", "HI"), help="--live: only faces LO <= px < HI")
+    ap.add_argument("--top", type=int, default=20, help="--live: how many unnamed groups to list per camera")
     a = ap.parse_args()
+    if a.live:
+        return run_live(a)
     v, lost = load_bundle(a.bundle, a.weighted)
     for cam, row in sorted(lost.items()):
         print(f"{cam}: {row}")

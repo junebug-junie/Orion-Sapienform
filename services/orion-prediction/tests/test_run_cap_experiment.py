@@ -192,6 +192,25 @@ def test_a_guard_slower_than_the_key_does_not_end_the_hold():
     assert len(slowest) == 8 and all(161 <= s <= 240 for s in slowest)   # judged at the next tick
 
 
+def test_a_block_no_guard_answered_in_says_so():
+    runner, _, store, _, clock, design, _ = _world()
+    asked = []
+
+    async def to_thread(fn, *a):
+        if fn is runner._guard and runner.state is not None:
+            asked.append(clock())
+            if len(asked) == 1:                       # the first block's only guard outlasts that block
+                end = _ts(design["blocks"][0]["end"])
+                while clock() <= end:
+                    await asyncio.sleep(0)
+        return fn(*a)
+    runner._to_thread = to_thread
+    runner.guard_every = 3600.0
+    asyncio.run(_run(runner))
+    notes = [json.loads(r["notes"])["guard_slowest_sec"] for r in store.ivs if r["arm"]]
+    assert notes[0] is None and notes[1] > 0
+
+
 @pytest.mark.parametrize("arm", ["off", "on"])
 def test_a_guard_that_never_answers_ends_the_run_and_the_hold(arm):
     runner, _, store, redis, clock, design, _ = _world()

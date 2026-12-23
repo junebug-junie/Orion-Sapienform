@@ -29,7 +29,7 @@ It does not change the temperature limit, how often an experiment may run, or wh
 
 - `ExperimentRunner._hold` starts the guard as a task and judges it when it answers. A tick wakes early when that happens, so a breach is acted on at once.
 - An actuator now says whether holding its key adds load. Vision focus does, so its guard must answer within the key's TTL, and a fresh guard still has to pass before each such block starts. A run cap only takes work away, so its guard may take one guard interval (300 s).
-- A run cap's ON block no longer waits for a guard before it starts. That wait could also have cost the runner its 180 s lock.
+- A run cap's ON block no longer waits for a guard before it starts. For a run cap, ON is normal operation, which runs all day without this guard. That wait could also have cost the runner its 180 s lock.
 - Each block's notes record `guard_slowest_sec`.
 
 ## Outcome moved
@@ -58,7 +58,7 @@ None.
 ## Tests run
 
 ```text
-services/orion-prediction: test_experiment_runner.py + test_run_cap_experiment.py   46 passed
+services/orion-prediction: test_experiment_runner.py + test_run_cap_experiment.py   47 passed
 ```
 
 The slow-guard and heat-during-a-slow-guard tests fail on the old runner.
@@ -76,6 +76,10 @@ UNVERIFIED live. The proof is the first morning run after deploy ending as `comp
 - Finding: `guard_slowest_sec` came out too low. The check before a vision focus ON block was not timed, and a guard answering between two blocks was lost.
   - Fix: the check is timed, and the value resets only after a block is logged.
   - Evidence: `test_the_check_before_an_on_block_is_timed_too`.
+
+- Finding (Orion): a recorded 0 could mean "fast" or "no guard answered".
+  - Fix: null when none answered.
+  - Evidence: `test_a_block_no_guard_answered_in_says_so`.
 
 ## Restart required
 

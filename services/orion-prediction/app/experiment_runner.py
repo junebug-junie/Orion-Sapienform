@@ -239,7 +239,7 @@ class RunState:
     abort_reason: str | None = None
     last_reading: float | None = None
     last_guard: dict | None = None
-    guard_slowest_sec: float = 0.0   # the longest guard judged since the last block was logged
+    guard_slowest_sec: float | None = None   # the longest guard judged since the last block was logged
     blocks_logged: int = 0
     n_blocks: int = 0
     result: dict | None = None
@@ -370,7 +370,7 @@ class ExperimentRunner:
                 if adds_load:
                     self._drop_guard()
                     fresh = await self._to_thread(self._guard, spec)
-                    st.guard_slowest_sec = max(st.guard_slowest_sec, (self.clock() - segment_start).total_seconds())
+                    st.guard_slowest_sec = max(st.guard_slowest_sec or 0.0, (self.clock() - segment_start).total_seconds())
                     self._judge_guard(fresh)              # never add load on a stale "safe"
                 snap0 = await self._to_thread(act.snapshot)
                 actual_start = self.clock()
@@ -384,9 +384,11 @@ class ExperimentRunner:
                 if held and not (act.bridge and i + 1 < len(blocks) and blocks[i + 1]["arm"] == act.held_arm):
                     await self.redis.delete(key)
                     carried = None
-                notes = {"actual_start": actual_start.isoformat(), "guard_slowest_sec": round(st.guard_slowest_sec, 1),
+                slowest = st.guard_slowest_sec        # None: no guard answered since the last block was logged
+                notes = {"actual_start": actual_start.isoformat(),
+                         "guard_slowest_sec": None if slowest is None else round(slowest, 1),
                          **act.notes(snap0, snap1)}
-                st.guard_slowest_sec = 0.0
+                st.guard_slowest_sec = None
                 await self._to_thread(self.effects.log_intervention, st.action, b0, b1, RUNNER_SOURCE,
                                       json.dumps(notes), b["arm"], st.experiment_id)
                 logged.append({**b, "notes": notes})
@@ -480,7 +482,7 @@ class ExperimentRunner:
                 raise _Abort(f"the guard gave no answer in {took:.0f} s (limit {patience:g} s)")
             return
         self._guard_run = None
-        self.state.guard_slowest_sec = max(self.state.guard_slowest_sec, took)
+        self.state.guard_slowest_sec = max(self.state.guard_slowest_sec or 0.0, took)
         self._judge_guard(task.result())
 
     def _drop_guard(self) -> None:

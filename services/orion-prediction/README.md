@@ -255,7 +255,7 @@ operation. Body defaults: `series_id=athena.cabinet_temp_c`, `block_min=20`, `n_
 - The periodic guard runs beside the ticks, so a slow one no longer lets the key lapse (issue #5831). The raw reading is
   still checked every tick. A guard with no answer within the key's TTL (vision focus, which adds heat) or one guard
   interval (a run cap, which only takes work away) aborts too. Each block's notes hold `guard_slowest_sec`,
-  the slowest guard judged since the block before it was logged.
+  the slowest guard judged since the block before it was logged, or null when none answered.
 - Logs each finished block through the normal intervention path (`arm`, `experiment_id`, router
   dispatch-count deltas in `notes`), then runs `analyze_experiment` plus a **manipulation check**:
   ON-minus-OFF `athena.gpu_watts_total`, `athena.chassis_watts`, `circe.chassis_watts`, and the

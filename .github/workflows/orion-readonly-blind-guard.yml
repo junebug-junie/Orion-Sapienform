@@ -12,6 +12,7 @@ on:
       - 'services/orion-sql-db/manual_migration_*.sql'
       - 'orion/curiosity/value.py'
       - 'orion/schemas/dream_cycle.py'
+      - 'orion/schemas/reading_resonance.py'   # the labels the live check allows (PR #5799)
       - 'tests/test_blind_experiment_arms_sql.py'
       - 'tests/test_orion_readonly_sky_trail_grants_sql.py'
       - 'tests/test_orion_readonly_blind_and_sky_sources_sql.py'

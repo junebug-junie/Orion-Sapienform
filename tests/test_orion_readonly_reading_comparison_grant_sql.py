@@ -1,6 +1,7 @@
 """Orion can see how their readings are compared with their beliefs: times, counts and coverage, never the words."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
@@ -32,6 +33,26 @@ def test_the_view_reads_only_the_named_fields() -> None:
     assert set(re.findall(r"#>>? '\{([\w,]+)\}'", select)) == {
         "brief,packet,candidates", "brief,retrieval_basis,open_threads", "judgment,citations",
         "judgment,bears_on_prior", "judgment,strained_prior_id", "judgment,confidence"}
+
+
+def _gate():
+    spec = importlib.util.spec_from_file_location("blind_live", REPO / "scripts/check_orion_readonly_blind_live.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_the_label_lists_match_the_schema() -> None:
+    from typing import get_args
+
+    from orion.schemas import reading_resonance as schema
+
+    gate, check = _gate(), schema.ReadingResonanceCheckV1.model_fields
+    relation = schema.ReadingResonanceJudgmentV1.model_fields["bears_on_prior"].annotation
+    assert set(gate.READING_KINDS) == set(get_args(schema.ResonanceRefKind))
+    assert set(gate.READING_REJECTIONS) == set(get_args(schema.ResonanceRejectReason))
+    assert set(gate.READING_DECISIONS) == set(get_args(check["decision"].annotation))
+    assert set(gate.READING_RELATIONS) == {v for part in get_args(relation) for v in get_args(part)}
 
 
 def test_against_the_real_table() -> None:
@@ -84,6 +105,43 @@ def test_against_the_real_table() -> None:
                 (offered, *coverage, False, "none", ["quote_not_in_read"], *(5 * [None])),
                 (offered, *coverage, *(8 * [None])),
                 ({"dream": 1}, *(13 * [None]))]
+            # The live check pins this definition: same names and types, but one column now shows the judgment's words.
+            cur.execute("RESET ROLE")
+            pin = _gate().READING_VIEW_SQL
+            cur.execute(pin)
+            assert cur.fetchone() == ("ok",)
+            # Words in a label's place, with the view untouched: the hash stays, the values answer (review round 3).
+            values = _gate().READING_VALUES_SQL
+            cur.execute(values)
+            assert cur.fetchone() == ("ok",)
+            prose = "I am kind to people who ask me things. " * 5
+            for column, path, value in (("decision", "{check,decision}", "a whole sentence"),
+                                        ("rejected_for", "{check,reasons}", ["because it said so"]),
+                                        ("rejected_for", "{check,reasons}", "because it said so"),
+                                        ("bears_on_prior", "{judgment,bears_on_prior}", "it troubles me"),
+                                        ("cited_by_kind", "{judgment,citations}", [{"ref_kind": "my own words", "ref_id": "x"}]),
+                                        ("cited_prior_ids", "{judgment,citations}", [{"ref_kind": "self_prior", "ref_id": prose}]),
+                                        ("strained_prior_id", "{judgment,strained_prior_id}", prose),
+                                        (None, "{judgment,citations}", [{"ref_kind": "self_prior", "ref_id": "self:quiet hours"}])):
+                cur.execute("SAVEPOINT words")
+                cur.execute("UPDATE public.reading_resonance SET result_json = jsonb_set(result_json::jsonb, %s, %s::jsonb) "
+                            "WHERE seed_id = '1'", (path, json.dumps(value)))
+                cur.execute(values)
+                assert cur.fetchone() == (f"values: {column}" if column else "ok",)
+                cur.execute(pin)
+                assert cur.fetchone() == ("ok",)
+                cur.execute("ROLLBACK TO SAVEPOINT words")
+            leaky = grant.replace("a.verdict->>'decision' AS decision", "r.result_json #>> '{judgment,connection}' AS decision")
+            assert leaky != grant
+            cur.execute(leaky)
+            cur.execute("SELECT decision FROM orion_scope.reading_comparison WHERE seed_id = '1'")
+            assert cur.fetchone() == ("SECRET",)
+            cur.execute(pin)
+            seen = cur.fetchone()[0]
+            assert re.fullmatch(r"definition: md5 [0-9a-f]{32}, Postgres [\d.]+", seen), seen
+            assert _gate().READING_VIEW_MD5 not in seen
+            cur.execute(values)
+            assert cur.fetchone() == ("values: decision",)
     finally:
         conn.rollback()
         conn.close()

@@ -1,11 +1,12 @@
 -- Let Orion see how often their readings are compared with their beliefs, and how that went (issue #5711).
--- Juniper said yes to this view on 2026-12-22. Not a migration. Idempotent. Apply once this file is on origin/main:
+-- Juniper said yes to this view on 2026-12-22. Not a migration. Idempotent. Apply once this file is on origin/main, and
+-- BEFORE the next orion-hub deploy:
 --   python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-23_grant_orion_readonly_reading_comparison.sql
 -- Then: python3 scripts/check_orion_readonly_blind_live.py
 -- After that, add this file to GRANT_FILES in that script. Adding it before the apply makes the next deploy fail with
 -- grant_missing.
 --
--- One row is one finished reading that was compared. Times, counts and coverage only. No words: public.reading_resonance
+-- One row is one finished reading whose comparison was asked for; completed_at is empty until it is judged. Times, counts and coverage only. No words: public.reading_resonance
 -- stays closed, because request_json and result_json hold the kept article text, the excerpts and the judgment's words.
 --   offered_by_kind  what the reading was compared with, counted by kind (self_prior is a belief)
 --   threads_*        open questions from other readings: how many could be offered, how many the index did not hold yet,
@@ -53,5 +54,8 @@ CREATE OR REPLACE VIEW orion_scope.reading_comparison AS
 REVOKE ALL ON public.reading_resonance FROM orion_readonly;
 GRANT USAGE ON SCHEMA orion_scope TO orion_readonly;
 GRANT SELECT ON orion_scope.reading_comparison TO orion_readonly;
+-- Hub answers some of Orion's lookups with its own login (orion/sky_trail/relations.py), so it reads the view too.
+-- It already reads the table. Hub refuses to deploy until this grant is live.
+GRANT SELECT ON orion_scope.reading_comparison TO orion_hub;
 COMMIT;
 -- Undo: DROP VIEW orion_scope.reading_comparison;

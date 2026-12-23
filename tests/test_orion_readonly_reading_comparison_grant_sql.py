@@ -17,7 +17,8 @@ COLUMNS = ["seed_id", "run_id", "created_at", "submitted_at", "completed_at", "o
 
 
 def test_only_the_view_is_granted_and_the_table_stays_closed() -> None:
-    assert re.findall(r"GRANT SELECT ON (\S+) TO (\w+);", BODY) == [("orion_scope.reading_comparison", "orion_readonly")]
+    assert re.findall(r"GRANT SELECT ON (\S+) TO (\w+);", BODY) == [
+        ("orion_scope.reading_comparison", "orion_readonly"), ("orion_scope.reading_comparison", "orion_hub")]
     assert "REVOKE ALL ON public.reading_resonance FROM orion_readonly;" in BODY
 
 
@@ -54,7 +55,8 @@ def test_against_the_real_table() -> None:
     conn = psycopg2.connect(uri)
     try:
         with conn.cursor() as cur:
-            cur.execute("DO $$ BEGIN CREATE ROLE orion_readonly; EXCEPTION WHEN duplicate_object THEN NULL; END $$")
+            for role in ("orion_readonly", "orion_hub"):
+                cur.execute(f"DO $$ BEGIN CREATE ROLE {role}; EXCEPTION WHEN duplicate_object THEN NULL; END $$")
             cur.execute("DROP VIEW IF EXISTS orion_scope.reading_comparison")
             cur.execute("DROP TABLE IF EXISTS public.reading_resonance CASCADE")
             # The seed table is not needed here, so the reference to it is dropped.

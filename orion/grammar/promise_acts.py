@@ -109,11 +109,14 @@ REPEAT_MIN_CHARS = 40
 
 def unsaved_reply_sql(turn_id_expr: str) -> str:
     """SQL condition: this turn was one attempt at a chat message, and another attempt's (or live chat's) text is the
-    saved reply. False for live chat and for a message whose reply is not saved yet."""
+    saved reply. False for live chat, for a message whose reply is not saved yet, and for the attempt Juniper was shown: what she read was
+    said to her, whatever was saved (issue #5656)."""
     return (
         "EXISTS (SELECT 1 FROM harness_turn_trace ut JOIN chat_history_log uc ON uc.id = ut.chat_correlation_id "
         f"WHERE ut.correlation_id = {turn_id_expr} AND coalesce(uc.response, '') <> '' "
-        "AND uc.reply_turn_id IS DISTINCT FROM ut.correlation_id)"
+        "AND uc.reply_turn_id IS DISTINCT FROM ut.correlation_id "
+        "AND NOT EXISTS (SELECT 1 FROM chat_turn_path up WHERE up.chat_correlation_id = uc.id "
+        "AND up.shown_turn_id = ut.correlation_id))"
     )
 
 

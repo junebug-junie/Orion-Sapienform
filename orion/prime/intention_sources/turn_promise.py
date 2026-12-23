@@ -13,7 +13,8 @@ Answers, from the concern's ``event_ref``, what the carry turn needs (orion/prim
   what to do instead (#3772: two take-ons in 11-20..23 burned their act on an order Hub had to refuse).
 
 A durable chat turn has its own id for every attempt (issue #5655). The concern may name the attempt or the message;
-either way only the attempt whose text is the saved reply is read. A promise in a reply Juniper never got finds no row.
+either way only the attempt whose text is the saved reply, or the one she was shown, is read. When the save was lost the
+exchange comes from what Hub kept (``chat_turn_path``). A promise in a reply Juniper never got finds no row.
 
 Loop guard (design "Dangerous failure"): a promise made in one of Orion's own sessions (``orion_*``, the carry
 session ``orion_intention`` included) is refused here, on top of the hand-back opening no concern for it.
@@ -43,12 +44,14 @@ MAX_QUOTES = 5
 FETCH_SQL = """
 SELECT t.correlation_id AS turn_id, t.created_at AS promised_at,
        t.run_artifact -> 'reflection' -> 'promises_made' AS promises_made,
-       c.session_id, c.prompt, c.response
+       coalesce(c.session_id, s.session_id) AS session_id, coalesce(c.prompt, s.message) AS prompt,
+       coalesce(s.shown_text, c.response) AS response
 FROM harness_turn_trace t
 LEFT JOIN chat_history_log c ON c.correlation_id = coalesce(t.chat_correlation_id, t.correlation_id)
+LEFT JOIN chat_turn_path s ON s.chat_correlation_id = t.chat_correlation_id AND s.shown_turn_id = t.correlation_id
 WHERE (t.correlation_id = $1 OR t.chat_correlation_id = $1)
-  AND (t.chat_correlation_id IS NULL OR c.reply_turn_id = t.correlation_id)
-ORDER BY c.created_at NULLS LAST
+  AND (t.chat_correlation_id IS NULL OR c.reply_turn_id = t.correlation_id OR s.shown_turn_id IS NOT NULL)
+ORDER BY (s.shown_turn_id IS NOT NULL) DESC, c.created_at NULLS LAST
 LIMIT 1
 """
 

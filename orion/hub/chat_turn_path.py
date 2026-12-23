@@ -7,6 +7,9 @@ Hub is the only writer of ``chat_turn_path``. Three steps, each one atomic state
   refused when a reply this run did not write was saved meanwhile.
 * ``take_over_for_live`` when a submit gave no receipt. Granted only while no durable turn has begun.
 
+``mark_shown`` records the one attempt whose reply reached her page, and ``close_message`` ends a message that nothing more
+will answer (she stopped it, or Orion declined). Both only ever move a row forward (issues #5656, #5664).
+
 A claimed message can still end with no reply: its run died, or it was never registered (issue #5699). Hub sweeps for
 those: ``mark_unanswered`` gives the message to live, so a late turn is refused, and stores why; ``unanswered_to_tell``
 and ``mark_told`` are how Juniper hears of it.
@@ -36,6 +39,10 @@ REFUSED_UNKNOWN = "chat_message_unknown"
 REFUSED_LIVE = "chat_message_given_to_live"
 REFUSED_SESSION = "chat_message_other_session"
 REFUSED_EXPIRED = "chat_message_claim_expired"
+# She pressed Stop, or Orion chose not to answer (``close_message``): no attempt runs after that.
+REFUSED_CLOSED = "chat_message_closed"
+CLOSED_STOPPED = "stopped"
+CLOSED_DECLINED = "declined"
 # The table could not be read, so nobody knows who holds the message: the durable turn does not run.
 CHAT_PATH_UNREADABLE = "chat_message_path_unreadable"
 
@@ -48,7 +55,7 @@ WHERE NOT EXISTS (
 ON CONFLICT (chat_correlation_id) DO NOTHING
 """
 _READ_SQL = """
-SELECT path, session_id,
+SELECT path, session_id, closed_at IS NOT NULL AS closed,
        claimed_at > now() - make_interval(secs => $2::double precision) AS fresh,
        EXISTS (SELECT 1 FROM chat_history_log h WHERE h.id = $1::text AND coalesce(h.response, '') <> ''
                AND h.reply_run_id IS DISTINCT FROM $3::text) AS answered_by_another
@@ -56,7 +63,7 @@ FROM chat_turn_path WHERE chat_correlation_id = $1::text
 """
 _BEGIN_SQL = """
 UPDATE chat_turn_path SET first_turn_at = coalesce(first_turn_at, now())
-WHERE chat_correlation_id = $1::text AND path = 'durable' AND session_id = $2::text
+WHERE chat_correlation_id = $1::text AND path = 'durable' AND session_id = $2::text AND closed_at IS NULL
   AND claimed_at > now() - make_interval(secs => $3::double precision)
   AND NOT EXISTS (SELECT 1 FROM chat_history_log h WHERE h.id = $1::text AND coalesce(h.response, '') <> ''
                   AND h.reply_run_id IS DISTINCT FROM $4::text)
@@ -64,9 +71,32 @@ RETURNING 1
 """
 _TAKE_OVER_SQL = """
 UPDATE chat_turn_path SET path = 'live', taken_live_at = now()
-WHERE chat_correlation_id = $1::text AND path = 'durable' AND first_turn_at IS NULL
+WHERE chat_correlation_id = $1::text AND path = 'durable' AND first_turn_at IS NULL AND closed_at IS NULL
 RETURNING 1
 """
+# The first attempt she is shown stays the one. Not after Stop, and not once live chat holds the message.
+_SHOWN_SQL = """
+UPDATE chat_turn_path SET shown_turn_id = $2::text, shown_attempt = $3::integer, shown_text = $4::text,
+       shown_at = coalesce(shown_at, now())
+WHERE chat_correlation_id = $1::text AND path = 'durable' AND closed_at IS NULL
+  AND (shown_turn_id IS NULL OR shown_turn_id = $2::text)
+RETURNING 1
+"""
+_NOT_SHOWN_SQL = """
+UPDATE chat_turn_path SET shown_turn_id = NULL, shown_attempt = NULL, shown_text = NULL, shown_at = NULL
+WHERE chat_correlation_id = $1::text AND shown_turn_id = $2::text
+"""
+_READ_SHOWN_SQL = """
+SELECT shown_turn_id, shown_attempt, shown_text FROM chat_turn_path
+WHERE chat_correlation_id = $1::text AND shown_turn_id IS NOT NULL
+"""
+_CLOSE_SQL = """
+UPDATE chat_turn_path SET closed_at = now(), closed_reason = $2::text
+WHERE chat_correlation_id = $1::text AND closed_at IS NULL
+RETURNING 1
+"""
+# A message that was closed, or whose reply she already read, is not a message nobody answered.
+_STILL_WAITS = "p.closed_at IS NULL AND p.shown_turn_id IS NULL"
 # No reply in either chat table: AI Town rows live in their own.
 _NO_REPLY = """NOT EXISTS (SELECT 1 FROM chat_history_log h WHERE h.id = p.chat_correlation_id AND coalesce(h.response, '') <> '')
   AND NOT EXISTS (SELECT 1 FROM aitown_chat_history_log a
@@ -107,14 +137,14 @@ FROM (
                        < now() - make_interval(secs => {OVERDUE_SEC})
                ELSE r.updated_at < now() - make_interval(secs => $1::double precision) END
 ) found
-WHERE p.chat_correlation_id = found.chat_correlation_id AND p.path = 'durable' AND {_NOT_JUST_BEGUN} AND {_NO_REPLY}
+WHERE p.chat_correlation_id = found.chat_correlation_id AND p.path = 'durable' AND {_STILL_WAITS} AND {_NOT_JUST_BEGUN} AND {_NO_REPLY}
 RETURNING p.chat_correlation_id, p.unanswered_reason
 """
 _TO_TELL_SQL = f"""
 SELECT p.chat_correlation_id, p.session_id, p.claimed_at, p.unanswered_reason,
        coalesce(r.request -> 'brief' ->> 'message', p.message) AS message
 FROM chat_turn_path p LEFT JOIN durable_admission_runs r ON r.run_id = {_RUN_ID}p.chat_correlation_id
-WHERE p.unanswered_at IS NOT NULL AND p.told_at IS NULL AND {_NO_REPLY}
+WHERE p.unanswered_at IS NOT NULL AND p.told_at IS NULL AND {_STILL_WAITS} AND {_NO_REPLY}
 ORDER BY p.claimed_at LIMIT 20
 """
 _TOLD_SQL = "UPDATE chat_turn_path SET told_at = now() WHERE chat_correlation_id = $1::text AND told_at IS NULL"
@@ -123,6 +153,8 @@ _TOLD_SQL = "UPDATE chat_turn_path SET told_at = now() WHERE chat_correlation_id
 def _why_refused(row: Mapping[str, Any], session_id: str) -> Optional[str]:
     if row["path"] != "durable" or row["answered_by_another"]:
         return REFUSED_LIVE
+    if row.get("closed"):
+        return REFUSED_CLOSED
     if row["session_id"] != session_id:
         return REFUSED_SESSION
     return None if row["fresh"] else REFUSED_EXPIRED
@@ -171,3 +203,28 @@ async def unanswered_to_tell(pool: Any) -> list[dict[str, Any]]:
 async def mark_told(pool: Any, *, chat_correlation_id: str) -> None:
     async with pool.acquire() as conn:
         await conn.execute(_TOLD_SQL, chat_correlation_id)
+
+
+async def mark_shown(pool: Any, *, chat_correlation_id: str, turn_id: str, attempt: Optional[int], text: str) -> bool:
+    """True when this attempt's reply may be put on her page: it is the first one, or the same one again."""
+    async with pool.acquire() as conn:
+        return bool(await conn.fetchval(_SHOWN_SQL, chat_correlation_id, turn_id, attempt, text))
+
+
+async def unmark_shown(pool: Any, *, chat_correlation_id: str, turn_id: str) -> None:
+    """The page was gone before the reply reached it, so she did not see it."""
+    async with pool.acquire() as conn:
+        await conn.execute(_NOT_SHOWN_SQL, chat_correlation_id, turn_id)
+
+
+async def shown_reply(pool: Any, *, chat_correlation_id: str) -> Optional[dict[str, Any]]:
+    """The reply she was shown (``shown_turn_id``, ``shown_attempt``, ``shown_text``), or None."""
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(_READ_SHOWN_SQL, chat_correlation_id)
+    return dict(row) if row is not None else None
+
+
+async def close_message(pool: Any, *, chat_correlation_id: str, reason: str) -> bool:
+    """No attempt runs after this. True for the call that closed it."""
+    async with pool.acquire() as conn:
+        return bool(await conn.fetchval(_CLOSE_SQL, chat_correlation_id, reason))

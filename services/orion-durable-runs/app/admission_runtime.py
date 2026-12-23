@@ -566,7 +566,7 @@ class AdmissionRuntime:
             # Forward supersede_plan / supersede_links (dream_day_graph persist_kw); live TypeError without **kw.
             persist=lambda fields, result, route, **kw: store.persist_dream_day(
                 self.pool, fields, result, route, **kw),
-            record_cites=lambda shown_id, cites, ref: store.record_cites(shown_id, cites, ref),
+            record_cites=lambda shown_id, cites, ref, **kw: store.record_cites(shown_id, cites, ref, **kw),
             judge=self._dream_day_judge(runner)
             if getattr(self.settings, "dream_day_grounding_gate_enabled", True) else None,
         )

@@ -39,6 +39,64 @@ class ExplorationOptionV1(_Row):
     opened: bool = False  # already opened by this work, so not an option
 
 
+PickOutcome = Literal["picked", "stopped", "refused"]
+PICK_OPTIONS_MAX = 8
+
+
+class PickThingV1(_Row):
+    """A stored thing as the model sees it: what kind it is and its own label. The model is never shown a ref."""
+
+    ref: str = Field(min_length=3, max_length=500)
+    kind: str = Field(min_length=1, max_length=120)
+    label: str = Field(min_length=1, max_length=300)
+
+
+class ExplorationPickRequestV1(_Row):
+    """orion-explorer asks which of a few tied options a look takes next (POST /exploration/pick on orion-durable-runs)."""
+
+    pick_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    start: PickThingV1
+    options: list[PickThingV1] = Field(min_length=2, max_length=PICK_OPTIONS_MAX)
+
+    @model_validator(mode="after")
+    def _each_option_once(self) -> "ExplorationPickRequestV1":
+        if len({o.ref for o in self.options}) != len(self.options):
+            raise ValueError("an option is listed twice")
+        return self
+
+
+class ExplorationPickAnswerV1(_Row):
+    """``refused``: no usable answer, and ``reason`` says why; the caller keeps its own step. Never an empty pick."""
+
+    pick_id: str
+    outcome: PickOutcome
+    ref: Optional[str] = None
+    reason: Optional[str] = Field(default=None, max_length=300)
+    served_by: Optional[str] = None
+
+    @model_validator(mode="after")
+    def _says_what_happened(self) -> "ExplorationPickAnswerV1":
+        if (self.outcome == "picked") != bool(self.ref):
+            raise ValueError("only a pick names an option, and it always does")
+        if self.outcome == "refused" and not self.reason:
+            raise ValueError("a refusal says why")
+        return self
+
+
+class StepPickV1(_Row):
+    """What the model was asked at one step. ``code_took`` is what code would have taken: without it nobody can tell whether the
+    model helps."""
+
+    pick_id: str
+    options: list[str]
+    code_took: str
+    outcome: PickOutcome
+    model_took: Optional[str] = None
+    reason: Optional[str] = Field(default=None, max_length=300)
+    served_by: Optional[str] = None
+    overridden: Optional[str] = Field(default=None, max_length=300)     # why the look did not do what the model answered
+
+
 class ExplorationStepV1(_Row):
     n: int = Field(ge=1)
     at: AwareDatetime
@@ -50,6 +108,7 @@ class ExplorationStepV1(_Row):
     more: bool = False              # the record points at more than was read
     took: Optional[str] = None      # the next step, null at the end
     db_seconds: float = Field(ge=0)
+    pick: Optional[StepPickV1] = None   # set when the next step was a tie that a model was asked about
 
     @model_validator(mode="after")
     def _a_step_takes_what_it_saw(self) -> "ExplorationStepV1":
@@ -174,7 +233,7 @@ class LinkCandidateV1(_Row):
 
 
 __all__ = [
-    "CandidateState", "Domain", "ExplorationFindingV1", "ExplorationLimitsV1", "ExplorationOptionV1", "ExplorationRequestV1",
-    "ExplorationStepV1", "ExplorationWorkV1", "FindingKind", "HIDDEN_WORK_FIELDS", "LinkCandidateV1", "Mode", "WorkChainV1",
-    "WorkState",
+    "CandidateState", "Domain", "ExplorationFindingV1", "ExplorationLimitsV1", "ExplorationOptionV1", "ExplorationPickAnswerV1",
+    "ExplorationPickRequestV1", "ExplorationRequestV1", "ExplorationStepV1", "ExplorationWorkV1", "FindingKind", "HIDDEN_WORK_FIELDS",
+    "LinkCandidateV1", "Mode", "PICK_OPTIONS_MAX", "PickThingV1", "StepPickV1", "WorkChainV1", "WorkState",
 ]

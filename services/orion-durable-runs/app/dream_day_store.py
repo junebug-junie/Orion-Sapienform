@@ -173,12 +173,14 @@ async def last_dream_read(pool: Any) -> Optional[datetime]:
     return at if at is None or at.tzinfo else at.replace(tzinfo=timezone.utc)
 
 
-async def record_cites(shown_id: str, cites: list[str], citing_ref: str, *, base_url: str = SELF_URL) -> dict[str, Any]:
+async def record_cites(shown_id: str, cites: list[str], citing_ref: str, *, base_url: str = SELF_URL,
+                       citing_act_id: Optional[str] = None) -> dict[str, Any]:
     """The run's cites (possibly none), checked by ``record_use`` against the shown row (the use endpoint). The post
     closes the read (#3498)."""
     async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_SEC) as client:
         resp = await client.post(f"{base_url}{USE_ROUTE}",
-                                 json={"shown_id": shown_id, "citing_ref": citing_ref[:300], "cites": cites[:32]})
+                                 json={"shown_id": shown_id, "citing_ref": citing_ref[:300], "cites": cites[:32],
+                                       **({"citing_act_id": citing_act_id} if citing_act_id else {})})
         resp.raise_for_status()
         return resp.json()
 

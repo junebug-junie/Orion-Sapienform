@@ -2,7 +2,8 @@
 
 It admits nothing while Prime is OFF or has not saved for 3 ticks. Each step of a look is stored as it finishes, so a restart or OFF
 loses nothing: the look goes back in line and goes on from there. The rules are in orion/exploration/; this file only does the I/O.
-Nothing here calls a model. What it finds reaches Prime through GET /exploration/findings, and what Prime answers comes back on the
+Where code finds several next steps equally good, it may ask orion-durable-runs for one small model call (issue #5619); without an answer
+it takes its own step. What it finds reaches Prime through GET /exploration/findings, and what Prime answers comes back on the
 saved agenda, which is read again before every step (issue #5158). What an answer means is in orion/exploration/direction.py.
 """
 
@@ -24,7 +25,7 @@ from app.readers import GRAPH_HOPS, Readers, domain_of, openable
 from app.settings import Settings
 from app.store import DAY, Store
 from orion.exploration import candidates, findings, rules
-from orion.exploration.direction import (AgendaRead, Direction, allowed_options, allowed_starts, direction_for, look_names, next_step,
+from orion.exploration.direction import (AgendaRead, Direction, allowed_options, allowed_starts, direction_for, look_names, next_tied,
                                          preferred_start, read_agenda, set_aside_findings)
 from orion.exploration.findings import Draft, EvidenceNotOpened, Touch
 from orion.exploration.rules import ChainLimits, Start
@@ -32,7 +33,8 @@ from orion.exploration.trail import HUB_OVER, Trail
 from orion.refs import ref_kind
 from orion.schemas.agenda import REASON_CAP, REQUEST_REF
 from orion.schemas.exploration import HIDDEN_WORK_FIELDS as HIDDEN
-from orion.schemas.exploration import (ExplorationFindingV1, ExplorationLimitsV1, ExplorationOptionV1, ExplorationRequestV1, ExplorationStepV1, ExplorationWorkV1,
+from orion.schemas.exploration import (ExplorationFindingV1, ExplorationLimitsV1, ExplorationOptionV1, ExplorationPickAnswerV1, ExplorationPickRequestV1,
+                                       ExplorationRequestV1, ExplorationStepV1, ExplorationWorkV1, PICK_OPTIONS_MAX, PickThingV1, StepPickV1,
                                        LinkCandidateV1, WorkChainV1)
 
 logger = logging.getLogger("orion-explorer.coordinator")
@@ -51,11 +53,15 @@ NAMED_KEPT = timedelta(minutes=5)   # how long "no newer record names it" is bel
 NUL = re.compile(r"(?<!\\)((?:\\\\)*)\\u0000")    # the one character a text column can not hold, as JSON writes it
 PRESENCE_OFF, DATABASE_TIME, A_WORKER, AGENDA_UNREAD = "presence_off", "database_time", "a_worker", "agenda_unread"
 GRAPH_THINGS = ("referent", "graph_node")
+PICK_WALL_SEC = 150.0               # a look with less wall time left than one model pick may take does not ask for one
+START_WORDLESS = "start_wordless: the start has no words"     # true for the whole look, so the look does not read words again
+PICK_REST = timedelta(minutes=5)    # after a refusal no tie is asked about for this long: at a share of 0 each one would cost a read and a call
 
 PresenceNow = Callable[[], Awaitable[tuple[str, str, str]]]
 # The saved agenda as it is stored (None: no such key), and why it could not be read.
 AgendaNow = Callable[[], Awaitable[tuple[Optional[str], Optional[str]]]]
 Tell = Callable[[ExplorationFindingV1], Awaitable[None]]
+Pick = Callable[[ExplorationPickRequestV1], Awaitable[ExplorationPickAnswerV1]]
 
 
 @dataclass(frozen=True)
@@ -77,13 +83,16 @@ class Coordinator:
     """Chooses, admits and runs the looks. One instance for each process; the ledger is the only memory it needs."""
 
     def __init__(self, settings: Settings, store: Store, readers: Readers, presence: PresenceNow, agenda: AgendaNow, *,
-                 tell: Optional[Tell] = None, proposer: Optional[Proposer] = None, clock_kinds: Mapping[str, str] = {}, organ_of: Mapping[str, str] = {},
+                 tell: Optional[Tell] = None, pick: Optional[Pick] = None, proposer: Optional[Proposer] = None, clock_kinds: Mapping[str, str] = {}, organ_of: Mapping[str, str] = {},
                  rng: Optional[random.Random] = None, now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> None:
         self.s, self.store, self.readers, self.presence, self._agenda_now = settings, store, readers, presence, agenda
         self.agenda = AgendaRead()
         self._named: dict[tuple[frozenset[str], datetime], tuple[datetime, dict[str, datetime]]] = {}
         self._opened: dict[str, datetime] = {}
         self.tell, self.told, self.tell_error = tell, 0, None
+        self.pick, self.picks = pick, {"picked": 0, "stopped": 0, "refused": 0}
+        self.pick_refusals: dict[str, int] = {}     # the word before the colon of each reason -> how often, since boot
+        self._pick_after: Optional[datetime] = None
         self.proposer = proposer
         self.clock_kinds, self.organ_of = dict(clock_kinds), organ_of
         self.rng, self.now = rng or random.SystemRandom(), now
@@ -409,6 +418,11 @@ class Coordinator:
         read_before, wall_before = work.db_seconds, work.wall_seconds
         trail, failed = Trail(work.start_ref), [s.ref for s in work.steps_json if s.status != "opened"]
         request_id = await self.store.request_of(work.chain_id)
+        # What the model said has nothing to do with the start. This look leaves it alone, unless an answer names it.
+        declined = [r for s in work.steps_json if s.pick and s.pick.outcome == "stopped" for r in s.pick.options]
+
+        def skip(said: Direction) -> list[str]:
+            return [*failed, *(r for r in declined if r not in said.prefer)]
 
         def bill() -> None:
             work.db_seconds = round(read_before + eyes.seconds, 4)
@@ -444,9 +458,13 @@ class Coordinator:
                     stopped, ended_by_answer = "an answer rules out where it starts", True
                     break
             elif said != told:
-                # The answer came after this step was chosen: choose again.
-                ref = self._next(trail, said, await self._around(work, trail, eyes, said), failed)
-                work.steps_json[-1].took = ref
+                # The answer came after this step was chosen: choose again. What a model chose stands while the answer allows it.
+                last, around = work.steps_json[-1], await self._around(work, trail, eyes, said)
+                again = self._next(trail, said, around, skip(said))
+                if not self._pick_stands(last.pick, again, said, around):
+                    if last.pick and last.pick.outcome != "refused" and not last.pick.overridden and again != last.pick.model_took:
+                        last.pick.overridden = "a direction came after it"
+                    ref = last.took = again
             told = said
             if ref is None:
                 break
@@ -463,11 +481,27 @@ class Coordinator:
                 failed.append(ref)
             step = ExplorationStepV1(n=len(work.steps_json) + 1, at=self.now(), ref=ref, status=got.status, reason=got.reason,
                                      options=options, hubs_left_out=hubs, more=got.more, db_seconds=got.db_seconds)
-            ref = self._next(trail, said, around, failed) if trail.opened else None
+            tied = self._tied(trail, said, around, skip(said)) if trail.opened else []
+            ref = tied[0] if tied else None
             step.took = ref if step.n < limits.steps else None
             work.steps_json.append(step)
             bill()
             await self.store.save_work(work)
+            if (self.pick is not None and step.took and len(tied) > 1 and limits.wall_seconds - work.wall_seconds >= PICK_WALL_SEC
+                    and not (self._pick_after and self.now() < self._pick_after)
+                    and not any(s.pick and s.pick.reason == START_WORDLESS for s in work.steps_json) and (await self.presence())[1] == rules.PICK_ACTIVATION):
+                # The step is stored with code's choice first, so a restart while the model is asked loses nothing.
+                step.pick = await self._ask_model(work.start_ref, tied, eyes)
+                if step.pick.outcome != "refused":
+                    ref = step.took = step.pick.model_took
+                if step.pick.outcome == "stopped":
+                    declined.extend(step.pick.options)
+                    if unseen := [r for r in tied if r not in step.pick.options]:
+                        # It turned down what it was shown, and that was not everything.
+                        ref = step.took = unseen[0]
+                        step.pick.overridden = f"{len(unseen)} tied options were not shown"
+                bill()
+                await self.store.save_work(work)
         if not trail.opened:
             first = work.steps_json[0] if work.steps_json else None
             why = f"{first.status}: {first.reason}" if first and first.status != "opened" else "unavailable: it could not be read again"
@@ -478,7 +512,7 @@ class Coordinator:
         said = await self._said(work, request_id, trail)
         if said.stop and not ended_by_answer:
             stopped, ended_by_answer = said.stop, True
-        asked = [] if ended_by_answer else self._requests(trail, made, said, await self._around(work, trail, eyes, said), failed)
+        asked = [] if ended_by_answer else self._requests(trail, made, said, await self._around(work, trail, eyes, said), skip(said))
         work.result_json = {"findings": [f.finding_id for f in made], "requests": [r.model_dump(mode="json") for r in asked],
                             "domains": sorted({domain_of(r) for r in trail.opened}), **({"unchecked": unchecked} if unchecked else {})}
         bill()
@@ -508,12 +542,53 @@ class Coordinator:
             opened_at=await self._opened_at(said.prefer),
             too_far=tuple(r for r in near if work.domain == "graph" and (trail.hops(r) or 0) > GRAPH_HOPS))
 
+    async def _ask_model(self, start: str, tied: list[str], eyes: Readers) -> StepPickV1:
+        """One of several equally good next steps, or stop. Anything that goes wrong is a refusal, and code's step stands."""
+        asked = StepPickV1(pick_id=uuid4().hex, options=[], code_took=tied[0], outcome="refused", reason="no_labels: fewer than two have words")
+        try:
+            words = await eyes.labels([start, *tied])
+            things = {r: PickThingV1(ref=r, kind=k, label=w) for r, (k, w) in words.items()}
+            shown = [things[r] for r in tied if r in things][:PICK_OPTIONS_MAX]
+            if start not in things:
+                asked.reason = START_WORDLESS
+            elif len(shown) > 1:
+                asked.options = [o.ref for o in shown]
+                got = await self.pick(ExplorationPickRequestV1(pick_id=asked.pick_id, start=things[start], options=shown))
+                if got.outcome == "picked" and got.ref not in asked.options:
+                    raise ValueError("the answer names something that was not an option")
+                asked.outcome, asked.model_took, asked.reason, asked.served_by = got.outcome, got.ref, got.reason, got.served_by
+        except Exception as exc:  # noqa: BLE001
+            asked.outcome, asked.model_took, asked.reason = "refused", None, f"unasked: {type(exc).__name__}: {str(exc)[:200]}"
+        # Without words nothing was asked, and the next tie may have them: resting here would cost picks (18.8 a day down to 11.3, replayed
+        # on 7 days of looks).
+        if asked.outcome == "refused":
+            why = str(asked.reason).split(":")[0]
+            self.pick_refusals[why] = self.pick_refusals.get(why, 0) + 1
+            if why not in ("no_labels", "start_wordless"):
+                self._pick_after = self.now() + PICK_REST
+        self.picks[asked.outcome] += 1
+        return asked
+
     @staticmethod
-    def _next(trail: Trail, said: Direction, around: Around, skip: Iterable[str]) -> Optional[str]:
+    def _pick_stands(pick: Optional[StepPickV1], again: Optional[str], said: Direction, around: Around) -> bool:
+        """The look is doing what a model answered, and the direction in force now neither forbids that nor names something to take first."""
+        if pick is None or pick.outcome == "refused" or pick.overridden or again in said.prefer:
+            return False
+        return pick.model_took is None or bool(allowed_options([ExplorationOptionV1(ref=pick.model_took, links=0, visits=0)], said,
+                                                               named_at=around.named_at, domain_of=lambda r: in_domain(r, said)))
+
+    @staticmethod
+    def _tied(trail: Trail, said: Direction, around: Around, skip: Iterable[str]) -> list[str]:
+        """What code takes first, then what only the alphabet puts behind it."""
         # Too far from the start is a limit on the draw. A thing an answer names is taken wherever it is.
         ahead = [*skip, *(r for r in around.too_far if r not in said.prefer)]
-        return next_step(trail, around.visits, said, named_at=around.named_at, opened_at=around.opened_at, domain_of=lambda r: in_domain(r, said),
+        return next_tied(trail, around.visits, said, named_at=around.named_at, opened_at=around.opened_at, domain_of=lambda r: in_domain(r, said),
                          skip=ahead)
+
+    @staticmethod
+    def _next(trail: Trail, said: Direction, around: Around, skip: Iterable[str]) -> Optional[str]:
+        tied = Coordinator._tied(trail, said, around, skip)
+        return tied[0] if tied else None
 
     def _requests(self, trail: Trail, made: list[ExplorationFindingV1], said: Direction, around: Around,
                   failed: Iterable[str]) -> list[ExplorationRequestV1]:
@@ -674,7 +749,7 @@ class Coordinator:
 
     def health(self) -> dict[str, Any]:
         return {**self.last, "running": len(self._running), "starts": len(self.starts), "last_error": self.last_error,
-                "agenda": self._agenda_health(), "findings_told": self.told, "tell_error": self.tell_error,
+                "agenda": self._agenda_health(), "model_picks": {**self.picks, "refused_by_reason": dict(self.pick_refusals)}, "findings_told": self.told, "tell_error": self.tell_error,
                 "asked_look_error": self.asked_error, "asked_looks_waiting": len(self.asked_waiting),
                 "scout_looks": self.store.looks_error or "ok", "scouts_shadow": self.s.scouts_shadow, "starts_unread": self.readers.starts_unread, "graph": self.readers.graph_state(),
                 "possible_links_error": self.proposer.last_error if self.proposer else None}

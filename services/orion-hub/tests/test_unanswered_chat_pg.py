@@ -41,7 +41,8 @@ async def pool():
         await conn.execute("CREATE TABLE harness_turn_trace (correlation_id varchar primary key)")
         await conn.execute("CREATE TABLE durable_admission_runs (run_id text primary key, request jsonb not null, "
                            "terminal text, updated_at timestamptz not null default now())")
-        await conn.execute("CREATE TABLE durable_resource_events (entry_id text primary key, payload jsonb not null)")
+        await conn.execute("CREATE TABLE durable_resource_events (entry_id text primary key, run_id text, event text, "
+                           "generated_at timestamptz, payload jsonb not null)")
         for _ in range(2):
             for name in ("chat_turn_path_v1", "chat_turn_path_v2"):
                 await conn.execute((SQL / f"manual_migration_{name}.sql").read_text())
@@ -75,7 +76,7 @@ async def _run(pool, terminal, corr=M1, *, ago=OLD, error=None, event=True, dead
         await conn.execute("INSERT INTO durable_admission_runs VALUES ($1, $2, $3, now() - $4::interval)",
                            run_id, request.model_dump_json(), terminal, ago)
         if terminal and event:
-            await conn.execute("INSERT INTO durable_resource_events VALUES ($1, $2)",
+            await conn.execute("INSERT INTO durable_resource_events (entry_id, payload) VALUES ($1, $2)",
                                f"{run_id}:terminal:{terminal}", json.dumps({"detail": {"error": error}}))
 
 

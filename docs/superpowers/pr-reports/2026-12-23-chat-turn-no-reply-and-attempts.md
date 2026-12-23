@@ -33,7 +33,8 @@ Not verified on the running system. Nothing here is deployed.
 
 - It does not move live chat to durable turns.
 - Hub does not answer an unanswered message by itself. Juniper may not want the answer any more, and an old question answered late can land in the middle of another conversation.
-- A run that has not ended counts as alive until an hour past its own deadline. If its GPU time was paused, its real deadline can be later, so it can be reported early.
+- A run that has not ended counts as alive until an hour past its own deadline. Time its GPU was lent away does not count.
+- It does not know what Juniper saw, only what was saved. A promise she read in a reply that was then replaced is dropped. The switch must record what was shown (issue #5664).
 - A run that was cancelled also raises the notice. Whether a stop she pressed herself should stay quiet is for the switch to decide.
 
 ## Summary
@@ -157,6 +158,14 @@ Orion's first review (twelve questions) led to these changes:
 - A run stuck past its deadline was never reported. It is now.
 - The refusal table made from the model lacked the check on `reason`. It has it now.
 - New tests: the sweep against the real run store, two attempts at one message, and every refusal reason.
+
+Orion's second review (eight questions) led to these changes:
+
+- Promises were marked done per message, so a replaced attempt could keep the saved reply's promises from opening. Now per attempt.
+- A run whose GPU was lent away could be called overdue while still alive. The sweep now follows the run's own rule.
+- The run id's shape was written twice. It now comes from its one definition.
+- The example query for Orion counted messages that were answered after all. Corrected.
+- "Not saved" is not the same as "never shown". Added to issue #5664, to settle before the switch.
 
 End-to-end run on throwaway copies, with the real sweep, HTTP client and orion-notify app: the submit died after the claim, the row was marked `never_started`, a wrong token left `told_at` empty, and the next pass with the right token set it. The message bus was off, so a notice in Hub's panel is still unproven.
 

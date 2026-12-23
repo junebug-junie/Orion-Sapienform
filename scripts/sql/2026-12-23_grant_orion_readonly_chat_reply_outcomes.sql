@@ -7,9 +7,11 @@
 --
 -- Every attempt at one message, once 2026-12-11_blind_turn_record_arm_keys.sql is applied again:
 --   SELECT correlation_id, created_at FROM harness_turn_trace WHERE chat_correlation_id = '<message id>' ORDER BY created_at;
--- Messages nobody answered. told_at NULL: Juniper was not told yet, or the notice keeps failing:
---   SELECT chat_correlation_id, message, unanswered_reason, unanswered_at, told_at FROM chat_turn_path
---   WHERE unanswered_at IS NOT NULL ORDER BY unanswered_at DESC;
+-- Messages nobody answered. told_at NULL here: Juniper was not told yet, or the notice keeps failing. A marked message
+-- that got a reply after all is never told, so it must be left out, as below (AI Town: aitown_chat_history_log):
+--   SELECT p.chat_correlation_id, p.message, p.unanswered_reason, p.unanswered_at, p.told_at FROM chat_turn_path p
+--   LEFT JOIN chat_history_log h ON h.id = p.chat_correlation_id
+--   WHERE p.unanswered_at IS NOT NULL AND coalesce(h.response, '') = '' ORDER BY p.unanswered_at DESC;
 -- Every reply that was not saved:
 --   SELECT refused_at, chat_correlation_id, turn_id, reason FROM chat_reply_refusal ORDER BY refused_at DESC;
 --

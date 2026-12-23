@@ -897,6 +897,19 @@ async def test_a_partly_failed_promise_batch_is_not_marked_done_and_reopens_unde
 
 
 @pytest.mark.asyncio
+async def test_a_later_attempt_opens_its_own_promises_and_a_resend_of_the_same_one_does_not(monkeypatch):
+    """The saved reply can be a later attempt's. Its promises must open although an earlier attempt's did."""
+    publish = AsyncMock(return_value={"published": 1, "failed": 0})
+    monkeypatch.setattr("orion.hub.promise_ledger.publish_promise_acts", publish)
+    bus, chat_corr = _FakeBus(redis=_FakeRedis()), str(uuid4())
+    for attempt in ("t1", "t2", "t2"):
+        await turn_orchestrator._publish_promise_acts(
+            bus, correlation_id=chat_corr, turn_id=attempt, durable=True, reflection=object(),
+            promise_view=SimpleNamespace(offers=[], open_promises=[]), **_ACT_KW)
+    assert [c.kwargs["turn_id"] for c in publish.await_args_list] == ["t1", "t2"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("effect", ["say", "promise"])
 async def test_an_act_is_marked_done_only_after_it_is_published(monkeypatch, effect):
     """Hub killed mid-publish (nothing runs to give a claim back): the re-sent turn must still open the act.

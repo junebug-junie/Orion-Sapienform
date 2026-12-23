@@ -2610,7 +2610,10 @@ async def _publish_promise_acts(
         claim_chat_turn_effect,
     )
 
-    if durable and await chat_turn_effect_done(bus, effect=EFFECT_PROMISE_ACTS, chat_correlation_id=correlation_id):
+    # Per attempt, unlike the reply act: each attempt's promises are its own, and only the saved attempt's count. Per
+    # message, an attempt that was replaced would keep the saved reply's promises from opening (PR #5763 review).
+    done_key = turn_id or correlation_id
+    if durable and await chat_turn_effect_done(bus, effect=EFFECT_PROMISE_ACTS, chat_correlation_id=done_key):
         logger.info("promise_ledger corr=%s outcome=skipped reason=already_done", correlation_id)
         return None
     try:
@@ -2623,7 +2626,7 @@ async def _publish_promise_acts(
                                             open_promises=[(p.id, p.quote) for p in promise_view.open_promises],
                                             turn_id=turn_id, offers_reply=getattr(promise_view, "offers_reply", None))
         if durable and not counts.get("failed"):
-            await claim_chat_turn_effect(bus, effect=EFFECT_PROMISE_ACTS, chat_correlation_id=correlation_id)
+            await claim_chat_turn_effect(bus, effect=EFFECT_PROMISE_ACTS, chat_correlation_id=done_key)
         return counts
     except Exception as exc:  # noqa: BLE001 -- a background trace; never fails the turn
         logger.warning("promise_acts_failed corr=%s error=%s", correlation_id, exc)

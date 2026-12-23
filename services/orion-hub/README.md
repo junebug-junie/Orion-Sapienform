@@ -622,7 +622,7 @@ messages nothing will answer: the run ended 10 minutes ago and no reply is saved
 run is an hour past its own deadline and has not ended. The message goes to live chat, so a late turn is refused, and `chat_turn_path` gets
 `unanswered_at` and `unanswered_reason` (`never_started`, `run_not_registered`, `run_failed: <error>`,
 `run_cancelled`, `run_completed`, `run_overdue`). Her words are kept in `message` at the claim. A notice that keeps
-failing shows as `unanswered_at` set and `told_at` empty.
+failing shows as `unanswered_at` set, `told_at` empty and still no saved reply.
 Juniper gets a notice in the attention panel with her own words, and `told_at` is set once it was sent. A failed notice
 is sent again on the next pass. Hub does not answer by itself. Log line: `chat_message_unanswered`.
 

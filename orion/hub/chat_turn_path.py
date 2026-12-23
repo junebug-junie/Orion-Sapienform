@@ -71,9 +71,12 @@ RETURNING 1
 _NO_REPLY = """NOT EXISTS (SELECT 1 FROM chat_history_log h WHERE h.id = p.chat_correlation_id AND coalesce(h.response, '') <> '')
   AND NOT EXISTS (SELECT 1 FROM aitown_chat_history_log a
                   WHERE a.id = p.chat_correlation_id AND coalesce(a.response, '') <> '')"""
-# A run that has not ended is alive until an hour past its own deadline: it may still answer. When a turn begins at the same moment, the row
-# lock puts one first: the turn finds the message given to live, or this finds first_turn_at just set and leaves it.
+# A run that has not ended is alive until an hour past its own deadline: it may still answer. Time its GPU was lent away
+# does not count, the rule the run itself follows (admission_runtime.guard): its latest yield event says so.
+# When a turn begins at the same moment, the row lock puts one first: the turn finds the message given to live, or this
+# finds first_turn_at just set and leaves it.
 _NOT_JUST_BEGUN = "(p.first_turn_at IS NULL OR p.first_turn_at < now() - make_interval(secs => $1::double precision))"
+_RUN_ID = f"'{chat_turn_run_id('?').removesuffix('?')}' || "    # the run id's one definition, as SQL
 _MARK_UNANSWERED_SQL = f"""
 UPDATE chat_turn_path p
 SET path = 'live', taken_live_at = now(), unanswered_at = now(),
@@ -89,12 +92,18 @@ FROM (
                 WHEN r.terminal = 'failed' THEN ': no error recorded'
                 ELSE '' END AS error
     FROM chat_turn_path c
-    LEFT JOIN durable_admission_runs r ON r.run_id = 'chat-' || c.chat_correlation_id
+    LEFT JOIN durable_admission_runs r ON r.run_id = {_RUN_ID}c.chat_correlation_id
     LEFT JOIN durable_resource_events e ON e.entry_id = r.run_id || ':terminal:' || r.terminal
+    LEFT JOIN LATERAL (
+        SELECT y.event, y.payload -> 'detail' ->> 'deadline_at' AS deadline_at FROM durable_resource_events y
+        WHERE y.run_id = r.run_id AND r.terminal IS NULL AND y.event IN ('run.yielded', 'run.yield_resumed')
+        ORDER BY y.generated_at DESC LIMIT 1
+    ) lent ON true
     WHERE c.path = 'durable'
       AND CASE WHEN r.run_id IS NULL THEN c.claimed_at < now() - make_interval(secs => $1::double precision)
-               WHEN r.terminal IS NULL THEN (r.request -> 'admission' ->> 'deadline_at')::timestamptz
-                                            < now() - make_interval(secs => {OVERDUE_SEC})
+               WHEN r.terminal IS NULL THEN lent.event IS DISTINCT FROM 'run.yielded'
+                   AND coalesce(lent.deadline_at, r.request -> 'admission' ->> 'deadline_at')::timestamptz
+                       < now() - make_interval(secs => {OVERDUE_SEC})
                ELSE r.updated_at < now() - make_interval(secs => $1::double precision) END
 ) found
 WHERE p.chat_correlation_id = found.chat_correlation_id AND p.path = 'durable' AND {_NOT_JUST_BEGUN} AND {_NO_REPLY}
@@ -103,7 +112,7 @@ RETURNING p.chat_correlation_id, p.unanswered_reason
 _TO_TELL_SQL = f"""
 SELECT p.chat_correlation_id, p.session_id, p.claimed_at, p.unanswered_reason,
        coalesce(r.request -> 'brief' ->> 'message', p.message) AS message
-FROM chat_turn_path p LEFT JOIN durable_admission_runs r ON r.run_id = 'chat-' || p.chat_correlation_id
+FROM chat_turn_path p LEFT JOIN durable_admission_runs r ON r.run_id = {_RUN_ID}p.chat_correlation_id
 WHERE p.unanswered_at IS NOT NULL AND p.told_at IS NULL AND {_NO_REPLY}
 ORDER BY p.claimed_at LIMIT 20
 """

@@ -41,11 +41,13 @@ Nothing on the running system. Juniper and Orion get a design to accept, change 
 
 With a bar meant to pass 5% of strangers. The live system had already grouped some pairs with today's models, so both ways of counting are shown:
 
-| Clue | Named right, grouped pairs left out | Named right, all pairs | Strangers given a name |
-|---|---|---|---|
-| Face model running now | 19 of 102 | 41 of 109 | 6 of 116 |
-| AdaFace | 68 of 102 | 77 of 109 | 9 of 116 |
-| Body picture | 12 of 102 | 27 of 109 | 5 of 116 |
+| Clue | Named right, grouped pairs left out | Named right, all pairs | Named wrong | Strangers given a name |
+|---|---|---|---|---|
+| Face model running now | 19 of 102 | 41 of 109 | 2 / 2 | 6 of 116 |
+| AdaFace | 68 of 102 | 77 of 109 | 1 / 1 | 9 of 116 |
+| Body picture | 12 of 102 | 27 of 109 | 4 / 2 | 5 of 116 |
+
+"Named wrong" gives both ways of counting. The strangers here are named people hidden in turn, which the live test will not use.
 
 Four people hold 91 of the 116 visits, so these numbers are rough.
 
@@ -68,7 +70,7 @@ None.
 
 ```text
 PYTHONPATH=.:services/orion-sql-writer python -m pytest -q services/orion-sql-writer/tests/test_face_model_open_set_eval.py
-12 passed
+13 passed
 ```
 
 ## Evals run
@@ -117,6 +119,17 @@ Orion's first review (13 questions) changed the design:
   - Fix: no name is spoken until a correction reaches them: issue #5788.
 - Finding: `export.py` hid a missing picture folder and kept one of two names.
   - Fix: it stops, or drops and counts. Two new tests.
+
+Orion's second review (6 questions):
+
+- Finding: the export needs more tables than its notes said.
+  - Fix: the notes name the role to use and the five tables `orion_readonly` cannot read.
+- Finding, seen while checking that: the export missed Juniper's answers to "Is this X?" cards, so a "no" did not drop the picture.
+  - Fix: they are read and a "no" wins. One new test. The numbers above predate this.
+- Finding: nobody owned the re-run or the new stranger rule.
+  - Fix: both are acceptance checks of step 1. If the new face model no longer wins, step 1 stops.
+- Finding: this report left out the "Named wrong" column.
+  - Fix: restored.
 
 ## Restart required
 

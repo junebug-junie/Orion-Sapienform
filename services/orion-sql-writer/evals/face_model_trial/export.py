@@ -7,8 +7,10 @@ stored as numbers, not names.
 
     DSN=postgresql://... python3 evals/face_model_trial/export.py <bundle dir>
 
-Run it on athena, from services/orion-sql-writer: it needs the vision host's picture folder. The role in
-DSN must be able to read vision_crop_observation (orion_readonly has no grant on it).
+Run it on athena, from services/orion-sql-writer: it needs the vision host's picture folder. Use the
+orion_sql_writer role, which can read every table below; the transaction is read only. orion_readonly cannot run
+it. It is denied vision_crop_observation, vision_individual_sighting, vision_ask_picture_verdict,
+vision_person_exemplar and person_link (checked 2026-12-23).
 """
 from __future__ import annotations
 
@@ -29,6 +31,17 @@ THUMBS = Path(os.environ.get("VISION_CROP_THUMB_DIR", "/mnt/telemetry/orion-visi
 COLUMNS = {"body": 5, "face": 6}
 QUERY = text("SELECT crop_id, camera_id, observed_at, individual_id, face_thumb_ref, embedding, face_embedding "
              "FROM vision_crop_observation WHERE crop_id = ANY(:ids)")
+
+# desired_exemplars leaves out the answers to "Is this X?" cards (confirm_no and friends), which live only here.
+CARD_ANSWERS = text("SELECT person_label, crop_id, polarity FROM vision_person_exemplar "
+                    "WHERE revoked_at IS NULL AND NOT (source = ANY(:s))")
+
+
+def labels(conn, tz: ZoneInfo) -> list:
+    """Every label the live album would hold now: the rebuilt sources plus the card answers."""
+    rebuilt, _ = pm.desired_exemplars(conn, tz)
+    cards = conn.execute(CARD_ANSWERS, {"s": list(pm.RECONCILED_SOURCES)}).fetchall()
+    return list(rebuilt) + [{"person": p, "crop_id": c, "polarity": int(pol)} for p, c, pol in cards]
 
 
 def _stack(rows: list, col: int) -> np.ndarray:
@@ -70,9 +83,7 @@ def main() -> int:
     rows: list = []
     with create_engine(os.environ["DSN"]).connect() as conn:
         conn.execute(text("SET TRANSACTION READ ONLY"))
-        exemplars, _ = pm.desired_exemplars(conn, tz)
-        not_people = pm.not_a_person_names(conn)
-        person, two_names = album_people(exemplars, not_people)
+        person, two_names = album_people(labels(conn, tz), pm.not_a_person_names(conn))
         ids = list(person)
         for i in range(0, len(ids), 1000):
             rows += conn.execute(QUERY, {"ids": ids[i:i + 1000]}).fetchall()

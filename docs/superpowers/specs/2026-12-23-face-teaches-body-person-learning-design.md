@@ -78,7 +78,7 @@ tall in the picture, which puts most faces near or below 40 pixels. That cause i
   (grouped pairs left out).
 - AdaFace let through 8% of strangers, not the 5% aimed for. Averaged per person it is 12%. Some people are lookalikes.
 - **The answer key is not clean.** It is the groups Juniper named, and a group can hold a picture that joined on clothes.
-  The data was also exported before the script learned to drop pictures she had refused. Both errors hurt every clue.
+  The data was also exported before the script learned to drop pictures she had refused, and without her answers to "Is this X?" cards. Both errors hurt every clue.
 - A trial visit is one person, one group, one day. The design below uses single passes, which are shorter.
 - The strangers are people Juniper has named, and the four with most visits set most of the bar. In each fold the hidden person's own
   album is out, so nobody is matched to themselves. But this is a bar against familiar people, not passers-by.
@@ -359,7 +359,8 @@ Step 1, about 18 files:
   a missed field is lost without an error); `app/runner.py` (also its failure cleanup and the filter that keeps vectors out of
   the detection JSON on disk); `app/settings.py`, `Dockerfile`, `docker-compose.yml`, `.env_example`, `README.md`, tests
 - `orion/schemas/vision.py`; `services/orion-vision-window/app/crops.py` and `app/main.py`
-- `services/orion-sql-writer/app/vision_crop_persist.py`, a migration, tests, and the trial's `open_set.py` reading live rows
+- `services/orion-sql-writer/app/vision_crop_persist.py`, a migration, tests, and a live-rows path for the trial's `open_set.py`, with the
+  stranger rule from section 5 in code and tested: strangers are groups in no album, and mix-ups between album people are a separate count
 - one test that follows the vector from the host's object to the database row
 
 Step 2: new `app/vision_belief.py` in orion-sql-writer; `vision_person_model.py`, `vision_individuals.py`,
@@ -391,7 +392,12 @@ camera, with its own checks and its own silence.
 - a test shows none of the five fields reaches the detection JSON on disk as a vector
 - graphics memory and time per picture are measured before and after. The vision host runs on the Tesla P4, which was 96%
   busy with 2.7 of 7.7 GB used on 2026-12-23. If detection slows by more than 10%, it moves
-- after 14 days, `open_set.py` runs on live rows with real unnamed visits as the strangers, per camera and face size
+- before the PR is ready, export, embed and score are run again with the committed scripts, and this page's tables are replaced. The
+  export uses the `orion_sql_writer` role in a read-only transaction, so Juniper says yes to that run first. If AdaFace no longer beats
+  the current face model on both counts, step 1 stops there
+- after 14 days, `open_set.py` runs on live rows with real unnamed visits as the strangers, per camera and face size. "Unnamed" is not
+  "unknown": a group nobody named can still be someone in an album. So the best-scoring unnamed groups are shown to Juniper first,
+  and any she recognizes leave the stranger pool before a bar is set
 
 **The belief may speak to Orion when**
 

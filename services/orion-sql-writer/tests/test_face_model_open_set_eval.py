@@ -87,6 +87,23 @@ def test_a_picture_juniper_refused_is_never_that_person() -> None:
     assert _load("export").album_people(rows, {"wreath"}) == ({"2": "Ann"}, 0)
 
 
+def test_a_no_on_an_is_this_card_removes_the_picture(monkeypatch) -> None:
+    """The rebuilt album leaves card answers out, so the export must add them itself."""
+    export = _load("export")
+    monkeypatch.setattr(export.pm, "desired_exemplars", lambda conn, tz: (
+        [{"person": "Ann", "crop_id": c, "polarity": 1} for c in ("1", "2")], {}))
+
+    class Conn:
+        def execute(self, stmt, params):
+            assert "vision_person_exemplar" in str(stmt) and "cluster_label" in params["s"]
+            return self
+
+        def fetchall(self):
+            return [("ann", "1", -1), ("Bea", "3", 1)]
+
+    assert export.album_people(export.labels(Conn(), None), set()) == ({"2": "Ann", "3": "Bea"}, 0)
+
+
 def test_a_picture_under_two_names_is_dropped_and_counted() -> None:
     rows = [{"person": "Ann", "crop_id": "1", "polarity": 1}, {"person": "Bea", "crop_id": "1", "polarity": 1},
             {"person": "Ann", "crop_id": "2", "polarity": 1}, {"person": "ann ", "crop_id": "2", "polarity": 1}]

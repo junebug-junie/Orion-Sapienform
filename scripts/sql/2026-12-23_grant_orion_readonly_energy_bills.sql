@@ -14,13 +14,18 @@
 --   * No name, address or account number.
 --   * Named columns only, so a column added later stays closed until somebody looks at it.
 --
--- NOT granted: energy_bill_actual.statement_artifact_id. It is empty today, and is meant to point at the stored
--- statement, which carries Juniper's name, address and account number. Keeping bills is undecided (issue #5739).
+-- NOT granted, both on energy_bill_actual:
+--   * source_file: a bill dropped in by hand keeps its original file name, which could hold a name or account number.
+--   * statement_artifact_id: empty today, and meant to point at the stored statement, which carries Juniper's name,
+--     address and account number. Keeping bills is undecided (issue #5739).
+--
+-- has_table_privilege stays false after this, because the grants are per column. Check with has_column_privilege.
+-- The blind gate does not notice when a column grant goes missing (issue #5261).
 BEGIN;
 SET LOCAL lock_timeout = '10s';
 GRANT SELECT (id, source, usage_point_id, billing_period_start, billing_period_end, kwh_billed, energy_charge,
               customer_charge, adjustments, fees, taxes, credits, current_charges, amount_due, due_date,
-              retrieved_at, source_file)
+              retrieved_at)
   ON public.energy_bill_actual TO orion_readonly;
 GRANT SELECT (id, reconcile_kind, usage_point_id, billing_period_start, billing_period_end, utility_as_of,
               utility_kwh, utility_total_usd, utility_basis, orion_method, orion_covered_through, orion_kwh,

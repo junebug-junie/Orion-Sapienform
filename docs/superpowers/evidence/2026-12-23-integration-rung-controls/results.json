@@ -5,10 +5,17 @@
   "every shared cause is taken out with its square as well, so one shape of response is not assumed",
   "3b takes out the other jobs' waits and all waits as separate causes",
   "a pass that also takes out weekends and slow drift is printed, and named in the sentence when the link goes with it",
-  "controls 4 and 6 have a fourth version, parts answering one after another; control 7 is new (weekend, level change)"
+  "controls 4 and 6 have two more versions, parts answering one after another and hours apart; control 7 is new (weekend, level change)",
+  "an hour in which one of five shared services left no trace on the bus is marked missing",
+  "control 5 also has short unmarked outages, as long as that record leaves room for, and the sentence carries their rate",
+  "the real score is compared with every whole-day arrangement, not a sample of 200"
  ],
- "generated_at": "2026-12-23T07:19:18.309466+00:00",
- "parts_hash": "ab43893ac121f7dc",
+ "generated_at": "2026-12-23T11:09:42.498661+00:00",
+ "parts_hash": "5c91173916e4e33c",
+ "seeds": {
+  "controls": "0 to runs - 1, mixed with the control's name",
+  "real": 3296
+ },
  "window": {
   "from": "2026-11-25T00:00:00+00:00",
   "to": "2026-12-22T00:00:00+00:00",
@@ -520,9 +527,17 @@
   "holders_not_placed": {}
  },
  "missing": {
-  "how": "an hour is missing when neither attention_row nor prediction_surprise wrote a row in it",
-  "missing_hours": 0,
-  "cannot_tell": "nothing Orion's login can read says when one part's own writer was down, so an outage of a single part reads as silence. The longest silence of each part is printed instead."
+  "how": "an hour is missing when neither attention_row nor prediction_surprise wrote a row in it, or when one of five shared services left no trace in bus_traffic_rollup_5m",
+  "missing_hours": 6,
+  "hours_without_a_record": 0,
+  "hours_silent_by_shared_service": {
+   "cortex-exec": 2,
+   "hub": 4,
+   "llm-gateway": 0,
+   "gpu-pool": 0,
+   "durable-runs": 0
+  },
+  "cannot_tell": "an outage of one part's own writer still reads as silence. equilibrium_service_transitions records each service going down, and Orion's login may not read it (issue #5627)."
  },
  "juniper": {
   "turns_in_window": 230,
@@ -1615,6 +1630,82 @@
          }
         }
        }
+      },
+      "juniper:hours_apart": {
+       "shows_from": null,
+       "judged_up_to": 0.5,
+       "by_drive": {
+        "0.25": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.02227
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.0312
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.0347
+         }
+        },
+        "0.5": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.01898
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.02511
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.0325
+         }
+        },
+        "0.75": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.01874
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.02336
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.02987
+         }
+        },
+        "1.0": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.01654
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.02191
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.02848
+         }
+        },
+        "1.5": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.01735
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.02196
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.02362
+         }
+        }
+       }
       }
      },
      "6_queue": {
@@ -1922,6 +2013,82 @@
         }
        }
       },
+      "queue_others:hours_apart": {
+       "shows_from": null,
+       "judged_up_to": 0.5,
+       "by_drive": {
+        "0.25": {
+         "2_copies": {
+          "above": 0.01,
+          "median_bits": -0.01861
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.02561
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.03484
+         }
+        },
+        "0.5": {
+         "2_copies": {
+          "above": 0.01,
+          "median_bits": -0.01952
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.03027
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.03826
+         }
+        },
+        "0.75": {
+         "2_copies": {
+          "above": 0.05,
+          "median_bits": -0.01357
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.02633
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.0382
+         }
+        },
+        "1.0": {
+         "2_copies": {
+          "above": 0.23,
+          "median_bits": -0.00835
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.02775
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.04182
+         }
+        },
+        "1.5": {
+         "2_copies": {
+          "above": 0.4,
+          "median_bits": -0.00251
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.03167
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.06063
+         }
+        }
+       }
+      },
       "queue_all:same_hour": {
        "shows_from": 1.0,
        "judged_up_to": 1.0,
@@ -2225,13 +2392,91 @@
          }
         }
        }
+      },
+      "queue_all:hours_apart": {
+       "shows_from": 1.5,
+       "judged_up_to": 1.5,
+       "by_drive": {
+        "0.25": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.02041
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.02763
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.03587
+         }
+        },
+        "0.5": {
+         "2_copies": {
+          "above": 0.01,
+          "median_bits": -0.01809
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.02621
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.03595
+         }
+        },
+        "0.75": {
+         "2_copies": {
+          "above": 0.09,
+          "median_bits": -0.01263
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.03041
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.04136
+         }
+        },
+        "1.0": {
+         "2_copies": {
+          "above": 0.17,
+          "median_bits": -0.00839
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.03152
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.0448
+         }
+        },
+        "1.5": {
+         "2_copies": {
+          "above": 0.55,
+          "median_bits": 0.00123
+         },
+         "3a_others_waits": {
+          "above": 0.01,
+          "median_bits": -0.03039
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.05511
+         }
+        }
+       }
       }
      },
      "not_tested": [
       "4 juniper same_hour: the cause never shows, so taking it out proves nothing here",
       "4 juniper two_hours_later: the cause never shows, so taking it out proves nothing here",
+      "4 juniper hours_apart: the cause never shows, so taking it out proves nothing here",
       "6 queue_others same_hour: the cause never shows, so taking it out proves nothing here",
-      "6 queue_others two_hours_later: the cause never shows, so taking it out proves nothing here"
+      "6 queue_others two_hours_later: the cause never shows, so taking it out proves nothing here",
+      "6 queue_others hours_apart: the cause never shows, so taking it out proves nothing here"
      ],
      "leaks_beyond_the_limit": [
       "6 queue_others one_after_another at 1.5: 3a_others_waits is above in 54% of runs, at most 10% allowed",
@@ -2272,6 +2517,24 @@
        "3b_all_waits": {
         "above": 0.33,
         "median_bits": -0.01222
+       }
+      },
+      "short_unmarked": {
+       "1_raw": {
+        "above": 0.0,
+        "median_bits": -0.02124
+       },
+       "2_copies": {
+        "above": 0.0,
+        "median_bits": -0.02124
+       },
+       "3a_others_waits": {
+        "above": 0.0,
+        "median_bits": -0.03026
+       },
+       "3b_all_waits": {
+        "above": 0.0,
+        "median_bits": -0.04002
        }
       }
      },
@@ -2364,6 +2627,10 @@
         "median_bits": -0.06722
        }
       }
+     },
+     "worst_judged_leak": {
+      "above": 0.01,
+      "where": "queue_others:one_after_another at 0.5, 3a_others_waits"
      },
      "failures": [],
      "passed": true,
@@ -3428,6 +3695,82 @@
          }
         }
        }
+      },
+      "juniper:hours_apart": {
+       "shows_from": null,
+       "judged_up_to": 0.5,
+       "by_drive": {
+        "0.25": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.00965
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.01201
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.01346
+         }
+        },
+        "0.5": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.00964
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.01055
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.01237
+         }
+        },
+        "0.75": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.00918
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.01067
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.01222
+         }
+        },
+        "1.0": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.01044
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.00951
+         },
+         "3b_all_waits": {
+          "above": 0.01,
+          "median_bits": -0.01062
+         }
+        },
+        "1.5": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.01315
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.00941
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.01028
+         }
+        }
+       }
       }
      },
      "6_queue": {
@@ -3735,6 +4078,82 @@
         }
        }
       },
+      "queue_others:hours_apart": {
+       "shows_from": null,
+       "judged_up_to": 0.5,
+       "by_drive": {
+        "0.25": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.01023
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.01262
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.01447
+         }
+        },
+        "0.5": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.00912
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.01319
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.01407
+         }
+        },
+        "0.75": {
+         "2_copies": {
+          "above": 0.02,
+          "median_bits": -0.00786
+         },
+         "3a_others_waits": {
+          "above": 0.02,
+          "median_bits": -0.0126
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.01512
+         }
+        },
+        "1.0": {
+         "2_copies": {
+          "above": 0.13,
+          "median_bits": -0.00576
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.01185
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.01712
+         }
+        },
+        "1.5": {
+         "2_copies": {
+          "above": 0.19,
+          "median_bits": -0.00513
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.01434
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.02394
+         }
+        }
+       }
+      },
       "queue_all:same_hour": {
        "shows_from": 0.75,
        "judged_up_to": 0.75,
@@ -4038,11 +4457,89 @@
          }
         }
        }
+      },
+      "queue_all:hours_apart": {
+       "shows_from": 1.5,
+       "judged_up_to": 1.5,
+       "by_drive": {
+        "0.25": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.01047
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.01311
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.01518
+         }
+        },
+        "0.5": {
+         "2_copies": {
+          "above": 0.01,
+          "median_bits": -0.01006
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.01297
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.01456
+         }
+        },
+        "0.75": {
+         "2_copies": {
+          "above": 0.04,
+          "median_bits": -0.00931
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.01265
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.01619
+         }
+        },
+        "1.0": {
+         "2_copies": {
+          "above": 0.2,
+          "median_bits": -0.00455
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.01329
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.01679
+         }
+        },
+        "1.5": {
+         "2_copies": {
+          "above": 0.55,
+          "median_bits": 0.0005
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.01376
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.02394
+         }
+        }
+       }
       }
      },
      "not_tested": [
       "4 juniper same_hour: the cause never shows, so taking it out proves nothing here",
-      "6 queue_others same_hour: the cause never shows, so taking it out proves nothing here"
+      "4 juniper hours_apart: the cause never shows, so taking it out proves nothing here",
+      "6 queue_others same_hour: the cause never shows, so taking it out proves nothing here",
+      "6 queue_others hours_apart: the cause never shows, so taking it out proves nothing here"
      ],
      "leaks_beyond_the_limit": [
       "6 queue_others over_twelve_hours at 1.5: 3a_others_waits is above in 23% of runs, at most 10% allowed",
@@ -4086,6 +4583,24 @@
        "3b_all_waits": {
         "above": 0.41,
         "median_bits": -0.0029
+       }
+      },
+      "short_unmarked": {
+       "1_raw": {
+        "above": 0.0,
+        "median_bits": -0.00976
+       },
+       "2_copies": {
+        "above": 0.0,
+        "median_bits": -0.00976
+       },
+       "3a_others_waits": {
+        "above": 0.0,
+        "median_bits": -0.01218
+       },
+       "3b_all_waits": {
+        "above": 0.0,
+        "median_bits": -0.01439
        }
       }
      },
@@ -4178,6 +4693,10 @@
         "median_bits": -0.02034
        }
       }
+     },
+     "worst_judged_leak": {
+      "above": 0.02,
+      "where": "queue_all:same_hour at 0.25, 3b_all_waits"
      },
      "failures": [],
      "passed": true,
@@ -5227,6 +5746,82 @@
          }
         }
        }
+      },
+      "juniper:hours_apart": {
+       "shows_from": 0.5,
+       "judged_up_to": 0.5,
+       "by_drive": {
+        "0.25": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.05092
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.12896
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.22607
+         }
+        },
+        "0.5": {
+         "2_copies": {
+          "above": 0.5,
+          "median_bits": 0.00045
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.11622
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.21464
+         }
+        },
+        "0.75": {
+         "2_copies": {
+          "above": 1.0,
+          "median_bits": 0.09373
+         },
+         "3a_others_waits": {
+          "above": 0.01,
+          "median_bits": -0.09962
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.18387
+         }
+        },
+        "1.0": {
+         "2_copies": {
+          "above": 1.0,
+          "median_bits": 0.19454
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.08806
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.17054
+         }
+        },
+        "1.5": {
+         "2_copies": {
+          "above": 1.0,
+          "median_bits": 0.32049
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.09594
+         },
+         "3b_all_waits": {
+          "above": 0.01,
+          "median_bits": -0.15542
+         }
+        }
+       }
       }
      },
      "6_queue": {
@@ -5534,6 +6129,82 @@
         }
        }
       },
+      "queue_others:hours_apart": {
+       "shows_from": 0.75,
+       "judged_up_to": 0.75,
+       "by_drive": {
+        "0.25": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.05616
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.12743
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.22838
+         }
+        },
+        "0.5": {
+         "2_copies": {
+          "above": 0.21,
+          "median_bits": -0.01837
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.12886
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.23275
+         }
+        },
+        "0.75": {
+         "2_copies": {
+          "above": 0.88,
+          "median_bits": 0.03763
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.12132
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.22663
+         }
+        },
+        "1.0": {
+         "2_copies": {
+          "above": 1.0,
+          "median_bits": 0.16617
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.10827
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.19365
+         }
+        },
+        "1.5": {
+         "2_copies": {
+          "above": 1.0,
+          "median_bits": 0.37114
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.11039
+         },
+         "3b_all_waits": {
+          "above": 0.01,
+          "median_bits": -0.21001
+         }
+        }
+       }
+      },
       "queue_all:same_hour": {
        "shows_from": null,
        "judged_up_to": 0.5,
@@ -5837,6 +6508,82 @@
          }
         }
        }
+      },
+      "queue_all:hours_apart": {
+       "shows_from": 0.75,
+       "judged_up_to": 0.75,
+       "by_drive": {
+        "0.25": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.0521
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.14076
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.24924
+         }
+        },
+        "0.5": {
+         "2_copies": {
+          "above": 0.18,
+          "median_bits": -0.02177
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.12482
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.24496
+         }
+        },
+        "0.75": {
+         "2_copies": {
+          "above": 0.9,
+          "median_bits": 0.04942
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.11765
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.21771
+         }
+        },
+        "1.0": {
+         "2_copies": {
+          "above": 0.99,
+          "median_bits": 0.1453
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.11663
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.21595
+         }
+        },
+        "1.5": {
+         "2_copies": {
+          "above": 1.0,
+          "median_bits": 0.35246
+         },
+         "3a_others_waits": {
+          "above": 0.01,
+          "median_bits": -0.10723
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.19454
+         }
+        }
+       }
       }
      },
      "not_tested": [
@@ -5884,6 +6631,24 @@
        "3b_all_waits": {
         "above": 0.02,
         "median_bits": -0.21214
+       }
+      },
+      "short_unmarked": {
+       "1_raw": {
+        "above": 0.0,
+        "median_bits": -0.05694
+       },
+       "2_copies": {
+        "above": 0.0,
+        "median_bits": -0.05694
+       },
+       "3a_others_waits": {
+        "above": 0.0,
+        "median_bits": -0.12918
+       },
+       "3b_all_waits": {
+        "above": 0.0,
+        "median_bits": -0.24423
        }
       }
      },
@@ -5976,6 +6741,10 @@
         "median_bits": -0.288
        }
       }
+     },
+     "worst_judged_leak": {
+      "above": 0.01,
+      "where": "queue_others:one_after_another at 0.25, 3b_all_waits"
      },
      "failures": [
       "2 one system: 3a_others_waits never reaches 80% of runs, up to strength 1.5",
@@ -7093,6 +7862,82 @@
          }
         }
        }
+      },
+      "juniper:hours_apart": {
+       "shows_from": null,
+       "judged_up_to": 0.75,
+       "by_drive": {
+        "0.25": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.03212
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.04477
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.05848
+         }
+        },
+        "0.5": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.03131
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.04506
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.05433
+         }
+        },
+        "0.75": {
+         "2_copies": {
+          "above": 0.01,
+          "median_bits": -0.02571
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.03917
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.05151
+         }
+        },
+        "1.0": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.02488
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.03816
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.04518
+         }
+        },
+        "1.5": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.0256
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.0369
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.03865
+         }
+        }
+       }
       }
      },
      "6_queue": {
@@ -7400,6 +8245,82 @@
         }
        }
       },
+      "queue_others:hours_apart": {
+       "shows_from": null,
+       "judged_up_to": 0.75,
+       "by_drive": {
+        "0.25": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.03191
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.04503
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.05896
+         }
+        },
+        "0.5": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.02773
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.0464
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.06107
+         }
+        },
+        "0.75": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.0268
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.04368
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.05966
+         }
+        },
+        "1.0": {
+         "2_copies": {
+          "above": 0.01,
+          "median_bits": -0.02525
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.0464
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.06591
+         }
+        },
+        "1.5": {
+         "2_copies": {
+          "above": 0.03,
+          "median_bits": -0.02214
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.05098
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.07822
+         }
+        }
+       }
+      },
       "queue_all:same_hour": {
        "shows_from": null,
        "judged_up_to": 0.75,
@@ -7703,15 +8624,94 @@
          }
         }
        }
+      },
+      "queue_all:hours_apart": {
+       "shows_from": null,
+       "judged_up_to": 0.75,
+       "by_drive": {
+        "0.25": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.03325
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.04987
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.06466
+         }
+        },
+        "0.5": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.02944
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.04311
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.05804
+         }
+        },
+        "0.75": {
+         "2_copies": {
+          "above": 0.01,
+          "median_bits": -0.02631
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.0479
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.0623
+         }
+        },
+        "1.0": {
+         "2_copies": {
+          "above": 0.04,
+          "median_bits": -0.02207
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.04512
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.06155
+         }
+        },
+        "1.5": {
+         "2_copies": {
+          "above": 0.03,
+          "median_bits": -0.01872
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.05635
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.07651
+         }
+        }
+       }
       }
      },
      "not_tested": [
       "4 juniper same_hour: the cause never shows, so taking it out proves nothing here",
       "4 juniper two_hours_later: the cause never shows, so taking it out proves nothing here",
+      "4 juniper hours_apart: the cause never shows, so taking it out proves nothing here",
       "6 queue_others same_hour: the cause never shows, so taking it out proves nothing here",
       "6 queue_others two_hours_later: the cause never shows, so taking it out proves nothing here",
+      "6 queue_others hours_apart: the cause never shows, so taking it out proves nothing here",
       "6 queue_all same_hour: the cause never shows, so taking it out proves nothing here",
-      "6 queue_all two_hours_later: the cause never shows, so taking it out proves nothing here"
+      "6 queue_all two_hours_later: the cause never shows, so taking it out proves nothing here",
+      "6 queue_all hours_apart: the cause never shows, so taking it out proves nothing here"
      ],
      "leaks_beyond_the_limit": [],
      "5_outage": {
@@ -7749,6 +8749,24 @@
        "3b_all_waits": {
         "above": 0.01,
         "median_bits": -0.04454
+       }
+      },
+      "short_unmarked": {
+       "1_raw": {
+        "above": 0.0,
+        "median_bits": -0.02867
+       },
+       "2_copies": {
+        "above": 0.0,
+        "median_bits": -0.02867
+       },
+       "3a_others_waits": {
+        "above": 0.0,
+        "median_bits": -0.04369
+       },
+       "3b_all_waits": {
+        "above": 0.0,
+        "median_bits": -0.05595
        }
       }
      },
@@ -7841,6 +8859,10 @@
         "median_bits": -0.10799
        }
       }
+     },
+     "worst_judged_leak": {
+      "above": 0.01,
+      "where": "queue_others:over_twelve_hours at 1.0, 3b_all_waits"
      },
      "failures": [],
      "passed": true,
@@ -8909,6 +9931,82 @@
          }
         }
        }
+      },
+      "juniper:hours_apart": {
+       "shows_from": null,
+       "judged_up_to": 0.75,
+       "by_drive": {
+        "0.25": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.01536
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.01963
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.02221
+         }
+        },
+        "0.5": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.01489
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.01802
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.02112
+         }
+        },
+        "0.75": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.01526
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.01752
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.01966
+         }
+        },
+        "1.0": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.01604
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.01747
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.01968
+         }
+        },
+        "1.5": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.01711
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.01793
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.01933
+         }
+        }
+       }
       }
      },
      "6_queue": {
@@ -9216,6 +10314,82 @@
         }
        }
       },
+      "queue_others:hours_apart": {
+       "shows_from": null,
+       "judged_up_to": 0.75,
+       "by_drive": {
+        "0.25": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.01558
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.02056
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.02389
+         }
+        },
+        "0.5": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.01615
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.02002
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.02465
+         }
+        },
+        "0.75": {
+         "2_copies": {
+          "above": 0.01,
+          "median_bits": -0.01453
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.01915
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.02456
+         }
+        },
+        "1.0": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.01272
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.02046
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.02746
+         }
+        },
+        "1.5": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.01424
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.0234
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.03401
+         }
+        }
+       }
+      },
       "queue_all:same_hour": {
        "shows_from": null,
        "judged_up_to": 0.75,
@@ -9519,14 +10693,93 @@
          }
         }
        }
+      },
+      "queue_all:hours_apart": {
+       "shows_from": null,
+       "judged_up_to": 0.75,
+       "by_drive": {
+        "0.25": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.01589
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.02059
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.02478
+         }
+        },
+        "0.5": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.0167
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.02127
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.02385
+         }
+        },
+        "0.75": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.01609
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.02228
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.02597
+         }
+        },
+        "1.0": {
+         "2_copies": {
+          "above": 0.03,
+          "median_bits": -0.0131
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.02112
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.02526
+         }
+        },
+        "1.5": {
+         "2_copies": {
+          "above": 0.09,
+          "median_bits": -0.01094
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.02588
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.03451
+         }
+        }
+       }
       }
      },
      "not_tested": [
       "4 juniper same_hour: the cause never shows, so taking it out proves nothing here",
       "4 juniper two_hours_later: the cause never shows, so taking it out proves nothing here",
+      "4 juniper hours_apart: the cause never shows, so taking it out proves nothing here",
       "6 queue_others same_hour: the cause never shows, so taking it out proves nothing here",
       "6 queue_others two_hours_later: the cause never shows, so taking it out proves nothing here",
-      "6 queue_all same_hour: the cause never shows, so taking it out proves nothing here"
+      "6 queue_others hours_apart: the cause never shows, so taking it out proves nothing here",
+      "6 queue_all same_hour: the cause never shows, so taking it out proves nothing here",
+      "6 queue_all hours_apart: the cause never shows, so taking it out proves nothing here"
      ],
      "leaks_beyond_the_limit": [],
      "5_outage": {
@@ -9564,6 +10817,24 @@
        "3b_all_waits": {
         "above": 0.05,
         "median_bits": -0.01681
+       }
+      },
+      "short_unmarked": {
+       "1_raw": {
+        "above": 0.0,
+        "median_bits": -0.01565
+       },
+       "2_copies": {
+        "above": 0.0,
+        "median_bits": -0.01565
+       },
+       "3a_others_waits": {
+        "above": 0.0,
+        "median_bits": -0.01883
+       },
+       "3b_all_waits": {
+        "above": 0.0,
+        "median_bits": -0.02217
        }
       }
      },
@@ -9656,6 +10927,10 @@
         "median_bits": -0.04443
        }
       }
+     },
+     "worst_judged_leak": {
+      "above": 0.0,
+      "where": "queue_others:two_hours_later at 0.75, 3b_all_waits"
      },
      "failures": [],
      "passed": true,
@@ -10697,6 +11972,82 @@
          }
         }
        }
+      },
+      "juniper:hours_apart": {
+       "shows_from": 1.5,
+       "judged_up_to": 1.5,
+       "by_drive": {
+        "0.25": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.08261
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.20457
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.3911
+         }
+        },
+        "0.5": {
+         "2_copies": {
+          "above": 0.06,
+          "median_bits": -0.0504
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.17746
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.32857
+         }
+        },
+        "0.75": {
+         "2_copies": {
+          "above": 0.35,
+          "median_bits": -0.01664
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.1718
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.3373
+         }
+        },
+        "1.0": {
+         "2_copies": {
+          "above": 0.43,
+          "median_bits": -0.01279
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.16808
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.30901
+         }
+        },
+        "1.5": {
+         "2_copies": {
+          "above": 0.54,
+          "median_bits": 0.00693
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.15954
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.28613
+         }
+        }
+       }
       }
      },
      "6_queue": {
@@ -11004,6 +12355,82 @@
         }
        }
       },
+      "queue_others:hours_apart": {
+       "shows_from": null,
+       "judged_up_to": 0.75,
+       "by_drive": {
+        "0.25": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.08217
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.21483
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.36714
+         }
+        },
+        "0.5": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.05828
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.20622
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.37973
+         }
+        },
+        "0.75": {
+         "2_copies": {
+          "above": 0.12,
+          "median_bits": -0.04881
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.2066
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.34754
+         }
+        },
+        "1.0": {
+         "2_copies": {
+          "above": 0.3,
+          "median_bits": -0.0232
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.17816
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.33245
+         }
+        },
+        "1.5": {
+         "2_copies": {
+          "above": 0.34,
+          "median_bits": -0.02478
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.19803
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.35528
+         }
+        }
+       }
+      },
       "queue_all:same_hour": {
        "shows_from": null,
        "judged_up_to": 0.75,
@@ -11307,6 +12734,82 @@
          }
         }
        }
+      },
+      "queue_all:hours_apart": {
+       "shows_from": null,
+       "judged_up_to": 0.75,
+       "by_drive": {
+        "0.25": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.08045
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.20749
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.38182
+         }
+        },
+        "0.5": {
+         "2_copies": {
+          "above": 0.0,
+          "median_bits": -0.06024
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.2049
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.36328
+         }
+        },
+        "0.75": {
+         "2_copies": {
+          "above": 0.13,
+          "median_bits": -0.03924
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.20017
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.37344
+         }
+        },
+        "1.0": {
+         "2_copies": {
+          "above": 0.29,
+          "median_bits": -0.0206
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.18773
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.33801
+         }
+        },
+        "1.5": {
+         "2_copies": {
+          "above": 0.35,
+          "median_bits": -0.01729
+         },
+         "3a_others_waits": {
+          "above": 0.0,
+          "median_bits": -0.19756
+         },
+         "3b_all_waits": {
+          "above": 0.0,
+          "median_bits": -0.34908
+         }
+        }
+       }
       }
      },
      "not_tested": [
@@ -11318,10 +12821,12 @@
       "6 queue_others two_hours_later: the cause never shows, so taking it out proves nothing here",
       "6 queue_others over_twelve_hours: the cause never shows, so taking it out proves nothing here",
       "6 queue_others one_after_another: the cause never shows, so taking it out proves nothing here",
+      "6 queue_others hours_apart: the cause never shows, so taking it out proves nothing here",
       "6 queue_all same_hour: the cause never shows, so taking it out proves nothing here",
       "6 queue_all two_hours_later: the cause never shows, so taking it out proves nothing here",
       "6 queue_all over_twelve_hours: the cause never shows, so taking it out proves nothing here",
-      "6 queue_all one_after_another: the cause never shows, so taking it out proves nothing here"
+      "6 queue_all one_after_another: the cause never shows, so taking it out proves nothing here",
+      "6 queue_all hours_apart: the cause never shows, so taking it out proves nothing here"
      ],
      "leaks_beyond_the_limit": [],
      "5_outage": {
@@ -11359,6 +12864,24 @@
        "3b_all_waits": {
         "above": 0.0,
         "median_bits": -0.42012
+       }
+      },
+      "short_unmarked": {
+       "1_raw": {
+        "above": 0.0,
+        "median_bits": -0.08697
+       },
+       "2_copies": {
+        "above": 0.0,
+        "median_bits": -0.08697
+       },
+       "3a_others_waits": {
+        "above": 0.0,
+        "median_bits": -0.20943
+       },
+       "3b_all_waits": {
+        "above": 0.0,
+        "median_bits": -0.37138
        }
       }
      },
@@ -11452,11 +12975,14 @@
        }
       }
      },
+     "worst_judged_leak": {
+      "above": 0.0,
+      "where": "queue_others:two_hours_later at 0.75, 3b_all_waits"
+     },
      "failures": [
       "2 one system: 3a_others_waits never reaches 80% of runs, up to strength 1.5",
       "2 one system: 3b_all_waits never reaches 80% of runs, up to strength 1.5",
       "3 copies: pass 1 sees them in only 33% of runs, so pass 2 is not tested",
-      "4 juniper: not tested, the cause never shows in any version",
       "6 queue_others: not tested, the cause never shows in any version",
       "6 queue_all: not tested, the cause never shows in any version"
      ],
@@ -11487,5 +13013,5 @@
    }
   }
  },
- "runtime_s": 2918.5
+ "runtime_s": 3447.7
 }

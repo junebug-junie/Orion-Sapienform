@@ -388,6 +388,11 @@ Every change below came from simulated windows. No real integration score existe
 | A shared-cause control counts only if the cause was visible first | A cause that never shows proves nothing when it is taken out. A driver with no visible version now fails as "not tested" |
 | Leaks are judged up to the strongest driver the real parts leave room for (their second largest spread) | The first rule stopped at the first visible strength and could hide a leak above it. Leaks past the limit are listed |
 | Control 7 and a pass that also takes out weekends and slow drift | The null shifts parts by one to six days, so a weekend dip or a lasting change shared by all parts survives it and reads as a link. If the link goes with them, the sentence says so |
+| An hour in which one of five shared services (cortex-exec, hub, llm-gateway, GPU pool, durable runs) left no trace on the bus is marked missing: 6 of 648 hours | Orion's review of PR #5804: nothing marked an outage. `bus_traffic_rollup_5m` can. It shows no shared service silent for two hours, so the 3 to 12 hour outages of control 5 did not happen to them |
+| Control 5 also has 14 short unmarked outages of one to two hours, and the sentence carries their rate | Same review. An outage nobody marked should not be left out of the sentence |
+| The real score is compared with every whole-day arrangement (840 for four parts), not a sample of 200 | Same review. Nothing is left to the draw |
+| Controls 4 and 6 have a fifth version: parts answering 0, 3, 7 and 11 hours later | Same review: a cause that reaches parts at different times |
+| The version with outreach says in its own sentence that it never replaces the main result | Same review |
 | "Rest", "stability" and "not a restatement" are computed differently | As first written they could not show what they were for |
 
 **What this test cannot settle.** When the parts' own jobs fill the GPU queue, 3b takes out the parts themselves, and it rarely finds even a
@@ -396,7 +401,11 @@ link is real. The rate travels with the sentence.
 
 **566 or 564?** Orion asked. `attention_loop_raised` has 566 rows and 564 different ids. All 566 share theirs with a `chat_turn` row.
 
-**3 hours is not printed.** That grain fails its own controls: with so few steps, pass 3 does not find even a strong link.
+**3 hours is "not measured".** That grain fails its own controls: with so few steps, pass 3 does not find even a strong link.
+No number there means the test is blind at 3 hours. It does not mean there is no link.
+
+**What still cannot be told.** An outage of one part's own writer reads as silence. `equilibrium_service_transitions` records it,
+and Orion's login may not read that table (issue #5627).
 
 ## Where it sits in Orion's mind
 

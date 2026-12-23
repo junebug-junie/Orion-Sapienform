@@ -49,6 +49,7 @@ The heartbeat replay now uses 7,794 of 8,069 complete buckets (96.6%), in 9 runs
 
 - A slow GPU queue read as integration. Only three hours of it were being taken out.
 - The existing linear score is graded on its own training rows, not on held-out days.
+- Nothing marked an outage. Six hours in which a shared service left no trace on the bus are now left out.
 - A weekend dip or a lasting change shared by all parts can read as a link. It is now checked, and named in the sentence.
 
 ## Current architecture
@@ -65,7 +66,7 @@ Offline scripts and one pure library module. No service, bus channel, table or s
 - `scripts/integration_rung_replay.py`: the command
 - `scripts/integration_rung_real.py`: the locked real run and the checks beside it, written before any score exists
 - `orion/substrate/demon.py`, `scripts/demon_network_replay.py`: holes, whole-day shifts, every run
-- `orion/substrate/tests/test_integration_rung.py`: 67 tests
+- `orion/substrate/tests/test_integration_rung.py`: 70 tests
 - `.github/workflows/integration-rung-tests.yml`: runs them
 - `docs/superpowers/specs/2026-12-22-integration-over-now-organs-design.md`: rev 7
 - `docs/superpowers/evidence/2026-12-23-integration-rung-controls/results.json`: the control run
@@ -85,7 +86,8 @@ None.
 ## Tests run
 
 ```text
-integration, demon and demon network files: 120 passed in 73.98s (0:01:13)
+integration file: 70 passed
+demon, demon network and whole-body files: 79 passed
 heartbeat seat rollup (it uses demon.py): 39 passed in 14.46s
 the 40 static gate test commands from orion-static-gates.yml, run locally: all pass
 
@@ -131,6 +133,19 @@ Not applicable: no service changed.
   - Fix: the whole command runs in a test with a guard on every score and correlation.
   - Evidence: `test_a_controls_run_never_looks_at_how_the_real_parts_line_up`
 
+Orion's review, round 1:
+
+- Finding: the outage rate never reached the sentence, and nothing marked an outage.
+  - Fix: hours without a trace of a shared service are missing. A control with outages of the recorded size gives the rate the sentence carries.
+  - Evidence: `test_an_hour_without_a_shared_service_is_missing`, `test_the_sentence_says_what_is_not_ruled_out`
+- Finding: the noticing counts in the sentence were typed in, so a moved window would print old ones.
+  - Fix: counted in the same run.
+  - Evidence: `test_the_real_run_refuses_after_a_failed_control_and_works_after_a_pass`
+- Finding: the version with outreach read with the same authority as the main one.
+  - Fix: its sentence says it never replaces the main result.
+- Finding: 200 null draws, no recorded seed, uneven workflow paths, "not printed" for a blind grain.
+  - Fix: every whole-day arrangement (840) for the real score, seeds in the output, equal paths, "not measured".
+
 ## Restart required
 
 ```text
@@ -143,9 +158,9 @@ No restart required.
 - Concern: when the parts' own jobs fill the GPU queue, the strict pass finds a real link of the detectable size in only 21% of simulated windows. The likelier result is "linked, but it cannot be told apart from sharing one GPU queue".
 - Mitigation: that rate travels with the sentence.
 
-- Severity: medium
-- Concern: an outage nobody marked can read as a link (61% of simulated windows in pass 1). Nothing Orion's login can read says when a single part's writer was down.
-- Mitigation: hours with no record at all are marked (there are none). The real run prints the longest shared silence.
+- Severity: low
+- Concern: long outages nobody marked can read as a link (61% of simulated windows in pass 1, 46% in pass 3). An outage of one part's own writer still cannot be told from silence.
+- Mitigation: the bus record shows no shared service silent for two hours in this window. Outages of the size it allows read as a link in 0 of 100 runs. That rate travels with the sentence. The table that would settle the rest needs a grant (issue #5627).
 
 - Severity: medium
 - Concern: a link too faint for pass 3 can be worded as explained by a shared cause (6% of simulated windows at the detectable strength).

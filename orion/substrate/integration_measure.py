@@ -23,6 +23,7 @@ from orion.substrate import demon
 from orion.substrate import integration_rung as ir
 from orion.substrate import integration_rung_controls as ic
 from orion.substrate import integration_rung_load as load
+from orion.substrate.integration_rung import prepare  # by name: the grant scan reads `x.prepare` as every class's prepare
 
 SEED = 3296
 BOOTSTRAP = 2000
@@ -125,7 +126,7 @@ def measure(read: load.Reader, window_end: date, *, runner: Runner, runs: int = 
                        outage_reads=found["outage_reads_rate"], noticing=ir.noticing_text(noticed, whole_routes, same_id))
     main, strict = scores[ir.HEADLINE], scores.get(ir.STRICT)
     counts = np.where(missing, np.nan, ir.counts_for(ir.HEADLINE, mine, names, grid))
-    low, high = size_interval(ir.prepare(counts, grid, causes=ir.causes_for(ir.HEADLINE, causes)), main, seed=seed)
+    low, high = size_interval(prepare(counts, grid, causes=ir.causes_for(ir.HEADLINE, causes)), main, seed=seed)
     return {"outcome": said["verdict"], "sentence": said["sentence"], "spec_revision": ir.SPEC_REVISION, "parts_hash": ir.parts_hash(),
             "code_revision": code_revision(), **found, "size_bits_per_step": main.size, "size_low": low, "size_high": high,
             "weakest_cut": main.label(), "p_real": main.p_real, "strict_size_bits_per_step": strict.size if strict else None,

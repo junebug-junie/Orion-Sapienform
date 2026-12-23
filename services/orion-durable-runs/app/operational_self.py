@@ -30,6 +30,9 @@ logger = logging.getLogger("orion-durable-runs.operational_self")
 REFRESH_SEC = 600.0
 DISABLE_RETRY_SEC = 30.0
 STATEMENT_TIMEOUT = "5s"
+# The whole rebuild: seven reads, one pool RPC, one write; normally under 1 s. Postgres enforces
+# STATEMENT_TIMEOUT on its side, so a connection that died half-open would hold the lock without this.
+REBUILD_TIMEOUT_SEC = 60.0
 
 MONITOR_SQL = "SELECT computed_at, state_json FROM substrate_self_monitor_history ORDER BY computed_at DESC LIMIT 1"
 TRANSITIONS_SQL = """
@@ -97,13 +100,7 @@ class OperationalSelf:
         """Rebuild and write. None (and ``last_error``) when it could not be written."""
         try:
             async with self._lock:
-                rows = await read_rows(self._pool(), self._now())
-                try:
-                    gpu = await self._pool_state()
-                except Exception as exc:  # noqa: BLE001
-                    gpu = exc
-                state = build_state(now=self._now(), pool_state=gpu, **rows)
-                await self._redis().set(OPERATIONAL_SELF_REDIS_KEY, state.model_dump_json(), ex=KEY_TTL_SEC)
+                state = await asyncio.wait_for(self._rebuild(), timeout=REBUILD_TIMEOUT_SEC)
             self.last_written_at, self.last_error = state.computed_at, None
             logger.info("operational_self_written reason=%s notable=%s transitions=%s unknown=%s", reason,
                         len(state.notable), len(state.recent_transitions),
@@ -114,6 +111,21 @@ class OperationalSelf:
             self.last_error = f"{type(exc).__name__}: {str(exc)[:200]}"
             logger.warning("operational_self_write_failed reason=%s", reason, exc_info=True)
             return None
+
+    async def _rebuild(self) -> OperationalSelfStateV1:
+        rows = await read_rows(self._pool(), self._now())
+        try:
+            gpu = await self._pool_state()
+        except Exception as exc:  # noqa: BLE001
+            gpu = exc
+        state = build_state(now=self._now(), pool_state=gpu, **rows)
+        await self._redis().set(OPERATIONAL_SELF_REDIS_KEY, state.model_dump_json(), ex=KEY_TTL_SEC)
+        return state
+
+    def close(self) -> None:
+        """At shutdown, before the database pool closes under a rebuild."""
+        if self._task is not None:
+            self._task.cancel()
 
     async def run_forever(self, stop: asyncio.Event) -> None:
         while not stop.is_set():

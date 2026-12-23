@@ -1283,6 +1283,8 @@ async def lifespan(app: FastAPI):
             _agenda_recorder_task.cancel()
         if _operational_self_task is not None:
             _operational_self_task.cancel()
+        if operational_self is not None:
+            operational_self.close()
         if _core_pages_task is not None:
             _core_pages_task.cancel()
         if _cooling_act_task is not None:

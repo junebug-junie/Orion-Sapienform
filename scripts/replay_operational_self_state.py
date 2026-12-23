@@ -114,7 +114,7 @@ def main() -> int:
             reasons[f"{name}:{source.reason}"] += 1
         unknown = sum(not getattr(state, n).known for n in (
             "capabilities", "transitions_source", "hosts_source", "models_source", "car_link_source"))
-        unknown += bool(state.record_sources_failed)   # sources the self-monitor itself could not read that hour
+        unknown += state.capabilities.known and bool(state.record_sources_failed)   # sources the self-monitor itself could not read that hour
         if text.count("Not known:") != unknown:
             problems.append(f"{at:%m-%d %H}: {unknown} unknown sources, {text.count('Not known:')} said")
         blind = f"{state.faculties_unjudged} more cannot be judged yet"

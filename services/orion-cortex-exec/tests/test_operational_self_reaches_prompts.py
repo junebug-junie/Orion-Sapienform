@@ -77,20 +77,30 @@ def test_the_stance_prompt_prints_it_beside_my_track_record():
 
 
 @pytest.mark.parametrize("cue", [None, "My guesses miss."])
-def test_the_real_stance_inputs_carry_it_and_only_one_voice_speaks_of_my_faculties(monkeypatch, cue):
-    """Through ``build_chat_stance_inputs``, the live path: orion-thought's MY TRACK RECORD when it sent one, else
-    this copy, never both (one can be fresh while the other is not)."""
+@pytest.mark.parametrize("ahead", [False, True])
+def test_the_live_stance_prompt_has_one_voice_about_my_faculties(monkeypatch, cue, ahead):
+    """Through ``build_chat_stance_inputs`` and the real template: orion-thought's MY TRACK RECORD when it sent one,
+    else this copy, never both. ``ahead``: built by stance_prepare before the cue exists, as most live turns are."""
     from app import chat_stance
+    from app.stance_prepare import _snapshot, apply_ctx_delta, compute_ctx_delta
 
     async def _none(*_a, **_k):
         return None
 
     monkeypatch.setattr(chat_stance, "_publish_chat_stance_belief", _none)
-    ctx = {"user_message": "hello", OPERATIONAL_SELF_CTX_KEY: _payload(), **({"self_track_record": cue} if cue else {})}
-    built = asyncio.run(chat_stance.build_chat_stance_inputs(ctx))
-    text = "\n".join(built["operational_lines"])
+    request = {"user_message": "hello", **({"self_track_record": cue} if cue else {})}
+    ctx = {"user_message": "hello"} if ahead else request
+    before = _snapshot(ctx)
+    ctx[OPERATIONAL_SELF_CTX_KEY] = _payload()
+    asyncio.run(chat_stance.build_chat_stance_inputs(ctx))
+    if ahead:
+        apply_ctx_delta(request, compute_ctx_delta(before, ctx))
+    source, env = (REPO / "orion/cognition/prompts/stance_react.j2").read_text(), Environment()
+    empty = {name: {} for name in find_undeclared_variables(env.parse(source))}
+    text = env.from_string(source).render({**empty, "self_track_record": None, **request})
     assert "HOW I AM RUNNING (measured by code at " in text and "athena up." in text
     assert ("my self-monitor record does not exist (absent)" in text) is (cue is None)
+    assert ("MY TRACK RECORD (advisory" in text) is (cue is not None)
 
 
 def test_the_ctx_key_is_classified():

@@ -88,6 +88,8 @@ on:
       - "orion/self_monitor/**"
       - "orion/self_state/**"   # app/operational_self.py builds with orion/self_state/operational.py
       - "orion/schemas/operational_self.py"
+      - "services/orion-sql-db/manual_migration_embodied_body_v1.sql"   # test_operational_self.py builds its tables from these
+      - "services/orion-sql-writer/app/models/biometrics_summary.py"
       - "orion/schemas/self_monitor.py"
       - "orion/prediction/**"
       - "services/orion-sql-db/manual_migration_self_monitor_history_v1.sql"
@@ -310,6 +312,8 @@ on:
       - "orion/self_monitor/**"
       - "orion/self_state/**"   # app/operational_self.py builds with orion/self_state/operational.py
       - "orion/schemas/operational_self.py"
+      - "services/orion-sql-db/manual_migration_embodied_body_v1.sql"   # test_operational_self.py builds its tables from these
+      - "services/orion-sql-writer/app/models/biometrics_summary.py"
       - "orion/schemas/self_monitor.py"
       - "orion/prediction/**"
       - "services/orion-sql-db/manual_migration_self_monitor_history_v1.sql"

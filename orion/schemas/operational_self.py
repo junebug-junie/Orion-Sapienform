@@ -83,16 +83,17 @@ class OperationalSelfStateV1(_Forbid):
     # How much of Orion the record can speak for: faculties with a verdict, and those with none yet.
     faculties_judged: int = 0
     faculties_unjudged: int = 0
-    # Sources the self-monitor itself could not read that hour. Their faculties are missing from the record.
+    # Sources the self-monitor could not read, or not all of, that hour. What they grade is missing from the record.
     record_sources_failed: list[str] = Field(default_factory=list)
     hosts_source: OperationalSourceV1
     hosts: list[OperationalHostV1] = Field(default_factory=list)
     models_source: OperationalSourceV1
     routes: list[OperationalRouteV1] = Field(default_factory=list)   # the shown ones
-    routes_not_shown: int = 0
+    seats_not_shown: int = 0   # model seats (pool roles) that no shown route runs on
     car_link_source: OperationalSourceV1
     car_link: Optional[OperationalCarLinkV1] = None
     car_last_record_at: Optional[AwareDatetime] = None   # the car's newest stored event of any kind
+    car_last_read_failed: bool = False
     transitions_source: OperationalSourceV1
     recent_transitions: list[OperationalTransitionV1] = Field(default_factory=list)   # newest first
     transitions_dropped: int = 0

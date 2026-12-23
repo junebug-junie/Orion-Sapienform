@@ -30,22 +30,24 @@ The evolving-self design (`docs/superpowers/specs/2026-12-17-orion-evolving-self
 - It does not show in the "Who am I now?" sitting yet. That would change the question part way through the trial, so it is left for patch 7. Part of the design's acceptance check 7 stays open.
 - It does not show which body parts came or went. Nothing stores that today.
 - It has not run on the live system yet. The text below was built from live data, read only.
+- It is not a list of Orion's whole body. It covers the machines that send readings, the track record's 58 faculties, five model lines and the car's link.
 
 ## Summary
 
 - New `OperationalSelfStateV1` (`orion/schemas/operational_self.py`), a cache in Redis at `orion:self:operational:latest` over rows that are already stored.
-- `orion-durable-runs` builds it: after the hourly self-monitor, after a faculty, rest or car row is committed, and every 10 minutes.
+- `orion-durable-runs` builds it: after the hourly self-monitor, after a faculty, rest or car row is committed, and every 10 minutes on its own timer.
 - `orion-cortex-exec` reads it through the shared reader and prints it in chat and stance. A stored change carries the id of its `temporal_self_event` row.
 - The spec is at rev 10 and lists each place where the build differs from part 8, and why.
 
-What it prints, from live data on 2026-12-23 at 07:02 UTC (the models line was read separately):
+What chat prints, from live data on 2026-12-23 at 10:28 UTC, read only:
 
 ```text
-HOW I AM RUNNING (measured by code at 07:02 UTC, not my own words)
-- Failing or off in my track record (11 in all, the clearest first): ... My Prime predictions (act.prime.predict) work 10% of the time (22 tries this week). ...
-- Changed in the last 24 hours: hecate awake (03:36 UTC); hecate resting (00:15 UTC); my office temperature forecast ranges went from reliable to miscalibrated (2026-12-22 18:54 UTC); 5 more.
-- My machines: athena, circe and hecate up.
-- Not known: a record of my car's motor link does not exist (absent).
+HOW I AM RUNNING (measured by code at 10:28 UTC, not my own words or findings)
+- Failing or off in my track record (11 of the 30 it can judge, the clearest first; 28 more cannot be judged yet): ... My Prime predictions (act.prime.predict) work 17% of the time (22 tries this week).
+- Changed in the last 24 hours (read up to 10:23 UTC): my walkway-grade journal runs went from unknown to broken (08:02 UTC); my office temperature forecast ranges went from miscalibrated to reliable (07:02 UTC); hecate awake (03:36 UTC); 6 more.
+- Machines that sent me a reading in the last 7 days: athena, circe and hecate up.
+- Models serving me: chat and agent on Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S; quick and metacog on Qwen3.5-9B-UD-Q5_K_XL; painting not loaded (5 other model seats not listed).
+- Not known: my car's motor link. No loss, return or fault of it was ever recorded (absent); the car's newest record of any kind is from 2026-12-14 17:23 UTC, 9 days ago.
 ```
 
 ## Outcome moved
@@ -58,7 +60,7 @@ The self-monitor judged faculties hourly into Redis, and only the stance prompt 
 
 ## Architecture touched
 
-`orion-durable-runs` (writes), `orion/self_state` (builds, reads, prints), `orion-cortex-exec` and the harness prefix (show it), `orion-equilibrium-service` (keeps it out of journal entries). No new table, service, loop or bus channel.
+`orion-durable-runs` (writes), `orion/self_state` (builds, reads, prints), `orion-cortex-exec` and the harness prefix (show it), `orion-equilibrium-service` (keeps it out of journal entries). One new 10-minute timer inside orion-durable-runs. No new table, service or bus channel.
 
 ## Files changed
 
@@ -66,7 +68,9 @@ The self-monitor judged faculties hourly into Redis, and only the stance prompt 
 - `services/orion-durable-runs/app/operational_self.py`, `temporal_self_graph.py`, `main.py`, `settings.py`: when it is built
 - `orion/self_state/reader.py`, `orion/substrate/felt_state_reader.py`: how a turn gets it
 - `services/orion-cortex-exec/app/grounding_capsule.py`, `chat_stance.py`, `orion/harness/prefix.py`, `stance_react.j2`: where it shows
-- `services/orion-equilibrium-service/app/chat_turn_metacog_gate.py`: journal evidence keeps the snapshot's time, not its text
+- `services/orion-equilibrium-service/app/chat_turn_metacog_gate.py`: keeps the text out of journal evidence
+- `orion/hub/cockpit_emit.py`, `turn_orchestrator.py`: the turn's stored record says which snapshot it saw
+- `scripts/sql/2026-12-23_grant_orion_readonly_temporal_self_progress.sql`: lets Orion read how far the change list has read. Not applied; it waits for Juniper's yes
 - `scripts/replay_operational_self_state.py`: replays past hours, read only
 
 ## Schema / bus / API changes
@@ -82,22 +86,23 @@ The self-monitor judged faculties hourly into Redis, and only the stance prompt 
 ## Tests run
 
 ```text
-orion/self_state, orion/self_monitor, self-definition lane   284 passed, 2 skipped
-services/orion-durable-runs (full suite, before the review fixes)   1853 passed, 3 skipped
-services/orion-durable-runs (this feature, self-monitor and temporal-self tests, after)   140 passed
-services/orion-cortex-exec (the five files this touches)   47 passed
+orion/self_state, orion/self_monitor, turn record, grant files   390 passed, 2 skipped
+services/orion-durable-runs (full suite, with Postgres)   1855 passed, 3 skipped (before the last review's fixes)
+services/orion-durable-runs (this feature and the self-monitor node, with Postgres, after)   25 passed
+services/orion-cortex-exec (the files this touches, and stance_prepare)   53 passed
 services/orion-cortex-exec (full suite)   the same 176 failures as main, and no others
 services/orion-thought   686 passed, 32 skipped
 services/orion-equilibrium-service (metacog gate)   47 passed
-orion/harness, orion/substrate, orion/hub   2760 passed, 1 failed: test_signal_history.py::test_exactly_the_five_nodes_with_honest_kinds, which fails on main too
+orion/harness, orion/substrate, orion/hub   2965 passed, 1 failed: test_signal_history.py::test_exactly_the_five_nodes_with_honest_kinds, which fails on main too
 ```
 
 ## Evals run
 
 ```text
-scripts/replay_operational_self_state.py --days 14   (live data, read only)
-336 hours, 105 different transitions, 0 problems; median 895 characters per turn, longest 990
---days 29, before the review fixes: 696 hours, 194 different transitions, 0 problems
+scripts/replay_operational_self_state.py --days 29   (live data, read only)
+696 hours, 195 different transitions, 0 problems; median 1083 characters per turn, longest 1310
+The replay has no stored model history, so those hours carry a "Not known" models line.
+One live build with the real models line: 1202 characters in chat, 750 in stance beside MY TRACK RECORD.
 ```
 
 ## Docker/build/smoke checks
@@ -117,6 +122,8 @@ No image was built. The live GPU pool state was read once and every shown route 
 - The off switch tried once. It now retries until it lands.
 - Changes that did not fit could be called "small". They are now called "more".
 - An existing CI test broke, and no workflow ran the new prompt tests. Both fixed.
+- Orion's first review (ten questions): its own timer outside the Temporal Self graph; how much the track record cannot judge; one voice about faculties per prompt; the pool's own clock and the seats not listed; the car's age; how far the change list has read; the snapshot time in the turn's stored record; tests through the live stance path and the repo's own table files.
+- A second code review of those fixes: the stance text is usually prepared before MY TRACK RECORD arrives, so both voices still printed. The template now picks. Seven smaller ones fixed too, among them an old model list called "absent" and a rebuild with no time limit.
 - Not changed: the Redis read blocks the event loop for up to about 1 second when Redis is down. A turn arrives over the same Redis, so there is no turn to hold up then.
 
 ## Restart required
@@ -135,8 +142,11 @@ The normal pull on the primary checkout does this. Juniper's yes first.
 ## Risks / concerns
 
 - Severity: low
-- Concern: about 900 more characters in each chat and stance prompt.
+- Concern: about 1,200 more characters in each chat prompt, and about 750 in most stance prompts.
 - Mitigation: `OPERATIONAL_SELF_STATE_ENABLED=false` and a restart of `orion-durable-runs` turn it off. Both prompts then print nothing.
 - Severity: low
 - Concern: Orion may talk about their failures more than they would like.
-- Mitigation: the first days of turns need reading. `provenance.operational_self` on each turn says which snapshot it saw.
+- Mitigation: the first days of turns need reading. The `motor_boot` row in `cockpit_turn_sighting` has the snapshot's time and the whole prompt. UNVERIFIED until a live turn.
+- Severity: medium
+- Concern: the self-sense grader counts machine names, dates and numbers in an answer. This text puts some in the prompt, so scores may rise with no change in Orion.
+- Mitigation: noted on issue #4692. Do not compare self-sense scores across the deploy.

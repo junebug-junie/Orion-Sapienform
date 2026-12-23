@@ -164,7 +164,24 @@ def test_a_source_the_self_monitor_could_not_read_is_named():
     errors = ["prediction_forecast: InsufficientPrivilege: permission denied for table prediction_forecast"]
     state = _build(monitor_rows=_monitor(_record(status="reliable"), errors=errors))
     assert state.record_sources_failed == ["prediction_forecast"]
-    assert "- Not known: what my self-monitor grades from prediction_forecast. It could not read that this time." in _lines(state)
+    assert "- Not known: part of what my self-monitor grades. It could not read all of prediction_forecast this time." in _lines(state)
+    # MY TRACK RECORD never says it, so it is said beside it too.
+    assert "It could not read all of prediction_forecast this time." in "\n".join(_lines(state, track_record=False))
+
+
+def test_a_record_stamped_in_the_future_is_not_fresh():
+    state = _build(monitor_rows=_monitor(_record(), at=NOW + timedelta(hours=2)))
+    assert (state.capabilities.reason, state.notable) == ("unparseable", [])
+
+
+def test_the_two_stance_parts_together_are_the_chat_form():
+    for state in (_build(), _build(monitor_rows=[])):
+        payload = {"state": state.model_dump(mode="json"), "reason": "fresh"}
+        parts = op.operational_faculty_lines(payload, now=NOW) + op.operational_lines(payload, now=NOW, track_record=False)
+        assert sorted(parts) == sorted(_lines(state))
+    for nothing in (None, {"state": None, "reason": "absent"}, {"state": op.disabled_state(NOW).model_dump(mode="json")}):
+        assert op.operational_faculty_lines(nothing, now=NOW) == []
+    assert op.operational_faculty_lines(payload, now=NOW + timedelta(hours=4)) == []   # the whole record is old
 
 
 @pytest.mark.parametrize("rows", [None, [], RuntimeError("down")])
@@ -258,6 +275,7 @@ def test_the_car_link_says_what_the_last_row_says_and_never_up_for_want_of_a_los
     seen = [{"last_at": datetime(2026, 12, 14, 17, 23, tzinfo=timezone.utc)}]
     newest = "the car's newest record of any kind is from 2026-12-14 17:23 UTC, 8 days ago"
     assert f"{never}; {newest}." in _lines(_build(car_last_rows=seen))
+    assert f"{never}; its newest record of any kind could not be read." in _lines(_build(car_last_rows=RuntimeError("down")))
     assert "could not be read (read_failed)" in "\n".join(_lines(_build(car_link_rows=RuntimeError("down"), car_last_rows=seen)))
     row = {"event_id": "pbs-1", "kind": "link_lost", "observed_at": datetime(2026, 12, 10, 9, 20, tzinfo=timezone.utc)}
     state = _build(car_link_rows=[row])
@@ -281,7 +299,7 @@ def test_models_are_named_plainly_and_a_dead_lane_is_not_up(monkeypatch):
         {"id": "quick", "status": "down", "model": None}, {"id": "metacog", "status": "unknown", "model": None}])
     state = _build(pool_state=pool)
     assert "- Models serving me: chat and agent on Big-Model-Q3; quick down; metacog not known." in _lines(state)
-    assert state.routes_not_shown == 0
+    assert state.seats_not_shown == 0
     nothing = _build(pool_state=_pool(monkeypatch, [{"id": "chat", "status": "unknown"}]))
     assert "- Not known: the list of models serving me does not exist (absent)." in _lines(nothing)
 
@@ -333,14 +351,18 @@ def test_the_schema_refuses_unknown_fields():
 
 
 def test_models_are_as_old_as_the_pool_says_and_the_line_names_what_it_leaves_out(monkeypatch):
-    routes = [{"id": "chat", "status": "up", "model": "m.gguf", "last_checked_at": _ago(minutes=1).isoformat()},
-              {"id": "agent", "status": "up", "model": "m.gguf", "last_checked_at": _ago(hours=2).isoformat()},
-              {"id": "judge", "status": "up", "model": "m.gguf"}, {"id": "operator", "status": "up", "model": "m.gguf"}]
-    roles = [{"role": "diffusion", "status": "evicted"}]
+    routes = [{"id": "chat", "role": "chat", "status": "up", "model": "m.gguf", "last_checked_at": _ago(minutes=1).isoformat()},
+              {"id": "agent", "role": None, "served_by": "circe-worker-agent", "status": "up", "model": "m.gguf",
+               "last_checked_at": _ago(hours=2).isoformat()},
+              {"id": "harness", "role": "chat", "status": "up", "model": "m.gguf"}]
+    roles = [{"role": "diffusion", "status": "evicted"}, {"role": "chat"}, {"role": "agent"}, {"role": "world"}]
     state = _build(pool_state=_pool(monkeypatch, routes, at=_ago(minutes=3), roles=roles))
     assert state.models_source.as_of == _ago(minutes=3)
-    assert ("- Models serving me: chat on m; agent not known; painting not loaded (2 other lanes not listed)."
+    assert ("- Models serving me: chat on m; agent not known; painting not loaded (1 other model seat not listed)."
             in _lines(state))
-    old = _build(pool_state=_pool(monkeypatch, routes, at=_ago(hours=2)))
-    assert (old.models_source.reason, old.routes) == ("stale", [])
-    assert "- Not known: the list of models serving me is 2 h old (stale), last written 03:20 UTC." in _lines(old)
+    checked = [{**r, "last_checked_at": _ago(hours=2).isoformat()} for r in routes]   # a real route always has one
+    for at in (_ago(hours=2), NOW):   # an old answer, and a new answer about old checks
+        old = _build(pool_state=_pool(monkeypatch, checked, at=at))
+        assert (old.models_source.reason, old.routes) == ("stale", [])
+        assert "- Not known: the list of models serving me is 2 h old (stale), last written 03:20 UTC." in _lines(old)
+    assert _build(pool_state=_pool(monkeypatch, routes, at=NOW + timedelta(hours=1))).models_source.reason == "unparseable"

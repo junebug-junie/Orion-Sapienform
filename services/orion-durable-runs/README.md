@@ -1183,8 +1183,10 @@ by code, in one snapshot: Redis `orion:self:operational:latest` (`OperationalSel
 `orion/schemas/operational_self.py`). It holds the failing or off faculties, changes in the last 24 h (each with
 its `temporal_self_event` id), machines, the model per route, and the last car link record.
 `app/operational_self.py` builds it from stored rows, so losing the key loses nothing. It runs right after
-the `self_monitor` node, after the chronicle commits a faculty, rest or car row, and every 10 minutes. The
-key lives 24 h, and readers call a snapshot older than 3 h old. orion-cortex-exec prints it in chat and stance
+the `self_monitor` node, after the chronicle commits a faculty, rest or car row, and every 10 minutes on its
+own timer, which does not need the Temporal Self graph. When that graph stops, only the change list goes stale,
+and says so. Which snapshot a chat turn saw is in `cockpit_turn_sighting` (stage `motor_boot`,
+`summary->'operational_self'`), next to the whole prompt. The key lives 24 h, and readers call a snapshot older than 3 h old. orion-cortex-exec prints it in chat and stance
 under HOW I AM RUNNING, beside Orion's self-definition and never inside it. A source that is missing or old
 prints a "Not known" line. `/health` shows `operational_self` (last write, last error). Replay:
 `scripts/replay_operational_self_state.py`. Kill switch: `OPERATIONAL_SELF_STATE_ENABLED=false` (one snapshot

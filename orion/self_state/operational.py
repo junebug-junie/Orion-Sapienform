@@ -27,7 +27,7 @@ from orion.schemas.operational_self import (
     OperationalSourceV1, OperationalTransitionV1,
 )
 from orion.self_monitor.cue import NOTABLE, plain_name, ranked_notable, sentence
-from orion.self_monitor.view import DEFAULT_MAX_AGE_SEC, parse_state
+from orion.self_monitor.view import DEFAULT_MAX_AGE_SEC, MAX_FUTURE_SKEW_SEC, parse_state
 
 logger = logging.getLogger("orion.self_state.operational")
 
@@ -77,6 +77,11 @@ def _fresh(as_of: datetime) -> OperationalSourceV1:
     return OperationalSourceV1(known=True, reason="fresh", as_of=as_of)
 
 
+def _from_the_future(at: datetime, now: datetime) -> bool:
+    """A clock that is wrong says nothing about how fresh its record is (the self-monitor's readers agree)."""
+    return (at - now).total_seconds() > MAX_FUTURE_SKEW_SEC
+
+
 def _transition(row: Mapping[str, Any]) -> Optional[OperationalTransitionV1]:
     kind = TRANSITION_KINDS.get(str(row.get("source_kind") or ""))
     at, ref = _utc(row.get("occurred_at")), str(row.get("event_id") or "")
@@ -110,7 +115,7 @@ def _capabilities(rows: Rows, flips: Mapping[str, int], now: datetime) -> dict[s
         return {"capabilities": _unknown("absent")}
     as_of = _utc(rows[0].get("computed_at"))
     state = parse_state(rows[0].get("state_json"))
-    if state is None or as_of is None:
+    if state is None or as_of is None or _from_the_future(as_of, now):
         return {"capabilities": _unknown("unparseable", as_of)}
     if (now - as_of).total_seconds() > MAX_AGE_SEC:
         return {"capabilities": _unknown("stale", as_of)}
@@ -123,6 +128,7 @@ def _capabilities(rows: Rows, flips: Mapping[str, int], now: datetime) -> dict[s
             for r in ranked_notable(state.faculties)],
         "faculties_judged": judged, "faculties_unjudged": len(state.faculties) - judged,
         # "prediction_forecast: InsufficientPrivilege: ..." -> the source's name; the error stays in the row.
+        # A source that failed on some of its rows is in here too.
         "record_sources_failed": sorted({str(e).split(":", 1)[0].strip() for e in state.source_errors})}
 
 
@@ -194,22 +200,26 @@ def _models(pool_state: Union[Mapping[str, Any], None, Exception], now: datetime
     except Exception:  # noqa: BLE001 - a shape this code does not know is not a healthy pool
         logger.warning("operational_self_pool_state_unparseable", exc_info=True)
         return {"models_source": _unknown("unparseable")}
-    if as_of is None:
-        return {"models_source": _unknown("unparseable")}
-    if not any(r.status != "unknown" for r in routes):
-        return {"models_source": _unknown("absent")}
-    if old(as_of):
+    if as_of is None or _from_the_future(as_of, now):
+        return {"models_source": _unknown("unparseable", as_of)}
+    if old(as_of):   # before "absent": a real route's own check is as old as the state it came in
         return {"models_source": _unknown("stale", as_of)}
-    shown = [r for r in routes if r.route in SHOWN_ROUTES]
-    return {"models_source": _fresh(as_of), "routes": shown + ([painting] if painting else []),
-            "routes_not_shown": len(routes) - len(shown)}
+    if not any(r.status != "unknown" for r in routes):
+        checks = [at for r in view if (at := _utc(r.get("last_checked_at"))) is not None]
+        return {"models_source": _unknown("stale", max(checks)) if checks and old(max(checks)) else _unknown("absent")}
+    # Most routes are other names for the same few model seats, so what is left out is counted in seats.
+    seats = {str(r.get("role")) for r in pool_state.get("roles") or [] if isinstance(r, Mapping) and r.get("role")}
+    covered = {str(r.get("role") or str(r.get("served_by") or "").split("-worker-", 1)[-1])
+               for r in view if r["id"] in SHOWN_ROUTES} | {PAINTING_ROLE}
+    return {"models_source": _fresh(as_of), "seats_not_shown": len(seats - covered),
+            "routes": [r for r in routes if r.route in SHOWN_ROUTES] + ([painting] if painting else [])}
 
 
 def _car(link_rows: Rows, last_rows: Rows) -> dict[str, Any]:
     """The newest link or fault row, however old: it is a record of an event, not a reading of now, so it is
     printed with its age and never expires."""
     last = None if isinstance(last_rows, Exception) or not last_rows else _utc(last_rows[0].get("last_at"))
-    out: dict[str, Any] = {"car_last_record_at": last}
+    out: dict[str, Any] = {"car_last_record_at": last, "car_last_read_failed": isinstance(last_rows, Exception)}
     if isinstance(link_rows, Exception):
         return {**out, "car_link_source": _unknown("read_failed")}
     if not link_rows:
@@ -385,6 +395,30 @@ def _faculties(state: OperationalSelfStateV1, now: datetime) -> str:
     return f"None of the {judged} things my track record can judge is marked failing or off ({checked})."
 
 
+def _faculty_lines(state: OperationalSelfStateV1, now: datetime) -> tuple[list[str], list[str]]:
+    """(what is known, what is not) about how the faculties stand."""
+    caps = state.capabilities
+    if why := _why_old(caps, MAX_AGE_SEC, now):
+        return [], [_not_known("my self-monitor record", why, caps.as_of, now)]
+    return [_faculties(state, now)], []
+
+
+def _current(payload: Any, now: datetime) -> Optional[OperationalSelfStateV1]:
+    try:
+        state = OperationalSelfStateV1.model_validate(payload["state"])
+    except Exception:  # noqa: BLE001 - ``operational_lines`` says why
+        return None
+    return state if state.enabled and (now - state.computed_at).total_seconds() <= MAX_AGE_SEC else None
+
+
+def operational_faculty_lines(payload: Any, *, now: Optional[datetime] = None) -> list[str]:
+    """What ``operational_lines(..., track_record=False)`` leaves out, as "- ..." lines. The stance prompt picks
+    when it is rendered: its inputs are usually built before orion-thought's MY TRACK RECORD has arrived."""
+    now = _utc(now) or datetime.now(timezone.utc)
+    state = _current(payload, now) if isinstance(payload, Mapping) else None
+    return [f"- {line}" for part in _faculty_lines(state, now) for line in part] if state is not None else []
+
+
 def operational_lines(payload: Any, *, now: Optional[datetime] = None, track_record: bool = True) -> list[str]:
     """The snapshot as ``[heading, "- ...", ...]``; ``[]`` when there is no payload or the switch is off.
 
@@ -408,15 +442,11 @@ def operational_lines(payload: Any, *, now: Optional[datetime] = None, track_rec
     if (now - state.computed_at).total_seconds() > MAX_AGE_SEC:
         return [heading, f"- {_not_known(record, 'stale', state.computed_at, now)}"]
 
-    out, unknown = [], []
-    caps = state.capabilities
-    if track_record and (why := _why_old(caps, MAX_AGE_SEC, now)):
-        unknown.append(_not_known("my self-monitor record", why, caps.as_of, now))
-    elif track_record:
-        out.append(_faculties(state, now))
-        if failed := state.record_sources_failed:
-            names = _join(failed if len(failed) <= 3 else [*failed[:3], f"{len(failed) - 3} more"])
-            unknown.append(f"Not known: what my self-monitor grades from {names}. It could not read that this time.")
+    out, unknown = _faculty_lines(state, now) if track_record else ([], [])
+    if (failed := state.record_sources_failed) and not _why_old(state.capabilities, MAX_AGE_SEC, now):
+        # Said beside MY TRACK RECORD too, which never mentions them.
+        names = _join(failed if len(failed) <= 3 else [*failed[:3], f"{len(failed) - 3} more"])
+        unknown.append(f"Not known: part of what my self-monitor grades. It could not read all of {names} this time.")
     read_to = ""
     if why := _why_old(state.transitions_source, LIVE_MAX_AGE_SEC, now):
         unknown.append(_not_known("my list of recent changes", why, state.transitions_source.as_of, now))
@@ -453,10 +483,12 @@ def operational_lines(payload: Any, *, now: Optional[datetime] = None, track_rec
                 "not known" if r.status == "unknown" else r.status.replace("_", " "))
             by_model.setdefault(on, []).append(r.route)
         if by_model:
-            more = f" ({state.routes_not_shown} other lanes not listed)" if state.routes_not_shown else ""
+            n = state.seats_not_shown
+            more = f" ({n} other model seat{'' if n == 1 else 's'} not listed)" if n else ""
             out.append(f"Models serving me: {'; '.join(f'{_join(v)} {k}' for k, v in by_model.items())}{more}.")
     last = state.car_last_record_at
-    newest = f"the car's newest record of any kind is from {_clock(last, now)}, {_age(last, now)} ago" if last else ""
+    newest = (f"the car's newest record of any kind is from {_clock(last, now)}, {_age(last, now)} ago" if last else
+              "its newest record of any kind could not be read" if state.car_last_read_failed else "")
     if state.car_link is not None:
         said = {"link_lost": "lost", "link_restored": "restored", "fault": "faulted"}[state.car_link.kind]
         out.append(f"My car's motor link: {said} {_clock(state.car_link.at, now)}, {_age(state.car_link.at, now)} ago, "
@@ -482,5 +514,5 @@ def operational_provenance(payload: Any) -> dict[str, Any]:
 __all__ = [
     "CAR_LINK_KINDS", "HOST_WINDOW", "KEY_TTL_SEC", "LIVE_MAX_AGE_SEC", "MAX_AGE_SEC", "MAX_TRANSITIONS", "OPERATIONAL_SELF_CTX_KEY",
     "OPERATIONAL_SELF_REDIS_KEY", "TRANSITION_KINDS", "TRANSITION_WINDOW", "build_state", "disabled_state", "model_name",
-    "operational_lines", "operational_provenance", "read_operational_payload", "reset_operational_cache_for_tests",
+    "operational_faculty_lines", "operational_lines", "operational_provenance", "read_operational_payload", "reset_operational_cache_for_tests",
 ]

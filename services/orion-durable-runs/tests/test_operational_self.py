@@ -131,6 +131,24 @@ def test_its_own_timer_rebuilds_it_with_no_graph_and_through_a_failed_write(monk
     asyncio.run(main())
 
 
+def test_a_read_that_never_returns_is_cut_reported_and_lets_the_next_one_through(monkeypatch):
+    async def main():
+        organ = _organ(Redis(), monkeypatch, [])
+        real = mod.read_rows
+
+        async def hang(_pool, _now):
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(mod, "REBUILD_TIMEOUT_SEC", 0.01)
+        monkeypatch.setattr(mod, "read_rows", hang)
+        assert await organ.refresh("tick") is None and organ.last_error.startswith("TimeoutError")
+        monkeypatch.setattr(mod, "REBUILD_TIMEOUT_SEC", 5)
+        monkeypatch.setattr(mod, "read_rows", real)
+        assert await organ.refresh("tick") is not None and organ.last_error is None
+
+    asyncio.run(main())
+
+
 def test_the_service_starts_that_timer_without_the_temporal_self_graph(monkeypatch):
     monkeypatch.setenv("POSTGRES_URI", "postgresql://test:test@127.0.0.1:1/none")   # app.main reads it at import
     from app import main as service

@@ -2804,7 +2804,7 @@ async def build_chat_stance_inputs(ctx: Dict[str, Any]) -> Dict[str, Any]:
         format_showing_lines,
         self_record_from_ctx_payload,
     )
-    from orion.self_state.operational import OPERATIONAL_SELF_CTX_KEY, operational_lines
+    from orion.self_state.operational import OPERATIONAL_SELF_CTX_KEY, operational_faculty_lines, operational_lines
 
     showing_lines = format_showing_lines(
         self_record_from_ctx_payload(SHOWING_CHAT_CONCEPT_ID, ctx.get(SELF_SHOWING_CHAT_CTX_KEY))
@@ -2835,10 +2835,11 @@ async def build_chat_stance_inputs(ctx: Dict[str, Any]) -> Dict[str, Any]:
         # one-line self:body pointer, matching the chat motor prompt.
         "showing_note": showing_lines,
         "self_body_line": self_body_line,
-        # Measured by code (Patch 6). How the faculties stand is said once per prompt: by MY TRACK RECORD when
-        # orion-thought sent one (stance_react.j2 prints it), else here.
-        "operational_lines": operational_lines(ctx.get(OPERATIONAL_SELF_CTX_KEY),
-                                               track_record=not ctx.get("self_track_record")),
+        # Measured by code (Patch 6). How the faculties stand is said once per prompt, and stance_react.j2 picks:
+        # MY TRACK RECORD when orion-thought sent one, else the faculty lines here. Not picked here, because
+        # these inputs are usually built ahead (stance_prepare), before that cue exists.
+        "operational_lines": operational_lines(ctx.get(OPERATIONAL_SELF_CTX_KEY), track_record=False),
+        "operational_faculty_lines": operational_faculty_lines(ctx.get(OPERATIONAL_SELF_CTX_KEY)),
         # Orion's 7 short lived answers, the same lines WHO YOU ARE shows; stance_react.j2 renders
         # them as their own block. Never the full answer: the relevance pick runs after the stance
         # step (spec 2026-12-02, section 5, Juniper's answer to missing question 4).

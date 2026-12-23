@@ -1,0 +1,221 @@
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from orion.schemas.understanding import UnderstandingCitationV1, UnderstandingClaimV1
+from orion.understanding.gather import GatheredEvent
+from orion.understanding.prompt import Concern, UnderstandingReplyError, build_prompt, parse_reply
+from orion.understanding.verify import as_candidate, verify
+
+NOW = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
+TEXT = "Juniper is waiting on the cabinet fan before the next run."
+
+
+def shown_event(event_id, text="prime thought: the fan is late", hours=2):
+    return GatheredEvent(event_id, "prime_thought", "prime", NOW - timedelta(hours=hours), text)
+
+
+def old_claim(claim_id, event_id, text=TEXT, concern=None):
+    cite = UnderstandingCitationV1(event_id=event_id, source_kind="prime_thought", occurred_at=NOW - timedelta(days=3), label="an older thought")
+    return UnderstandingClaimV1(claim_id=claim_id, claim_text=text, citations=[cite], concern_id=concern)
+
+
+SHOWN = build_prompt([shown_event("ev-a"), shown_event("ev-b", "dream day: a quiet workshop", 30)], as_of=NOW,
+                     concerns=[Concern("k1", "is the fan\nlate?")], previous=[old_claim("uc_1", "ev-a", concern="k1"), old_claim("uc_2", "ev-old")],
+                     standing={"ev-old": "an older\nthought, as it reads today"}, situation=["Juniper is at work"])
+ITEM = {"text": TEXT, "evidence": ["E1", "E2"], "concern": "C1", "replaces": None}
+
+
+def parse(reply):
+    return parse_reply(reply if isinstance(reply, str) else json.dumps(reply), SHOWN)
+
+
+def test_the_prompt_shows_handles_and_never_a_stored_id():
+    for stored in ("ev-a", "ev-b", "ev-old", "k1", "uc_1", "uc_2"):
+        assert stored not in SHOWN.prompt
+    assert SHOWN.events == {"E1": "ev-a", "E2": "ev-b", "E3": "ev-old"}
+    for line in ("E1 (2 h ago) prime thought: the fan is late", "C1 is the fan late?", f"P1 {TEXT} (from E1; about C1)",
+                 "E3 (3 days ago) an older thought, as it reads today", f"P2 {TEXT} (from E3)", "Juniper is at work"):
+        assert line in SHOWN.prompt.splitlines()
+
+
+def rows_for(*event_ids):
+    return {i: {"event_id": i, "source_kind": "prime_thought", "occurred_at": NOW - timedelta(days=3), "label": "the fan is late",
+                "verdict": None, "payload_json": {}} for i in event_ids}
+
+
+def test_an_older_event_shows_the_words_it_has_today_or_is_not_shown():
+    """The label stored with a citation is what the event said then. A memory invalidated since must not come back."""
+    both = old_claim("uc_both", "ev-a").model_copy(update={"citations": [*old_claim("x", "ev-a").citations, *old_claim("x", "ev-gone").citations]})
+    got = build_prompt([shown_event("ev-a")], as_of=NOW, standing={"ev-old": "x" * 400},
+                       previous=[old_claim("uc_old", "ev-old"), both, old_claim("uc_lost", "ev-gone")])
+    lines = got.prompt.splitlines()
+    assert "an older thought" not in got.prompt  # the stored label is never shown
+    assert "E2 (3 days ago) " + "x" * 279 + "…" in lines  # cut at 280
+    assert f"P2 {TEXT} (from E1)" in lines  # the link to the event that is gone is left out
+    assert got.events == {"E1": "ev-a", "E2": "ev-old"}
+    assert [c.claim_id for c in got.previous.values()] == ["uc_old", "uc_both"]  # no handle for a claim with nothing to show
+    # the claim that was not shown still leaves the picture, for its lost evidence and not for the model's silence
+    kept = parse_reply(json.dumps({"keep": ["P1", "P2"]}), got)
+    done = verify(kept.candidates, version_id="v", events=rows_for("ev-a", "ev-old"), bodies={}, concern_ids=[],
+                  previous=[old_claim("uc_old", "ev-old"), both, old_claim("uc_lost", "ev-gone")], as_of=NOW)
+    assert done.outcome == "version"
+    assert [(d.claim_id, d.reason) for d in done.dropped] == [("uc_lost", "evidence_expired")]
+
+
+def test_a_picture_cannot_be_shown_without_todays_words():
+    with pytest.raises(ValueError):
+        build_prompt([], as_of=NOW, previous=[old_claim("uc_1", "ev-old")])
+
+
+def test_an_empty_run_says_none_and_not_a_blank():
+    assert build_prompt([], as_of=NOW).prompt.count(":\nnone") == 5
+
+
+@pytest.mark.parametrize("reply", [
+    {"claims": [ITEM]}, {"semantic_synthesis": [ITEM]}, {"semantic_synthesis": {"claims": [ITEM]}},
+    {"mind": {"semantic_synthesis": [ITEM]}}, {"claims": [], "semantic_synthesis": [ITEM]}, [ITEM], ITEM,
+    "Here it is:\n```json\n" + json.dumps({"claims": [ITEM]}) + "\n```",
+    "The shape:\n```\n{\"note\": \"an example\"}\n```\nMy answer:\n```json\n" + json.dumps({"claims": [ITEM]}) + "\n```",
+    "```\nnot json at all\n```\n```json\n" + json.dumps({"claims": [ITEM]}) + "\n```",
+])
+def test_every_known_shape_gives_the_same_claim(reply):
+    (claim,) = parse(reply).candidates
+    assert (claim.text, claim.event_ids, claim.concern_id, claim.carried_from_claim_id) == (TEXT, ("ev-a", "ev-b"), "k1", None)
+
+
+@pytest.mark.parametrize("reply", ["", "I see no change.", {}, {"diagnostics": {"notes": ["x"]}}, {"mind": {}}, [], ["text"],
+                                   {"thoughts": "x"}, {"claims": "none"},
+                                   '{"claims": [{"text": "cut off', '[{"text": "a", "evidence": ["E1"]}, {"text"',
+                                   # it keeps, writes and drops nothing, and does not say that nothing changed
+                                   {"claims": []}, {"nothing_changed": False}, {"keep": []}, {"keep": ["P9"]},
+                                   {"dropped": [{"claim": "P7", "reason": "resolved"}]}, {"nothing_changed": "no"},
+                                   pytest.param("[" * 100_000, id="deep-list"), pytest.param('{"a":' * 100_000, id="deep-object")])
+def test_a_reply_with_no_answer_is_an_error(reply):
+    with pytest.raises(UnderstandingReplyError):
+        parse(reply)
+
+
+def test_nothing_changed_is_not_the_same_as_no_claims():
+    assert parse({"nothing_changed": True}).candidates is None
+    assert parse({"nothing_changed": True, "keep": ["P1"], "claims": []}).candidates is None
+    assert parse({"nothing_changed": "true"}).candidates is None  # the 9B writes the word as often as the value
+    # "nothing changed" with a new claim beside it: every shown claim stands and the new one is added
+    assert [c.carried_from_claim_id for c in parse({"nothing_changed": True, "claims": [ITEM]}).candidates] == ["uc_1", "uc_2", None]
+    # ... and a claim it replaces is not also kept as it stood
+    rewrite = parse({"nothing_changed": True, "claims": [{**ITEM, "replaces": "P2"}]}).candidates
+    assert [(c.carried_from_claim_id, c.event_ids) for c in rewrite] == [("uc_1", ("ev-a",)), ("uc_2", ("ev-a", "ev-b"))]
+
+
+def test_a_drop_can_come_alone_or_with_nothing_changed():
+    drop = {"claim": "P1", "reason": "resolved", "detail": "the fan came"}
+    alone = parse({"dropped": [drop]})
+    assert (alone.candidates, [d.claim_id for d in alone.drops]) == ((), ["uc_1"])
+    # "nothing changed, but drop P1": every other shown claim stands as it was
+    rest = parse({"nothing_changed": True, "dropped": [drop]})
+    assert rest.candidates == (as_candidate(SHOWN.previous["P2"]),) and [d.claim_id for d in rest.drops] == ["uc_1"]
+
+
+def test_kept_claims_come_back_word_for_word_and_a_replacement_wins():
+    got = parse({"keep": ["P1", "P2", "P9"], "claims": [{**ITEM, "text": "The fan came and the run can start.", "replaces": "P1"}]})
+    assert [(c.carried_from_claim_id, c.text) for c in got.candidates] == [
+        ("uc_2", TEXT), ("uc_1", "The fan came and the run can start.")]
+    assert got.candidates[0].event_ids == ("ev-old",)
+
+
+def test_drops_keep_the_reason_the_model_gave():
+    got = parse({"keep": ["P2"], "dropped": [{"claim": "P1", "reason": "Resolved", "detail": "the fan came"}, {"claim": "P7"}, "P2",
+                                             {"claim": "P1", "reason": "contradicted"}]})
+    # the first word on a claim stands; a handle alone is a drop with no reason; a claim nobody was shown is no drop
+    assert [(d.claim_id, d.reason, d.detail) for d in got.drops] == [("uc_1", "resolved", "the fan came"), ("uc_2", "", None)]
+    assert got.candidates == ()  # the drop of P2 wins over its keep
+
+
+def test_a_drop_is_read_however_it_is_written_and_wins_over_a_keep():
+    bare = parse({"nothing_changed": True, "dropped": ["P2"]})
+    assert bare.candidates == (as_candidate(SHOWN.previous["P1"]),)
+    assert [(d.claim_id, d.reason, d.detail) for d in bare.drops] == [("uc_2", "", None)]
+    assert [d.claim_id for d in parse({"dropped": "P1, P2"}).drops] == ["uc_1", "uc_2"]
+    both = parse({"keep": ["P1", "P2"], "dropped": [{"claim": "P2", "reason": "resolved"}]})
+    assert both.candidates == (as_candidate(SHOWN.previous["P1"]),) and [d.reason for d in both.drops] == ["resolved"]
+
+
+def test_a_claim_can_replace_several_and_none_of_them_is_kept_too():
+    got = parse({"keep": ["P1", "P2"], "claims": [{**ITEM, "replaces": "P1, P2"}]})
+    assert [(c.carried_from_claim_id, c.also_replaces) for c in got.candidates] == [("uc_1", ("uc_2",))]
+
+
+@pytest.mark.parametrize("extra, unread", [
+    ({"dropped": [{"claim": "P1-P2", "reason": "resolved"}]}, 1), ({"dropped": ["P1: resolved, the fan came"]}, 1),
+    ({"dropped": [{"reason": "resolved"}]}, 1), ({"dropped": ["P2 resolved", "none"], "keep": ["P1", None]}, 0),
+    ({"keep": ["P1", "P9"]}, 1), ({"claims": [{**ITEM, "replaces": "P1, P9"}]}, 1),
+])
+def test_a_name_that_leads_to_no_shown_claim_is_counted(extra, unread):
+    assert parse({"claims": [ITEM], **extra}).unread == unread
+
+
+def test_a_later_drop_with_a_reason_beats_an_earlier_one_without():
+    assert [d.reason for d in parse({"dropped": ["P1", {"claim": "P1", "reason": "resolved"}]}).drops] == ["resolved"]
+
+
+@pytest.mark.parametrize("concern, unread", [
+    ("C1", 0), (["C1", "c1"], 0), ("C1 the late fan", 0), (None, 0), ("C1, C2", 1), (["C1", "C2", "C3"], 2),
+    ("C1 (E1)", 0), ("C1 from E1, E2", 0), (["C1", {"id": "C2"}], 1)])
+def test_a_second_concern_on_one_claim_is_counted(concern, unread):
+    got = parse({"claims": [{**ITEM, "concern": concern}]})
+    assert (got.candidates[0].concern_id, got.unread) == (None if concern is None else "k1", unread)
+
+
+def test_the_picture_line_says_when_its_concern_was_let_go():
+    for claim in (old_claim("uc", "ev-a", concern="k_gone"), old_claim("uc", "ev-a").model_copy(update={"released_concern_id": "k_gone"})):
+        got = build_prompt([shown_event("ev-a")], as_of=NOW, previous=[claim], standing={})
+        assert f"P1 {TEXT} (from E1; the concern it was about was let go)" in got.prompt.splitlines()
+
+
+def test_the_prompt_asks_for_orions_first_person():
+    assert '"I" and "me" are always Orion' in SHOWN.prompt
+
+
+EXAMPLE = ('{"keep": ["P1"], "claims": [{"text": "...", "evidence": ["E1", "E4"], "concern": null, "replaces": null}], '
+           '"dropped": [{"claim": "P2", "reason": "resolved", "detail": "..."}]}')
+
+
+def test_the_prompts_example_is_never_an_answer():
+    """Taken as an answer, the example would drop P2 as resolved."""
+    assert EXAMPLE in SHOWN.prompt  # this test follows the prompt's own text
+    with pytest.raises(UnderstandingReplyError, match="example"):
+        parse(EXAMPLE)
+    answer = json.dumps({"claims": [ITEM]})
+    got = parse(f"The shape:\n```json\n{EXAMPLE}\n```\nMy answer:\n```json\n{answer}\n```")
+    assert [c.text for c in got.candidates] == [TEXT] and got.drops == ()
+    assert len(parse(f"```json\n{answer}\n```\nAgain:\n```json\n{answer}\n```").candidates) == 1  # the same answer twice
+    with pytest.raises(UnderstandingReplyError, match="more than one"):
+        parse(f"```json\n{answer}\n```\n```json\n" + json.dumps({"nothing_changed": True}) + "\n```")
+
+
+@pytest.mark.parametrize("field, value, reason", [
+    ("evidence", ["E1", "E77"], "unresolved_ref"), ("evidence", ["P1"], "unresolved_ref"), ("evidence", ["ev-b"], "bad_handle"),
+    ("evidence", None, "unresolved_ref"), ("evidence", ["none"], "unresolved_ref"), ("concern", "C9", "unknown_concern"), ("text", None, "empty_claim"),
+    # a handle is a whole token: one found inside other text would turn an invented id into real citations
+    ("evidence", ["E1", "chat_turn:7e2e1"], "bad_handle"), ("evidence", "E1-E2", "bad_handle"),
+    ("evidence", "[E1] and [e2]", "bad_handle"), ("evidence", ["E1", {"id": "E2"}], "bad_handle"),
+    ("concern", "k1", "unknown_concern"),  # the stored id, written out: the model was never shown it
+])
+def test_what_the_model_invents_is_refused_and_counted(field, value, reason):
+    rows = {i: {"event_id": i, "source_kind": "prime_thought", "occurred_at": NOW, "label": "the fan is late", "verdict": None,
+                "payload_json": {}} for i in ("ev-a", "ev-b")}
+    got = verify(parse({"claims": [{**ITEM, field: value}]}).candidates, version_id="v", events=rows, bodies={},
+                 concern_ids=["k1"], as_of=NOW)
+    assert (got.outcome, got.refused_claims_by_reason) == ("no_valid_claims", {reason: 1})
+
+
+def test_a_claim_that_is_not_an_object_is_counted_too():
+    assert [c.text for c in parse({"claims": ["just words", ITEM]}).candidates] == ["", TEXT]
+
+
+@pytest.mark.parametrize("value", ["E1, E2", "[E1]; [e2]", ["[E1]", "E2", "E1"], "(E1) 'e2'.", [["E1", "E2"]]])
+def test_handles_are_read_however_they_are_written(value):
+    assert parse({"claims": [{**ITEM, "evidence": value}]}).candidates[0].event_ids == ("ev-a", "ev-b")

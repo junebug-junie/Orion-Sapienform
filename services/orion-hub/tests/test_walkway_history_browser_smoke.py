@@ -80,6 +80,11 @@ def test_walkway_history_panel_browser_smoke():
         assert not card.is_visible() and asked == []
 
         page.select_option("#visionSource", "walkway-live")
+        # Stories and history are two tabs of one card (2026-12-22); stories show first.
+        page.wait_for_selector("#walkwayStoriesCard")
+        assert not card.is_visible()
+        page.click('[data-walkway-tab="history"]')
+        assert not page.locator("#walkwayStoriesCard").is_visible()
         page.wait_for_selector("#walkwayHistoryList [data-rollup-label]")
         assert card.is_visible() and asked == ["day"]
         tabs = page.locator("#walkwayHistoryTabs [data-rollup-grain]")

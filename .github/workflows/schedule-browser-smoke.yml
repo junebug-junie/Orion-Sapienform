@@ -89,3 +89,8 @@ jobs:
           set -o pipefail
           pytest -q -rs services/orion-hub/tests/test_personality_panel_browser_smoke.py | tee personality_smoke.out
           if grep -q "SKIPPED" personality_smoke.out; then echo "personality tab smoke skipped -- playwright missing" >&2; exit 1; fi
+      - name: Run Hub home browser smoke (pop-ups, unknown counts, World Pulse ticker, tall questions, 360 px)
+        run: |
+          set -o pipefail
+          pytest -q -rs services/orion-hub/tests/test_hub_home_browser_smoke.py | tee hub_home_smoke.out
+          if grep -q "SKIPPED" hub_home_smoke.out; then echo "hub home smoke skipped -- playwright missing" >&2; exit 1; fi

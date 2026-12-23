@@ -34,6 +34,8 @@ issues #3285 and #3286:
   asks (2-3 vehicle asks a week at today's ~100 asks a week): vehicle (answered ~13%) stays mostly held. The card is stamped like a funded one (the market did answer). Flag
   ``ORION_CAMERA_ASK_RULE_FLOOR_ENABLED`` (default true).
 * **The daily caps stay** a hard ceiling: the openers check them before they ask; a held candidate takes no slot.
+* **Quiet cameras.** A stream marked ``asks: false`` in config/vision_zones.yaml (the laptop webcam) opens no card
+  at all: ``open_camera_ask`` refuses before it bids, and the openers leave its individuals out of their candidates.
 * **Juniper's own cards never bid.** Her walkway-story names are inserted by Hub, already answered, and never
   pass through here; ``ask_bind`` refuses one anyway (``is_juniper_card``).
 
@@ -47,6 +49,7 @@ import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from typing import Any, Callable, Optional
 
 from orion.grammar.camera_ask_acts import (
@@ -93,6 +96,7 @@ BID_BUDGET_WINDOW = timedelta(seconds=60)
 SIGHTINGS_SQL = ("SELECT count(*) FROM vision_individual_sighting WHERE individual_id = :i AND started_at <= :t "
                  "AND NOT stationary")
 KIND_SQL = "SELECT kind FROM vision_individual WHERE individual_id = :i"
+STREAMS_SQL = "SELECT DISTINCT stream_id FROM vision_individual WHERE individual_id = ANY(:ids)"
 
 
 @dataclass
@@ -198,6 +202,37 @@ def in_backoff(rule: str, source_kind: str, source_ref: str, now: datetime) -> b
     with _lock:
         held = _held.get(want_id)
     return held is not None and now < held.retry_at
+
+
+@lru_cache(maxsize=1)
+def no_ask_streams() -> frozenset[str]:
+    """Cameras no card is ever opened about (``asks: false`` in config/vision_zones.yaml: the laptop).
+    The file is baked into the image, so one read per process is enough."""
+    from orion.vision.zones import load_no_ask_streams
+
+    return load_no_ask_streams()
+
+
+def cards_blocked() -> bool:
+    """True when the list of quiet cameras cannot be read: then NO camera opens a card, because nobody
+    can say which ones must not. A failed read is not cached, so every try logs it again."""
+    try:
+        no_ask_streams()
+    except Exception as exc:  # noqa: BLE001 -- any failure means the promise is unknown
+        logger.error("camera_cards_blocked: config/vision_zones.yaml unreadable, no camera opens a card: %s", exc)
+        return True
+    return False
+
+
+def _about_a_no_ask_stream(conn, ask: Any) -> bool:
+    """Is anyone this card asks about (one individual, or either side of a pair) from such a camera?"""
+    from sqlalchemy import text
+
+    quiet = no_ask_streams()
+    if not quiet:
+        return False
+    ids = [p for p in str(ask.source_ref or "").split("|") if p]
+    return any(r[0] in quiet for r in conn.execute(text(STREAMS_SQL), {"ids": ids}).fetchall())
 
 
 def ask_bind(conn, ask: Any, *, now: datetime, bid: Optional[Callable[[Any], Any]] = None,
@@ -313,6 +348,8 @@ def open_camera_ask(conn, ask: Any, *, now: datetime, bid: Optional[Callable[[An
     to an open card for the same subject)."""
     from app.vision_individuals import _insert_ask
 
+    if cards_blocked() or _about_a_no_ask_stream(conn, ask):
+        return None
     verdict = ask_bind(conn, ask, now=now, bid=bid, individual_kind=individual_kind)
     if not verdict.admit:
         return None
@@ -322,5 +359,5 @@ def open_camera_ask(conn, ask: Any, *, now: datetime, bid: Optional[Callable[[An
     return ask if _insert_ask(conn, ask) else None
 
 
-__all__ = ["BID_BUDGET", "FAMILY", "in_backoff", "MODE_ON", "MODE_SHADOW", "PRODUCER", "ask_bind", "held_snapshot", "mode", "open_camera_ask",
+__all__ = ["BID_BUDGET", "FAMILY", "in_backoff", "MODE_ON", "MODE_SHADOW", "PRODUCER", "ask_bind", "cards_blocked", "held_snapshot", "mode", "open_camera_ask",
            "reset_state"]

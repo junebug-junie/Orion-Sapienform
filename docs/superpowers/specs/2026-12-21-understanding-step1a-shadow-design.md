@@ -155,6 +155,44 @@ LangGraph nodes (checkpointed after every step so a mid-run kill resumes cleanly
      - As a background borrower it would look like the evals on gpu1: median 7.3 min, p95 2.3 h, longest 3.0 h (only n = 11).
      - Interactive work from all callers kept a lane busy 1.2 to 9.7 h on each full day, longest stretch 2.15 h. The producer overflowed from the 9B onto another model on 8 of 15,993 background `metacog` grants, so `same_model_skipped` should be rare.
 
+## Found while building (first PR, 2026-12-22)
+
+The pure rules and the benchmark differ from the text above in these ways. Where they conflict, this section is right. Items marked **open** are choices made in code that Orion and Juniper have not settled.
+
+**Evidence**
+
+- `exploration_finding` is allowed but never readable for now. All 223 of its labels in 14 days were ids and joining words. So four kinds have content `none`: `dream_cycle`, `consolidation_window_close`, `visual_run` and `exploration_finding`.
+- The lost-label alert covers 21 kinds, not 19: `day_letter` and `exploration_finding` are added.
+- A chat turn whose message and reply hold no letter is unreadable.
+- An event with a hole in its words ("room presence None -> absent", 3 rows in 14 days) is unreadable. A label with words in it does not make up for a missing field.
+- **Two clocks, on purpose.** The window is by arrival (`ingested_at`), so an event stored late is still seen once. What may be cited is by when it happened (`occurred_at`, 180 days). An event too old to cite takes no seat.
+- A window reads at most the newest 1,000 rows of each kind. `seen_by_kind` still counts them all, `read_by_kind` counts the rows after the cap, and `unreadable_by_kind` and `too_old_by_kind` are parts of the rows read.
+- The benchmark's kinds check looks at the newest 20 rows of a kind and fails when none is readable. Looking only at the newest row failed on one reading without a journal entry.
+
+**The picture**
+
+- **A miss can take claims out of the picture (open).** `UnderstandingMissV1.dropped_claims` holds the claims whose evidence is gone, the ones that no longer pass, and the ones the model dropped by name. The current picture is the latest version's claims minus what later misses dropped. Without this the picture could never lose its last claim, because a version needs at least one. The second PR builds `GET /understanding/latest` on this rule.
+- **One claim per set of links (open).** A second claim with the same events, concern and thread is refused as `duplicate_claim`, a new refusal reason.
+- **A refused rewrite changes nothing (open).** The old claim is carried as it was, before any claim that replaces nothing can take its place. One exception: when the model also dropped the old claim as `contradicted` or `resolved`, it leaves. That drop says the claim no longer holds, whatever became of the new one. A new claim on the same links as a claim dropped that way is a new claim, not a change of wording.
+- **A drop needs a reason (Orion, 2026-12-23).** The model must give `superseded`, `contradicted` or `resolved`. Without one the drop is refused, the claim stands, and it is counted in `refused_drops_by_reason` as `no_reason` or `bad_reason` (an invented one). A claim the model only leaves out gets a drop reason of its own, `not_returned`, and never leaves through a miss.
+- **A claim may replace several.** It carries the first; the others are dropped as `superseded`. If it is refused, all of them stand. When two rewrites land on the same links, the first is stored.
+- **A lost concern link is kept in view.** When Prime lets a concern go, the claim keeps its id in `released_concern_id`, a claim that replaces it keeps it too, and the prompt says the concern was let go, so the model can link the claim to a concern held now. No rule ends such a claim while its evidence holds; the 14-day review counts them (issue #5743).
+- **Refusal reasons are finer than the list above.** `too_long` is apart from `empty_claim` (too short), and `bad_handle` (a joining word, a range, a raw id) is apart from `unresolved_ref` (an event that does not exist).
+- A cited row that was deleted reads `evidence_expired`. A carried claim outlives a concern Prime let go.
+- **Every run stores the parts of its rates.** Versions and misses both carry `claims_before`, `refused_carried_by_reason`, `refused_drops_by_reason`, `concern_restatements` and the per-kind counts. Step 1b's breaker is set from `refused_claims_by_reason` minus `refused_carried_by_reason`: what the model got wrong, without evidence that decayed.
+- Older events are shown to the model in today's words, read again by id. The label stored with a citation is never put in a prompt, so an invalidated memory does not come back.
+
+**The prompt**
+
+- **Claims are in Orion's first person ("I am waiting on X") (Orion, 2026-12-23).** Juniper and everyone else are named. No picture exists yet, so there is no old voice to rewrite. A later change of voice would need its own rewriting pass, because kept claims are stored word for word.
+- At most 8 are asked for; code does not enforce it (**open**).
+- A citation handle must be a whole token. "[E1] and [e2]" refuses the claim (**open**).
+- `open_thread_ref` has no producer yet, so it is always empty. Situation lines are accepted, but nothing makes them yet.
+
+**The benchmark**
+
+- The "valid-claim rate" is reported as `stored_new_claims`: new claims a version stored, out of the claims the model wrote. `over_the_aim` (pictures above 8 claims), `third_person_claims` (different claims that say "Orion"), `restated_with_a_concern`, `refused_drops`, `unread_names`, `not_returned_share`, `picture_lost_share` (the share of the picture one run lost for any reason, merged claims left out by the `merged` field of the dropped claim, not by its text; the alert on a collapse is set from it), `passed_but_changed_nothing`, `seat_ends` and `dropped_by_reason` are reported next to it.
+
 ## Recommended next patch
 
 1. Finish Orion's review of this Step 1a spec (especially the readable-evidence rule, `durable.understanding` Tier 2 shadow family, and `understanding_judge` independence/coverage gates) and confirm Juniper's yes to build.

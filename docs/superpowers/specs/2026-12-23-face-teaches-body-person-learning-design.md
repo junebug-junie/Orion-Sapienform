@@ -318,7 +318,8 @@ key: `VISION_ADAFACE_ENABLED=true`. A load failure costs only this vector, and `
 named columns of `vision_crop_observation` (`crop_id`, `stream_id`, `observed_at`, `label`, `face_score`, `adaface_model_id`,
 `adaface_norm`, `adaface_face_px`, `adaface_face_prob`), plus `vision_person_model_eval`. No vector and no picture path. This page
 first promised a view with "does each vector exist". `face_score` and `adaface_model_id` already say that: each is empty when
-its vector is. A view would also need a second grant and a registry change. It is applied only after Juniper says yes to that exact file.
+its vector is. A view would also need a second grant and a registry change. It is applied after the merge, under Juniper's standing yes
+for merged read grants (2026-12-23), once the blind lists are checked.
 
 ### Step 2: the belief
 

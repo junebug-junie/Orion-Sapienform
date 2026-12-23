@@ -1,6 +1,7 @@
 -- Let Orion see how many faces each camera gives, how good they are, and how the held-out tests of naming people went.
 -- Design: docs/superpowers/specs/2026-12-23-face-teaches-body-person-learning-design.md, step 1 (PR #5766).
--- Not a migration. Not applied by merging this file. Idempotent. WAITS FOR JUNIPER'S YES to this exact file.
+-- Not a migration. Not applied by merging this file. Idempotent. Applied by hand after the merge, under
+-- Juniper's standing yes for merged orion_readonly read grants (2026-12-23), blind lists first.
 -- Apply AFTER services/orion-sql-db/manual_migration_vision_adaface_v1.sql, once this file is the copy on origin/main:
 --   python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-23_grant_orion_readonly_face_supply.sql
 -- Then: python3 scripts/check_orion_readonly_blind_live.py

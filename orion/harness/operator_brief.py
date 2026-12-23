@@ -136,8 +136,10 @@ not a missing record.
 If the dig ran and came back empty, say there is no record.
 If the dig ran and printed that the rest is in a file, or saved a look
 or paint picture, open that printed path with Read. Read on this door
-only opens files under $ORION_DIG_HOME/dig, look, or paint; repo files
-stay closed. A cut look is not a missing record.
+only opens files under $ORION_DIG_HOME/dig, look, paint, or attachments;
+repo files stay closed. A cut look is not a missing record.
+Every other orion-introspect tool is open on this door, daydream_pictures
+included: if the message also asks to see an old picture, find it and show it.
 A claim the dig and these two tables do not cover is a record this door
 did not open.
 Do not open general repo search, the GitHub tool, or firecrawl for this

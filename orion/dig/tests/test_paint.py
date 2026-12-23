@@ -159,3 +159,21 @@ def test_paint_last_raises_when_the_hub_cannot_be_heard(tmp_path):
 
     with pytest.raises(PaintError, match="could not reach the Hub"):
         cmd_paint(["last"], get=get, environ=ENV, home=tmp_path)
+
+
+def test_the_dig_command_prints_paint_answers_whole(tmp_path, monkeypatch):
+    """Live 2026-12-23: `dig paint last` crashed with a TypeError. The answer is one string, and the
+    dig's line cap was handed the string instead of its lines."""
+    from orion.dig import __main__ as dig_main
+
+    monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path))
+    monkeypatch.setenv("ORION_DIG_HUB_URL", "http://hub.test:8080")
+    monkeypatch.setenv("ORION_TURN_CORRELATION_ID", "turn-7-full")
+    waiting = {"status": "waiting", "run_id": "run-9", "turn_correlation_id": "turn-9", "prompt": "a blue stair"}
+    last = dig_main.cmd_paint(["last"], dig_main.Out("2026-12-23"), get=lambda *_: waiting)
+    assert last.split("\n")[:5] == [
+        "correlation id: turn-9", "run: run-9", "prompt: a blue stair", "still waiting", "The picture is not ready.",
+    ]
+    queued = {"status": "queued", "run_id": "run-10", "turn_correlation_id": "turn-7-full", "prompt": "a blue stair"}
+    asked = dig_main.cmd_paint(["a blue stair"], dig_main.Out("2026-12-23"), post=lambda *_: queued)
+    assert asked.startswith("queued\ncorrelation id: turn-7-full\n")

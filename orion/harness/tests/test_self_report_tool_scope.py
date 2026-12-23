@@ -38,7 +38,13 @@ from orion.harness.reading_receipts import (
     SELF_REPORT_INTROSPECT_TOOLS,
     self_model_bash_only,
 )
-from orion.introspect.brief import QUEUE_CURIOSITY_FOCUS, RECORD_CORRECTION
+from orion.introspect.brief import (
+    DAYDREAM_PICTURES,
+    INTROSPECT_TOOL_NAMES,
+    QUEUE_CURIOSITY_FOCUS,
+    READING_RESULTS,
+    RECORD_CORRECTION,
+)
 from orion.harness.runner import (
     HarnessRunner,
     is_gh_read_only_request,
@@ -131,7 +137,7 @@ def test_relational_self_report_uses_the_third_discipline() -> None:
     assert "came back empty" in instruction
     assert "there is no record" in instruction
     assert "open that printed path with Read" in instruction
-    assert "$ORION_DIG_HOME/dig, look, or paint" in instruction
+    assert "$ORION_DIG_HOME/dig, look, paint, or attachments" in instruction
     assert "repo files" in instruction
     assert "Do not Read whole files over 200 lines — use Read offset/limit." in instruction
     assert "rg/Grep" not in instruction
@@ -188,6 +194,38 @@ def test_self_report_argv_allowlist_omits_firecrawl(tmp_path: Path) -> None:
     open_allowed = _allowed(open_argv)
     assert "mcp__firecrawl" in open_allowed
     assert not any("self_report_tool_hook.py" in entry["hooks"][0]["command"] for entry in _settings_hooks(open_argv))
+
+
+def test_the_door_opens_every_introspect_tool_except_the_two_writes() -> None:
+    """Live 2026-12-23 (corr 1df644ec): "How are you? ... would you share an old daydream photo?" was scoped,
+    and the door refused daydream_pictures and reading_results because nobody had added them to its list."""
+    from orion.introspect.tools import IntrospectTools
+
+    offered = {f"mcp__orion-introspect__{spec.name}" for spec in IntrospectTools(None, None).tool_specs()}
+    assert set(INTROSPECT_TOOL_NAMES) == offered  # a tool added to the server cannot be left out here
+    refused = {name for name in offered if decide({"tool_name": name, "tool_input": {}}) is not None}
+    assert refused == {RECORD_CORRECTION, QUEUE_CURIOSITY_FOCUS}
+    assert {DAYDREAM_PICTURES, READING_RESULTS} <= set(self_report_allowed_tools())
+    assert decide({"tool_name": "mcp__orion-introspect__not_a_tool", "tool_input": {}}) is not None
+
+
+def test_a_picture_the_tool_opened_can_be_read_through_the_door(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from PIL import Image
+
+    from orion.harness.attachment_staging import stage_picture_bytes
+
+    monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path))
+    (tmp_path / "attachments").mkdir()
+    png = io.BytesIO()
+    Image.new("RGB", (2, 2), "blue").save(png, "PNG")
+    staged = stage_picture_bytes(
+        png.getvalue(), correlation_id="1df644ec-8beb-460d-9c03-f318abcb0069",
+        root=tmp_path, write_root=tmp_path / "attachments",
+    )
+    assert staged is not None and Path(staged.path).is_file()
+    assert decide({"tool_name": "Read", "tool_input": {"file_path": staged.path}}) is None
 
 
 def test_self_report_hook_allows_psql_and_refuses_rg_and_firecrawl() -> None:
@@ -275,6 +313,7 @@ def test_hook_closed_tool_is_not_a_shape_miss(command: str) -> None:
     "dig/2026-12-19/field-note-5494-docs.md",
     "look/2026-12-19/cam0-1734567890000.jpg",
     "paint/2026-12-19/abc123def456.png",
+    "attachments/1df644ec-8beb-460d-9c03-f318abcb0069/abc123def456.png",
 ])
 def test_hook_allows_read_of_dig_look_and_paint_outputs(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, rel_path: str
@@ -303,6 +342,9 @@ def test_hook_allows_read_of_dig_look_and_paint_outputs(
     "/mnt/orion-fcc/look/../../etc/passwd",
     "/mnt/orion-fcc/dig_evil/days-1.json",
     "/mnt/orion-fcc/lookout/cam0.jpg",
+    "/mnt/orion-fcc/attachments",
+    "/mnt/orion-fcc/attachments_evil/a.png",
+    "/mnt/orion-fcc/attachments/t1/../../repo/CLAUDE.md",
     "/mnt/orion-fcc/dig/2026-12-19/days-1.json\x00.txt",
 ])
 def test_hook_refuses_read_outside_dig_outputs(
@@ -312,7 +354,7 @@ def test_hook_refuses_read_outside_dig_outputs(
     assert self_report_read_allowed(bad_path) is False
     refused = decide({"tool_name": "Read", "tool_input": {"file_path": bad_path}})
     assert refused is not None and BLOCK_MARKER in refused
-    assert "$ORION_DIG_HOME/dig, look, or paint" in refused
+    assert "$ORION_DIG_HOME/dig, look, paint, or attachments" in refused
 
 
 def test_hook_refuses_read_non_string_or_missing_path() -> None:

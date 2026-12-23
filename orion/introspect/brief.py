@@ -15,6 +15,12 @@ POWER_ATTRIBUTION = mcp_tool(ORION_INTROSPECT, "power_attribution")
 DAYDREAM_PICTURES = mcp_tool(ORION_INTROSPECT, "daydream_pictures")
 _READING_STATUS = mcp_tool(ORION_READING, "reading_status")
 
+# Every tool the server offers. A test holds this equal to IntrospectTools.tool_specs().
+INTROSPECT_TOOL_NAMES = (
+    READING_RESULTS, DREAMS, CURIOSITY, ORION_DAY, RECORD_CORRECTION,
+    QUEUE_CURIOSITY_FOCUS, NODE_HISTORY, POWER_ATTRIBUTION, DAYDREAM_PICTURES,
+)
+
 
 def introspect_brief_lines(binding: IntrospectToolBindingV1) -> list[str]:
     return [

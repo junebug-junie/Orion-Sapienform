@@ -44,14 +44,15 @@ BLOCK_MARKER = "Self-report tool scope"
 _SELF_REPORT_BARE_TOOLS = ("Bash", "Read", "ToolSearch")
 
 # Default dig home and the only subdirectories Read may open on a self-report
-# turn: cut dig JSON/docs, copied `dig look` frames, and copied `dig paint`
-# pictures. `$ORION_DIG_HOME/repo`, `past`, `projects`, and `self` stay closed.
+# turn: cut dig JSON/docs, copied `dig look` frames, copied `dig paint`
+# pictures, and `attachments`: a picture opened with the daydream_pictures tool,
+# or one Juniper sent with her message. `$ORION_DIG_HOME/repo`, `past`, `projects`, and `self` stay closed.
 DEFAULT_DIG_HOME = Path("/mnt/orion-fcc")
-DIG_READ_SUBDIRS = ("dig", "look", "paint")
+DIG_READ_SUBDIRS = ("dig", "look", "paint", "attachments")
 
 
 def self_report_read_allowed(file_path: Any, *, dig_home: Optional[Path] = None) -> bool:
-    """True only when ``file_path`` resolves inside ``<dig_home>/{dig,look,paint}/``.
+    """True only when ``file_path`` resolves inside ``<dig_home>/{dig,look,paint,attachments}/``.
 
     Fail closed on non-strings, empty or NUL paths, relative paths, ``..``
     escapes, symlink escapes, sibling-prefix traps, and the root folders
@@ -84,7 +85,7 @@ def self_report_allowed_tools() -> List[str]:
     """``--allowedTools`` for a self-report turn, in a stable order.
 
     Bash is hook-narrowed. ToolSearch is how Claude Code loads a deferred
-    introspect tool. Introspect names are the read-only subset — not
+    introspect tool. Every introspect tool is open except
     ``record_correction`` / ``queue_curiosity_focus`` (Orion PR #4533 r3).
     Epic 0b receipts still classify those write tools on non-scoped turns.
     """
@@ -106,7 +107,7 @@ def _refuse(reason: str) -> str:
     return (
         f"{BLOCK_MARKER}: Blocked: {reason} "
         "This turn can run python -P -m orion.dig, open dig output files "
-        "under $ORION_DIG_HOME/dig, look, or paint with Read, or check "
+        "under $ORION_DIG_HOME/dig, look, paint, or attachments with Read, or check "
         "self_concept_history and self_sense_eval_log with psql and "
         "$ORION_CURIOSITY_PG_DSN, or an allowlisted introspect tool. "
         "Repo search, repo Read, the GitHub tool, and firecrawl stay closed. "
@@ -180,7 +181,7 @@ def decide(payload: Dict[str, Any]) -> Optional[str]:
         shown = repr(file_path)[:120] if file_path is not None else "missing"
         return _refuse(
             "Read on this turn may only open files under "
-            f"$ORION_DIG_HOME/dig, look, or paint (got {shown})."
+            f"$ORION_DIG_HOME/dig, look, paint, or attachments (got {shown})."
         )
     if name in self_report_allowed_tools():
         return None

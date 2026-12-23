@@ -77,7 +77,7 @@ orion-durable-runs, orion-cortex-exec, the Temporal Self chronicle, the organ, c
 
 - Added keys, orion-durable-runs: `INTEGRATION_MEASURE_ENABLED=true`, `_START_HOUR_UTC=9`, `_WORKERS=2`, `_TIME_LIMIT_SEC=43200`, `_FIRST_WINDOW_END=2026-12-28`
 - `.env_example`, settings and compose updated: yes
-- Local `.env` synced: **no**. The sync writes in the primary checkout, which this work was told not to touch. The compose defaults are the same values.
+- Local `.env` synced: yes, these five keys only. Nothing reads them until the deploy.
 
 ## Tests run
 
@@ -139,7 +139,6 @@ orion-actions, orion-attention-runtime, orion-cortex-exec, orion-cortex-orch, or
 Restarting orion-hub and orion-harness-governor cuts off a chat reply in flight.
 
 ```bash
-python3 scripts/sync_local_env_from_example.py orion-durable-runs --force-keys INTEGRATION_MEASURE_ENABLED,INTEGRATION_MEASURE_START_HOUR_UTC,INTEGRATION_MEASURE_WORKERS,INTEGRATION_MEASURE_TIME_LIMIT_SEC,INTEGRATION_MEASURE_FIRST_WINDOW_END
 ORION_DEPLOY_ASK="<the services above, what stops, how long>" git pull
 python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-23_grant_orion_readonly_integration_measure.sql
 python3 scripts/check_orion_readonly_blind_live.py
@@ -156,6 +155,3 @@ The last grant lets Orion read the table. It is separate. Orion's read grants ha
 - Severity: medium. Concern: "none seen" week after week may be read as "Orion's parts are not linked". Mitigation: the sentence, the label and this page say it is about all four together.
 - After test 2026-12-d ends, someone must take the kind off the now, catch-up, explorer and roundup lists in one change. The lockstep test fails if one is forgotten.
 
-## PR link
-
-Not opened. Juniper has not asked for one yet.

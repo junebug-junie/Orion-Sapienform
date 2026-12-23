@@ -1877,6 +1877,8 @@ def integration_measure(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEven
         kind="integration_measure", table="integration_measure", ref=found.run_id, at=found.finished_at, tz_name=tz_name,
         verdict=found.outcome, label=measure_label(found, limit=LABEL_MAX),
         payload={**found.model_dump(mode="json", exclude=_MEASURE_ROW_ONLY, exclude_none=True),
+                 # Where the shifted copies' own lowest cuts sit, before a size below zero counts as zero (Orion, PR #5844).
+                 **({"shifted_copies_lowest_cut": floor} if (floor := (found.passes.get(found.pass_name) or {}).get("null_lowest_cut_raw")) else {}),
                  **({"available_at": stored.isoformat()} if stored else {})})
 
 

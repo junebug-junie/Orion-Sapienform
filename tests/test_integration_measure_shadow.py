@@ -50,7 +50,7 @@ def measure_row() -> dict:
         outcome="none_seen", sentence="No integration seen, down to the strength this test can detect: made up.", size_bits_per_step=0.0021,
         size_low=-0.001, size_high=0.0052, weakest_cut="prime | inquiry+imagining+seeing", p_real=0.61, detectable="made up",
         detectable_multiplier=1.4918, detectable_bits_per_step=0.031, parts_used=["prime", "inquiry", "imagining", "seeing"],
-        controls_runs=100, spec_revision="rev", parts_hash="h", code_revision="sha256:x")
+        controls_runs=100, passes={"3a_others_waits": {"null_lowest_cut_raw": {"mean": -0.03, "p5": -0.05, "p50": -0.03, "p95": -0.01}}}, spec_revision="rev", parts_hash="h", code_revision="sha256:x")
     return {**row.model_dump(), "stored_at": datetime(2026, 12, 28, 14, 5, tzinfo=timezone.utc)}
 
 
@@ -64,6 +64,7 @@ def test_the_event_names_window_size_and_strength_and_carries_the_numbers():
         assert part in event.label
     assert event.verdict == "none_seen" and event.payload["sentence"].startswith("No integration seen")
     assert event.payload["parts_used"] == ["prime", "inquiry", "imagining", "seeing"] and event.payload["p_real"] == 0.61
+    assert event.payload["shifted_copies_lowest_cut"]["p50"] == -0.03 and "passes" not in event.payload
     assert event_available_at(event) == datetime(2026, 12, 28, 14, 5, tzinfo=timezone.utc)
     # After the attention test the now shows it, cut at 200 characters: the numbers must be inside the cut.
     from orion.temporal_self.now import now_label

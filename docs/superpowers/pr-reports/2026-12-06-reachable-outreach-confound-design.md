@@ -34,6 +34,7 @@ Every hour, the service stores one more number: the same forecast, trained witho
 
 - New column `p_no_outreach`: the served model refit at the same origin without exposed hours. NULL unless `fit.outreach_arm = excluded_train`.
 - `orion/prediction/outreach_timing.py: outreach_timing_p` is the one reader for a timer. `GET /reachable` carries `current.outreach_timing_p`.
+- `outreach_timing_p` refuses an hour with no fit, no outreach read, or outreach already waiting.
 - One exposure predicate (`_exposed`) for the training mask and the grade.
 - Outreach stored under `orion_*` sessions now counts.
 - `grade.outreach_vs_served`: arm counts, fallback rate, the clean arm against the served one and the base rate, and two signs that the outreach stamp stopped.
@@ -96,6 +97,8 @@ tests/test_reachable_forecast_readers.py, orion/prediction/tests, test_self_moni
 services/orion-prediction/tests: 800 passed, 9 skipped, 27 failed. The 27 are test_heat_balance.py and
   test_events.py: "No module named statsmodels" in the host Python, not this change. CI has the module.
 After the second review's fixes: tests/test_reachable_forecast_readers.py: 2 passed
+After Orion's review: services/orion-prediction/tests/test_reachable.py 47 passed, tests/test_reachable_forecast_readers.py 4 passed;
+  five more deliberate breaks (the open check, the empty read, the 65 min edge, both missing-stamp flags) each failed a test
 ```
 
 Code broken on purpose, one change at a time; each made at least one test fail: a stand-in stored in each of the three no-fit cases, the missing-stamp flag switched off, the unmarked-row guard removed, the number left out of GET /reachable, the arm check removed from outreach_timing_p. Before the review fixes: the mask removed, the session filter put back, the 65 min reach removed, a fallback labelled as a fit, the fallback rate pinned to 0.
@@ -142,6 +145,16 @@ Live rows, the live grade and the migration: UNVERIFIED until deploy.
 - Finding: a test claimed to prove something that is true by construction, and two exposure counts looked contradictory.
   - Fix: the wording in the test and the spec; both counts carry their row set.
   - Evidence: the spec
+
+- Finding (Orion): with no outreach stamps at all, the clean number was a copy of the served one and still looked clean.
+  - Fix: the row says `no_outreach_read` and the number is NULL. `fit.hours_since_outreach` shows a stamp that stopped within days.
+  - Evidence: `test_every_way_the_outreach_arm_is_not_a_fit_is_refused_for_timing`, `test_grade_flags_an_outreach_stamp_that_went_missing`
+- Finding (Orion): "no second outreach while one is open" was only a sentence.
+  - Fix: `fit.outreach_open`, and `outreach_timing_p` refuses that hour.
+  - Evidence: `test_timing_refuses_an_hour_that_opens_with_outreach_already_waiting`
+- Finding (Orion): nothing made a future timer measure what is left of the loop.
+  - Fix: the static gate fails a timer whose entry does not name its hold-out's test.
+  - Evidence: `test_the_hold_out_check_catches_a_timer_without_one`
 
 ## Restart required
 

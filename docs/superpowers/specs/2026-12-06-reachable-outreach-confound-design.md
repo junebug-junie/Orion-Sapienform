@@ -20,7 +20,8 @@ report. Training and serving still used every hour.
 **Built: option (b).** Every hourly row now also stores `p_no_outreach`: the served model refit at
 the same origin without the past hours Orion's own unsolicited messages touched. That is the only
 number an outreach timer may read. It is NULL unless it came from a real fit
-(`fit.outreach_arm = excluded_train`). A timer gets it from `outreach_timing_p` in
+(`fit.outreach_arm = excluded_train`). The helper also refuses an hour that opens with outreach
+already waiting. A timer gets it from `outreach_timing_p` in
 `orion/prediction/outreach_timing.py`, or from `current.outreach_timing_p` on `GET /reachable`. The
 served `p` is unchanged and stays for the grade and for every other reader.
 
@@ -41,7 +42,8 @@ Options (a) and (c) are not built. See "Not built" below.
    (`fit.n_train_cold_positives_kept` beside `fit.n_train_cold_positives`). Issue #4583.
 
 Not asked, because they only matter when something times outreach on this number. The defaults below
-stand until then, and the reader test sends whoever builds that to this file:
+stand until then. The first is in `outreach_timing_p`, and the static gate asks a timer for the
+second:
 
 - While an outreach is already open at the current hour, the timer refuses a second one. The row is
   still stored with both numbers.
@@ -121,19 +123,22 @@ At each origin:
    timer, not a missing forecast.
 
 When the arm is not a real fit, `p_no_outreach` is NULL and the row says why. There is no stand-in
-number, so "not NULL" is the whole rule for a reader in SQL or over HTTP:
+number, so "not NULL" means "a real fit" to a reader in SQL. It does not mean "send now":
+`fit.outreach_open` is a second check, and `outreach_timing_p` makes both:
 
 | `fit.outreach_arm` | When | `p_no_outreach` holds |
 |---|---|---|
 | `excluded_train` | the fit ran on unexposed hours | the fitted number |
 | `state_fallback` | the origin's typing log is uncovered, or no message is left in the unexposed hours, or the fit failed | NULL |
 | `prior` | no past messages at all | NULL |
+| `no_outreach_read` | the read ran and found no outreach in 120 days: the fit would be a copy of `p`, and a Hub that stopped stamping looks exactly like this | NULL |
 | `unavailable` | outreach times were not read | NULL |
 
 Rows from before the column have NULL and no `outreach_arm`; they are refused too.
 
-Each row's `fit` also carries `n_outreach_read` (outreach messages read in the last 120
-days; at zero the arm is a copy of `p`), `n_train_outreach_excluded` (past hours left out),
+Each row's `fit` also carries `outreach_open` (an unsolicited message landed in
+`[origin - 65 min, origin)`), `hours_since_outreach` (a stamp that stopped shows here within days),
+`n_outreach_read` (outreach messages read in the last 120 days), `n_train_outreach_excluded` (past hours left out),
 `n_train_cold_positives` and `n_train_cold_positives_kept` (cold message hours before and after the
 mask), and `coef_no_outreach` when the fit ran.
 
@@ -157,7 +162,8 @@ Descriptive. No bar.
   of `p_no_outreach`, of the served `p`, and of the base rate on the same hours, plus the daily gap,
   its standard error and `prob_better` (the chance the clean arm is the better forecast).
 - `no_outreach_seen`: true when 20 or more graded days hold not one exposed hour. Read it as "the
-  outreach stamp is missing". It looks back 60 days, so it is slow. `last_exposed_origin` is the one to
+  outreach stamp is missing". It looks back 60 days, so it is slow. It reads every row, refused ones
+  too. `last_exposed_origin` is the one to
   watch: outreach touches nearly half the hours, so a value some days old means the stamp stopped.
 - `hub_vs_no_hub.no_outreach` and `n_hours_outreach` from PR #4099 stay. Their counts change when
   this deploys, because the session filter is gone.
@@ -228,9 +234,19 @@ Log loss, lower is better. What it says:
 
 - A timer reads `orion.prediction.outreach_timing.outreach_timing_p(row)`, or
   `current.outreach_timing_p` on `GET /reachable`. None means: do not time outreach on this hour.
+- The row is made at the start of the hour. A timer that acts later in the hour checks for its own and
+  any other outreach sent since; the row cannot know.
+- A stamp that stopped is refused only once nothing is left in 120 days. Before that, read
+  `fit.hours_since_outreach`. It is a signal and not a refusal: Orion may simply have chosen to be
+  quiet, and a refusal there would keep them quiet.
+- `fit.n_train_cold_positives_kept` is not a refusal, zero included. Juniper chose no minimum (issue
+  #4583). At zero, the cold-hour part of the number is her clock rules and nothing learned. A timer for
+  cold hours that wants a minimum says so in its own pull request.
 - It never reads `p`.
-- Its pull request names option (b), and (c) if a hold-out ships with it, and adds its file to
-  `READERS` in `tests/test_reachable_forecast_readers.py` with the reason.
+- It ships with option (c), the hold-out. The clean arm still learns from late replies, and only random
+  no-outreach hours measure how much that matters. Its file goes in `READERS` in
+  `tests/test_reachable_forecast_readers.py` with a reason that names the hold-out's test; the gate
+  fails without it.
 
 ## Not built
 
@@ -278,10 +294,12 @@ Log loss, lower is better. What it says:
 4. Live `GET /reachable` shows `grade.outreach_vs_served` with the arm counts and the fallback rate.
    UNVERIFIED until deploy.
 5. The replay prints both arms' cold log loss. Done: the table above.
-6. Every arm that is not a fit is refused for timing. Test:
-   `test_every_way_the_outreach_arm_is_not_a_fit_is_refused_for_timing`.
+6. Every arm that is not a fit is refused for timing, a missing stamp included, and so is an hour that
+   opens with outreach waiting. Tests:
+   `test_every_way_the_outreach_arm_is_not_a_fit_is_refused_for_timing`,
+   `test_timing_refuses_an_hour_that_opens_with_outreach_already_waiting`.
 7. A new reader of the forecast fails CI until it is explained. Test:
-   `tests/test_reachable_forecast_readers.py`.
+   `tests/test_reachable_forecast_readers.py`. A timer without a hold-out fails it too.
 
 These tests were seen to fail on 2026-12-22 with their claims broken in the code: a stand-in number
 stored in each no-fit case, the missing-stamp flag switched off, the number left out of
@@ -292,8 +310,8 @@ reader added.
 ## After merge
 
 1. Apply migration v3 first, then restart `orion-prediction`. Both need Juniper's yes. The order
-   matters: the service checks the column at boot, and without it no forecast family starts, not only
-   this one. The deploy script refuses a restart while the migration is unapplied. The file is meant for
+   matters: the service reads the column at boot (`_store.check_schema` in `app/main.py`), and without it
+   the container exits and restarts in a loop, every forecast family down, not only this one. The deploy script refuses a restart while the migration is unapplied. The file is meant for
    the post-pull auto-apply; that it applies there is UNVERIFIED until `~/.orion/applied_migrations.log` shows it.
 2. Read one new row: `p_no_outreach` set and `fit.outreach_arm = excluded_train`.
 3. Read `grade.outreach_vs_served` on `GET /reachable`: the arm counts and `fallback_rate`.

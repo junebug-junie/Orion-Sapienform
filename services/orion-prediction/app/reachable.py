@@ -74,7 +74,7 @@ Outreach arm (issue #3944): every forecast also stores p_no_outreach, the served
 hours Orion's own outreach touched. Her reply to a poke is a true positive for "will she write", and the
 wrong lesson for whatever timed the poke. THE RULE: code that times outreach reads p_no_outreach and never p.
 It is NULL unless fit.outreach_arm is "excluded_train", a real fit. orion/prediction/outreach_timing.py is the
-reader to import; GET /reachable gives the same number as current.outreach_timing_p.
+reader to import, and it also refuses an hour that opens with outreach already waiting; GET /reachable gives the same number as current.outreach_timing_p.
 tests/test_reachable_forecast_readers.py fails when a new reader of this forecast appears.
 Spec: docs/superpowers/specs/2026-12-06-reachable-outreach-confound-design.md.
 
@@ -514,10 +514,14 @@ def forecast(messages: Sequence[datetime], origin: datetime,
         out_ns = _ns_sorted(outreach, o_ns)
         natural = known & ~_exposed(hours, out_ns)
         out["fit"].update({
-            "outreach_arm": "state_fallback",
-            # 0 = the Hub never stamped client_meta.unsolicited in LOOKBACK: the mask is empty and p_no_outreach is p.
-            # Slow (120 days) to show a stamp that stops; the grade's last_exposed_origin shows that first
+            # none read in LOOKBACK: the mask would be empty and the fit a copy of p, so there is no clean number.
+            # Far likelier a Hub that stopped stamping client_meta.unsolicited than 120 days of silence.
+            "outreach_arm": "state_fallback" if len(out_ns) else "no_outreach_read",
             "n_outreach_read": int(len(out_ns)),
+            # a stamp that stopped shows here within days, on the row itself; the count takes 120
+            "hours_since_outreach": round((o_ns - int(out_ns[-1])) / _HOUR_NS, 2) if len(out_ns) else None,
+            # one is already open at the origin: outreach_timing_p refuses a second
+            "outreach_open": bool(len(out_ns) and out_ns[-1] >= o_ns - _ns_td(HUB_REACH)),
             "n_train_outreach_excluded": int(known.sum() - natural.sum()),
             # the examples a cold-hour outreach timer would lean on: no floor yet (issue #4583), so show them
             "n_train_cold_positives": int(y[known & (b >= COLD_BUCKET)].sum()),
@@ -537,7 +541,7 @@ def forecast(messages: Sequence[datetime], origin: datetime,
     p_no_hub = None if b2 is None else float(expit(b2[0] + x0[_NO_HUB] @ b2[1:]))
     # The outreach arm (#3944): same columns, weights and priors, only the hours no outreach touched. With no
     # message left in them, or a failed fit, it stays state_fallback and p_no_outreach is None: never a stand-in.
-    b3 = fit_logit(X[natural], y[natural], w[natural]) if has_outreach and y[natural].sum() else None
+    b3 = fit_logit(X[natural], y[natural], w[natural]) if has_outreach and len(out_ns) and y[natural].sum() else None
     p_no_outreach = None if b3 is None else float(expit(b3[0] + x0 @ b3[1:]))
     # Both arms' fitted coefficients, so a reader can see where the gap comes from (intercept and
     # hub_unknown shift when the looking columns leave; Orion's review of #4099).
@@ -617,16 +621,17 @@ def outreach_vs_served(rows: Sequence[dict]) -> dict:
     excluded_train rows only. Descriptive: no bar, and a worse loss on exposed hours is expected (the arm
     does not know about the poke). ``log_loss.baseline`` is the base rate on the same hours: the arm is worth
     reading only while it beats that. ``natural`` / ``exposed`` need mark_outreach; None without it.
-    ``no_outreach_seen``: over MIN_DAYS days with not one exposed hour. Read it as "the outreach stamp is missing",
-    since the arm then equals p; ``last_exposed_origin`` shows a stamp that stopped partway."""
+    ``no_outreach_seen``: over MIN_DAYS days with not one exposed hour. Read it as "the outreach stamp is missing";
+    ``last_exposed_origin`` shows a stamp that stopped partway. Both read every named row, fitted or not."""
     named = [r for r in rows if (r.get("fit") or {}).get("outreach_arm")]
     arms: dict = {}
     for r in named:
         arm = r["fit"]["outreach_arm"]
         arms[arm] = arms.get(arm, 0) + 1
-    fitted = [r for r in named if outreach_timing_p(r) is not None]
-    marked = any("outreach" in r for r in fitted)
-    touched = [r for r in fitted if r.get("outreach")]
+    # the fit, not outreach_timing_p: that also refuses hours with a message open, and those are graded here
+    fitted = [r for r in named if r["fit"]["outreach_arm"] == OUTREACH_FIT and r.get("p_no_outreach") is not None]
+    marked = any("outreach" in r for r in named)
+    touched = [r for r in named if r.get("outreach")]
 
     def one(sub):
         arm, served = _day_means(sub, "p_no_outreach"), _day_means(sub, "p")
@@ -642,8 +647,8 @@ def outreach_vs_served(rows: Sequence[dict]) -> dict:
     return {"arms": arms, "fallback_rate": 1 - arms.get(OUTREACH_FIT, 0) / len(named) if named else None,
             "all": one(fitted), "cold": one([r for r in fitted if r["state_bucket"] >= COLD_BUCKET]),
             "natural": one([r for r in fitted if not r.get("outreach")]) if marked else None,
-            "exposed": one(touched) if marked else None,
-            "no_outreach_seen": (not touched and len(_day_means(fitted, "p")) >= MIN_DAYS) if marked else None,
+            "exposed": one([r for r in fitted if r.get("outreach")]) if marked else None,
+            "no_outreach_seen": (not touched and len(_day_means(named, "p")) >= MIN_DAYS) if marked else None,
             "last_exposed_origin": max((r["origin"] for r in touched), default=None)}
 
 

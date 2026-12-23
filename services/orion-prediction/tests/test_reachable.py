@@ -504,9 +504,12 @@ def test_replies_to_outreach_move_p_and_not_p_no_outreach():
     assert with_pokes["p_no_outreach"] < 0.5 * with_pokes["p"]
 
 
-def test_outreach_arm_equals_served_when_there_was_no_outreach():
+LONG_AGO = [T0 - timedelta(days=200)]      # read, and older than every training hour: the mask drops nothing
+
+
+def test_outreach_arm_equals_served_when_no_training_hour_was_touched():
     msgs = _bursty(60)
-    f = R.forecast(msgs, _afternoon(61), outreach=[])
+    f = R.forecast(msgs, _afternoon(61), outreach=LONG_AGO)
     assert f["p_no_outreach"] == f["p"] and f["fit"]["n_train_outreach_excluded"] == 0
     assert f["fit"]["n_train_cold_positives_kept"] == f["fit"]["n_train_cold_positives"] > 0
 
@@ -520,32 +523,44 @@ def test_train_mask_has_the_grade_edges_and_sees_nothing_from_the_origin_on():
     assert dropped(0) == 2           # its own hour, and the next (the poke is 60 min before it)
     assert dropped(-5) == 3          # h-1, h, and h+1: exactly 65 min before h+1 still counts
     assert dropped(-6) == 2          # 66 min before h+1 does not
-    at_origin = R.forecast(msgs, origin, outreach=[origin, origin + timedelta(minutes=5)])
-    assert at_origin == R.forecast(msgs, origin, outreach=[])
+    at_origin = R.forecast(msgs, origin, outreach=[*LONG_AGO, origin, origin + timedelta(minutes=5)])
+    assert at_origin == R.forecast(msgs, origin, outreach=LONG_AGO) and at_origin["p_no_outreach"] > 0
+
+
+def test_timing_refuses_an_hour_that_opens_with_outreach_already_waiting():
+    msgs, origin = _bursty(60), _afternoon(61)
+    at = lambda m: R.forecast(msgs, origin, outreach=[origin - timedelta(minutes=m)])  # noqa: E731
+    for m, open_ in ((1, True), (65, True), (66, False)):
+        f = at(m)
+        assert f["fit"]["outreach_arm"] == "excluded_train" and f["p_no_outreach"] > 0      # still a forecast
+        assert f["fit"]["outreach_open"] is open_ and f["fit"]["hours_since_outreach"] == round(m / 60, 2)
+        assert (R.outreach_timing_p(f) is None) is open_
+    # a row that does not say whether one is open is refused too
+    assert R.outreach_timing_p({"p_no_outreach": 0.4, "fit": {"outreach_arm": "excluded_train"}}) is None
 
 
 def test_every_way_the_outreach_arm_is_not_a_fit_is_refused_for_timing():
     msgs, typed = _typing_leads(60)
     origin = T0 + timedelta(days=61, hours=10)
-    fitted = R.forecast(msgs, origin, typed, outreach=[])
+    fitted = R.forecast(msgs, origin, typed, outreach=LONG_AGO)
     assert R.outreach_timing_p(fitted) == fitted["p_no_outreach"] > 0
     prior = R.forecast([], T0, outreach=[])
     unread = R.forecast(msgs, origin, typed)
-    down = R.forecast(msgs, origin, typed, [(T0 - timedelta(days=1), origin - timedelta(hours=6))], outreach=[])
+    down = R.forecast(msgs, origin, typed, [(T0 - timedelta(days=1), origin - timedelta(hours=6))], outreach=LONG_AGO)
+    unstamped = R.forecast(msgs, origin, typed, outreach=[])      # nothing read: the fit would be a copy of p
     # a poke before every message: nothing natural left to learn from
     all_poked = R.forecast(msgs, origin, typed, outreach=[m - timedelta(minutes=1) for m in msgs])
-    assert [f["fit"]["outreach_arm"] for f in (prior, unread, down, all_poked)] == \
-        ["prior", "unavailable", "state_fallback", "state_fallback"]
+    assert [f["fit"]["outreach_arm"] for f in (prior, unread, down, all_poked, unstamped)] == \
+        ["prior", "unavailable", "state_fallback", "state_fallback", "no_outreach_read"]
     # never a stand-in: "not NULL" alone is the whole rule for a reader in SQL or over HTTP
-    assert all(f["p_no_outreach"] is None for f in (prior, unread, down, all_poked))
+    assert all(f["p_no_outreach"] is None for f in (prior, unread, down, all_poked, unstamped))
     assert all_poked["fit"]["arm"] == "rules" and all_poked["fit"]["n_train_cold_positives_kept"] == 0
-    assert all(R.outreach_timing_p(f) is None for f in (prior, unread, down, all_poked, {"p": 0.5}))
+    assert all(R.outreach_timing_p(f) is None for f in (prior, unread, down, all_poked, unstamped, {"p": 0.5}))
     assert R.outreach_timing_p({"p_no_outreach": 0.4, "fit": {"outreach_arm": "state_fallback"}}) is None
 
 
 def test_grade_flags_an_outreach_stamp_that_went_missing():
-    # The Hub stops stamping client_meta.unsolicited: the read is empty, the arm still says excluded_train, and
-    # p_no_outreach is p. The count and the flag are what tell that from a clean forecast.
+    # The Hub stops stamping client_meta.unsolicited: the read is empty, every row refuses, and the grade says so.
     msgs, pokes = _replies_follow_pokes(45, seed=2)
 
     def grade(seen, days):
@@ -556,8 +571,8 @@ def test_grade_flags_an_outreach_stamp_that_went_missing():
         return rows, R.verdict(R.mark_outreach(rows, seen))["outreach_vs_served"]
 
     rows, v = grade([], 30)
-    assert all(r["p_no_outreach"] == r["p"] and r["fit"]["n_outreach_read"] == 0 for r in rows)
-    assert v["fallback_rate"] == 0 and v["no_outreach_seen"] is True and v["last_exposed_origin"] is None
+    assert all(r["p_no_outreach"] is None and r["fit"]["n_outreach_read"] == 0 for r in rows)
+    assert v["arms"] == {"no_outreach_read": len(rows)} and v["fallback_rate"] == 1 and v["no_outreach_seen"] is True and v["last_exposed_origin"] is None
     assert grade([], 10)[1]["no_outreach_seen"] is False          # too few days to say
     rows, v = grade(pokes, 30)
     assert rows[-1]["fit"]["n_outreach_read"] == sum(1 for t in pokes if t < rows[-1]["origin"]) > 0

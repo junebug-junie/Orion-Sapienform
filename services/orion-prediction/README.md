@@ -365,7 +365,7 @@ teach `p` it was right. So every row also stores `p_no_outreach`: the served mod
 past hours an unsolicited Orion message touched (`[h-65m, h+1h)`, `reachable._exposed`, the same
 predicate the grade uses). **Code that times outreach reads
 `orion.prediction.outreach_timing.outreach_timing_p(row)`, or `current.outreach_timing_p` on
-`GET /reachable`, never `p`.** `p_no_outreach` is NULL unless `fit.outreach_arm` is `excluded_train`. `tests/test_reachable_forecast_readers.py` (static gate) fails on a new
+`GET /reachable`, never `p`.** `p_no_outreach` is NULL unless `fit.outreach_arm` is `excluded_train`; the helper also refuses an hour that opens with outreach waiting (`fit.outreach_open`). A timer must ship with a hold-out. `tests/test_reachable_forecast_readers.py` (static gate) fails on a new
 unexplained reader of this forecast. `GET /reachable` `grade.outreach_vs_served` reports the arm
 counts, `fallback_rate`, and the clean arm against the served one and the base rate on all, cold,
 natural and exposed hours. Replay `--days 41 --until 2026-12-22T22:00:00+00:00`: 454 of 977 hours

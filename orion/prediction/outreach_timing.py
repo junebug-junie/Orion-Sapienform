@@ -14,8 +14,11 @@ OUTREACH_FIT = "excluded_train"     # fit.outreach_arm when p_no_outreach is a r
 
 
 def outreach_timing_p(row: Mapping) -> float | None:
-    """``p_no_outreach`` from a real fit on hours no outreach touched. None = do not time outreach on this hour
-    (no fit, outreach times not read, or a row from before the column)."""
-    if (row.get("fit") or {}).get("outreach_arm") != OUTREACH_FIT:
+    """``p_no_outreach`` from a real fit on hours no outreach touched. None = do not time outreach on this hour:
+    no fit, no outreach times read (a missing stamp looks like that), a row from before the column, or an
+    unsolicited message already open at the origin. A message sent after the origin is not in the row: whoever
+    sends later in the hour checks that itself."""
+    fit = row.get("fit") or {}
+    if fit.get("outreach_arm") != OUTREACH_FIT or fit.get("outreach_open") is not False:
         return None
     return row.get("p_no_outreach")

@@ -52,6 +52,24 @@ READERS = {
 }
 
 
+# These hold the rule; every other file that names outreach_timing_p times outreach with it.
+NOT_TIMERS = ("orion/prediction/outreach_timing.py", OWNER)
+HOLD_OUT = re.compile(r"hold-out test: (\S+)")
+
+
+def timers_without_a_hold_out(root: Path, readers: dict[str, str]) -> list[str]:
+    """Late replies still train the clean number, so only random no-outreach hours measure what is left of the
+    loop. A timer's reason must name the test of its hold-out, and that file must exist."""
+    out = []
+    for f, reason in readers.items():
+        if f.startswith(NOT_TIMERS) or not re.search(r"\boutreach_timing_p\b", (root / f).read_text(encoding="utf-8")):
+            continue
+        named = HOLD_OUT.search(reason)
+        if not named or not (root / named[1]).is_file():
+            out.append(f)
+    return out
+
+
 def _is_test(path: str) -> bool:
     return "/tests/" in f"/{path}" or Path(path).name.startswith("test_")
 
@@ -82,6 +100,21 @@ def test_every_reader_of_the_reachable_forecast_is_explained():
         f"/reachable) and never p: otherwise Orion's outreach trains its own trigger. Read {SPEC} and issue #3944, "
         f"then add the file to READERS with a reason. 'Names something else, not this forecast' is a fine reason.")
     assert not gone, f"No longer reads the forecast; remove from READERS: {gone}"
+
+
+def test_a_timer_ships_with_its_hold_out():
+    bad = timers_without_a_hold_out(ROOT, READERS)
+    assert not bad, (f"{bad} time outreach with no hold-out. Add random no-outreach hours (option (c) in {SPEC}) and "
+                     f"write 'hold-out test: <path>' in the file's READERS reason.")
+
+
+def test_the_hold_out_check_catches_a_timer_without_one(tmp_path):
+    (tmp_path / "timer.py").write_text("p = outreach_timing_p(row)")
+    (tmp_path / "other.py").write_text("SELECT = 'prediction_reachable_forecast'")
+    (tmp_path / "test_hold.py").write_text("")
+    check = lambda why: timers_without_a_hold_out(tmp_path, {"timer.py": why, "other.py": "grades it"})  # noqa: E731
+    assert check("times outreach") == check("hold-out test: missing.py") == ["timer.py"]
+    assert check("times outreach; hold-out test: test_hold.py") == []
 
 
 def test_the_scan_catches_the_ways_outreach_could_reach_for_it(tmp_path):

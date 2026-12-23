@@ -2012,8 +2012,12 @@ async def _build_room_perception_context(
     # scene (grounded, a room question of Orion's own) still goes first.
     state = (reading.presence or {}).get("state") if reading.row_fresh else None
     if state in ("present", "recent") and reading.stream_id and not (percept or {}).get("named_scene"):
+        within = float(cfg.perception_max_age_seconds)
+        if reading.visit is not None and reading.visit.started_at is not None:
+            # Not a caption of whoever was there before this visit.
+            within = min(within, (datetime.now(timezone.utc) - reading.visit.started_at).total_seconds() + 60.0)
         percept = await asyncio.to_thread(
-            fetch_newest_caption, reading.stream_id, fresh_sec=cfg.perception_max_age_seconds
+            fetch_newest_caption, reading.stream_id, fresh_sec=within
         ) or percept
 
     if not percept or not percept.get("scene_summary"):

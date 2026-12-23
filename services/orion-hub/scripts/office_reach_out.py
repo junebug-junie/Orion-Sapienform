@@ -339,7 +339,6 @@ def juniper_basis(session: Mapping[str, Any]) -> Optional[str]:
     return None
 
 
-
 def who_line(session: Mapping[str, Any]) -> str:
     """Who was there, said to Juniper, in the camera's own confidence. Never "I recognized you" unless a
     face/body match or her own naming says so."""

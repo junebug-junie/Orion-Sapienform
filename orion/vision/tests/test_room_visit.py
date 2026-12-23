@@ -13,7 +13,8 @@ NOW = datetime(2026, 12, 23, 19, 30, tzinfo=timezone.utc)
 
 
 def who(*people, unknown=0, usual="juniper"):
-    return {"people": [{"name": n, "basis": b} for n, b in people], "unknown": unknown, "prior_dominant": usual}
+    return {"people": [{"name": n, "basis": b} for n, b in people], "unknown": unknown, "prior_dominant": usual,
+            "face": {"last_at": str(NOW - timedelta(minutes=2))}}
 
 
 @pytest.mark.parametrize("stored, words, basis, several", [
@@ -40,6 +41,13 @@ def test_a_row_the_writer_stopped_refreshing_says_nothing():
     assert current_visits([row(age=299)], NOW)["carbon"].seen
     assert current_visits([row(age=301)], NOW) == {}
     assert not current_visits([row(w=who(("Juniper", "prior")))], NOW)["carbon"].seen
+
+
+def test_a_face_seen_long_ago_is_a_guess_again():
+    old = {**who(("Juniper", "face")), "face": {"last_at": str(NOW - timedelta(minutes=31))}}
+    for w in (old, {**old, "face": None}):
+        v = current_visits([row(w=w)], NOW)["carbon"]
+        assert v.words == "Juniper (probably)" and not v.seen
 
 
 def arc(status="open", label="", kind="company", ref="carbon"):

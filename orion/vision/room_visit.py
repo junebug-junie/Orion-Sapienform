@@ -27,6 +27,9 @@ BASIS_WORDS = {"named": "", "matched": " (matched)", "face": " (from the face)",
 SEEN_BASES = frozenset({"named", "matched", "face"})
 # The writer rewrites an open visit every minute. Older than this it has stopped, and its "who" is history.
 FRESH = timedelta(minutes=5)
+# "(from the face)" is about now only while a face was seen lately: people can change places without the
+# camera ever seeing an empty chair. Older than this it is "(probably)" again.
+FACE_FRESH = timedelta(minutes=30)
 
 # No parameters, so SQLAlchemy and psycopg run the same text. The age test is in ``current_visits``.
 OPEN_VISITS_SQL = (
@@ -59,8 +62,9 @@ def _aware(value: Any) -> Optional[datetime]:
     return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
-def who_words(who: Any) -> tuple[str, Optional[str], bool]:
-    """(words, basis of the prior's person, more than one person) from a visit's stored ``who``."""
+def who_words(who: Any, now: Optional[datetime] = None) -> tuple[str, Optional[str], bool]:
+    """(words, basis of the prior's person, more than one person) from a visit's stored ``who``. With
+    ``now``, a face last seen over ``FACE_FRESH`` ago is no ground any more."""
     if isinstance(who, str):
         try:
             who = json.loads(who)
@@ -78,6 +82,10 @@ def who_words(who: Any) -> tuple[str, Optional[str], bool]:
             continue
         if usual and name.casefold() == usual and str(p.get("basis")) in BASIS_WORDS:
             basis = str(p["basis"])
+            if basis == "face" and now is not None:
+                seen_at = _aware((who.get("face") or {}).get("last_at"))
+                if seen_at is None or now - seen_at > FACE_FRESH:
+                    basis = "prior"
             parts.append(name + BASIS_WORDS[basis])
         else:
             others += 1
@@ -100,7 +108,7 @@ def current_visits(rows: Iterable[Mapping[str, Any]], now: datetime) -> dict[str
         stream, updated = str(r.get("stream_id") or ""), _aware(r.get("updated_at"))
         if not stream or stream in out or updated is None or now - updated > FRESH:
             continue
-        words, basis, several = who_words(r.get("who"))
+        words, basis, several = who_words(r.get("who"), now)
         if words:
             out[stream] = RoomVisit(stream, _aware(r.get("started_at")), words, basis, several)
     return out

@@ -47,7 +47,7 @@ FACE_SPAN = timedelta(minutes=30)
 ALBUM_FACES_PER_PERSON = 200
 # A person with fewer face pictures than this is not compared: the best of two pictures is luck.
 MIN_ALBUM_FACES = 5
-# On held-out days (README of the eval, 2026-12-23): 5 of 8 of her own visits reach FITS_AT and 1 of 45
+# On held-out days (run_visit_face_eval.py, 2026-12-23): 5 of 8 of her own visits reach FITS_AT and 1 of 45
 # visits by somebody else does. In the harsher count (pictures the live system had already grouped left
 # out too) none of the 8 reaches FITS_AT with a lead. In both counts none of her own is a misfit: her
 # lowest score is 0.449 and nobody else ever leads her by more than 0.09. Few visits: read them so.

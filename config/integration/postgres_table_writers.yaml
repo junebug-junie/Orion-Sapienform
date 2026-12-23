@@ -219,6 +219,7 @@ services:
     - public.vision_individuals_cursor
     - public.vision_motion_story
     - public.vision_motion_story_verdict
+    - public.vision_office_session
     - public.vision_percept_expectation
     - public.vision_person_attribution
     - public.vision_rollup

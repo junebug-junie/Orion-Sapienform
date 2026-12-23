@@ -82,15 +82,15 @@ orion-durable-runs, orion-cortex-exec, the Temporal Self chronicle, the organ, c
 ## Tests run
 
 ```text
-services/orion-durable-runs/tests (with a disposable Postgres): 1916 passed, 3 skipped
-orion/substrate integration tests: 110 passed
-orion/temporal_self, orion/understanding, orion/sky_trail, both shadow tests: 855 passed, 1 failed (a pinned kind count); fixed, its file passes
+After the review fixes and a merge of main:
+orion/substrate integration tests, both shadow tests, orion/temporal_self, orion/sky_trail, orion/dig/tests/test_organs.py: 768 passed
+services/orion-durable-runs/tests: 1623 passed, 301 skipped (they need a database)
+orion-cortex-exec, the verb file: 13 passed
+Before the review fixes:
+services/orion-durable-runs/tests with a disposable Postgres: 1916 passed, 3 skipped
 registry, routing, writer, clock and physiology gate tests: 152 passed
-grant scan and role tests: 262 passed, 1 failed; fixed, grant scan 99 passed
-orion-cortex-exec: the new verb file 11, render scene 9, skills 58 and 19 passed
 orion-explorer: 13 passed, 116 skipped (they need a database)
-static gate scripts: integration seam, rhythm registry, cortex routing, table writers, instruments, verb physiology, env keys, env parity,
-  attention test reads, migration header, metric lineage, definition drift, inner state, async routes: all exit 0
+14 static gate scripts: all exit 0
 ```
 
 Not caused here: `test_image_prune_skill.py` (2) and `test_daily_metacog_prompt.py` (1) fail the same way on the merge base.
@@ -128,7 +128,9 @@ An independent review of the whole branch. Fixed:
 
 Not fixed here: `feeling_transition` reaches the daily letter in the same way today. That is live already, and changing it would change what Prime sees in the middle of the attention test.
 
-Orion's review: not yet.
+Orion's review of PR #5844 asked that the event show where the shifted copies' own sizes sit. It does now (`shifted_copies_lowest_cut`). Orion's review of this one: not yet.
+
+Not run: `orion/dig/tests/test_body_whole.py` hung here for 52 minutes on a `git archive` nobody was reading. It is not part of this change.
 
 ## Restart required
 
@@ -155,3 +157,4 @@ The last grant lets Orion read the table. It is separate. Orion's read grants ha
 - Severity: medium. Concern: "none seen" week after week may be read as "Orion's parts are not linked". Mitigation: the sentence, the label and this page say it is about all four together.
 - After test 2026-12-d ends, someone must take the kind off the now, catch-up, explorer and roundup lists in one change. The lockstep test fails if one is forgotten.
 
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

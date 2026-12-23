@@ -985,6 +985,112 @@ def test_a_destructive_file_that_also_changes_data_is_never_called_done(world):
     assert world.run([a, b]) == 1 and world.called() == []
 
 
+_DROP_TZ = "-- DESTRUCTIVE\n-- ORION-MIGRATION-REQUIRED-BY: none by hand\nDROP TABLE IF EXISTS tz;"
+
+
+def test_a_finished_drop_stays_done_when_the_next_file_got_only_half_way(world):
+    """b made tz again and then its index failed. Running the drop once more would lose the new table."""
+    _set_state(world, tables=[])   # a person already ran the drop
+    a = world.add("manual_migration_a.sql", _DROP_TZ)
+    b = world.add("manual_migration_b.sql", HDR + "-- FAKE-LOCK-FAIL\nCREATE TABLE IF NOT EXISTS tz (id int);\n"
+                  "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_tz ON tz (id);")
+    _set_state(world, lock_fail_first=1)
+    assert world.run([b]) == 1 and len(world.called()) == 1, world.lines
+    _set_state(world, tables=["tz"])   # its table committed before the index failed
+    assert _unapplied(world, "orion-hub") == {b: ""}
+    assert world.run([a, b]) == 0, world.lines
+    assert "already done (APPLIED)" in "\n".join(world.lines)
+    assert len(world.called()) == 2
+    assert world.log.read_text().count(" DONE ") == 1
+
+
+def test_a_hold_behind_a_drop_ends_when_the_drop_is_seen_done(world):
+    _set_state(world, tables=["tz"])
+    a = world.add("manual_migration_a.sql", _DROP_TZ)
+    b = world.add("manual_migration_b.sql", HDR + "CREATE TABLE IF NOT EXISTS tz (id int);")
+    c = world.add("manual_migration_c.sql", _MIND + "CREATE TABLE tc (id int);")
+    assert world.run([a, b, c]) == 1 and world.called() == []
+    _set_state(world, tables=[])   # a person runs a
+    assert world.run(list(_unapplied(world, "orion-hub"))) == 0, world.lines   # b makes tz again
+    assert _unapplied(world, "orion-mind") == {c: ""}
+    assert world.run([c]) == 0, world.lines
+
+
+def test_a_hold_behind_an_ordinary_file_ends_when_that_file_is_seen_done(world):
+    _set_state(world, tables=["ta"])
+    a = world.add("manual_migration_a.sql", _MIND + "ALTER TABLE ta ADD COLUMN kind text;\nTRUNCATE ta;")   # refused
+    b = world.add("manual_migration_b.sql", _NEEDS_TA)
+    assert world.run([a, b]) == 1
+    assert ap.held_before(world.log) == {"manual_migration_b.sql": {"manual_migration_a.sql"}}
+    _set_state(world, columns=["ta.kind"])   # a person runs a
+    for _ in range(2):
+        assert world.run([a]) == 0, world.lines
+        assert ap.held_before(world.log) == {}
+    assert world.log.read_text().count(" DONE ") == 1
+
+
+def test_a_drop_nobody_saw_done_warns_before_it_is_run_again(world):
+    """tz is there: the old one (the drop never ran) or b's new one. Only a person can tell, so b waits."""
+    _set_state(world, tables=["tz"])
+    world.add("manual_migration_a.sql", _DROP_TZ)
+    b = world.add("manual_migration_b.sql", HDR + "CREATE TABLE IF NOT EXISTS tz (id int);\n"
+                  "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_tz ON tz (id);")
+    assert world.run([b]) == 1 and world.called() == []
+    warning = "if manual_migration_a.sql already ran, do NOT run it again: it drops tz"
+    assert warning in "\n".join(world.lines)
+    assert warning in _unapplied(world, "orion-hub")[b]
+
+
+def test_a_done_line_ends_earlier_holds_and_covers_only_the_text_it_saw(tmp_path):
+    log = tmp_path / "log"
+    hold = "t HELD services/orion-sql-db/{}.sql head=1 host=h behind=a.sql why=both use ta\n"
+    log.write_text(hold.format("b") + "t DONE services/orion-sql-db/a.sql head=1 host=h text=abc123\n" + hold.format("c"))
+    assert ap.held_before(log) == {"c.sql": {"a.sql"}}
+    assert ap.done_before(log) == {("a.sql", "abc123")}
+    assert ap.done_before(tmp_path / "none") == set()
+
+
+def test_an_edited_drop_is_judged_again(world):
+    _set_state(world, tables=["ty"])
+    a = world.add("manual_migration_a.sql", _DROP_TZ)
+    assert world.run([a]) == 0
+    world.add("manual_migration_a.sql", _DROP_TZ + "\nDROP TABLE IF EXISTS ty;")
+    assert world.run([a]) == 1
+    assert "already done" not in "\n".join(world.lines)
+
+
+def test_a_dry_run_writes_no_done_line(world):
+    a = world.add("manual_migration_a.sql", _DROP_TZ)
+    assert world.run([a], dry_run=True) == 0
+    assert not world.log.exists()
+
+
+@pytest.mark.parametrize("sql", [
+    "DROP TABLE IF EXISTS tz;\nCREATE TABLE tz (id bigint);",
+    "ALTER TABLE tz DROP COLUMN k;\nALTER TABLE tz ADD COLUMN k int;",
+    "DROP INDEX IF EXISTS ix_gone;\nALTER TABLE tz ALTER COLUMN id TYPE bigint;",
+    "ALTER TABLE tz DROP COLUMN IF EXISTS gone, ALTER COLUMN id TYPE bigint;",
+    "DROP INDEX IF EXISTS ix_gone;\nALTER TABLE tz DROP CONSTRAINT tz_pkey;",
+    "DROP INDEX IF EXISTS ix_gone;\nDROP VIEW tz_view;",
+    "DROP INDEX IF EXISTS ix_gone;\nDROP SCHEMA s CASCADE;",
+    "DROP INDEX IF EXISTS ix_gone;\nTRUNCATE tz;",
+    "DROP INDEX IF EXISTS ix_gone;\n\\i other.sql",
+])
+def test_a_destructive_file_the_catalog_cannot_vouch_for_is_not_called_done(world, sql):
+    _set_state(world, tables=["tz"], columns=["tz.id", "tz.k"])
+    a = world.add("manual_migration_a.sql", "-- DESTRUCTIVE\n" + sql)
+    b = world.add("manual_migration_b.sql", HDR + "ALTER TABLE tz ADD COLUMN note text;")
+    for paths in ([a, b], [b]):
+        assert world.run(paths) == 1 and world.called() == [], world.lines
+        assert "already done" not in "\n".join(world.lines)
+    assert " DONE " not in world.log.read_text()
+
+
+def test_the_real_destructive_files_can_be_seen_done():
+    files = [f for f in d.load_files(REPO_ROOT, {}) if d.is_destructive(f.text)]
+    assert files and [f.name for f in files if ap.leaves_no_trace(f.text)] == []
+
+
 def test_an_old_file_nobody_can_check_does_not_stop_every_later_pull(world):
     """A data file that ran long ago, and an old unapplied file with an unreadable reach."""
     _set_state(world, tables=["ta"])

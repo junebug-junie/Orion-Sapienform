@@ -43,15 +43,19 @@ for another service, and both services stayed refused). A held file holds in the
 whose reach cannot be read from its text holds every later file: DESTRUCTIVE, EXECUTE, a call that
 can run anything, a psql meta-command, or a statement this module does not know. So does a backup that
 outlasts the wait. Rollback, APPLIED and superseded files hold nothing, and neither does a DESTRUCTIVE
-file whose own drops and renames are all live and that changes no data. When an applied later file made a
-dropped object again, the schema cannot show whether the drop ran.
+file whose own drops and renames are all live. The schema cannot show whether a DESTRUCTIVE file ran when it
+changes data, when it drops and creates the same object, when it has any statement that is not a create,
+drop or rename, or when an applied later file made a dropped object again. So the first run that sees such
+a file done writes one DONE line in the durable log, with a hash of the file's text. From then on that text
+counts as applied, whatever later files make again.
 
 FILES THAT ARE NOT IN THIS RUN: a file also waits for a file that landed on main before it, is not
 applied, and is not in this run's list. Otherwise the next run, whose list no
 longer has the stuck file, would apply the held one out of order. Such a file holds when both use the
 same table, index or sequence, when the later file names it, or when the durable log says an earlier run
 held this file behind it. The log rule is the only one for a file whose live state the schema cannot
-show: most of those ran long ago. So a held file logs one HELD line for every file it waits for. An old unapplied file with an unreadable reach holds only by these
+show: most of those ran long ago. So a held file logs one HELD line for every file it waits for, and a DONE
+line for that file ends the hold. An old unapplied file with an unreadable reach holds only by these
 rules, so it cannot stop every pull for good.
 
 INDEX-ONLY FILES: a file that is nothing but ``CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS`` can
@@ -115,6 +119,7 @@ is not applied.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import re
 import shlex
@@ -345,9 +350,12 @@ BACKUP_STILL_RUNNING = "a backup is still running"
 # A line without why= is from before 2026-12-23, when a stuck file held every later one. It says nothing here.
 _HELD_LINE = re.compile(r"^\S+ HELD (?P<rel>\S+) .*?\bbehind=(?P<by>\S+) why=(?P<why>.*)$")
 
+_DONE_LINE = re.compile(r"^\S+ DONE (?P<rel>\S+) .*?\btext=(?P<text>[0-9a-f]+)$")
+
 
 def held_before(path: Path) -> dict[str, set[str]]:
-    """file -> the files an earlier run held it behind, from the durable log. {} when there is no log."""
+    """file -> the files an earlier run held it behind, from the durable log. {} when there is no log.
+    A DONE line ends the holds written before it, not a later one."""
     held: dict[str, set[str]] = {}
     try:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -357,7 +365,38 @@ def held_before(path: Path) -> dict[str, set[str]]:
         m = _HELD_LINE.match(line)
         if m and m["why"] != BACKUP_STILL_RUNNING:
             held.setdefault(Path(m["rel"]).name, set()).add(m["by"])
-    return held
+        m = _DONE_LINE.match(line)
+        if m:
+            for blockers in held.values():
+                blockers.discard(Path(m["rel"]).name)
+    return {name: blockers for name, blockers in held.items() if blockers}
+
+
+def text_hash(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def done_before(path: Path) -> set[tuple[str, str]]:
+    """(file, hash of its text) for each file an earlier run saw done. A file edited since is judged again."""
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return set()
+    return {(Path(m["rel"]).name, m["text"]) for m in map(_DONE_LINE.match, lines) if m}
+
+
+def rerun_warning(name: str, files: list[drift.MigrationFile]) -> str:
+    """What to know before running a DESTRUCTIVE file whose dropped object a later file makes ("" = nothing)."""
+    f = next((f for f in files if f.name == name), None)
+    if f is None or not drift.is_destructive(f.text):
+        return ""
+    drops = {(e.kind, e.name) for e in drift.parse_migration(f.text).effects if e.op == "drop"}
+    made = {(e.kind, e.name) for x in files if (x.added_at, x.name) > (f.added_at, f.name)
+            and not drift.is_rollback_file(x.name)
+            for e in drift.parse_migration(x.text).effects if e.op == "create"}
+    again = sorted(n for _, n in drops & made)
+    return (f" (if {name} already ran, do NOT run it again: it drops {', '.join(again[:3])}, "
+            "which a later file makes)") if again else ""
 
 
 def earlier_blockers(name: str, files: list[drift.MigrationFile], by_name: dict[str, drift.FileResult],
@@ -627,6 +666,31 @@ def container_running(env=os.environ) -> tuple[bool, str]:
     return True, ""
 
 
+_WRAPPER = re.compile(r"^(?:begin|commit|end|start transaction)$|^set local \w+ ?(?:=|to) ?\S+$", re.I)
+
+
+def leaves_no_trace(text: str) -> bool:
+    """Whether the live catalog cannot show that all of this file ran: it changes data, drops and creates the
+    same object, or has a statement (or one action of an ALTER TABLE) that is not a create, drop or rename."""
+    if any(drift._META.match(ln) and not drift._META_OK.match(ln) for ln in text.splitlines()):
+        return True
+    ops: dict[tuple[str, str], str] = {}
+    for st in drift.split_statements(text):
+        if _WRAPPER.match(st.text):
+            continue
+        t = drift._ALTER_TABLE.match(st.text)
+        parts = [f"alter table {t['table']} {a}" for a in drift._split_top_level_commas(t["actions"])] if t else [st.text]
+        for part in parts:
+            pm = drift.ParsedMigration()
+            drift._classify(part, False, pm)
+            if not pm.effects:
+                return True
+            for e in pm.effects:
+                if ops.setdefault((e.kind, e.name), e.op) != e.op:
+                    return True
+    return False
+
+
 def destructive_status(f: drift.MigrationFile, files: list[drift.MigrationFile], by_name: dict[str, drift.FileResult],
                        live: drift.LiveState) -> str:
     """APPLIED, MISSING or UNKNOWN for a DESTRUCTIVE file, from its own effects. The checker's status is not
@@ -635,7 +699,7 @@ def destructive_status(f: drift.MigrationFile, files: list[drift.MigrationFile],
     after = [x for x in files if (x.added_at, x.name) > (f.added_at, f.name)
              and by_name[x.name].status in DONE and not drift.is_rollback_file(x.name)]
     undone_by = {(e.kind, e.name, e.op) for x in after for e in drift.parse_migration(x.text).effects}
-    unsure = not pm.effects or bool(pm.data_statements)
+    unsure = not pm.effects or leaves_no_trace(f.text)
     for (kind, name), e in {(e.kind, e.name): e for e in pm.effects}.items():   # the last word on each object
         if live.has(kind, name) == (e.op == "create"):
             continue
@@ -646,7 +710,8 @@ def destructive_status(f: drift.MigrationFile, files: list[drift.MigrationFile],
     return "UNKNOWN" if unsure else "APPLIED"
 
 
-def read_report(repo: Path, ref: str, connect_fn):
+def read_report(repo: Path, ref: str, connect_fn, done: set[tuple[str, str]] = frozenset()):
+    """``done``: done_before(). A DESTRUCTIVE file in it is APPLIED, even if its table exists again."""
     times = drift.commit_times(repo, ref)
     files = drift.load_files(repo, times)
     conn = connect_fn()
@@ -656,7 +721,8 @@ def read_report(repo: Path, ref: str, connect_fn):
         conn.close()
     report = drift.evaluate(files, live, window_days=None)
     by_name = {r.name: r for r in report.files}
-    status = {f.name: destructive_status(f, files, by_name, live) for f in files
+    status = {f.name: "APPLIED" if (f.name, text_hash(f.text)) in done else destructive_status(f, files, by_name, live)
+              for f in files
               if drift.is_destructive(f.text) and by_name[f.name].status not in ("SUPERSEDED", "SKIPPED")}
     for name, value in status.items():
         by_name[name].status = value
@@ -682,8 +748,10 @@ def run(paths: list[str], *, repo: Path = REPO_ROOT, ref: str = "HEAD", dry_run:
             out(f"{TAG}: not applying anything -- {why}. Only the clean primary main checkout, "
                 "synchronized with origin/main, writes to the live database (the deploy rule).")
             return 2
+    lp = log_path(env)
+    done = done_before(lp)
     try:
-        files, report, live = read_report(repo, ref, connect_fn)
+        files, report, live = read_report(repo, ref, connect_fn, done)
     except Exception as exc:  # noqa: BLE001 -- any failure is UNKNOWN, never a verdict
         out(f"{TAG}: live state UNKNOWN ({' '.join(str(exc).split()) or type(exc).__name__}); "
             "applying nothing -- no answer is not 'applied'")
@@ -705,7 +773,6 @@ def run(paths: list[str], *, repo: Path = REPO_ROOT, ref: str = "HEAD", dry_run:
                 out(f"  - {it.rel}: NOT APPLIED, left for a human -- apply: {it.manual}")
             return 2
 
-    lp = log_path(env)
     sha = _git(repo, "rev-parse", "--short", "HEAD") or "?"
     host = socket.gethostname()
     prefix = psql_prefix(env)
@@ -775,6 +842,14 @@ def run(paths: list[str], *, repo: Path = REPO_ROOT, ref: str = "HEAD", dry_run:
         out(f"      dropped the half-built index {names}" if dropped else
             f"      could not drop the half-built index {names} ({' '.join(said.split())[:200]}); the next run drops it first")
 
+    # Before anything is applied: once a later file makes a dropped table again, nothing live shows the drop ran.
+    held = held_before(lp)
+    waited_for = set().union(*held.values())
+    for f in files:
+        if by_name[f.name].status in DONE and (f.name in waited_for or (
+                drift.is_destructive(f.text) and (f.name, text_hash(f.text)) not in done)):
+            log("DONE", Item(rel=str(drift.MIGRATION_SUBDIR / f.name), name=f.name, text=f.text),
+                f"text={text_hash(f.text)}")
     held = held_before(lp)
     handled: set[str] = set()    # files of this run already decided; those that are stuck are in ``stuck``
     stuck: list[Item] = []       # refused, failed or held: later files that depend on one wait for it
@@ -815,7 +890,8 @@ def run(paths: list[str], *, repo: Path = REPO_ROOT, ref: str = "HEAD", dry_run:
             rc = 1
             it.outcome = "held"
             stuck.append(it)
-            waits = "; ".join(f"{name} comes first and is not applied, and {why}" for name, why in behind)
+            waits = "; ".join(f"{name} comes first and is not applied, and {why}{rerun_warning(name, files)}"
+                              for name, why in behind)
             out(f"  - {it.rel}: HELD, not applied -- {waits}; apply by hand afterwards: {it.manual}")
             for name, why in behind:
                 log("HELD", it, f"behind={name} why={why}")
@@ -909,7 +985,7 @@ def run(paths: list[str], *, repo: Path = REPO_ROOT, ref: str = "HEAD", dry_run:
 
     if applied:
         try:
-            _files, after, _live = read_report(repo, ref, connect_fn)
+            _files, after, _live = read_report(repo, ref, connect_fn, done_before(lp))
         except Exception as exc:  # noqa: BLE001
             out(f"{TAG}: could not re-read the live state after applying ({exc}); UNVERIFIED")
             return 2
@@ -953,7 +1029,7 @@ def unapplied_for(repo: Path, services: list[str], ref: str = "HEAD", connect_fn
     Raises when the live state cannot be read."""
     if not any(drift.required_for(drift.load_files(repo, {}), svc) for svc in services):
         return {}
-    files, report, live = read_report(repo, ref, connect_fn or open_connection)
+    files, report, live = read_report(repo, ref, connect_fn or open_connection, done_before(log_path(env)))
     known = {f.name for f in files}
     names: set[str] = set()
     for svc in services:
@@ -975,7 +1051,7 @@ def unapplied_for(repo: Path, services: list[str], ref: str = "HEAD", connect_fn
             why[rel] = f"needs a person: {it.reason}"
             continue
         blockers = earlier_blockers(name, files, by_name, held)
-        why[rel] = "; ".join(f"waits for {b}: {reason}" for b, reason in blockers)
+        why[rel] = "; ".join(f"waits for {b}: {reason}{rerun_warning(b, files)}" for b, reason in blockers)
         todo += [b for b, _ in blockers
                  if classify(b, texts[b], by_name.get(b), live.tables).action == "apply"]
     return dict(sorted(why.items()))

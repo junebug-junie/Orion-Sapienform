@@ -921,7 +921,7 @@ def _reply_can_draw_a_picture(payload: dict[str, Any], turn_origin: str | None) 
     car sends no page of its own and speaks the reply, so it is refused by its origin too."""
     surface = payload.get("surface_context")
     name = surface.get("surface") if isinstance(surface, dict) else None
-    return name in _SURFACES_THAT_DRAW_PICTURES and not str(turn_origin or "").startswith("car")
+    return isinstance(name, str) and name in _SURFACES_THAT_DRAW_PICTURES and not str(turn_origin or "").startswith("car")
 
 
 def _with_shown_pictures(frames: list[dict[str, Any]], shown: list[dict[str, str]]) -> list[dict[str, Any]]:

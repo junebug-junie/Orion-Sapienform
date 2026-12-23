@@ -264,6 +264,7 @@ def test_a_turn_hub_stopped_waiting_for_keeps_its_files_and_loses_the_tool(house
     (dict(payload={}), True),  # a script or a coding session posting to /api/chat: no page at all
     (dict(payload={"surface_context": {"surface": "a_page_added_later"}}), True),
     (dict(payload={"surface_context": "hub_desktop"}), True),
+    (dict(payload={"surface_context": {"surface": ["hub_desktop"]}}), True),
     (dict(turn_origin="car_voice"), True),  # the car speaks the reply
     (dict(client_meta={"audio_origin": "car"}), True),
     (dict(utterance_origin=None), True),  # someone else's words, relayed from a social room

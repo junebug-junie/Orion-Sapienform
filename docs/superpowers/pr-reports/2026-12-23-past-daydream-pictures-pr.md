@@ -34,17 +34,17 @@ Fixes #5737
 ## What this does not do
 
 - The search is by caption words, not meaning.
-- No picture can be shown on the game page or in the car. Orion can still look at it there, and is told so.
+- A picture can be shown only from Hub's main chat page. On the game page, in the car, or for a script that posts to Hub, Orion can still look at it, and is told so.
 - After a page reload, Hub does not redraw old replies, so it does not redraw their pictures.
 - It does not close old messages. Whether they should close by a rule or one button is Juniper's call.
-- The record says a picture was shown, not that Juniper looked at it. Older turns are not filled in: no picture recorded means "not recorded".
+- The record says a picture was shown, not that Juniper looked at it. No picture recorded means "not recorded". Nothing needs filling in: Hub's page drew no daydream picture before PR #5725 went live (2026-12-23 03:19Z).
 - A message dismissed on another device, older than the loaded pages and still in Hub's memory, shows as open after a reload until "Show older" reaches its date. This is rare.
-- Nothing here is verified on the running system.
+- Nothing in this pull request is deployed or verified on the running system. PR #5725, which it builds on, is live.
 
 ## Summary
 
 - **Picture tool.** The governor's orion-introspect tool asks Hub on `orion:introspect:daydream_pictures:request`. Hub reads only the hash, date and caption from `reverie_visual_chain`, in a READ ONLY transaction, and none of the private seed text beside them.
-- **Open.** Hub checks the file's hash and copies it into the running turn's sandbox folder. Only a running turn can open one, at most 4. The folder is removed when the turn ends.
+- **Open.** Hub checks the file's hash and copies it into the running turn's sandbox folder. Only a running turn can open one, at most 4. The folder is removed when the turn ends. A completed turn with a picture also removes folders older than 24 hours that unfinished turns left.
 - **Show.** The picture goes on the final frame and in `client_meta.attachments` on the saved rows.
 - **Refusals and time.** `not found`, `not opened` or `not searched`, with the reason, never an empty list for a failure. Hub answers within 12 s, before the tool's 15 s limit.
 - **Record.** `chat_turn.payload.shown_to_juniper = [{"sha256"}]`: Orion's daydream pictures only, at most 4, never a caption, never Juniper's uploads.
@@ -66,6 +66,8 @@ Before the branches were combined:
 - On throwaway Postgres databases: 7 picture search tests, the tray paging tests, and the orion-durable-runs reader tests passed. CI runs the picture search and tray paging tests and fails if they skip.
 
 **Red checks.** Fixes were removed by hand to see a test fail. Two of the picture tool's tests first passed for the wrong reason, and were corrected.
+
+After Orion's first review: staging tests 63 passed, picture listener 34 passed, `orion/temporal_self` and `orion/introspect` 819 passed, picture search on a throwaway Postgres 7 passed. The page list, the folder sweep and the caption order were each broken by hand, and a test failed each time.
 
 ## Review findings fixed
 
@@ -90,7 +92,24 @@ Separate reviewers read both halves.
   - Fix: the cursor is sent only when set, and each page judges only its own stretch of time.
   - Evidence: `test_chat_messages_proxy_sends_the_cursor_only_when_it_has_one` and `orion-message-tray.test.js`.
 
+From Orion's first review, and a separate review of these fixes:
+
+- Finding: showing was refused in two places and allowed everywhere else, so a script could leave a record of a picture nobody saw.
+  - Fix: only a page on a list can show one. The list holds Hub's main chat page.
+  - Evidence: `test_only_a_saved_chat_turn_with_juniper_can_show`.
+- Finding: nothing removed the folders of turns that never completed. Four were on disk.
+  - Fix: `sweep_staging`.
+  - Evidence: `test_sweep_takes_only_old_turn_folders`, `test_a_later_turn_clears_what_an_unfinished_one_left`.
+- Finding: no test covered a picture whose run without a caption came first.
+  - Fix: that row is in the Postgres test.
+  - Evidence: `test_newest_first_one_per_picture_and_failed_runs_left_out`.
+- Finding: the first version of the page list crashed a turn on a malformed page name.
+  - Fix: anything but text is refused.
+  - Evidence: a case in `test_only_a_saved_chat_turn_with_juniper_can_show`.
+
 ## Risks
+
+- Orion cannot check two counts here (picture file records, dismissed messages). Two read grants wait on Juniper: issue #5813.
 
 - PR #5763 also edits `services/orion-hub/scripts/main.py`. Whichever merges second has a small conflict.
 - A picture without a `reverie_visual_artifact` row would be reported shown but not load. On 2026-12-23 all 2,255 pictures had one.

@@ -192,6 +192,8 @@ Not done. The order matters:
 
 If orion-mind goes before orion-hub, an older Hub refuses a promise made outside a chat, and that spends the concern's one run. An older Hub answers every order from the new orion-mind with 422, because it does not know `start_by`. Prime asks again, so nothing goes out until Hub is updated.
 
+`orion-harness-governor` also has to be rebuilt for the `dig day-letter` fix, at any point in the order. A turn reads the dig code from Orion's own sandbox clone first (`orion/dig/README.md`), so the fix also needs that clone to be on the merged commit. Until then a turn about a letter thread is told to use a command that fails.
+
 ### Rolling back
 
 The other way round:

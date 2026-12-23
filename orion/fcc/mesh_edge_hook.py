@@ -329,7 +329,7 @@ def _gh_api_writes(cmd: str, m: "re.Match[str]") -> bool:
 
 
 # A word that is only a variable: curl's flags may be in it.
-_BARE_VARIABLE = re.compile(r"(?:^|\s)(?:\$\{?[\w@*]+\}?|\"\$\{?[\w@*]+\}?\")(?=\s|$)")
+_BARE_VARIABLE = re.compile(r"(?:^|\s)(?:\$\{?[\w@*\[\]]+\}?|\"\$\{?[\w@*\[\]]+\}?\")(?=\s|$)")
 
 
 def _curl_to_github(text: str) -> tuple:
@@ -357,7 +357,10 @@ def is_github_write(command: str) -> bool:
         if (group in _GH_READ_GROUPS and (group, verb) != ("workflow", "run")) or verb in _GH_READ_VERBS:
             continue   # gh workflow run -f note=... publishes its inputs
         return True
-    return bool(_CURL.search(cmd)) and _curl_to_github(_gh_scan_text(command))[1]
+    if not _CURL.search(cmd):
+        return False
+    written = [body for body, kind in _strip_heredocs(command)[1] if kind == "data"]   # a script being written
+    return any(_curl_to_github(text)[1] for text in [_gh_scan_text(command)] + written)
 
 
 # Read-only mode (session round-up turns): the only gh calls allowed. Anything else that starts gh is refused,
@@ -1261,7 +1264,7 @@ def _leaves_files(name: str, words: List[str], inline: bool) -> bool:
     if name == "find":
         return not any(re.match(r"-(?:exec|ok|delete|fprint|fls)", w) for w in words)
     if name in ("awk", "gawk", "mawk"):
-        return not any(re.search(r">|\||system|^-i|^-f|^--(?:include|file)", w) for w in words)
+        return not any(re.search(r">|\||system|^-i|^-f|^--(?:include|file)", w) for w in words if not w.startswith("-F"))
     return name in _LEAVES_FILES or (name == "tee" and inline)
 
 
@@ -1469,7 +1472,8 @@ _SHELL_TOOLS = r"^(?:Bash|mcp__.*__ctx_(?:batch_)?execute(?:_file)?)$"
 
 def _commands(payload: Dict[str, Any]) -> Optional[List[str]]:
     """The shell commands this call runs, each in a shell of its own, or None when it runs none. A Python or
-    JavaScript program is one only when it seems to run a GitHub write: then its words are given as a command."""
+    JavaScript program counts when it seems to write to GitHub: its text is built at run time, so it stands here as a
+    write nobody can read (PROGRAM_WRITE), or as the push it makes."""
     tool = str(payload.get("tool_name") or "")
     if not re.match(_SHELL_TOOLS, tool):
         return None
@@ -1484,10 +1488,13 @@ def _commands(payload: Dict[str, Any]) -> Optional[List[str]]:
     if str(given.get("language") or "shell").lower() in ("shell", "sh", "bash"):
         return [code]
     words = re.sub(r"[\"'`,()\[\]]+", " ", code)   # subprocess.run(["gh", "pr", "comment", ...])
-    return [f"{PROGRAM_WRITE} {words}"] if is_github_write(words) else None
+    runs_gh = any(_gh_words(m, words)[0] in _GH_KNOWN_GROUPS for m in _GH_CALL.finditer(words)) and is_github_write(words)
+    if runs_gh or (_GITHUB_API_HOST.search(code) and re.search(r"\b(?:post|put|patch|delete)\b", code, re.IGNORECASE)):
+        return [PROGRAM_WRITE]
+    return ["git push"] if _GIT_PUSH.search(words) else None
 
 
-PROGRAM_WRITE = "eval $program"   # text inside a program is built at run time: a write there is always held
+PROGRAM_WRITE = "gh api -X POST $program"
 
 
 def _folder(payload: Dict[str, Any]) -> Optional[str]:

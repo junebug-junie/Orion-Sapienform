@@ -220,6 +220,7 @@ API = "https://api.github.com/repos/o/r/issues"
     f"curl -u me:$(cat tok) -X POST {API} -d @b.md", f"ARGS='-X POST -d @b.md'; curl $ARGS {API}",
     f"C='curl -s -X POST'; $C {API} -d @b.md", f"# don't fail\ncurl {API} -H 'Accept: a; q=1' -d @b.md",
     "cat <<'EOF' | bash\ngh pr comment 5 -F b.md\nEOF", "awk '{print | \"tee clean.md\"}' b.md; gh pr comment 5 -F clean.md",
+    "OPTS=(-X POST -d @b.md); curl \"${OPTS[@]}\" {API}".replace("{API}", API), f"cat > r.sh <<'EOF'\ncurl {API} -d Zorblax\nEOF\nbash r.sh",
     # a workflow's inputs are public
     "cat b.md | gh workflow run x.yml --json",
     "gh workflow run x.yml -f note=Zorblax"])
@@ -242,7 +243,7 @@ def test_text_from_anywhere_but_the_command_is_read_or_held(listed, tmp_path, co
     "git checkout -b feat/x && git add -A && git commit -m merge && git push -u origin feat/x && gh pr create -t t -F clean.md",
     "git diff | sort | head; git stash list; gh pr comment 5 -F clean.md", "find . -name '*.md' | awk '{print $1}'; gh pr close 5",
     "cat > b.md <<'EOF'\nrun `foo` with $HOME\nEOF\ngh pr comment 5 -F b.md",
-    f"curl -s -X POST -d x http://localhost:1/x; curl -s {API}"])
+    f"curl -s -X POST -d x http://localhost:1/x; curl -s {API}", "awk -F'|' '{print $1}' x; gh pr comment 5 -F clean.md"])
 def test_text_the_check_can_see_passes(listed, tmp_path, command):
     """b.md holds a name before the command runs: a draft that is written anew must not be judged by its old text."""
     (tmp_path / "b.md").write_text("Zorblax\n")
@@ -281,6 +282,9 @@ def test_the_other_shell_tools_own_folder_and_separate_shells(listed, tmp_path):
     assert held(tmp_path, "batch_execute", commands=batch), "a cd ends with its own command"
     assert held(tmp_path, "batch_execute", commands=[{"command": "cat <<'EOF'"}, {"command": "gh pr comment 5 -b Zorblax"}])
     assert held(tmp_path, language="python", code="run(['gh', 'pr', 'comment', '5', '--body-file', 'b.md'])")
+    assert held(tmp_path, language="python", code=f"requests.post('{API}', json={{'body': 'x'}})")
+    assert held(tmp_path, language="python", code=f"requests.get('{API}')") is None
+    assert held(tmp_path, language="python", code="re.sub(r'gh[pousr]_', '', x); print('gh failed: e')") is None
 
 
 def test_a_read_only_turn_judges_the_other_shell_tool_from_its_own_folder():
@@ -290,6 +294,7 @@ def test_a_read_only_turn_judges_the_other_shell_tool_from_its_own_folder():
     assert refused(language="shell", code="echo x > mesh_edge_hook.py", cwd="/app/orion/fcc")
     assert refused(language="shell", code="echo x > notes.py") is None
     assert refused(language="javascript", code="execSync('gh pr merge 5')")
+    assert refused(language="python", code="subprocess.run(['git', 'push'])")
     assert refused(language="javascript", code="console.log(1)") is None
 
 

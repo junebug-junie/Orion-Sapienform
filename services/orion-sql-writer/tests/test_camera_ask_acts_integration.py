@@ -41,7 +41,7 @@ CREATE TABLE orion_ask (
     expires_at TIMESTAMPTZ, source_kind TEXT NOT NULL, source_ref TEXT NOT NULL,
     image_refs JSONB NOT NULL DEFAULT '[]'::jsonb, answer_detail JSONB);
 CREATE UNIQUE INDEX orion_ask_open_source_uidx ON orion_ask (source_kind, source_ref) WHERE status = 'open';
-CREATE TABLE vision_individual (individual_id TEXT PRIMARY KEY, kind TEXT NOT NULL);
+CREATE TABLE vision_individual (individual_id TEXT PRIMARY KEY, kind TEXT NOT NULL, stream_id TEXT NOT NULL DEFAULT 'walkway');
 CREATE TABLE vision_individual_sighting (sighting_id TEXT PRIMARY KEY, individual_id TEXT, started_at TIMESTAMPTZ,
     stationary BOOLEAN NOT NULL DEFAULT false)
 """

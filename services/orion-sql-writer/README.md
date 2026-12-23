@@ -860,7 +860,9 @@ Report: `python3 scripts/report_vision_individuals.py [--stream walkway] [--json
 `app/vision_office_sessions.py` (+ `_loop.py`): one row per visit to a room camera in
 `vision_office_session` (migration `services/orion-sql-db/manual_migration_vision_office_session_v1.sql`).
 A visit is one presence stretch (`vision_presence_transition`: present .. recent/absent/unknown), not one
-person record (one 8-minute visit on 11-05 was split into 10 records). Each row holds:
+person record (one 8-minute visit on 11-05 was split into 10 records). Streams: `VISION_OFFICE_SESSIONS_STREAMS`
+(default `cam0,carbon`). `carbon` is Juniper's laptop webcam (2026-12-22): its label says "in front of the laptop",
+because the laptop travels, and it opens no card about anyone. Each row holds:
 
 - **who** (`who_of_session`): names Juniper gave, confident album matches, the camera prior's guess
   ("Juniper (probably)"), household members by score ("(maybe)"), and "someone I don't know". The prior covers
@@ -876,9 +878,9 @@ person record (one 8-minute visit on 11-05 was split into 10 records). Each row 
 - **image_refs**: person crop thumbnails of the visit (unknown first); thumbnails are kept forever by the host.
 
 A visit with no presence row for 1500 s (the producer died without a closing row) ends at its last row,
-`end_reason = 'stale'`. A row is `open` while the visit goes on and for `VISION_OFFICE_SESSIONS_SETTLE_SEC` (660 s, longer than the
+`end_reason = 'stale'`. A camera that goes dark ends the visit with `end_reason = 'camera_dark'`, never `left`. A row is `open` while the visit goes on and for `VISION_OFFICE_SESSIONS_SETTLE_SEC` (660 s, longer than the
 person model's 600 s interval) after it ended; then `closed` and never rewritten (except `ask_id`). When a
-session has an unknown person, the existing "Who is this?" card (`orion_ask`, `vision_individual`) opens right
+session has an unknown person (and its stream is not marked `asks: false` in `config/vision_zones.yaml`), the existing "Who is this?" card (`orion_ask`, `vision_individual`) opens right
 away -- also while the visit is still going on -- about the record most likely to be the stranger, under its
 own cap `VISION_OFFICE_ASK_DAILY_CAP` (4/day; one per session; the street rule's `ORION_ASK_DAILY_CAP` does not
 count these, marker `rule:office_session` in `evidence_refs`), the shared cooldown, and "no picture, no ask".

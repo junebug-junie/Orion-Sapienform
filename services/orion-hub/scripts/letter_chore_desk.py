@@ -153,7 +153,7 @@ class LetterChoreDesk:
         day = src.route_target
         card = lc.card_of(await self._load(), day)
         if not card.get("now_shown_id"):
-            now = await asyncio.to_thread(read_now, self._url, citing_ref=self._ref(day), http=self._http)
+            now = await asyncio.to_thread(read_now, self._url, citing_ref=self._ref(day), what=f"letter={day}", http=self._http)
             items = [i for i in (now or {}).get("items", []) if item_id(i)][: lc.NOW_ITEMS]
             card = {"now_shown_id": str((now or {}).get("shown_id") or "") or None,
                     "shown_event_ids": [item_id(i) for i in items],
@@ -225,7 +225,7 @@ class LetterChoreDesk:
             return
         kept, status = await asyncio.to_thread(
             close_now, self._url, shown_id=shown, shown_event_ids=list(card.get("shown_event_ids") or []), cites=cites,
-            citing_ref=self._ref(day), http=self._http)
+            citing_ref=self._ref(day), what=f"letter={day}", http=self._http)
         logger.info("letter_chore_now_closed day=%s shown_id=%s cites=%s use_status=%s", day, shown, len(kept), status)
         if status == 200:
             try:

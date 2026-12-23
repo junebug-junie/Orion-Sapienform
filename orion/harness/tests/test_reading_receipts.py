@@ -916,3 +916,27 @@ def test_internal_source_fetches_default_is_on_when_env_unset():
 
     assert internal_source_fetches_enabled({}) is True
     assert internal_source_fetches_enabled({"HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED": "false"}) is False
+
+
+def test_result_chars_is_the_whole_output_of_a_dig_that_ran_alone():
+    [row] = _internal_rows("python -P -m orion.dig day-letter 2026-12-19 2", body="part 2 of 3\nwords\n")
+    assert row.result_chars == len("part 2 of 3\nwords") and row.content_chars == 0
+    assert row.model_dump(mode="json")["result_chars"] == 17
+
+
+@pytest.mark.parametrize("command", [
+    "python -P -m orion.dig day-letter 2026-12-19 2 | head -5",
+    "python -P -m orion.dig day-letter 2026-12-19 2 | cat",
+    "python -P -m orion.dig day-letter 2026-12-19 1; python -P -m orion.dig day-letter 2026-12-19 2",
+    "python -P -m orion.dig day-letter 2026-12-19 2 && cat /tmp/other",
+    "python -P -m orion.dig day-letter 2026-12-19 2 &",
+    "cd /tmp && python -P -m orion.dig day-letter 2026-12-19 2",
+    "python -P -m orion.dig day-letter 2026-12-19 2 > /tmp/x",
+    "python -P -m orion.dig day-letter 2026-12-19 2 2>&1",
+    "python -P -m orion.dig day-letter 2026-12-19 2\ncat /tmp/other",
+    "bash -c 'python -P -m orion.dig day-letter 2026-12-19 2'",
+    "python -P -m orion.dig day-letter 2026-12-19 $(echo 2)",
+])
+def test_result_chars_is_left_out_when_the_output_may_not_be_the_digs_own(command):
+    rows = _internal_rows(command, body="x" * 5000)
+    assert rows and all(r.result_chars is None and "result_chars" not in r.model_dump(mode="json") for r in rows)

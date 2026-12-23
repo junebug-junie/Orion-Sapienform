@@ -1,0 +1,435 @@
+"""One fix from a written daily letter in Hub: the offer and the no, the Cortex kickoff, and the evidence-gated verdict.
+
+Fake Postgres, Redis, bus and durable-runs. The desk, the routes, the contracts and the pure parts are the real ones."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace as NS
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+HUB_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = HUB_ROOT.parents[1]
+for p in (str(REPO_ROOT), str(HUB_ROOT)):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+from orion.chores import letter_chore as lc  # noqa: E402
+from orion.chores import turn  # noqa: E402
+from orion.core.bus.bus_schemas import ServiceRef  # noqa: E402
+from orion.dig.day_letter import part_lengths, whole_letter  # noqa: E402
+from orion.privacy.personal_terms import _h  # noqa: E402
+from orion.schemas.durable_run import DurableRunRequestV1  # noqa: E402
+from orion.schemas.intention import (  # noqa: E402
+    IntentionDeliverV1,
+    IntentionOrderV1,
+    intention_correlation_id,
+    intention_run_id,
+)
+from scripts import chore_events, chore_routes  # noqa: E402
+from scripts.cortex_kickoff import ADMISSION_DISABLED, CortexKickoff  # noqa: E402
+from scripts.intention_order import IntentionDesk, build_carry_request  # noqa: E402
+from scripts.letter_chore_desk import LETTER_SQL, LATEST_SQL, RECEIPTS_SQL, RUN_EVENTS_SQL, LetterChoreDesk  # noqa: E402
+
+NOW = datetime(2026, 12, 22, 18, 0, tzinfo=timezone.utc)
+DAY = "2026-12-21"
+CID = lc.concern_id_for(DAY)
+RUN = intention_run_id(CID)
+CORR = intention_correlation_id(CID)
+URL = f"https://github.com/{turn.DEFAULT_REPO}/pull/5800"
+NOTE = "An invented letter about a gate. " * 500
+CARRY = "- the gate thread"
+LENGTHS = part_lengths(date.fromisoformat(DAY), whole_letter(NOTE, CARRY))
+
+
+class FakeRedis:
+    def __init__(self):
+        self.values, self.fail_set = {}, False
+
+    async def get(self, key):
+        return self.values.get(key)
+
+    async def set(self, key, value):
+        if self.fail_set:
+            raise ConnectionError("down")
+        self.values[key] = value
+
+
+class Http:
+    """The now: one read with five items, and its close."""
+
+    def __init__(self):
+        self.gets, self.posts = [], []
+
+    def get(self, url, *, params=None, timeout=None):
+        self.gets.append(params)
+        items = [{"event_id": f"kind:{i}", "label": f"moment {i}"} for i in range(5)]
+        return NS(status_code=200, json=lambda: {"shown_id": f"shown-{len(self.gets)}", "items": items})
+
+    def post(self, url, *, json=None, timeout=None):
+        self.posts.append(json)
+        return NS(status_code=200, json=lambda: {})
+
+
+class World:
+    """Everything outside the desk, in memory."""
+
+    def __init__(self):
+        self.letters = {DAY: (NOTE, CARRY)}
+        self.traces, self.run_events, self.rows, self.submitted = [], [], [], []
+        self.redis, self.http = FakeRedis(), Http()
+        self.run, self.runs_down, self.store_rows, self.kick = None, False, True, ("accepted", None)
+        self.kicked = []
+
+    # asyncpg
+    def acquire(self):
+        return self
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *a):
+        return False
+
+    async def fetchval(self, sql, first, last):
+        assert sql == LATEST_SQL
+        days = [d for d in map(date.fromisoformat, self.letters) if first <= d <= last]
+        return max(days) if days else None
+
+    async def fetchrow(self, sql, day):
+        found = self.letters.get(day.isoformat())
+        if found is None:
+            return None
+        both = {"note_md": found[0], "carry_forward_md": found[1]}
+        return both if sql == LETTER_SQL else {"letter_date": day, "run_id": "orion-day-x", **both}
+
+    async def fetch(self, sql, arg):
+        if sql == RECEIPTS_SQL:
+            assert arg == f"intention_carry:{CID}"
+            return self.traces
+        assert sql == RUN_EVENTS_SQL and arg == RUN
+        return self.run_events
+
+    # durable-runs
+    async def get_run(self, run_id):
+        return self.run
+
+    async def submit(self, body):
+        self.submitted.append(body)
+        return 202, ""
+
+    # the rest
+    def write(self, body):
+        if self.store_rows:
+            self.rows.append(body)
+        return self.store_rows
+
+    async def kickoff(self, request, *, label):
+        self.kicked.append(request)
+        return self.kick
+
+    def desk(self, hashes=lambda: {_h("zebulon")}):
+        return LetterChoreDesk(pool_provider=lambda: self, redis_provider=lambda: self.redis, durable_runs_url="http://dr",
+                               clock=lambda: NOW, event_writer=self.write, hashes_loader=hashes, http=self.http)
+
+    def intentions(self, **kw):
+        return IntentionDesk(pool_provider=lambda: self, durable=self, outreach_provider=lambda: None, clock=lambda: NOW,
+                             letter_desk=kw.pop("letter_desk", self.desk()), cortex_kickoff=self.kickoff,
+                             notify_provider=lambda: pytest.fail("a letter fix never sends an email"), **kw)
+
+    def client(self):
+        app = FastAPI()
+        app.state.letter_chore_desk = self.desk()
+        app.include_router(chore_routes.router)
+        return TestClient(app)
+
+    @property
+    def progress(self):
+        return lc.progress_from_raw(self.redis.values.get(lc.PROGRESS_KEY))
+
+    def verdicts(self):
+        return [r["verdict"] for r in self.rows]
+
+
+@pytest.fixture
+def world():
+    return World()
+
+
+def order(**kw):
+    return IntentionOrderV1(**{"concern_id": CID, "event_ref": lc.event_ref(DAY), "run_id": RUN, "correlation_id": CORR,
+                               "prime_act_id": "act_take_on", "why": "I want to look", "timeout_sec": 7200.0, **kw})
+
+
+def deliver_req():
+    return IntentionDeliverV1(concern_id=CID, run_id=RUN, correlation_id=CORR, route="letter_chore_pr", route_target=DAY)
+
+
+def trace(parts=None, *, corr="turn-1", chars=None):
+    rows = [{"url": lc.dig_command(DAY, k), "kind": "dig", "tool_name": "Bash", "content_chars": 0, "result_error_lines": 0,
+             "result_chars": LENGTHS[k - 1] if chars is None else chars}
+            for k in (parts or range(1, len(LENGTHS) + 1))]
+    return {"correlation_id": corr, "receipts": json.dumps(rows)}
+
+
+def completed(text, *, corr="turn-1"):
+    return {"status": "completed", "created_at": NOW.isoformat(),
+            "harness_steps": {"carry": {"text": text, "turn_correlation_id": corr}}}
+
+
+def go(coro):
+    return asyncio.run(coro)
+
+
+# --- the offer and the no ------------------------------------------------------------------------
+
+
+def test_status_offers_yesterdays_letter_and_never_todays(world):
+    world.letters["2026-12-22"] = (NOTE, "")
+    c = world.client()
+    got = c.get("/api/chores/letter/status").json()
+    assert (got["day"], got["error"], got["offered_days"]) == (DAY, None, [])
+    world.letters.pop(DAY)
+    assert c.get("/api/chores/letter/status").json()["day"] is None
+
+
+def test_a_moment_is_written_as_an_experience_first_and_a_no_is_kept(world):
+    c = world.client()
+    r = c.post("/api/chores/letter/lived", json={"verb": "offered", "day": DAY, "concern_id": CID, "seated": True})
+    assert r.json() == {"stored": True}
+    assert c.post("/api/chores/letter/lived", json={"verb": "refused", "day": DAY}).json() == {"stored": True}
+    assert world.verdicts() == ["offered", "refused"]
+    assert world.rows[0]["event_id"] == f"letter_chore:{DAY}:offered" and world.rows[0]["payload"]["seated"] is True
+    got = c.get("/api/chores/letter/status").json()
+    assert got["offered_days"] == got["refused_days"] == [DAY] and got["states"] == {DAY: "refused"}
+    assert lc.decide(got, letter_open=False, known_ids=set()) is None
+
+
+def test_a_moment_that_was_not_stored_is_not_remembered(world):
+    world.store_rows = False
+    c = world.client()
+    assert c.post("/api/chores/letter/lived", json={"verb": "refused", "day": DAY}).status_code == 503
+    assert world.progress["refused_days"] == []
+
+
+@pytest.mark.parametrize("day", ["2026-12-22", "2026-12-19", "2026-12-20", "not-a-date"])
+def test_only_a_letter_written_in_the_last_two_days_is_accepted(world, day):
+    r = world.client().post("/api/chores/letter/lived", json={"verb": "offered", "day": day})
+    assert r.status_code == 422 and world.rows == []
+
+
+def test_a_down_store_is_an_error_and_not_an_empty_history(world):
+    desk = LetterChoreDesk(pool_provider=lambda: world, redis_provider=lambda: None, clock=lambda: NOW)
+    got = go(desk.status())
+    assert got["day"] is None and "unread" in got["error"]
+    desk = LetterChoreDesk(pool_provider=lambda: None, redis_provider=lambda: world.redis, clock=lambda: NOW)
+    assert "postgres" in go(desk.status())["error"]
+
+
+# --- the order through Cortex --------------------------------------------------------------------
+
+
+def test_the_order_goes_through_cortex_as_a_background_run_with_the_now_in_its_prompt(world):
+    result = go(world.intentions().order(order()))
+    assert (result.status, result.source, result.route, result.route_target) == (
+        "submitted", "letter_chore", "letter_chore_pr", DAY)
+    assert world.submitted == []  # never straight at orion-durable-runs
+    [request] = world.kicked
+    assert request.admission.priority == "background" and request.brief.timeout_sec == 7200.0
+    assert request.admission.deadline_at == NOW + timedelta(hours=24)
+    assert request.brief.prompt.startswith(f"prime_concern:{CID}")
+    assert "[experience:kind:0]" in request.brief.prompt and "[experience:kind:3]" not in request.brief.prompt
+    assert world.verdicts() == ["taken"] and world.progress["taken_days"] == [DAY]
+    card = lc.card_of(world.progress, DAY)
+    assert card["now_shown_id"] == "shown-1" and card["shown_event_ids"] == ["kind:0", "kind:1", "kind:2"]
+
+
+def test_the_shown_now_survives_a_restart_and_is_read_once(world):
+    world.kick = ("unconfirmed", "TimeoutError")
+    assert go(world.intentions().order(order())).status == "unavailable"
+    world.kick = ("accepted", None)
+    assert go(world.intentions().order(order())).status == "submitted"  # a new desk: only Redis is shared
+    assert len(world.http.gets) == 1 and "[experience:kind:0]" in world.kicked[1].brief.prompt
+
+
+def test_a_resent_order_follows_the_run_that_exists_and_keeps_its_deadline(world):
+    ordered = NOW - timedelta(hours=5)
+    world.run = {"status": "waiting_resource", "created_at": ordered.isoformat()}
+    result = go(world.intentions().order(order()))
+    assert result.status == "exists" and result.horizon_at == ordered + timedelta(hours=24)
+    assert world.kicked == [] and world.verdicts() == ["taken"]
+
+
+def test_disabled_admission_is_said_out_loud_and_is_never_a_refusal(world, caplog):
+    world.kick = ("disabled", ADMISSION_DISABLED)
+    with caplog.at_level("WARNING"):
+        result = go(world.intentions().order(order()))
+    assert (result.status, result.detail) == ("unavailable", "cortex_durable_admission_disabled")
+    assert f"letter_chore_cortex_kickoff_failed run={RUN} reason=admission_disabled" in caplog.text
+    assert world.rows == [] and world.progress["refused_days"] == [] and world.progress["taken_days"] == []
+
+
+def test_an_order_that_breaks_its_contract_is_refused_and_not_sent(world, monkeypatch):
+    monkeypatch.setattr("scripts.intention_order.build_carry_request", lambda *a, **k: (_ for _ in ()).throw(ValueError("x")))
+    assert go(world.intentions().order(order())).status == "refused" and world.kicked == []
+
+
+def test_no_order_goes_out_when_its_now_could_not_be_kept(world):
+    world.redis.fail_set = True
+    assert go(world.intentions().order(order())).status == "unavailable" and world.kicked == []
+
+
+def test_a_board_chore_still_goes_straight_in_at_system_priority(world):
+    from orion.prime.intention_sources import chore
+
+    src = chore.adapt("chore:7", {"issue": 7}, why="x", now=NOW)
+    assert build_carry_request(order(event_ref="chore:7"), src).admission.priority == "system"
+
+
+class Bus:
+    enabled = True
+
+    def __init__(self, payload=None, exc=None):
+        self.payload, self.exc, self.sent = payload, exc, []
+        self.codec = NS(decode=lambda data: NS(ok=True, envelope=NS(payload=data)))
+
+    async def rpc_request(self, channel, envelope, *, reply_channel, timeout_sec):
+        self.sent.append((channel, envelope, reply_channel))
+        if self.exc:
+            raise self.exc
+        return {"data": self.payload}
+
+
+def kick(world, bus):
+    go(world.intentions().order(order()))
+    k = CortexKickoff(bus_provider=lambda: bus, source=ServiceRef(name="orion-hub"), request_channel="orion:cortex:request",
+                      result_prefix="orion:cortex:result", session_id="orion_intention")
+    return go(k(world.kicked[0], label="letter fix"))
+
+
+def test_the_kickoff_envelope_is_what_cortex_reads_as_a_durable_run(world):
+    bus = Bus({"status": "accepted"})
+    assert kick(world, bus) == ("accepted", None)
+    [(channel, envelope, reply)] = bus.sent
+    assert channel == "orion:cortex:request" and envelope.kind == "cortex.orch.request"
+    assert reply == envelope.reply_to == f"orion:cortex:result:{CORR}"
+    request = DurableRunRequestV1.model_validate(envelope.payload["context"]["metadata"]["durable_run"])
+    assert request.run_id == RUN and request.brief.source == "letter_chore"
+
+
+@pytest.mark.parametrize("bus, answer", [
+    (Bus({"status": "fail", "error": {"type": "AdmissionUnconfirmed", "message": ADMISSION_DISABLED}}), "disabled"),
+    (Bus({"status": "fail", "error": {"type": "AdmissionUnconfirmed", "message": "timeout"}}), "unconfirmed"),
+    (Bus(exc=TimeoutError("no reply")), "unconfirmed"), (Bus(None), "unconfirmed"), (None, "unconfirmed")])
+def test_only_a_receipt_is_a_yes(world, bus, answer):
+    assert kick(world, bus)[0] == answer
+
+
+# --- the delivery --------------------------------------------------------------------------------
+
+
+def ordered(world):
+    go(world.intentions().order(order()))
+    world.rows.clear()
+
+
+def test_a_pull_request_is_a_review_and_its_cites_close_the_now(world):
+    ordered(world)
+    world.run, world.traces = completed(f"I fixed it because of [experience:kind:1] and [experience:kind:4].\n{URL}"), [trace()]
+    result = go(world.intentions().deliver(deliver_req()))
+    assert (result.status, result.stored, result.pinged, result.detail) == ("already_delivered", True, False, f"pull request {URL}")
+    assert world.verdicts() == ["taken", "review"]
+    body = world.rows[-1]["payload"]
+    assert body["pr_url"] == URL and body["letter_parts"] == body["letter_parts_read"] == len(LENGTHS) >= 4
+    assert body["note_md_chars"] == len(NOTE) and body["carry_forward_chars"] == len(CARRY)
+    assert [p["cites"] for p in world.http.posts] == [["kind:1"]] and world.http.posts[0]["shown_id"] == "shown-1"
+    # Asked again after a restart: the same answer, no second row, no second close.
+    again = go(world.intentions().deliver(deliver_req()))
+    assert again.detail == result.detail and len(world.rows) == 2 and len(world.http.posts) == 1
+
+
+def test_nothing_to_fix_counts_only_after_the_whole_letter(world):
+    ordered(world)
+    world.run, world.traces = completed("NOTHING_TO_FIX: it is all fixed"), [trace()]
+    assert go(world.intentions().deliver(deliver_req())).detail == "nothing to fix: it is all fixed"
+    assert world.verdicts()[-1] == "nothing_to_fix"
+
+
+@pytest.mark.parametrize("traces", [[trace([1, 2])], [trace(chars=10)], [{"correlation_id": "turn-1", "receipts": None}]])
+def test_nothing_to_fix_without_the_whole_letter_is_unclear(world, traces):
+    ordered(world)
+    world.run, world.traces = completed("NOTHING_TO_FIX: it is all fixed"), traces
+    detail = go(world.intentions().deliver(deliver_req())).detail
+    assert detail.startswith("unclear: ") and world.verdicts()[-1] == "unclear"
+
+
+def test_parts_read_in_an_earlier_attempt_count(world):
+    ordered(world)
+    world.run = completed("NOTHING_TO_FIX: quiet", corr="turn-2")
+    first, rest = trace([1, 2], corr="turn-1"), trace(range(3, len(LENGTHS) + 1), corr="turn-2")
+    world.traces = [first]
+    # The reply's own turn is not recorded yet: judged now, an honest "nothing to fix" would read as unclear.
+    assert go(world.intentions().deliver(deliver_req())).status == "not_ready" and world.rows == []
+    world.traces = [first, rest]
+    assert go(world.intentions().deliver(deliver_req())).detail == "nothing to fix: quiet"
+
+
+def test_no_turn_record_yet_is_asked_again(world):
+    ordered(world)
+    world.run = completed(URL)
+    assert go(world.intentions().deliver(deliver_req())).status == "not_ready" and world.rows == []
+
+
+def test_blocked_sends_no_email_and_every_copy_of_the_reason_is_checked_for_names(world):
+    ordered(world)
+    world.run, world.traces = completed("BLOCKED: Zebulon has the key"), [trace()]
+    detail = go(world.intentions().deliver(deliver_req())).detail  # the notify provider fails the test when asked
+    assert detail == "blocked: [a private name] has the key"
+    everything = json.dumps(world.rows, default=str) + world.redis.values[lc.PROGRESS_KEY]
+    assert "ebulon" not in everything and world.rows[-1]["payload"]["reason"] == "[a private name] has the key"
+
+
+def test_when_the_name_list_cannot_be_read_the_reason_is_withheld(world):
+    ordered(world)
+    world.run, world.traces = completed("BLOCKED: Zebulon has the key"), [trace()]
+    desk = world.intentions(letter_desk=world.desk(hashes=lambda: (_ for _ in ()).throw(ValueError("empty"))))
+    assert go(desk.deliver(deliver_req())).detail == f"blocked: {chore_events.REASON_WITHHELD}"
+
+
+def test_the_event_writer_checks_the_reason_by_itself(world):
+    chore_events.write_letter_chore_event(day=DAY, verdict="blocked", occurred_at=NOW, facts={"reason": "ask Zebulon"},
+                                          writer=world.write, hashes_loader=lambda: {_h("zebulon")})
+    assert world.rows[0]["payload"]["reason"] == "ask [a private name]"
+
+
+def test_a_verdict_that_was_not_stored_is_asked_for_again(world):
+    ordered(world)
+    world.run, world.traces, world.store_rows = completed(URL), [trace()], False
+    assert go(world.intentions().deliver(deliver_req())).status == "unavailable"
+    assert lc.card_of(world.progress, DAY)["state"] == "taken" and world.http.posts == []
+
+
+# --- a run that never got a GPU --------------------------------------------------------------------
+
+
+def test_a_run_that_never_got_a_gpu_is_never_ran_and_not_a_no(world):
+    ordered(world)
+    world.run_events = [{"event": "run.economy_held", "detail": json.dumps({"reason": "outbid"})}]
+    got = world.client().post("/api/chores/letter/lived", json={"verb": "never_ran", "day": DAY}).json()
+    assert got == {"stored": True, "ran": False, "reason": "held by the body economy (outbid)"}
+    assert world.verdicts() == ["never_ran"] and world.progress["refused_days"] == [] and world.progress["taken_days"] == [DAY]
+    assert world.http.posts[0]["cites"] == []
+
+
+def test_a_run_that_did_get_a_gpu_is_not_never_ran(world):
+    ordered(world)
+    world.run_events = [{"event": "run.resource_granted", "detail": None}]
+    got = world.client().post("/api/chores/letter/lived", json={"verb": "never_ran", "day": DAY}).json()
+    assert got == {"stored": False, "ran": True} and world.rows == []

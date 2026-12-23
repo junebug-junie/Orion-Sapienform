@@ -82,12 +82,17 @@ def test_the_statements_read_what_the_rules_need():
 
 def test_an_event_too_old_to_cite_takes_no_seat_and_a_late_one_does():
     got = run([ev("late", minutes=11 * 1440), ev("ancient", minutes=181 * 1440)])
-    assert [e.event_id for e in got.events] == ["late"] and got.unreadable_by_kind == {"prime_thought": 1}
+    assert [e.event_id for e in got.events] == ["late"]
+    assert (got.too_old_by_kind, got.unreadable_by_kind) == ({"prime_thought": 1}, {})
+    assert len(run([ev("edge", minutes=180 * 1440)]).events) == 1  # exactly 180 days old can still be cited
 
 
 def test_the_window_is_cut_per_kind_and_still_counts_every_row():
-    assert f"kind_rank <= {WINDOW_ROWS_PER_KIND}" in WINDOW_EVENTS_SQL and "AS kind_total" in WINDOW_EVENTS_SQL
-    assert run([ev("a", kind_total=4000), ev("b", kind_total=4000)]).seen_by_kind == {"prime_thought": 4000}
+    for part in (f"kind_rank <= {WINDOW_ROWS_PER_KIND}", "count(*) OVER (PARTITION BY source_kind) AS kind_total",
+                 "row_number() OVER (PARTITION BY source_kind ORDER BY ingested_at DESC, event_id) AS kind_rank"):
+        assert part in WINDOW_EVENTS_SQL
+    got = run([ev("a", kind_total=4000), ev("b", kind_total=4000)])
+    assert (got.seen_by_kind, got.read_by_kind) == ({"prime_thought": 4000}, {"prime_thought": 2})
 
 
 def test_a_lost_label_is_reported_and_a_window_with_nothing_is_empty():

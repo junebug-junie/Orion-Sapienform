@@ -61,7 +61,7 @@ from orion.understanding.prompt import (  # noqa: E402
 from orion.understanding.sql import (  # noqa: E402
     ARC_SUBJECTS_SQL, BODY_SQL, EVENTS_BY_ID_SQL, WINDOW_EVENTS_SQL, bodies_by_event, body_params,
 )
-from orion.understanding.verify import NO_REASON, Verified, as_candidate, standing_text, verify  # noqa: E402
+from orion.understanding.verify import NOT_RETURNED, Verified, as_candidate, standing_text, verify  # noqa: E402
 
 CALLER = "understanding-bench"  # gpu_pool_events records it as holder http:openai/understanding-bench
 FIRST_WINDOW = timedelta(hours=24)  # what a run with no earlier version looks back on
@@ -88,7 +88,9 @@ SEAT_SQL = """
 SELECT turn_correlation_id AS corr, lease_id, created_at, event, role, waited_ms, held_ms FROM gpu_pool_events
 WHERE turn_correlation_id = ANY(%(corrs)s) AND event IN ('granted', 'released', 'expired', 'aborted')
 """
-FIRST_PERSON = re.compile(r"\bI\b|\b(?:me|my|mine|myself)\b", re.I)  # claims are asked for in the third person
+# Claims are asked for in Orion's first person. "they" or "it" for Orion cannot be told from other uses, so only the name
+# counts; a claim that quotes someone who says "Orion" counts too.
+THIRD_PERSON = re.compile(r"\bOrion\b(?!-)")
 READ_ONLY = "-c default_transaction_read_only=on"
 # call_failed: no reply came back. model_error: a reply came back and cannot be used. not_asked: --no-model.
 UNANSWERED = ("call_failed", "model_error", "not_asked")
@@ -152,7 +154,11 @@ class Run:
     new_claims: int = 0  # claims the model wrote, not the ones it kept word for word
     refused_new: dict[str, int] = field(default_factory=dict)
     refused_citations_by_kind: dict[str, int] = field(default_factory=dict)
-    kept: int = 0
+    refused_drops: dict[str, int] = field(default_factory=dict)
+    concern_restatements: int = 0
+    unread_names: int = 0  # entries of keep, replaces or dropped that name no claim the model was shown
+    kept: int = 0  # claims in the version this run stored
+    left: int = 0  # claims in the picture after the run, stored or not
     picture: list[dict[str, Any]] = field(default_factory=list)
     dropped: list[dict[str, Any]] = field(default_factory=list)
     model: Optional[str] = None
@@ -243,6 +249,8 @@ def summarize(runs: Sequence[Run], seats: Mapping[str, Mapping[str, Any]]) -> di
     answered = [r for r in runs if r.outcome not in UNANSWERED]
     with_picture = [r for r in answered if r.previous]
     stored = [r for r in runs if r.outcome == "version"]
+    texts = {c["claim_text"] for r in stored for c in r.picture}  # a claim kept through five versions counts once
+    silent = [sum(d["reason"] == NOT_RETURNED for d in r.dropped) / r.previous for r in stored if r.previous]
     return {
         "runs": len(runs),
         "outcomes": dict(Counter(r.outcome for r in runs)),
@@ -256,16 +264,20 @@ def summarize(runs: Sequence[Run], seats: Mapping[str, Mapping[str, Any]]) -> di
         "stored_new_claims": _rate(passed["version"], new),
         "passed_but_changed_nothing": _rate(passed["wording_only"], new),
         "restated": _rate(refused.get("restatement_only", 0), new),
+        "restated_with_a_concern": _rate(sum(r.concern_restatements for r in runs), new),  # these pass
         "refused_by_reason": dict(refused),
-        "dropped_by_reason": dict(Counter(NO_REASON if d.get("detail") == NO_REASON else str(d.get("reason"))
-                                          for r in runs for d in r.dropped)),
+        "dropped_by_reason": dict(Counter(str(d.get("reason")) for r in runs for d in r.dropped)),
+        "refused_drops": dict(sum((Counter(r.refused_drops) for r in runs), Counter())),
+        "unread_names": sum(r.unread_names for r in runs),
+        # The share of the picture one stored version lost only because the model left the claims out.
+        "not_returned_share": {"n": len(silent), "median": percentile(silent, 0.5), "max": max(silent, default=None)},
         "wording_only": _rate(sum(r.outcome == "wording_only" for r in with_picture), len(with_picture)),
         "picture_size": {"median": percentile([r.kept for r in runs if r.outcome == "version"], 0.5),
                          "max": max((r.kept for r in runs if r.outcome == "version"), default=None)},
-        # The prompt's own rules that code does not enforce, over every stored picture. (Length is enforced: too_long.)
+        # The prompt's own rules that code does not enforce: pictures over the aim, and different claims in the third person.
+        # (Length is enforced: too_long.)
         "over_the_aim": _rate(sum(r.kept > PICTURE_AIM for r in stored), len(stored)),
-        "first_person_claims": _rate(sum(bool(FIRST_PERSON.search(c["claim_text"])) for r in stored for c in r.picture),
-                                     sum(len(r.picture) for r in stored)),
+        "third_person_claims": _rate(sum(bool(THIRD_PERSON.search(t)) for t in texts), len(texts)),
         "prompt_chars": {"median": percentile([r.prompt_chars for r in runs], 0.5),
                          "max": max((r.prompt_chars for r in runs), default=None)},
         "errors": [r.error for r in runs if r.error],
@@ -315,7 +327,7 @@ def replay(conn: Any, turns: Sequence[Mapping[str, Any]], state: Mapping[str, An
                              standing=read_standing(conn, previous, as_of))
         run = Run(trigger=str(turn["event_id"]), as_of=as_of.isoformat(), outcome="not_asked", correlation_id=corr,
                   prompt_chars=len(shown.prompt), gathered_by_kind=got.gathered_by_kind, concerns=len(concerns),
-                  concerns_known=known, previous=len(previous), prompt=shown.prompt)
+                  concerns_known=known, previous=len(previous), left=len(previous), prompt=shown.prompt)
         runs.append(run)
         if ask is not None:
             verified = _ask_and_verify(conn, run, shown, ask, version_id=corr, previous=previous, as_of=as_of,
@@ -326,10 +338,11 @@ def replay(conn: Any, turns: Sequence[Mapping[str, Any]], state: Mapping[str, An
                 # A miss stores no version and leaves its events for the next run, but the claims it dropped are gone.
                 gone = {d.claim_id for d in verified.dropped}
                 previous = tuple(c for c in previous if c.claim_id not in gone)
+            run.left = len(previous)
         say(f"{run.as_of[:16]} {run.outcome}: {sum(got.gathered_by_kind.values())} events, "
             f"{len(concerns)}{'' if known else ' or more'} concerns, "
             f"{run.previous} claims before, {run.new_claims} written, {sum(run.refused_new.values())} refused, "
-            f"{run.kept} in the picture, {run.latency_ms} ms" + (f" | {run.error}" if run.error else ""))
+            f"{run.left} in the picture, {run.latency_ms} ms" + (f" | {run.error}" if run.error else ""))
     return runs
 
 
@@ -356,6 +369,8 @@ def _ask_and_verify(conn: Any, run: Run, shown: PromptInputs, ask: Callable[[str
     run.outcome, verified, run.new_claims, run.refused_new = judge_reply(
         parsed, events={str(r["event_id"]): r for r in rows}, bodies=read_bodies(conn, rows), **checks)
     run.refused_citations_by_kind = verified.refused_citations_by_kind
+    run.refused_drops, run.unread_names = verified.refused_drops_by_reason, parsed.unread
+    run.concern_restatements = verified.concern_restatements
     run.kept = len(verified.claims)
     run.picture = [c.model_dump(mode="json") for c in verified.claims]
     run.dropped = [d.model_dump(mode="json") for d in verified.dropped]

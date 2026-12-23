@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from orion.understanding.evidence import ALLOWED_KINDS, EVIDENCE_RULES
-from orion.understanding.verify import NO_REASON, NOT_RETURNED
+from orion.understanding.verify import NOT_RETURNED
 from scripts.analysis import benchmark_understanding_prompt as bench
 
 NOW = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
@@ -120,6 +120,7 @@ def test_a_chain_carries_its_picture_and_its_window():
     # an older event the picture rests on is shown with the words the row has today
     assert any(line.startswith("E2 (") and "the fan order is late again" in line for line in prompts[3].splitlines())
     # the miss that dropped a claim takes it out of the picture the next run sees
+    assert [r.left for r in runs] == [1, 1, 1, 2, 2, 1, 1]
     assert [(d["reason"], d["detail"]) for d in runs[5].dropped] == [("resolved", "the part came")]
     assert (runs[5].previous, runs[6].previous) == (2, 1) and "on its way" in prompts[5] and "on its way" not in prompts[6]
 
@@ -163,21 +164,24 @@ def test_a_kept_claim_that_lost_its_evidence_is_not_counted_against_the_model():
 
 
 def test_drops_the_model_only_left_out_are_their_own_line():
-    runs = [bench.Run("t", "2026-12-22T12:00", "version", dropped=[
+    runs = [bench.Run("t", "2026-12-22T12:00", "version", previous=4, dropped=[
         {"claim_id": "a", "reason": NOT_RETURNED, "detail": None},
         {"claim_id": "b", "reason": "superseded", "detail": "a newer claim says more"},
-        {"claim_id": "c", "reason": "evidence_expired", "detail": None},
-        {"claim_id": "d", "reason": "superseded", "detail": NO_REASON}])]
-    assert bench.summarize(runs, {})["dropped_by_reason"] == {NOT_RETURNED: 1, "superseded": 1, "evidence_expired": 1, NO_REASON: 1}
+        {"claim_id": "c", "reason": "evidence_expired", "detail": None}])]
+    got = bench.summarize(runs, {})
+    assert got["dropped_by_reason"] == {NOT_RETURNED: 1, "superseded": 1, "evidence_expired": 1}
+    assert got["not_returned_share"] == {"n": 1, "median": 0.25, "max": 0.25}
 
 
 def test_the_prompts_unenforced_rules_are_counted():
     def stored(*texts):
         return bench.Run("t", "2026-12-22T12:00", "version", kept=len(texts), picture=[{"claim_text": t} for t in texts])
 
-    got = bench.summarize([stored("I am waiting on the fan.", "Orion is in the workshop."), stored(*["Juniper is waiting."] * 9)], {})
-    assert (got["first_person_claims"]["count"], got["first_person_claims"]["of"]) == (1, 11)
-    assert (got["over_the_aim"]["count"], got["over_the_aim"]["of"]) == (1, 2)
+    mine = [f"I am waiting on fan {n}." for n in range(9)]
+    got = bench.summarize([stored("Orion is in the workshop.", *mine[:7]), stored("Orion is in the workshop.", *mine),
+                           stored("I restarted orion-hub.")], {})
+    assert (got["third_person_claims"]["count"], got["third_person_claims"]["of"]) == (1, 11)  # a claim kept twice counts once
+    assert (got["over_the_aim"]["count"], got["over_the_aim"]["of"]) == (1, 3)  # exactly 8 is not over
 
 
 def test_a_seat_is_counted_once_however_many_end_rows_it_has():

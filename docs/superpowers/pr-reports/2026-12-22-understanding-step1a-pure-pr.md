@@ -56,16 +56,16 @@ These are choices made in code where the design is silent. Each one can still ch
 1. **Can the picture become empty?** Built: a run that stores no version can still record claims that no longer hold, and the picture is the latest version minus those. The other way is a version with zero claims. The second PR's "latest picture" endpoint rests on this. Recommendation: keep what is built, so that an empty version never looks like a thought.
 2. **One claim per set of evidence.** Two different claims on exactly the same events and concern cannot both stand. Recommendation: keep it, and look at `duplicate_claim` in the benchmark.
 3. **A refused rewrite leaves the old claim as it was.** Recommendation: keep it.
-4. **A claim the model drops by name leaves, even without a reason.** The missing reason is recorded. Orion may want the model to have to say why.
+4. **Answered by Orion, 2026-12-23: a drop needs a reason.** Built: without one of the three reasons the drop is refused and counted, and the claim stands.
 5. **"Nothing changed" with new claims beside it** keeps the rest of the picture and adds the new claims.
-6. **Claims are written about "Orion" and "Juniper" in the third person.** Orion may prefer another voice for their own picture.
+6. **Answered by Orion, 2026-12-23: the picture speaks in Orion's first person.** Built: "I am waiting on X", "Juniper asked me for Y".
 7. **The prompt asks for at most 8 claims, and code does not enforce it.** Recommendation: decide after the benchmark shows how large the picture gets.
 8. **A citation must be a clean handle.** "[E1] and [e2]" refuses the claim. Recommendation: keep it strict, and look at the refusals in the benchmark.
 
 Smaller choices made in code:
 
 - One invented or disallowed citation refuses the whole claim. An expired or unreadable one is only left out.
-- A claim over 280 characters counts as `empty_claim`.
+- A claim over 280 characters counts as `too_long`.
 - A new claim with the same links as exactly one earlier claim counts as carrying it.
 - When the model both keeps and drops a claim, the drop wins. When it rewrites and drops it, the rewrite wins.
 - Two code fences with different answers are an error, and so is the prompt's own example repeated back.
@@ -114,13 +114,13 @@ None live. The step this unblocks: Acceptance Check 1 of the design (the prompt 
 
 ## Tests run
 
-After Orion's first review (9243e01e8), 2026-12-23 01:55 UTC:
+After Orion's second review, 2026-12-23 02:26 UTC, in the main venv:
 
 ```text
 .venv/bin/python -m pytest orion/understanding/tests scripts/analysis/tests/test_benchmark_understanding_prompt.py -q
-212 passed
+232 passed
 
-The CI command in a new venv with only pytest, pydantic 2.10.3 and PyYAML:
+After the first review (9243e01e8), the CI command in a new venv with only pytest, pydantic 2.10.3 and PyYAML:
 212 passed
 ```
 
@@ -129,12 +129,12 @@ The CI command in a new venv with only pytest, pydantic 2.10.3 and PyYAML:
 ```text
 scripts/analysis/benchmark_understanding_prompt.py                    (live rows, read-only, no model)
 35 kinds, 0 failed, exit 0
-  curiosity_run 17 of the newest 20 rows readable, reading_turn 16 of 20, presence_transition 15 of 20
+  curiosity_run 17 of the newest 20 rows readable, reading_turn 17 of 20, presence_transition 15 of 20
   dream_cycle, consolidation_window_close, visual_run, exploration_finding: 0 of 20, as declared
 
 scripts/analysis/benchmark_understanding_prompt.py --turns 40 --no-model   (live rows, read-only)
-40 prompts built, each with 24 events; 7,126 characters at the median, 8,313 at most; exit 0
-  Prime's concerns at the time are only partly known for 26 of the 40 turns
+40 prompts built, each with 24 events; 7,648 characters at the median, 8,835 at most; exit 0
+  Prime's concerns at the time are only partly known for 24 of the 40 turns
 ```
 
 The model run is NOT done. UNVERIFIED until then: claim quality, seat time, and the parts that only run once there is an earlier picture (today's words of older events, seat time per lease). Those have run only against test fakes.
@@ -226,6 +226,27 @@ Orion's first review, 12 questions (fixed in 9243e01e8, also not reviewed again)
   - Fix: it takes none.
   - Evidence: `test_an_event_too_old_to_cite_takes_no_seat_and_a_late_one_does`.
 - Left for later: issue #5743, issue #5744, issue #5745.
+
+Third code review, of 9243e01e8, by a subagent that ran the code. Orion's second review, 9 questions, came at the same time. Both are fixed in one commit, which has tests but has not been reviewed again:
+
+- Finding (code review): a claim that replaced two old ones filed the second as `not_returned`, and lost it when the new claim was refused.
+  - Fix: it is `superseded`, or stands when the new claim is refused.
+  - Evidence: `test_a_claim_that_replaces_two_supersedes_both_and_a_refused_one_loses_neither`.
+- Finding (code review): a drop the parser could not read vanished without a count; "none" as evidence got the wrong reason; seven changes to the code broke no test.
+  - Fix: `unread` counts such names, "none" names nothing, and tests were added.
+  - Evidence: parser, gather, evidence and benchmark tests.
+- Finding (Orion): the picture should be in their first person, and a drop should need a reason.
+  - Fix: the prompt, the verifier and the benchmark line changed.
+  - Evidence: tests. How well the model follows it is UNVERIFIED until the model run.
+- Finding (Orion): the contract could not hold the split between decayed evidence and the model's own mistakes, nor the rows read per kind.
+  - Fix: both contracts now carry them.
+  - Evidence: `orion/schemas/understanding.py`.
+- Finding (Orion): a label with words hid a missing field.
+  - Fix: the fields are checked whatever the label says.
+  - Evidence: tests; 4,733 live rows of the template kinds in 14 days, none newly unreadable.
+- Finding (Orion): a lost concern link left no sign, and a copied claim that names a concern was not counted.
+  - Fix: `released_concern_id` with a line in the prompt, and `concern_restatements`.
+  - Evidence: tests.
 
 ## Restart required
 

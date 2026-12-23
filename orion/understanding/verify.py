@@ -7,13 +7,14 @@ refused and counted under one ``UnderstandingRefusalReason``.
   that has expired or cannot be read is only left out; the claim is refused when none is left.
 * One claim per set of links (events, concern, thread). A second claim on the same links is the first in other words, and
   is refused as ``duplicate_claim``.
-* A refused claim changes nothing: the claim it was to replace stands as it was, while its own evidence does.
+* A refused claim changes nothing: every claim it was to replace stands as it was, while its own evidence does.
+* A new claim may replace several. It carries the first, and the others are dropped as "superseded".
+* A drop needs one of the model's own reasons. Without one it is refused and counted, and the claim stands.
 * A previous claim carried as it stood is admitted before anything else, so no other claim can take its place.
 * In a new version, a previous claim that is not carried is always listed as dropped, with a reason.
 * A picture whose only change is wording is ``nothing_changed``. A run with no claim left is ``no_valid_claims``. Such a
   miss still drops the previous claims code can stand behind dropping: evidence gone, the claim itself no longer passes,
-  or the model dropped it by name (with one of its reasons or with none). It never drops one only because the model
-  left it out.
+  or the model dropped it by name with a reason. It never drops one only because the model left it out.
 """
 
 from __future__ import annotations
@@ -35,9 +36,9 @@ EVIDENCE_MAX_AGE = timedelta(days=180)
 RESTATEMENT_MIN = 0.85
 UNKNOWN_KIND = "unknown"  # refused_citations_by_kind key for an id that is no stored event
 MODEL_DROP_REASONS = frozenset({"superseded", "contradicted", "resolved"})  # the evidence_* reasons are code's to give
-NOT_RETURNED = "not_returned"  # the drop reason of a claim the model left out without a word
+NOT_RETURNED = "not_returned"  # the drop reason of a claim the model left out
 NOT_A_HANDLE = "not_a_handle:"  # prompt.py puts it before a citation that is no handle; no stored event has such an id
-NO_REASON = "the model dropped it and gave none of its reasons"
+MERGED = "merged into another claim"
 
 _WORD = re.compile(r"\w+")
 
@@ -51,6 +52,7 @@ class CandidateClaim:
     concern_id: Optional[str] = None
     open_thread_ref: Optional[str] = None
     carried_from_claim_id: Optional[str] = None
+    also_replaces: tuple[str, ...] = ()  # the other earlier claims it takes the place of
 
 
 @dataclass(frozen=True)
@@ -68,7 +70,9 @@ class Verified:
     refused_claims_by_reason: dict[str, int] = field(default_factory=dict)
     # The part of refused_claims_by_reason that hit a previous claim as it stood, not something the model wrote.
     refused_carried_by_reason: dict[str, int] = field(default_factory=dict)
+    refused_drops_by_reason: dict[str, int] = field(default_factory=dict)
     refused_citations_by_kind: dict[str, int] = field(default_factory=dict)
+    concern_restatements: int = 0  # new claims that only restate one event and pass because they name a concern
 
 
 def as_candidate(claim: UnderstandingClaimV1) -> CandidateClaim:
@@ -146,12 +150,28 @@ def verify(
         if not candidates:
             return Verified("nothing_changed")
     before = {c.claim_id: c for c in previous}
+    candidates = list(candidates)
+    replaced = {i for c in candidates for i in (c.carried_from_claim_id, *c.also_replaces)}
+    said: dict[str, ModelDrop] = {}
+    refused_drops: Counter[str] = Counter()
+    for drop in model_drops:
+        if drop.claim_id not in before:
+            continue
+        if drop.reason in MODEL_DROP_REASONS:
+            said[drop.claim_id] = drop
+            continue
+        refused_drops["bad_reason" if drop.reason else "no_reason"] += 1
+        if drop.claim_id not in replaced:
+            candidates.append(as_candidate(before[drop.claim_id]))
+            replaced.add(drop.claim_id)
     once_cited = {cite.event_id for c in previous for cite in c.citations}
     refused: Counter[str] = Counter()
     refused_carried: Counter[str] = Counter()
     bad_cites: Counter[str] = Counter()
     rewrites: dict[str, str] = {}  # previous claim -> why the claim written to replace it was refused
     failed: dict[str, str] = {}  # previous claim -> why it no longer passes as it stood
+    merged: set[str] = set()  # previous claims that a stored claim took the place of
+    concern_restatements = 0
     kept: list[UnderstandingClaimV1] = []
     carried: set[str] = set()
 
@@ -184,21 +204,22 @@ def verify(
             return ("unreadable_evidence" if "unreadable_evidence" in problems
                     else "evidence_expired" if problems else "unresolved_ref")
         concern = cand.concern_id or None
+        released = parent.released_concern_id if parent is not None and concern is None else None
         if concern is not None and concern not in concern_ids:
             # Prime let go of the concern since: the claim stands without the link. A concern nobody held is invented.
             if parent is None or parent.concern_id != concern:
                 return "unknown_concern"
-            concern = None
+            concern, released = None, concern
         if len(cites) == 1 and concern is None and restates(text, texts[0]):
             return "restatement_only"
         return UnderstandingClaimV1(
             claim_id=claim_id_for(version_id, len(kept)), claim_text=text, citations=cites, concern_id=concern,
-            open_thread_ref=cand.open_thread_ref or None, carried_from_claim_id=parent.claim_id if parent else None)
-
-    declared = {c.carried_from_claim_id for c in candidates}
+            open_thread_ref=cand.open_thread_ref or None, carried_from_claim_id=parent.claim_id if parent else None,
+            released_concern_id=released)
 
     def admit(cand: CandidateClaim, parent: Optional[UnderstandingClaimV1]) -> Optional[str]:
         """Puts the claim in the picture, or says why not."""
+        nonlocal concern_restatements
         got = check(cand, parent)
         if isinstance(got, str):
             return got
@@ -206,12 +227,16 @@ def verify(
             return "duplicate_claim"
         if got.carried_from_claim_id is None:
             # The model often forgets to say it carried a claim. The same evidence and links means it did.
-            same = [c for c in previous if c.claim_id not in carried and c.claim_id not in declared
+            same = [c for c in previous if c.claim_id not in carried and c.claim_id not in replaced
                     and _links(c) == _links(got)]
             if len(same) == 1:
-                got = got.model_copy(update={"carried_from_claim_id": same[0].claim_id})
+                got = got.model_copy(update={"carried_from_claim_id": same[0].claim_id,
+                                              "released_concern_id": same[0].released_concern_id})
         if got.carried_from_claim_id is not None:
             carried.add(got.carried_from_claim_id)
+        if (got.concern_id is not None and len(got.citations) == 1 and (parent is None or cand != as_candidate(parent))
+                and restates(got.claim_text, standing(got.citations[0].event_id)[1] or "")):
+            concern_restatements += 1
         kept.append(got)
         return None
 
@@ -224,22 +249,22 @@ def verify(
     # Those go first. Otherwise a claim that loses its concern, or a rewrite, could land on the links of an untouched
     # claim that comes after it and push it out as a duplicate.
     for cand in sorted(candidates, key=lambda c: not stands(c)):
-        parent = before.get(cand.carried_from_claim_id or "")
-        if parent is not None and parent.claim_id in carried:
-            parent = None  # two claims cannot both be the same earlier one
+        olds = [before[i] for i in (cand.carried_from_claim_id, *cand.also_replaces) if i in before]
+        # Two claims cannot both be the same earlier one.
+        parent = next((old for old in olds if old.claim_id not in carried), None)
         why = admit(cand, parent)
         if why is None:
+            merged.update(old.claim_id for old in olds)
             continue
         refused[why] += 1
-        if parent is None:
-            continue
-        if cand == as_candidate(parent):
+        if parent is not None and cand == as_candidate(parent):
             refused_carried[why] += 1
             failed.setdefault(parent.claim_id, why)
         else:
-            rewrites.setdefault(parent.claim_id, why)
+            for old in olds:
+                rewrites.setdefault(old.claim_id, why)
     for claim_id in rewrites:
-        if claim_id in carried or claim_id in failed:
+        if claim_id in carried or claim_id in failed or claim_id in merged:
             continue
         why = admit(as_candidate(before[claim_id]), before[claim_id])
         if why is not None:
@@ -248,8 +273,8 @@ def verify(
             failed[claim_id] = why
 
     counts = dict(refused_claims_by_reason=dict(refused), refused_carried_by_reason=dict(refused_carried),
-                  refused_citations_by_kind=dict(bad_cites))
-    said = {d.claim_id: d for d in model_drops}
+                  refused_drops_by_reason=dict(refused_drops), refused_citations_by_kind=dict(bad_cites),
+                  concern_restatements=concern_restatements)
 
     def gone(old: UnderstandingClaimV1) -> tuple[UnderstandingDroppedClaimV1, bool]:
         """(why a previous claim leaves the picture, whether code stands behind that when no new version is stored)."""
@@ -261,10 +286,9 @@ def verify(
         if None not in problems:
             reason = "evidence_expired" if lost == {"evidence_expired"} else "evidence_unreadable"
         elif drop is not None:
-            # The model dropped it by name. A reason that is not one of its own is stored as "superseded".
-            own = drop.reason in MODEL_DROP_REASONS
-            reason = drop.reason if own else "superseded"
-            detail = " ".join(str(drop.detail or "").split())[:200] or (None if own else NO_REASON)
+            reason, detail = drop.reason, " ".join(str(drop.detail or "").split())[:200] or None
+        elif old.claim_id in merged:
+            reason, detail = "superseded", MERGED
         elif old.claim_id in failed:
             reason = "superseded" if not lost else "evidence_expired" if lost == {"evidence_expired"} else "evidence_unreadable"
             detail = f"what is left of it did not pass: {failed[old.claim_id]}"

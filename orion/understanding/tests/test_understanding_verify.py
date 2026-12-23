@@ -6,7 +6,7 @@ import pytest
 
 from orion.schemas.understanding import UnderstandingClaimV1
 from orion.understanding.verify import CandidateClaim as C
-from orion.understanding.verify import NO_REASON, NOT_RETURNED, ModelDrop, claim_id_for, restates, standing_text, verify
+from orion.understanding.verify import MERGED, NOT_RETURNED, ModelDrop, claim_id_for, restates, standing_text, verify
 
 NOW = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
 TEXT = "Juniper is waiting on the cabinet fan before the next run."
@@ -122,12 +122,50 @@ def test_a_claim_that_loses_its_concern_cannot_push_out_an_untouched_one():
     assert (got.outcome, got.refused_claims_by_reason) == ("nothing_changed", {"duplicate_claim": 1})
 
 
-def test_a_drop_by_name_counts_with_one_of_the_models_reasons_or_with_none():
+def test_a_drop_without_one_of_the_models_reasons_is_refused_and_the_claim_stands():
     prev = picture(C(TEXT, ("a",)), C("Orion wants a calmer workshop.", ("b",)))
     fan, calm = (c.claim_id for c in prev)
+    # evidence_expired is code's to give, never the model's
     got = run([], prev, drops=[ModelDrop(fan, ""), ModelDrop(calm, "evidence_expired", "it is old")])
-    assert got.outcome == "no_valid_claims"
-    assert [(d.claim_id, d.reason, d.detail) for d in got.dropped] == [(fan, "superseded", NO_REASON), (calm, "superseded", "it is old")]
+    assert (got.outcome, got.dropped) == ("nothing_changed", ())
+    assert got.refused_drops_by_reason == {"no_reason": 1, "bad_reason": 1}
+    # a rewrite of the claim still takes its place, and lost evidence still takes it out
+    new = C("The fan came, and Orion dreamt of it.", ("a", "b"), carried_from_claim_id=fan)
+    assert [c.claim_text for c in run([new], prev, drops=[ModelDrop(fan, "")]).claims] == [new.text]
+    gone = run([], prev[:1], events={}, drops=[ModelDrop(fan, "")])
+    assert [d.reason for d in gone.dropped] == ["evidence_expired"]
+
+
+def test_a_claim_that_replaces_two_supersedes_both_and_a_refused_one_loses_neither():
+    prev = picture(C(TEXT, ("a",)), C("Orion wants a calmer workshop.", ("b",)))
+    one, two = (c.claim_id for c in prev)
+    got = run([C("The late fan is why I want a calmer workshop.", ("a", "b"), None, None, one, (two,))], prev)
+    assert [c.carried_from_claim_id for c in got.claims] == [one]
+    assert [(d.claim_id, d.reason, d.detail) for d in got.dropped] == [(two, "superseded", MERGED)]
+    got = run([C("short", ("a", "b"), None, None, one, (two,)), C("Juniper chose the quieter fan model.", ("mem",))], prev)
+    assert sorted(c.carried_from_claim_id or "" for c in got.claims) == sorted(["", one, two]) and got.dropped == ()
+
+
+def test_a_released_concern_is_remembered_until_the_claim_gets_a_new_one():
+    prev = picture(C(TEXT, ("a", "b"), concern_id="k1"))
+    lost = run(None, prev, concerns=()).claims
+    assert (lost[0].concern_id, lost[0].released_concern_id) == (None, "k1")
+    undeclared = run([C(TEXT, ("a", "b")), C("Juniper chose the quieter fan model.", ("mem",))], lost, concerns=(), version="v3").claims
+    assert undeclared[0].released_concern_id == "k1"
+    again = run([C(TEXT, ("a", "b"), "k2", None, lost[0].claim_id)], lost, concerns=("k2",), version="v3")
+    assert again.outcome == "version" and (again.claims[0].concern_id, again.claims[0].released_concern_id) == ("k2", None)
+
+
+def test_a_restatement_that_passes_by_its_concern_is_counted_once():
+    copy = C("The fan order is late again.", ("a",), concern_id="k1")
+    got = run([copy])
+    assert got.outcome == "version" and got.concern_restatements == 1
+    assert run(None, got.claims).concern_restatements == 0  # kept as it stood: the model did not write it this time
+    assert run([C(TEXT, ("a",), concern_id="k1")]).concern_restatements == 0
+
+
+def test_an_invented_event_beside_a_bad_handle_reads_as_a_bad_handle():
+    assert run([C(TEXT, ("not_shown:E77", "not_a_handle:foo"))]).refused_claims_by_reason == {"bad_handle": 1}
 
 
 def test_a_miss_drops_only_what_code_can_stand_behind():
@@ -235,8 +273,7 @@ def test_every_previous_claim_that_is_not_carried_says_why():
 def test_the_model_cannot_claim_evidence_reasons():
     prev = picture(C(TEXT, ("a",)))
     got = run([C("Orion wants a calmer workshop.", ("b",))], prev, drops=[ModelDrop(prev[0].claim_id, "evidence_expired")])
-    # the reason is not the model's to give, so it is stored as "superseded"; the drop itself still counts
-    assert (got.dropped[0].reason, got.dropped[0].detail) == ("superseded", NO_REASON)
+    assert got.dropped == () and len(got.claims) == 2 and got.refused_drops_by_reason == {"bad_reason": 1}
 
 
 def test_a_carried_claim_outlives_the_concern_but_loses_the_link():

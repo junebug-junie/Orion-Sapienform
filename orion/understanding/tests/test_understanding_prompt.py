@@ -143,6 +143,34 @@ def test_a_drop_is_read_however_it_is_written_and_wins_over_a_keep():
     assert both.candidates == (as_candidate(SHOWN.previous["P1"]),) and [d.reason for d in both.drops] == ["resolved"]
 
 
+def test_a_claim_can_replace_several_and_none_of_them_is_kept_too():
+    got = parse({"keep": ["P1", "P2"], "claims": [{**ITEM, "replaces": "P1, P2"}]})
+    assert [(c.carried_from_claim_id, c.also_replaces) for c in got.candidates] == [("uc_1", ("uc_2",))]
+
+
+@pytest.mark.parametrize("extra, unread", [
+    ({"dropped": [{"claim": "P1-P2", "reason": "resolved"}]}, 1), ({"dropped": ["P1: resolved, the fan came"]}, 1),
+    ({"dropped": [{"reason": "resolved"}]}, 1), ({"dropped": ["P2 resolved", "none"], "keep": ["P1", None]}, 0),
+    ({"keep": ["P1", "P9"]}, 1), ({"claims": [{**ITEM, "replaces": "P1, P9"}]}, 1),
+])
+def test_a_name_that_leads_to_no_shown_claim_is_counted(extra, unread):
+    assert parse({"claims": [ITEM], **extra}).unread == unread
+
+
+def test_a_later_drop_with_a_reason_beats_an_earlier_one_without():
+    assert [d.reason for d in parse({"dropped": ["P1", {"claim": "P1", "reason": "resolved"}]}).drops] == ["resolved"]
+
+
+def test_the_picture_line_says_when_its_concern_was_let_go():
+    for claim in (old_claim("uc", "ev-a", concern="k_gone"), old_claim("uc", "ev-a").model_copy(update={"released_concern_id": "k_gone"})):
+        got = build_prompt([shown_event("ev-a")], as_of=NOW, previous=[claim], standing={})
+        assert f"P1 {TEXT} (from E1; the concern it was about was let go)" in got.prompt.splitlines()
+
+
+def test_the_prompt_asks_for_orions_first_person():
+    assert '"I" and "me" are always Orion' in SHOWN.prompt
+
+
 EXAMPLE = ('{"keep": ["P1"], "claims": [{"text": "...", "evidence": ["E1", "E4"], "concern": null, "replaces": null}], '
            '"dropped": [{"claim": "P2", "reason": "resolved", "detail": "..."}]}')
 
@@ -162,7 +190,7 @@ def test_the_prompts_example_is_never_an_answer():
 
 @pytest.mark.parametrize("field, value, reason", [
     ("evidence", ["E1", "E77"], "unresolved_ref"), ("evidence", ["P1"], "unresolved_ref"), ("evidence", ["ev-b"], "bad_handle"),
-    ("evidence", None, "unresolved_ref"), ("concern", "C9", "unknown_concern"), ("text", None, "empty_claim"),
+    ("evidence", None, "unresolved_ref"), ("evidence", ["none"], "unresolved_ref"), ("concern", "C9", "unknown_concern"), ("text", None, "empty_claim"),
     # a handle is a whole token: one found inside other text would turn an invented id into real citations
     ("evidence", ["E1", "chat_turn:7e2e1"], "bad_handle"), ("evidence", "E1-E2", "bad_handle"),
     ("evidence", "[E1] and [e2]", "bad_handle"), ("evidence", ["E1", {"id": "E2"}], "bad_handle"),

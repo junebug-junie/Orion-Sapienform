@@ -60,11 +60,19 @@ def test_chat_turn_carries_both_sides_cut_at_600():
 @pytest.mark.parametrize("event", [
     ev("rest_transition", host="hecate"), ev("rest_transition", to="awake"), ev("rest_transition", host="hecate", to="awake"),
     ev("presence_transition", from_state=None, to_state="absent"), ev("presence_transition", from_state="", to_state="absent"),
-    ev("vision_percept", entities=["None"]), ev("chore", verdict="done"),
+    ev("rest_transition", host="hecate", to="awake", **{"from": ""}), ev("vision_percept", entities=["None"]), ev("chore", verdict="done"),
+    ev("presence_transition", from_state="null", to_state="absent"),
+    # words in the label do not make up for a hole
+    ev("presence_transition", label="room presence None -> home", from_state=None, to_state="home"),
+    ev("vision_percept", label="a chair by the door"),
     ev("vision_percept", entities=["", " "]),
 ])
 def test_a_template_kind_needs_every_one_of_its_fields(event):
     assert evidence_text(event).reason == "fields_missing"
+
+
+def test_the_word_none_in_a_real_label_is_not_a_hole():
+    assert evidence_text(ev("finding_bet", label="None of the three fans will come this week")).readable
 
 
 def test_memory_and_reading_words_are_cut_at_400_and_600():
@@ -120,7 +128,6 @@ def test_a_label_of_only_numbers_is_not_content():
     assert evidence_text(ev("prediction_surprise", label="0.31 / 12")).reason == "numbers_only"
     assert evidence_text(ev("vision_percept", label="12")).reason == "fields_missing"  # a template kind too
     assert evidence_text(ev("vision_percept", label="12", entities=["chair"])).readable
-    assert evidence_text(ev("vision_percept", label="a chair by the door")).readable
 
 
 @pytest.mark.parametrize("kind", sorted(LABEL_DEPENDENT_KINDS))

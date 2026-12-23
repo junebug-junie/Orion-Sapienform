@@ -29,7 +29,7 @@ PRIOR_ENTRIES_MAX = 3
 
 @dataclass(frozen=True)
 class EvidenceRule:
-    """``fields``: payload keys that must hold content. For ``template`` kinds a label with words in it also counts."""
+    """``fields``: payload keys that must hold content, whatever the label says."""
 
     source: ContentSource
     fields: tuple[str, ...] = ()
@@ -125,8 +125,8 @@ def _clean(value: Any, limit: Optional[int] = None) -> str:
 
 def _has_content(value: Any) -> bool:
     if isinstance(value, (list, tuple)):
-        return any(_clean(v) for v in value)
-    return bool(_clean(value))
+        return any(_has_content(v) for v in value)
+    return _clean(value) not in ("", "None", "null")  # the last two are a missing value that was written out as text
 
 
 def _chat_body(body: Mapping[str, Any]) -> str:
@@ -199,12 +199,9 @@ def evidence_text(event: Mapping[str, Any], body: Optional[Mapping[str, Any]] = 
         return no("numbers_only")
     if not own and _HOLE.search(text):
         return no("fields_missing")  # "room presence None -> absent" would tell the model something false
-    fields_held = all(_has_content(payload.get(f)) for f in rule.fields)
-    if rule.source == "template" and not worded and not fields_held:
-        return no("fields_missing")
+    if not all(_has_content(payload.get(f)) for f in rule.fields):
+        return no("fields_missing")  # a label does not make up for it: "room presence None -> home" can be a label too
     if rule.source == "label" and rule.fields:
-        if not fields_held:
-            return no("fields_missing")
         text = f"{text} | " + ", ".join(f"{f}: {_clean(payload[f], 200)}" for f in rule.fields)
     if rule.source == "body":
         words = _BODY_WORDS[kind](body or {})

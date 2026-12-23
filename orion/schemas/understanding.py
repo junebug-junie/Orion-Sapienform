@@ -26,7 +26,8 @@ CITATION_LABEL_MAX = 280
 UnderstandingTriggerKind = Literal["chat_turn", "away_winner"]
 UnderstandingGradeStatus = Literal["not_checked_yet", "graded", "never_checked", "thrown_out"]
 UnderstandingDropReason = Literal["evidence_expired", "evidence_unreadable", "superseded", "contradicted", "resolved",
-                                  "not_returned"]  # the model left the claim out and said nothing about it
+                                  "not_returned"]  # the model left the claim out, or named it in no way code can read
+UnderstandingDropRefusal = Literal["no_reason", "bad_reason"]  # a drop needs one of the model's own three reasons
 UnderstandingMissOutcome = Literal["nothing_changed", "no_valid_claims", "model_error", "capped", "skipped_presence_off"]
 UnderstandingRefusalReason = Literal[
     "unresolved_ref",  # a citation of an event that does not exist, or no citation at all
@@ -60,6 +61,7 @@ class UnderstandingClaimV1(_Forbid):
     concern_id: Optional[str] = None
     open_thread_ref: Optional[str] = None
     carried_from_claim_id: Optional[str] = None
+    released_concern_id: Optional[str] = None  # the concern it was about, once Prime let go of it; cleared by a new link
 
 
 class UnderstandingDroppedClaimV1(_Forbid):
@@ -68,7 +70,26 @@ class UnderstandingDroppedClaimV1(_Forbid):
     detail: Optional[str] = Field(default=None, max_length=200)
 
 
-class UnderstandingVersionV1(_Forbid):
+class _RunCounts(_Forbid):
+    """What one run saw, refused and changed. Stored with a version and with a miss, so every rate has its parts."""
+
+    claims_before: int = Field(default=0, ge=0)  # after: a version's claims, or this minus a miss's dropped_claims
+    dropped_claims: list[UnderstandingDroppedClaimV1] = Field(default_factory=list)
+    refused_claims_by_reason: dict[UnderstandingRefusalReason, int] = Field(default_factory=dict)
+    # The part of refused_claims_by_reason that hit an earlier claim as it stood: evidence decaying, not the model failing.
+    # Step 1b's breaker is set from the rest.
+    refused_carried_by_reason: dict[UnderstandingRefusalReason, int] = Field(default_factory=dict)
+    refused_drops_by_reason: dict[UnderstandingDropRefusal, int] = Field(default_factory=dict)
+    refused_citations_by_kind: dict[str, int] = Field(default_factory=dict)
+    concern_restatements: int = Field(default=0, ge=0)  # new claims that only restate one event and pass by their concern
+    seen_by_kind: dict[str, int] = Field(default_factory=dict)  # in the window, before the cap per kind
+    read_by_kind: dict[str, int] = Field(default_factory=dict)  # after it; the next two are parts of this
+    unreadable_by_kind: dict[str, int] = Field(default_factory=dict)
+    too_old_by_kind: dict[str, int] = Field(default_factory=dict)
+    gathered_by_kind: dict[str, int] = Field(default_factory=dict)
+
+
+class UnderstandingVersionV1(_RunCounts):
     schema_version: Literal["mind.understanding.v1"] = "mind.understanding.v1"
     version_id: str = Field(min_length=1)
     parent_version_id: Optional[str] = None
@@ -80,22 +101,14 @@ class UnderstandingVersionV1(_Forbid):
     route: str = Field(min_length=1)
     elapsed_ms: float = Field(ge=0.0)
     claims: list[UnderstandingClaimV1] = Field(min_length=1)
-    dropped_claims: list[UnderstandingDroppedClaimV1] = Field(default_factory=list)
-    refused_claims_by_reason: dict[UnderstandingRefusalReason, int] = Field(default_factory=dict)
-    gathered_by_kind: dict[str, int] = Field(default_factory=dict)
-    refused_citations_by_kind: dict[str, int] = Field(default_factory=dict)
     expectation_ids: list[str] = Field(default_factory=list)  # empty until Step 3
     grade_status: UnderstandingGradeStatus = "not_checked_yet"
 
 
-class UnderstandingMissV1(_Forbid):
+class UnderstandingMissV1(_RunCounts):
     miss_id: str = Field(min_length=1)
     created_at: AwareDatetime
     trigger_kind: UnderstandingTriggerKind
     trigger_ref: str
     outcome: UnderstandingMissOutcome
-    refused_claims_by_reason: dict[UnderstandingRefusalReason, int] = Field(default_factory=dict)
-    gathered_by_kind: dict[str, int] = Field(default_factory=dict)
-    refused_citations_by_kind: dict[str, int] = Field(default_factory=dict)
-    dropped_claims: list[UnderstandingDroppedClaimV1] = Field(default_factory=list)
     detail: Optional[str] = None

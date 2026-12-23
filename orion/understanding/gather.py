@@ -35,7 +35,9 @@ class GatheredEvent:
 class Gathered:
     events: tuple[GatheredEvent, ...]
     seen_by_kind: dict[str, int] = field(default_factory=dict)  # allowed rows in the window, before the per-kind cut
-    unreadable_by_kind: dict[str, int] = field(default_factory=dict)  # of the rows read; too old to cite counts too
+    read_by_kind: dict[str, int] = field(default_factory=dict)  # after it: what the counts below are parts of
+    unreadable_by_kind: dict[str, int] = field(default_factory=dict)
+    too_old_by_kind: dict[str, int] = field(default_factory=dict)  # past EVIDENCE_MAX_AGE; not counted as unreadable
     gathered_by_kind: dict[str, int] = field(default_factory=dict)  # what took a seat
     label_lost_by_kind: dict[str, int] = field(default_factory=dict)
 
@@ -64,12 +66,15 @@ def gather(
     allowed = [r for r in rows if str(r["source_kind"]) in ALLOWED_KINDS]
     texts: dict[str, str] = {}
     unreadable: Counter[str] = Counter()
+    too_old: Counter[str] = Counter()
     candidates: list[dict[str, Any]] = []
     for row in allowed:
         event_id, kind = str(row["event_id"]), str(row["source_kind"])
+        if as_of - row["occurred_at"] > EVIDENCE_MAX_AGE:
+            too_old[kind] += 1  # a citation of it would be refused later, so it takes no seat now
+            continue
         evidence = evidence_text(row, bodies.get(event_id))
-        # Too old to cite is refused later, so it takes no seat now.
-        if not evidence.readable or as_of - row["occurred_at"] > EVIDENCE_MAX_AGE:
+        if not evidence.readable:
             unreadable[kind] += 1
             continue
         texts[event_id] = evidence.text
@@ -79,13 +84,16 @@ def gather(
         shown_id=run_ref, registry=with_reader(registry), max_items=max_events, held=held, arc_subjects=arc_subjects)
     events = tuple(GatheredEvent(i.event_id, i.source_kind, i.organ, i.occurred_at, texts[i.event_id], tuple(i.held_refs or ()))
                    for i in now.items)
-    seen = Counter(str(r["source_kind"]) for r in allowed)
+    read = Counter(str(r["source_kind"]) for r in allowed)
+    seen = Counter(read)
     for row in allowed:
         seen[str(row["source_kind"])] = max(seen[str(row["source_kind"])], int(row.get("kind_total") or 0))
     return Gathered(
         events=events,
         seen_by_kind=dict(seen),
+        read_by_kind=dict(read),
         unreadable_by_kind=dict(unreadable),
+        too_old_by_kind=dict(too_old),
         gathered_by_kind=dict(Counter(e.source_kind for e in events)),
         label_lost_by_kind=label_lost_by_kind(allowed),
     )

@@ -190,7 +190,9 @@ async def test_sittings_and_skips_round_trip_in_real_sql() -> None:
             "v150 (moved)"]
         await conn.execute("INSERT INTO self_concept_history (entry_id, concept_id, created_at) "
                            "VALUES ('empty', 'self:definition', $1)", T0 - timedelta(hours=2))
-        assert await same_text("stored_with_prior_missing", blind=(150, "I run.", "empty")) == ["v150 (moved)"]
+        for no_text in (None, "", " \n"):
+            await conn.execute("UPDATE self_concept_history SET content = $1 WHERE entry_id = 'empty'", no_text)
+            assert await same_text("stored_with_prior_missing", blind=(150, "I run.", "empty")) == ["v150 (moved)"]
 
         # A skip on a question with no row, then on one that was asked: the ask stays as it was.
         skip = ("self.now", "Who am I now?", "anatomy", True, "juniper", "open", "orion")

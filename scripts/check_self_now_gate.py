@@ -63,7 +63,7 @@ SELECT coalesce(json_agg(json_build_object(
          'landed', h.entry_id IS NOT NULL, 'version', h.version, 'retest_outcome', h.retest_outcome,
          'same_text', coalesce(btrim(regexp_replace(h.content, '[[:space:]]+', ' ', 'g'))
                              = btrim(regexp_replace(p.content, '[[:space:]]+', ' ', 'g')), false),
-         'prior_missing', h.prior_entry_id IS NOT NULL AND p.content IS NULL
+         'prior_missing', h.prior_entry_id IS NOT NULL AND coalesce(p.content, '') !~ '[^[:space:]]'
        ) ORDER BY s.started_at)::text, '[]')
 FROM self_now_sitting s LEFT JOIN self_concept_history h ON h.entry_id = s.entry_id
 LEFT JOIN LATERAL (SELECT b.content FROM self_concept_history b

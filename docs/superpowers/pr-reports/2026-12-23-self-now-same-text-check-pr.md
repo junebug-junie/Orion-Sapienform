@@ -20,18 +20,22 @@ The evolving-self design (`docs/superpowers/specs/2026-12-17-orion-evolving-self
 
 Whoever runs the script, Juniper, Orion or a coding session, sees a PROBLEM line when Hub stored an answer as changed but its words are the same as the earlier version's. The line names the version and how Hub judged it. Such an answer does not count toward the trial, so it cannot pass the trial by mistake.
 
+Two more cases that used to pass silently are now PROBLEM lines. One: the earlier version Hub recorded has no row or no text any more, so the change cannot be checked; that answer does not count. Two: the trial never starts. The script says so 3 days after Hub could first record a sitting (2026-12-23 03:19Z), and after ten minutes when a sitting was asked and left no row.
+
 ## What this does not do
 
 - It does not change how Hub compares or stores answers, or what Orion is asked.
 - It does not count such an answer as unchanged either. It counts as neither, because Hub's record of it is wrong.
 - It ignores spacing only. Hub also ignores what lies past the 1,200 character limit, but it cuts an answer to that limit before storing it, so the stored words already are the cut ones.
 - It cannot see the opposite fault. If Hub wrongly judged new words to be the same, it would stamp the old version and not store the new words, so there is nothing to compare here. The trial would then wait for a changed answer.
-- It has not seen a real sitting yet. No sitting has a row until Hub runs PR #5695.
+- It has not seen a real sitting yet. Hub has run PR #5695 since 2026-12-23 03:19Z, and no sitting has happened since.
 
 ## Summary
 
 - The script's query also reads the version each sitting wrote and the version Hub compared it with (`prior_entry_id`), and compares their words with spacing ignored. If Hub had none on record, it takes the newest one before it.
 - A stored answer with the same words gives a PROBLEM line and is left out of the count. A repeated answer does not give the line.
+- A recorded earlier version is followed into any concept, because the id is Hub's own record. If it cannot be read, that is a PROBLEM.
+- With no sitting at all, the wait is counted from Hub's first start with PR #5695's code.
 - Partly blind answers are checked too, because Hub compares them the same way.
 - The Hub README says what the line means.
 
@@ -56,10 +60,10 @@ One read-only script. It reads `content`, `version`, `retest_outcome` and `prior
 
 ## Schema / bus / API changes
 
-- Added: `stored_with_same_text` in the script's `--json` output
+- Added: `stored_with_same_text` and `stored_with_prior_missing` in the script's `--json` output
 - Removed: none
 - Renamed: none
-- Behavior changed: one new PROBLEM line, and an answer with the same words is not counted. Exit codes mean the same as before.
+- Behavior changed: three new PROBLEM cases (same words, earlier version missing, trial never started). An answer in the first two cases is not counted. Exit codes mean the same as before.
 - Compatibility notes: none
 
 ## Env/config changes
@@ -70,10 +74,10 @@ None.
 
 ```text
 services/orion-hub: tests/test_self_now_sitting.py + tests/test_self_now_sitting_pg.py, throwaway Postgres 16: 27 passed
-tests/test_check_self_now_gate.py: 21 passed
+tests/test_check_self_now_gate.py: 23 passed
 ```
 
-8 deliberate breaks each turned a test red. Examples: spacing not ignored, another concept's version compared, the wrong earlier version compared, a repeated answer flagged, a false "changed" counted.
+15 deliberate breaks each turned a test red. Examples: spacing not ignored, another concept's version compared, the wrong earlier version compared, a repeated answer flagged, a false "changed" counted.
 
 ## Evals run
 
@@ -109,6 +113,20 @@ From Orion's first review (3 questions):
 - Finding: only 3 of 149 versions have `prior_entry_id`, so the fallback looked like the normal path.
   - Fix: the comment in the script now says when each applies. Hub records the earlier version on every `self.now` version after the first. The other 146 are the first one and older ones.
 - Not changed: nobody is told when a PROBLEM line appears (issue #5704, needs Juniper's yes).
+
+From Orion's second review (4 questions):
+
+- Finding: an earlier version from another concept was filtered out, so the check was silently skipped.
+  - Fix: the recorded id is followed without the concept filter. A `self.now` sitting cannot write such a row today; the live example is `self:body` version 1.
+  - Evidence: Postgres test with that shape.
+- Finding: a recorded id with no row read as "changed with new words".
+  - Fix: its own PROBLEM line, and the answer is not counted. A row without text is treated the same (from a code review of this fix).
+  - Evidence: Postgres and unit tests.
+- Finding: only 5 of 149 versions carry Hub's verdict, so the line might print `None`.
+  - Not changed: every `self.now` answer that is stored carries one. The versions without it are older ones.
+- Finding: a trial that never starts was only a NOTE.
+  - Fix: a PROBLEM after 3 days without a sitting, or after ten minutes when an ask left no row.
+  - Evidence: unit test. Telling somebody is still issue #5704.
 
 ## Restart required
 

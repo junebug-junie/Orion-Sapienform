@@ -159,7 +159,7 @@ _GENDERED = {key: {f.subject, f.object, f.possessive, f.reflexive} | ({"hers"} i
 
 
 _UNCHECKED = ("they", "them", "their", "theirs", "themselves", "it", "its", "itself")
-PRONOUN_BASES = ("stated", "only_that_the_chat_uses_it", "they_or_it_not_checked", "no_pronoun")
+PRONOUN_BASES = ("stated", "someone_in_the_story_has_it", "only_that_the_chat_uses_it", "they_or_it_not_checked", "no_pronoun")
 
 
 def _named(folded: str, things: Iterable[StoryThingV1]) -> list[Optional[str]]:
@@ -169,15 +169,18 @@ def _named(folded: str, things: Iterable[StoryThingV1]) -> list[Optional[str]]:
 
 
 def pronoun_basis(text: str, things: Iterable[StoryThingV1]) -> str:
-    """What ``wrong_pronouns`` had to go on for this text. Only "stated" is a check against the People page.
+    """What ``wrong_pronouns`` had to go on for this text. Only "stated" checks a named person against the People page.
     They and it are never checked by code: they can be a group or a thing. A person judges every text."""
     folded = fold_text(text)
     used = [key for key, forms in _GENDERED.items() if any(_contains_word(folded, f) for f in forms)]
     if not used:
         return "they_or_it_not_checked" if any(_contains_word(folded, w) for w in _UNCHECKED) else "no_pronoun"
-    named = _named(folded, things)
+    beings = [t for t in things if t.kind in ("person", "animal")]
+    named = _named(folded, beings)
     if set(used) <= set(named) or (len(named) == 1 and named[0]):
         return "stated"
+    if not named and set(used) <= {normalize_pronouns(t.pronouns) for t in beings}:
+        return "someone_in_the_story_has_it"   # nobody is named, so this does not say who is meant
     return "only_that_the_chat_uses_it"
 
 

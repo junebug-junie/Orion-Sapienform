@@ -1,4 +1,5 @@
-"""The design's own rule as a check: no event table is created until a held-out result that passed is in the repo."""
+"""The design's own rule as a check: no event table is created until a held-out result that passed is in the repo.
+It reads the migrations in services/orion-sql-db, where this repo's tables are made. A table made from Python is not seen."""
 
 from __future__ import annotations
 
@@ -7,7 +8,7 @@ import re
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[4]
-TABLE = re.compile(r"create\s+table\s+(?:if\s+not\s+exists\s+)?(?:\w+\.)?\"?memory_event(?:_version|_link|_build)?\"?\s*\(", re.I)
+TABLE = re.compile(r'create\s+(?:unlogged\s+)?table\s+(?:if\s+not\s+exists\s+)?(?:"?\w+"?\s*\.\s*)?"?memory_event(?:_version|_link|_build)?(?!\w)', re.I)
 
 
 def tables_without_a_pass(sql: Path, results: Path) -> list[str]:
@@ -27,7 +28,10 @@ def test_the_check_sees_a_table_and_only_a_held_out_pass_opens_it(tmp_path):
     results.mkdir()
     (sql / "other.sql").write_text("CREATE TABLE memory_eventual (id int);")
     assert tables_without_a_pass(sql, results) == []
-    (sql / "a.sql").write_text("create table if not exists memory_event_link (id int);")
+    for made in ('CREATE TABLE "public"."memory_event" (id int);', "CREATE UNLOGGED TABLE memory_event_build (id int);", "CREATE TABLE memory_event AS SELECT 1;",
+                 "CREATE TABLE memory_event_version -- why\n(id int);", "create table if not exists memory_event_link (id int);"):
+        (sql / "a.sql").write_text(made)
+        assert tables_without_a_pass(sql, results) == ["a.sql"], made
     for part, verdict in (("tuning", "PASS"), ("held_out", "FAIL"), ("held_out", "NEEDS_JUDGEMENT")):
         (results / f"{part}-{verdict}.json").write_text(json.dumps({"part": part, "verdict": verdict}))
         assert tables_without_a_pass(sql, results) == ["a.sql"]

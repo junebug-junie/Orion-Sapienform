@@ -47,7 +47,7 @@ New package and one script. It reads closed chats and active memories as `orion_
 
 ## Files changed
 
-This is over the 20-file guide: 28 files with this report and the spec, three of them empty `__init__.py`. The builder, its scorer and the page are only useful together.
+This is over the 20-file guide: 30 files with this report and the spec, three of them empty `__init__.py`. The builder, its scorer and the page are only useful together.
 
 - `orion/schemas/memory_event.py`: events, links and stories, as contracts
 - `orion/cognition/prompts/memory_event_build.j2`: the builder's prompt
@@ -68,7 +68,7 @@ None. `draft` and `run` read the existing `ORION_BUS_URL`.
 ## Tests run
 
 ```text
-pytest orion/memory/events                      255 passed, 1 skipped (no test database), after Orion's review
+pytest orion/memory/events                      269 passed, 1 skipped (no test database), after Orion's second review
 pytest orion/memory/events/tests orion/memory   243 passed, 0 skipped (throwaway postgres:16, before the last four tests)
 same, without a test database                   246 passed, 1 skipped, with everything
 45 rules switched off one at a time             44 caught; the last one got its own case afterwards
@@ -137,6 +137,15 @@ The review was done by hand in a subagent, because the code review skill was not
   - a later tuning run hid the held-out result in the report
 - The reviewer then checked those five by running them, and found two small faults about cut answers. Both are fixed: the record left out which model gave a cut answer, and a cut answer with no model name counted against the builder (`test_a_cut_answer_from_another_model_stops_the_run_and_fails_nobody`)
 
+- Orion's second review:
+  - moving the builder to another lane kept the old tuning run valid, and the model's name is the same on three profiles. Now the lane and the profile are in the builder's hash, checked before a run, and written in the report (`test_the_builders_seat_is_checked_and_recorded`)
+  - nothing measured length before the lock. Now `candidates` prints each chat's size, `draft` prints the longest answer and any cut one, and every result holds both numbers (`test_the_longest_answer_is_known_from_the_draft_on`)
+  - "0 wrong pronouns" did not say what was checked. Now the report counts what decided each one (`test_what_a_pronoun_was_checked_against_is_known`), and the judging page asks about "it" too
+  - the report could not show which story failed. Now it has one line for each story, by number (`test_a_failure_can_be_traced_to_one_story_by_number`)
+  - nothing made the report exist. Now `run` and `correct` name a verdict that is not in the repo, and CI refuses an event table until a held-out pass is (`test_no_table_before_a_pass.py`)
+  - the report says that drafts and builder come from one model family
+- A subagent reviewed those changes and found five faults in the reporting, none that changes a verdict. All are fixed, each with a test: an old report hid a new verdict, a draft hid a cut answer when a retry worked, one pronoun count had the wrong reason, the table check missed plain ways to write one, and the longest prompt left out cut answers. Nobody else reviewed these last fixes.
+
 ## Restart required
 
 ```text
@@ -163,6 +172,12 @@ No restart required.
 - Severity: medium
   - Concern: a builder that puts a detail in an event when Juniper left it out is counted, and does not fail for it unless the share drops under 85%.
   - Mitigation: reported in every result. Whether it should fail is one of three choices for Juniper, best made before she locks the stories: issue #5796.
+- Severity: medium
+  - Concern: the test only offers the builder earlier events from the same story. Live, it is offered events from other conversations, some of them wrong. A wrong join there is not tested before the shadow period.
+  - Mitigation: a suggested addition to the held-out run is the fourth choice in issue #5796.
+- Severity: medium
+  - Concern: the live distiller's request for JSON is never sent (issue #5809). Patch 2 uses the same call path, so it could differ from what was tested.
+  - Mitigation: the spec now says that Patch 2 sends the tested options, with a test that compares the two calls.
 - Known in CI: `test_missed_turns_pg.py` fails between 07:00 and 08:00 UTC, because Denver's midnight falls inside it. It failed here at 07:47 UTC. It is not part of this change: issue #5423, fixed by PR #5760.
 - UNVERIFIED: whether the model servers on the mesh keep prompts on disk.
 

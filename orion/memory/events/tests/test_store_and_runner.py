@@ -536,7 +536,15 @@ def test_the_longest_answer_is_known_from_the_draft_on(tmp_path, builder):
     def cut(prompt, temperature):
         raise runner.UnreadableReply(runner.CUT_OFF, DRAFTER)
     assert runner.draft_story(inputs, gold, "ferry", cut) == "cut" and gold.draft("ferry") is None
-    assert runner.draft_story(inputs, gold, "ferry", sized) == "built" and gold.draft("ferry").longest_answer == 321
+    tries = iter([True, False])
+
+    def cut_once(prompt, temperature):
+        return cut(prompt, temperature) if next(tries) else sized(prompt, temperature)
+    assert runner.draft_story(inputs, gold, "ferry", cut_once) == "built"
+    assert (gold.draft("ferry").longest_answer, gold.draft("ferry").answers_cut_off) == (321, 1)
+    with pytest.raises(runner.UnreadableReply) as caught:
+        runner.leased_ask(Lane({"model": MODEL, "usage": {"prompt_tokens": 5000}, "choices": [{"finish_reason": "length"}]}))("p", 0.2)
+    assert caught.value.prompt_tokens == 5000                # the longest prompt can be the one whose answer was cut
     inputs, gold = ready(tmp_path / "all")
     r = runner.run(inputs, gold, "tuning", lambda p, t: sized(p, t, MODEL))
     assert (r["longest_prompt_tokens"], r["longest_answer_tokens"], r["answer_limit_tokens"]) == (900, 321, runner.MAX_TOKENS)
@@ -547,9 +555,11 @@ def test_a_verdict_without_a_report_is_named_until_the_file_is_there(tmp_path, c
     inputs, gold = ready(root)
     r = runner.run(inputs, gold, "held_out", Recorded())
     assert runner.unreported(gold, out) == []                # it still waits for her answers
-    judge_all(inputs, gold, r["run_id"])
+    assert command.main(["--root", str(root), "report", "--out", str(out)]) == 0
+    judge_all(inputs, gold, r["run_id"])                     # the file still says that it waits
     command.say_unreported(gold)
-    assert r["run_id"] in capsys.readouterr().err
+    said = capsys.readouterr().err
+    assert r["run_id"] in said and f"--root {root} report --part held-out" in said
     assert command.main(["--root", str(root), "report", "--out", str(out)]) == 0
     assert runner.unreported(gold, out) == []
 

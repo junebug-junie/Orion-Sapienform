@@ -39,9 +39,9 @@ class UnreadableReply(ValueError):
     """An answer that was cut or was not JSON. One failed attempt, like any other bad answer. ``model`` is who gave
     it, empty when the reply did not say, and None when there was no reply to read it from."""
 
-    def __init__(self, why: str, model: Optional[str] = None):
+    def __init__(self, why: str, model: Optional[str] = None, prompt_tokens: int = 0):
         super().__init__(why)
-        self.model = model
+        self.model, self.prompt_tokens = model, prompt_tokens
 
 
 def seat_of(lane: Any) -> dict[str, Optional[str]]:
@@ -86,9 +86,9 @@ def leased_ask(lane: Any) -> Ask:
             # The upstream text can quote the prompt. Only the status leaves this function.
             raise LaneCallError(f"the model call failed (http {exc.status})", exc.status) from None
         choice = (body.get("choices") or [{}])[0]
-        if choice.get("finish_reason") == "length":
-            raise UnreadableReply(CUT_OFF, str(body.get("model") or ""))
         used = body.get("usage") or {}
+        if choice.get("finish_reason") == "length":
+            raise UnreadableReply(CUT_OFF, str(body.get("model") or ""), int(used.get("prompt_tokens") or 0))
         return Reply(str((choice.get("message") or {}).get("content") or ""), str(body.get("model") or ""),
                      int(used.get("prompt_tokens") or 0), int(used.get("completion_tokens") or 0))
 
@@ -130,7 +130,8 @@ def draft_story(inputs: InputStore, gold: GoldStore, story_id: str, ask: Ask) ->
         return "cut" if built.dropped[f"unreadable:{CUT_OFF}"] else "failed"
     model = next(m for c in built.conversations for m in c.models)
     gold.save_draft(story_id, Draft(graph=built.graph, model=model, prompt_version=prompt_version(), made_at=now(),
-                                     longest_answer=max(c.longest_answer for c in built.conversations)))
+                                     longest_answer=max(c.longest_answer for c in built.conversations),
+                                     answers_cut_off=built.dropped[f"unreadable:{CUT_OFF}"]))
     return "built"
 
 
@@ -178,8 +179,7 @@ def public_report(gold: GoldStore, part: Part) -> dict[str, Any]:
     """The newest result of one part, in a form the public repo may hold, where Orion can read it. No story text, no story or
     chat ids. The hashes let a reader check it against the private record, line by line."""
     ledger = gold.ledger()
-    mine = {x["run_id"] for x in ledger if x["what"] == "started" and x["part"] == part}
-    last = next((x for x in reversed(ledger) if x["what"] in ("finished", "judged") and x["run_id"] in mine), None)
+    last = _newest(ledger, part)
     if last is None:
         raise Refused(f"No {part.replace('_', '-')} run has finished yet, so there is nothing to report.")
     start = _started(gold, last["run_id"])
@@ -190,10 +190,23 @@ def public_report(gold: GoldStore, part: Part) -> dict[str, Any]:
             "held_out_runs_so_far": [r["verdict"] or "UNFINISHED" for r in held_out_outcomes(ledger)]}
 
 
-def unreported(gold: GoldStore, folder: Path) -> list[str]:
-    """Finished runs with a verdict and no report file. A verdict nobody can read is easy to forget."""
-    final = {x["run_id"]: x["verdict"] for x in gold.ledger() if x["what"] in ("finished", "judged")}
-    return [r for r, v in final.items() if v != "NEEDS_JUDGEMENT" and not (folder / f"{r}.json").exists()]
+def unreported(gold: GoldStore, folder: Path) -> list[tuple[str, str]]:
+    """(part, run) whose newest verdict is in no report file, or only an older state of it is. A verdict nobody
+    can read is easy to forget."""
+    ledger, out = gold.ledger(), []
+    for part in ("tuning", "held_out"):
+        last = _newest(ledger, part)
+        if last is None or last["verdict"] == "NEEDS_JUDGEMENT":
+            continue
+        path = folder / f"{last['run_id']}.json"
+        if not path.exists() or json.loads(path.read_text(encoding="utf-8")).get("result_at") != last["at"]:
+            out.append((part, last["run_id"]))
+    return out
+
+
+def _newest(ledger: list[dict[str, Any]], part: Part) -> Optional[dict[str, Any]]:
+    mine = {x["run_id"] for x in ledger if x["what"] == "started" and x["part"] == part}
+    return next((x for x in reversed(ledger) if x["what"] in ("finished", "judged") and x["run_id"] in mine), None)
 
 
 def _started(gold: GoldStore, run_id: str) -> dict[str, Any]:

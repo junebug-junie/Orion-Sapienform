@@ -60,6 +60,7 @@ class Draft(_Record):
     prompt_version: str
     made_at: datetime
     longest_answer: int = 0              # tokens, 0 when the server did not say
+    answers_cut_off: int = 0             # tries that hit the limit before one fitted
 
 
 class BlankGrouping(_Record):

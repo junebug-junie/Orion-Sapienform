@@ -227,7 +227,7 @@ def test_pronouns_are_stated_ones(text, story, wrong):
     ("Juniper lost her batch.", "stated"),
     ("Wendell brought her own tools.", "stated"),                  # refused, because his are stated
     ("Tamsin dropped his paddle.", "only_that_the_chat_uses_it"),  # nobody stated hers
-    ("He fixed it.", "only_that_the_chat_uses_it"),                # nobody is named
+    ("He fixed it.", "someone_in_the_story_has_it"),               # nobody is named, and Wendell is he
     ("Orion said it would wait.", "they_or_it_not_checked"),
     ("Odile dropped their paddle.", "they_or_it_not_checked"),
     ("The ferry left.", "no_pronoun"),

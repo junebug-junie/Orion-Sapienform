@@ -109,6 +109,7 @@ def build_conversation(inp: BuildInput, ask: Ask, *, votes: int = VOTES) -> Conv
             except (ValueError, OverflowError, RecursionError) as exc:   # a date or a nesting no code can hold is a bad answer too
                 if getattr(exc, "model", None):   # a cut answer has no text to keep, but someone gave it
                     out.models.append(exc.model)
+                out.longest_prompt = max(out.longest_prompt, getattr(exc, "prompt_tokens", 0))
                 # The first line only: the rest of a contract's error can quote the answer, and this is printed.
                 out.dropped[f"unreadable:{str(exc).partition(chr(10))[0].partition(':')[0]}"] += 1
         return None

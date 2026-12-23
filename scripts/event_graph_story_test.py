@@ -86,9 +86,9 @@ def cmd_correct(args: argparse.Namespace, inputs: InputStore, gold: GoldStore) -
 
 
 def say_unreported(gold: GoldStore) -> None:
-    for run_id in runner.unreported(gold, RESULTS):
-        part = run_id.partition("-")[0].replace("_", "-")
-        print(f"{run_id} has a verdict and no report in the repo. If it is the newest of its part: python scripts/event_graph_story_test.py report --part {part}", file=sys.stderr)
+    root = "" if gold.root == DEFAULT_ROOT else f"--root {gold.root} "
+    for part, run_id in runner.unreported(gold, RESULTS):
+        print(f"The verdict of {run_id} is not in the repo yet. Next: python scripts/event_graph_story_test.py {root}report --part {part.replace('_', '-')}", file=sys.stderr)
 
 
 def cmd_draft(args: argparse.Namespace, inputs: InputStore, gold: GoldStore) -> int:
@@ -104,7 +104,9 @@ def cmd_draft(args: argparse.Namespace, inputs: InputStore, gold: GoldStore) -> 
             outcome = runner.draft_story(inputs, gold, story_id, runner.leased_ask(lane))
             failed += outcome != "built"
             if outcome == "built":
-                print(f"{story_id}: draft made. Longest answer: {gold.draft(story_id).longest_answer or 'an unknown number of'} of {MAX_TOKENS} tokens", flush=True)
+                draft = gold.draft(story_id)
+                cut = f". {draft.answers_cut_off} earlier tries were cut at the limit, so this story may be too long for the builder" if draft.answers_cut_off else ""
+                print(f"{story_id}: draft made. Longest answer: {draft.longest_answer or 'an unknown number of'} of {MAX_TOKENS} tokens{cut}", flush=True)
             elif outcome == "cut":
                 print(f"{story_id}: no usable draft, because an answer was cut at {MAX_TOKENS} tokens. The builder has the same limit, so choose a shorter story", flush=True)
             else:

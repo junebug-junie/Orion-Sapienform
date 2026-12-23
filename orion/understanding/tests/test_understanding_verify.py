@@ -146,6 +146,26 @@ def test_a_claim_that_replaces_two_supersedes_both_and_a_refused_one_loses_neith
     assert sorted(c.carried_from_claim_id or "" for c in got.claims) == sorted(["", one, two]) and got.dropped == ()
 
 
+def test_a_merge_is_told_by_its_own_field_and_not_by_the_drops_words():
+    prev = picture(C(TEXT, ("a",)), C("Orion wants a calmer workshop.", ("b",)))
+    one, two = (c.claim_id for c in prev)
+    both = C("The late fan is why I want a calmer workshop.", ("a", "mem"), None, None, one, (two,))
+
+    def second(drops=(), events=EVENTS, claims=(both,)):
+        (left,) = run(list(claims), prev, events=events, drops=drops).dropped
+        assert left.claim_id == two
+        return left.reason, left.merged
+
+    assert second() == ("superseded", True)
+    # merged, and the model also dropped it in its own words; or its own evidence is gone too
+    assert second([ModelDrop(two, "superseded", "now part of the new claim")]) == ("superseded", True)
+    assert second(events={k: v for k, v in EVENTS.items() if k != "b"}) == ("evidence_expired", True)
+    # not merged: the model ended it, or only used the same words
+    assert second([ModelDrop(two, "contradicted", MERGED)]) == ("contradicted", False)
+    kept = C(prev[0].claim_text, ("a",), carried_from_claim_id=one)
+    assert second([ModelDrop(two, "superseded", MERGED)], claims=(kept,)) == ("superseded", False)
+
+
 def test_a_released_concern_is_remembered_until_the_claim_gets_a_new_one():
     prev = picture(C(TEXT, ("a", "b"), concern_id="k1"))
     lost = run(None, prev, concerns=()).claims

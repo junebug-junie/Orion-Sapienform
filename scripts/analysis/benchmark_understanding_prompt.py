@@ -61,7 +61,7 @@ from orion.understanding.prompt import (  # noqa: E402
 from orion.understanding.sql import (  # noqa: E402
     ARC_SUBJECTS_SQL, BODY_SQL, EVENTS_BY_ID_SQL, WINDOW_EVENTS_SQL, bodies_by_event, body_params,
 )
-from orion.understanding.verify import MERGED, NOT_RETURNED, Verified, as_candidate, standing_text, verify  # noqa: E402
+from orion.understanding.verify import NOT_RETURNED, Verified, as_candidate, standing_text, verify  # noqa: E402
 
 CALLER = "understanding-bench"  # gpu_pool_events records it as holder http:openai/understanding-bench
 FIRST_WINDOW = timedelta(hours=24)  # what a run with no earlier version looks back on
@@ -253,7 +253,7 @@ def summarize(runs: Sequence[Run], seats: Mapping[str, Mapping[str, Any]]) -> di
     silent = [sum(d["reason"] == NOT_RETURNED for d in r.dropped) / r.previous for r in stored if r.previous]
     # Every run that was answered: a miss can drop claims too. A merged claim lives on in another one. New claims do not
     # make up for lost ones, so a picture that keeps its size can still show a loss.
-    lost = [sum(d.get("detail") != MERGED for d in r.dropped) / r.previous for r in with_picture]
+    lost = [sum(not d.get("merged") for d in r.dropped) / r.previous for r in with_picture]
     return {
         "runs": len(runs),
         "outcomes": dict(Counter(r.outcome for r in runs)),

@@ -344,7 +344,8 @@ def verify(
             detail = f"what is left of it did not pass: {failed[old.claim_id]}"
         else:
             reason, proven = NOT_RETURNED, False
-        return UnderstandingDroppedClaimV1(claim_id=old.claim_id, reason=reason, detail=detail), proven
+        return UnderstandingDroppedClaimV1(claim_id=old.claim_id, reason=reason, detail=detail,
+                                           merged=old.claim_id in merged - ended), proven
 
     if not kept:
         proven_gone = tuple(drop for drop, proven in map(gone, previous) if proven)

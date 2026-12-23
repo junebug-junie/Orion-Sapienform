@@ -67,7 +67,9 @@ class UnderstandingClaimV1(_Forbid):
 class UnderstandingDroppedClaimV1(_Forbid):
     claim_id: str = Field(min_length=1)
     reason: UnderstandingDropReason
-    detail: Optional[str] = Field(default=None, max_length=200)
+    detail: Optional[str] = Field(default=None, max_length=200)  # may be the model's own words: never decide by it
+    # A stored claim took its place, so it is not lost, whatever the reason says. Never true for one the model ended.
+    merged: bool = False
 
 
 class _RunCounts(_Forbid):

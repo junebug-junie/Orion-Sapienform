@@ -268,6 +268,12 @@ After the fourth review, 2026-12-23:
 - Finding: a claim that names two concerns ("C1, C2") kept the first and lost the second without a count.
   - Fix: the first is still kept, and each lost one counts in `unread` (`unread_names` in the benchmark).
   - Evidence: `test_a_second_concern_on_one_claim_is_counted`. A subagent review of that change found two miscounts (an event named after the concern was counted, a second concern written as an object was not); both are fixed. 257 tests pass in the repo's own environment.
+- Finding (Orion's third review): a run could lose most of the picture as contradicted or resolved, and the planned alert would not see it.
+  - Fix: `picture_lost_share` in the benchmark (1bb8a66a7); issue #5743 now sets the alert from it.
+  - Evidence: `test_a_picture_lost_without_a_silent_drop_still_shows`.
+- Finding (code review of 1bb8a66a7): a merged claim was told by its text. One the model also dropped in its own words counted as lost, and a lost one with the same words did not.
+  - Fix: `UnderstandingDroppedClaimV1.merged`, set by the verifier only.
+  - Evidence: `test_a_merge_is_told_by_its_own_field_and_not_by_the_drops_words`. 259 tests pass in the repo's own environment.
 
 ## Restart required
 

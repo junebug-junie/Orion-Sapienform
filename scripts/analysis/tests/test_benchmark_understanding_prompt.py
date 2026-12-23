@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from orion.understanding.evidence import ALLOWED_KINDS, EVIDENCE_RULES
-from orion.understanding.verify import MERGED, NOT_RETURNED
+from orion.understanding.verify import NOT_RETURNED
 from scripts.analysis import benchmark_understanding_prompt as bench
 
 NOW = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
@@ -174,13 +174,13 @@ def test_drops_the_model_only_left_out_are_their_own_line():
 
 
 def test_a_picture_lost_without_a_silent_drop_still_shows():
-    def drop(cid, reason, detail=None):
-        return {"claim_id": cid, "reason": reason, "detail": detail}
+    def drop(cid, reason, merged=False):
+        return {"claim_id": cid, "reason": reason, "detail": "merged into another claim", "merged": merged}
 
     got = bench.summarize([
         # As many claims after as before, and three of the four earlier ones are gone; the merged one is not lost.
         bench.Run("t", "2026-12-22T12:00", "version", previous=4, kept=4, dropped=[
-            drop("a", "contradicted"), drop("b", "resolved"), drop("c", "contradicted"), drop("d", "superseded", MERGED)]),
+            drop("a", "contradicted"), drop("b", "resolved"), drop("c", "contradicted"), drop("d", "superseded", merged=True)]),
         bench.Run("t", "2026-12-22T13:00", "no_valid_claims", previous=2, dropped=[drop("e", "resolved"), drop("f", "resolved")]),
         bench.Run("t", "2026-12-22T14:00", "nothing_changed", previous=4),
         bench.Run("t", "2026-12-22T15:00", "call_failed", previous=4),

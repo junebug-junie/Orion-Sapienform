@@ -83,7 +83,8 @@ Set `ENERGY_BILLING_CYCLE_START_DAY` to your bill's usual meter-read day; actual
 
 ## Bills (file drop)
 
-Drop one JSON file per bill into `${ENERGY_HOST_DATA_DIR}/bills/inbox/`. Lines the bill
+The Hub's Orion Energy tab adds a bill for you (PDF or typed) by writing this same file. By hand:
+drop one JSON file per bill into `${ENERGY_HOST_DATA_DIR}/bills/inbox/`. Lines the bill
 does not show are simply omitted (unknown, not $0):
 
 ```json

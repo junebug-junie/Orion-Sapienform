@@ -247,28 +247,23 @@ def test_app_js_wires_cockpit_beside_turn_trace() -> None:
 
 
 def test_app_js_wires_midturn_cockpit_from_turn_started() -> None:
-    """Mid-turn Cockpit: turn_started (or first hop) exposes live corr id + open path."""
+    """Mid-turn Cockpit: turn_started (or first hop) names the turn, and each turn opens its own Cockpit."""
     text = (REPO_ROOT / "services" / "orion-hub" / "static" / "js" / "app.js").read_text(encoding="utf-8")
-    assert "let liveTurnCorrelationId" in text
     assert "getElementById('cockpitLiveButton')" in text
-    assert "function setLiveTurnCorrelationId" in text
-    assert "function openLiveCockpit" in text
-    assert "d.kind === 'turn_started'" in text
-    assert "setLiveTurnCorrelationId(d.correlation_id)" in text
-    assert "cockpitLiveButton.addEventListener('click', openLiveCockpit)" in text
-    open_fn = text.split("function openLiveCockpit()", 1)[1].split("\n  }\n", 1)[0]
+    assert "cockpitLiveButton.addEventListener('click', () => openCockpitForTurn(turnTracker.newestNamed()))" in text
+    assert "turn.cockpitButton.addEventListener('click', () => openCockpitForTurn(turn))" in text
+    open_fn = text.split("function openCockpitForTurn(turn)", 1)[1].split("\n  }\n", 1)[0]
     assert "OrionCockpitHud" in open_fn
-    assert "correlationId: corr" in open_fn or "correlationId: liveTurnCorrelationId" in open_fn
+    assert "correlationId: corr" in open_fn
     assert "apiBaseUrl: API_BASE_URL" in open_fn
     assert "syncDebugModalScrollLock" in open_fn
-    # Belt-and-suspenders: first cockpit_hop / claude_step also sets live corr id.
+    started_block = text.split("d.kind === 'turn_started'", 1)[1].split("d.kind === 'turn_closed'", 1)[0]
+    assert "nameTurn(d)" in started_block
+    # Belt-and-suspenders: first cockpit_hop / claude_step also names the turn.
     hop_block = text.split("d.kind === 'cockpit_hop'", 1)[1].split("d.kind === 'cockpit_timeline_complete'", 1)[0]
-    assert "setLiveTurnCorrelationId" in hop_block
+    assert "nameTurn(d)" in hop_block
     claude_block = text.split("d.kind === 'claude_step'", 1)[1].split("d.kind === 'cockpit_hop'", 1)[0]
-    assert "setLiveTurnCorrelationId" in claude_block
-    # Idle / setTurnInFlight(false) clears the live id.
-    set_fn = text.split("function setTurnInFlight(", 1)[1].split("\n  }\n", 1)[0]
-    assert "liveTurnCorrelationId = null" in set_fn
+    assert "nameTurn(d)" in claude_block
 
 
 def test_index_has_midturn_cockpit_button_in_the_chat_menu() -> None:

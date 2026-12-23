@@ -878,6 +878,18 @@ out). The newest **usable** caption inside a **12h** window goes into the
 prompt with a coarse relative age, explicitly framed as Orion's own so the
 generated text cannot thank Juniper for a picture she never sent.
 
+**The picture shows under the message (2026-12-22, issue #4059).** A message about a daydream carries
+`client_meta.attachments = [{origin: "daydream", sha256, caption}]`, and the live frame carries the same
+list. `static/js/orion-picture.js` draws it from `/api/reverie/visual/image/{sha256}`, the permanent
+store. A picture that fails for any reason shows the caption and "the picture did not load". Replying from the tray after a
+reload shows it too: `scripts/chat_pictures.py` adds the list to `/api/chat/messages`, matched on
+`client_meta.message_id` (the tray's `correlation_id` never equals the chat row's). Messages sent before
+this shipped have no such id and stay without a picture. `client_meta.attach` is a separate fact: whether *Orion* was shown the
+picture on that turn. `ORION_OUTREACH_DAYDREAM_IMAGE=false` turns both off for new messages, on purpose:
+one switch means a daydream message without its picture. The lookup opens its own connection (2 s to
+connect, 3 s to read), so a hung database cannot hold the tray. Reply text
+still cannot name an image: the allowlist in `chat-markdown.js` is unchanged.
+
 **One caption, not a list — and that is a measured retraction, not caution.**
 The first version of this lane shipped the last 3 *distinct* captions,
 de-duplicated by Jaccard token overlap at 0.2. Measured against all 328 live
@@ -3826,6 +3838,14 @@ Monday). Rules:
 - RMP reports whole kWh per hour, so the hourly share is rough (the tab says so).
 - Cooling reads near zero in winter, when the cabinet AC is off; that is not a lost reading.
 - Not measured: the network switch, UPS losses. Per-node history starts 2026-09-22.
+
+**Power bills** (same tab, `static/js/orion-energy-bills.js`, `scripts/energy_bill_routes.py`). RMP's daily
+login brings usage only, so each bill is added here. A PDF fills in a form (`POST /api/energy/bills/read`,
+nothing saved, PDF not kept); Save (`POST /api/energy/bills`) drops one JSON file into orion-energy's bill inbox
+(`HUB_ENERGY_BILL_INBOX_HOST`, mounted at `HUB_ENERGY_BILL_INBOX_DIR`), and orion-energy publishes it within a
+minute. `GET /api/energy/bills` lists bills on file and the stretches with none. The reader
+(`orion/energy/bill_text.py`) leaves a value blank rather than guess, and gives the charge lines only when they
+add up to the total. It reads RMP's own download and the same bill printed to PDF from a browser.
 
 API: `GET /api/energy/latest` (stakes, importer, reconcile, `stale`, `as_of`,
 `covered_through`), `GET /api/energy/usage/daily?days=1..90` (`scripts/energy_routes.py`,

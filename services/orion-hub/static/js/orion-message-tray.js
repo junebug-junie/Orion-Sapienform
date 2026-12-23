@@ -41,6 +41,8 @@
       message_id: String(item.message_id),
       session_id: item.session_id || "",
       correlation_id: item.correlation_id || "",
+      // Orion's pictures for this message (Hub adds them in chat_pictures.py).
+      attachments: Array.isArray(item.attachments) ? item.attachments : [],
       title: item.title || "Orion reached out",
       text: String(item.full_text || item.body_text || item.preview_text || ""),
       created_at: item.created_at || item.received_at || null,

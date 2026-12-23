@@ -333,9 +333,11 @@ def test_it_waits_for_the_reducer_and_says_busy(world) -> None:
         with world.engine.connect() as other:
             other.execute(text("SELECT pg_advisory_lock(:k)"), {"k": key})
             assert world.delete("crop", "a1").error == "busy"
-            other.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": key})
+            # It let go of the first lock when the second was busy: the reducer must not stop for good.
+            assert other.execute(text("SELECT pg_try_advisory_lock(:k)"), {"k": INDIVIDUALS_LOCK_KEY}).scalar()
+            other.execute(text("SELECT pg_advisory_unlock_all()"))
     assert world.on_disk(p.a1)
-    assert world.delete("crop", "a1").ok      # and it let go of the first lock when the second was busy
+    assert world.delete("crop", "a1").ok
 
 
 @needs_pg

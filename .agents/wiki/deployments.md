@@ -56,7 +56,7 @@ Every decision is one line in `~/.orion/deploy_permission.jsonl` on that host: `
 
 A hook that is installed but was not loaded by a session logs nothing. So `scripts/check_rebuild_log.py` compares two files at every session start: the agent board, where `safe_docker_build.sh` writes each `up` with the session id just before it runs compose, and the decision log. A Claude session that started a deploy in the last 72 h with no question to Juniper, or with a question and no recorded yes after 6 h, is reported. A yes covers that session's deploys until 6 h after it was written, because one pull deploys many services. So a second, unasked deploy inside those 6 h is not reported. It does not see raw `docker` calls, deploys on other hosts, or deploys before the log's first line.
 
-An unattended session (`claude -p`, the review keep-up, Orion's own turns) does not deploy. It leaves the deploy undone and says so on the pull request, or on an issue labelled `needs-juniper`. Orion's turns run in a container without the hook; there only the refusal in the deploy scripts applies, and its log line stays in that container.
+An unattended session (`claude -p`, the review keep-up, Orion's own turns) does not deploy. It leaves the deploy undone and says so on the pull request, or on an issue labelled `needs-juniper` when there is no pull request. Orion's turns run in a container without the hook; there only the refusal in the deploy scripts applies, and its log line stays in that container.
 
 `python3 scripts/replay_deploy_permission_gate.py` replays past sessions and reports deploys the hook would have missed.
 

@@ -31,7 +31,7 @@ pytest services/<service_name>/evals -q
 .venv/bin/python services/<service_name>/evals/run_<thing>_eval.py
 ```
 
-If the repo has no eval harness for the touched service, add the smallest useful one or report that the service lacks one and file a `follow-up` issue (`gh issue create`, see "Ticket board") and list it in the PR report.
+If the repo has no eval harness for the touched service, add the smallest useful one or say in the PR report that the service lacks one.
 
 Do not claim eval coverage if only tests ran.
 

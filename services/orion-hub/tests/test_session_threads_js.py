@@ -224,6 +224,20 @@ def test_the_page_links_the_asset_and_app_js_hands_it_the_frames():
     writes = {p.name: [line.strip() for line in p.read_text(encoding="utf-8").splitlines() if write.search(line)]
               for p in pages if names_chat.search(p.read_text(encoding="utf-8"))}
     assert writes == hers
+    # focus() can move chat too. The files that build chat rows may focus only the two boxes that her own click
+    # on a brief's button opens. app.js is not covered: it focuses dialogs and the composer, outside the thread.
+    builders = ("consult.js", "session-threads.js", "agent-claude-trace.js", "chat-markdown.js", "chat-attachments.js", "draft-revision.js")
+    focuses = [line.strip() for name in builders for line in (HUB / "static" / "js" / name).read_text(encoding="utf-8").splitlines()
+               if re.search(r"\.\s*focus\s*(\?\.)?\s*\(", line)]
+    assert focuses == ["reasonBox.focus();", "noteBox.focus();"]
+    # Two ways to move chat that write no scroll at all: a hash that names a row, and reportValidity(). The
+    # browser check cannot see every form of them, so no page file may use them. 'chat' names no element, so it
+    # moves nothing; Hub opens its first tab for it. Not seen: a location kept in another name first.
+    leap = re.compile(r"""reportValidity\b|\b(window|win|global|document|self|top|parent)\.location\s*=(?!=)|^\s*location\s*=(?!=)"""
+                      r"""|\blocation\s*(\.\s*(href|hash)|\[\s*["'](href|hash)["']\s*\])\s*\+?=(?!=)|\blocation\s*(\?\.|\.)\s*(assign|replace)\s*\(""")
+    leaps = [(p.name, line.strip()) for p in pages for line in p.read_text(encoding="utf-8").splitlines() if leap.search(line)]
+    assert leaps == [("app.js", "window.location.hash = 'chat';")]
+    assert 'id="chat"' not in template
     app_js = (HUB / "static" / "js" / "app.js").read_text(encoding="utf-8")
     handler = app_js.index("d.kind === 'session_thread_turn'")
     assert "window.OrionSessionThreads.onFrame(d)" in app_js[handler:handler + 500]

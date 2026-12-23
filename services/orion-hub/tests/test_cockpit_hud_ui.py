@@ -266,13 +266,15 @@ def test_app_js_wires_midturn_cockpit_from_turn_started() -> None:
     assert "nameTurn(d)" in claude_block
 
 
-def test_index_has_midturn_cockpit_button_beside_stop() -> None:
+def test_index_has_midturn_cockpit_button_in_the_chat_menu() -> None:
     html = INDEX_HTML_PATH.read_text(encoding="utf-8")
     assert 'id="cockpitLiveButton"' in html
     assert "hidden" in html.split('id="cockpitLiveButton"', 1)[1].split(">", 1)[0]
-    stop_pos = html.index('id="stopButton"')
-    live_pos = html.index('id="cockpitLiveButton"')
-    assert stop_pos < live_pos
+    # 2026-12-22 (tidier home): it sits in the three-dot menu; hub-home.js puts a dot on the
+    # menu's button while it is showing, so a running turn is visible with the menu closed.
+    assert 'id="cockpitLiveButton"' in html.split('id="hubChatMenu"', 1)[1].split("</div>", 1)[0]
+    home_js = (INDEX_HTML_PATH.parents[1] / "static" / "js" / "hub-home.js").read_text(encoding="utf-8")
+    assert 'watch("cockpitLiveButton", function () { more.classList.toggle("has-live"' in home_js
 
 
 def test_open_ignores_stale_fetch_after_correlation_changes() -> None:

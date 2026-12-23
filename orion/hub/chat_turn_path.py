@@ -90,6 +90,7 @@ FROM (
            CASE WHEN e.payload -> 'detail' ->> 'error' <> '' THEN ': ' || (e.payload -> 'detail' ->> 'error')
                 WHEN r.terminal IS NOT NULL AND e.entry_id IS NULL THEN ': its last event is missing'
                 WHEN r.terminal = 'failed' THEN ': no error recorded'
+                WHEN r.terminal = 'completed' THEN ': it finished, but no reply was saved'
                 ELSE '' END AS error
     FROM chat_turn_path c
     LEFT JOIN durable_admission_runs r ON r.run_id = {_RUN_ID}c.chat_correlation_id

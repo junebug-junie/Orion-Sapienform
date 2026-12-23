@@ -135,11 +135,12 @@ async def test_a_turn_that_begins_while_the_sweep_waits_is_left_alone(pool):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("terminal", ("completed", "cancelled"))
-async def test_a_run_that_ended_without_a_saved_reply_is_found(pool, terminal):
+@pytest.mark.parametrize("terminal,reason", (("completed", "run_completed: it finished, but no reply was saved"),
+                                             ("cancelled", "run_cancelled")))
+async def test_a_run_that_ended_without_a_saved_reply_is_found(pool, terminal, reason):
     await _claimed(pool)
     await _run(pool, terminal)
-    assert [r["unanswered_reason"] for r in await path.mark_unanswered(pool)] == [f"run_{terminal}"]
+    assert [r["unanswered_reason"] for r in await path.mark_unanswered(pool)] == [reason]
 
 
 @pytest.mark.asyncio

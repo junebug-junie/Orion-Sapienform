@@ -42,7 +42,7 @@ Not verified on the running system. Nothing here is deployed.
 - Every minute Hub looks for claimed messages with no saved reply whose run ended over 10 minutes ago, is an hour past its own deadline, or never existed. It gives the message to live chat, so a late turn is refused, stores the reason, and tells Juniper. A failed notice is sent again on the next pass.
 - orion-sql-writer stores one row per refused reply: message, attempt, what was saved instead, and why. The words stay in the turn record.
 - The turn record stores which chat message an attempt answered. The saved chat row stores which attempt wrote it.
-- A promise is stored under the attempt that made it. One in an unsaved reply closes `void:reply_not_saved`, never graded, and Prime cannot take it on.
+- A promise is stored under the attempt that made it. One in a reply that lost to another saved reply closes `void:reply_not_saved`, never graded, and Prime cannot take it on. A message with no saved reply at all is not covered: issue #5664.
 - Every reader the reviews found that go between a chat row and its turn record now follow the attempt.
 
 ## Outcome moved
@@ -166,6 +166,8 @@ Orion's second review (eight questions) led to these changes:
 - The run id's shape was written twice. It now comes from its one definition.
 - The example query for Orion counted messages that were answered after all. Corrected.
 - "Not saved" is not the same as "never shown". Added to issue #5664, to settle before the switch.
+
+Orion's third review (four questions): a run that finished with no saved reply now says so in its reason, the promise rule above is worded exactly, and the live check asserts her words and the reason.
 
 End-to-end run on throwaway copies, with the real sweep, HTTP client and orion-notify app: the submit died after the claim, the row was marked `never_started`, a wrong token left `told_at` empty, and the next pass with the right token set it. The message bus was off, so a notice in Hub's panel is still unproven.
 

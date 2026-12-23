@@ -59,6 +59,7 @@ from zoneinfo import ZoneInfo
 
 from scripts.outreach_bind import OFFICE_WINDOW_S
 from orion.physiology.event_wants import SOURCE_HISTORY, event_want, event_want_id, source_salience
+from orion.vision.room_visit import BASIS_WORDS
 
 logger = logging.getLogger("orion-hub.office_reach_out")
 
@@ -338,8 +339,6 @@ def juniper_basis(session: Mapping[str, Any]) -> Optional[str]:
     return None
 
 
-_BASIS_WORDS = {"named": "", "matched": " (matched)", "prior": " (probably)", "likely": " (maybe)"}
-
 
 def who_line(session: Mapping[str, Any]) -> str:
     """Who was there, said to Juniper, in the camera's own confidence. Never "I recognized you" unless a
@@ -350,13 +349,15 @@ def who_line(session: Mapping[str, Any]) -> str:
                "match your face or body")
     elif basis == "matched":
         you = "you (the camera's person model matched you)"
+    elif basis == "face":
+        you = "you (your face fits the pictures of you that you labelled)"
     elif basis == "named":
         you = "you (you named this person for the camera before)"
     elif basis == "likely":
         you = "maybe you (an unsure match)"
     else:
         you = "not you, as far as the camera could tell"
-    others = [f"{p.get('name')}{_BASIS_WORDS.get(str(p.get('basis')), '')}"
+    others = [f"{p.get('name')}{BASIS_WORDS.get(str(p.get('basis')), '')}"
               for p in (session.get("who") or {}).get("people") or []
               if str(p.get("name") or "").strip().casefold() != JUNIPER and str(p.get("name") or "").strip()]
     unknown = int(session.get("unknown_people") or 0)

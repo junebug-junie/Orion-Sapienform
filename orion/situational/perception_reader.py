@@ -7,7 +7,9 @@ per-connection `statement_timeout` GUC, fail-open, never raises to the caller.
 Read-only. This module never writes `vision_events`; `orion-vision-scribe` is
 its only writer.
 
-**Privacy.** Selects the narrative column and nothing else. `entities`, and any
+**Privacy.** Selects the narrative column and nothing else, plus the visit row's
+`who` (2026-12-23), which `orion/vision/room_visit.py` turns into words that can name
+only the person the camera's prior names. `entities`, and any
 future identity-bearing column, are deliberately not read -- see
 `PerceptionContextV1`'s docstring for the exposed-field contract. A percept is
 camera-derived content about a private home, so the cheapest way to keep that
@@ -31,6 +33,7 @@ from orion.situational.street_material import (
     split_caption_sql,
     street_caption_line,
 )
+from orion.vision.room_visit import OPEN_VISITS_SQL, RoomVisit, current_visits
 from orion.vision.motion_story_gate import gate_passed, gate_verdicts_sql, tally_from_counts
 from orion.vision.walkway_rollup import LIVING_KINDS, count_range, local_midnight, split_note, window_peak
 
@@ -45,6 +48,7 @@ _QUERY_STATEMENT_TIMEOUT_MS = 1500
 _CONNECT_TIMEOUT_SEC = 3
 DEFAULT_NAMED_SCENE_MAX_AGE_SEC = 1800.0
 DEFAULT_ROOM_SCENE_FRESH_SEC = 900.0
+CAPTION_MAX_CHARS = 240
 
 
 def _dsn() -> str:
@@ -274,6 +278,59 @@ def fetch_latest_percept(
     return {"scene_summary": str(row[0]).strip(), "observed_at": observed_at}
 
 
+_visits_read_warned = False
+
+
+def fetch_room_visits(*, now: datetime | None = None, engine: Any | None = None) -> dict[str, RoomVisit]:
+    """stream -> who is at that room camera now (`orion/vision/room_visit.py`). Fail-open to {}: the
+    Room line then says "Someone", as it did before. A role without the read says so once, not every turn."""
+    global _visits_read_warned
+    engine = engine if engine is not None else _get_engine()
+    if engine is None:
+        return {}
+    try:
+        with engine.connect() as conn:
+            rows = [dict(r._mapping) for r in conn.execute(text(OPEN_VISITS_SQL))]
+        return current_visits(rows, now or datetime.now(timezone.utc))
+    except Exception as exc:  # noqa: BLE001 -- fail-open by contract
+        logger.log(logging.DEBUG if _visits_read_warned else logging.WARNING, "situation_room_visits_read_failed err=%s", exc)
+        _visits_read_warned = True
+        return {}
+
+
+def fetch_newest_caption(
+    stream_id: str, *, fresh_sec: float, now: datetime | None = None, engine: Any | None = None
+) -> dict[str, Any] | None:
+    """The newest camera caption on one room camera, or None when it is older than `fresh_sec`.
+
+    A caption says what the person is doing; the council's row for the same minute says "A person wearing
+    clothing is observed in the scene." It describes ONE frame, so the words say that. Same shape as
+    `fetch_latest_percept`, and dated by the caption: an unchanged scene is captioned about every 5
+    minutes, and the age must show it."""
+    from sqlalchemy import DateTime, Text
+
+    engine = engine if engine is not None else _get_engine()
+    if engine is None or not str(stream_id or "").strip():
+        return None
+    now = now or datetime.now(timezone.utc)
+    stmt = text(
+        "SELECT narrative, created_at FROM vision_events WHERE event_type = 'camera_caption' "
+        "AND narrative IS NOT NULL AND narrative <> '' AND stream_id = :s AND created_at >= :lo "
+        "ORDER BY created_at DESC LIMIT 1"
+    ).columns(narrative=Text, created_at=DateTime(timezone=True))
+    try:
+        with engine.connect() as conn:
+            row = conn.execute(stmt, {"s": stream_id, "lo": now - timedelta(seconds=fresh_sec)}).first()
+    except Exception as exc:  # noqa: BLE001 -- fail-open by contract
+        logger.warning("situation_caption_read_failed err=%s", exc)
+        return None
+    if row is None:
+        return None
+    observed_at = row[1] if row[1].tzinfo else row[1].replace(tzinfo=timezone.utc)
+    words = " ".join(str(row[0]).split())[:CAPTION_MAX_CHARS].rstrip()
+    return {"scene_summary": f'Caption of one frame: "{words}"', "observed_at": observed_at}
+
+
 def fetch_presence(stream_id: str, *, engine: Any | None = None) -> dict[str, Any] | None:
     """Return the current embodied-presence snapshot for one stream, or None.
 
@@ -480,7 +537,8 @@ _NOT_A_NAME = frozenset({"", "unknown", "none", "null", "n/a", "unknown_person"}
 
 
 def presence_fragment(
-    state: str | None, since_sec: float | None, subject: str | None = None
+    state: str | None, since_sec: float | None, subject: str | None = None,
+    visit: RoomVisit | None = None,
 ) -> str | None:
     """One clause, or None. Never mentions 'absent' -- an empty room is the
     default expectation for most rooms most of the time, and saying so every
@@ -497,6 +555,10 @@ def presence_fragment(
     me?" was handed "Someone has been in view for 7 minutes" while the camera
     had matched Juniper at 0.70 a minute earlier).
 
+    `visit`, when the visit's own row says who (`fetch_room_visits`), is used when there is no such
+    match. Its words carry their ground: "Juniper (from the face)", "Juniper (probably)", "someone I
+    don't know".
+
     Public (promoted from `orion.situational.context`'s own private copy,
     2026-08-25) so a second caller -- `endogenous_outreach.py`'s presence-
     aware outreach prompt block -- reads the exact same interpretation of a
@@ -508,12 +570,15 @@ def presence_fragment(
     duration = coarse_duration(since_sec)
     # Enrolled label from the DB: one line, bounded, and placeholders are not names.
     name = " ".join(str(subject or "").split())[:40]
+    have = "has"
     if name.lower() in _NOT_A_NAME:
         who, tag = "Someone", ""
+        if visit is not None and visit.words:
+            who, have = visit.words[:1].upper() + visit.words[1:], "have" if visit.several else "has"
     else:
         who, tag = name[:1].upper() + name[1:], " (matched by face)"
     if state == "present":
-        return f"{who} has been in view for {duration}{tag}."
+        return f"{who} {have} been in view for {duration}{tag}."
     return f"{who} stepped out of view {duration} ago{tag}."
 
 

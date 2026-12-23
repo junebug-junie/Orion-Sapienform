@@ -13,7 +13,8 @@ A frame warning "broadcast log silent" drops the attention clauses (the record o
 attends to has stopped) and keeps the rest.
 
 An open ``company`` arc (seam S1: someone at the room camera) adds "Someone has been here since
-21:02 [arc:<id>]", naming the person only when the arc carries a confirmed identity label.
+21:02 [arc:<id>]", or, when the arc says who, "Juniper (from the face) has been here since ...": the
+ground stays beside the name.
 
 A strain arc (strain loop part 1) adds "Strained since Sat 12:07 (GPU jobs backed up, cabinet too
 hot) [arc:<id>]" while it is open, or "Was strained 12:07 to 14:30 (...) [arc:<id>]" for today's
@@ -140,9 +141,9 @@ def _previous_clause(now: datetime, arc: ArcSummaryV1) -> str:
 
 
 def _company_clause(frame: TemporalSelfFrameV1, tz_name: str) -> tuple[str, list[ArcSummaryV1]] | None:
-    """Someone at the room camera right now (an open company arc). Names the person only when the
-    arc's label exists, and the reducer sets it only from a confirmed identity row; otherwise
-    "Someone". A stretch carried over midnight began before the day did: said so, not "00:00"."""
+    """Someone at the room camera right now (an open company arc). Says who only when the arc has a
+    label: a name from a confirmed identity row, or the visit's own words with their ground, "Juniper
+    (from the face)", which durable-runs adds while serving the frame. Otherwise "Someone". A stretch carried over midnight began before the day did: said so, not "00:00"."""
     arc = frame.active_by_kind.get("company")
     if arc is None or arc.status != "open":
         opened = [a for a in frame.arcs_today if a.kind == "company" and a.status == "open"]
@@ -159,7 +160,8 @@ def _company_clause(frame: TemporalSelfFrameV1, tz_name: str) -> tuple[str, list
         since = began.astimezone(ZoneInfo(tz_name)).strftime("%H:%M")
     # The laptop travels: someone in front of it is not "here" in any room Orion knows.
     where = "in front of the laptop" if arc.subject_ref == "carbon" else "here"
-    return f"{who} has been {where} since {since} {_ref(arc)}.", [arc]
+    have = "have" if " and " in who else "has"
+    return f"{who} {have} been {where} since {since} {_ref(arc)}.", [arc]
 
 
 # The regulation step's strain causes (``orion.regulation.arousal.STRAIN_CAUSES``) in plain words.

@@ -330,3 +330,117 @@ def test_each_openers_own_sql_leaves_out_people_at_the_laptop(pg, monkeypatch, o
         assert bool(reached) is qualifies, (stream, reached)
     if opener == "_open_face_asks":   # its two queries: "same person?" pairs and "who is this?"
         assert {"|" in ref for ref in reached} == {True, False}, reached
+
+
+# --------------------------------------------------------------------------- the visit's faces (visit_faces.py)
+
+
+def face(axis: int, tilt: float = 0.0) -> str:
+    v = [0.0] * 8
+    v[axis], v[7] = 1.0, tilt
+    return "{" + ",".join(map(str, v)) + "}"
+
+
+def crop(conn, cid: str, sec: float, vec, *, stream: str = "cam0", iid=None, label: str = "person") -> None:
+    from sqlalchemy import text
+
+    conn.execute(text(
+        "INSERT INTO vision_crop_observation (crop_id, observation_id, stream_id, camera_id, artifact_id, observed_at, "
+        "label, score, box_xyxy, embedding_ref, embedding, face_embedding, individual_id) VALUES (:c, :c, :s, :s, :c, :o, "
+        ":l, 0.9, '{0,0,1,1}', :c, '{1,0}', CAST(:f AS real[]), :i)"),
+        {"c": cid, "s": stream, "o": at(sec), "l": label, "f": vec, "i": iid})
+
+
+def label_face(conn, cid: str, person: str, polarity: int = 1, vec=None) -> None:
+    from sqlalchemy import text
+
+    if vec is not None:
+        crop(conn, cid, -40 * 86400, vec, stream="doorbell", iid=f"g-{cid}")
+    conn.execute(text("INSERT INTO vision_person_exemplar (exemplar_id, person_label, crop_id, polarity, source, added_at) "
+                      "VALUES (:e, :p, :c, :pol, 'confirm_yes', :t)"),
+                 {"e": f"{person}-{cid}-{polarity}", "p": person, "c": cid, "pol": polarity, "t": at(-86400)})
+
+
+def two_albums(conn) -> None:
+    for i in range(6):
+        label_face(conn, f"j{i}", "Juniper", vec=face(0))
+        label_face(conn, f"s{i}", "Sibling", vec=face(1))
+
+
+@needs_pg
+def test_the_visits_faces_name_her_and_a_label_taken_back_counts_at_once(pg) -> None:
+    from sqlalchemy import text
+
+    with pg.begin() as conn:
+        juniper_visit(conn)
+        two_albums(conn)
+        for i in range(10):
+            crop(conn, f"v{i}", 20 + i * 5, face(0))
+        crop(conn, "before", -4000, face(1))          # somebody else, before the visit: not its face
+        crop(conn, "laptop", 30, face(1), stream="carbon")
+        crop(conn, "mug", 31, face(1), label="cup")
+    run(pg, at(200))
+    row = sessions(pg)[0]
+    assert row["who_text"] == "Juniper (from the face)" and row["unknown_people"] == 0
+    assert row["label"].startswith("Juniper (from the face) in the office: ")
+    assert row["who"]["face"]["verdict"] == "fits" and row["who"]["face"]["faces"] == 10
+    with pg.begin() as conn:
+        conn.execute(text("UPDATE vision_person_exemplar SET revoked_at = now() WHERE person_label = 'Juniper'"))
+    run(pg, at(260))
+    assert sessions(pg)[0]["who_text"] == "Juniper (probably)"
+    with pg.begin() as conn:
+        conn.execute(text("UPDATE vision_person_exemplar SET revoked_at = NULL"))
+        for i in range(6):
+            label_face(conn, f"j{i}", "juniper", polarity=-1)   # refused, in another casing: a refusal wins
+    run(pg, at(320))
+    assert sessions(pg)[0]["who_text"] == "Juniper (probably)"
+
+
+@needs_pg
+def test_someone_elses_face_at_the_laptop_stops_the_guess_and_opens_no_card(pg) -> None:
+    from dataclasses import replace
+
+    from sqlalchemy import text
+
+    with pg.begin() as conn:
+        juniper_visit(conn)
+        two_albums(conn)
+        for i in range(10):
+            crop(conn, f"v{i}", 20 + i * 5, face(1))
+        for table, col in (("vision_presence_transition", "presence_id"), ("vision_individual", "stream_id"),
+                           ("vision_individual_sighting", "stream_id"), ("vision_events", "stream_id"),
+                           ("vision_scene_inventory", "stream_id")):
+            conn.execute(text(f"UPDATE {table} SET {col} = 'carbon'"))
+        conn.execute(text("UPDATE vision_crop_observation SET stream_id = 'carbon' WHERE crop_id LIKE 'v%'"))
+    with pg.begin() as conn:
+        _, opened = vos.run_office_sessions(conn, at(200), replace(CFG, streams=("carbon",)), ICFG,
+                                            {"carbon": {"Juniper": 0.9}})
+    row = sessions(pg)[0]
+    assert row["who_text"] == "someone I don't know" and "Sibling" not in json.dumps(row["who"])
+    assert row["who"]["unknown_reason"] == "face" or "face" in row["who"]["unknown_reason"]
+    assert opened == [] and asks(pg) == []
+
+
+@needs_pg
+def test_a_long_visit_reads_a_bounded_spread_of_its_newest_faces(pg) -> None:
+    from app import visit_faces as vf
+
+    with pg.begin() as conn:
+        for i in range(500):
+            crop(conn, f"v{i}", i * 10, face(0))
+        faces, last = vf.visit_faces(conn, "cam0", at(-60), at(6000))
+    assert len(faces) <= vf.MAX_FACES and last == at(4990)
+    nums = sorted(int(c.crop_id[1:]) for c in faces)
+    assert nums[0] >= 499 - 180 and nums[-1] == 499 and nums[-1] - nums[0] > 150   # the last 30 minutes, spread
+
+
+@needs_pg
+def test_a_failed_face_read_keeps_the_guess_and_the_visit(pg, monkeypatch) -> None:
+    from app import visit_faces as vf
+
+    monkeypatch.setattr(vf, "VISIT_FACES_SQL", "SELECT nope FROM nowhere")
+    with pg.begin() as conn:
+        juniper_visit(conn)
+    run(pg, at(200))
+    (row,) = sessions(pg)
+    assert row["who_text"] == "Juniper (probably)" and "face" not in row["who"]

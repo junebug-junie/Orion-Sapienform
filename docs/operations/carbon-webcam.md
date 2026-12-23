@@ -20,10 +20,11 @@ shutter needs her hands.
 - Notices someone it does not know, and opens **no** "Who is this?" card about them (`asks: false` in
   `config/vision_zones.yaml`).
 
-Known limit, if Juniper turns the name guess on (step 2 of the deploy order): one person alone at the laptop reads
-"Juniper (probably)", even if it is someone else. The office camera has
-the same limit. A good face match does not help yet: a match may overrule "probably" only above a person's `accept_at`
-in `vision_person_bar`, and on 2026-12-23 nobody had one. At the laptop nothing can correct it either (issue #5754): no card
+With the name guess on (step 2 of the deploy order), one person alone at the laptop reads "Juniper (probably)". The faces of
+the visit then check that guess against the pictures Juniper labelled (`services/orion-sql-writer/app/visit_faces.py`): they
+fit -> "Juniper (from the face)"; they are clearly someone else's -> "someone I don't know"; not clear -> "(probably)" stays.
+The office camera works the same way. Known limit: a person whose face is not seen well still reads "(probably)", and a wrong
+visit cannot be corrected at the laptop (issue #5754): no card
 opens, and the motion-story page shows only the walkway and the doorbell. Leaving `carbon` out of
 `camera_priors.local.yaml` turns the guess off; then everyone there, Juniper too, reads "someone I don't know".
 

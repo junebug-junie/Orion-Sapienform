@@ -33,6 +33,7 @@ from orion.integration.coverage import RATE_CITES_MADE_SQL, RATE_KINDS_SQL, RATE
 from orion.prime.hunger import SENTINEL_COUNTS_SQL
 from orion.temporal_self.now import stored_payload_surprise
 from orion.temporal_self.sentinel_guard import FINDING_KIND, refusal
+from orion.vision.room_visit import OPEN_VISITS_SQL, current_visits, label_open_company
 
 logger = logging.getLogger("orion-durable-runs.temporal_self_store")
 
@@ -382,6 +383,23 @@ class ChronicleStore:
                 "SELECT projection_json FROM temporal_self_projection WHERE projection_id = %(id)s",
                 {"id": PROJECTION_ID})).fetchone()
         return row["projection_json"] if row else None
+
+    async def frame_with_company(self, now: Optional[datetime] = None) -> Optional[dict]:
+        """The stored frame, with who is at a room camera now on its open company arcs (the visit row,
+        rewritten every minute; the frame is up to a chronicle step old). Fail-open: without the visit
+        rows the frame is served as stored, and an open arc says "Someone" as before."""
+        frame = await self.frame()
+        if not isinstance(frame, dict) or not any(
+                isinstance(a, dict) and a.get("kind") == "company" and a.get("status") == "open"
+                for a in [*(frame.get("arcs_today") or []), *(frame.get("active_by_kind") or {}).values()]):
+            return frame
+        try:
+            async with self._pool.connection() as conn:
+                rows = await (await conn.execute(OPEN_VISITS_SQL)).fetchall()
+            return label_open_company(frame, current_visits(rows, now or datetime.now(timezone.utc)))
+        except Exception as exc:  # noqa: BLE001 - who is there is an extra; the day frame is not
+            logger.warning("temporal_self_company_who_failed error=%s: %s", type(exc).__name__, exc)
+            return frame
 
     async def day(self, day_id: str) -> Optional[dict]:
         async with self._pool.connection() as conn:

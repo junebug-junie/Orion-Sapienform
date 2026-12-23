@@ -18,7 +18,9 @@ from .juniper_affect_state import read_latest_juniper_affect
 from .perception_reader import (
     coarse_duration,
     fetch_latest_percept,
+    fetch_newest_caption,
     fetch_presence_resolved,
+    fetch_room_visits,
     fetch_street_summary,
     percept_age_seconds,
     presence_fragment,
@@ -49,6 +51,7 @@ from orion.telemetry.cabinet_snapshot_merge import (
     device_label_from_sources,
     load_merged_cabinet_sensors,
 )
+from orion.vision.room_visit import RoomVisit
 from orion.weather import openmeteo
 from orion.schemas.situation import (
     AffectContextV1,
@@ -1675,6 +1678,9 @@ class _PresenceReading:
     # ANY age, so this is the only thing standing between a frozen row and
     # prose asserting "someone has been in view for 27 minutes" as current.
     row_fresh: bool = False
+    # The visit going on at that camera, with who and on what ground (orion/vision/room_visit.py).
+    # Only set beside a fresh present/recent row.
+    visit: Optional[RoomVisit] = None
 
 
 async def _resolve_presence_and_identity_ask(
@@ -1699,6 +1705,8 @@ async def _resolve_presence_and_identity_ask(
 
     * the read itself failed          -> no ask at all
     * fresh row, identity confirmed   -> stay silent, this is Juniper
+    * the visit's faces fit Juniper's labelled pictures (or an album match, or a name Juniper gave)
+      -> stay silent: the brief already says "Juniper (from the face)". "(probably)" does not count
     * fresh row, identity_uncertain   -> `"unmatched_face"`
     * fresh row, someone present      -> `"identity_unread"`
     * anything else                   -> `"no_visual_confirmation"`
@@ -1759,8 +1767,11 @@ async def _resolve_presence_and_identity_ask(
     named_subject = bool(fresh and subject and subject not in ("unknown", "none"))
     confirmed = bool(fresh and presence and presence.get("identity_confirmed")) or named_subject
     someone_present = bool(fresh and presence and presence.get("state") == "present")
+    visit = None
+    if fresh and presence and presence.get("state") in ("present", "recent"):
+        visit = (await asyncio.to_thread(fetch_room_visits)).get(str(stream_id))
 
-    if confirmed:
+    if confirmed or (someone_present and visit is not None and visit.seen and not visit.several):
         reason = None
     elif identity_uncertain:
         reason = "unmatched_face"
@@ -1807,6 +1818,7 @@ async def _resolve_presence_and_identity_ask(
         # consumer of this boolean reads the same thing it always did.
         identity_uncertain=(identity_ask == "unmatched_face"),
         identity_ask=identity_ask,
+        visit=visit,
     )
 
 
@@ -1996,6 +2008,14 @@ async def _build_room_perception_context(
             presence_identity_ask=reading.identity_ask,
         )
 
+    # Someone is there: what they are doing says more than "A person wearing clothing is observed". A named
+    # scene (grounded, a room question of Orion's own) still goes first.
+    state = (reading.presence or {}).get("state") if reading.row_fresh else None
+    if state in ("present", "recent") and reading.stream_id and not (percept or {}).get("named_scene"):
+        percept = await asyncio.to_thread(
+            fetch_newest_caption, reading.stream_id, fresh_sec=cfg.perception_max_age_seconds
+        ) or percept
+
     if not percept or not percept.get("scene_summary"):
         diagnostics.provider_status["perception"] = "empty"
         return PerceptionContextV1(
@@ -2054,7 +2074,8 @@ async def _build_room_perception_context(
         presence_state = presence.get("state")
         presence_since_sec = presence.get("since_sec")
         presence_subject = presence.get("subject")
-        fragment = presence_fragment(presence_state, presence_since_sec, subject=presence_subject)
+        fragment = presence_fragment(presence_state, presence_since_sec, subject=presence_subject,
+                                     visit=reading.visit)
         if fragment:
             scene_summary = f"{fragment} {scene_summary}"
             diagnostics.provider_status["perception_presence"] = presence_state or "unknown"

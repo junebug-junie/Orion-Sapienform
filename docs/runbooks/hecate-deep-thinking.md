@@ -343,6 +343,33 @@ Compose files without either Strata override. The generated local candidate and
 Strata state volume may remain for reproducibility; neither is a default input.
 Verify the original deep profile is confirmed before releasing the hold.
 
+### Lapilli challenger (Tinfield-1)
+
+**UNVERIFIED: no test window has run yet.** Files and build steps: `services/orion-lapilli-host/README.md`. The
+test runs and decision rules are in
+`docs/superpowers/specs/2026-12-23-lapilli-tinfield-hecate-2x-3x-v100-design.md`.
+
+Before the window, make sure vLLM can come back as it is now: the image on hecate must hold the DFlash2 drafter.
+This prints `dflash` when it does:
+
+```bash
+docker run --rm --entrypoint python3 orion-vllm-host:deep-1cat-1.5.3 -c "import yaml; print(yaml.safe_load(open('/app/config/llm_profiles.yaml'))['profiles']['deep.thinker.v1']['vllm'].get('speculative_config', {}).get('method'))"
+```
+
+The window follows the Strata steps above, with three differences: render the candidate pool config with
+`--backend lapilli`, build the announcer with `services/orion-lapilli-host/scripts/hecate-lapilli.sh build`, and
+start the engine with:
+
+```bash
+services/orion-vllm-host/scripts/hecate-deep.sh stop
+LAPILLI_CONFIG=hecate-2x-peer-exclusive.json services/orion-lapilli-host/scripts/hecate-lapilli.sh up -d --no-build
+```
+
+That is run A. Run B is the same command without `LAPILLI_CONFIG`. The engine sits behind the lane door on 8021,
+as vLLM does. To go back, stop it with `hecate-lapilli.sh stop` and follow the Strata return steps.
+
+### Strata evidence
+
 Cached Strata `0.2.7-cuda12` digest
 `04b696b7890b258adfcdbd813cd7eed9033764092c19f86c567452a20502206f`
 and Flash-Next IQ3_S already exist on Hecate. The October 30 single-V100 run

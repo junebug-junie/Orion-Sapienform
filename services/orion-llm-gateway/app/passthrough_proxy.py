@@ -289,9 +289,9 @@ def _recalled_body(reason: str, route_key: str) -> Dict[str, Any]:
                       "the upstream call was stopped", reason=f"lease_{reason}", route=route_key)
 
 
-# Backends whose workers answer /props (llama.cpp and Strata). vLLM has no /props: probing it would
+# Backends whose workers answer /props (llama.cpp, Strata and Lapilli). vLLM has no /props: probing it would
 # read as blind and strip images it may accept, so it is left as it was.
-BLIND_CHECK_BACKENDS = frozenset({"llamacpp", "strata"})
+BLIND_CHECK_BACKENDS = frozenset({"llamacpp", "strata", "lapilli"})
 
 
 async def _images_for_lane(body: Dict[str, Any], lease: Lease, route_key: str,

@@ -2567,6 +2567,29 @@ profiles:
       and Gateway Strata evaluation overrides; never selected by default.
       CPU first-touch follows NUMA1 CPU pinning; actual residency must be measured.
 
+  tinfield-1-q4kxl-lapilli-2xv100-hecate-eval:
+    display_name: "Hecate challenger — Tinfield-1 Q4_K_XL / Lapilli"
+    backend: lapilli
+    task_type: analysis
+    model_id: tinfield-1-q4kxl
+    supports_tools: true
+    supports_embeddings: false
+    gpu:
+      num_gpus: 2
+      tensor_parallel_size: 1
+      device_ids: [0, 1]
+      max_model_len: 262144
+      max_concurrent_requests: 1
+    # Read by the GPU pool's discovery: the file Lapilli's /props reports as model_path. The engine's own
+    # settings are services/orion-lapilli-host/config/hecate-2x.json.
+    lapilli:
+      model_file: Tinfield-1-Q4_K_XL.basalt
+      ctx_size: 262144
+    notes: >-
+      Commissioning comparison only, UNVERIFIED: this pack and engine have not served a request on hecate.
+      Card 0 runs every layer, card 1 holds and computes experts, the rest stay in RAM. int8 KV, one slot.
+      Needs the explicit pool and Gateway evaluation overrides; never selected by default.
+
   deep.thinker.v1:
     display_name: "Hecate deep thinker — Qwen3.8 27B QUASAR NVFP4"
     backend: vllm

@@ -609,7 +609,7 @@ def _select_profile(profile_name: str | None) -> LLMProfile | None:
 
 # Servers that take the OpenAI request extras (response_format, chat_template_kwargs, logprobs).
 # Only "llamacpp" also has the native /apply-template + /completion path.
-OPENAI_COMPAT_BACKENDS = ("vllm", "llamacpp", "llama-cola", "strata")
+OPENAI_COMPAT_BACKENDS = ("vllm", "llamacpp", "llama-cola", "strata", "lapilli")
 
 
 def _normalize_backend_name(backend: str) -> str:

@@ -94,8 +94,13 @@ def test_strata_candidate_changes_only_hecate_backend():
     assert challenger.roles['agent-deep'].backend == 'strata'
     challenger.roles['agent-deep'].backend = 'vllm'
     assert challenger == baseline
-    with pytest.raises(ValueError):
-        stage(1, 'strata')
+    lapilli = stage(2, 'lapilli')
+    assert lapilli.roles['agent-deep'].backend == 'lapilli'
+    lapilli.roles['agent-deep'].backend = 'vllm'
+    assert lapilli == baseline
+    for backend in ('strata', 'lapilli'):
+        with pytest.raises(ValueError):
+            stage(1, backend)
     private = stage(2, 'vllm', commissioning=True)
     assert private.roles['agent-deep'].owner == ['operator_agent_deep']
     private.roles['agent-deep'].owner = baseline.roles['agent-deep'].owner

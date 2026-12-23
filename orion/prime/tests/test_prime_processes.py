@@ -8,7 +8,7 @@ import pytest
 
 from orion.prime import agenda as ag
 from orion.prime import agenda_acts as aa
-from orion.prime.answers import read_answers, read_look, read_steer
+from orion.prime.answers import DOMAINS, read_answers, read_look, read_steer
 from orion.prime.processes import HEADER, ITEMS_SHOWN, LOOKS_SHOWN, SECTION_MAX, THREADS_SHOWN, ProcessInputs, Shown, process_lines, refs_to_open
 from orion.prime.state import PrimeStateV1
 from orion.prime.tests.test_prime_agenda import H, T0, admit, finding, item, say, thread
@@ -225,6 +225,25 @@ def test_agenda_wake_frame_and_prompt_do_not_hide_ready_threads_or_moves():
 
 
 SHOWN = Shown(threads={"t1", "t2"}, items={"i1"}, refs={"want:charger", "m:1"}, requests={"r1"}, at=T0)
+
+
+def test_the_reply_template_shows_a_thread_answers_directions_and_they_are_read():
+    """Replay of 7 real agenda wakes on the live model (2026-12-23): with the three fields only in the paragraph, 0 of 35 thread answers
+    carried directions; with them in the reply template, 18 of 35. So the template must show them, with and without accept."""
+    fields = '"reason": "...", "prefer_refs": [], "avoid_refs": [], "domains": []}],'
+    for prompt in (system_prompt(None, processes=True), system_prompt(None, processes=True, accept_threads=True)):
+        reply = prompt[prompt.index("Reply with ONE JSON object"):]
+        line = next(ln for ln in reply.splitlines() if '"threads": [] |' in ln)
+        assert line.rstrip().endswith(fields), line
+    # The paragraph names every domain the code takes, and no other.
+    para = system_prompt(None, processes=True)
+    assert f'"domains" keeps it to some of: {", ".join(DOMAINS)}.' in para
+    # An answer shaped like the template is read with its directions. A ref that was not shown and a word that is no domain
+    # are left out and told; the answer itself stands.
+    raw = [{"thread_id": "t1", "action": "keep", "reason": "stays", "prefer_refs": ["m:1", "made:up"], "avoid_refs": [], "domains": ["memory", "attention"]}]
+    [a], problems = read_answers(raw, SHOWN, thought_id="th", at=T0)
+    assert (a.action, a.prefer_refs, a.avoid_refs, a.domains) == ("keep", ["m:1"], [], ["memory"])
+    assert len(problems) == 2 and any("made:up" in p for p in problems) and any("attention" in p for p in problems)
 
 
 @pytest.mark.parametrize("raw", [

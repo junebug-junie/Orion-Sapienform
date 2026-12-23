@@ -98,6 +98,9 @@ const turnTracker = window.OrionTurnTracker.createTurnTracker();
 // runs one socket turn at a time, so there its idle frame does end the turn. Hub says
 // which kind it is on "connection_ready".
 let hubSendsTurnClosed = false;
+// Orion's replies that are on the page already, by message id: a reply is drawn once, also when Hub sends it again
+// after a reconnect.
+const turnRepliesShown = new Set();
 // Turns whose error line is already on the page, by correlation id.
 const turnErrorsShown = new Set();
 // Set from the WS "connection_ready" frame. Deliberately NOT orionSessionId: that's
@@ -1573,7 +1576,8 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!meta || typeof meta !== "object") return "";
     const raw = meta.raw && typeof meta.raw === "object" ? meta.raw : null;
     return String(
-      meta.correlationId
+      meta.attemptCorrelationId
+      || meta.correlationId
       || meta.correlation_id
       || meta.turnId
       || meta.turn_id
@@ -3263,7 +3267,7 @@ document.addEventListener("DOMContentLoaded", () => {
     // able to throw and abort WebSocket frame handling.
     const format = window.OrionTurnTimer && window.OrionTurnTimer.formatTurnElapsed;
     if (typeof format !== 'function' || !turn.chip) return;
-    turn.chip.textContent = format(turnTracker.elapsedMs(turn));
+    turn.chip.textContent = `${format(turnTracker.elapsedMs(turn))}${turn.reconnecting ? ' · reconnecting' : ''}`;
   }
 
   // The buttons above the message box act on the whole page: one running turn, as
@@ -3282,12 +3286,12 @@ document.addEventListener("DOMContentLoaded", () => {
     if (cockpitLiveButton) cockpitLiveButton.classList.toggle('hidden', !turnTracker.newestNamed());
   }
 
-  function startTurn(owner, node) {
-    const turn = turnTracker.start({ owner, node: node || null });
+  function startTurn(owner, node, startedAt = null) {
+    const turn = turnTracker.start({ owner, node: node || null, startedAt });
     attachTurnControls(turn);
     paintTurnClock(turn);
     if (!turnClockHandle) {
-      turnClockHandle = window.setInterval(() => turnTracker.running().forEach(paintTurnClock), 100);
+      turnClockHandle = window.setInterval(() => turnTracker.running().filter((turn) => !turn.reconnecting).forEach(paintTurnClock), 100);
     }
     syncTurnControls();
     return turn;
@@ -3304,7 +3308,12 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   function nameTurn(frame) {
-    if (turnTracker.name({ clientTurnId: frame.client_turn_id, correlationId: frame.correlation_id })) syncTurnControls();
+    const turn = turnTracker.name({ clientTurnId: frame.client_turn_id, correlationId: frame.correlation_id });
+    if (!turn) return;
+    const before = turnTracker.nameAttempt(turn, frame.attempt_correlation_id);
+    // Cockpit is open on this message: go on with the attempt that runs now.
+    if (before && cockpitHudOpenForCorrelation(before)) openCockpitForTurn(turn);
+    syncTurnControls();
   }
 
   // `note` says how a turn ended when it did not end with its reply.
@@ -3314,6 +3323,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!turnTracker.finish(turn)) return;
     if (repaint) paintTurnClock(turn);
     if (turn.chip) {
+      turn.chip.textContent = turn.chip.textContent.replace(' · reconnecting', '');
       turn.chip.classList.remove('is-running');
       if (note) turn.chip.textContent = `${turn.chip.textContent} · ${note}`;
       if (title) turn.chip.title = title;
@@ -3332,9 +3342,9 @@ document.addEventListener("DOMContentLoaded", () => {
     syncTurnControls();
   }
 
-  // The socket is gone, so no frame about these turns can arrive any more.
-  function loseSocketTurns() {
-    turnTracker.running('ws').forEach((turn) => {
+  // No frame about these turns can arrive any more.
+  function loseTurns(turns) {
+    turns.forEach((turn) => {
       // A voice message with no transcript yet has no line to write the note on.
       if (!turn.node) {
         appendMessage('System', 'The connection dropped before your voice message was written out. If Orion had already started on it, the turn finishes and is saved, but the reply will not show up here. If it was still waiting, it was not answered: send it again.', 'text-yellow-400');
@@ -3347,14 +3357,38 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  // The socket is gone. A turn Hub knows by its message id waits for the next socket: Hub says there which ones go on.
+  function holdSocketTurns() {
+    const { done, lost } = turnTracker.disconnect();
+    done.forEach((turn) => finishTurn(turn, { note: turn.problem || '', repaint: false }));
+    loseTurns(lost);
+    turnTracker.reconnecting().forEach(paintTurnClock);
+  }
+
+  // Hub's answer to "session_hello": the messages of this chat that are still being answered, or were answered while no
+  // page was open.
+  function resumeTurns(items) {
+    const { added, lost } = turnTracker.resume(items);
+    loseTurns(lost);
+    added.forEach((item) => {
+      const node = appendMessage('You', String(item.message || ''), 'text-white', { attachments: item.attachments || [] });
+      const turn = startTurn('ws', node, Date.parse(item.sent_at));
+      turn.correlationId = item.correlation_id;
+    });
+    syncTurnControls();
+  }
+
   // A turn that failed or was put off must not end looking like an answered one.
   function noteTurnProblem(frame, problem) {
     const turn = turnTracker.find({ clientTurnId: frame.client_turn_id, correlationId: frame.correlation_id });
-    if (turn) turn.problem = problem;
+    if (turn) {
+      turn.problem = problem;
+      turn.ended = true;
+    }
   }
 
   function openCockpitForTurn(turn) {
-    const corr = String((turn && turn.correlationId) || '').trim();
+    const corr = turnTracker.recordId(turn);
     const hud = window.OrionCockpitHud;
     if (!corr || !hud || typeof hud.open !== 'function') return;
     hud.open({ correlationId: corr, apiBaseUrl: API_BASE_URL });
@@ -10156,7 +10190,7 @@ document.addEventListener("DOMContentLoaded", () => {
       const res = await fetch('/api/chat/turn/cancel', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ connection_id: connectionId, ...(turn ? { client_turn_id: turn.id } : {}) }),
+        body: JSON.stringify({ connection_id: connectionId, ...(turn ? { client_turn_id: turn.id, ...(turn.correlationId ? { correlation_id: turn.correlationId } : {}) } : {}) }),
       });
       const data = await res.json().catch(() => ({}));
       // The turn's own closing frame can beat this answer. "Stopping..." would
@@ -11885,15 +11919,18 @@ document.addEventListener("DOMContentLoaded", () => {
         // a tab that is open but idle looks session-less to endogenous
         // outreach -- and outreach then posts to its fallback session instead
         // of the thread Juniper is actually looking at, breaking reply-in-place.
+        // A replaced socket had its onclose removed, so its turns are put on hold here too.
+        holdSocketTurns();
+        const openTurns = turnTracker.reconnecting().map((turn) => turn.correlationId);
         if (orionSessionId) {
           try {
-            socket.send(JSON.stringify({ type: 'session_hello', session_id: orionSessionId }));
+            socket.send(JSON.stringify({ type: 'session_hello', session_id: orionSessionId, open_turns: openTurns }));
           } catch (err) {
             console.warn('[WS] session_hello failed', err);
           }
+        } else {
+          loseTurns(turnTracker.reconnecting());    // no hello, so no answer about them
         }
-        // A replaced socket had its onclose removed, so its turns are let go here too.
-        loseSocketTurns();
         activeConnectionId = null;
     };
 
@@ -11903,7 +11940,26 @@ document.addEventListener("DOMContentLoaded", () => {
           if (d.type === 'connection_ready') {
             activeConnectionId = d.connection_id || null;
             hubSendsTurnClosed = d.turn_closed_frames === true;
+            // An older Hub never says which turns go on.
+            if (d.turns_resumed_frames !== true) loseTurns(turnTracker.reconnecting());
             return;
+          }
+          if (d.kind === 'turns_resumed') {
+            resumeTurns(d.turns);
+            return;
+          }
+          if (d.type === 'turn_retry') {
+            nameTurn(d);
+            if (window.OrionDraftRevision && conversationDiv) window.OrionDraftRevision.dropDraft(conversationDiv, d.correlation_id);
+            appendMessage('System', window.OrionTurnTracker.retryText(d), 'text-yellow-400');
+            return;
+          }
+          if (d.type === 'final' && d.correlation_id) {
+            nameTurn(d);
+            const answered = turnTracker.find({ correlationId: d.correlation_id });
+            if (answered) answered.ended = true;
+            if (turnRepliesShown.has(d.correlation_id)) return;
+            turnRepliesShown.add(d.correlation_id);
           }
           if (d.kind === 'consult_turn' || d.kind === 'consult_brief') {
             // A consult between Orion and Claude (static/js/consult.js). Not an
@@ -12090,6 +12146,7 @@ document.addEventListener("DOMContentLoaded", () => {
               model: d.model || (d.raw && d.raw.metadata ? d.raw.metadata.model : null),
               provider: d.provider || (d.raw && d.raw.metadata ? d.raw.metadata.provider : null),
               correlationId: d.correlation_id,
+              attemptCorrelationId: d.attempt_correlation_id || null,
               trace_linkage: d.trace_linkage,
               turnId: d.turn_id || d.turnId || d.correlation_id,
               messageId: d.message_id || d.messageId || null,
@@ -12170,7 +12227,7 @@ document.addEventListener("DOMContentLoaded", () => {
             nameTurn(d);
             try {
               if (window.OrionCockpitHud && typeof window.OrionCockpitHud.ingestHop === 'function'
-                  && cockpitHudOpenForCorrelation(d.correlation_id)) {
+                  && cockpitHudOpenForCorrelation(d.attempt_correlation_id || d.correlation_id)) {
                 window.OrionCockpitHud.ingestHop(d.hop);
               }
             } catch (err) { console.warn('cockpit_hop ingest failed', err); }
@@ -12179,7 +12236,7 @@ document.addEventListener("DOMContentLoaded", () => {
           if (d.kind === 'cockpit_timeline_complete') {
             try {
               if (window.OrionCockpitHud && typeof window.OrionCockpitHud.markComplete === 'function'
-                  && cockpitHudOpenForCorrelation(d.correlation_id)) {
+                  && cockpitHudOpenForCorrelation(d.attempt_correlation_id || d.correlation_id)) {
                 window.OrionCockpitHud.markComplete();
               }
             } catch (err) { console.warn('cockpit_timeline_complete failed', err); }
@@ -12195,10 +12252,9 @@ document.addEventListener("DOMContentLoaded", () => {
 
     socket.onclose = (e) => {
         console.warn("[WS] Closed", e.code, e.reason);
-        // Freeze the clocks here rather than letting the reconnect stop them later:
-        // the gap until then is dead air, and painting it would report a turn that
-        // lost its socket at 3s as having taken the length of the whole outage.
-        loseSocketTurns();
+        // The clocks stand still from here: a turn that is lost would otherwise report the
+        // whole outage as its length. One that goes on counts from when she sent it.
+        holdSocketTurns();
         updateStatus('Disconnected. Reconnecting...');
         setTimeout(setupWebSocket, 2000);
     };

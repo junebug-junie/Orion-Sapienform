@@ -90,6 +90,18 @@ _READ_SHOWN_SQL = """
 SELECT shown_turn_id, shown_attempt, shown_text FROM chat_turn_path
 WHERE chat_correlation_id = $1::text AND shown_turn_id IS NOT NULL
 """
+_RUN_ID = f"'{chat_turn_run_id('?').removesuffix('?')}' || "    # the run id's one definition, as SQL
+# Messages a page that connects should have again: those it names, and those that no page was told the end of. A named one is
+# also given when it was recorded as shown: a socket that is dead but not yet closed takes the frame.
+_TO_RESUME_SQL = f"""
+SELECT p.chat_correlation_id, r.request -> 'brief' AS brief
+FROM chat_turn_path p JOIN durable_admission_runs r ON r.run_id = {_RUN_ID}p.chat_correlation_id
+WHERE p.session_id = $1::text AND p.path = 'durable' AND p.closed_at IS NULL
+  AND p.claimed_at > now() - make_interval(secs => $3::double precision)
+  AND (p.chat_correlation_id = ANY($2::text[])
+       OR (p.shown_turn_id IS NULL AND p.told_at IS NULL AND p.unanswered_at IS NULL))
+ORDER BY p.claimed_at LIMIT 20
+"""
 _CLOSE_SQL = """
 UPDATE chat_turn_path SET closed_at = now(), closed_reason = $2::text
 WHERE chat_correlation_id = $1::text AND closed_at IS NULL
@@ -106,7 +118,6 @@ _NO_REPLY = """NOT EXISTS (SELECT 1 FROM chat_history_log h WHERE h.id = p.chat_
 # When a turn begins at the same moment, the row lock puts one first: the turn finds the message given to live, or this
 # finds first_turn_at just set and leaves it.
 _NOT_JUST_BEGUN = "(p.first_turn_at IS NULL OR p.first_turn_at < now() - make_interval(secs => $1::double precision))"
-_RUN_ID = f"'{chat_turn_run_id('?').removesuffix('?')}' || "    # the run id's one definition, as SQL
 _MARK_UNANSWERED_SQL = f"""
 UPDATE chat_turn_path p
 SET path = 'live', taken_live_at = now(), unanswered_at = now(),
@@ -222,6 +233,12 @@ async def shown_reply(pool: Any, *, chat_correlation_id: str) -> Optional[dict[s
     async with pool.acquire() as conn:
         row = await conn.fetchrow(_READ_SHOWN_SQL, chat_correlation_id)
     return dict(row) if row is not None else None
+
+
+async def messages_to_resume(pool: Any, *, session_id: str, named: list[str], max_age_sec: float) -> list[dict[str, Any]]:
+    """This session's messages (``chat_correlation_id``, ``brief``) that a page connecting now should have, oldest first."""
+    async with pool.acquire() as conn:
+        return [dict(row) for row in await conn.fetch(_TO_RESUME_SQL, session_id, named, float(max_age_sec))]
 
 
 async def close_message(pool: Any, *, chat_correlation_id: str, reason: str) -> bool:

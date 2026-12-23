@@ -8,17 +8,18 @@
   // A turn is named by client_turn_id, which the page makes up when it sends.
   // The server's correlation id arrives later (turn_started) and never arrives
   // for a Quick or Story turn.
+  function clean(value) {
+    return String(value || '').trim();
+  }
+
   function createTurnTracker(options = {}) {
     const now = typeof options.now === 'function' ? options.now : () => Date.now();
     const turns = new Map(); // send order
 
-    function clean(value) {
-      return String(value || '').trim();
-    }
-
-    function start({ owner = 'ws', node = null } = {}) {
+    // startedAt: when she sent it, for a turn this page did not start itself.
+    function start({ owner = 'ws', node = null, startedAt = null } = {}) {
       const id = `turn-${now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
-      const turn = { id, owner, node, correlationId: null, startedAt: now(), endedAt: null };
+      const turn = { id, owner, node, correlationId: null, attemptId: null, startedAt: Number.isFinite(startedAt) ? startedAt : now(), endedAt: null, reconnecting: false, ended: false };
       turns.set(id, turn);
       return turn;
     }
@@ -50,6 +51,49 @@
       return turn;
     }
 
+    // An attempt of a durable message has its own id: Cockpit, Mind and organ signals are stored under it. Returns
+    // the id those were asked for with until now, when this frame changes it.
+    function nameAttempt(turn, attemptId) {
+      const id = clean(attemptId);
+      if (!turn || !id || turn.attemptId === id) return null;
+      const before = recordId(turn);
+      turn.attemptId = id;
+      return before;
+    }
+
+    function recordId(turn) {
+      return (turn && (turn.attemptId || turn.correlationId)) || '';
+    }
+
+    // The socket closed. Hub can give a turn back when it has a message id. Returns what is over for this page:
+    // `done` had its reply (or its error) already, `lost` has no id to ask for.
+    function disconnect() {
+      const done = [];
+      const lost = [];
+      running('ws').forEach((turn) => {
+        if (turn.ended) done.push(turn);
+        else if (turn.correlationId) turn.reconnecting = true;
+        else lost.push(turn);
+      });
+      return { done, lost };
+    }
+
+    function reconnecting() {
+      return running('ws').filter((turn) => turn.reconnecting);
+    }
+
+    // Hub's list of the messages this page has again. A turn that waited for the socket and is not in it is lost;
+    // `added` are messages this page has no turn for.
+    function resume(items) {
+      const listed = (Array.isArray(items) ? items : []).filter((item) => item && clean(item.correlation_id));
+      const added = listed.filter((item) => {
+        const turn = find({ correlationId: item.correlation_id });
+        if (turn) turn.reconnecting = false;
+        return !turn;
+      });
+      return { added, lost: reconnecting() };
+    }
+
     function finish(turn) {
       if (!turn || !turns.delete(turn.id)) return null;
       turn.endedAt = now();
@@ -65,10 +109,24 @@
       return (turn.endedAt === null ? now() : turn.endedAt) - turn.startedAt;
     }
 
-    return { start, running, find, name, finish, newestNamed, elapsedMs };
+    return { start, running, find, name, nameAttempt, recordId, disconnect, reconnecting, resume, finish, newestNamed, elapsedMs };
   }
 
-  const api = { createTurnTracker };
+  const RETRY_REASONS = {
+    cut_short_will_retry: 'it was cut off before the end',
+  };
+
+  // One attempt at a durable message gave no reply, and Hub asks again.
+  function retryText(frame) {
+    const attempt = Number(frame && frame.attempt) || 1;
+    const next = Number(frame && frame.next_attempt) || attempt + 1;
+    const max = Number(frame && frame.max_attempts) || 0;
+    const reason = clean(frame && frame.reason).slice(0, 200);
+    const why = reason ? ` (${RETRY_REASONS[reason] || reason})` : '';
+    return `Attempt ${attempt} gave no reply${why}. Trying again: attempt ${next}${max ? ` of ${max}` : ''}.`;
+  }
+
+  const api = { createTurnTracker, retryText };
 
   global.OrionTurnTracker = api;
   if (typeof module !== 'undefined' && module.exports) {

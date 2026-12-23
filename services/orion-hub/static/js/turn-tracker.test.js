@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 
-const { createTurnTracker } = require('./turn-tracker.js');
+const { createTurnTracker, retryText } = require('./turn-tracker.js');
 
 function tracker() {
   const clock = { t: 1000 };
@@ -78,4 +78,59 @@ test('the top Cockpit opens the newest turn that has a name', () => {
   assert.strictEqual(turns.newestNamed(), b);
   turns.finish(b);
   assert.strictEqual(turns.newestNamed(), a);
+});
+
+test('a closed socket holds the turns Hub can give back and lets the others go', () => {
+  const { turns } = tracker();
+  const named = turns.start();
+  const unnamed = turns.start();
+  const answered = turns.start();
+  const http = turns.start({ owner: 'http' });
+  turns.name({ clientTurnId: named.id, correlationId: 'c1' });
+  turns.name({ clientTurnId: answered.id, correlationId: 'c2' });
+  answered.ended = true;
+  const { done, lost } = turns.disconnect();
+  assert.deepStrictEqual([done, lost], [[answered], [unnamed]]);
+  assert.deepStrictEqual(turns.reconnecting(), [named]);
+  assert.strictEqual(http.reconnecting, false);
+});
+
+test('of the held turns, those Hub names go on and the rest are lost', () => {
+  const { clock, turns } = tracker();
+  const mine = turns.start();
+  const gone = turns.start();
+  turns.name({ clientTurnId: mine.id, correlationId: 'c1' });
+  turns.name({ clientTurnId: gone.id, correlationId: 'c2' });
+  turns.disconnect();
+  // Sent on the new socket before Hub's list came: not a held turn, so the list does not end it.
+  const later = turns.start();
+  const other = { correlation_id: 'c3', message: 'from before the refresh' };
+  const { added, lost } = turns.resume([{ correlation_id: 'c1' }, other, {}, null]);
+  assert.deepStrictEqual([added, lost], [[other], [gone]]);
+  assert.deepStrictEqual([mine.reconnecting, later.reconnecting], [false, false]);
+  assert.deepStrictEqual(turns.resume(undefined), { added: [], lost: [gone] });
+  clock.t = 61000;
+  assert.strictEqual(turns.elapsedMs(turns.start({ startedAt: 1000 })), 60000);
+  assert.strictEqual(turns.elapsedMs(turns.start({ startedAt: NaN })), 0);
+});
+
+test('records are asked for with the id of the attempt that runs now', () => {
+  const { turns } = tracker();
+  const turn = turns.start();
+  turns.name({ clientTurnId: turn.id, correlationId: 'c1' });
+  assert.strictEqual(turns.recordId(turn), 'c1');
+  assert.strictEqual(turns.nameAttempt(turn, undefined), null); // a live turn has no attempts
+  assert.strictEqual(turns.nameAttempt(turn, 'a1'), 'c1');
+  assert.strictEqual(turns.nameAttempt(turn, 'a1'), null);
+  assert.strictEqual(turns.nameAttempt(turn, 'a2'), 'a1');
+  assert.strictEqual(turns.recordId(turn), 'a2');
+  assert.strictEqual(turns.find({ correlationId: 'c1' }), turn);
+  assert.strictEqual(turns.recordId(null), '');
+});
+
+test('a retry says which attempt failed, why, and what comes next', () => {
+  assert.strictEqual(retryText({ attempt: 1, next_attempt: 2, max_attempts: 3, reason: 'governor_gone' }),
+    'Attempt 1 gave no reply (governor_gone). Trying again: attempt 2 of 3.');
+  assert.strictEqual(retryText({ attempt: 2, reason: 'cut_short_will_retry' }),
+    'Attempt 2 gave no reply (it was cut off before the end). Trying again: attempt 3.');
 });

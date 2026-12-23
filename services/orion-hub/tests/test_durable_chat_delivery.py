@@ -8,19 +8,39 @@ SQL is tested in test_chat_turn_path_pg.py.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import json
+import sys
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 
+import scripts.curiosity_investigation  # noqa: F401 -- so that _SCRIPTS below holds it
 import scripts.durable_chat_delivery as delivery
+import scripts.main  # noqa: F401
 import scripts.websocket_handler as wh
 from orion.hub.durable_chat_reply import SavedReply
 from orion.schemas.chat_turn_run import CHAT_ORION_TURN_TAG, chat_turn_run_id
 from orion.schemas.durable_run import CuriosityTurnRequestV1
 from test_durable_chat_turn_patch1 import _FakeBus, _FakeRedis, _hold, _make_curiosity, _make_run
-from test_turn_lanes import _msg, _quiet, _until, hub  # noqa: F401 -- hub is the fixture
+from orion.schemas.chat_turn_run import ChatOrionTurnBriefV1
+from test_turn_lanes import _msg, _Page, _quiet, _until, hub  # noqa: F401 -- hub is the fixture
+
+_SCRIPTS = {name: module for name, module in sys.modules.items() if name.split(".")[0] == "scripts"}
+
+
+@pytest.fixture(autouse=True)
+def _one_set_of_modules(monkeypatch):
+    """Some test files drop ``scripts.*`` from sys.modules when they are collected. An import inside Hub would then load a
+    second copy, and a message in one copy's registry is not in the other's."""
+    for name in [n for n in sys.modules if n.split(".")[0] == "scripts" and n not in _SCRIPTS]:
+        monkeypatch.delitem(sys.modules, name)
+    for name, module in _SCRIPTS.items():
+        monkeypatch.setitem(sys.modules, name, module)
+
 
 ACCEPTED = {"accepted": True, "live_may_answer": False, "attempts": 1, "error": None}
 FINAL = {"type": "final", "llm_response": "It is up."}
@@ -52,8 +72,16 @@ class _World:
         self.closed: str | None = None
         self.told = 0
         self.saved: SavedReply | None = None
+        # What the database gives a page that connects, and what it was asked.
+        self.waiting: list[ChatOrionTurnBriefV1] = []
+        self.resume_asked: list[dict] = []
 
     # --- chat_turn_path ---
+    async def messages_to_resume(self, _pool, **kw):
+        self.resume_asked.append(kw)
+        return [{"chat_correlation_id": b.chat_correlation_id, "brief": b.model_dump_json()} for b in self.waiting
+                if b.session_id == kw["session_id"]]
+
     async def begin(self, _pool, **_kw):
         return "chat_message_closed" if self.closed else None
 
@@ -150,7 +178,7 @@ def durable(hub, monkeypatch):  # noqa: F811
             monkeypatch.setattr(ci_mod, "validate_hold_ref", AsyncMock())
             monkeypatch.setattr(ci_mod, "begin_durable_turn", world.begin)
             monkeypatch.setattr(ci_mod, "shown_reply", world.shown_reply)
-            for name in ("mark_shown", "unmark_shown", "mark_told"):
+            for name in ("mark_shown", "unmark_shown", "mark_told", "shown_reply", "messages_to_resume"):
                 monkeypatch.setattr(delivery.path, name, getattr(world, name))
             monkeypatch.setattr(delivery.path, "close_message", world.close)
             for module in (ci_mod, delivery):
@@ -581,3 +609,241 @@ def test_a_turn_says_on_its_final_frame_that_the_text_is_not_the_reply(monkeypat
                                       _make_run("half").model_copy(update={"grounding_status": grounding}),
                                       durable=durable_turn, retry_remains=True)
     assert [f.get("chat_withheld") for f in frames] == ["cut_short_will_retry" if marked else None, None]
+
+
+# --- a page that comes back ---------------------------------------------------
+
+M1, M2 = "8f138a84-9520-4abc-8def-0123456789ab", "8f138a84-9520-4abc-8def-0123456789ac"
+
+
+def _brief(chat_id: str = M1, text: str = "is the camera up?", *, ago: float = 60, **extra: Any) -> ChatOrionTurnBriefV1:
+    return ChatOrionTurnBriefV1(**{**dict(
+        chat="chat.orion_turn", chat_correlation_id=chat_id, session_id="sid-lanes", message=text,
+        sent_at=datetime.now(timezone.utc) - timedelta(seconds=ago), timeout_sec=300.0), **extra})
+
+
+@contextlib.asynccontextmanager
+async def _tab(*open_turns: str, session: str = "sid-lanes"):
+    """Another socket: the same tab after a reconnect (it names what it waits for), or a fresh page (it names nothing)."""
+    page = _Page()
+    socket = asyncio.create_task(wh.websocket_endpoint(page))
+    page.send({"type": "session_hello", "session_id": session, "open_turns": list(open_turns)})
+    try:
+        await _until(lambda: _resumed(page) is not None)
+        yield page
+    finally:
+        page.leave()
+        await asyncio.wait_for(socket, 5)
+
+
+def _resumed(page) -> list[str] | None:
+    return next(([t["correlation_id"] for t in f["turns"]] for f in page.frames if f.get("kind") == "turns_resumed"), None)
+
+
+def _ended(page) -> list[tuple[str, bool]]:
+    return [(f["correlation_id"], f["stopped"]) for f in page.frames if f.get("kind") == "turn_closed"]
+
+
+async def _drop(page) -> None:
+    page.leave()
+    await _until(lambda: page.client_state.name == "DISCONNECTED")
+
+
+def test_a_page_that_reconnects_gets_the_rest_of_its_turn(durable):
+    async def scenario(page, world):
+        chat_id = await _sent(page, world)
+        await _drop(page)
+        async with _tab(chat_id) as back:
+            ready = next(f for f in back.frames if f.get("type") == "connection_ready")
+            assert ready["turns_resumed_frames"] is True
+            await _until(lambda: len(delivery._MESSAGES[chat_id].pages) == 2)
+            await world.attempt(1, {"kind": "claude_step"}, FINAL)
+            await _until(lambda: _ended(back) == [(chat_id, False)])
+            names = [f.get("type") or f.get("kind") for f in back.frames]
+            assert names.index("turns_resumed") < names.index("claude_step") < names.index("final")
+            assert [f["llm_response"] for f in _finals(back)] == ["It is up."]
+            assert world.shown["shown_turn_id"] == "attempt-1" and _finals(page) == []
+            assert len(world.briefs) == 1 and world.live == [], "nothing is asked twice"
+            assert [(s["text"], s["correlation_id"], s["bus"] is not None) for s in world.spoken] == [("It is up.", chat_id, True)]
+            # The conversation goes on with both lines, in their order.
+            world.briefs.clear()
+            world.shown = None
+            back.send(_hers("and now?"))
+            await _until(lambda: world.briefs)
+            await world.attempt(1, {"type": "final", "llm_response": "Still up."})
+            await _until(lambda: len(_ended(back)) == 2)
+            seen = [(m["role"], m["content"]) for m in world.turns[1]["continuity_messages"] if m["role"] != "system"]
+            assert seen == [("user", "is the camera up?"), ("assistant", "It is up."), ("user", "and now?")]
+    durable(scenario)
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_after_a_hub_restart_the_page_gets_its_message_back_from_the_database(durable, named):
+    async def scenario(_page, world):
+        world.briefs = world.waiting = [_brief()]
+        async with _tab(*([M1] if named else [])) as back:
+            frame = next(f for f in back.frames if f.get("kind") == "turns_resumed")
+            assert [(t["correlation_id"], t["message"], t["mode"]) for t in frame["turns"]] == [(M1, "is the camera up?", "orion")]
+            assert datetime.fromisoformat(frame["turns"][0]["sent_at"]) == world.waiting[0].sent_at
+            assert world.resume_asked == [{"session_id": "sid-lanes", "named": [M1] if named else [], "max_age_sec": 86400.0}]
+            await _until(lambda: M1 in delivery._MESSAGES)
+            await world.attempt(2, FINAL)
+            await _until(lambda: _ended(back) == [(M1, False)])
+            assert [f["attempt"] for f in _finals(back)] == [2]
+            assert world.turns[0]["continuity_messages"] == [{"role": "user", "content": "from the database"}]
+    durable(scenario)
+
+
+@pytest.mark.parametrize("known", ["saved", "shown", "run"])
+def test_a_reply_that_was_ready_while_she_was_away_is_shown_at_once(durable, monkeypatch, known):
+    async def scenario(_page, world):
+        monkeypatch.setattr(delivery, "RUN_POLL_SEC", 60)
+        world.waiting = [_brief()]
+        if known == "saved":
+            world.saved = SavedReply(text="It is up.", turn_id="attempt-2", attempt=2)
+        elif known == "shown":    # sent into a socket that was dead; another attempt's text was saved
+            world.shown = {"shown_turn_id": "attempt-2", "shown_attempt": 2, "shown_text": "It is up."}
+            world.saved = SavedReply(text="Another reply.", turn_id="attempt-3", attempt=3)
+        else:
+            world.run = {"status": "completed", "harness_steps": {"turn": {
+                "text": "It is up.", "attempts": 2, "turn_correlation_id": "attempt-2"}}}
+        async with _tab(M1) as back:
+            await _until(lambda: _ended(back) == [(M1, False)])
+            assert [(f["llm_response"], f["attempt_correlation_id"]) for f in _finals(back)] == [("It is up.", "attempt-2")]
+            assert world.shown["shown_turn_id"] == "attempt-2" and world.live == []
+    durable(scenario)
+
+
+def test_a_run_that_failed_while_she_was_away_says_so(durable):
+    async def scenario(_page, world):
+        world.waiting, world.run = [_brief()], {"status": "failed", "error": "attempts exhausted"}
+        async with _tab() as back:
+            await _until(lambda: _ended(back) == [(M1, False)])
+            assert [f["error"] for f in _typed(back, "turn_error")] == ["attempts exhausted"] and world.told == 1
+    durable(scenario)
+
+
+def test_a_page_that_joins_between_the_reply_and_the_attempts_end_gets_the_reply(durable):
+    async def scenario(page, world):
+        chat_id = await _sent(page, world)
+        go_on = asyncio.Event()
+
+        async def _slow_end(attempt_page):
+            await attempt_page.send_json(dict(FINAL))
+            await go_on.wait()
+            return [dict(FINAL)]
+        attempt = asyncio.create_task(world.attempt(1, script=_slow_end))
+        await _until(lambda: _finals(page))
+        async with _tab(chat_id) as back:
+            await _until(lambda: _finals(back))
+            assert _ended(back) == []
+            go_on.set()
+            await attempt
+            await _until(lambda: _ended(back) == [(chat_id, False)])
+            assert len(_finals(back)) == 1 and len(_finals(page)) == 1
+    durable(scenario)
+
+
+def test_a_second_tab_does_not_take_a_turn_that_another_tab_has_open(durable):
+    async def scenario(page, world):
+        chat_id = await _sent(page, world)
+        world.waiting = [world.briefs[0]]
+        async with _tab() as other:
+            assert _resumed(other) == []
+        await _drop(page)
+        async with _tab(session="sid-other") as stranger:
+            assert _resumed(stranger) == []
+        async with _tab() as refreshed:    # nobody has it now, and this page is new
+            assert _resumed(refreshed) == [chat_id]
+            await _until(lambda: len(delivery._MESSAGES[chat_id].pages) == 2)
+            await world.attempt(1, FINAL)
+            await _until(lambda: len(_finals(refreshed)) == 1)
+    durable(scenario)
+
+
+@pytest.mark.parametrize("trouble", ["database", "brief"])
+def test_a_page_is_answered_also_when_the_list_can_not_be_read(durable, monkeypatch, trouble):
+    async def scenario(page, world):
+        chat_id = await _sent(page, world)
+        await _drop(page)
+
+        async def _bad(_pool, **_kw):
+            if trouble == "database":
+                raise ConnectionError("down")
+            return [{"chat_correlation_id": M2, "brief": json.dumps({"chat": "something else"})}]
+        monkeypatch.setattr(delivery.path, "messages_to_resume", _bad)
+        async with _tab(chat_id) as back:
+            assert _resumed(back) == [chat_id], "what this Hub still runs is given back"
+            await _until(lambda: len(delivery._MESSAGES[chat_id].pages) == 2)
+            await world.attempt(1, FINAL)
+            await _until(lambda: _finals(back))
+    durable(scenario)
+
+
+def test_stop_ends_a_resumed_message_that_runs_and_one_that_waits(durable):
+    async def scenario(_page, world):
+        world.waiting = [_brief(M2, "and the door?", ago=30), _brief(M1)]
+        async with _tab() as back:
+            assert _resumed(back) == [M1, M2], "in the order she sent them"
+            await _until(lambda: M1 in delivery._MESSAGES)
+            assert M2 not in delivery._MESSAGES, "one lane, one at a time"
+            stopped = await wh.cancel_turns_for_connection(back.connection_id, bus=object(), correlation_id=M2)
+            assert [m.correlation_id for m in stopped] == [M2] and _ended(back) == [(M2, True)]
+            assert world.closed == "stopped"
+            await _until(lambda: world.run_cancels == [chat_turn_run_id(M2)])
+            world.closed = None    # the stand-in holds one message
+            await wh.cancel_turns_for_connection(back.connection_id, bus=object(), correlation_id=M1)
+            await _until(lambda: _ended(back) == [(M2, True), (M1, True)])
+            await _until(lambda: world.run_cancels == [chat_turn_run_id(M2), chat_turn_run_id(M1)])
+            assert world.closed == "stopped" and world.live == [] and _finals(back) == []
+    durable(scenario)
+
+
+def test_two_hellos_on_one_socket_give_one_turn(durable):
+    async def scenario(_page, world):
+        world.briefs = world.waiting = [_brief()]
+        async with _tab(M1) as back:
+            back.send({"type": "session_hello", "session_id": "sid-lanes", "open_turns": [M1]})
+            await _until(lambda: len([f for f in back.frames if f.get("kind") == "turns_resumed"]) == 2)
+            await world.attempt(1, FINAL)
+            await _until(lambda: _ended(back))
+            await _quiet()
+            assert _ended(back) == [(M1, False)] and len(_finals(back)) == 1
+    durable(scenario)
+
+
+def test_a_message_that_is_in_the_restored_conversation_is_not_added_to_it_again(durable, monkeypatch):
+    brief = _brief()
+
+    async def _rehydrate(history, *, session_id):
+        ts = brief.sent_at.isoformat()
+        history += [{"role": "user", "content": brief.message, "ts": ts}, {"role": "assistant", "content": "It is up.", "ts": ts}]
+    monkeypatch.setattr(wh, "_rehydrate_connection_history", _rehydrate)
+
+    async def scenario(_page, world):
+        world.waiting, world.saved = [brief], SavedReply(text="It is up.", turn_id="attempt-1", attempt=1)
+        async with _tab() as back:
+            await _until(lambda: _ended(back) == [(M1, False)])
+            world.saved = world.shown = None
+            back.send(_hers("and now?"))
+            await _until(lambda: world.briefs)
+            await world.attempt(1, {"type": "final", "llm_response": "Still up."})
+            await _until(lambda: len(_ended(back)) == 2)
+            seen = [(m["role"], m["content"]) for m in world.turns[0]["continuity_messages"] if m["role"] != "system"]
+            assert seen == [("user", "is the camera up?"), ("assistant", "It is up."), ("user", "and now?")]
+    durable(scenario)
+
+
+def test_a_page_that_joined_a_message_live_chat_took_hears_that(durable):
+    async def scenario(page, world):
+        world.may_submit.clear()
+        world.submitted = {**ACCEPTED, "accepted": False, "live_may_answer": True}
+        chat_id = await _sent(page, world)
+        await _drop(page)
+        async with _tab(chat_id) as back:
+            await _until(lambda: len(delivery._MESSAGES[chat_id].pages) == 2)
+            world.may_submit.set()
+            await _until(lambda: _ended(back) == [(chat_id, False)])
+            assert ["live chat answered" in f["error"] for f in _typed(back, "turn_error")] == [True]
+            assert world.live == [chat_id]
+    durable(scenario)

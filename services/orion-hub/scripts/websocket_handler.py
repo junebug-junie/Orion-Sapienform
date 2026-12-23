@@ -57,6 +57,7 @@ from scripts.turn_lanes import (
     Lane,
     LaneMessage,
     TurnSocket,
+    lane_for_label,
     lane_for_message,
 )
 from scripts.settings import settings
@@ -139,13 +140,43 @@ async def cancel_turns_for_connection(
     lanes = _ACTIVE_TURNS_BY_CONNECTION.get(str(connection_id or "").strip())
     if lanes is None:
         return []
+    # What waits for its lane now: a resumed one has a run to end although its turn never started here.
+    unjoined = [m for lane in lanes.lanes.values() for m in lane.waiting if m.resume is not None]
 
     async def _cancel(corr: str, kind: str) -> None:
         if await durable_chat_delivery.stop_message(corr, bus=bus, **_durable_chat_stores()):
             return
         await cancel_in_flight_turn(bus=bus, correlation_id=corr, kind=kind, reason=reason)
 
-    return await lanes.stop(_cancel, correlation_id=correlation_id, client_turn_id=client_turn_id)
+    stopped = await lanes.stop(_cancel, correlation_id=correlation_id, client_turn_id=client_turn_id)
+    for message in unjoined:
+        if message in stopped:
+            await durable_chat_delivery.stop_unjoined(message.resume, bus=bus, **_durable_chat_stores())
+    return stopped
+
+
+class _BrowserPage:
+    """One browser page as a durable message sees it (durable_chat_delivery.ChatPage)."""
+
+    def __init__(self, socket: TurnSocket, cache: Optional[BiometricsCache]) -> None:
+        self._socket, self._cache = socket, cache
+
+    @property
+    def open(self) -> bool:
+        return self._socket.open
+
+    async def send(self, frame: Dict[str, Any]) -> bool:
+        return await self._socket.send_json(await _with_biometrics(frame, cache=self._cache))
+
+
+def _restored_line(history: List[Dict[str, Any]], brief: Any) -> Optional[Dict[str, Any]]:
+    """Her message as _rehydrate_connection_history put it back: its row is saved, so its reply is in the list too."""
+    for item in history:
+        if item.get("role") == "user" and str(item.get("content") or "").strip() == brief.message.strip():
+            with contextlib.suppress(ValueError):
+                if abs((datetime.fromisoformat(str(item.get("ts"))) - brief.sent_at).total_seconds()) < 2:
+                    return item
+    return None
 
 
 async def _safe_ws_send_json(websocket: WebSocket, payload: Any) -> bool:
@@ -1015,7 +1046,9 @@ async def websocket_endpoint(websocket: WebSocket):
     # turn_closed_frames: the page is served from the checkout, so after a pull it can be newer than this
     # process. It ends a turn on turn_closed only when Hub says here that it sends one.
     await websocket.send_json(
-        {"type": "connection_ready", "connection_id": connection_id, "turn_closed_frames": True}
+        {"type": "connection_ready", "connection_id": connection_id, "turn_closed_frames": True,
+         # "session_hello" is answered with "turns_resumed" (_resume_messages).
+         "turns_resumed_frames": True}
     )
 
     # No sandbox git sync here any more (issue #4358): Orion can write the sandbox's .git/config, so
@@ -1096,11 +1129,61 @@ async def websocket_endpoint(websocket: WebSocket):
         if room_relay is not None:
             room_relay.register_connection(connection_id, tts_q)
 
+    async def _resume_messages(hello: Dict[str, Any]) -> None:
+        """Give this page the durable messages it should have again. It hears which ones before any frame of theirs, also
+        when there are none: a turn it still waits for and that is not in the list is lost."""
+        session_id = str(hello.get("session_id") or "").strip()
+        briefs = await durable_chat_delivery.messages_to_resume(
+            _durable_chat_stores()["pool"], session_id=session_id, open_turns=hello.get("open_turns")) if session_id else []
+        await _safe_ws_send_json(websocket, {
+            "kind": "turns_resumed",
+            "turns": [{"correlation_id": b.chat_correlation_id, "message": b.message, "sent_at": b.sent_at.isoformat(),
+                       "mode": b.mode, "attachments": [a.model_dump(mode="json") for a in b.attachments]} for b in briefs]})
+        for brief in briefs:
+            if not lanes.holds(brief.chat_correlation_id):
+                lanes.submit(
+                    lane_for_label(brief.fcc_model_label, unified_enabled=bool(settings.ORION_UNIFIED_TURN_ENABLED),
+                                   parallel_enabled=bool(getattr(settings, "HUB_PARALLEL_LANE_TURNS_ENABLED", True))),
+                    {"session_id": session_id, "mode": brief.mode}, resume=brief)
+
+    async def _rejoin_turn(lane: Lane, message: LaneMessage) -> None:
+        """A resumed message's place on its lane. Its run was made before, so nothing about her message is recorded again:
+        no mood capture, no reply stamp, no claim."""
+        brief = message.resume
+        chat_id, turns = brief.chat_correlation_id, int(getattr(settings, "HUB_CONTEXT_TURNS", 10))
+        lane.active_turn.update(correlation_id=chat_id, kind=brief.mode)
+        her_item = _restored_line(history, brief)
+        restored = her_item is not None
+        if her_item is None:
+            her_item = {"role": "user", "content": brief.message, "ts": brief.sent_at.isoformat(), STILL_ANSWERING_KEY: True}
+            history.append(her_item)
+            message.history_item = her_item
+        page = TurnSocket(websocket, correlation_id=chat_id)
+        try:
+            frames = await durable_chat_delivery.rejoin(
+                brief, bus=bus, page=_BrowserPage(page, biometrics_cache), **_durable_chat_stores())
+        finally:
+            lane.active_turn.update(correlation_id=None, kind=None)
+            message.can_stop = False
+        await page.send_json(await _with_biometrics({"state": "idle"}, cache=biometrics_cache))
+        reply_text = extract_unified_turn_final_text(frames)
+        if reply_text:
+            message.stopped = False
+            if page.open:
+                dispatch_tts_reply(text=reply_text, disable_tts=brief.disable_tts, tts_client=tts_client, tts_q=tts_q,
+                                   correlation_id=chat_id, session_id=brief.session_id, lane=brief.mode, bus=bus)
+        if not restored:
+            message.answered = append_live_assistant_reply(history, reply_text, answering=her_item)
+            trim_history_window(history, turns)
+
     async def _run_lane(lane: Lane) -> None:
         """One compute lane's turns, in order. Different lanes run at the same time (scripts/turn_lanes.py).
         Every `continue` below ends this turn: the page is told and the lane takes its next message."""
         active_turn = lane.active_turn
         async for message in lanes.messages(lane):
+            if message.resume is not None:
+                await _rejoin_turn(lane, message)
+                continue
             data = message.data
             # Every frame of this turn goes through here: a page that left must not end the turn before its
             # transcript is answered or its reply is saved.
@@ -1625,11 +1708,8 @@ async def websocket_endpoint(websocket: WebSocket):
                     # Stopped while "turn_started" was being sent: no run is made. From here to the message's
                     # entry in durable_chat_delivery nothing is awaited, so a later Stop finds that entry.
                     if brief is not None and not message.stopped:
-                        async def _to_page(frame: Dict[str, Any], _page: TurnSocket = turn_page) -> bool:
-                            return await _page.send_json(await _with_biometrics(frame, cache=biometrics_cache))
-
                         durable_frames = await durable_chat_delivery.answer_durably(
-                            brief, bus=bus, page=_to_page, reply_stamp=reply_stamp, continuity=continuity,
+                            brief, bus=bus, page=_BrowserPage(turn_page, biometrics_cache), reply_stamp=reply_stamp, continuity=continuity,
                             presence=data.get("presence_context"),
                             source=_hub_source(), **_durable_chat_stores())
                     if durable_frames is not None or message.stopped:
@@ -2716,6 +2796,7 @@ async def websocket_endpoint(websocket: WebSocket):
                     connection_id,
                     data.get("session_id"),
                 )
+                await _resume_messages(data)
                 continue
 
             lanes.submit(

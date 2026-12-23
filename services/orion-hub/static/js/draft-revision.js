@@ -138,7 +138,14 @@
     return true;
   }
 
-  const api = { revisedLabel, findDraft, showDraft, settleWithFinal, settleWithoutFinal };
+  // The attempt that wrote this draft gave no reply and is asked again: its draft goes, so the next one can show.
+  function dropDraft(container, correlationId) {
+    const draft = findDraft(container, correlationId);
+    if (draft) container.removeChild(draft);
+    return Boolean(draft);
+  }
+
+  const api = { revisedLabel, findDraft, showDraft, settleWithFinal, settleWithoutFinal, dropDraft };
 
   global.OrionDraftRevision = api;
   if (typeof module !== 'undefined' && module.exports) {

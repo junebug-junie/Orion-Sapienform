@@ -137,6 +137,8 @@
     const routing = asObject(root.routingDebug) || asObject(root.routing_debug) || {};
     const linkage = asObject(root.trace_linkage) || asObject(root.traceLinkage) || {};
     return firstText([
+      // One attempt at a durable message: its records are under its own id, not the message's.
+      root.attemptCorrelationId,
       root.root_correlation_id,
       root.rootCorrelationId,
       linkage.root_correlation_id,

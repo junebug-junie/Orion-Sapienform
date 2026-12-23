@@ -134,6 +134,15 @@ Page:
 9. Tests: `turn-tracker.test.js` and `draft-revision.test.js` (the Python wrapper pins the number of cases), and the socket side in
    `tests/test_durable_chat_delivery.py`.
 
+Built on 2026-12-23. Differences from the plan above:
+
+- An unnamed message in this process is given back only while it has no final yet. After that the database decides, because it knows what was shown.
+- A reply is drawn once per page (`turnRepliesShown` in `app.js`). A turn that had its final or its error before the socket closed is finished, not asked for.
+- Stop on a resumed message that still waits for its lane ends its run too (`stop_unjoined`).
+- A page that names a message which live chat took meanwhile gets an error line that says so.
+- Known gap: a page refreshed so fast that Hub has not seen the old socket close is not given its running message. Another refresh gives it.
+- Known gap: a message whose `turn_started` never reached the page is marked lost there and then drawn a second time, with its running turn.
+
 ### Checked on 2026-12-23 by reading
 
 - A held chat turn names the route `agent`, but the gateway runs every call on the hold's own card. An Orion turn asks for the chat lane, so it gets the

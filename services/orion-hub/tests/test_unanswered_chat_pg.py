@@ -232,3 +232,41 @@ async def test_a_message_she_read_the_reply_to_or_that_was_closed_is_not_unanswe
     else:
         await path.close_message(pool, chat_correlation_id=M1, reason=ended)
     assert await path.mark_unanswered(pool) == []
+
+
+async def _resume(pool, *named, session="s1"):
+    rows = await path.messages_to_resume(pool, session_id=session, named=list(named), max_age_sec=86400)
+    return [row["chat_correlation_id"] for row in rows]
+
+
+@pytest.mark.asyncio
+async def test_a_page_gets_back_what_is_still_open_in_its_session_oldest_first(pool):
+    await _claimed(pool, M2, ago=timedelta(minutes=2))
+    assert await _resume(pool) == [], "no run was registered, so there is no brief to give back"
+    await _run(pool, None, M2)
+    await _claimed(pool, M1, ago=timedelta(hours=2))
+    await _run(pool, "completed", M1)
+    assert await _resume(pool) == [M1, M2]
+    assert await _resume(pool, M1, session="s2") == []
+    row = (await path.messages_to_resume(pool, session_id="s1", named=[], max_age_sec=86400))[0]
+    brief = json.loads(row["brief"]) if isinstance(row["brief"], str) else row["brief"]
+    assert ChatOrionTurnBriefV1.model_validate(brief).message == "how was  your day?"
+
+
+@pytest.mark.parametrize("ended, named, given", [
+    ("shown", False, False), ("shown", True, True),      # a dead socket can take a frame: the page still waits
+    ("told", False, False), ("told", True, True),
+    ("stopped", True, False), ("declined", True, False), ("unanswered", True, False), ("old", True, False)])
+@pytest.mark.asyncio
+async def test_what_is_over_is_given_back_only_to_a_page_that_still_waits_for_it(pool, ended, named, given):
+    await _claimed(pool, ago=timedelta(hours=25) if ended == "old" else OLD)
+    await _run(pool, "failed")
+    if ended == "shown":
+        await path.mark_shown(pool, chat_correlation_id=M1, turn_id="a1", attempt=1, text="a reply")
+    elif ended == "told":
+        await path.mark_told(pool, chat_correlation_id=M1)
+    elif ended == "unanswered":
+        assert await path.mark_unanswered(pool)
+    elif ended != "old":
+        await path.close_message(pool, chat_correlation_id=M1, reason=ended)
+    assert await _resume(pool, *([M1] if named else [])) == ([M1] if given else [])

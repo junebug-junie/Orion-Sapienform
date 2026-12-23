@@ -11,17 +11,19 @@ but not in the page's own turn. One ``ChatMessage`` joins the two, by message id
 She sees one reply. A final is recorded as shown (``chat_turn_path.mark_shown``) before it is sent, and an attempt whose
 reply will be retried sends none. An error is held back while a retry is left: the page gets ``turn_retry`` instead.
 
-An attempt can have no page: Hub restarted, and she has not come back. It then runs and saves as always.
+An attempt can have no page: Hub restarted, and she has not come back. It then runs and saves as always. When a page
+connects, ``messages_to_resume`` says which messages it should have again, and its lane calls ``rejoin`` for each one.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, AsyncIterator, Awaitable, Callable, Mapping, Optional
+from typing import Any, AsyncIterator, Awaitable, Mapping, Optional, Protocol
 
 from pydantic import ValidationError
 
@@ -34,8 +36,16 @@ from scripts.turn_cancel import cancel_in_flight_turn
 
 logger = logging.getLogger("orion-hub.durable_chat")
 
-# Sends one frame to one open page. True when the page took it.
-SendFrame = Callable[[dict[str, Any]], Awaitable[bool]]
+
+class ChatPage(Protocol):
+    """One browser page waiting for a message."""
+
+    @property
+    def open(self) -> bool: ...
+
+    async def send(self, frame: dict[str, Any]) -> bool:
+        """True when the page took it."""
+
 
 RUN_POLL_SEC = 5.0
 # A run nobody has registered this long after its submit is not coming.
@@ -44,16 +54,22 @@ RUN_MISSING_SEC = 180.0
 ATTEMPT_MAX_SEC = 7200.0
 # How long a message may wait for a GPU, on top of one attempt's time.
 QUEUE_MAX_SEC = 3600.0
+# A message older than this is not given back to a page that connects.
+RESUME_MAX_AGE_SEC = 24 * 3600.0
+OPEN_TURNS_MAX = 20
 _RUN_ENDED = ("completed", "failed", "cancelled", "abandoned")
 
 ANSWERED, DECLINED, STOPPED, FAILED = "answered", "declined", "stopped", "failed"
+# Live chat took the message, on the page that sent it.
+GONE_LIVE = "live"
 
 
 @dataclass(eq=False)
 class ChatMessage:
     chat_id: str
     session_id: str
-    pages: list[SendFrame] = field(default_factory=list)
+    pages: list[ChatPage] = field(default_factory=list)
+    brief: Optional[ChatOrionTurnBriefV1] = None
     # What only this Hub process knows about the message. After a restart an attempt reads these from the database.
     reply_stamp: Optional[dict[str, Any]] = None
     continuity: Optional[list[dict[str, Any]]] = None
@@ -66,6 +82,8 @@ class ChatMessage:
         default_factory=lambda: asyncio.get_running_loop().create_future())
     # Held while a reply is being shown or the message is being stopped: one of them wins.
     deciding: asyncio.Lock = field(default_factory=asyncio.Lock)
+    # Two pages can see the run's end at once: one of them settles it.
+    ending: asyncio.Lock = field(default_factory=asyncio.Lock)
     # The final frame of an attempt that is still sending its last frames.
     final: Optional[dict[str, Any]] = None
     users: int = 0
@@ -78,16 +96,17 @@ class ChatMessage:
         if not self.over:
             self.outcome.set_result((how, list(frames)))
 
-    async def send(self, frame: dict[str, Any]) -> bool:
+    async def send(self, frame: dict[str, Any], *, to: Optional[ChatPage] = None) -> bool:
         took = False
-        for page in list(self.pages):
+        for page in [to] if to is not None else list(self.pages):
             try:
-                took = bool(await page(frame)) or took
+                took = bool(await page.send(frame)) or took
             except Exception:  # noqa: BLE001 -- one page's trouble must not end the turn
                 logger.warning("durable_chat_send_failed corr=%s", self.chat_id, exc_info=True)
         return took
 
-    async def show(self, pool: Any, frame: dict[str, Any], *, turn_id: str, attempt: Optional[int]) -> bool:
+    async def show(self, pool: Any, frame: dict[str, Any], *, turn_id: str, attempt: Optional[int],
+                   to: Optional[ChatPage] = None) -> bool:
         """Put one reply on her page, once. False: she already read another one, or the message is closed."""
         if not self.pages:
             return True
@@ -100,7 +119,7 @@ class ChatMessage:
         if not first:
             logger.info("durable_chat_reply_not_shown corr=%s turn=%s reason=already_shown_or_closed", self.chat_id, turn_id)
             return False
-        if not await self.send(frame):
+        if not await self.send(frame, to=to):
             with contextlib.suppress(Exception):
                 await path.unmark_shown(pool, chat_correlation_id=self.chat_id, turn_id=turn_id)
         return True
@@ -236,15 +255,15 @@ def brief_for(
 
 
 async def answer_durably(
-    brief: ChatOrionTurnBriefV1, *, bus: Any, pool: Any, runs: Any, source: ServiceRef, page: SendFrame,
+    brief: ChatOrionTurnBriefV1, *, bus: Any, pool: Any, runs: Any, source: ServiceRef, page: ChatPage,
     reply_stamp: dict[str, Any], continuity: list[dict[str, Any]], presence: Any = None,
 ) -> Optional[list[dict[str, Any]]]:
     """Her message's frames once it is over, or None when live chat may answer it instead."""
     async with message_for(brief.chat_correlation_id, brief.session_id) as message:
         message.pages.append(page)
-        message.reply_stamp, message.continuity = reply_stamp, continuity
+        message.brief, message.reply_stamp, message.continuity = brief, reply_stamp, continuity
         message.presence = dict(presence) if isinstance(presence, Mapping) else None
-        deadline = brief.sent_at + timedelta(seconds=QUEUE_MAX_SEC + brief.timeout_sec)
+        deadline = _deadline(brief)
         submit = asyncio.create_task(submit_durable_chat_turn(bus, pool, brief, source=source, deadline_at=deadline))
         try:
             await asyncio.wait({submit, message.outcome}, return_when=asyncio.FIRST_COMPLETED)
@@ -254,6 +273,7 @@ async def answer_durably(
             elif not message.over:
                 result = submit.result()
                 if result["live_may_answer"]:
+                    message.end(GONE_LIVE)
                     return None
                 if not result["accepted"] and result["attempts"] == 0:
                     await _fail(message, pool, f"durable_chat_refused: {result['error']}")
@@ -265,6 +285,88 @@ async def answer_durably(
         how, frames = message.outcome.result()
         logger.info("durable_chat_message_over corr=%s how=%s", message.chat_id, how)
         return frames
+
+
+def _deadline(brief: ChatOrionTurnBriefV1) -> datetime:
+    return brief.sent_at + timedelta(seconds=QUEUE_MAX_SEC + brief.timeout_sec)
+
+
+# --- a page that comes back ------------------------------------------------
+
+
+async def messages_to_resume(pool: Any, *, session_id: str, open_turns: Any) -> list[ChatOrionTurnBriefV1]:
+    """The messages a page that just connected should have again, in the order she sent them: those it still waits for
+    (``open_turns``, message ids), and those of its session that no open page has and whose end she was never shown."""
+    named = [str(item)[:128] for item in open_turns if isinstance(item, str)][:OPEN_TURNS_MAX] if isinstance(open_turns, list) else []
+    found: dict[str, ChatOrionTurnBriefV1] = {}
+    try:
+        rows = await path.messages_to_resume(pool, session_id=session_id, named=named, max_age_sec=RESUME_MAX_AGE_SEC) if pool else []
+    except Exception:  # noqa: BLE001 -- what this process still runs is given back all the same
+        logger.warning("durable_chat_resume_unread session=%s", session_id, exc_info=True)
+        rows = []
+    for row in rows:
+        try:
+            raw = row["brief"]
+            found[row["chat_correlation_id"]] = ChatOrionTurnBriefV1.model_validate(json.loads(raw) if isinstance(raw, str) else raw)
+        except ValueError as exc:
+            logger.warning("durable_chat_resume_brief_unreadable corr=%s err=%s", row["chat_correlation_id"], type(exc).__name__)
+    for chat_id, message in _MESSAGES.items():
+        if message.session_id != session_id:
+            continue
+        if message.over and message.outcome.result()[0] != ANSWERED:
+            found.pop(chat_id, None)    # stopped, declined or failed: the page that had it was told
+        elif message.brief is not None and (chat_id in named or (message.final is None and not message.over)):
+            found[chat_id] = message.brief    # also one whose run is not registered yet
+        if chat_id not in named and any(page.open for page in message.pages):
+            found.pop(chat_id, None)
+    return sorted(found.values(), key=lambda brief: brief.sent_at)
+
+
+async def rejoin(brief: ChatOrionTurnBriefV1, *, bus: Any, pool: Any, runs: Any, page: ChatPage) -> list[dict[str, Any]]:
+    """``answer_durably`` for a message whose run exists already: its frames once it is over."""
+    async with message_for(brief.chat_correlation_id, brief.session_id) as message:
+        message.brief = message.brief or brief
+        async with message.deciding:    # so a reply is either sent to this page by its attempt, or found here
+            message.pages.append(page)
+            over = message.over
+            sent = message.outcome.result()[1] if over else [message.final] if message.final is not None else []
+            for frame in sent:
+                if frame.get("type") == "final":
+                    await message.show(pool, frame, turn_id=str(frame.get("attempt_correlation_id") or message.chat_id),
+                                       attempt=frame.get("attempt"), to=page)
+                else:
+                    await message.send(frame, to=page)
+        if not over:
+            if not sent:
+                await _show_known_reply(message, pool)
+            await _wait(message, brief, bus=bus, pool=pool, runs=runs, deadline=_deadline(brief), look_now=True)
+        how, frames = message.outcome.result()
+        if how == GONE_LIVE:
+            frames = [{"type": "turn_error", "phase": "durable", "correlation_id": message.chat_id, "finalize_ran": False,
+                       "error": "live chat answered this message on the connection that dropped; that reply is not shown here"}]
+            await message.send(frames[0], to=page)
+        logger.info("durable_chat_message_rejoined corr=%s how=%s", message.chat_id, how)
+        return frames
+
+
+async def _show_known_reply(message: ChatMessage, pool: Any) -> None:
+    """The reply she was sent before, else the one that is saved. The one she was sent goes first: it is what she may have read."""
+    try:
+        shown = await path.shown_reply(pool, chat_correlation_id=message.chat_id)
+        saved = None if shown else await saved_reply(pool, chat_correlation_id=message.chat_id)
+    except Exception:  # noqa: BLE001 -- the run's end still brings it
+        logger.warning("durable_chat_known_reply_unread corr=%s", message.chat_id, exc_info=True)
+        return
+    if shown:
+        await show_saved(message, pool, shown["shown_text"], turn_id=shown["shown_turn_id"], attempt=shown["shown_attempt"])
+    elif saved is not None:
+        await show_saved(message, pool, saved.text, turn_id=saved.turn_id, attempt=saved.attempt)
+
+
+async def stop_unjoined(brief: ChatOrionTurnBriefV1, *, bus: Any, pool: Any, runs: Any) -> None:
+    """She pressed Stop on a message given back to her page while it still waited for its lane, so no page joined it."""
+    async with message_for(brief.chat_correlation_id, brief.session_id):
+        await stop_message(brief.chat_correlation_id, bus=bus, pool=pool, runs=runs)
 
 
 async def stop_message(chat_id: str, *, bus: Any, pool: Any, runs: Any) -> bool:
@@ -304,11 +406,13 @@ async def _stop_after_submit(submit: "asyncio.Task[Any]", message: ChatMessage, 
         await _close_and_cancel(message, bus=bus, pool=pool, runs=runs)
 
 
-async def _wait(message: ChatMessage, brief: ChatOrionTurnBriefV1, *, bus: Any, pool: Any, runs: Any, deadline: datetime) -> None:
+async def _wait(message: ChatMessage, brief: ChatOrionTurnBriefV1, *, bus: Any, pool: Any, runs: Any, deadline: datetime,
+                look_now: bool = False) -> None:
     """Until an attempt ends the message, or its run ends without one."""
     run_id, missing_since = chat_turn_run_id(message.chat_id), None
     while True:
-        await asyncio.wait({message.outcome}, timeout=RUN_POLL_SEC)
+        await asyncio.wait({message.outcome}, timeout=0 if look_now else RUN_POLL_SEC)
+        look_now = False
         if message.over:
             return
         now = datetime.now(timezone.utc)
@@ -325,7 +429,9 @@ async def _wait(message: ChatMessage, brief: ChatOrionTurnBriefV1, *, bus: Any, 
             continue
         missing_since = None
         if run.get("status") in _RUN_ENDED:
-            await _end_with_run(message, brief, run, bus=bus, pool=pool)
+            async with message.ending:
+                if not message.over:
+                    await _end_with_run(message, brief, run, bus=bus, pool=pool)
             return
 
 

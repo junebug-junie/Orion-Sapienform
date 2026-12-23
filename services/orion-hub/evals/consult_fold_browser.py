@@ -24,6 +24,8 @@ Run (needs the `playwright` Python package and a Chromium for it; Tailwind comes
 
     python services/orion-hub/evals/consult_fold_browser.py
 
+Set CHAT_SCROLL_BROWSER to firefox or webkit to run it there (default chromium). CI runs all three.
+
 Exit 0 on pass, 1 on any failed check.
 """
 
@@ -93,11 +95,14 @@ def slow_picture_url() -> str:
 # is spelled, the scroll methods, a focus() in the thread that moves it, and a hash change that names a row.
 # A scroll that the browser itself calls, such as setTimeout(row.scrollIntoView.bind(row)), has no page file on
 # its stack and counts too; this check's own writes are known by Playwright's frame. armed() below makes one
-# jump of each kind on every page, so a trap that is not there fails. Not seen: a scroll setter borrowed from another
-# frame's prototype, a focus() in WebKit (it scrolls after focus() returns, so armed() fails there), reportValidity(), a second click on a link to the same #row, a page that loads with #row.
+# jump of each kind on every page, so a trap that is not there fails. Not seen: in WebKit, a focus()
+# with an allowed scroll right behind it; a scroll setter borrowed from another
+# frame's prototype, reportValidity(), a second click on a link to the same #row, a page that loads with #row.
 TRAP = """(() => {
   const thread = () => document.getElementById('conversation');
+  let looks = 0;   // every scroll this trap was told about, allowed or not
   function look() {
+    looks += 1;
     // Only the innermost page file counts, on purpose: a new file that does the scrolling must be named here.
     const stack = new Error().stack.split('\\n');
     const from = stack.find(l => l.includes('hub.smoke'));
@@ -125,7 +130,15 @@ TRAP = """(() => {
       const t = thread();
       const was = t && t.contains(this) ? t.scrollTop : null;
       const out = focus.apply(this, a);
-      if (was !== null && t.scrollTop !== was) look();
+      if (was === null) return out;
+      if (t.scrollTop !== was) { look(); return out; }
+      // WebKit scrolls to the focused row a moment after focus() returns. If chat has moved two frames on and
+      // nothing else asked for it, this focus did it.
+      const seen = looks, stack = new Error().stack.split('\\n');
+      const by = stack.find(l => l.includes('hub.smoke')) || (!stack.some(l => /UtilityScript|\\bevaluate@/.test(l)) && 'called by the browser, no page file');
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (by && looks === seen && t.clientHeight && t.scrollTop !== was) console.error('CHAT-JUMP ' + by.trim());
+      }));
       return out;
     };
   }
@@ -169,6 +182,9 @@ def run() -> int:
 
     # Newer Chromium refuses to let this page, which is not https, load the slow picture from 127.0.0.1.
     local_ok = ["--disable-features=LocalNetworkAccessChecks"]
+    engine = os.environ.get("CHAT_SCROLL_BROWSER", "").strip() or "chromium"
+    if engine not in ("chromium", "firefox", "webkit"):
+        raise SystemExit(f"CHAT_SCROLL_BROWSER must be chromium, firefox or webkit, not {engine!r}")
     failures: list = []
     index_html = render_index()
     slow_picture = slow_picture_url()
@@ -241,7 +257,7 @@ def run() -> int:
     many_threads = {"on": False}
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(args=local_ok)
+        browser = getattr(p, engine).launch(args=local_ok if engine == "chromium" else [])
         page = browser.new_page(viewport={"width": 1440, "height": 1000})
         errors: list = []
         jumps: list = []
@@ -518,6 +534,15 @@ def run() -> int:
 
         # Everything that lands in chat: scrolled up, the text she reads does not move; at the bottom, chat follows.
         gap = "() => { const c = document.getElementById('conversation'); return Math.round(c.scrollHeight - c.scrollTop - c.clientHeight); }"
+
+        def bottom_gap() -> int:
+            # Chat is put back at the bottom just after the page is laid out again. Give a slow machine 3 s.
+            for _ in range(30):
+                if page.evaluate(gap) <= 1:
+                    break
+                page.wait_for_timeout(100)
+            return page.evaluate(gap)
+
         mark = """() => { const c = document.getElementById('conversation'); const top = c.getBoundingClientRect().top;
             window.readRow = Array.from(c.children).find(n => n.getBoundingClientRect().top >= top + 5); }"""
         row_top = "() => Math.round(window.readRow.getBoundingClientRect().top)"
@@ -595,8 +620,8 @@ def run() -> int:
             page.evaluate("() => { location.hash = '#hub'; }")
             page.locator("#conversation").wait_for(state="visible")
             page.wait_for_timeout(200)
+            g = page.evaluate(gap) if up else bottom_gap()
             back = page.evaluate("() => document.getElementById('conversation').scrollTop")
-            g = page.evaluate(gap)
             check(abs(back - top) <= 2 if up else g <= 1,
                   f"back from another tab, {'scrolled up: same place' if up else 'at the bottom: the new message is in view'} (top {top:.0f} -> {back:.0f}, gap {g})")
 
@@ -630,7 +655,7 @@ def run() -> int:
         fresh()
         page.set_viewport_size({"width": 1000, "height": 1000})
         page.wait_for_timeout(300)
-        g = page.evaluate(gap)
+        g = bottom_gap()
         say("After the resize. " + long)
         page.wait_for_timeout(200)
         check(g <= 1 and page.evaluate(gap) <= 1, f"at the bottom: a narrower window keeps the bottom and chat still follows (gap {g}, then {page.evaluate(gap)})")
@@ -852,7 +877,9 @@ def run() -> int:
         # Headless Chromium hides scrollbars. With real ones, opening a consult in a short chat brings one in,
         # which narrows the thread. She must stay at the top of what she opened.
         many_threads["on"] = False
-        wide = p.chromium.launch(args=local_ok, ignore_default_args=["--hide-scrollbars"])
+        # Playwright's Firefox and WebKit draw scrollbars over the text, so the case cannot arise there.
+        chromium = engine == "chromium"
+        wide = getattr(p, engine).launch(args=local_ok if chromium else [], ignore_default_args=["--hide-scrollbars"] if chromium else None)
         page = wide.new_page(viewport={"width": 1440, "height": 1000})
         trap(page)
         page.on("pageerror", lambda exc: errors.append(str(exc)))
@@ -871,9 +898,9 @@ def run() -> int:
         w, g = page.evaluate(width), page.evaluate(gap)
         page.locator("[data-consult-preview]").click()
         page.wait_for_timeout(300)
-        check(g == 0 and page.evaluate(width) < w and page.evaluate(scroll_top) == 0,
-              f"opening a consult in a short chat: the scrollbar it brings does not move her (width {w} -> {page.evaluate(width)}, top {page.evaluate(scroll_top)})")
-        armed(page, "page with real scrollbars")
+        check(g == 0 and (page.evaluate(width) < w or not chromium) and page.evaluate(scroll_top) == 0,
+              f"opening a consult in a short chat: {'the scrollbar it brings does not move her' if chromium else 'she stays at its top (no scrollbar with a width here)'} (width {w} -> {page.evaluate(width)}, top {page.evaluate(scroll_top)})")
+        armed(page, "page with real scrollbars" if chromium else "second page")
         wide.close()
 
         # Without chat-scroll.js her message to Orion never leaves the page. The page must say so, not just keep it in the box.

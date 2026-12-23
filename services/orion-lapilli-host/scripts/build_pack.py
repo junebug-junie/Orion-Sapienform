@@ -89,14 +89,8 @@ def stream(url, part, size):
                     next_note = time.monotonic() + 60
 
 
-def fetch_one(source):
-    (repo, revision), name, size, digest = source
-    done = BUILD / name
-    if done.exists():
-        check(done, size, digest)
-        log(f"{name}: already here, sha256 ok")
-        return
-    part = BUILD / f"{name}.part"
+def download(source, part):
+    (repo, revision), name, size, _digest = source
     url = f"https://huggingface.co/{repo}/resolve/{revision}/{name}"
     for attempt in range(1, ATTEMPTS + 1):
         try:
@@ -109,7 +103,25 @@ def fetch_one(source):
             time.sleep(min(60, 5 * attempt))
     else:
         raise RuntimeError(f"{name}: gave up after {ATTEMPTS} attempts; run fetch again to resume")
-    check(part, size, digest)
+
+
+def fetch_one(source):
+    _origin, name, size, digest = source
+    done = BUILD / name
+    if done.exists():
+        check(done, size, digest)
+        log(f"{name}: already here, sha256 ok")
+        return
+    part = BUILD / f"{name}.part"
+    download(source, part)
+    try:
+        check(part, size, digest)
+    except ValueError as exc:
+        # A full-size file with wrong bytes can never be resumed into a right one: start it over, once.
+        log(f"{exc}; downloading it again from the start")
+        part.unlink()
+        download(source, part)
+        check(part, size, digest)
     part.rename(done)
     log(f"{name}: done, sha256 ok")
 

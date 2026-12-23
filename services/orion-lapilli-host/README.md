@@ -17,11 +17,13 @@ window: [the runbook](../../docs/runbooks/hecate-deep-thinking.md), "Lapilli cha
 | `scripts/build_image.sh` | builds the image on hecate from Lapilli commit `255981e` |
 | `scripts/build_pack.py` | downloads the sources, makes the model pack, checks every hash |
 
-There is no `.env`: the compose file holds every value, and nothing here is secret.
+The compose file holds every value and nothing here is secret. The deploy wrapper insists on a `.env`, so
+`hecate-lapilli.sh` copies `.env_example` to `.env` when it is missing.
 
-The gateway sends it OpenAI and Anthropic calls. JSON schemas go in OpenAI's named form, the only one Lapilli reads,
-and Lapilli holds the answer to the schema while it writes. So the gateway does not repair its answers as it does
-Strata's.
+The gateway sends it OpenAI and Anthropic calls. For calls that come over the bus, the gateway puts a JSON schema in
+OpenAI's named form, the only one Lapilli reads. Lapilli holds the answer to the schema while it writes, so the gateway
+does not repair its answers as it does Strata's. A direct HTTP caller's `response_format` is passed on unchanged:
+`{"type": "json_object", "schema": …}` is accepted, but its schema is ignored.
 
 ## Build it (hecate, no GPU needed, vLLM can stay up)
 
@@ -30,6 +32,7 @@ The sources (242 GB) go in the Docker volume `orion-lapilli-build`. The finished
 
 ```bash
 services/orion-lapilli-host/scripts/build_image.sh
+mkdir -p /mnt/models/lapilli
 docker run --rm --init --cpuset-cpus 0-19,40-59 -v orion-lapilli-build:/build -v "$PWD/services/orion-lapilli-host/scripts/build_pack.py:/build_pack.py:ro" python:3.12-slim python -I /build_pack.py fetch
 docker run --rm --init --network none --user "$(id -u):$(id -g)" --cpuset-cpus 0-19,40-59 --entrypoint python3 -v orion-lapilli-build:/build:ro -v /mnt/models/lapilli:/models -v "$PWD/services/orion-lapilli-host/scripts/build_pack.py:/build_pack.py:ro" orion-lapilli-host:255981e -I /build_pack.py convert
 ```

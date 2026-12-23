@@ -365,7 +365,9 @@ services/orion-vllm-host/scripts/hecate-deep.sh stop
 LAPILLI_CONFIG=hecate-2x-peer-exclusive.json services/orion-lapilli-host/scripts/hecate-lapilli.sh up -d --no-build
 ```
 
-That is run A. Run B is the same command without `LAPILLI_CONFIG`. The engine sits behind the lane door on 8021,
+That is run A. Run B is the same command without `LAPILLI_CONFIG`. Lapilli can turn `peer-exclusive` on by itself
+when RAM is short, so check the start log before calling run B the baseline. Sample the engine with
+`sample_engine.py --backend lapilli`. The engine sits behind the lane door on 8021,
 as vLLM does. To go back, stop it with `hecate-lapilli.sh stop` and follow the Strata return steps.
 
 ### Strata evidence

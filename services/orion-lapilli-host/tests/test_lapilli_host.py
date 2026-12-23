@@ -4,7 +4,10 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
+import shutil
+import subprocess
 
 import pytest
 import yaml
@@ -70,16 +73,82 @@ def test_engine_is_reachable_only_through_the_lane_door():
     assert compose()["hecate-lapilli"]["ports"] == ["127.0.0.1:18021:8080"]
 
 
-def test_every_agent_deep_engine_refuses_to_start_beside_the_others():
-    engines = {
-        "orion-hecate-vllm-host": ROOT / "services/orion-vllm-host/scripts/hecate-deep.sh",
-        "orion-hecate-strata-deep-eval": ROOT / "services/orion-llamacpp-host/scripts/hecate-strata-eval.sh",
-        "orion-hecate-lapilli": SERVICE / "scripts/hecate-lapilli.sh",
-    }
-    assert compose()["hecate-lapilli"]["container_name"] in engines
-    for own, script in engines.items():
-        for other in engines.keys() - {own}:
-            assert other in script.read_text(), f"{script.name} does not check {other}"
+# ── the start scripts, run for real against a stub docker and a stub deploy wrapper ─────────
+
+VLLM, STRATA, LAPILLI = "orion-hecate-vllm-host", "orion-hecate-strata-deep-eval", "orion-hecate-lapilli"
+WRAPPERS = {
+    VLLM: "services/orion-vllm-host/scripts/hecate-deep.sh",
+    STRATA: "services/orion-llamacpp-host/scripts/hecate-strata-eval.sh",
+    LAPILLI: "services/orion-lapilli-host/scripts/hecate-lapilli.sh",
+}
+# Like scripts/safe_docker_build.sh, the stub refuses a service that has no .env.
+SAFE_BUILD = """#!/bin/sh
+[ -s "services/$1/.env" ] || { echo "REFUSING to deploy $1: no .env" >&2; exit 1; }
+echo "$@" >> calls
+"""
+DOCKER = """#!/bin/sh
+for last; do :; done
+[ "$last" = "$RUNNING" ] && echo true || echo false
+"""
+
+
+@pytest.fixture
+def run_wrapper(tmp_path):
+    for wrapper in WRAPPERS.values():
+        (tmp_path / wrapper).parent.mkdir(parents=True)
+        shutil.copy(ROOT / wrapper, tmp_path / wrapper)
+    shutil.copy(SERVICE / ".env_example", tmp_path / "services/orion-lapilli-host/.env_example")
+    shutil.copytree(SERVICE / "config", tmp_path / "services/orion-lapilli-host/config")
+    (tmp_path / "services/orion-lane-door").mkdir()
+    shutil.copy(ROOT / "services/orion-lane-door/.env_example", tmp_path / "services/orion-lane-door/.env_example")
+    for service in ("orion-lane-door", "orion-vllm-host", "orion-llamacpp-host"):
+        (tmp_path / f"services/{service}/.env").write_text("PROJECT=orion\n")
+    stubs = {"scripts/safe_docker_build.sh": SAFE_BUILD, "bin/docker": DOCKER,
+             "bin/hostname": "#!/bin/sh\necho hecate\n", "bin/stat": "#!/bin/sh\necho 115250943691\n"}
+    for name, body in stubs.items():
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text(body)
+        (tmp_path / name).chmod(0o755)
+
+    def run(own, *args, running="", **env):
+        (tmp_path / "calls").unlink(missing_ok=True)
+        done = subprocess.run(["bash", str(tmp_path / WRAPPERS[own]), *args], capture_output=True, text=True,
+                              env={**os.environ, "PATH": f"{tmp_path}/bin:{os.environ['PATH']}", "RUNNING": running, **env})
+        calls = (tmp_path / "calls").read_text().splitlines() if (tmp_path / "calls").exists() else []
+        return done, calls
+    return run
+
+
+def test_up_starts_the_door_then_the_engine_on_a_fresh_checkout(run_wrapper):
+    done, calls = run_wrapper(LAPILLI, "up", "-d", "--no-build")
+    assert done.returncode == 0, done.stderr
+    assert [c.split()[0] for c in calls] == ["orion-lane-door", "orion-lapilli-host"]
+    assert calls[1] == "orion-lapilli-host --compose-file docker-compose.hecate.yml up -d --no-build"
+
+
+def test_up_refuses_a_config_that_does_not_exist(run_wrapper):
+    done, calls = run_wrapper(LAPILLI, "up", "-d", LAPILLI_CONFIG="typo.json")
+    assert done.returncode == 1 and "No such config" in done.stderr and calls == []
+
+
+def test_env_file_never_names_the_config_switch():
+    # safe_docker_build.sh drops a shell variable that .env also names, so run A would silently become run B.
+    lines = (SERVICE / ".env_example").read_text().splitlines()
+    assert [line for line in lines if not line.startswith("#")] == ["PROJECT=orion"]
+
+
+@pytest.mark.parametrize("own,other", [(own, other) for own in WRAPPERS for other in WRAPPERS if own != other])
+def test_every_agent_deep_engine_refuses_to_start_beside_the_others(run_wrapper, own, other):
+    done, calls = run_wrapper(own, "up", "-d", running=other)
+    assert done.returncode == 1 and other in done.stderr and calls == []
+
+
+@pytest.mark.parametrize("own,other", [(LAPILLI, VLLM), (VLLM, LAPILLI)])
+def test_stop_closes_the_shared_door_only_when_the_other_engine_is_down(run_wrapper, own, other):
+    done, calls = run_wrapper(own, "stop", running=own)
+    assert done.returncode == 0 and [c.split()[0] for c in calls] == ["orion-lane-door", WRAPPERS[own].split("/")[1]]
+    done, calls = run_wrapper(own, "down", running=other)
+    assert done.returncode == 0 and [c.split()[0] for c in calls] == [WRAPPERS[own].split("/")[1]]
 
 
 # ── build_pack.py ───────────────────────────────────────────────────────────────────────────
@@ -133,6 +202,13 @@ def test_a_wrong_hash_is_refused_and_never_gets_the_final_name(build_pack, monke
     with pytest.raises(ValueError, match="sha256"):
         build_pack.fetch_one(source(digest="0" * 64))
     assert not (tmp_path / "part.gguf").exists()
+
+
+def test_a_full_size_file_with_wrong_bytes_is_downloaded_again(build_pack, monkeypatch, tmp_path):
+    (tmp_path / "part.gguf.part").write_bytes(b"x" * len(BODY))
+    monkeypatch.setattr(build_pack.urllib.request, "urlopen", lambda request, timeout: Response(BODY, 206))
+    build_pack.fetch_one(source())
+    assert (tmp_path / "part.gguf").read_bytes() == BODY
 
 
 def test_convert_names_the_pack_only_after_it_verifies(build_pack, monkeypatch, tmp_path):

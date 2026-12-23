@@ -20,6 +20,12 @@ def sample(url, backend='vllm'):
         return {'unix_s': time.time(), 'backend': backend,
                 'metrics': {key: data.get(key) for key in
                             ('engine', 'live', 'requests', 'totals', 'conversation_cache')}}
+    if backend == 'lapilli':
+        # Lapilli 255981e Service.metrics(): the same idea; `experts` says which tier holds them.
+        data = json.loads(raw)
+        return {'unix_s': time.time(), 'backend': backend,
+                'metrics': {key: data.get(key) for key in
+                            ('engine', 'live', 'requests', 'totals', 'conversation', 'experts')}}
     lines = raw.splitlines()
     return {'unix_s': time.time(), 'metrics': [line for line in lines
         if any(line.startswith('vllm:' + name + '{') for name in NAMES)
@@ -29,7 +35,7 @@ def sample(url, backend='vllm'):
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--worker', required=True)
-    p.add_argument('--backend', choices=('vllm', 'strata'), default='vllm')
+    p.add_argument('--backend', choices=('vllm', 'strata', 'lapilli'), default='vllm')
     p.add_argument('--seconds', type=float, default=10800)
     p.add_argument('--interval', type=float, default=2)
     args = p.parse_args()

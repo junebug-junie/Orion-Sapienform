@@ -2,15 +2,18 @@
 # Tinfield-1 on Lapilli in the agent-deep lane: hecate-lapilli.sh <docker compose args>.
 # LAPILLI_CONFIG=hecate-2x-peer-exclusive.json picks another file from config/ (run A of the test plan).
 # The lane door rides along as it does with hecate-deep.sh: `up` starts it first (it waits for the engine on
-# 127.0.0.1:18021), `stop`/`down`/`kill` stop it first.
+# 127.0.0.1:18021), `stop`/`down`/`kill` stop it first, unless vLLM is up and using it.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 [[ "$(hostname -s)" == hecate ]] || { echo 'Hecate only' >&2; exit 1; }
+running() { [[ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null || true)" == true ]]; }
+# safe_docker_build.sh refuses a service without a .env. Ours is its template (it holds no secret).
+[[ -f services/orion-lapilli-host/.env ]] || cp services/orion-lapilli-host/.env_example services/orion-lapilli-host/.env
 if [[ " $* " == *' up '* ]]; then
   for engine in orion-hecate-vllm-host orion-hecate-strata-deep-eval; do
-    [[ "$(docker inspect -f '{{.State.Running}}' "$engine" 2>/dev/null || true)" != true ]] || {
-      echo "Reserve agent-deep and stop $engine before starting Lapilli." >&2; exit 1;
-    }
+    if running "$engine"; then
+      echo "Reserve agent-deep and stop $engine before starting Lapilli." >&2; exit 1
+    fi
   done
   config="services/orion-lapilli-host/config/${LAPILLI_CONFIG:-hecate-2x.json}"
   [[ -f "$config" ]] || { echo "No such config: $config" >&2; exit 1; }
@@ -23,6 +26,9 @@ if [[ " $* " == *' up '* ]]; then
   scripts/safe_docker_build.sh orion-lane-door --profile hecate up -d --build lane-door-agent-deep
 fi
 case "${1:-}" in
-  stop|down|kill) scripts/safe_docker_build.sh orion-lane-door --profile hecate stop lane-door-agent-deep || true ;;
+  stop|down|kill)
+    # vLLM uses the same door: clearing old Lapilli containers must not close it on a live lane.
+    running orion-hecate-vllm-host || scripts/safe_docker_build.sh orion-lane-door --profile hecate stop lane-door-agent-deep || true
+    ;;
 esac
 exec scripts/safe_docker_build.sh orion-lapilli-host --compose-file docker-compose.hecate.yml "$@"

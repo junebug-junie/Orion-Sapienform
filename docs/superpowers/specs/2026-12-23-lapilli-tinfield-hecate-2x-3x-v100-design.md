@@ -158,7 +158,7 @@ For each run record: writing speed, time to first word at 8K, 32K, 132K and 245K
 
 **Patch 1, two cards**
 
-- `services/orion-lapilli-host/`: README, `.env_example`, `docker-compose.hecate.yml`, `config/hecate-2x.json`, `scripts/hecate-lapilli.sh`, tests
+- `services/orion-lapilli-host/`: README, `.env_example`, `docker-compose.hecate.yml`, `config/hecate-2x.json` and its run A variant, `scripts/hecate-lapilli.sh`, `build_image.sh`, `build_pack.py`, tests
 - `config/llm_profiles.yaml`: one challenger profile, marked UNVERIFIED
 - `orion/gpu_pool/config.py`, `orion/gpu_pool/discovery.py`: the new backend
 - `services/orion-llm-gateway/app/`: `llm_backend.py`, `profiles.py`, `structured_output.py`, `passthrough_proxy.py`

@@ -16,6 +16,8 @@ if [[ " $* " == *' up '* ]]; then
 fi
 case "${1:-}" in
     stop|down|kill)
+        # The Lapilli challenger uses the same door: leave it open while that engine is the live one.
+        [[ "$(docker inspect -f '{{.State.Running}}' orion-hecate-lapilli 2>/dev/null || true)" == true ]] ||
         scripts/safe_docker_build.sh orion-lane-door --profile hecate stop lane-door-agent-deep || true
         ;;
     logs|ps|config|images|--help) ;;

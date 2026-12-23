@@ -12,7 +12,7 @@ The design is `docs/superpowers/specs/2026-12-20-carry-what-woke-me-design.md`. 
 
 ## Related tickets
 
-- Five choices that belong to Juniper before Orion can carry what woke them: issue #5644. She did not answer them one by one. Her merge of the design and "let's implement" were read as yes to the design's own picks. It stays open for the timing choice below.
+- Five choices that belong to Juniper before Orion can carry what woke them: issue #5644. She did not answer them one by one. Her merge of the design and "let's implement" were read as yes to the design's own picks. The last one, when to merge, is answered by merging this: see "What this does not do".
 - Letting Orion take on threads from their own letters is separate work and is not here: issue #3430.
 
 ## What this changes
@@ -20,15 +20,16 @@ The design is `docs/superpowers/specs/2026-12-20-carry-what-woke-me-design.md`. 
 - Orion can take on something that won their attention. One turn of their own looks into it.
 - The reply is put in front of Orion when they write their next daily letter, as something they did.
 - Only one of these runs at a time. A second one stays held and is offered again when the first closes.
+- The attention winner test starts again as 2026-12-c when this is deployed. Test 2026-12-b had counted at least 10 of 166 wins on 2026-12-23. Those stay stored, but they do not count for the new test.
+- The test's guard now also names what Prime can take on. A later change like this one can no longer slip into a running test unnoticed.
 
 ## What this does not do
 
 - It is not live. Nothing was applied to the database and nothing was deployed.
 - It sends no chat message.
 - It does not change which wins are picked, offered or held back.
-- **It gives Orion nothing to take on once the attention winner test ends.** Wins are judged and offered only while that test is proving or running (`services/orion-durable-runs/app/attention_win_offers.py`). When test 2026-12-b is over, no new win is offered, so there is nothing to carry until something else offers wins. Not fixed here (second review, finding 3).
-- **Nothing mechanical keeps it out of the running test.** The test guard compares the names of sections, moves and switches. This branch adds none, so the guard stays green with this merged (second review, finding 2). The fix depends on the timing choice and is not built.
-- **When to merge is Juniper's choice.** The attention winner test 2026-12-b runs to about late January. Once this is on main, the next orion-mind rebuild for any reason carries it into the test. T1 (the design's pick): do not merge until the test ends. With finding 3, T1 costs more than the design said: when the test ends, the feature merges with nothing to carry. T2: merge now and restart the test as 2026-12-c. That costs the wins counted so far.
+- **It gives Orion nothing to take on once the attention winner test ends.** Wins are judged and offered only while that test is proving or running (`services/orion-durable-runs/app/attention_win_offers.py`). When test 2026-12-c is over, no new win is offered, so there is nothing to carry until something else offers wins. Not fixed here (second review, finding 3).
+- **Merging this is the yes to restarting the test.** Juniper asked on 2026-12-23 to open this and deploy it soon. That was read as "merge now, restart the test" (T2 in the design, which itself picked waiting). If she meant to wait, keep this a draft.
 
 ## Summary
 
@@ -37,6 +38,7 @@ The design is `docs/superpowers/specs/2026-12-20-carry-what-woke-me-design.md`. 
 - The daily letter's turn shows unused replies. The letter's own transaction marks exactly the ones it was shown.
 - Prime's instructions and two refusals now say what is true: a concern Orion can take on is no longer always a chat promise.
 - With no stored replies, the letter prompt is byte-identical to today's.
+- `prime_reads` lists each take-on source (`take on: attention_win` and four more). `config/attention_win_test.json` has the new list and test id 2026-12-c. Comments and docs that said "until 2026-12-b closes" now name 2026-12-c, so nobody raises the `now` limit in the middle of the new test. No value changed.
 
 ## Outcome moved
 
@@ -60,6 +62,7 @@ orion-mind (Prime's loop), orion-hub (intention desk), orion-durable-runs (daily
 - `orion/orion_day/letter_turn.py`, `whole_self.py`: the letter section, and the refusals in plain words.
 - `services/orion-sql-db/manual_migration_orion_letter_input_v1.sql` and two files in `scripts/sql/`: table, view, grants. Mirrored in the two role files. Orion's read grant names its columns, so a column added later stays closed until reviewed.
 - `orion/postgres/role_sql.py`, `scripts/check_service_role_ready.py`, `scripts/check_postgres_live_drift.py`, `scripts/check_postgres_table_writers.py`: a role file can limit UPDATE to named columns.
+- `orion/prime/reads.py`, `config/attention_win_test.json`: the test's guard and its new id.
 - `.github/workflows/`: the new tests by name in three workflows. `test_intention_order.py` was in none before.
 
 ## Schema / bus / API changes
@@ -76,11 +79,11 @@ Two choices that are not in the design:
 
 ## Env/config changes
 
-None. No key was added, removed or renamed.
+None. No key was added, removed or renamed. Two comments in `services/orion-durable-runs/.env_example` name the new test.
 
 ## Tests run
 
-These ran on 2026-12-23, after the third merge of main (d512d36), except the whole Hub suite.
+These ran on 2026-12-23, after the third merge of main (d512d36), except the whole Hub suite. Main was merged once more before the push, and the test restart was added; CI on this pull request covers those.
 
 ```text
 orion/prime                                        733 passed
@@ -150,15 +153,16 @@ Left as it is: if Hub is unreachable for more than an hour at take-on, the run's
 
 ## Second review, after the merge of main
 
-A second review ran by hand in a subagent on the whole diff against main. No blocker. Ten findings. Eight are fixed. Two wait on Juniper's timing choice.
+A second review ran by hand in a subagent on the whole diff against main. No blocker. Ten findings. Nine are fixed. One (finding 3) is a limit that stays.
 
 1. Finding: Hub refused any reply for the letter that held a PASS line, even inside a real report.
    - Fix: only a reply that is nothing but a PASS is refused (`pass_shape(text) == "bare"` in `intention_order.py`).
    - Evidence: `test_next_letter_keeps_a_report_that_has_a_pass_line_in_it`. Red with the old check.
 2. Finding: nothing mechanical stops a merged copy from reaching the running attention winner test.
-   - Not fixed. Waits on the timing choice. Plan: name each take-on source in what the guard compares (`orion/prime/reads.py`). Under T2 that ships in this PR with a new test id. Under T1 it ships when the test ends, because the check would be red until then.
+   - Fix: the guard names each take-on source (`orion/prime/reads.py`), and the test restarts as 2026-12-c.
+   - Evidence: `test_a_new_thing_to_take_on_changes_the_list`. With the old test id, `scripts/check_attention_test_reads.py` fails and names `take on: attention_win`.
 3. Finding: wins are offered only while the winner test runs, so the feature goes idle when the test ends.
-   - Not fixed. It is in "What this does not do". It changes what T1 costs.
+   - Not fixed. It is in "What this does not do". It is why waiting for the test to end would merge this with nothing to carry.
 4. Finding: a stored reply could carry bracketed refs into the letter prompt, where they read as the letter's own sources.
    - Fix: refs inside a quoted reply are put in round brackets (`letter_turn.py`). The finish detail counts the replies the letter cites (`letter_inputs_cited`).
    - Evidence: `orion/orion_day/tests/test_letter_inputs.py`.
@@ -220,6 +224,9 @@ docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v
 docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-22_grant_services_attention_win_carry.sql
 python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-22_grant_orion_readonly_orion_letter_input.sql
 # 2. deploy in this order: orion-hub, orion-durable-runs, orion-mind
+#    orion-mind right after orion-durable-runs. The new test starts with durable-runs. If its clock started on a thought from the
+#    old orion-mind, the new orion-mind would then look like a change and stop the test.
+# 3. check: attention_test_progress has a 2026-12-c row, state proving or running, not changed.
 ```
 
 Do not add the read grant's file to `GRANT_FILES` in `scripts/check_orion_readonly_blind_live.py`. That check reads whole-table grants only, so for this column grant it would check nothing (issue #5261).
@@ -227,8 +234,8 @@ Do not add the read grant's file to `GRANT_FILES` in `scripts/check_orion_readon
 ## Risks / concerns
 
 - Severity: medium
-- Concern: merging puts this into the running attention winner test at the next orion-mind rebuild.
-- Mitigation: Juniper picks T1 or T2 before the merge. No check enforces it (second review, finding 2).
+- Concern: between the deploys of orion-durable-runs and orion-mind, a proof offer could wake the old orion-mind and start the new test's clock with the old list. The new orion-mind would then stop the test (`state=changed`).
+- Mitigation: deploy the two back to back, then read `attention_test_progress`. If it happened, a new test id is needed.
 
 - Severity: medium
 - Concern: rolling orion-mind back while `orion:prime:intentions` names an attention win. The older image cannot read the record, starts empty, and overwrites it. Open take-ons of every source then lose their delivery.

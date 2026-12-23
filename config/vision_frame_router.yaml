@@ -154,6 +154,11 @@ streams:
     # embeds none. Both tiers are spelled out in full: resolve_stream_policy's
     # shallow merge replaces each tier key whole. No tiled_detect: she is
     # about 50 cm from the lens.
+    #
+    # Crops on every second look, about the office's rate: person crops are
+    # never pruned, and one per look would store ~11,500 a day (~110 MB) of one
+    # person sitting still.
+    crops_min_seconds_between: 4.8
     baseline:
       task_type: retina_fast
       # Time decides the pace, not the frame count: with every 5th frame, one

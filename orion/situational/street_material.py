@@ -301,8 +301,11 @@ def _shrink(text: str, by: int) -> str:
     return _clean(text, max(SHRINK_FLOOR_CHARS, len(text) - by))
 
 
-# "just now" holds this long; past it the line says how old the newest caption is.
-JUST_NOW_SEC = 120.0
+def recency_phrase(age_seconds: float | None) -> str:
+    """"just now" / "N min ago": how old an observation is, for the caption line here and the room,
+    affect, cabinet and sound lines in context.py. Camera status and named-scene lines word their own."""
+    age_min = round((age_seconds or 0) / 60)
+    return "just now" if age_min < 1 else f"{age_min} min ago"
 
 
 def street_caption_line(
@@ -310,9 +313,9 @@ def street_caption_line(
 ) -> str | None:
     """One labelled sentence for the brief: "On the walkway just now: X; Y."
     None when there is nothing -- never an empty sentence. A camera caption
-    renders with its frame's local time when `tz` is given. With `now`, a newest
-    caption over JUST_NOW_SEC old says its age instead of "just now": the camera
-    may have gone dark since."""
+    renders with its frame's local time when `tz` is given. With `now`, the line
+    says how old the newest caption is (`recency_phrase`): the camera may have
+    gone dark since."""
     texts: list[str] = []
     for c in captions or ():
         note = str(c.get("count_note") or "")
@@ -336,11 +339,11 @@ def street_caption_line(
     if not texts:
         return None
     camera = (camera or "").strip() or "street camera"
-    when = " just now"
+    when = "just now"
     seen = [t for t in (_utc(c.get("observed_at")) for c in captions) if t is not None]
-    if now is not None and seen and (now - max(seen)).total_seconds() > JUST_NOW_SEC:
-        when = f" {round((now - max(seen)).total_seconds() / 60)} min ago"
-    return f"On the {camera}{when}: " + "; ".join(texts) + "."
+    if now is not None and seen:
+        when = recency_phrase((now - max(seen)).total_seconds())
+    return f"On the {camera} {when}: " + "; ".join(texts) + "."
 
 
 # --- Graded predictions -------------------------------------------------------

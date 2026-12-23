@@ -11,12 +11,16 @@ athena can reach it with `ssh juniper@carbon-x1`.
 - Captions what the person in front of it is doing. The same scene is not captioned again for 5 minutes.
 - Records visits: arrived, walked off, came back, how long. Labels say "in front of the laptop", never a room, because
   the laptop travels. It never proves she is home (`carbon` stays out of `WINDOW_SIGHTING_HOME_STREAMS`).
-- Saves face and body crops, like the office camera. Crops are kept; whole pictures are not (see below).
+- Saves face and body vectors about every 5 s while someone is there, and a crop picture at most every 10 s. They are kept
+  until someone deletes them by hand: there is no delete button and no expiry, for any camera. They live on athena, the
+  pictures in `/mnt/telemetry/orion-vision-host/crop_thumbs`, the face and body vectors in the Postgres table
+  `vision_crop_observation`. Whole pictures are not kept (see below).
 - Notices someone it does not know, and opens **no** "Who is this?" card about them (`asks: false` in
   `config/vision_zones.yaml`).
 
 Known limit: one person alone at the laptop reads "Juniper (probably)", even if it is someone else. The office camera has
-the same limit.
+the same limit. At the laptop nothing can correct it: no card opens, and the motion-story page shows only the walkway and
+the doorbell.
 
 ## Pause it
 
@@ -78,6 +82,11 @@ timedatectl show -p NTPSynchronized                 # must say yes: a clock 20 s
 3. Deploy `orion-sql-writer` before `orion-vision-host`. The old sql-writer would open cards about people at the laptop.
 4. Deploy the other athena and circe services, then update and start the laptop.
 
+**Changing it later.** `config/vision_zones.yaml` (`asks`, `rhythm`) and `config/person_model/` are copied into the
+`orion-sql-writer` image, so a change there needs a rebuild of that service, not only a restart. The router reads
+`config/vision_frame_router.yaml` from the primary checkout: set `enabled: false` under `carbon` and recreate
+`orion-vision-frame-router`, no rebuild. The fastest off switch is the one on the laptop.
+
 Start it, from the repo root. **Always name the service**: a bare `up` on this file also starts the doorbell camera.
 
 ```bash
@@ -93,10 +102,21 @@ The compose file restarts it after a reboot (`restart: unless-stopped`). To stop
 psql -h localhost -p 55432 -U postgres -d conjourney -c "SELECT stream_id, count(*) FROM vision_scene_inventory WHERE observed_at > now() - interval '10 min' GROUP BY 1;"
 ```
 
-`carbon` should be in the list. Then check, against the numbers in the PR report, that the other cameras did not slow down.
+`carbon` should be in the list.
 
-Not measured on the laptop yet: whether `RETINA_COVERED_MAX_BRIGHTNESS=16` catches its shutter, and whether pausing frees
-the camera for a call.
+At the first start, before leaving it running:
+
+1. Other cameras: detector tasks per 10 minutes and seconds between scene rows for `cam0` and `walkway`, against the
+   "before" numbers in the PR report.
+2. Captions: tasks per hour and seconds per caption on the Qwen lane, before and after.
+3. Close the lid. Within about 2 minutes `vision_presence_transition` must have a `carbon` row with `to_state = 'unknown'`.
+   If it is missed, "has been in front of the laptop since" can stand for up to 25 minutes.
+4. Pause it, then open a video call: the call must get the camera.
+5. Close the shutter: `eye_state` at `http://127.0.0.1:8027/health` on the laptop must say `covered`.
+6. After one normal evening, on the laptop: `docker logs orion-vision-retina 2>&1 | grep eye_brightness`. There is a line
+   every 10 minutes. If `dimmest_sent` comes near `covered_at`, or `held_back` is above 0 while the shutter was open,
+   lower `RETINA_COVERED_MAX_BRIGHTNESS`: 16 is a starting value. The limit applies to any camera run as a webcam; today that
+   is only this one.
 
 ## On-demand affect clip capture (AffectGPT, 2026-08-22)
 

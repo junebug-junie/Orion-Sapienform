@@ -28,12 +28,14 @@ def is_paused(pause_file: str | None) -> bool:
     return bool(pause_file) and os.path.exists(pause_file)
 
 
-def is_covered(frame, *, max_brightness: float) -> bool:
-    """True when even the bright parts of the picture are black.
+def brightness(frame) -> float:
+    """How bright the bright parts of the picture are (0-255).
 
     The 99th percentile, not the mean: a dark room with a face lit by the
-    screen has a low mean and is still worth seeing. 0 disables."""
-    if max_brightness <= 0:
-        return False
-    sample = np.asarray(frame)[::8, ::8]
-    return float(np.percentile(sample, 99)) <= max_brightness
+    screen has a low mean and is still worth seeing."""
+    return float(np.percentile(np.asarray(frame)[::8, ::8], 99))
+
+
+def is_covered(level: float, *, max_brightness: float) -> bool:
+    """True when even the bright parts of the picture are black. 0 disables."""
+    return max_brightness > 0 and level <= max_brightness

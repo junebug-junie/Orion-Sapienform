@@ -499,6 +499,33 @@ class FrameDispatchPolicy:
         cam.last_tiled_detect_ts = now
         return True
 
+    def apply_crop_spacing(
+        self,
+        task: VisionTaskRequestPayload,
+        frame: VisionFramePointerPayload,
+        state: RouterState,
+        *,
+        now: float,
+    ) -> bool:
+        """Drop the crop and face work from this task when the camera had some
+        less than the stream's ``crops_min_seconds_between`` ago. The detector
+        still looks. Without the key every task keeps its crops. Person crops are
+        never pruned, so a camera on one seated person must not store one per look.
+        Keep the value well under orion-sql-writer's 10 s continuation gap, or
+        one person at rest splits into many. True = this task carries crops."""
+        request = task.request or {}
+        if not request.get("want_crop_embeddings"):
+            return False
+        merged, _ = self.resolve_stream_policy(frame.camera_id or "", frame.stream_id)
+        gap = float(merged.get("crops_min_seconds_between") or 0)
+        cam = state.camera(frame.camera_id or "unknown")
+        if gap > 0 and cam.last_crops_ts is not None and now - cam.last_crops_ts < gap:
+            request["want_crop_embeddings"] = False
+            request["want_crop_faces"] = False
+            return False
+        cam.last_crops_ts = now
+        return True
+
     # ------------------------------------------------------------------
     # Walkway captions from the VLM lane (2026-10-15)
     # ------------------------------------------------------------------

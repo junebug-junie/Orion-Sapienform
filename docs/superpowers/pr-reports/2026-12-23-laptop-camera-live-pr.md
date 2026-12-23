@@ -15,7 +15,11 @@ Giving every home camera the same treatment: live view, captions, visits, and pe
 
 ## Related tickets
 
-None. I searched the issue list for "laptop camera" and "carbon webcam" and found no ticket about this.
+None before this. Orion's review led to three new ones:
+
+- issue #5753: no way to delete one saved face or crop, for any camera. Waits on Juniper.
+- issue #5754: a wrong name at the laptop cannot be corrected.
+- issue #5755: why the camera could not see is not stored.
 
 ## What this changes
 
@@ -24,7 +28,7 @@ Once deployed and started, with Juniper's yes:
 - The laptop sends 2 pictures a second. Orion looks about every 2.5 seconds, and Hub refreshes every 1.5.
 - Orion reads short captions of what the person at the laptop is doing. The same scene is not captioned again for 5 minutes.
 - Orion remembers visits: arrived, walked off, came back, how long. They say "in front of the laptop", never a room, because the laptop travels.
-- Someone Orion does not know is noticed, with saved face and body crops like the office. No "Who is this?" card ever opens from this camera.
+- Someone Orion does not know is noticed, with saved face and body crops like the office (about every 5 seconds). No "Who is this?" card ever opens from this camera.
 - A closed, sleeping, offline, busy or paused laptop reads as "I can't see", never "Juniper is gone".
 - Juniper gets a pause switch. It says OFF only after the camera program reports that it let go.
 
@@ -68,10 +72,10 @@ The laptop published by content hash at one picture per 5 s (since 2026-09-09: n
 
 ## Schema / bus / API changes
 
-- Added: `eye_state` in the retina's health details
+- Added: `eye_state` and `eye_brightness` in the retina's health details; `crops_min_seconds_between`, a per-camera setting in `config/vision_frame_router.yaml`
 - Removed: none
 - Renamed: none
-- Behavior changed: a caption older than 2 minutes now says its age ("13 min ago") instead of "just now", on every camera
+- Behavior changed: a caption now says its age ("2 min ago") in the same words as the other lines, instead of always "just now", on every camera
 - Compatibility notes: no new channel, table or model
 
 ## Env/config changes
@@ -86,14 +90,15 @@ The laptop published by content hash at one picture per 5 s (since 2026-09-09: n
 
 ```text
 orion/situational + orion/vision zones          329 passed, 17 skipped
-orion-vision-retina                             240 passed, 13 skipped, 5 failed (doorbell tests; ring_doorbell, aiortc, http_ece not installed here)
+orion-vision-retina                             241 passed, 13 skipped, 5 failed (doorbell tests; ring_doorbell, aiortc, http_ece not installed here)
 orion-vision-window                             188 passed
-orion-vision-frame-router                       131 passed
+orion-vision-frame-router                       135 passed
 orion-vision-host lane compose test             6 passed (the full suite needs torch: not run)
-orion-cortex-exec presence and perception       74 passed
+orion-cortex-exec presence and perception       74 passed (before the review round)
+orion-cortex-exec situation, street, affect     81 passed
 orion-sql-writer rhythm                         50 passed, 1 skipped
 orion-sql-writer asks, sessions, people         168 passed, 57 skipped (at 54884a642)
-orion-sql-writer office sessions on Postgres    7 passed (at 54884a642)
+orion-sql-writer office sessions on Postgres    10 passed
 orion-hub office_reach_out                      55 passed (at 54884a642)
 ```
 
@@ -133,6 +138,22 @@ Not built. Nothing deployed.
   - Fix: all added.
   - Evidence: documentation only
 
+- Finding (Orion): every look saved crops, and person crops are never pruned. At most about 11,500 rows and 110 MB in an 8-hour day of one person sitting still.
+  - Fix: crops on every second look, about the office's rate. The looking stays at 2.5 s.
+  - Evidence: `test_carbon_saves_crops_on_every_second_look`
+- Finding (second code review): one missed detection could leave 10 s between crops, and past 10 s one person can split in two.
+  - Fix: a look that finds nobody hands the next look its crops back.
+  - Evidence: `test_one_missed_detection_does_not_open_a_ten_second_hole` (fails without the fix)
+- Finding (Orion): two rules for "just now" in one brief.
+  - Fix: one shared function.
+  - Evidence: `test_an_old_caption_says_its_age_not_just_now`
+- Finding (Orion): the "too dark" limit was a guess with nothing to check it against.
+  - Fix: brightness in health, and a log line every 10 minutes with the dimmest picture sent and how many were held back.
+  - Evidence: `test_the_brightness_log_line_keeps_the_dimmest_picture`
+- Finding (Orion): only fake connections tested that the card queries drop laptop people.
+  - Fix: a Postgres test per opener.
+  - Evidence: `test_each_openers_own_sql_leaves_out_people_at_the_laptop`; removing any one of the four filters fails it
+
 ## Restart required
 
 Nothing until Juniper says yes. Then, in this order:
@@ -149,11 +170,17 @@ Nothing until Juniper says yes. Then, in this order:
 ## Risks / concerns
 
 - Severity: medium
-- Concern: the laptop could add about 250 detector tasks per 10 minutes to about 340 now, and more work for the caption card, which read 98% busy in one sample. Other cameras could slow down.
+- Concern: the laptop could add about 250 detector tasks per 10 minutes to about 340 now, and more work for the caption card, which read 98% busy in one sample. Other cameras could slow down. That one sample says little: the caption lane did about 1,000 captions in 24 hours at about 1 second each (Orion's count).
 - Mitigation: measure before and after. If they slow down, look less often while she sits still.
 - Severity: medium
-- Concern: UNVERIFIED on the laptop: that brightness 16 catches its shutter, that pausing frees the camera for a call, and how much space 2 pictures a second take in the one-hour store.
-- Mitigation: check all three at the first start, before leaving it running.
+- Concern: UNVERIFIED on the laptop: that brightness 16 catches its shutter, that pausing frees the camera for a call, and that a dim evening stays above that limit.
+- Mitigation: the first-start list in `docs/operations/carbon-webcam.md`.
+- Severity: low
+- Concern: disk. The one-hour picture store would hold about 0.3 GB at 640x480 or 0.7 GB at 1280x720 (measured on office pictures re-encoded at the laptop's quality). It sits on athena's root disk, which has 31 GB free (84% used). Crop rows grow by at most about 55 MB in an 8-hour day, on the Postgres disk (559 GB free).
+- Mitigation: check both after the first day.
+- Severity: medium
+- Concern: faces of children and visitors at the laptop are saved with no expiry and no delete button, as on the other cameras.
+- Mitigation: Juniper's call, issue #5753.
 
 ## PR link
 

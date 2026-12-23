@@ -203,3 +203,38 @@ def test_carbon_gets_a_detector_task_every_two_and_a_half_seconds() -> None:
     gaps = [b - a for a, b in zip(sent, sent[1:])]
     assert 22 <= len(sent) <= 25, gaps
     assert max(gaps) < 2.6
+
+
+def _crop_tasks(stream: str, seconds: int) -> tuple[int, list[float]]:
+    """(looks, times of the looks that asked for crops): real config, 2 frames a second, person in view."""
+    policy, state, looks, crops = _policy(), RouterState(), 0, []
+    frame = VisionFramePointerPayload.model_validate(_env(stream).payload)
+    for i in range(seconds * 2):
+        now = 1000.0 + i * 0.5 + (0.04 if i % 3 else 0.0)
+        state.record_activity(stream, ["person"], now=now)
+        state.mark_seen(stream)
+        d = policy.decide(_env(stream), state, now=now, image_path_exists=True)
+        if not d.should_dispatch:
+            continue
+        looks += 1
+        state.cameras[stream].last_dispatch_ts = now
+        task = policy.build_task_request(frame, _env(stream), d)
+        carries = policy.apply_crop_spacing(task, frame, state, now=now)
+        assert task.request["want_crop_embeddings"] is carries and task.request["want_crop_faces"] is carries
+        if carries:
+            crops.append(now)
+    return looks, crops
+
+
+def test_carbon_saves_crops_on_every_second_look() -> None:
+    """Person crops are never pruned: one per look would store ~11,500 a day of one person sitting still."""
+    looks, crops = _crop_tasks("carbon", 60)
+    assert 22 <= looks <= 25 and 11 <= len(crops) <= 13
+    # orion-sql-writer joins a box to the last one only within VISION_INDIVIDUALS_CONTINUATION_GAP_SEC (10 s).
+    assert max(b - a for a, b in zip(crops, crops[1:])) < 6
+
+
+def test_cameras_without_the_key_keep_crops_on_every_look() -> None:
+    for stream in ("walkway", "cam0"):
+        looks, crops = _crop_tasks(stream, 60)
+        assert looks == len(crops) > 0, stream

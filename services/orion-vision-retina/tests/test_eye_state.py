@@ -22,7 +22,7 @@ if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
 from app import main as retina_main  # noqa: E402
-from app.eye_state import is_covered  # noqa: E402
+from app.eye_state import brightness, is_covered  # noqa: E402
 from app.frame_store import SavedFrame  # noqa: E402
 from app.settings import Settings  # noqa: E402
 from app.sources import FrameReadResult, WebcamFrameSource  # noqa: E402
@@ -163,6 +163,23 @@ def test_a_black_picture_is_not_published(tmp_path, monkeypatch):
     assert asyncio.run(svc.capture_once()) is False
     assert svc.bus.sent == []
     assert svc.metrics.eye_state == "covered"
+    # The level that decided it is readable, so a wrong limit can be measured instead of guessed.
+    details = svc.health_envelope(None).payload
+    details = details if isinstance(details, dict) else details.model_dump()
+    assert details["details"]["eye_brightness"] == 3.0
+
+
+def test_the_brightness_log_line_keeps_the_dimmest_picture(tmp_path, monkeypatch):
+    svc = _service(tmp_path, monkeypatch, BRIGHT)
+    lines: list[str] = []
+    monkeypatch.setattr(retina_main.logger, "info", lines.append)
+    svc._note_brightness(90.0, covered=False)
+    svc._note_brightness(20.0, covered=False)
+    svc._note_brightness(3.0, covered=True)  # shutter closed for a moment
+    assert len(lines) == 1, "one line per 10 minutes, not one per picture"
+    svc._brightness_logged_at -= 601
+    svc._note_brightness(70.0, covered=False)
+    assert len(lines) == 2 and "now=70.0 dimmest_sent=20.0 held_back=1 covered_at=16" in lines[1]
 
 
 def test_a_missing_or_busy_camera_says_no_frame_and_goes_degraded(tmp_path, monkeypatch):
@@ -189,9 +206,9 @@ def test_a_face_lit_by_the_screen_in_a_dark_room_is_seen():
     frame = np.full((480, 640, 3), 4, np.uint8)
     frame[150:330, 240:400] = 70  # ~9% of the picture
     assert frame.mean() < 16
-    assert is_covered(frame, max_brightness=16) is False
-    assert is_covered(BLACK, max_brightness=16) is True
-    assert is_covered(BLACK, max_brightness=0) is False
+    assert is_covered(brightness(frame), max_brightness=16) is False
+    assert is_covered(brightness(BLACK), max_brightness=16) is True
+    assert is_covered(brightness(BLACK), max_brightness=0) is False
 
 
 def test_webcam_read_drops_the_queued_frame():

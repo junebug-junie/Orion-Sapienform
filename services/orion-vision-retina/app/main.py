@@ -20,7 +20,7 @@ from orion.schemas.vision import (
 
 from .clip_capture import ClipCaptureCooldownError, ClipCaptureError, capture_clip
 from .envelopes import make_frame_pointer_envelope
-from .eye_state import COVERED, NO_FRAME, PAUSED, SEEING, is_covered, is_paused
+from .eye_state import COVERED, NO_FRAME, PAUSED, SEEING, brightness, is_covered, is_paused
 from .frame_store import (
     PerceptUploadError,
     cleanup_old_frames,
@@ -74,6 +74,9 @@ class RetinaService:
         if hasattr(self.source, "event_sink"):
             self.source.event_sink = self._on_ring_push
         self._is_webcam = self.settings.RETINA_SOURCE_TYPE.strip().lower() == "webcam"
+        self._dimmest: Optional[float] = None  # since the last brightness log line
+        self._covered_pictures = 0
+        self._brightness_logged_at = 0.0
         self._ring_publish_tasks: set[asyncio.Task] = set()
         self._self_look_task: Optional[asyncio.Task] = None
         # Last key value acted on: one live view per handoff, not one per poll.
@@ -571,12 +574,28 @@ class RetinaService:
             logger.info(f"[RETINA] eye_state {self.metrics.eye_state} -> {state}")
             self.metrics.eye_state = state
 
+    def _note_brightness(self, level: float, *, covered: bool) -> None:
+        """One log line every 10 minutes: the dimmest picture that was sent, and how
+        many were held back as black (a closed shutter would hide the dimmest)."""
+        self.metrics.eye_brightness = round(level, 1)
+        if covered:
+            self._covered_pictures += 1
+        else:
+            self._dimmest = level if self._dimmest is None else min(self._dimmest, level)
+        now = time.monotonic()
+        if not self._brightness_logged_at or now - self._brightness_logged_at >= 600:
+            dimmest = "none" if self._dimmest is None else f"{self._dimmest:.1f}"
+            logger.info(f"[RETINA] eye_brightness now={level:.1f} dimmest_sent={dimmest} "
+                        f"held_back={self._covered_pictures} covered_at={self.settings.RETINA_COVERED_MAX_BRIGHTNESS:g}")
+            self._dimmest, self._covered_pictures, self._brightness_logged_at = None, 0, now
+
     async def capture_once(self) -> bool:
         self._sample_attempted = True
         if self._paused():
             # Every paused tick, not only the first: anything that reopened the
             # camera meanwhile must not keep it from the video call.
             await self.source.stop()
+            self.metrics.eye_brightness = None
             self._set_eye_state(PAUSED)
             self.metrics.last_error = None
             return False
@@ -589,9 +608,15 @@ class RetinaService:
             return False
         self._copy_source_metrics()
         if self._is_webcam:
+            covered = False
+            if result is not None:
+                level = brightness(result.frame)
+                covered = is_covered(level, max_brightness=self.settings.RETINA_COVERED_MAX_BRIGHTNESS)
+                self._note_brightness(level, covered=covered)
             if result is None:
+                self.metrics.eye_brightness = None
                 self._set_eye_state(NO_FRAME)
-            elif is_covered(result.frame, max_brightness=self.settings.RETINA_COVERED_MAX_BRIGHTNESS):
+            elif covered:
                 self._set_eye_state(COVERED)
                 self.metrics.last_error = None
                 return False

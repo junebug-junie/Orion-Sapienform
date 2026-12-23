@@ -123,5 +123,9 @@ def test_an_old_caption_says_its_age_not_just_now():
     def line(sec):
         cap = {"narrative": "A person types.", "observed_at": NOW - timedelta(seconds=sec)}
         return street_caption_line([cap], camera="laptop camera", now=NOW)
-    assert line(60) == "On the laptop camera just now: A person types."
+    assert line(20) == "On the laptop camera just now: A person types."
+    # The same words as every other age in the brief (Orion, PR #5747 question 12).
+    from orion.situational.context import _recency_phrase
+    for sec in (20, 60, 100, 119, 780):
+        assert line(sec).startswith(f"On the laptop camera {_recency_phrase(sec)}: "), sec
     assert line(780) == "On the laptop camera 13 min ago: A person types."

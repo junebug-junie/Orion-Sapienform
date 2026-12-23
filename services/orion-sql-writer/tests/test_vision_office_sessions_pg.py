@@ -298,3 +298,35 @@ def test_someone_else_at_the_laptop_is_recorded_but_opens_no_card(pg) -> None:
     with pg.begin() as conn:
         conn.execute(text("UPDATE vision_individual SET stream_id = 'cam0'"))
         assert vi._open_asks(conn, at(1200), ZoneInfo("America/Denver"), icfg)
+
+
+@needs_pg
+@pytest.mark.parametrize("opener", ["_open_face_asks", "_open_sighting_asks", "_open_person_confirm_asks"])
+def test_each_openers_own_sql_leaves_out_people_at_the_laptop(pg, monkeypatch, opener) -> None:
+    """Each opener's candidate SQL drops the laptop's people by itself: the refusal in open_camera_ask is
+    replaced here, so it cannot hide a missing filter. The office run proves the rows do qualify."""
+    from dataclasses import replace
+    from zoneinfo import ZoneInfo
+
+    from sqlalchemy import text
+
+    from app import ask_bind
+
+    reached: list[str] = []
+    monkeypatch.setattr(ask_bind, "open_camera_ask", lambda conn, ask, **kw: reached.append(ask.source_ref))
+    with pg.begin() as conn:
+        juniper_visit(conn)
+        conn.execute(text("UPDATE vision_individual SET sighting_count = 40, distinct_days = 9, face_n = 30, "
+                          "face_centroid = '{1,0}'"))
+        conn.execute(text("UPDATE vision_person_attribution SET band = 'unsure'"))
+        conn.execute(text("UPDATE vision_individual_sighting SET face_thumb_ref = "
+                          "'thumb:' || md5(sighting_id) || md5(sighting_id || 'f')"))
+    icfg = replace(ICFG, ask_min_sightings=1, ask_min_days=1)
+    for stream, qualifies in (("carbon", False), ("cam0", True)):
+        reached.clear()
+        with pg.begin() as conn:
+            conn.execute(text("UPDATE vision_individual SET stream_id = :s"), {"s": stream})
+            getattr(vi, opener)(conn, at(1200), ZoneInfo("America/Denver"), icfg)
+        assert bool(reached) is qualifies, (stream, reached)
+    if opener == "_open_face_asks":   # its two queries: "same person?" pairs and "who is this?"
+        assert {"|" in ref for ref in reached} == {True, False}, reached

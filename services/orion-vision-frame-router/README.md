@@ -159,6 +159,11 @@ frames in between, so its trigger TTL (8 s) lapses between sightings and the
 individuals reducer gets sparser sightings for it than for a near person.
 Tests: `tests/test_walkway_tiled_detect.py`.
 
+**Crop spacing (2026-12-23).** The stream-level `crops_min_seconds_between` drops
+`want_crop_embeddings` and `want_crop_faces` from a primary task that comes sooner than that after
+the camera's last task with crops (`FrameDispatchPolicy.apply_crop_spacing`). The detector looks
+as often as before. Only carbon sets it. Keep it well under orion-sql-writer's 10 s continuation gap.
+
 Per-stream overrides use the `streams:` block (e.g. `streams.cam0`). Legacy per-camera overrides remain under `cameras:` keyed by `camera_id`.
 
 ## Bus channels

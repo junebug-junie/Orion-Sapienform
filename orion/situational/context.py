@@ -29,6 +29,7 @@ from .office_sound_reader import fetch_office_sound
 from .camera_eyes import CAMERA_EYES_DEADLINE_SEC, build_senses, describe_camera, fetch_camera_eyes, senses_line, street_framing
 from .presence import companions_phrase, is_child, normalize_presence_context
 from .reverie_reader import fetch_recent_reverie_snippets
+from .street_material import recency_phrase as _recency_phrase
 from .session_turn_phase import read_session_turn_state, write_session_turn_state
 from orion.curiosity.worldview import (
     LIVE_NON_SELF_PRIORS_CYPHER,
@@ -2386,17 +2387,6 @@ async def _build_reverie_context(
 
 # A visual read older than this is described as a snapshot, never as live sight.
 _STALE_VISUAL_READ_SECONDS = 60.0
-
-
-def _recency_phrase(age_seconds: Optional[float]) -> str:
-    """"just now" / "N min ago" -- shared by every section below that reads
-    an observation's age (perception/affect/cabinet). Extracted (review
-    finding, 2026-08-31) after this exact one-liner turned up duplicated a
-    third time verbatim: a future change to the phrasing (e.g. an "hours
-    ago" tier, or the <1-minute boundary) previously had to be hunted down
-    and applied identically in three places."""
-    age_min = round((age_seconds or 0) / 60)
-    return "just now" if age_min < 1 else f"{age_min} min ago"
 
 
 def _runtime_line(runtime: RuntimeContextV1) -> Optional[str]:

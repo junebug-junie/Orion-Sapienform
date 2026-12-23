@@ -1,0 +1,420 @@
+"""The rules of the test itself: private files, locked stories, which model may do what, and the stop rule."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import stat
+from pathlib import Path
+
+import pytest
+
+from orion.evals.leased_llm import LaneCallError, LaneRecalled
+from orion.memory.events import runner
+from orion.memory.events.store import DEFAULT_ROOT, GoldStore, InputStore, Refused, StoryPlan, kind_problem, lock, lock_problems, private_root
+from orion.memory.events.tests.stories import DRAFTER, FERRY, GOLD, KIND_OF, MODEL, STORIES, Recorded, answer, d, ev, graph
+from orion.memory.events.tests.stories_on_disk import add_held_out, clone, ready, stores
+from orion.schemas.memory_event import EventGraphV1
+
+REPO = Path(__file__).resolve().parents[4]
+BAD = {"ferry": answer(none=["d1", "d2", "d3"])}   # misses the only stated cause
+
+
+@pytest.fixture
+def builder(monkeypatch):
+    """Stands in for the prompt and check files, so a test can say "the builder changed"."""
+    def use(version: str) -> None:
+        monkeypatch.setattr(runner, "builder_sha", lambda: version)
+    use("v1")
+    return use
+
+
+def judge_all(inputs, gold, run_id):
+    gold.add_judgements({item.key: False for _, item in runner.to_judge(inputs, gold, run_id)})
+    return runner.settle(inputs, gold, run_id)
+
+
+# --- private files -----------------------------------------------------------------------------------------------
+
+
+def test_everything_written_is_readable_by_the_owner_only(tmp_path, builder):
+    old = os.umask(0)
+    try:
+        inputs, gold = ready(tmp_path / "gold")
+        runner.run(inputs, gold, "held_out", Recorded())
+        gold.add_judgements({"k": True})
+    finally:
+        os.umask(old)
+    assert stat.S_IMODE((tmp_path / "gold").stat().st_mode) == 0o700
+    paths = list((tmp_path / "gold").rglob("*"))
+    assert len(paths) > 40 and (tmp_path / "gold" / "ledger.jsonl") in paths
+    for p in paths:
+        assert stat.S_IMODE(p.stat().st_mode) == (0o700 if p.is_dir() else 0o600), p
+
+
+def test_a_folder_inside_a_git_checkout_is_refused(tmp_path):
+    (tmp_path / "repo").mkdir()
+    (tmp_path / "repo" / ".git").write_text("gitdir: elsewhere")   # a linked worktree has a .git FILE
+    (tmp_path / "link").symlink_to(tmp_path / "repo")
+    for path in (tmp_path / "repo" / "deep" / "gold", tmp_path / "link" / "gold", REPO / "gold"):
+        with pytest.raises(Refused, match="git checkout"):
+            private_root(path)
+        assert not path.exists()
+    assert DEFAULT_ROOT == Path.home() / ".orion" / "event-graph-gold"
+
+
+def test_a_story_id_cannot_leave_the_folder(tmp_path):
+    inputs, _ = stores(tmp_path)
+    for bad in ("../gold/ferry", "/etc/passwd", "a/b", "", "a.b"):
+        with pytest.raises(ValueError):
+            inputs.path(bad)
+
+
+def test_nothing_from_the_right_answers_reaches_the_builder(tmp_path, builder):
+    inputs, gold = stores(tmp_path)
+    secret = "zzgoldzz"
+    marked = {i: g.model_copy(update={"events": [e.model_copy(update={"title": f"{secret} {e.title}"}) for e in g.events]})
+              for i, g in GOLD.items()}
+    ready(tmp_path, locked=False)
+    for story_id in STORIES:
+        gold.save_gold(story_id, marked[story_id], right=True)
+        gold._save("drafts", story_id, gold.draft(story_id).model_copy(update={"graph": marked[story_id]}))
+    lock(inputs, gold)
+    model = Recorded()
+    runner.run(inputs, gold, "held_out", model)
+    assert len(model.prompts) >= 24
+    hidden = {secret, "held_out", "held-out", *KIND_OF.values(), *(e.event_id for g in GOLD.values() for e in g.events)}
+    for prompt in model.prompts:
+        assert not [h for h in hidden if h in prompt]
+    # And the builder's store cannot open one: a corrected graph is not a story.
+    (tmp_path / "inputs" / "sneaky.json").write_text((tmp_path / "gold" / "ferry.json").read_text())
+    with pytest.raises(ValueError):
+        inputs.load("sneaky")
+
+
+# --- drafts --------------------------------------------------------------------------------------------------------
+
+
+def chosen(tmp_path, **plan):
+    inputs, gold = stores(tmp_path)
+    inputs.save(FERRY)
+    gold.save_plan(StoryPlan(story_id="ferry", part="held_out", kind="cause_stated", **plan))
+    return inputs, gold
+
+
+@pytest.mark.parametrize("model", [MODEL, "/models/gguf/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf", ""])
+def test_the_builders_own_model_or_a_nameless_one_may_not_draft(tmp_path, model):
+    inputs, gold = chosen(tmp_path)
+    with pytest.raises(runner.WrongModel):
+        runner.draft_story(inputs, gold, "ferry", Recorded(model=model))
+    assert gold.draft("ferry") is None
+
+
+def test_a_draft_is_asked_for_once_and_says_who_made_it(tmp_path):
+    inputs, gold = chosen(tmp_path)
+    model = Recorded(model=DRAFTER)
+    assert runner.draft_story(inputs, gold, "ferry", model) == "built"
+    assert gold.draft("ferry").model == DRAFTER and model.asked["ferry"] == 1
+    assert runner.draft_waiting(gold) == ([], [])
+
+
+def test_a_failed_draft_leaves_nothing_behind(tmp_path):
+    inputs, gold = chosen(tmp_path)
+    assert runner.draft_story(inputs, gold, "ferry", Recorded({"ferry": "no"}, model=DRAFTER)) == "failed"
+    assert gold.draft("ferry") is None
+
+
+def test_her_own_grouping_comes_before_any_draft(tmp_path):
+    inputs, gold = chosen(tmp_path, group_first=True)
+    assert runner.draft_waiting(gold) == ([], ["ferry"])
+    model = Recorded(model=DRAFTER)
+    with pytest.raises(Refused, match="by hand"):
+        runner.draft_story(inputs, gold, "ferry", model)
+    assert model.prompts == []                                     # not even made
+    gold.save_blank("ferry", {x.ref: "A" for x in FERRY.details})
+    with pytest.raises(Refused):
+        gold.save_blank("ferry", {x.ref: None for x in FERRY.details})   # the first look is the first look
+    assert runner.draft_waiting(gold) == (["ferry"], [])
+    assert runner.draft_story(inputs, gold, "ferry", model) == "built"
+
+
+def test_it_cannot_become_a_first_grouping_after_a_draft_exists(tmp_path):
+    inputs, gold = chosen(tmp_path)
+    runner.draft_story(inputs, gold, "ferry", Recorded(model=DRAFTER))
+    with pytest.raises(Refused, match="too late"):
+        gold.save_plan(StoryPlan(story_id="ferry", part="held_out", group_first=True))
+    with pytest.raises(Refused):
+        gold.save_blank("ferry", {})
+
+
+# --- locking --------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("part", ["held_out", "tuning"])
+def test_the_builder_does_not_run_at_all_before_the_stories_are_locked(tmp_path, builder, part):
+    inputs, gold = ready(tmp_path, locked=False)
+    model = Recorded()
+    with pytest.raises(Refused, match="not locked"):
+        runner.run(inputs, gold, part, model)
+    assert model.prompts == []
+
+
+def test_locking_needs_every_story_right_every_kind_and_two_first_groupings(tmp_path):
+    inputs, gold = ready(tmp_path, locked=False)
+    assert lock_problems(inputs, gold) == []
+    gold.save_gold("ferry", GOLD["ferry"], right=False)
+    assert "ferry: you have not marked it right yet." in lock_problems(inputs, gold)
+    gold.save_gold("ferry", EventGraphV1(not_in_event=[d("missed")]), right=True)
+    problems = " ".join(lock_problems(inputs, gold))
+    assert "some of its details" in problems and "no cause in Juniper's own words" in problems
+    gold.save_plan(StoryPlan(story_id="ferry", part="held_out", kind="no_event"))
+    assert "The held-out stories must be one of each of the six kinds." in lock_problems(inputs, gold)
+    gold.save_plan(StoryPlan(story_id="punctures", part="held_out", kind="two_similar"))
+    assert any("grouped by hand first" in p for p in lock_problems(inputs, gold))
+    gold.save_plan(StoryPlan(story_id="ferry", part="tuning"))
+    assert {"6 stories must be held out. There are 5.", "4 stories must be for tuning. There are 5."} <= set(lock_problems(inputs, gold))
+    with pytest.raises(Refused):
+        lock(inputs, gold)
+
+
+def test_the_same_chat_may_not_be_in_two_stories(tmp_path):
+    inputs, gold = ready(tmp_path, locked=False)
+    inputs.save(FERRY.model_copy(update={"story_id": "ferry-tuning"}))
+    assert "The same conversation is in two stories." in lock_problems(inputs, gold)
+
+
+@pytest.mark.parametrize("name, kind", KIND_OF.items())
+def test_a_kind_is_counted_from_her_graph(name, kind):
+    assert kind_problem(kind, STORIES[name], GOLD[name]) is None
+    wrong = {"no_event": "ferry", "cause_tempting": "ferry"}.get(kind, "code")
+    assert kind_problem(kind, STORIES[wrong], GOLD[wrong]) is not None
+
+
+def test_a_locked_story_cannot_be_changed_and_a_change_by_hand_stops_the_test(tmp_path, builder):
+    inputs, gold = ready(tmp_path)
+    for change in (lambda: gold.save_gold("ferry", GOLD["ferry"], right=True), lambda: gold.remove("ferry"),
+                   lambda: gold.save_plan(StoryPlan(story_id="ferry", part="tuning"))):
+        with pytest.raises(Refused, match="locked"):
+            change()
+    for path in (tmp_path / "gold" / "ferry.json", tmp_path / "inputs" / "kiln.json"):
+        before = path.read_text()
+        path.write_text(before + "\n")
+        with pytest.raises(Refused, match="changed after it was locked"):
+            runner.run(inputs, gold, "held_out", Recorded())
+        path.write_text(before)
+    runner.run(inputs, gold, "held_out", Recorded())
+
+
+def test_the_record_shows_an_edit(tmp_path, builder):
+    inputs, gold = ready(tmp_path)
+    runner.run(inputs, gold, "held_out", Recorded(BAD))
+    path = tmp_path / "ledger.jsonl"
+    lines = path.read_text().splitlines()
+    path.write_text("\n".join([lines[0], *lines[2:]]) + "\n")     # take the start of the failed run out
+    with pytest.raises(Refused, match="changed by hand"):
+        runner.run(inputs, gold, "held_out", Recorded())
+
+
+# --- running and the stop rule ------------------------------------------------------------------------------------------
+
+
+def test_a_right_builder_waits_for_a_person_then_passes_and_is_not_run_again(tmp_path, builder):
+    inputs, gold = ready(tmp_path)
+    r = runner.run(inputs, gold, "held_out", Recorded())
+    assert r["verdict"] == "NEEDS_JUDGEMENT" and runner.waiting_run(gold) == r["run_id"]
+    with pytest.raises(Refused, match="waits for your answers"):
+        runner.run(inputs, gold, "held_out", Recorded())
+    done = judge_all(inputs, gold, r["run_id"])
+    assert done["verdict"] == "PASS" and runner.waiting_run(gold) is None
+    assert [g["share"] for g in done["her_first_grouping_against_her_corrections"]] == [0.0, 0.0]
+    with pytest.raises(Refused, match="already passed"):
+        runner.run(inputs, gold, "held_out", Recorded())
+
+
+def test_the_stop_rule(tmp_path, builder):
+    inputs, gold = ready(tmp_path)
+    assert runner.run(inputs, gold, "held_out", Recorded(BAD))["verdict"] == "FAIL"
+    builder("v2")
+    with pytest.raises(Refused, match="six new ones"):
+        runner.run(inputs, gold, "held_out", Recorded())
+    runner.run(inputs, gold, "tuning", Recorded())                  # tuning is how it gets fixed
+    add_held_out(inputs, gold, "-new")
+    lock(inputs, gold)
+    builder("v1")
+    with pytest.raises(Refused, match="Nothing about the builder has changed"):
+        runner.run(inputs, gold, "held_out", Recorded())
+    builder("v2")
+    assert runner.run(inputs, gold, "held_out", Recorded(BAD))["verdict"] == "FAIL"
+    builder("v3")
+    for part in ("held_out", "tuning"):
+        with pytest.raises(Refused, match="failed twice"):
+            runner.run(inputs, gold, part, Recorded())
+    assert lock_problems(inputs, gold) == ["The builder failed twice, so this design ends here."]
+
+
+def test_new_held_out_stories_are_really_new(tmp_path, builder):
+    inputs, gold = ready(tmp_path)
+    with pytest.raises(Refused, match="already locked"):
+        lock(inputs, gold)
+    runner.run(inputs, gold, "held_out", Recorded(BAD))
+    add_held_out(inputs, gold, "-new")
+    inputs.save(FERRY.model_copy(update={"story_id": "ferry-new"}))    # the failed story under a new name
+    assert "A story uses a conversation from the held-out stories of the failed test." in lock_problems(inputs, gold)
+
+
+def test_a_run_the_pool_stopped_carries_on_without_asking_again(tmp_path, builder):
+    inputs, gold = ready(tmp_path)
+    model, left = Recorded(), [10]
+
+    def recalled(prompt, temperature):
+        left[0] -= 1
+        if left[0] < 0:
+            raise LaneRecalled("owner waits")
+        return model(prompt, temperature)
+    with pytest.raises(LaneRecalled):
+        runner.run(inputs, gold, "held_out", recalled)
+    kept = {p.name: p.read_bytes() for p in (tmp_path / "runs").rglob("*.json")}
+    assert kept
+    builder("v2")
+    with pytest.raises(Refused, match="half done"):                    # half a look at the held-out stories is still a look
+        runner.run(inputs, gold, "held_out", Recorded())
+    builder("v1")
+    again = Recorded()
+    r = runner.run(inputs, gold, "held_out", again)
+    assert r["verdict"] == "NEEDS_JUDGEMENT"
+    assert {p.name: p.read_bytes() for p in (tmp_path / "runs").rglob("*.json") if p.name in kept} == kept
+    assert sum(e["what"] == "started" for e in gold.ledger()) == 1
+    whole = Recorded()
+    for s in STORIES.values():
+        for _ in range(3):
+            runner.build_story(s, whole)
+    assert len(again.prompts) < len(whole.prompts)
+
+
+def test_every_raw_answer_is_saved_before_scoring(tmp_path, builder, monkeypatch):
+    inputs, gold = ready(tmp_path)
+
+    def broken(*a):
+        raise RuntimeError("the scorer broke")
+    monkeypatch.setattr(runner, "score_saved", broken)
+    with pytest.raises(RuntimeError):
+        runner.run(inputs, gold, "held_out", Recorded())
+    saved = [json.loads(p.read_text()) for p in (tmp_path / "runs").rglob("*.json")]
+    assert len(saved) == 18 and all(c["raw"] and c["models"] == [MODEL] * len(c["raw"]) for s in saved for c in s["conversations"])
+
+
+def test_the_builder_must_be_the_distillers_model(tmp_path, builder):
+    inputs, gold = ready(tmp_path)
+    with pytest.raises(runner.WrongModel):
+        runner.run(inputs, gold, "held_out", Recorded(model=DRAFTER))
+
+
+def test_the_ledger_says_what_ran_and_changing_the_prompt_changes_the_builder(tmp_path, monkeypatch):
+    from orion.memory.events import build, prompt
+
+    inputs, gold = ready(tmp_path)
+    runner.run(inputs, gold, "tuning", Recorded())
+    start = next(e for e in gold.ledger() if e["what"] == "started")
+    assert (start["prompt_sha"], start["builder_sha"], start["prompt_version"]) == (build.prompt_sha(), build.builder_sha(), prompt.prompt_version())
+    assert gold.ledger()[-1]["models"] == [MODEL]
+    other = tmp_path / "other.j2"
+    other.write_text(prompt.PROMPT_PATH.read_text() + " ")
+    monkeypatch.setattr(prompt, "PROMPT_PATH", other)
+    assert build.builder_sha() != start["builder_sha"] and build.prompt_sha() != start["prompt_sha"]
+
+
+# --- the model call ----------------------------------------------------------------------------------------------------------
+
+
+class Lane:
+    def __init__(self, reply):
+        self.reply, self.bodies = reply, []
+
+    def chat(self, body, timeout_sec):
+        self.bodies.append(body)
+        if isinstance(self.reply, Exception):
+            raise self.reply
+        return self.reply
+
+
+def test_the_call_uses_the_distillers_options_and_reads_who_answered():
+    lane = Lane({"model": MODEL, "choices": [{"message": {"content": "{}"}}]})
+    reply = runner.leased_ask(lane)("hello", 0.7)
+    assert (reply.text, reply.model) == ("{}", MODEL)
+    (body,) = lane.bodies
+    assert body["temperature"] == 0.7 and body["chat_template_kwargs"] == {"enable_thinking": False}
+    assert body["messages"] == [{"role": "user", "content": "hello"}] and "model" not in body
+
+
+def test_a_failed_call_never_repeats_what_the_server_said():
+    with pytest.raises(LaneCallError) as caught:
+        runner.leased_ask(Lane(LaneCallError("http 500 a private sentence", 500, {"error": "a private sentence"})))("p", 0.2)
+    assert "private" not in str(caught.value) and caught.value.__cause__ is None
+    with pytest.raises(runner.UnreadableReply):
+        runner.leased_ask(Lane(LaneCallError("http 502", 502, {"error": {"code": "structured_output_failed"}})))("p", 0.2)
+
+
+# --- the command ----------------------------------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def command(monkeypatch):
+    spec = importlib.util.spec_from_file_location("event_graph_story_test", REPO / "scripts" / "event_graph_story_test.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    lanes = []
+
+    class Seat:
+        def __init__(self, lane, *, holder):
+            lanes.append((lane, holder))
+
+        def __enter__(self):
+            return lanes[-1][0]
+
+        def __exit__(self, *a):
+            return False
+    monkeypatch.setattr(mod, "operator_lane_sync", Seat)
+    monkeypatch.setattr(mod.runner, "leased_ask", lambda lane: Recorded(model=DRAFTER if lane == "agent-gpu2" else MODEL))
+    mod.lanes = lanes
+    return mod
+
+
+def story_text():
+    return [x for s in STORIES.values() for x in (*(t.prompt for t in s.turns), *(y.statement for y in s.details), *(e.title for e in GOLD[s.story_id].events))]
+
+
+def test_the_command_drafts_and_runs_on_two_different_lanes_and_prints_no_story_text(tmp_path, command, capsys):
+    root = tmp_path / "gold"
+    inputs, gold = ready(root, locked=False)
+    extra = clone(FERRY, "-extra")
+    inputs.save(extra)
+    gold.save_plan(StoryPlan(story_id=extra.story_id, part="tuning"))
+    assert command.main(["--root", str(root), "draft"]) == 0
+    gold.remove(extra.story_id)
+    assert command.main(["--root", str(root), "run", "--part", "held-out"]) == 1       # not locked, and no seat was asked for
+    assert [lane for lane, _ in command.lanes] == ["agent-gpu2"]
+    lock(inputs, gold)
+    assert command.main(["--root", str(root), "run", "--part", "held-out"]) == 0
+    assert [lane for lane, _ in command.lanes] == ["agent-gpu2", "agent"] and all(h.startswith("operator:") for _, h in command.lanes)
+    shown = capsys.readouterr()
+    assert '"verdict": "NEEDS_JUDGEMENT"' in shown.out and "not locked yet" in shown.err
+    for text in story_text():
+        assert text not in shown.out + shown.err
+
+
+def test_a_crash_prints_where_and_not_what(tmp_path, command, capsys):
+    root = tmp_path / "gold"
+    inputs, gold = ready(root)
+    path = root / "inputs" / "ferry-tuning.json"
+    path.write_text(path.read_text().replace('"story_id"', '"storey_id"'))     # a pydantic error quotes the value
+    assert command.main(["--root", str(root), "run", "--part", "tuning"]) == 1
+    shown = capsys.readouterr()
+    assert "BROKE: ValidationError" in shown.err
+    for text in story_text():
+        assert text[:30] not in shown.out + shown.err
+
+
+def test_graph_helper_ids_are_not_the_builders():
+    assert ev("x") not in {e.event_id for e in runner.build_story(FERRY, Recorded()).graph.events}
+    assert graph({}) == EventGraphV1() and InputStore and GoldStore

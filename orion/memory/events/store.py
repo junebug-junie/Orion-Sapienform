@@ -95,8 +95,9 @@ def private_root(path: Path | str = DEFAULT_ROOT) -> Path:
 
 def write_private(path: Path, text: str) -> None:
     """Whole file or nothing, readable by the owner only from the first byte."""
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    path.parent.chmod(0o700)
+    missing = [p for p in (path.parent, *path.parent.parents) if not p.exists()]
+    for folder in reversed(missing):   # mkdir(parents=True) would leave the ones between open to others
+        folder.mkdir(exist_ok=True, mode=0o700)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")   # mkstemp makes it 0600
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:

@@ -88,7 +88,8 @@ fieldset{border:0;padding:0;margin:0}[hidden]{display:none}
 button{font:inherit;padding:.5rem 1rem;margin:.4rem .5rem .4rem 0;border-radius:6px;border:1px solid #888;background:#fff;cursor:pointer}
 button.main{background:#245c3a;color:#fff;border-color:#245c3a}
 .bar{position:sticky;bottom:0;background:#faf9f7;border-top:1px solid #ddd;padding:.3rem 0}
-table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:.3rem .5rem;border-bottom:1px solid #eee;vertical-align:top}
+table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:.3rem .5rem;border-bottom:1px solid #eee;vertical-align:top;overflow-wrap:anywhere}
+@media(max-width:600px){.stories th{display:none}.stories td{display:block;border:0;padding:.1rem 0}.stories tr{display:block;border-bottom:1px solid #ddd;padding:.5rem 0}}
 """
 SCRIPT = """
 document.querySelectorAll('[data-link]').forEach(function(box){
@@ -189,7 +190,8 @@ def graph_from_state(story: StoryInputV1, state: dict[str, Any]) -> tuple[Option
 
     def part_of(member: str, event: str, time: Optional[EventLinkV1] = None) -> None:
         fields = {"from_ref": member, "relation": "part_of", "to_ref": event}
-        when = {} if time is None else {k: getattr(time, k) for k in ("happened_at", "happened_precision", "time_quote")}
+        when = ({k: getattr(time, k) for k in ("happened_at", "happened_precision", "time_quote")} if time
+                else {} if is_event(member) else {"happened_precision": "unknown"})
         links.append(EventLinkV1(link_id=link_id_for(fields), basis="orion_reading", **fields, **when))
 
     for d, p in state["place"].items():
@@ -340,7 +342,7 @@ class Page:
         body = ["<p>Pick ten stories, check how each one is put together, then lock them. The builder is measured against your version.</p>",
                 f'<p><a href="{self.base}/choose">Choose a story from your chats</a></p>']
         if rows:
-            body.append("<table><tr><th>Story</th><th>When</th><th>Used for</th><th>Where it is</th></tr>" + "".join(rows) + "</table>")
+            body.append('<table class="stories"><tr><th>Story</th><th>When</th><th>Used for</th><th>Where it is</th></tr>' + "".join(rows) + "</table>")
         if runner.waiting_run(self.gold):
             body.append(f'<div class="card bad"><a href="{self.base}/judge">The builder has answered. Some of it needs your eye</a></div>')
         problems = lock_problems(self.inputs, self.gold)

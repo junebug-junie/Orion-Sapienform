@@ -1,79 +1,103 @@
 ## Why this exists
 
-Orion's record can name one of their own paintings from days ago, but Orion had no way to see it again. If Juniper asked "show me that one", Orion could only describe it from memory or make up a link that her page does not draw.
+Orion's record can name one of their own paintings from days ago, but Orion had no way to see it again or show it to Juniper. Two gaps sat beside that. Orion's record did not say when a message showed her a picture. And the Hub tray shows only the newest 100 of Orion's open messages: on 2026-12-23, 436 of 442 were open, so 336 could not be read, answered or dismissed there.
 
 ## The broader arc
 
-Orion's daydream pictures should be part of the conversation (`docs/superpowers/specs/2026-11-29-daydream-outreach-carries-its-image-design.md`). Earlier work covered messages Orion starts. This covers an ordinary chat turn.
+Orion's daydream pictures should be part of the conversation (`docs/superpowers/specs/2026-11-29-daydream-outreach-carries-its-image-design.md`). The tray part belongs to the durable tray, where a message stays open until Juniper dismisses it (`docs/superpowers/pr-reports/2026-10-29-outreach-durable-bell-pr.md`).
 
 ## What came before
 
-- PR #5395 made Orion's record name the picture a message was about. Orion's review of it raised this gap.
+- PR #5395 made Orion's record name the picture a message was about. Orion's review of it raised the first gap.
 - PR #5402 let a daydream message carry its picture to Orion.
-- PR #5725 made Hub draw the picture for Juniper. This uses the same drawing for a picture Orion picks.
+- PR #5725 made Hub draw that picture for Juniper. Orion's review of it raised the other two gaps.
 
 ## Related tickets
 
 - Orion has no way to reopen a past daydream picture from its hash: issue #5432.
+- Orion's record of a chat turn does not say that a message carried its picture to Juniper: issue #5736.
+- The tray shows only the newest 100 open messages from Orion: issue #5737.
 - A message about a daydream should carry the image: issue #4059. It stays open until a real chat row with a picture is seen.
 - Durable chat turns, not live yet, would lose a shown picture: noted on issue #5664.
 
 Fixes #5432
+Fixes #5736
+Fixes #5737
 
 ## What this changes
 
-- Orion gets a tool, `daydream_pictures`, with three uses: find an old picture by words in its caption, open it and look at it, and show it to Juniper under the reply.
+- Orion gets a tool, `daydream_pictures`: find an old picture by words in its caption, open it and look at it, and show it to Juniper under the reply. Orion chooses whether she sees it.
 - Orion is told to look before they say how a picture looks. A caption comes from a vision host, not from Orion.
-- Orion chooses whether Juniper sees it. Opening a picture shows her nothing.
+- Orion's "now" line says when a picture reached Juniper: `chat turn by orion_outreach, sent Juniper picture abababababab`, or for an ordinary reply `chat turn by juniper, Orion's reply showed Juniper picture abababababab`.
+- The tray gets a "Show older messages from Orion" button that loads 100 more at a time. The badge says "Orion 100+" until all are loaded.
 
 ## What this does not do
 
-- It searches caption words, not meaning.
-- It cannot show a picture on the game page or in the car. Orion can still look at it there, and is told so.
+- The search is by caption words, not meaning.
+- No picture can be shown on the game page or in the car. Orion can still look at it there, and is told so.
 - After a page reload, Hub does not redraw old replies, so it does not redraw their pictures.
+- It does not close old messages. Whether they should close by a rule or one button is Juniper's call.
+- The record says a picture was shown, not that Juniper looked at it. Older turns are not filled in: no picture recorded means "not recorded".
+- A message dismissed on another device, older than the loaded pages and still in Hub's memory, shows as open after a reload until "Show older" reaches its date. This is rare.
 - Nothing here is verified on the running system.
 
 ## Summary
 
-- **Path.** The governor's orion-introspect tool asks Hub on `orion:introspect:daydream_pictures:request`. Hub reads `reverie_visual_chain` in a READ ONLY transaction. It selects only the hash, date and caption, none of the private seed text beside them.
+- **Picture tool.** The governor's orion-introspect tool asks Hub on `orion:introspect:daydream_pictures:request`. Hub reads only the hash, date and caption from `reverie_visual_chain`, in a READ ONLY transaction, and none of the private seed text beside them.
 - **Open.** Hub checks the file's hash and copies it into the running turn's sandbox folder. Only a running turn can open one, at most 4. The folder is removed when the turn ends.
-- **Show.** The picture goes on the final frame and in `client_meta.attachments` on the saved rows, as `{"origin": "daydream", "sha256", "caption"}`.
-- **Refusals.** `not found`, `not opened` or `not searched`, with the reason. Never an empty list for a failure.
-- **Time limit.** Hub answers within 12 s, before the tool's 15 s limit.
+- **Show.** The picture goes on the final frame and in `client_meta.attachments` on the saved rows.
+- **Refusals and time.** `not found`, `not opened` or `not searched`, with the reason, never an empty list for a failure. Hub answers within 12 s, before the tool's 15 s limit.
+- **Record.** `chat_turn.payload.shown_to_juniper = [{"sha256"}]`: Orion's daydream pictures only, at most 4, never a caption, never Juniper's uploads.
+- **Tray paging.** `before` (created_at) and `before_id` (message_id) go from Hub through orion-notify to orion-sql-writer. Both are optional. If a service does not know them yet, the tray stops and says older messages were not sent. It cannot loop.
 
 ## Tests run
 
-- Listener: 29 passed. On Hub's own Python 3.10 image: 28 passed, 1 skipped (the `mcp` package is not in that image).
-- SQL on a throwaway Postgres: 7 passed. The SQL has not changed since.
-- `orion/introspect` and `orion/harness`: 1558 passed. All Hub JS: 670 passed, none skipped.
-- Browser check in real Chromium: all passed, including a reply that came over HTTP.
-- All 32 static checks that the CI workflows call directly: passed.
-- Merges cleanly with `feat/tray-reach-and-picture-fact`. PR #5763 also edits `services/orion-hub/scripts/main.py`, so the second of the two to merge has a small conflict.
+On the combined branch, with main merged in:
 
-**Red checks.** Each of the later fixes below was removed by hand, and a test failed. Two of those tests first passed for the wrong reason, and were corrected.
+- Picture listener, tray, attachment and outreach tests in Hub: 295 passed.
+- `orion/introspect` and `orion/harness`: 1558 passed. `orion/temporal_self`: 526 passed. orion-notify: 73 passed.
+- All Hub JS: 675 passed, none skipped.
+- Browser check in real Chromium: all passed.
+- All 32 static checks that the CI workflows call directly: passed.
+
+Before the branches were combined:
+
+- Picture listener on Hub's own Python 3.10 image: 28 passed, 1 skipped (the `mcp` package is not in that image).
+- On throwaway Postgres databases: 7 picture search tests, the tray paging tests, and the orion-durable-runs reader tests passed. CI runs the picture search and tray paging tests and fails if they skip.
+
+**Red checks.** Fixes were removed by hand to see a test fail. Two of the picture tool's tests first passed for the wrong reason, and were corrected.
 
 ## Review findings fixed
+
+Separate reviewers read both halves.
 
 - Finding: Orion was told "shown" on the game page and in the car, where nothing is drawn.
   - Fix: those turns cannot show, and Orion is told why.
   - Evidence: `test_only_a_saved_chat_turn_with_juniper_can_show`.
-- Finding: a store slower than the tool's limit held up the listener, and the picture could still land under the reply after Orion was told it had not worked.
+- Finding: a slow picture store held up the listener, and the picture could still appear after Orion was told it had not worked.
   - Fix: the 12 s limit, counted from when the tool asked. A late file is thrown away.
-  - Evidence: the three "limit" tests, red without it.
+  - Evidence: `test_a_slow_store_is_given_up_before_the_tool_does_and_never_shows_later`.
 - Finding: with a database that stopped answering, even cancelling could hang. Hub's Python 3.10 could also resume finished work after the limit.
   - Fix: Hub answers without waiting for the clean-up, and checks the deadline right before showing.
   - Evidence: `test_a_database_that_hangs_even_on_cancel_does_not_hold_the_listener`, `test_a_picture_ready_only_after_the_limit_is_not_shown`.
-- Finding: no test covered a folder the governor cannot see, or a reply over HTTP.
-  - Fix: both added.
-  - Evidence: `test_a_folder_the_governor_cannot_see_is_refused` and the browser check.
+- Finding: for an ordinary reply, the now line said Juniper sent the picture.
+  - Fix: it says "Orion's reply showed Juniper picture".
+  - Evidence: `test_a_picture_under_a_reply_is_never_told_as_sent_by_juniper`.
+- Finding: a message that arrived while the tray was loading stayed hidden until the next reload. This was already so on main.
+  - Fix: the live list is copied before the request.
+  - Evidence: a step in the browser check.
+- Finding: an empty cursor would have made every tray load fail, and page two would have judged newer messages as dismissed.
+  - Fix: the cursor is sent only when set, and each page judges only its own stretch of time.
+  - Evidence: `test_chat_messages_proxy_sends_the_cursor_only_when_it_has_one` and `orion-message-tray.test.js`.
 
 ## Risks
 
-- A picture without a `reverie_visual_artifact` row would be reported shown but not load. On 2026-12-23 all 2,255 pictures had one, so no code was added for it.
-- Not proven: a real tool call through the live governor and Hub, and a real look with the Read tool.
+- PR #5763 also edits `services/orion-hub/scripts/main.py`. Whichever merges second has a small conflict.
+- A picture without a `reverie_visual_artifact` row would be reported shown but not load. On 2026-12-23 all 2,255 pictures had one.
+- Not proven: a real tool call through the live governor and Hub, a real look with the Read tool, and a real page two in the tray.
 
 ## Deploy
 
-No env key or migration. Order: orion-hub first, then orion-harness-governor. With only the governor updated, the tool would fail with "unknown".
+No env key or migration. Order: orion-sql-writer, orion-notify, orion-hub, then orion-harness-governor. Hub must come before the governor, or the picture tool fails with "unknown". orion-durable-runs carries the record and can go at any time.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

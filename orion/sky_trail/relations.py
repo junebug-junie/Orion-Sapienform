@@ -37,6 +37,7 @@ SCOPED_VIEWS = frozenset({
     "act_links",  # Layer A4: 90-day act-to-act links view for orion_readonly
     "model_call_budget_event",  # Step 7a: shared model-call counter events view for orion_readonly
     "model_call_budget_refusal",  # issue #5620: which model calls were refused, and why
+    "reading_comparison",  # issue #5711: how readings were compared with beliefs; times and counts, no words
     "model_call_budget_status",  # Step 7a: shared model-call counter status view for orion_readonly
 })
 _IDENT_RE = re.compile(r"[a-z_][a-z0-9_]{0,62}")

@@ -9,9 +9,10 @@
 #   scripts/rebuild_services_from_git_diff.sh [--dry-run] [--base REF] [--list-only]
 #   scripts/rebuild_services_from_git_diff.sh --services "svc ..." [--recreate "svc ..."]
 #
-# --services skips the git-diff planner and the migration step and rebuilds
-# exactly the named stacks, with the same per-stack rules. It is the command
-# an interrupted run prints (ABORT) to finish what it left undone.
+# --services skips the git-diff planner and rebuilds exactly the named stacks,
+# with the same per-stack rules. It is the command a failed or interrupted run
+# prints to finish what it left undone. It first applies the migrations and the
+# service grants the deploy gate would refuse those stacks for, like a pull.
 #
 # Requires:
 #   - python3
@@ -399,15 +400,39 @@ fi
 SERVICES=$(printf '%s\n' "$PLAN" | awk -F'\t' 'NF {print $1}')
 RECREATE=$(printf '%s\n' "$PLAN" | awk -F'\t' '$2 == "recreate" {print $1}')
 
+# cortex-exec and cortex-orch are coupled at runtime, not just by the
+# import-graph classifier above: cortex-exec's verb_adapters.py (via app/orch_paths.py) round-trips
+# CortexClientRequest calls through cortex-orch (verb resolution + verb
+# activation live there), so a cortex-exec change can require an orch
+# rebuild even when the affected-services classifier -- which walks .py
+# import statements -- doesn't happen to attribute the changed path to
+# orch (verb YAML/prompt-template changes under orion/cognition/ are the
+# concrete case: they carry no Python import statement of their own to
+# scan). Confirmed live 2026-09-04: a cortex-exec-only rebuild shipped a
+# new verb, orch's stale image never learned about it, and the verb
+# resolved as inactive on the live bus until orch was rebuilt by hand.
+# So: whenever cortex-exec is rebuilt, always rebuild cortex-orch too,
+# regardless of what the classifier attributed to orch on its own.
+CORTEX_EXEC_SVC="orion-cortex-exec"
+CORTEX_ORCH_SVC="orion-cortex-orch"
+if printf '%s\n' $SERVICES | grep -qx "$CORTEX_EXEC_SVC" 2>/dev/null; then
+    if ! printf '%s\n' $SERVICES | grep -qx "$CORTEX_ORCH_SVC" 2>/dev/null; then
+        echo "rebuild_services_from_git_diff.sh: $CORTEX_EXEC_SVC is affected -- adding $CORTEX_ORCH_SVC (coupled at runtime, see script comment)"
+        SERVICES="$SERVICES
+$CORTEX_ORCH_SVC"
+    fi
+fi
+
 # Hand-written SQL migrations changed in this pull. They never rebuild
 # anything (2026-10-15: a migration-only pull recreated orion-athena-sql-db,
 # an unclean Postgres restart under the whole fleet). Their consumers stay
 # refused by safe_docker_build.sh's migration gate until applied, so BEFORE any
 # rebuild, scripts/apply_post_pull_migrations.py applies the ones that are
 # NOT APPLIED and safe (every statement on an additive-DDL allowlist, valid
-# REQUIRED-BY header, not rollback/DESTRUCTIVE), in filename order with
+# REQUIRED-BY header, not rollback/DESTRUCTIVE), in landing order with
 # lock_timeout=10s, only from the clean primary main checkout synced with
-# origin/main; the first file that fails or needs a human holds the rest. Kill switch:
+# origin/main; a file that fails or needs a human holds the later files that
+# depend on it. Kill switch:
 # ORION_POST_PULL_APPLY_MIGRATIONS=0. Then the read-only report shows the live
 # verdict and the manual command for anything still unapplied. Only on a host
 # whose service list includes orion-sql-db (the classifier lists none on circe).
@@ -419,31 +444,48 @@ RECREATE=$(printf '%s\n' "$PLAN" | awk -F'\t' '$2 == "recreate" {print $1}')
 # usual (consumers of the deferred files are refused by the deploy gate, the
 # rest deploy), and only after that does apply_deferred_migrations wait for
 # the backup, apply, and re-run the rebuild of the refused consumers.
+#
+# The list is the files this pull changed, plus every file the deploy gate would
+# refuse a service of this run for (--unapplied-for). Without the second part a
+# file that failed in an earlier pull was never tried again, and its service
+# stayed refused on every retry (2026-12-23 03:02Z).
 APPLY_RC=0
 APPLIER=""
-CHECK_PY=python3
 MIGRATIONS=""
-# --services finishes an earlier run, which already passed its migration step.
-if [ "$LIST_ONLY" != "1" ] && [ -z "$ONLY_SERVICES" ]; then
-    set +e
-    MIGRATIONS=$(python3 "$PY" --migrations "$@" 2>/dev/null)
-    set -e
+# Same interpreter lookup as safe_docker_build.sh: the repo venv has
+# psycopg2; a linked worktree reaches the main checkout's venv.
+CHECK_PY=python3
+COMMON_DIR=$(git -C "$REPO_ROOT" rev-parse --git-common-dir 2>/dev/null || true)
+case "$COMMON_DIR" in
+    ""|/*) ;;
+    *) COMMON_DIR="$REPO_ROOT/$COMMON_DIR" ;;
+esac
+if [ -x "$REPO_ROOT/.venv/bin/python" ]; then
+    CHECK_PY="$REPO_ROOT/.venv/bin/python"
+elif [ -n "$COMMON_DIR" ] && [ -x "$COMMON_DIR/../.venv/bin/python" ]; then
+    CHECK_PY="$COMMON_DIR/../.venv/bin/python"
+fi
+
+# unapplied_for <services...>: the migration files the deploy gate refuses them
+# for. Prints nothing when it cannot tell: the gate itself still refuses.
+unapplied_for() {
+    [ -f "$REPO_ROOT/scripts/apply_post_pull_migrations.py" ] || return 0
+    (cd "$REPO_ROOT" && "$CHECK_PY" scripts/apply_post_pull_migrations.py --unapplied-for "$@" </dev/null 2>/dev/null) || true
+}
+
+if [ "$LIST_ONLY" != "1" ]; then
+    if [ -z "$ONLY_SERVICES" ]; then
+        set +e
+        MIGRATIONS=$(python3 "$PY" --migrations "$@" 2>/dev/null)
+        set -e
+    fi
+    if [ -n "${SERVICES//[$'\n\r\t ']}" ]; then
+        # shellcheck disable=SC2086
+        MIGRATIONS=$(printf '%s\n' $MIGRATIONS $(unapplied_for $SERVICES) | awk 'NF && !seen[$0]++')
+    fi
     if [ -n "${MIGRATIONS//[$'\n\r\t ']}" ]; then
-        echo "rebuild_services_from_git_diff.sh: hand-written SQL migration(s) changed -- no rebuild runs these; safe ones are applied first, before any rebuild:"
+        echo "rebuild_services_from_git_diff.sh: hand-written SQL migration(s) changed or still unapplied -- no rebuild runs these; safe ones are applied first, before any rebuild:"
         CHECKER="$REPO_ROOT/scripts/check_sql_migrations_applied.py"
-        # Same interpreter lookup as safe_docker_build.sh: the repo venv has
-        # psycopg2; a linked worktree reaches the main checkout's venv.
-        CHECK_PY=python3
-        COMMON_DIR=$(git -C "$REPO_ROOT" rev-parse --git-common-dir 2>/dev/null || true)
-        case "$COMMON_DIR" in
-            ""|/*) ;;
-            *) COMMON_DIR="$REPO_ROOT/$COMMON_DIR" ;;
-        esac
-        if [ -x "$REPO_ROOT/.venv/bin/python" ]; then
-            CHECK_PY="$REPO_ROOT/.venv/bin/python"
-        elif [ -n "$COMMON_DIR" ] && [ -x "$COMMON_DIR/../.venv/bin/python" ]; then
-            CHECK_PY="$COMMON_DIR/../.venv/bin/python"
-        fi
         RAW_APPLY="docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 <"
         APPLIER="$REPO_ROOT/scripts/apply_post_pull_migrations.py"
         if [ -f "$APPLIER" ]; then
@@ -498,28 +540,51 @@ if [ "$LIST_ONLY" != "1" ] && [ -z "$ONLY_SERVICES" ]; then
     fi
 fi
 
-# cortex-exec and cortex-orch are coupled at runtime, not just by the
-# import-graph classifier above: cortex-exec's verb_adapters.py (via app/orch_paths.py) round-trips
-# CortexClientRequest calls through cortex-orch (verb resolution + verb
-# activation live there), so a cortex-exec change can require an orch
-# rebuild even when the affected-services classifier -- which walks .py
-# import statements -- doesn't happen to attribute the changed path to
-# orch (verb YAML/prompt-template changes under orion/cognition/ are the
-# concrete case: they carry no Python import statement of their own to
-# scan). Confirmed live 2026-09-04: a cortex-exec-only rebuild shipped a
-# new verb, orch's stale image never learned about it, and the verb
-# resolved as inactive on the live bus until orch was rebuilt by hand.
-# So: whenever cortex-exec is rebuilt, always rebuild cortex-orch too,
-# regardless of what the classifier attributed to orch on its own.
-CORTEX_EXEC_SVC="orion-cortex-exec"
-CORTEX_ORCH_SVC="orion-cortex-orch"
-if printf '%s\n' $SERVICES | grep -qx "$CORTEX_EXEC_SVC" 2>/dev/null; then
-    if ! printf '%s\n' $SERVICES | grep -qx "$CORTEX_ORCH_SVC" 2>/dev/null; then
-        echo "rebuild_services_from_git_diff.sh: $CORTEX_EXEC_SVC is affected -- adding $CORTEX_ORCH_SVC (coupled at runtime, see script comment)"
-        SERVICES="$SERVICES
-$CORTEX_ORCH_SVC"
+# Rights a service's database login lacks (2026-12-23: the deploy gate refused
+# orion-hub for one missing SELECT). A merge is Juniper's yes for these. It is
+# never a yes for orion_readonly, Orion's own read login: the helper refuses it
+# and report_readonly_grants only names what waits. Runs after the migrations,
+# because a new table must exist first. Never fails the run: the gate decides.
+# Sets GRANTED_TO to the services that got a right. Kill switch:
+# ORION_POST_PULL_SERVICE_GRANTS=0.
+GRANTED_TO=""
+apply_service_grants() {
+    GRANTED_TO=""
+    [ "$LIST_ONLY" != "1" ] && [ -n "${SERVICES//[$'\n\r\t ']}" ] || return 0
+    local line helper="$REPO_ROOT/scripts/apply_service_grants.py" dry=""
+    if [ "$DRY_RUN" = "1" ]; then
+        [ -f "$helper" ] || return 0
+        dry="--dry-run"
+    elif [ -z "$ORION_DEPLOY_PINNED_HEAD" ]; then
+        return 0
     fi
-fi
+    if [ ! -f "$helper" ]; then
+        line="failed reason=helper_missing"
+    else
+        # stdout is the verdict; what was granted and what was left goes to stderr.
+        # shellcheck disable=SC2086
+        line=$(cd "$REPO_ROOT" && "$CHECK_PY" "$helper" $dry --services "$(printf '%s ' $SERVICES)" </dev/null) || true
+        line=$(printf '%s\n' "$line" | awk 'NF' | tail -n 1)
+        [ -n "$line" ] || line="failed reason=helper_printed_nothing"
+    fi
+    echo "rebuild_services_from_git_diff.sh: SERVICE_GRANTS $line"
+    [ "$DRY_RUN" != "1" ] || return 0
+    rebuild_log "SERVICE_GRANTS $line"
+    GRANTED_TO=$(printf '%s\n' "$line" | tr ' ' '\n' | sed -n 's/^to=//p' | tr ',' ' ')
+}
+apply_service_grants
+
+# Grant files for orion_readonly that are merged and not live. Printed, and
+# counted in the log; each needs Juniper's own yes.
+report_readonly_grants() {
+    [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ] || return 0
+    [ -n "$ORION_DEPLOY_PINNED_HEAD" ] && [ -f "$REPO_ROOT/scripts/apply_service_grants.py" ] || return 0
+    local report
+    report=$(cd "$REPO_ROOT" && "$CHECK_PY" scripts/apply_service_grants.py --readonly-report </dev/null) || true
+    [ -n "$report" ] || return 0
+    printf '%s\n' "$report"
+    rebuild_log "READONLY_GRANTS waiting=$(printf '%s\n' "$report" | grep -c 'apply_orion_readonly_grant.py' || true)"
+}
 
 # Second pass for files the first pass deferred behind a running backup: wait
 # for it (bounded: ORION_MIGRATION_BACKUP_MAX_WAIT_S, default 90 min), then
@@ -544,6 +609,7 @@ apply_deferred_migrations() {
     rebuild_log "DEFERRED-APPLY end rc=$rc"
     if [ "$rc" = "0" ] || [ "$rc" = "1" ]; then
         DEFERRED_RAN=1
+        apply_service_grants  # a table that did not exist in the first pass
     fi
     if [ "$rc" != "0" ]; then
         echo "rebuild_services_from_git_diff.sh: deferred migration apply did not finish (exit $rc); consumers of any file still unapplied stay refused by the deploy gate until it is applied" >&2
@@ -778,6 +844,7 @@ if [ -z "${SERVICES//[$'\n\r\t ']}" ]; then
     record_deploy_state
     export_consult_source
     sync_fcc_sandbox ok
+    report_readonly_grants
     exit 0
 fi
 
@@ -808,6 +875,7 @@ ANALYTICS="orion-analytics"
 
 FAILED=""
 BLOCKED=""
+SKIP_REASONS=""  # "<service> <why it was skipped>" per line
 REBUILT=0
 
 # Interrupted runs. Before this, a run killed mid-step just stopped: the log
@@ -1153,6 +1221,8 @@ rebuild_queue() {
         if [ -n "$block_reason" ]; then
             echo "rebuild_services_from_git_diff.sh: SKIP $svc -- $block_reason" >&2
             rebuild_log "SKIP $svc $block_reason"
+            SKIP_REASONS="$SKIP_REASONS$svc $block_reason
+"
             BLOCKED="$BLOCKED $svc"
             CURRENT_SVC=""
             continue
@@ -1167,7 +1237,8 @@ rebuild_queue $SERVICES
 
 # Files deferred behind a backup: wait, apply, then rebuild again the
 # consumers the deploy gate refused above. Only services that FAILED and are
-# named in a deferred file's REQUIRED-BY header are retried, once.
+# named in a deferred file's REQUIRED-BY header, or got a missing right in the
+# second grant pass, are retried, once.
 apply_deferred_migrations
 if [ "$DEFERRED_RAN" = "1" ] && [ -n "${FAILED//[$'\n\r\t ']}" ]; then
     set +e
@@ -1177,7 +1248,7 @@ if [ "$DEFERRED_RAN" = "1" ] && [ -n "${FAILED//[$'\n\r\t ']}" ]; then
     RETRY=""
     STILL_FAILED=""
     for svc in $FAILED; do
-        if printf '%s\n' $NEEDS | grep -qx "$svc" 2>/dev/null; then
+        if printf '%s\n' $NEEDS $GRANTED_TO | grep -qx "$svc" 2>/dev/null; then
             RETRY="$RETRY $svc"
         else
             STILL_FAILED="$STILL_FAILED $svc"
@@ -1232,6 +1303,42 @@ if [ -n "${BLOCKED//[$'\n\r\t ']}" ]; then
     FAILED="$FAILED $BLOCKED"
 fi
 
+# The last thing a failed run prints: each failed service, why, and the one
+# command that finishes them. Asks the two database gates again, read-only.
+explain_failures() {
+    local svc why files todo order recreate=""
+    todo=$(printf '%s\n' $FAILED | awk 'NF && !seen[$0]++')
+    # Dependencies first. --services keeps the order it is given. An answer that is not the same set is not used.
+    # shellcheck disable=SC2086
+    order=$(python3 "$PY" --start-order $todo 2>/dev/null) || order=""
+    if [ "$(printf '%s\n' $order | sort)" = "$(printf '%s\n' $todo | sort)" ]; then
+        todo="$order"
+    fi
+    echo ""
+    echo "NOT DEPLOYED. These still run their old version, or are down:"
+    for svc in $todo; do
+        # The newest skip reason, and only if it is still skipped.
+        why=""
+        if printf '%s\n' $BLOCKED | grep -qx "$svc"; then
+            why=$(printf '%s' "$SKIP_REASONS" | awk -v s="$svc" '$1 == s { sub(/^[^ ]+ /, ""); r = $0 } END { print r }')
+        fi
+        if [ -z "$why" ]; then
+            files=$(unapplied_for --with-reason "$svc" | awk 'NR > 1 { printf "; " } { printf "%s", $0 }')
+            [ -z "$files" ] || why="its database migration is not applied: $files"
+        fi
+        if [ -z "$why" ] && [ -f "$REPO_ROOT/scripts/check_service_role_ready.py" ] &&
+            ! (cd "$REPO_ROOT" && "$CHECK_PY" scripts/check_service_role_ready.py --service "$svc" </dev/null >/dev/null 2>&1); then
+            why="its database login is not ready: python3 scripts/check_service_role_ready.py --service $svc"
+        fi
+        echo "  $svc: ${why:-its build or start failed; the error is above}"
+        if printf '%s\n' $RECREATE | grep -qx "$svc"; then
+            recreate="$recreate $svc"
+        fi
+    done
+    echo "When the cause is fixed, finish with this one command:"
+    echo "  scripts/rebuild_services_from_git_diff.sh --services '$(printf '%s\n' $todo | paste -sd' ' -)'${recreate:+ --recreate '${recreate# }'}"
+}
+
 echo ""
 echo "rebuild_services_from_git_diff.sh: rebuilt $REBUILT service(s)"
 if [ "$DRY_RUN" != "1" ]; then
@@ -1251,6 +1358,8 @@ if [ -n "${FAILED//[$'\n\r\t ']}" ]; then
     # Some stack did not deploy; the operator finishes it with --services, and
     # that run's success refreshes the sandbox.
     sync_fcc_sandbox rebuild_failures
+    report_readonly_grants
+    explain_failures >&2 || true
     exit 1
 fi
 
@@ -1262,4 +1371,5 @@ sync_permission_hook
 record_deploy_state
 export_consult_source
 sync_fcc_sandbox ok
+report_readonly_grants
 exit 0

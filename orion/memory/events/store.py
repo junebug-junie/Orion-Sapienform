@@ -192,7 +192,8 @@ class GoldStore:
         if plan.part != "tuning" and self._used_for_tuning(plan.story_id):
             raise Refused("This story is in use for tuning, so it cannot be held back for the test.")
         before = self.plan(plan.story_id)
-        if plan.group_first and not (before and before.group_first) and (self.draft(plan.story_id) or self.gold(plan.story_id)):
+        if plan.group_first and not (before and before.group_first) and self.blank(plan.story_id) is None and (
+                self.draft(plan.story_id) or self.gold(plan.story_id)):
             raise Refused("There is a draft or a saved version of this story already, so it is too late to group it by hand first.")
         self._save("plans", plan.story_id, plan)
 
@@ -258,7 +259,9 @@ class GoldStore:
     # -- the ledger
 
     def ledger(self) -> list[dict[str, Any]]:
-        path = self.root / "ledger.jsonl"
+        path, head = self.root / "ledger.jsonl", self.root / "ledger.head"
+        # The head first: a run that adds a line between the two reads then only puts the record ahead.
+        count, last = head.read_text(encoding="utf-8").split() if head.exists() else ("0", "")
         entries, before = [], ""
         for line in path.read_text(encoding="utf-8").splitlines() if path.exists() else []:
             entry = json.loads(line)
@@ -268,8 +271,6 @@ class GoldStore:
             entries.append(entry)
         # The chain shows an edit. The head shows a cut at the end. A stop between the two writes in
         # record() leaves the head one line behind, and that is all it may be.
-        head = self.root / "ledger.head"
-        count, last = head.read_text(encoding="utf-8").split() if head.exists() else ("0", "")
         n = int(count)
         if not n <= len(entries) <= n + 1 or (n and self._line_sha(path, n) != last):
             raise Refused(f"The test's record was changed by hand: {path} no longer adds up.")

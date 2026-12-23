@@ -515,6 +515,7 @@ def test_a_tuning_run_does_not_carry_on_a_held_out_one(tmp_path, builder):
 
 def test_a_guessed_cause_is_not_a_stated_one():
     guessed = graph({"ferry": ("The ferry", ["missed", "bridge", "slept"])}, [link(d("bridge"), "led_to", d("missed"))])
+    assert kind_problem("cause_stated", STORIES["punctures"], GOLD["punctures"])       # her words about a place are not a cause
     for story_graph in (guessed, GOLD["rehearsal"]):
         assert kind_problem("cause_stated", FERRY, story_graph) and kind_problem("cause_tempting", FERRY, story_graph) is None
 
@@ -546,6 +547,20 @@ def test_a_cut_at_the_end_of_the_record_shows_and_a_stop_while_writing_does_not_
     assert head.read_text().startswith("3 ") and len(gold.ledger()) == 3
 
 
+def test_a_line_added_while_the_record_is_read_is_not_a_change_by_hand(tmp_path, builder, monkeypatch):
+    inputs, gold = ready(tmp_path)
+    real, added = Path.read_text, []
+
+    def read(path, *a, **k):
+        text = real(path, *a, **k)
+        if path.name == "ledger.head" and not added:
+            added.append(1)
+            GoldStore(tmp_path).record("started", run_id="x", part="tuning")
+        return text
+    monkeypatch.setattr(Path, "read_text", read)
+    assert len(gold.ledger()) == 2 and added
+
+
 def test_a_first_grouping_is_really_first_and_a_missing_draft_is_said(tmp_path, builder):
     inputs, gold = chosen(tmp_path / "a")
     gold.save_gold("ferry", GOLD["ferry"], right=False)
@@ -557,6 +572,8 @@ def test_a_first_grouping_is_really_first_and_a_missing_draft_is_said(tmp_path, 
         gold.refuse_draft("ferry")
     inputs, gold = ready(tmp_path / "b", locked=False)
     gold.save_plan(gold.plan("saturday"))                            # an edit of a story that was grouped first is fine
+    gold.save_plan(gold.plan("saturday").model_copy(update={"group_first": False}))
+    gold.save_plan(gold.plan("saturday").model_copy(update={"group_first": True}))     # the tick can come back: her grouping is there
     (tmp_path / "b" / "drafts" / "saturday.json").unlink()
     lock(inputs, gold)
     r = runner.run(inputs, gold, "held_out", Recorded())

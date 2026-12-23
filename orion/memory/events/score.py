@@ -369,5 +369,6 @@ def draft_difference(drafts: Sequence[tuple[EventGraphV1, EventGraphV1]]) -> dic
         kept = {i for i in drawn if i in hers}
         before, after = draft.event_of(), gold.event_of()
         out.update(links_drafted=len(drawn), links_kept=len(kept), links_she_added=len(hers - kept),
-                   details_moved=sum(1 for x in {*before, *after} if match.get(before.get(x, "")) != after.get(x)))
+                   details_moved=sum(1 for x in {*before, *after} if (
+                       match.get(before[x], "an event she does not have") if x in before else None) != after.get(x)))
     return dict(out)

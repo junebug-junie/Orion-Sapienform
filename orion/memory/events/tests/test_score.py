@@ -275,3 +275,6 @@ def test_what_she_changed_in_the_drafts_is_counted():
     bare = graph({"ferry": ("The ferry", ["missed", "bridge"])}, none=["slept"])
     assert draft_difference([(bare, GOLD["ferry"])]) == {
         "drafts": 1, "links_drafted": 0, "links_kept": 0, "links_she_added": 1, "details_moved": 1}
+    no_event = graph({}, none=["missed", "bridge", "slept"])
+    for draft, gold in ((GOLD["ferry"], no_event), (no_event, GOLD["ferry"])):
+        assert draft_difference([(draft, gold)])["details_moved"] == 3

@@ -68,8 +68,8 @@ None. `draft` and `run` read the existing `ORION_BUS_URL`.
 ## Tests run
 
 ```text
-pytest orion/memory/events/tests orion/memory   243 passed, 0 skipped (throwaway postgres:16)
-same, without a test database                   242 passed, 1 skipped
+pytest orion/memory/events/tests orion/memory   243 passed, 0 skipped (throwaway postgres:16, before the last four tests)
+same, without a test database                   246 passed, 1 skipped, with everything
 45 rules switched off one at a time             44 caught; the last one got its own case afterwards
 ```
 
@@ -113,6 +113,14 @@ The review was done by hand in a subagent, because the code review skill was not
 - Finding: rules that no test covered, among them the ones that keep held-out stories out of tuning.
   - Fix: each rule the review proved could change a result has a test now.
   - Evidence: the 45 switched-off rules above
+- The reviewer then checked the fixes by running them, and found seven more. All are fixed, each with a test:
+  - a form cut off by a broken connection could record "wrong" as "fine", and the test would pass
+  - the count of what Juniper changed in drafts missed details she took out of an event
+  - reading the run record while a run adds a line could look like a change by hand
+  - after a mistake, the page forgot what she chose the story for
+  - unticking "group first" could not be undone
+  - two malformed requests printed a traceback
+  - nothing tested that only a cause counts as a stated cause
 - Also fixed: odd dates and very deep JSON stopped a run; a line separator in a chat broke `candidates`; malformed requests printed a traceback; `--root` changed the mode of a folder in use; the scorer's code was not in the record.
 
 ## Restart required

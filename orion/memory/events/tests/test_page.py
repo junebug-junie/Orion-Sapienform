@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import http.client
 import re
+import socket
 import threading
 from html.parser import HTMLParser
 from urllib.parse import urlencode
@@ -401,3 +402,36 @@ def test_a_large_or_broken_request_is_refused_and_the_address_reaches_no_log(tmp
     c.close()
     shown = capfd.readouterr()
     assert b.page.token not in shown.out + shown.err and "Traceback" not in shown.err
+
+
+def test_a_form_that_did_not_arrive_whole_changes_nothing(tmp_path, web):
+    inputs, gold = ready(tmp_path)
+    runner.run(inputs, gold, "held_out", Recorded())
+    gold.add_judgements({i.key: False for _, i in runner.to_judge(inputs, gold, runner.waiting_run(gold))})
+    b = web(inputs, gold)
+    form = b.form("/judge")
+    body = urlencode({**form.values, "bad": form.values["seen"][-1]}, doseq=True).encode()
+    assert list(form.values)[-1] == "do"                       # so a cut form does not say "finish" either
+    before = gold.ledger()
+    with socket.create_connection(("127.0.0.1", b.server.server_address[1]), timeout=10) as s:
+        s.sendall(f"POST /{b.page.token}/judge HTTP/1.0\r\nContent-Type: application/x-www-form-urlencoded\r\n"
+                  f"Content-Length: {len(body)}\r\n\r\n".encode() + body[:body.rindex(b"&bad=")])
+        s.shutdown(socket.SHUT_WR)
+        assert b" 400 " in s.recv(4096)
+    assert gold.ledger() == before and runner.waiting_run(gold)
+
+
+def test_a_mistake_keeps_what_she_chose_the_story_for(tmp_path, web):
+    b = web(*drafted(tmp_path))
+    status, text = b.ask("POST", "/story/ferry", {**b.form("/story/ferry").values, "ev0_title": [""], "part": ["tuning"], "kind": ["two_similar"]})
+    values = Form(text).values
+    assert status == 400 and (values["part"], values["kind"]) == (["tuning"], ["two_similar"])
+
+
+def test_an_address_or_length_that_is_none_prints_no_traceback(tmp_path, web, capfd):
+    b = web(*drafted(tmp_path))
+    with socket.create_connection(("127.0.0.1", b.server.server_address[1]), timeout=10) as s:      # the client library will not send it
+        s.sendall(b"POST http://[x HTTP/1.0\r\nContent-Length: 0\r\n\r\n")
+        assert b" 404 " in s.recv(4096)
+    assert b.ask("POST", "/story/ferry", headers={"Content-Type": "application/x-www-form-urlencoded", "Content-Length": "9" * 5000})[0] == 400
+    assert "Traceback" not in capfd.readouterr().err

@@ -272,7 +272,10 @@ class Page:
 
     def knows(self, path: str) -> bool:
         """The address starts with the token."""
-        parts = [p for p in urlsplit(path).path.split("/") if p]
+        try:
+            parts = [p for p in urlsplit(path).path.split("/") if p]
+        except ValueError:   # not an address at all
+            return False
         return bool(parts) and hmac.compare_digest(parts[0].encode(), self.token.encode())
 
     def handle(self, method: str, path: str, form: dict[str, list[str]]) -> tuple[int, str]:
@@ -454,7 +457,8 @@ class Page:
                            + f'<form method="post">{rows}<button class="main" name="do" value="blank">Save my grouping</button>'
                              '<button name="do" value="remove">Take this story out</button></form>')
 
-    def _editor(self, story: StoryInputV1, state: dict[str, Any], problems: list[str], *, unsaved: bool = False) -> str:
+    def _editor(self, story: StoryInputV1, state: dict[str, Any], problems: list[str], *, unsaved: bool = False,
+                plan: Optional[StoryPlan] = None) -> str:
         locked = self.gold.is_locked(story.story_id)
         done, draft = self.gold.gold(story.story_id), self.gold.draft(story.story_id)
         note = ("This story is locked for the test. You can read it, but not change it." if locked
@@ -472,7 +476,7 @@ class Page:
                 '<div class="card"><label>Add an event<input type="text" name="new_event" placeholder="What happened, in a few words"></label></div>'
                 "<h2>How things relate</h2><p>Only causes and meanings you are sure of. An empty list is fine.</p>"
                 f"{self._link_rows(story, state, number)}"
-                f'<h2>What this story is for</h2><div class="card">{self._plan_fields(self.gold.plan(story.story_id))}</div>'
+                f'<h2>What this story is for</h2><div class="card">{self._plan_fields(plan or self.gold.plan(story.story_id))}</div>'
                 '<div class="bar"><button class="main" name="do" value="save">Save</button>'
                 '<button class="main" name="do" value="right">This story is right</button>'
                 '<button name="do" value="remove">Take this story out</button></div></form>')
@@ -554,16 +558,15 @@ class Page:
             return 303, self.base + "/"
         if plan and plan.group_first and self.gold.blank(story_id) is None:
             raise Refused("Group this story yourself first.")
-        state = state_from_form(story, form, self._start(story))
+        state, new_plan = state_from_form(story, form, self._start(story)), self._plan(story_id, form)
         if (form.get("rev") or [""])[0] != self._rev(story_id):
             return 409, self._editor(story, state, ["This story was saved from another window after you opened this one. "
-                                                    "What you see here is yours. Save again to keep it instead."], unsaved=True)
-        new_plan = self._plan(story_id, form)
+                                                    "What you see here is yours. Save again to keep it instead."], unsaved=True, plan=new_plan)
         graph, problems = graph_from_state(story, state)
         if graph is not None and do == "right" and (missing := unanswered(story, graph)):
             problems = [f'Not ready: {missing}. Choose an event, or "Not part of an event".']
         if problems:
-            return 400, self._editor(story, state, problems, unsaved=True)
+            return 400, self._editor(story, state, problems, unsaved=True, plan=new_plan)
         try:
             self.gold.save_plan(new_plan)
         except Refused as exc:
@@ -596,8 +599,8 @@ class Page:
         if finish:
             return self._frame("Your answers", self._back() + "<p>These are your answers so far. Change any that is not right. "
                                "Nothing counts until you press the button at the end.</p>"
-                               f'<form method="post" action="{self.base}/judge"><input type="hidden" name="do" value="finish">{"".join(cards)}'
-                               '<button class="main">These are my answers</button></form>')
+                               f'<form method="post" action="{self.base}/judge">{"".join(cards)}'
+                               '<input type="hidden" name="do" value="finish"><button class="main">These are my answers</button></form>')
         enough = (f'<p>You ticked something that is wrong, and one is enough to fail the test. '
                   f'<a href="{self.base}/judge/finish">Check your answers and finish</a>, or go on.</p>'
                   if any(given.get(i.key) for _, i in every) else "")
@@ -670,7 +673,7 @@ def make_server(page: Page, host: str, port: int) -> ThreadingHTTPServer:
 
         def do_POST(self) -> None:
             length = self.headers.get("Content-Length") or "0"
-            size = int(length) if length.isascii() and length.isdigit() else -1
+            size = int(length) if length.isascii() and length.isdigit() and len(length) <= 10 else -1
             if not page.knows(self.path):   # nothing large is read for someone without the address
                 self.rfile.read(min(max(size, 0), 65536))
                 self._run("POST", {})
@@ -679,7 +682,12 @@ def make_server(page: Page, host: str, port: int) -> ThreadingHTTPServer:
                 self.close_connection = True
                 self._send(400, page._frame("Not saved", "<p>That was too large, or not from this page.</p>"))
                 return
-            self._run("POST", parse_qs(self.rfile.read(size).decode("utf-8", "replace"), keep_blank_values=True))
+            data = self.rfile.read(size)
+            if len(data) != size:   # the connection broke: a tick that did not arrive must not read as "fine"
+                self.close_connection = True
+                self._send(400, page._frame("Not saved", "<p>The page did not arrive whole. Nothing was saved. Send it again.</p>"))
+                return
+            self._run("POST", parse_qs(data.decode("utf-8", "replace"), keep_blank_values=True))
 
     return ThreadingHTTPServer((host, port), Handler)
 

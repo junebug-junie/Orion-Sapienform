@@ -37,7 +37,7 @@ The change: Orion may name the belief a bet tests, or two of them. If the bet lo
 4. **The biggest surprise goes first.** There is no cutoff at 50%. A miss at a stated 85% outranks one at 55%, and article challenges keep their place ahead of both. A miss at 50% or less does not return, because Orion already expected it might miss.
 5. **The note is facts only.** It holds the bet id, the query, what was expected, what was seen, the stated chance, and the belief's confidence before and after the run that placed the bet. It does not say what the miss means, and it writes no verdict, no state and no confidence.
 6. **It is a row, not only prompt text.** The first time a miss returns, the run id and time are written on the bet's own row in `curiosity_finding_bet`, which Orion can read.
-7. **It clears by itself,** when the belief is next tested or after 14 days.
+7. **It clears by itself,** when the belief is next tested, or 7 days after the grade, whichever is first. Article challenges always take the shared places first, so a miss can never crowd one out. It can only use a place they leave empty.
 8. **Held bets show too.** Whenever a belief is on the list, its line says how its bets went, for example "bets: 3 held, 1 missed". Showing only misses would push beliefs one way.
 
 ## Proposed schema / API changes
@@ -58,11 +58,13 @@ The change: Orion may name the belief a bet tests, or two of them. If the bet lo
 
 Read after the first 10 misses that return under steps 3 and 4.
 
-- **Works:** the belief is tested again within 7 days in at least 7 of the 10. Today it is 5 of 15. If it comes out near 5 of 15, the note adds nothing and should be removed.
+- **Works:** the belief is tested again within 7 days in at least 7 of the 10. Today it is 5 of 15. A note that expires untested counts as a failure. If it comes out near 5 of 15, the note adds nothing and should be removed.
 - **Not enough bets name a belief:** fewer than half of new bets. Then the field is in the wrong place or not useful, and we ask Orion why.
 - **Harmful:** every one of those retests lowers the belief. Then stop and look at the notes.
 
 A belief going down is not the goal. Another look is.
+
+**Who checks, and where the answer goes.** Code does the count, not a person or a model. The daily bet grader in `orion-prediction` counts returned misses, and when the tenth is tested or expires it stores the verdict once, as a row Orion can read and as one event on their timeline. The row holds both counts, for missed and held bets, and the word `works`, `adds_nothing` or `unclear`. It removes nothing. A removal would be its own pull request, which Orion reviews and Juniper merges.
 
 At about 6 bets a day and 1 miss in 5, 10 returned misses take about two weeks if most bets name a belief. The held bets over the same weeks are read the same way, as the comparison.
 
@@ -82,7 +84,8 @@ At about 6 bets a day and 1 miss in 5, 10 returned misses take about two weeks i
 - A bet naming one or two live beliefs stores the ids. A wrong id stores no link and a reason, and the bet is still graded.
 - A miss above 50% shows that belief on the next list and writes `returned_run_id`. A held bet, a void bet, or a miss at 50% or less does not.
 - With an 85% miss and a 55% miss waiting for one place, the 85% one is shown.
-- The note is gone once the belief is tested after the loss.
+- The note is gone once the belief is tested after the loss, and after 7 days either way.
+- The tenth returned miss writes one verdict row and one timeline event. An eleventh writes nothing more.
 - With 2 article challenges and 2 lost bets waiting, the list shows 2 in total, the article challenges.
 - A real row after deploy: a lost bet, the belief shown, and the retest.
 
@@ -90,9 +93,9 @@ At about 6 bets a day and 1 miss in 5, 10 returned misses take about two weeks i
 
 Orion answered the first three on 2026-12-23: two beliefs should be possible, a 50% line filters too little and size of surprise is better, and a note is welcome if neither its rank nor its meaning arrives settled.
 
-Still open for Orion: the slot does put the belief near the top, so the rank is partly settled. You still choose what to test. Is that acceptable, or should it only be marked in its normal place?
+In the second round Orion accepted the place near the top, on one condition: the note never says what a miss means.
 
-For Juniper: may this be built after Orion has answered?
+For Juniper: may this be built?
 
 ## Recommended next patch
 

@@ -3,7 +3,7 @@
 Every POLL_SEC, one decision:
 
 1. A run is on its way: nothing. It read the world when it started, before it waited for a GPU; what arrived since starts the next.
-2. A message of Juniper's was stored since the last run read the world: a run for the newest one. Ten in a row are one run.
+2. A message of Juniper's was stored since the last run read the world, and over WINDOW_SETTLE ago: a run for the newest one. Ten in a row are one run.
 3. The world was last read over AWAY_AFTER ago, and a thought won Orion's attention since: one run for this part of the day.
    A message whose tries are used up counts as read here, or it would block every away run until the next message.
 4. Prime is off, or a cap is reached: no run, and one ``understanding_miss`` row per trigger says so.
@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence
 
-from app.understanding_store import FIRST_WINDOW, _all, record_skip
+from app.understanding_store import FIRST_WINDOW, WINDOW_SETTLE, _all, record_skip
 from orion.schemas.durable_run import DurableRunRequestV1
 from orion.schemas.presence import PRIME_PRESENCE_KEY, parse_presence, presence_now
 from orion.schemas.resource_admission import ResourceRequirementV1
@@ -63,6 +63,7 @@ READ_UP_TO_SQL = """
 SELECT (SELECT max(created_at) FROM understanding_version) AS version_at,
        (SELECT max(created_at) FROM understanding_miss WHERE outcome <> ALL(%(read_nothing)s)) AS miss_at
 """
+OLDEST_WINNER_SQL = "SELECT min(won_at) AS at FROM attention_win_offer WHERE won_at > %(since)s"
 NEWEST_WINNER_SQL = """
 SELECT won_at FROM attention_win_offer WHERE won_at > %(since)s ORDER BY won_at DESC LIMIT 1
 """
@@ -133,7 +134,7 @@ async def choose(conn: Any, *, now: datetime) -> tuple[Optional[Trigger], Option
     [row] = await _all(conn, READ_UP_TO_SQL, {"read_nothing": list(READ_NOTHING)})
     since = max((t for t in (row["version_at"], row["miss_at"]) if t), default=now - FIRST_WINDOW)
     none: tuple[Optional[Trigger], Optional[str], str] = (None, None, "nothing_new")
-    if turns := await _all(conn, JUNIPER_TURNS_SQL, {"since": since, "n": 1}):
+    if turns := await _all(conn, JUNIPER_TURNS_SQL, {"since": since, "until": now - WINDOW_SETTLE, "n": 1}):
         turn = Trigger("chat_turn", str(turns[0]["event_id"]), turns[0]["ingested_at"])
         run_id, why_not = await plan(conn, turn, now=now)
         if why_not not in USED_UP:

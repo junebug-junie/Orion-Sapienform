@@ -4,14 +4,16 @@ It never holds up a version, and never changes one: it only adds rows to ``under
 ``understanding_grader_check``. Its call runs outside every run's hold on route ``understanding_judge`` (class of the same name,
 ``system``): a call that carried the run's hold or turn id would be lowered to background and never run.
 
-A version that could not be graded keeps its reason (``lag_reason``); a new row is added only when the reason changes."""
+A version that could not be graded keeps its reason (``lag_reason``); a new row is added only when the reason changes. An answer
+that was no use costs a call, so each version gets MAX_ASKS of them, further and further apart, and all versions together
+MAX_CALLS_PER_DAY. Both are counted in memory: a restart starts them again."""
 from __future__ import annotations
 
 import asyncio
 import hashlib
 import json
 import logging
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Mapping, Optional
 
@@ -22,8 +24,8 @@ from orion.gpu_pool.shed_backoff import gateway_shed_refusal
 from orion.schemas.durable_run import CHAT_ORION_TURN_WORKFLOW
 from orion.understanding.evidence import ALLOWED_KINDS
 from orion.understanding.grader import (
-    POOL_WINDOW, SAME_MODEL, EventPool, GradeReplyError, Sheet, build_grade_prompt, build_pool, grader_untrusted, make_sheet,
-    parse_verdicts,
+    POOL_WINDOW, SAME_MODEL, EventPool, GradeReplyError, Sheet, build_grade_prompt, build_pool, false_support, grader_untrusted, make_sheet,
+    parse_verdicts, with_cited,
 )
 from orion.understanding.verify import standing_text
 
@@ -34,7 +36,10 @@ GRADE_ROUTE = "understanding_judge"
 LOOK_SEC = 120.0
 SEAT_WAIT_SEC = 180.0
 CALL_TIMEOUT_SEC = 420.0
-RETRY_AFTER = timedelta(minutes=10)
+RETRY_AFTER = timedelta(minutes=10)  # doubled after each useless answer
+GONE_RETRY_AFTER = timedelta(days=1)
+MAX_ASKS = 3
+MAX_CALLS_PER_DAY = 40  # config/gpu_pool.yaml, class understanding_judge
 POOL_FRESH = timedelta(hours=1)
 THROW_OUT_WINDOW = timedelta(days=7)
 PER_LOOK = 4
@@ -63,13 +68,13 @@ SELECT arc_id, kind, subject_ref, arc_json->'evidence_refs' AS evidence_refs FRO
 WHERE coalesce(ended_at, now()) > %(since)s
 """
 EASY_VERDICTS_SQL = """
-SELECT judge_verdict, count(*) AS n FROM understanding_grader_check
-WHERE pair_tier = 'easy' AND checked_at > %(since)s GROUP BY 1
+SELECT judge_model_id, judge_verdict, count(*) AS n FROM understanding_grader_check
+WHERE pair_tier = 'easy' AND checked_at > %(since)s GROUP BY 1, 2
 """
 THROW_OUT_SQL = """
-SELECT DISTINCT c.version_id, c.producer_model_id FROM understanding_grader_check c
-WHERE c.checked_at > %(since)s AND NOT EXISTS (
-  SELECT 1 FROM understanding_version_grade g WHERE g.version_id = c.version_id AND g.thrown_out)
+SELECT DISTINCT v.version_id, v.producer_model_id FROM understanding_version_grade v
+WHERE v.grade_status = 'graded' AND v.judge_model_id = %(judge)s AND v.recorded_at > %(since)s AND NOT EXISTS (
+  SELECT 1 FROM understanding_version_grade g WHERE g.version_id = v.version_id AND g.thrown_out)
 """
 GRADE_COLUMNS = ("grade_event_id", "version_id", "grade_status", "producer_model_id", "judge_model_id", "judge_role",
                  "grade_summary", "lag_reason", "thrown_out", "thrown_out_at", "thrown_out_reason", "recorded_at")
@@ -132,6 +137,8 @@ class UnderstandingGrader:
         self.pool, self.redis_getter, self.call, self.now = pool, redis_getter, call, now
         self._wake = asyncio.Event()
         self._not_before: dict[str, datetime] = {}
+        self._asked: Counter[str] = Counter()  # answers per version that were no use
+        self._calls: list[datetime] = []  # answers of the last 24 h, useful or not
         self._events: Optional[tuple[datetime, EventPool]] = None
         self.graded_total = 0
         self.last_error: Optional[str] = None
@@ -146,26 +153,34 @@ class UnderstandingGrader:
         async with self.pool.connection() as conn:
             waiting = await _all(conn, UNGRADED_SQL, {"since": now - POOL_WINDOW})
         self._not_before = {k: t for k, t in self._not_before.items() if t > now}
-        due = [v for v in waiting if v["version_id"] not in self._not_before]
+        self._asked = Counter({v["version_id"]: n for v in waiting if (n := self._asked[v["version_id"]])})
+        due = [v for v in waiting if v["version_id"] not in self._not_before and self._asked[v["version_id"]] < MAX_ASKS]
         for version in due[:PER_LOOK]:
             async with self.pool.connection() as conn:
                 busy = await _all(conn, TURN_ACTIVE_SQL, {"workflow": CHAT_ORION_TURN_WORKFLOW, "since": now - timedelta(hours=2)})
-            if busy:
+            self._calls = [t for t in self._calls if now - t < timedelta(days=1)]
+            if busy or len(self._calls) >= MAX_CALLS_PER_DAY:
                 for v in due:  # each keeps its reason; none is skipped for the next look
-                    await self._lag(v, "turn_active")
+                    await self._lag(v, "turn_active" if busy else "day_cap")
                 break
             try:
                 lag = await self._grade(version)
             except Exception as exc:  # noqa: BLE001 -- one version that cannot be graded must not stop the others
                 logger.warning("understanding_grade_failed version=%s", version["version_id"], exc_info=True)
                 self.last_error, lag = f"{type(exc).__name__}: {exc}"[:300], "judge_error"
+            if lag is None or lag in ("judge_error", SAME_MODEL):
+                self._calls.append(self.now())
             if lag is None:
                 done += 1
                 self.graded_total += 1
                 continue
-            self._not_before[version["version_id"]] = self.now() + RETRY_AFTER
+            wait = GONE_RETRY_AFTER if lag == "evidence_gone" else RETRY_AFTER
+            if lag in ("judge_error", SAME_MODEL):
+                self._asked[version["version_id"]] += 1
+                wait = RETRY_AFTER * 2 ** (self._asked[version["version_id"]] - 1)
+            self._not_before[version["version_id"]] = self.now() + wait
             await self._lag(version, lag)
-            if lag in ("no_seat", "heat_shed"):
+            if lag in ("no_seat", "heat_shed", "nobody_listening"):
                 break  # the next one would be refused too
         self.last_look = self.now().isoformat()
         return done
@@ -202,7 +217,8 @@ class UnderstandingGrader:
             claims = await read_claims(conn, version["version_id"])
             events, bodies = await read_events(conn, sorted({c.event_id for claim in claims for c in claim.citations}))
         words = standing_text(claims, events=events, bodies=bodies, as_of=self.now())
-        sheet = await asyncio.to_thread(make_sheet, version["version_id"], claims, words, await self._pool(),
+        sheet = await asyncio.to_thread(make_sheet, version["version_id"], claims, words,
+                                        with_cited(await self._pool(), events.values()),
                                         concern_refs=await self._concern_refs())
         if not any(p.tier == "real" for p in sheet.pairs):
             return "evidence_gone"  # nothing it cites can be read any more: there is nothing to judge it by
@@ -210,7 +226,7 @@ class UnderstandingGrader:
             payload = await self.call(GRADE_VERB, {"understanding_grade_prompt": build_grade_prompt(sheet)}, GRADE_ROUTE,
                                       seat_wait_sec=SEAT_WAIT_SEC, timeout_sec=CALL_TIMEOUT_SEC, options={})
         except RpcPublishedToNobody:
-            return "judge_error"
+            return "nobody_listening"
         raw, served_by = gateway_reply(payload)
         if gateway_shed_refusal({"raw": raw}):
             return "heat_shed"
@@ -247,18 +263,22 @@ class UnderstandingGrader:
                     await conn.execute(INSERT_GRADE_SQL, grade)
 
     async def _throw_out(self, now: datetime) -> None:
-        """A judge that says yes to wrong pairs has checked nothing: every version it checked in the 7 days is thrown out."""
+        """A judge that says yes to wrong pairs has checked nothing: every version it graded in the 7 days is thrown out."""
         since = {"since": now - THROW_OUT_WINDOW}
         async with self.pool.connection() as conn:
-            easy = {r["judge_verdict"]: int(r["n"]) for r in await _all(conn, EASY_VERDICTS_SQL, since)}
-            if not grader_untrusted(easy):
-                return
-            why = f"the judge supported {easy.get('supported', 0)} of {sum(easy.get(v, 0) for v in ('supported', 'not_supported', 'restatement'))} wrong pairs in 7 days"
-            for v in await _all(conn, THROW_OUT_SQL, since):
-                await conn.execute(INSERT_GRADE_SQL, grade_row(
-                    {"version_id": v["version_id"], "model_id": v["producer_model_id"]}, "thrown_out", now, thrown_out=True,
-                    thrown_out_at=now, thrown_out_reason=why))
-        logger.warning("understanding_versions_thrown_out reason=%s", why)
+            by_judge: dict[str, dict[str, int]] = defaultdict(dict)
+            for r in await _all(conn, EASY_VERDICTS_SQL, since):
+                by_judge[str(r["judge_model_id"])][r["judge_verdict"]] = int(r["n"])
+            for judge, easy in by_judge.items():
+                if not grader_untrusted(easy):
+                    continue
+                n, _ = false_support(easy)
+                why = f"the judge {judge} supported {easy.get('supported', 0)} of {n} wrong pairs in 7 days"
+                for v in await _all(conn, THROW_OUT_SQL, {**since, "judge": judge}):
+                    await conn.execute(INSERT_GRADE_SQL, grade_row(
+                        {"version_id": v["version_id"], "model_id": v["producer_model_id"]}, "thrown_out", now, thrown_out=True,
+                        thrown_out_at=now, thrown_out_reason=why))
+                logger.warning("understanding_versions_thrown_out reason=%s", why)
 
     async def run_forever(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
@@ -275,5 +295,6 @@ class UnderstandingGrader:
 
     def health(self) -> dict[str, Any]:
         return {"last_look": self.last_look, "graded_since_start": self.graded_total, "waiting_to_retry": len(self._not_before),
+                "calls_24h": len(self._calls), "given_up": sum(n >= MAX_ASKS for n in self._asked.values()),
                 "last_error": self.last_error}
 

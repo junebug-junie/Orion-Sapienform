@@ -10,7 +10,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional, Sequence, get_args
 
-from app.understanding_poll import NEWEST_WINNER_SQL, RUNS_LIKE, STARTED_SQL
+from app.understanding_poll import AWAY_AFTER, DEADLINE, OLDEST_WINNER_SQL, RUNS_LIKE, STARTED_SQL
 from app.understanding_store import _all, read_picture
 from orion.schemas.presence import PRIME_PRESENCE_KEY, parse_presence, presence_now
 from orion.schemas.understanding import (
@@ -18,7 +18,7 @@ from orion.schemas.understanding import (
 )
 from orion.understanding.evidence import ALLOWED_KINDS, LABEL_DEPENDENT_KINDS, evidence_text
 from orion.understanding.grader import MIN_PAIRS, THROW_OUT_SHARE, false_support
-from orion.understanding.sql import JUNIPER_TURNS_SQL
+from orion.understanding.sql import OLDEST_TURN_SQL
 
 logger = logging.getLogger("orion-durable-runs.understanding.health")
 
@@ -26,7 +26,8 @@ DAY = timedelta(hours=24)
 GRADE_WINDOW = timedelta(days=7)
 GRADED_SHARE_MIN = 0.9
 CHECK_SEC = 600.0
-PICTURE_LOST_ALERT = 0.5
+FAILED_CHECKS_ALERT = 3  # in a row: half an hour in which nobody would hear that the picture stopped
+PICTURE_LOST_ALERT = 0.5  # the most one run lost in the benchmark was 0.4 (32 runs, 2026-12-23)
 PICTURE_LOST_MIN_CLAIMS = 3  # one of one claim gone is a picture that ended, not a collapse
 RUNS_LISTED = 50
 
@@ -77,7 +78,8 @@ WHERE ingested_at > %(since)s AND source_kind = ANY(%(kinds)s) AND btrim(coalesc
 LAST_GOOD_SQL = """
 SELECT (SELECT max(created_at) FROM understanding_version v WHERE NOT EXISTS (
           SELECT 1 FROM understanding_version_grade g WHERE g.version_id = v.version_id AND g.thrown_out)) AS version_at,
-       (SELECT max(created_at) FROM understanding_miss WHERE outcome = 'nothing_changed') AS unchanged_at
+       (SELECT max(created_at) FROM understanding_miss WHERE outcome = 'nothing_changed') AS unchanged_at,
+       (SELECT max(created_at) FROM understanding_miss WHERE outcome = 'no_valid_claims' AND dropped_claims <> '[]'::jsonb) AS emptied_at
 """
 RUNS_SQL = """
 SELECT min(created_at) AS first_at, count(*) FILTER (WHERE terminal IS NOT NULL) AS finished
@@ -206,10 +208,12 @@ def grading(versions: Sequence[Mapping[str, Any]], checks: Sequence[Mapping[str,
         "read_hard_pairs": tiers["hard"]["n"] >= MIN_PAIRS and (tiers["hard"]["false_support_share"] or 0) >= THROW_OUT_SHARE}
 
 
-def lane_status(*, now: datetime, version_at: Optional[datetime], unchanged_at: Optional[datetime], trigger_at: Optional[datetime],
-                presence_off: bool, first_run_at: Optional[datetime], finished: int, up_since: datetime) -> str:
-    """``version_at``: the newest version not thrown out. ``trigger_at``: the newest message or winner since the picture was last
-    right, or None.
+def lane_status(*, now: datetime, version_at: Optional[datetime], unchanged_at: Optional[datetime], emptied_at: Optional[datetime],
+                trigger_at: Optional[datetime], presence_off: bool, first_run_at: Optional[datetime], finished: int, up_since: datetime) -> str:
+    """``version_at``: the newest version not thrown out. ``emptied_at``: the newest run that ended the last
+    claims with a reason. One that found no claim and had none to end is no answer: a broken prompt does that every time.
+    ``trigger_at``: when the oldest message or winner since then could have started a run, or None. The oldest, because
+    the newest is always fresh while Juniper keeps writing.
 
     The design also lists "capped". That cannot happen on its own: a cap needs runs in the last 24 h, so the lane either has a
     fresh result or those runs all came to nothing, and that is dark. Capped triggers are counted under ``runs``."""
@@ -217,12 +221,16 @@ def lane_status(*, now: datetime, version_at: Optional[datetime], unchanged_at: 
         return "ok"
     if unchanged_at and now - unchanged_at <= DAY:
         return "unchanged"  # it looked, and the picture still held
+    if emptied_at and now - emptied_at <= DAY:
+        return "emptied"  # it looked, and no claim still held
     if trigger_at is None:
         return "quiet"
     if presence_off:
         return "presence_off"
     if not finished and now - (first_run_at or up_since) <= DAY:
         return "starting"
+    if now - trigger_at <= DEADLINE:
+        return "waiting"  # a run may wait this long for its seat
     return "dark"
 
 
@@ -258,6 +266,7 @@ class UnderstandingHealth:
         self.up_since = now()
         self.told: dict[str, datetime] = {}
         self.last_error: Optional[str] = None
+        self.failed_checks = 0
 
     async def report(self, days: int = 1) -> dict[str, Any]:
         """``days``: how far back the counts go (14 for the review). The status and the grader's 7 days do not change with it."""
@@ -269,9 +278,9 @@ class UnderstandingHealth:
             [good] = await _all(conn, LAST_GOOD_SQL)
             [started] = await _all(conn, STARTED_SQL, {"like": RUNS_LIKE, "hour": now - timedelta(hours=1), "day": now - DAY})
             [runs] = await _all(conn, RUNS_SQL, {"like": RUNS_LIKE})
-            right_at = max((t for t in (good["version_at"], good["unchanged_at"]) if t), default=now - DAY)
-            turns = await _all(conn, JUNIPER_TURNS_SQL, {"since": right_at, "n": 1})
-            wins = await _all(conn, NEWEST_WINNER_SQL, {"since": right_at})
+            right_at = max((t for t in good.values() if t), default=now - DAY)
+            [turn] = await _all(conn, OLDEST_TURN_SQL, {"since": right_at})
+            [win] = await _all(conn, OLDEST_WINNER_SQL, {"since": right_at})
             lost = {r["source_kind"]: int(r["n"]) for r in await _all(conn, LABEL_LOST_SQL, {**day, "kinds": sorted(LABEL_DEPENDENT_KINDS)})}
             versions = await _all(conn, GRADES_SQL, {"since": now - GRADE_WINDOW})
             checks = await _all(conn, CHECKS_SQL, {"since": now - GRADE_WINDOW})
@@ -282,13 +291,14 @@ class UnderstandingHealth:
             transitions = await _all(conn, PRESENCE_ROWS_SQL, since)
         raw = await asyncio.wait_for(self.redis_getter().get(PRIME_PRESENCE_KEY), timeout=2.0)
         changes = [picture_change(r) for r in records if r["outcome"] not in ("capped", "skipped_presence_off")]
-        versions_ms = [float(r["elapsed_ms"]) for r in records if r["elapsed_ms"] is not None]
-        triggers = [t for t in (turns[0]["ingested_at"] if turns else None, wins[0]["won_at"] if wins else None) if t]
+        versions_ms = [float(r["elapsed_ms"]) for r in records if r["elapsed_ms"]]  # 0: the model was not asked
+        triggers = [t for t in (turn["at"], win["at"] and win["at"] + AWAY_AFTER) if t and t <= now]
         reasons = Counter(evidence_text(r).reason for r in transitions)
         return {
             "at": now.isoformat(), "days": days,
             "status": lane_status(
-                now=now, version_at=good["version_at"], unchanged_at=good["unchanged_at"], trigger_at=max(triggers, default=None),
+                now=now, version_at=good["version_at"], unchanged_at=good["unchanged_at"], emptied_at=good["emptied_at"],
+                trigger_at=min(triggers, default=None),
                 presence_off=presence_now(parse_presence(raw), now)[0] == "off", first_run_at=runs["first_at"],
                 finished=int(runs["finished"]), up_since=self.up_since),
             "last_good_version_at": good["version_at"].isoformat() if good["version_at"] else None,
@@ -320,14 +330,28 @@ class UnderstandingHealth:
                 sent += 1
         return sent
 
+    async def check_failed(self, exc: Exception) -> None:
+        """A check that cannot read its tables sends no alert at all, so that is an alert of its own."""
+        self.last_error = f"{type(exc).__name__}: {exc}"[:300]
+        self.failed_checks += 1
+        now = self.now()
+        key = f"understanding:check_failed:{now:%Y-%m-%d}"
+        if self.failed_checks >= FAILED_CHECKS_ALERT and key not in self.told and await self.notify(
+                "Nobody is watching Orion's standing picture",
+                f"The last {self.failed_checks} checks of it failed, so no other alert about it can come. Last error: {self.last_error}", key):
+            self.told[key] = now
+
     async def run_forever(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
             try:
                 await self.check()
-                self.last_error = None
+                self.last_error, self.failed_checks = None, 0
             except Exception as exc:  # noqa: BLE001 -- look again in ten minutes; /understanding/health shows it
-                self.last_error = f"{type(exc).__name__}: {exc}"[:300]
                 logger.exception("understanding_health_check_failed")
+                try:
+                    await self.check_failed(exc)
+                except Exception:  # noqa: BLE001 -- the notice could not be sent either: the next check tries again
+                    logger.exception("understanding_health_notice_failed")
             try:
                 await asyncio.wait_for(stop.wait(), timeout=CHECK_SEC)
             except asyncio.TimeoutError:

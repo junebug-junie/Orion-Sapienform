@@ -25,7 +25,8 @@ from orion.understanding.verify import claim_id_for, standing_text
 PRIME_STATE_KEY = "orion:prime:state"
 FIRST_WINDOW = timedelta(hours=24)  # what a run with no earlier version looks back on
 # An event's ingested_at is its transaction's start, so a row can appear a little after its own stamp. The window ends
-# this far back, or the next window would start after a row nobody saw.
+# this far back, or the next window would start after a row nobody saw. The poller waits as long before it starts a run for
+# a message, so the window always covers the message too.
 WINDOW_SETTLE = timedelta(seconds=60)
 _LOCK = "SELECT pg_advisory_xact_lock(hashtext('understanding_version'))"
 

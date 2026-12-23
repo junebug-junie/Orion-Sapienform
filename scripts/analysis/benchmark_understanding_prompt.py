@@ -150,6 +150,7 @@ class Run:
     refused_citations_by_kind: dict[str, int] = field(default_factory=dict)
     refused_drops: dict[str, int] = field(default_factory=dict)
     concern_restatements: int = 0
+    copied: int = 0  # shown claims written out again word for word (prompt.ParsedReply)
     unread_names: int = 0  # entries of keep, replaces or dropped that name no claim the model was shown, and concerns after the first
     kept: int = 0  # claims in the version this run stored
     left: int = 0  # claims in the picture after the run, stored or not
@@ -248,6 +249,7 @@ def summarize(runs: Sequence[Run], seats: Mapping[str, Mapping[str, Any]]) -> di
         "refused_by_reason": dict(refused),
         "dropped_by_reason": dict(Counter(str(d.get("reason")) for r in runs for d in r.dropped)),
         "refused_drops": dict(sum((Counter(r.refused_drops) for r in runs), Counter())),
+        "copied": sum(r.copied for r in runs),
         "unread_names": sum(r.unread_names for r in runs),
         # The share of the picture one stored version lost only because the model left the claims out.
         "not_returned_share": {"n": len(silent), "median": percentile(silent, 0.5), "max": max(silent, default=None)},
@@ -351,7 +353,7 @@ def _ask_and_verify(conn: Any, run: Run, shown: PromptInputs, ask: Callable[[str
     run.outcome, verified, run.new_claims, run.refused_new = judge_reply(
         parsed, events={str(r["event_id"]): r for r in rows}, bodies=read_bodies(conn, rows), **checks)
     run.refused_citations_by_kind = verified.refused_citations_by_kind
-    run.refused_drops, run.unread_names = verified.refused_drops_by_reason, parsed.unread
+    run.refused_drops, run.unread_names, run.copied = verified.refused_drops_by_reason, parsed.unread, parsed.copied
     run.concern_restatements = verified.concern_restatements
     run.kept = len(verified.claims)
     run.picture = [c.model_dump(mode="json") for c in verified.claims]
@@ -448,7 +450,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             failed = [k["kind"] for k in kinds if not k["ok"]]
             print(f"\n{len(kinds)} kinds, {len(failed)} failed{': ' + ', '.join(failed) if failed else ''}")
             if args.turns:
-                turns = list(reversed(conn.execute(JUNIPER_TURNS_SQL, {"since": "-infinity", "n": args.turns}).fetchall()))
+                turns = list(reversed(conn.execute(JUNIPER_TURNS_SQL, {"since": "-infinity", "until": "infinity", "n": args.turns}).fetchall()))
                 print(f"\nreplaying {len(turns)} turns on {args.route}" + (" (no model call)" if args.no_model else ""))
 
                 def ask(prompt: str, corr: str) -> dict[str, Any]:

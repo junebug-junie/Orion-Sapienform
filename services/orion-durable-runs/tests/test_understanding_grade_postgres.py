@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from test_admission_runtime_postgres import DSN, with_database
 from understanding_world import MINUTE, add_event, add_turn, bus, counts, make_tables, now_utc, rows
 
-from app.understanding_grade import GRADE_ROUTE, RETRY_AFTER, UnderstandingGrader
+from app.understanding_grade import GRADE_ROUTE, MAX_ASKS, RETRY_AFTER, UnderstandingGrader
 from app.understanding_store import persist, version_id_for
 from orion.schemas.understanding import UnderstandingCitationV1, UnderstandingClaimV1, UnderstandingVersionV1
 
@@ -123,6 +123,55 @@ def test_a_grade_that_did_not_happen_says_why_once(reply, reason):
         assert len(g.call.calls) == 2
         assert [r["lag_reason"] for r in await rows(pool, "SELECT * FROM understanding_version_grade")] == [reason]
         assert await rows(pool, "SELECT * FROM understanding_grader_check") == []
+    go(scenario)
+
+
+def test_a_judge_that_keeps_answering_badly_is_left_alone():
+    async def scenario(pool):
+        await world(pool)
+        clock = [now_utc()]
+        g = grader(pool, Judge(final_text="fine"), now=lambda: clock[0])
+        for _ in range(200):
+            await g.look()
+            clock[0] += MINUTE
+        assert len(g.call.calls) == MAX_ASKS and g.health()["given_up"] == 1
+    go(scenario)
+
+
+def test_the_judge_is_asked_at_most_so_often_a_day(monkeypatch):
+    monkeypatch.setattr("app.understanding_grade.MAX_CALLS_PER_DAY", 1)
+
+    async def scenario(pool):
+        await world(pool, runs=2)
+        clock = [now_utc()]
+        g = grader(pool, Judge(), now=lambda: clock[0])
+        assert await g.look() == 1 and await g.look() == 0 and len(g.call.calls) == 1
+        assert "day_cap" in {r["lag_reason"] for r in await rows(pool, "SELECT * FROM understanding_version_grade")}
+        clock[0] += 25 * HOUR
+        assert await g.look() == 1
+    go(scenario)
+
+
+def test_only_the_versions_of_the_judge_that_says_yes_are_thrown_out():
+    async def scenario(pool):
+        await world(pool, runs=12)
+        good = grader(pool, Judge(model="careful"))
+        await rows(pool, "UPDATE understanding_version SET created_at = created_at - interval '1 hour' WHERE version_id = %s RETURNING version_id",
+                   (version_id_for("r0"),))
+        assert await good.look() == 4
+        # Skipped by its own model: no verdict, so nothing to throw out.
+        await grader(pool, Judge("supported", model="qwen-9b")).look()
+        g = grader(pool, Judge("supported"))
+        while await g.look():
+            pass
+        # 8 versions are 16 easy pairs: too few to say anything about this judge.
+        assert await rows(pool, "SELECT * FROM understanding_version_grade WHERE thrown_out") == []
+        await rows(pool, "UPDATE understanding_grader_check SET judge_model_id = 'strata' WHERE check_id IN (SELECT check_id FROM "
+                         "understanding_grader_check WHERE judge_model_id = 'careful' AND pair_tier = 'easy' LIMIT 4) RETURNING check_id")
+        await g._throw_out(now_utc())
+        thrown = await rows(pool, "SELECT * FROM understanding_version_grade WHERE thrown_out")
+        graded = await rows(pool, "SELECT version_id FROM understanding_version_grade WHERE judge_model_id = 'strata'")
+        assert {r["version_id"] for r in thrown} == {r["version_id"] for r in graded} and len(thrown) == 8
     go(scenario)
 
 

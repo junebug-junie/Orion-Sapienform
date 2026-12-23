@@ -31,14 +31,18 @@ WHERE kind_rank <= {WINDOW_ROWS_PER_KIND}
 # Any kind on purpose: the verifier must see that a cited row is of a disallowed kind, not that it is missing.
 EVENTS_BY_ID_SQL = f"SELECT {_EVENT_COLUMNS} FROM temporal_self_event WHERE event_id = ANY(%(ids)s)"
 
-# Juniper's own turns that arrived after ``since``, newest first. Orion's messages to Juniper are chat_turn events too, with another
-# speaker and a blank prompt.
-JUNIPER_TURNS_SQL = """
-SELECT e.event_id, e.ingested_at FROM temporal_self_event e JOIN chat_history_log h ON h.id = e.source_ref
+# Juniper's own turns that arrived after ``since``. Orion's messages to Juniper are chat_turn events too, with another speaker
+# and a blank prompt.
+_JUNIPER_TURNS = """
+FROM temporal_self_event e JOIN chat_history_log h ON h.id = e.source_ref
 WHERE e.source_kind = 'chat_turn' AND e.payload_json->>'speaker' = 'juniper' AND btrim(coalesce(h.prompt, '')) <> ''
   AND e.ingested_at > %(since)s
+"""
+JUNIPER_TURNS_SQL = f"""
+SELECT e.event_id, e.ingested_at {_JUNIPER_TURNS} AND e.ingested_at <= %(until)s
 ORDER BY e.ingested_at DESC LIMIT %(n)s
 """
+OLDEST_TURN_SQL = f"SELECT min(e.ingested_at) AS at {_JUNIPER_TURNS}"
 
 ARC_SUBJECTS_SQL = "SELECT arc_id, subject_ref FROM temporal_self_arc WHERE arc_id = ANY(%(ids)s)"
 

@@ -15,7 +15,7 @@ H = timedelta(hours=1)
 
 
 def status(**changes):
-    base = dict(now=NOW, version_at=NOW - 30 * H, unchanged_at=None, trigger_at=NOW - H, presence_off=False,
+    base = dict(now=NOW, version_at=NOW - 30 * H, unchanged_at=None, emptied_at=None, trigger_at=NOW - 7 * H, presence_off=False,
                 first_run_at=NOW - 300 * H, finished=50, up_since=NOW - 300 * H)
     return lane_status(**{**base, **changes})
 
@@ -26,6 +26,9 @@ def status(**changes):
     ({"version_at": NOW - 23 * H, "presence_off": True}, "ok"),
     ({"unchanged_at": NOW - 2 * H}, "unchanged"),
     ({"unchanged_at": NOW - 26 * H}, "dark"),
+    ({"emptied_at": NOW - 2 * H}, "emptied"),
+    ({"emptied_at": NOW - 26 * H}, "dark"),
+    ({"trigger_at": NOW - H}, "waiting"),
     ({"trigger_at": None}, "quiet"),
     ({"presence_off": True}, "presence_off"),
     ({"version_at": None}, "dark"),

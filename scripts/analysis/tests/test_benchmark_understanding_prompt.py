@@ -342,7 +342,7 @@ def test_main_keeps_private_text_off_stdout_unless_asked(live, tmp_path, capsys)
     printed = capsys.readouterr().out
     assert SECRET not in printed and "waiting on a part" not in printed and "version" in printed
     saved = json.loads(out.read_text())
-    assert [r["outcome"] for r in saved["runs"]] == ["version", "wording_only", "wording_only"]  # the same claim again
+    assert [r["outcome"] for r in saved["runs"]] == ["version", "nothing_changed", "nothing_changed"]  # the same claim again
     assert SECRET in saved["runs"][0]["prompt"] and saved["summary"]["runs"] == 3 and "error" not in saved
     assert live["session"].closed
 

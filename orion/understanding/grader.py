@@ -19,7 +19,7 @@ import json
 import random
 import re
 from collections import Counter, defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any, Iterable, Literal, Mapping, Optional, Sequence
 
@@ -102,6 +102,7 @@ class EventPool:
     events: tuple[PoolEvent, ...]
     by_id: Mapping[str, PoolEvent]  # every readable event read, repeated words included
     arcs: Mapping[str, Arc] = field(default_factory=dict)
+    arcs_of: Mapping[str, Iterable[str]] = field(default_factory=dict)  # <table>:<source_ref> -> the arcs that name it
 
 
 def text_hash(texts: Sequence[str]) -> str:
@@ -110,6 +111,18 @@ def text_hash(texts: Sequence[str]) -> str:
 
 def _same_words(text: str) -> str:
     return _SPACE.sub(" ", text).strip().lower()
+
+
+def _pool_event(row: Mapping[str, Any], text: str, arcs_of: Mapping[str, Iterable[str]]) -> PoolEvent:
+    series = event_payload(row).get("series_id")
+    return PoolEvent(str(row["event_id"]), str(row["source_kind"]), row["occurred_at"], text, frozenset(row_ids(row)),
+                     frozenset(arcs_of.get(f"{row.get('source_table')}:{row.get('source_ref')}", ())), str(series) if series else None)
+
+
+def with_cited(pool: EventPool, cited: Iterable[Mapping[str, Any]]) -> EventPool:
+    """The pool, knowing what every cited event is linked to. A pool can be an hour old, and it leaves out unreadable and older
+    events: without their links a related event could be taken for a wrong one. Their words are not needed here."""
+    return replace(pool, by_id={**pool.by_id, **{str(r["event_id"]): _pool_event(r, "", pool.arcs_of) for r in cited}})
 
 
 def build_pool(rows: Iterable[Mapping[str, Any]], bodies: Mapping[str, Mapping[str, Any]],
@@ -129,13 +142,9 @@ def build_pool(rows: Iterable[Mapping[str, Any]], bodies: Mapping[str, Mapping[s
             continue
         evidence = evidence_text(row, bodies.get(str(row["event_id"])))
         if evidence.readable:
-            series = event_payload(row).get("series_id")
-            readable.append(PoolEvent(
-                str(row["event_id"]), kind, row["occurred_at"], evidence.text, frozenset(row_ids(row)),
-                frozenset(arcs_of.get(f"{row.get('source_table')}:{row.get('source_ref')}", ())),
-                str(series) if series else None))
+            readable.append(_pool_event(row, evidence.text, arcs_of))
     said = Counter(_same_words(e.text) for e in readable)
-    return EventPool(tuple(e for e in readable if said[_same_words(e.text)] == 1), {e.event_id: e for e in readable}, arcs)
+    return EventPool(tuple(e for e in readable if said[_same_words(e.text)] == 1), {e.event_id: e for e in readable}, arcs, dict(arcs_of))
 
 
 def unrelated(claim: UnderstandingClaimV1, cited: Sequence[PoolEvent], pool: EventPool, *,

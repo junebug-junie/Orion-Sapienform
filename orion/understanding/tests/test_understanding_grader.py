@@ -8,7 +8,7 @@ import pytest
 
 from orion.schemas.understanding import UnderstandingCitationV1, UnderstandingClaimV1
 from orion.understanding.grader import (
-    MIN_PAIRS, GradeReplyError, build_grade_prompt, build_pool, grader_untrusted, make_sheet, parse_verdicts, unrelated,
+    MIN_PAIRS, GradeReplyError, build_grade_prompt, build_pool, grader_untrusted, make_sheet, parse_verdicts, unrelated, with_cited,
 )
 
 NOW = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
@@ -46,6 +46,16 @@ def test_an_event_of_the_same_arc_or_of_the_claims_concern_is_no_wrong_pair():
     of_concern = {**arc, "evidence_refs": ["t:b"]}
     rows = [ev("b"), ev("subject", subject_ref="subject:order"), ev("far")]
     assert free(rows, [of_concern], ["arc:a"], concern_id="k") == {"far"}
+
+
+def test_a_cited_event_the_pool_does_not_hold_still_brings_its_links():
+    arc = {"arc_id": "a", "kind": "topic", "subject_ref": "x", "evidence_refs": ["t:cited", "t:b"]}
+    rows = [ev("b"), ev("d", correlation_id="corr"), ev("e", payload_json={"series_id": "s1"}), ev("far", hours=99)]
+    old = build_pool(rows, {}, [arc])
+    for cited in (CITED, {**CITED, "label": " "}):  # too new for an old pool, or unreadable today
+        assert "cited" not in old.by_id
+        s = make_sheet("v1", [claim()], {"cited": "words"}, with_cited(old, [cited]))
+        assert {p.event.event_id for p in s.pairs if p.event} == {"far"}
 
 
 def test_repeated_words_are_left_out_whatever_their_case():

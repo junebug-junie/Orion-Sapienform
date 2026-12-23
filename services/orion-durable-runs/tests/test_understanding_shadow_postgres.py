@@ -3,6 +3,7 @@ Needs ORION_ADMISSION_TEST_DSN (a disposable database; CI has one)."""
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import sys
 from datetime import timedelta
@@ -16,11 +17,12 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from test_admission_runtime_postgres import DSN
 from test_understanding_grade_postgres import CLAIM, HOUR, Judge, go, grader, world
-from understanding_world import MINUTE, Redis, add_event, make_tables, now_utc, rows
+from understanding_world import MINUTE, Redis, add_event, add_turn, make_tables, now_utc, rows
 
 from app.understanding_health import UnderstandingHealth
 from app.understanding_shadow import UnderstandingShadow, build_understanding_router, grades, latest
 from app.understanding_store import record_skip, version_id_for
+from orion.schemas.presence import PRIME_PRESENCE_KEY
 from orion.schemas.understanding import UnderstandingDroppedClaimV1, UnderstandingMissV1
 
 APP = Path(__file__).resolve().parents[1] / "app"
@@ -100,6 +102,38 @@ def test_the_report_and_its_alerts_from_stored_rows():
         await rows(pool, "UPDATE temporal_self_event SET ingested_at = %s WHERE event_id = %s RETURNING event_id", (clock[0], cited))
         assert (await h.report())["status"] == "presence_off"
     go(scenario)
+
+
+@postgres
+def test_the_oldest_unanswered_message_makes_it_dark_however_new_the_newest_is():
+    async def scenario(pool):
+        await make_tables(pool)
+        t = now_utc()
+        on = {"presence": "present", "since": t.isoformat(), "as_of": t.isoformat(), "tick_sec": 60, "epoch": "e"}
+        h = UnderstandingHealth(pool, lambda: Redis(**{PRIME_PRESENCE_KEY: json.dumps(on)}), Hub(), now=lambda: t)
+        h.up_since = t - 48 * HOUR
+        await add_turn(pool, "new", at=t - MINUTE)
+        assert (await h.report())["status"] == "waiting"
+        await add_turn(pool, "old", at=t - 8 * HOUR)
+        assert (await h.report())["status"] == "dark"
+        miss = dict(created_at=t - 2 * MINUTE, trigger_kind="chat_turn", trigger_ref="x", outcome="no_valid_claims", claims_before=1)
+        await record_skip(pool, UnderstandingMissV1(miss_id="refused", **miss))
+        assert (await h.report())["status"] == "dark", "it found nothing and ended nothing"
+        await record_skip(pool, UnderstandingMissV1(miss_id="ended", **miss, dropped_claims=[
+            UnderstandingDroppedClaimV1(claim_id="c", reason="resolved")]))
+        assert (await h.report())["status"] == "emptied"
+    go(scenario)
+
+
+def test_checks_that_keep_failing_are_told_once():
+    async def scenario():
+        hub = Hub()
+        h = health(None, hub)
+        for sent in (0, 0, 1, 1):
+            await h.check_failed(RuntimeError("relation does not exist"))
+            assert len(hub.sent) == sent
+        assert "relation does not exist" in hub.sent[0][1]
+    asyncio.run(scenario())
 
 
 @postgres

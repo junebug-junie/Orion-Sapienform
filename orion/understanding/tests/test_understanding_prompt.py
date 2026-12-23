@@ -26,7 +26,8 @@ def old_claim(claim_id, event_id, text=TEXT, concern=None):
 SHOWN = build_prompt([shown_event("ev-a"), shown_event("ev-b", "dream day: a quiet workshop", 30)], as_of=NOW,
                      concerns=[Concern("k1", "is the fan\nlate?")], previous=[old_claim("uc_1", "ev-a", concern="k1"), old_claim("uc_2", "ev-old")],
                      standing={"ev-old": "an older\nthought, as it reads today"}, situation=["Juniper is at work"])
-ITEM = {"text": TEXT, "evidence": ["E1", "E2"], "concern": "C1", "replaces": None}
+NEW = "The fan is late, so the run waits for me too."
+ITEM = {"text": NEW, "evidence": ["E1", "E2"], "concern": "C1", "replaces": None}
 
 
 def parse(reply):
@@ -37,8 +38,8 @@ def test_the_prompt_shows_handles_and_never_a_stored_id():
     for stored in ("ev-a", "ev-b", "ev-old", "k1", "uc_1", "uc_2"):
         assert stored not in SHOWN.prompt
     assert SHOWN.events == {"E1": "ev-a", "E2": "ev-b", "E3": "ev-old"}
-    for line in ("E1 (2 h ago) prime thought: the fan is late", "C1 is the fan late?", f"P1 {TEXT} (from E1; about C1)",
-                 "E3 (3 days ago) an older thought, as it reads today", f"P2 {TEXT} (from E3)", "Juniper is at work"):
+    for line in ("E1 (2 h ago) prime thought: the fan is late", "C1 is the fan late?", f"P1 [from E1; about C1] {TEXT}",
+                 "E3 (3 days ago) an older thought, as it reads today", f"P2 [from E3] {TEXT}", "Juniper is at work"):
         assert line in SHOWN.prompt.splitlines()
 
 
@@ -55,7 +56,7 @@ def test_an_older_event_shows_the_words_it_has_today_or_is_not_shown():
     lines = got.prompt.splitlines()
     assert "an older thought" not in got.prompt  # the stored label is never shown
     assert "E2 (3 days ago) " + "x" * 279 + "…" in lines  # cut at 280
-    assert f"P2 {TEXT} (from E1)" in lines  # the link to the event that is gone is left out
+    assert f"P2 [from E1] {TEXT}" in lines  # the link to the event that is gone is left out
     assert got.events == {"E1": "ev-a", "E2": "ev-old"}
     assert [c.claim_id for c in got.previous.values()] == ["uc_old", "uc_both"]  # no handle for a claim with nothing to show
     # the claim that was not shown still leaves the picture, for its lost evidence and not for the model's silence
@@ -84,7 +85,7 @@ def test_an_empty_run_says_none_and_not_a_blank():
 ])
 def test_every_known_shape_gives_the_same_claim(reply):
     (claim,) = parse(reply).candidates
-    assert (claim.text, claim.event_ids, claim.concern_id, claim.carried_from_claim_id) == (TEXT, ("ev-a", "ev-b"), "k1", None)
+    assert (claim.text, claim.event_ids, claim.concern_id, claim.carried_from_claim_id) == (NEW, ("ev-a", "ev-b"), "k1", None)
 
 
 @pytest.mark.parametrize("reply", ["", "I see no change.", {}, {"diagnostics": {"notes": ["x"]}}, {"mind": {}}, [], ["text"],
@@ -172,7 +173,7 @@ def test_a_second_concern_on_one_claim_is_counted(concern, unread):
 def test_the_picture_line_says_when_its_concern_was_let_go():
     for claim in (old_claim("uc", "ev-a", concern="k_gone"), old_claim("uc", "ev-a").model_copy(update={"released_concern_id": "k_gone"})):
         got = build_prompt([shown_event("ev-a")], as_of=NOW, previous=[claim], standing={})
-        assert f"P1 {TEXT} (from E1; the concern it was about was let go)" in got.prompt.splitlines()
+        assert f"P1 [from E1; the concern it was about was let go] {TEXT}" in got.prompt.splitlines()
 
 
 def test_the_prompt_asks_for_orions_first_person():
@@ -190,7 +191,7 @@ def test_the_prompts_example_is_never_an_answer():
         parse(EXAMPLE)
     answer = json.dumps({"claims": [ITEM]})
     got = parse(f"The shape:\n```json\n{EXAMPLE}\n```\nMy answer:\n```json\n{answer}\n```")
-    assert [c.text for c in got.candidates] == [TEXT] and got.drops == ()
+    assert [c.text for c in got.candidates] == [NEW] and got.drops == ()
     assert len(parse(f"```json\n{answer}\n```\nAgain:\n```json\n{answer}\n```").candidates) == 1  # the same answer twice
     with pytest.raises(UnderstandingReplyError, match="more than one"):
         parse(f"```json\n{answer}\n```\n```json\n" + json.dumps({"nothing_changed": True}) + "\n```")
@@ -213,9 +214,42 @@ def test_what_the_model_invents_is_refused_and_counted(field, value, reason):
 
 
 def test_a_claim_that_is_not_an_object_is_counted_too():
-    assert [c.text for c in parse({"claims": ["just words", ITEM]}).candidates] == ["", TEXT]
+    assert [c.text for c in parse({"claims": ["just words", ITEM]}).candidates] == ["", NEW]
 
 
 @pytest.mark.parametrize("value", ["E1, E2", "[E1]; [e2]", ["[E1]", "E2", "E1"], "(E1) 'e2'.", [["E1", "E2"]]])
 def test_handles_are_read_however_they_are_written(value):
     assert parse({"claims": [{**ITEM, "evidence": value}]}).candidates[0].event_ids == ("ev-a", "ev-b")
+
+
+def test_with_no_picture_nothing_changed_is_not_offered_and_no_claims_is_an_answer():
+    first = build_prompt([shown_event("ev-a")], as_of=NOW)
+    assert "nothing_changed" not in first.prompt and '"keep"' not in first.prompt and "nothing_changed" in SHOWN.prompt
+    assert parse_reply('{"claims": []}', first).candidates == ()
+    for bad in ({"keep": []}, {"claims": [], "nothing_changed": False}):
+        if "claims" in bad:
+            assert parse_reply(json.dumps(bad), first).candidates == ()
+        else:
+            with pytest.raises(UnderstandingReplyError):
+                parse_reply(json.dumps(bad), first)
+
+
+def test_a_shown_claim_written_again_word_for_word_is_that_claim():
+    def of(reply):
+        got = parse(reply)
+        return [(c.carried_from_claim_id, c.event_ids, c.concern_id) for c in got.candidates or ()], got.copied
+    p1, again = ("uc_1", ("ev-a",), "k1"), {"text": f" {TEXT.upper()} ", "evidence": ["E1"], "concern": "C1"}
+    assert of({"keep": ["P1"], "claims": [again]}) == ([p1], 1)
+    assert of({"claims": [again, {**again, "evidence": [], "concern": None}]}) == ([p1], 2)
+    assert parse({"nothing_changed": True, "claims": [again]}).candidates is None
+    # an event it did not have: the same claim, resting on both
+    assert of({"keep": ["P1", "P2"], "claims": [{**again, "evidence": ["E2"]}]}) == ([("uc_2", ("ev-old",), None), ("uc_1", ("ev-a", "ev-b"), "k1")], 1)
+    # a concern it did not have
+    assert of({"keep": ["P2"], "claims": [{**again, "evidence": ["E3"]}]}) == ([("uc_2", ("ev-old",), "k1")], 1)
+    # dropped as well: the drop wins
+    assert of({"claims": [again], "dropped": [{"claim": "P1", "reason": "resolved"}]}) == ([], 1)
+
+
+@pytest.mark.parametrize("note", ["(from E1)", "[from E1, E2; about C1]", "(E1 and E2)", "[E1]"])
+def test_a_note_of_handles_is_cut_from_a_claim(note):
+    assert parse({"claims": [{**ITEM, "text": f"The fan is late {note}, so the run waits for me too."}]}).candidates[0].text == NEW

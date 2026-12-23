@@ -54,7 +54,7 @@ class _Forbid(BaseModel):
 
 
 class UnderstandingRunBriefV1(_Forbid):
-    """One run's whole input. Everything else is read when the run gathers, so a run that waited sees what is new.
+    """One run's whole input. Everything else is read when the run gathers, before it waits for its seat.
 
     ``understanding`` is a required literal: it keeps this brief from matching another workflow's in the request union."""
 

@@ -71,7 +71,9 @@ def test_turns_in_a_row_are_one_run_and_each_is_covered():
         await add_turn(pool, "a", at=w.t)
         newest = await add_turn(pool, "b", at=w.t + MINUTE / 2)
         await add_turn(pool, "hers", at=w.t + MINUTE * 0.9, speaker="orion")  # Orion's own message starts nothing
-        assert await w.tick() == "submitted"
+        assert await w.tick() == "submitted" and w.sent.pop().brief.trigger_ref == "chat_turn:a", "b is too young: its row may still be landing"
+        await rows(pool, "DELETE FROM durable_admission_runs RETURNING run_id")
+        assert await w.tick(MINUTE / 2) == "submitted"
         [request] = w.sent
         assert (request.workflow, request.brief.trigger_kind, request.brief.trigger_ref) == (UNDERSTANDING_WORKFLOW, "chat_turn", newest)
         assert request.admission.priority == "background" and request.admission.deadline_at > w.t

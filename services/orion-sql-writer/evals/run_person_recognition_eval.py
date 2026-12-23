@@ -50,6 +50,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import sys
 import uuid
 from datetime import datetime, timezone
@@ -57,11 +58,20 @@ from pathlib import Path
 from typing import AbstractSet, Dict, List, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
 
+# Before numpy is imported: on 96 cores a threaded OpenBLAS mostly spins on products
+# this size (2026-12-23: this eval used 35 cores for hours).
+for _var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ.setdefault(_var, "1")
+
 HERE = Path(__file__).resolve()
 sys.path.insert(0, str(HERE.parents[1]))
 sys.path.insert(0, str(HERE.parents[3]))
 
 from app import vision_person_model as pm  # noqa: E402
+
+# How many nearest album crops the scorer remembers per crop (pm.Scorer): speed only,
+# never the result. A held-out cluster rarely removes this many of a crop's nearest.
+NEIGHBOURS = 32
 
 
 def auc(pos: Sequence[float], neg: Sequence[float]) -> Optional[float]:
@@ -110,6 +120,8 @@ def evaluate(album: Dict[str, Dict[int, List[pm.Crop]]], cfg: pm.PersonModelConf
         if guess[0]["band"] == "accept":
             return "correct_accept" if guess[0]["person_label"] == truth else "wrong_accept"
         return "unsure"
+    # One scorer for every held-out album: only what a held-out cluster changes is redone.
+    scorer = pm.Scorer(album, cfg, street, face_street, neighbours=NEIGHBOURS)
     for cid, (truth, crops) in sorted(clusters.items()):
         # Hold out the cluster AND every crop of its person from the same days
         # (same clothes), as fit_bar's own gate does.
@@ -123,9 +135,9 @@ def evaluate(album: Dict[str, Dict[int, List[pm.Crop]]], cfg: pm.PersonModelConf
             on_counts["no_album"] += 1
             per_cluster[cid] = {"truth": truth, "outcome": "no_album"}
             continue
-        bars = pm.fit_all(held, cfg, street, face_street, not_people)
+        bars = pm.fit_all(held, cfg, street, face_street, not_people, scorer)
         newest = sorted(crops, key=lambda c: c.day, reverse=True)[:pm.ATTRIBUTION_CROPS]
-        guess = pm.attribute({cid: newest}, held, bars, {}, cfg)
+        guess = pm.attribute({cid: newest}, held, bars, {}, cfg, scorer=scorer)
         outcome = outcome_of(guess, truth)
         if outcome == "unsure":
             counts["unsure_right_person"] += guess[0]["person_label"] == truth
@@ -136,7 +148,7 @@ def evaluate(album: Dict[str, Dict[int, List[pm.Crop]]], cfg: pm.PersonModelConf
         cbands = bands_for({cid: newest})
         trace: Dict[str, List[str]] = {}
         g_on = pm.attribute({cid: newest}, held, bars, {}, cfg, person_bands=person_bands,
-                            cluster_bands=cbands, veto_trace=trace) if cbands else guess
+                            cluster_bands=cbands, veto_trace=trace, scorer=scorer) if cbands else guess
         o_on = outcome_of(g_on, truth)
         if o_on == "unsure":
             on_counts["unsure_right_person"] += g_on[0]["person_label"] == truth
@@ -159,7 +171,8 @@ def evaluate(album: Dict[str, Dict[int, List[pm.Crop]]], cfg: pm.PersonModelConf
         gen, imp, accept_bars = [], [], 0
         for person in album:
             if any(ch in c.vecs for c in album[person].get(1, [])):
-                fit = pm.fit_bar(person, ch, album, cfg, face_street if ch == "face" else street, not_people)
+                fit = pm.fit_bar(person, ch, album, cfg, face_street if ch == "face" else street, not_people,
+                                 scorer)
                 gen += fit.genuine_clusters
                 imp += fit.impostor_clusters
                 accept_bars += fit.bar.accept_at is not None
@@ -169,8 +182,8 @@ def evaluate(album: Dict[str, Dict[int, List[pm.Crop]]], cfg: pm.PersonModelConf
     # album. About alpha / people of the street clears an armed bar by
     # construction, so read this as the bar's likely wrong-accept count until
     # Juniper's answers say otherwise.
-    full_bars = pm.fit_all(album, cfg, street, face_street, not_people)
-    street_guess = pm.attribute(street, album, full_bars, {}, cfg)
+    full_bars = pm.fit_all(album, cfg, street, face_street, not_people, scorer)
+    street_guess = pm.attribute(street, album, full_bars, {}, cfg, scorer=scorer)
     street_accepts: Dict[str, int] = {}
     for g in street_guess:
         if g["band"] == "accept":
@@ -178,7 +191,7 @@ def evaluate(album: Dict[str, Dict[int, List[pm.Crop]]], cfg: pm.PersonModelConf
     scored = len(clusters) - counts["no_album"]
     street_bands = bands_for(street)
     street_on = pm.attribute(street, album, full_bars, {}, cfg, person_bands=person_bands,
-                             cluster_bands=street_bands) if street_bands else street_guess
+                             cluster_bands=street_bands, scorer=scorer) if street_bands else street_guess
     veto.update({"enabled": bool(person_bands), "people_with_stated_band": len(person_bands or {}),
                  "exempt_streams": sorted(veto_exempt_streams), "on": on_counts,
                  "street_accepts_on": sum(1 for g in street_on if g["band"] == "accept"),

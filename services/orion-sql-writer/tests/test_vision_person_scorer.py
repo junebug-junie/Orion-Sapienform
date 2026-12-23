@@ -1,0 +1,194 @@
+"""The batched scorer (app/vision_person_model.py, Scorer) gives the numbers of the plain rule.
+
+2026-12-23: the nightly person-recognition eval used 14 days of processor time a
+night, because every held-out cluster rescored every person against everybody.
+Scorer keeps what a held-out cluster cannot change. That is only safe if no score
+moves, so every list a bar is fitted on is compared with the plain rule written
+out below, one crop at a time.
+"""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+SERVICE = Path(__file__).resolve().parents[1]
+for p in (str(SERVICE.parents[1]), str(SERVICE)):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+from app import vision_person_model as pm  # noqa: E402
+
+DIM = 6
+CFG = pm.PersonModelConfig()
+
+
+def _plain(v, pos, neg, top_k):
+    """One crop against lists of album vectors. None = nothing to compare with."""
+    if not pos:
+        return None
+    sims = sorted((float(v @ p) for p in pos), reverse=True)
+    top = sims[:top_k]
+    score = sum(top) / len(top)
+    return score - max(0.0, max(float(v @ n) for n in neg) - sims[0]) if neg else score
+
+
+def _plain_group(crops, ch, pos, neg, top_k):
+    names = {c.cluster for c in crops}
+    got = [_plain(c.vecs[ch], [p.vecs[ch] for p in pos if ch in p.vecs and p.cluster not in names],
+                  [n.vecs[ch] for n in neg if ch in n.vecs and n.cluster not in names], top_k)
+           for c in crops if ch in c.vecs]
+    return None if not got or got[0] is None else float(np.median(got))
+
+
+def _plain_fit(person, ch, album, cfg, street):
+    """(genuine crops, genuine clusters, impostor clusters), straight from the rule."""
+    pos, neg = album[person].get(1, []), album[person].get(-1, [])
+    has = [c for c in pos if ch in c.vecs]
+    crops = [_plain(c.vecs[ch], [p.vecs[ch] for p in has if p.cluster != c.cluster and p.day != c.day],
+                    [n.vecs[ch] for n in neg if ch in n.vecs and n.cluster != c.cluster], cfg.top_k) for c in has]
+    own, clusters = pm._by_cluster(pos), []
+    for cs in own.values():
+        days = {c.day for c in cs}
+        clusters.append(_plain_group(cs, ch, [p for p in pos if p.day not in days], neg, cfg.top_k))
+    ruled = pm._by_cluster(neg)
+    groups = list(pm._by_cluster(c for p, pols in album.items() if p != person for c in pols.get(1, [])).values())
+    groups += list(ruled.values()) + [cs for cid, cs in street.items() if cid not in own and cid not in ruled]
+    impostors = [_plain_group(cs, ch, pos, neg, cfg.top_k) for cs in groups]
+    return tuple(sorted(s for s in x if s is not None) for x in (crops, clusters, impostors))
+
+
+def _world(seed):
+    """A small house: crops without a face or a body, a cluster over two days, a crop in
+    two people's albums, "not them" crops from named and from street clusters."""
+    rng = np.random.default_rng(seed)
+
+    def crop(cid, cluster, day, axis):
+        v = rng.normal(0, 0.6, DIM)
+        v[axis] += 1.0
+        vecs = {ch: pm.unit(v + rng.normal(0, 0.2, DIM)) for ch, share in
+                (("body", 0.95), ("osnet", 0.8), ("face", 0.4)) if rng.random() < share}
+        return pm.Crop(cid, cluster, f"2026-10-{day:02d}", vecs, "walkway")
+
+    street = {f"s{k}": [crop(f"s{k}-{j}", f"s{k}", 1 + k % 9, k % DIM) for j in range(1 + k % 4)] for k in range(40)}
+    album = {}
+    for n in range(5):
+        pos = []
+        for k in range(1 + 2 * n):
+            for j in range(int(rng.integers(1, 7))):
+                pos.append(crop(f"p{n}-{k}-{j}", f"p{n}-c{k}", 1 + (k + (j == 5)) % 9, n))
+        album[f"P{n}"] = {1: pos}
+    everyone = [c for pols in album.values() for c in pols[1]]
+    for n in range(1, 5):
+        mine = {c.cluster for c in album[f"P{n}"][1]}
+        pick = [everyone[i] for i in rng.choice(len(everyone), 6, replace=False)]
+        album[f"P{n}"][-1] = [c for c in pick if c.cluster not in mine] + street[f"s{n}"][:1]
+    album["P4"][1].append(album["P3"][1][0])
+    album["P4"][1] += album["P4"][1][:2]            # listed twice: counts twice, as in the plain rule
+    return album, {k: v for k, v in street.items() if int(k[1:]) < 25}, street
+
+
+def _without(album, truth, cid):
+    days = {c.day for c in album[truth][1] if c.cluster == cid}
+    held = {p: {pol: [c for c in cs if c.cluster != cid and not (p == truth and c.day in days)]
+                for pol, cs in pols.items()} for p, pols in album.items()}
+    return {p: pols for p, pols in held.items() if pols.get(1)}
+
+
+@pytest.mark.parametrize("seed, neighbours", [(1, 0), (2, 1), (1, 4), (2, 500)])
+def test_every_score_equals_the_plain_rule_for_the_full_and_every_held_out_album(seed, neighbours) -> None:
+    album, street, face_street = _world(seed)
+    cfg = pm.PersonModelConfig()
+    scorer = pm.Scorer(album, cfg, street, face_street, neighbours=neighbours)
+    held_out = [(p, cid) for p in album for cid in pm._by_cluster(album[p][1])][::3]
+    albums = [album] + [_without(album, p, cid) for p, cid in held_out] + [album]
+    compared = 0
+    for now in albums:
+        for person in now:
+            for ch in pm.CHANNELS:
+                pool = face_street if ch == "face" else street
+                want = _plain_fit(person, ch, now, cfg, pool)
+                fit = pm.fit_bar(person, ch, now, cfg, pool, scorer=scorer)
+                for a, b in zip(want, (fit.genuine_crops, fit.genuine_clusters, fit.impostor_clusters)):
+                    assert len(a) == len(b)
+                    np.testing.assert_allclose(sorted(b), a, rtol=0, atol=1e-9)
+                    compared += len(a)
+    assert compared > 5_000
+
+
+def test_a_held_out_guess_is_the_same_with_and_without_the_shared_scorer() -> None:
+    album, street, face_street = _world(5)
+    cfg = pm.PersonModelConfig(alpha=0.6)          # loose, so accept bars arm
+    scorer = pm.Scorer(album, cfg, street, face_street, neighbours=4)
+    armed = 0
+    for person in album:
+        for cid, crops in pm._by_cluster(album[person][1]).items():
+            held = _without(album, person, cid)
+            shared = pm.fit_all(held, cfg, street, face_street, scorer=scorer)
+            alone = pm.fit_all(held, cfg, street, face_street)
+            assert shared == alone
+            armed += sum(b.accept_at is not None for b in shared.values())
+            assert (pm.attribute({cid: crops}, held, shared, {}, cfg, scorer=scorer)
+                    == pm.attribute({cid: crops}, held, alone, {}, cfg))
+    assert armed > 0
+
+
+def test_the_street_group_that_sets_the_bar_is_never_above_it() -> None:
+    """accept_at IS one group's score. Batched another way, its last bits may differ:
+    without the rounding that group could come out as "probably X"."""
+    rng = np.random.default_rng(0)
+    crops = [pm.Crop(str(k), f"s{k}", "2026-10-01", {"body": pm.unit(rng.normal(size=700))}) for k in range(300)]
+    album = {"A": {1: [pm.Crop(f"a{k}", f"a{k}", f"2026-10-{k + 2:02d}", {"body": pm.unit(rng.normal(size=700))})
+                       for k in range(9)]}}
+    street = {c.cluster: [c] for c in crops}
+    batched = pm.Scorer(album, CFG, street)
+    alone = {cid: pm.score_cluster(cs, "A", "body", album, CFG) for cid, cs in street.items()}
+    assert alone == {cid: batched.cluster_score(cs, "A", "body", album) for cid, cs in street.items()}
+
+
+def test_holding_out_a_cluster_rescores_only_who_it_touches(monkeypatch) -> None:
+    album, street, face_street = _world(3)
+    for pols in album.values():
+        pols.pop(-1, None)
+    album["P4"][1] = [c for c in album["P4"][1] if c.crop_id.startswith("p4-")]     # nobody shares a crop
+    scorer = pm.Scorer(album, CFG, street, face_street, neighbours=8)
+    pm.fit_all(album, CFG, street, face_street, scorer=scorer)
+    asked = []
+    real = pm.Scorer._best
+    monkeypatch.setattr(pm.Scorer, "_best", lambda self, st, person, *a: (asked.append(person), real(self, st, person, *a))[1])
+    pm.fit_all(_without(album, "P2", "p2-c0"), CFG, street, face_street, scorer=scorer)
+    assert set(asked) == {"P2"}
+
+
+def test_a_scorer_refuses_crops_and_streets_it_was_not_built_with() -> None:
+    album, street, face_street = _world(1)
+    scorer = pm.Scorer(album, CFG, street, face_street)
+    other, other_street, _ = _world(2)
+    with pytest.raises(ValueError):
+        pm.fit_bar("P1", "body", other, CFG, street, scorer=scorer)
+    with pytest.raises(ValueError):
+        pm.fit_bar("P1", "body", album, CFG, other_street, scorer=scorer)
+
+
+def test_the_image_runs_one_thread_per_matrix_product() -> None:
+    lines = [ln.strip() for ln in (SERVICE / "Dockerfile").read_text().splitlines()]
+    cmd = next(i for i, ln in enumerate(lines) if ln.startswith("CMD"))
+    assert lines.index("ENV OPENBLAS_NUM_THREADS=1") < cmd
+
+
+def test_the_eval_caps_threads_before_numpy_loads() -> None:
+    """OpenBLAS reads the variable once, when numpy is imported."""
+    code = ("import sys, os\n"
+            "class Watch:\n"
+            "    def find_spec(self, name, path=None, target=None):\n"
+            "        if name == 'numpy': print('threads', os.environ.get('OPENBLAS_NUM_THREADS'))\n"
+            "sys.meta_path.insert(0, Watch())\n"
+            f"sys.path.insert(0, {str(SERVICE / 'evals')!r})\n"
+            "import run_person_recognition_eval\n")
+    env = {k: v for k, v in os.environ.items() if not k.endswith("_NUM_THREADS")}
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env)
+    assert out.stdout.split() == ["threads", "1"], out.stdout + out.stderr

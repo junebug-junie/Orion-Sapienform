@@ -106,6 +106,11 @@ Coding-agent scripts and hooks, the post-pull deploy scripts, the PR field-note 
 Each ticket and each review finding with code has a test that was seen to fail with the old code put back, and passes now. The gap warning's added wording was not tried that way. A few guard tests pass on both: plain `--help` still needs no token, and a stray file with nothing to deploy stops nothing.
 
 ```text
+After the second review: deploy_permission_gate, orion_session_thread_hooks              310 passed
+                         services/orion-hub, the same session tests                    281 passed, 89 skipped
+check_rebuild_log.py --session-start with one refused migration in a test log: 0.7 s; with a live check that hangs: 6.2 s,
+and the report still prints (the hook allows 10 s).
+
 After Orion's first review, with origin/main of 2026-12-23 05:34Z merged:
 root: deploy_permission_gate, orion_session_thread_hooks, check_rebuild_log, sql_migration_drift_gate,
       rebuild_services_from_git_diff      518 passed, 1 failed (it pinned a text this change rewords; fixed, passes below)
@@ -169,6 +174,12 @@ The code-review skill ran in a subagent.
 - Finding: some quoted `!override` text crashed the parity check.
   - Fix: the text is read as text.
   - Evidence: `test_compose_merge_tags_are_read_not_a_crash`
+- Finding (second review, by hand in a subagent): `docker compose run -d hub cmd --dry-run` started a container without asking. Older than this branch.
+  - Fix: after `run`, only words before the service name count, and never a flag's value. `git pull --ff-only --dry-run` is allowed again.
+  - Evidence: six more refused and five more allowed cases in `test_deploy_permission_gate.py`
+- Finding (same review): missing files were not mentioned when every named file was a design spec.
+  - Fix: they are now, and the text says "missing from GitHub's list".
+  - Evidence: `test_missing_files_are_said_when_every_named_file_is_a_spec`
 - Finding (Orion's review, question 8): `git merge -m -h <branch>` passed the deploy permission check. So did `--base -h` on the rebuild script and `docker compose --profile --dry-run up`.
   - Fix: the same "right after a flag" rule in `deploy_permission_gate.py`.
   - Evidence: six new cases in `test_deploy_permission_gate.py`; all six fail on the old code.
@@ -203,8 +214,8 @@ cd /mnt/scripts/Orion-Sapienform && git pull --ff-only
 - Concern: the session-start reports reach someone only when a coding session starts. Nothing pushes them.
 - Mitigation: whoever runs the pull sees the stop in their terminal.
 - Severity: low
-- Concern: `git pull --no-rebase --dry-run` now needs Juniper's yes, because the dry run follows a flag.
-- Mitigation: put `--dry-run` first.
+- Concern: a git dry run right after a flag the deploy check does not know now needs Juniper's yes.
+- Mitigation: the common flags are listed; otherwise put `--dry-run` first.
 - `.agents/wiki/deployments.md` does not describe the new stop or reports yet. Another branch is changing the wiki, so it was left alone.
 
 ## PR link

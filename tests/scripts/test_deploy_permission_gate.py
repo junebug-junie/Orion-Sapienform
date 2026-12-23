@@ -172,6 +172,12 @@ DEPLOYS = [
     "scripts/rebuild_services_from_git_diff.sh --base -h",
     "scripts/rebuild_services_from_git_diff.sh --base --dry-run",
     "docker compose --profile --dry-run up -d",
+    "git merge -nm -h origin/main",
+    "docker compose run -d hub cmd --dry-run",
+    "docker compose run -d hub cmd --help",
+    "docker compose run -d --name --dry-run hub",
+    "docker compose run -d -e --dry-run hub",
+    "docker compose up -d --no-attach --help",
 ]
 
 HARMLESS = [
@@ -186,6 +192,11 @@ HARMLESS = [
     "scripts/rebuild_services_from_git_diff.sh --base HEAD~1 --dry-run",
     "docker compose --dry-run up -d",
     "docker compose up -d --dry-run",
+    "docker compose run -d --dry-run hub",
+    "docker compose run --help",
+    "docker compose down -v --dry-run",
+    "git pull --ff-only --dry-run",
+    "git pull --rebase --help",
     "git log --grep 'git pull'",
     "git commit -m 'docs: git pull deploys; docker compose up -d too'",
     "git commit -F - <<'EOF'\ndocker compose up -d\ngit pull\nEOF",

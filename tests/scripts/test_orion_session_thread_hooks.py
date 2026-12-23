@@ -341,8 +341,14 @@ def test_a_file_list_that_stays_short_says_how_many_are_missing(world, hub):
     text = _diff_text(hub)
     assert files[99]["path"] in text and files[100]["path"] not in text
     assert "... and 43 more changed file(s) not listed here" in text
-    assert "a code diff of 100 file(s) and 43 changed file(s) that could not be named (a design spec may be among them)" \
+    assert "a code diff of 100 file(s) and 43 changed file(s) missing from GitHub's list (a design spec may be among them)" \
         in hub.posts()[0]["body"]
+
+
+def test_missing_files_are_said_when_every_named_file_is_a_spec(world, hub):
+    _big_pr(world, specs_at_the_end=143)   # the REST call fails, so nobody knows whether the other 43 are code
+    _run(SEND_HOOK, world, hub.url, _bash("gh pr create --fill"))
+    assert "changes 0 file(s) and 43 changed file(s) missing from GitHub's list" in hub.posts()[0]["body"]
 
 
 def test_a_very_long_file_list_leaves_room_for_the_diff(world, hub):

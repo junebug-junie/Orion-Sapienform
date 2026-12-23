@@ -420,11 +420,30 @@ def _skip_flags(words: list[str], value_flags: set[str]) -> tuple[list[str], lis
     return words[:i], words[i:]
 
 
-def _says(args: list[str], words: set[str]) -> bool:
+# git pull and git merge flags that take no value, so a word right after one of them stands for itself.
+GIT_PLAIN_FLAGS = {"--ff", "--ff-only", "--no-ff", "--rebase", "--no-rebase", "-r", "-q", "--quiet", "-v", "--verbose", "-n",
+                   "--no-edit", "--squash", "--no-commit", "--autostash", "--no-autostash", "--all", "--tags", "--prune"}
+# Flags after the verb that take a value. For `compose run` they end at the service name; the rest is its command.
+COMPOSE_RUN_VALUE_FLAGS = {"-e", "--env", "--env-from-file", "-l", "--label", "--name", "-p", "--publish", "-u", "--user",
+                           "-v", "--volume", "-w", "--workdir", "--entrypoint", "--cap-add", "--cap-drop", "--pull"}
+COMPOSE_VERB_VALUE_FLAGS = {"-t", "--timeout", "--scale", "--attach", "--no-attach", "--exit-code-from", "--pull",
+                            "--wait-timeout", "-s", "--signal"}
+
+
+def _not_values(flags: list[str], value_flags: set[str]) -> list[str]:
+    """``flags`` without each word that is the value of the flag before it."""
+    out, i = [], 0
+    while i < len(flags):
+        out.append(flags[i])
+        i += 2 if flags[i] in value_flags else 1
+    return out
+
+
+def _says(args: list[str], words: set[str], plain: set[str] = frozenset()) -> bool:
     """One of ``words`` (help, a dry run) is really asked for. Right after a flag with no "=" it may be that flag's
     value, and the command then runs (``git merge -m -h topic`` merges), so it does not count. scripts/gh_shim.sh and
-    pr_draft_gate.py have the same rule (#4247). The cost: ``git pull --no-rebase --dry-run`` asks; put it first."""
-    return any(a in words and not (i and args[i - 1].startswith("-") and "=" not in args[i - 1])
+    pr_draft_gate.py have the same rule (#4247). ``plain``: flags known to take no value."""
+    return any(a in words and not (i and args[i - 1].startswith("-") and "=" not in args[i - 1] and args[i - 1] not in plain)
                for i, a in enumerate(args))
 
 
@@ -441,7 +460,7 @@ def _git(args: list[str], ctx: Ctx) -> list[Finding]:
     if i >= len(args) or args[i] not in {"pull", "merge"}:
         return []
     sub, rest = args[i], args[i + 1:]
-    if _says(rest, {"--abort", "--quit", "--help", "-h", "--dry-run"}):
+    if _says(rest, {"--abort", "--quit", "--help", "-h", "--dry-run"}, GIT_PLAIN_FLAGS):
         return []
     if ctx.remote:
         return [Finding(f"runs git {sub}, which can rebuild services,", ctx)]
@@ -510,8 +529,11 @@ def _docker(args: list[str], ctx: Ctx, via_xargs: bool) -> list[Finding]:
 def _compose(args: list[str], ctx: Ctx) -> list[Finding]:
     flags, rest = _skip_flags(args, COMPOSE_VALUE_FLAGS)
     # A flag's own value is not a dry run: `--profile --dry-run up` starts containers.
-    asked = [f for i, f in enumerate(flags) if not (i and flags[i - 1] in COMPOSE_VALUE_FLAGS)]
-    if not rest or "--dry-run" in asked + rest or "--help" in rest:
+    if not rest:
+        return []
+    after = _not_values(_skip_flags(rest[1:], COMPOSE_RUN_VALUE_FLAGS)[0], COMPOSE_RUN_VALUE_FLAGS) if rest[0] == "run" \
+        else _not_values(rest[1:], COMPOSE_VERB_VALUE_FLAGS)
+    if "--dry-run" in _not_values(flags, COMPOSE_VALUE_FLAGS) + after or "--help" in after:
         return []
     if rest[0] not in COMPOSE_VERBS and not (rest[0] == "run" and {"-d", "--detach"} & set(rest)):
         return []

@@ -120,13 +120,13 @@ def build_message(*, number: int, url: str, title: str, branch: str, files: Sequ
     code = code_paths(files)
     # Nobody knows what an unnamed file is: code, a design spec, a lock file. It is never counted as code.
     unnamed = max(0, int(unlisted))
-    count = f"{len(code)} file(s)" + (f" and {unnamed} changed file(s) that could not be named (a design spec may be "
-                                      "among them)" if unnamed else "")
+    count = f"{len(code)} file(s)" + (f" and {unnamed} changed file(s) missing from GitHub's list (a design spec may "
+                                      "be among them)" if unnamed else "")
     note = (note or "").strip()
-    if not specs and not diff and not note and not code:
+    if not specs and not diff and not note and not code and not unnamed:
         return None
     # The diff goes first: Hub keeps at most core.MAX_SPECS spec files, and the diff must never be the one cut.
-    attachments = ([{"path": f"{len(code)} file(s)" + (f", {unnamed} not named" if unnamed else ""), "text": diff, "kind": "diff"}] if diff else []) + [
+    attachments = ([{"path": f"{len(code)} file(s)" + (f", {unnamed} not listed" if unnamed else ""), "text": diff, "kind": "diff"}] if diff else []) + [
         {"path": str(s["path"]), "text": str(s["text"])[:WIRE_SPEC_MAX_CHARS]} for s in specs]
     parts = []
     if specs:
@@ -137,12 +137,12 @@ def build_message(*, number: int, url: str, title: str, branch: str, files: Sequ
     opener = (opener or "").strip() or f"Pull request #{number} was opened with {what}."
     body = note or (f"{opener.replace('{what}', what)} "
                     "The text is attached. Please read it and ask what you want to ask.")
-    if code and not diff:
+    if (code or unnamed) and not diff:
         # No diff (too large for GitHub, a timeout, or only generated/lock/binary files). Orion still gets a
         # thread naming the files, so the PR is reviewed and the draft gate has a thread to read.
         listed = ", ".join(code[:50]) + (f" and {len(code) - 50} more" if len(code) > 50 else "")
         body += (f"\n\nPull request #{number} changes {count}, whose diff could not be attached "
-                 f"(too large, a gh timeout, or only generated, lock or binary files): {listed}. "
+                 f"(too large, a gh timeout, or only generated, lock or binary files){': ' + listed if listed else ''}. "
                  f"Read it with your tools if you need it: gh pr diff {number}.")
     return {
         "session_id": session_id, "session_name": session_name, "worktree": worktree, "branch": branch,

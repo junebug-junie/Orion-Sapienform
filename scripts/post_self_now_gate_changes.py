@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""Comment on issue #5679 when the 14-day ``self.now`` trial gets a problem, loses one, or passes (issue #5704).
+
+Juniper approved this on 2026-12-23. Cron runs it once a day (scripts/install_self_now_gate_cron.sh). It runs
+scripts/check_self_now_gate.py and compares the kinds of problem with the ones its own last comment names. The same
+kinds: no comment. So a problem that lasts is said once, and day counts and dates in its text do not repeat it.
+A trial that cannot be read is a problem too, after three tries ten minutes apart.
+
+The last comment is the only memory: there is no state file, and a failed post is tried again the next day. When the
+issue is closed, the verdict is written and this does nothing.
+
+    python3 scripts/post_self_now_gate_changes.py --dry-run
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Optional
+
+ISSUE = "repos/junebug-junie/Orion-Sapienform/issues/5679"
+#: Anyone can comment on a public repo. Only this account's comments count as the memory.
+BOT = "orion-claude-bot[bot]"
+#: Named on purpose: a mention is what makes GitHub tell her.
+TELL = "@junebug-junie"
+MARK = re.compile(r"<!-- self-now-gate:([a-z_,]*) -->")
+CHECK = Path(__file__).resolve().with_name("check_self_now_gate.py")
+TRIES, WAIT_S = 3, 600
+
+
+def gh(args: list[str], stdin: Optional[str] = None) -> str:
+    # Outside a coding session the gh shim acts as Juniper's own login. Then the comment would carry her name, and
+    # GitHub tells nobody about their own comment. With this set it is the bot, and it refuses to write without a token.
+    env = {**os.environ, "CLAUDECODE": "1"}
+    done = subprocess.run(["gh", *args], input=stdin, capture_output=True, text=True, timeout=60, env=env)
+    if done.returncode != 0:
+        raise RuntimeError(f"gh {' '.join(args[:2])}: {done.stderr.strip()[-300:]}")
+    return done.stdout
+
+
+def read_trial() -> dict[str, Any]:
+    """The check's JSON. One that cannot run becomes a problem of its own, so a broken check is not silence."""
+    error = ""
+    for attempt in range(TRIES):
+        if attempt:
+            time.sleep(WAIT_S)  # a deploy restarts things for some minutes
+        try:
+            done = subprocess.run([sys.executable, str(CHECK), "--json"], capture_output=True, text=True, timeout=300)
+            if done.returncode in (0, 1) and done.stdout.strip():
+                return json.loads(done.stdout)
+            error = done.stderr.strip()[-300:] or f"exit {done.returncode}"
+        except (subprocess.TimeoutExpired, ValueError) as exc:
+            error = type(exc).__name__
+        print(f"try {attempt + 1}: {error}")
+    # The error text stays in the cron log: the issue is public.
+    return {"met": False, "problem_kinds": ["cannot_check"], "waiting_for": [],
+            "problems": ["the trial could not be read, so nothing is known about it today. The reason is in "
+                         "logs/orion-self-now-gate.log on the host"]}
+
+
+def last_said() -> set[str]:
+    """The kinds in this script's newest comment. Empty before its first one."""
+    found: set[str] = set()
+    pages = json.loads(gh(["api", "--paginate", "--slurp", f"{ISSUE}/comments?per_page=100"]))  # oldest first
+    for comment in (c for page in pages for c in page):
+        mark = MARK.search(comment["body"] or "") if (comment["user"] or {}).get("login") == BOT else None
+        if mark:
+            found = set(filter(None, mark.group(1).split(",")))
+    return found
+
+
+def kinds_of(trial: dict[str, Any]) -> set[str]:
+    return set(trial["problem_kinds"]) | ({"passed"} if trial["met"] else set())
+
+
+def comment_text(trial: dict[str, Any], before: set[str], today: str) -> str:
+    now = kinds_of(trial)
+    if trial["met"]:
+        head = "the 14-day `self.now` trial has met its counts. The verdict can be written here."
+    elif trial["problems"]:
+        head = "the 14-day `self.now` trial has a problem."
+    else:
+        head = "the 14-day `self.now` trial has no problem any more."
+    lines = [f"{TELL} {today}: {head}", ""]
+    lines += [f"- {'New' if kind not in before else 'Still there'}: {text}"
+              for kind, text in zip(trial["problem_kinds"], trial["problems"])]
+    lines += [f"- Gone: `{kind}`" for kind in sorted(before - now)]
+    if trial["waiting_for"]:
+        lines += ["", f"The trial is waiting for: {'; '.join(trial['waiting_for'])}."]
+    lines += ["", "Checked once a day with `scripts/check_self_now_gate.py`. The next comment comes when the problems "
+              "change, not while they stay the same.", "", f"<!-- self-now-gate:{','.join(sorted(now))} -->"]
+    return "\n".join(lines)
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
+    parser.add_argument("--dry-run", action="store_true", help="print the comment and post nothing")
+    dry_run = parser.parse_args(argv).dry_run
+    stamp = f"{datetime.now(timezone.utc):%Y-%m-%dT%H:%M:%SZ}"
+    try:
+        if json.loads(gh(["api", ISSUE]))["state"] != "open":
+            print(f"{stamp} issue #5679 is closed: nothing to do. Remove the cron line: "
+                  "scripts/install_self_now_gate_cron.sh --remove")
+            return 0
+        trial = read_trial()
+        before, now = last_said(), kinds_of(trial)
+        named = ",".join(sorted(now)) or "none"
+        if now == before:
+            print(f"{stamp} no change (problems: {named}), nothing posted")
+            return 0
+        text = comment_text(trial, before, stamp[:10])
+        if dry_run:
+            print(f"{stamp} would post:\n{text}")
+            return 0
+        gh(["api", "-X", "POST", f"{ISSUE}/comments", "--input", "-"], json.dumps({"body": text}))
+    except Exception as exc:  # noqa: BLE001 -- the cron log is the only reader, so say it in one line
+        print(f"{stamp} failed: {exc}. Tried again tomorrow.")
+        return 1
+    print(f"{stamp} posted (problems: {named})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

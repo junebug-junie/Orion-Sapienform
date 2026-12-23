@@ -632,7 +632,7 @@ def test_car_socket_is_absent_from_the_three_registries():
     body = source[source.index("def _register_outbound_registries()"):]
     body = body[: body.index("\n    try:\n        while True:")]
     assert "notification_cache.register_queue(tts_q)" in body
-    assert "endogenous_outreach.register_connection(connection_id, tts_q, active_turn)" in body
+    assert "endogenous_outreach.register_connection(connection_id, tts_q, lanes.any_turn)" in body
     assert "room_relay.register_connection(connection_id, tts_q)" in body
     # def + the hello call + the message-path backstop, and no other caller.
     assert source.count("_register_outbound_registries()") == 3

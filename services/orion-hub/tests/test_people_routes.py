@@ -48,7 +48,7 @@ def test_routes_are_mounted_on_the_hub_app() -> None:
 
 def test_template_mounts_the_panel_under_orion_is_asking_and_loads_the_script() -> None:
     html = (HUB_ROOT / "templates" / "index.html").read_text()
-    assert html.index('id="visionAsksCard"') < html.index('id="peopleCard"') < html.index('id="ekgDrawer"')
+    assert html.index('id="ekgDrawer"') < html.index('id="visionAsksCard"') < html.index('id="peopleCard"')
     assert html.index('id="peopleStatus"') < html.index('id="peopleList"')
     assert '<script src="/static/js/people.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>' in html
 

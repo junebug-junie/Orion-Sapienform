@@ -2318,6 +2318,10 @@ def _images(srows, now: datetime, cfg: IndividualsConfig, *, limit: int = 3, fac
 def _open_asks(conn, now: datetime, tz: ZoneInfo, cfg: IndividualsConfig) -> List[dict]:
     """Face asks first (their own cap), then the slow 10-sightings rule (its cap),
     then "Is this <name>?" (its own cap)."""
+    from app.ask_bind import cards_blocked
+
+    if cards_blocked():
+        return []
     out = _open_face_asks(conn, now, tz, cfg)
     out.extend(_open_sighting_asks(conn, now, tz, cfg))
     out.extend(_open_person_confirm_asks(conn, now, tz, cfg))
@@ -2327,7 +2331,7 @@ def _open_asks(conn, now: datetime, tz: ZoneInfo, cfg: IndividualsConfig) -> Lis
 def _open_face_asks(conn, now: datetime, tz: ZoneInfo, cfg: IndividualsConfig) -> List[dict]:
     from sqlalchemy import text
 
-    from app.ask_bind import open_camera_ask
+    from app.ask_bind import no_ask_streams, open_camera_ask
     from orion.schemas.ask import OrionAskV1
 
     if cfg.ask_face_min_faces <= 0:
@@ -2341,6 +2345,7 @@ def _open_face_asks(conn, now: datetime, tz: ZoneInfo, cfg: IndividualsConfig) -
         return []
     cool = now - timedelta(days=cfg.ask_cooldown_days)
     people = sorted(_PEOPLE_KINDS)
+    quiet = sorted(no_ask_streams())
     out: List[dict] = []
     expires = now + timedelta(days=cfg.ask_expiry_days)
 
@@ -2349,8 +2354,8 @@ def _open_face_asks(conn, now: datetime, tz: ZoneInfo, cfg: IndividualsConfig) -
     frows = conn.execute(text(
         "SELECT individual_id, kind, face_centroid, face_n, label FROM vision_individual "
         "WHERE face_centroid IS NOT NULL AND face_n >= :f AND NOT stationary AND kind = ANY(:k) "
-        "AND (label IS NOT NULL OR last_seen_at > :recent)"),
-        {"f": cfg.ask_face_min_faces, "k": people,
+        "AND NOT (stream_id = ANY(:quiet)) AND (label IS NOT NULL OR last_seen_at > :recent)"),
+        {"f": cfg.ask_face_min_faces, "k": people, "quiet": quiet,
          "recent": now - timedelta(days=cfg.candidate_days)}).fetchall()
     cands = [FaceCandidate(r[0], r[1], tuple(r[2]), int(r[3] or 0), r[4]) for r in frows if r[2]]
     by_id = {c.individual_id: c for c in cands}
@@ -2392,7 +2397,7 @@ def _open_face_asks(conn, now: datetime, tz: ZoneInfo, cfg: IndividualsConfig) -
         SELECT i.individual_id, i.kind, i.face_n, i.sighting_count, i.label, i.stationary
         FROM vision_individual i
         WHERE i.label IS NULL AND NOT i.stationary AND i.face_n >= :f AND i.kind = ANY(:k)
-          AND i.last_seen_at > :recent
+          AND i.last_seen_at > :recent AND NOT (i.stream_id = ANY(:quiet))
           AND {_NOT_ASKED_SQL.format(kind="'vision_individual'", ref="i.individual_id")}
           AND NOT EXISTS (SELECT 1 FROM orion_ask p WHERE p.source_kind=:same AND p.status='open'
                           AND (p.source_ref LIKE i.individual_id || '|%' OR p.source_ref LIKE '%|' || i.individual_id))
@@ -2400,7 +2405,7 @@ def _open_face_asks(conn, now: datetime, tz: ZoneInfo, cfg: IndividualsConfig) -
                           AND split_part(p.source_ref, '|', 1) = i.individual_id)
         ORDER BY i.face_n DESC, i.individual_id
     """), {"f": cfg.ask_face_min_faces, "k": people, "recent": now - timedelta(days=cfg.candidate_days),
-           "cool": cool, "same": SOURCE_KIND_SAME}).fetchall()
+           "cool": cool, "same": SOURCE_KIND_SAME, "quiet": quiet}).fetchall()
     # One "who is this?" per person: individuals Juniper said are the same
     # share an answer (_propagate_label), so a group already asked is skipped.
     asked_groups = {groups.get(r[0], r[0]) for r in conn.execute(text(
@@ -2436,7 +2441,7 @@ def _open_face_asks(conn, now: datetime, tz: ZoneInfo, cfg: IndividualsConfig) -
 def _open_sighting_asks(conn, now: datetime, tz: ZoneInfo, cfg: IndividualsConfig) -> List[dict]:
     from sqlalchemy import text
 
-    from app.ask_bind import in_backoff, open_camera_ask
+    from app.ask_bind import in_backoff, no_ask_streams, open_camera_ask
     from orion.schemas.ask import OrionAskV1
 
     asked_today = conn.execute(text(ASKED_TODAY_SQL), {"d": local_day_start(now, tz),
@@ -2456,13 +2461,13 @@ def _open_sighting_asks(conn, now: datetime, tz: ZoneInfo, cfg: IndividualsConfi
             WHERE s.individual_id = i.individual_id AND NOT s.stationary
         ) v ON true
         WHERE i.label IS NULL AND NOT i.stationary AND i.sighting_count >= :n AND i.distinct_days >= :d
-          AND v.n >= :n AND v.d >= :d
+          AND v.n >= :n AND v.d >= :d AND NOT (i.stream_id = ANY(:quiet))
           AND {_NOT_ASKED_SQL.format(kind="'vision_individual'", ref="i.individual_id")}
           AND NOT EXISTS (SELECT 1 FROM orion_ask p WHERE p.source_kind='vision_person_confirm' AND p.status='open'
                           AND split_part(p.source_ref, '|', 1) = i.individual_id)
         ORDER BY v.n DESC, i.individual_id
     """), {"n": cfg.ask_min_sightings, "d": cfg.ask_min_days, "tz": str(tz.key),
-           "cool": now - timedelta(days=cfg.ask_cooldown_days)}).fetchall()
+           "cool": now - timedelta(days=cfg.ask_cooldown_days), "quiet": sorted(no_ask_streams())}).fetchall()
     out: List[dict] = []
     for iid, kind, sc, dd, label in cands:
         if len(out) >= budget:
@@ -2514,7 +2519,7 @@ def _open_person_confirm_asks(conn, now: datetime, tz: ZoneInfo, cfg: Individual
     picture, no ask; a skipped candidate never uses up a slot."""
     from sqlalchemy import text
 
-    from app.ask_bind import open_camera_ask
+    from app.ask_bind import no_ask_streams, open_camera_ask
     from orion.schemas.ask import OrionAskV1
 
     if conn.execute(text("SELECT to_regclass('vision_person_attribution')")).scalar() is None:
@@ -2542,7 +2547,7 @@ def _open_person_confirm_asks(conn, now: datetime, tz: ZoneInfo, cfg: Individual
         SELECT g.individual_id, g.person_label, i.sighting_count, i.distinct_days, {basis_col} AS basis
         FROM vision_person_attribution g JOIN vision_individual i USING (individual_id)
         WHERE g.revoked_at IS NULL AND g.band = 'unsure' AND i.label IS NULL AND NOT i.stationary
-          AND i.sighting_count >= :min_s
+          AND i.sighting_count >= :min_s AND NOT (i.stream_id = ANY(:quiet))
           -- Asked before about this individual and this name (any casing): open, answered or
           -- dismissed for good; expired only for the cooldown.
           AND NOT EXISTS (SELECT 1 FROM orion_ask a WHERE a.source_kind = 'vision_person_confirm'
@@ -2552,7 +2557,8 @@ def _open_person_confirm_asks(conn, now: datetime, tz: ZoneInfo, cfg: Individual
                 (o.source_kind = 'vision_individual' AND o.source_ref = g.individual_id) OR
                 (o.source_kind = 'vision_person_confirm' AND o.source_ref LIKE g.individual_id || '|%')))
         ORDER BY ({basis_col} IS NOT DISTINCT FROM 'prior'), g.score DESC, g.individual_id
-    """), {"cool": now - timedelta(days=cfg.ask_cooldown_days), "min_s": PERSON_CONFIRM_MIN_SIGHTINGS}).fetchall()
+    """), {"cool": now - timedelta(days=cfg.ask_cooldown_days), "min_s": PERSON_CONFIRM_MIN_SIGHTINGS,
+           "quiet": sorted(no_ask_streams())}).fetchall()
     out: List[dict] = []
     opened = {"evidence": 0, "prior": 0}
     for iid, person, sc, dd, basis in cands:

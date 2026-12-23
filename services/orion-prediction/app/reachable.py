@@ -70,6 +70,14 @@ cold). Pre-registered bar (2026-11-25): read at 14 and 28 live days after deploy
 final; live P(hub better) below 0.5 on all hours means the Hub inputs may not be cited as helping. They
 stay in either way: they are Juniper's prior.
 
+Outreach arm (issue #3944): every forecast also stores p_no_outreach, the served model refit without the past
+hours Orion's own outreach touched. Her reply to a poke is a true positive for "will she write", and the
+wrong lesson for whatever timed the poke. THE RULE: code that times outreach reads p_no_outreach and never p.
+It is NULL unless fit.outreach_arm is "excluded_train", a real fit. orion/prediction/outreach_timing.py is the
+reader to import, and it also refuses an hour that opens with outreach already waiting; GET /reachable gives the same number as current.outreach_timing_p.
+tests/test_reachable_forecast_readers.py fails when a new reader of this forecast appears.
+Spec: docs/superpowers/specs/2026-12-06-reachable-outreach-confound-design.md.
+
 Served: always the model with Juniper's rules. State and base are graded beside it, never instead of
 it. More data moves each rule; nothing waits for a significance line.
 Next inputs, not yet in the DB this service reads: git pulls (~/.orion/post_pull_rebuild.log), PR
@@ -90,6 +98,7 @@ from scipy.special import expit
 from app.backtest import paired_gap
 from orion.prediction.grading import calibration as grading_calibration
 from orion.prediction.grading import log_loss  # always clipped with P_CLIP here; evals read R.log_loss
+from orion.prediction.outreach_timing import OUTREACH_FIT, outreach_timing_p
 
 logger = logging.getLogger("orion-prediction.reachable")
 
@@ -425,10 +434,19 @@ def _ns_sorted(ts: Iterable[datetime], before_ns: int) -> np.ndarray:
     return np.sort(a[a < before_ns]) if len(a) else np.zeros(0, dtype=np.int64)
 
 
+def _exposed(hours_ns: np.ndarray, outreach_ns: np.ndarray) -> np.ndarray:
+    """Per hour h: did an unsolicited Orion message land in [h - HUB_REACH, h + WINDOW)? ``outreach_ns`` sorted.
+    One predicate for the training mask and the grade (mark_outreach)."""
+    lo = np.searchsorted(outreach_ns, hours_ns - _ns_td(HUB_REACH), side="left")
+    hi = np.searchsorted(outreach_ns, hours_ns + _ns_td(WINDOW), side="left")
+    return hi > lo
+
+
 def forecast(messages: Sequence[datetime], origin: datetime,
              typed: Sequence[tuple[datetime, int]] = (),
              coverage: Sequence[tuple[datetime, datetime]] | None = None,
-             hub: Sequence[datetime] = (), hub_since: datetime | None = None) -> dict:
+             hub: Sequence[datetime] = (), hub_since: datetime | None = None,
+             outreach: Sequence[datetime] | None = None) -> dict:
     """p of a message in ``[origin, origin + 1 h)`` from data strictly before ``origin``.
 
     ``typed``: (window_until, message_count) rows of Juniper's typed Claude Code messages; each count
@@ -444,7 +462,11 @@ def forecast(messages: Sequence[datetime], origin: datetime,
     ``hub``: start times of attended Hub minutes (hub_attention_minute, any client); ``hub_since``: the
     sensor's first minute, None = no sensor (every hour hub_unknown). A Hub that is down reads as "not
     looking", which is true: she cannot look at a Hub that is down. Unlike the typing log, hours before
-    the sensor are NOT dropped from training (that would drop ~3 months): hub_unknown marks them."""
+    the sensor are NOT dropped from training (that would drop ~3 months): hub_unknown marks them.
+
+    ``outreach``: times of Orion's unsolicited messages; only those before the origin are used. The hours they
+    touched (_exposed) are left out of the p_no_outreach fit, and of nothing else. None = not read: the arm
+    is "unavailable" and p_no_outreach is None."""
     origin = hour_floor(origin)
     o_ns = _ns(origin)
     ts = _ns_sorted(messages, o_ns)
@@ -460,10 +482,13 @@ def forecast(messages: Sequence[datetime], origin: datetime,
     out = {"origin": origin, "window_end": origin + WINDOW, "hours_since": hours_since, "state_bucket": bucket,
            "local_hour": datetime.fromtimestamp(o_ns / 1e9, tz=LOCAL_TZ).hour, "n_messages": int(len(ts)),
            "features": {k: bool(v) for k, v in zip(FEATURES, x0)}}
-    out["fit"] = {"hub_window": HUB_WINDOW, "arm": "prior", "typing_log_covered": None}
+    has_outreach = outreach is not None
+    out["fit"] = {"hub_window": HUB_WINDOW, "arm": "prior", "typing_log_covered": None,
+                  "outreach_arm": "prior" if has_outreach else "unavailable"}
     if not len(ts):
         p0 = PRIOR_POS / PRIOR_HOURS
-        return {**out, "p": p0, "p_state": p0, "p_baseline": p0, "p_no_hub": p0}
+        return {**out, "p": p0, "p_state": p0, "p_baseline": p0, "p_no_hub": p0,
+                "p_no_outreach": None}
     # Fixed window, not "from the first message": live reads exactly LOOKBACK of messages, and the
     # replay must train on the same rows (review 2026-11-10).
     start = o_ns - int(LOOKBACK.total_seconds() * 1e9)
@@ -485,7 +510,24 @@ def forecast(messages: Sequence[datetime], origin: datetime,
         origin_known = bool(cov(np.array([o_ns - six]), np.array([o_ns]))[0] >= COVERED_FRAC * six / 1e9)
     out["typing_log_covered"] = origin_known
     out["fit"] = {**out["fit"], "arm": "state_fallback", "typing_log_covered": origin_known}
-    fallback = {"p": p_state, "p_state": p_state, "p_baseline": base, "p_no_hub": p_state}
+    if has_outreach:
+        out_ns = _ns_sorted(outreach, o_ns)
+        natural = known & ~_exposed(hours, out_ns)
+        out["fit"].update({
+            # none read in LOOKBACK: the mask would be empty and the fit a copy of p, so there is no clean number.
+            # Far likelier a Hub that stopped stamping client_meta.unsolicited than 120 days of silence.
+            "outreach_arm": "state_fallback" if len(out_ns) else "no_outreach_read",
+            "n_outreach_read": int(len(out_ns)),
+            # a stamp that stopped shows here within days, on the row itself; the count takes 120
+            "hours_since_outreach": round((o_ns - int(out_ns[-1])) / _HOUR_NS, 2) if len(out_ns) else None,
+            # one is already open at the origin: outreach_timing_p refuses a second
+            "outreach_open": bool(len(out_ns) and out_ns[-1] >= o_ns - _ns_td(HUB_REACH)),
+            "n_train_outreach_excluded": int(known.sum() - natural.sum()),
+            # the examples a cold-hour outreach timer would lean on: no floor yet (issue #4583), so show them
+            "n_train_cold_positives": int(y[known & (b >= COLD_BUCKET)].sum()),
+            "n_train_cold_positives_kept": int(y[natural & (b >= COLD_BUCKET)].sum())})
+    fallback = {"p": p_state, "p_state": p_state, "p_baseline": base, "p_no_hub": p_state,
+                "p_no_outreach": None}
     if not origin_known or y[known].sum() == 0:
         return {**out, **fallback}
     beta = fit_logit(X[known], y[known], w[known])
@@ -497,12 +539,19 @@ def forecast(messages: Sequence[datetime], origin: datetime,
     # its own fit fails it reads None, never the served p: a copy would grade as a tie.
     b2 = fit_logit(X[known][:, _NO_HUB], y[known], w[known], _PRIOR_MEAN[_NO_HUB], _PRIOR_STRENGTH[_NO_HUB])
     p_no_hub = None if b2 is None else float(expit(b2[0] + x0[_NO_HUB] @ b2[1:]))
+    # The outreach arm (#3944): same columns, weights and priors, only the hours no outreach touched. With no
+    # message left in them, or a failed fit, it stays state_fallback and p_no_outreach is None: never a stand-in.
+    b3 = fit_logit(X[natural], y[natural], w[natural]) if has_outreach and len(out_ns) and y[natural].sum() else None
+    p_no_outreach = None if b3 is None else float(expit(b3[0] + x0 @ b3[1:]))
     # Both arms' fitted coefficients, so a reader can see where the gap comes from (intercept and
     # hub_unknown shift when the looking columns leave; Orion's review of #4099).
     coef = lambda b, names: {"bias": round(float(b[0]), 4), **{k: round(float(v), 4) for k, v in zip(names, b[1:])}}  # noqa: E731
     out["fit"] = {**out["fit"], "arm": "rules", "coef": coef(beta, FEATURES),
                   "coef_no_hub": None if b2 is None else coef(b2, [f for f in FEATURES if f not in HUB_LOOKING])}
-    return {**out, "p": p, "p_state": p_state, "p_baseline": base, "p_no_hub": p_no_hub}
+    if b3 is not None:
+        out["fit"].update({"outreach_arm": OUTREACH_FIT, "coef_no_outreach": coef(b3, FEATURES)})
+    return {**out, "p": p, "p_state": p_state, "p_baseline": base, "p_no_hub": p_no_hub,
+            "p_no_outreach": p_no_outreach}
 
 
 def outcome(messages: Iterable[datetime], origin: datetime) -> tuple[bool, int]:
@@ -560,11 +609,50 @@ def mark_outreach(rows: Sequence[dict], outreach: Sequence[datetime]) -> list[di
     """Each row with ``outreach`` set: True when an unsolicited Orion message landed in
     [origin - HUB_REACH, origin + WINDOW)."""
     ts = np.array(sorted(_ns(t) for t in outreach), dtype=np.int64)
-    out = []
-    for r in rows:
-        lo, hi = _ns(r["origin"] - HUB_REACH), _ns(r["origin"] + WINDOW)
-        out.append({**r, "outreach": bool(np.searchsorted(ts, hi) - np.searchsorted(ts, lo))})
-    return out
+    hit = _exposed(np.array([_ns(r["origin"]) for r in rows], dtype=np.int64), ts)
+    return [{**r, "outreach": bool(h)} for r, h in zip(rows, hit)]
+
+
+def outreach_vs_served(rows: Sequence[dict]) -> dict:
+    """p_no_outreach against the served p on the same settled hours, and how often the arm was a real fit.
+
+    ``arms`` counts every row that names an outreach_arm; ``fallback_rate`` is the share that is not
+    excluded_train; ``timing_refused_rate`` adds the hours that opened with a message waiting: what a timer gets
+    None for. The loss comparison uses the
+    excluded_train rows only. Descriptive: no bar, and a worse loss on exposed hours is expected (the arm
+    does not know about the poke). ``log_loss.baseline`` is the base rate on the same hours: the arm is worth
+    reading only while it beats that. ``natural`` / ``exposed`` need mark_outreach; None without it.
+    ``no_outreach_seen``: over MIN_DAYS days with not one exposed hour. Read it as "the outreach stamp is missing";
+    ``last_exposed_origin`` shows a stamp that stopped partway. Both read every named row, fitted or not."""
+    named = [r for r in rows if (r.get("fit") or {}).get("outreach_arm")]
+    arms: dict = {}
+    for r in named:
+        arm = r["fit"]["outreach_arm"]
+        arms[arm] = arms.get(arm, 0) + 1
+    # the fit, not outreach_timing_p: that also refuses hours with a message open, and those are graded here
+    fitted = [r for r in named if r["fit"]["outreach_arm"] == OUTREACH_FIT and r.get("p_no_outreach") is not None]
+    marked = any("outreach" in r for r in named)
+    touched = [r for r in named if r.get("outreach")]
+
+    def one(sub):
+        arm, served = _day_means(sub, "p_no_outreach"), _day_means(sub, "p")
+        days = sorted(arm)
+        ll = lambda key: float(np.mean([log_loss(r[key], r["happened"], P_CLIP) for r in sub])) if sub else None  # noqa: E731
+        out = {"n_hours": len(sub), "n_days": len(days), "n_hours_with_message": sum(1 for r in sub if r["happened"]),
+               "log_loss": {"no_outreach": ll("p_no_outreach"), "served": ll("p"), "baseline": ll("p_baseline")},
+               "gap_per_day": None, "gap_se": None, "prob_better": None}
+        if len(days) >= MIN_DAYS and out["n_hours_with_message"]:
+            out.update(_gap(np.array([arm[d] for d in days]), np.array([served[d] for d in days])))
+        return out
+
+    return {"arms": arms, "fallback_rate": 1 - arms.get(OUTREACH_FIT, 0) / len(named) if named else None,
+            "timing_refused_rate": (sum(1 for r in named if outreach_timing_p(r) is None) / len(named)
+                                    if named else None),
+            "all": one(fitted), "cold": one([r for r in fitted if r["state_bucket"] >= COLD_BUCKET]),
+            "natural": one([r for r in fitted if not r.get("outreach")]) if marked else None,
+            "exposed": one([r for r in fitted if r.get("outreach")]) if marked else None,
+            "no_outreach_seen": (not touched and len(_day_means(named, "p")) >= MIN_DAYS) if marked else None,
+            "last_exposed_origin": max((r["origin"] for r in touched), default=None)}
 
 
 def hub_vs_no_hub(rows: Sequence[dict]) -> dict:
@@ -622,6 +710,17 @@ def calibration(rows: Sequence[dict], key: str = "p") -> list[dict]:
             for b in bins]
 
 
+def missing_hours(origins: Sequence[datetime]) -> list[datetime]:
+    """Hours between the first and last of ``origins`` with no row: the loop was down for all of ISSUE_SLACK. No row
+    can say so itself. An outage still running is after the last row: ``current`` goes empty at two hours, and its
+    hours are counted here once the first row after it settles."""
+    have = set(origins)
+    if not have:
+        return []
+    n = int((max(have) - min(have)) / WINDOW)
+    return [h for h in (min(have) + i * WINDOW for i in range(n)) if h not in have]
+
+
 def verdict(rows: Iterable[dict]) -> dict:
     """``rows``: settled forecasts {origin, p, p_state, p_baseline, state_bucket, happened}.
 
@@ -630,9 +729,12 @@ def verdict(rows: Iterable[dict]) -> dict:
     state model and the base rate are reported for comparison. A consumer that acts on the forecast sets its own bar on ``prob_better`` from the
     cost of acting wrongly."""
     rows = [r for r in rows if r.get("happened") is not None]
-    out = {"all": _subset_verdict(rows), "cold": _subset_verdict([r for r in rows if r["state_bucket"] >= COLD_BUCKET])}
+    missing = missing_hours([r["origin"] for r in rows])
+    out = {"missing_hours": {"n": len(missing), "last": missing[-1] if missing else None},
+           "all": _subset_verdict(rows), "cold": _subset_verdict([r for r in rows if r["state_bucket"] >= COLD_BUCKET])}
     out["calibration"] = calibration(rows)
     out["hub_vs_no_hub"] = hub_vs_no_hub(rows)
+    out["outreach_vs_served"] = outreach_vs_served(rows)
     # Always the model that carries Juniper's rules (2026-11-10: "why are you going for perfection?").
     # State and base stay as reported comparisons; they do not veto it.
     out["served"] = MODEL
@@ -720,7 +822,8 @@ class Reachable:
             typed = self.store.juniper_claude_typed(origin - LOOKBACK, origin)
             coverage = self.store.juniper_typing_coverage(origin - LOOKBACK - timedelta(hours=6), origin)
             hub = self.store.juniper_hub_minutes(origin - LOOKBACK - HUB_REACH, origin)
-            f = forecast(msgs, origin, typed, coverage, hub, self.store.juniper_hub_since())
+            outreach = self.store.orion_outreach_times(origin - LOOKBACK - HUB_REACH, origin)
+            f = forecast(msgs, origin, typed, coverage, hub, self.store.juniper_hub_since(), outreach)
             # The row says which model's p it holds: when the activity model did not run (no messages, origin
             # uncovered, no known message hour, or the fit failed), p is the state model's and served says so.
             served = self._verdict(now)["served"] if f.get("activity_ran") else STATE_MODEL
@@ -744,7 +847,9 @@ class Reachable:
         current = max(latest, key=lambda r: r["origin"]) if latest else None
         v = self._verdict(now)
         if current is not None:
-            current = {**current, "served_p": served_p(current, current["served"])}
+            current = {**current, "served_p": served_p(current, current["served"]),
+                       # last hour's row cannot say whether a message is open now
+                       "outreach_timing_p": outreach_timing_p(current) if current["origin"] == hour_floor(now) else None}
         # Integrity only (#3926): not a forecast input. Fresh so a GET is not stuck on the hourly cache.
         silent = self.silent_tracker(now, fresh=True, log=False)
         return {"model": MODEL, "baseline": BASELINE, "current": current, "grade": v,

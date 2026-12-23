@@ -49,7 +49,7 @@ def test_turn_orchestrator_import_is_guarded_and_reports_a_client_facing_error()
     assert "logger.error" in following
     assert '"phase": "import"' in following
     assert "_safe_ws_send_json" in following
-    assert "history.pop()" in following
+    assert "_drop_history_item(history, her_item)" in following
 
 
 def test_unified_path_emits_turn_started_after_correlation_id() -> None:
@@ -88,13 +88,13 @@ def test_reply_stamp_is_computed_before_the_lane_split_and_reaches_both_lanes() 
     assert "from scripts.outreach_provenance import reply_stamp_for_session" in source
     stamp = source.index("reply_stamp = rest_note_meta(data) or await reply_stamp_for_session(session_id)")
     split = source.index('if client_mode in ("orion", "agent") and settings.ORION_UNIFIED_TURN_ENABLED:')
-    unified = source.index("client_meta=reply_stamp or None,")
+    unified = source.index("client_meta=reply_stamp,")
     build = source.index("turn_client_meta = dict(client_meta)")
     legacy = source.index("turn_client_meta.update(reply_stamp)")
     publish = source.index('_schedule_publish(publish_chat_history(bus, [user_env]), "chat.history user")')
     assert stamp < split < unified < build < legacy < publish
     # The unified call actually receives it.
-    run_call = source.index("run_unified_turn(\n                            websocket,")
+    run_call = source.index("run_unified_turn(\n                            TurnSocket(websocket")
     assert run_call < unified < source.index("continue", unified)
     # Gated the same way the history publish is, so a no_write turn never
     # spends a lookup it cannot use.

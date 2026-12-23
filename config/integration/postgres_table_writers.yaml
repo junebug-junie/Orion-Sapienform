@@ -912,7 +912,7 @@ services:
     # - orion/grammar/query.py (via services/orion-hub/scripts/grammar_atlas_routes.py): grammar_atoms,
     #   grammar_compactions, grammar_edges, grammar_projections, grammar_temporal_hops, grammar_traces
     # - orion/sky_trail/relations.py SCOPED_VIEWS (inner_sky_routes.py and curiosity_investigation.py
-    #   SELF_INQUIRY_GRANTS_SQL): all 25 orion_scope.* views (also grants USAGE ON SCHEMA orion_scope)
+    #   SELF_INQUIRY_GRANTS_SQL): all 26 orion_scope.* views (also grants USAGE ON SCHEMA orion_scope)
     # - orion/curiosity/self_inquiry.py SELF_INQUIRY_PG_TABLES (_read_self_ledger): chat_stance_belief_log,
     #   self_knowledge_items, substrate_reverie_chain, substrate_reverie_thought
     # - orion/prediction/signal_history_sql.py (node_history_introspect_listener.py): substrate_node_signal_history
@@ -937,6 +937,7 @@ services:
     - orion_scope.orion_day_correction
     - orion_scope.personality_choice
     - orion_scope.personality_evidence
+    - orion_scope.reading_comparison
     - orion_scope.scout_look
     - orion_scope.substrate_action_outcomes
     - orion_scope.temporal_self_event
@@ -961,6 +962,7 @@ services:
     - public.durable_admission_runs
     - public.durable_resource_events
     - public.durable_run_workflow
+    - public.energy_bill_actual
     - public.energy_cost_accrued
     - public.energy_importer_status
     - public.energy_reconcile

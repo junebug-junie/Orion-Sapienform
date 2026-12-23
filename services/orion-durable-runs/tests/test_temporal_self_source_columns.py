@@ -18,13 +18,36 @@ def _fields(adapter) -> set[str]:
     return set(re.findall(r"""\brow(?:\.get\(|\[)["'](\w+)["']""", inspect.getsource(adapter)))
 
 
+def _selected(sql: str) -> set[str]:
+    """The names of the query's own output columns: its outermost SELECT list, so a word in a WHERE, a string or an inner
+    query does not count."""
+    sql = re.sub(r"--[^\n]*|'(?:[^']|'')*'", " ", sql)
+    flat, depth = [], 0                          # blank out everything in brackets, keeping the commas between columns
+    for ch in sql:
+        depth -= ch == ")"
+        flat.append(ch if depth == 0 else " ")
+        depth += ch == "("
+    lists = re.search(r"\bSELECT\b(?:\s+DISTINCT\b(?:\s+ON\s*\(\s*\))?)?(.*?)\bFROM\b", "".join(flat), re.S | re.I)
+    return {re.findall(r"\w+|\*", item)[-1] for item in lists.group(1).split(",") if re.search(r"\w|\*", item)}
+
+
+# Older names an adapter still accepts, beside the one its query selects (project_title, project_why).
+SPARE_NAMES = {"project_step": {"title", "why"}}
+
+
 @pytest.mark.parametrize("query", QUERIES, ids=lambda q: q.kind)
 def test_each_query_selects_every_field_its_adapter_reads(query):
-    selected = set(re.findall(r"\w+", query.sql))
-    missing = _fields(getattr(sources, query.kind)) - selected
+    selected = _selected(query.sql)
+    assert "*" not in selected
+    missing = _fields(getattr(sources, query.kind)) - selected - SPARE_NAMES.get(query.kind, set())
     assert not missing, f"{query.kind} reads {sorted(missing)}, which its query never selects"
 
 
 def test_a_concern_raised_in_chat_keeps_its_words():
     query = next(q for q in QUERIES if q.kind == "attention_loop_raised")
-    assert "description" in query.sql.split("FROM attention_salience_trace")[0]
+    assert {"description", "target_type", "words_in_prompt"} <= _selected(query.sql)
+
+
+def test_a_name_only_in_a_filter_or_a_string_is_not_selected():
+    assert _selected("SELECT a.x, count(y) AS n, (SELECT z FROM u) AS w FROM t WHERE label = 'title' AND kind = 1") == {
+        "x", "n", "w"}

@@ -217,7 +217,7 @@ def table_rows(rows: dict[str, list[dict]]) -> dict[str, list[dict]]:
         if r.get("chat_turn") and r.get("correlation_id") not in chat_corr:
             chat_corr.add(r.get("correlation_id"))
             out["chat_history_log"].append({"id": f"fixture-stub-{r['trace_id']}", "correlation_id": r["correlation_id"],
-                                            "created_at": "2000-01-01T00:00:00", "prompt": ""})
+                                            "created_at": "2000-01-01T00:00:00", "prompt": r.get("turn_prompt") or ""})
     out["attention_loop_outcome"].extend(dict(r) for r in rows.get("attention_loop_verdict", []))
     out["field_dominance_run"].extend(dict(r) for r in rows.get("field_dominance_run", []))
     out["vision_events"].extend(dict(r) for r in rows.get("vision_percept", []))

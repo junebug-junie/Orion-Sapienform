@@ -34,7 +34,7 @@ def test_metacog_only_degraded_or_critical():
 
 
 def test_concern_raise_requires_a_real_chat_turn():
-    row = {"trace_id": "t", "loop_id": "l", "scope": "chat", "created_at": T, "description": "her words"}
+    row = {"trace_id": "t", "loop_id": "l", "scope": "chat", "created_at": T, "description": "her words", "target_type": "plan"}
     assert S.attention_loop_raised(row) is None  # scorer re-emission, not a raise
     e = S.attention_loop_raised({**row, "chat_turn": True})
     assert e.subject_ref == "l" and e.privacy_class == "juniper_chat"
@@ -43,11 +43,28 @@ def test_concern_raise_requires_a_real_chat_turn():
 
 
 @pytest.mark.parametrize("target_type,in_prompt,label", [
-    ("activity", False, "fan speed"), ("concept", True, "fan speed"), ("concept", False, ""), ("anomaly", None, "")])
+    ("activity", False, "fan speed"), ("concept", True, "fan speed"), ("concept", False, ""), ("anomaly", None, ""),
+    ("a_new_type", False, ""), (None, False, "")])
 def test_a_loop_from_orions_insides_is_not_named_as_her_words(target_type, in_prompt, label):
     e = S.attention_loop_raised({"trace_id": "t", "loop_id": "l", "scope": "chat", "created_at": T, "chat_turn": True,
                                  "description": "fan speed", "target_type": target_type, "words_in_prompt": in_prompt})
     assert e.label == label and e.subject_ref == "l"
+
+
+def test_only_the_chat_detector_may_use_the_types_named_as_her_words():
+    """A detector that writes one of CHAT_LOOP_TYPES by itself would have its items named as Juniper's words. "other" is
+    the one known exception (see the comment there). The chat detector passes its type in a variable, so it has no literal."""
+    root = Path(S.__file__).resolve().parents[1] / "substrate"
+    written = {}
+    for path in root.rglob("*.py"):
+        if "tests" in path.parts:
+            continue
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.keyword) and node.arg == "target_type_hint":
+                for c in ast.walk(node.value):
+                    if isinstance(c, ast.Constant) and c.value in S.CHAT_LOOP_TYPES - {"other"}:
+                        written[path.name] = c.value
+    assert not written, f"{written}: these would be named as Juniper's words"
 
 
 def test_chat_turn_copies_no_text():

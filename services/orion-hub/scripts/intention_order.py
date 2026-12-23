@@ -169,8 +169,8 @@ def _parse_ts(value: Any) -> Optional[datetime]:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 # A repeat delivery keeps the first row. The SELECT after it is the proof.
 LETTER_INPUT_INSERT_SQL = (
-    "INSERT INTO orion_letter_input (correlation_id, source, ref, reply_text, stored_at) "
-    "VALUES ($1, $2, $3, $4, $5) ON CONFLICT (correlation_id) DO NOTHING")
+    "INSERT INTO orion_letter_input (correlation_id, source, ref, about_ref, reply_text, stored_at) "
+    "VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (correlation_id) DO NOTHING")
 LETTER_INPUT_STORED_SQL = "SELECT 1 FROM orion_letter_input WHERE correlation_id = $1"
 DELIVERED_SQL = "SELECT 1 FROM chat_history_log WHERE correlation_id = $1 AND session_id = $2 LIMIT 1"
 FAILED_RUN = frozenset({"failed", "cancelled", "abandoned"})
@@ -852,7 +852,8 @@ class IntentionDesk:
         # active right now, and this reply is about a reading that won their attention earlier.
         if pass_shape(text) == "bare":
             return self._deliver_result(req, "failed", detail="the reply was a PASS: nothing to put in the letter")
-        source = str((run.get("carry") or {}).get("source") or "")
+        carry = run.get("carry") or {}
+        source = str(carry.get("source") or "")
         if not source:
             return self._deliver_result(req, "unavailable", detail="the run does not say which source it carried")
         pool = self._pool_provider()
@@ -861,7 +862,7 @@ class IntentionDesk:
         try:
             async with pool.acquire() as conn:
                 await conn.execute(LETTER_INPUT_INSERT_SQL, req.correlation_id, source,
-                                   f"{OBJECT_PREFIX}{req.concern_id}", text, self._clock())
+                                   f"{OBJECT_PREFIX}{req.concern_id}", carry.get("quote_ref") or None, text, self._clock())
                 stored = bool(await conn.fetchval(LETTER_INPUT_STORED_SQL, req.correlation_id))
         except Exception as exc:  # noqa: BLE001 -- split: code bugs fail closed; outages retry
             detail = f"letter input: {type(exc).__name__}: {exc}"

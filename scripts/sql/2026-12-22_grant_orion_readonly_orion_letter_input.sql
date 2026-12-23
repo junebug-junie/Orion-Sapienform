@@ -13,7 +13,7 @@
 BEGIN;
 SET LOCAL lock_timeout = '10s';
 REVOKE SELECT ON public.orion_letter_input FROM orion_readonly;
-GRANT SELECT (correlation_id, source, ref, reply_text, stored_at, used_by_letter_date)
+GRANT SELECT (correlation_id, source, ref, about_ref, reply_text, stored_at, used_by_letter_date)
   ON public.orion_letter_input TO orion_readonly;
 COMMIT;
 -- Undo: REVOKE ALL ON public.orion_letter_input FROM orion_readonly;

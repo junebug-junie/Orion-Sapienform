@@ -7,6 +7,9 @@
 -- Read by orion-durable-runs when it writes the letter (app/orion_day_store.py). It sets used_by_letter_date on the
 -- rows that letter was shown. NULL after three days: no letter used it.
 --   ref         intention:<concern id>, the act's object_ref.
+--   about_ref   what the concern was about: attention_win:<win id>. The key that joins a reply to the thought the win woke
+--               (prime_thought_attention.woke_ref, which Orion reads already). It names a win Orion took on, so it is an
+--               offered one: it says nothing about any other win.
 --   reply_text  Orion's own reply, whole.
 --
 -- Grants are separate files: scripts/sql/2026-12-22_grant_services_attention_win_carry.sql (the two services) and
@@ -18,6 +21,7 @@ CREATE TABLE IF NOT EXISTS orion_letter_input (
     correlation_id text PRIMARY KEY,
     source text NOT NULL,
     ref text NOT NULL,
+    about_ref text,
     reply_text text NOT NULL CHECK (length(btrim(reply_text)) > 0),
     stored_at timestamptz NOT NULL DEFAULT now(),
     used_by_letter_date date

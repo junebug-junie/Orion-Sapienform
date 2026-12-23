@@ -446,7 +446,7 @@ def _letter_req():
                               correlation_id=intention_correlation_id(CID), route="next_letter")
 
 
-CARRIED_WIN = {**COMPLETED, "carry": {"source": "attention_win", "route": "next_letter"}}
+CARRIED_WIN = {**COMPLETED, "carry": {"source": "attention_win", "route": "next_letter", "quote_ref": f"attention_win:{WIN}"}}
 
 
 def test_an_attention_win_order_submits_one_run_for_the_next_letter():
@@ -482,7 +482,7 @@ def test_next_letter_stores_the_reply_once_and_answers_with_the_row_as_proof():
         res = asyncio.run(d.deliver(_letter_req()))
         assert res.status == "already_delivered" and res.stored and res.pinged is False and res.reply_chars > 0
     corr = intention_correlation_id(CID)
-    assert d.conn.inputs == {corr: (corr, "attention_win", f"intention:{CID}", "I browsed the PRs; two stand out.", NOW)}
+    assert d.conn.inputs == {corr: (corr, "attention_win", f"intention:{CID}", f"attention_win:{WIN}", "I browsed the PRs; two stand out.", NOW)}
     assert out.offers == [] and out.recorded == []
 
 
@@ -506,7 +506,7 @@ def test_next_letter_keeps_a_report_that_has_a_pass_line_in_it():
         d, _ = _letter_desk({**CARRIED_WIN, "harness_steps": {"carry": {"text": text}}})
         res = asyncio.run(d.deliver(_letter_req()))
         assert res.status == "already_delivered" and res.stored
-        assert [row[3] for row in d.conn.inputs.values()] == [text]
+        assert [row[4] for row in d.conn.inputs.values()] == [text]
 
 
 def test_next_letter_waits_for_a_missing_table_and_fails_on_a_refused_value():

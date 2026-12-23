@@ -634,7 +634,9 @@ Hub has stored the reply, before any letter uses it.
 
 Rolling back orion-mind past 2026-12-22 while `orion:prime:intentions` names an `attention_win` (open or done): the older
 image cannot read the record, logs `prime_intentions_load_failed` and starts empty, and its next save overwrites the whole
-record. Open take-ons of every source lose their delivery. Remove those entries from the key first, with orion-mind stopped.
+record. Open take-ons of every source lose their delivery. So, with orion-mind stopped, run
+`scripts/prime_state_to_plain.py --redis-url <url> --attention-wins-only --apply` before the older image starts. It takes out only
+those entries, keeps the old value for 7 days, and refuses while the record still changes. Without `--apply` it only prints.
 
 - Record: Redis `orion:prime:intentions` (`PrimeIntentionsStateV1`; no quote text is ever stored in Prime's state).
 - Logs: `prime_intention_taken`, `prime_intention_ordered`, `prime_intention_order_unanswered`,

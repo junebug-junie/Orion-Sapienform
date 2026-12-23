@@ -38,6 +38,8 @@ Last checked live: 2026-12-16 UTC (the circe, carbon-x1 and pan-1 logins and pat
 - **"Permission denied"** means Orion cannot see that table. Report it as "cannot check" and name the grant that would open it. Do not switch to a wider role to get around it.
 - **New stored data** goes over the bus to `orion-sql-writer`. A service that writes to Postgres directly needs a stated reason.
 
+- **A service's own login** gets its missing rights from the pull, from the merged registry (`scripts/apply_service_grants.py`). Juniper's merge is the yes. Everything below is about Orion's own read login, where a merge is not a yes.
+
 ### Before any grant to `orion_readonly`
 
 1. Search `scripts/sql` for the table and read the "NOT granted" notes.

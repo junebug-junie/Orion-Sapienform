@@ -22,9 +22,13 @@ class Conn:
             out = [{"at": SPLIT - timedelta(days=8 - k), "held": h} for k, h in enumerate((3, 3, 2, 3))]
         elif sql == census.TURNS_SQL:
             out = [{"turns": 6, "short": 2, "cut": 5, "most": 3}]
+        elif sql == census.CONSENT_SQL:
+            out = [{"note": n} for n in ("yes (once) x; block room=2400 dropped=0 concerns=0 cut=7",
+                                         "no (conversation) y; block room=900 dropped=4 concerns=3 cut=4", "yes (once) z; block stale")]
         else:
             out = [{"at": SPLIT + timedelta(hours=h), "note": n, "snapshot": snap} for h, n, snap in (
-                (0, "woke: x | concerns +0 -0 kept 7 | held=7 waiting=2 | no move", True), (1, "concerns +0 | held=5 waiting=0", True),
+                (0, "woke: x | concerns +0 -0 kept 7 | held=7 waiting=2 | now_refs=21/21 | no move", True),
+                (1, "concerns +0 | held=5 waiting=0 | now_refs=15/none", True),
                 (2, "failed: timeout", True), (3, "held=7 waiting=1", False), (24 * 9, "held=7 waiting=1", True))
                    if SPLIT + timedelta(hours=h) < params["hi"]]
         return type("C", (), {"fetchall": lambda self: out})()
@@ -52,6 +56,16 @@ def test_the_after_side_says_how_often_a_turn_did_not_show_every_concern():
     out = census.gather(Conn(SPLIT), days=14, split=None, now=SPLIT + timedelta(days=2))
     assert "left a concern out: 2 of 6 (most left out: 3)" in census.words(out)
     assert "WHERE dropped IS NOT NULL" in census.TURNS_SQL  # an unknown count is never a zero
+
+
+def test_the_after_side_says_whether_held_refs_reached_the_now_and_what_room_an_ask_left():
+    """"none" (no count came back) and fewer than sent are both not confirmed (Orion, PR #5769)."""
+    a = census.gather(Conn(SPLIT), days=14, split=None, now=SPLIT + timedelta(days=2))
+    assert a["after"]["now_refs"] == {"thoughts": 2, "confirmed": 1}
+    assert census.now_refs(["now_refs=21/12"]) == {"thoughts": 1, "confirmed": 0}
+    assert a["after"]["consent_room"] == {"asks": 3, "with_a_block": 2, "room_least": 900, "room_median": 1650,
+                                          "left_a_concern_out": 1}
+    assert "confirmed in 1 of 2" in census.words(a) and "room least 900, median 1650" in census.words(a)
 
 
 def test_before_the_deploy_there_is_no_after_side():

@@ -1273,13 +1273,16 @@ def woke_note(changes: list[str]) -> str:
     return "woke: " + (text if len(text) <= WOKE_NOTE_CAP else text[:WOKE_NOTE_CAP - 3] + "...")
 
 
-def summary_note(applied: Applied, *, now_use: Optional[str] = None, slots: Optional[tuple[int, int]] = None) -> str:
+def summary_note(applied: Applied, *, now_use: Optional[str] = None, slots: Optional[tuple[int, int]] = None,
+                 now_refs: Optional[tuple[int, Optional[int]]] = None) -> str:
     """The thought act's close note: what the thought changed (concerns are never edited silently)."""
     # Most important first: the act note is cut at 500 chars (orion/grammar/acts.py) after a ~170-char
     # "woke:" prefix, so the move goes before the unbounded drop reasons and warnings.
     parts = [f"concerns +{len(applied.added)} -{len(applied.dropped)} kept {len(applied.kept)}"]
     if slots is not None:  # (held, waiting) as this thought found them; scripts/prime_slot_census.py reads it
         parts.append(f"held={slots[0]} waiting={slots[1]}")
+    if now_refs is not None and now_refs[0]:  # refs of held concerns sent with the now read / how many the now used
+        parts.append(f"now_refs={now_refs[0]}/{'none' if now_refs[1] is None else now_refs[1]}")
     if applied.experience_unshown:
         # Next, before the move (a refusal or refs list has no cap), so the 500-char cut keeps the id (#3425).
         label = "cite(s) unchecked, the now was not read" if applied.experience_unread else "cite(s) not shown"

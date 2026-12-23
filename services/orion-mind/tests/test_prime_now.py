@@ -117,6 +117,25 @@ def test_prime_sends_what_it_holds_and_the_frame_marks_an_item_about_a_held_conc
     assert section.count("ABOUT YOUR CONCERN") == 1
 
 
+@pytest.mark.parametrize("used,said", [(2, "now_refs=2/2"), (1, "now_refs=2/1"), (None, "now_refs=2/none")])
+def test_the_act_note_says_whether_what_prime_holds_reached_the_now(used, said):
+    """No item matches a held ref in any case: only the now's own count tells "nothing matched" from "never arrived"
+    (Orion, PR #5769). The count also survives a try that never reached the model and reuses its now."""
+    from orion.prime.state import PrimeConcernV1
+
+    concern = PrimeConcernV1(concern_id="00000000000000aa", text="the heat arc", arc_id="0011223344556677",
+                             opened_at=T0 - timedelta(hours=1), last_evidence_at=T0 - timedelta(hours=1))
+    page = now_page() if used is None else {**now_page(), "held_used": used}
+    for tries in ([(answer(), None, {})], [NO_SEAT, (answer(), None, {})]):
+        rt = runtime(answer=answer(), now_page=page, post_json=Posts())
+        rt.llm = SeqLLM(list(tries))
+        rt.state = PrimeStateV1(concerns=[concern], pending_changes=["something"], last_thought_at=T0 - timedelta(hours=2))
+        for n in range(len(tries)):
+            rt.clock_box["now"] = T0 + timedelta(seconds=15 * n)
+            asyncio.run(rt.tick())
+        assert len(_now_gets(rt)) == 1 and f" | {said} | " in _infer_close(rt)["note"]
+
+
 def test_the_first_thought_ever_reads_without_since():
     rt = runtime(answer=answer(), now_page=now_page())
     asyncio.run(rt.tick())

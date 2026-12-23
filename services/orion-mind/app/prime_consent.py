@@ -6,7 +6,8 @@ parts (frame, parse, act) are orion/prime/consent.py; this module does the I/O:
 1. the self-monitor act gate on ``act.prime.infer.consent`` (refuse-only; a refusal is a no,
    "Orion's consent faculty is paused");
 2. Prime's present (orion/prime/block.py) from Redis, rendered to the room the ask leaves in the frame. The act's
-   note ends with what that left out: ``block dropped=<lines> concerns=<of those, concerns> cut=<concerns cut short>``;
+   note ends with what that left out: ``block room=<characters the ask left> dropped=<lines>
+   concerns=<of those, concerns> cut=<concerns cut short>`` (scripts/prime_slot_census.py reads it);
 3. one model call on PRIME_CONSENT_LLM_ROUTE (circe chat lane 0, interactive), thinking off, at most
    PRIME_CONSENT_MAX_TOKENS, seat wait PRIME_CONSENT_SEAT_WAIT_SEC then PRIME_CONSENT_LLM_TIMEOUT_SEC;
 4. the act: opened (stamped with the call's start) and closed at once when the model was reached,
@@ -96,9 +97,10 @@ class PrimeConsentResponder:
         try:
             from orion.prime.block import BLOCK_CAP, fetch_prime_block
 
-            block = await fetch_prime_block(self.bus.redis, cap=min(BLOCK_CAP, prime_block_room(req)))
+            room = prime_block_room(req)
+            block = await fetch_prime_block(self.bus.redis, cap=min(BLOCK_CAP, room))
             block_text = block.text
-            block_note = (f"block dropped={block.dropped_lines} concerns={block.dropped_concerns} cut={block.cut_concerns}"
+            block_note = (f"block room={room} dropped={block.dropped_lines} concerns={block.dropped_concerns} cut={block.cut_concerns}"
                           if block.status == "ok" else f"block {block.status}")
         except Exception:  # noqa: BLE001 -- the frame goes without Prime's present, and says nothing false
             logger.warning("prime_consent_block_failed call=%s", req.call_id, exc_info=True)

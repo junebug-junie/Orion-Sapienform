@@ -102,8 +102,10 @@ def _ask_with_seven_concerns(req):
 
 
 def test_the_act_note_says_what_primes_block_left_out():
+    from orion.prime.consent import prime_block_room
+
     prompt, act = _ask_with_seven_concerns(_req())
-    assert "block dropped=0 concerns=0 cut=7" in act
+    assert f"block room={prime_block_room(_req())} dropped=0 concerns=0 cut=7" in act
     assert prompt.count("- Holding (") == 7 and len(prompt) <= 4000
 
 

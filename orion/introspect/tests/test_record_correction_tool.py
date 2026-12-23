@@ -128,7 +128,7 @@ def test_description_is_honest_that_it_changes_no_belief():
     spec = next(s for s in tools.tool_specs() if s.name == "record_correction")
     text = spec.description
     for phrase in ("edits nothing", "not any belief", "re-test", "must name a part that exists",
-                   "every one must exist", "Only from a conversation with Juniper", "correction_id"):
+                   "every one must exist", "stored as recorded by you alone", "correction_id"):
         assert phrase in text, phrase
 
 

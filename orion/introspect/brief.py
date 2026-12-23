@@ -62,7 +62,7 @@ def introspect_brief_lines(binding: IntrospectToolBindingV1) -> list[str]:
             "show, say what it rests on."
         ),
         (
-            "When the conversation has established that a claim in a letter was wrong, and you "
+            "When the conversation, or your own check of the records, has established that a claim in a letter was wrong, and you "
             f"accept that, call {RECORD_CORRECTION} with the part's ref, the claim's own words, "
             "the correction, the evidence (record refs from the claim check, or that Juniper said "
             "so), and the prior_id of each prior the claim rested on. It changes no belief by "

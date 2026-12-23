@@ -118,8 +118,9 @@ ORION_DAY_DESCRIPTION = (
 
 
 RECORD_CORRECTION_DESCRIPTION = (
-    "Record a correction to something you wrote in an Orion's Day letter, once the conversation "
-    "with Juniper has established that the claim was wrong and you actually accept that. It "
+    "Record a correction to something you wrote in an Orion's Day letter, once a conversation "
+    "with Juniper, or your own check of the records, has established that the claim was wrong "
+    "and you actually accept that. It "
     "edits nothing: not the letter, and not any belief. It saves the correction as evidence; a "
     "later curiosity run is shown it once, with the priors you name and their current "
     "confidence, and asked to re-test them. That run decides how far, if at all, a prior moves, "
@@ -130,8 +131,9 @@ RECORD_CORRECTION_DESCRIPTION = (
     "rests on, one item each: record refs from orion_day's claim check or citations (e.g. "
     "'curiosity:e7d03d2ecdbb'), or 'Juniper said so in this conversation'. prior_ids: the exact "
     "prior_id of each :Prior in your graph that the claim rested on (zero or more; every one "
-    "must exist; an id containing spaces or quotes cannot be named). Only from a conversation "
-    "with Juniper. A tool error saying 'not recorded' means nothing was written (it says why); "
+    "must exist; an id containing spaces or quotes cannot be named). It works on any turn. "
+    "Outside a chat with Juniper it is stored as recorded by you alone, so never write that she "
+    "agreed. A tool error saying 'not recorded' means nothing was written (it says why); "
     "'answer unknown' means it may or may not have been (calling again with the same words is "
     "safe: it returns the same correction_id). Never report a correction as recorded without "
     "ok=true and a correction_id."

@@ -178,11 +178,28 @@ def test_an_oversized_graph_says_so_rather_than_unreadable():
     assert out.ok is False and out.error == cl.WORLDVIEW_TRUNCATED and conn.rows == []
 
 
-def test_only_a_chat_turn_records():
+@pytest.mark.parametrize("context", ["curiosity", "prime", "reverie"])
+def test_a_turn_that_is_not_a_chat_records_it_as_orion_alone(context):
+    """No chat id, the run named in the evidence, and the next run is told Juniper did not agree."""
     listener, conn = _listener()
-    curiosity = CHAT.model_copy(update={"invocation_context": "curiosity"})
-    out = _ask(listener, ARGS, binding=curiosity)
-    assert out.ok is False and "conversation with Juniper" in out.error and conn.rows == []
+    alone = CHAT.model_copy(update={"invocation_context": context, "parent_run_id": "run-7"})
+    out = _ask(listener, ARGS, binding=alone)
+    assert out.ok and out.items[0].extra["recorded_alone"] is True
+    [row] = conn.rows
+    assert row["chat_correlation_id"] is None
+    assert f"recorded by Orion alone in {context} run run-7" in row["evidence"]
+    [offered] = asyncio.run(oc.take_corrections(fx.TablePool(conn), run_id="next-run"))
+    assert offered.in_chat is False
+    text = "\n".join(oc.format_corrections_section([offered]))
+    assert oc.ALONE_LINE in text and oc.AGREED_LINE not in text
+
+
+def test_a_chat_correction_is_still_shown_as_agreed():
+    listener, conn = _listener()
+    assert _ask(listener, ARGS).items[0].extra["recorded_alone"] is False
+    [offered] = asyncio.run(oc.take_corrections(fx.TablePool(conn), run_id="next-run"))
+    text = "\n".join(oc.format_corrections_section([offered]))
+    assert oc.AGREED_LINE in text and oc.ALONE_LINE not in text
 
 
 def test_invalid_args_are_refused_before_any_read():
@@ -393,12 +410,12 @@ def test_email_shows_corrections_from_conversations():
     html = email.render_html(letter, [])
     text = email.render_text(letter, [])
     for doc in (html, text):
-        assert "Corrections from conversations" in doc
+        assert "Corrections to these letters" in doc
         assert "The timeout dropped 12 requests" in doc and "2026-09-28 ¶4" in doc
         assert "re-tested: self:reading_queue_drops_most_requests" in doc
     assert 'data-section="corrections"' in html
     plain = fx.reread_letter()
-    assert "Corrections from conversations" not in email.render_html(plain, [])
+    assert "Corrections to these letters" not in email.render_html(plain, [])
 
 
 # --- an unstarted durable curiosity run gives its claimed corrections back -------------------------

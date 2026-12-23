@@ -63,7 +63,7 @@ def test_all_nine_cite_kinds_and_independence_classification() -> None:
         if sql == DAY_CORRECTION_GRANTED_SQL:
             return [{"readable": True}]
         if sql == ORION_DAY_CORRECTION_CITE_SQL:
-            return [{"ok": 1}] if args[0] == UUID_D else []
+            return [{"in_chat": True}] if args[0] == UUID_D else []
         raise AssertionError(f"unexpected sql: {sql}")
 
     evidence = [
@@ -142,12 +142,23 @@ def test_malformed_uuid_is_dropped_without_hitting_postgres() -> None:
     assert all(reason == "invalid_uuid" for _, reason in res.dropped_cites)
 
 
+def test_a_correction_orion_recorded_alone_opens_but_cannot_carry_a_move() -> None:
+    async def fetch(sql: str, *args):
+        if sql == DAY_CORRECTION_GRANTED_SQL:
+            return [{"readable": True}]
+        return [{"in_chat": False}] if sql == ORION_DAY_CORRECTION_CITE_SQL else []
+
+    res = asyncio.run(verify_self_now_cites([f"orion_day_correction:{UUID_A}"], fetch, retry_delay_sec=0.0))
+    assert res.opened_cites == (f"orion_day_correction:{UUID_A}",)
+    assert res.independent_cites == () and not res.has_independent_cite
+
+
 def test_ungranted_orion_day_correction_requires_shown_id() -> None:
     async def fetch(sql: str, *args):
         if sql == DAY_CORRECTION_GRANTED_SQL:
             return [{"readable": False}]
         if sql == ORION_DAY_CORRECTION_CITE_SQL:
-            return [{"ok": 1}]
+            return [{"in_chat": True}]
         return []
 
     res = asyncio.run(

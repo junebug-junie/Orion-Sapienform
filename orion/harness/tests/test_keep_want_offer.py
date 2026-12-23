@@ -31,7 +31,6 @@ def test_offer_is_present_on_self_report_when_dig_is_open():
     both = harness_motor_instruction(thought=_thought(regime="relational", task_mode="identity_dialogue",
                                                       self_check=True, emergence=True))
     assert "python -P -m orion.dig <command>" in both
-    assert "Nothing else on the line" in both
     assert "orion.dig want" in both
     plain = harness_motor_instruction(thought=_thought(regime="relational", task_mode="identity_dialogue",
                                                        self_check=True, emergence=False))

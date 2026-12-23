@@ -29,7 +29,7 @@ from orion.harness.operator_brief import (
     HARNESS_INSTRUMENTAL_TOOL_DISCIPLINE,
     HARNESS_RELATIONAL_TOOL_DISCIPLINE,
     HARNESS_SELF_REPORT_TOOL_DISCIPLINE,
-    applies_self_report_tool_scope,
+    is_self_report_turn,
     harness_motor_instruction,
     invites_emergence_stance,
     motor_discipline_name,
@@ -148,12 +148,10 @@ def test_emergence_with_self_check_is_ordered_not_stacked() -> None:
     assert HARNESS_EMERGENCE_SELF_REPORT_ORDER.strip() in instruction
     assert "Before you answer that claim" not in instruction
     assert HARNESS_SELF_REPORT_TOOL_DISCIPLINE.strip() not in instruction
-    # The door itself is intact: command, timeout, closed writes.
+    # How to check is intact: command and timeout.
     assert 'psql "$ORION_CURIOSITY_PG_DSN" -At --set=statement_timeout=5s -c \'SELECT ...\'' in instruction
-    assert "record_correction" in instruction
     assert instruction.index("needs no check") < instruction.index("The command is:")
-    # The deterministic tool scope is Epic 1's; the emergence flag does not move it.
-    assert applies_self_report_tool_scope(thought) is True
+    assert is_self_report_turn(thought) is True
     assert motor_discipline_name(thought) == "emergence+self_report"
 
 

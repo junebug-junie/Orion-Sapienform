@@ -274,7 +274,7 @@ class JuniperChatTurnV1(_Model):
 
 
 class OrionDayCorrectionV1(_Model):
-    """A letter claim Juniper and Orion agreed was wrong, as recorded by Orion
+    """A letter claim that was wrong, as recorded by Orion in a chat with Juniper or alone
     (``orion_day_correction``, orion/orion_day/corrections.py). In a day's material when it was
     recorded that day, so the next letter's writer sees it and does not re-derive the claim.
     The outcome fields are as of the gather: None = not stamped yet, or (moved) unknown."""

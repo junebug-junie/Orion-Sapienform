@@ -364,7 +364,7 @@ def _strip_required(value: Any, field: str) -> Any:
 class RecordCorrectionArguments(BaseModel):
     """Model-supplied arguments for the ``record_correction`` tool.
 
-    A claim in an Orion's Day letter that a conversation with Juniper showed was wrong.
+    A claim in an Orion's Day letter that a conversation with Juniper, or Orion's own check, showed was wrong.
     Recording it changes no belief: it is evidence offered to Orion's next curiosity run,
     which re-tests ``prior_ids`` itself. ``ref`` must name a numbered note paragraph or carry
     item (``2026-10-09 ¶3`` / ``2026-10-09 carry 5``); the responder checks it exists and that

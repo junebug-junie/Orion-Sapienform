@@ -1,11 +1,16 @@
-"""Corrections: a letter claim Juniper and Orion agreed was wrong, carried to one curiosity run.
+"""Corrections: a letter claim that was wrong, carried to one curiosity run.
+
+Orion records one after agreeing with Juniper in a chat, or alone on another turn (since
+2026-12-23). ``chat_correlation_id`` says which: a chat turn's id, or NULL for one Orion
+recorded alone. Every reader that shows a correction says which it was, and one recorded
+alone is never shown as something Juniper agreed to.
 
 Design: docs/superpowers/specs/2026-10-11-orion-day-letter-reread-design.md, section 4. Table:
 services/orion-sql-db/manual_migration_orion_day_correction_v1.sql.
 
 Three moments, all Hub:
 
-1. Record (chat turn, the `record_correction` introspect tool): one INSERT. The ref and every
+1. Record (any turn with the `record_correction` introspect tool): one INSERT. The ref and every
    prior id are checked first; Hub READS orion_worldview for the second and never writes it.
 2. Offer (curiosity kickoff): the same offer-once shape as ``carry_forward.py`` -- TAKE the
    oldest unoffered rows ``FOR UPDATE SKIP LOCKED`` and stamp the run; RELEASE them if the run
@@ -71,7 +76,8 @@ UPDATE orion_day_correction
          ORDER BY created_at, correction_id
          LIMIT $2
          FOR UPDATE SKIP LOCKED)
-RETURNING correction_id, letter_date, ref, claim, correction, evidence, prior_ids, created_at
+RETURNING correction_id, letter_date, ref, claim, correction, evidence, prior_ids, created_at,
+          chat_correlation_id
 """
 
 # Never un-offers a row whose outcome was already stamped: that run saw it.
@@ -120,6 +126,8 @@ class OfferedCorrection:
     evidence: tuple[dict[str, Any], ...] = ()
     prior_ids: tuple[str, ...] = ()
     created_at: Optional[datetime] = None
+    # False: Orion recorded it alone, so Juniper has not agreed to it.
+    in_chat: bool = True
     # prior_id -> the prior as the graph holds it now (None: not in the graph any more).
     # None for the whole map: the graph could not be read when the kickoff was built.
     current_priors: Optional[dict[str, Optional[Prior]]] = field(default=None, compare=False)
@@ -136,6 +144,7 @@ def _offered(row: Any) -> OfferedCorrection:
         evidence=evidence,
         prior_ids=tuple(str(p) for p in (row["prior_ids"] or ())),
         created_at=row["created_at"],
+        in_chat=bool(row["chat_correlation_id"]),
     )
 
 
@@ -303,7 +312,9 @@ async def stamp_correction_outcome(
 
 # --- the kickoff section ----------------------------------------------------------------------
 
-CORRECTIONS_HEADER = "CORRECTIONS FROM CONVERSATIONS WITH JUNIPER"
+CORRECTIONS_HEADER = "CORRECTIONS TO YOUR LETTERS"
+AGREED_LINE = "Recorded in a conversation with Juniper: you both established it was wrong."
+ALONE_LINE = "Recorded by you alone, not in a conversation: Juniper has not agreed to it."
 
 
 def _evidence_line(evidence: Sequence[Mapping[str, Any]]) -> str:
@@ -329,8 +340,8 @@ def format_corrections_section(corrections: Sequence[OfferedCorrection]) -> list
     testable = any(c.prior_ids for c in corrections)
     lines = [
         f"{CORRECTIONS_HEADER} (each shown to you once).",
-        "In conversations about your Orion's Day letters, you and Juniper established that "
-        "something you wrote was wrong, and you recorded the correction. Here they are, with the "
+        "Something you wrote in an Orion's Day letter was wrong, and you recorded the correction. "
+        "Each says whether Juniper was part of that. Here they are, with the "
         "beliefs they rested on as your graph holds them right now.",
         "",
     ]
@@ -340,6 +351,7 @@ def format_corrections_section(corrections: Sequence[OfferedCorrection]) -> list
             f"     You wrote: {_quote(c.claim)}",
             f"     Correction: {' '.join(c.correction.split())}",
             f"     Evidence: {_evidence_line(c.evidence)}",
+            f"     {AGREED_LINE if c.in_chat else ALONE_LINE}",
         ]
         if not c.prior_ids:
             lines.append("     No prior named: context only, nothing here to re-test.")

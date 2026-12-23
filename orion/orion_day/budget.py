@@ -229,7 +229,7 @@ def _full_text_blocks(material: OrionDayMaterialV1) -> list[tuple[str, list]]:
                          f"{len(material.dream_hypotheses)} hypotheses offered to me)", dreams))
 
     if material.corrections:
-        sections.append(("## Corrections from conversations with Juniper",
+        sections.append(("## Corrections to my letters",
                          [_correction_parts(c) for c in material.corrections]))
     if material.chat_compactor is not None:
         c = material.chat_compactor

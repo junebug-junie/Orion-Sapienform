@@ -116,11 +116,7 @@ class OrionDayCorrectionListener:
 
     async def record(self, request: IntrospectRequestV1, args: RecordCorrectionArguments, now: datetime) -> IntrospectResultV1:
         binding = request.binding
-        if binding.invocation_context != "unified_chat":
-            raise RefusedError(
-                "a correction is recorded from a conversation with Juniper; this is a "
-                f"{binding.invocation_context} turn"
-            )
+        in_chat = binding.invocation_context == "unified_chat"
         parsed = parse_ref(args.ref)
         if parsed is None:  # the contract's pattern already holds; kept for a hand-built request
             raise RefusedError(f"ref {args.ref!r} is not a letter part id like '2026-10-09 ¶3' or '2026-10-09 carry 5'")
@@ -156,9 +152,16 @@ class OrionDayCorrectionListener:
                     f"unknown prior_id {', '.join(missing[:5])}: no :Prior with that id in your graph (not found)"
                 )
 
-        chat_corr = binding.parent_trace_id or None
+        # NULL on a turn that is not a chat: Orion recorded it alone, and every reader says so.
+        chat_corr = (binding.parent_trace_id or None) if in_chat else None
         correction_id = correction_id_for(args.ref, args.claim, args.correction, chat_corr)
         evidence = evidence_records(args.evidence, material_ref_records(letter.material))
+        if not in_chat:
+            # The letter and the email print evidence, so the origin travels with the row there too.
+            evidence.append({
+                "text": f"recorded by Orion alone in {binding.invocation_context} run {binding.parent_run_id}",
+                "in_letter_records": False,
+            })
         async with pool.acquire() as conn:
             inserted = await conn.fetchval(
                 INSERT_CORRECTION_SQL, correction_id, letter.letter_date, args.ref, args.claim,
@@ -181,6 +184,7 @@ class OrionDayCorrectionListener:
                 "evidence": evidence,
                 "prior_ids": list(args.prior_ids),
                 "chat_correlation_id": chat_corr,
+                "recorded_alone": not in_chat,
                 "already_recorded": inserted is None,
                 "what_happens_next": (
                     "nothing changes now; a later curiosity run is shown this once and asked to "

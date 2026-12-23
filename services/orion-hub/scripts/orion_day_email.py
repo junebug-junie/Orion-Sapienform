@@ -541,7 +541,7 @@ def render_text(letter: OrionDayLetterV1, images: list[InlineImage]) -> str:
     if m.github_compactor is not None:
         out += ["", f"## Changes to Orion's code: {m.github_compactor.title or 'Repo digest'}", "", m.github_compactor.body]
     if m.corrections:
-        out += ["", f"## Corrections from conversations ({len(m.corrections)})"]
+        out += ["", f"## Corrections to these letters ({len(m.corrections)})"]
         for c in m.corrections:
             evidence = "; ".join(str(e.get("text")) for e in c.evidence if e.get("text")) or "none recorded"
             out += ["", f"### Correction to {c.ref} (recorded {_local(c.created_at, tz)})",

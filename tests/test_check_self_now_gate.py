@@ -149,6 +149,16 @@ def test_a_changed_answer_marked_still_stands_is_shown() -> None:
     assert (got["changed"], got["changed_but_marked_still_stands"]) == (2, 1)
 
 
+def test_a_changed_answer_with_the_same_stored_words_is_a_problem() -> None:
+    """From Orion's third review: a broken comparison would otherwise look like Orion rewriting every day."""
+    same = {**_row(1, "stored"), "same_text": True, "version": 151, "retest_outcome": "moved"}
+    got = gate.evaluate([_row(0, "stored"), same], now=T0 + timedelta(days=1))
+    assert len(got["problems"]) == 1 and "v151 (moved)" in got["problems"][0]
+    assert "PROBLEM: counted as changed, but the stored words are the same" in gate.render(got)
+    # A repeat points at the old version, which may itself equal the one before it: not this sitting's doing.
+    assert gate.evaluate([{**same, "outcome": "reaffirmed"}], now=T0 + timedelta(days=1))["problems"] == []
+
+
 def test_an_open_sitting_is_running_for_two_days_and_then_never_finished() -> None:
     def got(hours):
         r = gate.evaluate([_row(0, None)], now=T0 + timedelta(hours=hours))

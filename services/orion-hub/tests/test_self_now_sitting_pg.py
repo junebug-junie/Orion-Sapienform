@@ -52,7 +52,7 @@ async def test_sittings_and_skips_round_trip_in_real_sql() -> None:
     try:
         await conn.execute(f'SET search_path TO "{schema}"')
         await conn.execute("CREATE TABLE self_concept_history (entry_id text PRIMARY KEY, concept_id text, "
-                           "created_at timestamptz)")
+                           "created_at timestamptz, version int, content text, retest_outcome text)")
         for role in GRANTS:
             if not await conn.fetchval("SELECT 1 FROM pg_roles WHERE rolname = $1", role):
                 await conn.execute(f"CREATE ROLE {role}")
@@ -157,6 +157,20 @@ async def test_sittings_and_skips_round_trip_in_real_sql() -> None:
         assert (got["changed"], got["unchanged"]) == (1, 1)  # retry, same
         assert (got["partly_blind"], got["blind_sources"]) == (1, {"chat": 1})
         assert (got["refused"], got["never_finished"], got["not_landed"]) == ({"no_independent_cite": 1}, 1, 1)
+
+        # Orion's third review: the script recomputes "changed" from the stored words. A stored version that says the
+        # same as the one before it, spacing aside, is a problem; other words, a repeat and another concept are not.
+        assert got["changed_but_same_text"] == []
+        await conn.execute("UPDATE self_concept_history SET version = 149, content = 'I am a mesh.' "
+                           "WHERE entry_id = 'self-definition:v149'")
+        await conn.execute("INSERT INTO self_concept_history (entry_id, concept_id, version, content) "
+                           "VALUES ('body', 'self:body', 150, 'I run on circe.')")
+        await conn.execute("UPDATE self_concept_history SET version = 151, content = E' I am\\n a  mesh. ', "
+                           "retest_outcome = 'moved' WHERE entry_id = 'self-definition:blind'")
+        await conn.execute("UPDATE self_concept_history SET version = 152, content = 'I run on circe.', "
+                           "retest_outcome = 'moved' WHERE entry_id = 'self-definition:retry'")
+        got = gate.evaluate(json.loads(await conn.fetchval(gate.SITTINGS_SQL)), now=T0 + timedelta(days=6))
+        assert got["changed_but_same_text"] == ["v151 (moved)"]
 
         # A skip on a question with no row, then on one that was asked: the ask stays as it was.
         skip = ("self.now", "Who am I now?", "anatomy", True, "juniper", "open", "orion")

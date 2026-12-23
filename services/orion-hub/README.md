@@ -1661,6 +1661,8 @@ sitting still runs and Hub logs `curiosity_self_now_sitting_start_failed`; that 
 Only answers given with every source readable count toward its 7. Its PROBLEM lines say when Hub may not write the
 table, when the newest sitting left no row, and when there has been no whole answer for 3 days. Then it also
 names the last time `self.now` was picked and could not start. The trial has no "failed": it runs until its counts are met.
+It also compares the stored words of each `stored` answer with the version before it. If they are the same, spacing aside,
+the count of changed answers is wrong and it says PROBLEM: Hub should have recorded a repeat.
 
 A picked `self.now`, `showing.chat` or `showing.prime` that cannot start steps aside, so it does not block its
 family: 6 hours after a crash, 30 minutes when its sources could not be read (issue #5672). The time is kept

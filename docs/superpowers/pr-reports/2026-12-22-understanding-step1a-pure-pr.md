@@ -114,11 +114,11 @@ None live. The step this unblocks: Acceptance Check 1 of the design (the prompt 
 
 ## Tests run
 
-After the fourth code review, 2026-12-23 02:43 UTC, the CI command in a new venv with only pytest, pydantic 2.10.3 and PyYAML:
+After the fourth code review, 2026-12-23 02:55 UTC, the CI command in a new venv with only pytest, pydantic 2.10.3 and PyYAML:
 
 ```text
 python -m pytest -q -p no:cacheprovider orion/understanding scripts/analysis/tests/test_benchmark_understanding_prompt.py
-243 passed
+248 passed
 ```
 
 ## Evals run
@@ -256,6 +256,9 @@ Fourth code review, of 4d08ea3d0, by a subagent that ran the code and tried 60,0
 - Finding: when a rewrite was refused, another new claim could take the old claim's place, and that counted as decayed evidence.
   - Fix: the old claim goes back first. The same made-up runs found a like case, a claim that lost part of its evidence, and it is fixed too.
   - Evidence: `test_no_new_claim_takes_the_place_of_one_whose_rewrite_was_refused` and three more.
+- The same reviewer then checked these fixes and found five rarer cases, the first of them caused by the fixes: a copied claim no longer matched to its exact earlier one; a claim that lost its concern pushing out an untouched one that waited for its rewrite; lost evidence recorded as "merged"; a released concern erased by a match; a dropped claim kept because the model repeated it word for word.
+  - Fix: untouched earlier claims go first, and those that lost something go after the rewrites.
+  - Evidence: a test for each. 98,479 made-up runs leave two differences, both chosen: when two rewrites land on the same links the first is stored, so the order the model writes them in can matter. The reviewer has not read this last change.
 - Finding: a labelled arrival right after a camera restart is unreadable, because its earlier state is not known.
   - Fix: none. Orion asked for this check not to depend on the label. None of the labelled rows of the last 180 days is affected.
   - Evidence: a test case now says so.

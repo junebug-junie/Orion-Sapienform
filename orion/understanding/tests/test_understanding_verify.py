@@ -382,4 +382,48 @@ def test_that_order_also_holds_for_claims_put_back_after_a_duplicate():
                C("The quiet fan was the right one.", ("mem",), carried_from_claim_id=half),
                C("I liked the quiet fan best.", ("mem",), carried_from_claim_id=whole)], prev, events=left)
     assert [c.carried_from_claim_id for c in got.claims] == [fan, whole]
-    assert [d.claim_id for d in got.dropped] == [half]
+    # the half that lost evidence counts as decay, not as merged
+    assert [(d.claim_id, d.reason) for d in got.dropped] == [(half, "evidence_expired")]
+    assert got.refused_carried_by_reason == {"duplicate_claim": 1}
+
+
+def test_a_claim_that_lost_its_concern_cannot_push_out_one_that_waited_for_its_rewrite():
+    prev = picture(C(TEXT, ("a",)), C("Orion wants a calmer workshop.", ("b", "mem")),
+                   C("The dream was about the fan order.", ("b", "mem"), concern_id="k1"))
+    one, whole, lost = (c.claim_id for c in prev)
+    got = run([C("The dream was about the fan order.", ("b", "mem"), "k1", None, lost),
+               C("I chose the quiet fan.", ("chat",), carried_from_claim_id=one),
+               C("I liked the quiet fan best.", ("chat",), carried_from_claim_id=whole)], prev, concerns=())
+    assert [c.carried_from_claim_id for c in got.claims] == [one, whole]
+    assert [(d.claim_id, d.reason) for d in got.dropped] == [(lost, "superseded")]
+
+
+def test_a_copied_claim_is_matched_to_the_exact_earlier_one_first():
+    prev = picture(C(TEXT, ("a",), concern_id="k1"), C("Orion wants a calmer workshop.", ("a",)))
+    lost, plain = (c.claim_id for c in prev)
+    got = run([C("I still want a calm workshop to work in.", ("a",)), C("Juniper chose the quiet fan.", ("mem",))], prev, concerns=())
+    assert [c.carried_from_claim_id for c in got.claims] == [plain, None]
+    assert [(d.claim_id, d.reason) for d in got.dropped] == [(lost, NOT_RETURNED)]
+
+
+def test_a_second_rewrite_of_one_claim_keeps_the_released_concern_when_it_is_matched_to_another():
+    prev = picture(C(TEXT, ("a",), concern_id="k1"), C("Orion wants a calmer workshop.", ("mem", "chat")))
+    one, other = (c.claim_id for c in prev)
+    got = run([C("The fan and the dream are one plan now.", ("a", "b"), carried_from_claim_id=one),
+               C("The quiet fan is the one I wanted.", ("mem", "chat"), carried_from_claim_id=one)], prev, concerns=())
+    assert [(c.carried_from_claim_id, c.released_concern_id) for c in got.claims] == [(one, "k1"), (other, "k1")]
+
+
+def test_a_dropped_claim_written_again_word_for_word_is_dropped():
+    prev = picture(C(TEXT, ("a",)))
+    one = prev[0].claim_id
+    got = run([C(TEXT, ("a",), carried_from_claim_id=one)], prev, drops=[ModelDrop(one, "resolved")])
+    assert got.outcome == "no_valid_claims" and [(d.claim_id, d.reason) for d in got.dropped] == [(one, "resolved")]
+
+
+def test_a_standing_claim_that_no_longer_passes_is_counted_once():
+    prev = picture(C("Juniper found the quiet fan in a drawer.", ("a",)), C("Orion wants a calmer workshop.", ("b",)))
+    now = {**EVENTS, "a": ev("a", label="Juniper found the quiet fan in a drawer")}  # today its words say the same
+    got = run(None, prev, events=now)
+    assert got.refused_claims_by_reason == got.refused_carried_by_reason == {"restatement_only": 1}
+    assert [(d.claim_id, d.reason) for d in got.dropped] == [(prev[0].claim_id, "superseded")]

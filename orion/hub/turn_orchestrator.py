@@ -2016,7 +2016,7 @@ async def _execute_unified_turn_body(
         # Only prune when the run actually COMPLETED. This finally also fires on
         # an RPC timeout (HarnessGovernorClient.run returns None without
         # publishing a cancel) and on CancelledError from
-        # run_awaitable_cancel_on_ws_disconnect -- in both cases the governor's
+        # Hub shutting down -- in both cases the governor's
         # claude process is still going, and deleting the directory out from
         # under it turns a not-yet-issued Read into file-not-found.
         if staging_attempted and _harness_run_completed:

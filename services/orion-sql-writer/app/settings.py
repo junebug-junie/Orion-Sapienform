@@ -729,7 +729,7 @@ class Settings(BaseSettings):
     vision_office_sessions_enabled: bool = Field(True, alias="VISION_OFFICE_SESSIONS_ENABLED")
     vision_office_sessions_interval_sec: float = Field(60.0, ge=0.0, alias="VISION_OFFICE_SESSIONS_INTERVAL_SEC")
     # Room streams that get sessions (comma-separated presence ids).
-    vision_office_sessions_streams: str = Field("cam0", alias="VISION_OFFICE_SESSIONS_STREAMS")
+    vision_office_sessions_streams: str = Field("cam0,carbon", alias="VISION_OFFICE_SESSIONS_STREAMS")
     # A visit becomes final this long after it ended: longer than VISION_PERSON_MODEL_INTERVAL_SEC,
     # so the person model has guessed every record before "who" is fixed.
     vision_office_sessions_settle_sec: float = Field(660.0, ge=0.0, alias="VISION_OFFICE_SESSIONS_SETTLE_SEC")

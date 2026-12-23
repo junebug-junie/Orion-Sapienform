@@ -41,10 +41,10 @@ TABLES = {
     "prediction_turn_self_bet": ("bet_id", "correlation_id", "faculty", "status", "stated_p", "stated_lo", "observed",
                                  "reference"),
     "prediction_reachable_forecast": ("forecast_id", "origin", "p", "p_state", "p_baseline", "served", "features",
-                                      "happened", "p_no_hub", "fit"),
+                                      "happened", "p_no_hub", "p_no_outreach", "fit"),
     "prediction_act_chain_forecast": ("forecast_id", "origin", "probs", "served", "observed", "surprise", "excess"),
     "prediction_bill_forecast": ("bet_id", "origin", "period_start", "projected_kwh", "kwh_lo80", "usd_hi80",
-                                 "settled_at", "kwh_in_80", "usd_in_80"),
+                                 "settled_at", "kwh_in_80", "usd_in_80", "regrades"),
 }
 # Checked at boot only when family A runs (PREDICTION_FAMILY_A_ENABLED): the kill switch removes the
 # dependency on the table (app/main.py).
@@ -71,11 +71,12 @@ TURN_SELF_BET_COLS = ("bet_id", "correlation_id", "faculty", "claim_kind", "call
 JUNIPER_MESSAGE_SQL = "role = 'user' AND coalesce(session_id, '') NOT LIKE 'orion\\_%%'"
 # Orion's unsolicited messages to Juniper (endogenous outreach, curiosity, retro commentary): the hub stamps
 # client_meta.unsolicited = true (jsonb boolean; orion-hub outreach_provenance._meta_unsolicited).
-ORION_OUTREACH_SQL = ("role = 'assistant' AND (metadata->'client_meta'->>'unsolicited') = 'true' "
-                      "AND coalesce(session_id, '') NOT LIKE 'orion\\_%%'")
+# No session filter: with no browser attached, outreach is stored under orion_outreach (orion_journal before
+# November), and it still reaches her (issue #4582: the filter dropped 70 of 417 rows in 30 days).
+ORION_OUTREACH_SQL = "role = 'assistant' AND (metadata->'client_meta'->>'unsolicited') = 'true'"
 REACHABLE_COLS = ("forecast_id", "origin", "window_end", "issued_at", "model", "p", "p_state", "p_baseline", "served",
                   "hours_since", "state_bucket", "local_hour", "n_messages", "features", "settled_at", "happened",
-                  "n_in_window", "p_no_hub", "fit")
+                  "n_in_window", "p_no_hub", "p_no_outreach", "fit")
 
 REACHABLE_JSONB = ("features", "fit")
 
@@ -1061,6 +1062,14 @@ class PostgresStore:
         sets = ", ".join(f"{c} = %s" for c in BILL_SETTLE_COLS)
         return len(self._all(f"UPDATE prediction_bill_forecast SET {sets} WHERE bet_id = %s AND settled_at IS NULL "
                              "RETURNING bet_id", [fields[c] for c in BILL_SETTLE_COLS] + [bet_id]))
+
+    def regrade_bill_bet(self, bet_id: str, fields: dict, entry: dict) -> int:
+        """Overwrite one settled grade after a corrected bill and append what it replaced to ``regrades``."""
+        sets = ", ".join(f"{c} = %s" for c in BILL_SETTLE_COLS)
+        return len(self._all(f"UPDATE prediction_bill_forecast SET {sets}, "
+                             "regrades = COALESCE(regrades, '[]'::jsonb) || jsonb_build_array(%s::jsonb) "
+                             "WHERE bet_id = %s AND settled_at IS NOT NULL RETURNING bet_id",
+                             [fields[c] for c in BILL_SETTLE_COLS] + [_j(entry), bet_id]))
 
     def bill_bet_rows(self, since: datetime) -> list[dict]:
         return self._all(f"SELECT {', '.join(BILL_BET_COLS + BILL_SETTLE_COLS)} FROM prediction_bill_forecast "

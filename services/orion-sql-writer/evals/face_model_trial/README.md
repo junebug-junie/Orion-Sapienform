@@ -12,9 +12,22 @@ The bundle holds face vectors and picture paths of real people. Keep it on the h
 
 ## On live rows, with real strangers
 
-Works once the camera host has stored AdaFace vectors. Meant for 14 days after the deploy.
+Works once the camera host has stored AdaFace vectors. **The clock:** a day counts for a camera when AdaFace looked at at least 90% of its
+person crops that day (the "coverage" lines). Score after 14 counted days.
 
-1. `export.py <bundle> --live`: every crop with a face vector of either model since the first AdaFace one. Strangers are groups with no
+**What to expect, measured before the deploy** (2026-12-23, person boxes of the last 7 days, the looser finder on their saved 160-pixel copies):
+
+| Camera | Person boxes | Saved copies | Face found by today's filter | By AdaFace's finder | Of those, 40 px or more |
+|---|---|---|---|---|---|
+| Walkway | 260 | 170 | 0 | 13 (6 with 0.9 or more confidence) | 0 |
+| Doorbell | 293 | 63 | 14 | 17 (12) | 13 |
+| Office | 14 | 6 | 3 | 3 (0) | 3 |
+
+The full-size frame may find more. Some of the walkway ones are likely not faces: 5 of the 13 would be under 20 px in the frame. At this rate the walkway
+gives about 20 faces a week, most of them small. A 1% bar needs at least 100 strangers. So 14 days will not give the walkway a bar, and the walkway stays silent.
+
+1. `export.py <bundle> --live`: every crop AdaFace looked at that has a face vector of either model. It also prints, per camera and day,
+   how many person crops there were, how many AdaFace looked at, and how many faces each model found. Strangers are groups with no
    label where no label speaks about any of their pictures.
 2. `embed.py <bundle> <adaface dir>`: optional. Writes `ada_saved.npz`, the same faces from their saved 160-pixel copies, so the
    score can print the gap in quality length between the two.

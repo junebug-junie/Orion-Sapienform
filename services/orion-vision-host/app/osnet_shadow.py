@@ -132,6 +132,8 @@ class ShadowModel:
         self.vectors = 0
         self.failures = 0
         self.releases = 0
+        self.runs, self.run_ms_total, self.run_ms_max = 0, 0.0, 0.0
+        self.spare_mb_at_load: Optional[int] = None   # left above the host's gate, read just before the last load try
         self.vram_mb: Dict[str, float] = {}
         if not self.enabled:
             logger.info(f"[{self.tag}] shadow vector disabled ({self.switch}=false)")
@@ -149,6 +151,7 @@ class ShadowModel:
             before = _cuda_allocated_mb(device)
             try:
                 spare = self._spare_mb(device) if self._spare_mb and self.needs_mb else None
+                self.spare_mb_at_load = spare
                 if spare is not None and spare < self.needs_mb:
                     raise RuntimeError(f"not enough graphics memory: {spare} MB above the host's gate, needs {self.needs_mb}")
                 m = self._loader(self.weights_path, device)
@@ -197,8 +200,15 @@ class ShadowModel:
 
     def _counted(self, run: Callable[[], Any]) -> Any:
         """Run one inference. A failure is recorded for /health and raised to the caller."""
+        started = time.perf_counter()
         try:
-            return run()
+            out = run()
+            ms = (time.perf_counter() - started) * 1000.0
+            with self._lock:
+                self.runs += 1
+                self.run_ms_total += ms
+                self.run_ms_max = max(self.run_ms_max, ms)
+            return out
         except Exception as exc:
             with self._lock:
                 self.failures += 1
@@ -224,6 +234,10 @@ class ShadowModel:
             "vectors": self.vectors,
             "failures": self.failures,
             "releases": self.releases,
+            "spare_mb_at_load": self.spare_mb_at_load,
+            "runs": self.runs,
+            "run_ms_mean": round(self.run_ms_total / self.runs, 1) if self.runs else None,
+            "run_ms_max": round(self.run_ms_max, 1) if self.runs else None,
             "last_error": self.last_error,
         }
 

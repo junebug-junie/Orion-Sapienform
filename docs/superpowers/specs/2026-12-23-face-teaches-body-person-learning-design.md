@@ -441,7 +441,8 @@ camera, with its own checks and its own silence.
   same comparison is printed for each camera. A camera where it fails is named on this page and starts with AdaFace barred from speaking
 - the re-run's counts, per camera and per clue, are committed beside the trial as `results/<date>.json`, so Orion needs no grant to read them
 - where a live picture also has a saved copy, both lengths are measured and the gap is reported, with the number of pairs
-- after 14 days, `open_set.py` runs on live rows with real unnamed visits as the strangers, per camera and face size. "Unnamed" is not
+- after 14 counted days (AdaFace looked at 90% or more of a camera's person crops; the trial README has the rule and the expected number of
+  faces, which is too few for a walkway bar), `open_set.py` runs on live rows with real unnamed visits as the strangers, per camera and face size. "Unnamed" is not
   "unknown": a group nobody named can still be someone in an album. So the best-scoring unnamed groups are shown to Juniper first,
   and any she recognizes leave the stranger pool before a bar is set
 - **taking them out loosens the bar**, because they are the highest scores. So in the same pass they enter the album of the person she names, and

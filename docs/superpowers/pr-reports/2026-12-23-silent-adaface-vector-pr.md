@@ -35,7 +35,8 @@ Orion's cameras cannot tell who people are, and the face model running now is a 
 
 - `app/adaface_shadow.py` on the camera host: finds a face down to 20 px, straightens it, runs AdaFace. Weights are pinned by revision and hash.
 - Five optional fields travel from the host through the window to five new columns of `vision_crop_observation`.
-- Any failure costs only these five fields. The model also refuses to load when that would push the host under its own memory limit.
+- Any failure costs only these five fields. The model does not load without room on the card, and gives its memory back before the host would refuse a detection.
+- A picture the model looked at carries the model id even when no face was found. So "no face" and "the model was off" are different rows.
 - `export.py --live` and `open_set.py --live` score live rows with real strangers.
 - A read grant for Orion. No vector, no picture reference.
 - A pull now starts the database writer before the vision window, and holds the window if the writer fails.
@@ -51,7 +52,7 @@ The re-run passes the design's stop rule, pooled and on every camera: AdaFace wi
 | AdaFace, 5% | 69 of 103 | 79 of 110 | 1 / 1 | 9 of 117 |
 | Body picture, 5% | 10 of 103 | 25 of 110 | 5 / 3 | 5 of 117 |
 
-7 of the 9 strangers in the third row are at the walkway, so no bar may be shared between cameras. Four people hold 92 of the 117 visits, so these numbers are rough: 37% to 79% right when whole people are resampled. The strangers are known people hidden in turn.
+7 of the 9 strangers in the third row are at the walkway, so no bar may be shared between cameras. Four people hold 92 of the 117 visits, so these numbers are rough: 37% to 79% right when whole people are resampled. 69 of 103 is a count from this test, not a precision for the live cameras. The strangers are known people hidden in turn.
 
 ## Current architecture
 
@@ -94,10 +95,11 @@ orion-vision-host, orion-vision-window, orion-sql-writer, the shared vision sche
 ## Tests run
 
 ```text
-vision-host, in its image, real weights on CPU: test_adaface_shadow, test_osnet_shadow, test_gpu_admission_own_cache: 71 passed
+vision-host, in its image, real weights on CPU: shadow models, memory gate, GPU index, scheduler: 96 passed
 vision-host, whole suite, before the review fixes: 417 passed, 5 skipped, 6 failed. The same 6 fail on origin/main in this setup
   (test_model_manager_vlm_family needs the network; test_run_identity_face finds no faces)
-sql-writer on a throwaway Postgres 16 with CI's migrations: test_vision_adaface_shadow, test_face_model_open_set_eval: 37 passed
+sql-writer on a throwaway Postgres 16 with CI's migrations: test_vision_adaface_shadow, test_face_model_open_set_eval, test_vision_osnet_shadow: 55 passed
+tests/test_adaface_is_silent.py: passed, now part of the gates that run on every pull request
 vision-window test_crop_observations: 10 passed
 sky_trail tests + test_apply_orion_readonly_grant: 90 passed
 test_rebuild_affected_services: 114 passed, plus the new order test
@@ -136,7 +138,16 @@ Tesla P4, not the live card: 254 MB weights, 346 MB peak, 386 MB reserved at 8 f
   - Evidence: the Postgres export test
 - Finding: "nothing live reads it" was checked in one service only.
   - Fix: the test scans every service and `orion/`.
-  - Evidence: `test_nothing_live_reads_the_new_columns`
+  - Evidence: `tests/test_adaface_is_silent.py`
+
+Orion's review, round 1 (answered on the pull request):
+
+- "No face" and "model off" looked the same. Fix: the model id is set on every crop it looked at, and the export counts looks per camera and day.
+- An unreadable card meant "load anyway". Fix: it now means "do not load".
+- Nothing unloaded the model when the card filled up later. Fix: it lets go before a task is refused, and the task then runs.
+- The writer stored a vector with missing numbers. Fix: it needs all five and exactly 512 values, or stores none.
+- The reader check ran only on some pull requests and skipped SQL files. Fix: it runs on every one and covers them.
+- Nobody knew how many faces to expect. Measured on last week's saved pictures: see Risks.
 
 ## Restart required
 
@@ -149,14 +160,18 @@ git pull
 After it:
 
 1. Apply `scripts/sql/2026-12-23_grant_orion_readonly_face_supply.sql` under Juniper's standing yes for merged read grants, blind lists first.
-2. Look for one live row with an `adaface_embedding`, `/health` `models.adaface_shadow` = loaded, and `gpu_hard_floor_refusals_total` still 0.
-3. Compare `inference_s` in the `[VISION_TASK]` lines before and after.
+2. `/health` `models.adaface_shadow.state` = loaded, `spare_mb_at_load` posted on the pull request, `gpu_hard_floor_refusals_total` still 0. Then one live row with an `adaface_embedding`.
+3. Compare `inference_s` of `retina_fast` in the `[VISION_TASK]` lines, median and 95th percentile, over the same 13 hours of the day. Before: 24,516 tasks from 07:02Z to 19:55Z on 2026-12-23, median 0.802 s, 95th percentile 1.955 s (the machine was overloaded). `run_ms_mean` on `/health` gives the model's own cost.
 
 ## Risks / concerns
 
 - Severity: medium
 - Concern: time on the live card (T10) is unknown. By the P4's numbers a picture with one person takes about 9% to 19% longer. Only 595 pictures in 7 days had a person, against about 42,000 detections a day.
 - Mitigation: the design says "if detection slows by more than 10%, it moves". This PR reads that as the average over all pictures and says so on the design page. The one-person number is reported beside it. `VISION_ADAFACE_ENABLED=false` turns it off.
+
+- Severity: medium
+- Concern: the walkway will give few faces. In last week's saved pictures the looser finder found 13 in 170, none 40 px or larger, and today's filter found 0. A 1% bar needs 100 strangers, so 14 days will not give the walkway a bar.
+- Mitigation: the design keeps a camera without a bar silent. The doorbell is where this step can teach something. Full-size frames may do better than the saved copies.
 
 - Severity: low
 - Concern: the design promised Orion a view. The file grants named columns instead, with the same facts. A view would need a second grant and a registry change.

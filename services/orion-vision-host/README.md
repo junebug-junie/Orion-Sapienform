@@ -541,7 +541,8 @@ nothing about who a crop is assigned to changes.
 A newer face model, stored next to the facenet vector so the two can be compared on real passers-by. **Shadow only:** nothing live
 reads it, and no name comes from it. Design: `docs/superpowers/specs/2026-12-23-face-teaches-body-person-learning-design.md`, step 1.
 
-- **What:** on the same person crops the facenet path sees (`want_crop_faces`), five fields, all set or all empty:
+- **What:** on the same person crops the facenet path sees (`want_crop_faces`), five fields. The model id alone means "looked, found no
+  face". No model id means the model did not look (off, not loaded, failed). Otherwise all five are set:
   `adaface_embedding` (512-d, unit), `adaface_model_id`, `adaface_norm` (the length before scaling, which AdaFace ties to picture
   quality), `adaface_face_px` (short side of the face in frame pixels) and `adaface_face_prob`.
 - **It finds its own face,** down to 20 px and with no 0.95 cut, so it can exist where `face_embedding` does not. The face is
@@ -558,8 +559,11 @@ reads it, and no name comes from it. Design: `docs/superpowers/specs/2026-12-23-
   at 8 faces. One person crop took 79 ms (350 px tall) to 160 ms (900 px). Time on the T10 is UNVERIFIED until the deploy.
 - **Memory gate:** the host refuses every task when free memory plus its own idle cache falls under
   `VISION_VRAM_RESERVE_MB` + `VISION_VRAM_HARD_FLOOR_MB` (2,000 MB). So AdaFace does not load unless 400 MB is left above that, and
-  `/health` then says "not enough graphics memory". It tries again after 10 minutes. It does not unload if another program on the card grows later.
-  Check after a deploy: `gpu_hard_floor_refusals_total` on `/health` stays at 0.
+  `/health` then says "not enough graphics memory". It tries again after 10 minutes. A card it cannot read counts as no room.
+  If the card fills up later, the scheduler makes AdaFace give its memory back before it refuses a task (`releases` on `/health`).
+- **Cost on `/health`:** `models.adaface_shadow` has `runs`, `run_ms_mean`, `run_ms_max` and `spare_mb_at_load`. At most 8 crops per
+  picture (`crop_embedding_max_per_frame`). One finder pass per person crop, then one batch for all faces and one for their mirror images.
+- **Check after a deploy:** `models.adaface_shadow.state` is `loaded`, and `gpu_hard_floor_refusals_total` stays at 0.
 - **Deploy last:** migration (`manual_migration_vision_adaface_v1.sql`) -> orion-sql-writer -> orion-vision-window ->
   orion-vision-host. A new writer without the migration fails every crop insert. An older writer refuses crops that carry the new fields.
 - Test: `tests/test_adaface_shadow.py` (the real-weights test needs the built image).

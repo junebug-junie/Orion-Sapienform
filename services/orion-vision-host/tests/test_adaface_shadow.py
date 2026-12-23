@@ -182,6 +182,7 @@ def test_it_gives_its_memory_back_before_a_detection_is_refused() -> None:
     assert sh.warm("cuda:0") is False                                        # still no room
     now[0], spare[0] = 1300.0, 400
     assert sh.warm("cuda:0") is True
+    assert sh.status()["spare_mb_at_load"] == 400
     sh.release("again")
     spare[0] = -1                                                            # nothing left to give: refused as before
     assert asyncio.run(sched.submit(task)) == "cpu" and sched.hard_floor_refusals_total == 1
@@ -276,7 +277,15 @@ def test_wrong_dimension_is_an_error_not_a_stored_vector() -> None:
     sh = ada.AdafaceShadow(enabled=True, weights_path="/x", loader=lambda p, d: model)
     with pytest.raises(ValueError, match="shape"):
         sh.face_fn("cpu")([Image.new("RGB", (200, 200))])
-    assert sh.status()["failures"] == 1 and sh.status()["vectors"] == 0
+    assert sh.status()["failures"] == 1 and sh.status()["vectors"] == 0 and sh.status()["runs"] == 0
+
+
+def test_health_says_what_a_pass_costs() -> None:
+    model = ada.AdaFace(_Finder([_face(10, 0.9)]), _net([_vec(1.0)]), "cpu")
+    sh = ada.AdafaceShadow(enabled=True, weights_path="/x", loader=lambda p, d: model)
+    sh.face_fn("cpu")([Image.new("RGB", (200, 200))])
+    st = sh.status()
+    assert st["runs"] == 1 and 0 < st["run_ms_mean"] == st["run_ms_max"]
 
 
 def test_straighten_puts_the_eyes_where_training_had_them() -> None:

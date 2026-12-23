@@ -184,7 +184,7 @@ class _SilentOrch:
 
 async def _submit(bus, pool, corr):
     brief = ChatOrionTurnBriefV1(chat=CHAT_ORION_TURN_WORKFLOW, chat_correlation_id=corr, session_id="s1",
-                                 message="hello", timeout_sec=900.0)
+                                 message="hello", sent_at=datetime.now(timezone.utc), timeout_sec=900.0)
     return await submit_durable_chat_turn(
         bus, pool, brief, source=ServiceRef(name="hub", version="0", node="athena"),
         deadline_at=datetime(2026, 12, 23, tzinfo=timezone.utc), max_attempts=2, retry_delay_sec=0.0)

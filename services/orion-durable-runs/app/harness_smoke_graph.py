@@ -270,6 +270,7 @@ def _chat_step(brief: ChatOrionTurnBriefV1) -> dict[str, Any]:
         "require_lookup": False,
         "persist_as": "chat",
         "chat_correlation_id": brief.chat_correlation_id,
+        "chat_sent_at": brief.sent_at,
         "chat_mode": brief.mode,
         "chat_client_meta": brief.client_meta,
         "chat_attachments": list(brief.attachments) if brief.attachments else None,

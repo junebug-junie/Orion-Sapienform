@@ -34,7 +34,7 @@ from datetime import datetime, timezone
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_serializer, model_validator
 from orion.core.bus.bus_schemas import AttachmentRefV1
 from orion.schemas.chat_turn_run import CHAT_ORION_TURN_TAG, CHAT_ORION_TURN_WORKFLOW, ChatOrionTurnBriefV1, chat_turn_run_id
 from orion.schemas.compactor_digest_run import COMPACTOR_DIGEST_WORKFLOW, CompactorDigestRunBriefV1
@@ -171,6 +171,7 @@ _OPTIONAL_ADDITIVE_KEYS = (
     "persist_as", "chat_correlation_id", "chat_mode", "chat_client_meta", "chat_attachments",
     "chat_user_id", "chat_surface_context", "chat_utterance_origin", "chat_turn_origin",
     "chat_history_source", "chat_caller_outside_docker", "chat_user_message", "chat_retry_remains",
+    "chat_sent_at",
 )
 
 
@@ -462,6 +463,8 @@ class CuriosityTurnRequestV1(BaseModel):
     # True when durable-runs will retry a cut-short reply from this attempt: Hub then saves nothing
     # for it, so the retry's finished reply is the one stored. False: the last attempt, keep it.
     chat_retry_remains: bool | None = None
+    # The brief's ``sent_at``, the same on every attempt: the saved user row's time (issue #5805).
+    chat_sent_at: AwareDatetime | None = None
 
     @model_validator(mode="after")
     def _chat_persist_requires_chat_correlation_id(self):
@@ -471,6 +474,8 @@ class CuriosityTurnRequestV1(BaseModel):
                 raise ValueError("persist_as='chat' requires a non-empty chat_correlation_id")
             UUID(cleaned)    # as ChatOrionTurnBriefV1
             self.chat_correlation_id = cleaned
+            if self.chat_sent_at is None:
+                raise ValueError("persist_as='chat' requires chat_sent_at")
             # Only a chat.orion_turn run may write Juniper's chat rows. Its request model fixes this run id,
             # so a round-up, consult or curiosity run can never carry it.
             if self.run_id != chat_turn_run_id(cleaned) or self.source_tag != CHAT_ORION_TURN_TAG:

@@ -1,0 +1,58 @@
+# A retried durable chat message keeps the time Juniper sent it
+
+## Why this exists
+
+A chat message that is retried after a restart would be saved at the time of the retry, not the time Juniper sent it. That can be minutes or hours late, and the forecast of when she is reachable learns from those times. Nothing sends chat down the retrying path yet, so no saved row is wrong from this today.
+
+## The broader arc
+
+Durable chat turns: a reply should survive a Hub or governor restart instead of dying with it. Design: `docs/superpowers/specs/2026-11-25-durable-chat-turns-design.md`. This clears one of the things that must be right before live chat moves over.
+
+## What came before
+
+- PR #5657 built the retrying path for a chat turn. Nothing uses it yet; this fills a gap in what it carries.
+- PR #5806 made live chat save her message at its send time. This does the same for the retrying path.
+- PR #5763 recorded which attempt a saved reply came from. This leaves that alone.
+
+## Related tickets
+
+- A retried durable message is saved at the retry's start. Fixes #5805
+- A turn sent again after its reply was saved runs the model twice. Still open: issue #5656
+- What the browser, the deadline and the saved record must do before the switch. Still open: issue #5664
+- A retried message is counted twice by some readers. Still open: issue #5669
+
+## What this changes
+
+Nothing she can see yet. When durable chat is switched on, a message that was retried shows the time she sent it.
+
+## What this does not do
+
+It does not switch durable chat on. No Hub code submits a chat turn to durable-runs.
+
+## Summary
+
+- `ChatOrionTurnBriefV1` has a required `sent_at` with a time zone.
+- durable-runs sends it on every attempt as `chat_sent_at` (`CuriosityTurnRequestV1`). A `persist_as="chat"` request without it is refused.
+- Hub passes it to the turn as `user_sent_at`, which PR #5806 already saves as the user row's time.
+
+**Required, though the ticket said optional.** Optional protects old requests, and there are none: no caller submits this workflow. Required means the cutover can not forget it.
+
+## Tests
+
+- `services/orion-hub`: test_durable_chat_turn_patch1.py, test_chat_send_time.py, test_mind_tier_by_caller.py: 66 passed.
+- `services/orion-durable-runs`: test_chat_turn_graph.py, test_harness_smoke_graph.py: 43 passed. 2 Postgres tests skipped here.
+- `services/orion-cortex-orch`: test_durable_run_dispatch.py: 19 passed.
+- Broken on purpose: Hub not passing the time fails `test_persist_as_chat_wires_chat_metadata_continuity_and_persist_id`; durable-runs sending the attempt's clock fails `test_cut_short_chat_turn_retries_and_preserves_original_user_message`.
+- The Postgres tests for the chat path are edited but were not run here; they need a throwaway database.
+
+## Evals
+
+None apply: this carries one field and changes no model call.
+
+## Deploy
+
+Not urgent. orion-hub, orion-cortex-orch and orion-durable-runs, before anything submits a durable chat turn. The new field is only sent for `chat.orion_turn`, which nothing submits, so the order does not matter now. NOT DEPLOYED.
+
+## Review findings fixed
+
+REVIEW_PENDING

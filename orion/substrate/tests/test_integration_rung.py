@@ -681,8 +681,10 @@ def test_gapped_lattice_scores_both_sides_of_a_hole_and_refuses_without_leave():
 # --- The locked real run ------------------------------------------------------------------------
 
 
-def test_the_real_run_refuses_after_a_failed_control_and_works_after_a_pass(world, capsys):
+def test_the_real_run_refuses_after_a_failed_control_and_works_after_a_pass(world, monkeypatch):
     real, rp = script("integration_rung_real"), script("integration_rung_replay")
+    worded, plain = [], ir.sentence
+    monkeypatch.setattr(ir, "sentence", lambda s, **k: worded.append(set(s or ())) or plain(s, **k))
     rng = np.random.default_rng(9)
     rows = ic.to_rows(ic.simulate(world.models, world.grid, rng), NAMES, world.grid, rng)
 
@@ -723,6 +725,7 @@ def test_the_real_run_refuses_after_a_failed_control_and_works_after_a_pass(worl
     assert not [k for k, v in main["checks_beside_the_score"].items() if "error" in v]
     assert out["real_window_scored"] and set(main["scores"]["1.0h"]) == set(ir.PASSES)
     assert main["scores"]["1.0h"][ir.SLOW] == {"not_measured": "is blind"}
+    assert worded[-1] == set(ir.PASSES) - {ir.SLOW}  # the sentence never sees a blind pass
     assert main["scores"]["3.0h"] == {"not_measured": "its own controls failed"}
     assert main["scores"]["0.5h"] == {"not_measured": "its controls did not run"}
     assert set(main["checks_beside_the_score"]) == {"known_hand_offs", "cites", "arcs", "rest", "stability", "not_a_restatement", "joint_silence"}

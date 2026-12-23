@@ -32,7 +32,8 @@ Every service now logs in to Postgres with its own limited role instead of the s
 - It never grants anything to `orion_readonly` or `postgres`.
 - It leaves these to a person, and names them: TRUNCATE, membership in a role, a missing table, a login that does not exist or is switched off, a login with special powers or members, and a login that owns a view or function that lends its rights to `orion_readonly`.
 - It does not apply destructive or data-changing migrations.
-- It is not live. **UNVERIFIED on the running system.** The final code has not been run against the live database, not even read-only. An earlier version of the check read the live database on 2026-12-23 at 03:50Z: 5 services, 789 rights, nothing missing.
+- It is not live. **UNVERIFIED on the running system.** What is unverified is the write: no grant has landed on the live database through this code (issue #5793). The reading half has run there. On 2026-12-23 Orion ran `role_problem()` for all 31 registry logins: only `orion_readonly` is skipped, as intended. A dry run at 07:50Z read 5 services and 762 rights, and nothing was missing.
+- The first live pull should print `READONLY_GRANTS waiting=3`: `retro_line`, `prediction_joint_surprise`, and the graph compression file (`stale_queue`, `compression_jobs`). It is fewer if Juniper applies one first.
 
 ## Summary
 
@@ -81,6 +82,8 @@ None. The grants a pull makes are the ones `config/integration/postgres_table_wr
   deploy migration gate, drift gate, superuser login, wiki. Run in one go on the final code.
 53 passed: the role SQL and role gate suites, on a throwaway Postgres, before the last three commits, which do not touch what they test.
 ```
+
+After Orion's third round (one printed line and four test cases more): 254 passed (applier and grants, unit) and 31 passed (applier and grants, real Postgres). The other suites were not run again by hand.
 
 Each review fix was then taken out again, one at a time: 55 ways, and each made a test fail.
 
@@ -146,6 +149,10 @@ From Orion's review, fixed here:
 - Finding: the report on Orion's own read access looked back 14 days, so it missed four merged files that are not live, and it called a table missing that Orion reads through its `orion_scope` view.
   - Fix: it looks back 60 days, counts the view, and logs `READONLY_GRANTS waiting=<n>`.
   - Evidence: `test_a_read_through_the_orion_scope_view_is_not_reported_as_waiting`
+- Finding: when a finished drop file is edited, it is judged again and can hold later files, and nothing said so.
+  - Fix: the run prints one line that names the file and how to see the edit.
+  - Evidence: `test_an_edited_drop_is_judged_again`, `test_an_edited_drop_that_is_not_in_this_pull_is_named_until_it_is_seen_done_again`
+- Question: is a login refused when `orion_readonly` is a member of it? Yes, it already was. Two cases now pin it, direct and two steps away, in `test_an_unusual_login_is_left_for_a_person`.
 
 ## Restart required
 

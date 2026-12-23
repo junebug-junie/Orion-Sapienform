@@ -1054,9 +1054,26 @@ def test_an_edited_drop_is_judged_again(world):
     _set_state(world, tables=["ty"])
     a = world.add("manual_migration_a.sql", _DROP_TZ)
     assert world.run([a]) == 0
+    assert world.run([a]) == 0
+    assert "its text has changed" not in "\n".join(world.lines)
     world.add("manual_migration_a.sql", _DROP_TZ + "\nDROP TABLE IF EXISTS ty;")
     assert world.run([a]) == 1
-    assert "already done" not in "\n".join(world.lines)
+    said = "\n".join(world.lines)
+    assert "already done" not in said
+    assert "manual_migration_a.sql was seen done, but its text has changed since" in said
+
+
+def test_an_edited_drop_that_is_not_in_this_pull_is_named_until_it_is_seen_done_again(world):
+    a = world.add("manual_migration_a.sql", _DROP_TZ)
+    b = world.add("manual_migration_b.sql", HDR + "CREATE TABLE IF NOT EXISTS tb (id bigint);")
+    assert world.run([a]) == 0
+    world.add("manual_migration_a.sql", _DROP_TZ + "\n-- a note")
+    world.lines.clear()
+    world.run([b])
+    assert "manual_migration_a.sql was seen done, but its text has changed since" in "\n".join(world.lines)
+    world.lines.clear()
+    world.run([b])   # the new text is done too, and has its own DONE line now
+    assert "its text has changed" not in "\n".join(world.lines)
 
 
 def test_a_dry_run_writes_no_done_line(world):

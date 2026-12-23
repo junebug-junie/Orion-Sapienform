@@ -910,6 +910,11 @@ def run(paths: list[str], *, repo: Path = REPO_ROOT, ref: str = "HEAD", dry_run:
                         f"text={key[1]} live={','.join(sorted(new))}")
 
     note_live_targets()
+    done_names = {name for name, _ in done}
+    for f in files:
+        if drift.is_destructive(f.text) and f.name in done_names and (f.name, text_hash(f.text)) not in done:
+            out(f"  ! {f.name} was seen done, but its text has changed since. It is judged again as it reads now, "
+                f"and can hold later files. See what changed: git log -p -- {drift.MIGRATION_SUBDIR / f.name}")
     # Before anything is applied: once a later file makes a dropped table again, nothing live shows the drop ran.
     held = held_before(lp)
     waited_for = set().union(*held.values())

@@ -572,6 +572,8 @@ def test_a_dry_run_and_a_checkout_that_is_not_main_grant_nothing(hub, capsys):
 
 @pytest.mark.parametrize("make_unsafe, why", [
     (f"GRANT {ROLE} TO {OTHER}", f"would also widen {OTHER}"),
+    (f"GRANT {ROLE} TO orion_readonly", "would also widen orion_readonly"),
+    (f"GRANT {ROLE} TO {OTHER}; GRANT {OTHER} TO orion_readonly", f"would also widen {OTHER}"),   # two steps away
     (f"ALTER ROLE {ROLE} NOLOGIN", "switched off"),
     (f"ALTER ROLE {ROLE} CREATEROLE", "may create roles"),
     (f"ALTER ROLE {ROLE} BYPASSRLS", "bypasses row security"),

@@ -881,3 +881,43 @@ def test_a_missing_step_takes_the_plain_road(monkeypatch):
     y[20, 1] = np.nan
     monkeypatch.setattr(ir, "_sums_complete", lambda *a: pytest.fail("a missing step must not be looked up as if it were there"))
     ir.score(ir.prepare(y, grid), ("a", "b", "c", "d"), n_null=20, rng=np.random.default_rng(1))
+
+
+def test_fits_are_not_reused_for_other_causes_or_other_held_out_blocks():
+    """Same shapes, other numbers: a cache that ignored either would hand one pass the fit of another."""
+    rng = np.random.default_rng(9)
+    grid = ir.window_grid(3.0)
+    y = rng.poisson(2.0, (grid.n, 4)).astype(float)
+    rare = np.zeros(grid.n)
+    rare[1] = 1e-11  # all but absent: the cut-off must give it no weight
+    for causes, block in ((rng.normal(size=(grid.n, 2)), 3), (rng.normal(size=(grid.n, 2)), 3), (rng.normal(size=(grid.n, 2)), 2),
+                          (np.column_stack([rng.normal(size=grid.n), rare]), 3)):
+        for days in {block, 3}:
+            prep = ir.prepare(y, grid, causes=causes, block_days=days)
+            X = np.concatenate([np.eye(grid.per_day)[np.arange(grid.n) % grid.per_day], causes], axis=1)
+            L = prep.resid.shape[3]
+            for f in (0, prep.resid.shape[2] - 1):
+                np.testing.assert_allclose(prep.resid[:, 0, f], ir.take_out(np.log1p(y[:L]), X[:L], prep.fold != f).T, atol=1e-8)
+
+
+@pytest.mark.parametrize("bad", [-1, 7])
+def test_a_shift_the_data_does_not_hold_is_refused(bad):
+    grid = ir.window_grid(3.0)
+    prep = ir.prepare(np.random.default_rng(1).poisson(2.0, (grid.n, 4)).astype(float), grid)
+    with pytest.raises(ValueError, match="shift outside"):
+        ir.cut_costs(prep, np.array([[0, 1, bad, 3]]), [((0,), (1, 2, 3))])
+
+
+def test_a_link_among_some_parts_reads_as_none_and_the_sentence_says_so():
+    """Two parts that copy each other closely, two that stand alone: no integration of all four, and the pair alone shows it."""
+    rng, grid = np.random.default_rng(3), ir.window_grid(1.0)
+    a = rng.poisson(3.0, grid.n).astype(float)
+    b = np.r_[0.0, a[:-1]] + rng.poisson(0.3, grid.n)
+    a[2:] += b[1:-1] * (rng.random(grid.n - 2) < 0.5)
+    y = np.column_stack([a, b, rng.poisson(3.0, (grid.n, 2))])
+    score = lambda c, names: ir.score(ir.prepare(c, grid), names, n_null=60, rng=np.random.default_rng(1))  # noqa: E731
+    assert score(y[:, :2], ("a", "b")).above
+    four = score(y, ("a", "b", "c", "d"))
+    assert not four.above and "null_lowest_cut_raw" in four.to_dict()
+    said = ir.sentence({"1_raw": four, ir.HEADLINE: four})
+    assert said["verdict"] == "none_seen" and ir.PARTIAL_LINK_TEXT in said["sentence"]

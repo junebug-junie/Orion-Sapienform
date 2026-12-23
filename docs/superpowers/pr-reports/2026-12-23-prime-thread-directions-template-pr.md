@@ -53,7 +53,7 @@ Share of agenda thoughts whose thread answer carries a direction that the reader
 - Live against as shipped: Fisher exact, two-sided, p = 0.00001. Live against three fields: p = 0.0000004. The test and its pass rule (p under 0.05) were written down before the first call, for the three-field versions. The two-field version was added after review and run the same way.
 - Every count in the table comes from the real reader and the real agenda rules (`read_answers`, `take_up`, `answer`), run in memory inside `orion-mind` on each reply.
 - Refs: as shipped, Prime named 20 refs and the reader left out 2 as not shown. Over the three-field versions it left out 15 of 83. A ref that is left out becomes a line in Prime's next frame; the answer stands.
-- No reply lost its JSON shape: 0 unreadable replies in 145 agenda calls. In the first run 7 calls came back empty (no text at all) and were repeated.
+- No reply lost its JSON shape: 0 unreadable replies in 145 agenda calls. In the first run 7 calls returned no reply (an empty reply, or a seat wait that gave up after 20 s) and were repeated.
 - No answer used `avoid_refs` in any version.
 
 ## Current architecture

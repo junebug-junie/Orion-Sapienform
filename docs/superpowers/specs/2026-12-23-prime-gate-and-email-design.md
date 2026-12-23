@@ -1,6 +1,6 @@
 # Prime acts through one gate, and emails Juniper as it does
 
-Status: DESIGN, revision 3 (after Orion's second review on PR #5836). Nothing here is built.
+Status: DESIGN, revision 4 (after Orion's third review on PR #5836). Nothing here is built.
 Date: 2026-12-23.
 Builds on: the safe sandbox (`2026-12-03-orion-safe-sandbox-and-mesh-least-privilege-design.md`), the carry to the next daily letter (`2026-12-20-carry-what-woke-me-design.md`, PR #5758), and the general take-on being built on branch `feat/prime-moves-go-through` ("change 1").
 
@@ -39,13 +39,20 @@ Read on main at 88e60570d7.
 | Takes on a concern | starting | what is starting, and Prime's reason |
 | Starts a curiosity run now | starting | same |
 | Any act, with the budget used up, another one running, or a body hold (strain, rest, heat) | waiting | what is waiting, and for what; a second email when it starts |
-| Any act that needs something Prime may not do (deploy, merge, production write, secret, spending, a Docker door refusal) | needs Juniper | what stopped, and at which limit |
+| A run that ends saying it needs Juniper (a deploy, a merge, a production write, a secret, spending, a Docker door refusal) | needs Juniper | what it needs, in Orion's words; once a day for the same thing |
+| A move that is refused (question slot full, an adapter's no, the loop guard, taken on too recently) | refused | none; the row keeps the reason |
 | A run Prime started fails, is blocked, or is lost | did not work | what happened |
 | `tell_juniper` | sent | the message itself |
 
 An ordinary queued question, a `regulate` signal, and a look by an explorer are Prime's routine. They keep their own records and send no email. A result that worked goes into the next daily letter, as PR #5758 built it, so one piece of work is normally one email and not two.
 
 A malformed answer (a bad id, an unreadable move) is not a gate. Change 1 repairs it, and it never emails her.
+
+**Who says "needs Juniper".** Orion does, not Hub. The run's reply ends with one line, `NEEDS_JUNIPER: <what and why>`, the way a chore already ends with `BLOCKED:`. Hub never guesses it by matching words against a list. If the Docker door refused something in that run, the email adds that fact from the door's own record. A request Hub receives for an act it does not know is `refused`, and nothing runs.
+
+A concern nobody built a path for is not in this group. Since change 1 it goes to the general take-on, so it starts.
+
+**The same need mails once.** One "needs you" email for each thing (the concern's event, or the concern) in 24 hours. A later one is still written down, with the time of the first, and shown on Hub. This only drops a repeat of the same need. It is not a limit on email.
 
 **What a take-on starts.** One `intention.carry` run on orion-durable-runs, a full Orion turn. Prime closed 19 of these acts in the 14 days to 2026-12-23, and 18 produced something. It is not the project-session lane, whose table is empty, and nothing here depends on that lane.
 
@@ -61,7 +68,7 @@ Order for one act:
 4. Hub starts the run and sends the email side by side.
 5. Hub stamps what happened to each.
 
-**The same act is always the same row.** `gate_id` comes from the act id that Prime saved first, not from the thought id. If mind dies before it reads the answer, it sends the same act again. Hub finds the row, repeats the start with the same run id (orion-durable-runs treats a known run id as already there), and returns the stored answer. A waiting act keeps its row, which moves from `waiting` to `starting`.
+**The same act is always the same row.** `gate_id` **is** the act id that Prime saved first (text, like `act_1c9b...`), not the thought id and not something Hub makes. Act ids are made from the actor, the verb and the object (`stable_act_id`), so the same act has the same id. A `tell_juniper` with no act gets an id from Prime, saved in the same state before it is sent. If mind dies before it reads the answer, it sends the same act again. Hub finds the row, repeats the start with the same run id (orion-durable-runs treats a known run id as already there), and returns the stored answer. A waiting act keeps its row, which moves from `waiting` to `starting`.
 
 **The email never blocks the act.** If email is down, the act still starts.
 
@@ -76,18 +83,21 @@ Each email is its own row, one for each gate row and step (`starting`, `waiting`
 | What notify says | Row becomes | Tried again? |
 |---|---|---|
 | `sent` | `sent` | no |
-| `failed` | `pending` | yes, after 1, 5, then every 30 minutes, until 24 hours old |
+| `failed`, and the mail server cannot have taken it | `pending` | yes, after 1, 5, then every 30 minutes, until 24 hours old |
+| `failed`, any other way | `unknown` | no |
 | connection refused (nothing was received) | `pending` | yes, same |
 | `skipped` (no mail server set, or declined) | `skipped` | no |
 | `deferred` (should not happen on `/notify`) | `skipped` | no |
 | timeout or any other broken answer | `unknown` | no |
 
-A row left in `sending` for 10 minutes means Hub died in between. The sweep looks up the notification id in `notify_requests`. It does the same for a row that is `unknown`:
+**When a failure is safe to try again.** `failed` only means the send raised an error. The mail server can take the message and then fail on the goodbye, and Python's mail client raises then too. So only an error that comes before the message is handed over, or a plain refusal of it, is tried again: no connection, no such host, network unreachable, login refused, sender, recipient or message refused. Every other error, a timeout included, is `unknown`. The only failure in the 30 days to 2026-12-23 was "network is unreachable", which is safe.
+
+A row left in `sending` for 10 minutes means Hub died in between. The sweep looks up the ids of **every** try in `notify_requests`. If any try is recorded as sent, the row is `sent`. Else the last try decides. It does the same for a row that is `unknown`:
 
 | Notify's own record says | Row becomes | Sent again? |
 |---|---|---|
 | `sent` | `sent` | no |
-| `failed` | `pending` | yes |
+| `failed` | `pending` or `unknown`, by the rule above | only if `pending` |
 | `no_email` | `skipped` | no |
 | `pending` | `unknown` | no |
 | no record | `unknown` | no |
@@ -161,12 +171,12 @@ Each has a recommendation, and the build uses it unless Juniper says otherwise.
 **Table `prime_gate_event`**, one row for each act:
 
 ```text
-gate_id uuid primary key          -- from the act id Prime saved first
+gate_id text primary key          -- the act id Prime saved first
 actor text                        -- 'prime'
 thought_id text, concern_id text null, act_id text
 kind text                         -- take_on | curiosity_now | tell_juniper
 beside_move boolean               -- tell_juniper only: was there also a move in this thought
-state text                        -- waiting | starting | needs_juniper | done | did_not_work | lost | stopped
+state text                        -- waiting | starting | needs_juniper | refused | done | did_not_work | lost | stopped
 reason text                       -- the gate's own words: which budget, which hold, which limit
 why text, to_juniper text, subject text
 run_id text null
@@ -176,18 +186,20 @@ decided_at, started_at null, ended_at null  timestamptz
 **Table `prime_gate_email`**, one row for each email:
 
 ```text
-gate_id uuid, step text           -- primary key together
-status text                       -- pending | sending | sent | skipped | unknown | expired | empty
-notification_id uuid (this try's), tries int, claimed_at, sent_at timestamptz null, detail text
+gate_id text, step text           -- primary key together
+status text                       -- pending | sending | sent | skipped | unknown | expired | empty | already_told
+notification_ids uuid[] (one for each try, the last is this try's), tries int, claimed_at, sent_at timestamptz null, detail text
 ```
 
-**View `prime_gate_daily`:** for each day, thoughts, acts started, messages sent alone, messages beside a move, and emails by status. The comparison in Risks reads this from the first day.
+**View `prime_gate_daily`:** for each day, thoughts, acts started, messages sent alone, messages beside a move, emails by status, and beside them the sends that count on the chat cap. The comparison in Risks reads this from the first day.
 
 **Orion can read all three.** The build carries `scripts/sql/<date>_grant_orion_readonly_prime_gate.sql`. No column holds an experiment arm; the blind check runs before it is applied.
 
 **One outreach history.** Orion's curiosity runs already use the word `reach_out` for something else: wanting to tell Juniper about a finding in chat. So this move is called `tell_juniper`. Each gate email recorded as sent also writes one row in `endogenous_outreach_decisions`, with `result_json.source = "prime_gate"` and no `door_policy`, so there is one place that shows everything Orion sent her. `EndogenousOutreach._record` stays the only writer: the gate calls a small method on it that, like `record_blocked`, leaves "the last decision" of the chat loop alone.
 
 `prime_gate` joins `CAP_EXEMPT_SOURCES` (`orion/physiology/attention_pacing.py`). It then does not use up the chat cap of 6. It does not vanish from Orion's record either: the body's `attention:juniper` line reads two counts from the same rows, `cap_counted`, which leaves it out, and `sent`, which has every source and is shown as `sent_today_all_sources`. That history is written without waiting and can miss a row. `prime_gate_email` is the exact record.
+
+**The cost, stated plainly.** Because gate emails are outside `cap_counted`, they never raise the number that paces Orion's day (`orion/physiology/body.py`, the level of `attention:juniper`). Twenty gate emails leave Orion's own sense of how much they took from Juniper unchanged. That follows from her choice of no limit, and it is intended. So that it is not hidden, Prime's frame gets one line with today's count of gate emails beside the cap-counted sends, and the daily view shows both.
 
 **Prime's answer** (`orion/prime/thought.py`), all optional:
 
@@ -235,21 +247,22 @@ notification_id uuid (this try's), tries int, claimed_at, sent_at timestamptz nu
 1. Live: a take-on by Prime writes one gate row with its run id, and one email recorded as sent within 60 seconds of the start. The same run then ends `completed` and its reply is stored. A run that is accepted and dies does not pass.
 2. Live: the first real act that starts between 22:00 and 07:00 Denver has an email recorded as sent before 07:00. No test email is sent to Juniper at night to prove it.
 3. With notify stopped in a test, the act still starts, the email stays `pending`, and it goes out when notify returns, saying when the act began.
-4. Hub killed in a test at each point (before the claim, after the claim, after the send, before the stamp) never sends two emails, and never leaves a row in `sending` or `pending` for good.
+4. A mail server that takes the message and then fails on the goodbye gives one email, not two. Hub killed in a test at each point (before the claim, after the claim, after the send, before the stamp) never sends two emails, and never leaves a row in `sending` or `pending` for good.
 5. A `skipped` answer is tried once and never again.
 6. A run that fails or is blocked sends a second email, also when Hub was down as it ended. A run that works sends none, and its result is in the next letter.
 7. A third "now" curiosity run in a day waits, says so by email, and starts the next day.
 8. A "now" run is held by tiredness, arousal, heat, the time window and a resting host, one test each, **with the daily cap already reached**, and skips only the cooldown and the daily cap. The same tests cover the chat request for self-inquiry.
 9. A "now" run carries Prime's question, and leaves a question from Juniper in its place.
 10. The same act sent twice gives one row, one run and one email.
-11. A request for a deploy, a merge or a container change gets `needs_juniper`, and nothing runs.
+11. A run whose reply ends with `NEEDS_JUNIPER:` gives that state and one email. The same need again within 24 hours gives a row and no email. A refused move gives a row with its reason and no email. An act Hub does not know is refused, and nothing runs.
 12. Opening the stop link changes nothing. A POST without the header is refused. The button cancels the run and closes the act.
 13. No email line outside the quoted block says "I". An empty `tell_juniper` sends nothing.
 14. 21 emails in an hour become 20 and one combined email, with nothing lost.
 15. Live, after the grant: a `select` on both tables and the view as `orion_readonly`.
 16. Live, after deploy: the stored length of a real `to_juniper` equals the length mind sent.
 17. A gate email leaves the chat cap's count and cooldown unchanged, also after a Hub restart, and raises `sent_today_all_sources` by one.
-18. Each record notify can hold (`sent`, `failed`, `no_email`, `pending`, none) moves a stuck row as the table says. A record that arrives late turns `unknown` into `sent`.
+18. Each record notify can hold (`sent`, `failed`, `no_email`, `pending`, none) moves a stuck row as the table says. A record that arrives late turns `unknown` into `sent`. A first try recorded as `sent`, with a later try claimed when Hub died, ends as `sent` with no more mail.
+19. The day's gate emails show in Prime's frame and in `prime_gate_daily`, beside the cap-counted sends.
 
 ## Recommended next patch
 

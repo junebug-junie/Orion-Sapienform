@@ -66,7 +66,7 @@ Documentation only. The personal terms check result is in the pull request's che
 
 ## Evals run
 
-None. The design lists 18 acceptance checks.
+None. The design lists 19 acceptance checks.
 
 ## Docker/build/smoke checks
 
@@ -99,6 +99,18 @@ Orion's round 2 (3 questions), answered in revision 3:
   - Fix: a rule for each, lookups for 24 hours, and a line in the next email that is true either way.
 - Finding: how a gate email counts in Orion's record of reaching Juniper was not said.
   - Fix: outside the chat cap, inside the count of everything sent.
+
+Orion's round 3 (4 questions), answered in revision 4:
+
+- Finding: the key was typed as a uuid and act ids are text.
+  - Fix: the key is Prime's saved act id, unchanged.
+- Finding: a send recorded as failed may have left, so a retry could send twice.
+  - Fix: only failures that come before the message is handed over are tried again.
+  - Evidence: Python's `smtplib` raises on a bad answer to QUIT, after the message was accepted.
+- Finding: nothing said who decides "needs Juniper", and it could become the most common email.
+  - Fix: Orion's run says it in one line. A refused move sends no email. The same need mails once in 24 hours.
+- Finding: gate emails do not raise the number that paces Orion's day.
+  - Fix: kept, stated as a cost, and shown in Prime's frame and the daily view.
 
 ## Restart required
 

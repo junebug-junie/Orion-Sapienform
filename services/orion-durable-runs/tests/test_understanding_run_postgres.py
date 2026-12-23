@@ -1,0 +1,188 @@
+"""mind.understanding through the real AdmissionRuntime: real checkpoints, registry and GPU pool, the real five tables.
+Only the model and Prime's saved state are faked. Needs ORION_ADMISSION_TEST_DSN (a disposable database; CI has one)."""
+from __future__ import annotations
+
+import asyncio
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+from test_admission_runtime_postgres import DSN, InProcessPool, runtime, with_database
+from test_durable_run_resume_trace_postgres import _kill, _state_rows
+from test_harness_smoke_postgres import drive_until_terminal
+from understanding_world import (
+    MINUTE, Model, add_event, add_turn, brief, bus, claim, counts, make_tables, now_utc, rows,
+)
+
+from app import understanding_store as store_mod
+from orion.schemas.durable_run import DurableRunRequestV1
+from orion.schemas.understanding import UNDERSTANDING_WORKFLOW
+
+pytestmark = pytest.mark.skipif(not DSN, reason="isolated ORION_ADMISSION_TEST_DSN required")
+
+
+def request(run_id, trigger_ref, at):
+    return DurableRunRequestV1.model_validate({
+        "run_id": run_id, "workflow": UNDERSTANDING_WORKFLOW, "correlation_id": "trace-" + run_id,
+        "brief": brief(trigger_ref, at),
+        "admission": {"resource": "llm.route.metacog_background", "preferred_lane": "metacog_background",
+                      "priority": "background"}})
+
+
+def boot(pool, saver, store, gpu, model, state=None):
+    rt = runtime(pool, saver, store, gpu=gpu)
+    rt.runner._bus = bus(*([state] if state is not None else []))
+    rt.runner._call_verb_reply = model
+    return rt
+
+
+async def run(rt, store, run_id, trigger_ref, at):
+    await rt.submit(request(run_id, trigger_ref, at))
+    row = await drive_until_terminal(rt, store, run_id)
+    return row["terminal"]
+
+
+def test_a_version_then_a_change_then_a_miss_that_ends_the_picture():
+    async def scenario(pool, saver, store):
+        await make_tables(pool)
+        gpu, t0 = await InProcessPool().boot(), now_utc()
+        first = await add_turn(pool, "t1", at=t0 - 30 * MINUTE)
+        model = Model({"claims": [claim()]})
+        rt = boot(pool, saver, store, gpu, model)
+        assert await run(rt, store, "mind-understanding-1", first, t0 - 30 * MINUTE) == "completed"
+        [call] = model.calls
+        [hold] = gpu.leases(holder="durable-runs:mind-understanding-1", kind="hold")
+        assert call.gpu_lease.lease_id == hold["lease_id"] and call.route == "metacog_background"
+        assert (await gpu.lease(hold["lease_id"]))["status"] == "released"
+        assert "fan noise" in call.prompt
+        [version] = await rows(pool, "SELECT * FROM understanding_version")
+        [stored] = await rows(pool, "SELECT * FROM understanding_claim")
+        assert version["model_id"] == "qwen-9b" and version["prime_state_ref"] == "prime_thought:p1"
+        assert [c["event_id"] for c in stored["citations_json"]] == [first] and version["gathered_by_kind"] == {"chat_turn": 1}
+
+        # The next window starts where this one ended, so the first turn is an older event now, not a new one.
+        second = await add_turn(pool, "t2", at=now_utc(), message="Did you hear the fan?", reply="Yes, it rattles.")
+        model.answers = [{"dropped": [{"claim": "P1", "reason": "resolved"}]}]
+        assert await run(rt, store, "mind-understanding-2", second, now_utc()) == "completed"
+        assert "Did you hear the fan?" in model.calls[-1].prompt.split("New events:")[1]
+        assert "Can you look" not in model.calls[-1].prompt.split("New events:")[1]
+        [miss] = await rows(pool, "SELECT * FROM understanding_miss")
+        assert miss["outcome"] == "no_valid_claims" and [d["reason"] for d in miss["dropped_claims"]] == ["resolved"]
+        async with pool.connection() as conn:
+            parent, picture = await store_mod.read_picture(conn)
+        assert parent["version_id"] == version["version_id"] and picture == []
+
+        # Shadow: no event, no act.
+        assert (await counts(pool))["temporal_self_event"] == 2
+        assert [k for k, _ in rt.runner.events if k == "grammar.event.v1"] == []
+        await rt.close()
+    asyncio.run(with_database(scenario))
+
+
+def test_no_new_event_asks_no_model_and_holds_no_gpu():
+    async def scenario(pool, saver, store):
+        await make_tables(pool)
+        gpu, model = await InProcessPool().boot(), Model()
+        rt = boot(pool, saver, store, gpu, model)
+        assert await run(rt, store, "mind-understanding-1", "attention_win_offer:w1", now_utc()) == "completed"
+        assert model.calls == [] and gpu.leases(holder="durable-runs:mind-understanding-1", kind="hold") == []
+        [miss] = await rows(pool, "SELECT * FROM understanding_miss")
+        assert (miss["outcome"], miss["detail"]) == ("nothing_changed", "no new readable events")
+        await rt.close()
+    asyncio.run(with_database(scenario))
+
+
+def test_a_model_that_keeps_failing_is_a_miss_with_the_reason():
+    async def scenario(pool, saver, store):
+        await make_tables(pool)
+        gpu, t = await InProcessPool().boot(), now_utc()
+        first = await add_turn(pool, "t1", at=t)
+        model = Model(*[RuntimeError("the gateway fell over")] * 9)
+        rt = boot(pool, saver, store, gpu, model)
+        assert await run(rt, store, "mind-understanding-1", first, t) == "completed"
+        assert len(model.calls) == rt.settings.retry_max_attempts
+        [miss] = await rows(pool, "SELECT * FROM understanding_miss")
+        assert miss["outcome"] == "model_error" and "the gateway fell over" in miss["detail"]
+        assert (await counts(pool))["understanding_version"] == 0
+        await rt.close()
+    asyncio.run(with_database(scenario))
+
+
+def test_prime_with_no_saved_state_stores_nothing():
+    """Read as "no concerns", it would cut every claim loose from the concern it is about."""
+    async def scenario(pool, saver, store):
+        await make_tables(pool)
+        gpu, t = await InProcessPool().boot(), now_utc()
+        first = await add_turn(pool, "t1", at=t)
+        rt = boot(pool, saver, store, gpu, Model())
+        rt.runner._bus = bus(None)
+        assert await run(rt, store, "mind-understanding-1", first, t) != "completed"
+        got = await counts(pool)
+        assert got["understanding_version"] == got["understanding_miss"] == 0
+        await rt.close()
+    asyncio.run(with_database(scenario))
+
+
+@pytest.mark.parametrize("when", ["before_the_write", "after_the_write"])
+def test_killed_between_the_model_and_the_write_it_stores_exactly_one_version(monkeypatch, when):
+    async def scenario(pool, saver, store):
+        await make_tables(pool)
+        gpu, t = await InProcessPool().boot(), now_utc()
+        first = await add_turn(pool, "t1", at=t)
+        model, there, real = Model({"claims": [claim()]}), asyncio.Event(), store_mod.persist
+
+        async def dies(*args):
+            if when == "after_the_write":
+                await real(*args)
+            there.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(store_mod, "persist", dies)
+        dead = boot(pool, saver, store, gpu, model)
+        await dead.submit(request("mind-understanding-1", first, t))
+
+        async def drive():
+            await drive_until_terminal(dead, store, "mind-understanding-1")
+
+        driver = asyncio.create_task(drive())
+        await asyncio.wait_for(there.wait(), 20)
+        await _kill(dead, driver)
+
+        monkeypatch.setattr(store_mod, "persist", real)
+        if when == "after_the_write":  # the evidence reads differently by now: the stored version still stands
+            await rows(pool, "UPDATE chat_history_log SET prompt = '', response = '' RETURNING id")
+        alive = boot(pool, saver, store, gpu, model)
+        assert (await drive_until_terminal(alive, store, "mind-understanding-1"))["terminal"] == "completed"
+        assert len(model.calls) == 1, "the checkpointed reply is used again, the model is not asked twice"
+        got = await counts(pool)
+        assert (got["understanding_version"], got["understanding_claim"], got["understanding_miss"]) == (1, 1, 0)
+        resumed, done = await _state_rows(alive, "mind-understanding-1")
+        assert (resumed.status, resumed.resumed_from_node) == ("resumed", "verify_and_persist")
+        assert done.status == "completed" and done.detail["outcome"] == "version"
+        await alive.close()
+    asyncio.run(with_database(scenario))
+
+
+def test_a_run_whose_parent_is_no_longer_the_newest_stores_nothing_over_it():
+    from app.understanding_store import ParentMoved, persist
+    from orion.schemas.understanding import UnderstandingCitationV1, UnderstandingClaimV1, UnderstandingVersionV1
+
+    async def scenario(pool, saver, store):
+        await make_tables(pool)
+        t = now_utc()
+
+        def version(run_id, parent):
+            cite = UnderstandingCitationV1(event_id="e", source_kind="chat_turn", occurred_at=t, label="words")
+            return UnderstandingVersionV1(
+                version_id=store_mod.version_id_for(run_id), parent_version_id=parent, created_at=t, trigger_kind="chat_turn",
+                trigger_ref="e", model_id="m", route="metacog_background", elapsed_ms=1.0,
+                claims=[UnderstandingClaimV1(claim_id=f"c-{run_id}", claim_text="A claim that is long enough.", citations=[cite])])
+
+        assert (await persist(pool, "r1", version("r1", None)))["outcome"] == "version"
+        with pytest.raises(ParentMoved):
+            await persist(pool, "r2", version("r2", None))
+        assert (await counts(pool))["understanding_version"] == 1
+    asyncio.run(with_database(scenario))

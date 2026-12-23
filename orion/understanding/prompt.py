@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Mapping, Optional, Sequence
@@ -22,7 +23,9 @@ from typing import Any, Mapping, Optional, Sequence
 from orion.core.llm_json import parse_json_object
 from orion.schemas.understanding import CLAIM_TEXT_MAX, UnderstandingClaimV1
 from orion.understanding.gather import GatheredEvent
-from orion.understanding.verify import MODEL_DROP_REASONS, NOT_A_HANDLE, CandidateClaim, ModelDrop, as_candidate
+from orion.understanding.verify import (
+    MODEL_DROP_REASONS, NOT_A_HANDLE, CandidateClaim, ModelDrop, Verified, as_candidate, verify,
+)
 
 NOT_SHOWN = "not_shown:"  # an id made from a handle the model invented: no stored event or concern has it
 PICTURE_AIM = 8  # how many claims the prompt asks for at most; asked, not enforced
@@ -315,3 +318,20 @@ def parse_reply(text: str, shown: PromptInputs) -> ParsedReply:
     if not kept and not fresh and not drops:
         raise UnderstandingReplyError("the reply keeps, writes and drops nothing, and does not say nothing changed")
     return ParsedReply(candidates=(*kept, *fresh), drops=tuple(drops.values()), unread=unread)
+
+
+def judge_reply(parsed: ParsedReply, **checks: Any) -> tuple[str, Verified, int, dict[str, int]]:
+    """(outcome, what verify stored, claims the model wrote, why the refused ones of those were refused)."""
+    verified = verify(parsed.candidates, model_drops=parsed.drops, **checks)
+    if parsed.candidates is None:
+        return verified.outcome, verified, 0, {}
+    carried = {as_candidate(c) for c in checks["previous"]}
+    fresh = sum(c not in carried for c in parsed.candidates)
+    # A kept claim that lost its evidence is refused too, and is not counted against the model.
+    refused = Counter(verified.refused_claims_by_reason)
+    refused.subtract(verified.refused_carried_by_reason)
+    refused_new = {reason: n for reason, n in refused.items() if n > 0}
+    # Wording only: something the model wrote passed, and the picture is still the same. When every claim it wrote was
+    # refused, the picture is the same too, but for another reason; those claims are counted under refused_new.
+    wording = verified.outcome == "nothing_changed" and fresh > sum(refused_new.values())
+    return ("wording_only" if wording else verified.outcome), verified, fresh, refused_new

@@ -56,12 +56,12 @@ from orion.integration.organs import load_organs  # noqa: E402
 from orion.understanding.evidence import ALLOWED_KINDS, EVIDENCE_RULES, evidence_text  # noqa: E402
 from orion.understanding.gather import gather  # noqa: E402
 from orion.understanding.prompt import (  # noqa: E402
-    PICTURE_AIM, Concern, ParsedReply, PromptInputs, UnderstandingReplyError, build_prompt, parse_reply,
+    PICTURE_AIM, Concern, PromptInputs, UnderstandingReplyError, build_prompt, judge_reply, parse_reply,
 )
 from orion.understanding.sql import (  # noqa: E402
     ARC_SUBJECTS_SQL, BODY_SQL, EVENTS_BY_ID_SQL, WINDOW_EVENTS_SQL, bodies_by_event, body_params,
 )
-from orion.understanding.verify import NOT_RETURNED, Verified, as_candidate, standing_text, verify  # noqa: E402
+from orion.understanding.verify import NOT_RETURNED, Verified, standing_text  # noqa: E402
 
 CALLER = "understanding-bench"  # gpu_pool_events records it as holder http:openai/understanding-bench
 FIRST_WINDOW = timedelta(hours=24)  # what a run with no earlier version looks back on
@@ -167,23 +167,6 @@ class Run:
     error: Optional[str] = None
     prompt: str = ""
     reply: str = ""
-
-
-def judge_reply(parsed: ParsedReply, **checks: Any) -> tuple[str, Verified, int, dict[str, int]]:
-    """(outcome, what verify stored, claims the model wrote, why the refused ones of those were refused)."""
-    verified = verify(parsed.candidates, model_drops=parsed.drops, **checks)
-    if parsed.candidates is None:
-        return verified.outcome, verified, 0, {}
-    carried = {as_candidate(c) for c in checks["previous"]}
-    fresh = sum(c not in carried for c in parsed.candidates)
-    # A kept claim that lost its evidence is refused too, and is not counted against the model.
-    refused = Counter(verified.refused_claims_by_reason)
-    refused.subtract(verified.refused_carried_by_reason)
-    refused_new = {reason: n for reason, n in refused.items() if n > 0}
-    # Wording only: something the model wrote passed, and the picture is still the same. When every claim it wrote was
-    # refused, the picture is the same too, but for another reason; those claims are counted under refused_new.
-    wording = verified.outcome == "nothing_changed" and fresh > sum(refused_new.values())
-    return ("wording_only" if wording else verified.outcome), verified, fresh, refused_new
 
 
 def percentile(values: Sequence[float], q: float) -> Optional[float]:

@@ -90,6 +90,8 @@ def _structured_output_expected(verb_name: str | None) -> bool:
         "github_compactor_digest_v1",
         "chat_history_compactor_digest_v1",
         "curiosity_compactor_digest_v1",
+        "mind_understanding_v1",
+        "understanding_grade_v1",
         "memory_graph_suggest",
         "stance_react",
         "harness_finalize_reflect",

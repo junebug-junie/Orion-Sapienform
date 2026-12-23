@@ -1,5 +1,5 @@
 #!/bin/sh
-# orion-gh-shim: 8
+# orion-gh-shim: 9
 # (Bump the number above on every change. `scripts/install_gh_shim.sh --check` compares the installed copy
 # with the repo copy byte for byte and prints both marker lines.)
 #
@@ -22,7 +22,8 @@
 #
 # Fail closed for writes: when no bot token can be had, anything not known to be a read exits 3 instead
 # of running as Juniper's login. Known reads: verbs list, view, status, diff, checks, checkout, download,
-# watch, clone, ls, get, show, log(s), verify; subcommands browse, search, status; any call with --help/-h;
+# watch, clone, ls, get, show, log(s), verify; subcommands browse, search, status; any call with --help/-h,
+# unless the word before it is a flag that may take it as its value (`gh pr merge 5 --subject -h` merges, #4247);
 # `gh api` with GET/HEAD or no method and no -f/-F/--field/--raw-field/--input (gh itself sends GET then,
 # whatever the endpoint: "The default HTTP request method is GET normally and POST if any parameters were
 # added", gh api --help). The subcommand is the first word that is a real gh command, so a stray flag
@@ -63,15 +64,19 @@ BOT_SCRIPT="${ORION_GH_BOT_SCRIPT:-$HOME/.orion/github-app/github_app_bot.py}"
 BOT=""
 if [ "$CLAUDECODE" = "1" ] && [ -z "$ORION_GH_AS_USER" ] && [ -z "$GH_TOKEN" ] && [ -z "$GITHUB_TOKEN" ]; then BOT=1; fi
 if [ -n "$BOT" ] || [ "$ORION_GH_READ_ONLY" = "1" ]; then
-  SUB=""; VERB=""; REPO=""; METHOD=""; FIELDS=""; PREV=""; HELP=""; UNKNOWN=""
+  SUB=""; VERB=""; REPO=""; METHOD=""; FIELDS=""; PREV=""; HELP=""; UNKNOWN=""; LAST=""
   for a in "$@"; do
+    BEFORE="$LAST"; LAST="$a"
     if [ -n "$PREV" ]; then
       case "$PREV" in -R|--repo) REPO="$a" ;; -X|--method) METHOD="$a" ;; esac
       PREV=""; continue
     fi
     case "$a" in
       --) break ;;
-      -h|--help) HELP=1 ;;
+      -h|--help)
+        # After a flag with no "=", -h may be that flag's VALUE, and gh then does the real write (#4247). The shim
+        # does not know which of gh's flags take a value, so it does not call that help: a write stays a write.
+        case "$BEFORE" in -*=*) HELP=1 ;; -*) ;; *) HELP=1 ;; esac ;;
       -R|--repo|-X|--method) PREV="$a" ;;
       # Flags whose value is a separate word: skip the value so it is never read as the subcommand or verb.
       -H|--header|--hostname|-q|--jq|-t|--template|-p|--preview|-L|--limit|--json|--cache) PREV="$a" ;;

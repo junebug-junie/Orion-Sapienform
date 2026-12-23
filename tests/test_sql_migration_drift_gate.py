@@ -427,6 +427,44 @@ def test_cli_script_imports_and_uses_the_module():
     assert mod.drift is d
 
 
+def test_the_session_start_report_reads_the_real_json_output(monkeypatch, capsys):
+    """scripts/check_rebuild_log.py reads --json by key and by status word (Orion's review of PR #5762, question 5)."""
+    def load(name):
+        spec = importlib.util.spec_from_file_location(name, REPO_ROOT / "scripts" / f"{name}.py")
+        mod = importlib.util.module_from_spec(spec)
+        monkeypatch.setitem(sys.modules, name, mod)
+        spec.loader.exec_module(mod)
+        return mod
+    cli, reader = load("check_sql_migrations_applied"), load("check_rebuild_log")
+    missing, table = "manual_migration_hardware_watch_v1.sql", "hardware_watch_incident"
+    state = fully_applied(real_corpus())
+    state.tables.discard(table)
+
+    class Conn:
+        def close(self): ...
+    monkeypatch.setattr(cli, "connect", Conn)
+    monkeypatch.setattr(d, "load_live_state", lambda _conn: state)
+    monkeypatch.setattr(d, "commit_times", lambda *_a: {})
+    monkeypatch.setattr(sys, "argv", ["x", "--since-days", "0", "--json"])
+    assert cli.main() == 1
+    live_now = reader.parse_live_check(capsys.readouterr().out)
+    assert live_now[missing] == "MISSING"
+    assert {"APPLIED", "SUPERSEDED", "SKIPPED"} <= set(live_now.values())   # the words that end a report
+    log = [f"2026-10-01T00:00:00Z REFUSED services/orion-sql-db/{name} head=a host=b why\n"
+           for name in (missing, next(n for n, s in live_now.items() if s == "APPLIED"))]
+    [text] = reader.unapplied_migrations(log, lambda: live_now, now=NOW.timestamp())
+    assert missing in text and "reads it as MISSING" in text
+    # Every status word, not only the ones this corpus shows: a renamed INVALID would turn a lasting report into 72 hours
+    # (Orion's second review, question 6).
+    source = (REPO_ROOT / "orion" / "sql_migration_drift.py").read_text()
+    [listed] = re.findall(r"status: str +# (APPLIED \|.*)", source)
+    words = set(listed.split(" | "))
+    assert words == set(re.findall(r'(?:\bstatus ?= ?|\belse )"([A-Z]+)"', source))
+    assert set(reader.MIGRATION_LANDED) <= words
+    assert set(reader.MIGRATION_BROKEN) == {
+        w for w in words if d.FileResult(name="x", in_window=True, changed_at=NOW, status=w).broken}
+
+
 def test_commit_times_reads_first_and_last_commit():
     try:
         times = d.commit_times(REPO_ROOT)

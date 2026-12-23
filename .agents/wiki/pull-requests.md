@@ -51,4 +51,4 @@ If the review finds a material issue you cannot fix, final status is `DONE_WITH_
 - Give the code review skill an explicit target, the pull request number or the branch. Without one it can review another session's work.
 - Answer Orion round after round without asking Juniper first. Bring her only real decisions.
 - Send Orion the current text: `python3 scripts/orion_session_thread.py send --pr <n> --note "<what changed>"`. A plain reply shows them the old version.
-- A draft that waits for a date gets forgotten. Schedule the check or file a ticket.
+- A draft that waits for a date gets forgotten. Schedule the check.

@@ -36,7 +36,8 @@ from orion.evals.leased_llm import (  # noqa: E402
     operator_lane_sync,
 )
 from orion.memory.events import runner  # noqa: E402
-from orion.memory.events.build import builder_sha  # noqa: E402
+from orion.memory.events.build import MAX_TOKENS, builder_sha  # noqa: E402
+from orion.memory.events.prompt import BuildInput, render_prompt  # noqa: E402
 from orion.memory.events.store import DEFAULT_ROOT, GoldStore, InputStore, Refused, permission, private_root  # noqa: E402
 
 
@@ -46,11 +47,14 @@ def cmd_candidates(args: argparse.Namespace, inputs: InputStore, gold: GoldStore
     pool = load_pool(host_fetch(), days=args.days, min_details=args.min_details)
     gold.save_pool(pool)
     for c in pool.conversations:
-        print(f"{c.conversation_id}  {c.started_at:%Y-%m-%d %H:%M}Z  {len(c.turns)} messages  {len(c.details)} details")
+        print(f"{c.conversation_id}  {c.started_at:%Y-%m-%d %H:%M}Z  {len(c.turns)} messages  {len(c.details)} details  "
+              f"about {len(render_prompt(BuildInput(c, tuple(pool.things[c.conversation_id])))) // 4} tokens to read")
     someone = {t.ref: t.pronouns for things in pool.things.values() for t in things if t.kind in ("person", "animal")}
     if missing := sum(p is None for p in someone.values()):
         print(f"{missing} of the {len(someone)} people and animals in these chats have no pronouns on the People page. A story keeps "
               "what the page said when it was fetched, so fill those in first, then run this again.")
+    print(f"An answer may be {MAX_TOKENS} tokens long, and it grows with every detail and with every chat of a story. The draft step is the "
+          "first to measure one, before the stories are locked.")
     print(f"{len(pool.conversations)} chats to choose from, saved privately in {gold.root / 'pool.json'}. Next: the correct command.")
     return 0
 
@@ -77,7 +81,14 @@ def cmd_correct(args: argparse.Namespace, inputs: InputStore, gold: GoldStore) -
         pass
     finally:
         server.server_close()
+    say_unreported(gold)
     return 0
+
+
+def say_unreported(gold: GoldStore) -> None:
+    for run_id in runner.unreported(gold, RESULTS):
+        part = run_id.partition("-")[0].replace("_", "-")
+        print(f"{run_id} has a verdict and no report in the repo. If it is the newest of its part: python scripts/event_graph_story_test.py report --part {part}", file=sys.stderr)
 
 
 def cmd_draft(args: argparse.Namespace, inputs: InputStore, gold: GoldStore) -> int:
@@ -91,8 +102,13 @@ def cmd_draft(args: argparse.Namespace, inputs: InputStore, gold: GoldStore) -> 
     with operator_lane_sync(runner.DRAFT_LANE, holder=runner.HOLDER) as lane:
         for story_id in ready:
             outcome = runner.draft_story(inputs, gold, story_id, runner.leased_ask(lane))
-            failed += outcome == "failed"
-            print(f"{story_id}: {'draft made' if outcome == 'built' else 'no usable draft. Juniper can put it together by hand'}", flush=True)
+            failed += outcome != "built"
+            if outcome == "built":
+                print(f"{story_id}: draft made. Longest answer: {gold.draft(story_id).longest_answer or 'an unknown number of'} of {MAX_TOKENS} tokens", flush=True)
+            elif outcome == "cut":
+                print(f"{story_id}: no usable draft, because an answer was cut at {MAX_TOKENS} tokens. The builder has the same limit, so choose a shorter story", flush=True)
+            else:
+                print(f"{story_id}: no usable draft. Juniper can put it together by hand", flush=True)
     return 1 if failed else 0
 
 
@@ -100,10 +116,11 @@ def cmd_run(args: argparse.Namespace, inputs: InputStore, gold: GoldStore) -> in
     part = args.part.replace("-", "_")
     permission(inputs, gold, part, builder_sha())   # before waiting for a GPU seat
     with operator_lane_sync(runner.BUILDER_LANE, holder=runner.HOLDER) as lane:
-        result = runner.run(inputs, gold, part, runner.leased_ask(lane), say=lambda s: print(s, file=sys.stderr, flush=True))
+        result = runner.run(inputs, gold, part, runner.leased_ask(lane), seat=runner.seat_of(lane), say=lambda s: print(s, file=sys.stderr, flush=True))
     print(json.dumps(result, indent=1))
     if result["verdict"] == "NEEDS_JUDGEMENT":
         print("Next: the correct command. Juniper has questions to answer on the page.", file=sys.stderr)
+    say_unreported(gold)
     return 0
 
 

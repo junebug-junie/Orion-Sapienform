@@ -30,10 +30,12 @@ from orion.memory.episode import validate
 from orion.memory.episode.validate import DEFAULT_TZ, fold_text
 from orion.memory.events import checks
 from orion.memory.events.checks import (
+    PRONOUN_BASES,
     basis_label,
     grounding_text,
     her_words,
     link_id_for,
+    pronoun_basis,
     quote_in_turn,
     text_problem,
     words_in_her_messages,
@@ -248,9 +250,11 @@ def score_run(story: StoryInputV1, built: EventGraphV1, gold: EventGraphV1, *, f
 
     grounding = grounding_text(story.turns, tz_name)
     code_wrong = 0
+    pronouns: Counter = Counter()
     for e in built.events:
         for text in (e.title, *(s.text for s in e.account)):
             why = text_problem(text, story.things, story.turns, grounding)
+            pronouns[pronoun_basis(text, story.things)] += 1
             code_wrong += why in ("unknown_name", "wrong_pronoun")
             bad_quotes += why == "quoted_words_not_hers"
         by_id = {k.link_id: k for k in built.links}
@@ -276,7 +280,7 @@ def score_run(story: StoryInputV1, built: EventGraphV1, gold: EventGraphV1, *, f
         # Reported, never part of the verdict: the spec's table has no row for time, or for a detail she left out.
         info={"left_out_details_kept": len(set(built.event_of()) & set(gold.not_in_event)), "times_that_differ": sum(
             1 for k in built.links if k.relation == "part_of" and k.happened_at and k.from_ref in gold_time
-            and gold_time[k.from_ref].happened_at != k.happened_at)})
+            and gold_time[k.from_ref].happened_at != k.happened_at), **{f"pronouns_{b}": pronouns[b] for b in PRONOUN_BASES}})
 
 
 def baseline_graph(story: StoryInputV1) -> EventGraphV1:
@@ -305,6 +309,13 @@ def _worst(runs_of: Sequence[Sequence[Rate]]) -> Rate:
     over; the rows for what was found and placed are where doing nothing shows."""
     totals = {sum(choice, Rate()) for choice in product(*(set(runs) for runs in runs_of))}
     return min((t for t in totals if t.of), key=lambda t: (t.value, -t.of), default=Rate())
+
+
+def _one_story(n: int, s: StoryRuns) -> dict[str, Any]:
+    """Where a failure came from: one story's worst counts and shares, under a number and nothing else."""
+    worst = {row: _worst([[r.rates[row] for r in s.runs]]) for row in RATE_ROWS}
+    return {"story": n, "builds_that_failed": sum(r.failed for r in s.runs), **{row: max(r.counts[row] for r in s.runs) for row in COUNT_ROWS},
+            "shares": {k: {"good": r.good, "of": r.of} for k, r in worst.items()}}
 
 
 def verdict(stories: Sequence[StoryRuns], *, runs_needed: int = RUNS_PER_STORY,
@@ -341,6 +352,9 @@ def verdict(stories: Sequence[StoryRuns], *, runs_needed: int = RUNS_PER_STORY,
     result: Verdict = "FAIL" if not all(r["ok"] for r in rows) else "NEEDS_JUDGEMENT" if waiting else "PASS"
     return {"verdict": result, "stories": len(stories), "runs_each": runs_needed, "waiting_for_a_person": waiting, "rows": rows,
             "shares": {k: {"good": r.good, "of": r.of} for k, r in rates.items()},
+            "by_story": [_one_story(n, s) for n, s in enumerate(stories, start=1)],
+            # Titles and account sentences over every run, by what decided their pronouns.
+            "pronouns_decided_by": {b: sum(r.info.get(f"pronouns_{b}", 0) for s in stories for r in s.runs) for b in PRONOUN_BASES},
             **{f"{name}_worst": sum(max(r.info.get(name, 0) for r in s.runs) for s in stories)
                for name in ("times_that_differ", "left_out_details_kept")}}
 

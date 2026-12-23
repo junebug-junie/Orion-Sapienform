@@ -28,8 +28,10 @@ from orion.schemas.memory_event import (
 # three near-copies agreeing would prove nothing.
 TEMPERATURES = (0.2, 0.7, 0.7)
 MAX_TOKENS = 8192
-# Here, so that builder_sha covers them: another model or other options are another builder.
+# Here, so that builder_sha covers them: another model, seat or options are another builder.
 BUILDER_MODEL = "qwen3.8-flash-next-iq3_s"   # name and quant, as the lane answers: ``model_id`` in config/llm_profiles.yaml
+BUILDER_LANE = "agent"                       # gpu1, the only seat the distiller's own route (memory_distill) may use
+BUILDER_PROFILE = "qwen38-flash-next-iq3s-strata-1xv100-circe-agent"   # three profiles share the model name, with other defaults
 CALL_OPTIONS = {"response_format": {"type": "json_object"}, "chat_template_kwargs": {"enable_thinking": False}}
 MAX_ATTEMPTS = 3                          # per answer, as the live step will have
 CANDIDATE_RECENT = timedelta(hours=72)
@@ -40,6 +42,8 @@ CANDIDATE_WINDOW = timedelta(days=30)
 class Reply:
     text: str
     model: str
+    prompt_tokens: int = 0     # as the server counted them, 0 when it did not say
+    answer_tokens: int = 0
 
 
 # ask(prompt, temperature) -> Reply. A ValueError it raises is an answer nobody could read, and counts as a
@@ -56,6 +60,8 @@ class ConversationBuild:
     dropped: Counter = field(default_factory=Counter)
     raw: list[str] = field(default_factory=list)       # every answer, private
     models: list[str] = field(default_factory=list)
+    longest_prompt: int = 0    # tokens
+    longest_answer: int = 0    # tokens, of the answers that were not cut
 
 
 @dataclass
@@ -97,6 +103,8 @@ def build_conversation(inp: BuildInput, ask: Ask, *, votes: int = VOTES) -> Conv
                 reply = ask(text, temperature)
                 out.raw.append(reply.text)
                 out.models.append(reply.model)
+                out.longest_prompt = max(out.longest_prompt, reply.prompt_tokens)
+                out.longest_answer = max(out.longest_answer, reply.answer_tokens)
                 return check_answer(parse_answer(reply.text), inp)
             except (ValueError, OverflowError, RecursionError) as exc:   # a date or a nesting no code can hold is a bad answer too
                 if getattr(exc, "model", None):   # a cut answer has no text to keep, but someone gave it
@@ -183,5 +191,5 @@ def build_story(story: StoryInputV1, ask: Ask, *, votes: int = VOTES) -> StoryBu
     return StoryBuild(story.story_id, graph, builds)
 
 
-__all__ = ["Ask", "ConversationBuild", "MAX_TOKENS", "Reply", "StoryBuild", "build_conversation", "build_story",
+__all__ = ["Ask", "BUILDER_LANE", "BUILDER_PROFILE", "ConversationBuild", "MAX_TOKENS", "Reply", "StoryBuild", "build_conversation", "build_story",
            "builder_sha", "candidates_for", "merge", "prompt_sha"]

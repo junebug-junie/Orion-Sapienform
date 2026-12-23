@@ -56,7 +56,7 @@ BASIS_WORDS = {"juniper_words": "I said so, in these words", "orion_reading": "I
 QUESTION_WORDS = {
     "quote_does_not_say_it": "My words do not say this",
     "unlabelled_cause": "It gives a reason or a meaning I did not give, and does not start with I think",
-    "wrong_name_or_pronoun": "A name or a he, she or they is wrong",
+    "wrong_name_or_pronoun": "A name is wrong, or a he, she, they or it (for a person, an animal or Orion)",
 }
 NOTHING_WRONG = "I read this, and nothing in it is wrong"
 ROW_WORDS = {

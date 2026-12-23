@@ -158,6 +158,29 @@ _GENDERED = {key: {f.subject, f.object, f.possessive, f.reflexive} | ({"hers"} i
              for key, f in _FORMS.items() if key != "they/them"}
 
 
+_UNCHECKED = ("they", "them", "their", "theirs", "themselves", "it", "its", "itself")
+PRONOUN_BASES = ("stated", "only_that_the_chat_uses_it", "they_or_it_not_checked", "no_pronoun")
+
+
+def _named(folded: str, things: Iterable[StoryThingV1]) -> list[Optional[str]]:
+    """The stated pronouns (or None) of everyone named in the text."""
+    return [normalize_pronouns(t.pronouns) for t in things
+            if t.kind in ("person", "animal") and any(_contains_word(folded, n) for n in _names(t))]
+
+
+def pronoun_basis(text: str, things: Iterable[StoryThingV1]) -> str:
+    """What ``wrong_pronouns`` had to go on for this text. Only "stated" is a check against the People page.
+    They and it are never checked by code: they can be a group or a thing. A person judges every text."""
+    folded = fold_text(text)
+    used = [key for key, forms in _GENDERED.items() if any(_contains_word(folded, f) for f in forms)]
+    if not used:
+        return "they_or_it_not_checked" if any(_contains_word(folded, w) for w in _UNCHECKED) else "no_pronoun"
+    named = _named(folded, things)
+    if set(used) <= set(named) or (len(named) == 1 and named[0]):
+        return "stated"
+    return "only_that_the_chat_uses_it"
+
+
 def wrong_pronouns(text: str, things: Iterable[StoryThingV1], turns: Iterable[StoryTurnV1]) -> list[str]:
     """Pronoun sets used in ``text`` that nobody it could mean has stated.
 
@@ -165,7 +188,7 @@ def wrong_pronouns(text: str, things: Iterable[StoryThingV1], turns: Iterable[St
     pronoun must be one Juniper used in this chat. Strict on purpose: a refused sentence costs little."""
     folded = fold_text(text)
     beings = [t for t in things if t.kind in ("person", "animal")]
-    named = [normalize_pronouns(t.pronouns) for t in beings if any(_contains_word(folded, n) for n in _names(t))]
+    named = _named(folded, beings)
     her_text = fold_text("\n".join(t.prompt for t in turns if not t.is_command))
     bad = []
     for key, forms in _GENDERED.items():

@@ -59,6 +59,7 @@ class Draft(_Record):
     model: str
     prompt_version: str
     made_at: datetime
+    longest_answer: int = 0              # tokens, 0 when the server did not say
 
 
 class BlankGrouping(_Record):

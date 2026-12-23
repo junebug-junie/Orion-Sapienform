@@ -1,0 +1,35 @@
+"""The design's own rule as a check: no event table is created until a held-out result that passed is in the repo."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[4]
+TABLE = re.compile(r"create\s+table\s+(?:if\s+not\s+exists\s+)?(?:\w+\.)?\"?memory_event(?:_version|_link|_build)?\"?\s*\(", re.I)
+
+
+def tables_without_a_pass(sql: Path, results: Path) -> list[str]:
+    reports = [json.loads(p.read_text(encoding="utf-8")) for p in results.glob("*.json")]
+    if any(r["part"] == "held_out" and r["verdict"] == "PASS" for r in reports):
+        return []
+    return sorted(p.name for p in sql.rglob("*.sql") if TABLE.search(p.read_text(encoding="utf-8", errors="replace")))
+
+
+def test_the_repo_creates_no_event_table_before_a_pass():
+    assert tables_without_a_pass(REPO / "services" / "orion-sql-db", REPO / "orion" / "memory" / "events" / "results") == []
+
+
+def test_the_check_sees_a_table_and_only_a_held_out_pass_opens_it(tmp_path):
+    sql, results = tmp_path / "sql", tmp_path / "results"
+    sql.mkdir()
+    results.mkdir()
+    (sql / "other.sql").write_text("CREATE TABLE memory_eventual (id int);")
+    assert tables_without_a_pass(sql, results) == []
+    (sql / "a.sql").write_text("create table if not exists memory_event_link (id int);")
+    for part, verdict in (("tuning", "PASS"), ("held_out", "FAIL"), ("held_out", "NEEDS_JUDGEMENT")):
+        (results / f"{part}-{verdict}.json").write_text(json.dumps({"part": part, "verdict": verdict}))
+        assert tables_without_a_pass(sql, results) == ["a.sql"]
+    (results / "ok.json").write_text(json.dumps({"part": "held_out", "verdict": "PASS"}))
+    assert tables_without_a_pass(sql, results) == []

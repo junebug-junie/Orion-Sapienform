@@ -202,6 +202,16 @@ def test_a_link_to_an_event_she_does_not_have_is_wrong_and_times_are_only_report
     assert timed.info["times_that_differ"] == 0 and score_run(KILN, BUILT["kiln"], GOLD["kiln"]).info["times_that_differ"] == 1
 
 
+def test_a_failure_can_be_traced_to_one_story_by_number():
+    r = result(edit("rehearsal", lambda g: g["links"].append(link(d("hail"), "led_to", d("off")))))
+    assert len(r["by_story"]) == len(STORIES)
+    low = [s["story"] for s in r["by_story"] if s["shares"]["led_to"]["good"] < s["shares"]["led_to"]["of"]]
+    assert low == [list(STORIES).index("rehearsal") + 1]
+    assert all(set(s) == {"story", "builds_that_failed", "shares", *COUNT_ROWS} for s in r["by_story"])
+    texts = sum(len(g.events) + sum(len(e.account) for e in g.events) for g in BUILT.values())
+    assert sum(r["pronouns_decided_by"].values()) == 3 * texts
+
+
 def test_events_are_matched_one_to_one_for_the_most_details():
     built = graph({"x": ("x", ["verse", "nobody", "leak"]), "y": ("y", ["buckets"])})
     assert match_events(built, GOLD["saturday"]) == {ev("x"): ev("choir"), ev("y"): ev("leak")}

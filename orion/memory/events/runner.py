@@ -12,21 +12,23 @@ from __future__ import annotations
 import json
 import uuid
 from collections import Counter
+from pathlib import Path
 from typing import Any, Callable, Optional
 
-from orion.memory.events.build import BUILDER_MODEL, CALL_OPTIONS, MAX_TOKENS, Ask, Reply, build_story, builder_sha, prompt_sha
+from orion.memory.events.build import BUILDER_LANE, BUILDER_MODEL, BUILDER_PROFILE, CALL_OPTIONS, MAX_TOKENS, Ask, Reply, build_story, builder_sha, prompt_sha
 from orion.memory.events.prompt import prompt_version
 from orion.memory.events.score import (
     RUNS_PER_STORY, StoryRuns, draft_difference, grouping_difference, judgement_items, score_run, scorer_sha, verdict)
 from orion.memory.events.store import N_HELD_OUT, N_TUNING, Draft, GoldStore, InputStore, Part, Refused, held_out_outcomes, now, permission, refuse_if_changed, write_private
 from orion.schemas.memory_event import EventGraphV1
 
-BUILDER_LANE = "agent"          # the distiller's lane and model
 BUILDER_FAMILY = "qwen3.8-flash-next"        # no quant of it may draft
 CUT_OFF = "cut_off_at_the_token_limit"
 DRAFT_LANE = "agent-gpu2"
 CALL_TIMEOUT_SEC = 900.0
 HOLDER = "operator:event-graph-story-test"
+DRAFTS_SHARE_A_FAMILY = ("The drafts and the builder come from the same model family (Qwen). A cause that both miss may never reach "
+                         "Juniper's version, so few links added by her can mean good drafts, or a blind spot the two models share.")
 
 
 class WrongModel(RuntimeError):
@@ -40,6 +42,18 @@ class UnreadableReply(ValueError):
     def __init__(self, why: str, model: Optional[str] = None):
         super().__init__(why)
         self.model = model
+
+
+def seat_of(lane: Any) -> dict[str, Optional[str]]:
+    """Which model server the pool gave us, as the pool announces it."""
+    grant = lane.lease.grant
+    return {"lane": lane.lane, "role": grant.role, "profile": grant.profile_name}
+
+
+def refuse_other_seat(seat: dict[str, Optional[str]]) -> None:
+    """The model's name is the same on three profiles whose defaults differ, so the name alone proves too little."""
+    if (seat["role"], seat["profile"]) != (BUILDER_LANE, BUILDER_PROFILE):
+        raise WrongModel(f"the builder runs on {BUILDER_LANE} with {BUILDER_PROFILE}, and this seat is {seat['role']} with {seat['profile']}")
 
 
 def _model_name(name: Optional[str]) -> str:
@@ -74,7 +88,9 @@ def leased_ask(lane: Any) -> Ask:
         choice = (body.get("choices") or [{}])[0]
         if choice.get("finish_reason") == "length":
             raise UnreadableReply(CUT_OFF, str(body.get("model") or ""))
-        return Reply(str((choice.get("message") or {}).get("content") or ""), str(body.get("model") or ""))
+        used = body.get("usage") or {}
+        return Reply(str((choice.get("message") or {}).get("content") or ""), str(body.get("model") or ""),
+                     int(used.get("prompt_tokens") or 0), int(used.get("completion_tokens") or 0))
 
     return ask
 
@@ -105,20 +121,25 @@ def draft_waiting(gold: GoldStore) -> tuple[list[str], list[str]]:
 
 
 def draft_story(inputs: InputStore, gold: GoldStore, story_id: str, ask: Ask) -> str:
-    """One draft for Juniper to correct. Asked once: she is the check. Returns built or failed."""
+    """One draft for Juniper to correct. Asked once: she is the check. Returns built, cut or failed. It is
+    also the first sign of a story too long to answer, before the stories are locked."""
     gold.refuse_draft(story_id)
     ask = _only(ask, may_draft, "the builder's own model may not draft the answers it is tested on")
     built = build_story(inputs.load(story_id), ask, votes=1)
     if built.failed:
-        return "failed"
+        return "cut" if built.dropped[f"unreadable:{CUT_OFF}"] else "failed"
     model = next(m for c in built.conversations for m in c.models)
-    gold.save_draft(story_id, Draft(graph=built.graph, model=model, prompt_version=prompt_version(), made_at=now()))
+    gold.save_draft(story_id, Draft(graph=built.graph, model=model, prompt_version=prompt_version(), made_at=now(),
+                                     longest_answer=max(c.longest_answer for c in built.conversations)))
     return "built"
 
 
-def run(inputs: InputStore, gold: GoldStore, part: Part, ask: Ask, *, say: Callable[[str], None] = lambda s: None) -> dict[str, Any]:
-    """Every story of one part, three times each. A broken run (the seat was taken back) is carried on by the
+def run(inputs: InputStore, gold: GoldStore, part: Part, ask: Ask, *, seat: Optional[dict[str, Optional[str]]] = None,
+        say: Callable[[str], None] = lambda s: None) -> dict[str, Any]:
+    """Every story of one part, three times each. ``seat`` is kept with every answer. A broken run (the seat was taken back) is carried on by the
     same command, with the answers it already has."""
+    if seat is not None:
+        refuse_other_seat(seat)
     sha = builder_sha()
     allowed = permission(inputs, gold, part, sha)
     ids = list(allowed["held_out"]) if part == "held_out" else list(allowed["tuning"])
@@ -136,9 +157,10 @@ def run(inputs: InputStore, gold: GoldStore, part: Part, ask: Ask, *, say: Calla
                 continue
             built = build_story(story, ask)
             write_private(path, json.dumps({   # saved before anything is scored
-                "graph": built.graph.model_dump(mode="json"), "failed": built.failed,
+                "graph": built.graph.model_dump(mode="json"), "failed": built.failed, "seat": seat,
                 "conversations": [{"conversation_id": c.conversation_id, "outcome": c.outcome, "dropped": dict(c.dropped),
-                                   "raw": c.raw, "models": c.models} for c in built.conversations]}, indent=1))
+                                   "raw": c.raw, "models": c.models, "longest_prompt": c.longest_prompt,
+                                   "longest_answer": c.longest_answer} for c in built.conversations]}, indent=1))
             say(f"{story_id} run {n} of {RUNS_PER_STORY}: {'failed' if built.failed else 'done'}")
     result = score_saved(inputs, gold, run_id)
     gold.record("finished", run_id=run_id, scorer_sha=scorer_sha(), **{k: result[k] for k in TOTALS})
@@ -146,7 +168,8 @@ def run(inputs: InputStore, gold: GoldStore, part: Part, ask: Ask, *, say: Calla
 
 
 # What the record keeps of a result, and all that ``public_report`` gives away: counts, shares and model names.
-TOTALS = ("verdict", "models", "rows", "shares", "stories", "runs_each", "judgements", "answers_cut_off",
+TOTALS = ("verdict", "models", "seats", "rows", "shares", "by_story", "stories", "runs_each", "judgements", "pronouns_decided_by",
+          "answers_cut_off", "longest_prompt_tokens", "longest_answer_tokens", "answer_limit_tokens", "drafted_by",
           "times_that_differ_worst", "left_out_details_kept_worst", "her_first_grouping_against_her_corrections",
           "drafts_against_her_corrections", "scorer_changed_since_the_run_began")
 
@@ -163,7 +186,14 @@ def public_report(gold: GoldStore, part: Part) -> dict[str, Any]:
     return {"run_id": last["run_id"], "part": start["part"], "set_id": start["set_id"], "started_at": start["at"], "result_at": last["at"],
             **{k: start[k] for k in ("builder_sha", "prompt_sha", "prompt_version")}, "scorer_sha": last["scorer_sha"],
             **{k: last[k] for k in TOTALS}, "models": [_model_name(m) for m in last["models"]], "record_line_before_this_result": last["after"],
+            "about_the_drafts": DRAFTS_SHARE_A_FAMILY,
             "held_out_runs_so_far": [r["verdict"] or "UNFINISHED" for r in held_out_outcomes(ledger)]}
+
+
+def unreported(gold: GoldStore, folder: Path) -> list[str]:
+    """Finished runs with a verdict and no report file. A verdict nobody can read is easy to forget."""
+    final = {x["run_id"]: x["verdict"] for x in gold.ledger() if x["what"] in ("finished", "judged")}
+    return [r for r, v in final.items() if v != "NEEDS_JUDGEMENT" and not (folder / f"{r}.json").exists()]
 
 
 def _started(gold: GoldStore, run_id: str) -> dict[str, Any]:
@@ -181,6 +211,7 @@ def score_saved(inputs: InputStore, gold: GoldStore, run_id: str) -> dict[str, A
         refuse_if_changed(inputs, gold, next(e for e in gold.ledger() if e["what"] == "locked" and e["set_id"] == start["set_id"]))
     judgements = gold.judgements()
     stories, dropped, outcomes, models, steering, drafts, asked = [], Counter(), Counter(), set(), [], [], {}
+    seats, drafted_by, longest = set(), set(), Counter()
     for story_id in start["stories"]:
         story, corrected = inputs.load(story_id), gold.gold(story_id)
         if corrected is None or not corrected.right:
@@ -190,7 +221,9 @@ def score_saved(inputs: InputStore, gold: GoldStore, run_id: str) -> dict[str, A
             built = EventGraphV1.model_validate(saved["graph"])
             runs.append(score_run(story, built, corrected.graph, failed=saved["failed"], judgements=judgements))
             asked.update({i.key: i.kind for i in judgement_items(story, built, corrected.graph)})
+            seats.add(" / ".join(str(v) for v in saved["seat"].values()) if saved["seat"] else "not recorded")
             for c in saved["conversations"]:
+                longest |= Counter(prompt=c["longest_prompt"], answer=c["longest_answer"])   # the larger of each
                 dropped.update(c["dropped"])
                 outcomes[c["outcome"]] += 1
                 models.update(c["models"])
@@ -198,12 +231,15 @@ def score_saved(inputs: InputStore, gold: GoldStore, run_id: str) -> dict[str, A
         blank, draft = gold.blank(story_id), gold.draft(story_id)
         if draft is not None:
             drafts.append((draft.graph, corrected.graph))
+            drafted_by.add(_model_name(draft.model))
         if blank is not None:   # with no draft there was nothing to steer her, and a small difference proves nothing
             steering.append({"measured": True, **grouping_difference(blank.groups, corrected.graph)} if draft else {"measured": False})
     return {"run_id": run_id, "part": start["part"], "prompt_version": start["prompt_version"], "prompt_sha": start["prompt_sha"],
             "models": sorted(models) or ["no answer said which model gave it"], **verdict(stories, stories_needed=N_HELD_OUT if start["part"] == "held_out" else N_TUNING),
             "judgements": {"questions": len(asked), "answered": sum(k in judgements for k in asked),
                            "said_wrong": dict(sorted(Counter(kind for k, kind in asked.items() if judgements.get(k)).items()))},
+            "seats": sorted(seats), "drafted_by": sorted(drafted_by), "answer_limit_tokens": MAX_TOKENS,
+            "longest_prompt_tokens": longest["prompt"] or None, "longest_answer_tokens": longest["answer"] or None,
             "answers_cut_off": dropped[f"unreadable:{CUT_OFF}"],
             "scorer_changed_since_the_run_began": start["scorer_sha"] != scorer_sha(), "conversations": dict(outcomes), "dropped_by_checks": dict(sorted(dropped.items())),
             "her_first_grouping_against_her_corrections": steering,

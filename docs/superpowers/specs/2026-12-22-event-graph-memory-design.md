@@ -145,6 +145,8 @@ If this step fails, the memories are saved as they are today, and the failure is
 
 This step uses the model call path that distill already uses, under the same GPU hold. That path is still listed `unreviewed` in `config/integration/cortex_routing.yaml`. Patch 2 must get it reviewed before it adds a call.
 
+The live call must be the call that was tested: `CALL_OPTIONS`, `TEMPERATURES` and `MAX_TOKENS` from `orion/memory/events/build.py`, on the profile named there (`BUILDER_PROFILE`). Today's distill call turns thinking off, but its `structured_output_method: json_object_only` sends no `response_format`, because the gateway reads that option only when a schema comes with it. Patch 2 passes `response_format` itself, and a test compares the two calls.
+
 ### 4. Time
 
 Each `part_of` link stores `happened_at`, how exact it is (`minute`, `hour`, `day` or `unknown`), and the words it came from. "They operated at 2am" becomes 2am Denver time on the right date. With no stated time it stays `unknown`, and no order is claimed. `occurred_at` keeps its present meaning.

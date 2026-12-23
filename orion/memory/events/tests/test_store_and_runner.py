@@ -8,8 +8,10 @@ import os
 import re
 import stat
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+import yaml
 
 from orion.evals.leased_llm import LaneCallError, LaneRecalled
 from orion.memory.events import runner
@@ -20,6 +22,7 @@ from orion.memory.events.tests.stories_on_disk import add_held_out, clone, ready
 from orion.schemas.memory_event import EventGraphV1
 
 REPO = Path(__file__).resolve().parents[4]
+SEAT = {"lane": "agent", "role": "agent", "profile": runner.BUILDER_PROFILE}
 BAD = {"ferry": answer(none=["d1", "d2", "d3"])}   # misses the only stated cause
 
 
@@ -500,13 +503,73 @@ def test_the_public_report_holds_totals_and_no_story(tmp_path, command, capsys):
     ids = [c.conversation_id for s in STORIES.values() for c in s.conversations if len(c.conversation_id) > 6]
     for private in (*story_text(), *ids):
         assert private not in text + shown.out + shown.err
+    assert [x["story"] for x in report["by_story"]] == [1, 2, 3, 4, 5, 6] and report["seats"] == ["not recorded"]
+    assert report["drafted_by"] == ["ternary-bonsai-2-27b-pq2_0.gguf"] and "same model family" in report["about_the_drafts"]
+
+
+def test_the_builders_seat_is_checked_and_recorded(tmp_path, builder):
+    inputs, gold = ready(tmp_path)
+    grant = SimpleNamespace(role="agent", profile_name=runner.BUILDER_PROFILE)
+    assert runner.seat_of(SimpleNamespace(lane="agent", lease=SimpleNamespace(grant=grant))) == SEAT
+    for other in ({"role": "chat"}, {"profile": "qwen38-flash-next-iq3s-strata-1xv100-circe-chat"}, {"profile": None}):
+        with pytest.raises(runner.WrongModel):
+            runner.run(inputs, gold, "tuning", Recorded(), seat={**SEAT, **other})
+    assert [x["what"] for x in gold.ledger()] == ["locked"]
+    assert runner.run(inputs, gold, "tuning", Recorded(), seat=SEAT)["seats"] == [f"agent / agent / {runner.BUILDER_PROFILE}"]
+    # The distiller's route may use the same seat and no other, and the pinned profile is the one with the pinned model.
+    pool = yaml.safe_load((REPO / "config" / "gpu_pool.yaml").read_text())
+    assert pool["classes"]["memory_distill"]["roles"] == pool["classes"]["operator_agent"]["roles"] == [runner.BUILDER_LANE]
+    profiles = yaml.safe_load((REPO / "config" / "llm_profiles.yaml").read_text())["profiles"]
+    assert profiles[runner.BUILDER_PROFILE]["model_id"] == runner.BUILDER_MODEL
+
+
+def test_the_longest_answer_is_known_from_the_draft_on(tmp_path, builder):
+    inputs, gold = stores(tmp_path)
+    inputs.save(FERRY)
+    gold.save_plan(StoryPlan(story_id="ferry", part="tuning"))
+
+    def sized(prompt, temperature, model=DRAFTER):
+        lane = Lane({"model": model, "usage": {"prompt_tokens": 900, "completion_tokens": 321},
+                     "choices": [{"message": {"content": Recorded()(prompt, temperature).text}}]})
+        return runner.leased_ask(lane)(prompt, temperature)
+
+    def cut(prompt, temperature):
+        raise runner.UnreadableReply(runner.CUT_OFF, DRAFTER)
+    assert runner.draft_story(inputs, gold, "ferry", cut) == "cut" and gold.draft("ferry") is None
+    assert runner.draft_story(inputs, gold, "ferry", sized) == "built" and gold.draft("ferry").longest_answer == 321
+    inputs, gold = ready(tmp_path / "all")
+    r = runner.run(inputs, gold, "tuning", lambda p, t: sized(p, t, MODEL))
+    assert (r["longest_prompt_tokens"], r["longest_answer_tokens"], r["answer_limit_tokens"]) == (900, 321, runner.MAX_TOKENS)
+
+
+def test_a_verdict_without_a_report_is_named_until_the_file_is_there(tmp_path, command, capsys):
+    root, out = tmp_path / "gold", tmp_path / "results"
+    inputs, gold = ready(root)
+    r = runner.run(inputs, gold, "held_out", Recorded())
+    assert runner.unreported(gold, out) == []                # it still waits for her answers
+    judge_all(inputs, gold, r["run_id"])
+    command.say_unreported(gold)
+    assert r["run_id"] in capsys.readouterr().err
+    assert command.main(["--root", str(root), "report", "--out", str(out)]) == 0
+    assert runner.unreported(gold, out) == []
+
+
+def test_candidates_print_a_size_and_no_text(tmp_path, command, capsys, monkeypatch):
+    pool = store_mod.Pool(conversations=list(FERRY.conversations), things={c.conversation_id: list(FERRY.things) for c in FERRY.conversations})
+    monkeypatch.setattr("orion.memory.events.source.host_fetch", lambda: None)
+    monkeypatch.setattr("orion.memory.events.source.load_pool", lambda fetch, **kw: pool)
+    assert command.main(["--root", str(tmp_path / "gold"), "candidates"]) == 0
+    shown = capsys.readouterr().out
+    assert int(re.search(r"about (\d+) tokens to read", shown).group(1)) > 500
+    for text in story_text():
+        assert text not in shown
 
 
 # --- the command ----------------------------------------------------------------------------------------------------------------
 
 
 @pytest.fixture
-def command(monkeypatch):
+def command(monkeypatch, tmp_path):
     spec = importlib.util.spec_from_file_location("event_graph_story_test", REPO / "scripts" / "event_graph_story_test.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -522,6 +585,8 @@ def command(monkeypatch):
         def __exit__(self, *a):
             return False
     monkeypatch.setattr(mod, "operator_lane_sync", Seat)
+    monkeypatch.setattr(mod.runner, "seat_of", lambda lane: SEAT)
+    monkeypatch.setattr(mod, "RESULTS", tmp_path / "results")
     monkeypatch.setattr(mod.runner, "leased_ask", lambda lane: Recorded(model=DRAFTER if lane == "agent-gpu2" else MODEL))
     mod.lanes = lanes
     return mod

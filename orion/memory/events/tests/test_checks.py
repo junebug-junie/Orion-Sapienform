@@ -11,7 +11,7 @@ from pydantic import ValidationError
 
 from orion.memory.events import prompt as prompt_mod
 from orion.memory.events.build import MAX_ATTEMPTS, build_conversation, build_story, candidates_for
-from orion.memory.events.checks import basis_label, check_answer, grounding_text, unknown_names, words_in_her_messages, wrong_pronouns
+from orion.memory.events.checks import basis_label, check_answer, grounding_text, pronoun_basis, unknown_names, words_in_her_messages, wrong_pronouns
 from orion.memory.events.prompt import BuildInput, parse_answer, render_prompt
 from orion.memory.events.runner import UnreadableReply
 from orion.memory.events.tests.stories import (
@@ -221,6 +221,19 @@ def test_names_come_from_the_chat_or_the_people_shown():
 ])
 def test_pronouns_are_stated_ones(text, story, wrong):
     assert wrong_pronouns(text, story.things, story.turns) == wrong
+
+
+@pytest.mark.parametrize("text, basis", [
+    ("Juniper lost her batch.", "stated"),
+    ("Wendell brought her own tools.", "stated"),                  # refused, because his are stated
+    ("Tamsin dropped his paddle.", "only_that_the_chat_uses_it"),  # nobody stated hers
+    ("He fixed it.", "only_that_the_chat_uses_it"),                # nobody is named
+    ("Orion said it would wait.", "they_or_it_not_checked"),
+    ("Odile dropped their paddle.", "they_or_it_not_checked"),
+    ("The ferry left.", "no_pronoun"),
+])
+def test_what_a_pronoun_was_checked_against_is_known(text, basis):
+    assert pronoun_basis(text, KILN.things) == basis
 
 
 @pytest.mark.parametrize("change, kept", [

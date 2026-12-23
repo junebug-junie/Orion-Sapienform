@@ -49,6 +49,18 @@ SOURCES = (SOURCE, VERIFY_SOURCE)
 # An answer Hub did not store is sent again this many days after the letter may no longer be offered. A letter offered on
 # its last day can be taken on a day later, and its run ends a day after that.
 ANSWER_DAYS = 3
+# Why a fix ended "unclear" or "never_ran", for a reader that must not parse the reason's words. Only a fix has one, not the
+# check after its merge.
+CAUSES = (
+    "reply_malformed", "reply_empty",
+    "receipts_missing",   # the turn's record holds no list of receipts at all: nothing is known about what it read
+    "parts_no_receipt",   # a part has no receipt: never run, or its command failed
+    "parts_not_whole",    # every part ran, and one came back cut, shared a call, or may have gone to a sub-agent
+    "pull_not_found", "pull_not_orions", "pull_not_in_run", "pull_not_tied",
+    "run_failed", "run_cancelled",
+    "reply_not_delivered",  # it had a GPU, no failure is on record, and no reply was delivered
+    "let_go", "no_gpu", "no_record")
+NO_RECORD = "no record of the run"
 # What a delivered reply can end as. ``never_ran`` is not one: no reply exists.
 DELIVERED = ("review", "nothing_to_fix", "blocked", "unclear")
 SUBJECT_REF = "orion:letter_chore"
@@ -277,10 +289,10 @@ def label(verdict: str, day: str) -> str:
     return _LABELS[verdict].format(day=day)
 
 
-_PAYLOAD_TEXT = {"concern_id": 64, "act_id": 200, "run_id": 80, "pr_url": 500, "reason": REASON_CAP, "merged_at": 40,
-                 "merge_commit_sha": 64, "evidence": 600, "looked_at": 40}
-_PAYLOAD_COUNTS = ("note_md_chars", "carry_forward_chars", "letter_parts", "letter_parts_read", "attempt", "pr_number",
-                   "result_chars")
+_PAYLOAD_TEXT = {"concern_id": 64, "act_id": 200, "run_id": 80, "pr_url": 500, "reason": REASON_CAP, "cause": 40,
+                 "named_pr_url": 500, "merged_at": 40, "merge_commit_sha": 64, "evidence": 600, "looked_at": 40}
+_PAYLOAD_COUNTS = ("note_md_chars", "carry_forward_chars", "letter_parts", "letter_parts_ran", "letter_parts_read", "attempt",
+                   "pr_number", "result_chars")
 
 
 def payload(*, day: str, verdict: str, facts: Mapping[str, Any]) -> dict[str, Any]:
@@ -300,6 +312,14 @@ def settled_kind(card: Mapping[str, Any]) -> Optional[str]:
 
 
 # --- the turn -----------------------------------------------------------------------------------
+
+
+def branch_name(day: str) -> str:
+    """The worktree name the turn is given. Its id ties the pull request to this letter.
+
+    The name is public. The id is a plain hash of the letter's date, so somebody could work out which day's letter it was,
+    and nothing about what the letter says."""
+    return f"letter-{concern_id_for(day)}"
 
 
 def dig_command(day: str, part: int) -> str:
@@ -324,13 +344,16 @@ def carry_instructions(day: str, *, why: str, repo: str, run_id: str, note_md: s
         f"{reads}\n\n"
         "Then pick AT MOST ONE concrete defect in this repo that the letter points at, and fix it. If nothing in it "
         "is a repo defect you can fix, that is a real answer: end with NOTHING_TO_FIX.\n"
-        "- Work in a new worktree from scripts/new_worktree.sh. Never in the primary checkout.\n"
+        f"- Work in a new worktree: scripts/new_worktree.sh fix {branch_name(day)}. Never in the primary checkout. Keep that "
+        f"branch name: Hub knows this run's pull request by it. If it is taken, add -2 at the end. If the branch must have another name, put {concern_id_for(day)} in "
+        "the text of the pull request.\n"
         "- Spend at most two hours. Run the tests for what you touched, and have a sub-agent review the change.\n"
         "- The repo is public. Commits, the pull request title and its body hold technical facts about the repo only: "
         "never a line of the letter, a name, or anything personal. Run scripts/check_personal_terms.py before you push.\n"
         "- When the tests and the review pass, open a pull request that is ready for review, with the plain-language "
         "brief (.agents/wiki/pull-request-brief.md) and a report file. If the work is partial, open it as a draft.\n"
-        "- Never merge. Juniper merges.\n\n"
+        "- Never merge. Juniper merges.\n"
+        "- If you wrote a fix but could not push it or open the pull request, that is BLOCKED: say why.\n\n"
         "The last line of your reply is exactly one of:\n"
         f"https://github.com/{repo}/pull/<number>  (one you opened in this run; Hub checks that)\n"
         "NOTHING_TO_FIX: <reason>\n"
@@ -356,29 +379,41 @@ def cited(text: str, shown: Iterable[str]) -> list[str]:
 # --- the evidence gate --------------------------------------------------------------------------
 
 
-def parts_read(receipts: Iterable[Any], day: str, lengths: list[int]) -> list[int]:
-    """Which parts of the letter the turn received whole, from the harness's own record of its commands.
-
-    ``result_error_lines`` is not asked: a letter about bugs can hold a line that starts with "Error:". A dig that
-    fails exits non-zero and leaves no receipt.
-    """
+def _part_receipts(receipts: Iterable[Any], day: str) -> Iterable[tuple[str, Any]]:
+    """(part as written, result_chars) of every receipt for a part of this day's letter."""
     from orion.dig.invocation import is_direct_dig_argv, shell_tokens
 
-    found: set[int] = set()
     for row in receipts:
         if not isinstance(row, Mapping) or row.get("kind") != "dig":
             continue
-        chars = row.get("result_chars")
-        if not isinstance(chars, int) or isinstance(chars, bool):
-            continue  # an older governor, or a call that ran something else as well
         argv = shell_tokens(str(row.get("url") or "")) or []
         if not is_direct_dig_argv(argv):
             continue
         args = argv[argv.index("orion.dig") + 1:]
-        if len(args) != 3 or args[:2] != ["day-letter", day]:
-            continue
+        if len(args) == 3 and args[:2] == ["day-letter", day]:
+            yield args[2], row.get("result_chars")
+
+
+def parts_ran(receipts: Iterable[Any], day: str, lengths: list[int]) -> list[int]:
+    """Which parts have a receipt, whoever received them. A command that failed leaves none. More than ``parts_read``
+    means: run, not proven whole."""
+    asked = {part for part, _ in _part_receipts(receipts, day)}
+    return [number for number in range(1, len(lengths) + 1) if str(number) in asked]
+
+
+def parts_read(receipts: Iterable[Any], day: str, lengths: list[int]) -> list[int]:
+    """Which parts of the letter the turn received whole, from the harness's own record of its commands.
+
+    A length is the header line and the part together, on both sides, so a part cut by one character is not whole.
+    ``result_error_lines`` is not asked: a letter about bugs can hold a line that starts with "Error:". A dig that
+    fails exits non-zero and leaves no receipt.
+    """
+    found: set[int] = set()
+    for part, chars in _part_receipts(receipts, day):
+        if not isinstance(chars, int) or isinstance(chars, bool):
+            continue  # an older governor, a call that ran something else as well, or maybe a sub-agent's
         for number, need in enumerate(lengths, start=1):
-            if args[2] == str(number) and chars >= need:
+            if part == str(number) and chars >= need:
                 found.add(number)
     return sorted(found)
 
@@ -390,33 +425,47 @@ def read_reply(text: str, *, repo: str = DEFAULT_REPO) -> dict[str, Any]:
         found = pattern.match(last)
         if found:
             return {"kind": kind, "reason": " ".join(found.group(1).split())}  # cut only after the name check: a cut name is not found
+    if not last:
+        return {"kind": "unclear", "cause": "reply_empty", "reason": "the reply was empty"}
     url = pull_url_at_end(last)
     if url and pull_in_repo(url, repo):
         return {"kind": "review", "url": url}
-    return {"kind": "unclear", "reason": "the reply did not end with a pull request in this repo, NOTHING_TO_FIX or BLOCKED"}
+    return {"kind": "unclear", "cause": "reply_malformed", "reason": "the reply did not end with a pull request in this repo, NOTHING_TO_FIX or BLOCKED"}
 
 
-def pull_not_from_run(pull: Optional[Mapping[str, Any]], *, ordered_at: Optional[datetime]) -> Optional[str]:
-    """Why GitHub's record of the pull request a reply names is not this run's work. None when it is.
+def pull_not_from_run(pull: Optional[Mapping[str, Any]], *, day: str, ordered_at: Optional[datetime]) -> Optional[tuple[str, str]]:
+    """(cause, reason) when GitHub's record of the pull request a reply names is not this run's work. None when it is.
+
+    Two of Orion's runs can overlap, so the login and the time are not enough: the branch name or the body must hold the
+    id this run was given (``branch_name``).
 
     ``pull`` None means GitHub has no such pull request. Whether the change is a good answer to the letter is for the
     review on the pull request; this only stops a link to somebody else's, or to an older one, counting as a fix.
     """
     if pull is None:
-        return "GitHub has no pull request at the link the reply ended with"
+        return "pull_not_found", "GitHub has no pull request at the link the reply ended with"
     user = pull.get("user")
     if not isinstance(user, Mapping) or user.get("login") != ORION_GITHUB_LOGIN:
-        return "the pull request the reply ended with was not opened by Orion"
+        return "pull_not_orions", "the pull request the reply ended with was not opened by Orion"
     opened = merged_when(str(pull.get("created_at") or ""))
     if opened is None or ordered_at is None or opened < ordered_at:
-        return "the pull request the reply ended with was not opened during this run"
+        return "pull_not_in_run", "the pull request the reply ended with was not opened during this run"
+    head = pull.get("head")
+    ref = head.get("ref") if isinstance(head, Mapping) else None
+    if not any(concern_id_for(day) in str(text or "") for text in (ref, pull.get("body"))):
+        return "pull_not_tied", "neither the branch nor the text of the pull request names this run"
     return None
 
 
-def judge(reply: Mapping[str, Any], *, parts: int, read: list[int]) -> dict[str, Any]:
-    """The verdict. "Nothing to fix" is a claim about the whole letter, so it needs every part received whole."""
+def judge(reply: Mapping[str, Any], *, parts: int, read: list[int], ran: Optional[list[int]]) -> dict[str, Any]:
+    """The verdict. "Nothing to fix" is a claim about the whole letter, so it needs every part received whole.
+    ``ran`` None: the turn's record holds no receipts at all."""
     if reply.get("kind") == "nothing_to_fix" and (parts < 1 or len(read) < parts):
-        return {"kind": "unclear", "reason": f"it said nothing to fix, but {len(read)} of {parts} letter parts were read whole"}
+        if ran is None:
+            return {"kind": "unclear", "cause": "receipts_missing",
+                    "reason": "it said nothing to fix, but the turn's record does not say what it read"}
+        return {"kind": "unclear", "cause": "parts_not_whole" if parts and len(ran) >= parts else "parts_no_receipt",
+                "reason": f"it said nothing to fix, but {len(read)} of {parts} letter parts were read whole ({len(ran)} have a receipt)"}
     return dict(reply)
 
 
@@ -439,7 +488,7 @@ def close_from_detail(detail: Optional[str]) -> dict[str, Any]:
 
 def never_ran_reason(events: Iterable[Mapping[str, Any]]) -> Optional[str]:
     """Why a run that ended never got a GPU, from its events oldest first. None when it did get one."""
-    reason = "no record of the run"
+    reason = NO_RECORD
     for row in events:
         event = row.get("event")
         if event == "run.resource_granted":
@@ -453,13 +502,19 @@ def never_ran_reason(events: Iterable[Mapping[str, Any]]) -> Optional[str]:
     return reason[:200]
 
 
+def ended_cause(events: Iterable[Mapping[str, Any]]) -> str:
+    """Why a run that did get a GPU left no reply."""
+    seen = {row.get("event") for row in events}
+    return "run_failed" if "run.failed" in seen else "run_cancelled" if "run.cancelled" in seen else "reply_not_delivered"
+
+
 __all__ = [
-    "CARRY_FORWARD_CAP", "CHECK_SEC", "DELIVERED", "EVENT_PREFIX", "HORIZON_SEC", "NOW_ITEMS", "ORION_GITHUB_LOGIN", "PREFIX", "PROGRESS_KEY",
-    "ROUTE", "SOURCE", "SOURCES", "SUBJECT_REF", "TIMEOUT_SEC", "VERDICTS", "VERIFY_PREFIX", "VERIFY_SOURCE",
-    "VERIFY_VERDICTS", "card_of", "carry_instructions", "cited",
-    "close_from_detail", "concern_for", "concern_id_for", "decide", "delivery_detail", "dig_command", "dump_progress",
-    "empty_progress", "event_id", "event_ref", "in_offer_window", "judge", "label", "letter_day", "letter_is_open",
-    "never_ran_reason", "note", "now_block", "offer_window", "part_lengths", "parts_read", "payload", "placed", "placed_ref",
-    "progress_from_raw", "pull_not_from_run", "read_reply", "refusal_from_answer", "settled_kind", "unstored_offer",
-    "worth_storing",
+    "CARRY_FORWARD_CAP", "CAUSES", "CHECK_SEC", "DELIVERED", "EVENT_PREFIX", "HORIZON_SEC", "NOW_ITEMS", "NO_RECORD",
+    "ORION_GITHUB_LOGIN", "PREFIX", "PROGRESS_KEY", "ROUTE", "SOURCE", "SOURCES", "SUBJECT_REF", "TIMEOUT_SEC",
+    "VERDICTS", "VERIFY_PREFIX", "VERIFY_SOURCE", "VERIFY_VERDICTS", "branch_name", "card_of", "carry_instructions",
+    "cited", "close_from_detail", "concern_for", "concern_id_for", "decide", "delivery_detail", "dig_command",
+    "dump_progress", "empty_progress", "ended_cause", "event_id", "event_ref", "in_offer_window", "judge", "label",
+    "letter_day", "letter_is_open", "never_ran_reason", "note", "now_block", "offer_window", "part_lengths",
+    "parts_ran", "parts_read", "payload", "placed", "placed_ref", "progress_from_raw", "pull_not_from_run",
+    "read_reply", "refusal_from_answer", "settled_kind", "unstored_offer", "worth_storing",
 ]

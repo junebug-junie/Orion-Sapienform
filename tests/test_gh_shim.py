@@ -658,3 +658,24 @@ def test_read_only_catches_a_gh_call_inside_a_written_script(tmp_path):
     assert "after=3" in on.stdout and "read-only on GitHub" in on.stderr
     off = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
     assert "ran args=pr comment 1 --body from a script" in off.stdout   # without the switch: unchanged
+
+
+@pytest.mark.parametrize("args", [
+    ["pr", "merge", "5", "--subject", "-h"],
+    ["pr", "merge", "5", "--subject", "--help"],
+    ["issue", "comment", "5", "-b", "-h"],
+    # -f is --fill here, a flag with no value, so --title takes -h (the shim reads -f as gh api's field flag).
+    ["pr", "create", "-f", "--title", "-h"],
+])
+def test_a_flag_value_of_h_is_not_a_help_request(tmp_path, args):
+    # Issue #4247: gh gives --subject the value "-h" and merges for real; the shim saw "help" and ran as Juniper.
+    assert "token=BOTTOKEN" in _run(tmp_path, args, CLAUDECODE="1"), args
+    refused = _nobot(tmp_path, args)
+    assert refused.returncode == 3 and "ran" not in refused.stdout, args
+
+
+@pytest.mark.parametrize("args", [["pr", "merge", "5", "-h"], ["pr", "merge", "5", "--subject", "x", "-h"],
+                                  ["pr", "merge", "5", "--subject=x", "--help"]])
+def test_a_plain_help_request_still_needs_no_token(tmp_path, args):
+    r = _nobot(tmp_path, args)
+    assert r.returncode == 0 and "ran" in r.stdout and "REFUSED" not in r.stderr, args

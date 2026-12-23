@@ -53,6 +53,14 @@ class Settings(BaseSettings):
     FRAME_RETENTION_SECONDS: int = 300
     JPEG_QUALITY: int = 90
 
+    # Webcam only (app/eye_state.py). While PAUSE_FILE exists the camera is
+    # released (so a video call can use it) and nothing is published. A picture
+    # whose 99th-percentile brightness (0-255) is at or below COVERED_MAX is
+    # black (lid, shutter, no light) and is not published either. Both read
+    # downstream as "camera dark", never as "nobody there". Empty / 0 disables.
+    RETINA_PAUSE_FILE: str = ""
+    RETINA_COVERED_MAX_BRIGHTNESS: float = 16.0
+
     HEALTH_INTERVAL_SECONDS: float = 10.0
     # Publisher watchdog. Nothing published for this long, outside an
     # expected quiet state (RTSP quiet wait, Ring between events) ->

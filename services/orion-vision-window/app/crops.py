@@ -6,7 +6,7 @@ orion-vision-host marks tracked-label boxes (``want_crop_embeddings``) with a
 person crops, a ``face_embedding`` + ``face_thumb_ref``). Every such box is
 forwarded, with or without a vector: zone head counts (the patio) count them
 all. Boxes the host did not mark (untracked labels, streams that did not ask)
-are not forwarded, so this lane stays silent for cam0/carbon.
+are not forwarded.
 """
 
 from __future__ import annotations

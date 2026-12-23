@@ -28,6 +28,9 @@ from orion.schemas.memory_event import (
 # three near-copies agreeing would prove nothing.
 TEMPERATURES = (0.2, 0.7, 0.7)
 MAX_TOKENS = 8192
+# Here, so that builder_sha covers them: another model or other options are another builder.
+BUILDER_MODEL = "qwen3.8-flash-next-iq3_s"   # name and quant, as the lane answers: ``model_id`` in config/llm_profiles.yaml
+CALL_OPTIONS = {"response_format": {"type": "json_object"}, "chat_template_kwargs": {"enable_thinking": False}}
 MAX_ATTEMPTS = 3                          # per answer, as the live step will have
 CANDIDATE_RECENT = timedelta(hours=72)
 CANDIDATE_WINDOW = timedelta(days=30)
@@ -71,7 +74,7 @@ class StoryBuild:
 
 
 def builder_sha() -> str:
-    """The prompt and the code that decides what is kept. The stop rule allows changing these once."""
+    """The prompt, the model and the code that decides what is kept. The stop rule allows changing these once."""
     digest = hashlib.sha256()
     for path in (prompt.PROMPT_PATH, *(Path(m.__file__) for m in (prompt, checks, contracts)), Path(__file__)):
         digest.update(path.read_bytes())

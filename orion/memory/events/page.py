@@ -589,6 +589,7 @@ class Page:
         finish = finish or not left
         for story_id, item in [x for x in every if x[1].key in given] if finish else left:
             groups.setdefault((story_id, item.text, item.context), []).append(item)
+        which = f'<input type="hidden" name="run" value="{e(run_id)}">'   # a newer run may wait by the time she answers
         cards = []
         for (story_id, text, context), items in list(groups.items())[:None if finish else JUDGE_AT_ONCE]:
             lead = (f'<p>Your words: <strong>"{e(text)}"</strong></p><p>The builder says they show this: {e(context)}</p>'
@@ -601,31 +602,35 @@ class Page:
                          f'rel="noreferrer">Open {e(story_id)}</a></p></div>')
         if finish:
             return self._frame("Your answers", self._back() + "<p>These are your answers so far. Change any that is not right. "
-                               "Nothing counts until you press the button at the end, and a card with no tick is asked again.</p>"
-                               f'<form method="post" action="{self.base}/judge">{"".join(cards)}'
+                               "Nothing counts until you press the button at the end, and a card with no tick, or with both, is asked again.</p>"
+                               f'<form method="post" action="{self.base}/judge">{which}{"".join(cards)}'
                                '<input type="hidden" name="do" value="finish"><button class="main">These are my answers</button></form>')
         enough = (f'<p>You ticked something that is wrong, and one is enough to fail the test. '
                   f'<a href="{self.base}/judge/finish">Check your answers and finish</a>, or go on.</p>'
                   if any(given.get(i.key) for _, i in every) else "")
         return self._frame("The builder's answers", self._back() + f"<p>{len(groups)} left. Every card needs a tick: what is wrong, or that nothing is. "
-                           f"A card with no tick is asked again. You can change your answers at the end.</p>{enough}"
-                           f'<form method="post">{"".join(cards)}<button class="main">Save these answers</button></form>')
+                           f"A card with no tick, or with both, is asked again. You can change your answers at the end.</p>{enough}"
+                           f'<form method="post">{which}{"".join(cards)}<button class="main">Save these answers</button></form>')
 
     def _post_judge(self, form: dict[str, list[str]]) -> tuple[int, str]:
-        run_id = runner.waiting_run(self.gold)
-        if run_id is not None:
-            cards: dict[tuple[str, str, str], list[str]] = {}
-            for story_id, item in runner.questions(self.inputs, self.gold, run_id):
-                cards.setdefault((story_id, item.text, item.context), []).append(item.key)
-            seen, bad, fine = (set(form.get(name, [])) for name in ("seen", "bad", "fine"))
-            answers: dict[str, Optional[bool]] = {}
-            for keys in cards.values():
-                shown = [k for k in keys if k in seen]
-                answered = bool(bad & set(shown) or fine & set(shown))
-                answers.update({k: k in bad if answered else None for k in shown})   # wrong wins over "nothing is wrong"
-            self.gold.add_judgements(answers)
-            if (form.get("do") or [""])[0] == "finish" and None not in answers.values():
-                runner.settle(self.inputs, self.gold, run_id)
+        run_id = (form.get("run") or [""])[0]
+        if not any(x["what"] in ("finished", "judged") and x["run_id"] == run_id for x in self.gold.ledger()):
+            return 409, self._frame("Not saved", "<p>This page does not say which run it is about. Nothing was saved. "
+                                    f'<a href="{self.base}/judge">Open the questions again</a>.</p>')
+        if any(x["what"] == "judged" and x["run_id"] == run_id for x in self.gold.ledger()):
+            return 409, self._frame("Not saved", "<p>You finished judging this run already. Its result stands, and nothing was changed.</p>" + self._back())
+        cards: dict[tuple[str, str, str], list[str]] = {}
+        for story_id, item in runner.questions(self.inputs, self.gold, run_id):
+            cards.setdefault((story_id, item.text, item.context), []).append(item.key)
+        seen, bad, fine = (set(form.get(name, [])) for name in ("seen", "bad", "fine"))
+        answers: dict[str, Optional[bool]] = {}
+        for keys in cards.values():
+            shown = {k for k in keys if k in seen}
+            answered = bool(bad & shown) != bool(fine & shown)   # neither, or both, is no answer
+            answers.update({k: k in bad if answered else None for k in shown})
+        self.gold.add_judgements(answers)
+        if (form.get("do") or [""])[0] == "finish" and None not in answers.values() and runner.waiting_run(self.gold) == run_id:
+            runner.settle(self.inputs, self.gold, run_id)
         return 303, self.base + ("/judge" if runner.waiting_run(self.gold) else "/")
 
 

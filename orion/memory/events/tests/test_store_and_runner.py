@@ -394,6 +394,41 @@ def test_the_held_out_stories_wait_for_a_clean_tuning_run_of_this_builder(tmp_pa
     assert sum(e["what"] == "started" and e["part"] == "held_out" for e in gold.ledger()) == 1
 
 
+@pytest.mark.tuning_first
+def test_the_second_round_with_every_rule_on(tmp_path, builder):
+    inputs, gold = ready(tmp_path)
+    runner.run(inputs, gold, "tuning", Recorded())
+    assert runner.run(inputs, gold, "held_out", Recorded(BAD))["verdict"] == "FAIL"
+    builder("v2")
+    add_held_out(inputs, gold, "-new")
+    lock(inputs, gold)
+    with pytest.raises(Refused, match="tuning stories"):
+        runner.run(inputs, gold, "held_out", Recorded())
+    runner.run(inputs, gold, "tuning", Recorded())
+    r = runner.run(inputs, gold, "held_out", Recorded())
+    assert judge_all(inputs, gold, r["run_id"])["verdict"] == "PASS"
+    runner.run(inputs, gold, "tuning", Recorded(BAD))                  # a later tuning run does not hide the result
+    report = runner.public_report(gold, "held_out")
+    assert (report["verdict"], report["held_out_runs_so_far"]) == ("PASS", ["FAIL", "PASS"])
+    assert runner.public_report(gold, "tuning")["verdict"] == "FAIL"
+
+
+def test_a_cut_answer_from_another_model_stops_the_run_and_fails_nobody(tmp_path, builder):
+    inputs, gold = ready(tmp_path)
+    cut = Lane({"model": DRAFTER, "choices": [{"message": {"content": "{"}, "finish_reason": "length"}]})
+    with pytest.raises(runner.WrongModel):
+        runner.run(inputs, gold, "held_out", runner.leased_ask(cut))
+    assert gold.ledger()[-1]["what"] == "started" and len(cut.bodies) == 1
+
+
+def test_the_builders_hash_covers_its_model_and_options():
+    from orion.memory.events import build
+
+    text = Path(build.__file__).read_text()
+    assert f'BUILDER_MODEL = "{runner.BUILDER_MODEL}"' in text and "CALL_OPTIONS = {" in text
+    assert runner.CALL_OPTIONS is build.CALL_OPTIONS
+
+
 def test_only_the_pinned_model_and_quant_is_the_builder():
     assert runner.is_builder_model(MODEL)
     for other in ("qwen3.8-flash-next-ud-q5_k_xl", "qwen3.8-flash-next", "agent", "", None, DRAFTER):

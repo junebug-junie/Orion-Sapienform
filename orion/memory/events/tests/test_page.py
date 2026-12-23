@@ -336,7 +336,7 @@ def test_a_tick_on_the_judging_page_fails_the_run(tmp_path, web):
     b = web(inputs, gold)
     f = b.form("/judge")
     key = f.values["seen"][0]
-    b.ask("POST", "/judge", {**f.values, "bad": key, "fine": f.values["seen"], "seen": [*f.values["seen"], "never-asked"]})
+    b.ask("POST", "/judge", {**f.values, "bad": key, "seen": [*f.values["seen"], "never-asked"]})
     assert "never-asked" not in gold.judgements()
     assert runner.waiting_run(gold) and "one is enough to fail the test" in b.ask("GET", "/judge")[1]   # not final yet
     review = b.form("/judge/finish")
@@ -355,6 +355,8 @@ def test_a_card_she_passed_over_has_no_answer(tmp_path, web):
     f = b.form("/judge")
     b.ask("POST", "/judge", f.values)                                  # she pressed the button and ticked nothing
     assert gold.judgements() == {} and b.form("/judge").values["seen"] == f.values["seen"]
+    b.ask("POST", "/judge", {**f.values, "fine": f.values["seen"][0], "bad": f.values["seen"][0]})
+    assert gold.judgements() == {}                                     # both ticks: that is no answer either
     b.ask("POST", "/judge", {**f.values, "fine": f.values["seen"][0]})
     assert set(gold.judgements().values()) == {False} and len(gold.judgements()) < len(f.values["seen"])
     gold.add_judgements({i.key: False for _, i in runner.to_judge(inputs, gold, run_id)})
@@ -368,6 +370,25 @@ def test_a_card_she_passed_over_has_no_answer(tmp_path, web):
     last = gold.ledger()[-1]
     n = len(runner.questions(inputs, gold, run_id))
     assert last["verdict"] == "PASS" and last["judgements"] == {"questions": n, "answered": n, "said_wrong": {}}
+
+
+def test_her_answers_go_to_the_run_the_page_was_about(tmp_path, web):
+    inputs, gold = ready(tmp_path)
+    held = runner.run(inputs, gold, "held_out", Recorded())["run_id"]
+    b = web(inputs, gold)
+    f = b.form("/judge")
+    runner.run(inputs, gold, "tuning", Recorded())                     # a newer run waits before she presses Save
+    assert runner.waiting_run(gold) != held
+    assert b.ask("POST", "/judge", {**f.values, "fine": f.values["seen"]})[0] == 303
+    assert set(gold.judgements()) == set(f.values["seen"])
+    assert b.ask("POST", "/judge", {**f.values, "run": "none"})[0] == 409
+    gold.add_judgements({i.key: False for _, i in runner.to_judge(inputs, gold, held)})
+    while (waiting := runner.waiting_run(gold)):
+        gold.add_judgements({i.key: False for _, i in runner.to_judge(inputs, gold, waiting)})
+        last = b.form("/judge").values
+        b.ask("POST", "/judge", last)
+    before = gold.judgements()
+    assert b.ask("POST", "/judge", {**f.values, "bad": f.values["seen"]})[0] == 409 and gold.judgements() == before    # an old tab
 
 
 # --- nothing she typed is lost, and nobody else gets in ------------------------------------------------------------------

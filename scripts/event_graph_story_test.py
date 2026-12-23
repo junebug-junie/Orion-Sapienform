@@ -5,7 +5,7 @@
     correct      open the page where Juniper chooses, corrects, locks and judges the stories.
     draft        a second local model drafts each chosen story (Ternary Bonsai on gpu2).
     run          the builder under test, on --part tuning or --part held-out. Prints totals.
-    report       the newest result as a file for the repo, where Orion can read it. Counts, shares and hashes only.
+    report       the newest held-out result (or --part tuning) as a file for the repo, where Orion can read it. Counts, shares and hashes only.
 
 Real stories stay in ~/.orion/event-graph-gold, readable by the owner only. Nothing here prints story text.
 ``draft`` and ``run`` need ORION_BUS_URL (the GPU pool). When Orion needs the seat back they stop with exit
@@ -108,11 +108,11 @@ def cmd_run(args: argparse.Namespace, inputs: InputStore, gold: GoldStore) -> in
 
 
 def cmd_report(args: argparse.Namespace, inputs: InputStore, gold: GoldStore) -> int:
-    report = runner.public_report(gold)
+    report = runner.public_report(gold, args.part.replace("-", "_"))
     args.out.mkdir(parents=True, exist_ok=True)
     path = args.out / f"{report['run_id']}.json"
     path.write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
-    print(f"{report['verdict']}: written to {path}. Commit it with the pull request that uses the result.")
+    print(f"{args.part}, {report['verdict']}: written to {path}. Commit it with the pull request that uses the result.")
     return 0
 
 
@@ -133,6 +133,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--part", required=True, choices=("tuning", "held-out"))
     p.set_defaults(run=cmd_run)
     p = sub.add_parser("report")
+    p.add_argument("--part", default="held-out", choices=("tuning", "held-out"))
     p.add_argument("--out", type=Path, default=RESULTS, help="the folder for the file (default: %(default)s)")
     p.set_defaults(run=cmd_report)
     args = parser.parse_args(argv)

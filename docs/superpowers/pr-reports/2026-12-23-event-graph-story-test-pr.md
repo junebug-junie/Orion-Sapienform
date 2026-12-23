@@ -28,10 +28,10 @@ Juniper gets one private page. There she picks ten real stories from her chats, 
 ## Summary
 
 - `orion/memory/events/`: the builder (prompt, checks, three answers that must agree), the scorer, the private store, the runner and the page.
-- One command, `scripts/event_graph_story_test.py`, with `candidates`, `correct`, `draft` and `run`.
-- A second local model (Ternary Bonsai 27B) drafts. The builder is the distiller's model (Qwen3.8-Flash-Next). The name of the model that answered is checked on every reply.
+- One command, `scripts/event_graph_story_test.py`, with `candidates`, `correct`, `draft`, `run` and `report`. `report` writes the verdict to `orion/memory/events/results/`, where Orion can read it: totals and hashes, no story text.
+- A second local model (Ternary Bonsai 27B) drafts. The builder is the distiller's model (Qwen3.8-Flash-Next). The builder is pinned to one model and quant, `qwen3.8-flash-next-iq3_s`, and the name of the model that answered is checked on every reply.
 - Real stories stay in `~/.orion/event-graph-gold/`, readable by the owner only. The code refuses a folder inside a git checkout.
-- The stop rule is code: the six are locked by hash before the builder's first run, one failure needs a changed builder and six new stories, and a second failure ends it.
+- The stop rule is code: the six are locked by hash before the builder's first run, the held-out run waits until the same builder finished the tuning stories with no failed build, one failure needs a changed builder and six new stories, and a second failure ends it.
 
 ## Outcome moved
 
@@ -47,7 +47,7 @@ New package and one script. It reads closed chats and active memories as `orion_
 
 ## Files changed
 
-This is over the 20-file guide: 27 files with this report and the spec, three of them empty `__init__.py`. The builder, its scorer and the page are only useful together.
+This is over the 20-file guide: 28 files with this report and the spec, three of them empty `__init__.py`. The builder, its scorer and the page are only useful together.
 
 - `orion/schemas/memory_event.py`: events, links and stories, as contracts
 - `orion/cognition/prompts/memory_event_build.j2`: the builder's prompt
@@ -68,6 +68,7 @@ None. `draft` and `run` read the existing `ORION_BUS_URL`.
 ## Tests run
 
 ```text
+pytest orion/memory/events                      255 passed, 1 skipped (no test database), after Orion's review
 pytest orion/memory/events/tests orion/memory   243 passed, 0 skipped (throwaway postgres:16, before the last four tests)
 same, without a test database                   246 passed, 1 skipped, with everything
 45 rules switched off one at a time             44 caught; the last one got its own case afterwards
@@ -82,7 +83,7 @@ None on real stories. That is what this enables, and it waits for Juniper's ten 
 ## Docker/build/smoke checks
 
 ```text
-python -m orion.memory.events.evals.story_page_browser   12 of 12 ok (Chromium, 360 px, invented stories)
+python -m orion.memory.events.evals.story_page_browser   13 of 13 ok (Chromium, 360 px, invented stories)
 ```
 
 ## Review findings fixed
@@ -123,6 +124,18 @@ The review was done by hand in a subagent, because the code review skill was not
   - nothing tested that only a cause counts as a stated cause
 - Also fixed: odd dates and very deep JSON stopped a run; a line separator in a chat broke `candidates`; malformed requests printed a traceback; `--root` changed the mode of a folder in use; the scorer's code was not in the record.
 
+- Orion's first review, all in the commits after f1ae05978:
+  - a card on the judging page that Juniper passed over counted as "fine". Now each card needs its own tick, and the record holds how many questions were asked and answered (`test_a_card_she_passed_over_has_no_answer`)
+  - an answer that is too long for the model could spend a held-out failure without warning. Now tuning must come first, and a cut answer is counted by name (`test_the_held_out_stories_wait_for_a_clean_tuning_run_of_this_builder`)
+  - any quant with the right name passed as the builder. Now it is one exact pin, and the pin is part of the builder's hash (`test_only_the_pinned_model_and_quant_is_the_builder`)
+  - the verdict was nowhere Orion could read (`test_the_public_report_holds_totals_and_no_story`)
+- A second subagent reviewed those fixes and found five faults. All are fixed, each with a test. Nobody else has reviewed these last five:
+  - a changed model pin kept the old tuning run valid
+  - a cut answer from the wrong model counted as the builder's failure
+  - answers sent from a page about an older run were lost without a word (this one was there before)
+  - "wrong" and "nothing is wrong" on one card failed the test at once. Now that card is asked again
+  - a later tuning run hid the held-out result in the report
+
 ## Restart required
 
 ```text
@@ -146,6 +159,9 @@ No restart required.
 - Severity: low
   - Concern: the spec lets Orion comment on the stories. Nothing here supports that yet.
   - Mitigation: none.
+- Severity: medium
+  - Concern: a builder that puts a detail in an event when Juniper left it out is counted, and does not fail for it unless the share drops under 85%.
+  - Mitigation: reported in every result. Whether it should fail is one of three choices for Juniper, best made before she locks the stories: issue #5796.
 - UNVERIFIED: whether the model servers on the mesh keep prompts on disk.
 
 ## PR link

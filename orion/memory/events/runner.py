@@ -14,7 +14,7 @@ import uuid
 from collections import Counter
 from typing import Any, Callable, Optional
 
-from orion.memory.events.build import MAX_TOKENS, Ask, Reply, build_story, builder_sha, prompt_sha
+from orion.memory.events.build import BUILDER_MODEL, CALL_OPTIONS, MAX_TOKENS, Ask, Reply, build_story, builder_sha, prompt_sha
 from orion.memory.events.prompt import prompt_version
 from orion.memory.events.score import (
     RUNS_PER_STORY, StoryRuns, draft_difference, grouping_difference, judgement_items, score_run, scorer_sha, verdict)
@@ -22,7 +22,6 @@ from orion.memory.events.store import N_HELD_OUT, N_TUNING, Draft, GoldStore, In
 from orion.schemas.memory_event import EventGraphV1
 
 BUILDER_LANE = "agent"          # the distiller's lane and model
-BUILDER_MODEL = "qwen3.8-flash-next-iq3_s"   # name and quant, as the lane answers: ``model_id`` in config/llm_profiles.yaml
 BUILDER_FAMILY = "qwen3.8-flash-next"        # no quant of it may draft
 CUT_OFF = "cut_off_at_the_token_limit"
 DRAFT_LANE = "agent-gpu2"
@@ -35,7 +34,12 @@ class WrongModel(RuntimeError):
 
 
 class UnreadableReply(ValueError):
-    """The server threw the answer away because it was not JSON. One failed attempt, like any other bad answer."""
+    """An answer that was cut or was not JSON. One failed attempt, like any other bad answer. ``model`` is who gave
+    it, when the server said so."""
+
+    def __init__(self, why: str, model: str = ""):
+        super().__init__(why)
+        self.model = model
 
 
 def _model_name(name: Optional[str]) -> str:
@@ -58,8 +62,7 @@ def leased_ask(lane: Any) -> Ask:
     def ask(prompt: str, temperature: float) -> Reply:
         try:
             body = lane.chat({"messages": [{"role": "user", "content": prompt}], "max_tokens": MAX_TOKENS,
-                              "temperature": temperature, "response_format": {"type": "json_object"},
-                              "chat_template_kwargs": {"enable_thinking": False}}, timeout_sec=CALL_TIMEOUT_SEC)
+                              "temperature": temperature, **CALL_OPTIONS}, timeout_sec=CALL_TIMEOUT_SEC)
         except LaneCallError as exc:
             said = f"{exc} {exc.body}"
             if "finish_reason=length" in said:   # the gateway refuses a cut answer before it gets here
@@ -70,7 +73,7 @@ def leased_ask(lane: Any) -> Ask:
             raise LaneCallError(f"the model call failed (http {exc.status})", exc.status) from None
         choice = (body.get("choices") or [{}])[0]
         if choice.get("finish_reason") == "length":
-            raise UnreadableReply(CUT_OFF)
+            raise UnreadableReply(CUT_OFF, str(body.get("model") or ""))
         return Reply(str((choice.get("message") or {}).get("content") or ""), str(body.get("model") or ""))
 
     return ask
@@ -78,7 +81,12 @@ def leased_ask(lane: Any) -> Ask:
 
 def _only(ask: Ask, allowed: Callable[[str], bool], why: str) -> Ask:
     def checked(prompt: str, temperature: float) -> Reply:
-        reply = ask(prompt, temperature)
+        try:
+            reply = ask(prompt, temperature)
+        except UnreadableReply as exc:   # another model's cut answer is not a failure of the builder
+            if exc.model and not allowed(exc.model):
+                raise WrongModel(f"{why} (answered by: {exc.model})") from None
+            raise
         if not reply.model or not allowed(reply.model):
             raise WrongModel(f"{why} (answered by: {reply.model or 'a model that did not say its name'})")
         return reply
@@ -143,17 +151,18 @@ TOTALS = ("verdict", "models", "rows", "shares", "stories", "runs_each", "judgem
           "drafts_against_her_corrections", "scorer_changed_since_the_run_began")
 
 
-def public_report(gold: GoldStore) -> dict[str, Any]:
-    """The newest result in a form the public repo may hold, where Orion can read it. No story text, no story or
+def public_report(gold: GoldStore, part: Part) -> dict[str, Any]:
+    """The newest result of one part, in a form the public repo may hold, where Orion can read it. No story text, no story or
     chat ids. The hashes let a reader check it against the private record, line by line."""
     ledger = gold.ledger()
-    last = next((x for x in reversed(ledger) if x["what"] in ("finished", "judged")), None)
+    mine = {x["run_id"] for x in ledger if x["what"] == "started" and x["part"] == part}
+    last = next((x for x in reversed(ledger) if x["what"] in ("finished", "judged") and x["run_id"] in mine), None)
     if last is None:
-        raise Refused("No run has finished yet, so there is nothing to report.")
+        raise Refused(f"No {part.replace('_', '-')} run has finished yet, so there is nothing to report.")
     start = _started(gold, last["run_id"])
     return {"run_id": last["run_id"], "part": start["part"], "set_id": start["set_id"], "started_at": start["at"], "result_at": last["at"],
             **{k: start[k] for k in ("builder_sha", "prompt_sha", "prompt_version")}, "scorer_sha": last["scorer_sha"],
-            **{k: last[k] for k in TOTALS}, "record_line_before_this_result": last["after"],
+            **{k: last[k] for k in TOTALS}, "models": [_model_name(m) for m in last["models"]], "record_line_before_this_result": last["after"],
             "held_out_runs_so_far": [r["verdict"] or "UNFINISHED" for r in held_out_outcomes(ledger)]}
 
 
@@ -192,7 +201,7 @@ def score_saved(inputs: InputStore, gold: GoldStore, run_id: str) -> dict[str, A
         if blank is not None:   # with no draft there was nothing to steer her, and a small difference proves nothing
             steering.append({"measured": True, **grouping_difference(blank.groups, corrected.graph)} if draft else {"measured": False})
     return {"run_id": run_id, "part": start["part"], "prompt_version": start["prompt_version"], "prompt_sha": start["prompt_sha"],
-            "models": sorted(models), **verdict(stories, stories_needed=N_HELD_OUT if start["part"] == "held_out" else N_TUNING),
+            "models": sorted(models) or ["no answer said which model gave it"], **verdict(stories, stories_needed=N_HELD_OUT if start["part"] == "held_out" else N_TUNING),
             "judgements": {"questions": len(asked), "answered": sum(k in judgements for k in asked),
                            "said_wrong": dict(sorted(Counter(kind for k, kind in asked.items() if judgements.get(k)).items()))},
             "answers_cut_off": dropped[f"unreadable:{CUT_OFF}"],

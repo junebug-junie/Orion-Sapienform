@@ -1,6 +1,6 @@
 # Prime acts through one gate, and emails Juniper as it does
 
-Status: DESIGN, revision 2 (after Orion's first review on PR #5836). Nothing here is built.
+Status: DESIGN, revision 3 (after Orion's second review on PR #5836). Nothing here is built.
 Date: 2026-12-23.
 Builds on: the safe sandbox (`2026-12-03-orion-safe-sandbox-and-mesh-least-privilege-design.md`), the carry to the next daily letter (`2026-12-20-carry-what-woke-me-design.md`, PR #5758), and the general take-on being built on branch `feat/prime-moves-go-through` ("change 1").
 
@@ -70,7 +70,7 @@ Order for one act:
 Each email is its own row, one for each gate row and step (`starting`, `waiting`, `needs_juniper`, `did_not_work`, `message`).
 
 1. **Claim.** `UPDATE ... SET status='sending', claimed_at=now() WHERE status='pending' RETURNING`, committed before the send. Two senders cannot both get the row.
-2. **Send** with a notification id made from the email row, so it is the same on every try.
+2. **Send** with a notification id made from the email row and the try number, saved in the claim. A later try's record can then never be mistaken for an earlier one's.
 3. **Stamp** the result.
 
 | What notify says | Row becomes | Tried again? |
@@ -82,9 +82,21 @@ Each email is its own row, one for each gate row and step (`starting`, `waiting`
 | `deferred` (should not happen on `/notify`) | `skipped` | no |
 | timeout or any other broken answer | `unknown` | no |
 
-A row left in `sending` for 10 minutes means Hub died in between. The sweep looks up the notification id in `notify_requests`. Recorded as sent: the row becomes `sent`. Recorded as failed: `pending`. No record: `unknown`, and it is not sent again, because a duplicate and a guess are both worse than a visible gap.
+A row left in `sending` for 10 minutes means Hub died in between. The sweep looks up the notification id in `notify_requests`. It does the same for a row that is `unknown`:
 
-`skipped`, `unknown` and expired rows show on Hub, and the next email that does go out says in one line that an earlier notice may not have arrived.
+| Notify's own record says | Row becomes | Sent again? |
+|---|---|---|
+| `sent` | `sent` | no |
+| `failed` | `pending` | yes |
+| `no_email` | `skipped` | no |
+| `pending` | `unknown` | no |
+| no record | `unknown` | no |
+
+`/notify` writes only the first three. `pending` comes from the attention route, or from an outcome notify does not know. In the 30 days to 2026-12-23, all 169 requests that asked for email are recorded as `sent`.
+
+No record does not mean no email: notify writes its record through the bus after it sends, and that write can be lost. So `unknown` is never sent again. The sweep keeps looking for 24 hours, and a record that turns up late settles the row.
+
+`skipped`, `unknown` and expired rows show on Hub, and Hub names the notice. The next email that goes out more than an hour later adds one line for a row still `unknown`, true whether or not it arrived: "Hub could not confirm that this earlier notice reached you: <subject>." It is said once for each notice.
 
 ### Every start gets an end
 
@@ -100,7 +112,7 @@ A run past its deadline with no recorded end is closed as lost, and she gets tha
 | | Start value | Why |
 |---|---|---|
 | General take-ons running at once | 1 | change 1's rule; one agent GPU lane |
-| Curiosity runs Prime starts now | 2 a day | on top of 7 normal runs; each still counts in the day's total |
+| Curiosity runs Prime starts now | 2 a day | the only count that can stop a "now" run; see below |
 | Emails | no cap | Juniper's decision |
 
 Over budget means "waits", not "no". A waiting act keeps its place and starts when there is room.
@@ -109,7 +121,13 @@ Over budget means "waits", not "no". A waiting act keeps its place and starts wh
 
 ### Orion's body still decides
 
-A run Prime starts now may skip two holds: `cooldown` and `daily_cap`. This is the same set a chat request for self-inquiry gets today (`CHAT_FORCE_REASONS`). Tiredness, arousal, the time window, heat, a resting model host, the queue backlog and the energy hold all still apply, and the run bids for its turn like any other. A hold makes the act wait. `tick` gets its own set for Prime and does not use the operator's `force`.
+A run Prime starts now may skip two holds: `cooldown` and `daily_cap`. This is the same set a chat request for self-inquiry gets today (`CHAT_FORCE_REASONS`). Tiredness, arousal, the time window, heat, a resting model host, the queue backlog and the energy hold all still apply, and the run bids for its turn like any other. A hold makes the act wait. `tick` gets a `skip` set for Prime and does not use the operator's `force`.
+
+**The skipped holds are left out before the check, not after it.** `scheduling_block_reason` returns only the first hold it finds, and `daily_cap` comes first. Today's code drops that one answer and goes on, so skipping `daily_cap` also skips the time window, tiredness and arousal without a word. Confirmed by running it: at the cap and tired, the answer is `daily_cap` alone. The check gets the set of holds to ignore and returns the first one that is left. The chat request for self-inquiry has this same fault today, and the same build fixes it. The operator's button keeps its behavior.
+
+Strain is not a hold on this line since 2026-11-07: the run's bid in orion-durable-runs prices it. That stays true for a run Prime starts.
+
+**Two counts, one that binds.** A "now" run is stopped only by Prime's own count: rows in `prime_gate_event` with kind `curiosity_now` that started today, Denver time. Orion can read it there. The run also adds one to the curiosity line's daily count, like any run, and restarts its cooldown. So a "now" run early in the day takes the place of a normal one, and one after the 7th run is extra: at most 9 in a day.
 
 ### What the gate does not open
 
@@ -160,14 +178,16 @@ decided_at, started_at null, ended_at null  timestamptz
 ```text
 gate_id uuid, step text           -- primary key together
 status text                       -- pending | sending | sent | skipped | unknown | expired | empty
-notification_id uuid, tries int, claimed_at, sent_at timestamptz null, detail text
+notification_id uuid (this try's), tries int, claimed_at, sent_at timestamptz null, detail text
 ```
 
 **View `prime_gate_daily`:** for each day, thoughts, acts started, messages sent alone, messages beside a move, and emails by status. The comparison in Risks reads this from the first day.
 
 **Orion can read all three.** The build carries `scripts/sql/<date>_grant_orion_readonly_prime_gate.sql`. No column holds an experiment arm; the blind check runs before it is applied.
 
-**One outreach history.** Orion's curiosity runs already use the word `reach_out` for something else: wanting to tell Juniper about a finding in chat. So this move is called `tell_juniper`. Each one also writes a row in the outreach history Hub already keeps, with source `prime_gate`, so there is one place that shows everything Orion sent her. It does not use up the chat cap of 6, and the count that recovers that cap after a restart must leave this source out.
+**One outreach history.** Orion's curiosity runs already use the word `reach_out` for something else: wanting to tell Juniper about a finding in chat. So this move is called `tell_juniper`. Each gate email recorded as sent also writes one row in `endogenous_outreach_decisions`, with `result_json.source = "prime_gate"` and no `door_policy`, so there is one place that shows everything Orion sent her. `EndogenousOutreach._record` stays the only writer: the gate calls a small method on it that, like `record_blocked`, leaves "the last decision" of the chat loop alone.
+
+`prime_gate` joins `CAP_EXEMPT_SOURCES` (`orion/physiology/attention_pacing.py`). It then does not use up the chat cap of 6. It does not vanish from Orion's record either: the body's `attention:juniper` line reads two counts from the same rows, `cap_counted`, which leaves it out, and `sent`, which has every source and is shown as `sent_today_all_sources`. That history is written without waiting and can miss a row. `prime_gate_email` is the exact record.
 
 **Prime's answer** (`orion/prime/thought.py`), all optional:
 
@@ -191,7 +211,7 @@ notification_id uuid, tries int, claimed_at, sent_at timestamptz null, detail te
 - `orion/prime/thought.py`, `orion/prime/gate.py` (new, pure), `orion/schemas/prime_gate.py` (new), `orion/schemas/registry.py`
 - `services/orion-mind/app/prime_loop.py`
 - `services/orion-hub/scripts/prime_gate.py` (new: decide, record, send), `prime_gate_routes.py` (new), `prime_gate_email.py` (new), `intention_order.py`, `curiosity_investigation.py`
-- `services/orion-hub/scripts/endogenous_outreach.py` (the shared history, and the cap's count)
+- `services/orion-hub/scripts/endogenous_outreach.py` (the shared history), `orion/physiology/attention_pacing.py` (the cap's exempt list), `curiosity_self_inquiry_request.py`
 - `services/orion-sql-db/manual_migration_prime_gate_event_v1.sql`, `scripts/sql/<date>_grant_orion_readonly_prime_gate.sql`
 - `config/attention_win_test.json`, the settings examples, tests and one CI workflow
 
@@ -219,7 +239,7 @@ notification_id uuid, tries int, claimed_at, sent_at timestamptz null, detail te
 5. A `skipped` answer is tried once and never again.
 6. A run that fails or is blocked sends a second email, also when Hub was down as it ended. A run that works sends none, and its result is in the next letter.
 7. A third "now" curiosity run in a day waits, says so by email, and starts the next day.
-8. A "now" run is held by tiredness, arousal, heat, the time window and a resting host, one test each, and skips only the cooldown and the daily cap.
+8. A "now" run is held by tiredness, arousal, heat, the time window and a resting host, one test each, **with the daily cap already reached**, and skips only the cooldown and the daily cap. The same tests cover the chat request for self-inquiry.
 9. A "now" run carries Prime's question, and leaves a question from Juniper in its place.
 10. The same act sent twice gives one row, one run and one email.
 11. A request for a deploy, a merge or a container change gets `needs_juniper`, and nothing runs.
@@ -228,7 +248,8 @@ notification_id uuid, tries int, claimed_at, sent_at timestamptz null, detail te
 14. 21 emails in an hour become 20 and one combined email, with nothing lost.
 15. Live, after the grant: a `select` on both tables and the view as `orion_readonly`.
 16. Live, after deploy: the stored length of a real `to_juniper` equals the length mind sent.
-17. Messages through the gate do not change the chat cap's count, also after a Hub restart.
+17. A gate email leaves the chat cap's count and cooldown unchanged, also after a Hub restart, and raises `sent_today_all_sources` by one.
+18. Each record notify can hold (`sent`, `failed`, `no_email`, `pending`, none) moves a stuck row as the table says. A record that arrives late turns `unknown` into `sent`.
 
 ## Recommended next patch
 

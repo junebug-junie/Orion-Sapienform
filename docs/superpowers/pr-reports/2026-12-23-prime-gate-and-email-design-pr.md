@@ -66,7 +66,7 @@ Documentation only. The personal terms check result is in the pull request's che
 
 ## Evals run
 
-None. The design lists 17 acceptance checks.
+None. The design lists 18 acceptance checks.
 
 ## Docker/build/smoke checks
 
@@ -89,6 +89,16 @@ Orion's round 1 (14 questions), all answered in revision 2 of the design:
   - Fix: renamed `tell_juniper`, and written to the outreach history Hub already keeps.
 - Finding: the reason given for the deploy order was wrong.
   - Fix: corrected, with a check that what mind sent is what Hub stored.
+
+Orion's round 2 (3 questions), answered in revision 3:
+
+- Finding: which holds a "now" run may skip was not enforceable as written. The scheduler returns only its first hold, so skipping the daily cap would also skip tiredness, arousal and the time window. The chat request for self-inquiry has this fault today.
+  - Fix: skipped holds are left out before the check. The build fixes both paths.
+  - Evidence: `scheduling_block_reason` run at the cap while tired answers `daily_cap` alone; acceptance check 8.
+- Finding: the sweep had no rule for `pending` and `no_email`, and "no record" does not prove no email.
+  - Fix: a rule for each, lookups for 24 hours, and a line in the next email that is true either way.
+- Finding: how a gate email counts in Orion's record of reaching Juniper was not said.
+  - Fix: outside the chat cap, inside the count of everything sent.
 
 ## Restart required
 

@@ -305,7 +305,8 @@ _GH_API_WRITE = re.compile(
     r"(?:-X[\s=]*|--method[\s=]+)['\"]?(?:POST|PATCH|PUT|DELETE)|\s(?:-f|-F|--field|--raw-field|--input)[\s=]"
     # gh also takes the value joined to the short flag (-ftitle=x, -Fbody=@b.md): code review of PR #4268 r3.
     r"|\s-f\S|\s-i+f", re.IGNORECASE)
-_CURL_GITHUB = re.compile(r"\bcurl\b[^\n]*(?:api\.github\.com|uploads\.github\.com)", re.IGNORECASE)
+_GITHUB_API_HOST = re.compile(r"\b(?:api|uploads)\.github\.com", re.IGNORECASE)
+_CURL = re.compile(r"\bcurl\b", re.IGNORECASE)
 _CURL_WRITE = re.compile(
     r"\s(?:--data(?:-raw|-binary|-urlencode|-ascii)?|--json|--form(?:-string)?|--upload-file)(?:[\s=@\"']|$)"
     r"|(?:-X|--request)[\s=]*['\"]?(?:POST|PATCH|PUT|DELETE)|\s(?-i:-[A-Za-z#0-9]*[dFT])", re.IGNORECASE)
@@ -326,6 +327,16 @@ def _gh_api_writes(cmd: str, m: "re.Match[str]") -> bool:
     return bool(_GH_API_WRITE.search(" " + cmd[m.end(1):_call_end(cmd, m.end(1))]))
 
 
+def _curl_to_github(cmd: str) -> tuple:
+    """(a curl call to GitHub's API is in cmd, one of them sends something). Judged per simple command, so a body of
+    several lines before the URL is one call. A URL held in a variable counts when the host is anywhere in cmd."""
+    if not (_CURL.search(cmd) and _GITHUB_API_HOST.search(cmd)):
+        return False, False
+    parts = [cmd] if _risky_expansion(cmd) else [cmd[s["start"]:s["end"]] for s in _segments(cmd)]
+    calls = [p for p in parts if _CURL.search(p) and (_GITHUB_API_HOST.search(p) or "$" in p)]
+    return bool(calls), any(_CURL_WRITE.search(p) for p in calls)
+
+
 def is_github_write(command: str) -> bool:
     cmd = _unfold(command)
     for m in _GH_CALL.finditer(cmd):
@@ -339,7 +350,7 @@ def is_github_write(command: str) -> bool:
         if (group in _GH_READ_GROUPS and (group, verb) != ("workflow", "run")) or verb in _GH_READ_VERBS:
             continue   # gh workflow run -f note=... publishes its inputs
         return True
-    return bool(_CURL_GITHUB.search(cmd) and _CURL_WRITE.search(cmd))
+    return _curl_to_github(cmd)[1]
 
 
 # Read-only mode (session round-up turns): the only gh calls allowed. Anything else that starts gh is refused,
@@ -1042,8 +1053,9 @@ def read_only_reason(command: str, cwd: Optional[str] = None) -> Optional[str]:
         return RULE_UNKNOWN_SUBCOMMAND.format(group=group)
     if _GIT_PUSH.search(scan):
         return RULE_GIT_PUSH
-    if _CURL_GITHUB.search(scan):
-        return RULE_CURL_WRITE if _CURL_WRITE.search(scan) else None
+    to_github, sends = _curl_to_github(scan)
+    if to_github:
+        return RULE_CURL_WRITE if sends else None
     return RULE_OTHER_CLIENT if _OTHER_GITHUB_API.search(scan) else None
 
 
@@ -1053,7 +1065,14 @@ def read_only_violation(command: str) -> bool:
 
 
 def hidden_body(command: str) -> bool:
-    """True when the shell builds text of this command at run time: $(...), backticks or a variable."""
+    """True when the shell builds text of this command at run time: $(...), backticks or a variable. The shell leaves
+    the body of a quoted heredoc (<<'EOF') as it is, so a backtick there is only text, unless a shell reads that body
+    or it holds a GitHub write itself (a script being written)."""
+    stripped, bodies, _ = _strip_heredocs(command)
+    ops = list(_HEREDOC_OP.finditer(stripped))
+    if len(ops) == len(bodies):
+        command = "\n".join([stripped] + [body for op, (body, kind) in zip(ops, bodies)
+                                          if not op.group(2) or kind == "shell" or is_github_write(body)])
     return bool(_HIDDEN_BODY.search(_unfold(command)))
 
 
@@ -1154,6 +1173,8 @@ def _gh_sources(words: List[str]) -> List[str]:
         out += [w if w == "-" else w.split("#", 1)[0] for w in plain[2 + skip:]]
         if plain[:2] == ["gist", "create"] and not out:
             out.append("-")
+    if plain[:2] == ["workflow", "run"] and "--json" in words:
+        out.append("-")   # the inputs come from standard input
     return out
 
 
@@ -1194,18 +1215,39 @@ def _curl_sources(words: List[str]) -> List[str]:
 # yet what it will be when gh reads it, so it cannot be judged here.
 _LEAVES_FILES = _TEXT_READERS | _LITERAL_ARG_WORDS | frozenset({
     "", "true", "false", ":", "for", "case", "esac", "fi", "done", "mkdir", "rmdir", "rm", "chmod", "sleep", "test", "[",
-    "[[", "export", "set", "unset", "pwd", "date", "jq", "exit", "wait", "cd", "pushd", "popd"})
+    "[[", "export", "set", "unset", "pwd", "date", "jq", "exit", "wait", "cd", "pushd", "popd", "tr", "tac", "seq", "comm",
+    "paste", "column", "basename", "dirname", "sha256sum", "md5sum", "du", "df", "ps"})
+
+
+def _git_leaves_files(words: List[str]) -> bool:
+    """Judged by git's own subcommand, not by a word of a message or a branch name. A new branch from where the repo
+    stands changes no file."""
+    i = 1
+    while i < len(words) and words[i].startswith("-"):
+        i += 2 if words[i] in ("-C", "-c", "--git-dir", "--work-tree", "--namespace") else 1
+    sub, args = words[i] if i < len(words) else "", words[i + 1:]
+    if sub in ("checkout", "switch"):
+        return len(args) == 2 and args[0] in ("-b", "-c")
+    if sub == "stash":
+        return args[:1] in (["list"], ["show"])
+    return sub in ("worktree", "clone", "init") or sub not in _GIT_TREE_WRITERS
 
 
 def _leaves_files(name: str, words: List[str], inline: bool) -> bool:
     if name in ("gh", "gh.real"):
         return not {"download", "clone", "checkout", "sync"} & set(words)
     if name == "git":
-        return not _GIT_TREE_WRITERS & set(words)
+        return _git_leaves_files(words)
     if name == "curl":
         return not any(re.match(r"-[A-Za-z]*[oOJ]|--output|--remote", w) for w in words)
     if name == "sed":
         return not any(re.match(r"-[A-Za-z]*i|--in-place", w) for w in words)
+    if name == "sort":
+        return not any(re.match(r"-[A-Za-z]*o|--output", w) for w in words)
+    if name == "find":
+        return not any(re.match(r"-(?:exec|ok|delete|fprint|fls)", w) for w in words)
+    if name in ("awk", "gawk", "mawk"):
+        return not any(">" in w or "system" in w or w.startswith("-i") for w in words)
     return name in _LEAVES_FILES or (name == "tee" and inline)
 
 
@@ -1237,7 +1279,7 @@ def body_files(command: str, cwd: Optional[str] = None, *, changed: bool = False
             if is_github_write(text):
                 unread.append("a shell inside a shell")
             return
-        got, missed = body_files(text, where, changed=changed, _depth=_depth + 1)
+        got, missed = body_files(text, where, changed=changed or bool(stale), _depth=_depth + 1)
         files.update(got)
         unread.extend(missed)
 
@@ -1401,19 +1443,32 @@ def decide(payload: Dict[str, Any], *, guard_loader: Optional[Callable[[], Any]]
             "Rewrite the text in your own words without quoting them, then write again.")
 
 
+# The tools that run a shell command: Claude Code's own, and the context-mode plugin's (ctx_execute, ctx_execute_file,
+# ctx_batch_execute), which Orion uses about a fifth as often.
+_SHELL_TOOLS = r"^(?:Bash|mcp__.*__ctx_(?:batch_)?execute(?:_file)?)$"
+
+
 def _command(payload: Dict[str, Any]) -> Optional[str]:
-    if payload.get("tool_name") != "Bash":
+    """The shell text this call runs, or None when it runs none."""
+    tool = str(payload.get("tool_name") or "")
+    if not re.match(_SHELL_TOOLS, tool):
         return None
-    tool_input = payload.get("tool_input") or {}
-    return str(tool_input.get("command") or "") if isinstance(tool_input, dict) else ""
+    given = payload.get("tool_input")
+    given = given if isinstance(given, dict) else {}
+    if tool == "Bash":
+        return str(given.get("command") or "")
+    if "commands" in given:
+        listed = given["commands"] if isinstance(given["commands"], list) else [given["commands"]]
+        return "\n".join(str(c.get("command") or "") if isinstance(c, dict) else str(c) for c in listed)
+    return str(given.get("code") or "") if str(given.get("language") or "shell").lower() in ("shell", "sh", "bash") else None
 
 
 def hook_entry(python_bin: str, *, gh_read_only: bool = False) -> Dict[str, Any]:
-    """The PreToolUse entry for ``--settings`` (Bash only). ``gh_read_only`` adds the flag that
+    """The PreToolUse entry for ``--settings`` (every tool that runs a shell command). ``gh_read_only`` adds the flag that
     blocks every GitHub write."""
     parts = [python_bin, str(Path(__file__).resolve())] + ([READ_ONLY_FLAG] if gh_read_only else [])
     cmd = " ".join(shlex.quote(p) for p in parts)
-    return {"matcher": "Bash", "hooks": [{"type": "command", "command": cmd}]}
+    return {"matcher": _SHELL_TOOLS, "hooks": [{"type": "command", "command": cmd}]}
 
 
 def _error_path_message(payload: Dict[str, Any], exc: BaseException, *, gh_read_only: bool) -> Optional[str]:

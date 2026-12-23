@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -58,7 +59,7 @@ def test_layer2_the_bash_hook_is_installed_read_only_and_refuses_writes():
 
     argv = fcc_motor.repeat_failure_breaker_argv(correlation_id="c", gh_read_only=True)
     hooks = json.loads(argv[1])["hooks"]["PreToolUse"]
-    assert any(h["matcher"] == "Bash" and h["hooks"][0]["command"].endswith(hook.READ_ONLY_FLAG) for h in hooks)
+    assert any(re.search(h["matcher"], "Bash") and h["matcher"] != "*" and h["hooks"][0]["command"].endswith(hook.READ_ONLY_FLAG) for h in hooks)
     payload = {"tool_name": "Bash", "tool_input": {"command": "gh pr comment 1 --body hi"}}
     assert hook.decide(payload, gh_read_only=True).startswith(hook.READ_ONLY_MESSAGE)
     assert hook.decide({"tool_name": "Bash", "tool_input": {"command": "gh pr view 1"}}, gh_read_only=True) is None

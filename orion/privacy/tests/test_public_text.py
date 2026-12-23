@@ -89,12 +89,13 @@ def test_the_loaded_guard_carries_the_names_of_people_orion_knows(monkeypatch):
 
 @pytest.mark.parametrize("label,text", [
     ("Ana de Quillon", "Quillon"), ("Mia and Zoe", "Zoe"), ("Quillon #2", "Quillon"), ("Bo", "Bo"), ("Øystein", "Oystein"),
-    ("Øystein", "Øystein"), ("Łukasz", "Łukasz"), ("It's Quillon!", "Quillon"), ("Quillon's mom", "Quillon")])
+    ("Øystein", "Øystein"), ("Łukasz", "Łukasz"), ("It's Quillon!", "Quillon"), ("Quillon's mom", "Quillon"),
+    ("Juniper's friend Quillon", "Quillon"), ("Quillon 2", "Quillon"), ("Quillon - neighbor", "Quillon")])
 def test_every_shape_of_a_name_on_a_card_is_protected(label, text):
     assert pub.holds_name(f"{text} came by", set(), pub.name_hashes([label]))
 
 
-@pytest.mark.parametrize("label", ["Mail carrier", "Amazon delivery person", "Person 3", "quillon", "#2", "de la"])
+@pytest.mark.parametrize("label", ["Mail carrier", "Amazon delivery person", "Person 3", "quillon", "#2", "de la", "Juniper's Mom", "Juniper", "Orion"])
 def test_a_description_is_not_a_name(label):
     assert not pub.name_hashes([label])
 
@@ -210,7 +211,14 @@ API = "https://api.github.com/repos/o/r/issues"
     "sed -i s/a/b/ clean.md && gh pr comment 5 -F clean.md", "gh pr view 4 > clean.md; gh pr comment 5 -F clean.md",
     "cp b.md clean.md; echo more >> clean.md; gh pr comment 5 -F clean.md", "echo more >> b.md; gh pr comment 5 -F b.md",
     "python3 build.py; echo more >> clean.md; gh pr comment 5 -F clean.md",
+    "cat b.md > clean.md; bash -c 'gh pr comment 5 -F clean.md'", "head -c 500 b.md > clean.md; eval 'gh pr comment 5 -F clean.md'",
+    "cat > c.md <<'EOF'\nfine\nEOF\npython3 fix.py; gh pr comment 5 -F c.md", "git checkout -b x origin/main && gh pr comment 5 -F clean.md",
+    "ls *.md | xargs gh release upload v1", "docker exec x sh -c 'gh pr comment 5 -F b.md'",
+    "cd -; gh pr comment 5 -F clean.md", "eval 'cd /tmp'; gh pr comment 5 -F clean.md",
+    # curl with the body first, over several lines, or the URL in a variable
+    "curl -X POST -d '{\n \"body\": \"Zorblax\"\n}' " + API,
     # a workflow's inputs are public
+    "cat b.md | gh workflow run x.yml --json",
     "gh workflow run x.yml -f note=Zorblax"])
 def test_text_from_anywhere_but_the_command_is_read_or_held(listed, tmp_path, command):
     (tmp_path / "b.md").write_text("Zorblax\n")
@@ -227,12 +235,37 @@ def test_text_from_anywhere_but_the_command_is_read_or_held(listed, tmp_path, co
     "python3 -m pytest -q; printf 'fine\\n' > b.md; gh pr comment 5 -F b.md", "echo more >> clean.md && gh pr comment 5 -F clean.md",
     "git add -A && git commit -m 'gh pr create --body-file b.md is held' && git push && gh pr create --title t --body-file clean.md",
     "wc -l clean.md; gh pr view 5 | tail -3; gh pr edit 5 --body-file clean.md > /dev/null 2>&1", "gh workflow run x.yml -f note=ok",
-    "gh release create v1 -t 'v1' -n 'first' clean.md", "python3 build.py && gh pr merge 5 --squash", "yes | gh pr close 5"])
+    "gh release create v1 -t 'v1' -n 'first' clean.md", "python3 build.py && gh pr merge 5 --squash", "yes | gh pr close 5",
+    "git checkout -b feat/x && git add -A && git commit -m merge && git push -u origin feat/x && gh pr create -t t -F clean.md",
+    "git diff | sort | head; git stash list; gh pr comment 5 -F clean.md", "find . -name '*.md' | awk '{print $1}'; gh pr close 5",
+    "cat > b.md <<'EOF'\nrun `foo` with $HOME\nEOF\ngh pr comment 5 -F b.md",
+    f"curl -s -X POST -d x http://localhost:1/x; curl -s {API}"])
 def test_text_the_check_can_see_passes(listed, tmp_path, command):
     """b.md holds a name before the command runs: a draft that is written anew must not be judged by its old text."""
     (tmp_path / "b.md").write_text("Zorblax\n")
     (tmp_path / "clean.md").write_text("fine\n")
     assert hook.decide(_bash(command, tmp_path), guard_loader=_guard) is None
+
+
+CTX = "mcp__plugin_context-mode_context-mode__ctx_"
+
+
+@pytest.mark.parametrize("tool,given,held", [
+    (CTX + "execute", {"language": "shell", "code": "gh pr comment 5 --body Zorblax"}, True),
+    (CTX + "batch_execute", {"commands": [{"label": "a", "command": "ls"}, {"label": "b", "command": "gh pr comment 5 -b Zorblax"}]}, True),
+    (CTX + "execute", {"language": "shell", "code": "gh pr comment 5 --body fine"}, False),
+    (CTX + "execute", {"language": "python", "code": "print('Zorblax')"}, False),
+    (CTX + "search", {"queries": ["gh pr comment 5 --body Zorblax"]}, False), ("Read", {"file_path": "Zorblax"}, False)])
+def test_the_other_shell_tool_is_checked_too(listed, tool, given, held):
+    import re
+
+    assert bool(hook.decide({"tool_name": tool, "tool_input": given}, guard_loader=_guard)) is held
+    assert bool(re.search(hook.hook_entry("python3")["matcher"], tool)) is (tool.endswith("execute"))
+
+
+def test_a_named_pipe_does_not_hang_the_check(listed, tmp_path):
+    os.mkfifo(tmp_path / "p")
+    assert "could not read" in hook.decide(_bash("gh pr comment 5 -F p", tmp_path), guard_loader=_guard)
 
 
 # --- git push: real pushes through the installed hook ----------------------------------------------
@@ -267,8 +300,6 @@ def repo(tmp_path):
         "raise SystemExit(pre_push.main(guard_loader=lambda: g))\n")
     (lib / "git_hook.sh").write_text((ROOT / "orion/privacy/git_hook.sh").read_text())
     (lib / "git_hook.sh").chmod(0o755)
-    (tmp_path / "bin").mkdir()
-    (tmp_path / "bin" / "python3").symlink_to(sys.executable)
     hooks = tmp_path / "hooks"
     hooks.mkdir()
     for name in ("pre-push", "pre-commit"):
@@ -296,8 +327,8 @@ def _hooks(repo: Path) -> dict:
 
 def push(repo: Path, *args: str) -> str:
     """"" when the push went out, else what the hook said."""
-    path = f"{repo.parent / 'bin'}:{os.environ['PATH']}"
-    out = _git(repo, "push", *(args or ("-u", "origin", "feat/x")), env={"PATH": path, **_hooks(repo)}, check=False)
+    out = _git(repo, "push", *(args or ("-u", "origin", "feat/x")), env={**_hooks(repo), "ORION_HOOK_PYTHON": sys.executable},
+               check=False)
     if out.returncode == 0:
         return ""
     assert "[orion-private-names]" in out.stderr, out.stderr
@@ -418,6 +449,7 @@ def test_hooks_turned_off_on_the_command_line_stay_off(repo):
 
 @pytest.mark.parametrize("rel,data", [
     ("a.txt", "one\nZorblax was here\n".encode("utf-16")), ("a.txt", "one\nQuillon was here\n".encode("utf-16-be")),
+    ("a.txt", b"\x93Zorblax\x94\n"), ("a.dat", b"one\0zorblax\0two\0"), ("a.txt", "\N{LEFT DOUBLE QUOTATION MARK}Zorblax\n".encode("utf-16")),
     ("a.md", b"\0\nZorblax\n"), ("a.json", b'{"who": "zorblax"}\n'), ("a.md", b"x\n" * 5000 + b"\0\nZorblax\n")])
 def test_a_file_git_calls_binary_is_read(repo, rel, data):
     (repo / ".gitattributes").write_text("*.json -diff\n")
@@ -529,4 +561,4 @@ def test_the_governor_image_holds_the_list_and_the_hook():
     docker = (ROOT / "services" / "orion-harness-governor" / "Dockerfile").read_text()
     assert "COPY config/privacy/personal_terms.sha256 ./config/privacy/personal_terms.sha256" in docker
     assert "/app/orion/privacy/git_hook.sh" in docker and "pre-push" in docker
-    assert "GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/usr/local/share/orion-git-hooks" in docker
+    assert "\nENV GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/usr/local/share/orion-git-hooks" in docker

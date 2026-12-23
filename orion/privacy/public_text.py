@@ -26,11 +26,14 @@ from orion.privacy.personal_terms import (DENYLIST_REL, LINE_WITHHELD, REPLACEME
 LEFT_OUT = "[not copied here]"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 # "Quillon (neighbor)", "Quillon from next door", "Quillon's mom": the name is what comes before.
-_LABEL_NOTE = re.compile(r"\s*(?:[(,]|['’]s\s+[a-z]|\s(?:from|at|with|the)\s).*$")
+_LABEL_NOTE = re.compile(r"\s*(?:[(,]|\s[-–—]\s|['’]s\s+[a-z]|\s(?:from|at|with|the)\s).*$")
+_WHOSE = re.compile(r"^(?:Juniper|Orion)['’]s\s+(?:[a-z]\w*\s+)*")   # "Juniper's friend Quillon"
 # Words of a label that say nothing about whether it is a name: "Ana de Quillon", "Mia and Zoe", "Quillon #2".
-_JOINERS = re.compile(r"(?:and|y|e|de|da|do|dos|du|di|del|della|der|den|la|le|van|von|bin|al|ter|#\d+|[^\w]+)$")
-# A card's "The Mailman" or "Dr Quillon" must not hide every "The" and "Dr".
-_NOT_NAMES = frozenset({"the", "mrs", "mr", "ms", "dr", "st", "de", "la", "le", "it", "my", "mom", "dad"})
+_JOINERS = re.compile(r"(?:and|y|e|de|da|do|dos|du|di|del|della|der|den|la|le|van|von|bin|al|ter|#?\d+|[^\w]+)$")
+# A card's "The Mailman", "Dr Quillon" or "Person 3" must not hide every "The", "Dr" and "Person". Juniper and Orion are
+# the public names of this project.
+_NOT_NAMES = frozenset({"juniper", "orion", "person", "visitor", "stranger", "guest", "neighbor", "unknown", "the",
+                        "mrs", "mr", "ms", "dr", "st", "de", "la", "le", "it", "my", "mom", "dad"})
 _JSON_ESCAPE = re.compile(r"\\(?:u([0-9a-fA-F]{4})|([nrt]))")
 
 
@@ -52,7 +55,7 @@ def name_hashes(display_names: Iterable[str]) -> frozenset[str]:
     description."""
     out: set[str] = set()
     for label in display_names:
-        name = _LABEL_NOTE.sub("", _ascii_fold(str(label or "")).strip())
+        name = _ascii_fold(_LABEL_NOTE.sub("", _WHOSE.sub("", str(label or "").strip())))
         words = [w for w in name.split() if not _JOINERS.match(w)]
         if words and all(w[0].isupper() for w in words):
             out |= {_h(t.lower()) for t in _TOKEN.findall(name)

@@ -575,10 +575,12 @@ request works again. What goes:
   visits, cards, picture answers, office sessions and stories, and the averages copied into
   `vision_individual_split` and `vision_individual_reanchor`.
 
-An unnamed individual with nothing left is removed with its visits. A named one keeps its name and visit dates.
+An unnamed individual with nothing left is removed with its visits, unless an old crop may be theirs. A named one keeps its name and visit dates.
 Crops from before 2026-10-16 name no individual. One goes with an individual only when a visit points at it, or
 nobody else of that kind was on that camera at that moment. The rest stay, are counted (`unmatched` in Hub,
-`older_pictures_not_matched:N` in the reply's `warnings`) and are told to her. Not covered: hourly frames (14 days), orion-bus-mirror's raw log (24 hours), Postgres backups, Juniper's own
+`older_pictures_not_matched:N` in the reply's `warnings`) and are told to her; Hub lists them per camera to delete one
+at a time. `_prune` keeps the visits (and the unnamed individuals) of a moment that still has such a crop: they are all
+that says whose it is. Not covered: hourly frames (14 days), orion-bus-mirror's raw log (24 hours), Postgres backups, Juniper's own
 enrolled face (`identity_gallery`), and thumbnails of non-person crops whose row was already pruned.
 
 **Expiry for people nobody named.** `VISION_UNNAMED_PERSON_EXPIRY_DAYS=carbon=30` deletes, by the same path,

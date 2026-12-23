@@ -107,7 +107,7 @@
       return { ok: false, error: "saved_pictures_delete_no_answer_yet" };    // sent, and the line dropped
     }
     const body = await resp.json().catch(function () { return {}; });
-    if (resp.ok) return body;
+    if (resp.ok) return typeof body.ok === "boolean" ? body : { ok: false, error: "saved_pictures_delete_no_answer_yet" };
     if (resp.status === 504 && !body.detail) return { ok: false, error: "saved_pictures_delete_no_answer_yet" };
     return { ok: false, error: typeof body.detail === "string" ? body.detail : "status " + resp.status };
   }
@@ -185,11 +185,15 @@
       let body;
       try {
         body = await getJson(fetchFn, BASE + "?scope=" + target.scope + "&id=" + encodeURIComponent(target.id) + after(next));
-      } catch (_e) { head.textContent = "Could not load the saved pictures."; return; }
+      } catch (_e) {
+        if (!next) { head.textContent = "Could not load the saved pictures."; return; }
+        more.appendChild(button(doc, BTN, "Could not load more. Try again", "more", function () { load(next); }));
+        return;
+      }
       if (!next) {
         const c = body.counts;
         head.textContent = c.crops || c.pictures ? "Saved: " + goes(c) + "." : "Nothing is saved of " + target.what + "." + unsure(Number(c.unmatched || 0));
-        if (c.crops || c.pictures) {
+        if ((c.crops || c.pictures) && target.scope !== "unsorted") {
           const all = deleter(doc, fetchFn, { scope: target.scope, id: target.id, what: target.what,
             text: "Delete everything saved of " + target.what, label: "Delete everything saved of " + target.what,
             done: function () { grid.textContent = ""; more.textContent = ""; head.textContent = "Nothing is saved of " + target.what + "." + unsure(Number(c.unmatched || 0)); } });
@@ -247,7 +251,12 @@
       let body;
       try {
         body = await getJson(fetchFn, BASE + "/unnamed?camera=" + encodeURIComponent(camera) + after(next));
-      } catch (_e) { list.textContent = "Could not load them."; return; }
+      } catch (_e) {
+        if (!next) { list.textContent = "Could not load them."; return; }
+        const again = button(doc, BTN, "Could not load more. Try again", "more-unnamed", function () { again.remove(); load(camera, next); });
+        list.appendChild(again);
+        return;
+      }
       if (!next) {
         list.textContent = "";
         const select = el(doc, "select", "bg-gray-900 text-gray-100 text-xs rounded px-1 py-1 border border-gray-700");
@@ -260,6 +269,14 @@
         select.value = camera;
         select.addEventListener("change", function () { load(select.value, null); });
         list.appendChild(select);
+        body.cameras.forEach(function (c) {
+          if (!c.unsorted || (camera && c.camera !== camera)) return;
+          const line = el(doc, "div", "text-[11px] text-gray-400 space-y-1");
+          line.setAttribute("data-unsorted", c.camera);
+          line.appendChild(el(doc, "div", "", c.camera + ": " + n(c.unsorted, "older picture", "older pictures") + " of people, not sorted into anyone"));
+          line.appendChild(toggle(doc, fetchFn, { scope: "unsorted", id: c.camera, what: "people not sorted into anyone" }));
+          list.appendChild(line);
+        });
         if (!body.people.length) list.appendChild(el(doc, "p", "text-[11px] text-gray-500", "Nobody without a name is saved."));
       }
       body.people.forEach(function (p) {

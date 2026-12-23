@@ -190,6 +190,12 @@ def test_lists_counts_and_unnamed_people_by_camera(monkeypatch) -> None:
                     "box_xyxy, thumb_ref, face_embedding, individual_id) VALUES ($1, $1, 'cam0', now() - $2 * interval "
                     "'1 minute', 'person', 0.9, '{0,0,1,1}', $3, $4, 'a')", f"c{n:03d}", n, f"thumb:{n:064x}",
                     [1.0] if n < 5 else None)
+            # Kept pictures: of someone pruned long ago, and one that names nobody.
+            for cid, stream, iid in (("g", "carbon", "ghost"), ("loose", "walkway", None)):
+                await pool.execute(
+                    "INSERT INTO vision_crop_observation (crop_id, observation_id, stream_id, observed_at, label, score, "
+                    "box_xyxy, thumb_ref, individual_id) VALUES ($1, $1, $2, now() - interval '99 days', 'person', 0.9, "
+                    "'{0,0,1,1}', $3, $4)", cid, stream, f"thumb:{'c' * 64}", iid)
             await pool.execute("INSERT INTO person (person_id, display_name) VALUES ('p', 'Marlow')")
             for kind, ref in (("vision_individual", "a"), ("vision_belonging", "bike")):
                 await pool.execute("INSERT INTO person_link (link_id, person_id, source_kind, source_ref, decided_by) "
@@ -209,17 +215,21 @@ def test_lists_counts_and_unnamed_people_by_camera(monkeypatch) -> None:
                 r = (await c.get("/api/saved-pictures/count", params={"scope": "crop", "id": "c006"})).json()
                 assert r["counts"] == {"crops": 1, "pictures": 1, "face_vectors": 0, "individuals": 0, "unmatched": 0}
                 r = (await c.get("/api/saved-pictures/unnamed")).json()
-                assert r["cameras"] == [{"camera": "carbon", "people": 1}, {"camera": "walkway", "people": 1}]
-                assert {p["individual_id"] for p in r["people"]} == {"u1", "u2"}
+                assert r["cameras"] == [{"camera": "carbon", "people": 2, "unsorted": 0},
+                                        {"camera": "walkway", "people": 1, "unsorted": 1}]
+                assert {p["individual_id"] for p in r["people"]} == {"u1", "u2", "ghost"}
+                assert [p["image_ref"] for p in r["people"] if p["individual_id"] == "ghost"] == [f"thumb:{'c' * 64}"]
+                r = (await c.get("/api/saved-pictures", params={"scope": "unsorted", "id": "walkway"})).json()
+                assert [x["crop_id"] for x in r["crops"]] == ["loose"] and r["counts"]["crops"] == 1
                 r = (await c.get("/api/saved-pictures/unnamed", params={"camera": "carbon"})).json()
-                assert [p["individual_id"] for p in r["people"]] == ["u1"] and r["next"] is None
+                assert [p["individual_id"] for p in r["people"]] == ["u1", "ghost"] and r["next"] is None
                 monkeypatch.setattr(sp, "PAGE", 1)
                 seen, params = [], {}
-                for _ in range(2):
+                for _ in range(3):
                     r = (await c.get("/api/saved-pictures/unnamed", params=params)).json()
                     seen += [p["individual_id"] for p in r["people"]]
                     params = {"after_at": r["next"]["at"], "after_id": r["next"]["id"]}
-                assert sorted(seen) == ["u1", "u2"]
+                assert sorted(seen) == ["ghost", "u1", "u2"]
         finally:
             await pool.close()
             await admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')

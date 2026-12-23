@@ -566,6 +566,82 @@ def test_two_people_with_one_name_do_not_lose_each_others_examples(world) -> Non
 
 
 @needs_pg
+def test_what_a_pruned_visit_said_is_not_lost(world) -> None:
+    """Visits go after 90 days, person pictures stay: whose they are must not be forgotten, or kept quiet."""
+    from orion.person_model.saved_pictures import counts_sql
+
+    from app import vision_individuals as vi
+
+    p = two_people(world)
+    old = NOW - timedelta(days=100)
+    o1 = world.pic("o1")
+    world.crop("o1", None, old, thumb=o1, face=FACE_A)
+    world.sighting("s-old", "ind-a", old, old, crop="o1")
+    world.sighting("s-new-format", "ind-b", old + timedelta(hours=1), old + timedelta(hours=1))
+    world.individual("u", bodies=[BODY_A])
+    world.crop("u-old", None, old + timedelta(hours=2))
+    world.sighting("s-u", "u", old + timedelta(hours=2), old + timedelta(hours=2), crop="u-old")
+    world.x("UPDATE vision_individual SET first_seen_at = :t, last_seen_at = :t WHERE individual_id = 'u'", t=old)
+    with world.engine.begin() as conn:
+        vi._prune(conn, NOW, vi.IndividualsConfig(), {})
+    assert {r[0] for r in world.x("SELECT sighting_id FROM vision_individual_sighting")} == {"s-a", "s-b", "s-old", "s-u"}
+    assert world.one("SELECT count(*) FROM vision_individual WHERE individual_id='u'") == (1,)
+    # Already lost: the picture from their time is at least reported.
+    world.x("DELETE FROM vision_individual_sighting WHERE sighting_id = 's-old'")
+    world.x("UPDATE vision_individual SET first_seen_at = :t WHERE individual_id = 'ind-a'", t=old)
+    assert world.one(counts_sql("person", ":id"), id="per-a").unmatched == 1
+    out = world.delete("person", "per-a")
+    assert out.ok and out.warnings == ["older_pictures_not_matched:1"] and world.on_disk(o1)
+
+
+@needs_pg
+def test_someone_already_pruned_can_still_be_deleted(world) -> None:
+    p = two_people(world)
+    g = world.pic("g")
+    world.crop("g1", "ghost", p.t, thumb=g)
+    out = world.delete("individual", "ghost")
+    assert out.ok and out.crops_deleted == 1 and not world.on_disk(g)
+
+
+@needs_pg
+def test_deleting_one_of_two_does_not_hand_the_unclear_picture_to_the_other(world) -> None:
+    from orion.person_model.saved_pictures import counts_sql
+
+    p = two_people(world)
+    world.x("UPDATE vision_individual SET label = NULL WHERE individual_id = 'ind-a'")
+    world.crop("both", None, p.t, thumb=world.pic("both"))
+    out = world.delete("individual", "ind-a")
+    assert out.ok and (out.individuals_deleted, out.individuals_emptied) == (0, 1)
+    got = world.one(counts_sql("individual", ":id"), id="ind-b")
+    assert (got.crops, got.unmatched) == (1, 1)
+
+
+@needs_pg
+def test_two_groups_of_one_person_at_one_moment_are_one_person(world) -> None:
+    p = two_people(world)
+    world.individual("ind-a2", label="Marlow", bodies=[BODY_A])
+    world.sighting("s-a2", "ind-a2", p.t + timedelta(seconds=20), p.t + timedelta(seconds=50))
+    world.x("INSERT INTO person_link (link_id, person_id, source_kind, source_ref, decided_by) VALUES "
+            "('l2', 'per-a', 'vision_individual', 'ind-a2', 'camera_name')")
+    x = world.pic("x")
+    world.crop("x", None, p.t + timedelta(seconds=30), thumb=x)
+    out = world.delete("person", "per-a")
+    assert out.ok and out.crops_deleted == 3 and out.warnings == [] and not world.on_disk(x)
+
+
+@needs_pg
+def test_an_earlier_split_forgets_a_crop_that_moved_on(world) -> None:
+    p = two_people(world)
+    doc = json.dumps({"source": {"centroid": BODY_A, "face_centroid": FACE_A}, "sightings": [{"thumb_ref": p.a1}]})
+    world.x("INSERT INTO vision_individual_split (split_id, source_individual_id, new_individual_id, ask_id, group_key, "
+            "status, moved, before) VALUES ('sp', 'root', 'mid', 'k', '', 'split', '[{\"crop_id\": \"a1\"}]', "
+            "CAST(:d AS jsonb))", d=doc)
+    assert world.delete("crop", "a1").ok
+    b = world.one("SELECT before FROM vision_individual_split")[0]
+    assert b == {"source": {"centroid": None, "face_centroid": None}, "sightings": [{"thumb_ref": vsd.tombstone(p.a1)}]}
+
+
+@needs_pg
 def test_no_story_folder_is_not_success(world) -> None:
     p = two_people(world)
     strip = {"version": 1, "crops": [{"crop_id": "a1", "t": p.t.isoformat(), "file": "crop_0.jpg"}], "frame": None}

@@ -26,6 +26,7 @@ import json
 import logging
 import re
 import time
+from bisect import bisect_right
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from hashlib import md5
@@ -88,6 +89,7 @@ class Plan:
     group: Dict[str, str]                            # deleted crop -> its individual (old crops included)
     individuals: Dict[str, Any]                      # every affected individual's row
     empty: Set[str]                                  # affected individuals with nothing left
+    keep: Set[str]                                   # those an old, unmatched crop may still belong to
     survivors: Dict[str, List[Any]]                  # individual -> crop rows that stay
     body_members: Dict[str, Set[str]]                # re-anchored individuals: crops in the body average
     refs: Set[str]                                   # every picture of the deleted crops
@@ -96,6 +98,7 @@ class Plan:
     stories: List[str]
     strip_files: List[Path]
     tables: Set[str]
+    _gone: Dict[Any, Set[str]] = field(default_factory=dict)
 
     @property
     def crop_ids(self) -> List[str]:
@@ -104,11 +107,13 @@ class Plan:
     def gone_for(self, individuals: Iterable[str]) -> Set[str]:
         """The pictures these individuals must not show any more: every unlinked one, and a shared one
         unless one of their own crops that stay still has it."""
-        out = set(self.unlink)
-        for i in individuals:
-            if i in self.individuals:
+        key = frozenset(i for i in individuals if i in self.individuals)
+        if key not in self._gone:
+            out = set(self.unlink)
+            for i in key:
                 out |= self.refs - {x for r in self.survivors[i] for x in (r.thumb_ref, r.face_thumb_ref)}
-        return out
+            self._gone[key] = out
+        return self._gone[key]
 
 
 # ---------------------------------------------------------------------------
@@ -119,6 +124,22 @@ class Plan:
 def tombstone(ref: str) -> str:
     """What replaces a deleted picture's ref where its position matters (answered cards)."""
     return DELETED_PREFIX + md5(ref.encode()).hexdigest()[:12]
+
+
+class Moments:
+    """Is a camera's moment inside one of the (merged) spans?"""
+
+    def __init__(self, spans: Sequence[Span]) -> None:
+        self.by: Dict[str, Tuple[List[datetime], List[datetime]]] = {}
+        for s, a, b in spans:
+            starts, ends = self.by.setdefault(s, ([], []))
+            starts.append(a)
+            ends.append(b)
+
+    def __contains__(self, moment: Tuple[str, datetime]) -> bool:
+        starts, ends = self.by.get(moment[0], ([], []))
+        k = bisect_right(starts, moment[1]) - 1
+        return k >= 0 and moment[1] <= ends[k]
 
 
 def merge_spans(spans: Iterable[Span]) -> List[Span]:
@@ -254,9 +275,11 @@ def make_plan(conn, targets: Targets, *, strip_dir: Optional[str]) -> Plan:
     removed_n = {i: sum(1 for r in crops if group.get(r.crop_id) == i and r.has_body) for i in individuals}
     empty = {i for i, row in individuals.items() if not survivors[i] and (
         i in targets.individuals or row.kind in _PEOPLE or int(row.centroid_n or 0) <= removed_n[i])}
-    # Old crops that may be theirs: not asked to go, so the individual and its visits must keep leading to them.
-    empty -= {i for i in empty - set(targets.individuals)
-              if conn.execute(text(unmatched_sql("individual", ":id")), {"id": i}).scalar()}
+    # An old crop may be theirs or someone else's: the individual and its visits stay, or the crop would
+    # look like it can only be the other one's. Not asked for by name, they also keep their average.
+    keep = {i for i in empty if conn.execute(text(unmatched_sql("individual", ":id")), {"id": i}).scalar()}
+    empty -= keep - set(targets.individuals)
+    keep &= empty
 
     # Read before the rows go: it dates each crop from its row.
     body_members: Dict[str, Set[str]] = {}
@@ -293,32 +316,31 @@ def make_plan(conn, targets: Targets, *, strip_dir: Optional[str]) -> Plan:
     spans = merge_spans((r.stream_id, r.observed_at - CROP_SPAN, r.observed_at + CROP_SPAN) for r in crops)
     stories, files = (_story_files(conn, crops, gone, empty, spans, strip_dir)
                       if "vision_motion_story" in tables else ([], []))
-    return Plan(crops=list(crops), group=group, individuals=individuals, empty=empty, survivors=survivors,
-                body_members=body_members, refs=refs, unlink=refs - shared, spans=spans, stories=stories, strip_files=files, tables=tables)
+    return Plan(crops=list(crops), group=group, individuals=individuals, empty=empty, keep=keep,
+                survivors=survivors, body_members=body_members, refs=refs, unlink=refs - shared, spans=spans,
+                stories=stories, strip_files=files, tables=tables)
 
 
 _STORIES_SQL = """
-SELECT story_id, stream_id, evidence, evidence_strip FROM vision_motion_story m
-WHERE EXISTS (SELECT 1 FROM unnest(crop_ids) x WHERE x = ANY(:c))
-   OR EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(evidence) = 'array' THEN evidence
-              ELSE '[]'::jsonb END) e WHERE e->>'individual_id' = ANY(:i))
-   -- Someone else's story at the same moment: its whole-scene picture shows the deleted person too.
-   OR (jsonb_typeof(evidence_strip->'frame') = 'object' AND EXISTS (
-       SELECT 1 FROM unnest(CAST(:ss AS text[]), CAST(:sa AS timestamptz[]), CAST(:sb AS timestamptz[])) u(s, a, b)
-       WHERE u.s = m.stream_id AND u.a <= m.ended_at + interval '5 seconds' AND u.b >= m.started_at - interval '5 seconds'))
+SELECT m.story_id FROM vision_motion_story m, unnest(m.crop_ids) x JOIN unnest(CAST(:c AS text[])) g(id) ON g.id = x
+UNION SELECT story_id FROM vision_motion_story,
+  jsonb_array_elements(CASE WHEN jsonb_typeof(evidence) = 'array' THEN evidence ELSE '[]'::jsonb END) e
+WHERE e->>'individual_id' = ANY(:i)
 """
-
-
-def _stories_args(ids: Iterable[str], empty: Set[str], spans: Sequence[Span]) -> Dict[str, Any]:
-    return {"c": sorted(ids), "i": sorted(empty), "ss": [s for s, _, _ in spans], "sa": [a for _, a, _ in spans],
-            "sb": [b for _, _, b in spans]}
+# Someone else's story at the same moment: its whole-scene picture shows the deleted person too.
+_FRAMES_SQL = """
+SELECT story_id, stream_id, evidence_strip->'frame'->>'t' AS taken FROM vision_motion_story
+WHERE stream_id = :s AND jsonb_typeof(evidence_strip->'frame') = 'object'
+  AND ended_at >= CAST(:a AS timestamptz) - interval '1 minute' AND started_at <= CAST(:b AS timestamptz) + interval '1 minute'
+"""
+_STORY_ROWS_SQL = "SELECT story_id, stream_id, evidence, evidence_strip FROM vision_motion_story WHERE story_id = ANY(:s)"
 
 
 def _hits(entry: Dict[str, Any], gone: Set[str], empty: Set[str]) -> bool:
     return str(entry.get("crop_id")) in gone or entry.get("individual_id") in empty
 
 
-def _strip_after(row, gone: Set[str], empty: Set[str], spans: Sequence[Span]) -> Tuple[Any, Optional[dict], List[str]]:
+def _strip_after(row, gone: Set[str], empty: Set[str], moments: Moments) -> Tuple[Any, Optional[dict], List[str]]:
     """(evidence, evidence_strip, file names to remove) for one story once the crops are deleted."""
     evidence = _json(row.evidence) or []
     ids = {str(e.get("crop_id")) for e in evidence if isinstance(e, dict) and _hits(e, gone, empty)} | gone
@@ -338,7 +360,7 @@ def _strip_after(row, gone: Set[str], empty: Set[str], spans: Sequence[Span]) ->
     if isinstance(frame, dict):
         # The whole picture shows everyone who was there at that moment, not only the crop it is filed under.
         at = _parse_t(frame.get("t"))
-        if str(frame.get("crop_id")) in ids or (at and any(s == row.stream_id and a <= at <= b for s, a, b in spans)):
+        if str(frame.get("crop_id")) in ids or (at and (row.stream_id, at) in moments):
             names.append(str(frame.get("file") or "frame.jpg"))
             frame = None
     return new_ev, {**strip, "crops": crops_out, "frame": frame}, names
@@ -348,10 +370,17 @@ def _story_files(conn, crops, gone: Set[str], empty: Set[str], spans: Sequence[S
                  strip_dir: Optional[str]) -> Tuple[List[str], List[Path]]:
     from sqlalchemy import text
 
-    rows = conn.execute(text(_STORIES_SQL), _stories_args(gone, empty, spans)).fetchall()
+    moments = Moments(spans)
+    ids = {r[0] for r in conn.execute(text(_STORIES_SQL), {"c": sorted(gone), "i": sorted(empty)}).fetchall()}
+    for stream, (starts, ends) in moments.by.items():
+        for r in conn.execute(text(_FRAMES_SQL), {"s": stream, "a": starts[0], "b": ends[-1]}).fetchall():
+            at = _parse_t(r.taken)
+            if at and (stream, at) in moments:
+                ids.add(r.story_id)
+    rows = conn.execute(text(_STORY_ROWS_SQL), {"s": sorted(ids)}).fetchall()
     # With no folder set the names still count: remove_story_files then refuses instead of claiming success.
     root = Path(strip_dir or "/nonexistent")
-    files = [root / r.story_id / name for r in rows for name in _strip_after(r, gone, empty, spans)[2]
+    files = [root / r.story_id / name for r in rows for name in _strip_after(r, gone, empty, moments)[2]
              if STORY_ID_RE.fullmatch(r.story_id) and STRIP_FILE_RE.fullmatch(name)]
     if strip_dir:
         for c in crops:
@@ -399,7 +428,7 @@ def apply_rows(conn, plan: Plan, now: datetime) -> Dict[str, int]:
         conn.execute(text("UPDATE vision_person_exemplar SET revoked_at = :t WHERE crop_id = ANY(:c) "
                           "AND revoked_at IS NULL"), {"t": now, "c": ids})
 
-    unnamed_empty = sorted(i for i in plan.empty if not (plan.individuals[i].label or "").strip())
+    unnamed_empty = sorted(i for i in plan.empty - plan.keep if not (plan.individuals[i].label or "").strip())
     named_empty = sorted(plan.empty - set(unnamed_empty))
     if named_empty:
         conn.execute(text(
@@ -421,9 +450,9 @@ def apply_rows(conn, plan: Plan, now: datetime) -> Dict[str, int]:
             conn.execute(text("UPDATE vision_office_session SET image_refs = CAST(:j AS jsonb) WHERE session_id = :s"),
                          {"j": json.dumps([x for x in _json(images) if x not in plan.unlink]), "s": sid})
     if plan.stories:
-        gone = set(ids)
-        for r in conn.execute(text(_STORIES_SQL + " FOR UPDATE"), _stories_args(ids, plan.empty, plan.spans)).fetchall():
-            ev, strip, _ = _strip_after(r, gone, plan.empty, plan.spans)
+        gone, moments = set(ids), Moments(plan.spans)
+        for r in conn.execute(text(_STORY_ROWS_SQL + " FOR UPDATE"), {"s": plan.stories}).fetchall():
+            ev, strip, _ = _strip_after(r, gone, plan.empty, moments)
             conn.execute(text("UPDATE vision_motion_story SET evidence = CAST(:e AS jsonb), "
                               "evidence_strip = CAST(:s AS jsonb) WHERE story_id = :i"),
                          {"e": json.dumps(ev), "s": None if strip is None else json.dumps(strip), "i": r.story_id})
@@ -521,7 +550,7 @@ def _revoke_guesses(conn, plan: Plan, unnamed_empty: List[str], named_empty: Lis
 
     sql = "UPDATE vision_person_attribution a SET revoked_at = :t" + _age_veto_clear(conn) + " WHERE revoked_at IS NULL "
     conn.execute(text(sql + "AND individual_id = ANY(:i)"), {"t": now, "i": unnamed_empty + named_empty})
-    labels = sorted({(plan.individuals[i].label or "").strip().lower() for i in named_empty})
+    labels = sorted({(plan.individuals[i].label or "").strip().lower() for i in named_empty} - {""})
     if labels and "vision_person_exemplar" in plan.tables:
         conn.execute(text(
             sql + "AND lower(btrim(person_label)) = ANY(:l) AND NOT EXISTS (SELECT 1 FROM vision_person_exemplar e "
@@ -533,6 +562,7 @@ def _scrub_asks(conn, plan: Plan, now: datetime) -> None:
     from sqlalchemy import text
 
     crops = {x for c in plan.crop_ids for x in (c, f"crop:{c}")}     # a story card names its crop
+    with_crops: Dict[int, Set[str]] = {}      # by identity: gone_for returns the same set for the same subjects
     for r in conn.execute(text(
             "SELECT ask_id, source_kind, source_ref, status, image_ref, image_refs, answer_detail FROM orion_ask "
             "WHERE image_ref LIKE 'thumb:%' OR image_refs::text LIKE '%thumb:%' OR answer_detail->'pictures' IS NOT NULL "
@@ -541,6 +571,8 @@ def _scrub_asks(conn, plan: Plan, now: datetime) -> None:
         subjects = set(str(r.source_ref).split("|")) if str(r.source_kind).startswith("vision_") else set()
         about = subjects & plan.empty
         gone = plan.gone_for(subjects)
+        if id(gone) not in with_crops:
+            with_crops[id(gone)] = gone | crops
         if r.status == "open":
             left = [x for x in images if x not in gone]
             first = r.image_ref if r.image_ref not in gone else (left[0] if left else None)
@@ -556,7 +588,7 @@ def _scrub_asks(conn, plan: Plan, now: datetime) -> None:
                 {"i": first, "j": json.dumps(left), "a": r.ask_id, "t": now} if withdraw else
                 {"i": first, "j": json.dumps(left), "a": r.ask_id})
             continue
-        new = (scrub(r.image_ref, gone), scrub(images, gone), scrub(detail, gone | crops))
+        new = (scrub(r.image_ref, gone), scrub(images, gone), scrub(detail, with_crops[id(gone)]))
         if new == (r.image_ref, images, detail):
             continue
         conn.execute(text(
@@ -588,7 +620,12 @@ def _scrub_history(conn, plan: Plan) -> None:
     if "vision_individual_split" in plan.tables:
         for r in conn.execute(text(
                 "SELECT split_id, before, after FROM vision_individual_split WHERE source_individual_id = ANY(:i) "
-                "OR new_individual_id = ANY(:i) FOR UPDATE"), {"i": inds}).fetchall():
+                "OR new_individual_id = ANY(:i) "
+                # A crop can have moved on since: then the record is about two other individuals.
+                "OR EXISTS (SELECT 1 FROM jsonb_array_elements(moved) m WHERE m->>'crop_id' = ANY(:c)) "
+                "OR EXISTS (SELECT 1 FROM regexp_matches(coalesce(before::text, '') || coalesce(after::text, ''), "
+                "'thumb:[0-9a-f]{64}', 'g') m WHERE m[1] = ANY(:r)) FOR UPDATE"),
+                {"i": inds, "c": plan.crop_ids, "r": sorted(plan.unlink)}).fetchall():
             b, a = (scrub(_json(x), gone, drop_vectors=True) for x in (r.before, r.after))
             conn.execute(text("UPDATE vision_individual_split SET before = CAST(:b AS jsonb), after = CAST(:a AS jsonb) "
                               "WHERE split_id = :s"),
@@ -597,7 +634,9 @@ def _scrub_history(conn, plan: Plan) -> None:
     if "vision_individual_reanchor" in plan.tables:
         conn.execute(text(
             "UPDATE vision_individual_reanchor SET before = jsonb_set(before, '{centroid}', '[]'), "
-            "after = jsonb_set(after, '{centroid}', '[]') WHERE individual_id = ANY(:i)"), {"i": inds})
+            "after = jsonb_set(after, '{centroid}', '[]') WHERE individual_id = ANY(:i) "
+            "OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(crop_ids) x WHERE x = ANY(:c))"),
+            {"i": inds, "c": plan.crop_ids})
 
 
 # ---------------------------------------------------------------------------

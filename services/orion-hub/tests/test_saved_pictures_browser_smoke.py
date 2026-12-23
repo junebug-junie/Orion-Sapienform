@@ -55,7 +55,7 @@ def test_look_confirm_delete() -> None:
         elif url.startswith("/api/saved-pictures/count"):
             js = {"ok": True, "counts": {"crops": 1, "pictures": 2, "face_vectors": 1, "individuals": 0} if "scope=crop" in url else counts}
         elif url.startswith("/api/saved-pictures/unnamed"):
-            js = {"ok": True, "cameras": [{"camera": "carbon", "people": 1}], "next": None,
+            js = {"ok": True, "cameras": [{"camera": "carbon", "people": 1, "unsorted": 3}], "next": None,
                   "people": [{"individual_id": "u1", "camera": "carbon", "visits": 2, "last_seen_at": None, "image_ref": None}]}
         elif url.startswith("/api/saved-pictures?"):
             js = {"ok": True, "counts": counts, "crops": crops, "next": None,
@@ -107,6 +107,11 @@ def test_look_confirm_delete() -> None:
 
         # Someone nobody named.
         page.click('[data-saved-action="unnamed"]')
+        # Old pictures that name nobody: to delete one at a time, never all at once.
+        page.click('[data-unsorted="carbon"] [data-saved-action="toggle"]')
+        page.wait_for_selector('[data-unsorted="carbon"] [data-crop-id="c0"]')
+        assert "3 older pictures" in page.inner_text('[data-unsorted="carbon"]')
+        assert page.locator('[data-unsorted="carbon"] [data-saved-all]').count() == 0
         page.click('[data-individual-id="u1"] [data-saved-action="toggle"]')
         page.click('[data-individual-id="u1"] [data-saved-all] [data-saved-action="delete"]')
         page.click('[data-individual-id="u1"] [data-saved-all] [data-saved-action="confirm"]')

@@ -2,7 +2,8 @@
 
 Part of the "People Orion knows" card (static/js/saved-pictures.js), for every camera.
 
-- ``GET  /api/saved-pictures?scope=person|individual&id=...``: the pictures, newest first, and the counts.
+- ``GET  /api/saved-pictures?scope=person|individual|unsorted&id=...``: the pictures, newest first, and the
+  counts. ``unsorted`` (id = a camera): old pictures of people that name no individual.
 - ``GET  /api/saved-pictures/count?scope=crop|individual|person&id=...``: what a delete would remove, read again
   right before she confirms.
 - ``GET  /api/saved-pictures/unnamed``: people nobody named, by camera, last seen first.
@@ -53,8 +54,8 @@ _LIST_SQL = {scope: (
     f"WHERE c.crop_id IN ({crops_sql(scope, '$1::text')}) "
     "AND ($3::timestamptz IS NULL OR (c.observed_at, c.crop_id) < ($3, $4::text)) "
     "ORDER BY c.observed_at DESC, c.crop_id DESC LIMIT $2")
-    for scope in ("individual", "person")}
-_COUNT_SQL = {scope: counts_sql(scope, "$1::text") for scope in ("crop", "individual", "person")}
+    for scope in ("individual", "person", "unsorted")}
+_COUNT_SQL = {scope: counts_sql(scope, "$1::text") for scope in ("crop", "individual", "person", "unsorted")}
 
 # Things that belong to the person (their dog, their car) are their own groups: never deleted with the
 # person, so they are listed to be deleted one at a time.
@@ -68,21 +69,37 @@ WHERE l.source_kind = 'vision_belonging' AND l.revoked_at IS NULL
 ORDER BY lower(i.label), i.individual_id
 """
 
-_UNNAMED_SQL = """
-SELECT i.individual_id, i.stream_id, i.last_seen_at, i.sighting_count,
-       s.ref AS image_ref
-FROM vision_individual i
-LEFT JOIN LATERAL (
-  SELECT coalesce(s.face_thumb_ref, s.thumb_ref) AS ref FROM vision_individual_sighting s
-  WHERE s.individual_id = i.individual_id AND (s.face_thumb_ref IS NOT NULL OR s.thumb_ref IS NOT NULL)
-  ORDER BY (s.face_thumb_ref IS NOT NULL) DESC, s.ended_at DESC LIMIT 1) s ON true
-WHERE i.kind = 'person' AND coalesce(btrim(i.label), '') = '' AND ($1::text IS NULL OR i.stream_id = $1)
-  AND ($3::timestamptz IS NULL OR (i.last_seen_at, i.individual_id) < ($3, $4::text))
-ORDER BY i.last_seen_at DESC, i.individual_id DESC LIMIT $2
+# The second half: an unnamed individual is pruned 90 days after its last visit, but its pictures are kept.
+_UNNAMED = """
+SELECT i.individual_id, i.stream_id, i.last_seen_at, i.sighting_count, true AS live
+FROM vision_individual i WHERE i.kind = 'person' AND coalesce(btrim(i.label), '') = ''
+UNION ALL
+SELECT c.individual_id, c.stream_id, max(c.observed_at), 0, false FROM vision_crop_observation c
+WHERE c.label = 'person' AND c.individual_id IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM vision_individual i WHERE i.individual_id = c.individual_id)
+GROUP BY c.individual_id, c.stream_id
 """
-_UNNAMED_CAMERAS_SQL = """
-SELECT stream_id, count(*) AS people FROM vision_individual
-WHERE kind = 'person' AND coalesce(btrim(label), '') = '' GROUP BY 1 ORDER BY 1
+_UNNAMED_SQL = f"""
+SELECT p.*, s.ref AS image_ref FROM (
+  SELECT * FROM ({_UNNAMED}) u WHERE ($1::text IS NULL OR stream_id = $1)
+    AND ($3::timestamptz IS NULL OR (last_seen_at, individual_id) < ($3, $4::text))
+  ORDER BY last_seen_at DESC, individual_id DESC LIMIT $2) p
+LEFT JOIN LATERAL (
+  SELECT ref FROM (
+    SELECT s.face_thumb_ref AS face, coalesce(s.face_thumb_ref, s.thumb_ref) AS ref, s.ended_at AS at
+    FROM vision_individual_sighting s WHERE p.live AND s.individual_id = p.individual_id
+    UNION ALL SELECT c.face_thumb_ref, coalesce(c.face_thumb_ref, c.thumb_ref), c.observed_at
+    FROM vision_crop_observation c WHERE NOT p.live AND c.individual_id = p.individual_id) x
+  WHERE ref IS NOT NULL ORDER BY (face IS NOT NULL) DESC, at DESC LIMIT 1) s ON true
+ORDER BY p.last_seen_at DESC, p.individual_id DESC
+"""
+_UNNAMED_CAMERAS_SQL = f"""
+SELECT stream_id, sum(people)::int AS people, sum(unsorted)::int AS unsorted FROM (
+  SELECT stream_id, count(*) AS people, 0 AS unsorted FROM ({_UNNAMED}) u GROUP BY 1
+  UNION ALL SELECT stream_id, 0, count(*) FROM vision_crop_observation c
+  WHERE c.individual_id IS NULL AND c.label = 'person'
+    AND (c.thumb_ref IS NOT NULL OR c.embedding IS NOT NULL OR c.face_embedding IS NOT NULL) GROUP BY 1) t
+GROUP BY 1 ORDER BY 1
 """
 
 
@@ -107,7 +124,7 @@ def _next(rows: Any, at: str, key: str) -> Optional[dict[str, Any]]:
 
 
 @router.get("")
-async def saved_pictures(request: Request, scope: Literal["individual", "person"], id: str = Query(max_length=300),
+async def saved_pictures(request: Request, scope: Literal["individual", "person", "unsorted"], id: str = Query(max_length=300),
                          after_at: Optional[datetime] = None,
                          after_id: str = Query("", max_length=300)) -> dict[str, Any]:
     pool = ask_routes._pool(request)
@@ -148,7 +165,8 @@ async def unnamed(request: Request, camera: Optional[str] = Query(None, max_leng
             rows = await conn.fetch(_UNNAMED_SQL, camera or None, PAGE, after_at, after_id)
     except Exception as exc:
         ask_routes._raise_store_http(exc)
-    return {"ok": True, "cameras": [{"camera": r["stream_id"], "people": int(r["people"])} for r in cameras],
+    return {"ok": True, "cameras": [{"camera": r["stream_id"], "people": int(r["people"]), "unsorted": int(r["unsorted"])}
+                                    for r in cameras],
             "next": _next(rows, "last_seen_at", "individual_id"),
             "people": [{"individual_id": r["individual_id"], "camera": r["stream_id"], "visits": int(r["sighting_count"]),
                         "last_seen_at": _iso(r["last_seen_at"]), "image_ref": r["image_ref"]} for r in rows]}

@@ -385,8 +385,9 @@ from orion.curiosity.journal import (  # moved 2026-09-06; names unchanged for c
     format_footprint,
 )
 from orion.hub.chat_turn_idempotency import EFFECT_CHAT_TURN, FACT_SAVED_TURN, chat_turn_effect_done, chat_turn_fact, release_chat_turn_effect
-from orion.hub.chat_turn_path import CHAT_PATH_UNREADABLE, begin_durable_turn
-from orion.hub.durable_chat_reply import SavedReply, attempt_run, saved_reply
+from scripts import durable_chat_delivery
+from orion.hub.chat_turn_path import CHAT_PATH_UNREADABLE, REFUSED_CLOSED, begin_durable_turn, shown_reply
+from orion.hub.durable_chat_reply import SavedReply, attempt_run, run_with_text, saved_reply
 from orion.hub.runtime_activity import get_runtime_activity
 from orion.rest_mode.state import LLM_HOST
 from orion.rest_mode.store import RestReader
@@ -1564,6 +1565,12 @@ class CuriosityInvestigation:
             self.self_inquiry_daily_cap,
             round(self.effective_self_inquiry_cooldown_sec),
         )
+
+    @property
+    def chat_turns_served(self) -> bool:
+        """True while durable-runs can have a chat turn run here: the setting is on and the turn listener is up."""
+        listener = getattr(self, "_turn_listener_task", None)
+        return bool(self.chat_durable_enabled) and listener is not None and not listener.done()
 
     async def stop(self) -> None:
         self._stop.set()
@@ -7270,6 +7277,8 @@ class CuriosityInvestigation:
         chat_retry_remains: bool | None = None,
         chat_attempt: int | None = None,
         chat_sent_at: str | None = None,
+        chat_page: Any = None,
+        chat_presence: Mapping[str, Any] | None = None,
         continuity_messages: list[dict[str, Any]] | None = None,
     ) -> Tuple[str, dict]:
         """Real unified-turn generation. Returns ("", debug) on any failure,
@@ -7312,7 +7321,7 @@ class CuriosityInvestigation:
         if self._bus is None:
             return "", {"error": "no_bus"}
         from orion.cognition.cortex_payload_extract import looks_like_error_text
-        from orion.hub.turn_orchestrator import execute_unified_turn
+        from orion.hub.turn_orchestrator import execute_unified_turn, run_unified_turn
 
         started = time.monotonic()
         turn_timeout = self.timeout_sec if timeout_sec is None else timeout_sec
@@ -7324,6 +7333,8 @@ class CuriosityInvestigation:
                 source=source, mode=chat_mode, fcc_model_label=fcc_model_label, user_id=chat_user_id,
                 surface_context=chat_surface_context, attachments=chat_attachments,
                 history_source=chat_history_source, turn_origin=chat_turn_origin)
+            if chat_presence is not None:
+                payload["presence_context"] = dict(chat_presence)
         else:
             payload = _turn_payload(source, fcc_model_label or self._fcc_model_label)
         if curiosity_focus is not None:
@@ -7426,15 +7437,22 @@ class CuriosityInvestigation:
             turn_kwargs["user_sent_at"] = chat_sent_at
             if chat_user_message is not None:
                 turn_kwargs["stored_user_message"] = chat_user_message
-        try:
-            frames = await asyncio.wait_for(
-                execute_unified_turn(
-                    # Spelled out here, not in turn_kwargs: tests/test_mind_tier_by_caller.py reads it.
-                    utterance_origin=chat_utterance_origin if chat_persist else "orion",
-                    **turn_kwargs,
-                ),
-                timeout=turn_timeout,
+        if chat_page is not None:
+            # The page's own entry point: the same turn, and its steps, draft and reply go to her page as they come.
+            # It reads as "unified_chat" itself and owns the step queue; the rest is unset on a chat turn.
+            for key in ("reading_context", "reading_parent_run_id", "mind_appraisal_text", "retrieval_query",
+                        "harness_step_queue", "urgent"):
+                turn_kwargs.pop(key)
+            turn = run_unified_turn(
+                chat_page, utterance_origin="juniper" if chat_utterance_origin == "juniper" else None, **turn_kwargs)
+        else:
+            turn = execute_unified_turn(
+                # Spelled out here, not in turn_kwargs: tests/test_mind_tier_by_caller.py reads it.
+                utterance_origin=chat_utterance_origin if chat_persist else "orion",
+                **turn_kwargs,
             )
+        try:
+            frames = await asyncio.wait_for(turn, timeout=turn_timeout)
         except (TimeoutError, asyncio.TimeoutError):
             # `elapsed_sec` here too, though this path cannot journal today:
             # it returns no text, so `_investigate` bails at `empty_generation`
@@ -8215,10 +8233,17 @@ class CuriosityInvestigation:
             in_history = reply is not None
             turn_id = reply.turn_id if reply is not None else (
                 await chat_turn_fact(self._bus, fact=FACT_SAVED_TURN, chat_correlation_id=chat_corr) if published else None)
+            # A reply she read whose save was lost is saved again: she is never given a second one.
+            shown = await shown_reply(pool, chat_correlation_id=chat_corr) if reply is None else None
+            if shown is not None:
+                turn_id = shown["shown_turn_id"]
             run = await attempt_run(pool, turn_id)
         except Exception:  # noqa: BLE001 -- unknown: running the model could make a second reply. The run retries.
             logger.warning("durable_chat_saved_reply_unread run=%s", request.run_id, exc_info=True)
             return result(ok=False, error=CHAT_PATH_UNREADABLE)
+        if shown is not None:
+            reply = SavedReply(text=str(shown["shown_text"]), turn_id=turn_id, attempt=shown["shown_attempt"])
+            run = run_with_text(run, turn_id=str(turn_id), text=reply.text)
         if reply is None and run is not None and str(run.final_text or "").strip():
             reply = SavedReply(text=str(run.final_text), turn_id=turn_id, attempt=None)
         if reply is None:
@@ -8250,6 +8275,8 @@ class CuriosityInvestigation:
             logger.warning("durable_chat_saved_reply_settle_failed corr=%s in_history=%s", chat_corr, in_history, exc_info=True)
             if not in_history:    # still not saved: the run must not end as answered
                 return result(ok=False, error=f"{type(exc).__name__}: {exc}"[:300])
+        async with durable_chat_delivery.message_for(chat_corr, str(request.session_id or "")) as message:
+            await durable_chat_delivery.show_saved(message, pool, reply.text, turn_id=reply.turn_id, attempt=reply.attempt)
         return result(ok=True, text=reply.text, debug={"saved_reply": True, "saved_turn_id": reply.turn_id})
 
     async def _turn_result_for(
@@ -8341,13 +8368,30 @@ class CuriosityInvestigation:
         investigation = (not chat_persist) and request.source_tag == INVESTIGATION_TAG
 
         async def _run_turn() -> CuriosityTurnResultV1:
+            if not chat_persist:
+                return await _one_turn()
+            async with durable_chat_delivery.message_for(
+                    str(request.chat_correlation_id), str(request.session_id or "")) as message:
+                page = durable_chat_delivery.AttemptPage(
+                    message, pool=self._pool_provider(), attempt_id=request.correlation_id, attempt=request.attempt,
+                    retry_remains=bool(request.chat_retry_remains), max_attempts=request.chat_max_attempts)
+                result = await _one_turn(message, page)
+                if page.declined:    # Orion's no is an answer: the run ends, it does not ask again
+                    result = result.model_copy(update={"ok": False, "text": "", "error": REFUSED_CLOSED})
+                await page.finish(error=None if result.ok else result.error)
+                return result
+
+        async def _one_turn(message: Any = None, page: Any = None) -> CuriosityTurnResultV1:
             turn_started_at = datetime.now(timezone.utc)
             try:
                 if measured:
                     await self._spend_turn_started(request.run_id)
                 prompt = request.prompt if chat_persist else await self._prompt_for_attempt(request)
                 continuity_messages = None
-                if chat_persist and request.session_id:
+                if message is not None and message.continuity is not None and request.chat_user_message is None:
+                    # What her tab holds, as live chat reads it. A cut-short retry's prompt is another text.
+                    continuity_messages = message.continuity
+                elif chat_persist and request.session_id:
                     continuity_messages = await self._build_chat_continuity_messages(
                         session_id=request.session_id,
                         user_message=request.chat_user_message or request.prompt,
@@ -8390,7 +8434,11 @@ class CuriosityInvestigation:
                         persist_as="chat",
                         chat_correlation_id=request.chat_correlation_id,
                         chat_mode=request.chat_mode,
-                        chat_client_meta=request.chat_client_meta,
+                        # The lane's own stamp when it is here: another lane can hand its stamp over while this runs.
+                        chat_client_meta=(message.reply_stamp if message.reply_stamp is not None
+                                          else request.chat_client_meta),
+                        chat_page=page,
+                        chat_presence=message.presence,
                         chat_attachments=request.chat_attachments,
                         chat_user_id=request.chat_user_id,
                         chat_surface_context=request.chat_surface_context,

@@ -429,6 +429,8 @@ def _thought_deferred_frame(thought: ThoughtEventV1, *, correlation_id: str) -> 
     frame: dict[str, Any] = {
         "type": "turn_deferred",
         "correlation_id": correlation_id,
+        # Orion's own choice. A stance that timed out has the same frame type and no disposition.
+        "disposition": thought.disposition,
         "reason": (
             thought.disposition_reasons[0]
             if thought.disposition_reasons
@@ -931,6 +933,17 @@ def _with_shown_pictures(frames: list[dict[str, Any]], shown: list[dict[str, str
         for frame in frames:
             if isinstance(frame, dict) and frame.get("type") == "final":
                 frame["attachments"] = list(shown)
+    return frames
+
+
+def _with_withheld_mark(frames: list[dict[str, Any]], run: HarnessRunV1, *, durable: bool, retry_remains: bool) -> list[dict[str, Any]]:
+    """Say on a durable chat attempt's final frame that its text is not the reply (``_durable_chat_withhold_reason``),
+    so the page is never shown a text that was not saved. Live chat frames are unchanged."""
+    reason = _durable_chat_withhold_reason(run, str(run.final_text or ""), retry_remains=retry_remains) if durable else None
+    if reason:
+        for frame in frames:
+            if frame.get("type") == "final":
+                frame["chat_withheld"] = reason
     return frames
 
 
@@ -2173,7 +2186,7 @@ async def _execute_unified_turn_body(
             "reason": run.finalize_degraded_reason,
         }
         await _finish_cockpit(run, success=True)
-        return _with_shown_pictures(_with_staged_count([
+        return _with_withheld_mark(_with_shown_pictures(_with_staged_count([
             degraded_frame,
             *_success_frames(
                 run,
@@ -2182,7 +2195,8 @@ async def _execute_unified_turn_body(
                 mode_tag=mode_tag,
                 retain_fetch_text=reading_only,
             ),
-        ], staged_attachments if staging_attempted else None), shown_pictures)
+        ], staged_attachments if staging_attempted else None), shown_pictures),
+            run, durable=persist_correlation_id is not None, retry_remains=chat_retry_remains)
     if not run.finalize_ran or not run.final_text:
         _log_promise_ledger_skip(promise_view, correlation_id, "harness_error")
         await _finish_cockpit(run, success=False)
@@ -2211,13 +2225,14 @@ async def _execute_unified_turn_body(
         user_sent_at=user_sent_at,
     )
     await _finish_cockpit(run, success=True)
-    return _with_shown_pictures(_with_staged_count(_success_frames(
+    return _with_withheld_mark(_with_shown_pictures(_with_staged_count(_success_frames(
         run,
         correlation_id=correlation_id,
         fcc_model_label=resolved_model_label,
         mode_tag=mode_tag,
         retain_fetch_text=reading_only,
-    ), staged_attachments if staging_attempted else None), shown_pictures)
+    ), staged_attachments if staging_attempted else None), shown_pictures),
+        run, durable=persist_correlation_id is not None, retry_remains=chat_retry_remains)
 
 
 def _durable_chat_withhold_reason(run: HarnessRunV1, text: str, *, retry_remains: bool) -> str | None:
@@ -2849,8 +2864,15 @@ async def run_unified_turn(
     caller_outside_docker: bool = False,
     turn_origin: str | None = None,
     user_sent_at: str | None = None,
+    persist_correlation_id: str | None = None,
+    stored_user_message: str | None = None,
+    chat_retry_remains: bool = False,
+    persist_attempt: int | None = None,
 ) -> list[dict[str, Any]]:
     """Execute unified turn and emit WS frames.
+
+    The last four are for one attempt of a durable chat message (scripts/durable_chat_delivery.py): see
+    ``_publish_unified_turn_chat_history``.
 
     ``user_sent_at``: when her message came off the socket, which is before any wait for its lane.
 
@@ -2990,6 +3012,10 @@ async def run_unified_turn(
             caller_outside_docker=caller_outside_docker,
             turn_origin=turn_origin,
             user_sent_at=user_sent_at,
+            persist_correlation_id=persist_correlation_id,
+            stored_user_message=stored_user_message,
+            chat_retry_remains=chat_retry_remains,
+            persist_attempt=persist_attempt,
         )
     except Exception as exc:  # noqa: BLE001 -- re-raised below, after the drain flush
         # Held until the step drain has flushed, so a draft still queued is

@@ -369,6 +369,7 @@ def build_single_step_harness_graph(run_turn: RunTurn, admission: AdmissionDeps,
             # know then whether a cut-short one is final. The verdict below uses this same answer.
             args["chat_retry_remains"] = retry_cut_short and retry_would_run(
                 admission, state, attempt_sec=brief.timeout_sec, after_sec=window + CHAT_RETRY_DECISION_SLACK_SEC)
+            args["chat_max_attempts"] = admission.max_attempts
 
         async def operation(held: dict[str, Any]) -> dict[str, Any]:
             return await run_harness_step(

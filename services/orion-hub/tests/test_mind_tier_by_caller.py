@@ -60,6 +60,8 @@ EXPECTED_ORIGIN = {
     # Orion's own runs are "orion". A durable chat turn passes on who typed it (ChatOrionTurnBriefV1).
     ("services/orion-hub/scripts/curiosity_investigation.py", "_generate", "execute_unified_turn"): [
         "if:chat_utterance_origin|else:orion"],
+    # The same turn when it has a page to write to (scripts/durable_chat_delivery.py).
+    ("services/orion-hub/scripts/curiosity_investigation.py", "_generate", "run_unified_turn"): ["if:juniper|else:None"],
     ("services/orion-hub/scripts/reading_turn_listener.py", "_execute", "execute_unified_turn"): [None],
     ("services/orion-hub/scripts/endogenous_outreach.py", "_attempt_unified_turn", "execute_unified_turn"): [None],
     ("services/orion-hub/scripts/collapse_mirror_chat_reply.py", "_run_chat_lane_turn", "execute_unified_turn"): [None],

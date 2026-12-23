@@ -55,4 +55,12 @@ async def attempt_run(pool: Any, turn_id: Optional[str]) -> Optional[HarnessRunV
         return None
 
 
-__all__ = ["SavedReply", "attempt_run", "saved_reply"]
+def run_with_text(run: Optional[HarnessRunV1], *, turn_id: str, text: str) -> HarnessRunV1:
+    """``run`` saying ``text``: what is saved must be what she read. A bare record when the attempt left none."""
+    if run is None:
+        return HarnessRunV1(correlation_id=turn_id, final_text=text, finalize_ran=False, step_count=0,
+                            compliance_verdict="partial", grounding_status="attempt_record_missing")
+    return run.model_copy(update={"final_text": text})
+
+
+__all__ = ["SavedReply", "attempt_run", "run_with_text", "saved_reply"]

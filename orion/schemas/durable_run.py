@@ -171,7 +171,7 @@ _OPTIONAL_ADDITIVE_KEYS = (
     "persist_as", "chat_correlation_id", "chat_mode", "chat_client_meta", "chat_attachments",
     "chat_user_id", "chat_surface_context", "chat_utterance_origin", "chat_turn_origin",
     "chat_history_source", "chat_caller_outside_docker", "chat_user_message", "chat_retry_remains",
-    "chat_sent_at",
+    "chat_sent_at", "chat_max_attempts",
 )
 
 
@@ -465,6 +465,8 @@ class CuriosityTurnRequestV1(BaseModel):
     chat_retry_remains: bool | None = None
     # The brief's ``sent_at``, the same on every attempt: the saved user row's time (issue #5805).
     chat_sent_at: AwareDatetime | None = None
+    # How many attempts durable-runs gives this run, so the page can say "retry 2 of 3".
+    chat_max_attempts: int | None = Field(default=None, ge=1)
 
     @model_validator(mode="after")
     def _chat_persist_requires_chat_correlation_id(self):

@@ -296,11 +296,12 @@ class TurnSocket:
         self._correlation_id = correlation_id
         self._gone = False
 
-    async def send_json(self, payload: Any) -> None:
+    async def send_json(self, payload: Any) -> bool:
+        """True when the page took it."""
         if not self._gone and self._websocket.client_state == WebSocketState.CONNECTED:
             try:
                 await self._websocket.send_json(payload)
-                return
+                return True
             except (RuntimeError, WebSocketDisconnect) as exc:
                 text = str(exc).lower()
                 if isinstance(exc, RuntimeError) and "close" not in text and "disconnect" not in text:
@@ -308,3 +309,4 @@ class TurnSocket:
         if not self._gone:
             self._gone = True
             logger.info("hub_turn_page_gone corr=%s the turn runs on and saves its reply", self._correlation_id)
+        return False

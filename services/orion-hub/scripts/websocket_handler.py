@@ -48,6 +48,7 @@ from scripts import social_room_inspection_cache
 from scripts.cortex_chat_display import hub_effective_chat_text
 from orion.rest_mode.notes import note_meta as rest_note_meta
 from scripts.outreach_provenance import reply_stamp_for_session
+from scripts.orion_day_order import DurableRunsClient
 from scripts.utils import split_sentences
 from scripts.turn_cancel import cancel_in_flight_turn
 from scripts.turn_lanes import (
@@ -70,6 +71,7 @@ from scripts.workflow_payloads import extract_workflow_payload
 from scripts.mutation_cognition_context import build_mutation_cognition_context
 from scripts.presence_session import inject_session_presence
 from scripts import chat_turn_affect
+from scripts import durable_chat_delivery
 from scripts import explore_talk
 from scripts.substrate_effect_pipeline import run_substrate_effect_pipeline
 from scripts.repair_pressure_wiring import attach_repair_pressure_contract
@@ -91,6 +93,37 @@ logger = logging.getLogger("orion-hub.ws")
 _ACTIVE_TURNS_BY_CONNECTION: Dict[str, ConnectionLanes] = {}
 
 
+def _durable_chat_stores() -> Dict[str, Any]:
+    """What a durable chat message needs beside the bus: Hub's database pool and durable-runs' HTTP API."""
+    import scripts.main
+
+    app = getattr(scripts.main, "app", None)
+    return {"pool": getattr(getattr(app, "state", None), "memory_pg_pool", None),
+            "runs": DurableRunsClient(settings.HUB_CURIOSITY_DURABLE_RUNS_URL)}
+
+
+def _hub_source() -> Any:
+    from orion.core.bus.bus_schemas import ServiceRef
+
+    return ServiceRef(name=settings.SERVICE_NAME, node=settings.NODE_NAME, version=settings.SERVICE_VERSION)
+
+
+def _durable_chat_applies(*, data: Dict[str, Any], bus: Any, speaker: Optional[str], connection_id: str, no_write: bool,
+                          session_id: Any) -> bool:
+    """Juniper's own browser turn, on a Hub that can run it durably. Guests, the car, the game page and turns that
+    save nothing stay on live chat."""
+    import scripts.main
+
+    surface = data.get("surface_context")
+    return bool(
+        bus and session_id and not no_write and speaker == "juniper"
+        and not explore_talk.is_car_socket(connection_id)
+        and not (isinstance(surface, dict) and surface.get("surface") == "retro")
+        and getattr(getattr(scripts.main, "curiosity_investigation", None), "chat_turns_served", False) is True
+        and _durable_chat_stores()["pool"] is not None
+    )
+
+
 async def cancel_turns_for_connection(
     connection_id: str,
     *,
@@ -108,6 +141,8 @@ async def cancel_turns_for_connection(
         return []
 
     async def _cancel(corr: str, kind: str) -> None:
+        if await durable_chat_delivery.stop_message(corr, bus=bus, **_durable_chat_stores()):
+            return
         await cancel_in_flight_turn(bus=bus, correlation_id=corr, kind=kind, reason=reason)
 
     return await lanes.stop(_cancel, correlation_id=correlation_id, client_turn_id=client_turn_id)
@@ -1566,22 +1601,47 @@ async def websocket_endpoint(websocket: WebSocket):
                         subtitle=transcript,
                     )
                 orion_turn_frames: list[dict] = []
+                turn_page = TurnSocket(websocket, correlation_id=trace_id)
+                continuity = build_continuity_messages(
+                    # turn_history: this tab's lines plus the blend
+                    # copy (see blend_history_with_other_chats above).
+                    history=turn_history,
+                    latest_user_prompt=transcript,
+                    turns=turns,
+                    keep_timestamps=True,
+                )
+                # A socket opened from a Docker network (Orion's sandbox) is never her browser
+                # (issue #4932: gates POST /api/body/move).
+                outside_docker = not is_docker_network_caller(getattr(websocket.client, "host", None))
+                durable_frames: Optional[List[Dict[str, Any]]] = None
                 try:
-                    orion_turn_frames = await run_unified_turn(
-                            TurnSocket(websocket, correlation_id=trace_id),
+                    brief = None
+                    if _durable_chat_applies(data=data, bus=bus, speaker=retro_origin, connection_id=connection_id,
+                                             no_write=no_write, session_id=session_id):
+                        brief = durable_chat_delivery.brief_for(
+                            data, chat_id=trace_id, session_id=session_id, text=transcript, mode=client_mode,
+                            reply_stamp=reply_stamp, sent_at=message.received_at, outside_docker=outside_docker,
+                            attempt_sec=float(settings.HUB_HARNESS_GOVERNOR_RPC_MAX_WAIT_SEC))
+                    if brief is not None:
+                        async def _to_page(frame: Dict[str, Any], _page: TurnSocket = turn_page) -> bool:
+                            return await _page.send_json(await _with_biometrics(frame, cache=biometrics_cache))
+
+                        durable_frames = await durable_chat_delivery.answer_durably(
+                            brief, bus=bus, page=_to_page, reply_stamp=reply_stamp, continuity=continuity,
+                            presence=data.get("presence_context"),
+                            source=_hub_source(), **_durable_chat_stores())
+                    if durable_frames is not None or message.stopped:
+                        orion_turn_frames = durable_frames or []
+                        await turn_page.send_json(await _with_biometrics({"state": "idle"}, cache=biometrics_cache))
+                    else:
+                        orion_turn_frames = await run_unified_turn(
+                            turn_page,
                             bus=bus,
                             correlation_id=trace_id,
                             session_id=session_id,
                             user_message=transcript,
                             payload=data,
-                            continuity_messages=build_continuity_messages(
-                                # turn_history: this tab's lines plus the blend
-                                # copy (see blend_history_with_other_chats above).
-                                history=turn_history,
-                                latest_user_prompt=transcript,
-                                turns=turns,
-                                keep_timestamps=True,
-                            ),
+                            continuity_messages=continuity,
                             with_biometrics=_with_biometrics,
                             biometrics_cache=biometrics_cache,
                             harness_rpc_bus=rpc_bus or bus,
@@ -1591,15 +1651,12 @@ async def websocket_endpoint(websocket: WebSocket):
                             client_meta=reply_stamp,
                             # A guest on the game page is never Juniper (scripts/retro_commentary.py).
                             utterance_origin="juniper" if retro_origin == "juniper" else None,
-                            # A socket opened from a Docker network (Orion's sandbox) is never her browser
-                            # (issue #4932: gates POST /api/body/move).
-                            caller_outside_docker=not is_docker_network_caller(
-                                getattr(websocket.client, "host", None)),
+                            caller_outside_docker=outside_docker,
                             # Issue #5034: car_voice / typed stamped at the car
                             # claim gate; None for every browser turn.
                             turn_origin=str(data.get("turn_origin") or "").strip() or None,
                             user_sent_at=message.received_at,
-                    )
+                        )
                 finally:
                     active_turn["correlation_id"] = None
                     active_turn["kind"] = None
@@ -1674,6 +1731,8 @@ async def websocket_endpoint(websocket: WebSocket):
                         correlation_id=trace_id,
                         session_id=session_id,
                         lane=client_mode,
+                        # A durable message can be delivered again after a restart: it is spoken once.
+                        bus=bus if durable_frames is not None else None,
                     )
                     explore_talk.note_car_turn_dispatch(connection_id, _orion_will_tts, correlation_id=trace_id)
                 reply_text = extract_unified_turn_final_text(orion_turn_frames)

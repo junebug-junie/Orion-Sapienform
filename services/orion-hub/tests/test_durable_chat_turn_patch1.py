@@ -966,7 +966,9 @@ async def test_live_chat_never_touches_the_claims(monkeypatch):
     import ast, inspect
     calls = [n for n in ast.walk(ast.parse(inspect.getsource(ws)))
              if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "dispatch_tts_reply"]
-    assert calls and not [c for c in calls if any(k.arg == "bus" for k in c.keywords)]
+    # Only a durable message claims its speech.
+    given = [ast.unparse(k.value) for c in calls for k in c.keywords if k.arg == "bus"]
+    assert calls and given == ["bus if durable_frames is not None else None"]
 
 
 @pytest.mark.asyncio

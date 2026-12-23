@@ -147,6 +147,7 @@ async def run_harness_step(
     chat_user_message: str | None = None,
     chat_retry_remains: bool | None = None,
     chat_sent_at: datetime | None = None,
+    chat_max_attempts: int | None = None,
 ) -> dict[str, Any]:
     """Run one harness turn under the run's hold; the step's result record.
 
@@ -179,6 +180,7 @@ async def run_harness_step(
         chat_user_message=chat_user_message,
         chat_retry_remains=chat_retry_remains,
         chat_sent_at=chat_sent_at,
+        chat_max_attempts=chat_max_attempts,
     )
     result, meta = await timed_turn(run_turn, request)
     if result.run_id != request.run_id or result.correlation_id != request.correlation_id:

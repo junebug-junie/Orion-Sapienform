@@ -1957,10 +1957,14 @@ class EndogenousOutreach:
         if self.notify_client is None:
             logger.warning("outreach_mark_alarm_skipped reason=no_notify_client")
         elif self._mark_alarm is None:
-            from scripts.outreach_mark_alarm import OutreachMarkAlarm
+            try:    # a guard must not take outreach, or what main.py starts after it, down with it
+                from scripts.outreach_mark_alarm import OutreachMarkAlarm
 
-            self._mark_alarm = OutreachMarkAlarm(self.notify_client)
-            self._mark_alarm.start()
+                alarm = OutreachMarkAlarm(self.notify_client)
+                alarm.start()
+                self._mark_alarm = alarm
+            except Exception:  # noqa: BLE001
+                logger.exception("outreach_mark_alarm_start_failed")
         if not self.enabled:
             logger.info("endogenous_outreach disabled")
             return

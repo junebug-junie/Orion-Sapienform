@@ -17,7 +17,7 @@ PR #4539 added the clean number, which leaves out hours Orion's own messages tou
 
 ## What this changes
 
-Juniper gets one notice when a message Orion sent her has no "Orion started this" mark in the saved chat, or is not saved at all. The two are separate notices, each at most once a day, also across Hub restarts. If the check itself fails for 24 hours, she gets one notice about that.
+Juniper gets one notice when a message Orion sent her has no "Orion started this" mark in the saved chat, or is not saved at all. The two are separate notices, each at most once a day, also across Hub restarts. If the check itself fails for 6 hours, she gets a notice about that, at most once a day.
 
 ## What this does not do
 
@@ -43,6 +43,7 @@ A lost mark went from silent to a notice within about 15 minutes. Live baseline,
 the workflow's three files, in its order, on a throwaway Postgres 16: 19 passed (12 are this alarm's)
 after Orion's first review: this alarm's file, 14 passed on a throwaway Postgres 16
 after the second: 15 passed
+after the third: 18 passed
 ```
 
 12 deliberate breaks of the alarm (a loop that dies, a stop that does not stop, a window shorter than the quiet time, a wrong notify argument and others): each one is caught.
@@ -66,7 +67,7 @@ The code review skill was not available to the reviewing subagent, so it reviewe
   - Fix: seven new tests, and the fake notify client has the real one's signature.
   - Evidence: the 12 breaks above.
 - Finding: a check that stays broken was only in the log.
-  - Fix: one notice after 24 hours. A restart starts the 24 hours again.
+  - Fix: one notice. See the third review for its timing.
   - Evidence: `test_a_check_that_stays_broken_is_told_once`.
 - Finding: one lost message was worded as a broken mark.
   - Fix: its own wording.
@@ -96,10 +97,24 @@ Six more deliberate breaks, one for each new part: each one is caught.
 - Finding: a door that names its reason something other than `sent` would go unwatched.
   - Fix: the check reads `outreach = true` alone. Live, all 956 such rows in 120 days say `sent`. Same test.
 - Finding: with the decision log switched off, the alarm went blind and only logged it.
-  - Fix: it counts as the check failing, so she is told once after 24 hours. Evidence: `test_a_switched_off_send_record_is_told_once_as_not_checking`.
+  - Fix: it counts as the check failing, so she is told. Evidence: `test_a_switched_off_send_record_is_told_once_as_not_checking`.
 - Finding: finding past notices leaned on the `source_service` column.
   - Fix: it goes by the notice's own reason only.
 - Not checked: a match per message between `chat_message` and `chat_history_log`. The read-only role cannot see the needed columns: issue #5824.
+
+## Orion's third review
+
+- Finding: a healthy pass left no trace, so "the alarm is running" could not be checked.
+  - Fix: the log says `outreach_mark_check_ran sends=N unmarked=N` on the first pass and every 6 hours. Evidence: `test_a_pass_that_finds_nothing_says_it_ran`.
+- Finding: an alarm that failed to start would have taken outreach, and everything Hub starts after it, down with it.
+  - Fix: its start is guarded and logged as `outreach_mark_alarm_start_failed`. Evidence: `test_an_alarm_that_cannot_start_does_not_stop_outreach`.
+- Finding: the "cannot check" notice was kept in memory only. It needed 24 hours without a restart, so frequent restarts could have stopped it from ever being sent.
+  - Fix: 6 hours, and at most once a day from the saved notices. Evidence: `test_a_restart_does_not_repeat_the_cannot_check_notice_the_same_day`.
+- Finding: a send is recorded after the publish is tried, not after it is confirmed.
+  - Fix: a notice about a missing row says the message may not have reached her.
+- Known gap, now counted: 43 of 745 marked messages in 60 days have no send record (25 carry replies, 18 consult briefs). Issue #5826.
+
+Five more deliberate breaks: each one is caught.
 
 ## Restart required
 
@@ -108,4 +123,4 @@ orion-hub. Needs Juniper's yes. NOT DEPLOYED.
 ## Risks / concerns
 
 - Low: with chat history publishing switched off, every send is reported as unsaved. That is true, and the forecast is blind then too.
-- Owed after the deploy: the log shows the loop running, and no notice arrives while every send has its mark. UNVERIFIED until then.
+- Owed after the deploy: the log shows `outreach_mark_check_ran` with a real number of sends, and no notice arrives while every send has its mark. UNVERIFIED until then.

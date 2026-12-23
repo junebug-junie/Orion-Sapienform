@@ -33,6 +33,10 @@ class _Notify:
         return SimpleNamespace(ok=self.ok, detail="down")
 
 
+def _broken(_now):
+    raise RuntimeError("permission denied")
+
+
 def _row(corr: str, has_row: bool = True) -> dict:
     return {"correlation_id": corr, "decided_at": NOW - timedelta(hours=2), "source": "tick", "has_row": has_row}
 
@@ -152,12 +156,9 @@ def test_a_broken_check_is_not_read_as_all_fine(db):
 
 
 def test_a_check_that_stays_broken_is_told_once():
-    def broken(_now):
-        raise RuntimeError("permission denied")
-
     notify = _Notify()
-    alarm = M.OutreachMarkAlarm(notify, fetch=broken)
-    for hours in (0, 23, 24, 30):
+    alarm = M.OutreachMarkAlarm(notify, fetch=_broken)
+    for hours in (0, 5, 6, 40):
         assert asyncio.run(alarm.run_once(NOW + timedelta(hours=hours))) == 0
     ((message, kw),) = notify.sent
     assert "not been able to check since 2026-12-23 12:00 UTC" in message
@@ -172,6 +173,59 @@ def test_a_switched_off_send_record_is_told_once_as_not_checking(monkeypatch, ca
         assert asyncio.run(alarm.run_once(NOW + timedelta(hours=hours))) == 0
     ((_, kw),) = notify.sent
     assert kw["context"]["reason"] == "outreach_mark_check_blind" and "switched off" in caplog.text
+
+
+@needs_pg
+def test_a_restart_does_not_repeat_the_cannot_check_notice_the_same_day(db):
+    def told_after_restart(at):
+        notify = _Notify()
+        alarm = M.OutreachMarkAlarm(notify, fetch=_broken)
+        asyncio.run(alarm.run_once(at - M.BLIND))
+        asyncio.run(alarm.run_once(at))
+        return notify.sent
+
+    ((_, kw),) = told_after_restart(NOW)
+    db.save_notice(kw, at=NOW)
+    assert told_after_restart(NOW + timedelta(hours=8)) == []
+    assert len(told_after_restart(NOW + M.QUIET)) == 1
+
+
+@needs_pg
+def test_a_pass_that_finds_nothing_says_it_ran(db, caplog):
+    caplog.set_level("INFO")
+    db("a", meta=MARKED)
+    db("b", meta=MARKED)
+    alarm = M.OutreachMarkAlarm(_Notify())
+    for minutes in (0, 5, 10):
+        asyncio.run(alarm.run_once(NOW + timedelta(minutes=minutes)))
+    assert caplog.text.count("outreach_mark_check_ran sends=2 unmarked=0") == 1
+    asyncio.run(alarm.run_once(NOW + M.ALIVE))
+    assert caplog.text.count("outreach_mark_check_ran") == 2
+
+
+def test_an_alarm_that_cannot_start_does_not_stop_outreach(monkeypatch, caplog):
+    from scripts.endogenous_outreach import EndogenousOutreach
+
+    current = importlib.import_module("scripts.outreach_mark_alarm")
+
+    def broken_start(self):
+        raise TypeError("bad notify client")
+
+    monkeypatch.setattr(current.OutreachMarkAlarm, "start", broken_start)
+    ticked = []
+    monkeypatch.setattr(EndogenousOutreach, "_run", lambda self: _note(ticked))
+
+    async def scenario():
+        outreach = EndogenousOutreach(
+            enabled=True, tick_interval_sec=60, min_cooldown_sec=0, daily_cap=1, quiet_start_hour=0, quiet_end_hour=0,
+            timeout_sec=1, notify_channel="n", fallback_session_id="s")
+        outreach.notify_client = _Notify()
+        await outreach.start(object())
+        await asyncio.sleep(0.05)
+        await outreach.stop()
+
+    asyncio.run(scenario())
+    assert ticked == [1] and "outreach_mark_alarm_start_failed" in caplog.text
 
 
 @needs_pg
@@ -212,6 +266,7 @@ def test_sends_with_no_id_are_told_one_by_one_by_their_decision(db):
 
 def test_one_message_is_not_told_as_a_number_gone_wrong():
     one, many = M.notice_text([_row("a", has_row=False)]), M.notice_text([_row("a"), _row("b")])
+    assert "may not have reached you" in one and "reached you" not in many
     assert "was not found in the saved chat history" in one and "not safe for timing" not in one
     assert "2 messages" in many and "not safe for timing" in many
 

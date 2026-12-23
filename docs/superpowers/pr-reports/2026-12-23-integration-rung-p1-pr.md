@@ -113,7 +113,7 @@ scripts/integration_rung_replay.py --runs 100
 real window scored: False
 ```
 
-This run used commit ba2cefbde. Two later commits, 0e9e1c082 and 26e1c9101, changed how results are judged and listed, not the simulation. Read by the merged rules, the same steps pass and fail. `results.json` is the run as it was, so its `not_tested` list lacks the pairs, and its health counts say 247 hours checked where the merged code says 219 in full and 28 in part.
+The simulated windows were run at commit ba2cefbde. Two later commits, 0e9e1c082 and 26e1c9101, changed how results are judged and how hours are counted, not the simulation. So `results.json` holds those same simulated rates, judged by the merged rules, with the health counts read again by the merged code. The same steps pass and fail. As a check, the old rules applied to the same rates give the old output exactly.
 
 ## Docker/build/smoke checks
 

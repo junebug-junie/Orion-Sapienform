@@ -544,9 +544,22 @@
    "vision-window": 0,
    "vision-host": 0
   },
-  "hours_checked_for_health": 247,
+  "hours_checked_for_health": 219,
+  "hours_checked_in_part": 28,
   "hours_that_cannot_be_checked": 401,
-  "cannot_tell": "hours before the record named who sent each health message, and any outage of orion-dream, still read as silence. equilibrium_service_transitions records each service going down, and Orion's login may not read it (issue #5627)."
+  "fewest_health_messages_as_share_of_usual": {
+   "cortex-exec": 0.73,
+   "llm-gateway": 0.7,
+   "orion-gpu-pool": 0.71,
+   "orion-durable-runs": 0.61,
+   "sql-writer": 0.73,
+   "hub": 0.27,
+   "orion-mind": 0.73,
+   "orion-thought": 0.7,
+   "vision-window": 0.7,
+   "vision-host": 0.73
+  },
+  "cannot_tell": "hours before the record named who sent each health message, any outage of orion-dream, one cortex-exec container down while the others run, and a stop of under five minutes still read as silence. equilibrium_service_transitions records each service going down, and Orion's login may not read it (issue #5627)."
  },
  "juniper": {
   "turns_in_window": 230,
@@ -2489,7 +2502,21 @@
       "4 juniper hours_apart: the cause never shows, so taking it out proves nothing here",
       "6 queue_others same_hour: the cause never shows, so taking it out proves nothing here",
       "6 queue_others two_hours_later: the cause never shows, so taking it out proves nothing here",
-      "6 queue_others hours_apart: the cause never shows, so taking it out proves nothing here"
+      "6 queue_others hours_apart: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+inquiry:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+imagining:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+seeing:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair inquiry+imagining:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair inquiry+seeing:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair imagining+seeing:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+inquiry:queue_others:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+imagining:queue_others:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+seeing:queue_others:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair inquiry+imagining:queue_others:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair inquiry+seeing:queue_others:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair imagining+seeing:queue_others:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+imagining:queue_others:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair imagining+prime:queue_others:one_after_another: the cause never shows, so taking it out proves nothing here"
      ],
      "leaks_beyond_the_limit": [
       "6 queue_others one_after_another at 1.5: 3a_others_waits is above in 54% of runs, at most 10% allowed",
@@ -3387,7 +3414,7 @@
      },
      "worst_leak_up_to_the_main_limit": {
       "above": 0.01,
-      "where": "queue_others:one_after_another at 0.25, 3b_all_waits"
+      "where": "queue_others:one_after_another at 0.5, 3a_others_waits"
      },
      "failures": [],
      "passed": true,
@@ -5300,7 +5327,22 @@
       "4 juniper same_hour: the cause never shows, so taking it out proves nothing here",
       "4 juniper hours_apart: the cause never shows, so taking it out proves nothing here",
       "6 queue_others same_hour: the cause never shows, so taking it out proves nothing here",
-      "6 queue_others hours_apart: the cause never shows, so taking it out proves nothing here"
+      "6 queue_others hours_apart: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+inquiry:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+imagining:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+seeing:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair inquiry+imagining:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair inquiry+seeing:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair imagining+seeing:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+inquiry:queue_others:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+imagining:queue_others:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+seeing:queue_others:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair inquiry+imagining:queue_others:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair inquiry+seeing:queue_others:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair imagining+seeing:queue_others:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+imagining:queue_others:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair inquiry+prime:queue_others:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair imagining+prime:queue_others:one_after_another: the cause never shows, so taking it out proves nothing here"
      ],
      "leaks_beyond_the_limit": [
       "6 queue_others over_twelve_hours at 1.5: 3a_others_waits is above in 23% of runs, at most 10% allowed",
@@ -8107,7 +8149,43 @@
       "6 queue_others same_hour: the cause never shows, so taking it out proves nothing here",
       "6 queue_others two_hours_later: the cause never shows, so taking it out proves nothing here",
       "6 queue_all same_hour: the cause never shows, so taking it out proves nothing here",
-      "6 queue_all two_hours_later: the cause never shows, so taking it out proves nothing here"
+      "6 queue_all two_hours_later: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+inquiry:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+imagining:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+seeing:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair inquiry+imagining:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair inquiry+seeing:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair imagining+seeing:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+inquiry:juniper:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+imagining:juniper:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+seeing:juniper:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair inquiry+prime:juniper:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair inquiry+imagining:juniper:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair inquiry+seeing:juniper:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair imagining+prime:juniper:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair imagining+inquiry:juniper:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair imagining+seeing:juniper:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair seeing+prime:juniper:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair seeing+inquiry:juniper:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair seeing+imagining:juniper:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+inquiry:queue_others:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+imagining:queue_others:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+seeing:queue_others:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair inquiry+imagining:queue_others:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair inquiry+seeing:queue_others:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair imagining+seeing:queue_others:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+inquiry:queue_others:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+imagining:queue_others:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+seeing:queue_others:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair inquiry+prime:queue_others:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair inquiry+imagining:queue_others:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair inquiry+seeing:queue_others:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair imagining+prime:queue_others:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair imagining+inquiry:queue_others:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair imagining+seeing:queue_others:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair seeing+prime:queue_others:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair seeing+inquiry:queue_others:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair seeing+imagining:queue_others:one_after_another: the cause never shows, so taking it out proves nothing here"
      ],
      "leaks_beyond_the_limit": [],
      "5_outage": {
@@ -9027,7 +9105,9 @@
       "where": "queue_others:one_after_another at 0.25, 3b_all_waits"
      },
      "failures": [
-      "2 one system: 3a_others_waits never reaches 80% of runs, up to strength 1.5"
+      "2 one system: 3a_others_waits never reaches 80% of runs, up to strength 1.5",
+      "8 pair juniper: not tested, the cause never shows in any pair",
+      "8 pair queue_others: not tested, the cause never shows in any pair"
      ],
      "passed": false,
      "simulated_parts": {
@@ -11000,7 +11080,24 @@
       "6 queue_others hours_apart: the cause never shows, so taking it out proves nothing here",
       "6 queue_all same_hour: the cause never shows, so taking it out proves nothing here",
       "6 queue_all two_hours_later: the cause never shows, so taking it out proves nothing here",
-      "6 queue_all hours_apart: the cause never shows, so taking it out proves nothing here"
+      "6 queue_all hours_apart: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+inquiry:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+imagining:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+seeing:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+outreach:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair inquiry+imagining:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair inquiry+seeing:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair inquiry+outreach:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair imagining+seeing:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair imagining+outreach:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair seeing+outreach:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+seeing:queue_others:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+outreach:queue_others:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair inquiry+seeing:queue_others:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair inquiry+outreach:queue_others:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair imagining+outreach:queue_others:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair seeing+outreach:queue_others:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+outreach:queue_others:one_after_another: the cause never shows, so taking it out proves nothing here"
      ],
      "leaks_beyond_the_limit": [],
      "5_outage": {
@@ -12348,7 +12445,7 @@
      },
      "worst_leak_up_to_the_main_limit": {
       "above": 0.0,
-      "where": "queue_others:two_hours_later at 0.25, 3b_all_waits"
+      "where": "queue_others:two_hours_later at 0.5, 3b_all_waits"
      },
      "failures": [
       "2 one system: 1_raw needs a link of strength 0.5, and the parts leave room for 0.48",
@@ -14274,7 +14371,25 @@
       "6 queue_others two_hours_later: the cause never shows, so taking it out proves nothing here",
       "6 queue_others hours_apart: the cause never shows, so taking it out proves nothing here",
       "6 queue_all same_hour: the cause never shows, so taking it out proves nothing here",
-      "6 queue_all hours_apart: the cause never shows, so taking it out proves nothing here"
+      "6 queue_all hours_apart: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+inquiry:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+imagining:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+seeing:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+outreach:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair inquiry+seeing:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair inquiry+outreach:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair imagining+seeing:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair imagining+outreach:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair seeing+outreach:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+imagining:queue_others:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+seeing:queue_others:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+outreach:queue_others:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair inquiry+outreach:queue_others:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair imagining+outreach:queue_others:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair seeing+outreach:queue_others:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+outreach:queue_others:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair imagining+outreach:queue_others:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair outreach+prime:queue_others:one_after_another: the cause never shows, so taking it out proves nothing here"
      ],
      "leaks_beyond_the_limit": [],
      "5_outage": {
@@ -15623,7 +15738,7 @@
      },
      "worst_leak_up_to_the_main_limit": {
       "above": 0.0,
-      "where": "queue_others:two_hours_later at 0.25, 3b_all_waits"
+      "where": "queue_others:two_hours_later at 0.5, 3b_all_waits"
      },
      "failures": [],
      "passed": true,
@@ -17529,7 +17644,56 @@
       "6 queue_all two_hours_later: the cause never shows, so taking it out proves nothing here",
       "6 queue_all over_twelve_hours: the cause never shows, so taking it out proves nothing here",
       "6 queue_all one_after_another: the cause never shows, so taking it out proves nothing here",
-      "6 queue_all hours_apart: the cause never shows, so taking it out proves nothing here"
+      "6 queue_all hours_apart: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+inquiry:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+imagining:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+seeing:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+outreach:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair inquiry+imagining:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair inquiry+seeing:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair inquiry+outreach:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair imagining+seeing:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair imagining+outreach:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair seeing+outreach:juniper:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+inquiry:juniper:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+imagining:juniper:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+seeing:juniper:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+outreach:juniper:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair inquiry+seeing:juniper:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair inquiry+outreach:juniper:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair imagining+inquiry:juniper:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair imagining+seeing:juniper:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair imagining+outreach:juniper:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair seeing+outreach:juniper:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair outreach+prime:juniper:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair outreach+inquiry:juniper:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair outreach+imagining:juniper:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair outreach+seeing:juniper:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+inquiry:queue_others:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+imagining:queue_others:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+seeing:queue_others:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+outreach:queue_others:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair inquiry+imagining:queue_others:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair inquiry+seeing:queue_others:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair inquiry+outreach:queue_others:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair imagining+seeing:queue_others:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair imagining+outreach:queue_others:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair seeing+outreach:queue_others:same_hour: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+inquiry:queue_others:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+imagining:queue_others:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+seeing:queue_others:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair prime+outreach:queue_others:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair inquiry+seeing:queue_others:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair inquiry+outreach:queue_others:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair imagining+prime:queue_others:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair imagining+inquiry:queue_others:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair imagining+seeing:queue_others:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair imagining+outreach:queue_others:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair seeing+outreach:queue_others:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair outreach+prime:queue_others:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair outreach+inquiry:queue_others:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair outreach+imagining:queue_others:one_after_another: the cause never shows, so taking it out proves nothing here",
+      "8 pair outreach+seeing:queue_others:one_after_another: the cause never shows, so taking it out proves nothing here"
      ],
      "leaks_beyond_the_limit": [],
      "5_outage": {
@@ -18909,7 +19073,7 @@
      },
      "worst_leak_up_to_the_main_limit": {
       "above": 0.0,
-      "where": "queue_others:two_hours_later at 0.25, 3b_all_waits"
+      "where": "queue_others:two_hours_later at 0.5, 3b_all_waits"
      },
      "failures": [
       "2 one system: 3a_others_waits never reaches 80% of runs, up to strength 1.5",
@@ -18946,5 +19110,6 @@
    }
   }
  },
- "runtime_s": 9338.4
+ "runtime_s": 9338.4,
+ "how_this_file_was_made": "The simulated windows were run at commit ba2cefbde. Their rates were then judged by the merged rules (26e1c9101), and 'missing' was read again with the merged code. No simulation code changed between the two. Judging the same rates by the old rules gives back the old output exactly."
 }

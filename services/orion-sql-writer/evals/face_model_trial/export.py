@@ -35,6 +35,14 @@ def _stack(rows: list, col: int) -> np.ndarray:
     return np.array([r[col] if r[col] is not None else [np.nan] * dim for r in rows], dtype=np.float32)
 
 
+def album_people(exemplars: list, not_people: set) -> dict:
+    """crop id -> person. As in the live album, a picture Juniper said is not X is never X."""
+    key = lambda r: (r["person"].strip().casefold(), r["crop_id"])  # noqa: E731
+    refused = {key(r) for r in exemplars if r["polarity"] == -1}
+    return {r["crop_id"]: r["person"] for r in exemplars
+            if r["polarity"] == 1 and key(r) not in refused and key(r)[0] not in not_people}
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print(__doc__)
@@ -47,8 +55,7 @@ def main() -> int:
         conn.execute(text("SET TRANSACTION READ ONLY"))
         exemplars, _ = pm.desired_exemplars(conn, tz)
         not_people = pm.not_a_person_names(conn)
-        person = {r["crop_id"]: r["person"] for r in exemplars
-                  if r["polarity"] == 1 and r["person"].strip().casefold() not in not_people}
+        person = album_people(exemplars, not_people)
         ids = list(person)
         for i in range(0, len(ids), 1000):
             rows += conn.execute(QUERY, {"ids": ids[i:i + 1000]}).fetchall()

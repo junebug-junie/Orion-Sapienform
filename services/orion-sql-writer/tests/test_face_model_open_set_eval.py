@@ -7,10 +7,17 @@ from pathlib import Path
 
 import numpy as np
 
-_PATH = Path(__file__).resolve().parents[1] / "evals" / "face_model_trial" / "open_set.py"
-_spec = importlib.util.spec_from_file_location("face_open_set_eval", _PATH)
-ev = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(ev)
+_DIR = Path(__file__).resolve().parents[1] / "evals" / "face_model_trial"
+
+
+def _load(name: str):
+    spec = importlib.util.spec_from_file_location(f"face_model_trial_{name}", _DIR / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+ev = _load("open_set")
 
 
 def _visits(facenet, person, cluster, day):
@@ -32,6 +39,8 @@ def test_same_day_and_same_cluster_pairs_are_not_evidence() -> None:
     same_cluster = _visits([[1, 0], [1, 0], [0, 1]], [0, 0, 1], ["a", "a", "c"], ["d1", "d2", "d3"])
     assert ev.scores(same_day, "facenet")[0] == []
     assert ev.scores(same_cluster, "facenet")[0] == []
+    assert len(ev.scores(same_cluster, "facenet", grouped=True)[0]) == 2     # "all pairs" keeps the clusterer's joins
+    assert ev.true_pairs(same_cluster) == {"all": 1, "already_grouped": 1}
 
 
 def test_bar_keeps_strangers_named_at_or_below_the_rate() -> None:
@@ -62,6 +71,19 @@ def test_build_visits_keeps_only_visits_every_clue_can_be_scored_on() -> None:
     assert np.allclose(np.linalg.norm(v.vecs["body"], axis=1), 1)
     assert np.allclose(v.vecs["body"][0], [math.sqrt(0.5)] * 2)              # body: both crops of the visit
     assert v.vecs["facenet"][0].tolist() == [1, 0]                          # face: only the crop with a face
+
+
+def test_a_face_adaface_cannot_read_is_counted_not_hidden() -> None:
+    meta = [{"p": 0, "ind": "a", "day": "d1", "fthumb": "x.jpg"}, {"p": 1, "ind": "b", "day": "d1", "fthumb": None}]
+    x = np.array([[1.0, 0], [1.0, 0]])
+    v = ev.build_visits(meta, x, np.full((2, 2), np.nan), x)
+    assert len(v.person) == 0 and v.no_adaface == 1
+
+
+def test_a_picture_juniper_refused_is_never_that_person() -> None:
+    rows = [{"person": "Ann", "crop_id": "1", "polarity": 1}, {"person": "ann ", "crop_id": "1", "polarity": -1},
+            {"person": "Ann", "crop_id": "2", "polarity": 1}, {"person": "Wreath", "crop_id": "3", "polarity": 1}]
+    assert _load("export").album_people(rows, {"wreath"}) == {"2": "Ann"}
 
 
 def test_better_clue_wins_end_to_end() -> None:

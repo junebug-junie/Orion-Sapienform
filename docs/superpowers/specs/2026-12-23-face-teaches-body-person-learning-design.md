@@ -18,8 +18,8 @@ The new method, in one line: **a face says who it is, and that name teaches Orio
 their walk for good.**
 
 1. **Follow.** One pass by a camera is one visit. All its pictures count together.
-2. **Face.** A newer face model on a straightened face. On the same visits it puts the right person first 86 times
-   of 102. Today's model: 52.
+2. **Face.** A newer face model on a straightened face. On the same visits it names about twice as many people
+   correctly, or more, for the same number of strangers let through.
 3. **Outfit of the day.** Once a face names someone, their clothes carry the name until midnight. Then it is gone.
 4. **Walk.** Short video clips of named visits teach each person's gait. Later Orion can know them from behind.
 5. **Belief.** Every visit ends as odds over: each known person, someone seen before with no name, someone new.
@@ -29,20 +29,23 @@ Build order: face first, silently, beside the live model. Nothing reaches Orion 
 
 ## What the trial showed
 
-Code: `services/orion-sql-writer/evals/face_model_trial/`. Data: 1,298 labelled visits of 25 people. 116 visits have a
-face (16 people). 102 of those have a true match on another day (8 people). Matches count only across days, and never
-between pictures the live system had already grouped.
+Code: `services/orion-sql-writer/evals/face_model_trial/`. Data: 1,298 labelled visits of 25 people. All three clues could
+read 116 visits (16 people). 2 more had a face AdaFace could not read. Matches count only across days.
 
 **Can it name people without naming strangers?** Each known person is hidden in turn and treated as a stranger. The
 bar is meant to let 5% of strangers through, and each person is scored with a bar set without them.
 
-| Clue | Right person first | Named right | Named wrong | Strangers given a name |
-|---|---|---|---|---|
-| Face model running now (facenet) | 52 of 102 | 19 | 2 | 6 of 116 |
-| **AdaFace** | **86 of 102** | **68** | **1** | 9 of 116 |
-| Body picture (SigLIP) | 66 of 102 | 12 | 4 | 5 of 116 |
+The live system had already grouped 98 of the 1,051 true pairs, using today's face model and the body picture. Leaving those
+pairs out is unfair to those two. Keeping them in is unfair to AdaFace. So both are shown, and the truth is between.
 
-With a tighter bar (1%), AdaFace names 40 right, 1 wrong, and 1 stranger of 116. Facenet names 10 right.
+| Clue | Named right, grouped pairs left out | Named right, all pairs | Named wrong | Strangers given a name |
+|---|---|---|---|---|
+| Face model running now (facenet) | 19 of 102 | 41 of 109 | 2 / 2 | 6 of 116 |
+| **AdaFace** | **68 of 102** | **77 of 109** | **1 / 1** | 9 of 116 |
+| Body picture (SigLIP) | 12 of 102 | 27 of 109 | 4 / 2 | 5 of 116 |
+
+With a tighter bar (1%), AdaFace names 40 of 102 or 49 of 109 right, 1 wrong, and 1 stranger. Facenet names 10 or 25, none
+wrong, and no stranger.
 
 **What failed.** These came from session scripts that are not committed.
 
@@ -53,8 +56,12 @@ With a tighter bar (1%), AdaFace names 40 right, 1 wrong, and 1 stranger of 116.
 
 **Limits.**
 
-- Four people hold 91 of the 116 visits. Resampling whole people puts AdaFace's 5% result anywhere from 38% to 79% named right.
+- Four people hold 91 of the 116 visits. Resampling whole people puts AdaFace anywhere from 36% to 79% named right
+  (grouped pairs left out).
 - AdaFace let through 8% of strangers, not the 5% aimed for. Averaged per person it is 12%. Some people are lookalikes.
+- **The answer key is not clean.** It is the groups Juniper named, and a group can hold a picture that joined on clothes.
+  The data was also exported before the script learned to drop pictures she had refused. Both errors hurt every clue.
+- A trial visit is one person, one group, one day. The design below uses single passes, which are shorter.
 - The strangers are people Juniper has named. Real passers-by are untested.
 - The face pictures are the saved 160-pixel copies. The full-size face may do better. Untested.
 - Walking gait is untested here.
@@ -66,13 +73,13 @@ With a tighter bar (1%), AdaFace names 40 right, 1 wrong, and 1 stranger of 116.
 | Camera reader | `services/orion-vision-retina/app/sources.py` `RtspFrameSource` | The walkway stream arrives at 30 pictures a second. The reader keeps only the newest and hands out 2 a second |
 | Vectors | `services/orion-vision-host/app/crop_embeddings.py` | Body (SigLIP), body for re-identification (OSNet, stored only), face (facenet). `crop_faces` cuts a square and does not straighten the face. No face under 40 px or 0.95 confidence |
 | Carrier | `orion/schemas/vision.py` `VisionObject`, `VisionCropV1`; `orion-vision-window` | Moves the vectors to the writer. `VisionCropV1` refuses unknown fields |
-| Groups | `services/orion-sql-writer/app/vision_individuals.py` | A picture joins a group at face 0.60 or body 0.90. A group's name flows to every picture that joins, across days |
+| Groups | `services/orion-sql-writer/app/vision_individuals.py` | A picture joins a group at face 0.60, else body 0.88 within 10 seconds and close by, else body 0.90 at any time. A group's name flows to every picture that joins, across days |
 | Passes | `vision_motion.py`, table `vision_motion_story` | Links boxes by movement, not by looks. Holds `crop_ids`. Walkway and doorbell |
-| Office visits | `vision_office_sessions.py` | One visit, one record |
+| Office visits | `vision_office_sessions.py` | One stretch of someone being there. It can hold several people |
 | Between cameras | `vision_handoff.py` | Predicts who reappears on the next camera, and grades it |
 | Albums, bars, guesses | `vision_person_model.py` | `fit_bar` is the rule that cannot be met |
 | Cards | `_open_person_confirm_asks` in `vision_individuals.py` | Picks the highest score never asked |
-| What Orion reads | `orion/situational/perception_reader.py` | A group's name, stated as fact. Or "probably X" from the office prior |
+| What Orion reads | `orion/situational/perception_reader.py` | A group's name, stated as fact. Or "probably X" from the office prior. Or "matched by face" from the separate `identity_face` gallery |
 | Held-out test | `services/orion-sql-writer/evals/run_person_recognition_eval.py` | Passes when nothing is ever accepted |
 
 **The hidden problem:** 416 sightings in 30 days got a name from the body-0.90 join alone. That is a clothes match
@@ -82,9 +89,13 @@ across days, told to Orion as a fact. Nobody has measured how often it is wrong.
 
 ### 1. One visit
 
-A visit is one `vision_motion_story` (walkway, doorbell) or one `vision_office_session`. Both already exist. Stories link
-boxes by movement, so a visit does not depend on the body vector it is meant to test. Two people in one picture can
-never be the same person. A handoff graded `met` links two visits as a clue, never as a certainty.
+A visit is one person's pass by one camera. On the walkway and doorbell it is one `vision_motion_story`. In the office it is
+one person's track inside a `vision_office_session`, made with the same box-linking code, because a session can hold several
+people for hours. Boxes are linked by movement, so a visit does not depend on the body vector it is meant to test. Whether
+the linking holds for someone sitting still at a desk is UNVERIFIED and is checked first in step 2.
+
+Two people in one picture can never be the same person. Each belief keeps its own list of pictures, because stories are
+deleted after 90 days.
 
 ### 2. The face
 
@@ -93,21 +104,26 @@ never be the same person. A handoff graded `met` links two visits as a clue, nev
 - Average the visit's faces, weighted by the vector's length. AdaFace ties that length to picture quality.
 - Keep faces from 20 px in the new column only, with their size and confidence. Only 1 of 362 walkway visits in 30 days
   passes today's filter. This finds out whether smaller faces are usable. They do not count until they are scored.
+- The live face finder stays as it is. The new column needs a second pass with looser limits, as in the trial. Its cost is
+  measured in step 1.
 
 ### 3. The outfit of the day
 
 - Once a visit is named by a face or by Juniper, its body vectors carry that name for the rest of that local day.
-- Same-day likeness is scored on same-day pairs that a face or Juniper confirmed, never on pairs the body rule made.
+- The outfit score is tested only on same-day pairs Juniper confirmed, never on pairs the body rule made.
 - The carry ends at midnight. The body-0.90 join stops carrying a name to another day.
 
 ### 4. The walk
 
-- Keep the last 6 seconds of the walkway stream in memory at 15 pictures a second. The reader already decodes them.
-  `FrameRing` in `body_ring.py` is the pattern to reuse.
-- When a person walks through, save that stretch, cropped to the person. Make one gait vector per visit.
+- Keep the last 6 seconds of the walkway stream in memory at 15 pictures a second, as compressed JPEGs. Raw frames would
+  take about 1.3 GB. The reader already receives the whole stream. `FrameRing` in `body_ring.py` is the pattern to follow.
+- **The first sighting of a person triggers the clip,** not the finished story, which closes about 40 seconds later. Save
+  the 6 seconds before, keep going until the person is gone, and stop at 20 seconds. Attach the clip to its story
+  afterward, by time and box.
 - Model: BiggerGait from OpenGait. It reads colour video, not outlines.
-- **Test before build.** Record first. Score only when there are at least 5 people with 3 named walks each on different days. Gait
-  joins the belief only if it beats chance with whole people resampled. If it fails, clips stop and this step is dropped.
+- **Test before build.** Record first. Score only when at least 5 people have 3 walks each on different days, named by
+  Juniper. Gait joins the belief only if it beats chance with whole people resampled. If it fails, clips stop and this
+  step is dropped.
 
 ### 5. The belief
 
@@ -117,20 +133,41 @@ For each visit, odds over three kinds of answer:
 - someone seen before, not named (a group joined by faces on two or more days)
 - someone new
 
-Start from how often each one is seen at that camera. "Someone new" always keeps a share (a Chinese restaurant process,
-the standard model for "how likely is the next one new"). Then each clue multiplies the odds:
+**Fresh clues** are what this visit itself shows: the face and the walk. Start from how often each person is seen at
+that camera. "Someone new" always keeps a share (a Chinese restaurant process, the standard model for "how likely is the
+next one new"). Then:
 
-    odds(person) = how often seen here  x  LR(face)  x  LR(outfit today)  x  LR(walk)  x  LR(handoff)
+    odds(person) = share seen here  x  LR(face)  x  LR(walk)
 
-LR is a likelihood ratio: how much more often this score happens for the same person than for different people. Rules:
+LR is a likelihood ratio: how much more often this score happens for the same person than for different people.
 
-- **Each LR is measured** on held-out pairs for that clue, camera and quality band. No hand-set weights.
-- **No evidence means LR = 1.** A missing or poor face changes nothing.
-- **A clue that has not beaten chance has LR = 1.** This is the lesson of the failed formula.
-- **LR is capped by the data.** With n different people tested, no clue may claim more than n to 1. This is what lets
-  a bar exist with 170 strangers instead of 479.
-- **Outfit and handoff are not independent of the face that named them.** They pass on the naming visit's odds and can
-  never raise them.
+**Carried clues** are the outfit and the handoff. They repeat what an earlier visit already said, so they never multiply:
+
+    carried(person) = belief of the earlier visit  x  chance the outfit or handoff link is right
+
+The final belief is the stronger of fresh and carried when they agree. When they name different people, the answer is
+"could not make out", and that visit is a good one to ask about.
+
+Rules:
+
+- **No clue, no name.** The camera share alone never names anyone. With no readable clue the answer is "could not make out",
+  even in the office, where the share for Juniper is very high.
+- **Each LR is measured** on held-out pairs. No hand-set weights. A clue that has not beaten chance has LR = 1.
+- **LR is capped by the data.** If n different people were tested and none matched falsely, the clue may claim at most
+  about n/3 to 1 (the 95% limit for zero in n). n counts distinct people, not groups, since one person can be split into
+  several groups. n is pooled over cameras and face sizes. A band is split off only when it has enough people of its own.
+
+**What the cap means in practice.** The naming bar is 90%.
+
+| How often this person is seen here | Face alone, 150 strangers tested | Face alone, 600 strangers tested |
+|---|---|---|
+| 1 visit in 5 | 93%: named | 98%: named |
+| 1 visit in 25 | 68%: "I think" | 89%: "I think" |
+| 1 visit in 100 | 34%: asks | 67%: "I think" |
+
+So regular people get a name early. Rare visitors get a question first, which is the right behaviour: a question about
+them is worth the most. The trial has only 16 people, so **nothing can be named until step 1 has gathered real strangers.**
+Today about 170 unnamed groups have a face. How many people that is, is unknown.
 
 Theory: Castro and Nowozin 2018 (arXiv 1807.07872) for open-set naming from context. Bruce and Young 1986 for one
 person node fed by face, voice and gait.
@@ -140,12 +177,14 @@ person node fed by face, voice and gait.
 | Teacher | May teach | May never teach |
 |---|---|---|
 | Juniper's answer | face album, walk album, today's outfit | |
-| A face-named visit | walk album (`source=face_taught`), today's outfit | the face album |
-| A walk-named visit | nothing | everything |
-| An outfit-named visit | nothing | everything |
+| A visit where the face **alone** passes the naming bar | walk album, today's outfit | the face album |
+| Any other visit | nothing | everything |
 
-Teaching runs one way, so a mistake cannot feed itself. When Juniper corrects a name, every `face_taught` row from that
-visit is revoked. Tests of the method use only Juniper's answers as truth.
+Teaching runs one way, so a mistake cannot feed itself. Walk teaching lives in its own table with the teaching visit's id.
+It does not go into `vision_person_exemplar`: every reader of that table would also learn the face from it.
+
+When Juniper corrects a name, every belief and every walk row that visit taught is revoked. Tests of the method use only
+Juniper's answers as truth.
 
 ### 7. What Orion is told
 
@@ -154,13 +193,17 @@ visit is revoked. Tests of the method use only Juniper's answers as truth.
 | Juniper said so | "X" |
 | Face, over the naming bar | "X, from the face" |
 | Outfit | "X, same clothes as when I saw their face at 9:12" |
-| Walk | "I think it is X, from the walk" |
+| Walk, over the naming bar | "I think it is X, from the walk" |
+| Face or walk, 50% to 90% | "I think it is X, from the face", never stated as fact |
 | Seen before, no name | "someone I have seen before, 4 days" |
 | New | "someone new" |
 | None of these is clear | "someone I could not make out" |
 
 Every line carries its visit id and clue, so Orion can look it up and doubt it. "Someone new" and "could not make out"
 are different: the first needs a readable face that matched nobody.
+
+"Probably Juniper, because she is usually here" stays for the office, in those words and marked as a habit, not a sighting.
+If the `identity_face` gallery and this belief disagree, Orion is told both and that they disagree.
 
 ### 8. Asking
 
@@ -186,7 +229,7 @@ None of these blocks step 1.
 
 ### Step 1: the new face, silently
 
-`VisionObject` and `VisionCropV1` get optional fields, following OSNet:
+`VisionObject` and `VisionCropV1` get optional fields, following the OSNet pattern:
 
 - `adaface_embedding` (512 numbers), `adaface_model_id`, `adaface_norm`
 - `adaface_face_px`, `adaface_face_prob`
@@ -198,23 +241,25 @@ Weights are fetched at image build at a pinned revision and sha256, as OSNet's a
 key: `VISION_ADAFACE_ENABLED=true`. A load failure costs only this vector, and `/health` says why.
 
 **Deploy order matters**, because `VisionCropV1` refuses unknown fields: migration, `orion-sql-writer`,
-`orion-vision-window`, then `orion-vision-host`.
+`orion-vision-window`, then `orion-vision-host`. The window leaves the fields out while they are empty
+(`_OPTIONAL_CROP_KEYS` in its `main.py`), so an older writer keeps working.
 
 ### Step 2: the belief
 
-- `vision_visit_belief`: `visit_id`, `visit_kind` (story or office), `stream_id`, `answer_kind` (known, familiar, new, unclear),
-  `person_label`, `probability`, `top_clue`, `clues` (each clue's score, quality band and LR), `teacher_visit_id`,
-  `model_version`, `shadow`, `decided_at`, `revoked_at`
+- `vision_visit_belief`: `visit_id`, `visit_kind` (story or office track), `session_id`, `stream_id`, `crop_ids`,
+  `answer_kind` (known, familiar, new, unclear), `person_label`, `probability`, `top_clue`, `clues` (each clue's score,
+  quality band and LR), `teacher_visit_id`, `model_version`, `shadow`, `decided_at`, `revoked_at`
 - `vision_clue_calibration`: per clue, camera and quality band, the measured LR curve, its cap, and the number of
   people and visits behind it
-- `vision_person_exemplar.source` also takes `face_taught`
 
-At the switch, `vision_person_bar`, `fit_bar` and the old guess path are deleted, not kept as a fallback.
+At the switch, `fit_bar`, `attribute` and everything that reads them move to the belief in the same PR. The old path is
+deleted, not kept as a fallback. The tables `vision_person_bar` and `vision_person_attribution` stop being written. Dropping
+them is a separate step with Juniper's yes.
 
 ### Step 3: the walk
 
 - `vision_gait_clip`: visit, stream, start, seconds, frame count, path, expiry
-- `vision_gait_signature`: visit, vector, model id, frames used
+- `vision_gait_signature`: visit, person, vector, model id, frames used, `teacher_visit_id` or `ask_id`, `revoked_at`
 - A clip announcement on the bus, with its schema and `orion/bus/channels.yaml` entry in the same patch
 
 ## Metric gate for the belief
@@ -222,10 +267,10 @@ At the switch, `vision_person_bar`, `fit_bar` and the old guess path are deleted
 | Check | Answer |
 |---|---|
 | Where it comes from | Stored vectors of one visit, through a measured LR per clue |
-| Independent? | Face and walk: yes. Outfit and handoff: no, they pass on the naming visit's odds |
+| Independent? | Face and walk: yes. Outfit and handoff: no, so they carry a belief and never multiply |
 | Theory | Open-set naming (Castro and Nowozin); person nodes (Bruce and Young) |
 | Live data | Face: yes, above. Outfit: not yet scored the new way. Walk: none |
-| Can it rest? | Yes. With no readable clue every LR is 1 and the answer is "could not make out" |
+| Can it rest? | Yes. With no readable clue the answer is "could not make out", by rule |
 | Exists already? | It replaces `fit_bar` and `attribute`. It does not sit beside them |
 | Reversible? | Yes until the switch. After that, by reverting one PR. The old rows are not deleted |
 
@@ -241,19 +286,24 @@ At the switch, `vision_person_bar`, `fit_bar` and the old guess path are deleted
 
 ## Files likely to touch
 
-Step 1, about 15 files:
+Step 1, about 18 files:
 
-- `services/orion-vision-host/`: new `app/adaface.py`; `app/crop_embeddings.py`, `app/runner.py`, `app/settings.py`, `Dockerfile`,
-  `docker-compose.yml`, `.env_example`, `README.md`, tests
-- `orion/schemas/vision.py`, `services/orion-vision-window/app/crops.py`
+- `services/orion-vision-host/`: new `app/adaface.py`; `app/crop_embeddings.py`; `app/artifacts.py` (copies fields one by one, so
+  a missed field is lost without an error); `app/runner.py` (also its failure cleanup and the filter that keeps vectors out of
+  the detection JSON on disk); `app/settings.py`, `Dockerfile`, `docker-compose.yml`, `.env_example`, `README.md`, tests
+- `orion/schemas/vision.py`; `services/orion-vision-window/app/crops.py` and `app/main.py`
 - `services/orion-sql-writer/app/vision_crop_persist.py`, a migration, tests, and the trial's `open_set.py` reading live rows
+- one test that follows the vector from the host's object to the database row
 
 Step 2: new `app/vision_belief.py` in orion-sql-writer; `vision_person_model.py`, `vision_individuals.py`,
-`run_person_recognition_eval.py`, `orion/situational/perception_reader.py`, the Hub cards.
+`vision_individuals_loop.py`, `vision_handoff_loop.py` and `vision_office_sessions.py` (both read today's guesses),
+`run_person_recognition_eval.py`, `orion/situational/perception_reader.py`, `config/integration/postgres_table_writers.yaml`, the Hub
+cards, and a named-column read grant for Orion. This is likely past 20 files, so it is split before it is built.
 
 Step 3: `services/orion-vision-retina/app/sources.py`, a gait worker, schemas, channels.
 
-**Conflict:** PR #5747 (laptop camera) changes `crop_embeddings.py`, `crops.py` and `perception_reader.py`. Step 1 starts after it merges.
+**Conflict:** PR #5747 (laptop camera) changes files in all three steps: `crop_embeddings.py`, `crops.py`, `vision_individuals.py`,
+`vision_office_sessions.py`, `perception_reader.py`, and the retina's `sources.py`. Step 1 starts after it merges.
 
 ## Non-goals
 
@@ -274,12 +324,18 @@ Step 3: `services/orion-vision-retina/app/sources.py`, a gait worker, schemas, c
 
 **The belief may speak to Orion when**
 
-- at least 14 days of silent beliefs exist
-- Juniper has checked 60 visits it would have named, picked at random, and at most 1 was wrong. That supports a true
-  wrong-name rate no higher than about 8%. It is about 4 cards a day, in place of the cards that stop
+- each clue has its own check. Face and outfit are counted separately, so one cannot hide behind the other
+- for that clue, Juniper has checked 60 visits it would have named, picked at random, with at most 10 per person and
+  at least 8 people, and at most 1 was wrong. If the visits were independent, that supports a true wrong-name rate no
+  higher than about 8%. They are not fully independent, so the per-person numbers are shown beside it
+- a camera with fewer than 20 checked visits stays silent, whatever the total says
 - the same kind of check on 50 names from today's body join gives the number to beat
-- odds are honest: of visits given 90%, about 90% are right
 - the eval **fails** when nothing is ever named, and reports the wrong-name rate
+
+These wait for counts, not dates. At about 4 cards a day, one clue takes at least 15 days. The walkway may take far longer,
+and may never get there on faces.
+
+"90% means right 9 times in 10" needs about 200 checked visits to test. Until then Orion hears the words, never a percentage.
 
 **The walk may speak when** it passes its test in section 4 and its own check of 60.
 

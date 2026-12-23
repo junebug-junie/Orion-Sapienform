@@ -7,15 +7,20 @@ Every known person is hidden in turn and treated as a stranger, so this asks the
 question the live camera asks: "is this anyone I know?". Three clues are scored on
 the SAME visits: the face model running today (facenet), AdaFace, and the body vector.
 
-- visit: one person, one cluster, one local day. A visit is matched against other
-  days only. Pairs the live clusterer had already grouped are dropped, because that
-  grouping was itself made from the body vector.
+- visit: one person, one cluster, one local day. Matched against other days only.
+- pairs the live clusterer had already grouped: scored both ways, because each way is
+  unfair to someone. The clusterer joins on facenet (0.60) and on the body vector (0.90),
+  so grouped pairs are the ones those two find easy. "hard" drops them, which is unfair
+  to facenet and body. "all" keeps them, which is unfair to AdaFace. The truth is between.
 - known score: best match to any album person. Right only when that is the true one.
 - stranger score: best match with the visitor's own album hidden.
 - the bar for a person is set WITHOUT that person's stranger visits (cross-fitted), so
   the stranger rate printed is out of sample. "in-sample" uses one bar for everyone.
 
-Limit: the strangers are people Juniper has named, not real passers-by.
+- a visit with a face picture where AdaFace found no usable face counts as "not named".
+
+Limits: the strangers are people Juniper has named, not real passers-by. The answer key
+is Juniper's named clusters, and a cluster can hold a picture that joined on clothes.
 
 Input: a bundle directory from export.py + embed.py. Offline: no database, no network.
 
@@ -41,6 +46,7 @@ class Visits(NamedTuple):
     cluster: np.ndarray           # str; unique per visit when the crop has no cluster
     day: np.ndarray               # local date
     vecs: Dict[str, np.ndarray]   # clue -> (visits, dim), unit length
+    no_adaface: int = 0           # visits facenet and body could score and AdaFace could not
 
 
 class Known(NamedTuple):
@@ -67,26 +73,38 @@ def build_visits(meta: Sequence[dict], facenet: np.ndarray, adaface: np.ndarray,
         groups[(m["p"], m["ind"], m["day"])].append(i)
     person, cluster, day = [], [], []
     vecs: Dict[str, List[np.ndarray]] = {c: [] for c in CLUES}
+    no_adaface = 0
     for n, ((p, ind, d), ix) in enumerate(groups.items()):
         faces = [i for i in ix if np.isfinite(adaface[i, 0]) and np.isfinite(facenet[i, 0])]
         bodies = [i for i in ix if np.isfinite(body[i, 0])]
         if not faces or not bodies:
+            no_adaface += bool(bodies and not faces and any(m.get("fthumb") and np.isfinite(facenet[i, 0])
+                                                            for i, m in ((i, meta[i]) for i in ix)))
             continue
         person.append(p)
         cluster.append(ind or f"none:{n}")
         day.append(d)
         for clue, x, idx in (("facenet", facenet, faces), ("adaface", adaface, faces), ("body", body, bodies)):
             vecs[clue].append(_mean_unit(x[idx]))
-    return Visits(np.array(person), np.array(cluster), np.array(day), {c: np.array(v) for c, v in vecs.items()})
+    return Visits(np.array(person), np.array(cluster), np.array(day), {c: np.array(v) for c, v in vecs.items()},
+                  no_adaface)
 
 
-def scores(v: Visits, clue: str) -> Tuple[List[Known], List[Stranger]]:
+def true_pairs(v: Visits) -> Dict[str, int]:
+    """Same person, different days: how many pairs, and how many the clusterer had grouped."""
+    pair = np.triu((v.person[:, None] == v.person[None]) & (v.day[:, None] != v.day[None]), 1)
+    return {"all": int(pair.sum()), "already_grouped": int((pair & (v.cluster[:, None] == v.cluster[None])).sum())}
+
+
+def scores(v: Visits, clue: str, grouped: bool = False) -> Tuple[List[Known], List[Stranger]]:
     x = v.vecs[clue]
     sim = x @ x.T
     known: List[Known] = []
     strangers: List[Stranger] = []
     for i in range(len(x)):
-        allowed = (v.day != v.day[i]) & (v.cluster != v.cluster[i])
+        allowed = v.day != v.day[i]
+        if not grouped:
+            allowed &= v.cluster != v.cluster[i]
         best = {int(p): float(sim[i, allowed & (v.person == p)].max()) for p in set(v.person[allowed])}
         me = int(v.person[i])
         others = [s for p, s in best.items() if p != me]
@@ -128,8 +146,8 @@ def tally(known: Sequence[Known], strangers: Sequence[Stranger], rate: float, cr
 
 def bootstrap_right(known: Sequence[Known], strangers: Sequence[Stranger], rate: float,
                     rounds: int = 2000, seed: int = 0) -> Optional[List[float]]:
-    """2.5 / 50 / 97.5 percentiles of the right-name rate, resampling whole PEOPLE and
-    refitting one in-sample bar per draw. Visits of one person are not independent."""
+    """2.5 / 50 / 97.5 percentiles of the cross-fitted right-name rate, resampling whole PEOPLE:
+    visits of one person are not independent. A person's bar never uses a copy of them."""
     rng = np.random.RandomState(seed)
     ks, ss = defaultdict(list), defaultdict(list)
     for k in known:
@@ -140,18 +158,25 @@ def bootstrap_right(known: Sequence[Known], strangers: Sequence[Stranger], rate:
     out = []
     for _ in range(rounds):
         pick = rng.choice(people, len(people))
-        kk = [k for p in pick for k in ks.get(int(p), [])]
-        if kk:
-            bar = bar_at([x for p in pick for x in ss[int(p)]], rate)
-            out.append(np.mean([k.right and k.score > bar for k in kk]))
+        right = total = 0
+        for p, copies in Counter(int(p) for p in pick).items():
+            mine = ks.get(p, [])
+            if mine:
+                bar = bar_at([x for q in pick if q != p for x in ss[int(q)]], rate)
+                right += copies * sum(k.right and k.score > bar for k in mine)
+                total += copies * len(mine)
+        if total:
+            out.append(right / total)
     return [round(float(q), 2) for q in np.percentile(out, [2.5, 50, 97.5])] if out else None
 
 
-def report(v: Visits, rounds: int = 2000) -> dict:
+def report(v: Visits, rounds: int = 1000, grouped: bool = False) -> dict:
     per_person = sorted(Counter(v.person.tolist()).values(), reverse=True)
-    out: dict = {"visits": len(v.person), "people": len(per_person), "visits_per_person": per_person, "clues": {}}
+    out: dict = {"visits": len(v.person), "people": len(per_person), "visits_per_person": per_person,
+                 "true_pairs": true_pairs(v), "visits_adaface_could_not_read": v.no_adaface,
+                 "pairs": "all" if grouped else "hard", "clues": {}}
     for clue in CLUES:
-        known, strangers = scores(v, clue)
+        known, strangers = scores(v, clue, grouped)
         out["clues"][clue] = {
             "right_person_first": sum(k.right for k in known),
             "known_visits": len(known),
@@ -177,10 +202,13 @@ def main() -> int:
     if len(set(v.person.tolist())) < 3:
         print("nothing to evaluate: fewer than 3 people have a face")
         return 2
-    r = report(v)
-    print(f"{r['visits']} visits with a face, {r['people']} people, visits per person {r['visits_per_person']}")
-    for clue, c in r["clues"].items():
-        print(f"{clue}: right person first {c['right_person_first']}/{c['known_visits']}; "
+    both = [report(v), report(v, grouped=True)]
+    r = both[0]
+    print(f"{r['visits']} visits every clue could read, {r['people']} people, visits per person {r['visits_per_person']}; "
+          f"{r['visits_adaface_could_not_read']} more had a face AdaFace could not read; true pairs {r['true_pairs']}")
+    for pairs, clue, c in ((r["pairs"], k, c) for r in both for k, c in r["clues"].items()):
+        print(f"[{pairs} pairs] "
+              f"{clue}: right person first {c['right_person_first']}/{c['known_visits']}; "
               f"named right at 5% by person, 95% range {c['right_at_0.05_by_person_95']}")
         for mode in ("crossfit", "in_sample"):
             for rate, t in c[mode].items():
@@ -188,7 +216,7 @@ def main() -> int:
                       f"{t['strangers_named']}/{t['stranger_visits']} ({t['people_named_as_stranger']} people, "
                       f"per-person mean {t['strangers_named_per_person_mean']})")
     if a.json:
-        a.json.write_text(json.dumps(r, indent=1))
+        a.json.write_text(json.dumps(both, indent=1))
     return 0
 
 

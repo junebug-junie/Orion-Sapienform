@@ -590,7 +590,7 @@ other, once shared work, Juniper's turns and the GPU queue are taken out. Spec:
 - **Run** `integration-measure-<end day>` (`app/integration_measure_graph.py`): `measure -> store -> finish`. `measure` starts one separate
   process group at the lowest CPU priority (`app/integration_measure_child.py`, nice 19) with `INTEGRATION_MEASURE_WORKERS`=2
   workers, one thread each. It runs every control 100 times on simulated data, and scores the real rows only if all of them pass. Expect
-  6 to 7 core-hours. `INTEGRATION_MEASURE_TIME_LIMIT_SEC`=43200 ends it. It asks the GPU pool for nothing, and it has its own place
+  about 1 CPU-hour. `INTEGRATION_MEASURE_TIME_LIMIT_SEC`=43200 ends it. It asks the GPU pool for nothing, and it has its own place
   among the drivers, so it never holds up a background run.
 - **When it breaks.** A failed try waits 600 s; three failures, or the time limit, become a `could_not_measure` row that says why. A
   restart measures again from the start and still writes one row (`ON CONFLICT DO NOTHING`). If the row itself cannot be stored, the run

@@ -1171,7 +1171,7 @@ class CommissionLookVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
 class IntegrationMeasureVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
     """Starts one integration.measure run in orion-durable-runs through cortex-orch's durable front door, and returns its id. No model call.
 
-    The answer says the run is registered, or why not. It never says how the measurement went: that is hours away."""
+    The answer says the run is registered, or why not. It never says how the measurement went: that comes later."""
 
     input_model = PlanExecutionRequest
     output_model = SkillVerbOutput

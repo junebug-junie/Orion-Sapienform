@@ -413,13 +413,13 @@ silence. `equilibrium_service_transitions` records them, and Orion's login may n
 
 ## Rev 8: the weekly run
 
-2026-12-23, written while building patch 3, before any real score was known. The parts, the lists and their hash
+2026-12-23, written while building patch 3, without seeing any real score. The parts, the lists and their hash
 (`af1e21cb88478157`) are the ones frozen in patch 1.
 
 | Departure or addition | Why |
 |---|---|
-| The weekly run does the main version at one hour only. The version with outreach, and the half-hour and three-hour grains, stay in the offline script | The whole set takes about a day of CPU on the machine Orion lives on. One hour is the printed grain, and three hours is "not measured" anyway. The controls still run first, 100 times each, in every week |
-| It runs with 2 workers at the lowest priority, with a limit of 12 hours | On 2026-12-23 the machine was out of CPU and slowed Orion. The worker count is a setting |
+| The weekly run does the main version at one hour only. The version with outreach, and the half-hour and three-hour grains, stay in the offline script | One hour is the printed grain, and three hours is "not measured" anyway. The rest would cost several times more on the machine Orion lives on. The controls still run first, 100 times each, in every week |
+| It runs with 2 workers at the lowest priority, with a limit of 12 hours. It costs about 1 CPU-hour with the faster scorer of 2026-12-23, which gives the same numbers (it was 6 to 7 before) | On 2026-12-23 the machine was out of CPU and slowed Orion. The limit is wide because the lowest priority may wait long on a busy machine. The worker count is a setting |
 | The first weekly window is 2026-12-01 to 2026-12-28. A window ending on or before 2026-12-22 is refused | The fixed window is scored once, offline. The first weekly window still shares 21 of its 27 days with it, so the two are not two independent results |
 | The size has a 95% interval: whole days are resampled, at the cut already chosen | The spec asked for an interval and named no method. It does not carry the doubt about which cut is weakest, so it is a little too narrow. P(real) still comes from the shifts, never from this interval |
 | The event's label is the window, the size, its interval and what the test could detect. The fixed sentence is in the row and in the event's payload | An event label holds 300 characters and the fixed sentence is longer. Cutting it would drop its caveats. The code-written label is also "its words" in the now |

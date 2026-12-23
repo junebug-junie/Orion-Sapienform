@@ -2,7 +2,7 @@
 
 ``measure`` reads a window, runs every control, and scores the real data only when they all pass. It is the same code as
 the offline run: orion/substrate/integration_rung_load.py reads, integration_rung_controls.py tests, integration_rung.py
-scores and words the result. It takes hours of CPU, so it runs in its own low-priority process
+scores and words the result. It takes about a CPU-hour, so it runs in its own low-priority process
 (services/orion-durable-runs/app/integration_measure_child.py), never on an event loop.
 
 Spec: docs/superpowers/specs/2026-12-22-integration-over-now-organs-design.md (rev 8).

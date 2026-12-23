@@ -631,7 +631,7 @@ class Settings(BaseSettings):
     dream_day_grounding_gate_enabled: bool = Field(True, alias="DREAM_DAY_GROUNDING_GATE_ENABLED")
     # The weekly integration measure (issue #3296, patch 3; app/integration_measure_clock.py): from START_HOUR_UTC on
     # Monday, ask cortex for skills.integration.measure.v1 over the 27 days that ended at that Monday's 00:00 UTC. CPU
-    # only, in one low-priority process group (os.nice 19) of WORKERS one-thread workers: about 6 to 7 core-hours. It is
+    # only, in one low-priority process group (os.nice 19) of WORKERS one-thread workers: about 1 CPU-hour. It is
     # killed after TIME_LIMIT_SEC, and the week's row then says could_not_measure. No window that ends before
     # FIRST_WINDOW_END is asked for. false -> no tick, and a run asked for by hand is refused (rollback: false, restart).
     integration_measure_enabled: bool = Field(True, alias="INTEGRATION_MEASURE_ENABLED")

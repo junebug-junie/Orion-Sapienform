@@ -1,4 +1,4 @@
-"""The integration measure's own process: hours of CPU at the lowest priority, away from the service's event loop.
+"""The integration measure's own process: about a CPU-hour at the lowest priority, away from the service's event loop.
 
     python -m app.integration_measure_child  < {"dsn": ..., "window_end": "2026-12-28", "workers": 2}
 

@@ -168,7 +168,7 @@ WORK_NODES = {READING_RESONANCE_WORKFLOW: {"judge"}, DEFAULT_WORKFLOW: {"run_sta
               # The day dream's one turn under the hold; it releases the hold once its answer is
               # checkpointed. gather and persist need none.
               DREAM_DAY_WORKFLOW: {"dream"},
-              # Hours of CPU in a child process, no hold. A restart in it starts it again.
+              # About a CPU-hour in a child process, no hold. A restart in it starts it again.
               INTEGRATION_MEASURE_WORKFLOW: {"measure"}}
 # Workflows whose one step is a harness turn on app/harness_step.py: workflow -> its step key.
 HARNESS_STEP_WORKFLOWS = {HARNESS_ECHO_SMOKE_WORKFLOW: HARNESS_ECHO_SMOKE_STEP_KEY,
@@ -210,7 +210,7 @@ MAX_CONCURRENT_SYSTEM_DRIVERS = 3
 # ahead of system (right after urgent), so ordinary chat never waits behind curiosity or round-ups
 # before asking the GPU pool.
 MAX_CONCURRENT_INTERACTIVE_DRIVERS = 4
-# The weekly integration measure waits hours on its own process and asks the pool for nothing. It has one place of
+# The weekly integration measure waits an hour or more on its own process and asks the pool for nothing. It has one place of
 # its own, so it never takes one of the four background places, and two measures never run at once.
 MAX_CONCURRENT_MEASURE_DRIVERS = 1
 # Which pool refusals fail the run is decided in one place: ``pool_hold.refusal_is_terminal``.

@@ -3198,6 +3198,9 @@ channels:
     stability: "experimental"
     since: "2026-06-06"
 
+  # Not an experience of Orion's: a region is a cached count of graph nodes with three names, not something that
+  # happened to them. It writes no temporal_self_event. Whoever adds a reader that treats a region as one decides
+  # that first (issue #4642).
   - name: "orion:graph:compression:events"
     kind: "event"
     schema_id: "GraphCompressionRegionMaterializedV1"

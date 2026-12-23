@@ -55,28 +55,35 @@ def test_worker_empty_federators_no_crash():
         store.delete_stale_queue_items.assert_called_once_with([1])
 
 
-def test_a_region_is_written_with_the_structural_line_and_no_bus_request():
-    """With a bus and a running loop, the tick still asks no model."""
-    worker, store, bus = _make_worker(enable=True)
-    worker._loop = object()
+def test_a_region_is_written_with_the_structural_line_and_asks_no_model():
+    """The real writer and the real event step run against a recording bus and a running loop. The pass may
+    write to Fuseki and announce the region; it sends nothing else, so no cortex or gateway request."""
+    worker, store, _ = _make_worker(enable=True)
+    bus = MagicMock()
+    bus.publish = AsyncMock()
+    worker._bus = bus
     store.drain_stale_queue.return_value = [
         {"id": 1, "region_id": None, "scope": "episodic", "reason": "test", "priority": 0}
     ]
     triples = [("http://x/A", "http://rel", "http://x/B"), ("http://x/B", "http://rel", "http://x/C")]
 
-    with patch("app.worker.EpisodicFederator") as mock_ep, \
-         patch("app.writer.CompressionWriter") as mock_writer, \
-         patch.object(worker, "_emit_events"):
+    async def tick():
+        worker._loop = asyncio.get_running_loop()
+        await asyncio.to_thread(worker._tick)
+
+    with patch("app.worker.EpisodicFederator") as mock_ep, patch("app.writer.httpx.Client") as mock_http:
         mock_ep.return_value.fetch.return_value = triples
-        mock_writer.return_value.write.return_value = True
+        asyncio.run(tick())
 
-        worker._tick()
-
-    region = mock_writer.return_value.write.call_args.args[0]
-    assert region.summary == "[structural] episodic community cluster: 3 nodes. Sample: A, B, C."
-    assert region.summary_kind == "structural"
+    post = mock_http.return_value.__enter__.return_value.post
+    assert post.call_count == 1
+    assert "[structural] episodic community cluster: 3 nodes. Sample: A, B, C." in post.call_args.kwargs["data"]["update"]
     assert store.upsert_artifact.call_args.kwargs["summary_kind"] == "structural"
-    assert bus.mock_calls == []
+    # Every use of the bus, by any method: exactly the one announcement.
+    assert [c[0] for c in bus.mock_calls] == ["publish"]
+    channel, envelope = bus.publish.call_args.args
+    assert channel == "orion:graph:compression:events"
+    assert envelope.kind == "graph.compression.region.materialized.v1"
 
 
 def test_substrate_scope_labels_clusters_hotspot_not_contradiction():

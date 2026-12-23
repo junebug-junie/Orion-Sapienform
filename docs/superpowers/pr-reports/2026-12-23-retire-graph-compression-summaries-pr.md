@@ -84,7 +84,7 @@ The skip had no other purpose: it ran only when `ENABLE_LLM_SUMMARIES` was on. T
 - `services/orion-durable-runs/app/runner.py`, `scripts/check_cortex_routing.py`: comments that pointed at deleted code
 - `.github/workflows/rest-mode-tests.yml`: the graph-compression step and path removed
 - `.github/workflows/orion-graph-compression-tests.yml`: new. The removed step was the only CI that ran the worker tests, and most of those tests are not about rest mode
-- `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`: one table row
+- `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md` and `-impact-inventory.md`: one table row each
 
 ## Schema / bus / API changes
 
@@ -149,6 +149,11 @@ Image build: not run. A build would replace the tag the live container restarts 
 - Finding: the "asks no model" test caught only one way of using the bus.
   - Fix: the test now fails on any call to the bus.
   - Evidence: an added `bus.publish` in the worker makes it fail
+- Finding (Orion, round 1): the "asks no model" test skipped the event step and the writer.
+  - Fix: both now run for real against a recording bus; only the HTTP call to Fuseki is faked. The pass may send one message, the region announcement.
+  - Evidence: a model request added inside the writer's event step makes it fail
+- Finding (Orion, round 1): the rest-mode inventory still described the model route, and the reason a region is no experience of Orion's was deleted with the exemption.
+  - Fix: the inventory row is corrected; the reason now sits above `orion:graph:compression:events` in `orion/bus/channels.yaml`.
 - Finding: the README gave a wrong test count.
   - Fix: count removed.
 - Finding: the six keys are still in the live `.env`.
@@ -179,6 +184,14 @@ The post-pull rebuild script is broader. `rebuild_affected_services.py --base or
 - Severity: low
 - Concern: with nothing queueing regions and nothing reading them, the whole service does no work.
 - Mitigation: none here. Keeping it was part of the decision, and removing it needs a new one.
+
+- Severity: low
+- Concern: after the deploy nothing will print or store a row, because nothing queues a region. The check is the service's `/health` (port 8271: queue depth and artifact count, both 0 on 2026-12-23 04:21Z), the six keys gone from the container, and `llm_call_usage` staying at 0 for the verb.
+- Mitigation: the code path is covered by the test only. UNVERIFIED live until something queues a region.
+
+- Severity: low
+- Concern: the recall profiles `graph.compressions.*` and their adapter stay, with no caller. If one is ever chosen, the text Orion sees starts with `[structural]`; the `summary_kind` tag itself is not shown in the prompt.
+- Mitigation: none here. Removing them goes with removing the service.
 
 ## PR link
 

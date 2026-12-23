@@ -9,7 +9,8 @@
 
   const ROUTE = '/api/reverie/visual/image/';
   const SHA_RE = /^[0-9a-f]{64}$/;
-  const GONE = 'picture no longer on disk';
+  // An image error carries no status: it can be a missing file, a database error or wrong bytes.
+  const FAILED = 'the picture did not load';
 
   function daydreamPictures(meta) {
     const refs = meta && Array.isArray(meta.attachments) ? meta.attachments : [];
@@ -33,7 +34,7 @@
     img.addEventListener('error', () => {
       const gone = document.createElement('figcaption');
       gone.className = 'om-orion-picture-gone';
-      gone.textContent = caption ? `${caption} (${GONE})` : GONE;
+      gone.textContent = caption ? `${caption} (${FAILED})` : FAILED;
       figure.replaceChildren(gone);
     });
     img.src = src;

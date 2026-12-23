@@ -43,7 +43,7 @@ test('a missing file becomes words, never a broken image', { skip: !JSDOM }, () 
   const box = api.buildFigures({ attachments: [REF] });
   box.querySelector('img').dispatchEvent(new dom.window.Event('error'));
   assert.equal(box.querySelector('img'), null);
-  assert.equal(box.textContent, 'A brass orrery (picture no longer on disk)');
+  assert.equal(box.textContent, 'A brass orrery (the picture did not load)');
 });
 
 test('uploads, bad hashes and empty messages draw nothing', { skip: !JSDOM }, () => {

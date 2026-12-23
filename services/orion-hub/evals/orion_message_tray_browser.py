@@ -35,6 +35,7 @@ HUB = Path(__file__).resolve().parents[1]
 
 SESSION = "sess-outreach-1"
 PICTURE_SHA = "ab" * 32
+BROKEN_SHA = "cd" * 32  # the route answers 503 for this one, as when Hub's own lookup fails
 # 1x1 PNG, unless --picture names a real one.
 PICTURE = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
@@ -140,6 +141,8 @@ def run(screenshot: str | None, chat_screenshot: str | None = None) -> int:
             return route.fulfill(status=200, body="{}", content_type="application/json")
         if path_only == f"/api/reverie/visual/image/{PICTURE_SHA}":
             return route.fulfill(status=200, body=PICTURE, content_type="image/png")
+        if path_only == f"/api/reverie/visual/image/{BROKEN_SHA}":
+            return route.fulfill(status=503, body='{"detail":"reverie_visual_query_failed"}', content_type="application/json")
         if path_only == "/api/session":
             return route.fulfill(status=200, body=json.dumps({"session_id": "sess-current"}), content_type="application/json")
         if path_only.startswith("/api/"):
@@ -194,8 +197,8 @@ def run(screenshot: str | None, chat_screenshot: str | None = None) -> int:
         big = page.locator("#chatMessageExpandModalBody .om-orion-picture img")
         check(big.count() == 1 and not big.get_attribute("title"), "Expand shows the picture, with no dead click")
         big.dispatch_event("error")
-        check("picture no longer on disk" in page.locator("#chatMessageExpandModalBody").inner_text(),
-              "a missing file in the Expand window becomes words")
+        check(page.locator("#chatMessageExpandModalBody .om-orion-picture").inner_text().endswith("(the picture did not load)"),
+              "a failed picture in the Expand window becomes words")
         page.locator("#chatMessageExpandModalClose").click()
         page.wait_for_timeout(300)
         kinds = sorted(r["type"] for r in receipts if r["id"] == MESSAGES[0]["message_id"])
@@ -228,6 +231,15 @@ def run(screenshot: str | None, chat_screenshot: str | None = None) -> int:
             "() => { const i = document.querySelector('#conversation .om-orion-picture img');"
             " return i && i.complete && i.naturalWidth > 0; }", timeout=5000)
         check(True, "a live message drew its picture")
+        sockets[-1].send(json.dumps({
+            "kind": "orion_outreach", "llm_response": "And the harbour one.", "mode": "orion",
+            "correlation_id": "77777777-7777-4777-8777-777777777777",
+            "message_id": "88888888-8888-4888-8888-888888888888",
+            "attachments": [{"origin": "daydream", "sha256": BROKEN_SHA, "caption": "A quiet harbour"}]}))
+        failed = page.locator("#conversation .om-orion-picture-gone")
+        failed.wait_for(timeout=5000)
+        # The exact words: the browser cannot tell a missing file from a database error, so they must not claim either.
+        check(failed.inner_text() == "A quiet harbour (the picture did not load)", "a failed picture says only that it did not load")
 
         tray_errors = [e for e in errors if "OrionMessageTray" in e or "renderNotifications" in e or "Orion" in e]
         check(not tray_errors, f"no tray page errors ({tray_errors[:2]})")

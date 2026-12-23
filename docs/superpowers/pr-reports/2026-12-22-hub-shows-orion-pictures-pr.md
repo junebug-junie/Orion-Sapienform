@@ -20,7 +20,7 @@ This is Patch 2 of the design in PR #4061 (`docs/superpowers/specs/2026-11-29-da
 
 ## What this changes
 
-A new message from Orion about a daydream shows the picture under the text. A click opens it larger. After a page reload, replying to the message from the notification tray shows the picture again. If the file is gone, the chat shows the caption and "picture no longer on disk".
+A new message from Orion about a daydream shows the picture under the text. A click opens it larger. After a page reload, replying to the message from the notification tray shows the picture again. If the picture cannot be loaded, the chat shows the caption and "the picture did not load".
 
 ## What this does not do
 
@@ -92,7 +92,7 @@ orion-static-gates.yml steps, run locally                           57 steps ran
 
 Not run locally: the watchdog escalation gate. `test_chat_pictures_pg.py` needs a throwaway Postgres and was skipped in this run. It passed before the merge of main, and CI runs it here with skips treated as failures.
 
-After Orion's review, only the two touched test files (238 passed) and the browser check were rerun locally; CI runs the rest.
+After Orion's second review and another merge of origin/main: 6466 passed, 342 skipped, 1 failed when run from the Hub folder. The failure is `test_the_real_repo_is_clean`, which needs the repo root as its working directory; the same gate passes from there. 648 browser code tests passed.
 
 Three deliberate breaks (look up by `correlation_id`, no `message_id` stored, route without pictures) each made the Postgres test fail.
 
@@ -100,7 +100,7 @@ Three deliberate breaks (look up by `correlation_id`, no `message_id` stored, ro
 
 ```text
 services/orion-hub/evals/orion_message_tray_browser.py (real headless Chromium, made-up API answers)
-23 checks PASS, 0 FAIL (rerun after Orion's review)
+24 checks PASS, 0 FAIL (rerun after Orion's second review, with a real daydream picture)
 ```
 
 ## Docker/build/smoke checks
@@ -131,7 +131,10 @@ No image build was run. No dependency, port or compose file changes.
   - Evidence: a test with two different hashes; it fails when the view goes back to the old source.
 - Finding (Orion): only a text search covered the live message path.
   - Fix: the browser check now pushes a live frame and sees the picture draw.
-  - Evidence: `orion_message_tray_browser.py`.
+  - Evidence: `orion_message_tray_browser.py`, which CI runs on every pull request (`schedule-browser-smoke.yml`).
+- Finding (Orion): the chat said "picture no longer on disk" for every failure, including a database error.
+  - Fix: it now says "the picture did not load".
+  - Evidence: the browser check answers 503 for a picture and pins the exact words.
 
 ## Restart required
 

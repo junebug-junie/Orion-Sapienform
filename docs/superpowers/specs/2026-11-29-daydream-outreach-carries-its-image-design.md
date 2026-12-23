@@ -231,7 +231,7 @@ If Juniper picks A, rules 1-3 shrink to rule 3 with no `reposted` state.
    builds `/api/reverie/visual/image/{sha256}` from that sha. That route reads the permanent reverie store
    and re-checks the hash (`scripts/reverie_routes.py:373`); `orion/reverie/visual_storage.py` has no
    delete path today. If the route answers 404 (row or file gone), 500 (hash mismatch) or does not load,
-   the UI replaces the figure with the caption text and the words "picture no longer on disk". It never
+   the UI replaces the figure with the caption text and the words "the picture did not load". It never
    leaves a broken image icon. A UI test covers the 404 case.
 10. **The `chat_turn` reader copies `attach`** (rev 4, Orion's third review, Q1; ships in Patch 1a,
     before any writer). Four changes, all named:

@@ -109,15 +109,37 @@ def full_cut(n: int) -> list[list[int]]:
     return [[i] for i in range(n)]
 
 
+def unbroken_starts(ok: np.ndarray, k: int) -> np.ndarray:
+    """Rows t whose whole stretch t..t+k is present. A lag never crosses a hole."""
+    ok = np.asarray(ok, dtype=bool)
+    if len(ok) <= k:
+        return np.zeros(0, dtype=int)
+    gone = np.concatenate([[0], np.cumsum(~ok)])
+    return np.flatnonzero(gone[k + 1:] - gone[:len(ok) - k] == 0)
+
+
 def lag_k_model(x: np.ndarray, k: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Direct lag-k model from empirical covariances: (A_k, sigma_k, gamma_0).
 
     A_k = Γ_k Γ_0⁻¹ and Σ_k = Γ_0 - A_k Γ_0 A_kᵀ, where Γ_k = Cov(x_{t+k}, x_t). This does not
     assume VAR(1) holds at lag k. It is the input #3296's Φ_G / Φ* take at each lag.
+
+    A row with any missing value is a hole: it is left out, and so is every pair that would cross it.
     """
     x = np.asarray(x, dtype=float)
     if k < 1 or x.shape[0] <= k + x.shape[1]:
         raise ValueError(f"lag_k_model: k={k} too large for {x.shape[0]} rows")
+    ok = np.all(np.isfinite(x), axis=1)
+    if not ok.all():
+        t = unbroken_starts(ok, k)
+        if len(t) <= x.shape[1]:
+            raise ValueError(f"lag_k_model: k={k} too large for the unbroken stretches")
+        xc = np.where(ok[:, None], x - x[ok].mean(axis=0), 0.0)
+        gamma0 = xc.T @ xc / ok.sum()
+        gammak = xc[t + k].T @ xc[t] / ok.sum()
+        Ak = gammak @ np.linalg.pinv(gamma0)
+        sigmak = gamma0 - Ak @ gamma0 @ Ak.T
+        return Ak, (sigmak + sigmak.T) / 2, gamma0
     xc = x - x.mean(axis=0)
     # Both divided by T (the biased, block-Toeplitz estimator). Dividing Γ_k by T-k instead breaks
     # positive-definiteness of Σ_k: review 2026-11-18 found 188/1200 slow-organ windows (8 organs,
@@ -328,8 +350,14 @@ def time_shift_null(
     guard: int = DEFAULT_NULL_GUARD,
     span_fraction: float = DEFAULT_NULL_SPAN_FRACTION,
     rng: np.random.Generator | None = None,
+    day_steps: int | None = None,
+    span_days: int = 6,
 ) -> np.ndarray:
     """Shift each organ by its own random offset and keep the overlap. No wrap-around.
+
+    With ``day_steps`` (rows per day) every offset is a different whole number of days, 0 to
+    ``span_days``, and ``guard`` and ``span_fraction`` are not used: each organ keeps its daily habit, and
+    every draw keeps ``T - span_days * day_steps`` rows.
 
     Every pair of organs ends up at least ``guard`` steps apart, which breaks coupling at every
     scored lag and keeps each organ's own rhythm and memory. Offsets are drawn at random with a
@@ -340,6 +368,12 @@ def time_shift_null(
     x = np.asarray(x, dtype=float)
     T, n = x.shape
     rng = rng if rng is not None else np.random.default_rng()
+    if day_steps is not None:
+        length = T - span_days * day_steps
+        if n < 2 or n > span_days + 1 or length < 2:
+            raise ValueError(f"time_shift_null: {T} rows cannot hold {n} organs on different days within {span_days} days")
+        offsets = rng.permutation(span_days + 1)[:n] * day_steps
+        return np.stack([x[o:o + length, i] for i, o in enumerate(offsets)], axis=1)
     span = int(span_fraction * T)
     if n < 2 or span < (n - 1) * guard or T - span < 2:
         raise ValueError(
@@ -528,9 +562,14 @@ def gaussian_level_probs(mean: np.ndarray, var: np.ndarray, edges: np.ndarray) -
     return np.stack([c1, np.clip(c2 - c1, 0.0, None), 1.0 - c2], axis=2)
 
 
-def _pairs(levels: np.ndarray, k: int) -> np.ndarray:
-    """(T-k, 2n) training samples, sites interleaved: o1(t), o1(t+k), o2(t), o2(t+k), ..."""
+def _pairs(levels: np.ndarray, k: int, ok: np.ndarray | None = None) -> np.ndarray:
+    """(T-k, 2n) training samples, sites interleaved: o1(t), o1(t+k), o2(t), o2(t+k), ...
+
+    With ``ok`` (rows present), only pairs that cross no hole."""
     now, later = levels[:-k], levels[k:]
+    if ok is not None:
+        t = unbroken_starts(ok, k)
+        now, later = levels[t], levels[t + k]
     out = np.empty((len(now), 2 * levels.shape[1]), dtype=np.int64)
     out[:, 0::2] = now
     out[:, 1::2] = later
@@ -614,31 +653,35 @@ def fit_network(
     bond_dims: Sequence[int] = born_machine.BOND_DIMS,
     max_sweeps: int = born_machine.DEFAULT_SWEEPS,
 ) -> NetworkForecaster:
-    """Fit the chains and baselines on a standardized (T, n) training window."""
+    """Fit the chains and baselines on a standardized (T, n) training window.
+
+    A row with any missing value is a hole: no level, no pair and no lag uses it or crosses it."""
     z_train = np.asarray(z_train, dtype=float)
     lags = tuple(int(k) for k in lags)
     if min(lags) < 1 or z_train.shape[0] <= max(lags) + 4:
         raise ValueError(f"fit_network: {z_train.shape[0]} rows is too few for lags {lags}")
-    edges = tercile_edges(z_train)
+    ok = np.all(np.isfinite(z_train), axis=1)
+    edges = tercile_edges(z_train[ok])
     levels = to_levels(z_train, edges)
     n = z_train.shape[1]
-    clock = np.stack([np.bincount(levels[:, i], minlength=N_LEVELS) for i in range(n)]).astype(float)
+    clock = np.stack([np.bincount(levels[ok, i], minlength=N_LEVELS) for i in range(n)]).astype(float)
     clock /= clock.sum(axis=1, keepdims=True)
     level_means = np.zeros((n, N_LEVELS))
     for i in range(n):
         for lvl in range(N_LEVELS):
-            hit = levels[:, i] == lvl
+            hit = ok & (levels[:, i] == lvl)
             # An empty level (tied edges) gets its nearest edge as its code.
             level_means[i, lvl] = z_train[hit, i].mean() if hit.any() else edges[i, min(lvl, 1)]
-    coded = np.take_along_axis(level_means, levels.T, axis=1).T
+    coded = np.where(ok[:, None], np.take_along_axis(level_means, levels.T, axis=1).T, np.nan)
     machines, selections, stay, linear = {}, {}, {}, {}
     for k in lags:
         machines[k], selections[k] = born_machine.select_and_fit(
-            _pairs(levels, k), d=N_LEVELS, bond_dims=bond_dims, max_sweeps=max_sweeps, gap=k
+            _pairs(levels, k, ok), d=N_LEVELS, bond_dims=bond_dims, max_sweeps=max_sweeps, gap=k
         )
-        stay[k] = (levels[:-k] == levels[k:]).mean(axis=0)
+        t = unbroken_starts(ok, k)
+        stay[k] = (levels[t] == levels[t + k]).mean(axis=0)
         Ak, sigma_k, _ = lag_k_model(coded, k)
-        linear[k] = (coded.mean(axis=0), Ak, np.diag(sigma_k).copy())
+        linear[k] = (coded[ok].mean(axis=0), Ak, np.diag(sigma_k).copy())
     return NetworkForecaster(
         lags=lags, edges=edges, machines=machines, selections=selections, clock=clock, stay=stay,
         linear=linear,
@@ -666,6 +709,7 @@ def network_rolling_errors(
     lags: Sequence[int] | None = None,
     bond_dims: Sequence[int] = born_machine.BOND_DIMS,
     max_sweeps: int = born_machine.DEFAULT_SWEEPS,
+    allow_gaps: bool = False,
 ) -> RollingErrors:
     """The ``rolling_errors`` protocol, scored by log-loss in bits on 3-level organs.
 
@@ -674,6 +718,9 @@ def network_rolling_errors(
     parts of p(later_A | now_A) from the same chain. Columns follow ``lags`` (default 1..horizon),
     so ``skill_curve``, ``bootstrap_horizon``, ``cut_cost_curve`` and ``cut_cost_vs_null`` read it
     unchanged. A refit trains one chain per lag; keep ``step`` large when lags are many.
+
+    ``allow_gaps`` scores every unbroken stretch instead of skipping a refit that has a hole in it. No
+    training pair and no scored origin crosses a hole.
     """
     x = np.asarray(x, dtype=float)
     T, n = x.shape
@@ -687,11 +734,20 @@ def network_rolling_errors(
     skipped: list[tuple[int, str]] = []
     for e in range(window, T - max_lag, step):
         origins = np.arange(e, min(e + step, T - max_lag))
-        why = _refit_skip_reason(x, e, window, int(origins[-1]) + max_lag)
+        if allow_gaps:
+            ok = np.all(np.isfinite(x), axis=1)
+            origins = origins[np.isin(origins, unbroken_starts(ok, max_lag))]
+            train = x[e - window:e][ok[e - window:e]]
+            if len(origins) == 0 or len(train) == 0:
+                skipped.append((e, "missing"))
+                continue
+            why = _refit_skip_reason(train, len(train), len(train), len(train) - 1)
+        else:
+            train = x[e - window:e]
+            why = _refit_skip_reason(x, e, window, int(origins[-1]) + max_lag)
         if why:
             skipped.append((e, why))
             continue
-        train = x[e - window:e]
         mu, sd = train.mean(axis=0), train.std(axis=0)
         z = (x - mu) / sd
         fc = fit_network(z[e - window:e], lags=lags, bond_dims=bond_dims, max_sweeps=max_sweeps)
@@ -865,20 +921,24 @@ def held_out_lattice(
     partitions: Sequence[Partition] | None = None,
     bond_dims: Sequence[int] = born_machine.BOND_DIMS,
     max_sweeps: int = born_machine.DEFAULT_SWEEPS,
+    allow_gaps: bool = False,
 ) -> tuple[LatticeCosts, NetworkForecaster]:
     """Train once on rows [0, train_rows), score every partition on the rows after.
+
+    ``allow_gaps``: a row with a missing value is a hole; nothing trains on it, and no lag crosses it.
 
     The network's cut forecasts all come from the one chain per lag; no partition is refit.
     """
     x = np.asarray(x, dtype=float)
     T, n = x.shape
     lags = tuple(int(k) for k in lags)
-    if not np.all(np.isfinite(x)):
+    ok = np.all(np.isfinite(x), axis=1)
+    if not ok.all() and not allow_gaps:
         raise ValueError("held_out_lattice: missing values")
     if n > 8:
         raise ValueError(f"held_out_lattice: {n} organs; the full search is for n <= 8")
     parts = [list(map(list, p)) for p in (partitions if partitions is not None else set_partitions(n))]
-    train = x[:train_rows]
+    train = x[:train_rows][ok[:train_rows]]
     mu, sd = train.mean(axis=0), train.std(axis=0)
     if np.any(sd <= 0):
         raise ValueError("held_out_lattice: a constant training column")
@@ -886,6 +946,7 @@ def held_out_lattice(
     fc = fit_network(z[:train_rows], lags=lags, bond_dims=bond_dims, max_sweeps=max_sweeps)
     lv = to_levels(z, fc.edges)
     origins = np.arange(train_rows, T - max(lags))
+    origins = origins[np.isin(origins, unbroken_starts(ok, max(lags)))]
     if len(origins) < 2:
         raise ValueError("held_out_lattice: no held-out rows")
     now = lv[origins]
@@ -957,23 +1018,28 @@ def lattice_vs_null(
     rng: np.random.Generator | None = None,
     bond_dims: Sequence[int] = born_machine.BOND_DIMS,
     max_sweeps: int = born_machine.DEFAULT_SWEEPS,
+    day_steps: int | None = None,
+    span_days: int = 6,
+    allow_gaps: bool = False,
 ) -> LatticeVsNull:
     """``held_out_lattice`` on the data and on ``n_null`` time-shifted copies (``time_shift_null``).
 
     Each copy refits its chains. A shifted copy keeps ``1 - DEFAULT_NULL_SPAN_FRACTION`` of the
     rows, and held-out cut cost depends on how many rows the whole model trained on (it overfits
     less with more). So the observed lattice is scored on the first rows of the same length, with
-    the same train/test split, and both sides carry the same fitting noise.
+    the same train/test split, and both sides carry the same fitting noise. ``day_steps`` and ``span_days``
+    are the whole-day shifts of ``time_shift_null``.
     """
     rng = rng if rng is not None else np.random.default_rng()
     x = np.asarray(x, dtype=float)
-    length = len(x) - int(DEFAULT_NULL_SPAN_FRACTION * len(x))
+    length = len(x) - (span_days * day_steps if day_steps is not None else int(DEFAULT_NULL_SPAN_FRACTION * len(x)))
     train_rows = int(train_fraction * length)
-    kw = dict(lags=lags, partitions=partitions, bond_dims=bond_dims, max_sweeps=max_sweeps, train_rows=train_rows)
+    kw = dict(lags=lags, partitions=partitions, bond_dims=bond_dims, max_sweeps=max_sweeps, train_rows=train_rows,
+              allow_gaps=allow_gaps)
     observed, fc = held_out_lattice(x[:length], **kw)
     null_net, null_lin = [], []
     for _ in range(n_null):
-        xs = time_shift_null(x, guard=guard, rng=rng)
+        xs = time_shift_null(x, guard=guard, rng=rng, day_steps=day_steps, span_days=span_days)
         res, _ = held_out_lattice(xs, **kw)
         null_net.append(res.network_bits)
         null_lin.append(res.linear_bits)

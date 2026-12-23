@@ -4724,7 +4724,8 @@ on `orion:introspect:daydream_pictures:request`
   speaks the reply.
 - **Time limit.** Hub answers within 12 s of the tool's question, before the
   tool's own 15 s limit. A picture that was not ready by then is refused in words
-  and never appears under the reply later. Log line: `daydream_pictures_too_slow`.
+  and never appears under the reply later. A database that stops answering does not
+  hold up the next question. Log line: `daydream_pictures_too_slow`.
 - **What it says when it cannot.** `not found`, `not opened` or `not searched`
   with the reason. A database failure is
   `daydream_pictures_unavailable; answer unknown`. Never an empty list.

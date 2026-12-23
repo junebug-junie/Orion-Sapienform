@@ -42,7 +42,7 @@ logger = logging.getLogger("orion-hub.daydream_pictures_introspect")
 
 OPERATION = "daydream_pictures"
 QUERY_UNAVAILABLE = "daydream_pictures_unavailable; answer unknown"
-TOO_SLOW = ("not opened: the picture store took too long to answer, so nothing was opened or shown. "
+TOO_SLOW = ("not opened: the picture store took too long to answer, so this try opened and showed nothing. "
             "One more try is fine")
 # The tool gives up 15 s after it asks (orion.introspect.tools.RPC_TIMEOUT_SEC). The answer must come first, or
 # Orion is told "unknown" about a picture that then appears under the reply. Counted from when the tool asked,
@@ -66,6 +66,7 @@ class DaydreamPicturesIntrospectListener:
         self.image_dir = image_dir
         self.bus: Any = None
         self.task: asyncio.Task | None = None
+        self._working: set[asyncio.Task] = set()
 
     def _pool(self) -> ReadOnlyPool:
         pool = self.pool_provider()
@@ -75,9 +76,11 @@ class DaydreamPicturesIntrospectListener:
 
     async def answer(
         self, args: DaydreamPicturesArguments, binding: IntrospectToolBindingV1, now: datetime,
+        deadline: float,
     ) -> IntrospectResultV1:
+        """``deadline`` is on the event loop's clock."""
         if args.picture is not None:
-            item = await self._open(args.picture, args.show_juniper, binding)
+            item = await self._open(args.picture, args.show_juniper, binding, deadline)
             return IntrospectResultV1(ok=True, operation=OPERATION, as_of=now, total_available=1, items=[item])
         async with self._pool().acquire() as conn:
             try:
@@ -86,7 +89,7 @@ class DaydreamPicturesIntrospectListener:
                 raise Refused(f"not searched: {exc}") from exc
         return IntrospectResultV1(ok=True, operation=OPERATION, as_of=now, total_available=total, items=items)
 
-    async def _open(self, prefix: str, show: bool, binding: IntrospectToolBindingV1) -> Any:
+    async def _open(self, prefix: str, show: bool, binding: IntrospectToolBindingV1, deadline: float) -> Any:
         turn = turn_pictures.running(binding.parent_trace_id)
         if turn is None:
             raise Refused("not opened: a picture can only be opened during a turn that is running in Hub")
@@ -108,7 +111,10 @@ class DaydreamPicturesIntrospectListener:
         turn.staged = True  # before the write: the turn's cleanup must know a file may land
         try:
             staged = await asyncio.to_thread(self._stage, sha, turn)
-        except BaseException:  # also the time limit in handle(), which cancels this wait but not the thread
+            # Nothing below awaits. A stalled event loop can resume here after the tool gave up.
+            if asyncio.get_running_loop().time() >= deadline:
+                raise asyncio.TimeoutError
+        except BaseException:  # also the time limit in _in_time, which cancels this wait but not the thread
             if not again:
                 turn.release(sha)  # a failed open does not use up one of the turn's places
             raise
@@ -138,6 +144,31 @@ class DaydreamPicturesIntrospectListener:
             raise Refused("not opened: the turn ended first")
         return staged
 
+    async def _in_time(self, args: DaydreamPicturesArguments, binding: IntrospectToolBindingV1, now: datetime,
+                       seconds: float) -> IntrospectResultV1:
+        """The answer, or asyncio.TimeoutError. Not asyncio.wait_for: that waits until the cancelled work has
+        cleaned up, and a rollback on a database that stopped answering has no end."""
+        if seconds <= 0:
+            raise asyncio.TimeoutError
+        deadline = asyncio.get_running_loop().time() + seconds
+        work = asyncio.create_task(self.answer(args, binding, now, deadline))
+        self._working.add(work)
+        work.add_done_callback(self._worked)
+        try:
+            done, _ = await asyncio.wait({work}, timeout=seconds)
+        except asyncio.CancelledError:
+            work.cancel()
+            raise
+        if not done:
+            work.cancel()
+            raise asyncio.TimeoutError
+        return work.result()
+
+    def _worked(self, work: asyncio.Task) -> None:
+        self._working.discard(work)
+        if not work.cancelled():
+            work.exception()  # read, so an answer nobody waited for is not logged as lost
+
     async def handle(self, envelope: BaseEnvelope) -> None:
         reply = f"{RESULT_PREFIX}{envelope.correlation_id}"
         if envelope.reply_to != reply or envelope.kind != REQUEST_KIND:
@@ -154,8 +185,7 @@ class DaydreamPicturesIntrospectListener:
         turn_corr = request.binding.parent_trace_id
         try:
             waited = max(0.0, (now - envelope.created_at).total_seconds())
-            result = await asyncio.wait_for(
-                self.answer(args, request.binding, now), timeout=max(0.0, ANSWER_LIMIT_SEC - waited))
+            result = await self._in_time(args, request.binding, now, max(0.0, ANSWER_LIMIT_SEC - waited))
         except Refused as exc:
             logger.info("daydream_pictures_refused corr=%s turn=%s picture=%s reason=%s",
                         envelope.correlation_id, turn_corr, (args.picture or "")[:12], exc)

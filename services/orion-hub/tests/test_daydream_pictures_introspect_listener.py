@@ -11,6 +11,7 @@ import asyncio
 import json
 import struct
 import threading
+import time
 import zlib
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -355,6 +356,61 @@ def test_a_read_that_ends_after_the_limit_and_the_turn_leaves_no_file(house, mon
     assert not result.ok and "took too long" in result.error
     assert len(written) == 1, "the abandoned thread did write"
     assert not (house.sandbox / "attachments" / "late").exists() and turn.shown == [] and turn.opened == []
+
+
+def test_a_database_that_hangs_even_on_cancel_does_not_hold_the_listener(house, monkeypatch) -> None:
+    """asyncpg's rollback after a cancel has no time limit. The answer must not wait for it."""
+    monkeypatch.setattr(dl, "ANSWER_LIMIT_SEC", 0.2)
+
+    @asynccontextmanager
+    async def stuck(readonly=False):
+        try:
+            await asyncio.sleep(30)  # the server stopped answering; the cancel lands here
+            yield
+        finally:
+            await asyncio.sleep(3)  # and so does nothing about the rollback
+
+    monkeypatch.setattr(house.conn, "transaction", stuck)
+    seen = {}
+    publish = house.bus.publish
+
+    async def timed(channel, envelope):
+        seen["at"] = time.monotonic()
+        await publish(channel, envelope)
+
+    monkeypatch.setattr(house.bus, "publish", timed)
+    began = time.monotonic()
+    assert _ask(house, {}).error == dl.QUERY_UNAVAILABLE
+    assert seen["at"] - began < 2
+
+
+def test_a_picture_ready_only_after_the_limit_is_not_shown(house) -> None:
+    """The event loop can stall and resume the finished work before it notices the time limit."""
+    turn = turn_pictures.begin("t", can_show=True)
+    binding = IntrospectToolBindingV1(
+        invocation_context="unified_chat", parent_run_id="r", parent_trace_id="t", memory_allowed=True)
+
+    async def past_the_deadline():
+        await house.listener._open(house.shas[0], True, binding, asyncio.get_running_loop().time() - 1)
+
+    with pytest.raises(asyncio.TimeoutError):
+        asyncio.run(past_the_deadline())
+    assert turn.shown == [] and turn.opened == []
+
+
+def test_stopping_the_listener_stops_the_work_it_waits_for(house, monkeypatch) -> None:
+    monkeypatch.setattr(dl.DaydreamPicturesIntrospectListener, "answer", lambda *_a: asyncio.sleep(30))
+
+    async def run():
+        waiting = asyncio.create_task(house.listener._in_time(None, None, WHEN, 20.0))
+        await asyncio.sleep(0.05)
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+        await asyncio.sleep(0)
+        assert not house.listener._working
+
+    asyncio.run(run())
 
 
 def test_time_spent_waiting_behind_another_request_counts(house) -> None:

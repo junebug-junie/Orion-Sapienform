@@ -13,6 +13,7 @@ from orion.core.bus.bus_service_chassis import ChassisConfig, HeartbeatOnly
 from orion.core.bus.rpc_health_publish import RpcHealthPublisher
 
 from orion.harness.fcc_warm_pool import WarmPoolConfig, get_warm_pool, start_warm_pool, stop_warm_pool
+from orion.schemas.harness_finalize import HARNESS_RECENT_TURNS_MAX
 
 from .bus_listener import run_bus_worker
 from .cancel_listener import run_cancel_worker
@@ -258,6 +259,8 @@ async def health() -> JSONResponse:
             "version": settings.service_version,
             "bus_enabled": settings.orion_bus_enabled,
             "governor_enabled": settings.orion_harness_governor_enabled,
+            # A turn with more recent messages than this is refused. Check it before a Hub that sends more.
+            "recent_turns_max": HARNESS_RECENT_TURNS_MAX,
             "channel_harness_run_request": settings.channel_harness_run_request,
             "channel_harness_run_request_agent": settings.channel_harness_run_request_agent,
             # A done-but-not-cancelled task, while bus+governor are both

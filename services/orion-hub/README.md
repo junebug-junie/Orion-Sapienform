@@ -146,6 +146,20 @@ Hub also publishes a bus-native `SystemHealthV1` heartbeat to `orion:system:heal
 
 Hub communicates exclusively via the **Orion Bus** using `BaseEnvelope` and strict Pydantic schemas.
 
+### 0. Home page layout (`static/js/hub-home.js`, `static/css/hub-home.css`)
+
+The home tab shows things in this order:
+
+1. **Top bar.** Three buttons with counts: attention, notifications, schedules. Each opens a pop-up that holds the full old panel.
+2. **World Pulse ticker.** One line of headlines, with the day the digest was made, and its age once it is over a day and a half old. "Read all" opens a reader with one card per story and a filter per section.
+3. **Inner Sky beside the chat.** In the chat card, action-only buttons sit in the three-dot menu, and Recall, No-write, TTS and Social room fold into one "Turn settings" line. A dot on the three-dot menu means a turn is running and its Cockpit button is inside.
+4. **Six tiles over one row of cards:** Orion's questions, chores, people, memory pages, projects, wants. "Open larger" gives the row the whole screen.
+5. **Orion's Vision,** with walkway stories and walkway history as two tabs of one card.
+
+`hub-home.js` fetches nothing. World Pulse comes from `app.js` (event `orion:world-pulse`), which looks for a newer run every 30 minutes while the page is in view and the reader is closed. Every count is read from what the older modules (`app.js`, `vision-asks.js`, `chores.js`, `people.js`, `memory-pages.js`, `projects.js`, `wants.js`) wrote into the page, so those modules still own their lists. A count it cannot read shows as `–`, never as `0`.
+
+Keep element ids when you move things: the older modules find their elements by id. `tests/test_hub_home_layout.py` fails on an id used twice. `tests/test_hub_home_browser_smoke.py` drives the page in a real browser.
+
 ### 1. Chat & Cognition
 
 *   **Intake**: `orion-cortex-gateway:request`
@@ -863,6 +877,18 @@ Orion is currently thinking/noticing/remembering, then looks at what came
 out). The newest **usable** caption inside a **12h** window goes into the
 prompt with a coarse relative age, explicitly framed as Orion's own so the
 generated text cannot thank Juniper for a picture she never sent.
+
+**The picture shows under the message (2026-12-22, issue #4059).** A message about a daydream carries
+`client_meta.attachments = [{origin: "daydream", sha256, caption}]`, and the live frame carries the same
+list. `static/js/orion-picture.js` draws it from `/api/reverie/visual/image/{sha256}`, the permanent
+store. A picture that fails for any reason shows the caption and "the picture did not load". Replying from the tray after a
+reload shows it too: `scripts/chat_pictures.py` adds the list to `/api/chat/messages`, matched on
+`client_meta.message_id` (the tray's `correlation_id` never equals the chat row's). Messages sent before
+this shipped have no such id and stay without a picture. `client_meta.attach` is a separate fact: whether *Orion* was shown the
+picture on that turn. `ORION_OUTREACH_DAYDREAM_IMAGE=false` turns both off for new messages, on purpose:
+one switch means a daydream message without its picture. The lookup opens its own connection (2 s to
+connect, 3 s to read), so a hung database cannot hold the tray. Reply text
+still cannot name an image: the allowlist in `chat-markdown.js` is unchanged.
 
 **One caption, not a list — and that is a measured retraction, not caution.**
 The first version of this lane shipped the last 3 *distinct* captions,
@@ -3817,6 +3843,14 @@ Monday). Rules:
 - Cooling reads near zero in winter, when the cabinet AC is off; that is not a lost reading.
 - Not measured: the network switch, UPS losses. Per-node history starts 2026-09-22.
 
+**Power bills** (same tab, `static/js/orion-energy-bills.js`, `scripts/energy_bill_routes.py`). RMP's daily
+login brings usage only, so each bill is added here. A PDF fills in a form (`POST /api/energy/bills/read`,
+nothing saved, PDF not kept); Save (`POST /api/energy/bills`) drops one JSON file into orion-energy's bill inbox
+(`HUB_ENERGY_BILL_INBOX_HOST`, mounted at `HUB_ENERGY_BILL_INBOX_DIR`), and orion-energy publishes it within a
+minute. `GET /api/energy/bills` lists bills on file and the stretches with none. The reader
+(`orion/energy/bill_text.py`) leaves a value blank rather than guess, and gives the charge lines only when they
+add up to the total. It reads RMP's own download and the same bill printed to PDF from a browser.
+
 API: `GET /api/energy/latest` (stakes, importer, reconcile, `stale`, `as_of`,
 `covered_through`), `GET /api/energy/usage/daily?days=1..90` (`scripts/energy_routes.py`,
 `/static/js/energy-strip.js`). Polls every 60s while `#cabinet` is visible. Needs
@@ -5058,7 +5092,7 @@ snapshots feed only the per-hop EWMA baseline gate
 
 ## Vision panel: live camera views (carbon, walkway)
 
-The Vision panel's camera dropdown has polled "live" views: **Carbon (live)** (every 5s) and **Walkway (live)** (every 1.5s, added 2026-10-15). Each view asks `GET /api/vision/frames/latest?stream_id=<id>` for metadata and fetches `GET /api/vision/frames/latest/image?stream_id=<id>` only when the frame changed. A badge reads `LIVE · Ns ago` or, once Hub has seen no new frame for `HUB_VISION_LIVE_STALE_SEC` (default 10), `STALE · last frame Ns ago` with the picture dimmed -- a frozen frame is never shown as live. Logic: `static/js/vision-live-frame.js` (tests: `vision-live-frame.test.js`).
+The Vision panel's camera dropdown has polled "live" views: **Carbon (live)** and **Walkway (live)** (both every 1.5s; Carbon was 5s until 2026-12-22). Each view asks `GET /api/vision/frames/latest?stream_id=<id>` for metadata and fetches `GET /api/vision/frames/latest/image?stream_id=<id>` only when the frame changed. A badge reads `LIVE · Ns ago` or, once Hub has seen no new frame for `HUB_VISION_LIVE_STALE_SEC` (default 10), `STALE · last frame Ns ago` with the picture dimmed -- a frozen frame is never shown as live. Logic: `static/js/vision-live-frame.js` (tests: `vision-live-frame.test.js`).
 
 - Source: `scripts/vision_frame_cache.py` remembers the latest `orion:vision:frames` pointer for each stream in `VISION_FRAME_CACHE_STREAM_IDS` (default `carbon,walkway,doorbell,cam0,orion-body`; `orion-body` is the Hermes car camera, frames only around a drive or a `body.inspect` look). Other streams return `stream_not_cached`.
 - Bytes: a local `image_path` (walkway, on athena) is read from the read-only `HUB_VISION_FRAMES_DIR` mount -- only files directly in that dir, JPEG names, regular files, no symlinks (`O_NOFOLLOW`), 16MB cap; otherwise percept-store by sha256 (carbon), re-hashed before use. Either way the frame is downscaled to `HUB_VISION_LIVE_MAX_WIDTH` (default 1280; 0 = full size) in a worker thread and memoised per stream. The browser never sees host paths.

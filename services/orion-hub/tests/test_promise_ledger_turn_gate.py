@@ -140,7 +140,7 @@ async def test_a_viewed_turn_that_ends_before_the_ledger_logs_one_skip_line(capl
 @pytest.mark.asyncio
 @pytest.mark.parametrize("exc", [RuntimeError("governor gone"), asyncio.CancelledError()])
 async def test_an_interrupted_viewed_turn_logs_one_skip_line_and_still_raises(caplog, exc):
-    # CancelledError is the browser leaving (run_awaitable_cancel_on_ws_disconnect) or Hub shutting down.
+    # CancelledError is Hub shutting down. A browser that leaves no longer cancels its turn.
     with caplog.at_level(logging.INFO), pytest.raises(type(exc)):
         await _turn(payload=BROWSER, origin="juniper", harness_run=AsyncMock(side_effect=exc))
     assert _ledger_lines(caplog) == [f"promise_ledger corr={CORR} outcome=skipped reason=interrupted"]

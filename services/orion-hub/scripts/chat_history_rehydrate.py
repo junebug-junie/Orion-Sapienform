@@ -39,6 +39,9 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 logger = logging.getLogger("orion-hub.history_rehydrate")
 
+# How much of her message a late reply quotes to say which one it answers.
+ANSWERS_MAX_CHARS = 100
+
 # Content that is never conversation, regardless of how it got persisted.
 _ERROR_PREFIXES = ("[error", "error:", "traceback (most recent call last)")
 
@@ -95,6 +98,7 @@ def append_live_assistant_reply(
     text: Optional[str],
     *,
     ts: Optional[str] = None,
+    answering: Optional[Dict[str, Any]] = None,
 ) -> bool:
     """Append Orion's delivered reply to a live connection ``history``.
 
@@ -122,17 +126,24 @@ def append_live_assistant_reply(
     stays in the live list (she did say it, and a "try again?" follow-up only
     makes sense with it), although rehydrate would not restore it -- the
     orchestrator persists the user row only alongside a final reply.
+
+    ``answering`` is her message this reply is for. Turns on different compute
+    lanes run at once, so a reply can land after other messages. When it does not
+    sit right under its own message, it carries ``answers``: how that message starts.
     """
     content = str(text or "").strip()
     if not content or _is_error_shaped(content):
         return False
-    history.append(
-        {
-            "role": "assistant",
-            "content": content,
-            "ts": ts or datetime.now(timezone.utc).isoformat(),
-        }
-    )
+    entry: Dict[str, Any] = {
+        "role": "assistant",
+        "content": content,
+        "ts": ts or datetime.now(timezone.utc).isoformat(),
+    }
+    if answering is not None and not (history and history[-1] is answering):
+        asked = " ".join(str(answering.get("content") or "").split())
+        if asked:
+            entry["answers"] = asked if len(asked) <= ANSWERS_MAX_CHARS else asked[: ANSWERS_MAX_CHARS - 1] + "…"
+    history.append(entry)
     return True
 
 
@@ -521,7 +532,7 @@ def blend_other_chats(
     timestamp stays after every timed line, in arrival order — so the message
     she just sent (the Hub page's HTTP fallback posts it untimed) remains
     last. After the unpack the merged list keeps the newest ``2 * max_turns``
-    chat lines under that pinned head; the harness cap of 8 still cuts that
+    chat lines under that pinned head; the harness cap (HARNESS_RECENT_TURNS_MAX) still cuts that
     further downstream.
     """
     own = str(session_id or "").strip()

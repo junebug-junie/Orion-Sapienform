@@ -306,6 +306,12 @@ def build_continuity_messages(
             # LLMMessage; it survives on the harness copy only.
             if keep_timestamps and item.get("other_chat"):
                 entry["other_chat"] = True
+            # Same rule for the two marks of turns that run at once (scripts/turn_lanes.py):
+            # her message another turn is still answering, and which message a late reply answers.
+            if keep_timestamps and item.get("still_answering"):
+                entry["still_answering"] = True
+            if keep_timestamps and item.get("answers"):
+                entry["answers"] = str(item["answers"])
             normalized.append(entry)
 
     if max_msgs > 0 and len(normalized) > max_msgs:

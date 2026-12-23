@@ -21,7 +21,7 @@ def _panel_html() -> str:
     import re
 
     html = (HUB_ROOT / "templates" / "index.html").read_text(encoding="utf-8")
-    m = re.search(r'(<details id="peopleCard".*?</details>)', html, re.S)
+    m = re.search(r'(<div id="peopleCard".*?<div id="peopleList"[^>]*></div>\s*</div>)', html, re.S)
     assert m, "panel markup not found in index.html"
     return m.group(1)
 
@@ -73,7 +73,6 @@ def test_people_panel_browser_smoke() -> None:
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.route("http://hub.test/**", handle)
         page.goto("http://hub.test/home")
-        page.click("#peopleCard summary")
         page.wait_for_selector('[data-person-id="p-sam"]')
         assert page.inner_text("#peopleStatus") == "Orion knows 1 person by name."
         card = page.inner_text('[data-person-id="p-sam"]')
@@ -153,7 +152,6 @@ def test_same_person_join_browser_smoke() -> None:
         page.route("http://hub.test/**", handle)
         page.set_viewport_size({"width": 360, "height": 800})
         page.goto("http://hub.test/home")
-        page.click("#peopleCard summary")
         page.wait_for_selector('[data-person-id="p-first"]')
         first = '[data-person-id="p-first"]'
         # Join with nothing chosen does nothing.
@@ -210,7 +208,6 @@ def test_animal_card_browser_smoke() -> None:
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.route("http://hub.test/**", handle)
         page.goto("http://hub.test/home")
-        page.click("#peopleCard summary")
         dog = '[data-person-id="r-dog"]'
         page.wait_for_selector(dog)
         assert page.inner_text("#peopleStatus") == "Orion knows 1 person and 2 animals by name."

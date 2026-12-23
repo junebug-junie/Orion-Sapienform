@@ -26,6 +26,7 @@ from scripts.api_routes import api_debug_build, handle_chat_request
 from scripts.websocket_handler import websocket_endpoint
 from orion.schemas.cortex.contracts import CortexChatResult, CortexClientResult
 from fastapi import WebSocketDisconnect
+from starlette.websockets import WebSocketState
 
 import pytest
 
@@ -104,7 +105,8 @@ class _FakeWebSocket:
     def __init__(self, payload: dict) -> None:
         self._inbound = [json.dumps(payload)]
         self.sent = []
-        self.client_state = SimpleNamespace(name="CONNECTED")
+        self.client_state = WebSocketState.CONNECTED
+        self._turn_closed = asyncio.Event()
         self.headers = {}
         self.client = SimpleNamespace(host="127.0.0.1", port=9000)
 
@@ -114,11 +116,15 @@ class _FakeWebSocket:
     async def receive_text(self) -> str:
         if self._inbound:
             return self._inbound.pop(0)
-        self.client_state.name = "DISCONNECTED"
+        # The socket is read while the turn runs; the page stays until the turn is over.
+        await asyncio.wait_for(self._turn_closed.wait(), timeout=20)
+        self.client_state = WebSocketState.DISCONNECTED
         raise WebSocketDisconnect()
 
     async def send_json(self, payload: dict) -> None:
         self.sent.append(payload)
+        if isinstance(payload, dict) and payload.get("kind") == "turn_closed":
+            self._turn_closed.set()
 
 
 class _DreamWorkflowClient:

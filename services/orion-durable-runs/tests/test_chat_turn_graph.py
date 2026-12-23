@@ -520,6 +520,7 @@ def test_a_withheld_cut_short_reply_survives_when_every_later_attempt_fails():
 
 @pytest.mark.parametrize("refusal, status", [
     ("chat_message_given_to_live", "failed"),       # Juniper has another reply: the kept text would be a second one
+    ("chat_message_closed", "failed"),              # she stopped it, or Orion declined: nothing more is said
     ("chat_message_claim_expired", "completed"),    # nobody else answered: the kept text is all there is
 ])
 def test_a_refusal_no_retry_can_change_ends_the_run_at_once(refusal, status):

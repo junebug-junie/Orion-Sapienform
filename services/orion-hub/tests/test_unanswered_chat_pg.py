@@ -44,7 +44,7 @@ async def pool():
         await conn.execute("CREATE TABLE durable_resource_events (entry_id text primary key, run_id text, event text, "
                            "generated_at timestamptz, payload jsonb not null)")
         for _ in range(2):
-            for name in ("chat_turn_path_v1", "chat_turn_path_v2"):
+            for name in ("chat_turn_path_v1", "chat_turn_path_v2", "chat_turn_path_v3"):
                 await conn.execute((SQL / f"manual_migration_{name}.sql").read_text())
     yield pool
     await pool.close()
@@ -220,3 +220,15 @@ async def test_the_reason_says_when_the_error_was_lost(pool, error, event, reaso
     await _claimed(pool)
     await _run(pool, "failed", error=error, event=event)
     assert [r["unanswered_reason"] for r in await path.mark_unanswered(pool)] == [reason]
+
+
+@pytest.mark.parametrize("ended", ["shown", "stopped", "declined"])
+@pytest.mark.asyncio
+async def test_a_message_she_read_the_reply_to_or_that_was_closed_is_not_unanswered(pool, ended):
+    await _claimed(pool)
+    await _run(pool, "failed")
+    if ended == "shown":
+        await path.mark_shown(pool, chat_correlation_id=M1, turn_id="a1", attempt=1, text="a reply")
+    else:
+        await path.close_message(pool, chat_correlation_id=M1, reason=ended)
+    assert await path.mark_unanswered(pool) == []

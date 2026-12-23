@@ -27,7 +27,7 @@ from orion.schemas.chat_turn_run import CHAT_ORION_TURN_WORKFLOW, ChatOrionTurnB
 PG = os.getenv("ORION_TEST_PG_URI", "")
 pytestmark = pytest.mark.skipif(not PG, reason="ORION_TEST_PG_URI not set (throwaway Postgres only)")
 SQL = Path(__file__).resolve().parents[3] / "services/orion-sql-db"
-MIGRATIONS = [SQL / f"manual_migration_chat_turn_path_{v}.sql" for v in ("v1", "v2")]
+MIGRATIONS = [SQL / f"manual_migration_chat_turn_path_{v}.sql" for v in ("v1", "v2", "v3")]
 
 
 @pytest_asyncio.fixture
@@ -246,3 +246,38 @@ async def test_an_expired_claim_goes_to_live_unless_a_turn_began(pool, turn_bega
         await conn.execute("UPDATE chat_turn_path SET claimed_at = now() - interval '7 days'")
     out = await _submit(bus, pool, corr)
     assert (out["error"], out["live_may_answer"], bus.sent) == (path.REFUSED_EXPIRED, not turn_began, 0)
+
+
+async def _show(pool, corr, turn, attempt=1):
+    return await path.mark_shown(pool, chat_correlation_id=corr, turn_id=turn, attempt=attempt, text=f"reply of {turn}")
+
+
+@pytest.mark.asyncio
+async def test_the_first_reply_she_was_shown_is_never_replaced(pool):
+    await _claim(pool, "m1")
+    assert await _show(pool, "m1", "a1")
+    assert await _show(pool, "m1", "a1")             # the same reply again, to a page that came back
+    assert not await _show(pool, "m1", "a2", 2)
+    assert (await path.shown_reply(pool, chat_correlation_id="m1"))["shown_text"] == "reply of a1"
+
+
+@pytest.mark.asyncio
+async def test_a_reply_that_did_not_reach_her_page_leaves_room_for_the_next(pool):
+    await _claim(pool, "m1")
+    await _show(pool, "m1", "a1")
+    await path.unmark_shown(pool, chat_correlation_id="m1", turn_id="a2")    # another attempt can not undo it
+    assert await path.shown_reply(pool, chat_correlation_id="m1") is not None
+    await path.unmark_shown(pool, chat_correlation_id="m1", turn_id="a1")
+    assert await path.shown_reply(pool, chat_correlation_id="m1") is None
+    assert await _show(pool, "m1", "a2", 2)
+
+
+@pytest.mark.parametrize("reason", [path.CLOSED_STOPPED, path.CLOSED_DECLINED])
+@pytest.mark.asyncio
+async def test_a_closed_message_gets_no_attempt_no_live_reply_and_no_notice(pool, reason):
+    await _claim(pool, "m1")
+    assert await path.close_message(pool, chat_correlation_id="m1", reason=reason)
+    assert not await path.close_message(pool, chat_correlation_id="m1", reason=reason)
+    assert await _begin(pool, "m1") == path.REFUSED_CLOSED
+    assert not await _take(pool, "m1")
+    assert not await _show(pool, "m1", "a1")

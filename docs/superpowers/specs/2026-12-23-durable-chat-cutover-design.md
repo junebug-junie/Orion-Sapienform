@@ -48,3 +48,52 @@ a long agent turn short.
 ## Not in this patch
 
 A reserved share for background runs (item 5 of issue #5664); `durable_pending_page_full` already logs it.
+
+## Build plan for stages C to E (from reading the code, 2026-12-23)
+
+Not built yet. Facts first, each checked in the code.
+
+- Hub's attempt runs in `CuriosityInvestigation._generate` (`persist_as="chat"`). It calls `execute_unified_turn` with no page.
+  `run_unified_turn` is the same turn plus frames to a socket, but it does not take `persist_correlation_id`, `stored_user_message`,
+  `chat_retry_remains` or `persist_attempt`. Add those four and pass them on.
+- Frames carry the attempt's id. The page finds its message by the message id.
+- A page keeps no thread after a refresh: it draws nothing from history. After a reconnect without a refresh it still shows her message, and
+  `loseSocketTurns()` in `app.js` gives the turn up.
+- `GET /runs/{run_id}` gives `status`, `error`, and `harness_steps.turn` with `text` and `cut_short`. `POST /runs/{run_id}/cancel` works for
+  every admitted workflow. `DurableRunsClient` (`scripts/orion_day_order.py`) has both calls.
+- An Orion refusal comes back as a `turn_deferred` frame with no final. Today the run would ask again, up to 3 times. A stance timeout is the
+  same frame type, so the reason or disposition must tell them apart.
+- The page's `presence_context` reaches the live turn but is not in the brief, so a durable turn would lose it. `llm_route` must be turned
+  into `fcc_model_label` with `_resolve_fcc_model_label` before the brief is built.
+
+### Stage C: submit, delivery, outcome, stop
+
+1. `scripts/durable_chat_delivery.py`, one registry in Hub's process. One entry per message: pages attached, current attempt, last error frame,
+   an outcome that resolves once, the lane message's live reply stamp. An attempt whose entry is missing (Hub restarted) makes one with no page.
+2. The attempt's socket: puts the message id in `correlation_id`, keeps the attempt's as `attempt_correlation_id`, adds `attempt`.
+   - A final that will be retried (cut short, retry remains) is not sent. The turn must say so on the frame; the socket must not guess.
+   - Any other final: `mark_shown` first, then send. No page took it: `unmark_shown`. Refused: drop it.
+   - Errors are held. With a retry left the page gets `turn_retry` (attempt, next, of how many, reason).
+   - The attempt's own `{"state": "idle"}` is dropped. The lane sends idle when the message is over.
+3. The waiter ends on a shown final, a decline, a stop, or the run's end (polled). Completed: saved reply, else the kept cut-short text, saved
+   under the message id and shown with its label. Failed: the held error frame, then `mark_told`, so the sweep does not tell her twice.
+4. `websocket_handler.py` unified branch: when the message is eligible, wait for the outcome and use its frames where `run_unified_turn`'s
+   frames are used now, so voice, mood capture, history and the stamp stay one piece of code. `live_may_answer`: fall through to live chat.
+   Pass `bus` to `dispatch_tts_reply` for durable turns: that is the once-per-message claim.
+5. Decline: `close_message(declined)`, show the deferral, return `REFUSED_CLOSED` so the run ends at once.
+6. Stop: `cancel_turns_for_connection` asks the registry first. `close_message(stopped)`, cancel the run, then the attempt in flight. A stop during
+   the submit is repeated after it, because the claim row may not exist yet. A stopped message never falls back to live chat.
+7. `_already_answered` also reads `shown_reply`: a reply she read whose save was lost is saved again, never asked for a second time.
+8. New optional fields, deployed with `sent_at` (these models forbid unknown keys, so consumers first): `presence_context` on the brief,
+   `chat_presence_context` and `chat_max_attempts` on `CuriosityTurnRequestV1` ("of 3" comes from durable-runs' own setting).
+
+### Stage D: the page
+
+- `session_hello` is answered with `turns_resumed`: messages of this session still running, and finished replies that were never shown. The page
+  keeps those turns, draws her line if it does not have it, and gives up only the turns not in the list.
+- Hub puts each one on its lane as a resume message, so Stop, order and `turn_closed` work as for a new message.
+- After a Hub restart the list comes from `chat_turn_path` (durable, this session, not closed, not shown) and the brief in `durable_admission_runs`.
+
+### Stage E
+
+Pictures of an earlier attempt on the saved reply; voice, mood and stamp tests; README, `.env_example`, PR report.

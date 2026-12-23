@@ -43,6 +43,7 @@ from app.graph import HARNESS_META_DETAIL_KEYS, _gpu_lease, timed_turn
 from orion.core.bus.async_service import RpcNoListener
 from orion.hub.chat_turn_path import (
     CHAT_PATH_UNREADABLE,
+    REFUSED_CLOSED,
     REFUSED_EXPIRED,
     REFUSED_LIVE,
     REFUSED_SESSION,
@@ -86,8 +87,9 @@ TURN_NOT_RUN_ERRORS = frozenset({
     "chat_durable_disabled", "chat_durable_no_gpu_hold",
     CHAT_PATH_UNREADABLE,
 })
-# Hub's refusals that no retry can change (issue #5683): the message is not this run's to answer.
-TURN_REFUSED_FOR_GOOD = frozenset({REFUSED_UNKNOWN, REFUSED_LIVE, REFUSED_SESSION, REFUSED_EXPIRED})
+# Hub's refusals that no retry can change (issue #5683): the message is not this run's to answer, or it is closed
+# (she pressed Stop, or Orion chose not to answer).
+TURN_REFUSED_FOR_GOOD = frozenset({REFUSED_UNKNOWN, REFUSED_LIVE, REFUSED_SESSION, REFUSED_EXPIRED, REFUSED_CLOSED})
 
 
 class HarnessTurnNotRun(HarnessStepFailed):

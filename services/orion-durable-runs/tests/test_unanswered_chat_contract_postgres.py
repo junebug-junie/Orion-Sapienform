@@ -52,7 +52,8 @@ async def _claimed_run(pool, store, *, deadline=timedelta(hours=1)):
             await conn.execute(f"CREATE TABLE {table} (id text PRIMARY KEY, response text)")
         await conn.execute("CREATE TABLE chat_turn_path (chat_correlation_id text PRIMARY KEY, path text, session_id text, "
                            "claimed_at timestamptz, first_turn_at timestamptz, taken_live_at timestamptz, message text, "
-                           "unanswered_reason text, unanswered_at timestamptz, told_at timestamptz)")
+                           "unanswered_reason text, unanswered_at timestamptz, told_at timestamptz, closed_at timestamptz, "
+                           "shown_turn_id text)")
     message_id = str(uuid4())
     brief = ChatOrionTurnBriefV1(chat=CHAT_ORION_TURN_WORKFLOW, chat_correlation_id=message_id, session_id="s1",
                                  message="how was your day?", sent_at=datetime.now(timezone.utc),

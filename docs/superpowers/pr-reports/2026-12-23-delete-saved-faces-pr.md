@@ -217,8 +217,10 @@ orion-vision-host, then orion-sql-writer, then orion-hub. Each needs Juniper's y
   row, and nothing reported before it is confirmed.
 - Severity: medium. The expiry needs no click. Mitigation: laptop only; a typo in the setting deletes nothing;
   `VISION_UNNAMED_PERSON_EXPIRY_DAYS=` switches it off (needs a restart).
-- Severity: medium. The camera reader waits while a delete runs, up to minutes for a person with thousands of pictures. No picture
-  is dropped: they are still saved and get sorted afterwards. How long for the largest live group: not measured.
+- Severity: medium. The camera reader waits while a delete runs, up to minutes for a person with thousands of pictures. Every
+  person picture is still saved and gets sorted afterwards. Motion stories lose their own pictures when it takes over about
+  a minute: they copy camera frames that live about 60 seconds, and that copying waits too. How long the largest live group
+  takes: not measured.
 - Severity: medium. A delete can remove more than the confirm step counted, when a new picture was sorted into that person in
   between. The page then shows the number really deleted.
 - Severity: low. A row whose file was already removed, after a crash part way, shows a missing picture until Delete is pressed again.

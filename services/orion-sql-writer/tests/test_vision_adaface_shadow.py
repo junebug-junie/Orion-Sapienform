@@ -258,8 +258,8 @@ def test_live_export_and_score_on_real_rows(pg, tmp_path, monkeypatch, capsys) -
     _write(pg, _obs([_crop(face=None)], oid="obs-back", t=NOW - timedelta(days=9)), "old-no")   # the "no" was about their back
     seen = {"face_embedding": _vec(0.0, 0.0, 1.0), "face_score": 0.99}
     _write(pg, _obs([_crop(face=None, adaface_model_id=MODEL, **seen)], oid="obs-only-old"), "s3")
-    _write(pg, _obs([_crop(face=None, **seen)], oid="obs-model-off"), "s3")
-    _write(pg, _obs([_crop(face=None, adaface_model_id=f"failed:{MODEL}")], oid="obs-crashed"), "s3")   # AdaFace was off: fair to neither, left out
+    _write(pg, _obs([_crop(face=None, **seen)], oid="obs-model-off"), "s3")   # AdaFace was off: fair to neither, left out
+    _write(pg, _obs([_crop(face=None, adaface_model_id=f"failed:{MODEL}")], oid="obs-crashed"), "s3")
     _write(pg, _obs([_crop(adaface_model_id="older-recipe")], oid="obs-old", t=NOW - timedelta(days=9)), "s1")
 
     pictures, bundle = tmp_path / "thumbs", tmp_path / "bundle"

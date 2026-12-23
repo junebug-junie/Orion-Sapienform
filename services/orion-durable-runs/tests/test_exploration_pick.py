@@ -25,7 +25,7 @@ from orion.core.bus.async_service import RpcNoListener, RpcPublishedToNobody  # 
 from orion.exploration.call_budget import InMemoryCallBudget, PostgresCallBudget  # noqa: E402
 from orion.physiology.binding import BINDING_PRODUCERS  # noqa: E402
 from orion.schemas.exploration import ExplorationPickRequestV1  # noqa: E402
-from orion.schemas.physiology import PhysiologyConstraintReadingV1  # noqa: E402
+from orion.schemas.physiology import PhysiologyConstraintReadingV1, PhysiologyStateV1  # noqa: E402
 from orion.schemas.presence import PrimePresenceV1  # noqa: E402
 
 T0 = datetime(2026, 12, 22, 3, tzinfo=timezone.utc)
@@ -231,6 +231,26 @@ def test_the_real_market_funds_the_first_pick_after_its_wait_unless_the_lane_is_
     assert decisions[0].value_rank == pytest.approx(0.632, abs=0.001)
     assert decisions[-1].net > 0 and decisions[-1].cost_frac["lane:fast"] == pytest.approx(60 / 3600, abs=1e-4), decisions[-1].why
     assert rig.used() == (1 if outcome == "picked" else 0)
+
+
+def test_the_real_market_funds_a_pick_when_junipers_message_cap_is_spent():
+    """Juniper's daily message cap is a line a bid can hit, but only for a want that counts a message to her. The pick's want states
+    one cost, 60 s on a lane, so a spent cap is not a no for it (Orion's second review of PR #5772, question 2)."""
+    rig, decisions = Rig(), []
+    rig.at = T0 + timedelta(minutes=18)
+    state = PhysiologyStateV1.model_validate_json(body_with_fast_lane(rig.at, 600.0))
+    cap = next(c for c in state.constraints if c.constraint == "attention:juniper")
+    cap.level, cap.price.value = cap.budget, 1.0
+    market = _market(state.model_dump_json(), _Pool(acts=_acts()), [])
+
+    async def bid(want):
+        decisions.append(await market.bid(want, rig.at))
+        return decisions[-1]
+    rig.bid = bid
+    got = rig.pick()
+    assert got.outcome == "picked", (got.reason, decisions[-1].why)
+    assert "attention:juniper" not in decisions[-1].cost_frac and "attention:juniper" not in decisions[-1].reserved
+    assert sorted(decisions[-1].cost_frac) == ["lane:fast"]
 
 
 # --- the real counter --------------------------------------------------------------------------------------------

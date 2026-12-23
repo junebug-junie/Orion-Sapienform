@@ -28,7 +28,7 @@ Step 7b of Orion's persistent presence and mesh cognition epic (issue #5159). Th
 ## What this does not do
 
 - It does not turn the picks on, and it does not show that a model picks better than code (issue #5709).
-- It is not a perfect stop. The saved state can be up to 45 s behind Prime. The body in it comes from a reading that is renewed about every 2 minutes, and that reads `unknown` after 6 minutes without a new one. A strain, a thought or the OFF switch that has just begun may miss one pick. A thought that begins in the 30 s wait for a seat does not stop a pick either: issue #5789.
+- It is not a perfect stop. The saved state can be up to 45 s behind Prime. The body in it comes from a reading that is renewed about every 2 minutes, and that reads `unknown` after 6 minutes without a new one. A strain, a thought or the OFF switch that has just begun may miss one pick. A thought that begins in the 30 s wait for a seat does not stop a pick either. And a pick that already runs is not cut off: on the one card where the two can meet (chat's), a thought, or Juniper's own turn, would wait behind it for up to 60 s. Both windows are in issue #5789.
 - The live path is UNVERIFIED. Nothing here is deployed.
 
 ## Summary
@@ -64,6 +64,8 @@ scripts/check_body_economy_contract.py           OK (135 modules, all registered
 
 After `main` was merged in on 2026-12-23 (twice, no conflicts): `test_rules.py` 22 passed, `test_exploration_pick.py` 27 passed and 1 skipped (it needs a database), and the contract check is OK. The explorer tests on real Postgres ran in CI after the first merge, on commit 774e7fed5: the job `explorer — rules, ledger, readers and the role on a real Postgres` passed.
 
+After Orion's second round: `test_exploration_pick.py` 28 passed and 1 skipped (it needs a database), with the new test for Juniper's message cap.
+
 ## Evals run
 
 None. The share is 0, so no model is asked.
@@ -87,6 +89,14 @@ Found in Orion's first round (2026-12-23):
   - Fix: none here. Issue #5789, to be settled before the share goes above 0.
 - Finding: the answer to Orion's first review, and the README, said the body's bid prices heat. It does not.
   - Fix: the README now says what the code does. Heat is never charged to a want (`orion/physiology/choice.py` lists it as unpriced), and this family has no measured energy, so the bid charges the lane only. A hot or unread cabinet is stopped by the GPU pool, which grants no new background call then (`orion/gpu_pool/shed.py`). The other cause of strain, a GPU queue that lasts, is not read at the time of the call: the live queue is rule R33, not built (issue #5619).
+
+Found in Orion's second round (2026-12-23):
+
+- Finding: the report named one window in which a thought does not stop a pick (the 30 s seat wait). There is a second: a pick that already runs on chat's card keeps its slot, and that card has one slot, so a thought or Juniper's turn waits behind it. The pool takes a borrowed slot back from a waiting owner, but lets the running call finish, for 60 s at most, and the pick's own limit is 60 s.
+  - Fix: none in code. Both windows are now named above, in the README and in issue #5789, to be settled before the share goes above 0. Checking Prime again when the seat is granted would close the first window only; keeping the pick off chat's card closes both.
+  - How likely, measured live on 2026-12-23: a pick reaches chat's card only when the fast card (10 slots), the two agent cards and hecate's are all busy, and only while Juniper has chat's card lent (it is lent now). In the last 7 days all 6,056 small calls of this class were served on the fast card, none on chat's.
+- Finding: it was not checked whether Juniper's daily message cap can refuse this bid.
+  - Fix: it cannot, and a test now pins that (`test_the_real_market_funds_a_pick_when_junipers_message_cap_is_spent` in `services/orion-durable-runs/tests/test_exploration_pick.py`: the picker's own want, the real market, the cap spent, and the pick still runs). The cap is a line a bid can hit only when the want counts a message to her. The pick's want states one cost, 60 s on a lane; its family has no fixed message cost and no act history to measure one from. The README says so.
 
 ## Restart required
 

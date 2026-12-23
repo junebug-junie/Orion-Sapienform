@@ -96,7 +96,8 @@ def build_conversation(inp: BuildInput, ask: Ask, *, votes: int = VOTES) -> Conv
                 out.models.append(reply.model)
                 return check_answer(parse_answer(reply.text), inp)
             except (ValueError, OverflowError, RecursionError) as exc:   # a date or a nesting no code can hold is a bad answer too
-                out.dropped[f"unreadable:{str(exc).split(':')[0]}"] += 1
+                # The first line only: the rest of a contract's error can quote the answer, and this is printed.
+                out.dropped[f"unreadable:{str(exc).partition(chr(10))[0].partition(':')[0]}"] += 1
         return None
 
     first = answer(TEMPERATURES[0])

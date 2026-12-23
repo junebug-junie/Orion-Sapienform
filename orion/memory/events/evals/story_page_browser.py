@@ -74,10 +74,16 @@ def main() -> int:
 
         gold.save_gold("ferry", GOLD["ferry"], right=True)
         lock(inputs, gold)
+        runner.run(inputs, gold, "tuning", Recorded())   # the held-out stories wait for this
         runner.run(inputs, gold, "held_out", Recorded())
         page.goto(base + "/judge")
-        while page.get_by_role("button", name="I read these").count():
-            page.get_by_role("button", name="I read these").click()
+        save, left = page.get_by_role("button", name="Save these answers"), page.locator("p", has_text="Every card needs a tick").inner_text()
+        save.click()
+        check(page.locator("p", has_text="Every card needs a tick").inner_text() == left and not gold.judgements(), "a page with no ticks answers nothing")
+        while save.count():
+            for box in page.get_by_label("nothing in it is wrong").all():
+                box.check()
+            save.click()
         page.get_by_role("button", name="These are my answers").click()
         page.goto(base + "/")
         check(page.get_by_text("It passed.").is_visible(), "judging every answer gives the result")

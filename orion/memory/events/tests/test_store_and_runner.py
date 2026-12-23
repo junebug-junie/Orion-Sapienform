@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import stat
 from pathlib import Path
 
@@ -364,6 +365,44 @@ def test_the_ledger_says_what_ran_and_changing_the_prompt_changes_the_builder(tm
     assert build.builder_sha() != start["builder_sha"] and build.prompt_sha() != start["prompt_sha"]
 
 
+def without_answer(where):
+    def model(prompt, temperature):
+        reply = right(prompt, temperature)
+        if where in prompt:
+            raise runner.UnreadableReply(runner.CUT_OFF)
+        return reply
+    right = Recorded()
+    return model
+
+
+@pytest.mark.tuning_first
+def test_the_held_out_stories_wait_for_a_clean_tuning_run_of_this_builder(tmp_path, builder):
+    inputs, gold = ready(tmp_path)
+
+    def refused():
+        with pytest.raises(Refused, match="tuning stories"):
+            runner.run(inputs, gold, "held_out", Recorded())
+    refused()
+    cut = runner.run(inputs, gold, "tuning", without_answer(FERRY.details[0].statement))
+    assert cut["answers_cut_off"] == 9 and cut["rows"][0] == {"check": "builds_that_failed", "got": 3, "need": 0, "ok": False}
+    refused()
+    runner.run(inputs, gold, "tuning", Recorded())
+    builder("v2")
+    refused()
+    builder("v1")
+    assert runner.run(inputs, gold, "held_out", Recorded())["verdict"] == "NEEDS_JUDGEMENT"
+    assert sum(e["what"] == "started" and e["part"] == "held_out" for e in gold.ledger()) == 1
+
+
+def test_only_the_pinned_model_and_quant_is_the_builder():
+    assert runner.is_builder_model(MODEL)
+    for other in ("qwen3.8-flash-next-ud-q5_k_xl", "qwen3.8-flash-next", "agent", "", None, DRAFTER):
+        assert not runner.is_builder_model(other)
+    assert runner.may_draft(DRAFTER) and not runner.may_draft("qwen3.8-flash-next-ud-q5_k_xl")
+    pins = re.findall(r'^\s+model_id: "?([^"\s]+)', (REPO / "config" / "llm_profiles.yaml").read_text(), re.M)
+    assert runner.BUILDER_MODEL in pins
+
+
 # --- the model call ----------------------------------------------------------------------------------------------------------
 
 
@@ -393,6 +432,34 @@ def test_a_failed_call_never_repeats_what_the_server_said():
     assert "private" not in str(caught.value) and caught.value.__cause__ is None
     with pytest.raises(runner.UnreadableReply):
         runner.leased_ask(Lane(LaneCallError("http 502", 502, {"error": {"code": "structured_output_failed"}})))("p", 0.2)
+
+
+def test_an_answer_cut_at_the_token_limit_is_named_as_one():
+    whole = {"model": MODEL, "choices": [{"message": {"content": "{}"}, "finish_reason": "length"}]}
+    refused = LaneCallError("http 502", 502, {"error": {"code": "structured_output_failed", "message": "structured output was incomplete (finish_reason=length)"}})
+    for reply in (whole, refused):
+        with pytest.raises(runner.UnreadableReply, match=runner.CUT_OFF):
+            runner.leased_ask(Lane(reply))("p", 0.2)
+
+
+def test_the_public_report_holds_totals_and_no_story(tmp_path, command, capsys):
+    root, out = tmp_path / "gold", tmp_path / "out"
+    inputs, gold = ready(root)
+    assert command.main(["--root", str(root), "report", "--out", str(out)]) == 1 and not out.exists()
+    r = runner.run(inputs, gold, "held_out", Recorded())
+    judge_all(inputs, gold, r["run_id"])
+    assert command.main(["--root", str(root), "report", "--out", str(out)]) == 0
+    (path,) = out.iterdir()
+    text = path.read_text()
+    report = json.loads(text)
+    last = gold.ledger()[-1]
+    assert report["verdict"] == "PASS" and report["held_out_runs_so_far"] == ["PASS"] and report["rows"] == last["rows"]
+    assert report["judgements"]["answered"] == report["judgements"]["questions"] > 0
+    assert (report["set_id"], report["record_line_before_this_result"]) == (gold.ledger()[0]["set_id"], last["after"])
+    shown = capsys.readouterr()
+    ids = [c.conversation_id for s in STORIES.values() for c in s.conversations if len(c.conversation_id) > 6]
+    for private in (*story_text(), *ids):
+        assert private not in text + shown.out + shown.err
 
 
 # --- the command ----------------------------------------------------------------------------------------------------------------

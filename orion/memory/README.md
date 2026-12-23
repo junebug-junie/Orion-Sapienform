@@ -32,10 +32,12 @@ One command, `scripts/event_graph_story_test.py`, does all of it:
 1. `candidates` fetches chats to choose from, without a model.
 2. `correct` opens a private local page. Juniper chooses ten stories there, corrects them, locks them, and later judges the answers. It is served on this machine, or with `--host tailnet` on its Tailscale address. Any other address is refused, because the page has no encryption of its own.
 3. `draft` lets a second local model (Ternary Bonsai) make a first draft of each story.
-4. `run --part tuning` or `run --part held-out` runs the builder three times on each story and prints totals.
+4. `run --part tuning` or `run --part held-out` runs the builder three times on each story and prints totals. The held-out run is refused until this exact builder has finished the tuning stories without a failed build.
+5. `report` writes the newest result to `events/results/`, for the repo: counts, shares, model names and hashes, no story text and no ids. Orion reads the verdict there.
 
 The stories and the right answers are in `~/.orion/event-graph-gold`, readable by the owner only. The code refuses a
 folder inside a git checkout, prints no story text, and gives the builder a store that cannot open a right answer.
+On the judging page every card needs a tick, either what is wrong or that nothing is. A card without one is asked again.
 One failed held-out run needs six new stories, none of them used for tuning. A second one ends the design.
 
 | Part | What it does | Test |

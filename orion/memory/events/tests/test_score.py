@@ -194,6 +194,10 @@ def test_a_link_to_an_event_she_does_not_have_is_wrong_and_times_are_only_report
                   [link(WENDELL, "involved", ev("c"), role="did")])
     r = score_run(SATURDAY, extra, GOLD["saturday"])
     assert (r.rates["links_without_part_of"].good, r.rates["links_without_part_of"].of) == (0, 1)
+    assert r.info["left_out_details_kept"] == 0
+    left_out = graph({"a": ("The choir", ["verse", "nobody"])}, none=["leak", "buckets"])
+    kept = score_run(SATURDAY, BUILT["saturday"], left_out)
+    assert kept.info["left_out_details_kept"] == 2 and kept.counts["blended_events"] == 0
     timed = score_run(KILN, BUILT["kiln"], BUILT["kiln"])
     assert timed.info["times_that_differ"] == 0 and score_run(KILN, BUILT["kiln"], GOLD["kiln"]).info["times_that_differ"] == 1
 

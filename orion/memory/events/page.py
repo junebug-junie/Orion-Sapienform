@@ -58,6 +58,7 @@ QUESTION_WORDS = {
     "unlabelled_cause": "It gives a reason or a meaning I did not give, and does not start with I think",
     "wrong_name_or_pronoun": "A name or a he, she or they is wrong",
 }
+NOTHING_WRONG = "I read this, and nothing in it is wrong"
 ROW_WORDS = {
     "builds_that_failed": "Builds that failed",
     "blended_events": "Two different events mixed into one",
@@ -594,27 +595,36 @@ class Page:
                     if items[0].kind == "quote_does_not_say_it" else
                     f'<p><strong>{e(text)}</strong></p><p class="dim">It rests on:</p>{listed(context.splitlines())}')
             ticks = "".join(f'<input type="hidden" name="seen" value="{e(i.key)}">{tick("bad", i.key, QUESTION_WORDS[i.kind], given.get(i.key, False))}' for i in items)
+            # One tick per card either way. A card she passed over has no answer, and comes back.
+            ticks += tick("fine", items[0].key, NOTHING_WRONG, finish and not any(given.get(i.key) for i in items))
             cards.append(f'<div class="card">{lead}{ticks}<p class="dim"><a href="{self.base}/story/{e(story_id)}" target="_blank" '
                          f'rel="noreferrer">Open {e(story_id)}</a></p></div>')
         if finish:
             return self._frame("Your answers", self._back() + "<p>These are your answers so far. Change any that is not right. "
-                               "Nothing counts until you press the button at the end.</p>"
+                               "Nothing counts until you press the button at the end, and a card with no tick is asked again.</p>"
                                f'<form method="post" action="{self.base}/judge">{"".join(cards)}'
                                '<input type="hidden" name="do" value="finish"><button class="main">These are my answers</button></form>')
         enough = (f'<p>You ticked something that is wrong, and one is enough to fail the test. '
                   f'<a href="{self.base}/judge/finish">Check your answers and finish</a>, or go on.</p>'
                   if any(given.get(i.key) for _, i in every) else "")
-        return self._frame("The builder's answers", self._back() + f"<p>{len(groups)} left. Tick a box only when something is wrong. "
-                           f"You can change your answers at the end.</p>{enough}"
-                           f'<form method="post">{"".join(cards)}<button class="main">I read these, and ticked what is wrong</button></form>')
+        return self._frame("The builder's answers", self._back() + f"<p>{len(groups)} left. Every card needs a tick: what is wrong, or that nothing is. "
+                           f"A card with no tick is asked again. You can change your answers at the end.</p>{enough}"
+                           f'<form method="post">{"".join(cards)}<button class="main">Save these answers</button></form>')
 
     def _post_judge(self, form: dict[str, list[str]]) -> tuple[int, str]:
         run_id = runner.waiting_run(self.gold)
         if run_id is not None:
-            asked = {item.key for _, item in runner.questions(self.inputs, self.gold, run_id)}
-            bad = set(form.get("bad", []))
-            self.gold.add_judgements({k: k in bad for k in form.get("seen", []) if k in asked})
-            if (form.get("do") or [""])[0] == "finish":
+            cards: dict[tuple[str, str, str], list[str]] = {}
+            for story_id, item in runner.questions(self.inputs, self.gold, run_id):
+                cards.setdefault((story_id, item.text, item.context), []).append(item.key)
+            seen, bad, fine = (set(form.get(name, [])) for name in ("seen", "bad", "fine"))
+            answers: dict[str, Optional[bool]] = {}
+            for keys in cards.values():
+                shown = [k for k in keys if k in seen]
+                answered = bool(bad & set(shown) or fine & set(shown))
+                answers.update({k: k in bad if answered else None for k in shown})   # wrong wins over "nothing is wrong"
+            self.gold.add_judgements(answers)
+            if (form.get("do") or [""])[0] == "finish" and None not in answers.values():
                 runner.settle(self.inputs, self.gold, run_id)
         return 303, self.base + ("/judge" if runner.waiting_run(self.gold) else "/")
 

@@ -241,8 +241,10 @@ class GoldStore:
         path = self.root / "judgements.json"
         return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
-    def add_judgements(self, answers: dict[str, bool]) -> None:
-        write_private(self.root / "judgements.json", json.dumps({**self.judgements(), **answers}, indent=1))
+    def add_judgements(self, answers: dict[str, Optional[bool]]) -> None:
+        """True is wrong, False is fine, None takes an answer back: the question is open again."""
+        kept = {k: v for k, v in {**self.judgements(), **answers}.items() if v is not None}
+        write_private(self.root / "judgements.json", json.dumps(kept, indent=1))
 
     def pool(self) -> Pool:
         path = self.root / "pool.json"
@@ -414,6 +416,14 @@ def refuse_if_changed(inputs: InputStore, gold: GoldStore, locked: dict[str, Any
             raise Refused(f"{story_id} changed after it was locked. The result would mean nothing.")
 
 
+def tuned_cleanly(ledger: list[dict[str, Any]], builder_sha: str) -> bool:
+    """This exact builder got through the tuning stories with no failed build, the last time it tried. A held-out
+    failure is one of two there will ever be, so an answer that is too long for the model is found out here."""
+    mine = {e["run_id"] for e in ledger if e["what"] == "started" and e["part"] == "tuning" and e["builder_sha"] == builder_sha}
+    last = next((e for e in reversed(ledger) if e["what"] == "finished" and e["run_id"] in mine), None)
+    return last is not None and all(r["ok"] for r in last["rows"] if r["check"] == "builds_that_failed")
+
+
 def permission(inputs: InputStore, gold: GoldStore, part: Part, builder_sha: str) -> dict[str, Any]:
     """The locked set to run, plus ``resume``: the unfinished run to carry on with, or None. Refused when the
     test's rules say no. This is the stop rule: one change to the builder after a failure, on six new
@@ -447,4 +457,6 @@ def permission(inputs: InputStore, gold: GoldStore, part: Part, builder_sha: str
             raise Refused("The builder failed on these six stories. It needs six new ones, locked, before another run.")
         if builder_sha == fails[-1]["builder_sha"]:
             raise Refused("Nothing about the builder has changed since it failed. Another run would only be another try at luck.")
+    if not tuned_cleanly(ledger, builder_sha):
+        raise Refused("This version of the builder has not finished the tuning stories without a failed build. Run those first.")
     return {**current, "resume": None}

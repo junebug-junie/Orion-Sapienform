@@ -273,8 +273,8 @@ def score_run(story: StoryInputV1, built: EventGraphV1, gold: EventGraphV1, *, f
                "links_without_part_of": sum((r for rel, r in correct.items() if rel != "part_of"), Rate()),
                "led_to": correct.get("led_to", Rate()), "found": Rate(len(wanted & hit), len(wanted))},
         to_judge=[i for i in items if i.key not in judgements],
-        # Reported, never part of the verdict: the spec's table has no row for time.
-        info={"times_that_differ": sum(
+        # Reported, never part of the verdict: the spec's table has no row for time, or for a detail she left out.
+        info={"left_out_details_kept": len(set(built.event_of()) & set(gold.not_in_event)), "times_that_differ": sum(
             1 for k in built.links if k.relation == "part_of" and k.happened_at and k.from_ref in gold_time
             and gold_time[k.from_ref].happened_at != k.happened_at)})
 
@@ -341,7 +341,8 @@ def verdict(stories: Sequence[StoryRuns], *, runs_needed: int = RUNS_PER_STORY,
     result: Verdict = "FAIL" if not all(r["ok"] for r in rows) else "NEEDS_JUDGEMENT" if waiting else "PASS"
     return {"verdict": result, "stories": len(stories), "runs_each": runs_needed, "waiting_for_a_person": waiting, "rows": rows,
             "shares": {k: {"good": r.good, "of": r.of} for k, r in rates.items()},
-            "times_that_differ_worst": sum(max(r.info.get("times_that_differ", 0) for r in s.runs) for s in stories)}
+            **{f"{name}_worst": sum(max(r.info.get(name, 0) for r in s.runs) for s in stories)
+               for name in ("times_that_differ", "left_out_details_kept")}}
 
 
 def grouping_difference(blank: Mapping[str, Optional[str]], corrected: EventGraphV1) -> dict[str, Any]:

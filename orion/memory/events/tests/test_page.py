@@ -321,7 +321,7 @@ def test_locking_then_judging_from_the_page(tmp_path, web, monkeypatch):
         f = b.form("/judge")
         shown += 1
         # What is ticked but was not on the page is not taken.
-        assert "bad" not in f.values and b.ask("POST", "/judge", {**f.values, "bad": "made-up"})[0] == 303
+        assert "bad" not in f.values and b.ask("POST", "/judge", {**f.values, "fine": f.values["seen"], "bad": "made-up"})[0] == 303
         assert shown < 20
     assert shown > 1 and gold.ledger()[-1]["verdict"] == "PASS" and gold.ledger()[-1]["run_id"] == r["run_id"]
     assert "made-up" not in gold.judgements()
@@ -336,16 +336,38 @@ def test_a_tick_on_the_judging_page_fails_the_run(tmp_path, web):
     b = web(inputs, gold)
     f = b.form("/judge")
     key = f.values["seen"][0]
-    b.ask("POST", "/judge", {**f.values, "bad": key, "seen": [*f.values["seen"], "never-asked"]})
+    b.ask("POST", "/judge", {**f.values, "bad": key, "fine": f.values["seen"], "seen": [*f.values["seen"], "never-asked"]})
     assert "never-asked" not in gold.judgements()
     assert runner.waiting_run(gold) and "one is enough to fail the test" in b.ask("GET", "/judge")[1]   # not final yet
     review = b.form("/judge/finish")
     assert review.values["bad"] == [key]
-    b.ask("POST", "/judge", {k: v for k, v in review.values.items() if k != "bad"} | {"do": "look"})    # a slip, taken back
+    b.ask("POST", "/judge", {k: v for k, v in review.values.items() if k != "bad"} | {"fine": key, "do": "look"})    # a slip, taken back
     assert gold.judgements()[key] is False and "one is enough" not in b.ask("GET", "/judge")[1]
     b.ask("POST", "/judge", {**review.values, "bad": key})
     assert gold.ledger()[-1]["verdict"] == "FAIL" and runner.waiting_run(gold) is None
     assert ev("x") and "It did not pass." in b.ask("GET", "/")[1]
+
+
+def test_a_card_she_passed_over_has_no_answer(tmp_path, web):
+    inputs, gold = ready(tmp_path)
+    run_id = runner.run(inputs, gold, "held_out", Recorded())["run_id"]
+    b = web(inputs, gold)
+    f = b.form("/judge")
+    b.ask("POST", "/judge", f.values)                                  # she pressed the button and ticked nothing
+    assert gold.judgements() == {} and b.form("/judge").values["seen"] == f.values["seen"]
+    b.ask("POST", "/judge", {**f.values, "fine": f.values["seen"][0]})
+    assert set(gold.judgements().values()) == {False} and len(gold.judgements()) < len(f.values["seen"])
+    gold.add_judgements({i.key: False for _, i in runner.to_judge(inputs, gold, run_id)})
+    review = b.form("/judge").values
+    passed_over = review["fine"][0]
+    b.ask("POST", "/judge", {**review, "fine": review["fine"][1:]})    # at the end she takes one answer back and gives none
+    assert runner.waiting_run(gold) == run_id and passed_over not in gold.judgements()
+    assert b.form("/judge").values["seen"][0] == passed_over
+    b.ask("POST", "/judge", {**b.form("/judge").values, "fine": passed_over})
+    b.ask("POST", "/judge", b.form("/judge").values)
+    last = gold.ledger()[-1]
+    n = len(runner.questions(inputs, gold, run_id))
+    assert last["verdict"] == "PASS" and last["judgements"] == {"questions": n, "answered": n, "said_wrong": {}}
 
 
 # --- nothing she typed is lost, and nobody else gets in ------------------------------------------------------------------

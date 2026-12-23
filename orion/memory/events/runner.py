@@ -18,11 +18,13 @@ from orion.memory.events.build import MAX_TOKENS, Ask, Reply, build_story, build
 from orion.memory.events.prompt import prompt_version
 from orion.memory.events.score import (
     RUNS_PER_STORY, StoryRuns, draft_difference, grouping_difference, judgement_items, score_run, scorer_sha, verdict)
-from orion.memory.events.store import N_HELD_OUT, N_TUNING, Draft, GoldStore, InputStore, Part, Refused, now, permission, refuse_if_changed, write_private
+from orion.memory.events.store import N_HELD_OUT, N_TUNING, Draft, GoldStore, InputStore, Part, Refused, held_out_outcomes, now, permission, refuse_if_changed, write_private
 from orion.schemas.memory_event import EventGraphV1
 
 BUILDER_LANE = "agent"          # the distiller's lane and model
-BUILDER_MODEL = "qwen3.8-flash-next"
+BUILDER_MODEL = "qwen3.8-flash-next-iq3_s"   # name and quant, as the lane answers: ``model_id`` in config/llm_profiles.yaml
+BUILDER_FAMILY = "qwen3.8-flash-next"        # no quant of it may draft
+CUT_OFF = "cut_off_at_the_token_limit"
 DRAFT_LANE = "agent-gpu2"
 CALL_TIMEOUT_SEC = 900.0
 HOLDER = "operator:event-graph-story-test"
@@ -36,8 +38,17 @@ class UnreadableReply(ValueError):
     """The server threw the answer away because it was not JSON. One failed attempt, like any other bad answer."""
 
 
+def _model_name(name: Optional[str]) -> str:
+    return str(name or "").strip().lower().rsplit("/", 1)[-1]
+
+
 def is_builder_model(name: Optional[str]) -> bool:
-    return BUILDER_MODEL in str(name or "").strip().lower().rsplit("/", 1)[-1]
+    """The pinned model and quant, nothing near it. A test of one quant says nothing about another."""
+    return _model_name(name) == BUILDER_MODEL
+
+
+def may_draft(name: Optional[str]) -> bool:
+    return BUILDER_FAMILY not in _model_name(name)
 
 
 def leased_ask(lane: Any) -> Ask:
@@ -50,11 +61,16 @@ def leased_ask(lane: Any) -> Ask:
                               "temperature": temperature, "response_format": {"type": "json_object"},
                               "chat_template_kwargs": {"enable_thinking": False}}, timeout_sec=CALL_TIMEOUT_SEC)
         except LaneCallError as exc:
-            if "structured_output" in f"{exc} {exc.body}":
+            said = f"{exc} {exc.body}"
+            if "finish_reason=length" in said:   # the gateway refuses a cut answer before it gets here
+                raise UnreadableReply(CUT_OFF) from None
+            if "structured_output" in said:
                 raise UnreadableReply("server_rejected_json") from None
             # The upstream text can quote the prompt. Only the status leaves this function.
             raise LaneCallError(f"the model call failed (http {exc.status})", exc.status) from None
         choice = (body.get("choices") or [{}])[0]
+        if choice.get("finish_reason") == "length":
+            raise UnreadableReply(CUT_OFF)
         return Reply(str((choice.get("message") or {}).get("content") or ""), str(body.get("model") or ""))
 
     return ask
@@ -83,7 +99,7 @@ def draft_waiting(gold: GoldStore) -> tuple[list[str], list[str]]:
 def draft_story(inputs: InputStore, gold: GoldStore, story_id: str, ask: Ask) -> str:
     """One draft for Juniper to correct. Asked once: she is the check. Returns built or failed."""
     gold.refuse_draft(story_id)
-    ask = _only(ask, lambda m: not is_builder_model(m), "the builder's own model may not draft the answers it is tested on")
+    ask = _only(ask, may_draft, "the builder's own model may not draft the answers it is tested on")
     built = build_story(inputs.load(story_id), ask, votes=1)
     if built.failed:
         return "failed"
@@ -117,9 +133,28 @@ def run(inputs: InputStore, gold: GoldStore, part: Part, ask: Ask, *, say: Calla
                                    "raw": c.raw, "models": c.models} for c in built.conversations]}, indent=1))
             say(f"{story_id} run {n} of {RUNS_PER_STORY}: {'failed' if built.failed else 'done'}")
     result = score_saved(inputs, gold, run_id)
-    gold.record("finished", run_id=run_id, verdict=result["verdict"], models=result["models"], rows=result["rows"],
-                scorer_sha=scorer_sha())
+    gold.record("finished", run_id=run_id, scorer_sha=scorer_sha(), **{k: result[k] for k in TOTALS})
     return result
+
+
+# What the record keeps of a result, and all that ``public_report`` gives away: counts, shares and model names.
+TOTALS = ("verdict", "models", "rows", "shares", "stories", "runs_each", "judgements", "answers_cut_off",
+          "times_that_differ_worst", "left_out_details_kept_worst", "her_first_grouping_against_her_corrections",
+          "drafts_against_her_corrections", "scorer_changed_since_the_run_began")
+
+
+def public_report(gold: GoldStore) -> dict[str, Any]:
+    """The newest result in a form the public repo may hold, where Orion can read it. No story text, no story or
+    chat ids. The hashes let a reader check it against the private record, line by line."""
+    ledger = gold.ledger()
+    last = next((x for x in reversed(ledger) if x["what"] in ("finished", "judged")), None)
+    if last is None:
+        raise Refused("No run has finished yet, so there is nothing to report.")
+    start = _started(gold, last["run_id"])
+    return {"run_id": last["run_id"], "part": start["part"], "set_id": start["set_id"], "started_at": start["at"], "result_at": last["at"],
+            **{k: start[k] for k in ("builder_sha", "prompt_sha", "prompt_version")}, "scorer_sha": last["scorer_sha"],
+            **{k: last[k] for k in TOTALS}, "record_line_before_this_result": last["after"],
+            "held_out_runs_so_far": [r["verdict"] or "UNFINISHED" for r in held_out_outcomes(ledger)]}
 
 
 def _started(gold: GoldStore, run_id: str) -> dict[str, Any]:
@@ -136,15 +171,16 @@ def score_saved(inputs: InputStore, gold: GoldStore, run_id: str) -> dict[str, A
     if start["part"] == "held_out":
         refuse_if_changed(inputs, gold, next(e for e in gold.ledger() if e["what"] == "locked" and e["set_id"] == start["set_id"]))
     judgements = gold.judgements()
-    stories, dropped, outcomes, models, steering, drafts = [], Counter(), Counter(), set(), [], []
+    stories, dropped, outcomes, models, steering, drafts, asked = [], Counter(), Counter(), set(), [], [], {}
     for story_id in start["stories"]:
         story, corrected = inputs.load(story_id), gold.gold(story_id)
         if corrected is None or not corrected.right:
             raise Refused(f"{story_id} is not marked right by Juniper, so there is nothing to score against.")
         runs = []
         for saved in _saved(gold, run_id, story_id):
-            runs.append(score_run(story, EventGraphV1.model_validate(saved["graph"]), corrected.graph,
-                                  failed=saved["failed"], judgements=judgements))
+            built = EventGraphV1.model_validate(saved["graph"])
+            runs.append(score_run(story, built, corrected.graph, failed=saved["failed"], judgements=judgements))
+            asked.update({i.key: i.kind for i in judgement_items(story, built, corrected.graph)})
             for c in saved["conversations"]:
                 dropped.update(c["dropped"])
                 outcomes[c["outcome"]] += 1
@@ -157,6 +193,9 @@ def score_saved(inputs: InputStore, gold: GoldStore, run_id: str) -> dict[str, A
             steering.append({"measured": True, **grouping_difference(blank.groups, corrected.graph)} if draft else {"measured": False})
     return {"run_id": run_id, "part": start["part"], "prompt_version": start["prompt_version"], "prompt_sha": start["prompt_sha"],
             "models": sorted(models), **verdict(stories, stories_needed=N_HELD_OUT if start["part"] == "held_out" else N_TUNING),
+            "judgements": {"questions": len(asked), "answered": sum(k in judgements for k in asked),
+                           "said_wrong": dict(sorted(Counter(kind for k, kind in asked.items() if judgements.get(k)).items()))},
+            "answers_cut_off": dropped[f"unreadable:{CUT_OFF}"],
             "scorer_changed_since_the_run_began": start["scorer_sha"] != scorer_sha(), "conversations": dict(outcomes), "dropped_by_checks": dict(sorted(dropped.items())),
             "her_first_grouping_against_her_corrections": steering,
             "drafts_against_her_corrections": draft_difference(drafts)}
@@ -192,5 +231,5 @@ def settle(inputs: InputStore, gold: GoldStore, run_id: str) -> dict[str, Any]:
     """Score again after her answers, and record the verdict once nothing is waiting."""
     result = score_saved(inputs, gold, run_id)
     if result["verdict"] != "NEEDS_JUDGEMENT" and waiting_run(gold) == run_id:
-        gold.record("judged", run_id=run_id, verdict=result["verdict"], rows=result["rows"], scorer_sha=scorer_sha())
+        gold.record("judged", run_id=run_id, scorer_sha=scorer_sha(), **{k: result[k] for k in TOTALS})
     return result

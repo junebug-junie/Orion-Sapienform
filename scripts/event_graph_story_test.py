@@ -5,6 +5,7 @@
     correct      open the page where Juniper chooses, corrects, locks and judges the stories.
     draft        a second local model drafts each chosen story (Ternary Bonsai on gpu2).
     run          the builder under test, on --part tuning or --part held-out. Prints totals.
+    report       the newest result as a file for the repo, where Orion can read it. Counts, shares and hashes only.
 
 Real stories stay in ~/.orion/event-graph-gold, readable by the owner only. Nothing here prints story text.
 ``draft`` and ``run`` need ORION_BUS_URL (the GPU pool). When Orion needs the seat back they stop with exit
@@ -22,6 +23,7 @@ import traceback
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
+RESULTS = REPO / "orion" / "memory" / "events" / "results"
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
@@ -45,6 +47,10 @@ def cmd_candidates(args: argparse.Namespace, inputs: InputStore, gold: GoldStore
     gold.save_pool(pool)
     for c in pool.conversations:
         print(f"{c.conversation_id}  {c.started_at:%Y-%m-%d %H:%M}Z  {len(c.turns)} messages  {len(c.details)} details")
+    someone = {t.ref: t.pronouns for things in pool.things.values() for t in things if t.kind in ("person", "animal")}
+    if missing := sum(p is None for p in someone.values()):
+        print(f"{missing} of the {len(someone)} people and animals in these chats have no pronouns on the People page. A story keeps "
+              "what the page said when it was fetched, so fill those in first, then run this again.")
     print(f"{len(pool.conversations)} chats to choose from, saved privately in {gold.root / 'pool.json'}. Next: the correct command.")
     return 0
 
@@ -101,6 +107,15 @@ def cmd_run(args: argparse.Namespace, inputs: InputStore, gold: GoldStore) -> in
     return 0
 
 
+def cmd_report(args: argparse.Namespace, inputs: InputStore, gold: GoldStore) -> int:
+    report = runner.public_report(gold)
+    args.out.mkdir(parents=True, exist_ok=True)
+    path = args.out / f"{report['run_id']}.json"
+    path.write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
+    print(f"{report['verdict']}: written to {path}. Commit it with the pull request that uses the result.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", type=Path, default=DEFAULT_ROOT, help="the private folder (default: %(default)s)")
@@ -117,6 +132,9 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("run")
     p.add_argument("--part", required=True, choices=("tuning", "held-out"))
     p.set_defaults(run=cmd_run)
+    p = sub.add_parser("report")
+    p.add_argument("--out", type=Path, default=RESULTS, help="the folder for the file (default: %(default)s)")
+    p.set_defaults(run=cmd_report)
     args = parser.parse_args(argv)
     try:
         root = private_root(args.root)

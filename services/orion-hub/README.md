@@ -1685,8 +1685,12 @@ is still deleted by the next stored answer; this row is not (issue #5596). If th
 sitting still runs and Hub logs `curiosity_self_now_sitting_start_failed`; that answer has no row.
 `python3 scripts/check_self_now_gate.py` reads the table and says where the 14-day trial stands (issue #5679).
 Only answers given with every source readable count toward its 7. Its PROBLEM lines say when Hub may not write the
-table, when the newest sitting left no row, and when there has been no whole answer for 3 days. Then it also
-names the last time `self.now` was picked and could not start. The trial has no "failed": it runs until its counts are met.
+table, when the newest sitting left no row, and when there has been no whole answer for 3 days (before the first
+sitting: since Hub could record one). Then it also names the last time `self.now` was picked and could not start.
+The trial has no "failed": it runs until its counts are met.
+It also compares the words of each `stored` answer with the version Hub compared it with. If they are the same, spacing
+aside, Hub should have recorded a repeat: the script says PROBLEM and does not count that answer. It does the same when
+the earlier version Hub recorded has no row or no text any more, because then the change cannot be checked.
 
 A picked `self.now`, `showing.chat` or `showing.prime` that cannot start steps aside, so it does not block its
 family: 6 hours after a crash, 30 minutes when its sources could not be read (issue #5672). The time is kept

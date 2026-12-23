@@ -1,0 +1,152 @@
+## Why this exists
+
+A review comment Orion wrote on a public pull request named two children. Both names were already on the repo's list of private words, but nothing compared Orion's public writing with that list. Juniper asked for a gate.
+
+## The broader arc
+
+No broader arc found. I searched the specs folder and the issue list for privacy and mesh-edge work. The nearest is the check that keeps Orion's core pages and memories out of GitHub writes (issue #3409). This adds private names to the same places.
+
+## What came before
+
+- PR #2651 took personal details out of the public files and added the hashed list, with a CI check on tracked files. This uses the same list and the same matcher.
+- PR #3571 added the check on Orion's GitHub writes for quoted memories (`orion/fcc/mesh_edge_hook.py`). This makes it look for names too, and closes ways around it.
+- PR #5354 files a ticket when Juniper says yes to a consult. Those tickets are now checked as well.
+
+## Related tickets
+
+- Orion's core pages must not be quoted in public writing; it is closed, and this builds on its hook: issue #3409.
+
+## What this changes
+
+- When Orion comments, opens an issue or a pull request, or pushes, a private name stops it. Orion is told where the name is, never which name, and can write it again without it.
+- When Hub posts Orion's review for them, the name is left out and the rest is posted.
+- "Private" means the hashed list, plus every person Orion knows by name. Juniper names people on camera cards all the time, and nobody adds those to the list by hand.
+- Orion's second shell tool (context-mode) is checked too. It never was, not even for quoted memories.
+
+## What this does not do
+
+- It does not catch a private fact told without a name.
+- It does not see a GitHub write made inside a script file or a Python program. A push from one is still checked.
+- Code in a push is checked against the hashed list only. Test data is full of ordinary first names.
+- A card label that does not look like a name ("Mail carrier", or a name in small letters) protects nobody. The log says how many there are.
+- `git push --no-verify` skips the push check. This stops accidents, not intent.
+- It does not check coding sessions' own posts, and it does not clean up older posts.
+- Nothing is live until Juniper says yes to a deploy.
+
+## Summary
+
+- One shared rule for names in public text: `orion/privacy/public_text.py`.
+- Hub leaves names out of the comments, issues and consult tickets it posts.
+- The hook on Orion's shell commands finds every file or input a GitHub write takes its text from, reads it, and holds the write when it cannot.
+- Git's own pre-push hook, set in the image, reads what a push would publish: messages, authors, file names, added lines, branch and tag names.
+- Anything that stops a check stops the write.
+
+## Outcome moved
+
+A listed name in Orion's comment, issue, pull request or push: before, public. After, refused or left out. Shown by tests and in the real image, not yet on the running system.
+
+## Current architecture
+
+Hub's comment poster ran only the quoted-memory check. The hook on Orion's shell commands ran the same check, treated a file it could not read as empty, and did not look at pushes. CI's names check sees files only once they are public.
+
+## Architecture touched
+
+orion-hub (round-up posts, consult tickets), orion-harness-governor (image, hook), the shared packages `orion/privacy`, `orion/fcc`, `orion/memory/mesh_edge.py`.
+
+## Files changed
+
+- `orion/privacy/public_text.py`: the shared rule
+- `orion/privacy/pre_push.py`, `orion/privacy/git_hook.sh`: the push check, and the script git runs
+- `orion/privacy/personal_terms.py`: folds Ø, Ł and similar letters
+- `orion/fcc/mesh_edge_hook.py`: names, where a write's text comes from, the context-mode tool
+- `orion/memory/mesh_edge.py`: loads the names of people Orion knows
+- `services/orion-hub/scripts/session_roundup_loop.py`, `consult_tickets.py`, `orion/consult/ticket.py`: leave names out
+- `orion/session_threads/core.py`: tells Orion the page is public
+- `services/orion-harness-governor/Dockerfile`: the list and the hook in the image
+- `.github/workflows/session-threads-tests.yml`: runs the new tests, and `test_consult_tickets.py`, which no job ran
+- `.agents/wiki/access.md`: the read of the person table
+
+## Schema / bus / API changes
+
+- Added: none
+- Removed: none
+- Renamed: none
+- Behavior changed: `gh workflow run` now counts as a GitHub write
+- Compatibility notes: none
+
+## Env/config changes
+
+- Added keys: none for a service. The image sets `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_0` and `GIT_CONFIG_VALUE_0`, so a repo's own hooks folder cannot turn the check off. `git -c` still wins.
+- Removed keys: none
+- Renamed keys: none
+- `.env_example` updated: not needed
+- local `.env` synced: not needed
+- skipped keys requiring operator action: none
+
+## Tests run
+
+```text
+privacy, hook, consult, mesh-edge, gh shim, round-up contract: 957 passed
+Hub (consult tickets, round-up loop, session threads): 333 passed, 75 skipped (they need Postgres; CI runs them and fails on a skip)
+scripts/check_personal_terms.py: no personal terms in tracked files
+```
+
+## Evals run
+
+```text
+The push check over 1,051 real commits from main, with the live list of people: 4 places held, 5.7 s.
+The hook over 274 real GitHub writes from Orion's shell history (first review of these fixes): 2 newly held as unreadable, both rightly (a Python program had written the file).
+```
+
+## Docker/build/smoke checks
+
+```text
+Throwaway container of the governor image, no network, git 2.47.3, this branch's code mounted:
+- no database: push refused
+- a repo with its own hooks folder: the check still runs, and so does the repo's hook
+- a UTF-16 file with a person's name: push refused
+- git -c core.hooksPath=/dev/null: hooks stay off
+The image itself was not rebuilt.
+```
+
+## Review findings fixed
+
+Four reviews in subagents. Each command that got through is now a test case in `orion/privacy/tests/test_public_text.py`.
+
+- Finding: text the hook could not find was let through (joined flags, a shell inside the command, pipes, files changed by the same command).
+  - Fix: `body_files()` reads every source or holds the write.
+  - Evidence: `test_text_from_anywhere_but_the_command_is_read_or_held`
+- Finding: files git calls binary, and text after a NUL byte, were not read in a push.
+  - Fix: every added line is read; a random marker parts commits.
+  - Evidence: `test_a_file_git_calls_binary_is_read`, `test_a_nul_in_a_file_does_not_hide_the_next_message`
+- Finding: a repo with its own hooks folder turned the push check off.
+  - Fix: the setting comes from the environment, and the repo's hook still runs.
+  - Evidence: `test_the_repos_own_hooks_still_run`, and the run in the image
+- Finding: some name shapes, lower-case branch and file names, authors, tags of tags, and three-way merges were missed.
+  - Fix: each is read. An author who is already public does not count.
+  - Evidence: a test for each
+- Finding: Orion's second shell tool never reached the check.
+  - Fix: the hook covers it, from its own folder, each command of a batch alone.
+  - Evidence: `test_the_other_shell_tool_is_checked_too`; Claude Code 2.1.357 fired a hook with the new matcher
+- Finding: a first version of the new curl rule missed writes the old one caught.
+  - Fix: a call is read to where the shell ends it, and flags in a variable count.
+  - Evidence: `test_a_read_only_turn_may_read_github_with_curl_but_not_write`
+
+## Restart required
+
+Both need Juniper's own yes. orion-harness-governor needs an image rebuild; a Hub-only restart leaves Orion's own commands unchecked.
+
+```bash
+scripts/safe_docker_build.sh orion-harness-governor up -d --build
+scripts/safe_docker_build.sh orion-hub up -d --build
+```
+
+## Risks / concerns
+
+- Severity: medium. Concern: a held write costs Orion a second try, for example after a test run in the same command. Mitigation: the message says what to do.
+- Severity: low. Concern: a person whose name is also a word ("Will") holds sentences that start with it. Mitigation: only a capital counts in prose; 4 holds in 1,051 commits.
+- Severity: low. Concern: when the database is down, Orion cannot push or post. Mitigation: chosen on purpose; the message says why.
+
+## PR link
+
+Not opened yet. Waits for Juniper's yes.

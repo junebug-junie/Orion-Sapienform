@@ -56,6 +56,7 @@ _OWN_ROWS = re.compile(r"letter_(?:chore|verify|fix)|day[-_]letter", re.IGNORECA
 _NOT_TABLES = re.compile(r"'(?:[^']|'')*'|\b(?:extract|substring|trim|overlay)\s*\([^()]*\bfrom\b|\bdistinct\s+from\b", re.IGNORECASE)
 _READS_ROWS = re.compile(r'\b(?:from|join|table)\s+(?:only\s+)?[\w."]+(?![\w."]|\s*\()|^sql \\d\S*\s+\S', re.IGNORECASE)
 UNSEEN = ":unseen"  # a touched service the rebuild plan of this machine does not name
+SHARED = "shared-code"  # stands for the service when a fix changed only files of orion/ or config/ that no plan places
 _ID_REF = re.compile(r"(act|experience|corr):(\S{6,200})")
 
 
@@ -206,6 +207,12 @@ def unseen_services(paths: Iterable[str], planned: Iterable[str]) -> list[str]:
     return sorted(f"{name}{UNSEEN}" for name in names - set(planned))
 
 
+def unplaced(paths: Iterable[str]) -> bool:
+    """Shared code or config is among them. When no plan names a service for it, nobody knows where it runs. A script or a
+    migration is used from the checkout, so its pull is its deploy."""
+    return any(p.startswith(("orion/", "config/")) for p in paths)
+
+
 def running_since(builds: Iterable[tuple[str, datetime, datetime]], services: Iterable[str], *,
                   pulled_at: datetime) -> Optional[datetime]:
     """When the last touched service started with the fix, or None while one of them does not run it.
@@ -269,8 +276,8 @@ def carry_instructions(day: str, pr: int, attempt: int, *, why: str, pr_url: str
         "EVIDENCE: act:<act id> | experience:<event id> | corr:<correlation id> | dig <arguments> | sql <query>\n"
         "Hub checks it. It must not be this check's own record. An id must be newer than the containers that run the fix, and must appear in a dig or a "
         "psql \"$ORION_CURIOSITY_PG_DSN\" command you ran yourself in this turn. For dig and sql, repeat the arguments or "
-        f"the query exactly as you ran it (under {QUERY_CAP} characters), as the only command of its Bash call: no pipe, "
-        "no redirect, not in the background. A query must read a table (or be \\d <table>). A dig or a query with letter_chore, letter_verify, letter_fix or "
+        f"the query exactly as you ran it (under {QUERY_CAP} characters), as the only command of its Bash call: no pipe "
+        "(no | head), no redirect (no 2>&1), not in the background. To see less, put a LIMIT in the query. A query must read a table (or be \\d <table>). A dig or a query with letter_chore, letter_verify, letter_fix or "
         "day_letter in it does not count, and nor does a letter named by its id; for a fix of that code, name an act. Without that, the check ends unclear. Name an id when you can: Hub can "
         "look up when that record was made, and it cannot do that for a query.\n\n"
         "Only when it is confirmed and your EVIDENCE line names an id (act:, experience:, corr: or dig act <id>): if your own graph orion_worldview holds an open :Prior about this bug, add the evidence "
@@ -442,6 +449,6 @@ __all__ = [
     "ENDS", "HORIZON_SEC", "MAX_ATTEMPTS", "MAX_REARMS", "PREFIX", "ROUTE", "SOURCE", "TELL_CURIOSITY", "TIMEOUT_SEC",
     "VERDICTS", "answerable", "attempt_end", "carry_instructions", "chain_ids", "close_from_detail", "command_receipt", "concern_for", "concern_id_for", "decide", "delivery_detail", "end_correlation_id", "end_notice",
     "BEFORE_DEPLOY", "deploy_paths", "due", "event_ref", "evidence_id", "focus_question", "focus_why", "id_refusal", "is_over", "looked_up", "names_a_record", "opened_act", "own_record", "reads_nothing", "refused_command",
-    "parse_ref", "read_reply", "rearmed", "refusal_from_answer", "running_since", "start_correlation_id", "start_notice", "state_of", "UNSEEN", "unseen_services",
+    "parse_ref", "read_reply", "rearmed", "refusal_from_answer", "running_since", "start_correlation_id", "start_notice", "state_of", "SHARED", "UNSEEN", "unplaced", "unseen_services",
     "workflow_of", "worth_sending",
 ]

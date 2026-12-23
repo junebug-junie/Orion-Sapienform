@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
-from datetime import timedelta
+from datetime import date, timedelta
 
 import pytest
 from test_letter_chore_desk import DAY, NOW, World, go
@@ -461,8 +461,36 @@ def test_a_yes_is_judged_later_when_the_machine_could_not_be_read(world, down, u
 
 def test_a_fix_no_service_here_is_built_for_is_judged_by_its_evidence(world):
     running(world)
-    world.touched = ""
+    world.touched, world.files = "", ["scripts/tool.py", "services/orion-sql-db/manual_migration_x.sql"]
     assert verdict(world, FIXED).detail == "verified fixed: the gate holds"
+
+
+@pytest.mark.parametrize("path", ["orion/bus/channels.yaml", "config/physiology/contract.yaml"])
+def test_shared_code_no_service_is_known_to_run_is_never_confirmed(world, path):
+    running(world)
+    world.touched, world.files = "", [path, "scripts/tool.py"]
+    assert verdict(world, FIXED).detail == "unclear: it said fixed, but no service is known to run the files it changed"
+    assert (world.last()[0], world.last()[1]["cause"]) == ("verify_unclear", "no_known_service") and world.focus == []
+
+
+def test_a_letter_older_than_the_window_keeps_its_card_so_its_start_is_told_once(world):
+    """The pull request waited ten weeks. Its early rows are out of the window and 70 newer letters have cards."""
+    world.rows.clear()
+    newer = {(date.fromisoformat(DAY) + timedelta(days=k)).isoformat(): {"state": "nothing_to_fix"} for k in range(1, 71)}
+    world.redis.values[lc.PROGRESS_KEY] = json.dumps({"letters": {DAY: {"state": "review", "pr": URL}, **newer}})
+    running(world)
+    assert world.status()["verify"] is None  # taken, and not offered again
+    world.run = {"status": "running", "created_at": world.now.isoformat()}
+    assert go(world.intentions().order(order())).status == "exists"
+    assert len(world.out.offers) == 1 and world.card["start_told_attempt"] == 1
+    for k in range(1, lv.MAX_ATTEMPTS + 1):  # every try is used, the last one near the end of the 14 days
+        world.add("not_deployed", k, MERGED + (330 if k > 3 else 7 * k) * H)
+    assert world.status()["verify"] is None and world.card["start_told_attempt"] == 1
+    world.now = MERGED + timedelta(days=16)
+    world.status()
+    assert world.last()[0] == "unverified_expired" and len(world.out.recorded) == 1
+    world.status()
+    assert world.verdicts().count("unverified_expired") == 1
 
 
 def test_a_fix_this_machine_cannot_see_is_never_confirmed(world):

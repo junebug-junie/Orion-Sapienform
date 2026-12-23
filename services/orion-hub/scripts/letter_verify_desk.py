@@ -358,6 +358,8 @@ class LetterVerifyDesk:
         unseen = lv.unseen_services(code_paths, modes)
         named = {*modes, *(s.removesuffix(lv.UNSEEN) for s in unseen)}
         unseen += [s.replace(lv.UNSEEN, f":recreate{lv.UNSEEN}") for s in lv.unseen_services(compose_paths, named)]
+        if not modes and not unseen and lv.unplaced(code_paths):
+            unseen = [f"{lv.SHARED}{lv.UNSEEN}"]
         return sorted([f"{name}:recreate" if mode == "recreate" else name for name, mode in modes.items()] + unseen)
 
     async def _builds(self) -> list[tuple[str, datetime, datetime]]:
@@ -541,6 +543,9 @@ class LetterVerifyDesk:
                 elif refusal:  # older than the containers is no answer yet, and a later try can give one
                     kind = "not_deployed" if refusal == lv.BEFORE_DEPLOY else "verify_unclear"
                     cause, reason = refusal[0], f"it said fixed, but {refusal[1]}"
+                elif away == [lv.SHARED]:
+                    kind, cause = "verify_unclear", "no_known_service"
+                    reason = "it said fixed, but no service is known to run the files it changed"
                 elif away:
                     kind, cause = "verify_unclear", "other_machine"
                     reason = f"it said fixed, but Hub cannot see from this machine whether {', '.join(away)} runs it"

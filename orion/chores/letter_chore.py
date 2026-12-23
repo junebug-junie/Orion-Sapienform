@@ -69,6 +69,7 @@ CAUSES = (
     "evidence_no_length",  # its command ran, and as with parts_no_length no receipt of the whole run holds a length
     "evidence_own_record", "evidence_no_table", "evidence_not_stored", "evidence_before_merge", "evidence_not_looked_up",
     "other_machine",
+    "no_known_service",  # it changed shared code or config, and no service is known to run it
     "build_not_running", "evidence_before_deploy")  # these two end as "not_deployed"
 NO_RECORD = "no record of the run"
 # What a delivered reply can end as. ``never_ran`` is not one: no reply exists.
@@ -257,7 +258,11 @@ def progress_from_raw(raw: Any) -> dict[str, Any]:
                 kept_check["services"] = [str(s)[:80] for s in check["services"]][:100]
             card["verify"] = kept_check
         kept[day] = card
-    base["letters"] = dict(sorted(kept.items())[-KEEP_DAYS:])
+    # A pull request may wait longer than KEEP_DAYS for its merge. Its card holds the chat and the notices of its check, and
+    # no row says those, so newer letters do not push it out.
+    days = sorted(kept)
+    waiting = [d for d in days[:-KEEP_DAYS] if kept[d].get("state") in ("review", "done")][-KEEP_DAYS:]
+    base["letters"] = {d: kept[d] for d in [*waiting, *days[-KEEP_DAYS:]]}
     return base
 
 

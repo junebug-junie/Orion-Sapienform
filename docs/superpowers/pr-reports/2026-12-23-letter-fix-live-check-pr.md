@@ -10,7 +10,7 @@ The daily-letter self-fix chore, designed in PR #5608 (`docs/superpowers/specs/2
 
 - PR #5608 is the design.
 - PR #5769 is part 1: Prime, the slow loop between conversations, holds 7 concerns instead of 3.
-- PR #5802 is part 2: Orion can take on one fix from a daily letter. This branch sits on it and must merge after it. While this is a draft its base is part 2's branch, so the diff shows part 3 only.
+- PR #5802 is part 2: Orion can take on one fix from a daily letter. It also brings the receipts this check depends on: how much output a turn's own, whole command gave (`result_chars`). This PR extends them to a `psql` query. None of the three is merged yet. They land in the order 1, 2, 3. This branch sits on part 2 and must merge after it. While this is a draft its base is part 2's branch, so the diff shows part 3 only.
 
 ## Related tickets
 
@@ -34,7 +34,9 @@ The daily-letter self-fix chore, designed in PR #5608 (`docs/superpowers/specs/2
 - It does not deploy, restart, merge or open a pull request.
 - It does not judge how good the evidence is. A query that finds nothing still counts as one that ran; the task tells Orion it is no proof.
 - "Newer than the containers" is checked only when the evidence names one stored record. A query or another dig is not dated. In no form does Hub check that the record has anything to do with what the fix changed (issue #5818).
-- It sees only athena's containers. A yes for a service that does not run there ends as unclear.
+- It sees only athena's containers. A yes for a service that does not run there ends as unclear. So does a yes for a fix that changed only shared files (`orion/`, `config/`) which no service is known to run.
+- Its run is scored like a kept promise, in the same family `durable.intention`: 1 when the run completes, whatever the answer. The design chose that. Only its ids tell it apart from a promise.
+- If a pull request waits more than 60 days for its merge and Hub's Redis string is lost in that time, its merge is never seen.
 - If a pull request changes only comments in one service, that service is not rebuilt, so the fix reads as not deployed until something else rebuilds it.
 - A check whose run failed, or never got a GPU, is not tried again.
 - If orion-mind restarts while Hub cannot store a no, that no is respected but not recorded.
@@ -176,6 +178,21 @@ Added after Orion's third round on PR #5802, which asked for causes that keep a 
   - Fix: every such row stores one, from the same list as the fix.
   - Evidence: `test_evidence_that_does_not_hold_is_unclear_and_curiosity_is_not_told`, `test_a_check_that_left_no_reply_stores_why`, `test_a_command_that_ran_and_does_not_count_differs_from_one_that_never_ran`.
 - A subagent reviewed the causes and found that a stopped turn, a run that failed before its queue, and a command that ran but does not count were each stored under a false one. No verdict was wrong. Fixed; these last fixes had no further review.
+
+Orion's second review (6 questions), fixed on this branch:
+
+- Finding: a fix that changed only shared files no rebuild plan places counted as running from the pull, so any later record confirmed it. 206 of 1956 files under `orion/` and `config/` are like that (tests and prose left out).
+  - Fix: a yes for such a fix ends as unclear, cause `no_known_service`. A script or a migration still counts from the pull.
+  - Evidence: `test_shared_code_no_service_is_known_to_run_is_never_confirmed`.
+- Finding: Hub keeps cards for 60 letters. A pull request that waited longer lost its card during its check, so the start notice could be posted again. The attempts were safe: they are read from rows, and all of those are from after the merge.
+  - Fix: newer letters no longer push out a card that waits for a merge or has one.
+  - Evidence: `test_a_letter_older_than_the_window_keeps_its_card_so_its_start_is_told_once`.
+- Finding: the rows had only been read back from fakes.
+  - Fix: a test with Hub's real INSERT, the table's own migration and the real query, and a CI job where it must not skip.
+  - Evidence: `test_the_whole_way_from_the_merge_to_the_verdict_and_curiosity`, `test_attempts_are_kept_apart_in_the_table`.
+- Finding: the task said "no pipe, no redirect", and Orion's turns usually write `2>&1 | head -40`.
+  - Fix: the task names both forms and suggests LIMIT.
+  - Evidence: `test_a_query_from_a_real_bash_call_counts_bare_and_says_why_when_it_was_piped`.
 
 ## Restart required
 

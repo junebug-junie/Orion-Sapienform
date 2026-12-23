@@ -284,3 +284,36 @@ def test_a_checks_row_is_read_back_by_the_chronicle_with_its_attempt(verdict, at
     event = adapter_(stored)
     assert event.event_id == stored["event_id"] and event.verdict == verdict
     assert adapter_({**stored, "event_id": lc.event_id(DAY, verdict, 5) + "x"}) is None
+
+
+@pytest.mark.parametrize("tail, chars, cause", [
+    ("", 2, None), (" 2>&1", None, "evidence_not_whole"), (" | head -40", None, "evidence_not_whole"),
+    (" 2>&1 | head -40", None, "evidence_not_whole")])
+def test_a_query_from_a_real_bash_call_counts_bare_and_says_why_when_it_was_piped(tail, chars, cause):
+    """The call goes through the harness's tracker, the way a turn's steps do. A turn with one bare call has lengths, so a
+    piped query is told apart from a service that stores none."""
+    from orion.harness.reading_receipts import ReadingReceiptTracker
+
+    def ran(tracker, use_id, command):
+        for kind, block in (("assistant", {"type": "tool_use", "id": use_id, "name": "Bash", "input": {"command": command}}),
+                            ("user", {"type": "tool_result", "tool_use_id": use_id, "is_error": False,
+                                      "content": [{"type": "text", "text": "42"}]})):
+            tracker.observe({"type": kind, "raw": {"type": kind, "message": {"content": [block]}}})
+
+    sql, tracker = "SELECT count(*) FROM grammar_acts WHERE n > 1", ReadingReceiptTracker(None, record_internal_reads=True)
+    ran(tracker, "a", "python -P -m orion.dig know arturo")
+    ran(tracker, "b", f'psql "$ORION_CURIOSITY_PG_DSN" -Atc "{sql}"{tail}')
+    receipts = [r.model_dump(mode="json") for r in tracker.source_fetches()]
+    assert lv.command_receipt(f"sql {sql}", receipts) == chars
+    if cause:
+        assert lv.refused_command(f"sql {sql}", receipts)[0] == cause
+
+
+def test_the_order_names_the_forms_that_do_not_count():
+    text = lv.carry_instructions(DAY, PR, 1, why="w", pr_url="u", title="t", sha="s", merged_at="m")
+    assert "no | head" in text and "no 2>&1" in text
+
+
+def test_only_shared_code_and_config_need_a_known_service():
+    assert lv.unplaced(["scripts/x.py", "orion/bus/channels.yaml"]) and lv.unplaced(["config/x.yaml"])
+    assert not lv.unplaced(["scripts/x.py", "services/orion-sql-db/x.sql", "Makefile"])

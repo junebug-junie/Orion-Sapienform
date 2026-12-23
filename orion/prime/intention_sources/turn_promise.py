@@ -41,7 +41,7 @@ REPLY_CAP = 6000
 MAX_QUOTES = 5
 
 FETCH_SQL = """
-SELECT t.created_at AS promised_at,
+SELECT t.correlation_id AS turn_id, t.created_at AS promised_at,
        t.run_artifact -> 'reflection' -> 'promises_made' AS promises_made,
        c.session_id, c.prompt, c.response
 FROM harness_turn_trace t
@@ -133,7 +133,7 @@ def adapt(event_ref: str, row: Optional[dict[str, Any]], *, why: str,
     )
     return IntentionSourceV1(
         source=SOURCE, horizon_at=promised_at + timedelta(seconds=HORIZON_SEC), prompt=prompt, route="chat_thread",
-        route_target=session[:200], quote_ref=f"harness_turn_trace:{corr}#promises_made[{quotes[0][0]}]",
+        route_target=session[:200], quote_ref=f"harness_turn_trace:{row.get('turn_id') or corr}#promises_made[{quotes[0][0]}]",
         retrieval_query=_cut(quotes[0][1], 1000), promised_at=promised_at)
 
 

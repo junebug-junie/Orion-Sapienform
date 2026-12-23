@@ -191,8 +191,7 @@ def _load_harness_turn_trace(correlation_id: str) -> dict[str, Any] | None:
                         SELECT correlation_id, created_at, updated_at,
                                run_artifact, verdict_molecule, outcome_molecule, closure
                         FROM harness_turn_trace
-                        WHERE correlation_id = coalesce(
-                            (SELECT reply_turn_id FROM chat_history_log WHERE id = :correlation_id), :correlation_id)
+                        WHERE correlation_id = :correlation_id
                         """
                     ),
                     {"correlation_id": correlation_id},
@@ -249,8 +248,24 @@ async def _load_grammar_trace(trace_id: str) -> dict[str, Any] | None:
         return None
 
 
+def _saved_turn_id(correlation_id: str) -> str:
+    """The turn that wrote this message's saved reply. A durable chat turn has its own id per attempt (issue #5655)."""
+    engine = _postgres_engine()
+    if engine is None:
+        return correlation_id
+    try:
+        with engine.connect() as conn:
+            row = conn.execute(text("SELECT reply_turn_id FROM chat_history_log WHERE id = :correlation_id"),
+                               {"correlation_id": correlation_id}).mappings().first()
+    except Exception:
+        logger.warning("chat_turn_trace reply_turn_id query failed", exc_info=True)
+        return correlation_id
+    return str((row or {}).get("reply_turn_id") or correlation_id)
+
+
 async def get_fused_chat_turn_trace(correlation_id: str) -> dict[str, Any]:
-    corr = str(correlation_id or "").strip()
+    asked = str(correlation_id or "").strip()
+    corr = await asyncio.to_thread(_saved_turn_id, asked)
     harness_trace_id = cortex_exec_trace_id(settings.NODE_NAME, corr, lane="harness_motor")
 
     sources: dict[str, Any] = {}
@@ -303,7 +318,8 @@ async def get_fused_chat_turn_trace(correlation_id: str) -> dict[str, Any]:
         route_signal = "none"
 
     return {
-        "correlation_id": corr,
+        "correlation_id": asked,
+        "turn_id": corr,
         "harness_trace_id": harness_trace_id,
         "route_signal_inferred": route_signal,
         "sources": sources,

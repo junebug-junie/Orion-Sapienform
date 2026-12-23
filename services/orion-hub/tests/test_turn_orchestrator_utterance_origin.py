@@ -437,8 +437,8 @@ async def test_a_durable_attempt_tells_the_governor_which_message_it_answers(mes
     patches = _hub_client_patches(thought=_thought(), harness_run=harness_client_run)
     with patches[0], patches[1], patches[2]:
         await execute_unified_turn(
-            bus=MagicMock(), correlation_id=_CORR_ID, session_id="sess-1", user_message="hello", payload={},
-            emit_observation_fn=lambda **_kwargs: None, utterance_origin="juniper",
+            bus=AsyncMock() if message_id else MagicMock(), correlation_id=_CORR_ID, session_id="sess-1",
+            user_message="hello", payload={}, emit_observation_fn=lambda **_kwargs: None, utterance_origin="juniper",
             **({"persist_correlation_id": message_id} if message_id else {}),
         )
     assert harness_client_run.await_args.args[0].chat_correlation_id == message_id

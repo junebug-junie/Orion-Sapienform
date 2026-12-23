@@ -9,7 +9,7 @@
 --   SELECT refused_at, chat_correlation_id, turn_id, reason FROM chat_reply_refusal ORDER BY refused_at DESC;
 --
 -- Not a migration. Idempotent. WAITS FOR JUNIPER'S YES.
--- Apply AFTER services/orion-sql-db/manual_migration_chat_turn_attempts_v1.sql, once this file is on origin/main:
+-- Apply AFTER services/orion-sql-db/manual_migration_chat_turn_path_v2.sql, once this file is on origin/main:
 --   python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-23_grant_orion_readonly_chat_reply_outcomes.sql
 -- Then: python3 scripts/check_orion_readonly_blind_live.py
 -- Not in that script's GRANT_FILES until applied: adding it earlier makes the next deploy fail grant_missing.

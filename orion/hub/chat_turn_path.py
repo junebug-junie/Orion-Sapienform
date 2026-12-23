@@ -69,12 +69,14 @@ RETURNING 1
 _NO_REPLY = """NOT EXISTS (SELECT 1 FROM chat_history_log h WHERE h.id = p.chat_correlation_id AND coalesce(h.response, '') <> '')
   AND NOT EXISTS (SELECT 1 FROM aitown_chat_history_log a
                   WHERE a.id = p.chat_correlation_id AND coalesce(a.response, '') <> '')"""
-# A run that has not ended is alive, however old: it may still answer. The row lock makes a turn that begins at the same
-# moment wait, then find the message given to live.
+# A run that has not ended is alive, however old: it may still answer. When a turn begins at the same moment, the row
+# lock puts one first: the turn finds the message given to live, or this finds first_turn_at just set and leaves it.
+_NOT_JUST_BEGUN = "(p.first_turn_at IS NULL OR p.first_turn_at < now() - make_interval(secs => $1::double precision))"
 _MARK_UNANSWERED_SQL = f"""
 UPDATE chat_turn_path p
 SET path = 'live', taken_live_at = now(), unanswered_at = now(),
-    unanswered_reason = CASE WHEN found.terminal IS NULL THEN 'never_started'
+    unanswered_reason = CASE WHEN found.terminal IS NULL AND p.first_turn_at IS NULL THEN 'never_started'
+                             WHEN found.terminal IS NULL THEN 'run_not_registered'
                              ELSE left('run_' || found.terminal || coalesce(': ' || found.error, ''), 400) END
 FROM (
     SELECT c.chat_correlation_id, r.terminal, e.payload -> 'detail' ->> 'error' AS error
@@ -85,7 +87,7 @@ FROM (
       AND CASE WHEN r.run_id IS NULL THEN c.claimed_at < now() - make_interval(secs => $1::double precision)
                ELSE r.terminal IS NOT NULL AND r.updated_at < now() - make_interval(secs => $1::double precision) END
 ) found
-WHERE p.chat_correlation_id = found.chat_correlation_id AND p.path = 'durable' AND {_NO_REPLY}
+WHERE p.chat_correlation_id = found.chat_correlation_id AND p.path = 'durable' AND {_NOT_JUST_BEGUN} AND {_NO_REPLY}
 RETURNING p.chat_correlation_id, p.unanswered_reason
 """
 _TO_TELL_SQL = f"""

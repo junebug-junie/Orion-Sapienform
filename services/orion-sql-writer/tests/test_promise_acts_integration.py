@@ -390,7 +390,7 @@ def test_a_promise_in_a_reply_that_was_never_saved_is_not_shown_and_closes_void(
     old = {t: _open(session, promise_ref(t, 1), now - timedelta(hours=79)).act_id for t in ("t-lost", "t-kept")}
     _chat(session, at=now - timedelta(hours=70), corr="c-later")
     session.commit()
-    resolve_due_acts(session, now=now, commit=session.commit)
+    assert resolve_due_acts(session, now=now, commit=session.commit).closed_promises_reply_not_saved == 1
     lost, kept = _row(session, old["t-lost"]), _row(session, old["t-kept"])
     assert lost["outcome_note"] == VOID_NOT_SAVED_NOTE and promise_void_kind(lost["outcome_note"]) == "reply_not_saved"
     assert promise_close_kind(kept["outcome_source"], kept["outcome_note"]) == "expired"

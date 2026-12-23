@@ -22,6 +22,11 @@ pytestmark = pytest.mark.skipif(not PG, reason="ORION_TEST_PG_URI not set (throw
 PROMISE = {"quote": "I will read it tonight.", "force": "commits", "done_when": "the read is in this chat"}
 
 
+def _statements(path):
+    lines = [line for line in path.read_text().splitlines() if not line.lstrip().startswith("--")]
+    return [part for part in "\n".join(lines).split(";") if part.strip()]
+
+
 @pytest.fixture
 def db():
     psycopg2 = pytest.importorskip("psycopg2")
@@ -29,6 +34,7 @@ def db():
     from sqlalchemy.orm import Session
 
     from app.models.harness_turn_trace import HarnessTurnTraceSQL
+    from orion.sql_migration_drift import auto_apply_refusals
 
     conn = psycopg2.connect(PG)
     conn.autocommit = True
@@ -52,8 +58,13 @@ def db():
     cur.execute("CREATE VIEW orion_scope.harness_turn_trace AS SELECT correlation_id, created_at, updated_at, "
                 "run_artifact, verdict_molecule, outcome_molecule, closure, workflow FROM public.harness_turn_trace")
     for _ in range(2):
-        for name in ("chat_turn_path", "chat_turn_attempts", "chat_turn_attempts_index"):
-            cur.execute((SQL / f"manual_migration_{name}_v1.sql").read_text())
+        # In file name order: a deploy applies them so, and stops at the first failure.
+        names = sorted(p.name for p in SQL.glob("manual_migration_chat_turn_path_*.sql"))
+        assert len(names) == 3
+        for name in names:
+            assert auto_apply_refusals((SQL / name).read_text()) == [], name    # so the pull applies it by itself
+            for statement in _statements(SQL / name):    # one by one: CONCURRENTLY can not share a transaction
+                cur.execute(statement)
         for name in ("2026-12-11_blind_turn_record_arm_keys", "2026-12-22_grant_orion_readonly_chat_turn_path",
                      "2026-12-23_grant_orion_readonly_chat_reply_outcomes"):
             cur.execute((REPO / f"scripts/sql/{name}.sql").read_text())
@@ -123,9 +134,50 @@ def test_a_promise_in_a_durable_reply_reaches_the_chat_it_was_made_in(db):
         _attempt(sess, turn_id, message_id, reflection={"promises_made": [PROMISE]})
     cur.execute("INSERT INTO chat_history_log (id, correlation_id, session_id, prompt, response, reply_turn_id) VALUES "
                 "('m1', 'm1', 's1', 'read it?', 'yes', 't2'), ('live-turn', 'live-turn', 's2', 'and this?', 'yes', NULL)")
-    for ref, session in (("turn:t2", "s1"), ("turn:m1", "s1"), ("turn:live-turn", "s2")):
+    for ref, session, turn in (("turn:t2", "s1", "t2"), ("turn:m1", "s1", "t2"), ("turn:live-turn", "s2", "live-turn")):
         row, source = _fetch(ref)
         assert row["session_id"] == session and source.route_target == session, ref
+        assert source.quote_ref == f"harness_turn_trace:{turn}#promises_made[0]"
     # The attempt whose words were never the saved reply: Juniper was not told, so there is nothing to carry out.
     row, source = _fetch("turn:t1")
     assert row is None and isinstance(source, str)
+
+
+def test_the_readers_find_the_chat_of_a_saved_attempt(db):
+    """The promise report, a want's words and the dig lookup each start from a turn id (review of issue #5655)."""
+    import scripts.report_promise_ledger as report
+    from orion.dig import digs, wants
+
+    t1, t2, m1 = (f"{n}0000000-0000-4000-8000-000000000001" for n in (1, 2, 3))
+    cur, sess = db
+    for turn in (t1, t2):
+        _attempt(sess, turn, m1, reflection={"promises_made": [PROMISE]})
+    _attempt(sess, "live-turn", reflection={"promises_made": [PROMISE]})
+    cur.execute("ALTER TABLE chat_history_log ADD COLUMN client_meta jsonb, ADD COLUMN source text")
+    cur.execute("INSERT INTO chat_history_log (id, correlation_id, session_id, prompt, response, reply_turn_id, source) "
+                "VALUES (%s, %s, 's1', 'read it?', 'yes', %s, 'hub_orion'), "
+                "('live-turn', 'live-turn', 's2', 'and this?', 'yes', NULL, 'hub_orion')",
+                (m1, m1, t2))
+    cur.execute(report.JUDGED_SQL, {"since": "2000-01-01"})
+    names = [d[0] for d in cur.description]
+    rows = [dict(zip(names, r)) for r in cur.fetchall()]
+    assert [(r["correlation_id"], r["chat_correlation_id"]) for r in rows] == [(t2, m1), ("live-turn", "live-turn")]
+    cur.execute(digs.lookup_sql([t2, m1]))
+    assert [r[3] for r in cur.fetchall()] == [m1, m1]
+    cur.execute("DROP TABLE IF EXISTS orion_want_event")
+    cur.execute((SQL / "manual_migration_orion_want_v1.sql").read_text())
+    cur.execute("INSERT INTO orion_want_event (event_id, want_id, action, words, because, status, at, turn_corr) "
+                "VALUES ('e1', 'want_0123456789ab', 'spoke', 'a walk', 'the air', 'active', now(), %s)", (t2,))
+    cur.execute(wants.show_sql("want_0123456789ab"))
+    assert cur.fetchone()[0]["prompt"] == "read it?"
+
+
+def test_an_accepted_offer_is_matched_to_the_durable_reply_that_made_it():
+    import scripts.report_promise_ledger as report
+
+    offer = {**PROMISE, "offer": True}
+    turns = [{"correlation_id": "t2", "chat_correlation_id": "m1", "made": [offer]},
+             {"correlation_id": "m2", "chat_correlation_id": "m2", "accepted": [PROMISE["quote"]],
+              "prev_correlation_id": "m1", "prev_is_juniper": True}]
+    out = report.offers_summary(turns)
+    assert (out["accepted"], out["accepted_no_prior"], out["accepted_unmatched"]) == (1, 0, 0)

@@ -620,7 +620,8 @@ durable run or live chat. Only Hub writes it (`orion/hub/chat_turn_path.py`).
 **A message with no reply says why (issue #5699).** Once a minute `scripts/unanswered_chat.py` looks for claimed
 messages nothing will answer: the run ended 10 minutes ago and no reply is saved, or no run was ever registered. A run
 that has not ended is left alone. The message goes to live chat, so a late turn is refused, and `chat_turn_path` gets
-`unanswered_at` and `unanswered_reason` (`never_started`, `run_failed: <error>`, `run_cancelled`, `run_completed`).
+`unanswered_at` and `unanswered_reason` (`never_started`, `run_not_registered`, `run_failed: <error>`,
+`run_cancelled`, `run_completed`).
 Juniper gets a notice in the attention panel with her own words, and `told_at` is set once it was sent. A failed notice
 is sent again on the next pass. Hub does not answer by itself. Log line: `chat_message_unanswered`.
 
@@ -628,7 +629,7 @@ is sent again on the next pass. Hub does not answer by itself. Log line: `chat_m
 the message id, so `WHERE chat_correlation_id = '<message id>'` finds every attempt. `chat_history_log.reply_turn_id` names
 the attempt whose text was saved. Both are empty for live chat, whose turn id is the message id. A promise is stored
 under its attempt. One made in a reply that was not saved is not shown as open, and closes `void:reply_not_saved`.
-Table changes: `services/orion-sql-db/manual_migration_chat_turn_attempts_v1.sql`.
+Table changes: `services/orion-sql-db/manual_migration_chat_turn_path_v2.sql`.
 
 Ordinary live chat never touches the table. Submit a message once: a failed claim lets live chat answer, and Hub
 can not know about an earlier submit. Table: `services/orion-sql-db/manual_migration_chat_turn_path_v1.sql`.

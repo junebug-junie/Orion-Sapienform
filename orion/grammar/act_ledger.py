@@ -1219,6 +1219,9 @@ class ResolveSummary:
     closed_promises_not_due: int = 0
     closed_promises_not_chat: int = 0
     closed_promises_absence_unchecked: int = 0
+    # The reply that made it was never the saved one (issue #5699). Also of closed_promises_void.
+    closed_promises_reply_not_saved: int = 0
+    promise_reply_unread: int = 0
     # Read errors on the settle-class path (each falls back: an unread item -> the v1 rule, an unread
     # condition scan -> "met", i.e. graded). Counted so a silent fallback shows in the resolver's summary.
     promise_item_unread: int = 0
@@ -1631,6 +1634,8 @@ def resolve_due_acts(
                           closed_promises_not_due=void_kinds.get("not_due", 0),
                           closed_promises_not_chat=void_kinds.get("not_chat", 0),
                           closed_promises_absence_unchecked=void_kinds.get("absence_unchecked", 0),
+                          closed_promises_reply_not_saved=void_kinds.get("reply_not_saved", 0),
+                          promise_reply_unread=unread.get("reply", 0),
                           promise_item_unread=unread.get("item", 0),
                           promise_condition_unread=unread.get("condition", 0),
                           closed_output_used=used_counts["used"],

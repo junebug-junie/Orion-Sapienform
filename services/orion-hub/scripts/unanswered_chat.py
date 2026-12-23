@@ -28,8 +28,10 @@ def unanswered_notice(row: Mapping[str, Any]) -> str:
     said = " ".join(str(row.get("message") or "").split())
     if len(said) > QUOTE_MAX_CHARS:
         said = said[:QUOTE_MAX_CHARS].rstrip() + "..."
-    which = f'"{said}"' if said else f"sent {row['claimed_at']:%Y-%m-%d %H:%M} UTC"
-    return f"Orion never answered your message: {which}. Send it again if you still want a reply. ({row['unanswered_reason']})"
+    which = f'"{said}"' if said else f"one sent {row['claimed_at']:%Y-%m-%d %H:%M} UTC"
+    # "Saved", not "answered": a reply can reach her screen and still be lost on the way to the table.
+    return (f"No reply was saved for this chat message: {which}. Send it again if you still want one. "
+            f"({row['unanswered_reason']})")
 
 
 class UnansweredChatLoop:

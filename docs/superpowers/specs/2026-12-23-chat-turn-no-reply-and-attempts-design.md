@@ -5,7 +5,7 @@ Issues #5699 and #5655. One PR. Nothing submits a durable chat turn yet; both mu
 ## What changes
 
 **Every attempt is findable (issue #5655)**
-- `harness_turn_trace.chat_correlation_id` (new, nullable, partial index): the message an attempt answered. Hub puts it on
+- `harness_turn_trace.chat_correlation_id` (new, nullable, partial index in its own file): the message an attempt answered. Hub puts it on
   `HarnessRunRequestV1`, the governor copies it to `HarnessRunV1`, orion-sql-writer stores it. Live chat leaves it NULL:
   there the turn id is the message id.
 - `chat_history_log.reply_turn_id` (new, nullable; also on the AI Town table): the attempt whose text is saved.

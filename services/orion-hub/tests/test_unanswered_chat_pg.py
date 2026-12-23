@@ -43,8 +43,8 @@ async def pool():
                            "terminal text, updated_at timestamptz not null default now())")
         await conn.execute("CREATE TABLE durable_resource_events (entry_id text primary key, payload jsonb not null)")
         for _ in range(2):
-            for name in ("chat_turn_path", "chat_turn_attempts"):
-                await conn.execute((SQL / f"manual_migration_{name}_v1.sql").read_text())
+            for name in ("chat_turn_path_v1", "chat_turn_path_v2"):
+                await conn.execute((SQL / f"manual_migration_{name}.sql").read_text())
     yield pool
     await pool.close()
 
@@ -93,6 +93,8 @@ async def _row(pool, corr=M1):
 async def test_a_run_that_began_and_died_ends_in_a_notice_with_her_words_and_the_reason(pool):
     await _claimed(pool)
     assert await path.begin_durable_turn(pool, chat_correlation_id=M1, session_id="s1") is None
+    async with pool.acquire() as conn:
+        await conn.execute("UPDATE chat_turn_path SET first_turn_at = now() - $1::interval", OLD)
     await _run(pool, "failed", error="deadline_exceeded")
     notify = _Notify()
     loop = UnansweredChatLoop(pool, notify)
@@ -112,6 +114,22 @@ async def test_a_message_claimed_but_never_registered_is_found(pool):
     notify = _Notify()
     assert await UnansweredChatLoop(pool, notify).run_once() == 1
     assert "never_started" in notify.sent[0] and " UTC" in notify.sent[0]
+
+
+@pytest.mark.asyncio
+async def test_a_turn_that_begins_while_the_sweep_waits_is_left_alone(pool):
+    """The sweep has already read "no run", then waits for the row the beginning turn holds."""
+    await _claimed(pool)
+    async with pool.acquire() as conn:
+        begun = conn.transaction()
+        await begun.start()
+        await conn.execute("UPDATE chat_turn_path SET first_turn_at = now() WHERE chat_correlation_id = $1", M1)
+        sweep = asyncio.create_task(path.mark_unanswered(pool))
+        await asyncio.sleep(0.3)
+        assert not sweep.done()
+        await begun.commit()
+    assert await sweep == []
+    assert (await _row(pool))["path"] == "durable"
 
 
 @pytest.mark.asyncio

@@ -1,9 +1,9 @@
--- ORION-MIGRATION-REQUIRED-BY: orion-sql-writer, orion-hub, orion-thought
+-- ORION-MIGRATION-REQUIRED-BY: orion-sql-writer, orion-hub, orion-thought, orion-durable-runs, orion-harness-governor
 -- Every attempt at a chat message can be found, and a message that got no reply says why (issues #5655, #5699).
 --
 -- harness_turn_trace.chat_correlation_id: the chat message a durable attempt answered. NULL for live chat, where
 -- the turn id is the message id, and for every other kind of turn. Its index is in
--- manual_migration_chat_turn_attempts_index_v1.sql.
+-- manual_migration_chat_turn_path_v2_index.sql.
 -- chat_history_log.reply_turn_id: the attempt whose text is saved in that row. NULL means live chat wrote it.
 -- chat_turn_path.unanswered_*: Hub found that nothing answered the message (orion/hub/chat_turn_path.py), and told_at
 -- is when Juniper was told.
@@ -19,7 +19,6 @@ create table if not exists chat_reply_refusal (
     reason text not null check (reason in ('another_writer_saved', 'later_attempt_saved')),
     refused_at timestamptz not null default now()
 );
-create index if not exists idx_chat_reply_refusal_message on chat_reply_refusal (chat_correlation_id);
 alter table chat_turn_path add column if not exists unanswered_reason text;
 alter table chat_turn_path add column if not exists unanswered_at timestamptz;
 alter table chat_turn_path add column if not exists told_at timestamptz;

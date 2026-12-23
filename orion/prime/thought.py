@@ -1278,7 +1278,7 @@ def summary_note(applied: Applied, *, now_use: Optional[str] = None, slots: Opti
     # Most important first: the act note is cut at 500 chars (orion/grammar/acts.py) after a ~170-char
     # "woke:" prefix, so the move goes before the unbounded drop reasons and warnings.
     parts = [f"concerns +{len(applied.added)} -{len(applied.dropped)} kept {len(applied.kept)}"]
-    if slots is not None:  # (held, waiting) after this thought; scripts/prime_slot_census.py reads it
+    if slots is not None:  # (held, waiting) as this thought found them; scripts/prime_slot_census.py reads it
         parts.append(f"held={slots[0]} waiting={slots[1]}")
     if applied.experience_unshown:
         # Next, before the move (a refusal or refs list has no cap), so the 500-char cut keeps the id (#3425).

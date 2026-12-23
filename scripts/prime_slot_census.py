@@ -7,8 +7,9 @@ It only reads. The split is the first Prime thought whose act note says ``held=<
 writes it), unless --split gives another moment.
 
 * displaced a day: concerns that lost their slot to another (grammar_acts, note "displaced: by ..."). Both sides.
-* thoughts with every slot full. Before: working_context_snapshot held 3 concerns; that table began 2026-12-16, and the number
-  of days it really covers is printed. After: held=7 in the thought's note, because the snapshot stays at 3 (issue #5155).
+* thoughts with every slot full, both as the thought began and only for thoughts that finished. Before: the
+  working_context_snapshot stored as the thought began held 3 concerns; that table began 2026-12-16, and the number of days it
+  really covers is printed. After: held=7 in the thought's note, because the snapshot stays at 3 (issue #5155).
 * waiting at a thought: only after. Nothing recorded it before.
 
 If the wide Prime displaces as much as before, or is full as often, the extra slots only moved the queue.
@@ -40,9 +41,10 @@ SELECT count(*) AS closed, count(*) FILTER (WHERE outcome_note LIKE %(displaced)
 WHERE actor = 'prime' AND object_ref LIKE 'prime_concern:%%' AND closed_at >= %(lo)s AND closed_at < %(hi)s
 """
 SNAPSHOT_SQL = """
-SELECT at, (SELECT count(*) FROM jsonb_array_elements(held) h WHERE h->>'why' = 'concern') AS held
-FROM working_context_snapshot
-WHERE reason LIKE 'prime_thought:%%' AND concerns_read AND at >= %(lo)s AND at < %(hi)s
+SELECT s.at, (SELECT count(*) FROM jsonb_array_elements(s.held) h WHERE h->>'why' = 'concern') AS held
+FROM working_context_snapshot s JOIN grammar_acts a ON a.actor = 'prime' AND a.object_ref = s.reason
+WHERE s.reason LIKE 'prime_thought:%%' AND s.concerns_read AND s.at >= %(lo)s AND s.at < %(hi)s
+  AND a.outcome_note ~ 'concerns \\+[0-9]+ -[0-9]+ kept'
 """
 NOTES_SQL = """
 SELECT opened_at AS at, outcome_note AS note FROM grammar_acts
@@ -52,7 +54,7 @@ WHERE actor = 'prime' AND object_ref LIKE 'prime_thought:%%' AND opened_at >= %(
 
 
 def read_note(note: str) -> Optional[tuple[int, int]]:
-    """(held, waiting) from a thought's act note, or None: an older orion-mind, or a thought that failed."""
+    """(held, waiting) as the thought began, from its act note, or None: an older orion-mind, or a thought that failed."""
     m = NOTE_RE.search(note or "")
     return (int(m[1]), int(m[2])) if m else None
 

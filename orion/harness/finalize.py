@@ -633,7 +633,8 @@ def finalize_reflect_json_schema(promise_ledger: bool | None = None) -> dict[str
 
 # The compact situation fragment runs ~3.5-4.5K chars (11-03 live turns);
 # the cap only guards a runaway fragment, it is not a budget for the usual one.
-FINALIZE_SITUATION_NOTES_MAX_CHARS = 6000
+# The notes start with Prime's block (at most BLOCK_CAP = 1600 since 2026-12-23, 600 before): it grew by 1000, so this did.
+FINALIZE_SITUATION_NOTES_MAX_CHARS = 7000
 
 
 def _clip_situation_notes(notes: str | None) -> str:

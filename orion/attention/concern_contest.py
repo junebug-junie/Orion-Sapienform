@@ -1,4 +1,4 @@
-"""Which concern keeps a slot: attention's rules applied to Prime's 3 concern slots. Pure, no I/O.
+"""Which concern keeps a slot: attention's rules applied to Prime's concern slots. Pure, no I/O.
 
 Design: docs/superpowers/specs/2026-11-17-prime-concerns-decided-by-attention-design.md, patch 2 (#3574, #3610).
 Juniper 2026-11-17: Q1 yes (attention's rule, Prime's tick), Q3 yes (a promise is never displaced), Q4 no (the

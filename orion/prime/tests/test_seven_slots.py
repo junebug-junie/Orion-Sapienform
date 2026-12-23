@@ -63,6 +63,11 @@ def test_a_dropped_concern_is_named_inside_the_cap_and_the_counts_add_up(cap):
         assert ("did not fit" in b.text.splitlines()[-1]) is (other > 0)
 
 
+@pytest.mark.parametrize("cap", range(0, 260, 7))
+def test_a_tiny_cap_is_never_exceeded(cap):
+    assert len(_render(_state(), cap).text) <= cap
+
+
 def test_the_consent_frame_keeps_the_ask_and_the_blocks_footer_at_the_longest_inputs():
     past = [PrimeConsentPastAnswerV1(at=NOW, tool="t" * 60, answer="no", reason="n" * 200)] * 5
     req = PrimeConsentRequestV1(

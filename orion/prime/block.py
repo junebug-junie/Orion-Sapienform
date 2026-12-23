@@ -337,6 +337,8 @@ def render_prime_block(
     own_lost, own_lost_tight = (b.dropped_lines - (len(shown) - b.tending) for b in (block, tight))
     if own_lost == 0 and own_lost_tight > 0:
         return block  # only tending lines were dropped: saying so must not cost one of Prime's own lines
+    if len(tight.text) + len(footer) > cap:
+        return block  # a cap too small for the words that say so; dropped_lines still counts them
     return replace(tight, text=tight.text + footer)
 
 
@@ -385,7 +387,7 @@ def _render(header: str, lines: list[_Line], cap: int) -> tuple[str, tuple[str, 
     if len(text) > cap:  # only if one line alone outgrows the cap: never send more than promised
         # Cut back to a line boundary so no half ref is left for the model to copy.
         cut = text.rfind("\n", 0, cap)
-        text = text[:cut] if cut > 0 else text[: cap - 1] + _ELLIPSIS
+        text = text[:cut] if cut > 0 else (text[: cap - 1] + _ELLIPSIS if cap > 0 else "")
     # Refs from the lines themselves (never parsed back out of free text), and only those still in the text.
     refs = tuple(dict.fromkeys(r for ln in kept for r in ln.refs if f"[{r}]" in text))
     return text, refs, dropped

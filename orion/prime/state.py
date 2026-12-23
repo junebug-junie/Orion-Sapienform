@@ -118,7 +118,7 @@ def project_stop_note(reviewed_on: str) -> str:
 
 
 # Prime's slots: 3 until 2026-12-23, 7 since (daily-letter chore design, PR #5608). Readers of PrimeConcernsViewV1 built
-# with the old number reject a longer list, so Hub is deployed before orion-mind. Rolling back: trim ``concerns`` in
+# with the old number reject a longer list, so the harness governor and Hub are deployed before orion-mind. Rolling back: trim ``concerns`` in
 # orion:prime:state and orion:prime:concerns first. orion/working_context/strength.py keeps its own 3 (issue #5155).
 MAX_CONCERNS = 7
 MAX_PENDING_CHANGES = 20

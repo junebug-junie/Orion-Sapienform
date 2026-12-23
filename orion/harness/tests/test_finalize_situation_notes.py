@@ -53,6 +53,16 @@ def test_a_runaway_fragment_is_capped() -> None:
     assert len(got) <= finalize.FINALIZE_SITUATION_NOTES_MAX_CHARS + len(" [notes cut]")
 
 
+def test_a_full_prime_block_does_not_push_out_the_last_caution() -> None:
+    """The governor puts Prime's block before the Situation block. Live 2026-12-23 the Situation block ran up to 4,940
+    characters and its last line was the "not live, do not say you see anyone" caution."""
+    from orion.prime.block import BLOCK_CAP
+
+    caution = "- Your last visual read of the room is 40 min ago, not live."
+    notes = "p" * BLOCK_CAP + "\n\n" + "s" * (4950 - len(caution)) + caution
+    assert _ctx(notes)["situation_notes"].endswith(caution)
+
+
 def test_prompt_shows_the_notes_and_the_claims_check_only_when_there_are_notes() -> None:
     with_notes = _render(_ctx(NOTES))
     assert "no match for Rowan (a person, name from Juniper, 10-25)" in with_notes

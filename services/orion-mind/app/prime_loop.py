@@ -2727,6 +2727,7 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
             for c in applied.state.concerns:
                 if c.concern_id in new:
                     logger.info("prime_concern_added concern=%s event_ref=%s", c.concern_id, c.event_ref)
+        slots_seen = (len(self.state.concerns), len(self.state.waiting))  # as this thought found them, before its own edits
         held_before, in_view = {c.concern_id: c.text for c in self.state.concerns}, test_in_view(self.state)
         promises = {c.concern_id: c.promise_text for c in (*self.state.concerns, *applied.state.concerns) if c.promise_text}
         self.state = applied.state.model_copy(update={"last_thought_id": thought_id})
@@ -2775,7 +2776,7 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         if stretch_cites:
             use = f"{use}, stretch {stretch_use}" if now_cites else f"stretch {stretch_use}"
         note = summary_note(applied, now_use=None if use == "none" else use,
-                            slots=(len(self.state.concerns), len(self.state.waiting))) + (f"; {threads_note}" if threads_note else "")
+                            slots=slots_seen) + (f"; {threads_note}" if threads_note else "")
         if self._hunger_on():
             # Guard 1: shown needs and nothing changed (no move sent, no concern added or dropped) -> halve them.
             acted = applied.move is not None or bool(applied.added) or bool(applied.dropped)

@@ -507,7 +507,7 @@ def _hydrated_definition_kwargs(motor: Any) -> dict[str, Any]:
 
 def _finalize_notes(request: Any) -> str | None:
     """What the finalize judge is told the motor saw: the Prime block (living Prime Part 1) first, so
-    the judge's 6,000-char notes clip can never cut it, then the Situation block. Without the Prime
+    the judge's notes clip (FINALIZE_SITUATION_NOTES_MAX_CHARS) can never cut it, then the Situation block. Without the Prime
     block a correct "I'm holding X [prime_concern:..]" would read as ungrounded to the judge."""
     parts = [p for p in (getattr(request, "prime_block", None), request.situation_prompt_fragment) if p]
     return "\n\n".join(parts) if parts else None

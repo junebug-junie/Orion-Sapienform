@@ -152,7 +152,7 @@ class World:
                                 asked_by="hub", scope=scope, target=target)
 
     def receipts(self):
-        return self.x("SELECT asked_by, scope, target_id, streams, first_at, last_at, crops, pictures, face_vectors, status, "
+        return self.x("SELECT asked_by, scope, target_id, streams, first_day, last_day, crops, pictures, face_vectors, status, "
                       "error, finished_at IS NOT NULL AS closed FROM vision_saved_delete_receipt ORDER BY started_at")
 
     def dump(self) -> str:
@@ -685,7 +685,7 @@ def test_a_delete_leaves_a_receipt_with_no_picture_on_it(world) -> None:
     assert world.delete("person", "per-a").ok
     (r,) = world.receipts()
     assert (r.asked_by, r.scope, r.target_id, r.streams) == ("hub", "person", "per-a", ["cam0"])
-    assert (r.first_at, r.last_at) == (p.t, p.t + timedelta(minutes=1))
+    assert (r.first_day, r.last_day) == (p.t.date(), p.t.date())      # days, never a time of day
     assert (r.crops, r.pictures, r.face_vectors, r.status, r.error, r.closed) == (2, 4, 2, "done", None, True)
     raw = str(world.one("SELECT to_jsonb(t)::text FROM vision_saved_delete_receipt t")[0])
     assert "thumb:" not in raw and "Marlow" not in raw and "a1" not in raw.replace(world.one(
@@ -794,6 +794,10 @@ def test_only_unnamed_people_on_a_listed_camera_expire(world) -> None:
     add("unlinked-old", "unlinked", old, "carbon")
     world.person("per-x", "Tamsin", "linked", "unlinked")
     world.x("UPDATE person_link SET revoked_at = :t WHERE source_ref = 'unlinked'", t=NOW)
+    # A picture in no group, taken during the linked person's visit, may be theirs.
+    then = old - timedelta(days=2)
+    world.sighting("s-l", "linked", then, then, stream="carbon", crop="linked-old")
+    add("maybe-linked", None, then, "carbon")
 
     d = vsl.SavedPicturesDeleter(engine=world.engine, bus=None, rpc_bus=None, service=None,
                                  strip_dir=str(world.strips), files_timeout_sec=1)
@@ -802,7 +806,7 @@ def test_only_unnamed_people_on_a_listed_camera_expire(world) -> None:
     (out,) = asyncio.run(d.expire({"carbon": 30.0}, now=NOW))
     assert out.ok
     left = {r[0] for r in world.x("SELECT crop_id FROM vision_crop_observation")}
-    assert left == {"regular-young", "named-old", "example-old", "walker-old", "dog-old", "maybe-named", "linked-old"}
+    assert left == {"regular-young", "named-old", "example-old", "walker-old", "dog-old", "maybe-named", "linked-old", "maybe-linked"}
     assert {c for c in pics if world.on_disk(pics[c])} == left
     assert {r[0] for r in world.x("SELECT individual_id FROM vision_individual")} == {
         "regular", "named", "example", "walker", "linked"}
@@ -810,6 +814,36 @@ def test_only_unnamed_people_on_a_listed_camera_expire(world) -> None:
     assert (r.asked_by, r.scope, r.target_id, r.status, r.crops) == ("expiry", "camera", "carbon", "done", out.crops_deleted)
     assert world.one("SELECT centroid_n FROM vision_individual WHERE individual_id='regular'") == (1,)
     assert asyncio.run(d.expire({"carbon": 30.0}, now=NOW)) == []
+
+
+@needs_pg
+def test_a_day_of_pictures_falls_due_together_and_never_early(world) -> None:
+    """The receipt's own time must not say when somebody stood there 30 days ago."""
+    day = datetime(2026, 11, 23, tzinfo=timezone.utc)
+    for cid, at in (("morning", day + timedelta(hours=1)), ("evening", day + timedelta(hours=23))):
+        world.crop(cid, None, at, stream="carbon", thumb=world.pic(cid))
+
+    def due(now):
+        with world.engine.connect() as conn:
+            return set(vsd.unnamed_expired(conn, "carbon", 30.0, now, 200))
+
+    assert due(day + timedelta(days=30, hours=23, minutes=59)) == set()
+    assert due(day + timedelta(days=31)) == {"morning", "evening"}
+
+
+@needs_pg
+def test_an_outage_is_one_receipt_an_hour(world) -> None:
+    world.crop("loose", None, NOW - timedelta(days=40), stream="carbon", thumb=world.pic("loose"))
+    d = vsl.SavedPicturesDeleter(engine=world.engine, bus=None, rpc_bus=None, service=None,
+                                 strip_dir=str(world.strips), files_timeout_sec=1)
+    d.delete_files = world.owner
+    world.fail = "no_confirmation:TimeoutError"
+    for minutes in (0, 5, 55):
+        asyncio.run(d.expire({"carbon": 30.0}, now=NOW + timedelta(minutes=minutes)))
+    assert [r.status for r in world.receipts()] == ["not_done"]
+    world.fail = None
+    (out,) = asyncio.run(d.expire({"carbon": 30.0}, now=NOW + timedelta(minutes=60)))
+    assert out.ok and [r.status for r in world.receipts()] == ["not_done", "done"]
 
 
 # --- over the bus -------------------------------------------------------------------------------------------

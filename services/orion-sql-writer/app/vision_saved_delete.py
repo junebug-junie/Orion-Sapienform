@@ -14,8 +14,8 @@ Order, and why:
    place that holds a copy.
 
 A receipt (``vision_saved_delete_receipt``) is written before step 3 and closed with step 4: who asked, for
-what, how many, from when to when. No receipt possible, no delete. One left at 'started' is a delete that
-died part way. It lists no picture: a list would rebuild when the person was there.
+what, how many, from which day to which. No receipt possible, no delete. One left at 'started' is a delete that
+died part way. It lists no picture and no time of day: either would rebuild when the person was there.
 
 Files first, rows second: the rows are the only record of which files belong to whom. Deleting them
 first would leave pictures on disk that nothing can ever find again.
@@ -229,7 +229,9 @@ def resolve_targets(conn, scope: str, target_id: str) -> Targets:
     return Targets(sorted(crops), sorted(inds), int(unmatched or 0))
 
 
-# Named = a label on the individual, a live link to a person, or a live example for the crop. Only people: other labels are pruned
+# Named = a label on the individual, a live link to a person, or a live example for the crop. The link is a
+# second guard: the person record takes back the link of a group with no label on its next pass, so a link
+# alone does not keep pictures for long. Only people: other labels are pruned
 # by VISION_CROP_RETENTION_DAYS already.
 UNNAMED_EXPIRED_SQL = """
 SELECT c.crop_id FROM vision_crop_observation c
@@ -245,7 +247,9 @@ WHERE c.stream_id = :s AND c.label = 'person' AND c.observed_at < :cut
   AND NOT (c.individual_id IS NULL AND EXISTS (
       SELECT 1 FROM vision_individual_sighting s JOIN vision_individual n ON n.individual_id = s.individual_id
       WHERE s.stream_id = c.stream_id AND c.observed_at BETWEEN s.started_at - interval '1 minute'
-        AND s.ended_at + interval '1 minute' AND n.kind = 'person' AND coalesce(btrim(n.label), '') <> ''))
+        AND s.ended_at + interval '1 minute' AND n.kind = 'person' AND (coalesce(btrim(n.label), '') <> ''
+          OR EXISTS (SELECT 1 FROM person_link nl WHERE nl.source_kind = 'vision_individual'
+                     AND nl.source_ref = n.individual_id AND nl.revoked_at IS NULL))))
 ORDER BY c.observed_at LIMIT :n
 """
 
@@ -255,8 +259,11 @@ def unnamed_expired(conn, stream_id: str, days: float, now: datetime, limit: int
 
     if days <= 0:
         return []
+    # Whole UTC days: everything from one day falls due together, just after midnight. A limit to the second would
+    # make each receipt's own time say when somebody stood there, ``days`` earlier.
+    cut = (now - timedelta(days=days)).astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
     return [r[0] for r in conn.execute(text(UNNAMED_EXPIRED_SQL), {
-        "s": stream_id, "cut": now - timedelta(days=days), "n": limit}).fetchall()]
+        "s": stream_id, "cut": cut, "n": limit}).fetchall()]
 
 
 def make_plan(conn, targets: Targets, *, strip_dir: Optional[str]) -> Plan:
@@ -660,11 +667,11 @@ def _open_receipt(engine, plan: Plan, *, asked_by: str, scope: str, target: str)
     """Committed before any file is asked for. Raises Refused: a delete nobody could account for is not done."""
     from sqlalchemy import text
 
-    receipt_id, at = uuid.uuid4().hex, [r.observed_at for r in plan.crops]
+    receipt_id, at = uuid.uuid4().hex, [r.observed_at.astimezone(timezone.utc).date() for r in plan.crops]
     try:
         with engine.begin() as conn:
             conn.execute(text(
-                f"INSERT INTO {RECEIPT_TABLE} (receipt_id, asked_by, scope, target_id, streams, first_at, last_at) "
+                f"INSERT INTO {RECEIPT_TABLE} (receipt_id, asked_by, scope, target_id, streams, first_day, last_day) "
                 "VALUES (:r, :b, :s, :t, CAST(:st AS text[]), :a, :z)"),
                 {"r": receipt_id, "b": asked_by, "s": scope, "t": target, "a": min(at, default=None),
                  "z": max(at, default=None), "st": sorted({r.stream_id for r in plan.crops})})

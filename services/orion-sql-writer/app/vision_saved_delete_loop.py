@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Sequence
 
 from app.settings import Settings
@@ -39,6 +39,8 @@ EXPIRY_EVERY_SEC = 300.0
 # One pass holds the individuals lock (camera matching waits), so it is kept short.
 EXPIRY_BATCH = 200
 EXPIRY_LOCK_WAIT_SEC = 20.0
+# After a refusal that left a receipt: an outage of the file owner is one receipt an hour, not one a tick.
+EXPIRY_BACKOFF = timedelta(hours=1)
 
 
 def parse_expiry_days(value: str) -> Dict[str, float]:
@@ -70,6 +72,7 @@ class SavedPicturesDeleter:
         self.strip_dir = strip_dir
         self.files_timeout_sec = files_timeout_sec
         self.loop: Optional[asyncio.AbstractEventLoop] = None
+        self.expire_after: Dict[str, datetime] = {}
 
     # --- the file owner -----------------------------------------------------------------------------------
     async def _ask_file_owner(self, req: VisionPictureFilesDeleteV1) -> VisionPictureFilesDeleteResultV1:
@@ -136,11 +139,13 @@ class SavedPicturesDeleter:
     # --- on a clock ---------------------------------------------------------------------------------------
     async def expire(self, days_by_stream: Dict[str, float], *, now: Optional[datetime] = None
                      ) -> List[VisionSavedPicturesDeleteResultV1]:
-        """One bounded pass per camera. Runs again on the next tick, so a refusal only waits."""
+        """One bounded pass per camera. A refusal only waits: "busy" for the next tick, anything else an hour."""
         self.loop = asyncio.get_running_loop()
         now = now or datetime.now(timezone.utc)
         out = []
         for stream, days in days_by_stream.items():
+            if now < self.expire_after.get(stream, now):
+                continue
             def due(conn, stream=stream, days=days) -> Targets:
                 return Targets(unnamed_expired(conn, stream, days, now, EXPIRY_BATCH))
 
@@ -156,6 +161,8 @@ class SavedPicturesDeleter:
             (logger.info if res.ok else logger.warning)(
                 "[SAVED_PICTURES] unnamed_expiry camera=%s days=%s ok=%s crops=%d pictures=%d error=%s",
                 stream, days, res.ok, res.crops_deleted, res.pictures_deleted, res.error)
+            if not res.ok and res.error != "busy":
+                self.expire_after[stream] = now + EXPIRY_BACKOFF
             out.append(res)
         return out
 

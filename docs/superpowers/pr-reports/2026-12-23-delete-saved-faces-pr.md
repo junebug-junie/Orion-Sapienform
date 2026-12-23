@@ -2,10 +2,13 @@
 
 **New database rights in this pull request.** Merging gives `orion_sql_writer` UPDATE on
 `public.vision_ask_picture_verdict` and `public.vision_individual_reanchor`. The pull applies them
-(`scripts/apply_service_grants.py`). No migration.
+(`scripts/apply_service_grants.py`). It also adds one empty table, `vision_saved_delete_receipt`, with SELECT, INSERT and
+UPDATE for `orion_sql_writer`. The pull applies that migration first. Until both are in, every delete refuses and
+touches nothing.
 
 **The expiry starts by itself.** Once orion-sql-writer and orion-vision-host run this, pictures of unnamed people
-on the laptop camera (stream `carbon`) are deleted for good at 30 days old. No other camera.
+on the laptop camera (stream `carbon`) are deleted for good on day 30 or 31. No other camera. The first ones fall due
+about 2027-01-23.
 
 ## Why this exists
 
@@ -36,6 +39,8 @@ out of that store. It does not finish the arc.
   The confirm step counts the picture files and face vectors and says it cannot be undone.
 - "Pictures of people without a name" lists the rest, for every camera, and old pictures sorted into nobody.
 - Pictures of unnamed people on the laptop camera go after 30 days, by the same path.
+- Every delete that asks for files leaves a receipt: who asked, for what, how many, which days, done or not. It lists no
+  picture and no time of day, because either would rebuild when somebody was there.
 - "Deleted" is shown only when the files are confirmed gone and the rows are changed. Anything else says so.
 
 ## What this does not do
@@ -50,7 +55,8 @@ out of that store. It does not finish the arc.
 - Facts and the name of a person stay. A dog or car linked to them is listed with its own Delete.
 - Orion's guesses ("probably X") do not count as X's pictures.
 - After a delete, undoing an older split of that individual cannot restore its old average.
-- UNVERIFIED on the running system: nothing was deployed and no live delete was run. `orion_readonly` may not read
+- UNVERIFIED on the running system: nothing was deployed, no live delete was run, and it was not run on a copy of the
+  live database. The first live proof should be one picture Juniper picks, before any large group. `orion_readonly` may not read
   the crop table, so live counts and the largest live group were not measured.
 
 ## Summary
@@ -59,7 +65,8 @@ out of that store. It does not finish the arc.
   has the files removed, then changes all rows in one transaction.
 - `orion-vision-host` removes the picture files on request. Hub keeps SELECT and a read-only mount.
 - Files first, rows second: a failure leaves the rows, so the same request works again.
-- Per-camera expiry setting, `carbon=30`.
+- Per-camera expiry setting, `carbon=30`. It counts in whole UTC days.
+- A receipt row is saved before any file goes and closed in the same transaction as the rows. No receipt, no delete.
 - `_prune` keeps visits (and unnamed individuals) of a moment that still has an unsorted old person crop.
   Without them nobody can tell whose it is. Those visits turn 90 days old from about now.
 
@@ -87,13 +94,15 @@ not wait inside the reader's transaction.
 - `services/orion-vision-host/app/picture_files.py`, `app/main.py`: removes the files
 - `services/orion-hub/scripts/saved_pictures_routes.py`, `static/js/saved-pictures.js`, `static/js/people.js`, `templates/index.html`: the button
 - `services/orion-hub/scripts/ask_routes.py`, `motion_story_routes.py`: camera pictures are no longer cached by the browser
-- `config/integration/postgres_table_writers.yaml`, `scripts/sql/2026-12-11_create_role_orion_sql_writer.sql`: the two rights
+- `services/orion-sql-db/manual_migration_vision_saved_delete_receipt_v1.sql`: the receipt table
+- `scripts/sql/2026-12-23_grant_orion_readonly_saved_delete_receipt.sql`: lets Orion read the receipts; applied by hand after the merge, under Juniper's standing yes
+- `config/integration/postgres_table_writers.yaml`, `scripts/sql/2026-12-11_create_role_orion_sql_writer.sql`: the writer's rights
 - `config/metrics/metric_definitions.lock.json`: re-locked
 - settings, `.env_example`, compose, READMEs, tests and three CI workflows
 
 ## Schema / bus / API changes
 
-- Added: `VisionSavedPicturesDeleteV1`, `VisionSavedPicturesDeleteResultV1`, `VisionPictureFilesDeleteV1`,
+- Added: table `vision_saved_delete_receipt`; `VisionSavedPicturesDeleteV1`, `VisionSavedPicturesDeleteResultV1`, `VisionPictureFilesDeleteV1`,
   `VisionPictureFilesDeleteResultV1`, `VisionFaceFrameSpanV1`; the two request channels above and their reply channels;
   `GET /api/saved-pictures`, `/count`, `/unnamed`, `POST /api/saved-pictures/delete`
 - Removed: none
@@ -141,6 +150,15 @@ services/orion-sql-writer: pytest test_vision_saved_delete*, test_vision_individ
 tests/test_metric_definition_drift.py                                           63 passed
 ```
 
+After Orion's review (receipt, linked people, whole days), main merged again. Postgres is not reachable from that session, so
+the Postgres tests, six of them new, ran in CI only:
+
+```text
+services/orion-sql-writer: pytest tests/test_vision_saved_delete_pg.py     4 passed, 37 skipped here; CI: see the PR checks
+tests that read the role, writer registry and migration files             870 passed, 61 skipped
+32 static gates from two CI workflows                                     31 passed; check_sentience_instruments ran past my 100 s limit, CI decides
+```
+
 ## Evals run
 
 ```text
@@ -177,10 +195,20 @@ Two review rounds by a separate agent.
 - Finding: "Show more" skipped pictures after a delete.
   - Fix: pages start after the last one shown.
 
+- Finding (Orion): nothing recorded that a delete happened, and a writer that died part way left no sign.
+  - Fix: the receipt.
+- Finding (Orion): the expiry did not look at `person_link`.
+  - Fix: a group with a live link, and old pictures from its visits, stay. The person record takes such a link back on its next
+    pass when the group has no label, so the label is what lasts.
+- Finding (third review round): with exact times, the receipts themselves would log when somebody stood at the camera.
+  - Fix: days only, and the expiry works in whole days, so its own run time says nothing.
+- Finding (third review round): an outage of orion-vision-host would write 288 receipts a day.
+  - Fix: after a refusal the expiry waits an hour.
+
 ## Restart required
 
 ```text
-orion-vision-host, then orion-sql-writer, then orion-hub. Each needs Juniper's yes. The pull applies the two rights first.
+orion-vision-host, then orion-sql-writer, then orion-hub. Each needs Juniper's yes. The pull applies the table and the rights first.
 ```
 
 ## Risks / concerns
@@ -189,10 +217,16 @@ orion-vision-host, then orion-sql-writer, then orion-hub. Each needs Juniper's y
   row, and nothing reported before it is confirmed.
 - Severity: medium. The expiry needs no click. Mitigation: laptop only; a typo in the setting deletes nothing;
   `VISION_UNNAMED_PERSON_EXPIRY_DAYS=` switches it off (needs a restart).
-- Severity: medium. The camera reader waits while a delete runs, up to minutes for a person with thousands of pictures.
+- Severity: medium. The camera reader waits while a delete runs, up to minutes for a person with thousands of pictures. No picture
+  is dropped: they are still saved and get sorted afterwards. How long for the largest live group: not measured.
+- Severity: medium. A delete can remove more than the confirm step counted, when a new picture was sorted into that person in
+  between. The page then shows the number really deleted.
+- Severity: low. A row whose file was already removed, after a crash part way, shows a missing picture until Delete is pressed again.
+  Nothing sweeps for these; the receipt left at `started` shows it.
+- Severity: low. Receipts are never removed. They hold ids, counts and days.
 - Severity: low. A frame kept from a moment with two people goes when either of them is deleted.
 - Severity: low. Unnamed individuals with an unsorted old crop now stay in the matcher past 90 days. How many: not measured.
 
 ## PR link
 
-Not opened.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5838

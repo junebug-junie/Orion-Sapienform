@@ -65,6 +65,13 @@ class LaneMessage:
     can_stop: bool = True
     # The unprompted message of Orion's this one is stamped as answering (first_to_answer).
     answers_outreach: Optional[str] = None
+    # What this turn's saved row will say it answers. The turn holds this same dict, so a stamp that is
+    # handed over while it runs still reaches the row.
+    reply_stamp: Dict[str, Any] = field(default_factory=dict)
+    # The stamp it asked for while an earlier turn held it (first_to_answer).
+    refused_stamp: Optional[Dict[str, Any]] = None
+    # True once Orion's reply is there.
+    answered: bool = False
 
 
 @dataclass(eq=False)
@@ -140,15 +147,35 @@ class ConnectionLanes:
     def first_to_answer(self, message: LaneMessage, stamp: Dict[str, Any]) -> Dict[str, Any]:
         """Only one of her messages is the answer to something Orion sent unprompted. The database shows
         that it was answered only once that turn is over, so while it runs, a message on another lane would
-        be saved as the answer too."""
+        be saved as the answer too. If the first one ends without a reply, the stamp goes to the next one
+        that is still running (_hand_over_stamp)."""
         target = stamp.get("in_reply_to")
         if target and any(
             lane.current is not None and lane.current is not message and lane.current.answers_outreach == target
             for lane in self.lanes.values()
         ):
-            return {}
+            message.refused_stamp = dict(stamp)
+            return message.reply_stamp
         message.answers_outreach = target
-        return stamp
+        message.reply_stamp.update(stamp)
+        return message.reply_stamp
+
+    def _hand_over_stamp(self, message: LaneMessage) -> None:
+        """Her first answer was stopped or failed, so it is saved nowhere. One turn at a time, her next
+        message would have been stamped instead; side by side it is already running without the stamp."""
+        target = message.answers_outreach
+        if not target or message.answered:
+            return
+        heirs = [
+            lane.current for lane in self.lanes.values()
+            if lane.current is not None and not lane.current.stopped and not lane.current.answered
+            and (lane.current.refused_stamp or {}).get("in_reply_to") == target
+        ]
+        if heirs:
+            heir = min(heirs, key=lambda m: str((m.history_item or {}).get("ts") or ""))
+            heir.answers_outreach, stamp, heir.refused_stamp = target, heir.refused_stamp, None
+            heir.reply_stamp.update(stamp or {})
+            logger.info("hub_lane_reply_stamp_moved from=%s to=%s", message.correlation_id, heir.correlation_id)
 
     async def stop(
         self,
@@ -238,6 +265,7 @@ class ConnectionLanes:
         message.closed = True
         if message.history_item is not None:
             message.history_item.pop(STILL_ANSWERING_KEY, None)
+        self._hand_over_stamp(message)
         if lane is not None:
             lane.active_turn.update(correlation_id=None, kind=None)
         self._unfinished -= 1

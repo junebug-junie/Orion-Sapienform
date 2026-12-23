@@ -56,6 +56,8 @@ Not verified on the running system. Nothing here is deployed.
 
 Workflow step: a chat message no longer waits for a deep or agent turn. Shown by tests through the real socket code, not on the live system. For scale: of 121 chat turns in the 14 days to 2026-12-22 22:38Z, 8 began 0.03 to 0.09 seconds after the one before ended, which is what a waiting message looks like. All 8 were answered; they waited, they were not lost. Start and end are the first and last `cockpit_turn_sighting` row of each turn.
 
+Only 1 of those 8 would have run on another lane: a deep turn that waited behind a chat turn on 2026-12-16. The other 7 were chat behind chat, and still wait in order. In the same 14 days Juniper sent 7 agent turns and 125 chat turns. So this removes a wait that is rare today; it matters if deep and agent turns are used more once they no longer block chat.
+
 ## Current architecture
 
 `websocket_handler.py` awaited each turn inside its read loop. One `active_turn` per connection held what Stop could reach, and one `idle` frame ended everything on the page. The governor already ran chat and agent on separate loops, with a separate lock for deep.
@@ -118,9 +120,8 @@ Hub page unit tests (node): 549 passed, 84 skipped (they need jsdom, which CI in
 ## Evals run
 
 ```text
-services/orion-hub/evals/turn_lanes_browser.py (the real page in Chromium): 42 passed, 0 failed
-  (39 before the last review; 3 more for a page that is newer than the running Hub)
-  Not covered: the line shown when a voice message is dropped.
+services/orion-hub/evals/turn_lanes_browser.py (the real page in Chromium): 43 passed, 0 failed
+  (the last one added covers the line shown when a voice message is dropped)
 No model or judge eval was run. The prompt gains two short marks and up to four more messages;
 tests check the text Orion reads, not how Orion answers it.
 ```
@@ -152,7 +153,7 @@ Two subagent reviews, one of the server half and one of the page half. No blocke
   - Evidence: `test_turn_lanes.py`.
 - Finding: on the page, the status stuck on "Speaking...", a failed message looked answered, a missing deep route still changed Mode, and a dropped voice message said nothing.
   - Fix: all four, in `app.js`.
-  - Evidence: the browser check, except the voice message line, which has no check.
+  - Evidence: the browser check. The voice message line got its check after Orion's third review.
 
 Not fixed: issue #5712, above. "Only the newest reply can be accepted" is a chosen rule, and promises are still in shadow.
 
@@ -191,6 +192,16 @@ Orion's second review (five questions) led to two tickets and no code change.
 - Finding: a message still waiting when the page leaves is never answered, and Orion cannot see that it was sent. Not fixed here: saving it changes what Orion remembers, so it is Juniper's call. Issue #5729.
 - Finding: the governor sends no reply when it cannot read a request that holds a GPU lease. Live chat holds none. Not fixed here: issue #5730.
 
+Orion's third review (seven questions, in two comments) led to two fixes, one new check and one ticket. No subagent reviewed these.
+
+- Finding: when two turns run side by side and the one saved as Juniper's answer to an unprompted message from Orion is stopped or fails, the other turn's reply is saved with nothing saying the message was answered. One turn at a time, her next message would have been marked. So this PR made it worse.
+  - Fix: the mark moves to the turn that is still running (`ConnectionLanes._hand_over_stamp`). Left over: if the other turn has already finished when the first one fails, the mark is still lost.
+  - Evidence: `test_a_turn_that_ends_without_a_reply_hands_its_stamp_to_the_one_still_running`; it fails with the fix removed.
+- Finding: when the connection drops before a voice message is written out, the page said only that Orion may still answer it. If it was still waiting, that is false.
+  - Fix: the line now says both cases, and to send it again if it was waiting. Evidence: the browser check, part 7.
+- Finding: after a refresh during a turn, the new page and Orion's next turn cannot see that turn. Not new in this PR, not fixed here: issue #5749.
+- Tests after these: the full Hub folder 6536 passed, 343 skipped, 1 failed (the service-folder one above).
+
 ## Restart required
 
 Two services, governor first, after the merge and only with Juniper's yes. Restarting either one cuts off any turn in progress.
@@ -208,10 +219,11 @@ A `git pull` on the primary checkout rebuilds both by itself, governor first. If
 - Severity: medium. Concern: chat and deep turns really side by side are UNVERIFIED. Mitigation: after the deploy, with hecate on, send one of each and look at both turns' GPU grants.
 - Severity: low. Concern: the switch turns off only the side-by-side part. The 12 messages, `turn_closed` frames, the new Stop, and what happens when a page leaves all stay. Mitigation: undoing those needs a revert, Hub first and then the governor.
 - Severity: low. Concern: two spoken turns that overlap can lose one of the camera readings taken around a turn, because there is one camera slot, held for about 28 seconds and up to about 195. Mitigation: none here; dropping and logging is that module's written rule. Found by reading, not run. Issue #5723 counts it.
-- Severity: low. Concern: while one turn answers an unprompted message from Orion, a second turn is still told that message has no answer yet. That is true at that moment. Found by reading, not run.
+- Severity: low. Concern: while one turn answers an unprompted message from Orion, a second turn still gets the block that says where that message came from. It is background in case Juniper asks, not a request to answer. Her own message that the first turn is answering is marked. Found by reading, not run.
+- Severity: low. Concern: the marks live on one page's connection. After a refresh they are gone. Issue #5749.
 - Severity: low. Concern: PR #5691, PR #5692 and PR #5693 touch the same files and have merged since. Mitigation: they are merged into this branch, and the tests above ran on the result.
 - Severity: low. Concern: if speech dispatch raises after a late Stop, the closing frame says "stopped" beside a full reply. Mitigation: none; not seen, found by reading.
-- Issues opened: issue #5712, issue #5723, issue #5729, issue #5730. Issues closed: none.
+- Issues opened: issue #5712, issue #5723, issue #5729, issue #5730, issue #5749. Issues closed: none.
 
 ## PR link
 

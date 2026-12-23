@@ -1586,7 +1586,9 @@ async def websocket_endpoint(websocket: WebSocket):
                             biometrics_cache=biometrics_cache,
                             harness_rpc_bus=rpc_bus or bus,
                             harness_step_relay=harness_step_relay,
-                            client_meta=reply_stamp or None,
+                            # The dict itself, also when empty: another lane's turn that ends without a
+                            # reply can hand its stamp to this one while it runs (turn_lanes).
+                            client_meta=reply_stamp,
                             # A guest on the game page is never Juniper (scripts/retro_commentary.py).
                             utterance_origin="juniper" if retro_origin == "juniper" else None,
                             # A socket opened from a Docker network (Orion's sandbox) is never her browser
@@ -1677,7 +1679,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 if reply_text:  # A Stop that came too late: the whole reply is on her page.
                     message.stopped = False
                 # Orion's reply joins history (see append_live_assistant_reply).
-                append_live_assistant_reply(history, reply_text, answering=her_item)
+                message.answered = append_live_assistant_reply(history, reply_text, answering=her_item)
                 trim_history_window(history, turns)
                 continue
 
@@ -1751,6 +1753,7 @@ async def websocket_endpoint(websocket: WebSocket):
             # before the split); every later publish on this lane copies from
             # `turn_client_meta`.
             turn_client_meta.update(reply_stamp)
+            message.reply_stamp = turn_client_meta  # a stamp handed over later lands here
             if is_social_room_payload(data):
                 turn_client_meta.update(
                     social_room_client_meta(
@@ -2453,7 +2456,7 @@ async def websocket_endpoint(websocket: WebSocket):
                     continue
 
             if orion_response_text and not workflow_metadata_only:
-                append_live_assistant_reply(history, orion_response_text, answering=her_item)
+                message.answered = append_live_assistant_reply(history, orion_response_text, answering=her_item)
 
             # Keep history bounded (system + last 2*turns messages). Shared
             # with the unified lane above; also fixes the old inline slice,

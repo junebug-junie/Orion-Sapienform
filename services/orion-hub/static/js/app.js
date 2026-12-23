@@ -3337,7 +3337,7 @@ document.addEventListener("DOMContentLoaded", () => {
     turnTracker.running('ws').forEach((turn) => {
       // A voice message with no transcript yet has no line to write the note on.
       if (!turn.node) {
-        appendMessage('System', 'The connection dropped before your voice message was written out. Orion may still answer it, but the reply will not show up here.', 'text-yellow-400');
+        appendMessage('System', 'The connection dropped before your voice message was written out. If Orion had already started on it, the turn finishes and is saved, but the reply will not show up here. If it was still waiting, it was not answered: send it again.', 'text-yellow-400');
       }
       finishTurn(turn, {
         note: 'connection lost',

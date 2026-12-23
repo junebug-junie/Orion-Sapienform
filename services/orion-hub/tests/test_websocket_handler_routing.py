@@ -88,7 +88,7 @@ def test_reply_stamp_is_computed_before_the_lane_split_and_reaches_both_lanes() 
     assert "from scripts.outreach_provenance import reply_stamp_for_session" in source
     stamp = source.index("reply_stamp = rest_note_meta(data) or await reply_stamp_for_session(session_id)")
     split = source.index('if client_mode in ("orion", "agent") and settings.ORION_UNIFIED_TURN_ENABLED:')
-    unified = source.index("client_meta=reply_stamp or None,")
+    unified = source.index("client_meta=reply_stamp,")
     build = source.index("turn_client_meta = dict(client_meta)")
     legacy = source.index("turn_client_meta.update(reply_stamp)")
     publish = source.index('_schedule_publish(publish_chat_history(bus, [user_env]), "chat.history user")')

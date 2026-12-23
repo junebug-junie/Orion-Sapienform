@@ -17,7 +17,8 @@ It checks:
   5. A crash that was already reported is not shown twice, and the message that failed says so.
   6. A spoken message gets its clock when its transcript arrives. When a reply has been spoken, the status
      line stops saying "Speaking..." while another turn still runs.
-  7. When the socket drops, the clocks freeze and say so, and the reconnected page can send again.
+  7. When the socket drops, the clocks freeze and say so, and the reconnected page can send again. A voice
+     message with no transcript yet has no line of its own, so the page says what may have happened to it.
   8. The HTTP path keeps its own clock.
   9. A Hub from before turn_closed (it does not say "turn_closed_frames" when the socket opens) still ends
      a turn on its idle frame. The page is served from the checkout, so after a pull it can be newer than Hub.
@@ -144,6 +145,14 @@ def run(shot: str | None = None) -> int:
                 page.wait_for_timeout(50)
             return sent[-1]
 
+        def speak() -> dict:
+            before = len(sent)
+            page.dispatch_event("#recordButton", "pointerdown", {"pointerId": 1, "button": 0})
+            page.wait_for_timeout(1500)
+            page.dispatch_event("#recordButton", "pointerup", {"pointerId": 1, "button": 0})
+            page.wait_for_timeout(1500)
+            return sent[-1] if len(sent) > before else {}
+
         def message(text: str):
             return page.locator('#conversation [data-role="user"]', has_text=text)
 
@@ -237,12 +246,7 @@ def run(shot: str | None = None) -> int:
         check("hub_turn_failed" in page.inner_text("#conversation"), "a crash nothing else reported is shown")
 
         # 6
-        before = len(sent)
-        page.dispatch_event("#recordButton", "pointerdown", {"pointerId": 1, "button": 0})
-        page.wait_for_timeout(1500)
-        page.dispatch_event("#recordButton", "pointerup", {"pointerId": 1, "button": 0})
-        page.wait_for_timeout(1500)
-        spoken = sent[-1] if len(sent) > before else {}
+        spoken = speak()
         check(bool(spoken.get("audio")) and bool(spoken.get("client_turn_id")), "a spoken message is sent with its own id")
         if spoken.get("client_turn_id"):
             check(page.is_visible("#stopButton"), "it can be stopped before it has a line on the page")
@@ -265,9 +269,13 @@ def run(shot: str | None = None) -> int:
 
         # 7
         send("Cut off question")
-        page.wait_for_timeout(300)
+        voice = speak()
         sockets[-1].close()
         page.wait_for_timeout(200)
+        shown = page.inner_text("#conversation")
+        check(bool(voice.get("audio")) and shown.count("The connection dropped before your voice message") == 1
+              and "If Orion had already started on it" in shown and "not answered: send it again" in shown,
+              "a voice message lost before its transcript says both what may have happened and what to do")
         check("connection lost" in clock("Cut off question") and not ticking("Cut off question"), "a dropped socket freezes the clock and says so")
         check(not page.is_visible("#stopButton"), "no Stop for a turn this page cannot reach")
         page.wait_for_timeout(2500)

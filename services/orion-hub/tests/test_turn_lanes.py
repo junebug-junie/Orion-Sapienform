@@ -489,7 +489,41 @@ def test_only_the_first_of_two_open_turns_is_her_answer_to_an_outreach(hub, monk
         await _until(lambda: page.closed() == ["yes, tell me"])
         page.send(_msg("as I said, yes", DEEP, no_write=False))
         await _until(lambda: len(model.started) == 3)
-        assert meta["as I said, yes"] == "out-1", "the turn that held it died unsaved, so it is free again"
+        assert meta["as I said, yes"] is None, "the turn that was already running holds it now"
+        model.crash("what is for lunch"), model.crash("as I said, yes")
+        await _until(lambda: len(page.closed()) == 3)
+        page.send(_msg("hello?", no_write=False))
+        await _until(lambda: len(model.started) == 4)
+        assert meta["hello?"] == "out-1", "every turn that held it died unsaved, so it is free again"
+    hub(scenario)
+
+
+@pytest.mark.parametrize("first_reply, moved", [("", True), ("Here it is.", False)])
+def test_a_turn_that_ends_without_a_reply_hands_its_stamp_to_the_one_still_running(hub, monkeypatch, first_reply, moved):
+    """Otherwise the reply that is saved clears the outreach and nothing says it was answered."""
+    async def stamp(_sid):
+        return {"in_reply_to": "out-1", "in_reply_to_source": "curiosity_outreach"}
+    monkeypatch.setattr(wh, "reply_stamp_for_session", stamp)
+    monkeypatch.setattr(hub.main, "bus", object())
+    import orion.hub.turn_orchestrator as orch
+    saved, inner = {}, orch.run_unified_turn
+
+    async def spy(websocket, **kwargs):
+        frames = await inner(websocket, **kwargs)
+        saved[kwargs["user_message"]] = dict(kwargs["client_meta"])  # the row is written at the end of a turn
+        return frames
+    monkeypatch.setattr(orch, "run_unified_turn", spy)
+
+    async def scenario(page, model):
+        page.send(_msg("yes, tell me", DEEP, no_write=False))
+        await _until(lambda: model.started == ["yes, tell me"])
+        page.send(_msg("so, what was it", no_write=False))
+        await _until(lambda: len(model.started) == 2)
+        model.finish("yes, tell me", first_reply)
+        await _until(lambda: page.closed() == ["yes, tell me"])
+        model.finish("so, what was it", "This.")
+        await _until(lambda: len(page.closed()) == 2)
+        assert saved["so, what was it"] == (await stamp(None) if moved else {})
     hub(scenario)
 
 

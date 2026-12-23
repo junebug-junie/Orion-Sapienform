@@ -544,7 +544,8 @@ def test_a_brief_that_breaks_its_contract_does_not_quote_what_orion_wrote(monkey
     monkeypatch.setattr(mod, "carry_prompt", lambda cid, body: body * 20)   # over the brief's 20,000 characters
     d, _ = _letter_desk(None)
     res = asyncio.run(d.order(order(event_ref="dream_day:2026-11-12#new0", concern_text="a private line about the fan")))
-    assert res.status == "refused" and "does not fit its contract" in res.detail and "private line" not in res.detail
+    assert res.status == "refused" and "does not fit its contract" in res.detail
+    assert "string_too_long" in res.detail and "I am following up" not in res.detail and "input_value" not in res.detail
 
 
 def test_next_letter_stores_nothing_without_a_finished_reply():

@@ -45,6 +45,9 @@ INTENTION_DELIVER_PATH = "/api/intention/deliver"
 # into X" dig on the agent lane, Bonsai 2 27B) needed ~1,757 s of FCC work in total (attempt 1 cut at its 1,440 s
 # motor budget, attempt 2 finished in 317 s from the carried findings); consult turns on the same seam run at 3600.
 INTENTION_TURN_TIMEOUT_SEC = 3600.0
+# How long after an order leaves Prime Hub may still start its run (``IntentionOrderV1.start_by``). Prime itself waits 45 s for the
+# answer and then sends the order again, so a run started later than this answers nobody.
+ORDER_START_SEC = 120.0
 CONCERN_ID_PATTERN = r"^[0-9a-f]{16}$"
 
 # One value per adapter. ``letter_thread`` was declared for a letter adapter that was never built: a letter thread is an
@@ -134,6 +137,9 @@ class IntentionOrderV1(_Model):
     # What the concern says (PrimeConcernV1.text). Sent for ``own_choice`` only: Hub has no other way to know it, and an
     # older orion-hub answers 422 to an unknown key.
     concern_text: Optional[str] = Field(default=None, max_length=1000)
+    # Hub starts no run after this. Without it an order stuck in Hub could start one after Prime had closed the take-on and
+    # read "no such run" as the end of it. Sent with every order: an older orion-hub answers 422, which Prime retries.
+    start_by: Optional[AwareDatetime] = None
 
 
 IntentionOrderStatus = Literal["submitted", "exists", "refused", "unavailable"]

@@ -646,15 +646,22 @@ letter thread, a dream's concern, a funded event, a concern Prime wrote. Prime s
 (`IntentionOrderV1.concern_text`); nobody reads the letter or the dream for it, so there is no new grant. The turn is told
 what it holds, where it came from and why, that it may use any tool it already has, and that a refusal is not to be worked
 around. Same act, same durable run, same 24 h from the order, reply to the next daily letter. One of these is open at a time
-(`ONE_AT_A_TIME`), apart from the attention win's one. A specific adapter always wins, and its refusal is final. The same event
-cannot be taken on again for 24 h after it ended, however it ended and whatever id its concern has by then (`RETAKE_SEC`); the
-refusal says when it can. The concern's words and the why are quoted in the turn's prompt as notes, not instructions.
+(`ONE_AT_A_TIME`), apart from the attention win's one. A specific adapter always wins, and its refusal is final. The same event,
+whatever id its concern has by then, waits before it can be taken on again: 24 h when a reply was stored or Prime let it go
+(`RETAKE_SEC`), 2 h when it ended with no reply for another reason (`RETAKE_FAILED_SEC`), and 24 h after the second such end within
+24 h. So one event gets at most two runs in any 24 h. The refusal says which it was and when it can go again. The turn is told the
+command that opens where the concern came from, or that none does (`own_choice.how_to_open`). The concern's words and the why are quoted in the turn's prompt as notes, not instructions.
 
-**A take-on that ends without a delivery stops its run.** Prime asks orion-durable-runs once to cancel it, also when the order's
+**A take-on that ends without a delivery stops its run.** Prime asks orion-durable-runs to cancel it, also when the order's
 answer was lost (the run may exist) and when the run could not be read 30 times in a row. Not when the run ended, when Hub
-refused the order, or when the carry turn already answered the concern. A 404 is normal. A failed cancel is logged
-(`prime_intention_run_cancel_failed`) and the close goes on: that run then ends by itself, at its own deadline at the latest
-(24 h for these), and its reply is not stored.
+refused the order, or when the carry turn already answered the concern. The act closes at once either way. When
+orion-durable-runs did not say the run is over, the ended take-on keeps `cancel_until` (the run's latest deadline, saved in
+`orion:prime:intentions`) and Prime asks again once a minute. Until that is settled the run counts as open for `ONE_AT_A_TIME`, and the
+frame and the refusal say so. It is settled when the run's status is terminal, when `cancel_until` passes
+(`prime_intention_run_cancel_given_up`), or on a 404 later than 10 min after the close (`CANCEL_404_FINAL_SEC`). An earlier 404 can
+mean Hub is still starting the run: each order carries `IntentionOrderV1.start_by`, 120 s after it was sent, and Hub starts no run
+later than that. A letter fix starts through Cortex, which has no such limit, so its 404 is never final. A run that had already
+finished delivers nothing, and the ended take-on's note says so. Failures log `prime_intention_run_cancel_failed`.
 
 **An order sent again** (its answer was lost) keeps its words after the concern is gone: they are read from the record of ended
 concerns. For a general take-on and an attention win the order names the latest deadline the act can wait for
@@ -670,15 +677,16 @@ question cannot go (one is waiting, one of Prime's is open, or Hub's answer coul
 before Prime thinks.
 
 Deploy order for these: orion-durable-runs, then orion-hub, then orion-mind. orion-mind last matters most for a promise: an
-older Hub refuses that order, and a refusal spends the concern's one run. For `own_choice` an older Hub or durable-runs answers
-422 and Prime asks again.
+older Hub refuses that order, and a refusal spends the concern's one run. An older Hub answers every order from this orion-mind
+with 422 (it does not know `start_by`); Prime asks again, so nothing goes out until Hub is updated.
 
 Rolling back past 2026-12-23 goes the other way round: orion-mind first, then the clean-up script with orion-mind stopped, then
 orion-hub, then orion-durable-runs. `services/orion-durable-runs/app/needs_reader.py` reads `orion:prime:intentions` strictly: an
-older orion-durable-runs that finds one `own_choice` (or its `carry_ref`) reads the whole record as unread
+older orion-durable-runs that finds one `own_choice`, `carry_ref` or `cancel_until` reads the whole record as unread
 (`physiology_needs_prime_intentions_unreadable`), and the needs then lose what Prime has taken on. An older orion-hub refuses the
 order's words with 422. The hazard for orion-mind itself and the script are the ones below, with `--own-choices-only` instead of
-`--attention-wins-only` (which takes both kinds out).
+`--attention-wins-only` (which takes both kinds out). The script also takes out `carry_ref` and `cancel_until`: the older image never
+asks for a cancel again, so such a run goes on until its own deadline.
 
 Rolling back orion-mind past 2026-12-22 while `orion:prime:intentions` names an `attention_win` (open or done): the older
 image cannot read the record, logs `prime_intentions_load_failed` and starts empty, and its next save overwrites the whole

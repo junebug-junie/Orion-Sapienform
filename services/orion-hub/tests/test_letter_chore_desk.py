@@ -352,6 +352,12 @@ def kick(world, bus):
     return go(k(world.kicked[0], label="letter fix"))
 
 
+def test_an_order_past_its_last_start_never_reaches_cortex(world):
+    result = go(world.intentions().order(order(start_by=NOW - timedelta(seconds=1))))
+    assert result.status == "unavailable" and "send it again" in result.detail and world.kicked == []
+    assert go(world.intentions().order(order(start_by=NOW))).status == "submitted"
+
+
 def test_the_kickoff_envelope_is_what_cortex_reads_as_a_durable_run(world):
     bus = Bus({"status": "accepted"})
     assert kick(world, bus) == ("accepted", None)

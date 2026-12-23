@@ -65,7 +65,7 @@ Prime (orion-mind) offers and orders; Hub builds the run and stores the reply; o
 
 ## Schema / bus / API changes
 
-- Added: `IntentionSource` value `own_choice`; optional `IntentionOrderV1.concern_text` (sent for `own_choice` only); optional `carry_ref` on an ended take-on in Redis `orion:prime:intentions` (written for `own_choice` only). All are additive on models that refuse unknown values.
+- Added: `IntentionSource` value `own_choice`; optional `IntentionOrderV1.concern_text` (sent for `own_choice` only); optional `carry_ref` on an ended take-on in Redis `orion:prime:intentions` (written for `own_choice` only); optional `cancel_until` there too (only while a cancel is owed); optional `IntentionOrderV1.start_by` (sent with every order). All are additive on models that refuse unknown values.
 - `GET /runs/<id>` in orion-durable-runs: the `carry` part now also says `route_target` and `horizon_at`. `IntentionOrderV1.horizon_at` existed; it is now also sent for `own_choice` and `attention_win`.
 - Bus: none. HTTP routes: none.
 - Database: **no migration and no new grant.** `orion_hub` already has SELECT on `cockpit_turn_sighting` and `harness_turn_trace`, and SELECT and INSERT on `orion_letter_input`, in its role files. The live grants were not checked separately.
@@ -137,7 +137,7 @@ A subagent reviewed the diff.
 
 A second, independent review of `88e60570d7..10f63eeec0` found seven more.
 
-- **One event could be taken on again and again.** "Once" went by the concern's id, and an event dropped and added again gets a new id. The end of a general take-on now keeps what it was about (`PrimeIntentionDoneV1.carry_ref`). The same thing is refused for 24 h after it ended, however it ended, and the refusal says when it can go again. Prime's list does not offer it in that time. The list of ended take-ons holds 30; an entry that still counts stays past that. Other sources are unchanged.
+- **One event could be taken on again and again.** (The wait was changed later, see Orion's round 1.) "Once" went by the concern's id, and an event dropped and added again gets a new id. The end of a general take-on now keeps what it was about (`PrimeIntentionDoneV1.carry_ref`). The same thing is refused for 24 h after it ended, however it ended, and the refusal says when it can go again. Prime's list does not offer it in that time. The list of ended take-ons holds 30; an entry that still counts stays past that. Other sources are unchanged.
 - **A run could keep working for nobody.** Every close without a delivery now tries once to cancel, also when the order's answer was lost and after 30 failed reads. Not when the run ended, Hub refused, `not_before` still held the order, or the carry turn already answered the concern. A failed cancel is logged as a warning and does not stop the close.
 - **A lost order answer could throw away a finished reply.** Hub now looks for the run before an adapter may refuse, for every source, and answers with the run's own route and first deadline. When no run exists, the same refusals still apply. Prime finds the concern's words in its record of ended concerns.
 - **A late order could outlive its act.** `horizon_at` is now sent for a general take-on and an attention win, never later than the act can wait, also after a pause. Hub gives the run the earlier of the two times.
@@ -145,9 +145,38 @@ A second, independent review of `88e60570d7..10f63eeec0` found seven more.
 - **The rollback order was missing.** It is under "Rolling back", with the reason.
 - **This report was wrong about the durable-runs tests.** Corrected above.
 
-What remains if the cancel itself fails: the run goes on until it finishes or reaches its deadline (at most 24 h for these two kinds), spends its share of the agent lane, and its reply is not stored. Another general take-on can start beside it, so two can run at once. The same can happen if Hub is still starting the run when the cancel arrives and finds nothing. The cancel is not tried again.
+Orion's round 1 on PR #5845:
 
-Open for Juniper: a promise made in a curiosity message **to her** is answered in the letter, not in her chat. That matches how the turn is already classed. 3 such promises in 45 days.
+- **The turn was told it could open things it cannot.** The prompt named "letters, dreams, turns, acts and runs". It now names the one command that opens where the concern came from, or says there is none and the quoted words are all it has. "Check whether it is already done" points to things that open: what was merged, the acts and life of a day, the digs of a day, and memories. The letter prompt for a promise was corrected the same way. No turn is sent to `dream-day`, because that leaves a receipt the night's dream checks. No grant was added. The table is below.
+- **A failure cost a whole day.** The wait is now 24 h when a reply was stored or Prime let it go, and 2 h when it ended with no reply for another reason. A second such end within 24 h waits 24 h from that end. The refusal says which, and when. A test takes one failing event on at the first allowed minute for five days: at most 2 runs in any 24 h.
+
+| What the concern came from | What opens it, as `orion_readonly` | Tried live, read-only, 2026-12-23 |
+|---|---|---|
+| A thread in a daily letter | `day-letter <date> 1` | Opens, after the fix below |
+| A dream's concern (`dream_day`) | `sky experience:dream_day:<date>`: the record of the dream, without its blind list of replay pairs | Opens |
+| A curiosity run | `sky experience:curiosity_run:<id>` | Opens |
+| A visit to the office | `sky experience:office_session:<id>` | Opens |
+| A game sitting | `sky experience:retro_play:sitting:<id>` | Opens |
+| An ask, a reading seed | Nothing: no SELECT, and no dig | Refused |
+| A cabinet reading, a memory event, any other kind | Nothing: no dig opens one by its reference | Not tried one by one |
+| Prime's own words | There is no record behind them | |
+| A promise's turn | `sky corr:<turn>`: its stages and what shares its id. The turn's words are already in the prompt | Opens |
+
+- **Different from what the review said about dreams.** `dream_hypothesis` and `dream_cycle` are closed. The dream's day is not: `orion_scope.dream_day` is a view without the blind column, granted on 2026-12-02 (`scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_sources.sql`), and `sky` reads it. So the prompt names that command instead of saying the dream cannot be opened.
+- **`dig day-letter` opened no letter at all.** Its SQL held a backslash, and the read-only door refuses every statement with one. The old test used a fake that never asked the door. Fixed in `orion/dig/day_letter.py`, with a test. The letter fix of PR #5802 tells its turn to use the same command, so it was broken there too.
+
+Asked for by Juniper after the draft opened:
+
+- **A cancel that failed was never tried again.** Now it is, once a minute, until orion-durable-runs says the run is over or the run's latest deadline has passed. Until then the run counts as open, so no second one of its kind starts beside it, and Prime's list and the refusal say why. The act still closes at once. What is owed is saved (`cancel_until`), so it survives a restart.
+- **"No such run" was taken as proof.** Hub may still be starting it. Every order now names the last moment its run may start (`start_by`, 120 s after it was sent), and Hub checks that right before it starts one. After that, Hub's client can spend at most 45 s more. So "no such run" is final 10 minutes after the close; the rest is room for a slow insert and clocks that differ. This also closes the other side: Hub cannot start a run after the cancel was settled. A cancelled run is never started again by a repeated order: orion-durable-runs keeps the first record.
+- **A letter fix starts through Cortex,** which has no such last moment. There, "no such run" is never final, and Prime asks until the deadline.
+- **A run that finished before the cancel landed delivers nothing.** Prime let it go, or its act had already closed as not carried. That was the rule before. The ended take-on's note now says the run had finished and its reply was not passed on, with the run's id. The reply stays in the run's own record.
+
+What truly remains: if orion-durable-runs cannot be reached until the run's latest deadline, Prime stops asking and the slot frees. A run that gave way to a body session gets that wait added to its own deadline, so in that case it could still be working then. A letter fix whose start is stuck in Cortex past the deadline is not covered either.
+
+CI: `test_a_brief_that_breaks_its_contract_does_not_quote_what_orion_wrote` failed only in the full Hub folder. The full run was repeated with one line added to the test, which showed that the module it patched was not the one the desk came from (another test reloads `scripts`). It now patches the desk's own globals. No other new test had the same mistake.
+
+Decided by Juniper on 2026-12-23: a promise made in a curiosity message to her is answered in the letter, not in her chat. That matches how the turn is already classed. 3 such promises in 45 days.
 
 ## Restart required
 
@@ -157,24 +186,24 @@ Not done. The order matters:
 2. `orion-hub`
 3. `orion-mind`, last
 
-If orion-mind goes before orion-hub, an older Hub refuses a promise made outside a chat, and that spends the concern's one run. For the general take-on an older Hub or durable-runs answers 422, and Prime asks again.
+If orion-mind goes before orion-hub, an older Hub refuses a promise made outside a chat, and that spends the concern's one run. An older Hub answers every order from the new orion-mind with 422, because it does not know `start_by`. Prime asks again, so nothing goes out until Hub is updated.
 
 ### Rolling back
 
 The other way round:
 
 1. Stop `orion-mind`.
-2. With it stopped, run `scripts/prime_state_to_plain.py --redis-url <url> --own-choices-only --apply`. It takes out the `own_choice` entries and the new field.
+2. With it stopped, run `scripts/prime_state_to_plain.py --redis-url <url> --own-choices-only --apply`. It takes out the `own_choice` entries and the two new fields. What was still owed as a cancel is forgotten, so such a run goes on until its own deadline.
 3. Start the older `orion-mind`.
 4. `orion-hub`, then `orion-durable-runs`.
 
-Why this order: orion-mind writes `orion:prime:intentions`, and both orion-mind and orion-durable-runs (`services/orion-durable-runs/app/needs_reader.py:90`) read it strictly. An older orion-mind that finds one `own_choice` starts empty, and its next save wipes every take-on. An older orion-durable-runs reads the whole record as unread, so the body's needs no longer count what Prime took on. And a newer orion-mind facing an older Hub sends orders that Hub cannot read.
+Why this order: orion-mind writes `orion:prime:intentions`, and both orion-mind and orion-durable-runs (`services/orion-durable-runs/app/needs_reader.py:90`) read it strictly. An older orion-mind that finds one `own_choice`, `carry_ref` or `cancel_until` starts empty, and its next save wipes every take-on. An older orion-durable-runs reads the whole record as unread, so the body's needs no longer count what Prime took on. And a newer orion-mind facing an older Hub sends orders that Hub cannot read.
 
 An older Hub already knows `IntentionOrderV1.horizon_at` (PR #5769). A Hub from before that answers 422, and Prime asks again. orion-durable-runs never sees that key: it gets the time in the run's own deadline, as before.
 
 ## Risks / concerns
 
-- Severity: medium. The general turn is open-ended. Mitigation: one at a time, one run per concern, the same thing at most once a day, one hour, the body economy's price, and the existing doors.
+- Severity: medium. The general turn is open-ended. Mitigation: one at a time, one run per concern, the same thing at most twice in 24 h, one hour, the body economy's price, and the existing doors.
 - Severity: low. A letter can name a thread that came from a take-on's reply, which can be taken on again. Mitigation: at most one step per daily letter, and one open at a time.
 - Severity: low. A question can lose a word or two where an id was. The act's note names what was taken out.
 - Severity: low. A project step and a project choice also count their deadline from the order and send no `horizon_at`, so an order answered late can still outlive their act. That was so before this change and was left alone.

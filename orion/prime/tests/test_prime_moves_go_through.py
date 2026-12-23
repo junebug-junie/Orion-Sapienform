@@ -290,15 +290,19 @@ def carried(st, c, now, outcome="not_carried"):
     return it.finish(st, it.find_open(st, c.concern_id), outcome=outcome, note="x", now=now)
 
 
-@pytest.mark.parametrize("outcome", ["carried", "not_carried", "let_go", "expired"])
-def test_the_same_event_cannot_be_taken_on_again_under_a_new_id_for_a_day(outcome):
+@pytest.mark.parametrize("outcome,hours,why", [
+    ("carried", 24, "its reply was stored, so I wait a day"), ("let_go", 24, "I let it go, so I wait a day"),
+    ("not_carried", 2, "no reply came of it, so I wait two hours"), ("expired", 2, "no reply came of it, so I wait two hours"),
+])
+def test_the_same_event_waits_a_day_after_a_reply_or_a_let_go_and_two_hours_after_a_failure(outcome, hours, why):
     """An event dropped and added again gets a new concern id, so "once" by id alone let one event run all day."""
     st = carried(it.PrimeIntentionsStateV1(), held(ref=LETTER), T0, outcome)
     again, other = held("b" * 16, f" {LETTER.upper()} "), held("c" * 16, DREAM)
     state = PrimeStateV1(concerns=[again, other])
-    soon, later = T0 + timedelta(hours=23, minutes=59), T0 + timedelta(hours=24)
+    later = T0 + timedelta(hours=hours)
+    soon = later - timedelta(minutes=1)
     refusal = it.take_on_refusal(again.concern_id, state, st, soon, enabled=True)
-    assert "about this same thing" in refusal and f"again after {later:%Y-%m-%d %H:%MZ}" in refusal
+    assert "about this same thing" in refusal and why in refusal and f"again after {later:%Y-%m-%d %H:%MZ}" in refusal
     assert it.no_take_on_ids(st, state.concerns, soon) == {"a" * 16, again.concern_id}
     frame = build_frame(state, FrameInputs(now=soon, take_on=True, no_take_on=it.no_take_on_ids(st, state.concerns, soon)))
     marked = [x for x in frame.splitlines() if x.startswith("- concern_id") and "you can take this on" in x]
@@ -308,15 +312,122 @@ def test_the_same_event_cannot_be_taken_on_again_under_a_new_id_for_a_day(outcom
     assert again.concern_id not in it.no_take_on_ids(st, state.concerns, later)
 
 
+@pytest.mark.parametrize("run_minutes", [0, 30, 11 * 60])
+def test_one_event_that_keeps_failing_gets_at_most_two_runs_in_any_day(run_minutes):
+    """Dropped, added again under a new id and taken on at the first minute it may be, for five days."""
+    st, now, starts = it.PrimeIntentionsStateV1(), T0, []
+    while now < T0 + timedelta(days=5):
+        c = held(f"{len(starts):016x}", LETTER)
+        if it.take_on_refusal(c.concern_id, PrimeStateV1(concerns=[c]), st, now, enabled=True) is None:
+            starts.append(now)
+            now += timedelta(minutes=run_minutes)
+            st = carried(st, c, now)
+            for i in range(it.MAX_DONE):          # other take-ons push it past the list's size
+                st = carried(st, held(f"f{len(starts):03x}{i:012x}", f"turn:{TURN}"), now)
+        now += timedelta(minutes=5)
+    assert max(sum(s <= x < s + timedelta(hours=24) for x in starts) for s in starts) == 2 and len(starts) >= 5
+
+
+def test_a_second_failure_in_a_day_waits_the_day_and_one_long_after_does_not():
+    first, second = held(ref=LETTER), held("b" * 16, LETTER)
+    again = held("c" * 16, LETTER)
+    state = PrimeStateV1(concerns=[again])
+    for gap, wait, why in ((23, 24, "the second time in a day"), (25, 2, "so I wait two hours")):
+        end = T0 + timedelta(hours=gap)
+        st = carried(carried(it.PrimeIntentionsStateV1(), first, T0), second, end)
+        assert why in it.take_on_refusal(again.concern_id, state, st, end + timedelta(hours=wait, minutes=-1), enabled=True)
+        assert it.take_on_refusal(again.concern_id, state, st, end + timedelta(hours=wait), enabled=True) is None
+
+
+# --- a take-on whose run is not known to have stopped -------------------------------------------------------------------
+
+WIN = "attention_win:{}0000000-0000-0000-0000-000000000001"
+
+
+def stopping(c, *, until, outcome="let_go"):
+    source = it.adapter_for(c.event_ref).SOURCE
+    act = it.make_act(c.concern_id, source=source, horizon_sec=3600)
+    st = it.take_on(it.PrimeIntentionsStateV1(), c, why="w", thought_id="t", act=act, horizon_sec=3600, not_before=None, now=T0)
+    return it.finish(st, st.open[0], outcome=outcome, note="let go: x", now=T0, cancel_until=until)
+
+
+@pytest.mark.parametrize("ref,same,other", [(LETTER, DREAM, WIN.format(2)), (WIN.format(1), WIN.format(2), DREAM)])
+def test_a_run_not_known_to_have_stopped_counts_as_open_until_its_latest_deadline(ref, same, other):
+    until = T0 + timedelta(hours=5)
+    first, second, free = held(ref=ref), held("b" * 16, same), held("c" * 16, other)
+    st = stopping(first, until=until)
+    state = PrimeStateV1(concerns=[second, free])
+    soon = until - timedelta(minutes=1)
+    refusal = it.take_on_refusal(second.concern_id, state, st, soon, enabled=True)
+    for words in ("was told to stop and that is not confirmed yet", first.concern_id, "one at a time", f"until {until:%Y-%m-%d %H:%MZ} at the latest"):
+        assert words in refusal
+    assert it.no_take_on_ids(st, state.concerns, soon) == {first.concern_id, second.concern_id}
+    assert it.take_on_refusal(free.concern_id, state, st, soon, enabled=True) is None
+    [line] = it.frame_lines(st, soon)
+    assert "Its run was told to stop and that is not confirmed yet" in line and f"until {until:%Y-%m-%d %H:%MZ} at the latest" in line
+    # The end: nothing is held past the run's latest deadline, even if nobody ever answered.
+    assert it.take_on_refusal(second.concern_id, state, st, until, enabled=True) is None
+    assert "told to stop" not in it.frame_lines(st, until)[0] and it.no_take_on_ids(st, state.concerns, until) == {first.concern_id}
+
+
+def test_an_owed_cancel_outlasts_the_done_lists_size_and_stays_in_the_frame():
+    until = T0 + timedelta(hours=5)
+    st = stopping(held(ref=WIN.format(1)), until=until)
+    for i in range(it.MAX_DONE + 3):
+        st = carried(st, held(f"{i:016x}", f"turn:{TURN}"), T0)
+    st = it.PrimeIntentionsStateV1.model_validate_json(st.model_dump_json())
+    assert [d.cancel_until for d in it.owed_cancels(st)] == [until] and "told to stop" in it.frame_lines(st, T0)[0]
+    st = carried(st, held("e" * 16, f"turn:{TURN}"), until)
+    assert it.owed_cancels(st) == [] and len(st.done) == it.MAX_DONE
+
+
+def test_cancel_until_is_saved_only_when_owed():
+    assert "cancel_until" not in stopping(held(ref=LETTER), until=None).model_dump(mode="json")["done"][0]
+    assert "cancel_until" not in stopping(held(ref=LETTER), until=T0).model_dump(mode="json")["done"][0]
+    assert stopping(held(ref=LETTER), until=T0 + timedelta(hours=1)).model_dump(mode="json")["done"][0]["cancel_until"]
+
+
+# --- the prompts name only what opens -----------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("ref,command", [
+    (LETTER, "day-letter 2026-12-19 1"), (DREAM, "sky experience:dream_day:2026-12-19"),
+    ("curiosity_run:abc123def456", "sky experience:curiosity_run:abc123def456"),
+    ("office_session:cam0-5000aa", "sky experience:office_session:cam0-5000aa"),
+    ("retro_sitting:773f6cc4", "sky experience:retro_play:sitting:773f6cc4"),
+])
+def test_a_record_that_opens_is_named_with_the_dig_that_opens_it(ref, command):
+    prompt = own_choice.adapt(ref, {"concern_text": "the fan"}, why="w", now=T0).prompt
+    assert f"`python -P -m orion.dig {command}` opens" in prompt and "all there is" not in prompt
+
+
+@pytest.mark.parametrize("ref", ["orion_ask:ask-1", "world_pulse_read_seed:reading:1", "cabinet_reading:athena:2026-12-19T00:00:00Z",
+                                 "memory_event:1", "curiosity_run:abc; rm x", "dream_day:2026-12-19#new0`; x"])
+def test_a_record_nothing_opens_says_the_words_are_all_there_is(ref):
+    prompt = own_choice.adapt(ref, {"concern_text": "the fan"}, why="w", now=T0).prompt
+    assert "I have no command that opens that record: the quoted words are all I have to go on." in prompt
+    assert "There is no record behind it" in own_choice.adapt("prime_concern:x", {"concern_text": "t"}, why="w").prompt
+
+
+def test_the_letter_prompts_never_claim_more_than_opens_and_never_send_a_turn_to_dream_day():
+    from orion.dig.__main__ import HELP
+
+    promise = turn_promise.adapt(f"turn:{TURN}", {"promises_made": [{"quote": "I will look."}], "ingress_source": "consult", "session_id": "consult-x", "promised_at": T0}, why="w", now=T0)
+    assert promise.route == "next_letter" and f"`python -P -m orion.dig sky corr:{TURN}` shows what was recorded of that turn" in promise.prompt
+    for prompt in (promise.prompt, own_choice.adapt(DREAM, {"concern_text": "x"}, why="w", now=T0).prompt):
+        assert "turns, acts and runs" not in prompt and "lists what I can open" not in prompt and "orion.dig dream-day" not in prompt
+        named = {w.split("`")[0].split()[0] for w in prompt.split("python -P -m orion.dig ")[1:]}
+        assert {"history", "organs", "digs", "know"} <= named and all(f"\n  {n} " in HELP for n in named)
+
+
 def test_the_end_of_a_general_take_on_outlasts_the_done_lists_size_and_other_entries_do_not():
-    st = carried(it.PrimeIntentionsStateV1(), held(ref=LETTER), T0)
+    st = carried(it.PrimeIntentionsStateV1(), held(ref=LETTER), T0, "carried")
     for i in range(it.MAX_DONE + 5):
         st = carried(st, held(f"{i:016x}", f"turn:{TURN}"), T0 + timedelta(minutes=i))
     assert len(st.done) == it.MAX_DONE + 1 and st.done[0].carry_ref == LETTER
     again = held("b" * 16, LETTER)
     st = it.PrimeIntentionsStateV1.model_validate_json(st.model_dump_json())     # and it survives a restart
     assert "again after" in it.take_on_refusal(again.concern_id, PrimeStateV1(concerns=[again]), st, T0 + timedelta(hours=5), enabled=True)
-    st = carried(st, held("c" * 16, f"turn:{TURN}"), T0 + timedelta(hours=25))
+    st = carried(st, held("c" * 16, f"turn:{TURN}"), T0 + timedelta(hours=49))
     assert len(st.done) == it.MAX_DONE
 
 

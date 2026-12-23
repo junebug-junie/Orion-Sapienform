@@ -364,6 +364,9 @@ def _contract_words(exc: ValueError) -> str:
     return "; ".join(f"{'.'.join(map(str, e.get('loc') or ())) or '-'}: {e.get('type')}" for e in errors())[:300]
 
 
+TOO_LATE = "the order waited too long in Hub, so no run was started: send it again"
+
+
 class IntentionDesk:
     def __init__(self, *, pool_provider: Callable[[], Any], durable: Any,
                  outreach_provider: Callable[[], Any], clock: Callable[[], datetime] | None = None,
@@ -551,6 +554,8 @@ class IntentionDesk:
             # The contract refuses it (a project's why of 17000 characters, say). The same order would fail again.
             said = _contract_words(exc) if src.route == "next_letter" else exc  # that prompt quotes Orion's own words
             return self._result(order, "refused", detail=f"the order does not fit its contract: {said}")
+        if self._too_late(order):
+            return self._result(order, "unavailable", detail=TOO_LATE)
         try:
             status, body = await self.durable.submit(request.model_dump(mode="json"))
         except DurableUnavailable as exc:
@@ -569,6 +574,11 @@ class IntentionDesk:
         if src.source == "chore":
             await self._record_chore_rank(order)
         return self._accepted(order, src, via="durable")
+
+    def _too_late(self, order: IntentionOrderV1) -> bool:
+        """Asked last, right before the run would start: the order waited here for its lock, the store or a read, and Prime
+        may have ended the take-on since. Nothing is lost: when Prime still wants it, it sends the order again."""
+        return order.start_by is not None and self._clock() > order.start_by
 
     def _accepted(self, order: IntentionOrderV1, src: IntentionSourceV1, *, via: str) -> IntentionOrderResultV1:
         """The ONE place a take-on is accepted: its run was just started, on either path. Called once per run by the order
@@ -590,6 +600,8 @@ class IntentionDesk:
             request = build_carry_request(order, src)
         except ValueError as exc:
             return self._result(order, "refused", detail=f"the order does not fit its contract: {_contract_words(exc)}")
+        if self._too_late(order):
+            return self._result(order, "unavailable", detail=TOO_LATE)
         answer, said = await self._cortex_kickoff(request, label=f"letter fix {src.route_target}")
         said = self._letter_desk.clean(said)[:300]
         if answer == "accepted":

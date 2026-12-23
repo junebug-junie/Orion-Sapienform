@@ -94,8 +94,16 @@ MIN_RUN_ROOM_SEC = 7200.0
 # How often the tick looks at an open intention (HTTP reads).
 CHECK_INTERVAL_SEC = 60.0
 MAX_DONE = 30
-# How long a general take-on's end holds back another one about the same event, under whatever concern id.
+# How long a general take-on's end holds back another one about the same event, under whatever concern id: a day when its reply
+# was stored or Prime let it go. When it ended with no reply for another reason, two hours, once: a second such end within a day
+# waits the day. So one event gets at most two runs in 24 h (Orion's review of PR #5845).
 RETAKE_SEC = 86400.0
+RETAKE_FAILED_SEC = 7200.0
+# When "no such run" (404) on a cancel is final, counted from the close. Every order went out before the close, and each names
+# the last moment Hub may start its run (orion/schemas/intention.py ORDER_START_SEC, 120 s). From there Hub's own client waits
+# at most 15 s to connect, 15 s to send and 15 s for the answer, so orion-durable-runs has the request within 3 min at the
+# latest. What is left covers a slow insert there and clocks that differ between hosts. Nothing in the code bounds an insert.
+CANCEL_404_FINAL_SEC = 600.0
 # Consecutive failed reads of a submitted run (one per CHECK_INTERVAL_SEC) before it counts as gone.
 MAX_UNREAD_READS = 30
 NOTE_CAP = 300
@@ -169,6 +177,9 @@ class PrimeIntentionDoneV1(BaseModel):
     # What it was about (``carry_ref``), for a general take-on only: the same event can come back as a new concern, with
     # a new id (``cooling``). Left out of the saved record when None, so an image without the field reads every other entry.
     carry_ref: Optional[str] = Field(default=None, max_length=500)
+    # Set while its run may still be working for nobody: the run's latest deadline. Prime asks for the cancel again until
+    # orion-durable-runs says the run is over, or until this passes. Left out of the saved record when None.
+    cancel_until: Optional[AwareDatetime] = None
 
     @classmethod
     def __get_pydantic_json_schema__(cls, core_schema: Any, handler: GetJsonSchemaHandler) -> Any:
@@ -177,10 +188,11 @@ class PrimeIntentionDoneV1(BaseModel):
         return handler(core_schema)
 
     @model_serializer(mode="wrap")
-    def _omit_unset_ref(self, handler: SerializerFunctionWrapHandler) -> Any:
+    def _omit_unset(self, handler: SerializerFunctionWrapHandler) -> Any:
         out = handler(self)
-        if out.get("carry_ref", 0) is None:
-            del out["carry_ref"]
+        for key in ("carry_ref", "cancel_until"):
+            if out.get(key, 0) is None:
+                del out[key]
         return out
 
 
@@ -292,16 +304,22 @@ def take_on_refusal(concern_id: str, state: PrimeStateV1, st: PrimeIntentionsSta
         return "I already took that concern on; its run is not finished"
     if any(d.concern_id == concern_id for d in st.done):
         return "I already took that concern on once (one run per concern)"
-    ended = cooling(st, concern, now)
-    if ended is not None:
-        again = ended.closed_at + timedelta(seconds=RETAKE_SEC)
-        return (f"I already took something on about this same thing, and that ended {ended.closed_at:%Y-%m-%d %H:%MZ}. "
+    held = cooling(st, concern, now)
+    if held is not None:
+        ended, wait, why = held
+        again = ended.closed_at + timedelta(seconds=wait)
+        return (f"I already took something on about this same thing, and that ended {ended.closed_at:%Y-%m-%d %H:%MZ}: {why}. "
                 f"I can take it on again after {again:%Y-%m-%d %H:%MZ}")
     busy = open_same_kind(st, concern)
     if busy is not None:
         return (f"I am already carrying {ONE_AT_A_TIME[busy.source]} (concern {busy.concern_id}), and I carry one at a "
                 "time. This one stays held until that one closes. Letting that concern go frees the slot, unless its "
                 "run is already done")
+    live = stopping_same_kind(st, concern, now)
+    if live is not None:
+        return (f"the run of {ONE_AT_A_TIME[live.source]} (concern {live.concern_id}) was told to stop and that is not confirmed "
+                "yet, and I carry one at a time. This one stays held until it is, or until "
+                f"{live.cancel_until:%Y-%m-%d %H:%MZ} at the latest")
     horizon = horizon_for(concern)
     if horizon is not None and now >= horizon - timedelta(seconds=MIN_RUN_ROOM_SEC):
         return f"its horizon ({horizon.strftime('%Y-%m-%d %H:%MZ')}) leaves no room for a run"
@@ -366,40 +384,91 @@ def open_same_kind(st: PrimeIntentionsStateV1, concern: PrimeConcernV1) -> Optio
     return next((o for o in st.open if o.source == source), None) if source in ONE_AT_A_TIME else None
 
 
+def owed_cancels(st: PrimeIntentionsStateV1) -> list[PrimeIntentionDoneV1]:
+    return [d for d in st.done if d.cancel_until is not None]
+
+
+def no_run_is_final(done: PrimeIntentionDoneV1, now: datetime) -> bool:
+    """Whether "no such run" means there will be none. Never for a letter fix: its start goes through Cortex, which has no
+    last moment to start one, so only the run's latest deadline ends the asking."""
+    return done.source != "letter_chore" and now >= done.closed_at + timedelta(seconds=CANCEL_404_FINAL_SEC)
+
+
+def with_unused_reply(done: PrimeIntentionDoneV1) -> PrimeIntentionDoneV1:
+    said = f". Its run {OBJECT_PREFIX.rstrip(':')}-{done.concern_id} had already finished; its reply was not passed on"
+    return done.model_copy(update={"note": done.note[:NOTE_CAP - len(said)] + said})
+
+
+def stopping(st: PrimeIntentionsStateV1, now: datetime) -> list[PrimeIntentionDoneV1]:
+    """Ended take-ons whose run is not known to be over yet. Never past the run's latest deadline."""
+    return [d for d in st.done if d.cancel_until is not None and now < d.cancel_until]
+
+
+def stopping_same_kind(st: PrimeIntentionsStateV1, concern: PrimeConcernV1, now: datetime) -> Optional[PrimeIntentionDoneV1]:
+    """The ended take-on whose run still counts as open for this concern's kind (``ONE_AT_A_TIME``), or None."""
+    source = adapter_for(concern.event_ref).SOURCE
+    return next((d for d in stopping(st, now) if d.source == source), None) if source in ONE_AT_A_TIME else None
+
+
+def update_done(st: PrimeIntentionsStateV1, done: PrimeIntentionDoneV1) -> PrimeIntentionsStateV1:
+    return st.model_copy(update={"done": [done if d.act_id == done.act_id else d for d in st.done]})
+
+
 def _same_ref(ref: Optional[str]) -> str:
     return (ref or "").strip().lower()
 
 
-def _cools(done: PrimeIntentionDoneV1, now: datetime) -> bool:
-    return done.carry_ref is not None and now < done.closed_at + timedelta(seconds=RETAKE_SEC)
+def _still_holds(done: PrimeIntentionDoneV1, now: datetime) -> bool:
+    """Whether this entry may still hold something back: its run, or its event. Two days, because the end before the newest
+    one decides how long the newest one counts."""
+    return (done.cancel_until is not None and now < done.cancel_until) or (
+        done.carry_ref is not None and now < done.closed_at + timedelta(seconds=2 * RETAKE_SEC))
 
 
-def cooling(st: PrimeIntentionsStateV1, concern: PrimeConcernV1, now: datetime) -> Optional[PrimeIntentionDoneV1]:
-    """The newest general take-on about the same event that ended less than ``RETAKE_SEC`` ago, however it ended, or None.
+def cooling(st: PrimeIntentionsStateV1, concern: PrimeConcernV1,
+            now: datetime) -> Optional[tuple[PrimeIntentionDoneV1, float, str]]:
+    """(the newest general take-on about the same event, how long its end counts, why) while it still counts, or None.
     A dropped event can be added again at once and gets a new concern id, so the id alone does not say "once"."""
     if adapter_for(concern.event_ref) is not FALLBACK:
         return None
     ref = _same_ref(carry_ref(concern))
-    return next((d for d in reversed(st.done) if _cools(d, now) and _same_ref(d.carry_ref) == ref), None)
+    same = [d for d in st.done if d.carry_ref is not None and _same_ref(d.carry_ref) == ref]
+    if not same:
+        return None
+    last = same[-1]
+    if last.outcome == "carried":
+        wait, why = RETAKE_SEC, "its reply was stored, so I wait a day"
+    elif last.outcome == "let_go":
+        wait, why = RETAKE_SEC, "I let it go, so I wait a day"
+    elif any(d.outcome not in ("carried", "let_go") and last.closed_at - d.closed_at < timedelta(seconds=RETAKE_SEC)
+             for d in same[:-1]):
+        wait, why = RETAKE_SEC, "the second time in a day that no reply came of it, so I wait a day"
+    else:
+        wait, why = RETAKE_FAILED_SEC, "no reply came of it, so I wait two hours"
+    return (last, wait, why) if now < last.closed_at + timedelta(seconds=wait) else None
 
 
 def no_take_on_ids(st: PrimeIntentionsStateV1, concerns: Iterable[PrimeConcernV1], now: datetime) -> set[str]:
     """Concerns the frame must not mark "you can take this on": already taken on, open or ended, every one held back by an
-    open take-on of its own kind, and one about an event just carried (``take_on_refusal`` would refuse it)."""
+    open take-on of its own kind (or by an ended one whose run is not known to have stopped), and one about an event just
+    carried (``take_on_refusal`` would refuse it)."""
     return (open_ids(st) | {d.concern_id for d in st.done}
-            | {c.concern_id for c in concerns if open_same_kind(st, c) is not None or cooling(st, c, now) is not None})
+            | {c.concern_id for c in concerns if open_same_kind(st, c) is not None or stopping_same_kind(st, c, now) is not None
+               or cooling(st, c, now) is not None})
 
 
 def finish(st: PrimeIntentionsStateV1, op: PrimeIntentionOpenV1, *, outcome: IntentionOutcome, note: str,
-           now: datetime, pinged: Optional[bool] = None) -> PrimeIntentionsStateV1:
+           now: datetime, pinged: Optional[bool] = None, cancel_until: Optional[datetime] = None) -> PrimeIntentionsStateV1:
+    """``cancel_until``: its run may still work, orion-durable-runs has not said otherwise, and this is the run's latest deadline."""
     done = PrimeIntentionDoneV1(concern_id=op.concern_id, source=op.source, outcome=outcome, note=note[:NOTE_CAP],
                                 taken_at=op.taken_at, closed_at=now, act_id=op.act_id,
                                 run_id=op.run_id if op.order_status in ("submitted", "exists") else None, pinged=pinged,
-                                carry_ref=op.event_ref if op.source == FALLBACK.SOURCE else None)
+                                carry_ref=op.event_ref if op.source == FALLBACK.SOURCE else None,
+                                cancel_until=cancel_until if cancel_until is not None and now < cancel_until else None)
     ended = [*st.done, done]
-    # MAX_DONE is a size, not a time: an entry that still holds its event back stays past it.
+    # MAX_DONE is a size, not a time: an entry that still holds something back stays past it.
     return st.model_copy(update={"open": [o for o in st.open if o.concern_id != op.concern_id],
-                                 "done": [d for d in ended[:-MAX_DONE] if _cools(d, now)] + ended[-MAX_DONE:]})
+                                 "done": [d for d in ended[:-MAX_DONE] if _still_holds(d, now)] + ended[-MAX_DONE:]})
 
 
 def run_may_live(op: PrimeIntentionOpenV1, now: datetime) -> bool:
@@ -492,15 +561,22 @@ def frame_lines(st: PrimeIntentionsStateV1, now: datetime) -> list[str]:
             doing = f"order not taken yet ({o.order_detail or 'unanswered'})"
         out.append(f"- concern {o.concern_id} ({o.source}), taken on {_age(now, o.taken_at)}: {doing}; horizon "
                    f"{o.horizon_at.strftime('%Y-%m-%d %H:%MZ')}")
-    for d in st.done[-3:]:
-        out.append(f"- concern {d.concern_id} ({d.source}) ended {d.outcome} {_age(now, d.closed_at)}: {d.note}")
+    live = stopping(st, now)
+    for d in [*(d for d in live if d not in st.done[-3:]), *st.done[-3:]]:
+        line = f"- concern {d.concern_id} ({d.source}) ended {d.outcome} {_age(now, d.closed_at)}: {d.note}"
+        if d in live:
+            line += ". Its run was told to stop and that is not confirmed yet"
+            if d.source in ONE_AT_A_TIME:
+                line += (f", so I take on nothing else of this kind until it is, or until {d.cancel_until:%Y-%m-%d %H:%MZ} "
+                         "at the latest")
+        out.append(line)
     return out or ["(nothing taken on yet)"]
 
 
 __all__ = [
     "ACT_GRACE_SEC", "ADAPTERS", "FALLBACK", "ONE_AT_A_TIME", "CHECK_INTERVAL_SEC", "INTENTIONS_KEY", "INTENTION_COMPONENT", "MAKE_BASIS", "MAX_DONE",
     "RETAKE_SEC", "MAX_UNREAD_READS", "MIN_RUN_ROOM_SEC", "OBJECT_PREFIX", "PrimeIntentionDoneV1", "PrimeIntentionOpenV1", "PrimeIntentionsStateV1",
-    "CARRY_SUBAGENT_HINT", "CARRY_SUBAGENT_TYPES", "act_horizon_sec", "adapter_for", "age_out", "can_take_on", "carry_prompt", "carry_ref", "cooling", "find_open", "finish", "frame_lines", "latest_for", "open_same_kind",
+    "CARRY_SUBAGENT_HINT", "CARRY_SUBAGENT_TYPES", "act_horizon_sec", "adapter_for", "age_out", "can_take_on", "carry_prompt", "carry_ref", "cooling", "CANCEL_404_FINAL_SEC", "RETAKE_FAILED_SEC", "stopping", "stopping_same_kind", "owed_cancels", "no_run_is_final", "with_unused_reply", "update_done", "find_open", "finish", "frame_lines", "latest_for", "open_same_kind",
     "horizon_for", "order_horizon_for", "turn_timeout_sec", "keep_taken_on", "make_act", "no_take_on_ids", "open_ids", "order_due", "parse_not_before", "past_horizon", "run_may_live", "run_terminal",
     "source_refusal",
     "take_on", "take_on_refusal", "update_open",

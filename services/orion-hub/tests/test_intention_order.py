@@ -594,10 +594,25 @@ def test_the_run_never_gets_a_later_deadline_than_the_order_allows(ref, row):
     assert "no room" in asyncio.run(full.order(asked.model_copy(update={"horizon_at": NOW + timedelta(hours=1)}))).detail
 
 
-def test_a_brief_that_breaks_its_contract_does_not_quote_what_orion_wrote(monkeypatch):
-    from scripts import intention_order as mod
+@pytest.mark.parametrize("waited,status", [(120, "submitted"), (121, "unavailable")])
+def test_an_order_that_waited_too_long_in_hub_starts_no_run(waited, status):
+    """Prime may have closed the take-on since, and read "no such run" as the end of it."""
+    d, _ = _letter_desk(None)
+    clock = {"now": NOW}
+    d._clock = lambda: clock["now"]
+    read = d.durable.get_run
 
-    monkeypatch.setattr(mod, "carry_prompt", lambda cid, body: body * 20)   # over the brief's 20,000 characters
+    async def slow(run_id):
+        clock["now"] = NOW + timedelta(seconds=waited)
+        return await read(run_id)
+
+    d.durable.get_run = slow
+    res = asyncio.run(d.order(order(event_ref="dream_day:2026-11-12#new0", concern_text="the fan", start_by=NOW + timedelta(seconds=120))))
+    assert res.status == status and len(d.durable.submitted) == (status == "submitted")
+
+
+def test_a_brief_that_breaks_its_contract_does_not_quote_what_orion_wrote(monkeypatch):
+    _patch_desk_global(monkeypatch, "carry_prompt", lambda cid, body: body * 20)   # over the brief's 20,000 characters
     d, _ = _letter_desk(None)
     res = asyncio.run(d.order(order(event_ref="dream_day:2026-11-12#new0", concern_text="a private line about the fan")))
     assert res.status == "refused" and "does not fit its contract" in res.detail

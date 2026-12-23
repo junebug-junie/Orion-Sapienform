@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 import pytest
@@ -117,13 +117,14 @@ def test_a_rollback_to_an_image_from_before_the_general_take_on_keeps_the_attent
     c = PrimeConcernV1(concern_id="c" * 16, text="t", event_ref="dream_day:2026-12-15#new0", opened_at=T0, last_evidence_at=T0)
     st = it.take_on(st, c, why="w", thought_id="t", act=it.make_act(c.concern_id, source="own_choice", horizon_sec=3600),
                     horizon_sec=3600, not_before=None, now=T0)
-    st = it.finish(st, st.open[-1].model_copy(update={"concern_id": "d" * 16}), outcome="carried", note="x", now=T0)
+    st = it.finish(st, st.open[-1].model_copy(update={"concern_id": "d" * 16}), outcome="carried", note="x", now=T0,
+                   cancel_until=T0 + timedelta(hours=1))
     saved = json.loads(st.model_dump_json())
-    assert saved["done"][-1]["carry_ref"] == c.event_ref
-    saved["done"][0]["carry_ref"] = "turn:x"            # even one on an entry that stays: no older image knows the field
+    assert saved["done"][-1]["carry_ref"] == c.event_ref and saved["done"][-1]["cancel_until"]
+    saved["done"][0].update(carry_ref="turn:x", cancel_until=saved["done"][-1]["cancel_until"])   # even one on an entry that stays: no older image knows the field
     for flag, left in (("--own-choices-only", {"turn_promise", "attention_win"}), ("--attention-wins-only", {"turn_promise"})):
         kv = {mod.KEY: '{"pending_changes": []}', mod.PRESENCE_KEY: "{}", it.INTENTIONS_KEY: json.dumps(saved)}
         assert _rollback(monkeypatch, kv, flag, "--apply") == 0
-        assert "carry_ref" not in kv[it.INTENTIONS_KEY] and "own_choice" not in kv[it.INTENTIONS_KEY]
+        assert "carry_ref" not in kv[it.INTENTIONS_KEY] and "cancel_until" not in kv[it.INTENTIONS_KEY] and "own_choice" not in kv[it.INTENTIONS_KEY]
         assert {o.source for o in it.PrimeIntentionsStateV1.model_validate_json(kv[it.INTENTIONS_KEY]).open} == left
         assert kv[mod.KEY] == '{"pending_changes": []}' and mod.PRESENCE_KEY in kv

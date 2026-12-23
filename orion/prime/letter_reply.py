@@ -14,6 +14,14 @@ REPLY_FOR_LETTER = (
 )
 
 
+DIG = "python -P -m orion.dig"
+# How a turn checks that the work is not already there. Every one of these opens with what a turn may read.
+CHECK_DONE = (
+    f"`{DIG} history 2` (what was merged), `{DIG} organs <date>` (my acts and what I lived that day), "
+    f"`{DIG} digs <date>` (what I looked up that day) and `{DIG} know <words>` (my memories)"
+)
+
+
 def cut(text: Any, cap: int) -> str:
     text = str(text or "").strip()
     return text if len(text) <= cap else text[:cap - 3].rstrip() + "..."
@@ -30,4 +38,4 @@ def quoted(text: Any, cap: int) -> str:
     return f'"{line}"' if line else ""
 
 
-__all__ = ["REPLY_FOR_LETTER", "ROUTE", "cut", "one_line", "quoted"]
+__all__ = ["CHECK_DONE", "DIG", "REPLY_FOR_LETTER", "ROUTE", "cut", "one_line", "quoted"]

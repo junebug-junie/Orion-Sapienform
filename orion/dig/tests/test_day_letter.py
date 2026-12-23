@@ -90,3 +90,10 @@ def test_the_command_prints_the_part_and_the_length_hub_expects(monkeypatch, cap
     for k, need in enumerate(lengths, start=1):
         assert dig.main(["day-letter", "2026-12-19", str(k)]) == 0
         assert day_letter.received_chars(capsys.readouterr().out) == need
+
+
+def test_the_read_only_door_accepts_the_statement():
+    """ReadOnlyPsql refuses any backslash. The fake above never asked it, so no letter opened live (found 2026-12-23)."""
+    from orion.evals.model_replay.sandbox import psql_meta_refusal
+
+    assert psql_meta_refusal(day_letter.build_sql(DAY)) is None

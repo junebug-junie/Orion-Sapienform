@@ -4290,7 +4290,8 @@ order and emails the result. Hub's old letter timer is retired.
 - **An order sent again** (every source, 2026-12-23): Hub asks orion-durable-runs for the run before an adapter may refuse. When
   it exists the answer is `exists` with the run's own route and first deadline (`GET /runs/<id>`, `carry`), even if the source can
   no longer be read. When orion-durable-runs is away the answer is `unavailable`, not a refusal. A run is never given a deadline
-  later than the order's `horizon_at`.
+  later than the order's `horizon_at`, and never started after its `start_by` (`unavailable`; Prime sends the order again when it
+  still wants it). That is what lets Prime take "no such run" as final after it cancelled one.
 - **The run** (orion-durable-runs) writes the letter as one unified turn (session
   `orion_day_letter`; Hub does not frame it as a curiosity run) and persists the row.
 - **Email** (`scripts/orion_day_mailer.py` decides when; `scripts/orion_day_email.py`,

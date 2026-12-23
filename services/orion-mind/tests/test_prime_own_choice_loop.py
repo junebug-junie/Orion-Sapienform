@@ -99,17 +99,19 @@ LETTER, DREAM, RUN = "orion_day_letter:2026-12-19#thread1", "dream_day:2026-12-1
 
 def with_runs(rt, *, lose=(), cancel=None, down=lambda: False):
     """Hub and durable-runs that keep the runs they started. ``lose``: the order calls (1, 2, ...) whose answer never arrives,
-    although the run started. ``cancel``: what a cancel raises for a run that exists; one that does not is a 404."""
+    although the run started. ``cancel``: what a cancel raises for a run that exists; one that does not is a 404.
+    ``rt.starting``: Hub has the order and orion-durable-runs does not know the run yet. ``rt.ended``: how a cancel finds it."""
     rt.runs, rt.cancels, plain = {}, [], rt.post_json
+    rt.cancel, rt.starting, rt.ended = cancel, False, "cancelled"
 
     def post_json(url, body):
         if url.endswith("/cancel"):
             rt.cancels.append(url)
-            if url.split("/")[-2] not in rt.runs:
+            if rt.starting or url.split("/")[-2] not in rt.runs:
                 raise urllib.error.HTTPError(url, 404, "Not Found", None, None)
-            if cancel is not None:
-                raise cancel
-            return {}
+            if rt.cancel is not None:
+                raise rt.cancel
+            return {"status": rt.ended}
         if not url.endswith("/api/intention/run"):
             return plain(url, body)
         if down():
@@ -177,7 +179,8 @@ def test_a_run_nobody_can_read_is_cancelled_when_it_is_given_up_and_a_failed_can
         check(rt, 2 * i)
     [done] = rt.intentions.done
     assert rt.intentions.open == [] and done.outcome == "not_carried" and "could not be read" in done.note
-    assert rt.cancels == [f"{RUN}/cancel"] and make_acts(rt)[-1][0] == "act_closed"
+    assert set(rt.cancels) == {f"{RUN}/cancel"} and make_acts(rt)[-1][0] == "act_closed"
+    assert (done.cancel_until is None and len(rt.cancels) == 1) == (cancel is None)       # what failed is still owed
     assert any("prime_intention_run_cancel_failed" in r.message and r.levelname == "WARNING" for r in caplog.records) == (cancel is not None)
 
 
@@ -254,3 +257,135 @@ def test_a_promise_sends_no_deadline_of_its_own():
     rt = rt_with(concern(A, TURN, turn_who="consult"), answer=take(A), source="turn_promise")
     asyncio.run(rt.tick())
     assert rt.orders[0].horizon_at is None
+
+
+# --- a cancel nobody confirmed is asked again, and the run counts as open until then --------------------------------------
+
+AWAY = ConnectionError("away")
+WIN_A, WIN_B = ("attention_win:{}0000000-0000-0000-0000-000000000001".format(n) for n in (1, 2))
+
+
+def let_go(*, first=LETTER, second=DREAM, starting=False, **kw):
+    """A taken on, ordered, running; ten minutes later Prime lets it go and holds B, of the same kind."""
+    rt = with_runs(rt_with(concern(A, first), concern(B, second), answer=take(A), source="own_choice"), **kw)
+    asyncio.run(rt.tick())
+    rt.starting = starting
+    think(rt, T0 + timedelta(minutes=10), {**drop(A), "concerns": {"keep": [B], **drop(A)["concerns"]}})
+    [done] = rt.intentions.done
+    assert rt.intentions.open == [] and done.outcome == "let_go" and make_acts(rt)[-1][0] == "act_closed"  # at once, as before
+    return rt
+
+
+def refused(rt, minutes):
+    """Whether Prime's own check holds B back at that minute, in its words."""
+    from orion.prime import intention as it
+
+    return it.take_on_refusal(B, rt.state, rt.intentions, T0 + timedelta(minutes=minutes), enabled=True)
+
+
+@pytest.mark.parametrize("first,second", [(LETTER, DREAM), (WIN_A, WIN_B)])
+def test_a_cancel_that_failed_is_asked_again_and_a_second_take_on_waits_for_it(first, second):
+    rt = let_go(first=first, second=second, cancel=AWAY)
+    assert rt.intentions.done[0].cancel_until == T0 + timedelta(hours=24) and len(rt.cancels) == 1
+    assert "not confirmed yet" in refused(rt, 11) and A in refused(rt, 11)
+    think(rt, T0 + timedelta(minutes=12), take(B))
+    assert [o.concern_id for o in rt.orders] == [A] and any("not confirmed yet" in x for x in rt.state.recent_outcomes)
+    assert "Its run was told to stop and that is not confirmed yet" in rt.llm.calls[-1]["user_prompt"]
+    asked = len(rt.cancels)
+    rt.cancel = None
+    check(rt, 14)
+    assert len(rt.cancels) == asked + 1 and rt.intentions.done[0].cancel_until is None and refused(rt, 14) is None
+    check(rt, 16)
+    assert len(rt.cancels) == asked + 1 and len(make_acts(rt)) == 2     # confirmed: never asked again, and the act closed once
+    think(rt, T0 + timedelta(minutes=20), take(B))
+    assert [o.concern_id for o in rt.orders] == [A, B]
+
+
+def test_the_owed_cancel_is_asked_once_a_minute():
+    rt = let_go(cancel=AWAY)
+    asked = len(rt.cancels)
+    for seconds in (0, 20, 59, 61):
+        rt.clock_box["now"] = T0 + timedelta(minutes=15, seconds=seconds)
+        asyncio.run(rt._intention_upkeep(rt.clock_box["now"]))
+    assert len(rt.cancels) == asked + 2
+
+
+def test_a_404_is_not_the_end_while_hub_may_still_be_starting_the_run():
+    rt = let_go(starting=True)
+    assert rt.intentions.done[0].cancel_until is not None
+    check(rt, 12)
+    assert "not confirmed yet" in refused(rt, 12)
+    rt.starting = False                     # the run appears
+    check(rt, 14)
+    assert rt.intentions.done[0].cancel_until is None and refused(rt, 14) is None and rt.cancels == [f"{RUN}/cancel"] * 3
+
+
+def test_a_404_is_final_only_when_no_order_can_still_start_the_run():
+    from orion.prime import intention as it
+    from orion.schemas.intention import ORDER_START_SEC
+
+    assert it.CANCEL_404_FINAL_SEC >= ORDER_START_SEC + 3 * 15 + 60     # the last start, Hub's three waits, and room
+    rt = let_go(starting=True)
+    final = 10 * 60 + it.CANCEL_404_FINAL_SEC
+    check(rt, final / 60 - 1.5)
+    assert refused(rt, 18) is not None
+    check(rt, final / 60)
+    assert rt.intentions.done[0].cancel_until is None and refused(rt, 21) is None
+
+
+def test_the_owed_cancel_and_the_held_slot_survive_a_restart():
+    from orion.prime import intention as it
+
+    rt = let_go(cancel=AWAY)
+    saved = rt.bus.redis.kv[it.INTENTIONS_KEY]
+    new = with_runs(rt_with(concern(B, DREAM), answer=take(B), source="own_choice"))
+    new.runs = rt.runs
+    new.bus.redis.kv[it.INTENTIONS_KEY] = saved
+    new.intentions = it.PrimeIntentionsStateV1.model_validate_json(saved)
+    assert refused(new, 11) is not None
+    check(new, 11)
+    assert new.cancels == [f"{RUN}/cancel"] and refused(new, 11) is None
+
+
+def test_the_slot_is_never_held_past_the_runs_latest_deadline(caplog):
+    rt = let_go(cancel=AWAY)
+    end = 24 * 60
+    check(rt, end - 1)
+    assert refused(rt, end - 1) is not None and refused(rt, end) is None
+    asked = len(rt.cancels)
+    check(rt, end)
+    assert rt.intentions.done[0].cancel_until is None and len(rt.cancels) == asked
+    assert any("prime_intention_run_cancel_given_up" in r.message for r in caplog.records)
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_a_run_that_finished_before_the_cancel_landed_delivers_nothing_and_the_note_says_so(late):
+    rt = with_runs(rt_with(concern(A, LETTER), concern(B, DREAM), answer=take(A), source="own_choice"), cancel=AWAY if late else None)
+    asyncio.run(rt.tick())
+    rt.ended = "completed"
+    think(rt, T0 + timedelta(minutes=10), {**drop(A), "concerns": {"keep": [B], **drop(A)["concerns"]}})
+    rt.cancel = None
+    check(rt, 12)
+    [done] = rt.intentions.done
+    assert done.outcome == "let_go" and done.cancel_until is None and rt.deliveries == [] and refused(rt, 12) is None
+    assert f"Its run intention-{A} had already finished; its reply was not passed on" in done.note and len(done.note) <= 300
+    assert [a["outcome"]["value"] for k, a in make_acts(rt) if k == "act_closed"] == [0.0]
+
+
+def test_a_promise_whose_cancel_failed_is_asked_again_and_holds_nothing_back():
+    rt = with_runs(rt_with(concern(A, TURN, turn_who="consult"), concern(B, DREAM), answer=take(A), source="turn_promise"), cancel=AWAY)
+    asyncio.run(rt.tick())
+    think(rt, T0 + timedelta(minutes=10), {**drop(A), "concerns": {"keep": [B], **drop(A)["concerns"]}})
+    assert rt.intentions.done[0].cancel_until is not None and refused(rt, 11) is None
+    rt.cancel = None
+    check(rt, 12)
+    assert rt.intentions.done[0].cancel_until is None
+
+
+def test_every_order_names_the_last_moment_its_run_may_start():
+    from orion.schemas.intention import ORDER_START_SEC
+
+    rt = with_runs(rt_with(concern(A, LETTER), answer=take(A), source="own_choice"), lose=(1,))
+    asyncio.run(rt.tick())
+    check(rt, 7)
+    assert [o.start_by for o in rt.orders] == [T0 + timedelta(minutes=m, seconds=ORDER_START_SEC) for m in (0, 7)]

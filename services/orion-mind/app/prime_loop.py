@@ -307,6 +307,8 @@ from orion.schemas.intention import (
     INTENTION_DELIVER_PATH,
     INTENTION_ORDER_PATH,
     INTENTION_TURN_TIMEOUT_SEC,
+    ORDER_START_SEC,
+    intention_run_id,
     IntentionDeliverResultV1,
     IntentionDeliverV1,
     IntentionOrderResultV1,
@@ -1834,7 +1836,16 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
                 await self._intention_step(op, now)
             except Exception:  # noqa: BLE001
                 logger.warning("prime_intention_step_failed concern=%s", op.concern_id, exc_info=True)
-        live = {o.concern_id for o in self.intentions.open}
+        for done in it.owed_cancels(self.intentions):
+            last = self._intention_checked_at.get(done.concern_id)
+            if last is not None and (now - last).total_seconds() < it.CHECK_INTERVAL_SEC:
+                continue
+            self._intention_checked_at[done.concern_id] = now
+            try:
+                await self._cancel_again(done, now)
+            except Exception:  # noqa: BLE001
+                logger.warning("prime_intention_cancel_retry_failed concern=%s", done.concern_id, exc_info=True)
+        live = {o.concern_id for o in self.intentions.open} | {d.concern_id for d in it.owed_cancels(self.intentions)}
         for cid in [k for k in self._intention_checked_at if k not in live]:
             del self._intention_checked_at[cid]
 
@@ -2013,16 +2024,16 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
             return False, None
         return True, (f"never ran: {data.get('reason') or 'queued at the pool'}" if data.get("stored") is True else None)
 
-    async def _end_letter(self, op: it.PrimeIntentionOpenV1, outcome: str, note: str) -> str:
+    async def _end_letter(self, op: it.PrimeIntentionOpenV1, outcome: str, note: str) -> tuple[str, Optional[str]]:
         """Every close of a letter fix that delivered nothing passes here. The run is cancelled first, so it cannot
-        open a pull request nobody waits for. Then Hub writes how the letter ended; asked again later when it is away."""
-        _data, err = await self._post(f"{self.s.PRIME_DURABLE_RUNS_URL.rstrip('/')}/runs/{op.run_id}/cancel", {})
-        logger.info("prime_intention_run_cancel concern=%s run=%s err=%s", op.concern_id, op.run_id, err or "-")
+        open a pull request nobody waits for. Then Hub writes how the letter ended; asked again later when it is away.
+        (The note, how the run ended: ``_cancel_run``.)"""
+        ended = await self._cancel_run(op.concern_id, op.run_id)
         asked, never = await self._letter_never_ran(op, let_go=outcome == "let_go")
         day = letter_chore.letter_day(op.event_ref)
         if not asked and day is not None:
             self._letter_lived_pending.append((LETTER_LET_GO if outcome == "let_go" else "never_ran", day))
-        return f"{never}; {note}" if never and outcome != "let_go" else note
+        return (f"{never}; {note}" if never and outcome != "let_go" else note), ended
 
     async def _close_letter_chore_delivery(self, op: it.PrimeIntentionOpenV1, now: datetime,
                                            result: Optional[IntentionDeliverResultV1], err: Optional[str]) -> None:
@@ -2066,6 +2077,19 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         act_end = op.taken_at + timedelta(seconds=op.act_horizon_sec - it.ACT_GRACE_SEC)
         return min(op.horizon_at, act_end)
 
+    def _run_ends_by(self, op: it.PrimeIntentionOpenV1, now: datetime) -> datetime:
+        """The latest deadline the run of this take-on can have."""
+        latest = self._latest_deadline(op)
+        if latest is not None:
+            return latest
+        # The other sources send no limit. Hub counts some of their deadlines from the order, and an unanswered one may
+        # have started its run at any time until now.
+        adapter = it.adapter_for(op.event_ref)
+        count = getattr(adapter, "order_horizon", None) or getattr(adapter, "ordered_horizon", None)
+        if count is None or op.order_status in ("submitted", "exists"):
+            return op.horizon_at
+        return max(op.horizon_at, count(now))
+
     async def _order_intention(self, op: it.PrimeIntentionOpenV1, now: datetime) -> None:
         order = IntentionOrderV1(concern_id=op.concern_id, event_ref=op.event_ref, run_id=op.run_id,
                                  correlation_id=op.correlation_id, prime_act_id=op.act_id, why=op.why or "taken on",
@@ -2073,6 +2097,7 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
                                      op.event_ref, float(getattr(self.s, "PRIME_INTENTION_TURN_TIMEOUT_SEC",
                                                                  INTENTION_TURN_TIMEOUT_SEC))),
                                  horizon_at=self._latest_deadline(op),
+                                 start_by=self.clock() + timedelta(seconds=ORDER_START_SEC),
                                  concern_text=self._concern_words(op))
         data, err = await self._post(f"{self.s.PRIME_HUB_URL.rstrip('/')}{INTENTION_ORDER_PATH}",
                                      order.model_dump(mode="json", exclude_none=True))
@@ -2261,25 +2286,45 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         except Exception as exc:  # noqa: BLE001
             logger.warning("prime_project_choice_clock_unwritten err=%s", type(exc).__name__)
 
-    async def _cancel_run(self, op: it.PrimeIntentionOpenV1) -> None:
+    async def _cancel_run(self, concern_id: str, run_id: str) -> Optional[str]:
         """Stop a run whose reply nobody will deliver (review m4): it would hold agent share, beside the next take-on's run.
-        One try. A miss is logged and never stops the close: the run then ends by itself, at its own deadline at the latest.
-        orion-durable-runs leaves a run that already ended as it is."""
-        _data, err = await self._post(f"{self.s.PRIME_DURABLE_RUNS_URL.rstrip('/')}/runs/{op.run_id}/cancel", {})
-        if err is None or "HTTP Error 404" in err:  # 404: the order never started one
-            logger.info("prime_intention_run_cancel concern=%s run=%s order=%s err=%s", op.concern_id, op.run_id,
-                        op.order_status or "-", err or "-")
+        How it ended ("cancelled", "completed", ...), "no run" when orion-durable-runs knows none, or None: not known, ask
+        again. orion-durable-runs leaves a run that already ended as it is and answers with its status."""
+        data, err = await self._post(f"{self.s.PRIME_DURABLE_RUNS_URL.rstrip('/')}/runs/{run_id}/cancel", {})
+        status = str((data or {}).get("status") or "")
+        if status in it.TERMINAL:
+            logger.info("prime_intention_run_cancel concern=%s run=%s status=%s", concern_id, run_id, status)
+            return status
+        if err is not None and "HTTP Error 404" in err:
+            logger.info("prime_intention_run_cancel concern=%s run=%s status=no_run", concern_id, run_id)
+            return "no run"
+        logger.warning("prime_intention_run_cancel_failed concern=%s run=%s err=%s", concern_id, run_id,
+                       err or f"status {status or 'missing'}")
+        return None
+
+    async def _cancel_again(self, done: it.PrimeIntentionDoneV1, now: datetime) -> None:
+        """The cancel a closed take-on still owes. Its act is closed and stays as it closed, whatever the run did: a reply that
+        was finished first is not delivered. Prime let it go, or its act already says 0."""
+        run_id = intention_run_id(done.concern_id)
+        if now >= done.cancel_until:
+            logger.warning("prime_intention_run_cancel_given_up concern=%s run=%s (past the run's latest deadline)",
+                           done.concern_id, run_id)
         else:
-            logger.warning("prime_intention_run_cancel_failed concern=%s run=%s order=%s err=%s", op.concern_id, op.run_id,
-                           op.order_status or "-", err)
+            ended = await self._cancel_run(done.concern_id, run_id)
+            if ended is None or (ended == "no run" and not it.no_run_is_final(done, now)):
+                return
+            if ended == "completed":
+                done = it.with_unused_reply(done)
+        self.intentions = it.update_done(self.intentions, done.model_copy(update={"cancel_until": None}))
 
     async def _close_intention(self, op: it.PrimeIntentionOpenV1, now: datetime, *, outcome: it.IntentionOutcome,
                                produced: bool, note: str, pinged: Optional[bool] = None, letter_told: bool = False) -> None:
         """Close the make act (kept open and retried next check if the publish fails), then record the end.
         ``letter_told``: Hub already knows how this letter fix ended."""
-        is_letter = op.source == letter_chore.SOURCE
-        if is_letter and not letter_told and op.pending_close is None:
-            note = await self._end_letter(op, outcome, note)
+        ended, asked = None, False
+        if op.source == letter_chore.SOURCE and not letter_told and op.pending_close is None:
+            note, ended = await self._end_letter(op, outcome, note)
+            asked = True
         act = it.make_act(op.concern_id, source=op.source, horizon_sec=op.act_horizon_sec)
         if not await self._close(act, it.INTENTION_COMPONENT, produced=produced, note=note[:500]):
             # Only the close is retried next check, never the lifecycle (review M1).
@@ -2287,9 +2332,14 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
                 "outcome": outcome, "produced": produced, "note": note[:500], "pinged": pinged}}))
             logger.info("prime_intention_close_failed concern=%s (tried again next check)", op.concern_id)
             return
-        if not is_letter and it.run_may_live(op, now):
-            await self._cancel_run(op)
-        self.intentions = it.finish(self.intentions, op, outcome=outcome, note=note, now=now, pinged=pinged)
+        may_live = it.run_may_live(op, now)
+        if may_live and not asked:
+            ended = await self._cancel_run(op.concern_id, op.run_id)
+        # "no run" is not the end yet: an order may still be on its way through Hub (it.CANCEL_404_FINAL_SEC).
+        self.intentions = it.finish(self.intentions, op, outcome=outcome, note=note, now=now, pinged=pinged,
+                                    cancel_until=self._run_ends_by(op, now) if may_live and ended not in it.TERMINAL else None)
+        if may_live and ended == "completed":
+            self.intentions = it.update_done(self.intentions, it.with_unused_reply(self.intentions.done[-1]))
         if produced:
             # The hand-back normally settled it when the carry turn completed; pub/sub is not durable.
             self.state, _line = settle_concern(self.state, op.concern_id, arm="treated", produced=True, now=now,

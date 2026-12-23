@@ -18,7 +18,8 @@ after issue #5158), add --attention-wins-only: the saved state and the presence 
 
 An image older than the general take-on (2026-12-23, source ``own_choice``) refuses the take-on record the same way. Every use of
 this script takes those entries out too. When only that is needed (the older image is from after PR #5758), add
---own-choices-only: take-ons about attention wins stay.
+--own-choices-only: take-ons about attention wins stay. It also drops the note that a closed take-on's run may still be working
+(``cancel_until``): the older image does not ask again, so such a run goes on until its own deadline.
 
     python3 scripts/prime_state_to_plain.py --redis-url redis://<host>:6379/0 [--attention-wins-only | --own-choices-only] [--apply]
 """
@@ -45,11 +46,12 @@ def plain(state: dict[str, Any]) -> dict[str, Any]:
 
 
 NEWER_SOURCES = ("attention_win", "own_choice")
+NEWER_FIELDS = ("carry_ref", "cancel_until")   # on an ended take-on of any source
 
 
 def without_sources(record: dict[str, Any], sources: tuple[str, ...] = NEWER_SOURCES) -> dict[str, Any]:
-    """``record`` as an image from before ``sources`` can read it. ``carry_ref`` came with own_choice, so it goes too."""
-    return {**record, **{k: [{f: v for f, v in e.items() if f != "carry_ref"} for e in record.get(k, [])
+    """``record`` as an image from before ``sources`` can read it. ``NEWER_FIELDS`` came with own_choice, so they go too."""
+    return {**record, **{k: [{f: v for f, v in e.items() if f not in NEWER_FIELDS} for e in record.get(k, [])
                              if e.get("source") not in sources] for k in ("open", "done")}}
 
 

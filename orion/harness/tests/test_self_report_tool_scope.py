@@ -212,16 +212,13 @@ def test_the_door_opens_every_introspect_tool_except_the_two_writes() -> None:
 def test_a_picture_the_tool_opened_can_be_read_through_the_door(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from PIL import Image
-
     from orion.harness.attachment_staging import stage_picture_bytes
 
     monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path))
     (tmp_path / "attachments").mkdir()
-    png = io.BytesIO()
-    Image.new("RGB", (2, 2), "blue").save(png, "PNG")
+    png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + (2).to_bytes(4, "big") * 2 + b"\x08\x02\x00\x00\x00"  # a 2x2 header
     staged = stage_picture_bytes(
-        png.getvalue(), correlation_id="1df644ec-8beb-460d-9c03-f318abcb0069",
+        png, correlation_id="1df644ec-8beb-460d-9c03-f318abcb0069",
         root=tmp_path, write_root=tmp_path / "attachments",
     )
     assert staged is not None and Path(staged.path).is_file()

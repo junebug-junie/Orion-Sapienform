@@ -1808,6 +1808,11 @@ Design: docs/superpowers/specs/2026-12-15-attention-winner-steers-design.md. Rea
    The arm is drawn once and stored.
 4. **The clock** starts only after a first offer, with no coin, is funded and wakes a thought (`prime_thought_attention.woke_ref`)
    that recorded what it could read. Without that list there is no guard, so there is no clock.
+   No offer goes out before the newest thought could read exactly what `config/attention_win_test.json` lists: a pull restarts this service before
+   orion-mind, and the old Prime must not start the clock. Until then a win that would have been the proof is stored as `prime_not_ready`,
+   `/health` `attention_wins.prime_reads` names what is missing or extra, and Orion's row says `waiting for the new Prime`. A live `.env` that
+   differs from the example holds the test there: fix the live setting. If the live value is meant, change `.env_example`, run
+   `check_attention_test_reads.py --write` and set a new test id (ask Juniper).
    It must wake one within 30 minutes: an orion-mind without the `attention.win` rule also wakes on it, but at 90 minutes. So
    deploy orion-mind first. If no offer wakes Prime in 24 hours the reader stops. Fix the cause, then set a new test id in `config/attention_win_test.json` and deploy.
 5. **The end:** 166 counted wins, or 45 days that count.

@@ -19,6 +19,7 @@ import asyncio
 import logging
 from collections import deque
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Awaitable, Callable, Deque, Dict, List, Optional
 
 from starlette.websockets import WebSocketDisconnect, WebSocketState
@@ -72,6 +73,8 @@ class LaneMessage:
     refused_stamp: Optional[Dict[str, Any]] = None
     # True once Orion's reply is there.
     answered: bool = False
+    # When it came off the socket (submit), before any wait for its lane: the saved row's send time.
+    received_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 
 @dataclass(eq=False)

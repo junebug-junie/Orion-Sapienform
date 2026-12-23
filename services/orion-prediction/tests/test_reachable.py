@@ -732,7 +732,9 @@ def test_tick_issues_once_per_hour_only_early_and_settles_after_grace():
     assert rc.tick(o + timedelta(minutes=5))["issued"] is None              # already issued
     assert rc.tick(o + timedelta(minutes=30))["issued"] is None             # too late in the hour
     assert rc.tick(o + timedelta(minutes=65))["settled"] == 0               # inside the grace
-    p = rc.tick(o + timedelta(hours=1, minutes=11))
+    at = o + R.WINDOW + R.SETTLE_GRACE
+    assert rc.tick(at - timedelta(minutes=1))["settled"] == 0
+    p = rc.tick(at + timedelta(minutes=15))              # past the issue window, so no new hour is issued
     assert p["settled"] == 1
     row = store.rows["reachable:2026-11-10T03"]
     assert row["happened"] is True and row["n_in_window"] == 1
@@ -765,6 +767,71 @@ def test_tick_issues_once_per_hour_only_early_and_settles_after_grace():
     # The hourly loop, not only GET /reachable, carries the same count.
     assert rc.last_pass["silent_tracker"]["message_hours"] == live["silent_tracker"]["message_hours"]
     assert "attention_minutes" in rc.last_pass["silent_tracker"]
+
+
+def test_a_message_saved_long_after_its_hour_still_counts_in_the_hour_she_sent_it():
+    # Issue #5797: the row carries the send time but lands when the reply ends, here 97 min later. An hour is
+    # settled once, so settling 10 min after it would have called this hour silent for good.
+    o = datetime(2026, 11, 10, 3, 0, tzinfo=timezone.utc)
+    store = _Store([])
+    rc = R.Reachable(store)
+    rc.tick(o + timedelta(minutes=2))
+    assert rc.tick(o + timedelta(minutes=71))["settled"] == 0
+    store.msgs.append(o + timedelta(minutes=55))                  # saved at o + 152 min
+    rc.tick(o + R.WINDOW + R.SETTLE_GRACE + timedelta(minutes=1))
+    row = store.rows["reachable:2026-11-10T03"]
+    assert row["happened"] is True and row["n_in_window"] == 1
+
+
+def test_a_row_that_lands_after_the_hour_was_graded_is_noticed(caplog):
+    # Orion's review of PR #5806: settling again is a no-op, so without this the hour is silent and nobody knows.
+    o = datetime(2026, 11, 10, 3, 0, tzinfo=timezone.utc)
+    store = _Store([o + timedelta(minutes=70)])                   # in 04:00, there from the start: never late
+    rc = R.Reachable(store)
+    rc.tick(o + timedelta(minutes=2))
+    rc.tick(o + timedelta(minutes=62))
+    graded = o + 2 * R.WINDOW + R.SETTLE_GRACE + timedelta(minutes=1)
+    assert rc.tick(graded)["late_rows"] == [] and store.rows["reachable:2026-11-10T03"]["happened"] is False
+    store.msgs.append(o + timedelta(minutes=59))                  # sent at 03:59, saved only now
+    assert rc.tick(graded + timedelta(minutes=5))["late_rows"] == []          # counted once an hour
+    for hours in (1, 2):
+        assert rc.tick(graded + timedelta(hours=hours))["late_rows"] == [o.isoformat()]
+    assert caplog.text.count("reachable_late_rows") == 1
+    assert store.rows["reachable:2026-11-10T03"]["happened"] is False         # noticed, not rewritten
+    assert rc.tick(graded + R.LATE_ROW_LOOK)["late_rows"] == []
+
+
+def test_send_time_replay_moves_a_late_row_and_hides_an_unsaved_message():
+    from evals.run_reachable_replay_eval import send_time_report, send_times
+    o = datetime(2026, 11, 10, 3, 0, tzinfo=timezone.utc)
+    slow, plain = o + timedelta(minutes=20), o - timedelta(hours=5)     # stored times
+    saved, step = slow + timedelta(milliseconds=300), o - timedelta(minutes=10)
+    sent = send_times([(slow, "slow"), (plain, "old lane")], {"slow": (saved, step), "not hers": (o, o)})
+    assert sent == [(plain, plain, plain), (step, saved, slow)]
+    hours = [o - R.WINDOW, o]
+    stored = [{**R.forecast([plain, slow], h, outreach=()), "happened": R.outcome([plain, slow], h)[0]} for h in hours]
+    live = [{**r, "settled_at": o} for r in stored]
+    rep = send_time_report(sent, hours, stored, ((), None, (), None, ()), live)
+    assert (rep["with_send_time"], rep["moved_to_another_hour"], rep["unsaved_at_next_origin"]) == (1, 1, 1)
+    assert rep["service_rows"]["outcome_flipped"] == 2             # 02:00 was a message hour, 03:00 was not
+    # at 03:00 she had written, but the row was not there yet: the forecast must not see it
+    seen = R.forecast([s for s, v, _ in sent if s < o and v < o], o, outreach=())
+    assert seen["n_messages"] == 1
+    # 03:00 is not cold: she wrote at 02:50. Each arm's own view calls it cold, and only the service's grade keeps that.
+    cold = lambda g: g["cold"]["n_hours"]  # noqa: E731
+    assert [cold(rep["replay"][k]) for k in ("stored_times", "send_times", "stored_times_forecast_on_true_outcomes")] == [1] * 3
+    assert cold(rep["service_rows"]["as_settled"]) == cold(rep["service_rows"]["on_true_outcomes"]) == 1
+    assert cold(rep["service_rows"]["as_the_service_grades_them"]) == 2
+
+
+def test_send_time_replay_reads_a_row_saved_after_the_fix():
+    # The stored time is now the send time, 20 min before the turn's first step (it waited for its lane), and the
+    # row landed an hour later. It must not count as seen, or as saved, at the send time.
+    from evals.run_reachable_replay_eval import send_times
+    sent = datetime(2026, 12, 28, 3, 0, tzinfo=timezone.utc)
+    step, saved = sent + timedelta(minutes=20), sent + timedelta(minutes=80)
+    assert send_times([(sent, "c")], {"c": (saved, step)}) == [(sent, saved, sent)]
+
 
 
 def test_tick_stamps_the_model_whose_p_the_row_holds(monkeypatch):

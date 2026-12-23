@@ -181,3 +181,15 @@ def test_stuck_gauges_never_evict_attention_or_conversation():
     assert "Talked with Juniper" in block.text and "Attention, most time first:" in block.text
     shown = sum("gauge looked stuck" in ln for ln in block.text.splitlines())
     assert len(block.records["day:2026-10-09"]["immune_findings"]) == shown
+
+
+def test_company_seen_by_two_cameras_is_not_counted_as_two_visits():
+    """Issue #5770: one sit-down, two cameras. One camera alone keeps the plain count."""
+    def header(*streams):
+        day = day_1009()
+        some = [a.model_copy(update={"kind": "company", "subject_ref": s, "arc_id": f"c{i}"})
+                for i, s in enumerate(streams) for a in day.arcs[:1]]
+        return render_closed_day_block(day.model_copy(update={"arcs": some})).text.splitlines()[0]
+
+    assert "2 company (counted per camera)" in header("cam0", "carbon")
+    assert "2 company [day" in header("cam0", "cam0")

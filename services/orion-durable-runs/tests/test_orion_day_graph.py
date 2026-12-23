@@ -81,6 +81,10 @@ class World:
         self.journals = []
         self.journal_fail = 0
         self.max_attempts = max_attempts
+        self.inputs: list[dict] = []
+        self.inputs_fail = False
+        self.input_reads: list = []
+        self.marked: list[str] | None = None
 
     # --- deps -------------------------------------------------------------------------------
     async def run_turn(self, req: CuriosityTurnRequestV1) -> CuriosityTurnResultV1:
@@ -93,12 +97,20 @@ class World:
         return CuriosityTurnResultV1(run_id=req.run_id, correlation_id=req.correlation_id, text=reply,
                                      ok=bool(reply), debug={"harness_step_count": 3, "elapsed_sec": 400.0})
 
-    async def persist_letter(self, row):
+    async def read_letter_inputs(self, window_end):
+        self.input_reads.append(window_end)
+        if self.inputs_fail:
+            raise RuntimeError("no table")
+        return list(self.inputs)
+
+    async def persist_letter(self, row, input_ids=()):
         self.hold_at_persist = self.granted
         if self.persist_fail:
             self.persist_fail -= 1
             raise RuntimeError("db down")
         existing = self.rows.setdefault(row["letter_date"], row)
+        if existing is row:
+            self.marked = list(input_ids)
         return {k: existing[k] for k in ("run_id", "note_md", "created_at")}
 
     async def publish_journal(self, entry):
@@ -140,7 +152,8 @@ class World:
     def graph(self, saver):
         return build_orion_day_graph(
             OrionDayDeps(run_turn=self.run_turn, persist_letter=self.persist_letter,
-                         publish_journal=self.publish_journal, load_brief=self.load_brief),
+                         publish_journal=self.publish_journal, load_brief=self.load_brief,
+                         read_letter_inputs=self.read_letter_inputs),
             AdmissionDeps(self.register, self.lease, self.execute, self.release, self.event,
                           now=lambda: self.now, max_attempts=self.max_attempts,
                           retry_base_seconds=30.0, retry_max_seconds=300.0),
@@ -219,6 +232,82 @@ def test_the_turn_request_is_the_letter_turn():
     asyncio.run(scenario())
 
 
+INPUT = {"correlation_id": "c-1", "source": "attention_win", "ref": "intention:aaaaaaaaaaaaaaaa",
+         "reply_text": "I looked at the humidity miss.", "stored_at": datetime(2026, 9, 29, 20, tzinfo=timezone.utc)}
+
+
+def test_the_letter_is_shown_what_orion_took_on_and_marks_exactly_what_it_was_shown():
+    async def scenario():
+        world, saver = World(), InMemorySaver()
+        world.inputs = [INPUT]
+        real, calls = world.persist_letter, []
+
+        async def late_input_then_down(row, input_ids):
+            calls.append(list(input_ids))
+            world.inputs = [INPUT, {**INPUT, "correlation_id": "c-late"}]   # stored after the turn read its inputs
+            if len(calls) == 1:
+                raise RuntimeError("db down")
+            return await real(row, input_ids)
+
+        world.persist_letter = late_input_then_down
+        snap = await drive(world.graph(saver), world)
+        (turn,) = world.turns
+        assert "I looked at the humidity miss." in turn.prompt and "[intention:aaaaaaaaaaaaaaaa]" in turn.prompt
+        assert world.input_reads == [world.brief.window_end]
+        assert calls == [["c-1"], ["c-1"]] and world.marked == ["c-1"]
+        detail = finish_detail(snap.values)
+        assert detail["letter_inputs"] == 1 and detail["letter_inputs_unread"] is False
+        assert detail["letter_inputs_cited"] == 0   # this letter names no [intention:<id>]
+        assert detail["letter_inputs_mark_error"] is None
+    asyncio.run(scenario())
+
+
+def test_a_refused_mark_is_reported_and_a_journal_retry_does_not_forget_it():
+    async def scenario():
+        world, saver = World(), InMemorySaver()
+        world.inputs = [INPUT]
+        world.journal_fail = 1   # persist runs twice: the second pass finds the row and learns nothing about the mark
+        real, calls = world.persist_letter, []
+
+        async def mark_refused(row, input_ids):
+            calls.append(list(input_ids))
+            stored = await real(row, input_ids)
+            return {**stored, "inputs_mark_error": "InsufficientPrivilege: permission denied"} if len(calls) == 1 else stored
+
+        world.persist_letter = mark_refused
+        snap = await drive(world.graph(saver), world)
+        assert calls == [["c-1"], ["c-1"]] and snap.values["status"] == "completed"
+        detail = finish_detail(snap.values)
+        assert detail["persist_outcome"] == "written" and detail["journal_published"] is True
+        assert detail["letter_inputs_mark_error"] == "InsufficientPrivilege: permission denied"
+
+        # A later pass that made the mark after all clears the reason.
+        world, calls = World(), []
+        world.inputs, world.journal_fail = [INPUT], 1
+        real = world.persist_letter
+
+        async def refused_then_repaired(row, input_ids):
+            calls.append(list(input_ids))
+            stored = await real(row, input_ids)
+            return {**stored, "inputs_mark_error": "InsufficientPrivilege: permission denied" if len(calls) == 1 else None}
+
+        world.persist_letter = refused_then_repaired
+        snap = await drive(world.graph(InMemorySaver()), world)
+        assert len(calls) == 2 and finish_detail(snap.values)["letter_inputs_mark_error"] is None
+    asyncio.run(scenario())
+
+
+def test_an_unreadable_input_table_never_costs_the_day_its_letter():
+    async def scenario():
+        world, saver = World(), InMemorySaver()
+        world.inputs_fail = True
+        snap = await drive(world.graph(saver), world)
+        assert snap.values["status"] == "completed" and world.marked == []
+        assert finish_detail(snap.values)["letter_inputs_unread"] is True
+        assert snap.values["steps"][LETTER_STEP_KEY]["attempts"] == 1
+    asyncio.run(scenario())
+
+
 def test_journal_carries_the_letter_only():
     async def scenario():
         world, saver = World(), InMemorySaver()
@@ -273,7 +362,7 @@ def test_restart_after_the_letter_checkpoint_never_reruns_the_turn():
     async def scenario():
         world, saver = World(), InMemorySaver()
 
-        async def crash_on_persist(row):
+        async def crash_on_persist(row, input_ids):
             raise Crash()
 
         real = world.persist_letter

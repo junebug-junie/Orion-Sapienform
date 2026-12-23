@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from datetime import date, datetime, timedelta, timezone
 
 from orion.prime import day_letter as dl
@@ -48,6 +50,7 @@ def test_waiting_concerns_take_free_slots_best_first_a_letter_at_most_two():
     assert all(c.opened_at == NOW and c.act_opened_at for c in st.concerns)
 
 
+@pytest.mark.usefixtures("three_slots")
 def test_a_quiet_held_concern_is_displaced_with_a_close_note_and_a_young_one_is_not():
     st = PrimeStateV1(concerns=[_c("aaaaaaaaaaaaaaaa", 21), _c("bbbbbbbbbbbbbbbb", 5), _c("cccccccccccccccc", 3)],
                       waiting=[_c("dddddddddddddddd", 0.5)], last_thought_at=NOW - timedelta(minutes=5))
@@ -68,6 +71,7 @@ def test_a_quiet_held_concern_is_displaced_with_a_close_note_and_a_young_one_is_
     assert rep2.displaced == [] and [w.concern_id for w in st2.waiting] == ["eeeeeeeeeeeeeeee"]
 
 
+@pytest.mark.usefixtures("three_slots")
 def test_contest_off_means_no_displacement_but_free_slots_still_fill():
     st = PrimeStateV1(concerns=[_c("aaaaaaaaaaaaaaaa", 21)], waiting=[_c("dddddddddddddddd", 0.5)],
                       last_thought_at=NOW)
@@ -95,6 +99,7 @@ def test_a_taken_on_concern_and_a_promise_are_never_displaced():
     assert rep.displaced == []
 
 
+@pytest.mark.usefixtures("three_slots")
 def test_a_waiting_promise_opens_at_once_by_pushing_out_the_weakest_non_promise_no_quiet_rule():
     st = PrimeStateV1(concerns=[_c("aaaaaaaaaaaaaaaa", 2), _c("bbbbbbbbbbbbbbbb", 3), _promise("cccccccccccccccc", 1)],
                       waiting=[_promise("pppppppppppppppp")])
@@ -104,6 +109,7 @@ def test_a_waiting_promise_opens_at_once_by_pushing_out_the_weakest_non_promise_
                                                  " a new promise always gets a slot")
 
 
+@pytest.mark.usefixtures("three_slots")
 def test_a_promise_waits_while_the_loop_guard_holds_it_and_when_every_slot_is_a_promise():
     st = PrimeStateV1(concerns=[_c("aaaaaaaaaaaaaaaa", 20)], waiting=[_promise("pppppppppppppppp")])
     held_back, rep = slots.run_contest(st, NOW, promise_bound=lambda s, p: "already holding 1 concern opened by a turn")
@@ -130,6 +136,7 @@ def test_the_waiting_list_is_capped_and_a_promise_is_the_last_to_leave():
     assert len(st.waiting) == slots.WAITING_MAX and st.waiting[0].concern_id == "pppppppppppppppp"
 
 
+@pytest.mark.usefixtures("three_slots")
 def test_a_concern_prime_names_with_every_slot_full_waits_and_carries_its_want_salience():
     st = PrimeStateV1(concerns=[_c(f"{i:016x}", 1) for i in range(3)])
     answer = PrimeAnswerV1.model_validate({"reading": "r", "concerns": {"add": [{"text": "x", "event_id": "ev:1"}]}})

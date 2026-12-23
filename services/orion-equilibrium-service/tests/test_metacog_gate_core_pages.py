@@ -17,3 +17,11 @@ def test_core_pages_are_reduced_to_id_and_version():
 def test_capsule_without_core_pages_is_unchanged():
     assert _capped_grounding_capsule_for_upstream({"memory_digest": "m"}) == {"memory_digest": "m"}
     assert _capped_grounding_capsule_for_upstream(None) is None
+
+
+def test_the_live_self_state_is_named_by_its_time_never_copied():
+    capsule = {"operational_self": ["HOW I AM RUNNING", "- My machines: athena up."],
+               "provenance": {"operational_self": {"reason": "fresh", "computed_at": "2026-12-23T05:20:00Z"}}}
+    capped = _capped_grounding_capsule_for_upstream(capsule)
+    assert "operational_self" not in capped and capped["provenance"] == capsule["provenance"]
+    assert capsule["operational_self"]   # the turn's own capsule is untouched

@@ -38,6 +38,8 @@ Last checked live: 2026-12-16 UTC (the circe, carbon-x1 and pan-1 logins and pat
 - **"Permission denied"** means Orion cannot see that table. Report it as "cannot check" and name the grant that would open it. Do not switch to a wider role to get around it.
 - **New stored data** goes over the bus to `orion-sql-writer`. A service that writes to Postgres directly needs a stated reason.
 
+- **A service's own login** gets its missing rights from the pull, from the merged registry (`scripts/apply_service_grants.py`). Juniper's merge is the yes. Everything below is about Orion's own read login, where a merge is not a yes.
+
 ### Before any grant to `orion_readonly`
 
 1. Search `scripts/sql` for the table and read the "NOT granted" notes.
@@ -59,5 +61,5 @@ Orion reaches Docker only through the door, `services/orion-docker-door`. Lookin
 ## Secrets and personal details
 
 - Never commit `.env`, keys, tokens or model weights.
-- Names of people close to Juniper, her home place and her contact details stay out of the repo. CI checks this with `tests/test_no_personal_terms.py`.
+- Names of people close to Juniper, her home place and her contact details stay out of the repo. CI checks this with `tests/test_no_personal_terms.py`. What Orion writes on GitHub is checked before it is public (`orion/privacy/public_text.py`): Hub leaves the name out of the comments and issues it posts for them, and their own `gh` writes and `git push` are refused until the name is gone. It also knows the people in the `person` table. In a push, their names are looked for in commit messages, new authors, branch, tag and file names, tag messages, and Markdown and text files (`.md`, `.txt`, `.rst`). The lines of any other file are checked against the hashed list only, because test data is full of ordinary first names. For a push, git's pre-push hook is the only check before it is public: a push typed to skip it is refused, one that skips it inside a script is not seen, and CI reads only the files, against the hashed list, afterwards. It cannot see a private fact reworded with no name in it.
 - Never send project or personal details to an outside service unless Juniper asks.

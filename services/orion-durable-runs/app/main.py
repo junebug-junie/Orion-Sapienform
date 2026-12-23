@@ -76,6 +76,8 @@ _presence_recorder_task: asyncio.Task | None = None
 agenda_recorder: Any = None  # app.prime_agenda.AgendaRecorder: copies each changed item of Prime's work agenda
 _agenda_recorder_task: asyncio.Task | None = None
 surprise_nudge: Any = None  # app.prime_presence.SurpriseNudge: tells Prime a surprise was stored
+operational_self: Any = None  # app.operational_self.OperationalSelf: how Orion is running right now (Redis)
+_operational_self_task: asyncio.Task | None = None
 rhythm_measure: Any = None  # app.rhythm_measure_loop.RhythmMeasureLoop while the service is enabled
 _rhythm_measure_task: asyncio.Task | None = None
 project_sessions: Any = None  # app.project_session_loop.ProjectSessionLoop while ORION_HECATE_PROJECT_SESSIONS_ENABLED
@@ -315,7 +317,7 @@ async def _open_claim_lock_pool():
 
 
 def _sweep_saver(saver: Any) -> Any:
-    """A second saver over the SAME connection pool, for the resume sweep's full listing only.
+    """A second saver over the SAME connection pool, for the resume sweep's reads only.
 
     LangGraph's AsyncPostgresSaver (3.1.2, aio.py `_cursor`) takes one asyncio.Lock per saver for every call,
     and `alist` keeps it until the listing ends. Live 2026-12-02: the sweep's `alist(None)` over 84.5k
@@ -486,6 +488,7 @@ def _build_temporal_self(saver: Any):
         binding_max_gap_sec=3.0 * s.temporal_self_tick_sec,
         self_monitor_interval_sec=s.self_monitor_interval_sec,
         self_monitor_timeout_sec=s.self_monitor_timeout_sec,
+        refresh_operational=operational_self.request if operational_self is not None else None,
         **monitor,
         **feeling,
     )
@@ -494,6 +497,32 @@ def _build_temporal_self(saver: Any):
     return TemporalSelfDriver(checkpointer=saver, deps=deps,
                               timezone_name=s.orion_situation_timezone, tick_sec=s.temporal_self_tick_sec,
                               retention_days=s.temporal_self_retention_days)
+
+
+def _build_operational_self() -> None:
+    """Evolving self, Patch 6: the live operational self-state, or the one snapshot that says it is off."""
+    global operational_self, _operational_self_task
+    from app.operational_self import OperationalSelf
+    from orion.gpu_pool.placement import fetch_pool_state
+
+    async def pool_state():
+        return await fetch_pool_state(rpc_bus, source=_settings.service_name, timeout_sec=2.0, include_config=True)
+
+    built = OperationalSelf(pool=lambda: _checkpointer_cm, redis=lambda: rpc_bus.redis, pool_state=pool_state)
+    if _settings.operational_self_state_enabled:
+        operational_self = built
+        _operational_self_task = asyncio.create_task(built.run_forever(_stop), name="operational-self-timer")
+    else:
+        operational_self = None
+        _operational_self_task = asyncio.create_task(built.write_disabled(), name="operational-self-off")
+
+
+def _chronicle_committed(events, now) -> None:
+    """Everyone the chronicle tells after a commit. Each one only starts its own task."""
+    if surprise_nudge is not None:
+        surprise_nudge.committed(events, now)
+    if operational_self is not None:
+        operational_self.committed(events)
 
 
 def _build_self_monitor() -> dict:
@@ -803,7 +832,7 @@ def _build_chronicle():
                                             ("feeling_transition", s.feeling_shadow_enabled))
                                     if not on)),
                       cfg=cfg, now=lambda: datetime.now(timezone.utc), salience=_salience_book(),
-                      committed=surprise_nudge.committed if surprise_nudge is not None else None)
+                      committed=_chronicle_committed)
 
 
 def _salience_book():
@@ -883,7 +912,7 @@ async def lifespan(app: FastAPI):
         if _settings.resume_on_boot:
             try:
                 counts = await runner.resume_unfinished()
-                logger.info("durable_runs_resume_on_boot %s", counts)
+                logger.info("durable_runs_resume_on_boot %s sweep=%s", counts, runner.last_sweep)
             except Exception:  # noqa: BLE001
                 logger.exception("durable_runs_resume_on_boot_failed")
         _stop.clear()
@@ -932,11 +961,11 @@ async def lifespan(app: FastAPI):
         else:
             logger.info("call_budget_sweeper_not_started reason=MODEL_CALL_SWEEPER_ENABLED=false")
         from app.exploration_pick import ExplorationPicker
-        from app.prime_presence import activation_now
+        from app.prime_presence import pick_refusal_now
 
         exploration_picker = ExplorationPicker(_checkpoint_dsn, _settings.exploration_call_share, market=lambda: market,
                                                call=lambda *a, **kw: runner.verb_payload(*a, **kw),
-                                               activation=lambda: activation_now(lambda: rpc_bus.redis))
+                                               prime_no=lambda: pick_refusal_now(lambda: rpc_bus.redis))
         if _settings.prime_presence_enabled and _settings.orion_bus_enabled:
             from app.prime_presence import PresenceRecorder, SurpriseNudge
 
@@ -963,6 +992,8 @@ async def lifespan(app: FastAPI):
         if _settings.situation_graph_enabled and _settings.orion_bus_enabled:
             situation = _build_situation(saver)
             await situation.start(_stop)
+        if _settings.orion_bus_enabled:
+            _build_operational_self()   # before the graph that asks it for rebuilds; its timer needs no graph
         if _settings.temporal_self_enabled and _settings.orion_bus_enabled:
             temporal_self = _build_temporal_self(saver)
             await temporal_self.start(_stop)
@@ -994,15 +1025,15 @@ async def lifespan(app: FastAPI):
                 logger.warning("attention_win_reader_not_started reason=%s", "no_market" if market is None else "no_db")
             else:
                 from app.attention_win_offers import AttentionWinOffers
-                from orion.prime.reads import open_test_id
+                from orion.prime.reads import expected_reads, open_test_id
 
                 try:
-                    test_id = open_test_id()
+                    test_id, expects = open_test_id(), expected_reads()
                 except Exception as exc:  # noqa: BLE001 -- no test is better than one under a made-up id
                     logger.error("attention_win_reader_not_started reason=no_test_id err=%s", type(exc).__name__)
                 else:
                     attention_wins = AttentionWinOffers(
-                        test_id=test_id, tick_sec=_settings.attention_win_offers_tick_sec,
+                        test_id=test_id, expects=expects, tick_sec=_settings.attention_win_offers_tick_sec,
                         pool_getter=lambda: _checkpointer_cm, market_getter=lambda: market)
                     _attention_wins_task = asyncio.create_task(attention_wins.run(_stop))
         if _settings.orion_core_pages_enabled:
@@ -1250,6 +1281,10 @@ async def lifespan(app: FastAPI):
             _presence_recorder_task.cancel()
         if _agenda_recorder_task is not None:
             _agenda_recorder_task.cancel()
+        if _operational_self_task is not None:
+            _operational_self_task.cancel()
+        if operational_self is not None:
+            operational_self.close()
         if _core_pages_task is not None:
             _core_pages_task.cancel()
         if _cooling_act_task is not None:
@@ -1348,6 +1383,9 @@ async def health() -> dict[str, Any]:
         "prime_agenda": agenda_recorder.health() if agenda_recorder is not None else None,
         "surprise_nudge": ({"sent": surprise_nudge.sent, "last_error": surprise_nudge.last_error}
                            if surprise_nudge is not None else None),
+        "operational_self": ({"last_written_at": operational_self.last_written_at,
+                              "last_error": operational_self.last_error}
+                             if operational_self is not None else None),
         "rhythm_measure": rhythm_measure.health() if rhythm_measure is not None else None,
         "project_sessions": project_sessions.health() if project_sessions is not None else None,
         # Core memory pages: the last page:juniper fold tick (decision, version, check; no text). Kept as
@@ -1358,8 +1396,8 @@ async def health() -> dict[str, Any]:
         # LangGraph checkpoint pruning: mode (dry_run ships), last pass's totals / deletions.
         "checkpoint_prune": (checkpoint_prune.health() if checkpoint_prune is not None
                              else {"mode": _settings.checkpoint_prune_mode}),
-        # The checkpointer's connection pool (DURABLE_RUNS_CHECKPOINT_POOL_MAX): the resume sweep's listing keeps
-        # one connection for minutes on its own saver, so a read waiting for a connection shows here
+        # The checkpointer's connection pool (DURABLE_RUNS_CHECKPOINT_POOL_MAX): a read or a
+        # checkpoint write that waits for a connection shows here
         # (requests_waiting, requests_wait_ms).
         "checkpoint_pool": _checkpoint_pool_stats(),
         # Run claims' own pool: pool_size - pool_available is the number of runs being driven right now.
@@ -1904,7 +1942,7 @@ async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Op
     content (Prime hunger, at most 3, other organs only); they are pinned first, so citing one is valid.
     ``held`` (repeatable, #3783): refs of what the reader holds (Prime: each concern's event_ref, ``arc:<id>``,
     ``prime_concern:<id>``). Rows of the last 24 h whose own ids match one exactly rank first and name the ref
-    (``held_refs``). No ``held``: the body is exactly the old one."""
+    (``held_refs``), and the body says how many refs arrived (``held_used``). No ``held``: the body is exactly the old one."""
     from datetime import datetime, timedelta, timezone
     from uuid import uuid4
 
@@ -1937,7 +1975,10 @@ async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Op
     pinned.sort(key=lambda r: pin_ids.index(str(r["event_id"])) if str(r["event_id"]) in pin_ids else len(pin_ids))
     from orion.temporal_self.now import ARC_REF_PREFIX, NOW_MAX_HELD_REFS, held_lookup
 
-    held_refs = [h.strip()[:500] for h in (held or []) if h and h.strip()][:NOW_MAX_HELD_REFS]
+    held_refs = [h.strip()[:500] for h in (held or []) if h and h.strip()]
+    if len(held_refs) > NOW_MAX_HELD_REFS:  # never in silence: a held concern past the cut cannot rank first
+        logger.warning("temporal_self_now_held_cut organ=%s given=%s kept=%s", organ, len(held_refs), NOW_MAX_HELD_REFS)
+        held_refs = held_refs[:NOW_MAX_HELD_REFS]
     arc_subjects: dict[str, str] = {}
     if held_refs:
         arc_ids = [h[len(ARC_REF_PREFIX):] for h in held_refs if h.startswith(ARC_REF_PREFIX)]
@@ -1974,7 +2015,9 @@ async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Op
                                        shuffle_share=share))
     if organ == "prime" and run_ref and experience_graph is not None:
         experience_graph.snapshot_soon(run_ref[:300])  # what was within reach as this thought began
-    return now.model_dump(mode="json")
+    if held_refs:
+        return now.model_copy(update={"held_used": len(held_refs)}).model_dump(mode="json")
+    return now.model_dump(mode="json", exclude={"held_used"})
 
 
 @app.get("/working-context")
@@ -2486,15 +2529,22 @@ async def personality_arms(days: int = PERSONALITY_ARM_WINDOW_DAYS):
     return {"days": days, **body}
 
 
+# Longest a caller waits for GET /runs/unfinished. Only a cold first read (the boot sweep failed or is switched off)
+# takes longer; what it has read is kept, so asking again gets further.
+UNFINISHED_WAIT_SEC = 10.0
+
+
 @app.get("/runs/unfinished")
 async def unfinished() -> dict[str, Any]:
+    """Unfinished threads the resume sweep drives. NOT admitted runs (letters, readings, admitted curiosity runs):
+    those are in ``durable_admission_runs``. An error here means "cannot say", never "nothing is running"."""
     if runner is None:
-        return {"threads": []}
-    if runner.sweep_listing:
-        # The listing shares the sweep's saver lock: queueing here waits minutes and then delays the next sweep.
-        # Fail fast instead (Orion, PR #4268 r3 Q6).
-        raise HTTPException(status_code=503, detail="resume sweep is listing checkpoints; try again in a few minutes")
-    threads = await runner.unfinished_threads()
+        raise HTTPException(503, "the runner is not started: this does not say whether anything is unfinished")
+    try:
+        threads = await asyncio.wait_for(runner.unfinished_threads(), UNFINISHED_WAIT_SEC)
+    except asyncio.TimeoutError:
+        raise HTTPException(503, "still reading checkpoints: this does not say whether anything is unfinished; "
+                                 "try again") from None
     return {
         "threads": [
             {"thread_id": t, "next_node": n, "checkpoint_ts": ts.isoformat() if ts else None, "workflow": w}

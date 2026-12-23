@@ -54,7 +54,7 @@ class Bench:
     def __init__(self, pool, arms=("offered",), **kw):
         self.pool, self.now, self.market = pool, T, Market()
         self.arms, self.draws = list(arms), 0
-        self.kw = {"test_id": "t", **kw}
+        self.kw = {"test_id": "t", "expects": ["A"], **kw}
         self.market.ledger = self.ledger
         self.reader = self.new_reader()
 
@@ -87,6 +87,7 @@ class Bench:
             for name in MIGRATIONS:
                 for s in fdb.statements((REPO_ROOT / "services/orion-sql-db" / name).read_text()):
                     await conn.execute(s)
+        await self.thinks(T - 30 * H, self.kw["expects"])  # the Prime this test was set up for is already running
 
     async def win(self, at, source=ROOM, happened=True):
         """Two rows in a row ending at ``at``, then one with no winner, plus the forecast miss behind it."""
@@ -150,6 +151,40 @@ def test_the_first_win_is_a_proof_offer_with_no_coin_and_the_clock_starts_once_i
         await b.thought(r["win_id"], did=True)
         assert await b.reader.tick() == "running"
     run(go)
+
+
+def test_no_offer_goes_out_until_the_newest_thought_reads_what_this_test_was_set_up_for(caplog):
+    """A pull restarts this service before orion-mind. An offer that woke the old Prime in between would start the clock with the old
+    list, and the new Prime's first thought would end the test as "changed" (Orion, PR #5769)."""
+    async def go(b):
+        async def guard():
+            return (await b.sql("SELECT state, guard FROM attention_test_progress"))[0]
+        await b.thinks(T - H, ["A", "OLD"])  # newer than the setup's: the old Prime still thinks
+        await b.win(T)
+        assert await b.reader.tick() == "proving" and b.market.bids == []
+        [r] = await b.rows()
+        assert (r["proof"], r["counted"], r["arm"], r["why_not"]) == (False, False, None, "prime_not_ready") and b.draws == 0
+        assert b.reader.health()["prime_reads"] == {"state": "waiting_for_the_new_prime", "missing": [], "extra": ["OLD"]}
+        assert dict(await guard()) == {"state": "proving", "guard": "waiting for the new Prime"}
+        await b.thinks(T + H, None)  # a thought that did not say what it read is not proof either
+        await b.win(T + 2 * H, source=BODY)
+        await b.reader.tick()
+        assert b.market.bids == [] and b.reader.health()["prime_reads"]["missing"] == ["A"]
+        await b.thinks(T + 3 * H, ["A"])  # orion-mind restarted: the next win is the proof offer, 2 h spacing not needed
+        await b.win(T + 3 * H + 10 * M, source=ROOM)
+        assert await b.reader.tick() == "proving" and len(b.market.bids) == 1
+        last = (await b.rows())[-1]
+        assert b.reader.health()["prime_reads"] == {"state": "not_started"}
+        assert last["proof"] and dict(await guard()) == {"state": "proving", "guard": "waiting"}
+        await b.thought(last["win_id"], did=True)
+        assert await b.reader.tick() == "running"
+    run(go)
+    assert caplog.text.count("waiting_for_the_new_prime") == 2
+
+
+def test_the_service_starts_the_test_with_the_files_own_list():
+    main = (Path(__file__).resolve().parents[1] / "app/main.py").read_text()
+    assert "test_id, expects = open_test_id(), expected_reads()" in main and "test_id=test_id, expects=expects," in main
 
 
 def test_a_test_whose_proof_offer_wakes_nobody_in_24_hours_stops_until_a_new_test_id():
@@ -477,6 +512,7 @@ def test_the_end_is_told_only_after_the_last_win_s_two_hours():
 def test_what_prime_read_before_the_clock_started_does_not_matter():
     async def go(b):
         await b.thinks(T - 3 * H, ["OLD"])
+        await b.thinks(T - 2 * H, ["A"])  # the new Prime's first thought: only then does an offer go out
         await b.prove()
         await b.thinks(T + 1 * H, ["A"])
         assert await b.reader.tick() == "running"
@@ -499,9 +535,20 @@ def test_a_change_first_seen_after_unrecorded_thoughts_counts_from_the_first_of_
 def test_health_names_a_change_written_down_by_hand_and_the_image_holds_the_file():
     from pathlib import Path
 
-    reader = AttentionWinOffers(test_id="2026-12-a", tick_sec=60, pool_getter=lambda: None, market_getter=lambda: None)
+    reader = AttentionWinOffers(test_id="2026-12-a", expects=[], tick_sec=60, pool_getter=lambda: None, market_getter=lambda: None)
     assert any("PR #5316" in c for c in reader.health()["known_changes"])
     assert "COPY config/attention_win_test.json /app/config/" in (Path(__file__).resolve().parents[1] / "Dockerfile").read_text()
+
+
+def test_a_new_test_marks_the_one_it_replaced_and_leaves_an_ended_one_alone():
+    async def go(b):
+        for test_id, state in (("before", "running"), ("ended", "over")):
+            await b.sql("INSERT INTO attention_test_progress VALUES (%s, %s, 10, 166, 'recording', %s, %s)", test_id, state, T.date(), T)
+        await b.prove(reads=["A"])
+        await b.reader.tick()
+        got = {r["test_id"]: (r["state"], r["counted_at_least"]) for r in await b.sql("SELECT * FROM attention_test_progress")}
+        assert got == {"before": ("replaced", 10), "ended": ("over", 10), "t": ("running", 0)}
+    run(go)
 
 
 def test_orion_sees_a_rounded_total_once_a_day_and_whether_the_guard_records():

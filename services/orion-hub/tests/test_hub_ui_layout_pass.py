@@ -270,25 +270,28 @@ def test_the_cognitive_loops_panel_and_its_verdict_routes_are_gone() -> None:
 
 def test_recall_no_write_tts_social_room_strip_wraps() -> None:
     """Recall / No-write / TTS / Social room / Solo used to bleed out of the
-    card because the OUTER row could not wrap. Anchoring on the nearest
-    preceding <div> finds the inner toggle group instead, and passes with the
-    outer row's flex-wrap stripped back off."""
+    card because the row could not wrap. Since 2026-12-22 the row is the fold
+    under "Turn settings"."""
     html = _html()
-    start = html.index('for="recallToggle"')
-    # The border-t rule is unique to the outer row of this strip.
-    outer_open = html.rindex('<div class="', 0, html.rindex("border-t border-gray-700/80", 0, start))
+    outer_open = html.index('<div id="hubTurnSettings"')
     outer_tag = html[outer_open : html.index(">", outer_open) + 1]
-    assert "border-t border-gray-700/80" in outer_tag, outer_tag
     assert "flex-wrap" in outer_tag, outer_tag
+    row = html[outer_open:].split("</div>", 1)[0]
+    for control in ("recallToggle", "noWriteToggle", "textToSpeechToggle", "socialRoomToggle"):
+        assert f'id="{control}"' in row, control
 
 
 def test_the_actions_half_of_the_strip_wraps_independently() -> None:
     """Presence / Ask Claude / Solo sit in their own wrapping group so a long
     row breaks in a sensible place instead of one ragged line."""
     html = _html()
-    strip = _slice(html, 'for="recallToggle"', 'id="operatorToolsBar"')
-    assert strip.count("flex-wrap") >= 1
-    assert 'id="presenceStatusChip"' in strip
+    # 2026-12-22 (tidier home): Ask Claude sits on the settings line, Solo in the status line above.
+    line = _slice(html, 'class="hub-turn-line"', 'id="hubTurnSettings"')
+    assert 'id="askClaudeButton"' in line and 'id="gpuLeasesOpen"' in line
+    assert 'id="presenceStatusChip"' in _slice(html, 'id="operatorToolsBar"', 'id="hubChatMenu"')
+    css = (REPO_ROOT / "services/orion-hub/static/css/hub-home.css").read_text(encoding="utf-8")
+    for rule in (".hub-turn-line {", ".hub-chat-status, .hub-chat-status__dots, .hub-chat-status__more {"):
+        assert "flex-wrap: wrap" in css.split(rule, 1)[1].split("}", 1)[0], rule
 
 
 # --- Outreach provenance "why I spoke" -------------------------------------

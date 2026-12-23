@@ -58,6 +58,19 @@ def test_want_families_map_to_their_fixed_verb(workflow, line, actor, verb):
     assert (family.actor, family.verb) == (actor, verb)
 
 
+@pytest.mark.parametrize("source, actor", [
+    ("letter_chore", "durable.letter_chore"), ("chore", "durable.intention"), ("turn_promise", "durable.intention")])
+def test_a_letter_fix_is_its_own_family_and_every_carry_names_primes_act(source, actor):
+    state = _state("intention.carry", None, brief={"source": source, "prime_act_id": "act_take_on"})
+    family = run_act_family(state)
+    assert (family.actor, family.verb) == (actor, "make")
+    act = opened_event(family, state, opened_at=T0, grant_entry_id="g").act
+    assert act.parent_act_id == "act_take_on"
+    # Weight honesty: the run act is 1 whenever the run completes. The verdict lives on Prime's act.
+    assert closed_event(family, state, status="completed", opened_at=T0, grant_entry_id="g",
+                        closed_at=T0).act.outcome.value == 1.0
+
+
 @pytest.mark.parametrize("state", [
     _state(brief={"urgent": {"subject": "cabinet_ac", "trigger": "cooling"}}),   # incident reflex
     _state("reading.turn", None), _state("reverie.visual", None), _state("dream.carry", None),

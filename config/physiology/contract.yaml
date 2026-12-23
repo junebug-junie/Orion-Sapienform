@@ -169,8 +169,12 @@ readers:
     note: "2026-11-18, already the Patch D shape (stricter: deferred and no answer skip the look)"
   - module: services/orion-durable-runs/app/exploration_pick.py
     role: bidder
-    reason: "An explorer's model pick BINDS (issue #5619, explore.step) -- only a funded bid runs one small call (orion.physiology.binding names the producer). Reads no regulation or price state of its own."
+    reason: "An explorer's model pick BINDS (issue #5619, explore.step) -- only a funded bid runs one small call (orion.physiology.binding names the producer). After the bid it also obeys pick_refusal (orion/exploration/rules.py), which refuses unless the body in Prime's saved presence is engaged or idle."
     note: "2026-12-22, already the Patch D shape (stricter: any deferral and no answer keep code's step)"
+  - module: orion/exploration/rules.py
+    role: bidder
+    reason: "pick_refusal, the rule for an explorer's model pick (issue #5707) -- no pick unless the body in Prime's saved presence reads engaged or idle. Strained, unknown, blank and any new word are a no. Read by orion-explorer before it asks and by orion-durable-runs after the bid. The pick is optional, and code's step stands without it."
+    note: "2026-12-22, Juniper chose picks at rest; before that Prime's activation held them back while the body was strained or unread"
   - module: services/orion-hub/scripts/retro_commentary.py
     role: bidder
     reason: "Orion's line to a person who plays BINDS (game company patch 3, hub.retro_commentary) -- a funded or queued_at_pool bid runs a line turn (orion.physiology.binding names the producer). Reads no regulation or price state of its own; a heat refusal is the GPU pool's own refusal of its system hold."

@@ -17,6 +17,8 @@ from typing import Any, Iterable, Mapping, Optional, Sequence, get_args
 
 from orion.schemas.agenda import REQUEST_REF
 from orion.schemas.exploration import Domain, ExplorationRequestV1, ExplorationWorkV1
+from orion.schemas.presence import PrimePresenceV1, presence_now
+from orion.schemas.regulation import ArousalLevel
 
 DOMAINS: tuple[str, ...] = get_args(Domain)
 DUE_AFTER = timedelta(hours=24)
@@ -25,9 +27,10 @@ REPEAT_WINDOW = timedelta(hours=24)
 # How ``asked_by`` begins when Prime or Juniper asked for the look: by itself, or by an answer that says to look there first.
 DIRECTION_REF = "agenda_direction:"
 ASKED_FOR = (REQUEST_REF, DIRECTION_REF)
-# A model may choose a tied step only in this activation of Prime: none at rest (issue #5707 asks), and none while a thought needs the lane.
-# The explorer reads it before it asks, and orion-durable-runs again just before it sends the call.
-PICK_ACTIVATION = "gathering"
+# A model may choose a tied step while Prime is at rest or gathering, never while a thought needs the lane (issue #5707, Juniper's choice).
+PICK_ACTIVATIONS = frozenset({"low_activity", "gathering"})
+# A strained or unread body also reads as low_activity, so the body is asked by name. Any word not here is a no.
+PICK_BODIES: frozenset[ArousalLevel] = frozenset({"engaged", "idle"})
 
 # The context has not passed its replay (step 3b of the design). The patch that shows it passed changes this line, and that patch
 # must also store the closing time of the comparison of modes before the first context-led look.
@@ -146,6 +149,22 @@ def full_pass_days(starts: int, looks_per_day: float) -> Optional[float]:
     return round(starts / looks_per_day, 1) if looks_per_day > 0 else None
 
 
+# --- a model's choice between tied steps ---------------------------------------------------------------------------------
+
+
+def pick_refusal(state: Optional[PrimePresenceV1], now: datetime) -> Optional[str]:
+    """Why no model may choose a step now, or None. The explorer reads it before it asks, and orion-durable-runs again just before it
+    sends the call. OFF comes first: a missing or old state also reads as low_activity."""
+    presence, activation, _ = presence_now(state, now)
+    if state is None or presence != "present":
+        return "prime: off"
+    if activation not in PICK_ACTIVATIONS:
+        return f"prime: {activation}"
+    if state.body not in PICK_BODIES:
+        return f"prime: body {(state.body or '').strip() or 'blank'}"
+    return None
+
+
 # --- requests -----------------------------------------------------------------------------------------------------------
 
 
@@ -180,6 +199,6 @@ def public_work(work: Mapping[str, Any], hidden: Iterable[str], *, hide: bool) -
 
 
 __all__ = [
-    "ASKED_FOR", "CONTEXT_LED_WAITS", "ChainLimits", "DIRECTION_REF", "DOMAINS", "MODE_TEST_TOO_SHORT", "PICK_ACTIVATION", "REPLAY_PASSED", "Start", "db_time_left", "draw_mode", "due_domains",
-    "full_pass_days", "held_down", "mode_shares", "pick_start", "public_work", "waited", "why_refused",
+    "ASKED_FOR", "CONTEXT_LED_WAITS", "ChainLimits", "DIRECTION_REF", "DOMAINS", "MODE_TEST_TOO_SHORT", "PICK_ACTIVATIONS", "PICK_BODIES", "REPLAY_PASSED", "Start", "db_time_left", "draw_mode", "due_domains",
+    "full_pass_days", "held_down", "mode_shares", "pick_refusal", "pick_start", "public_work", "waited", "why_refused",
 ]

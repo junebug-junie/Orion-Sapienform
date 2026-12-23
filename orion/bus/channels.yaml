@@ -102,7 +102,7 @@ channels:
   - name: "orion:cortex:request"
     kind: "request"
     schema_id: "CortexClientRequest"
-    producer_services: ["orion-hub", "orion-cortex-gateway", "orion-actions", "orion-memory-consolidation", "orion-cortex-exec", "orion-durable-runs", "orion-dream", "orion-graph-compression"]
+    producer_services: ["orion-hub", "orion-cortex-gateway", "orion-actions", "orion-memory-consolidation", "orion-cortex-exec", "orion-durable-runs", "orion-dream"]
     consumer_services: ["orion-cortex-orch"]
     single_consumer: true
     stability: "experimental"
@@ -120,7 +120,7 @@ channels:
     kind: "result"
     schema_id: "CortexClientResult"
     producer_services: ["orion-cortex-orch"]
-    consumer_services: ["orion-hub", "orion-cortex-gateway", "orion-durable-runs", "orion-dream", "orion-graph-compression"]
+    consumer_services: ["orion-hub", "orion-cortex-gateway", "orion-durable-runs", "orion-dream"]
     stability: "experimental"
     since: "2026-01-08"
 
@@ -3198,6 +3198,9 @@ channels:
     stability: "experimental"
     since: "2026-06-06"
 
+  # Not an experience of Orion's: a region is a cached count of graph nodes with three names, not something that
+  # happened to them. It writes no temporal_self_event. Whoever adds a reader that treats a region as one decides
+  # that first (issue #4642).
   - name: "orion:graph:compression:events"
     kind: "event"
     schema_id: "GraphCompressionRegionMaterializedV1"
@@ -4208,6 +4211,17 @@ channels:
     stability: "experimental"
     since: "2026-10-23"
     description: "orion-introspect power_attribution tool RPC (heat archaeology). Read-only: per node, steps in hourly wall watts over a 2-30 day window, each split into GPU/CPU/rest watts and attributed to GPU-pool workloads and a CPU-load regime by least squares (R2 reported), plus CPU-load shifts and the SQL behind every claim. Answered by Hub from orion_energy_hourly, orion_biometrics_cluster, gpu_pool_events and durable_run_workflow in a READ ONLY transaction. Correlational, never verified. Reply on orion:introspect:result:<correlation_id>."
+
+  - name: "orion:introspect:daydream_pictures:request"
+    kind: "request"
+    schema_id: "IntrospectRequestV1"
+    message_kind: "introspect.tool.request.v1"
+    producer_services: ["orion-harness-governor"]
+    consumer_services: ["orion-hub"]
+    single_consumer: true
+    stability: "experimental"
+    since: "2026-12-23"
+    description: "orion-introspect daydream_pictures tool RPC. Without picture: Orion's daydream pictures, newest or matched by caption words, from reverie_visual_chain in a READ ONLY transaction. With picture: Hub copies that file into the running turn's sandbox folder (binding.parent_trace_id names the turn) and returns the path; show_juniper also puts it on that turn's reply. ok=false says why in words when the turn is not running, may not show, or opened its limit. Reply on orion:introspect:result:<correlation_id>."
 
   - name: "orion:introspect:result:*"
     kind: "result"

@@ -217,6 +217,9 @@ class Settings(BaseSettings):
     # (PRIME_HUB_URL); the reply goes back into the originating chat thread. false = no move, no frame section, no
     # order, nothing watched (runs already ordered finish or expire). Shipped ON.
     PRIME_INTENTION_TAKE_ON_ENABLED: bool = Field(default=True, alias="PRIME_INTENTION_TAKE_ON_ENABLED")
+    # One fix from a written daily letter (orion/chores/letter_chore.py): Prime is offered each letter once, and may say
+    # no. Needs the take-on switch above. false = no new offer; one already taken on still finishes. Shipped ON.
+    PRIME_LETTER_CHORE_ENABLED: bool = Field(default=True, alias="PRIME_LETTER_CHORE_ENABLED")
     # The carry turn's budget per attempt for a promise or a project step (the order's timeout_sec; the run's
     # attempt timer and the FCC motor's limit derive from it). 3600 (#3354): a dig-style promise on the agent
     # lane needed ~1,757 s of FCC work live. A chore does not use this field: its order sends 7200 from the

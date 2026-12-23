@@ -51,10 +51,15 @@ def _h(c: str) -> str:
     return h
 
 
+# Letters NFKD leaves as they are.
+_FOLDED = str.maketrans({"Ø": "O", "ø": "o", "Ł": "L", "ł": "l", "Đ": "D", "đ": "d", "ı": "i", "ß": "ss", "Æ": "Ae", "æ": "ae",
+                         "Œ": "Oe", "œ": "oe", "Þ": "Th", "þ": "th", "Ð": "D", "ð": "d"})
+
+
 def _ascii_fold(text: str) -> str:
     if text.isascii():
         return text
-    return "".join(ch for ch in unicodedata.normalize("NFKD", text) if not unicodedata.combining(ch))
+    return "".join(ch for ch in unicodedata.normalize("NFKD", text.translate(_FOLDED)) if not unicodedata.combining(ch))
 
 
 def _email_variants(addr: str) -> set[str]:

@@ -20,6 +20,7 @@ from orion.personality.voice_mirror import (
     voice_note_status,
 )
 from orion.schemas.thought import CorePageV1, GroundingCapsuleV1, LivedFullAnswerV1, LivedGistV1, SelfRecordV1
+from orion.self_state.operational import OPERATIONAL_SELF_CTX_KEY, operational_lines, operational_provenance
 from orion.self_state.reader import (
     SELF_BODY_CONCEPT_ID,
     SELF_BODY_CTX_KEY,
@@ -375,12 +376,16 @@ def build_grounding_capsule(
             "version": self_body.version,
             "status": self_body.status,
         }
+    operational_self = operational_lines(ctx.get(OPERATIONAL_SELF_CTX_KEY))
+    # Always, also when nothing prints: "the switch is off" and "an old image" must not look the same.
+    provenance["operational_self"] = operational_provenance(ctx)
     return GroundingCapsuleV1(
         core_pages=core_pages_for_ctx(ctx, enabled=core_pages_enabled, voice_note_enabled=voice_note_enabled),
         lived_gists=lived_gists_for_ctx(ctx),
         lived_full=lived_full,
         showing_note=showing_note,
         self_body=self_body,
+        operational_self=operational_self,
         identity_summary=_str_list(ctx.get("orion_identity_summary")),
         relationship_summary=_str_list(ctx.get("juniper_relationship_summary")),
         response_policy_summary=_str_list(ctx.get("response_policy_summary")),

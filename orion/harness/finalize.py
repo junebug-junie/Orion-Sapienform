@@ -631,15 +631,19 @@ def finalize_reflect_json_schema(promise_ledger: bool | None = None) -> dict[str
     }
 
 
-# The compact situation fragment runs ~3.5-4.5K chars (11-03 live turns);
-# the cap only guards a runaway fragment, it is not a budget for the usual one.
-FINALIZE_SITUATION_NOTES_MAX_CHARS = 6000
+# The notes are Prime's block (at most BLOCK_CAP = 1600), then Hub's Situation brief (at most
+# ORION_SITUATION_PROMPT_MAX_CHARS = 7200; its cautions are its last lines), then what Hub appends after it (the prompt
+# behind an unasked message Juniper is answering, up to 8695 stored; a game line). The cap holds all of it: a part the judge can
+# not see reads as ungrounded to it. Anything longer loses its end first, never a caution. At 6000 about one turn in four lost
+# the brief's end (14 days to 2026-12-23: median 5036, most 6211).
+FINALIZE_SITUATION_NOTES_MAX_CHARS = 19000
 
 
 def _clip_situation_notes(notes: str | None) -> str:
     text = (notes or "").strip()
     if len(text) <= FINALIZE_SITUATION_NOTES_MAX_CHARS:
         return text
+    logger.warning("finalize_situation_notes_cut chars=%d kept=%d", len(text), FINALIZE_SITUATION_NOTES_MAX_CHARS)
     return text[:FINALIZE_SITUATION_NOTES_MAX_CHARS].rstrip() + " [notes cut]"
 
 

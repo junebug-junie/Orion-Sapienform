@@ -8,7 +8,7 @@ import pytest
 
 from orion.memory.pages.evals.origin_history import (
     REPO, aggregates, claim_churn, error_name, main, out_path_is_safe, page_refs, cite_mix, content_words, date_claims, number_claims, pool_coverage,
-    score_version, sentence_support, similarity, stability, stored_to_handles, summarize_self_sense,
+    records_as_of, score_version, sentence_support, similarity, stability, stored_to_handles, summarize_self_sense,
 )
 from orion.memory.pages.fold import PageSource
 
@@ -195,3 +195,17 @@ def test_aggregates_carry_no_text_or_ids():
     needles += [row["sentence"][:20] for v in versions for row in v["sentence_rows"]]
     for needle in needles:
         assert needle not in public, needle
+
+
+def test_a_later_keep_does_not_make_an_old_pages_wrong_day_right():
+    """Orion's review of PR #5776: keeps count only up to the version being scored."""
+    keeps = {DEF: [datetime(2026, 11, 12, 18, tzinfo=timezone.utc), datetime(2026, 12, 9, 3, tzinfo=timezone.utc)]}
+    page = PAGE + f" I was asked again on December 9 and kept that answer [{DEF}]."
+
+    def errors(at):
+        return score_version(page, records_as_of(RECORDS, keeps, at), DATES)["check_errors"]
+
+    assert errors(datetime(2026, 12, 1, tzinfo=timezone.utc)) == ["unbacked_date"]
+    assert errors(datetime(2026, 12, 10, tzinfo=timezone.utc)) == [] == errors(None)
+    assert "November 12, 2026" in records_as_of(RECORDS, keeps, datetime(2026, 12, 1, tzinfo=timezone.utc))[DEF]
+    assert records_as_of(RECORDS, keeps, datetime(2026, 11, 2, tzinfo=timezone.utc)) == RECORDS

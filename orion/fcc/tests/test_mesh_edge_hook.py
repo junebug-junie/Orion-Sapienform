@@ -74,8 +74,9 @@ def test_reads_are_not_github_writes(command):
     ("gh pr comment 12 --body-file - < /tmp/b.md", ["/tmp/b.md"]),
     ("gh api -X PATCH r -F body=@pr.md", ["pr.md"]),
 ])
-def test_referenced_files(command, expected):
-    assert hook.referenced_files(command) == expected
+def test_body_files(command, expected):
+    files, unread = hook.body_files(command, "/w")
+    assert [name for name, _path in files] == expected and not unread
 
 
 @pytest.mark.parametrize("command", [
@@ -186,6 +187,8 @@ def _fake_psycopg2(monkeypatch, *, denied_table: str):
                 raise _PermissionDenied(f"permission denied for table {denied_table}")
             if "self_concept_history" in sql:
                 self.rows = [{"concept_id": "page:juniper", "content": SENTENCE}]
+            elif "display_name AS text FROM person WHERE" in sql:
+                self.rows = [{"text": "Quillon"}]
             else:
                 self.rows = [{"source": "episode_memory:1", "text": "A lived memory sentence with enough words."}]
 
@@ -741,9 +744,10 @@ def test_read_only_error_path_fails_closed_when_even_the_classifier_raises(monke
 
 
 def test_normal_turn_error_path_is_unchanged(monkeypatch, capsys):
-    # Without the flag a write is still held and gh workflow run (not a mesh-edge write) still passes.
+    # Without the flag a write is still held and gh workflow run counts as one: its inputs are public. A read passes.
     assert _main_with_raising_decide(monkeypatch, capsys, "gh pr comment 1 --body hi", read_only=False)[0] == 2
-    assert _main_with_raising_decide(monkeypatch, capsys, "gh workflow run x", read_only=False)[0] == 0
+    assert _main_with_raising_decide(monkeypatch, capsys, "gh workflow run x", read_only=False)[0] == 2
+    assert _main_with_raising_decide(monkeypatch, capsys, "gh workflow view x", read_only=False)[0] == 0
 
 
 def test_gh_real_is_checked_like_gh():
@@ -755,7 +759,7 @@ def test_gh_real_is_checked_like_gh():
 def test_read_only_error_path_fails_closed_when_the_payload_cannot_be_read(monkeypatch):
     def broken(_p):
         raise RuntimeError("payload exploded")
-    monkeypatch.setattr(hook, "_command", broken)
+    monkeypatch.setattr(hook, "_commands", broken)
     payload = {"tool_name": "Bash", "tool_input": {"command": "gh workflow run x"}}
     assert hook._error_path_message(payload, RuntimeError("x"), gh_read_only=True) is not None
     assert hook._error_path_message({"tool_name": "Bash", "tool_input": {"command": "ls"}}, RuntimeError("x"),

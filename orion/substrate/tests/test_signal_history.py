@@ -1,4 +1,4 @@
-"""orion/substrate/signal_history.py: the five non-PE nodes, their kinds, and the alarm reads
+"""orion/substrate/signal_history.py: the non-PE nodes, their kinds, and the alarm reads
 (PR #3781; signal-table-only since #3831)."""
 from __future__ import annotations
 
@@ -25,9 +25,10 @@ MIGRATION = REPO / "services/orion-sql-db/manual_migration_node_signal_history_v
 T0 = datetime(2026, 11, 24, 12, 0, tzinfo=timezone.utc)
 
 
-def test_exactly_the_five_nodes_with_honest_kinds():
+def test_exactly_the_six_nodes_with_honest_kinds():
     assert set(SIGNAL_NODE_IDS) == set(ALARM_NODE_IDS) | {PERCEPTION_NODE_ID, PERCEPTION_WALKWAY_NODE_ID}
-    assert len(SIGNAL_NODE_IDS) == 5
+    # Six since 2026-12-07: node:substrate.room_arrival joined the alarms (issue #4537).
+    assert len(SIGNAL_NODE_IDS) == 6
     for node_id in ALARM_NODE_IDS:
         assert signal_kind_for(node_id) == SIGNAL_KIND_ALARM
     assert signal_kind_for(PERCEPTION_NODE_ID) == SIGNAL_KIND_SCENE_CHANGE
@@ -37,7 +38,7 @@ def test_exactly_the_five_nodes_with_honest_kinds():
         assert signal_kind_for(other) is None
 
 
-def test_signal_samples_keeps_only_the_five_and_tags_kind():
+def test_signal_samples_keeps_only_signal_nodes_and_tags_kind():
     rows = signal_samples([
         ("node:substrate.cabinet", T0, 0.0),
         ("node:substrate.execution", T0, 0.4),

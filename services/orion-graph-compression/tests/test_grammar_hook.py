@@ -11,7 +11,7 @@ def _make_contradiction_region():
         scope="substrate",
         kind="contradiction",
         summary="Conflicting beliefs about X and Y.",
-        summary_kind="llm",
+        summary_kind="structural",
         salience=0.85,
         trust_tier="unverified",
         exemplar_ids=["http://conjourney.net/substrate/node/1"],

@@ -29,6 +29,7 @@ from .office_sound_reader import fetch_office_sound
 from .camera_eyes import CAMERA_EYES_DEADLINE_SEC, build_senses, describe_camera, fetch_camera_eyes, senses_line, street_framing
 from .presence import companions_phrase, is_child, normalize_presence_context
 from .reverie_reader import fetch_recent_reverie_snippets
+from .street_material import recency_phrase as _recency_phrase
 from .session_turn_phase import read_session_turn_state, write_session_turn_state
 from orion.curiosity.worldview import (
     LIVE_NON_SELF_PRIORS_CYPHER,
@@ -311,7 +312,7 @@ def settings_from_runtime(settings: Any) -> SituationSettings:
         street_stream_ids=_split_stream_ids(
             getattr(settings, "orion_situation_street_stream_ids", None)
             if getattr(settings, "orion_situation_street_stream_ids", None) is not None
-            else os.getenv("ORION_SITUATION_STREET_STREAM_IDS", "doorbell,walkway,cam0")
+            else os.getenv("ORION_SITUATION_STREET_STREAM_IDS", "doorbell,walkway,cam0,carbon")
         ),
         # 1200s (20min): see identity_ask_cooldown.py's module docstring for
         # the reasoning -- long enough that "ask once per sit-down" is the
@@ -603,7 +604,7 @@ def hub_settings_to_runtime_namespace(cfg: Any) -> SimpleNamespace:
         # Plain getattr, no `or` fallback: an explicit "" disables the
         # Street line (settings_from_runtime's own contract).
         orion_situation_street_stream_ids=getattr(
-            cfg, "ORION_SITUATION_STREET_STREAM_IDS", "doorbell,walkway,cam0"
+            cfg, "ORION_SITUATION_STREET_STREAM_IDS", "doorbell,walkway,cam0,carbon"
         ),
         orion_situation_identity_ask_cooldown_seconds=1200,
         orion_situation_affect_enabled=bool(getattr(cfg, "ORION_SITUATION_AFFECT_ENABLED", True)),
@@ -2388,17 +2389,6 @@ async def _build_reverie_context(
 _STALE_VISUAL_READ_SECONDS = 60.0
 
 
-def _recency_phrase(age_seconds: Optional[float]) -> str:
-    """"just now" / "N min ago" -- shared by every section below that reads
-    an observation's age (perception/affect/cabinet). Extracted (review
-    finding, 2026-08-31) after this exact one-liner turned up duplicated a
-    third time verbatim: a future change to the phrasing (e.g. an "hours
-    ago" tier, or the <1-minute boundary) previously had to be hunted down
-    and applied identically in three places."""
-    age_min = round((age_seconds or 0) / 60)
-    return "just now" if age_min < 1 else f"{age_min} min ago"
-
-
 def _runtime_line(runtime: RuntimeContextV1) -> Optional[str]:
     """What Orion may truthfully say about the model it runs on (GPU pool aware).
 
@@ -2782,6 +2772,9 @@ def _build_prompt_fragment(brief: SituationBriefV1, max_chars: int) -> Situation
         if cost <= remaining:
             kept.append(caution)
             remaining -= cost
+    if len(kept) < len(cautions):  # never in silence: the last caution is the "not live" one
+        logger.warning("situation_cautions_dropped n=%d of=%d body_chars=%d cap=%d", len(cautions) - len(kept), len(cautions),
+                       len(body), max_chars)
     compact = body + ("".join("\n- " + c for c in kept) if kept else "")
     return SituationPromptFragmentV1(
         generated_at=brief.generated_at,

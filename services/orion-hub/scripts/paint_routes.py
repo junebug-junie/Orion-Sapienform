@@ -379,7 +379,9 @@ class PostgresPaintStore:
                   LEFT JOIN LATERAL (
                         SELECT session_id, prompt, response, true AS found
                           FROM chat_history_log
-                         WHERE correlation_id = t.turn_id
+                         WHERE correlation_id = coalesce(
+                                   (SELECT chat_correlation_id FROM harness_turn_trace WHERE correlation_id = t.turn_id),
+                                   t.turn_id)
                          ORDER BY created_at DESC LIMIT 1
                   ) c ON true
                   LEFT JOIN LATERAL (

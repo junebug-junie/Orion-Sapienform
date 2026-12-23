@@ -289,6 +289,28 @@ def test_a_refused_move_is_told_in_fixed_words(reason):
         assert harness not in text
 
 
+def test_the_refusals_of_an_attention_win_reach_the_letter_in_words():
+    """The refusals come from the code that writes them, so a reworded one fails here."""
+    from datetime import datetime, timezone
+
+    from orion.prime import intention as it
+    from orion.prime.state import PrimeConcernV1, PrimeStateV1
+
+    now = datetime(2026, 12, 20, 9, tzinfo=timezone.utc)
+
+    def concern(cid, ref):
+        return PrimeConcernV1(concern_id=cid * 16, text="t", event_ref=ref, opened_at=now, last_evidence_at=now)
+
+    first, second = (concern(c, f"attention_win:{n * 8}-0000-0000-0000-000000000000") for c, n in (("a", "1"), ("b", "2")))
+    state = PrimeStateV1(concerns=[first, second, concern("c", None)])
+    act = it.make_act(first.concern_id, source="attention_win", horizon_sec=3600)
+    busy = it.take_on(it.PrimeIntentionsStateV1(), first, why="w", thought_id="t", act=act, horizon_sec=3600,
+                      not_before=None, now=now)
+    for cid, words in (("b", "I carry one at a time"), ("c", "not a kind of concern I can take on")):
+        said = ws.refused_words(it.take_on_refusal(cid * 16, state, busy, now, enabled=True))
+        assert words in said and "a" * 16 not in said
+
+
 def test_closings_with_no_line_are_counted_but_never_a_test_questions():
     rows = [act(i, note, verb="predict", ref=f"prime_concern:{i}") for i, note in enumerate((
         "dropped unresolved: it is quiet", "no producer close within horizon + 120s grace",

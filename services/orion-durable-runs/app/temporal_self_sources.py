@@ -5,6 +5,8 @@ flag column here (``has_prompt``, ``unsolicited``, ``attach``, the ``chat_turn``
 thought list, ``trigger_timestamp``); the replay eval loads that export into these same table shapes
 and checks that this module reproduces it. ``attach`` is ``client_meta->'attach'`` (sha256 and state
 only; the adapter drops a caption). A recorded day with no attach stays the no-attach case.
+``attachments`` is the pictures the message showed Juniper; the adapter keeps the hash of Orion's own
+paintings only.
 
 How a window is read. The reducer orders items by when they became AVAILABLE (a process event at
 its end, ``arcs._event_available_at``). Each query selects a SUPERSET by an indexed natural column
@@ -164,7 +166,8 @@ QUERIES: tuple[SourceQuery, ...] = (
 SELECT id, correlation_id, session_id, source, created_at,
   btrim(coalesce(prompt, '')) <> '' AS has_prompt,
   coalesce((client_meta->>'unsolicited')::boolean, false) AS unsolicited,
-  client_meta->'attach' AS attach
+  client_meta->'attach' AS attach,
+  client_meta->'attachments' AS attachments
 FROM chat_history_log
 WHERE created_at >= (%(lo)s::timestamptz AT TIME ZONE 'UTC') AND created_at < (%(hi)s::timestamptz AT TIME ZONE 'UTC')
 """),
@@ -250,7 +253,7 @@ FROM substrate_attention_schema WHERE generated_at >= %(lo)s AND generated_at < 
 """),
     SourceQuery("attention_loop_raised", """
 SELECT trace_id, loop_id, scope, correlation_id, created_at,
-  EXISTS (SELECT 1 FROM chat_history_log c WHERE c.correlation_id = t.correlation_id) AS chat_turn
+  EXISTS (SELECT 1 FROM chat_history_log c WHERE (c.correlation_id = t.correlation_id OR c.reply_turn_id = t.correlation_id)) AS chat_turn
 FROM attention_salience_trace t
 WHERE scope = 'chat' AND created_at >= %(lo)s AND created_at < %(hi)s
 """),
@@ -333,6 +336,11 @@ WHERE source_kind = 'hub_browse' AND source_table = 'hub'
     SourceQuery("chore", """
 SELECT event_id, occurred_at, payload_json FROM temporal_self_event
 WHERE source_kind = 'chore' AND source_table = 'hub'
+  AND occurred_at >= %(lo)s AND occurred_at < %(hi)s
+"""),
+    SourceQuery("letter_chore", """
+SELECT event_id, occurred_at, payload_json FROM temporal_self_event
+WHERE source_kind = 'letter_chore' AND source_table = 'hub'
   AND occurred_at >= %(lo)s AND occurred_at < %(hi)s
 """),
     # Rest mode: the rows app/rest_transitions.py wrote itself.
@@ -560,14 +568,14 @@ FROM reverie_question WHERE created_at >= %(lo)s AND created_at < %(hi)s
 """, optional_table="reverie_question"),
     # Integration patch 7a (#3429). An intention closing: Prime's closed make intention:<concern_id> act, available
     # at closed_at. The take act's horizon is the concern's 72 h + 1 h (orion/prime/intention.py; live horizons up to
-    # 3d01h), and an expired take closes at that horizon, so opened_at is widened by four days. The carry run's own act (durable.intention, object_ref
+    # 3d01h), and an expired take closes at that horizon, so opened_at is widened by four days. The carry run's own act (durable.intention, or durable.letter_chore for a letter fix; object_ref
     # durable_run:intention-<concern_id>) rides along when one ran (a refused order has none).
     SourceQuery("intention_close", """
 SELECT a.act_id, a.object_ref, a.trace_id, a.correlation_id, a.opened_at, a.closed_at, a.outcome_value,
   a.outcome_note, a.surprise_nats, a.surprise_kind, r.act_id AS run_act_id, r.outcome_note AS run_outcome_note
 FROM grammar_acts a LEFT JOIN LATERAL (
   SELECT act_id, outcome_note FROM grammar_acts r
-  WHERE r.verb = 'make' AND r.opened_at >= a.opened_at AND r.opened_at <= a.closed_at AND r.actor = 'durable.intention'
+  WHERE r.verb = 'make' AND r.opened_at >= a.opened_at AND r.opened_at <= a.closed_at AND r.actor IN ('durable.intention', 'durable.letter_chore')
     AND r.object_ref = 'durable_run:intention-' || substr(a.object_ref, 11)
   ORDER BY r.opened_at ASC LIMIT 1) r ON true
 WHERE a.actor = 'prime' AND a.verb = 'make' AND a.object_ref LIKE 'intention:%%' AND a.opened_at >= %(lo)s

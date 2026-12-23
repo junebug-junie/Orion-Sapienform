@@ -47,12 +47,15 @@ CURIOSITY_RUN_ID_PATTERN = r"^[A-Za-z0-9_.:-]{1,64}$"
 
 IntrospectBusOperation = Literal[
     "dreams", "curiosity", "orion_day", "record_correction", "node_history", "queue_curiosity_focus",
-    "power_attribution",
+    "power_attribution", "daydream_pictures",
 ]
 IntrospectOperation = Literal[
     "reading_result", "dreams", "curiosity", "orion_day", "record_correction", "node_history",
-    "queue_curiosity_focus", "power_attribution",
+    "queue_curiosity_focus", "power_attribution", "daydream_pictures",
 ]
+
+# daydream_pictures: a picture is named by its content hash or the start of it. The now line prints 12.
+DAYDREAM_PICTURE_PATTERN = r"^[0-9a-f]{12,64}$"
 
 # power_attribution: heat archaeology over hourly watts (orion.physiology.heat_archaeology).
 # Raw per-node watts (orion_biometrics_cluster) are kept ~30 days, so the window may not start
@@ -509,3 +512,36 @@ class PowerAttributionArguments(BaseModel):
     def window(self, now: datetime) -> tuple[datetime, datetime]:
         end = min(self.until, now) if self.until is not None else now
         return end - timedelta(days=self.days), end
+
+
+class DaydreamPicturesArguments(BaseModel):
+    """Model-supplied arguments for the ``daydream_pictures`` tool.
+
+    Without ``picture`` it lists pictures; with it, it opens that one for the turn that is running.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    query: str | None = Field(default=None, min_length=1, max_length=QUERY_CAP)
+    picture: str | None = Field(default=None, pattern=DAYDREAM_PICTURE_PATTERN)
+    show_juniper: bool = False
+    limit: int = Field(default=DEFAULT_LIMIT, ge=1, le=MAX_ITEMS)
+    since: datetime | None = None
+
+    @field_validator("query", mode="before")
+    @classmethod
+    def _strip_query(cls, value: Any) -> Any:
+        return normalize_query(value)
+
+    @field_validator("picture", mode="before")
+    @classmethod
+    def _strip_picture(cls, value: Any) -> Any:
+        return value.strip().lower() if isinstance(value, str) else value
+
+    @model_validator(mode="after")
+    def _selectors(self):
+        _require_tz(self.since, "since")
+        if self.picture is not None and (self.query is not None or self.since is not None):
+            raise ValueError("picture opens one picture; it cannot be combined with query or since")
+        if self.show_juniper and self.picture is None:
+            raise ValueError("show_juniper needs picture=<id>: find the picture first, then show that one")
+        return self

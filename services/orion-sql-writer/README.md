@@ -55,6 +55,8 @@ Configured via `SQL_WRITER_SUBSCRIBE_CHANNELS` (JSON list).
 
 **One saved reply per message (2026-12-22, issue #5683):** `reply_run_id` and `reply_attempt` on `chat_history_log` and `aitown_chat_history_log` say which durable run wrote `response`, and on which attempt (both NULL = live chat). Before a chat write, `_reply_verdict` in `app/worker.py` reads the saved row under the row lock. It refuses the write when the row already holds a reply from another writer (live chat or another run), or from a later attempt of the same run. A refused reply writes no `chat_message` row and no reasoning trace either; the message path checks again in the transaction that writes `chat_message`. If that check itself fails, a durable reply goes to the fallback log and a live one is written. Log lines: `chat_reply_refused` (nothing written), `chat_reply_replaced` (a run replaced its own earlier text) and `chat_reply_check_failed`. Two saves with the same attempt number may replace each other, so the last event to arrive wins. A replaced reply takes its `thought_process` with it. Live chat over live chat is never refused. Migration: `services/orion-sql-db/manual_migration_chat_turn_path_v1.sql` (apply before deploying; an older sql-writer drops the two fields silently).
 
+**A refused reply is kept as a fact (2026-12-23, issue #5699):** `chat_reply_refusal` gets one row per refused turn: which message, which run and attempt, which one was saved instead, and `reason` (`another_writer_saved` or `later_attempt_saved`). The text itself is in `harness_turn_trace` under the same `turn_id`. The row is best effort: if it cannot be written the reply is still refused, and `chat_reply_refused` is still logged. A refusal counts as `skipped` in write health, not as a duplicate. `reply_turn_id` on the chat row names the attempt that wrote `response`. Migrations: `manual_migration_chat_turn_path_v2.sql` and `manual_migration_chat_turn_path_v2_index.sql`.
+
 ### Environment Variables
 Provenance: repo root `.env` (mesh globals: `ORION_BUS_URL`, `PROJECT`, `NET`, …) → service `.env_example` → `docker-compose.yml` → `settings.py`
 
@@ -860,7 +862,9 @@ Report: `python3 scripts/report_vision_individuals.py [--stream walkway] [--json
 `app/vision_office_sessions.py` (+ `_loop.py`): one row per visit to a room camera in
 `vision_office_session` (migration `services/orion-sql-db/manual_migration_vision_office_session_v1.sql`).
 A visit is one presence stretch (`vision_presence_transition`: present .. recent/absent/unknown), not one
-person record (one 8-minute visit on 11-05 was split into 10 records). Each row holds:
+person record (one 8-minute visit on 11-05 was split into 10 records). Streams: `VISION_OFFICE_SESSIONS_STREAMS`
+(default `cam0,carbon`). `carbon` is Juniper's laptop webcam (2026-12-22): its label says "in front of the laptop",
+because the laptop travels, and it opens no card about anyone. Each row holds:
 
 - **who** (`who_of_session`): names Juniper gave, confident album matches, the camera prior's guess
   ("Juniper (probably)"), household members by score ("(maybe)"), and "someone I don't know". The prior covers
@@ -876,9 +880,9 @@ person record (one 8-minute visit on 11-05 was split into 10 records). Each row 
 - **image_refs**: person crop thumbnails of the visit (unknown first); thumbnails are kept forever by the host.
 
 A visit with no presence row for 1500 s (the producer died without a closing row) ends at its last row,
-`end_reason = 'stale'`. A row is `open` while the visit goes on and for `VISION_OFFICE_SESSIONS_SETTLE_SEC` (660 s, longer than the
+`end_reason = 'stale'`. A camera that goes dark ends the visit with `end_reason = 'camera_dark'`, never `left`. A row is `open` while the visit goes on and for `VISION_OFFICE_SESSIONS_SETTLE_SEC` (660 s, longer than the
 person model's 600 s interval) after it ended; then `closed` and never rewritten (except `ask_id`). When a
-session has an unknown person, the existing "Who is this?" card (`orion_ask`, `vision_individual`) opens right
+session has an unknown person (and its stream is not marked `asks: false` in `config/vision_zones.yaml`), the existing "Who is this?" card (`orion_ask`, `vision_individual`) opens right
 away -- also while the visit is still going on -- about the record most likely to be the stranger, under its
 own cap `VISION_OFFICE_ASK_DAILY_CAP` (4/day; one per session; the street rule's `ORION_ASK_DAILY_CAP` does not
 count these, marker `rule:office_session` in `evidence_refs`), the shared cooldown, and "no picture, no ask".

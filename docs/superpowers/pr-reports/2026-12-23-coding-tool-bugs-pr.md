@@ -106,6 +106,13 @@ Coding-agent scripts and hooks, the post-pull deploy scripts, the PR field-note 
 Each ticket and each review finding with code has a test that was seen to fail with the old code put back, and passes now. The gap warning's added wording was not tried that way. A few guard tests pass on both: plain `--help` still needs no token, and a stray file with nothing to deploy stops nothing.
 
 ```text
+After merging origin/main with PR #5778 (2026-12-23 18:35Z; conflicts in the rebuild script and its test, both sides kept):
+root: rebuild_services_from_git_diff, check_rebuild_log                                 142 passed
+root: post_pull_apply_migrations (unit and real Postgres), apply_service_grants, deploy_permission_gate,
+      orion_session_thread_hooks, rebuild_deployed_head_catchup, gh_shim,
+      check_service_env_compose_parity, sql_migration_drift_gate                        841 passed
+services/orion-durable-runs: test_pr_field_note_poll, test_pr_field_note_graph            44 passed
+
 After Orion's second review: check_rebuild_log, deploy_permission_gate, rebuild_services_from_git_diff,
       sql_migration_drift_gate, gh_shim, orion_session_thread_hooks                 650 passed
       With the two scripts put back to the version before it, the new tests for questions 1, 2, 6 and 7 fail.

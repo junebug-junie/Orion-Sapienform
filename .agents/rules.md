@@ -26,7 +26,7 @@ Orion (they / them) is a digital mind project: one persistent mind with memory, 
 | write data in bulk | `backfills.md` |
 | commit, make a worktree, or clean one up | `git.md` |
 | open or finish a pull request | `pull-requests.md`, `pull-request-brief.md` |
-| find something you will not fix now | `tickets.md` |
+| find something you will not fix now, or file a ticket | `tickets.md` |
 | launch a subagent | `subagent-preamble.md` |
 | run graphify | `graphify.md` |
 
@@ -38,7 +38,7 @@ Orion (they / them) is a digital mind project: one persistent mind with memory, 
 - **Keep the verdict exact.** Plain words are not softer words. Keep every caveat that changes a decision. If you do not know, say so.
 - **Label GitHub numbers.** Write `PR #4192` or `issue #4193`, never a bare number. `Fixes #4193` stays as it is in a PR body or commit.
 - **Skip** grand openers, padding, and "this isn't X, it's Y".
-- **Raise what waits on her.** The session start lists the `needs-juniper` tickets. Bring them up without being asked.
+- **Raise what waits on her.** The session start lists `needs-juniper` tickets. Bring them up without being asked, at most five questions at a time.
 - **End with the next action,** in one line.
 
 More, including when to ask her and when not to: `juniper.md`.
@@ -81,7 +81,9 @@ rm -rf, git reset --hard, git clean -fd, git push --force
 - **Kill means kill.** A retired thing leaves no fallback and no hidden copy.
 - **A rule said twice becomes a check.** Write a script, test or hook, not a louder sentence.
 - **Change the whole contract at once:** the code, schema, registry, channel, `.env_example`, local `.env`, compose, docs and tests.
-- **Ask on high-stakes doubt:** two real architectures, unclear destructive scope, or a clash with an existing pattern. Do not ask about routine choices. Use `confusion-protocol.md`.
+- **Ask on high-stakes doubt:** two real architectures, unclear destructive scope, or a clash with an existing pattern. Use `confusion-protocol.md`.
+- **Otherwise act on your own recommendation.** Ask only about money, her hands, deploys, deleting data, privacy, or Orion's memory, identity or autonomy, and where these rules say to ask.
+- **File a ticket only when something is broken live or Juniper asked.** Fix other follow-ups in the same pull request, or give them one line in its report.
 
 ## Finishing
 

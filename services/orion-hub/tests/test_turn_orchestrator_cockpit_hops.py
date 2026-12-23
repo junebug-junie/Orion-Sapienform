@@ -901,6 +901,7 @@ async def test_unified_turn_sends_the_prime_block_and_records_it_in_the_motor_bo
     with caplog.at_level(logging.INFO, logger="orion.hub.turn_orchestrator"):
         req, boot_prompt = await _run_turn_capturing_prime(enabled=True, redis=_live_prime_redis())
     assert req.prime_block and "[prime_concern:c1aaaaaaaaaaaaaa]" in req.prime_block
+    assert (req.prime_block_dropped_lines, req.prime_block_dropped_concerns, req.prime_block_cut_concerns) == (0, 0, 0)
     assert req.prime_block in boot_prompt
     assert boot_prompt.index("Situation: stub") < boot_prompt.index(req.prime_block)
     logs = "\n".join(r.getMessage() for r in caplog.records)
@@ -919,6 +920,7 @@ async def test_unified_turn_prime_block_kill_switch_and_unreadable_redis():
 
     req, _ = await _run_turn_capturing_prime(enabled=True, redis=_Down())
     assert req.prime_block and "absent" in req.prime_block  # labelled absent, turn still ran
+    assert req.prime_block_dropped_concerns is None  # unknown, never "nothing was left out"
 
 
 @pytest.mark.asyncio

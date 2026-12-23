@@ -204,11 +204,11 @@ def test_short_bodies_leave_their_room_to_the_long_first_concern():
     s = _state(concerns=[_concern("c1aaaaaaaaaaaaaa", "w" * 200, hours=1),
                          _concern("c2aaaaaaaaaaaaaa", "short", hours=1),
                          _concern("c3aaaaaaaaaaaaaa", "tiny", hours=1)], last_reading="ok")
-    b = _render(s)
+    b = _render(s, cap=600)
     assert "w" * 200 in b.text  # fits whole: 600 has room for it once the short ones take only theirs
     s2 = s.model_copy(update={"concerns": [s.concerns[0].model_copy(update={"text": "w" * 300}), *s.concerns[1:]]})
-    b2 = _render(s2)
-    assert len(b2.text) >= BLOCK_CAP - 2  # no wasted room: the long body was cut only to the cap
+    b2 = _render(s2, cap=600)
+    assert len(b2.text) >= 600 - 2  # no wasted room: the long body was cut only to the cap
     assert "short" in b2.text and "tiny" in b2.text and "ok [thought" in b2.text
 
 

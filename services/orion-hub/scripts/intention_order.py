@@ -38,10 +38,18 @@ none. Every 5th step is told to start with a review and leave REVIEW.json. At de
 the commits before and after: a step that changed only the plan closes produced=0 ("plan only"), and a step that
 changed work but not the plan is marked, so the next prompt says the plan is behind. A review the prompt asked for is stored only when
 its quote is in the project's why and its commits can be read; otherwise the row says why it was refused.
-``next_letter`` is still refused. ``chore_pr`` reads the carry reply: a pull request URL moves the card to
+``next_letter`` (an attention win) stores the reply in ``orion_letter_input`` and answers ``already_delivered``. That row is
+the proof: the act does not wait for the letter. orion-durable-runs shows it to the next daily letter and marks which one
+used it. No chat ping. A reply that is nothing but the word PASS is not
+stored: the answer is ``failed``. ``chore_pr`` reads the carry reply: a pull request URL moves the card to
 review, a ``BLOCKED:`` line sends one email and moves the card to blocked, and anything else leaves the card
 working. A chore order also writes Orion's rank (``record_orion_rank``). A failed rank write does not refuse
 the order.
+
+A fix picked from a daily letter (``letter_chore``, route ``letter_chore_pr``) is started through Cortex
+(scripts/cortex_kickoff.py), not straight at orion-durable-runs. The registry is still asked first, so a re-sent order
+follows the run that exists. Its state, its events and the check that the whole letter was read are in
+scripts/letter_chore_desk.py. No email is ever sent for one.
 """
 
 from __future__ import annotations
@@ -56,6 +64,7 @@ from typing import Any, Callable, Mapping, Optional
 from fastapi import APIRouter
 
 from orion.chores.board import ORION_KEY, PROGRESS_KEY, dump_order, order_from_raw
+from orion.chores import letter_chore
 from orion.chores.now_read import read_chore_now
 from orion.chores.turn import (
     apply_reply,
@@ -95,7 +104,8 @@ from orion.dig.project_plan import (
     stop_block,
 )
 from orion.dig.project_now import read_project_now
-from orion.prime.intention import MIN_RUN_ROOM_SEC, adapter_for, carry_prompt
+from orion.prime.intention import MIN_RUN_ROOM_SEC, OBJECT_PREFIX, adapter_for, carry_prompt
+from orion.prime.intention_sources import letter_chore as letter_adapter
 from orion.prime.intention_sources import project_choice as project_choice_adapter
 from orion.prime.intention_sources import project_step as project_step_adapter
 from orion.projects.hecate_session import plan_has_next_step
@@ -114,6 +124,8 @@ from orion.schemas.intention import (
     IntentionSourceV1,
 )
 from scripts.chore_events import write_chore_event
+from scripts.endogenous_outreach import pass_shape
+from scripts.letter_chore_desk import LetterChoreInvalid, LetterChoreUnavailable, fetch_letter
 from scripts.orion_day_order import DurableUnavailable
 
 logger = logging.getLogger("orion-hub.intention_order")
@@ -163,6 +175,25 @@ def _parse_ts(value: Any) -> Optional[datetime]:
     except ValueError:
         return None
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+# A repeat delivery keeps the first row. The SELECT after it is the proof.
+LETTER_INPUT_INSERT_SQL = (
+    "INSERT INTO orion_letter_input (correlation_id, source, ref, about_ref, tool_calls, reply_text, stored_at) "
+    "VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (correlation_id) DO NOTHING")
+# What the run did, from its turns' recorded steps. A run that was cut short tries again in a new turn, which may only write up
+# what the first one found, so every turn of the run counts. Finding or listing tools is not a look at anything.
+RUN_TOOLS_SQL = """
+WITH last AS (SELECT $1::text AS id),
+     turns AS (SELECT id FROM last UNION
+               SELECT payload->'detail'->>'step_correlation_id' FROM durable_resource_events
+                WHERE run_id = $2 AND event = 'run.started' AND payload->'detail'->>'step_correlation_id' <> '')
+SELECT (SELECT count(*) FROM turns) AS turns,
+       (SELECT count(*) FROM orion_turn_step s JOIN last ON s.correlation_id = last.id) AS last_steps,
+       (SELECT count(DISTINCT b->>'id') FROM turns JOIN orion_turn_step s ON s.correlation_id = turns.id
+          CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(s.step #> '{raw,message,content}') = 'array'
+                                                       THEN s.step #> '{raw,message,content}' ELSE '[]'::jsonb END) b
+         WHERE b->>'type' = 'tool_use' AND b->>'name' NOT IN ('ToolSearch', 'TodoWrite')) AS tools
+"""
+LETTER_INPUT_STORED_SQL = "SELECT tool_calls FROM orion_letter_input WHERE correlation_id = $1"
 DELIVERED_SQL = "SELECT 1 FROM chat_history_log WHERE correlation_id = $1 AND session_id = $2 LIMIT 1"
 FAILED_RUN = frozenset({"failed", "cancelled", "abandoned"})
 # Outreach reasons that refuse the reply's CONTENT (endogenous_outreach.offer_message): never written into the
@@ -314,6 +345,21 @@ def warn_projects_root_mismatch() -> None:
         )
 
 
+def _within_act(order: IntentionOrderV1, src: IntentionSourceV1) -> IntentionSourceV1:
+    """The source with a deadline no later than Prime's own act can wait for, when the order names one."""
+    if order.horizon_at is None or src.horizon_at <= order.horizon_at:
+        return src
+    return src.model_copy(update={"horizon_at": order.horizon_at})
+
+
+def _contract_words(exc: ValueError) -> str:
+    """Which fields broke and how, never their values: pydantic quotes its input, and this input is a letter's task."""
+    errors = getattr(exc, "errors", None)
+    if not callable(errors):
+        return type(exc).__name__
+    return "; ".join(f"{'.'.join(map(str, e.get('loc') or ())) or '-'}: {e.get('type')}" for e in errors())[:300]
+
+
 class IntentionDesk:
     def __init__(self, *, pool_provider: Callable[[], Any], durable: Any,
                  outreach_provider: Callable[[], Any], clock: Callable[[], datetime] | None = None,
@@ -322,7 +368,10 @@ class IntentionDesk:
                  chore_redis_provider: Callable[[], Any] | None = None,
                  notify_provider: Callable[[], Any] | None = None,
                  chore_event_writer: Callable[..., bool] | None = None,
-                 session_starter: Callable[..., Any] | None = None) -> None:
+                 session_starter: Callable[..., Any] | None = None,
+                 letter_desk: Any = None, cortex_kickoff: Callable[..., Any] | None = None) -> None:
+        self._letter_desk = letter_desk
+        self._cortex_kickoff = cortex_kickoff
         self._pool_provider = pool_provider
         self.durable = durable
         self._outreach_provider = outreach_provider
@@ -375,12 +424,15 @@ class IntentionDesk:
             return self._result(order, "unavailable", detail="postgres_pool_unavailable")
         try:
             async with pool.acquire() as conn:
-                row = await adapter.fetch(conn, order.event_ref)
+                # A letter's row is read here, not in the adapter: Prime imports the adapters and may not read letters.
+                fetch = fetch_letter if adapter is letter_adapter else adapter.fetch
+                row = await fetch(conn, order.event_ref)
         except Exception as exc:  # noqa: BLE001 -- DB down
             return self._result(order, "unavailable", detail=f"store: {type(exc).__name__}: {exc}")
         src = adapter.adapt(order.event_ref, row, why=order.why, now=self._clock())
         if isinstance(src, str):
             return self._result(order, "refused", detail=src)
+        src = _within_act(order, src)
         try:
             # Before the horizon check: a re-sent order for a run that already exists must follow it (review m3).
             existing = await self.durable.get_run(order.run_id)
@@ -389,7 +441,7 @@ class IntentionDesk:
                 ordered_at = _parse_ts(existing.get("created_at")) if isinstance(existing, Mapping) else None
                 from_order = getattr(adapter, "order_horizon", None)
                 if ordered_at is not None and from_order is not None:
-                    src = src.model_copy(update={"horizon_at": from_order(ordered_at)})
+                    src = _within_act(order, src.model_copy(update={"horizon_at": from_order(ordered_at)}))
                 elif ordered_at is not None and src.source == "chore":
                     # A resend must not push the day-long deadline out. This is not order_horizon:
                     # Prime's act still uses the concern's own 24 h, and the two hours stay the timeout.
@@ -398,12 +450,16 @@ class IntentionDesk:
                         src = src.model_copy(update={"horizon_at": pinned(ordered_at)})
                 if src.source == "chore":
                     await self._record_chore_rank(order)
+                if src.source == letter_chore.SOURCE and self._letter_desk is not None:
+                    await self._letter_desk.taken(order, src.route_target, at=ordered_at)
                 return self._result(order, "exists", src=src)
         except DurableUnavailable as exc:
             return self._result(order, "unavailable", detail=f"durable_runs: {exc}")
         if self._clock() >= src.horizon_at - timedelta(seconds=MIN_RUN_ROOM_SEC):
             return self._result(order, "refused", src=src,
                                 detail=f"the concern's horizon ({src.horizon_at.isoformat()}) leaves no room for a run")
+        if src.source == letter_chore.SOURCE:
+            return await self._order_letter(order, src)
         if src.source == "chore":
             read_chore_now(self._durable_runs_url, issue=int(src.route_target or 0),
                            citing_ref=f"correlation:{order.correlation_id}")
@@ -482,6 +538,31 @@ class IntentionDesk:
         if src.source == "chore":
             await self._record_chore_rank(order)
         return self._result(order, "submitted", src=src)
+
+    async def _order_letter(self, order: IntentionOrderV1, src: IntentionSourceV1) -> IntentionOrderResultV1:
+        """Start a letter fix through Cortex. Only a brief that breaks its contract is refused; the rest is asked again."""
+        if self._letter_desk is None or self._cortex_kickoff is None:
+            return self._result(order, "unavailable", detail="the letter chore is not wired in this Hub")
+        try:
+            src = await self._letter_desk.prepare(order, src)
+        except LetterChoreUnavailable as exc:
+            return self._result(order, "unavailable", detail=str(exc))
+        try:
+            request = build_carry_request(order, src)
+        except ValueError as exc:
+            return self._result(order, "refused", detail=f"the order does not fit its contract: {_contract_words(exc)}")
+        answer, said = await self._cortex_kickoff(request, label=f"letter fix {src.route_target}")
+        said = self._letter_desk.clean(said)[:300]
+        if answer == "accepted":
+            logger.info("intention_submitted run=%s corr=%s source=%s horizon=%s route=%s via=cortex", order.run_id,
+                        order.correlation_id, src.source, src.horizon_at.isoformat(), src.route)
+            await self._letter_desk.taken(order, src.route_target)
+            return self._result(order, "submitted", src=src)
+        disabled = answer == "disabled"
+        logger.warning("letter_chore_cortex_kickoff_failed run=%s reason=%s", order.run_id,
+                       "admission_disabled" if disabled else (said or "unconfirmed"))
+        return self._result(order, "unavailable",
+                            detail="cortex_durable_admission_disabled" if disabled else f"cortex: {said or 'unconfirmed'}")
 
     # --- delivery ----------------------------------------------------------------------------------------------
 
@@ -762,8 +843,12 @@ class IntentionDesk:
     async def _deliver_locked(self, req: IntentionDeliverV1) -> IntentionDeliverResultV1:
         if req.route == "chore_pr":
             return await self._deliver_chore(req)
+        if req.route == letter_chore.ROUTE:
+            return await self._deliver_letter(req)
         if req.route == "notes_only":
             return await self._deliver_notes_only(req)
+        if req.route == "next_letter":
+            return await self._deliver_next_letter(req)
         if req.route != "chat_thread" or not req.route_target:
             return self._deliver_result(req, "refused", detail=f"route {req.route} is not delivered by Hub yet")
         try:
@@ -816,6 +901,75 @@ class IntentionDesk:
                                         detail="chat history is not published (no bus, or PUBLISH_CHAT_HISTORY_LOG off)")
         return self._remember(req, self._deliver_result(req, "published", pinged=False, ping_reason=reason,
                                                         reply_chars=len(text)))
+
+    async def _deliver_next_letter(self, req: IntentionDeliverV1) -> IntentionDeliverResultV1:
+        """The stored row is the delivery. No outreach, no chat history. Nothing here waits for the letter."""
+        try:
+            run = await self.durable.get_run(req.run_id)
+        except DurableUnavailable as exc:
+            return self._deliver_result(req, "unavailable", detail=f"durable_runs: {exc}")
+        if run is None:
+            return self._deliver_result(req, "failed", detail=f"run {req.run_id} not found")
+        status = str(run.get("status") or "")
+        if status in FAILED_RUN:
+            return self._deliver_result(req, "failed", detail=f"the run ended {status}: {run.get('error') or '-'}")
+        if status != "completed":
+            return self._deliver_result(req, "not_ready", detail=f"run {status or 'unknown'}")
+        step = (run.get("harness_steps") or {}).get(INTENTION_CARRY_STEP_KEY) or {}
+        # Postgres text cannot hold a NUL byte.
+        text = str(step.get("text") or "").replace("\x00", "").strip()
+        if not text:
+            return self._deliver_result(req, "failed", detail="the run completed with no reply text")
+        # Refused: a reply that is nothing but the word PASS. The carry prompt never offers PASS as an answer, so a report with
+        # a PASS line in it (a check that passed) is a finding, and the chat route's wider PASS check would throw it away.
+        # The chat route's other content check is not used here either: it asks whether an internal signal Orion names is
+        # active right now, and this reply is about a reading that won their attention earlier.
+        if pass_shape(text) == "bare":
+            return self._deliver_result(req, "failed", detail="the reply was a PASS: nothing to put in the letter")
+        carry = run.get("carry") or {}
+        source = str(carry.get("source") or "")
+        if not source:
+            return self._deliver_result(req, "unavailable", detail="the run does not say which source it carried")
+        about = carry.get("quote_ref") or None
+        if source == "attention_win" and about is None:
+            # The adapter always names the win, so this is a bug. A row without it could never be joined back to its win.
+            logger.error("letter_input_no_win corr=%s run=%s", req.correlation_id, req.run_id)
+            return self._deliver_result(req, "failed", detail="the run does not say which win it was about")
+        pool = self._pool_provider()
+        if pool is None:
+            return self._deliver_result(req, "unavailable", detail="postgres_pool_unavailable")
+        try:
+            async with pool.acquire() as conn:
+                tools = await self._run_tools(conn, step, req.run_id)
+                await conn.execute(LETTER_INPUT_INSERT_SQL, req.correlation_id, source,
+                                   f"{OBJECT_PREFIX}{req.concern_id}", about, tools, text, self._clock())
+                stored = await conn.fetchrow(LETTER_INPUT_STORED_SQL, req.correlation_id)
+        except Exception as exc:  # noqa: BLE001 -- split: code bugs fail closed; outages retry
+            detail = f"letter input: {type(exc).__name__}: {exc}"
+            if _step_close_is_programming_error(exc):
+                logger.exception("letter_input_programming_error corr=%s", req.correlation_id)
+                return self._deliver_result(req, "failed", detail=detail)
+            return self._deliver_result(req, "unavailable", detail=detail)
+        if stored is None:
+            return self._deliver_result(req, "unavailable", detail="the letter input row is not readable")
+        tools = stored["tool_calls"]   # the row's own count: a repeat call must not say another one than the letter shows
+        return self._deliver_result(req, "already_delivered", stored=True, reply_chars=len(text),
+                                    detail="tool calls in that run: " + ("not known" if tools is None else str(tools)))
+
+    async def _run_tools(self, conn: Any, step: Mapping[str, Any], run_id: str) -> Optional[int]:
+        """How many tools the run that wrote the reply called, or None when that is not known. A 0 is only said of a run with one
+        turn whose every step was stored: how many steps an earlier turn had is not known. Never costs Orion the reply."""
+        turn, debug = step.get("turn_correlation_id"), step.get("debug") or {}
+        if not turn:
+            return None
+        try:
+            row = await conn.fetchrow(RUN_TOOLS_SQL, str(turn), run_id)
+            turns, steps, tools = int(row["turns"]), int(row["last_steps"]), int(row["tools"])
+            expected = int(debug["harness_step_count"])
+        except Exception as exc:  # noqa: BLE001 -- the reply matters more than its count
+            logger.warning("letter_input_tools_unread turn=%s err=%s: %s", turn, type(exc).__name__, exc)
+            return None
+        return tools if 0 < expected <= steps and (tools or turns == 1) else None
 
     def _chore_redis(self) -> Any:
         if self._chore_redis_provider is None:
@@ -898,6 +1052,33 @@ class IntentionDesk:
         if getattr(accepted, "ok", False) and getattr(accepted, "email_status", None) == "sent":
             return True
         return False
+
+    async def _deliver_letter(self, req: IntentionDeliverV1) -> IntentionDeliverResultV1:
+        """The verdict on one letter fix. The desk stores it; no email, no chat."""
+        if self._letter_desk is None:
+            return self._deliver_result(req, "unavailable", detail="the letter chore is not wired in this Hub")
+        if letter_chore.letter_day(letter_chore.event_ref(req.route_target or "")) is None:
+            return self._deliver_result(req, "refused", detail="letter delivery has no letter date")
+        try:
+            run = await self.durable.get_run(req.run_id)
+        except DurableUnavailable as exc:
+            return self._deliver_result(req, "unavailable", detail=f"durable_runs: {exc}")
+        if run is None:
+            return self._deliver_result(req, "failed", detail=f"run {req.run_id} not found")
+        status = str(run.get("status") or "")
+        if status in FAILED_RUN:
+            return self._deliver_result(req, "failed", detail=f"the run ended {status}")  # its error text is not checked for names
+        if status != "completed":
+            return self._deliver_result(req, "not_ready", detail=f"run {status or 'unknown'}")
+        try:
+            done = await self._letter_desk.deliver(req, run, ordered_at=_parse_ts(run.get("created_at")))
+        except LetterChoreUnavailable as exc:
+            return self._deliver_result(req, "unavailable", detail=str(exc))
+        except LetterChoreInvalid as exc:
+            return self._deliver_result(req, "failed", detail=str(exc))
+        if "not_ready" in done:
+            return self._deliver_result(req, "not_ready", detail=done["not_ready"])
+        return self._deliver_result(req, "already_delivered", stored=True, detail=done["detail"])
 
     async def _deliver_chore(self, req: IntentionDeliverV1) -> IntentionDeliverResultV1:
         """A pull request, one blocker email, or an unclear ending. No second runner."""
@@ -1121,8 +1302,8 @@ def build_carry_request(order: IntentionOrderV1, src: IntentionSourceV1, *,
             lived_source=lived_name),
         # The concern's horizon is the run's deadline: the binding family's window ``latest`` (hold end = it - 1800 s).
         # The agent route's own pool priority is system. An explicit background demotes the lease,
-        # and a shed that names only background can drop it. A chore keeps system. A promise and a
-        # project step stay background.
+        # and a shed that names only background can drop it. A chore keeps system. A promise, a
+        # project step and a letter fix (tier 2) stay background.
         admission=ResourceRequirementV1(
             preferred_lane="agent-deep" if (src.source == "project_step" and src.needs_hecate) else "agent",
             resource="llm.route.agent-deep" if (src.source == "project_step" and src.needs_hecate) else "llm.route.agent",

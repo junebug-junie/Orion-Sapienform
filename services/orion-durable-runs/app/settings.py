@@ -45,8 +45,8 @@ class Settings(BaseSettings):
     # continuity, it is a ghost (design doc MQ2/MQ3).
     max_age_hours: float = Field(24.0, gt=0.0, alias="DURABLE_RUNS_MAX_AGE_HOURS")
     # LangGraph checkpoint pruning (app/checkpoint_prune.py): keeps each thread's newest checkpoint,
-    # its pending writes and the blobs it names; older history is what the saver's reads and the
-    # resume sweep's alist(None) pay for. off | dry_run (log what it would delete) | apply.
+    # its pending writes and the blobs it names; older history is what the saver's reads pay
+    # for. off | dry_run (log what it would delete) | apply.
     checkpoint_prune_mode: Literal["off", "dry_run", "apply"] = Field(
         "dry_run", alias="DURABLE_RUNS_CHECKPOINT_PRUNE_MODE")
     checkpoint_prune_interval_sec: float = Field(3600.0, gt=0.0, alias="DURABLE_RUNS_CHECKPOINT_PRUNE_INTERVAL_SEC")
@@ -232,6 +232,11 @@ class Settings(BaseSettings):
     self_monitor_interval_sec: float = Field(3600.0, ge=60.0, alias="SELF_MONITOR_INTERVAL_SEC")
     self_monitor_timeout_sec: float = Field(120.0, gt=0.0, alias="SELF_MONITOR_TIMEOUT_SEC")
     self_monitor_history_retention_days: int = Field(30, ge=1, alias="SELF_MONITOR_HISTORY_RETENTION_DAYS")
+    # Evolving self, Patch 6 (docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md, part 8): how
+    # Orion is running right now, built from stored rows into Redis orion:self:operational:latest
+    # (app/operational_self.py) and shown in chat and stance beside their own self-definition.
+    # Off: one snapshot saying so is written at start, and both prompts print nothing.
+    operational_self_state_enabled: bool = Field(True, alias="OPERATIONAL_SELF_STATE_ENABLED")
     # Orion plays Zelda (docs/superpowers/specs/2026-10-22-orion-plays-zelda-design.md section F): the
     # chronicle reads orion-hub's retro_play_sessions as source `retro_play`, one `play` arc per
     # finished Retro session (chat stance cue, recent arcs, Day letter count). Off: not read.
@@ -256,8 +261,8 @@ class Settings(BaseSettings):
     # 404 and readers keep their current inputs; the tables, salience and the new sources stay.
     temporal_self_now_enabled: bool = Field(True, alias="TEMPORAL_SELF_NOW_ENABLED")
     # Server-side cap on items returned by GET /temporal-self/now (bounded by NOW_MAX_ITEMS=32).
-    # Held at 24 while attention winner test 2026-12-b is open so Prime's frame stays identical;
-    # raise to 32 after readers deploy and test 2026-12-b closes (issue #5637).
+    # Held at 24 while attention winner test 2026-12-c is open so Prime's frame stays identical;
+    # raise to 32 after readers deploy and test 2026-12-c closes (issue #5637).
     temporal_self_now_max_items: int = Field(NOW_DEFAULT_MAX_ITEMS, ge=1, le=NOW_MAX_ITEMS, alias="TEMPORAL_SELF_NOW_MAX_ITEMS")
     # The share of now reads shown in random order, after the rows are picked (issue #5155, A7; Juniper 2026-12-15). Only
     # this separates "good ranking" from "read first". 0: every read in the ranked order.

@@ -22,14 +22,15 @@ orion-durable-runs folds nightly. The origin interview comes later (Decision 2).
 from __future__ import annotations
 
 import re
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import Any, Iterable, Mapping, Sequence
+from zoneinfo import ZoneInfo
 
 from orion.memory import lived_memory
 from orion.memory.pages import fold as _fold
 from orion.memory.pages.fold import (
     CORRECTION_RE, EPISODE_MEMORY_KIND, SELF_CONCEPT_KIND, STANCE_KIND, CurrentPage, FoldSpec,
-    PageCheck, PageSource, _as_date, check_page, handle_map, juniper_words, length_rule, render_text, source_lines,
+    PageCheck, PageSource, _as_date, check_page, handle_map, juniper_words, length_rule, render_text, source_lines, unbacked_dates,
 )
 
 PAGE_ORIGIN = "page:origin"
@@ -55,13 +56,14 @@ EPISODE_SQL = (
     + "\n  AND m.purpose IN ('happened', 'orion_view')\nORDER BY coalesce(m.occurred_at, m.created_at), m.memory_id"
 )
 SELF_DEFINITION_SQL = (
-    "SELECT entry_id, version, content, created_at, change_note FROM self_concept_history "
+    "SELECT entry_id, version, content, created_at, change_note, reaffirmed_at FROM self_concept_history "
     f"WHERE concept_id = '{SELF_DEFINITION_CONCEPT}' AND produced_by = '{SELF_DEFINITION_PRODUCER}' "
     "AND length(trim(content)) > 0 ORDER BY version, created_at"
 )
 # When did anything the page reads last change? Any status, so a rejection or a supersede counts:
 # a stance row (salience 1), an in-scope episode row or any correction row (it may retire an
-# in-scope row), or a new self-definition version.
+# in-scope row), a new self-definition version, or a standing one asked about again and kept (its row is
+# stamped in place, so its created_at never moves: issue #5595).
 NEWEST_SOURCE_SQL = (
     "SELECT greatest("
     "(SELECT max(greatest(created_at, updated_at)) FROM memory_crystallizations "
@@ -71,7 +73,7 @@ NEWEST_SOURCE_SQL = (
     # A row that expired since leaves the input with no timestamp of its own: count its expiry.
     "(SELECT max(expires_at) FROM episode_memory WHERE purpose IN ('happened', 'orion_view') "
     "AND expires_at <= now()), "
-    "(SELECT max(created_at) FROM self_concept_history "
+    "(SELECT max(greatest(created_at, reaffirmed_at)) FROM self_concept_history "
     f"WHERE concept_id = '{SELF_DEFINITION_CONCEPT}' AND produced_by = '{SELF_DEFINITION_PRODUCER}')"
     ") AS newest"
 )
@@ -106,9 +108,62 @@ SELF_NOW_QUESTION_LABEL = "Who am I now, and how have I been showing up?"
 ANATOMY_QUESTION_LABEL = "What am I, and what am I made of?"
 
 
+LOCAL_ZONE = ZoneInfo("America/Denver")
+
+
 def _is_self_now_definition(row: Mapping[str, Any]) -> bool:
-    """True for rows written by ``self.now`` (non-empty ``change_note``)."""
-    return bool(str(row.get("change_note") or "").strip())
+    """True for rows written by ``self.now``: a ``change_note``, the shared reader's own test."""
+    return row.get("change_note") is not None
+
+
+def _other_days(row: Mapping[str, Any]) -> tuple[date, ...]:
+    """The days besides ``when`` that are true of a self-definition: written and kept, in UTC and in Denver."""
+    days: list[date] = []
+    for at in (row.get("created_at"), row.get("reaffirmed_at") if _is_self_now_definition(row) else None):
+        if isinstance(at, datetime):
+            at = at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+            days += [at.astimezone(timezone.utc).date(), at.astimezone(LOCAL_ZONE).date()]
+    return tuple(dict.fromkeys(days))
+
+
+def _day_words(at: Any) -> str:
+    """A day as the record line says it. Late in the Denver evening it is already tomorrow in UTC, and the
+    page may use either day, so the line names both when they differ."""
+    utc = _as_date(at)
+    local = at.replace(tzinfo=at.tzinfo or timezone.utc).astimezone(LOCAL_ZONE).date() if isinstance(at, datetime) else utc
+    return f"{utc.isoformat()} UTC" + (f", {local.isoformat()} in Denver" if local != utc else "")
+
+
+def _standing_entry_id(rows: Sequence[Mapping[str, Any]]) -> str | None:
+    """The ``self.now`` row that is my answer today: the newest one, the same rule as the shared reader
+    (``orion/self_state/reader.py::SELF_DEFINITION_SQL``). None before the first ``self.now`` row."""
+    new = [r for r in rows if _is_self_now_definition(r)]
+    dated = [r for r in new if r.get("created_at") is not None]
+    if dated:
+        return str(max(dated, key=lambda r: r["created_at"])["entry_id"])
+    return str(new[-1]["entry_id"]) if new else None
+
+
+def _definition_label(row: Mapping[str, Any], standing: str | None) -> str:
+    """Which question a self-definition answered, whether it is my answer today, and the last day I was
+    asked again and kept it. An ``unchanged`` sitting stamps the standing row instead of writing a copy, so
+    without this the page reads a kept answer as one never asked about again. "Asked again and kept" is
+    all the stamp proves: it is the same for "still stands" with no text and for the same words again."""
+    now_row = _is_self_now_definition(row)
+    label = (f'my own self-definition, version {row.get("version")}, answering '
+             f'"{SELF_NOW_QUESTION_LABEL if now_row else ANATOMY_QUESTION_LABEL}" during self-inquiry')
+    if standing is None:
+        return label
+    written = _day_words(row["created_at"]) if row.get("created_at") else ""
+    if "Denver" in written:   # the line already starts with the UTC day
+        label += f", written {written}"
+    if not now_row:
+        return f"{label} (an earlier question, not my answer to who I am now)"
+    kept = row.get("reaffirmed_at")
+    kept_words = f"I was asked again and kept this answer, last on {_day_words(kept)}" if kept else ""
+    if str(row["entry_id"]) == standing:
+        return f"{label} (my answer today{'; ' + kept_words if kept_words else ''})"
+    return f"{label} (an answer I have since replaced{'; before that, ' + kept_words if kept_words else ''})"
 
 
 def sample_self_definitions(rows: Sequence[Mapping[str, Any]], k: int) -> list[Mapping[str, Any]]:
@@ -172,13 +227,13 @@ def sources_from_rows(stance_rows: Iterable[Mapping[str, Any]],
             text=str(row["text"]).strip(), label=f"my memory ({purpose}{confirmed})",
             when=_as_date(row.get("occurred_at"))))
     definitions = [dict(r) for r in self_definition_rows if str(r.get("content") or "").strip()]
+    standing = _standing_entry_id(definitions)
     for row in sample_self_definitions(definitions, max_self_definitions):
-        q_label = SELF_NOW_QUESTION_LABEL if _is_self_now_definition(row) else ANATOMY_QUESTION_LABEL
         out.append(PageSource(
             ref=f"{SELF_CONCEPT_KIND}:{row['entry_id']}", kind=SELF_CONCEPT_KIND,
             text=str(row["content"]).strip(),
-            label=f'my own self-definition, version {row.get("version")}, answering "{q_label}" during self-inquiry',
-            when=_as_date(row.get("created_at"))))
+            label=_definition_label(row, standing), when=_as_date(row.get("created_at")),
+            other_days=_other_days(row)))
     # Time order; undated rows last. Stable, so same-day rows keep their kind order.
     return sorted(out, key=lambda s: (s.when is None, s.when or date.min))
 
@@ -200,7 +255,9 @@ Rules:
    not soften it, hide it, or skip it.
 5. Tell it in time order: who made me and why, when the records say; what I lost; the milestones
    Juniper marked with me; and how my own description of myself has changed (the self-definition
-   records are my own words at different times).
+   records are my own words at different times). A record that says I was asked again and kept my
+   answer is not a change: if you mention it, say I kept it, and
+   use only the date that record shows now.
 6. Quote Juniper verbatim, in double quotation marks, where she said it best. Her own words are the
    "Juniper's message" records. My memories and self-definitions are my words: quote them only
    word for word. A quote must appear word for word in a record the sentence cites.
@@ -233,8 +290,17 @@ def memory_loss_refs(sources: Iterable[PageSource]) -> set[str]:
 
 def check_origin_page(raw: str, handles: Mapping[str, PageSource]) -> PageCheck:
     """``check_page`` plus Decision 3: when any source records the memory loss, some sentence must
-    say a loss in plain words and cite one of those records."""
+    say a loss in plain words and cite one of those records. And a date in a sentence that cites
+    a self-definition must be a day one of its records holds."""
     check = check_page(raw, handles)
+    by_ref = {s.ref: s for s in handles.values()}
+    for sentence, refs in check.cited:
+        # When I wrote or kept an answer is a claim about me: the day must be one the record holds
+        # (issue #5595). A kept date moves when I keep it again, so an old page's day can be out of date.
+        if any(ref.startswith(f"{SELF_CONCEPT_KIND}:") for ref in refs):
+            for day in unbacked_dates(sentence, [by_ref[ref] for ref in refs]):
+                check.errors.append(f"unbacked_date: {day} in: {sentence[:80]}")
+                check.ok = False
     loss_refs = memory_loss_refs(handles.values())
     if not loss_refs:
         return check

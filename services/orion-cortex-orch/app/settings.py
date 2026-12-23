@@ -9,7 +9,7 @@ _logger = logging.getLogger("orion.cortex.orch.settings")
 
 
 class Settings(BaseSettings):
-    durable_admission_enabled: bool = Field(False, alias="CORTEX_DURABLE_ADMISSION_ENABLED")
+    durable_admission_enabled: bool = Field(True, alias="CORTEX_DURABLE_ADMISSION_ENABLED")
     durable_receipt_timeout_sec: float = Field(10.0, gt=0, alias="CORTEX_DURABLE_RECEIPT_TIMEOUT_SEC")
     # Body economy Patch C3a, SHADOW: a tier 1/2 verb dispatched off Juniper's turn bids first
     # (orion.physiology.client.bid -> orion-durable-runs POST /physiology/bid, 0.5 s timeout). The

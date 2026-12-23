@@ -1,0 +1,220 @@
+"""What Understanding may cite, and the words each cited event shows. Pure.
+
+One function, ``evidence_text``, feeds the prompt, the verifier, the restatement check, the grader and the stored
+citation. It builds on ``now_label`` (the words Orion's now shows), never on the raw ``label`` column, which is blank on
+many kinds. Raw ``payload_json`` is never rendered: ``curiosity_run`` keeps its blinded experiment arm there.
+
+Every allowed kind declares where its content comes from. Counts alone are not content (Orion's round 3 on PR #5641):
+a render whose content fields are missing is unreadable, and an unreadable event can never support a claim.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+from dataclasses import dataclass
+from typing import Any, Iterable, Literal, Mapping, Optional
+
+from orion.temporal_self.now import now_label
+
+ContentSource = Literal["label", "template", "body", "none"]
+UnreadableReason = Literal["no_content", "label_missing", "fields_missing", "body_missing", "numbers_only"]
+
+CHAT_BODY_MAX = 600  # each of prompt and response
+MEMORY_BODY_MAX = 400
+READING_BODY_MAX = 600
+_HOLE = re.compile(r"\bNone\b")  # what a template prints for a value the row does not hold
+PRIOR_ENTRIES_MAX = 3
+
+
+@dataclass(frozen=True)
+class EvidenceRule:
+    """``fields``: payload keys that must hold content, whatever the label says."""
+
+    source: ContentSource
+    fields: tuple[str, ...] = ()
+
+
+_LABEL = EvidenceRule("label")
+_BODY = EvidenceRule("body")
+_NONE = EvidenceRule("none")
+
+EVIDENCE_RULES: dict[str, EvidenceRule] = {
+    # conversation and social
+    "chat_turn": _BODY,  # chat_history_log.prompt / response
+    "day_letter": _LABEL,  # its template carries only a date and a count
+    "orion_want": EvidenceRule("template", ("words",)),
+    "chore": EvidenceRule("template", ("verdict", "issue")),
+    "body_change_review": _LABEL,
+    # cognition and inquiry
+    "prime_thought": _LABEL,
+    "curiosity_run": _BODY,  # curiosity_run_outcomes.per_prior (holds no arm)
+    "finding_bet": _LABEL,
+    "replica_thought": _LABEL,
+    # "memory_episode:<id> and chat_turn:<id> are joined through referent:<id>": all 223 labels of the last 14 days were
+    # ids and joining words (2026-12-22), and a claim about an id would be a guess, as with a reading's bare URL.
+    "exploration_finding": _NONE,
+    "reading_turn": _BODY,  # Orion's journal entry about the reading; the label is often a bare URL
+    "reverie_question": _LABEL,
+    "dream_day": _LABEL,
+    "dream_cycle": _NONE,  # "dream cycle: pressure" on every row
+    "memory_episode": _BODY,  # episode_memory.statement
+    "consolidation_window_close": _NONE,  # says only that a window closed
+    "goal_episode": _LABEL,
+    "project_step": _LABEL,
+    "intention_close": _LABEL,
+    "personality_choice": _LABEL,
+    # world and perception
+    "vision_percept": EvidenceRule("template", ("entities",)),
+    "presence_transition": EvidenceRule("template", ("from_state", "to_state")),
+    "room_arrival": EvidenceRule("template", ("stream_id",)),
+    "street_event": _LABEL,
+    "office_session": _LABEL,
+    "retro_play": _LABEL,
+    "retro_look": _LABEL,
+    "visual_run": _NONE,  # renders as "visual run" until issue #3892 gives it words
+    "embodied_action": EvidenceRule("template", ("status",)),
+    "embodied_body_event": EvidenceRule("template", ("kind",)),
+    # body and reliability
+    "arousal_transition": _LABEL,
+    "faculty_status_changed": EvidenceRule("label", ("faculty",)),  # the label is only the new status (issue #5673)
+    "prediction_surprise": _LABEL,
+    "experiment_result": _LABEL,
+    "rest_transition": EvidenceRule("template", ("host", "from", "to")),
+}
+ALLOWED_KINDS: frozenset[str] = frozenset(EVIDENCE_RULES)
+
+# Never evidence in Step 1a. With ALLOWED_KINDS this must partition TemporalSourceKind exactly
+# (test_understanding_kind_partition). At runtime an unknown kind is refused because it is not in ALLOWED_KINDS.
+EXCLUDED_KINDS: frozenset[str] = frozenset({
+    # bookkeeping and high-frequency telemetry
+    "gpu_wait", "body_binding", "attention_row", "attention_loop_raised", "attention_loop_verdict",
+    "field_dominance_run", "metacog_observation", "hub_browse", "visual_deferral", "rhythm_measure",
+    "action_outcome",  # joins in Step 1b (issue #5658)
+    # A new kind starts excluded. It had no live row when it was added (PR #5802), so nobody has read what it renders.
+    # To allow it: EvidenceRule("template", ("verdict", "day")), like its sibling "chore".
+    "letter_chore",
+    "dream_hypothesis",  # blind experiment join key: never cited
+    "feeling_transition",  # shadow-only until Feeling Patch 2 (issue #5637)
+    "reverie_chain", "expectation_verdict",  # retired
+})
+
+# A blank stored label on one of these loses the event's words, so the first blank row raises the alert. No stored
+# row of any of them was blank on 2026-12-22 (all history). reading_turn needs its body as well, and an
+# exploration_finding cannot be cited yet but its label is still all it has.
+LABEL_DEPENDENT_KINDS: frozenset[str] = frozenset(
+    {k for k, r in EVIDENCE_RULES.items() if r.source == "label"} | {"reading_turn", "exploration_finding"})
+
+
+@dataclass(frozen=True)
+class Evidence:
+    text: str
+    readable: bool
+    reason: Optional[UnreadableReason] = None
+
+
+def event_payload(event: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The stored payload under either name a reader gives it (``payload`` in the now, ``payload_json`` in the table)."""
+    for key in ("payload", "payload_json"):
+        if isinstance(event.get(key), Mapping):
+            return event[key]
+    return {}
+
+
+def _clean(value: Any, limit: Optional[int] = None) -> str:
+    text = " ".join(str(value if value is not None else "").split())
+    return text if limit is None or len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _has_content(value: Any) -> bool:
+    if isinstance(value, (list, tuple)):
+        return any(_has_content(v) for v in value)
+    return _clean(value) not in ("", "None", "null")  # the last two are a missing value that was written out as text
+
+
+def _chat_body(body: Mapping[str, Any]) -> str:
+    parts = [(word, _clean(body.get(key), CHAT_BODY_MAX)) for word, key in (("message", "prompt"), ("reply", "response"))]
+    if not any(ch.isalpha() for _, text in parts for ch in text):
+        return ""  # "message:" and "reply:" are this function's words, not the turn's
+    return " | ".join(f"{word}: {text}" for word, text in parts if text)
+
+
+def _memory_body(body: Mapping[str, Any]) -> str:
+    return "" if body.get("invalid_at") is not None else _clean(body.get("statement"), MEMORY_BODY_MAX)
+
+
+def _reading_body(body: Mapping[str, Any]) -> str:
+    return _clean(body.get("body"), READING_BODY_MAX)
+
+
+def _number(value: Any) -> Optional[float]:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _curiosity_body(body: Mapping[str, Any]) -> str:
+    """At most 3 priors, largest confidence change first, then newly formed ones, then unchanged ones."""
+    ranked: list[tuple[int, float, str]] = []
+    for entry in body.get("per_prior") or []:
+        if not isinstance(entry, Mapping) or not _clean(entry.get("prior_id")):
+            continue
+        before, after = _number(entry.get("before")), _number(entry.get("after"))
+        prior = _clean(entry.get("prior_id"), 160)
+        if after is None:
+            continue
+        if before is None:
+            ranked.append((1, 0.0, f"formed {prior} at {after:.2f}"))
+        elif before != after:
+            ranked.append((0, -abs(after - before), f"moved {prior} from {before:.2f} to {after:.2f}"))
+        else:
+            ranked.append((2, 0.0, f"tested {prior}, stayed at {after:.2f}"))
+    ranked.sort(key=lambda r: r[:2])  # stable: ties keep the stored order
+    return "; ".join(text for _, _, text in ranked[:PRIOR_ENTRIES_MAX])
+
+
+_BODY_WORDS = {
+    "chat_turn": _chat_body,
+    "memory_episode": _memory_body,
+    "reading_turn": _reading_body,
+    "curiosity_run": _curiosity_body,
+}
+
+
+def evidence_text(event: Mapping[str, Any], body: Optional[Mapping[str, Any]] = None) -> Evidence:
+    """The words of one stored event, and whether they can support a claim.
+
+    ``body`` is the row the caller read by ``source_ref`` for a ``body`` kind: {prompt, response}, {statement, invalid_at},
+    {body} or {per_prior}. The caller checks ALLOWED_KINDS first; a kind with no rule raises KeyError."""
+    kind = str(event["source_kind"])
+    rule = EVIDENCE_RULES[kind]
+    payload = event_payload(event)
+    own = _clean(event.get("label"))
+    text = now_label(kind, event.get("label"), event.get("verdict"), payload)
+
+    def no(reason: UnreadableReason) -> Evidence:
+        return Evidence(text=text, readable=False, reason=reason)
+
+    if rule.source == "none":
+        return no("no_content")
+    if kind in LABEL_DEPENDENT_KINDS and not own:
+        return no("label_missing")
+    worded = any(ch.isalpha() for ch in own)  # a label of digits alone says nothing, on any kind
+    if rule.source == "label" and not worded:
+        return no("numbers_only")
+    if not own and _HOLE.search(text):
+        return no("fields_missing")  # "room presence None -> absent" would tell the model something false
+    if not all(_has_content(payload.get(f)) for f in rule.fields):
+        return no("fields_missing")  # a label does not make up for it: "room presence None -> home" can be a label too
+    if rule.source == "label" and rule.fields:
+        text = f"{text} | " + ", ".join(f"{f}: {_clean(payload[f], 200)}" for f in rule.fields)
+    if rule.source == "body":
+        words = _BODY_WORDS[kind](body or {})
+        if not any(ch.isalpha() for ch in words):
+            return no("body_missing")
+        text = f"{text} | {words}"
+    return Evidence(text=text, readable=True)
+
+
+def label_lost_by_kind(events: Iterable[Mapping[str, Any]]) -> dict[str, int]:
+    """Kinds whose words come from the stored label, with a blank one. Any entry is an alert, not a rate."""
+    return dict(Counter(str(e["source_kind"]) for e in events
+                        if str(e["source_kind"]) in LABEL_DEPENDENT_KINDS and not _clean(e.get("label"))))

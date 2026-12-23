@@ -12,6 +12,16 @@ from app.substrate_felt_state_reader import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _no_bus(monkeypatch):
+    from orion.self_state.operational import reset_operational_cache_for_tests
+
+    monkeypatch.delenv("ORION_BUS_URL", raising=False)
+    reset_operational_cache_for_tests()
+    yield
+    reset_operational_cache_for_tests()
+
+
 def _make_reader(max_age_sec: int = 120) -> SubstrateFeltStateReader:
     # Build disabled (no create_engine / no DB), then flip to enabled with no engine.
     reader = SubstrateFeltStateReader(
@@ -25,7 +35,9 @@ def _make_reader(max_age_sec: int = 120) -> SubstrateFeltStateReader:
 # What a switched-off reader writes on purpose, so "off" never reads as "Orion has no record":
 # the voice-note marker (PR #4346, Q3) and the self-definition status (PR #5577, round 3, Q4).
 def _assert_only_reader_off_markers(ctx: dict) -> None:
-    assert set(ctx) == {"orion_voice_note_stale", "orion_self_definition"}
+    assert set(ctx) == {"orion_voice_note_stale", "orion_self_definition", "orion_operational_self"}
+    # A Redis read, not this reader's: here there is no bus to ask, and it says so.
+    assert ctx["orion_operational_self"] == {"state": None, "reason": "read_failed"}
     assert ctx["orion_voice_note_stale"] == {"reader_off": True}
     assert ctx["orion_self_definition"]["status"] == "read_failed"
     assert ctx["orion_self_definition"]["read_error"] == "reader_off"

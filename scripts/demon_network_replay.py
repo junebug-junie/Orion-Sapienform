@@ -27,8 +27,11 @@ buckets the rollup has no rows for. Each bucket is labelled with its source:
   (``routing_version``), and the ledger no longer has it. Missing unless --any-routing-version;
 - ``none``: neither source covers the bucket. Missing.
 
-Reads both tables with ``docker exec orion-athena-sql-db psql``. Writes results.json to --out and
-prints a summary. Aggregates only; no content leaves the database.
+Every unbroken run is scored, not only the longest (issue #3897): a missing bucket is a hole, nothing trains
+on it, and no lag crosses it. --rows-only prints how much of the history is usable and scores nothing.
+
+Reads both tables through scripts/orion_sql_read.py (Orion's own read login). Writes results.json to --out
+and prints a summary. Aggregates only; no content leaves the database.
 """
 from __future__ import annotations
 
@@ -66,7 +69,6 @@ N_NULL = 20
 NULL_GUARD = 24  # 2 h: above the largest lag (1 h). The 3 h default does not fit 25% of ~2 days.
 TRAIN_FRACTION = 2 / 3
 PIPELINE = [[0, 2, 3, 4], [1]]  # hub, exec, bus, harness | biometrics (#3795)
-DB_CONTAINER = "orion-athena-sql-db"
 ROLLUP_TABLE = "heartbeat_seat_rollup_5m"
 SOURCES = ("rollup", "grammar_events", "rollup_partial", "rollup_other_routing", "none")
 # Clockwork seats: biometrics (site 1) and bus (site 3) tick every ~11-16 s.
@@ -74,13 +76,10 @@ CLOCKWORK_SITES = (1, 3)
 
 
 def _psql(sql: str) -> list[list[str]]:
-    out = subprocess.run(
-        ["docker", "exec", DB_CONTAINER, "psql", "-U", "postgres", "-d", "conjourney", "-v", "ON_ERROR_STOP=1",
-         "-AtF", "\t", "-c", "set default_transaction_read_only = on; " + sql],
-        check=True, capture_output=True, text=True,
-    ).stdout
-    # The first output line is the SET command's tag (-At still prints it).
-    return [line.split("\t") for line in out.splitlines() if line and line != "SET"]
+    p = subprocess.run([sys.executable, str(REPO / "scripts" / "orion_sql_read.py"), sql], capture_output=True, text=True)
+    if p.returncode != 0:
+        raise SystemExit(f"demon_network_replay: read failed: {(p.stderr or p.stdout).strip()[:400]}")
+    return [line.split("|") for line in p.stdout.splitlines() if line]
 
 
 def _routed_roles() -> tuple[list[str], dict[str, list[str]]]:
@@ -224,8 +223,7 @@ def build_series(
         "buckets": int(n),
         "outage_buckets": int(outage.sum()),
         "source_buckets": {k: int((source == k).sum()) for k in SOURCES},
-        # Missing buckets between the first and last usable one: each one cuts the scored run
-        # (the replay scores the longest finite run).
+        # Missing buckets between the first and last usable one. Each is a hole that no lag crosses.
         "holes_inside_span": int((~finite[inside[0]:inside[-1] + 1]).sum()) if len(inside) else 0,
         "source_spans": source_spans(source, idx),
     })
@@ -262,17 +260,18 @@ def load(any_version: bool = False) -> tuple[np.ndarray, np.ndarray, np.ndarray,
     return level, count, idx, source, stats
 
 
-def longest_finite_run(x: np.ndarray) -> tuple[int, int]:
-    ok = np.all(np.isfinite(x), axis=1)
-    best, start = (0, 0), None
-    for t in range(len(ok) + 1):
-        if t < len(ok) and ok[t]:
-            start = t if start is None else start
-        elif start is not None:
-            if t - start > best[1] - best[0]:
-                best = (start, t)
-            start = None
-    return best
+def scored_span(raw: np.ndarray, res: np.ndarray) -> tuple[int, int, dict]:
+    """First and one-past-last usable row, and how much of the complete history is used. Holes stay NaN inside it."""
+    ok = np.all(np.isfinite(res), axis=1)
+    complete = int(np.all(np.isfinite(raw), axis=1).sum())
+    at = np.flatnonzero(ok)
+    if len(at) < 2:
+        return 0, 0, {"complete_buckets": complete, "usable_rows": int(ok.sum()), "unbroken_runs": 0, "share_used": 0.0}
+    runs = int((np.diff(at) > 1).sum()) + 1
+    return int(at[0]), int(at[-1]) + 1, {
+        "complete_buckets": complete, "usable_rows": int(ok.sum()), "unbroken_runs": runs,
+        "share_used": round(float(ok.sum() / complete), 4),
+    }
 
 
 def _r(a, nd=4):
@@ -286,20 +285,25 @@ def main() -> int:
     ap.add_argument("--n-null", type=int, default=N_NULL)
     ap.add_argument("--any-routing-version", action="store_true",
                     help="also use rollup rows made under other heartbeat routing rules (labelled in stats)")
+    ap.add_argument("--rows-only", action="store_true", help="print how much history is usable, score nothing")
     args = ap.parse_args()
     rng = np.random.default_rng(args.seed)
     t0 = time.time()
     names = list(routing.SEAT_ORDER)
     raw, count, idx, source, stats = load(any_version=args.any_routing_version)
     res = wbs.tod_residuals(raw, idx, min_days=1)
-    lo, hi = longest_finite_run(res)
+    lo, hi, usable = scored_span(raw, res)
     if hi - lo < 2:
         raise SystemExit("demon_network_replay: no run of complete buckets to score")
+    print(f"usable: {usable['usable_rows']} of {usable['complete_buckets']} complete buckets "
+          f"({usable['share_used']:.1%}) in {usable['unbroken_runs']} unbroken runs")
+    if args.rows_only:
+        return 0
     x, raw_run, idx_run = res[lo:hi], raw[lo:hi], idx[lo:hi]
     run_sources = Counter(str(v) for v in source[lo:hi])
     first = datetime.fromtimestamp(int(idx_run[0]) * BUCKET, timezone.utc).isoformat()
     last = datetime.fromtimestamp(int(idx_run[-1]) * BUCKET, timezone.utc).isoformat()
-    refusal = demon.refusal_reason(raw_run, names)
+    refusal = demon.refusal_reason(raw_run[np.all(np.isfinite(raw_run), axis=1)], names)
     if refusal:
         print(f"{LABEL}\nREFUSED by the hygiene gate: {refusal}. Nothing scored.")
         return 2
@@ -309,8 +313,8 @@ def main() -> int:
         "organs": names,
         "seed": args.seed,
         "load": stats,
-        "scored_span": {"first": first, "last": last, "rows": int(len(x)),
-                        "hours": round(len(x) / 12, 1),
+        "scored_span": {"first": first, "last": last, "rows": usable["usable_rows"], "usable": usable,
+                        "hours": round(usable["usable_rows"] / 12, 1),
                         # Which table each scored row came from (issue #3886).
                         "rows_by_source": dict(run_sources),
                         "source_spans": source_spans(source[lo:hi], idx_run)},
@@ -320,7 +324,7 @@ def main() -> int:
     train_rows = int(TRAIN_FRACTION * len(x))
 
     # 1. Skill by k: one refit through the rolling-errors interface (window = training rows).
-    errs = demon.network_rolling_errors(x, window=train_rows, step=len(x), lags=LAGS)
+    errs = demon.network_rolling_errors(x, window=train_rows, step=len(x), lags=LAGS, allow_gaps=True)
     skill = {}
     level_best = demon._best_of(errs.clock, errs.persistence)
     for name, base in (("clock", errs.clock), ("persistence", errs.persistence), ("linear", errs.linear),
@@ -342,7 +346,7 @@ def main() -> int:
 
     # 2-3. Cut cost on all 52 partitions, network and linear, against the time-shift null.
     lat = demon.lattice_vs_null(x, lags=LAGS, train_fraction=TRAIN_FRACTION, n_null=args.n_null,
-                                guard=NULL_GUARD, rng=rng)
+                                guard=NULL_GUARD, rng=rng, allow_gaps=True)
     obs = lat.observed
     p_real, p_real_lin = lat.p_real, lat.p_real_linear
     p_mip, p_mip_lin = lat.p_real_mip("network"), lat.p_real_mip("linear")
@@ -409,7 +413,7 @@ def main() -> int:
 
     print(LABEL)
     print(f"sources over the scored run: {dict(run_sources)}")
-    print(f"scored {first} .. {last}: {len(x)} rows; skill: train {train_rows}, test {errs.whole.shape[0]}; "
+    print(f"scored {first} .. {last}: {usable['usable_rows']} rows; skill: train {train_rows}, test {errs.whole.shape[0]}; "
           f"lattice: test {obs.n_test}; hygiene gate passed")
     for c, k in enumerate(LAGS):
         s = skill["linear"]

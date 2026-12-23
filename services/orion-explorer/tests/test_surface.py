@@ -8,7 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -19,6 +19,7 @@ from app.settings import Settings
 from app.store import TABLES, cols
 from conftest import DSN, NOW, REPO, SERVICE, migration, play
 from orion.schemas.exploration import HIDDEN_WORK_FIELDS, ExplorationRequestV1
+from orion.schemas.presence import PrimePresenceV1
 from orion.schemas.registry import resolve
 from orion.schemas.scout import MODE_TEST_WINDOW
 
@@ -65,11 +66,19 @@ def test_presence_that_can_not_be_read_is_off():
     async def go():
         async def broken(_):
             raise ConnectionError
-        assert (await main.Presence(SimpleNamespace(get=broken))())[0] == "off"
+        got = await main.Presence(SimpleNamespace(get=broken))()
+        assert (got[0], got[3]) == ("off", "prime: unread")
 
         async def nothing(_):
             return None
-        assert (await main.Presence(SimpleNamespace(get=nothing))())[0] == "off"
+        got = await main.Presence(SimpleNamespace(get=nothing))()
+        assert (got[0], got[3]) == ("off", "prime: off")
+
+        async def strained(_):
+            at = datetime.now(timezone.utc)
+            return PrimePresenceV1(body="strained", since=at, as_of=at, tick_sec=30, epoch="e").model_dump_json()
+        got = await main.Presence(SimpleNamespace(get=strained))()
+        assert (got[0], got[1], got[3]) == ("present", "low_activity", "prime: body strained")
     asyncio.run(go())
 
 

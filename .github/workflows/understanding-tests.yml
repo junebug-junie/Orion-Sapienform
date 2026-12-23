@@ -1,0 +1,43 @@
+name: Understanding
+on:
+  pull_request:
+    paths: &paths
+      - 'orion/understanding/**'
+      - 'orion/schemas/understanding.py'
+      - 'orion/schemas/registry.py'
+      # A new source kind must be allowed or excluded by name (test_understanding_kind_partition).
+      - 'orion/schemas/temporal_self.py'
+      - 'orion/temporal_self/now.py'
+      - 'orion/integration/organs.py'
+      - 'config/integration/organs.yaml'
+      - 'orion/core/llm_json.py'
+      - 'orion/prime/state.py'
+      - 'orion/prime/thought.py'
+      - 'scripts/analysis/benchmark_understanding_prompt.py'
+      - 'scripts/analysis/tests/test_benchmark_understanding_prompt.py'
+      - '.github/workflows/understanding-tests.yml'
+  push:
+    branches: [main]
+    paths: *paths
+permissions:
+  contents: read
+jobs:
+  pure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PYTHONPATH: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: .github/workflows/understanding-tests.yml
+      - run: pip install pytest pydantic==2.10.3 PyYAML
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: .github/workflows/understanding-tests.yml
+      - run: python -m pytest -q -p no:cacheprovider orion/understanding scripts/analysis/tests/test_benchmark_understanding_prompt.py

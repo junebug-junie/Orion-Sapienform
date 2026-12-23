@@ -61,6 +61,7 @@ from app.models import (
     ChatGptConversationSQL,
     ChatGptDerivedExampleSQL,
     ChatMessageSQL,
+    ChatReplyRefusalSQL,
     ChatResponseFeedbackSQL,
     CollapseEnrichment,
     CollapseMirror,
@@ -1638,6 +1639,27 @@ def _safe_set(obj: Any, field: str, value: Any) -> None:
         setattr(obj, field, value)
 
 
+def _record_refusal(values: Mapping[str, Any], *, saved_run_id: str | None, saved_attempt: int | None) -> None:
+    """Store that this reply was not saved, and why (issue #5699). One row per turn; a repeat changes nothing.
+
+    Its own session, because every caller rolls its own back. Best-effort: the refusal stands either way, and the
+    ``chat_reply_refused`` line is already logged. Live chat has no turn id of its own: there it is the message id."""
+    sess = session_factory()
+    try:
+        run_id = values.get("reply_run_id") or None
+        sess.execute(pg_insert(ChatReplyRefusalSQL).values(
+            turn_id=str(values.get("reply_turn_id") or values["id"]), chat_correlation_id=str(values["id"]),
+            run_id=run_id, attempt=values.get("reply_attempt"), saved_run_id=saved_run_id, saved_attempt=saved_attempt,
+            reason="later_attempt_saved" if run_id and run_id == saved_run_id else "another_writer_saved",
+        ).on_conflict_do_nothing())
+        sess.commit()
+    except Exception:  # noqa: BLE001
+        sess.rollback()
+        logger.warning("chat_reply_refusal_not_stored id=%s", values["id"], exc_info=True)
+    finally:
+        sess.close()
+
+
 def _reply_verdict(sess: Any, model_cls: type, values: Mapping[str, Any]) -> str:
     """May this write touch the saved chat row? One message gets one reply (issue #5683).
 
@@ -1659,6 +1681,8 @@ def _reply_verdict(sess: Any, model_cls: type, values: Mapping[str, Any]) -> str
         logger.warning(
             "chat_reply_refused id=%s saved_by=%s saved_attempt=%s refused_writer=%s refused_attempt=%s",
             values["id"], saved_run_id or "live", saved_attempt, run_id or "live", attempt)
+        if str(values.get("response") or "").strip():
+            _record_refusal(values, saved_run_id=saved_run_id, saved_attempt=row[2])
         return "refused"
     text_now = str(values.get("response") or "").strip()
     if run_id and text_now and (attempt > saved_attempt or text_now != str(row[0]).strip()):
@@ -1681,7 +1705,8 @@ def _message_reply_refused(sess: Any, data: Mapping[str, Any], content: Any) -> 
     the caller commits. When the check itself fails, a durable reply raises (the event goes to the fallback log), and
     a live one is written as it always was."""
     values = {"id": str(data.get("correlation_id")), "client_meta": data.get("client_meta"), "response": content,
-              "reply_run_id": data.get("reply_run_id"), "reply_attempt": data.get("reply_attempt")}
+              "reply_run_id": data.get("reply_run_id"), "reply_attempt": data.get("reply_attempt"),
+              "reply_turn_id": data.get("reply_turn_id")}
     try:
         _lock_chat_history_row(sess, values["id"])
         return _reply_verdict(sess, _resolve_chat_history_model_cls(sess, values), values) == "refused"
@@ -1705,6 +1730,7 @@ def _ensure_chat_history_from_message(
     speaker: str | None = None,
     reply_run_id: str | None = None,
     reply_attempt: int | None = None,
+    reply_turn_id: str | None = None,
 ) -> bool:
     """Merge a single chat message into its turn's chat_history_log row.
 
@@ -1721,7 +1747,7 @@ def _ensure_chat_history_from_message(
     if not correlation_id:
         return True
     rid = str(correlation_id)
-    writer = {"id": rid, "reply_run_id": reply_run_id, "reply_attempt": reply_attempt,
+    writer = {"id": rid, "reply_run_id": reply_run_id, "reply_attempt": reply_attempt, "reply_turn_id": reply_turn_id,
               "response": content if role == "assistant" else None}
 
     values: dict[str, Any] = {"id": rid, "correlation_id": rid}
@@ -1736,6 +1762,7 @@ def _ensure_chat_history_from_message(
         if reply_run_id:
             values["reply_run_id"] = reply_run_id
             values["reply_attempt"] = reply_attempt
+            values["reply_turn_id"] = reply_turn_id
         # `model`/`speaker` were already present on ChatHistoryMessageV1 and
         # already reaching this function's caller (room_claude_relay sets
         # `model`, everything sets `speaker`) but were silently dropped here --
@@ -2057,7 +2084,7 @@ def _row_kwargs(sql_model_cls, write_data: dict) -> dict:
     return filtered
 
 
-def _write_row(sql_model_cls, data: dict) -> bool:
+def _write_row(sql_model_cls, data: dict) -> bool | None:
     sess = get_session()
     try:
         mapper = inspect(sql_model_cls)
@@ -2215,10 +2242,11 @@ def _write_row(sql_model_cls, data: dict) -> bool:
                         speaker=data.get("speaker"),
                         reply_run_id=data.get("reply_run_id"),
                         reply_attempt=data.get("reply_attempt"),
+                        reply_turn_id=data.get("reply_turn_id"),
                     )
                     if not accepted:
                         # The merge below replaces by message id: it would swap the text Juniper saw.
-                        return False
+                        return None
             except Exception as ex:
                 # Its own session now, so this really is contained: the
                 # chat_message write below still commits.
@@ -2226,7 +2254,7 @@ def _write_row(sql_model_cls, data: dict) -> bool:
             if data.get("correlation_id") and str(filtered_data.get("role") or "").lower() == "assistant":
                 if _message_reply_refused(sess, data, filtered_data.get("content")):
                     sess.rollback()
-                    return False
+                    return None
 
         if sql_model_cls is ChatGptMessageSQL:
             existing_meta = filtered_data.get("meta") or {}
@@ -2334,7 +2362,7 @@ def _write_row(sql_model_cls, data: dict) -> bool:
                 verdict = _reply_verdict(sess, model_cls, filtered_data)
                 if verdict == "refused":
                     sess.rollback()
-                    return False
+                    return None
                 if verdict == "replaces":
                     _drop_replaced_thought(sess, model_cls, filtered_data["id"])
                     filtered_data["thought_process"] = own_thought    # not the replaced text's
@@ -2342,6 +2370,7 @@ def _write_row(sql_model_cls, data: dict) -> bool:
                     # No reply in this event, so it must not name a writer for one saved later.
                     filtered_data.pop("reply_run_id", None)
                     filtered_data.pop("reply_attempt", None)
+                    filtered_data.pop("reply_turn_id", None)
                 upsert_chat_history_row(sess, filtered_data, model_cls=model_cls)
                 sess.commit()
                 return True
@@ -2611,9 +2640,11 @@ async def _write(
     except Exception as e:
         logger.error(f"Failed to write to primary table: {e}")
         raise
-    # _write_row returns False for an idempotent duplicate skip, or a chat reply refused by _reply_verdict.
-    write_health.mark_written(bool(written), getattr(sql_model_cls, "__tablename__", None))
-    return written
+    # False: an idempotent duplicate skip. None: a chat reply refused by _reply_verdict, which is neither a write nor a
+    # duplicate, so nothing is marked and the envelope counts as ``skipped``: the writer chose not to write.
+    if written is not None:
+        write_health.mark_written(written, getattr(sql_model_cls, "__tablename__", None))
+    return bool(written)
 
 
 def _grammar_persist_with_outcome(fn: Any, *args: Any) -> tuple[Any, dict[str, int] | None]:

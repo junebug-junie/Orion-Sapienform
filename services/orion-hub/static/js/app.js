@@ -186,11 +186,11 @@ const seenMessageIds = new Set();
 const openedMessageIds = new Set();
 // Orion's own outreach messages in the tray (orion-message-tray.js). Durable
 // rows come from orion-notify and stay until Juniper dismisses each one.
-let orionOpenMessages = [];
+// They load a page at a time; null until the first page arrives. See addPage().
+let orionPages = null;
+let orionOlderLoading = false;
+let orionOlderFailed = false;
 const dismissedOrionMessageIds = new Set();
-// Ids orion-notify reports closed (dismissed elsewhere) that Hub's cache still
-// holds. Recomputed on every durable load. See closedByDurable().
-let orionClosedByDurable = new Set();
 const NOTIFICATION_MAX = 200;
 let notificationToastSeconds = 8;
 
@@ -6814,8 +6814,9 @@ document.addEventListener("DOMContentLoaded", () => {
   function currentOrionMessages() {
     const t = orionTray();
     if (!t) return [];
-    const hidden = new Set([...dismissedOrionMessageIds, ...orionClosedByDurable]);
-    return t.mergeOpenMessages(orionOpenMessages, notifications, hidden);
+    const pages = orionPages || t.emptyPages();
+    const hidden = new Set([...dismissedOrionMessageIds, ...pages.closed]);
+    return t.mergeOpenMessages(pages.rows, notifications, hidden);
   }
 
   // The normal cards under the Orion rows: severity filter, then the
@@ -6833,23 +6834,61 @@ document.addEventListener("DOMContentLoaded", () => {
     return { base, ...collapsed };
   }
 
-  async function loadOrionMessages() {
+  // Fetch one page onto `pages`. False when the fetch failed: the list stays as
+  // it was, because a failure must not read as "nothing is open".
+  async function fetchOrionPage(pages) {
+    const t = orionTray();
+    if (!t) return false;
+    // Taken before the request: a message that arrives while it runs is not in the page, and is not closed.
+    const live = notifications.slice();
     try {
-      const resp = await fetch(
-        `${API_BASE_URL}/api/chat/messages?status=open&tag=endogenous_outreach&limit=100`
-      );
-      // A failed fetch must not read as "nothing is open": keep the live list.
-      if (!resp.ok) return;
+      const resp = await fetch(`${API_BASE_URL}/api/chat/messages?${t.pageQuery(pages)}`);
+      if (!resp.ok) return false;
       const data = await resp.json();
-      if (Array.isArray(data)) {
-        orionOpenMessages = data;
-        const t = orionTray();
-        orionClosedByDurable = t ? t.closedByDurable(data, notifications) : new Set();
-        renderNotifications();
-      }
+      if (!Array.isArray(data)) return false;
+      orionPages = t.addPage(pages, data, live);
+      return true;
     } catch (err) {
       console.warn('Failed to load Orion messages', err);
+      return false;
     }
+  }
+
+  async function loadOrionMessages() {
+    if (await fetchOrionPage(null)) renderNotifications();
+  }
+
+  async function loadOlderOrionMessages() {
+    if (orionOlderLoading || !orionPages || !orionPages.more) return;
+    orionOlderLoading = true;
+    renderNotifications();
+    orionOlderFailed = !(await fetchOrionPage(orionPages));
+    orionOlderLoading = false;
+    renderNotifications();
+  }
+
+  // Under Orion's rows while older open messages are still on the server.
+  function renderOrionOlderControl() {
+    if (orionPages.stuck) {
+      const note = document.createElement('div');
+      note.className = 'om-orion-older-stuck text-[10px] text-gray-500 italic';
+      note.textContent = 'There are older messages from Orion, but the message service did not send them.';
+      return note;
+    }
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'om-orion-older w-full rounded border border-green-800/60 px-2 py-1 text-[10px] text-green-200 hover:bg-green-950/60 disabled:opacity-50';
+    // The failure is said on the button: it is where she looks, and it is also the way to try again.
+    btn.textContent = orionOlderLoading ? 'Loading…'
+      : orionOlderFailed ? 'Could not load older messages from Orion. Try again'
+        : 'Show older messages from Orion';
+    btn.disabled = orionOlderLoading;
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      loadOlderOrionMessages();
+    });
+    return btn;
   }
 
   async function dismissOrionMessage(m) {
@@ -6921,6 +6960,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const item = document.createElement('div');
     item.className = 'om-orion-msg rounded-lg border border-green-800/60 bg-green-950/30 p-2';
     item.dataset.messageId = m.message_id;
+    item.dataset.trayRow = '1'; // counted by the bell (hub-home.js)
 
     const head = document.createElement('div');
     head.className = 'flex items-center justify-between gap-2';
@@ -6971,24 +7011,28 @@ document.addEventListener("DOMContentLoaded", () => {
     notificationList.innerHTML = '';
 
     const orionMessages = currentOrionMessages();
+    const orionMore = Boolean(orionPages && orionPages.more);
     if (orionMessagesBadge) {
-      orionMessagesBadge.textContent = orionMessages.length ? `Orion ${orionMessages.length}` : '';
-      orionMessagesBadge.classList.toggle('hidden', orionMessages.length === 0);
+      const t = orionTray();
+      const label = t ? t.badgeText(orionMessages.length, orionMore) : '';
+      orionMessagesBadge.textContent = label;
+      orionMessagesBadge.classList.toggle('hidden', !label);
     }
     orionMessages.forEach((m) => notificationList.appendChild(renderOrionMessageRow(m)));
+    if (orionMore) notificationList.appendChild(renderOrionOlderControl());
 
     const tray = generalTrayItems();
     const filtered = sortedNotificationsForTray(tray.visible);
 
     if (notificationsDismissAllBtn) notificationsDismissAllBtn.disabled = tray.base.length === 0;
 
-    if (orionMessages.length && filtered.length) {
+    if ((orionMessages.length || orionMore) && filtered.length) {
       const divider = document.createElement('div');
       divider.className = 'border-t border-gray-800';
       notificationList.appendChild(divider);
     }
 
-    if (filtered.length === 0 && orionMessages.length === 0) {
+    if (filtered.length === 0 && orionMessages.length === 0 && !orionMore) {
       const empty = document.createElement('div');
       empty.className = 'text-xs text-gray-500 italic';
       empty.textContent = 'No notifications';
@@ -7007,6 +7051,7 @@ document.addEventListener("DOMContentLoaded", () => {
     filtered.forEach((n) => {
       const item = document.createElement('div');
       item.className = 'bg-gray-900/60 border border-gray-700 rounded-lg p-2 space-y-2';
+      item.dataset.trayRow = '1'; // counted by the bell (hub-home.js)
 
       const header = document.createElement('div');
       header.className = 'flex items-center justify-between gap-2';
@@ -9981,22 +10026,38 @@ document.addEventListener("DOMContentLoaded", () => {
     worldPulseDetails.appendChild(debug);
   }
 
-  async function loadWorldPulseLatest() {
+  // The ticker on the home page (hub-home.js) reads the same run from this event. null: there is none to show.
+  function tellWorldPulse(data) {
+    window.dispatchEvent(new CustomEvent('orion:world-pulse', { detail: data }));
+  }
+
+  let worldPulseShownRun = null;
+  let worldPulseCheckedAt = 0;
+
+  // quiet: a page left open looks for a newer run. It changes nothing when there is none, when the
+  // service does not answer, or while the reader is open.
+  async function loadWorldPulseLatest(quiet = false) {
     if (!worldPulseStatus || !worldPulseSummary) return;
+    worldPulseCheckedAt = Date.now();
     try {
       const resp = await fetch(`${API_BASE_URL}/api/world-pulse/latest`);
+      if (quiet && !resp.ok) return;
       if (!resp.ok) {
-        worldPulseStatus.textContent = resp.status === 502
-          ? 'World Pulse service unavailable.'
-          : 'No world pulse run available.';
+        worldPulseStatus.textContent = resp.status === 404
+          ? 'No world pulse run available.'
+          : 'World Pulse service unavailable.';
+        tellWorldPulse(null);
         worldPulseSummary.textContent = '';
         if (worldPulseDetails) worldPulseDetails.innerHTML = '';
         return;
       }
       const data = normalizeWorldPulsePayload(await resp.json());
+      const reader = document.getElementById('hubPopPulse');
+      if (quiet && (data.run?.run_id === worldPulseShownRun || (reader && !reader.hidden))) return;
       const metrics = computeEffectiveWorldPulseMetrics(data);
       const digest = metrics.digest;
       const run = metrics.run;
+      worldPulseShownRun = data.run?.run_id || null;
       const generated = digest?.generated_at || digest?.date || run?.date || '--';
       worldPulseStatus.textContent = `Run ${run?.run_id || 'unknown'} • ${run?.status || 'unknown'} • coverage ${metrics.coverageStatus || 'unknown'}`;
       worldPulseSummary.textContent = [
@@ -10007,8 +10068,11 @@ document.addEventListener("DOMContentLoaded", () => {
         `Curated cards: ${(digest?.items || []).length} (cap: ${metrics.maxDigestItemsTotal ?? '--'})`,
       ].filter(Boolean).join('\n');
       renderWorldPulseDetails(data);
+      tellWorldPulse(data);
     } catch (err) {
+      if (quiet) return;
       worldPulseStatus.textContent = 'Failed to load world pulse.';
+      tellWorldPulse(null);
       worldPulseSummary.textContent = '';
       if (worldPulseDetails) worldPulseDetails.innerHTML = '';
       console.warn('Failed to load world pulse latest', err);
@@ -12053,6 +12117,7 @@ document.addEventListener("DOMContentLoaded", () => {
               temporalPhase: d.temporal_phase,
               situationAffordances: d.situation_affordances,
               substrateEffectSummary: d.substrate_effect_summary || null,
+              attachments: d.attachments || null,
             });
             if (pendingDraftNode) {
               try {
@@ -12518,6 +12583,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 temporalPhase: d.temporal_phase,
                 situationAffordances: d.situation_affordances,
                 substrateEffectSummary: d.substrate_effect_summary || null,
+                attachments: d.attachments || null,
               });
               syncSocialInspectionFromRouteDebug(d.routing_debug);
             } else if (d.error) {
@@ -13185,6 +13251,9 @@ document.addEventListener("DOMContentLoaded", () => {
       await loadOrionMessages();
       await loadPendingAttention();
       await loadWorldPulseLatest();
+      setInterval(() => {
+        if (!document.hidden && Date.now() - worldPulseCheckedAt >= 30 * 60 * 1000) loadWorldPulseLatest(true);
+      }, 60 * 1000);
       if (notificationFilter) {
         notificationFilter.addEventListener('change', renderNotifications);
       }

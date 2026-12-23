@@ -190,7 +190,7 @@ Two values, owned by Prime, stored, and obeyed by the other processes.
 
 | Level | Entered when | What changes |
 |---|---|---|
-| RESTING | No thread is ripe, and no relevant event is unread | Sentinels run. Explorers do coverage and wandering. No model calls |
+| RESTING | No thread is ripe, and no relevant event is unread | Sentinels run. Explorers do coverage and wandering. Explorers may ask for model help, once that is switched on, while the body reads `engaged` or `idle` (Juniper, 2026-12-22, issue #5707). No other model calls |
 | AROUSED | A thread on the agenda is ripe, or a relevant event has arrived | Most looks follow the context, once its replay has passed. Explorers may ask for model help, once that is switched on. The context refreshes on events, not only on the tick |
 | WAKE | A thought is open | Findings queue for the frame. No new model work starts, so the thought gets the lane |
 | DEEP WORK | Prime has commissioned an investigation and it has not closed | That investigation's requests go first. Prime thinks about it between steps. It ends when the work closes or its deadline passes |
@@ -420,7 +420,7 @@ Version 3 called it a ceiling on all model calls. That was too wide. Decision 4 
 
 **How one call is admitted.** Every check must say yes, in this order:
 
-1. Presence and activation allow model work.
+1. Presence and activation allow model work. For an explorer's model pick, the saved body must also read `engaged` or `idle`.
 2. The use has share left. Replicants, explorers and investigations are counted by name.
 3. Its band has calls left today, the day has calls left, and in the daytime the hour has calls left.
 4. The lane is not full by R33.
@@ -844,7 +844,7 @@ Each step needs Juniper's yes.
 **Presence**
 - With presence OFF, or with Prime's state stale for 3 ticks, the coordinator starts no look, and no sentinel starts one. A test and a live check.
 - A thought opening and closing leaves presence at PRESENT.
-- No model call starts for an explorer in RESTING or during WAKE.
+- No model call starts for an explorer during WAKE, with presence OFF, or while the saved body reads anything but `engaged` or `idle`. In RESTING with a calm body a pick may run.
 - Each of the three ripening rules raises AROUSED by itself. One support does not.
 - No stored `wake_reason` is outside the list, and none is `unlisted` over 7 live days. A test fails if any place that records a change for Prime passes no reason code.
 - While the body reads `strained` or `unknown`, activation stays at `low_activity` except during a thought, and no agenda wake starts. Hunger and change thoughts still start.

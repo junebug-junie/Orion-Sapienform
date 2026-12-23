@@ -6,8 +6,10 @@ family B). No consumer yet; outreach timing is the intended one, in a later patc
 One forecast per hour, issued at the top of the hour for the window ``[origin, origin + 1 h)``. The
 outcome arrives on its own: a message from Juniper in the window, or none. A message is a
 ``chat_message`` row with ``role = 'user'`` outside Orion's own sessions (``store.JUNIPER_MESSAGE_SQL``).
-Its ``timestamp`` is when the turn landed, not when she hit send (user and reply rows are stamped
-together): "hour" means the hour the turn landed. Training and settling use the same stamp.
+Its ``timestamp`` is when her message reached Hub, from the deploy of issue #5797 on. Rows saved before that
+carry the time Orion's reply ended (median 4 min later over 60 days, longest 122 min), and they stay as
+they are. The row is still saved only when the reply ends, so settling waits SETTLE_GRACE for it, and a
+message whose reply is not finished at the origin is not seen by that hour's forecast.
 
 Every model is fit from scratch at each origin, from data strictly before the origin. Training rows
 are the past hours; weight = 0.5 ** (age / 60 days).
@@ -746,7 +748,12 @@ def served_p(row: dict, served: str) -> float:
 
 
 ISSUE_SLACK = timedelta(minutes=10)    # a forecast is issued only in the first 10 min of its hour
-SETTLE_GRACE = timedelta(minutes=10)   # chat rows land via the hub; wait before reading the window
+# Her row carries its send time but is saved only when Orion's reply ends, and an hour is settled once, so a row that
+# lands after this is lost (issue #5797). Hub lets one reply run 149 min (HUB_HARNESS_GOVERNOR_RPC_MAX_WAIT_SEC), and
+# her message can first wait behind another turn on its lane: 300 covers about two such replies. Longest seen in 60
+# days to 2026-12-23: 122 min over 446 turns, counted from the turn's first step, so without the lane wait.
+SETTLE_GRACE = timedelta(minutes=300)
+LATE_ROW_LOOK = timedelta(days=2)       # how far back settled hours are counted again, to notice a row that came later still
 VERDICT_DAYS = 60
 
 
@@ -759,6 +766,8 @@ class Reachable:
         self._silent_logged_hour: datetime | None = None
         self._silent_cache_hour: datetime | None = None
         self._silent_cache: dict | None = None
+        self._late_hour: datetime | None = None
+        self._late: list[str] = []
 
     def silent_tracker(self, now: datetime, *, fresh: bool = False, log: bool = False) -> dict:
         """Integrity count for the closed hours before ``now``.
@@ -808,6 +817,22 @@ class Reachable:
             silent.get("attention_minutes"), silent.get("silent_rate"), shown,
         )
 
+    def late_rows(self, now: datetime) -> list[str]:
+        """Settled hours of the last two days that hold more of her messages now than when they were graded: a row landed
+        after SETTLE_GRACE, so the stored grade is wrong. Counted once an hour from chat_message, logged when an hour is
+        new, and shown on /health. The grade is not rewritten."""
+        hour = hour_floor(now)
+        if self._late_hour != hour:
+            rows = self.store.reachable_rows(hour - LATE_ROW_LOOK, settled_only=True)
+            msgs = self.store.juniper_messages(hour - LATE_ROW_LOOK, now) if rows else []
+            late = [r["origin"].isoformat() for r in rows if outcome(msgs, r["origin"])[1] > r["n_in_window"]]
+            new = [o for o in late if o not in self._late]
+            if new:
+                logger.warning("reachable_late_rows n=%d origins=%s: her message was saved after the hour was graded "
+                               "(issue #5816)", len(new), ",".join(new[:6]))
+            self._late, self._late_hour = late, hour
+        return self._late
+
     def _verdict(self, now: datetime) -> dict:
         since = now - timedelta(days=VERDICT_DAYS)
         rows = self.store.reachable_rows(since, settled_only=True)
@@ -838,7 +863,8 @@ class Reachable:
         # Integrity (#3926) rides the loop that already runs every 60s. The count itself refreshes
         # once per hour and lands on last_pass, which /health already returns. No separate cron.
         silent = self.silent_tracker(now, log=True)
-        self.last_pass = {"at": now, "issued": issued, "settled": settled, "silent_tracker": silent}
+        self.last_pass = {"at": now, "issued": issued, "settled": settled, "silent_tracker": silent,
+                          "late_rows": self.late_rows(now)}
         return self.last_pass
 
     def live(self, now: datetime | None = None) -> dict:

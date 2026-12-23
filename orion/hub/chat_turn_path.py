@@ -7,8 +7,12 @@ Hub is the only writer of ``chat_turn_path``. Three steps, each one atomic state
   refused when a reply this run did not write was saved meanwhile.
 * ``take_over_for_live`` when a submit gave no receipt. Granted only while no durable turn has begun.
 
-The last two race on one row, so exactly one wins. Ordinary live chat never touches this table: a message
-with no row can not be answered by a durable run at all. So a live reply still being written is invisible here:
+A claimed message can still end with no reply: its run died, or it was never registered (issue #5699). Hub sweeps for
+those: ``mark_unanswered`` gives the message to live, so a late turn is refused, and stores why; ``unanswered_to_tell``
+and ``mark_told`` are how Juniper hears of it.
+
+``begin_durable_turn`` and ``take_over_for_live`` race on one row, so exactly one wins. Ordinary live chat never
+touches this table: a message with no row can not be answered by a durable run at all. So a live reply still being written is invisible here:
 the caller picks one path before it starts either. Database errors propagate; the caller decides.
 """
 
@@ -22,6 +26,12 @@ from orion.schemas.chat_turn_run import chat_turn_run_id
 # run can not rewrite an old reply after that key is gone.
 DURABLE_CLAIM_MAX_AGE_SEC = 6 * 24 * 3600
 
+# How long after its run ended (or after the claim, when no run was ever registered) a message counts as unanswered.
+# Longer than a submit's own retries (about 65 s) and than orion-sql-writer needs to save a reply Hub published.
+UNANSWERED_GRACE_SEC = 600
+# A run must end by its own deadline. This long after it, one that has not ended is stuck, or nothing is running it.
+OVERDUE_SEC = 3600
+
 REFUSED_UNKNOWN = "chat_message_unknown"
 REFUSED_LIVE = "chat_message_given_to_live"
 REFUSED_SESSION = "chat_message_other_session"
@@ -30,8 +40,8 @@ REFUSED_EXPIRED = "chat_message_claim_expired"
 CHAT_PATH_UNREADABLE = "chat_message_path_unreadable"
 
 _CLAIM_SQL = """
-INSERT INTO chat_turn_path (chat_correlation_id, path, session_id)
-SELECT $1::text, 'durable', $2::text
+INSERT INTO chat_turn_path (chat_correlation_id, path, session_id, message)
+SELECT $1::text, 'durable', $2::text, $3::text
 WHERE NOT EXISTS (
     SELECT 1 FROM chat_history_log WHERE id = $1::text AND coalesce(response, '') <> ''
 )
@@ -57,6 +67,57 @@ UPDATE chat_turn_path SET path = 'live', taken_live_at = now()
 WHERE chat_correlation_id = $1::text AND path = 'durable' AND first_turn_at IS NULL
 RETURNING 1
 """
+# No reply in either chat table: AI Town rows live in their own.
+_NO_REPLY = """NOT EXISTS (SELECT 1 FROM chat_history_log h WHERE h.id = p.chat_correlation_id AND coalesce(h.response, '') <> '')
+  AND NOT EXISTS (SELECT 1 FROM aitown_chat_history_log a
+                  WHERE a.id = p.chat_correlation_id AND coalesce(a.response, '') <> '')"""
+# A run that has not ended is alive until an hour past its own deadline: it may still answer. Time its GPU was lent away
+# does not count, the rule the run itself follows (admission_runtime.guard): its latest yield event says so.
+# When a turn begins at the same moment, the row lock puts one first: the turn finds the message given to live, or this
+# finds first_turn_at just set and leaves it.
+_NOT_JUST_BEGUN = "(p.first_turn_at IS NULL OR p.first_turn_at < now() - make_interval(secs => $1::double precision))"
+_RUN_ID = f"'{chat_turn_run_id('?').removesuffix('?')}' || "    # the run id's one definition, as SQL
+_MARK_UNANSWERED_SQL = f"""
+UPDATE chat_turn_path p
+SET path = 'live', taken_live_at = now(), unanswered_at = now(),
+    unanswered_reason = CASE WHEN found.terminal IS NULL AND p.first_turn_at IS NULL THEN 'never_started'
+                             WHEN found.terminal IS NULL THEN 'run_not_registered'
+                             ELSE left('run_' || found.terminal || found.error, 400) END
+FROM (
+    SELECT c.chat_correlation_id,
+           CASE WHEN r.run_id IS NOT NULL THEN coalesce(r.terminal, 'overdue') END AS terminal,
+           -- "failed" alone would look the same whether the run gave no error or its last event was lost.
+           CASE WHEN e.payload -> 'detail' ->> 'error' <> '' THEN ': ' || (e.payload -> 'detail' ->> 'error')
+                WHEN r.terminal IS NOT NULL AND e.entry_id IS NULL THEN ': its last event is missing'
+                WHEN r.terminal = 'failed' THEN ': no error recorded'
+                WHEN r.terminal = 'completed' THEN ': it finished, but no reply was saved'
+                ELSE '' END AS error
+    FROM chat_turn_path c
+    LEFT JOIN durable_admission_runs r ON r.run_id = {_RUN_ID}c.chat_correlation_id
+    LEFT JOIN durable_resource_events e ON e.entry_id = r.run_id || ':terminal:' || r.terminal
+    LEFT JOIN LATERAL (
+        SELECT y.event, y.payload -> 'detail' ->> 'deadline_at' AS deadline_at FROM durable_resource_events y
+        WHERE y.run_id = r.run_id AND r.terminal IS NULL AND y.event IN ('run.yielded', 'run.yield_resumed')
+        ORDER BY y.generated_at DESC LIMIT 1
+    ) lent ON true
+    WHERE c.path = 'durable'
+      AND CASE WHEN r.run_id IS NULL THEN c.claimed_at < now() - make_interval(secs => $1::double precision)
+               WHEN r.terminal IS NULL THEN lent.event IS DISTINCT FROM 'run.yielded'
+                   AND coalesce(lent.deadline_at, r.request -> 'admission' ->> 'deadline_at')::timestamptz
+                       < now() - make_interval(secs => {OVERDUE_SEC})
+               ELSE r.updated_at < now() - make_interval(secs => $1::double precision) END
+) found
+WHERE p.chat_correlation_id = found.chat_correlation_id AND p.path = 'durable' AND {_NOT_JUST_BEGUN} AND {_NO_REPLY}
+RETURNING p.chat_correlation_id, p.unanswered_reason
+"""
+_TO_TELL_SQL = f"""
+SELECT p.chat_correlation_id, p.session_id, p.claimed_at, p.unanswered_reason,
+       coalesce(r.request -> 'brief' ->> 'message', p.message) AS message
+FROM chat_turn_path p LEFT JOIN durable_admission_runs r ON r.run_id = {_RUN_ID}p.chat_correlation_id
+WHERE p.unanswered_at IS NOT NULL AND p.told_at IS NULL AND {_NO_REPLY}
+ORDER BY p.claimed_at LIMIT 20
+"""
+_TOLD_SQL = "UPDATE chat_turn_path SET told_at = now() WHERE chat_correlation_id = $1::text AND told_at IS NULL"
 
 
 def _why_refused(row: Mapping[str, Any], session_id: str) -> Optional[str]:
@@ -67,10 +128,10 @@ def _why_refused(row: Mapping[str, Any], session_id: str) -> Optional[str]:
     return None if row["fresh"] else REFUSED_EXPIRED
 
 
-async def claim_durable(pool: Any, *, chat_correlation_id: str, session_id: str) -> Optional[str]:
+async def claim_durable(pool: Any, *, chat_correlation_id: str, session_id: str, message: str) -> Optional[str]:
     """None when a durable run may be submitted for this message (also when it is submitted again), else why not."""
     async with pool.acquire() as conn:
-        await conn.execute(_CLAIM_SQL, chat_correlation_id, session_id)
+        await conn.execute(_CLAIM_SQL, chat_correlation_id, session_id, message)
         row = await conn.fetchrow(_READ_SQL, chat_correlation_id, float(DURABLE_CLAIM_MAX_AGE_SEC),
                                   chat_turn_run_id(chat_correlation_id))
     # No row after the insert: a reply was already saved.
@@ -93,3 +154,20 @@ async def take_over_for_live(pool: Any, *, chat_correlation_id: str) -> bool:
     """True for the one caller that may now answer in live chat; the durable run is refused from here on."""
     async with pool.acquire() as conn:
         return bool(await conn.fetchval(_TAKE_OVER_SQL, chat_correlation_id))
+
+
+async def mark_unanswered(pool: Any, *, grace_sec: float = UNANSWERED_GRACE_SEC) -> list[dict[str, Any]]:
+    """Give every message nothing will answer to live, with the reason. Returns the messages marked by this call."""
+    async with pool.acquire() as conn:
+        return [dict(row) for row in await conn.fetch(_MARK_UNANSWERED_SQL, float(grace_sec))]
+
+
+async def unanswered_to_tell(pool: Any) -> list[dict[str, Any]]:
+    """Unanswered messages Juniper was not told about yet. One that got a reply after all is left out."""
+    async with pool.acquire() as conn:
+        return [dict(row) for row in await conn.fetch(_TO_TELL_SQL)]
+
+
+async def mark_told(pool: Any, *, chat_correlation_id: str) -> None:
+    async with pool.acquire() as conn:
+        await conn.execute(_TOLD_SQL, chat_correlation_id)

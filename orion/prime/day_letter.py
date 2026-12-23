@@ -11,7 +11,7 @@ the runtime does the I/O):
 1. **Day close.** Yesterday (America/Denver) is closed when the temporal chronicle drained it
    (``GET {durable}/temporal-self/day/<date>`` answers 200) and Hub has no ``orion_day_letter`` row for it
    (``GET {hub}/api/orion-day/letters/<date>``). Prime holds that as its own end-of-day concern
-   (``PrimeDayLetterOpenV1``). It is tracked here, not in the 3-slot list of concerns a thought keeps or drops:
+   (``PrimeDayLetterOpenV1``). It is tracked here, not in the list of concerns a thought keeps or drops:
    the tick decides it, not a thought, and a full concern list must never crowd out the day's letter.
 2. **No bid (tier 0).** The letter is not a want: it is not priced, never deferred by the market and not asked of
    the self-monitor gate. Live 11-11: a tier-2 bid was deferred for 10 h, then one failed run ended the day.

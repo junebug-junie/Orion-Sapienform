@@ -146,6 +146,20 @@ Hub also publishes a bus-native `SystemHealthV1` heartbeat to `orion:system:heal
 
 Hub communicates exclusively via the **Orion Bus** using `BaseEnvelope` and strict Pydantic schemas.
 
+### 0. Home page layout (`static/js/hub-home.js`, `static/css/hub-home.css`)
+
+The home tab shows things in this order:
+
+1. **Top bar.** Three buttons with counts: attention, notifications, schedules. Each opens a pop-up that holds the full old panel.
+2. **World Pulse ticker.** One line of headlines, with the day the digest was made, and its age once it is over a day and a half old. "Read all" opens a reader with one card per story and a filter per section.
+3. **Inner Sky beside the chat.** In the chat card, action-only buttons sit in the three-dot menu, and Recall, No-write, TTS and Social room fold into one "Turn settings" line. A dot on the three-dot menu means a turn is running and its Cockpit button is inside.
+4. **Six tiles over one row of cards:** Orion's questions, chores, people, memory pages, projects, wants. "Open larger" gives the row the whole screen.
+5. **Orion's Vision,** with walkway stories and walkway history as two tabs of one card.
+
+`hub-home.js` fetches nothing. World Pulse comes from `app.js` (event `orion:world-pulse`), which looks for a newer run every 30 minutes while the page is in view and the reader is closed. Every count is read from what the older modules (`app.js`, `vision-asks.js`, `chores.js`, `people.js`, `memory-pages.js`, `projects.js`, `wants.js`) wrote into the page, so those modules still own their lists. A count it cannot read shows as `–`, never as `0`.
+
+Keep element ids when you move things: the older modules find their elements by id. `tests/test_hub_home_layout.py` fails on an id used twice. `tests/test_hub_home_browser_smoke.py` drives the page in a real browser.
+
 ### 1. Chat & Cognition
 
 *   **Intake**: `orion-cortex-gateway:request`
@@ -306,7 +320,8 @@ The hub proxies acknowledgements to `orion-notify`:
 Hub proxies receipts to `orion-notify`:
 
 - `POST /api/chat/message/{message_id}/receipt`
-- `GET /api/chat/messages?status=unread|seen`
+- `GET /api/chat/messages?status=unread|seen|open&tag=<tag>&limit=<n>`, newest first. `before` + `before_id` (the last row's
+  `created_at` and `message_id`) give the next older page. The tray loads 100 at a time and says `100+` while more remain.
 
 Presence endpoint (for notify presence checks):
 
@@ -616,6 +631,21 @@ durable run or live chat. Only Hub writes it (`orion/hub/chat_turn_path.py`).
   `chat_message_other_session`, `chat_message_claim_expired` or `chat_message_path_unreadable`. Only the last one is retried; the others end the run.
 - **The save** is a second wall, in orion-sql-writer (see its README). It does not cover the other listeners on the
   two chat channels; the refusal at Hub does.
+
+**A message with no reply says why (issue #5699).** Once a minute `scripts/unanswered_chat.py` looks for claimed
+messages nothing will answer: the run ended 10 minutes ago and no reply is saved, no run was ever registered, or the
+run is an hour past its own deadline and has not ended. The message goes to live chat, so a late turn is refused, and `chat_turn_path` gets
+`unanswered_at` and `unanswered_reason` (`never_started`, `run_not_registered`, `run_failed: <error>`,
+`run_cancelled`, `run_completed`, `run_overdue`). Her words are kept in `message` at the claim. A notice that keeps
+failing shows as `unanswered_at` set, `told_at` empty and still no saved reply.
+Juniper gets a notice in the attention panel with her own words, and `told_at` is set once it was sent. A failed notice
+is sent again on the next pass. Hub does not answer by itself. Log line: `chat_message_unanswered`.
+
+**Attempts (issue #5655).** Each attempt of a durable turn has its own id. `harness_turn_trace.chat_correlation_id` holds
+the message id, so `WHERE chat_correlation_id = '<message id>'` finds every attempt. `chat_history_log.reply_turn_id` names
+the attempt whose text was saved. Both are empty for live chat, whose turn id is the message id. A promise is stored
+under its attempt. One made in a reply that was not saved is not shown as open, and closes `void:reply_not_saved`.
+Table changes: `services/orion-sql-db/manual_migration_chat_turn_path_v2.sql`.
 
 Ordinary live chat never touches the table. Submit a message once: a failed claim lets live chat answer, and Hub
 can not know about an earlier submit. Table: `services/orion-sql-db/manual_migration_chat_turn_path_v1.sql`.
@@ -1019,6 +1049,19 @@ WHERE result_json ? 'grounding'
 ORDER BY decided_at DESC LIMIT 10;
 ```
 
+#### The lost-mark alarm (issue #5765)
+
+Every message Orion starts is saved with `client_meta.unsolicited = true`. The reachable forecast needs that
+mark to leave those hours out of its clean number. `scripts/outreach_mark_alarm.py` checks every 5 minutes that
+each `sent` row of the last 3 days (older than 10 minutes) has a marked chat row. If one does not, Juniper gets
+one attention notice, and the log says `outreach_mark_missing` (the row has no mark) or `outreach_row_missing` (no row at
+all). Each kind is told at most once a day, across restarts: it reads the notices already saved in `notify_requests`. If the check itself fails for 6 hours, she gets a
+notice about that, at most once a day. A pass that ran says `outreach_mark_check_ran` in the log every 6 hours. It starts from the send
+record, so a stretch where Orion chose to be quiet raises nothing. It cannot see a message whose send was never
+recorded (`record_in_thread`, the consult brief), or a notice that orion-notify accepted and then lost. It runs even
+when the outreach tick is off. It does not run without `NOTIFY_BASE_URL` (log: `outreach_mark_alarm_skipped`) or
+with `ORION_BUS_ENABLED` off (no outreach is sent then either: every door sends through the same object). With the decision log off it cannot check, which counts as the check failing.
+
 #### Evals
 
 `services/orion-hub/evals/` is this service's first eval directory. It exists
@@ -1139,7 +1182,7 @@ Delivery — three rails, all pre-existing:
 
 **Reload caveat:** rail 2 makes the outreach durable *as data* only. Hub's
 frontend has no conversation-restore fetch at all — the only history-shaped
-endpoint, `/api/chat/messages`, has zero callers in `app.js` — so a reload does
+endpoint, `/api/chat/messages`, feeds only the notification tray — so a reload does
 not bring the bubble back. Rail 3 (the notification list) is what a returning
 browser actually sees. Giving the UI a real restore path is separate work.
 
@@ -1671,8 +1714,12 @@ is still deleted by the next stored answer; this row is not (issue #5596). If th
 sitting still runs and Hub logs `curiosity_self_now_sitting_start_failed`; that answer has no row.
 `python3 scripts/check_self_now_gate.py` reads the table and says where the 14-day trial stands (issue #5679).
 Only answers given with every source readable count toward its 7. Its PROBLEM lines say when Hub may not write the
-table, when the newest sitting left no row, and when there has been no whole answer for 3 days. Then it also
-names the last time `self.now` was picked and could not start. The trial has no "failed": it runs until its counts are met.
+table, when the newest sitting left no row, and when there has been no whole answer for 3 days (before the first
+sitting: since Hub could record one). Then it also names the last time `self.now` was picked and could not start.
+The trial has no "failed": it runs until its counts are met.
+It also compares the words of each `stored` answer with the version Hub compared it with. If they are the same, spacing
+aside, Hub should have recorded a repeat: the script says PROBLEM and does not count that answer. It does the same when
+the earlier version Hub recorded has no row or no text any more, because then the change cannot be checked.
 
 A picked `self.now`, `showing.chat` or `showing.prime` that cannot start steps aside, so it does not block its
 family: 6 hours after a crash, 30 minutes when its sources could not be read (issue #5672). The time is kept
@@ -2564,7 +2611,9 @@ turns (`services/orion-mind/app/prime_loop.py`).
   regulate signals with their settle state, and the last body read. Every line ends with a ref.
 - **How:** code renders it (`orion/prime/block.py::fetch_prime_block`) from Redis
   `orion:prime:state` plus the tick time `orion:prime:concerns.as_of`. No model writes it. Capped at
-  600 characters; free text is cut, refs never are.
+  1600 characters (600 while Prime had 3 slots); free text is cut, refs never are. What did not fit is named in the
+  block and counted in `harness_turn_trace.run_artifact` (`prime_block_dropped_concerns`; `scripts/prime_slot_census.py`
+  reads it).
 - **Stale means absent:** a last tick older than `HUB_PRIME_BLOCK_STALE_MIN` (default 10 min; Prime
   ticks every 15 s) renders only "Prime has not ticked since <time>". Unreadable Redis renders a
   labelled absent line. The turn never fails on it.
@@ -4211,7 +4260,7 @@ order and emails the result. Hub's old letter timer is retired.
   in the brief's `missed_letters` when it has no row and Prime did not list it. Orders for one
   day are serialized. Hub never submits a letter on its own. Kill switch: `HUB_ORION_DAY_ENABLED`.
 - **Intentions Prime takes on** (`scripts/intention_order.py`, choice-as-EFE Step -1, 2026-11-13): when Prime takes
-  a concern on (today: a promise Orion made in chat), it calls two routes. `POST /api/intention/run`
+  a concern on (here: a promise Orion made in chat), it calls two routes. `POST /api/intention/run`
   (`IntentionOrderV1`): the promise adapter (`orion/prime/intention_sources/turn_promise.py`) reads the exact quote
   (`harness_turn_trace`) and the one exchange (`chat_history_log`); Hub submits ONE `intention.carry` durable run with
   the promise's horizon (promise + 72 h) as its admission deadline (`HUB_CURIOSITY_DURABLE_RUNS_URL`). Answers:
@@ -4223,6 +4272,15 @@ order and emails the result. Hub's old letter timer is retired.
   guard (PASS, an ungrounded signal claim) -> nothing is written, `failed`. Answers `published` until the
   `chat_history_log` row is visible, then `already_delivered` (the only answer that closes Prime's act 1). Kill
   switch: Prime's `PRIME_INTENTION_TAKE_ON_ENABLED` (no order is sent while it is off).
+- **Something that won Orion's attention** (route `next_letter`, 2026-12-22): the adapter
+  (`orion/prime/intention_sources/attention_win.py`) reads the win from the view `attention_win_offered`, which holds
+  offered wins only; the login `orion_hub` cannot read the table behind it. On delivery Hub stores the reply once in
+  `orion_letter_input` and answers `already_delivered`. That row is the proof. It names the win (`about_ref`) and how many tools the run
+  called (`tool_calls`, over all its tries, counted from `orion_turn_step`; NULL when a 0 could not be trusted), and the letter shows the count. A reply that is nothing but the word PASS is not stored and closes 0; a report with a PASS line in
+  it, or a reply that says Orion found nothing and why, is stored. The
+  run's deadline is 24 h from the order, and a re-sent order keeps the first one. There is no chat message and no wait for
+  the letter; orion-durable-runs puts the reply in the next daily letter's turn. Before deploying Hub, apply
+  `manual_migration_orion_letter_input_v1.sql`, then `scripts/sql/2026-12-22_grant_services_attention_win_carry.sql`.
 - **The run** (orion-durable-runs) writes the letter as one unified turn (session
   `orion_day_letter`; Hub does not frame it as a curiosity run) and persists the row.
 - **Email** (`scripts/orion_day_mailer.py` decides when; `scripts/orion_day_email.py`,
@@ -4681,6 +4739,52 @@ implementation, two callers.
   reruns the analysis on live Postgres, checks it against the raw rows, and
   checks the 2026-10-14 circe step comes back.
 
+### Introspect responder: `daydream_pictures`
+
+**What it does.** Orion's now line can name a painting from days ago. This lets
+Orion find it, look at the picture itself, and put it under the reply for
+Juniper (issue #5432). It answers the orion-introspect `daydream_pictures` tool
+on `orion:introspect:daydream_pictures:request`
+(`scripts/daydream_pictures_introspect_listener.py`).
+
+- **Find.** `query=` matches the caption's words (Postgres text search, a rare
+  word counts for more than a common one; not a search by meaning). No query
+  lists the newest. `since=` and `limit=` (up to 5) narrow it. Any caller may
+  list. The SQL is in `orion/introspect/daydream_pictures.py`, in a READ ONLY
+  transaction. It reads the picture's hash, date and caption from
+  `reverie_visual_chain`, and none of the private seed text beside them.
+- **Look.** `picture=<id or its first 12+ characters>` checks the file's hash,
+  copies it into the running turn's folder in Orion's sandbox and returns the
+  path. Orion opens it with the Read tool, as with an attached picture. Only a
+  turn that is running in this Hub can open one: `orion/hub/turn_pictures.py`
+  holds the running turns in memory, by correlation id. At most 4 per turn. The
+  folder is removed when the turn ends, or kept if Hub stopped waiting for it. The
+  next completed turn with a picture removes kept folders older than 24 hours.
+- **Show.** `show_juniper=true` puts the picture on the reply's final frame and
+  in `client_meta.attachments` on the saved rows, as
+  `{"origin": "daydream", "sha256", "caption"}`. The page draws it with
+  `static/js/orion-picture.js`. It works only on a saved chat turn with
+  Juniper: not in a curiosity run, a no-write turn, or a relayed room message.
+  Only from a page listed in `_SURFACES_THAT_DRAW_PICTURES`
+  (`orion/hub/turn_orchestrator.py`), today Hub's main chat page. So not on the
+  game page, whose chat box draws only text, not in the car, which speaks the
+  reply, and not for a script that posts to `/api/chat` without naming a page.
+- **Time limit.** Hub answers within 12 s of the tool's question, before the
+  tool's own 15 s limit. A picture that was not ready by then is refused in words
+  and never appears under the reply later. A database that stops answering does not
+  hold up the next question. Log line: `daydream_pictures_too_slow`.
+- **What it says when it cannot.** `not found`, `not opened` or `not searched`
+  with the reason. A database failure is
+  `daydream_pictures_unavailable; answer unknown`. Never an empty list.
+- **Log lines.** `daydream_pictures_introspect_answered corr=<id> turn=<turn id>
+  mode=<open|search|recent> items=<n> shown=<bool>` and
+  `daydream_pictures_refused ... reason=<words>`.
+- **Not covered.** After a page reload the chat window does not draw old
+  replies, so it does not redraw their pictures. The saved row keeps the hash.
+  Durable chat turns (nothing submits one yet) do not carry a shown picture:
+  `_generate` in `scripts/curiosity_investigation.py` returns only the text, and a
+  retried turn starts with no shown pictures (issue #5664).
+
 ### Introspect responder: `record_correction`
 
 **What it does.** When a conversation about an Orion's Day letter establishes
@@ -5074,7 +5178,7 @@ snapshots feed only the per-hop EWMA baseline gate
 
 ## Vision panel: live camera views (carbon, walkway)
 
-The Vision panel's camera dropdown has polled "live" views: **Carbon (live)** (every 5s) and **Walkway (live)** (every 1.5s, added 2026-10-15). Each view asks `GET /api/vision/frames/latest?stream_id=<id>` for metadata and fetches `GET /api/vision/frames/latest/image?stream_id=<id>` only when the frame changed. A badge reads `LIVE · Ns ago` or, once Hub has seen no new frame for `HUB_VISION_LIVE_STALE_SEC` (default 10), `STALE · last frame Ns ago` with the picture dimmed -- a frozen frame is never shown as live. Logic: `static/js/vision-live-frame.js` (tests: `vision-live-frame.test.js`).
+The Vision panel's camera dropdown has polled "live" views: **Carbon (live)** and **Walkway (live)** (both every 1.5s; Carbon was 5s until 2026-12-22). Each view asks `GET /api/vision/frames/latest?stream_id=<id>` for metadata and fetches `GET /api/vision/frames/latest/image?stream_id=<id>` only when the frame changed. A badge reads `LIVE · Ns ago` or, once Hub has seen no new frame for `HUB_VISION_LIVE_STALE_SEC` (default 10), `STALE · last frame Ns ago` with the picture dimmed -- a frozen frame is never shown as live. Logic: `static/js/vision-live-frame.js` (tests: `vision-live-frame.test.js`).
 
 - Source: `scripts/vision_frame_cache.py` remembers the latest `orion:vision:frames` pointer for each stream in `VISION_FRAME_CACHE_STREAM_IDS` (default `carbon,walkway,doorbell,cam0,orion-body`; `orion-body` is the Hermes car camera, frames only around a drive or a `body.inspect` look). Other streams return `stream_not_cached`.
 - Bytes: a local `image_path` (walkway, on athena) is read from the read-only `HUB_VISION_FRAMES_DIR` mount -- only files directly in that dir, JPEG names, regular files, no symlinks (`O_NOFOLLOW`), 16MB cap; otherwise percept-store by sha256 (carbon), re-hashed before use. Either way the frame is downscaled to `HUB_VISION_LIVE_MAX_WIDTH` (default 1280; 0 = full size) in a worker thread and memoised per stream. The browser never sees host paths.
@@ -5089,6 +5193,7 @@ A board of open GitHub issues, the card above People Orion knows (`#choresCard`,
 
 - `GET /api/chores`: the 100 most recently updated open issues in `HUB_SESSION_ROUNDUP_GITHUB_REPO` (GitHub's issue API, same token as the pull-request reader; pull requests are left out), plus the two saved orders. The order Prime would see puts Orion's whole ranked list first, not interleaved with Juniper's. `prime_chose` is the issue taken today, or null. `taken_today` is true when that Denver day is today. `not_running` says Prime is offered one open issue a day, a yes gets up to two hours then a draft pull request, and a block sends one email. Card columns come from `orion:chores:board:progress`. A review card with a stored pull request is checked on this read. GitHub `merged_at` moves it to Done and writes one chore row, verdict `done`. A miss, or no answer within 2 seconds, leaves it In review and the next read asks again. A pull request URL in another repo stays In review and is not asked. A closed issue still appears in Done. Prime reads this route every 15 minutes while intention take-on is on (`PRIME_INTENTION_TAKE_ON_ENABLED`) and waits up to 8 seconds, which is the other time a merge is noticed. A submitted chore order writes Orion's Redis string to that one issue. The page still cannot. If GitHub stops answering after the first page, the issues already read stay up and `issues_error` says the list is only part of it. A saved issue number that is not in this window stays stored and is named in `outside_window`. It is not shown as a card. The open modal asks again once a minute. A closed modal does not. If take-on is off and the modal is closed, a merge stays unwritten until one of those reads happens. There is no chore period loop.
 - `PUT /api/chores/order` `{"actor": "juniper", "issue_numbers": [int, ...]}`: replaces Juniper's Redis string `orion:chores:board:juniper` and returns `{saved, juniper_order, orion_order}`. It does not read GitHub again. Any other actor is 422. Orion's list is the separate string `orion:chores:board:orion`, read when something else has written it, never written by this route. A down bus still returns the issues and refuses the save (503).
+- `GET /api/chores/letter/status` and `POST /api/chores/letter/lived` `{"verb": "offered"|"refused"|"never_ran", "day", "concern_id", "seated"}`: one fix from a written daily letter (`scripts/letter_chore_desk.py`). Prime calls both; there is no card. State is the Redis string `orion:chores:letter:progress`; each moment is a `temporal_self_event` row of kind `letter_chore`. The run is started through Cortex (`scripts/cortex_kickoff.py`). At delivery Hub reads the turn's own command receipts (`harness_turn_trace`): "nothing to fix" counts only when every part of the letter (`dig day-letter <date> <part>`) came back whole. A reason is checked for private names before it is stored. No email.
 - `POST /api/chores/lived` `{"verb": "offered"|"refused", "issue": int, "day": "YYYY-MM-DD", "concern_id": str, "seated": bool}`: Prime calls it, the page does not. It writes the chore row. `concern_id` and `seated` are optional, come with an offer, and are kept in the row's payload. `seated` false means the chore was on Prime's waiting list. Unknown fields are refused (422), so Hub is deployed before an `orion-mind` that sends a new one.
 
 Dragging is Juniper's order, and only inside Open. A drag or an arrow moves that Open card among the other Open cards. A card that has left Open keeps its place in the saved list. The drag names the issue on the drop (`dataTransfer.setData`), and the title link is not itself a drag source. When Orion has ranked, the board shows Orion's order in front and her drag is on "Show my order", so she cannot overwrite Orion's places by dragging the board Prime sees. Tests: `tests/test_chore_routes.py`, `tests/test_chore_board.py`, `tests/test_chore_now_read.py`.

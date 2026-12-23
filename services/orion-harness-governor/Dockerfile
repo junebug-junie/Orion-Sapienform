@@ -101,6 +101,22 @@ COPY config/person_model/people.yaml ./config/person_model/people.yaml
 # Fails the build, not the turn, when the line cannot be built from what this image holds.
 RUN python3 -c "from orion.person_model.person import own_pronouns_line as f; line = f(); assert line, 'no own-pronouns line'; print(line)"
 
+# The hashed private-names list orion/fcc/mesh_edge_hook.py checks before a GitHub write or push. Without it every
+# such write is held, so a missing file fails the build instead.
+COPY config/privacy/personal_terms.sha256 ./config/privacy/personal_terms.sha256
+RUN python3 -c "from orion.privacy.public_text import load_hashes; print(len(load_hashes()), 'private terms')"
+# Every git push from this image is checked for private names first (orion/privacy/pre_push.py). A repo's own hooks
+# still run: git_hook.sh calls them.
+RUN mkdir -p /usr/local/share/orion-git-hooks \
+    && for h in applypatch-msg pre-applypatch post-applypatch pre-commit pre-merge-commit prepare-commit-msg commit-msg \
+         post-commit pre-rebase post-checkout post-merge pre-push post-rewrite; do \
+         ln -s /app/orion/privacy/git_hook.sh "/usr/local/share/orion-git-hooks/$h" || exit 1; done \
+    && chmod +x /app/orion/privacy/git_hook.sh
+# From the environment, not a config file: a repo's own core.hooksPath (husky) would win over a file. git -c still wins
+# over both (orion/fcc/sandbox_sync.py turns hooks off that way, and never pushes). The hook on Orion's shell commands holds a
+# push typed that way (push_skips_check in orion/fcc/mesh_edge_hook.py); a script that does it is not seen.
+ENV GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/usr/local/share/orion-git-hooks
+
 # Orion AI Town MCP server (python3 -m orion_aitown_mcp when HARNESS_AITOWN_ENABLED)
 COPY services/orion-ai-town/mcp ./services/orion-ai-town/mcp
 RUN pip3 install --no-cache-dir ./services/orion-ai-town/mcp

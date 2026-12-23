@@ -137,6 +137,12 @@ from orion.schemas.feeling import (
     FeelingFrameV1,
     FeelingTransitionV1,
 )
+from orion.schemas.understanding import (
+    UNDERSTANDING_MISS_KIND,
+    UNDERSTANDING_VERSION_KIND,
+    UnderstandingMissV1,
+    UnderstandingVersionV1,
+)
 from orion.schemas.rest_mode import RestModeStateV1
 from orion.schemas.self_monitor import (
     FACULTY_RECORD_KIND,
@@ -938,7 +944,7 @@ from orion.schemas.reading import (
     ReadingRequestedV1, ReadingToolBindingV1, ReadingToolRequestV1, ReadingToolResultV1, ReadingLifecycleV1
 )
 from orion.schemas.introspect import (
-    CuriosityArguments, DreamsArguments, IntrospectItemV1, OrionDayArguments, IntrospectRequestV1, IntrospectResultV1, IntrospectToolBindingV1,
+    CuriosityArguments, DaydreamPicturesArguments, DreamsArguments, IntrospectItemV1, OrionDayArguments, IntrospectRequestV1, IntrospectResultV1, IntrospectToolBindingV1,
     NodeHistoryArguments, PowerAttributionArguments, QueueCuriosityFocusArguments, ReadingResultArguments,
     RecordCorrectionArguments,
 )
@@ -1741,6 +1747,7 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "RecordCorrectionArguments": RecordCorrectionArguments,
     "NodeHistoryArguments": NodeHistoryArguments,
     "PowerAttributionArguments": PowerAttributionArguments,
+    "DaydreamPicturesArguments": DaydreamPicturesArguments,
     "QueueCuriosityFocusArguments": QueueCuriosityFocusArguments,
     "WorldPulseReadSeedV1": WorldPulseReadSeedV1,
     "WorldPulseReadHandoffV1": WorldPulseReadHandoffV1,
@@ -1785,6 +1792,9 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     # No bus channel in Patch 0; Patch 1 adds Redis orion:feeling:latest and temporal_self_event transitions.
     "FeelingFrameV1": FeelingFrameV1,
     "FeelingTransitionV1": FeelingTransitionV1,
+    # Understanding Step 1a (2026-12-22): shadow standing picture. Stored by orion-durable-runs, no bus channel.
+    "UnderstandingVersionV1": UnderstandingVersionV1,
+    "UnderstandingMissV1": UnderstandingMissV1,
     # Rest mode (2026-12-15): Redis orion:mesh:rest_mode only, read by every alarm; no bus channel.
     "RestModeStateV1": RestModeStateV1,
     # Prime's presence (issue #5156): the event goes on orion:prime:presence; the value and the switch are Redis only.
@@ -2630,6 +2640,9 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     # Feeling Patch 0 (2026-12-21): offline appraisal + core-affect readout contracts. No bus channel yet.
     "FeelingFrameV1": SchemaRegistration(model=FeelingFrameV1, kind=FEELING_FRAME_KIND),
     "FeelingTransitionV1": SchemaRegistration(model=FeelingTransitionV1, kind=FEELING_TRANSITION_KIND),
+    # Understanding Step 1a (2026-12-22): shadow standing picture. No bus channel.
+    "UnderstandingVersionV1": SchemaRegistration(model=UnderstandingVersionV1, kind=UNDERSTANDING_VERSION_KIND),
+    "UnderstandingMissV1": SchemaRegistration(model=UnderstandingMissV1, kind=UNDERSTANDING_MISS_KIND),
 }
 
 

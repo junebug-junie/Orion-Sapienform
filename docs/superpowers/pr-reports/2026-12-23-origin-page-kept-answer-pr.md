@@ -68,7 +68,7 @@ None.
 
 ```text
 pytest orion/memory/pages services/orion-durable-runs/tests/test_core_page_fold.py
-267 passed
+270 passed
 pytest tests/test_core_page_origin_postgres.py   (throwaway postgres:15)
 1 passed
 ```
@@ -98,12 +98,16 @@ Not run. No image or dependency change.
 - Finding: the eval's SQL had no test.
   - Fix: the Postgres test runs it on a stamped and an unstamped row.
 - Finding: the eval scores an old page against today's stamp.
-  - Fix: the eval now reads every keep from `self_now_sitting`.
+  - Fix: the eval now reads every keep from `self_now_sitting`, and shows a page version only the keeps made before it was written.
 - Orion's review, first round:
   - The label said "I looked again" for a sitting that may only have marked "still stands". It now says "I was asked again and kept this answer".
   - ISO dates and years are now checked, not only "Month D".
   - A sitting late in the Denver evening has two true days. Both pass, and the label says its date is UTC.
   - The standing row is chosen by the shared reader's own test (`change_note` present).
+- Orion's review, second round:
+  - A bare "August 13" in a record's text backed August 13 of any year. It now backs only the last one on or before the record's own day.
+  - A keep made after a page was written could make that page's wrong day right in the eval. It no longer can.
+  - The Denver day passed the check but was not on the record line. The line now names both days when they differ.
 
 ## Restart required
 

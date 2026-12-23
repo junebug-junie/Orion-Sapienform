@@ -126,6 +126,14 @@ def _other_days(row: Mapping[str, Any]) -> tuple[date, ...]:
     return tuple(dict.fromkeys(days))
 
 
+def _day_words(at: Any) -> str:
+    """A day as the record line says it. Late in the Denver evening it is already tomorrow in UTC, and the
+    page may use either day, so the line names both when they differ."""
+    utc = _as_date(at)
+    local = at.replace(tzinfo=at.tzinfo or timezone.utc).astimezone(LOCAL_ZONE).date() if isinstance(at, datetime) else utc
+    return f"{utc.isoformat()} UTC" + (f", {local.isoformat()} in Denver" if local != utc else "")
+
+
 def _standing_entry_id(rows: Sequence[Mapping[str, Any]]) -> str | None:
     """The ``self.now`` row that is my answer today: the newest one, the same rule as the shared reader
     (``orion/self_state/reader.py::SELF_DEFINITION_SQL``). None before the first ``self.now`` row."""
@@ -146,10 +154,13 @@ def _definition_label(row: Mapping[str, Any], standing: str | None) -> str:
              f'"{SELF_NOW_QUESTION_LABEL if now_row else ANATOMY_QUESTION_LABEL}" during self-inquiry')
     if standing is None:
         return label
+    written = _day_words(row["created_at"]) if row.get("created_at") else ""
+    if "Denver" in written:   # the line already starts with the UTC day
+        label += f", written {written}"
     if not now_row:
         return f"{label} (an earlier question, not my answer to who I am now)"
-    kept = _as_date(row.get("reaffirmed_at"))
-    kept_words = f"I was asked again and kept this answer, last on {kept.isoformat()} UTC" if kept else ""
+    kept = row.get("reaffirmed_at")
+    kept_words = f"I was asked again and kept this answer, last on {_day_words(kept)}" if kept else ""
     if str(row["entry_id"]) == standing:
         return f"{label} (my answer today{'; ' + kept_words if kept_words else ''})"
     return f"{label} (an answer I have since replaced{'; before that, ' + kept_words if kept_words else ''})"

@@ -357,16 +357,13 @@ _FETCH_SQL = {
                  "WHERE crystallization_id::text = ANY(%(ids)s)",
     EPISODE_MEMORY_KIND: "SELECT memory_id::text AS id, statement AS text, coalesce(occurred_at, created_at) AS at FROM episode_memory "
                          "WHERE memory_id::text = ANY(%(ids)s)",
-    # Every day a standing self-definition was asked about again and kept is part of what a fold was shown
-    # (origin.py::_definition_label), so a page sentence that names one is backed (issue #5595). The row
-    # holds only the last keep; self_now_sitting holds each one, so an older page is not graded wrong.
-    SELF_CONCEPT_KIND: "SELECT h.entry_id::text AS id, h.content || coalesce(' (I was asked again and kept this answer on ' || "
-                       "(SELECT string_agg(DISTINCT to_char(k.at AT TIME ZONE z.name, 'FMMonth FMDD, YYYY-MM-DD'), '; ') "
-                       "FROM (SELECT h.reaffirmed_at UNION ALL SELECT s.finished_at FROM self_now_sitting s "
-                       "WHERE s.entry_id = h.entry_id AND s.outcome = 'reaffirmed') AS k(at), "
-                       "unnest(ARRAY['UTC', 'America/Denver']) AS z(name) WHERE k.at IS NOT NULL) || ')', '') AS text, "
-                       "h.created_at AS at FROM self_concept_history h "
-                       "WHERE h.entry_id::text = ANY(%(ids)s)",
+    # ``keeps``: every time this answer was asked about again and kept (issue #5595). The row holds only the
+    # last one; self_now_sitting holds each. records_as_of() shows a page version only what it could have seen.
+    SELF_CONCEPT_KIND: "SELECT h.entry_id::text AS id, h.content AS text, h.created_at AS at, "
+                       "ARRAY(SELECT k.at FROM (SELECT h.reaffirmed_at UNION SELECT s.finished_at FROM self_now_sitting s "
+                       "WHERE s.entry_id = h.entry_id AND s.outcome = 'reaffirmed') AS k(at) "
+                       "WHERE k.at IS NOT NULL ORDER BY k.at) AS keeps "
+                       "FROM self_concept_history h WHERE h.entry_id::text = ANY(%(ids)s)",
 }
 _VERSIONS_SQL = ("SELECT version, created_at, content, evidence_refs FROM self_concept_history "
                  "WHERE concept_id = %(cid)s ORDER BY version, created_at")
@@ -374,13 +371,29 @@ _SELF_SENSE_SQL = ("SELECT created_at, answer_source, answer_text, self_label_sc
                    "FROM self_sense_eval_log WHERE question_key = 'what_are_you'")
 
 
-def _fetch_records(conn, refs: Iterable[str]) -> tuple[dict[str, str], dict[str, datetime]]:
+def records_as_of(records: Mapping[str, str], keeps: Mapping[str, Sequence[datetime]],
+                  at: datetime | None) -> dict[str, str]:
+    """The record texts a page version written ``at`` was folded from: a self-definition's last keep by then is
+    added, as origin.py::_definition_label shows it. A later keep must not make an old page's wrong day right.
+    ``at=None``: now (a dry run)."""
+    out = dict(records)
+    for ref, times in keeps.items():
+        seen = [t for t in times if at is None or t <= at]
+        if ref in out and seen:
+            days = "; ".join(f"{d:%B} {d.day}, {d.year}, {d.isoformat()}" for d in dict.fromkeys(_both_days(max(seen))))
+            out[ref] += f" (I was asked again and kept this answer, last on {days})"
+    return out
+
+
+def _fetch_records(conn, refs: Iterable[str],
+                   ) -> tuple[dict[str, str], dict[str, datetime], dict[str, list[datetime]]]:
     by_kind: dict[str, list[str]] = {}
     for ref in dict.fromkeys(refs):
         kind, _, rid = ref.partition(":")
         by_kind.setdefault(kind, []).append(rid)
     out: dict[str, str] = {}
     dates: dict[str, datetime] = {}
+    keeps: dict[str, list[datetime]] = {}
     for kind, ids in by_kind.items():
         sql = _FETCH_SQL.get(kind)
         if sql:
@@ -388,7 +401,9 @@ def _fetch_records(conn, refs: Iterable[str]) -> tuple[dict[str, str], dict[str,
                 out[f"{kind}:{row['id']}"] = str(row["text"] or "")
                 if isinstance(row.get("at"), datetime):
                     dates[f"{kind}:{row['id']}"] = row["at"]
-    return out, dates
+                if row.get("keeps"):
+                    keeps[f"{kind}:{row['id']}"] = list(row["keeps"])
+    return out, dates, keeps
 
 
 def run(conn, *, dry_run: Mapping[str, Any] | None = None, with_self_sense: bool = True,
@@ -400,13 +415,14 @@ def run(conn, *, dry_run: Mapping[str, Any] | None = None, with_self_sense: bool
         versions.append({"version": "dry_run", "created_at": None, "content": dry_run["stored_text"],
                          "evidence_refs": dry_run.get("refs") or []})
     all_refs = [r for v in versions for r in page_refs(v["content"])]
-    records, record_dates = _fetch_records(conn, all_refs)
+    records, record_dates, keeps = _fetch_records(conn, all_refs)
     rows = {name: [dict(r) for r in conn.execute(sql).fetchall()] for name, sql in FOLD_SPEC.source_sql.items()}
     offered = FOLD_SPEC.sources(rows)
     pool = pool_coverage(offered, {v["version"]: page_refs(v["content"]) for v in versions})
     scored = []
     for v in versions:
-        s = score_version(v["content"], records, record_dates, pool_loss_records=pool["loss_records_offered"])
+        s = score_version(v["content"], records_as_of(records, keeps, v["created_at"]), record_dates,
+                          pool_loss_records=pool["loss_records_offered"])
         scored.append({"version": v["version"], "created_at": str(v["created_at"] or ""),
                        "evidence_refs": len(v["evidence_refs"] or []), **s})
     stab = stability([{"version": v["version"], "content": v["content"],

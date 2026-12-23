@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 
 from orion.memory import lived_memory
-from orion.memory.pages.fold import PRODUCED_BY, WORD_CAP, length_rule, render_text, retry_note
+from orion.memory.pages.fold import PRODUCED_BY, WORD_CAP, PageSource, length_rule, render_text, retry_note, unbacked_dates
 from orion.memory.pages.origin import (
     CTX_KEY_ORIGIN, EPISODE_SQL, FOLD_SPEC, NEWEST_SOURCE_SQL, PAGE_ORIGIN, SELF_DEFINITION_SQL, STANCE_SQL,
     build_fold_prompt, check_origin_page, core_page_from_payload, handle_map, history_row, memory_loss_refs,
@@ -277,15 +277,38 @@ def test_the_standing_answer_says_when_i_looked_again_and_kept_it():
     assert "reaffirmed_at" in SELF_DEFINITION_SQL and "greatest(created_at, reaffirmed_at)" in NEWEST_SOURCE_SQL
     by_ref = {s.ref.split(":", 1)[1]: s for s in sources_from_rows([], [], _split_rows(reaffirmed_at=_t(12, 9)))}
     assert by_ref["now-2"].label.endswith(
-        "(my answer today; I was asked again and kept this answer, last on 2026-12-09 UTC)")
+        "(my answer today; I was asked again and kept this answer, last on 2026-12-09 UTC, 2026-12-08 in Denver)")
     assert by_ref["now-1"].label.endswith(
-        "(an answer I have since replaced; before that, I was asked again and kept this answer, last on 2026-12-03 UTC)")
+        "(an answer I have since replaced; before that, I was asked again and kept this answer, last on 2026-12-03 UTC, 2026-12-02 in Denver)")
     # A pre-split parts answer is never offered as who I am now.
     for ref in ("old-1", "old-2"):
         assert by_ref[ref].label.endswith("(an earlier question, not my answer to who I am now)")
     assert sum("my answer today" in s.label for s in by_ref.values()) == 1
     prompt = FOLD_SPEC.prompt(list(by_ref.values()), None)
     assert "last on 2026-12-09" in prompt and "is not a change" in prompt
+
+
+def test_the_record_line_shows_every_day_the_check_accepts():
+    """Orion's review: a day that passes the check but is not on the line cannot be written knowingly."""
+    for hour in (3, 20):   # 20:00 the evening before in Denver; the same day in both
+        at = datetime(2026, 12, 9, hour, tzinfo=timezone.utc)
+        source = next(s for s in sources_from_rows([], [], _split_rows(created_at=at, reaffirmed_at=at + timedelta(days=2)))
+                      if s.ref.endswith("now-2"))
+        line = next(l for l in FOLD_SPEC.prompt([source], None).splitlines() if source.label in l)
+        assert all(d.isoformat() in line for d in source.other_days), line
+        assert ("in Denver" in line) is (hour == 3)
+
+
+def test_a_month_day_in_a_records_own_text_backs_only_its_own_year():
+    """Orion's review: a bare "August 13" in the text backed August 13 of any year."""
+    text = "On August 13, Juniper marked a milestone. On December 30 we lost it."
+    record = PageSource(ref="self_concept_history:x", kind="self_concept_history", label="", text=text, when=date(2026, 12, 9))
+    undated = PageSource(ref="self_concept_history:y", kind="self_concept_history", label="", text=text)
+    for said, dated_ok, undated_ok in (("August 13", True, True), ("August 13, 2026", True, False), ("2026-08-13", True, False),
+                                       ("August 13, 2025", False, False), ("December 30, 2025", True, False),
+                                       ("December 30, 2026", False, False)):
+        assert (not unbacked_dates(f"It was {said}.", [record])) is dated_ok, said
+        assert (not unbacked_dates(f"It was {said}.", [undated])) is undated_ok, said
 
 
 def test_a_standing_answer_never_kept_claims_no_second_look():

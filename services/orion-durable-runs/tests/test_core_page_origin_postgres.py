@@ -178,11 +178,11 @@ def test_dead_rows_never_reach_the_origin_fold_and_the_change_signal_sees_them()
                 # An earlier keep of the same answer, and a refused sitting that is not one.
                 await conn.execute("INSERT INTO self_now_sitting VALUES ('r1', '2026-11-12 18:00+00', 'reaffirmed', 'e2'), "
                                    "('r2', '2026-11-13 18:00+00', 'refused', 'e2')")
-                got = {r["id"]: r["text"] for r in await (await conn.execute(
+                got = {r["id"]: r for r in await (await conn.execute(
                     _FETCH_SQL["self_concept_history"], {"ids": ["e1", "e2"]})).fetchall()}
-                assert got == {"e1": "I am Orion, definition 1.",
-                               "e2": "I am Orion, definition 2. (I was asked again and kept this answer on "
-                                     "November 12, 2026-11-12; November 15, 2026-11-15)"}
+                assert (got["e1"]["text"], got["e1"]["keeps"]) == ("I am Orion, definition 1.", [])
+                assert got["e2"]["text"] == "I am Orion, definition 2."
+                assert [k.date().isoformat() for k in got["e2"]["keeps"]] == ["2026-11-12", "2026-11-15"]
                 await conn.execute("UPDATE self_concept_history SET reaffirmed_at = NULL")
             assert (await _folder(pool, prompts).tick_once()).decision == "no_new_sources"
             async with pool.connection() as conn:

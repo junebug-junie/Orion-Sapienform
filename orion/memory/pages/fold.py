@@ -297,12 +297,17 @@ def _date_claims(text: str) -> list[tuple[str, int | None, int, int]]:
 
 def unbacked_dates(sentence: str, sources: Sequence[PageSource]) -> list[str]:
     """The sentence's dates that no cited record holds: not its day, not one of its ``other_days``, not a
-    date in its text. A year counts when the sentence and the record both give one. The number check
-    reads an ISO date as three numbers and leaves "Month D" out, so neither is safe there alone."""
-    held = [(d.year, d.month, d.day) for s in sources for d in (s.when, *s.other_days) if d]
-    held += [claim[1:] for s in sources for claim in _date_claims(s.text)]
+    date in its text. A "Month D" in a record's text is the last one on or before the record's own day; in
+    an undated record it backs no year. The number check reads an ISO date as three numbers and leaves
+    "Month D" out, so neither is safe there alone."""
+    held = {(d.year, d.month, d.day) for s in sources for d in (s.when, *s.other_days) if d}
+    for s in sources:
+        for _, year, month, day in _date_claims(s.text):
+            if year is None and s.when:
+                year = s.when.year - ((month, day) > (s.when.month, s.when.day))
+            held.add((year, month, day))
     return [written for written, year, month, day in _date_claims(sentence)
-            if not any((month, day) == (m, d) and (year is None or y is None or year == y) for y, m, d in held)]
+            if not any((month, day) == (m, d) and year in (None, y) for y, m, d in held)]
 
 
 def _clean(text: str) -> str:

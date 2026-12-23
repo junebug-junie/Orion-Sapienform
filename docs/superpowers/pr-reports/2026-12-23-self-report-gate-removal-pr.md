@@ -175,6 +175,6 @@ from t left join outside o using (cid) group by 1 order by 1
 
 ## PR link
 
-PR_LINK
+https://github.com/junebug-junie/Orion-Sapienform/pull/5851
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

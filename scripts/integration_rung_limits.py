@@ -20,6 +20,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from orion.substrate import integration_rung as ir  # noqa: E402
 from orion.substrate import integration_rung_controls as ic  # noqa: E402
+from scripts import integration_rung_real as real  # noqa: E402
 from scripts import integration_rung_replay as rp  # noqa: E402
 
 PASSES = (ir.HEADLINE, "1_raw")
@@ -73,12 +74,46 @@ def case(world: ic.World, runs: int, linked=(), link=0.0, days=0.0) -> dict:
             "sizes": {p: np.round(size[:, k], 5).tolist() for k, p in enumerate(PASSES)}}
 
 
+def conversation_check(world: ic.World, runs: int, seen: float) -> dict:
+    """How often parts with no link differ this much between conversations and the same hours outside them (Orion, PR #5844).
+    The conversation hours are the real ones. ``seen``: the difference in the one real run."""
+    g, X = world.grid, ir.causes_for(ir.HEADLINE, world.causes)
+    arcs = real.load_arcs(rp.read)["conversation"]
+
+    def drive(how: str) -> np.ndarray:
+        return 0.4 * ic.response(world.turns, g, how, len(world.names))
+
+    kinds = {"parts on their own": lambda rng: simulate(world, rng), "half of each part's spread lasts a day": lambda rng: simulate(world, rng, days=0.5),
+             "all parts answer her turns in the same hour": lambda rng: ic.simulate(world.models, g, rng, drive=drive("same_hour")),
+             "the parts answer her turns 0 to 3 hours later": lambda rng: ic.simulate(world.models, g, rng, drive=drive("one_after_another"))}
+    out = {"conversations": len(arcs), "difference_in_the_real_run": seen, "runs": runs}
+    for name, make in kinds.items():
+        got = []
+        for r in range(runs):
+            prep = ir.prepare(make(np.random.default_rng([r, 77])), g, causes=X)
+            s = ir.score(prep, world.names, n_null=7, rng=np.random.default_rng(r))  # only its weakest cut is used
+            cost = ir.step_costs(prep, s.partitions[s.cut])
+            got.append(ir.compare_steps(cost, real.arc_mask(arcs, g, len(cost)), np.arange(len(cost)) % g.per_day, n_boot=400, rng=np.random.default_rng(r)))
+        d = np.array([x["difference_bits"] for x in got])
+        out[name] = {"difference_sd": round(float(d.std()), 4), "as_large_as_the_real_one": float((d >= seen).mean()),
+                     "its_own_90pct_range_above_zero": float(np.mean([x["p5"] > 0 for x in got])),
+                     "p_different_at_least_0.997": float(np.mean([x["p_different"] >= 0.997 for x in got]))}
+        print(name, out[name], flush=True)
+    return out
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--runs", type=int, default=100)
+    ap.add_argument("--conversation-only", action="store_true", help="keep the saved cases and redo only the conversation check")
     args = ap.parse_args()
-    world = main_world()
+    world, where = main_world(), args.out / "results.json"
+    if args.conversation_only:
+        out = json.loads(where.read_text())
+        out["conversation_check"] = conversation_check(world, 200, 0.09255)
+        where.write_text(json.dumps(out, indent=1) + "\n")
+        return 0
     every = tuple(range(len(world.names)))
     todo = [dict(), dict(linked=every, link=LINK)]
     todo += [dict(linked=c, link=s) for k in (2, 3) for c in itertools.combinations(every, k) for s in (LINK, 2 * LINK)]
@@ -88,8 +123,9 @@ def main() -> int:
         c = case(world, args.runs, **t)
         out["cases"].append(c)
         print({k: v for k, v in c.items() if k != "sizes"}, flush=True)
+    out["conversation_check"] = conversation_check(world, 200, 0.09255)
     args.out.mkdir(parents=True, exist_ok=True)
-    (args.out / "results.json").write_text(json.dumps(out, indent=1) + "\n")
+    where.write_text(json.dumps(out, indent=1) + "\n")
     return 0
 
 

@@ -742,6 +742,7 @@ def test_the_real_run_refuses_after_a_failed_control_and_works_after_a_pass(worl
     real.score_real(out, *args, seed=1, network_nulls=2, save=lambda: saved.append("checks_beside_the_score" in out["versions"]["main"]))
     main = out["versions"]["main"]
     assert "Noticing: 5,000 rows, 2,000 summed over whole routes, 32 sharing" in out["sentence"]["sentence"]
+    assert "The version with outreach is printed beside it." in out["sentence"]["sentence"]
     assert main["scores"]["1.0h"]["1_raw"]["distinct_null_draws"] == 840
     assert saved == [False, True]  # the score is on disk before any side check runs
     assert main["scores"]["1.0h"]["1_raw"]["scored_pairs"] == 497 - 11  # ten missing hours touch eleven pairs
@@ -755,6 +756,12 @@ def test_the_real_run_refuses_after_a_failed_control_and_works_after_a_pass(worl
     assert set(main["checks_beside_the_score"]) == {"known_hand_offs", "cites", "arcs", "rest", "stability", "not_a_restatement", "joint_silence"}
     assert out["comparison_arm"]["complete_hours"] == 648 and main["network"]["decides"] is False
     assert "e^" not in out["sentence"]["sentence"] and "multiplies" in out["sentence"]["sentence"]
+    refused = record(True)
+    refused["versions"]["with_outreach"] = {"refused": "outreach dropped: too rare"}
+    monkeypatch.setattr(real, "side_checks", lambda *a, **k: {})
+    real.score_real(refused, *args, seed=1, network_nulls=2)
+    said = refused["sentence"]["sentence"]
+    assert "The version with outreach could not be measured." in said and "printed beside it" not in said
 
 
 def test_a_broken_side_check_does_not_take_the_score_with_it():

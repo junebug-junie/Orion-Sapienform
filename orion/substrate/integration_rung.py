@@ -694,14 +694,15 @@ def cause_of_loss(scores: Mapping[str, Score]) -> str:
 def sentence(
     scores: Mapping[str, Score] | None, *, copies: Mapping | None = None, detectable: str = "",
     refused: str | None = None, strict_finds: float | None = None, outage_reads: float | None = None,
-    noticing: str = "", second: str = "",
+    noticing: str = "", second: str = "", beside: str = "The version with outreach is printed beside it.",
 ) -> dict:
     """The one sentence the spec's table allows, chosen by code, with everything that must travel with it.
     A pass missing from ``scores`` was not measured, because its own controls showed it is blind.
 
     ``strict_finds``: how often 3b still finds a planted link of the detectable strength when the parts' own
     jobs fill the queue (control 2). ``outage_reads``: how often short unmarked outages read as a link (control 5).
-    ``second``: set for the version with outreach only, and says why it is not the main result."""
+    ``second``: set for the version with outreach only, and says why it is not the main result.
+    ``beside``: what the main result says of the version with outreach. The weekly run does not run it, and says so."""
     if refused or not scores:
         return {"verdict": "could_not_measure", "sentence": "Could not measure.", "why": refused or "nothing was scored"}
     a, b, raw = scores[HEADLINE], scores.get(STRICT), scores["1_raw"]
@@ -741,7 +742,7 @@ def sentence(
                  "change that all of them share is not ruled out.")
     c = copies or {"shared_job_ids": 0, "rows_removed": 0}
     text += f" Pass 2 found {c['shared_job_ids']} job ids shared between parts and took out {c['rows_removed']} rows. "
-    text += " ".join(t for t in (LEFT_OUT_TEXT, "" if second else "The version with outreach is printed beside it.",
+    text += " ".join(t for t in (LEFT_OUT_TEXT, "" if second else beside,
                                  noticing, UNSEEN_TEXT) if t)
     return {"verdict": verdict, "sentence": f"{second} {text}" if second else text}
 

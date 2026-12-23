@@ -415,10 +415,15 @@ def test_the_second_round_with_every_rule_on(tmp_path, builder):
 
 def test_a_cut_answer_from_another_model_stops_the_run_and_fails_nobody(tmp_path, builder):
     inputs, gold = ready(tmp_path)
-    cut = Lane({"model": DRAFTER, "choices": [{"message": {"content": "{"}, "finish_reason": "length"}]})
-    with pytest.raises(runner.WrongModel):
-        runner.run(inputs, gold, "held_out", runner.leased_ask(cut))
-    assert gold.ledger()[-1]["what"] == "started" and len(cut.bodies) == 1
+
+    def cut(**who):
+        return Lane({**who, "choices": [{"message": {"content": "{"}, "finish_reason": "length"}]})
+    for lane in (cut(model=DRAFTER), cut()):
+        with pytest.raises(runner.WrongModel):
+            runner.run(inputs, gold, "held_out", runner.leased_ask(lane))
+        assert gold.ledger()[-1]["what"] == "started" and len(lane.bodies) == 1
+    r = runner.run(inputs, gold, "tuning", runner.leased_ask(cut(model=MODEL)))
+    assert r["verdict"] == "FAIL" and r["models"] == [MODEL]           # the builder's own cut answers do count, under its name
 
 
 def test_the_builders_hash_covers_its_model_and_options():

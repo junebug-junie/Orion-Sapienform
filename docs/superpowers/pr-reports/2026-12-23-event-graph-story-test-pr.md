@@ -129,12 +129,13 @@ The review was done by hand in a subagent, because the code review skill was not
   - an answer that is too long for the model could spend a held-out failure without warning. Now tuning must come first, and a cut answer is counted by name (`test_the_held_out_stories_wait_for_a_clean_tuning_run_of_this_builder`)
   - any quant with the right name passed as the builder. Now it is one exact pin, and the pin is part of the builder's hash (`test_only_the_pinned_model_and_quant_is_the_builder`)
   - the verdict was nowhere Orion could read (`test_the_public_report_holds_totals_and_no_story`)
-- A second subagent reviewed those fixes and found five faults. All are fixed, each with a test. Nobody else has reviewed these last five:
+- A second subagent reviewed those fixes and found five faults. All are fixed, each with a test:
   - a changed model pin kept the old tuning run valid
   - a cut answer from the wrong model counted as the builder's failure
   - answers sent from a page about an older run were lost without a word (this one was there before)
   - "wrong" and "nothing is wrong" on one card failed the test at once. Now that card is asked again
   - a later tuning run hid the held-out result in the report
+- The reviewer then checked those five by running them, and found two small faults about cut answers. Both are fixed: the record left out which model gave a cut answer, and a cut answer with no model name counted against the builder (`test_a_cut_answer_from_another_model_stops_the_run_and_fails_nobody`)
 
 ## Restart required
 
@@ -162,6 +163,7 @@ No restart required.
 - Severity: medium
   - Concern: a builder that puts a detail in an event when Juniper left it out is counted, and does not fail for it unless the share drops under 85%.
   - Mitigation: reported in every result. Whether it should fail is one of three choices for Juniper, best made before she locks the stories: issue #5796.
+- Known in CI: `test_missed_turns_pg.py` fails between 07:00 and 08:00 UTC, because Denver's midnight falls inside it. It failed here at 07:47 UTC. It is not part of this change: issue #5423, fixed by PR #5760.
 - UNVERIFIED: whether the model servers on the mesh keep prompts on disk.
 
 ## PR link

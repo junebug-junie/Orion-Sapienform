@@ -35,9 +35,9 @@ class WrongModel(RuntimeError):
 
 class UnreadableReply(ValueError):
     """An answer that was cut or was not JSON. One failed attempt, like any other bad answer. ``model`` is who gave
-    it, when the server said so."""
+    it, empty when the reply did not say, and None when there was no reply to read it from."""
 
-    def __init__(self, why: str, model: str = ""):
+    def __init__(self, why: str, model: Optional[str] = None):
         super().__init__(why)
         self.model = model
 
@@ -84,8 +84,8 @@ def _only(ask: Ask, allowed: Callable[[str], bool], why: str) -> Ask:
         try:
             reply = ask(prompt, temperature)
         except UnreadableReply as exc:   # another model's cut answer is not a failure of the builder
-            if exc.model and not allowed(exc.model):
-                raise WrongModel(f"{why} (answered by: {exc.model})") from None
+            if exc.model is not None and not (exc.model and allowed(exc.model)):
+                raise WrongModel(f"{why} (answered by: {exc.model or 'a model that did not say its name'})") from None
             raise
         if not reply.model or not allowed(reply.model):
             raise WrongModel(f"{why} (answered by: {reply.model or 'a model that did not say its name'})")

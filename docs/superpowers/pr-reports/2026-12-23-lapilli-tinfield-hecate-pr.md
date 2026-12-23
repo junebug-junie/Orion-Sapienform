@@ -90,7 +90,10 @@ None yet. The evals are runs A and B of the spec. They need vLLM stopped, which 
 ## Docker/build/smoke checks
 
 - vLLM rollback image `orion-vllm-host:deep-1cat-1.5.3-dflash`, built on hecate from main `4957ff0dee`: its profile has `method: dflash`, `pip freeze` equals the live container's, and with the live container's settings it builds the same vLLM command byte for byte. It has not served a request.
-- @@JOBS@@
+- Image `orion-lapilli-host:255981e` built on hecate in about 30 minutes, pinned to CPU socket 0.
+- Model pack built on hecate: 115,250,943,691 bytes, SHA-256 equal to Lapilli's published pack, 1,224 of 1,224 tensors checked, 0 differ.
+- `--gpu-plan` in the built image, through Lapilli's own config loader: both configs accepted (peer mode, cards 0 and 1, 262,144 context). The same config changed to three cards was refused, as it should be with two cards in the machine. This loads no model.
+- vLLM answered health checks throughout and its card memory did not move.
 
 ## Review findings fixed
 

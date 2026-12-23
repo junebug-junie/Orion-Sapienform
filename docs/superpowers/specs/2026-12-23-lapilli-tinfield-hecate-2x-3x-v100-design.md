@@ -1,6 +1,6 @@
 # Tinfield-1 on Lapilli, on hecate: two V100s now, three soon
 
-Status: design, nothing built or deployed. Asked for by Juniper, 2026-12-23.
+Status: Patch 1 written, image and model pack built on hecate and verified 2026-12-23. Not deployed, no request served yet. Asked for by Juniper, 2026-12-23.
 Sources: Lapilli `255981e` (v0.16), read in full source; hecate, read live 2026-12-23.
 Every speed below is someone else's measurement unless it says "ours". Lapilli has never run on hecate.
 
@@ -186,8 +186,8 @@ For each run record: writing speed, time to first word at 8K, 32K, 132K and 245K
 
 **Before vLLM stops**
 
-1. The pack has the exact size above and verifies.
-2. `--gpu-plan` accepts the config. This checks card selection only; it does not catch a bad `peer-exclusive`.
+1. The pack has the exact size above and verifies. **Passed 2026-12-23.**
+2. `--gpu-plan` accepts the config. **Passed 2026-12-23 for both configs.** This checks card selection only; it does not catch a bad `peer-exclusive`.
 3. **vLLM can come back as it is now. Today it would not.** The live container gets its DFlash2 drafter from a file mounted by hand (`.orion/hecate-dflash-profiles.yaml` on hecate). The image `deep-1cat-1.5.3` has no drafter in its built-in profile (checked 2026-12-23), and the compose file that mounted it is no longer on main. Recreating the container the documented way would return the slow version (38-48 tokens/s). Fix first: rebuild the image from current main, keep the old one under another tag, and check that the new image's profile has `method: dflash` under `deep.thinker.v1`. **Built 2026-12-23** as `deep-1cat-1.5.3-dflash`: same packages and same vLLM command line as the live container. The name swap (runbook) is still to do.
 4. Juniper has said yes to that window. It takes the deep thinker lane down until rollback.
 

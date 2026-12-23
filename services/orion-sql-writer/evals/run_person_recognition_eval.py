@@ -43,7 +43,10 @@ the veto struck, and how many guesses it turned from wrong to right or right
 to wrong. The gate needs 0 wrong accepts in BOTH arms, and the veto-on arm
 must not name the right person less often than the veto-off arm.
 
-Exit: 0 = gate passed (no wrong accepts); 1 = wrong accepts; 2 = nothing to evaluate.
+Self-check: each held-out group's scores are computed a second time by the plain rule.
+A difference over 1e-9 fails the gate (``scorer.self_check`` in the row names the groups).
+
+Exit: 0 = gate passed; 1 = wrong accepts or a failed self-check; 2 = nothing to evaluate.
 """
 from __future__ import annotations
 
@@ -72,6 +75,7 @@ from app import vision_person_model as pm  # noqa: E402
 # How many nearest album crops the scorer remembers per crop (pm.Scorer): speed only,
 # never the result. A held-out cluster rarely removes this many of a crop's nearest.
 NEIGHBOURS = 32
+SELF_CHECK_TOLERANCE = 1e-9
 
 
 def auc(pos: Sequence[float], neg: Sequence[float]) -> Optional[float]:
@@ -122,6 +126,24 @@ def evaluate(album: Dict[str, Dict[int, List[pm.Crop]]], cfg: pm.PersonModelConf
         return "unsure"
     # One scorer for every held-out album: only what a held-out cluster changes is redone.
     scorer = pm.Scorer(album, cfg, street, face_street, neighbours=NEIGHBOURS)
+    # Every held-out group is also scored by the plain rule (pm.score_cluster), one
+    # person at a time, against the same held-out album: the look-up must never be wrong quietly.
+    check = {"scores_compared": 0, "max_difference": 0.0, "groups_off": []}
+
+    def self_check(cid: str, crops: List[pm.Crop], held: dict, bars: dict) -> None:
+        off = 0.0
+        for person in held:
+            ch = pm.pick_channel(crops, person, bars, held, cfg)
+            if ch is None:
+                continue
+            fast = scorer.cluster_score(crops, person, ch, held)
+            plain = pm.score_cluster(crops, person, ch, held, cfg)
+            check["scores_compared"] += 1
+            off = max(off, math.inf if (fast is None) != (plain is None) else abs((fast or 0.0) - (plain or 0.0)))
+        check["max_difference"] = max(check["max_difference"], off)
+        if off > SELF_CHECK_TOLERANCE:
+            check["groups_off"].append(cid)
+
     for cid, (truth, crops) in sorted(clusters.items()):
         # Hold out the cluster AND every crop of its person from the same days
         # (same clothes), as fit_bar's own gate does.
@@ -138,6 +160,7 @@ def evaluate(album: Dict[str, Dict[int, List[pm.Crop]]], cfg: pm.PersonModelConf
         bars = pm.fit_all(held, cfg, street, face_street, not_people, scorer)
         newest = sorted(crops, key=lambda c: c.day, reverse=True)[:pm.ATTRIBUTION_CROPS]
         guess = pm.attribute({cid: newest}, held, bars, {}, cfg, scorer=scorer)
+        self_check(cid, newest, held, bars)
         outcome = outcome_of(guess, truth)
         if outcome == "unsure":
             counts["unsure_right_person"] += guess[0]["person_label"] == truth
@@ -211,7 +234,8 @@ def evaluate(album: Dict[str, Dict[int, List[pm.Crop]]], cfg: pm.PersonModelConf
         "street_accepts": sum(street_accepts.values()), "street_accepts_by_person": street_accepts,
         "street_unsure": sum(1 for g in street_guess if g["band"] == "unsure"),
         "age_veto": veto,
-        "gate_passed": (counts["wrong_accept"] == 0 and on_counts["wrong_accept"] == 0
+        "scorer": {**scorer.counts, "self_check": {**check, "ok": not check["groups_off"]}},
+        "gate_passed": (not check["groups_off"] and counts["wrong_accept"] == 0 and on_counts["wrong_accept"] == 0
                         and veto["unsure_right_not_lower"]),
     }
 

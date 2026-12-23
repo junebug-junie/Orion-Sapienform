@@ -519,6 +519,9 @@ def test_cycle_builds_albums_fits_bars_and_guesses(pg) -> None:
         _world(conn)
         s = pm.run_person_model(conn, NOW, CFG)
     assert s["person_people"] == 8 and s["person_street_clusters"] == 172
+    # The pass says how long it held person matching up, and that the batch scored everything.
+    assert s["person_model_sec"] >= s["person_scoring_sec"] >= 0
+    assert s["person_scores_batched"] > 0 and s["person_clusters_scored_alone"] == 0
     with pg.begin() as conn:
         n = conn.execute(text("SELECT count(*) FROM vision_person_exemplar WHERE revoked_at IS NULL")).scalar()
         assert n == 4 * 3 + 7 * 2 * 3

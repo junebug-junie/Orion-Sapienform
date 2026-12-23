@@ -59,6 +59,7 @@ import hashlib
 import json
 import logging
 import math
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import AbstractSet, Dict, FrozenSet, Iterable, List, Optional, Sequence, Tuple
@@ -379,6 +380,9 @@ class Scorer:
         self._groups: Dict[Tuple[int, str], Tuple[np.ndarray, np.ndarray, Dict[str, int]]] = {}
         self._named: Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray, Dict[str, int]]] = {}
         self._named_album: Optional[dict] = None
+        # How each crop score was computed (one per crop, person and album side):
+        # from the remembered neighbours, by a batched product, or alone by score_cluster.
+        self.counts = {"looked_up": 0, "in_full": 0, "clusters_alone": 0}
 
     # --- lookups ---
 
@@ -448,9 +452,12 @@ class Scorer:
             some = count > 0
             mean[some] = np.where(hit, val, 0.0).sum(axis=1)[some] / count[some]
             best[some] = val[some, ok.argmax(axis=1)[some]]
-            if idx.shape[1] == len(side):
-                return mean, best                      # the list is the whole side
-            todo = np.flatnonzero(count < top_k)       # too few of the nearest are left: in full
+            # Too few of the nearest are left: in full. Never when the list is the whole side.
+            todo = np.flatnonzero(count < top_k) if idx.shape[1] < len(side) else todo[:0]
+        self.counts["looked_up"] += rows.size - todo.size
+        self.counts["in_full"] += todo.size
+        if not todo.size:
+            return mean, best
         if pol not in st.sub:
             whole = cols.size == len(side) and np.array_equal(cols, np.arange(len(side)))
             st.sub[pol] = (side.m if whole else side.m[cols], side.cluster[cols])
@@ -489,6 +496,7 @@ class Scorer:
         if not with_vec:
             return None
         if any(id(c) not in row for c in with_vec) or len({c.cluster for c in crops}) > 1:
+            self.counts["clusters_alone"] += 1
             return score_cluster(crops, person, channel, album, self.cfg)
         rows = np.array([row[id(c)] for c in with_vec], dtype=np.int64)
         values = self._values(self._state(person, channel, album), person, channel, rows)
@@ -1398,6 +1406,7 @@ def _camera_priors() -> Dict[str, Dict[str, float]]:
 def run_person_model(conn, now: datetime, cfg: PersonModelConfig) -> dict:
     """One cycle: reconcile the album, refit the bars (the street they are
     calibrated on changes every cycle), re-guess."""
+    started = time.monotonic()
     tz = ZoneInfo(cfg.local_tz)
     if not tables_present(conn):
         return {"person_model": "skipped: apply services/orion-sql-db/manual_migration_vision_person_album_v1.sql"}
@@ -1406,8 +1415,10 @@ def run_person_model(conn, now: datetime, cfg: PersonModelConfig) -> dict:
     album, fingerprint = load_album(conn, tz)
     street, face_street = street_pools(conn, now, cfg, tz)
     not_people = not_a_person_names(conn) if cfg.alpha_split_people_only else frozenset()
+    scoring = time.monotonic()
     scorer = Scorer(album, cfg, street, face_street)
     bars = fit_all(album, cfg, street, face_street, not_people, scorer)
+    scoring_sec = time.monotonic() - scoring
     _write_bars(conn, bars, fingerprint, now)
     person_bands: Dict[str, str] = {}
     cluster_bands: Dict[str, str] = {}
@@ -1440,9 +1451,11 @@ def run_person_model(conn, now: datetime, cfg: PersonModelConfig) -> dict:
         except Exception as exc:  # noqa: BLE001
             clues, clue_veto_error = None, str(exc)[:200]
             logger.warning("person_clue_veto_skipped error=%s", exc)
+    scoring = time.monotonic()
     guesses = attribute(street, album, bars, _blocked(conn), cfg, priors=priors,
                         person_bands=person_bands, cluster_bands=cluster_bands, veto_trace=veto_trace,
                         clues=clues, clue_trace=clue_trace, scorer=scorer)
+    scoring_sec += time.monotonic() - scoring
     for cid, names in sorted(clue_trace.items()):
         logger.info("person_clue_veto individual_id=%s names=%s", cid,
                     ",".join(f"{k}:{v}" for k, v in names.items()))
@@ -1467,4 +1480,7 @@ def run_person_model(conn, now: datetime, cfg: PersonModelConfig) -> dict:
         "person_clue_vetoes": len(clue_trace),
         "person_clue_veto_dropped": sum(1 for c in clue_trace if c not in guessed),
         **({"person_clue_veto_error": clue_veto_error} if clue_veto_error else {}),
+        # Person matching waits for this pass (issue #5800): its length, and how it scored.
+        "person_model_sec": round(time.monotonic() - started, 1), "person_scoring_sec": round(scoring_sec, 1),
+        "person_scores_batched": scorer.counts["in_full"], "person_clusters_scored_alone": scorer.counts["clusters_alone"],
     }

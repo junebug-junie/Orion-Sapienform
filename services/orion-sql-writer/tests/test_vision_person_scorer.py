@@ -194,6 +194,40 @@ def test_holding_out_a_cluster_rescores_only_who_it_touches(monkeypatch) -> None
     assert set(asked) == {"P2"}
 
 
+def _eval():
+    sys.path.insert(0, str(SERVICE / "evals"))
+    import run_person_recognition_eval as ev
+    return ev
+
+
+def test_the_eval_checks_every_held_out_group_against_the_plain_rule() -> None:
+    album, street, face_street = _world(1)
+    m = _eval().evaluate(album, CFG, street, face_street)["scorer"]
+    assert m["self_check"]["ok"] and m["self_check"]["scores_compared"] > 40
+    assert m["self_check"]["max_difference"] < 1e-9
+    assert m["looked_up"] > 0 and m["clusters_alone"] == 0
+
+
+def test_a_wrong_look_up_fails_the_eval_gate(monkeypatch) -> None:
+    """The remembered neighbours are wrong by a hair: the guesses may not move, the gate must."""
+    album, street, face_street = _world(1)
+    real = pm.Scorer._nearest
+    monkeypatch.setattr(pm.Scorer, "_nearest", lambda self, *a: (real(self, *a)[0], real(self, *a)[1] - 1e-6))
+    m = _eval().evaluate(album, CFG, street, face_street)
+    assert m["scorer"]["self_check"]["groups_off"] and not m["gate_passed"]
+
+
+def test_the_scorer_says_when_it_scores_a_cluster_alone() -> None:
+    album, street, face_street = _world(1)
+    scorer = pm.Scorer(album, CFG, street, face_street)
+    pm.attribute(street, album, pm.fit_all(album, CFG, street, face_street, scorer=scorer), {}, CFG, scorer=scorer)
+    assert scorer.counts["clusters_alone"] == 0 and scorer.counts["in_full"] > 0 and scorer.counts["looked_up"] == 0
+    _, other_street, _ = _world(2)
+    strange = next(cs for cs in other_street.values() if any("body" in c.vecs for c in cs))
+    assert scorer.cluster_score(strange, "P1", "body", album) == pm.score_cluster(strange, "P1", "body", album, CFG)
+    assert scorer.counts["clusters_alone"] == 1
+
+
 def test_a_scorer_refuses_crops_and_streets_it_was_not_built_with() -> None:
     album, street, face_street = _world(1)
     scorer = pm.Scorer(album, CFG, street, face_street)

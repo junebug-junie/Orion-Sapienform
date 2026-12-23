@@ -191,7 +191,7 @@ _CARD_TEXT = {"act_id": 200, "run_id": 80, "correlation_id": 200, "pr": 500, "re
 
 # The check's own small facts: the chat it reports to, the attempt whose start was announced, whether Curiosity was told.
 _VERIFY_TEXT = {"title": 200, "route_target": 200, "rearm_at": 40}
-_VERIFY_COUNTS = ("route_attempt", "start_notified_attempt", "curiosity_notified", "rearm_attempt")
+_VERIFY_COUNTS = ("route_attempt", "start_notified_attempt", "start_told_attempt", "curiosity_notified", "rearm_attempt")
 
 
 def empty_progress() -> dict[str, Any]:

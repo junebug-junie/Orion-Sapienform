@@ -26,14 +26,14 @@ The daily-letter self-fix chore, designed in PR #5608 (`docs/superpowers/specs/2
 - "Not running yet" is offered again six hours later, up to three tries. After that it waits for a deploy, and gets at most two more tries. After 14 days with no answer it ends as not verified.
 - "Still broken" ends the check. It opens no second pull request; Juniper decides what is next.
 - A confirmed fix is passed once to Curiosity, with the question whether anything Orion believed because of the old bug needs another look. It says how the evidence was checked. If another question holds the one place, Hub tries again for 48 hours.
-- If the check ends with no answer, Hub says so in the same chat.
+- If the check ends with no answer, or its 14 days end, Hub says so in the same chat.
 
 ## What this does not do
 
 - It does not deploy, restart, merge or open a pull request.
 - It does not judge how good the evidence is. A query that finds nothing still counts as one that ran; the task tells Orion it is no proof.
-- "Newer than the containers" is checked only when the evidence names one stored record. A query or another dig is not dated. In no form does Hub check that the record has anything to do with what the fix changed (issue #ISSUE).
-- It sees only athena's containers. A yes for a service that athena builds nothing for ends as unclear.
+- "Newer than the containers" is checked only when the evidence names one stored record. A query or another dig is not dated. In no form does Hub check that the record has anything to do with what the fix changed (issue #5818).
+- It sees only athena's containers. A yes for a service that does not run there ends as unclear.
 - If a pull request changes only comments in one service, that service is not rebuilt, so the fix reads as not deployed until something else rebuilds it.
 - A check whose run failed, or never got a GPU, is not tried again.
 - If orion-mind restarts while Hub cannot store a no, that no is respected but not recorded.
@@ -92,9 +92,10 @@ orion-hub (merge, offer, order, verdict), orion-mind (offer, no, close), orion-d
 
 ```text
 services/orion-hub/tests, the whole folder (before the second fixes): 6629 passed, 344 skipped, 1 failed (below)
-services/orion-hub (letter check, letter fix, orders; final code): 181 passed
+services/orion-hub (letter check, letter fix, orders; final code): 210 passed
 services/orion-mind/tests, the whole folder (before the second fixes, which do not touch it): 700 passed
-orion/chores orion/curiosity orion/prime (final code): 1366 passed, 31 skipped, 1 failed (below)
+orion/chores orion/curiosity orion/prime orion/temporal_self (after Orion's review, before the third): 1901 passed, 31 skipped, 1 failed (below)
+orion/chores and Curiosity's focus tests (final code): 148 passed, 31 skipped
 ```
 
 Two failures, neither in code this changes: `test_energy_bill_routes::test_pdf_fills_fields_and_saves_nothing` fails on this machine and passed in CI for part 2; `test_finding_bet_deny_set::test_every_intention_lane_writer_is_denied` was failing before.
@@ -154,6 +155,20 @@ Orion's first review (12 questions), fixed on this branch:
   - Fix: 300 characters, not 400.
   - Evidence: `test_the_longest_query_the_order_allows_still_matches_its_receipt`.
 
+A third subagent review looked at those fixes and found five mistakes, all fixed:
+
+- Finding: `SELECT extract(epoch from now())` still passed, and the next day's letter passed when it was named by its id.
+  - Fix: the query must name a table, and a letter is refused in both forms.
+  - Evidence: `test_a_query_counts_only_when_it_names_a_table`.
+- Finding: orion-bus and orion-agent-council are in no rebuild plan but run on athena, so a yes for them always ended as unclear.
+  - Fix: a service that runs here is judged like any other.
+  - Evidence: `test_a_service_no_plan_names_but_that_runs_here_is_judged_like_any_other`.
+- Finding: a check whose 14 days ended was not told, and the end notice could follow a start that was never told or call a sent reply undelivered.
+  - Fix: all three.
+  - Evidence: `test_the_last_word_is_not_left_at_not_deployed`, `test_a_refused_start_notice_gets_no_end_notice`, `test_a_lost_reply_is_not_called_undelivered`.
+
+Those five fixes had no further review.
+
 ## Restart required
 
 Each needs Juniper's yes. On top of part 2, a pull would rebuild 12 services:
@@ -173,7 +188,7 @@ The order that matters: orion-durable-runs and orion-cortex-orch, then orion-hub
 - Severity: low
   - Concern: a service that is touched, runs on athena and failed to rebuild keeps a working fix at "not deployed".
   - Mitigation: that is a failed deploy, and Hub's deploy card shows it.
-- Issues opened: none. Issues closed: none.
+- Issues opened: #5818. Issues closed: none.
 
 ## PR link
 

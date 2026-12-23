@@ -52,8 +52,10 @@ _ENDINGS = (("verified_fixed", re.compile(r"^FIXED_CONFIRMED:\s*(\S.*)$")),
 _EVIDENCE = re.compile(r"^EVIDENCE:\s*(\S.*)$")
 _DIG_ACT = re.compile(r"dig (?:--dig \S+ )?act (?:act:)?(\S+)")
 _OWN_ROWS = re.compile(r"letter_(?:chore|verify|fix)|day[-_]letter", re.IGNORECASE)
-_READS_ROWS = re.compile(r"\bfrom\b", re.IGNORECASE)
-UNSEEN = ":unseen"  # a touched service this machine builds nothing for
+# What is not a table after FROM: a quoted text, extract(x FROM y), IS DISTINCT FROM, a function call, a subquery.
+_NOT_TABLES = re.compile(r"'(?:[^']|'')*'|\b(?:extract|substring|trim|overlay)\s*\([^()]*\bfrom\b|\bdistinct\s+from\b", re.IGNORECASE)
+_READS_ROWS = re.compile(r'\b(?:from|join|table)\s+(?:only\s+)?[\w."]+(?![\w."]|\s*\()|^sql \\d\S*\s+\S', re.IGNORECASE)
+UNSEEN = ":unseen"  # a touched service the rebuild plan of this machine does not name
 _ID_REF = re.compile(r"(act|experience|corr):(\S{6,200})")
 
 
@@ -191,13 +193,15 @@ def rearmed(st: Mapping[str, Any], *, deployed: bool, now: datetime) -> Optional
 def deploy_paths(paths: Iterable[str]) -> tuple[list[str], list[str]]:
     """(paths a new image or a mounted file can carry, compose files). Tests, evals and prose reach no container."""
     kept = [p for p in dict.fromkeys(paths) if not p.startswith(("-", "docs/")) and not p.endswith((".md", ".env_example"))
+            and not p.rsplit("/", 1)[-1].startswith(".")
             and not {"tests", "evals"} & set(p.split("/")[:-1])]
     compose = [p for p in kept if p.rsplit("/", 1)[-1].startswith("docker-compose")]
     return [p for p in kept if p not in compose], compose
 
 
 def unseen_services(paths: Iterable[str], planned: Iterable[str]) -> list[str]:
-    """Services whose own files changed and that this machine builds nothing for. A migration is applied by the pull."""
+    """Services whose own files changed and that the rebuild plan does not name: they run on another machine, or are
+    left out of every plan and may still run here. A migration is applied by the pull."""
     names = {p.split("/")[1] for p in paths if p.startswith("services/") and p.count("/") > 1 and not p.endswith(".sql")}
     return sorted(f"{name}{UNSEEN}" for name in names - set(planned))
 
@@ -266,8 +270,8 @@ def carry_instructions(day: str, pr: int, attempt: int, *, why: str, pr_url: str
         "Hub checks it. It must not be this check's own record. An id must be newer than the containers that run the fix, and must appear in a dig or a "
         "psql \"$ORION_CURIOSITY_PG_DSN\" command you ran yourself in this turn. For dig and sql, repeat the arguments or "
         f"the query exactly as you ran it (under {QUERY_CAP} characters), as the only command of its Bash call: no pipe, "
-        "no redirect, not in the background. A query must read a table. A dig or a query with letter_chore, letter_verify, letter_fix or "
-        "day_letter in it does not count; for a fix of that code, name an id. Without that, the check ends unclear. Name an id when you can: Hub can "
+        "no redirect, not in the background. A query must read a table (or be \\d <table>). A dig or a query with letter_chore, letter_verify, letter_fix or "
+        "day_letter in it does not count, and nor does a letter named by its id; for a fix of that code, name an act. Without that, the check ends unclear. Name an id when you can: Hub can "
         "look up when that record was made, and it cannot do that for a query.\n\n"
         "Only when it is confirmed and your EVIDENCE line names an id (act:, experience:, corr: or dig act <id>): if your own graph orion_worldview holds an open :Prior about this bug, add the evidence "
         f"to it and close it (status 'refuted', or 'retired_unresolvable'), naming PR #{pr}. Use 'revised' only when a "
@@ -357,8 +361,9 @@ def own_record(ref: str, own: Iterable[str]) -> bool:
 
 
 def reads_nothing(ref: str) -> bool:
-    """A query with no FROM, such as ``sql SELECT 1``: it gives output and says nothing about the running system."""
-    return ref.startswith("sql ") and _READS_ROWS.search(ref) is None
+    """A query that names no table, such as ``sql SELECT 1``: it gives output and says nothing about the running system.
+    ``\\d <table>`` reads one. A WITH that is made of constants is not seen through."""
+    return ref.startswith("sql ") and _READS_ROWS.search(_NOT_TABLES.sub(" ", ref)) is None
 
 
 def names_a_record(evidence: str) -> bool:

@@ -366,7 +366,7 @@ def test_nothing_is_stored_before_the_reply_is_in_the_chat(world):
 
 @pytest.mark.parametrize("evidence", [
     "act:<act id>", "act:act_unknown_1", "14 rows", "act:act_old_0001", "act:act_not_named", "corr:turn-9", "act:act_own_take_on", "act:act_same_turn",
-    "experience:letter_chore:own", "sql SELECT something else", "",
+    "experience:letter_chore:own", "experience:day_letter:2026-12-24", "experience:tse_other_letter", "sql SELECT something else", "",
     "dig act act_old_0001", "dig act act_own_take_on", "dig mind-now --turn turn-9",
     "sql SELECT * FROM temporal_self_event WHERE source_kind = 'letter_chore'", "sql SELECT 1",
     "sql SELECT letter_date FROM orion_day_letter WHERE letter_date = '2026-12-20'"])
@@ -376,7 +376,8 @@ def test_evidence_that_does_not_hold_is_unclear_and_curiosity_is_not_told(world,
     world.evidence = {
         "act_old_0001": {"at": MERGED - H, "text": ""}, "act_not_named": {"at": fresh, "text": ""},
         "turn-9": {"at": fresh, "text": f"intention_carry:{cid()}"}, "act_own_take_on": {"at": fresh, "text": f"intention:{cid()}"},
-        "act_same_turn": {"at": fresh, "text": "turn-9"}, "letter_chore:own": {"at": fresh, "source_kind": "letter_chore", "text": ""}}
+        "act_same_turn": {"at": fresh, "text": "turn-9"}, "letter_chore:own": {"at": fresh, "source_kind": "letter_chore", "text": ""},
+        "day_letter:2026-12-24": {"at": fresh, "source_kind": None, "text": ""}, "tse_other_letter": {"at": fresh, "source_kind": "day_letter", "text": ""}}
     seen = [f"python -P -m orion.dig act {x}" for x in world.evidence if x != "act_not_named"]
     line = f"EVIDENCE: {evidence}\n" if evidence else ""
     result = verdict(world, f"{line}FIXED_CONFIRMED: it works", commands=[
@@ -453,6 +454,15 @@ def test_a_fix_this_machine_cannot_see_is_never_confirmed(world):
     said = verdict(world, FIXED)
     assert said.detail == "unclear: it said fixed, but Hub cannot see from this machine whether orion-llamacpp-host runs it"
     assert world.last()[0] == "verify_unclear" and world.status()["verify"] is None and world.focus == []
+
+
+@pytest.mark.parametrize("path, built, said", [
+    ("app/main.py", MERGED + 10 * M, "verified fixed"), ("app/main.py", MERGED - 9 * H, "not deployed"),
+    ("docker-compose.yml", MERGED - 9 * H, "verified fixed")])
+def test_a_service_no_plan_names_but_that_runs_here_is_judged_like_any_other(world, path, built, said):
+    running(world)
+    world.touched, world.files, world.built = "", [f"services/orion-hub/{path}"], built
+    assert verdict(world, FIXED).detail.startswith(said)
 
 
 def test_a_compose_change_needs_a_new_container_and_a_test_needs_nothing(world):
@@ -560,6 +570,37 @@ def test_a_check_juniper_was_told_about_says_so_when_no_answer_comes(world):
     [told] = world.out.recorded
     assert told["session_id"] == SESSION and told["correlation_id"] == lv.end_correlation_id(PR, 1)
     assert f"PR #{PR}" in told["text"] and "ended without an answer: no record of the run" in told["text"]
+
+
+def test_a_check_that_ran_out_of_days_is_told_once_and_only_if_it_was_ever_announced(world):
+    waiting(world)
+    world.now = MERGED + timedelta(days=14)
+    world.status()
+    assert world.last()[0] == "unverified_expired" and world.out.recorded == []
+
+
+def test_the_last_word_is_not_left_at_not_deployed(world):
+    running(world)
+    assert verdict(world, "NOT_DEPLOYED: the old image runs").detail.startswith("not deployed")
+    world.now = MERGED + timedelta(days=14)
+    world.status()
+    world.status()
+    [told] = world.out.recorded
+    assert "14 days passed and nothing confirmed it" in told["text"] and told["session_id"] == SESSION
+
+
+def test_a_lost_reply_is_not_called_undelivered(world):
+    running(world)
+    world.run_events = [{"event": "run.resource_granted", "detail": None}]
+    world.client().post("/api/chores/letter/lived", json={"verb": "verify_ended", "day": DAY, "ref": ref()})
+    assert "Hub has no record of its reply" in world.out.recorded[0]["text"]
+
+
+def test_a_refused_start_notice_gets_no_end_notice(world):
+    world.out.sent, world.out.reason = False, "orion_passed"
+    running(world)
+    world.client().post("/api/chores/letter/lived", json={"verb": "verify_ended", "day": DAY, "ref": ref()})
+    assert world.out.recorded == [] and world.last()[0] == "verify_never_ran"
 
 
 @pytest.mark.parametrize("case", ["reply in the chat", "start not told", "chat down"])

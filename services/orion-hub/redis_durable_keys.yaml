@@ -60,7 +60,7 @@ keys:
       One fix from a written daily letter: the letter dates offered, refused
       and taken, and each letter's state, pull request, reason and the now
       that was shown to its turn. For the live check of a merged fix: the chat it
-      reports to, which start notice went out, the services a deploy is awaited
+      reports to, which start notice went out and was told, the services a deploy is awaited
       for, and whether Curiosity was told. The stored rows put the letters'
       state back. Losing it can post one start notice twice.
     written_by: LetterChoreDesk and LetterVerifyDesk (letter/status, letter/lived, the order, the delivery)

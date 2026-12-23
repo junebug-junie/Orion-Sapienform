@@ -163,7 +163,16 @@ def test_a_command_that_reads_the_checks_own_story_is_known():
     for letter in ("sql SELECT letter_date FROM orion_day_letter WHERE letter_date = '2026-12-20'", "dig day-letter 2026-12-20 1"):
         assert lv.own_record(letter, chain)  # what the fix came from is not proof that it works
     assert not lv.own_record("sql SELECT day FROM orion_day_page", chain)
-    assert lv.reads_nothing("sql SELECT 1") and not lv.reads_nothing("sql SELECT 1 FROM t") and not lv.reads_nothing("dig acts")
+
+
+@pytest.mark.parametrize("query, nothing", [
+    ("SELECT 1", True), ("SELECT extract(epoch from now())", True), ("SELECT 'from t'", True), ("SELECT 1 IS DISTINCT FROM 2", True),
+    ("SELECT 1 FROM generate_series(1,1)", True), ("SELECT 1 FROM pg_catalog.generate_series (1,1)", True),
+    ("SELECT 'the gate holds' FROM (SELECT 1) t", True), ("SELECT to_regclass('x')", True),
+    ("SELECT 1 FROM t", False), ("select count(*) from only public.t where a = 'b'", False), ('SELECT 1 FROM "T"', False),
+    ("SELECT * FROM (SELECT x FROM t) q", False), ("SELECT extract(epoch from at) FROM t", False), ("TABLE t", False), ("\\d t", False)])
+def test_a_query_counts_only_when_it_names_a_table(query, nothing):
+    assert lv.reads_nothing(f"sql {query}") is nothing and not lv.reads_nothing(f"dig {query}")
     assert lv.opened_act("dig act act_0123456789") == lv.opened_act("dig --dig d1 act act:act_0123456789") == "act_0123456789"
     assert lv.opened_act("dig acts --last 5") is None and lv.opened_act("dig act a b") is None
 
@@ -181,6 +190,7 @@ def test_curiosity_is_told_how_thin_the_evidence_was():
 def test_a_service_nothing_is_built_for_here_is_named_and_a_migration_is_not():
     paths = ["services/orion-hub/scripts/a.py", "services/orion-llamacpp-host/app/main.py", "services/orion-sql-db/m.sql",
              "orion/x.py", "services/README"]
+    assert lv.deploy_paths(["services/orion-sql-db/.gitignore", "services/orion-x/a.py"]) == (["services/orion-x/a.py"], [])
     assert lv.unseen_services(paths, ["orion-hub"]) == ["orion-llamacpp-host:unseen"]
 
 

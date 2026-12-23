@@ -580,6 +580,8 @@ class IntentionDesk:
             kept = pinged or (reason or "") in CONTENT_REFUSALS or await outreach.record_in_thread(
                 text=text, session_id=src.route_target, correlation_id=note.correlation_id,
                 source_tag=INTENTION_CARRY_TAG, meta=meta)
+            if kept and (pinged or (reason or "") not in CONTENT_REFUSALS):
+                await desk.start_told(order.event_ref)
             logger.info("letter_verify_start_notice run=%s pinged=%s reason=%s stored=%s", order.run_id, pinged, reason, bool(kept))
         except Exception as exc:  # noqa: BLE001 -- the check runs either way, and its findings are told
             logger.warning("letter_verify_start_untold run=%s err=%s", order.run_id, type(exc).__name__)

@@ -36,6 +36,9 @@ from scripts.letter_chore_desk import (
 
 logger = logging.getLogger("orion-hub.letter_verify")
 
+NOTICE_TIMEOUT_SEC = 10.0  # a notice goes out while a lock is held
+NO_REPLY_REASON = "Hub has no record of its reply"
+EXPIRED_REASON = "14 days passed and nothing confirmed it"
 GITHUB_BUDGET_SEC = 2.0  # Prime waits 4 s for the whole status answer
 COMMAND_TIMEOUT_SEC = 60.0
 FILE_PAGES = 30  # GitHub lists at most 3000 files of a pull request, 100 a page
@@ -220,6 +223,7 @@ class LetterVerifyDesk:
             st = lv.state_of(self._by_day(await self._desk.moments()).get(day, []))
             if st is not None and lv.is_over(st, self._desk._clock()):
                 await self._event(day, "unverified_expired", st, None)
+                await self._tell_unanswered(day, st, st["attempt"], await self._card(day), EXPIRED_REASON, over=True)
                 logger.info("letter_verify_expired day=%s pr=%s last=%s", day, pr, st["status"])
 
     async def _tell_curiosity(self, day: str, st: Mapping[str, Any], rows: list[dict[str, Any]], card: Mapping[str, Any]) -> None:
@@ -275,24 +279,37 @@ class LetterVerifyDesk:
         pulled_at = await self._pulled_at(st)
         if pulled_at is None:
             return False
-        services = self._seen(await self._services(day, st, card))
+        services, _away, builds = await self._here(day, st, card)
         if not services:
             return st["rearms"] == 0  # nothing is built for it, so the checkout itself is the deploy: one more try
-        since = lv.running_since(await self._builds(), services, pulled_at=pulled_at)
+        since = lv.running_since(builds, services, pulled_at=pulled_at)
         return since is not None and (st["tried_at"] is None or since > st["tried_at"])
 
-    async def _runs_since(self, day: str, st: Mapping[str, Any], card: Mapping[str, Any]) -> Optional[datetime]:
-        """When this fix started to run here, or None while it does not. The pull itself when no service of this machine
-        is built for it, as for a script or a migration."""
+    async def _runs_since(self, day: str, st: Mapping[str, Any], card: Mapping[str, Any]) -> tuple[Optional[datetime], list[str]]:
+        """(when this fix started to run here or None while it does not, touched services that do not run here). The time
+        of the pull itself when no service of this machine is built for it, as for a script or a migration."""
         pulled_at = await self._pulled_at(st)
         if pulled_at is None:
-            return None
-        services = self._seen(await self._services(day, st, card))
-        return lv.running_since(await self._builds(), services, pulled_at=pulled_at) if services else pulled_at
+            return None, []
+        services, away, builds = await self._here(day, st, card)
+        return (lv.running_since(builds, services, pulled_at=pulled_at) if services else pulled_at), away
 
-    @staticmethod
-    def _seen(services: Iterable[str]) -> list[str]:
-        return [s for s in services if not s.endswith(lv.UNSEEN)]
+    async def _here(self, day: str, st: Mapping[str, Any], card: Mapping[str, Any]
+                    ) -> tuple[list[str], list[str], list[tuple[str, datetime, datetime]]]:
+        """(touched services this machine runs or builds, the names of those it does neither for, what runs here)."""
+        services = await self._services(day, st, card)
+        if not services:
+            return [], [], []
+        builds = await self._builds()
+        running, here, away = {name for name, _, _ in builds}, [], []
+        for service in services:
+            plain = service.removesuffix(lv.UNSEEN)
+            name = plain.partition(":")[0]
+            if service != plain and name not in running:
+                away.append(name)
+            else:
+                here.append(plain)
+        return here, away, builds
 
     async def _git(self, *args: str) -> tuple[int, str]:
         code, out = await self._runner(["git", "-c", f"safe.directory={REPO}", "-C", REPO, *args])
@@ -336,8 +353,11 @@ class LetterVerifyDesk:
                 return None
             for name, _, mode in (line.strip().partition("\t") for line in out.splitlines() if "\t" in line):
                 modes.setdefault(name, "recreate" if compose else mode)  # a compose file changes the container, not the image
-        return sorted([f"{name}:recreate" if mode == "recreate" else name for name, mode in modes.items()]
-                      + lv.unseen_services([p for group in lv.deploy_paths(paths) for p in group], modes))
+        code_paths, compose_paths = lv.deploy_paths(paths)
+        unseen = lv.unseen_services(code_paths, modes)
+        named = {*modes, *(s.removesuffix(lv.UNSEEN) for s in unseen)}
+        unseen += [s.replace(lv.UNSEEN, f":recreate{lv.UNSEEN}") for s in lv.unseen_services(compose_paths, named)]
+        return sorted([f"{name}:recreate" if mode == "recreate" else name for name, mode in modes.items()] + unseen)
 
     async def _builds(self) -> list[tuple[str, datetime, datetime]]:
         """(service, image built, container created) for every running container of a compose service. Never empty because
@@ -404,28 +424,31 @@ class LetterVerifyDesk:
         reason = (LET_GO_RUNNING_REASON if let_go else ENDED_REASON) if reason is None else (
             LET_GO_REASON if let_go else self._desk.clean(reason))
         await self._event(day, verdict, st, attempt, run_id=run_id, reason=reason, act_id=self._act(rows, attempt))
-        await self._tell_unanswered(day, st, attempt, card, reason)
+        await self._tell_unanswered(day, st, attempt, card, NO_REPLY_REASON if reason == ENDED_REASON else reason)
         logger.info("letter_verify_ended day=%s pr=%s attempt=%s verdict=%s", day, st["pr"], attempt, verdict)
         if verdict == "verify_unclear":
             return {"stored": False, "ran": True}
         return {"stored": True, "ran": False, "reason": reason}
 
-    async def _tell_unanswered(self, day: str, st: Mapping[str, Any], attempt: int, card: Mapping[str, Any], reason: str) -> None:
+    async def _tell_unanswered(self, day: str, st: Mapping[str, Any], attempt: int, card: Mapping[str, Any], reason: str,
+                               *, over: bool = False) -> None:
         """Juniper was told that this check runs, so tell her in the same chat that no answer comes. Not when the reply is
-        already there. Best effort: a miss is logged, and how the check ended is stored either way."""
+        already there. ``over``: the 14 days ended, and any earlier try she was told about is enough. Best effort: a miss is
+        logged, and how the check ended is stored either way."""
         from scripts.intention_order import DELIVERED_SQL
 
         chat, outreach = card.get("route_target"), self._outreach_provider()
-        if outreach is None or not chat or card.get("route_attempt") != attempt or card.get("start_notified_attempt") != attempt:
+        told_of = card.get("start_told_attempt")
+        if outreach is None or not chat or not told_of or (told_of != attempt and not over):
             return
         concern = lv.concern_id_for(day, st["pr"], attempt)
         try:
             if await self._desk._sql("fetchval", DELIVERED_SQL, intention_correlation_id(concern), chat):
                 return
-            told = await outreach.record_in_thread(
+            told = await asyncio.wait_for(outreach.record_in_thread(
                 text=lv.end_notice(day, st["pr"], reason), session_id=chat, source_tag=INTENTION_CARRY_TAG,
                 correlation_id=lv.end_correlation_id(st["pr"], attempt),
-                meta={"concern_id": concern, "run_id": intention_run_id(concern), "door_policy": INTENTION_CARRY_TAG})
+                meta={"concern_id": concern, "run_id": intention_run_id(concern), "door_policy": INTENTION_CARRY_TAG}), NOTICE_TIMEOUT_SEC)
             logger.info("letter_verify_end_notice day=%s pr=%s attempt=%s stored=%s", day, st["pr"], attempt, bool(told))
         except Exception as exc:  # noqa: BLE001
             logger.warning("letter_verify_end_untold day=%s pr=%s err=%s", day, st["pr"], type(exc).__name__)
@@ -473,6 +496,14 @@ class LetterVerifyDesk:
             logger.warning("letter_verify_start_unclaimed ref=%s err=%s", ref, exc)
             return False
 
+    async def start_told(self, ref: str) -> None:
+        """The start notice is in the chat, so its end is told there too."""
+        day, _pr, attempt = lv.parse_ref(ref)
+        try:
+            await self._desk._note(day, verify={"start_told_attempt": attempt})
+        except LetterChoreUnavailable as exc:
+            logger.warning("letter_verify_start_told_unwritten ref=%s err=%s", ref, exc)
+
     # --- the verdict ----------------------------------------------------------------------------
 
     async def settle(self, req: Any, run: Mapping[str, Any], text: str, *,
@@ -498,14 +529,14 @@ class LetterVerifyDesk:
                 turn = ((run.get("harness_steps") or {}).get(INTENTION_CARRY_STEP_KEY) or {}).get("turn_correlation_id")
                 if not turns or (turn and not any(str(r["correlation_id"]) == str(turn) for r in turns)):
                     return {"not_ready": "the turn's own record is not stored yet"}
-                since = await self._runs_since(day, st, await self._card(day))
+                since, away = await self._runs_since(day, st, await self._card(day))
                 refusal, chars = (None, None) if since is None else await self._weigh(day, st, reply["evidence"], turns, since)
                 if since is None:
                     kind, reason = "not_deployed", "it said fixed, but not every service this fix touches runs a build with the merge"
                 elif refusal:  # older than the containers is no answer yet, and a later try can give one
                     kind = "not_deployed" if refusal == lv.BEFORE_DEPLOY else "verify_unclear"
                     reason = f"it said fixed, but {refusal}"
-                elif away := [s.partition(":")[0] for s in await self._services(day, st, await self._card(day)) if s.endswith(lv.UNSEEN)]:
+                elif away:
                     kind, reason = "verify_unclear", f"it said fixed, but Hub cannot see from this machine whether {', '.join(away)} runs it"
             if kind == "not_deployed":
                 granted = await self._desk._sql("fetchval", GRANTED_SQL, req.run_id)
@@ -534,7 +565,7 @@ class LetterVerifyDesk:
             if not chars:
                 return "no command of this turn matches its evidence", None
             if lv.own_record(ref, own):
-                return "the evidence is this check's own record", chars
+                return "the evidence is this check's own record, or a letter", chars
             if lv.reads_nothing(ref):
                 return "its query reads no table", chars
             act = lv.opened_act(ref)
@@ -544,8 +575,8 @@ class LetterVerifyDesk:
         kind, ident = named
         found = await self._desk._sql("fetchrow", EVIDENCE_SQL[kind], ident)
         row = dict(found) if found is not None else None
-        if row is not None and row.get("source_kind") == "letter_chore":
-            return "the evidence is this check's own record", None
+        if lv.own_record(ident, own) or (row is not None and row.get("source_kind") in ("letter_chore", "day_letter")):
+            return "the evidence is this check's own record, or a letter", None
         return lv.id_refusal(ident, row, merged_at=st["merged_at"], since=since, receipts=receipts, chain=own), chars
 
 

@@ -604,12 +604,12 @@ def test_budget_facts_read_past_a_hook_file_that_is_old(tmp_path):
     (tmp_path / "state" / "budget" / f"{A}.json").write_text(json.dumps(
         {"scan": scan, "last": budget.evaluate(scan, env={}), "context_latched": False}))
     with t.open("a") as fh:
-        for rec in (_transcript_line("assistant", edits=[f"{WT}/orion/x.py"]), _transcript_line("assistant", tokens=190_000)):
+        for rec in (_transcript_line("assistant", edits=[f"{WT}/orion/x.py"]), _transcript_line("assistant", tokens=290_000)):
             fh.write(json.dumps(rec) + "\n")
     c = S.Control(tmp_path / "state", live=lambda: {}, snapshot=lambda: {}, tmux_exists=lambda n: False,
                   projects_root=tmp_path / "projects")
     got = c._budget_facts(A)
-    assert (got["budget_kind"], got["prompts"], got["context_tokens"], got["context_latched"]) == ("build", 1, 190_000, True)
+    assert (got["budget_kind"], got["prompts"], got["context_tokens"], got["context_latched"]) == ("build", 1, 290_000, True)
 
 
 def test_poke_hook_binds_a_spawned_session_once(tmp_path):

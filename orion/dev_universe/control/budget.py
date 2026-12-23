@@ -11,7 +11,7 @@ It hands off at its prompt budget or when context passes CONTEXT_LIMIT_TOKENS, w
 comes first. Context use is the last assistant message's input + cache_creation + cache_read
 tokens. The limit is a token count, not a share of the window, because the window is a guess:
 a session past 200,000 tokens is assumed to have 1,000,000, and 60% of that is past the point
-where Claude Code compacts (about 200,000 to 381,000 tokens, issue #5229).
+where a working session compacts (about 363,000 to 381,000 tokens, issue #5229).
 
 context_share and window are still reported, as facts about a handoff. They trigger nothing.
 The window is 1,000,000 when the model id ends in "[1m]" or the session already went past
@@ -39,9 +39,14 @@ from orion.dev_economics.claude_code_ingest import _is_real_typed_human_turn
 from orion.dev_universe.snapshot import _EDIT_TOOLS, _resolve, worktree_of
 
 BUDGETS = {"design": 4, "build": 7, "unknown": 5, "prime": 10}
-# Under the lowest automatic compaction seen (200,242, 2026-12-01), with room to finish a step and write the
-# handoff page. Also under the line of a true 200,000 window (about 167,000).
-CONTEXT_LIMIT_TOKENS = 160_000
+# Under the point where a working session compacts (362,864 at the lowest, transcripts of 2026-12-08 to 12-22),
+# with room to finish a step and write the handoff page. Of 161 handoffs, the median went 30,000 tokens past the
+# limit first and the 90th percentile 66,000; two went past 114,000, and would compact first from here.
+# It was 160,000, set under the lowest compaction seen (200,242). Every compaction below 362,864
+# came after about 54 minutes idle. At 160,000 the median successor made its first edit at about 117,000.
+# Two cases compact with no context note: a session past 200,000 but under this limit that sits idle that long
+# (common), and a model with a true 200,000 window (about 167,000).
+CONTEXT_LIMIT_TOKENS = 250_000
 # Between tool calls, say it again only after the context moved this much.
 TOOL_NUDGE_STEP_TOKENS = 20_000
 # This many replies in a row without a token count means the transcript format changed, not one odd reply.

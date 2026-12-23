@@ -82,9 +82,11 @@ No image was built. Both Dockerfiles copy the whole `orion` directory.
 Found in Orion's first round (2026-12-23):
 
 - Finding: the README said the body reading can be 6 minutes old, which reads as the usual case.
-  - Fix: it now says what was measured live: the reading is renewed about every 2 minutes, and 6 minutes is when a reading with no successor turns into `unknown`. A fresh read in orion-durable-runs would read the same value, so none was added.
+  - Fix: it now says what was measured live: the reading is renewed about every 2 minutes, and 6 minutes is when a reading with no successor turns into `unknown`. A fresh read in orion-durable-runs would read the same reading, one Prime save fresher at most (15 s usually, 45 s at the limit), so none was added.
 - Finding: a thought that begins while the pick waits for a seat does not stop it, and nobody has measured whether the two meet on one card.
   - Fix: none here. Issue #5789, to be settled before the share goes above 0.
+- Finding: the answer to Orion's first review, and the README, said the body's bid prices heat. It does not.
+  - Fix: the README now says what the code does. Heat is never charged to a want (`orion/physiology/choice.py` lists it as unpriced), and this family has no measured energy, so the bid charges the lane only. A hot or unread cabinet is stopped by the GPU pool, which grants no new background call then (`orion/gpu_pool/shed.py`). The other cause of strain, a GPU queue that lasts, is not read at the time of the call: the live queue is rule R33, not built (issue #5619).
 
 ## Restart required
 

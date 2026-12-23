@@ -138,7 +138,8 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
                              standing=standing_text(previous, events=cited, bodies=cited_bodies, as_of=as_of))
         return {
             "as_of": as_of.isoformat(), "since": since.isoformat(),
-            "parent_version_id": parent["version_id"] if parent else None, "prime_state_ref": prime_ref,
+            "parent_version_id": parent["version_id"] if parent else None,
+            "parent_model_id": parent["model_id"] if parent else None, "prime_state_ref": prime_ref,
             "previous": [c.model_dump(mode="json") for c in previous],
             "concern_ids": [c.concern_id for c in concerns],
             "events_shown": len(got.events),

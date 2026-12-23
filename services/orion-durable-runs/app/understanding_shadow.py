@@ -12,7 +12,7 @@ from fastapi import APIRouter, HTTPException, Query
 
 from app.understanding_grade import UnderstandingGrader
 from app.understanding_health import DAY, GRADES_SQL, UnderstandingHealth, grade_status
-from app.understanding_poll import READ_UP_TO_SQL, SKIPS, UnderstandingPoller
+from app.understanding_poll import READ_NOTHING, READ_UP_TO_SQL, UnderstandingPoller
 from app.understanding_store import _all, read_claims, read_events, read_picture
 from orion.understanding.evidence import ALLOWED_KINDS, evidence_text
 from orion.understanding.grader import text_hash
@@ -32,7 +32,7 @@ async def latest(pool: Any, now: datetime) -> Optional[dict[str, Any]]:
         if version is None:
             return None
         graded = {r["version_id"]: r for r in await _all(conn, GRADES_SQL, {"since": version["created_at"] - timedelta(seconds=1)})}
-        [read] = await _all(conn, READ_UP_TO_SQL, {"skips": list(SKIPS)})
+        [read] = await _all(conn, READ_UP_TO_SQL, {"read_nothing": list(READ_NOTHING)})
     at = version["created_at"]
     return {**version, "claims": [c.model_dump(mode="json") for c in claims],
             "grade_status": grade_status(graded[version["version_id"]], now),

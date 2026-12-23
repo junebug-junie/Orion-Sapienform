@@ -2,13 +2,14 @@
 
 Every POLL_SEC, one decision:
 
-1. A run is on its way: nothing. It reads the world when it starts, so it covers what arrives while it waits.
+1. A run is on its way: nothing. It read the world when it started, before it waited for a GPU; what arrived since starts the next.
 2. A message of Juniper's was stored since the last run read the world: a run for the newest one. Ten in a row are one run.
 3. The world was last read over AWAY_AFTER ago, and a thought won Orion's attention since: one run for this part of the day.
+   A message whose tries are used up counts as read here, or it would block every away run until the next message.
 4. Prime is off, or a cap is reached: no run, and one ``understanding_miss`` row per trigger says so.
 
 "The last run read the world" is ``created_at`` of the newest version or miss (orion/understanding/record.py). A failed run
-stores neither, so its trigger is still new: it is tried again after RETRY_AFTER, MAX_ATTEMPTS times in all, then left
+stores neither, and a ``model_error`` miss read nothing, so that trigger is still new: it is tried again after RETRY_AFTER, MAX_ATTEMPTS times in all, then left
 until a newer trigger comes. Run ids come from the trigger, so nothing runs twice.
 
 BLIND. ``attention_win_offer`` is closed to Orion: it says which winners a test held back. Orion reads this service's logs, its
@@ -33,7 +34,7 @@ from orion.schemas.understanding import (
     UNDERSTANDING_RUN_PREFIX, UNDERSTANDING_WORKFLOW, UnderstandingMissOutcome, UnderstandingMissV1, UnderstandingRunBriefV1,
     UnderstandingTriggerKind,
 )
-from orion.understanding.record import skip_id_for
+from orion.understanding.record import miss_id_for, skip_id_for
 from orion.understanding.sql import JUNIPER_TURNS_SQL
 
 logger = logging.getLogger("orion-durable-runs.understanding.poll")
@@ -47,6 +48,8 @@ RETRY_AFTER = timedelta(minutes=20)
 DEADLINE = timedelta(hours=6)
 CALL_TIMEOUT_SEC = 300.0
 SKIPS: tuple[UnderstandingMissOutcome, ...] = ("capped", "skipped_presence_off")
+READ_NOTHING: tuple[UnderstandingMissOutcome, ...] = (*SKIPS, "model_error")
+USED_UP = ("already_ran", "gave_up")
 
 RUNS_LIKE = UNDERSTANDING_RUN_PREFIX + "%"
 IN_FLIGHT_SQL = "SELECT run_id FROM durable_admission_runs WHERE run_id LIKE %(like)s AND terminal IS NULL LIMIT 1"
@@ -55,9 +58,10 @@ SELECT count(*) AS day, count(*) FILTER (WHERE created_at > %(hour)s) AS hour
 FROM durable_admission_runs WHERE run_id LIKE %(like)s AND created_at > %(day)s
 """
 ATTEMPTS_SQL = "SELECT run_id, terminal, updated_at FROM durable_admission_runs WHERE run_id = ANY(%(ids)s)"
+MODEL_ERRORS_SQL = "SELECT miss_id FROM understanding_miss WHERE miss_id = ANY(%(ids)s) AND outcome = 'model_error'"
 READ_UP_TO_SQL = """
 SELECT (SELECT max(created_at) FROM understanding_version) AS version_at,
-       (SELECT max(created_at) FROM understanding_miss WHERE outcome <> ALL(%(skips)s)) AS miss_at
+       (SELECT max(created_at) FROM understanding_miss WHERE outcome <> ALL(%(read_nothing)s)) AS miss_at
 """
 NEWEST_WINNER_SQL = """
 SELECT won_at FROM attention_win_offer WHERE won_at > %(since)s ORDER BY won_at DESC LIMIT 1
@@ -79,15 +83,8 @@ class Tick:
     run_id: Optional[str] = None
 
 
-async def newest_trigger(conn: Any, *, now: datetime) -> Optional[Trigger]:
-    """What a run would be for now, or None."""
-    [row] = await _all(conn, READ_UP_TO_SQL, {"skips": list(SKIPS)})
-    read_up_to = max((t for t in (row["version_at"], row["miss_at"]) if t), default=now - FIRST_WINDOW)
-    if turns := await _all(conn, JUNIPER_TURNS_SQL, {"since": read_up_to, "n": 1}):
-        return Trigger("chat_turn", str(turns[0]["event_id"]), turns[0]["ingested_at"])
-    if now - read_up_to < AWAY_AFTER:
-        return None
-    if not await _all(conn, NEWEST_WINNER_SQL, {"since": read_up_to}):
+async def away_trigger(conn: Any, *, since: datetime, now: datetime) -> Optional[Trigger]:
+    if now - since < AWAY_AFTER or not await _all(conn, NEWEST_WINNER_SQL, {"since": since}):
         return None
     # At least AWAY_AFTER passes between two of these, so each has a part of the day of its own.
     start = datetime.fromtimestamp(now.timestamp() // AWAY_AFTER.total_seconds() * AWAY_AFTER.total_seconds(), timezone.utc)
@@ -122,6 +119,31 @@ def run_request(run_id: str, trigger: Trigger, *, now: datetime) -> DurableRunRe
                                         priority="background", deadline_at=now + DEADLINE))
 
 
+async def plan(conn: Any, trigger: Trigger, *, now: datetime) -> tuple[Optional[str], str]:
+    ids = run_ids(trigger.ref)
+    # A run whose model failed ends as completed with a model_error miss. For its trigger that is a failed try.
+    errors = {r["miss_id"] for r in await _all(conn, MODEL_ERRORS_SQL, {"ids": [miss_id_for(i) for i in ids]})}
+    tried = [{**r, "terminal": "failed" if miss_id_for(r["run_id"]) in errors else r["terminal"]}
+             for r in await _all(conn, ATTEMPTS_SQL, {"ids": ids})]
+    return next_run(ids, tried, now=now)
+
+
+async def choose(conn: Any, *, now: datetime) -> tuple[Optional[Trigger], Optional[str], str]:
+    """(what a run would be for now, the run to start, why not)."""
+    [row] = await _all(conn, READ_UP_TO_SQL, {"read_nothing": list(READ_NOTHING)})
+    since = max((t for t in (row["version_at"], row["miss_at"]) if t), default=now - FIRST_WINDOW)
+    none: tuple[Optional[Trigger], Optional[str], str] = (None, None, "nothing_new")
+    if turns := await _all(conn, JUNIPER_TURNS_SQL, {"since": since, "n": 1}):
+        turn = Trigger("chat_turn", str(turns[0]["event_id"]), turns[0]["ingested_at"])
+        run_id, why_not = await plan(conn, turn, now=now)
+        if why_not not in USED_UP:
+            return turn, run_id, why_not
+        none, since = (turn, None, why_not), turn.at
+    if away := await away_trigger(conn, since=since, now=now):
+        return (away, *await plan(conn, away, now=now))
+    return none
+
+
 class UnderstandingPoller:
     def __init__(self, pool: Any, redis_getter: Callable[[], Any], submit: Callable[[DurableRunRequestV1], Awaitable[Any]], *,
                  now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> None:
@@ -139,13 +161,9 @@ class UnderstandingPoller:
         async with self.pool.connection() as conn:
             if flying := await _all(conn, IN_FLIGHT_SQL, {"like": RUNS_LIKE}):
                 return end("in_flight", run_id=flying[0]["run_id"])
-            trigger = await newest_trigger(conn, now=now)
-            if trigger is None:
-                return end("nothing_new")
-            ids = run_ids(trigger.ref)
-            run_id, why_not = next_run(ids, await _all(conn, ATTEMPTS_SQL, {"ids": ids}), now=now)
+            trigger, run_id, why_not = await choose(conn, now=now)
             [started] = await _all(conn, STARTED_SQL, {"like": RUNS_LIKE, "hour": now - timedelta(hours=1), "day": now - timedelta(days=1)})
-        if run_id is None:
+        if trigger is None or run_id is None:
             return end(why_not, trigger)
         # No answer from Redis raises: whether Prime is on is then not known, and the next tick asks again.
         raw = await asyncio.wait_for(self.redis_getter().get(PRIME_PRESENCE_KEY), timeout=2.0)

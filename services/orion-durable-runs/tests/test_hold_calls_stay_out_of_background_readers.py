@@ -29,6 +29,9 @@ def test_gpu_wait_source_leaves_out_a_holds_own_calls():
 
     (q,) = [q for q in QUERIES if q.kind == "gpu_wait"]
     assert not_a_hold_child_sql() in q.sql
+    # The Understanding shadow's own waits would otherwise be ranked in Orion's now while it must change nothing.
+    from orion.schemas.understanding import UNDERSTANDING_RUN_PREFIX
+    assert f"holder NOT LIKE 'durable-runs:{UNDERSTANDING_RUN_PREFIX}%%'" in q.sql
     assert "priority = 'background'" in q.sql
 
 

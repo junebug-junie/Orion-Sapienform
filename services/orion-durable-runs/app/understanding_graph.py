@@ -150,7 +150,9 @@ def build_understanding_graph(deps: UnderstandingDeps, admission: AdmissionDeps,
             record = build_record(
                 state["run_id"], brief, parsed, asked=reply["asked"], as_of=as_of, previous=previous,
                 parent_version_id=got["parent_version_id"], prime_state_ref=got["prime_state_ref"],
-                concern_ids=got["concern_ids"], events=events, bodies=bodies, model_id=reply.get("model"),
+                concern_ids=got["concern_ids"], events=events, bodies=bodies,
+                # Not asked: the claims left are the parent's, so its model wrote them.
+                model_id=reply.get("model") if reply["asked"] else got.get("parent_model_id"),
                 elapsed_ms=reply["elapsed_ms"], counts=got["counts"])
         stored = await deps.persist(state["run_id"], record)
         logger.info("understanding_run_stored run=%s outcome=%s claims=%s", state["run_id"], stored.get("outcome"),

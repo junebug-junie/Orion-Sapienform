@@ -18,6 +18,7 @@ from understanding_world import MINUTE, Redis, add_turn, make_tables, now_utc, r
 from app.understanding_poll import MAX_PER_HOUR, RETRY_AFTER, UnderstandingPoller, run_ids
 from app.understanding_store import record_skip
 from orion.schemas.presence import PRIME_PRESENCE_KEY
+from orion.understanding.record import miss_id_for
 from orion.schemas.understanding import UNDERSTANDING_WORKFLOW, UnderstandingMissV1
 
 pytestmark = pytest.mark.skipif(not DSN, reason="isolated ORION_ADMISSION_TEST_DSN required")
@@ -49,7 +50,7 @@ class World:
         await rows(self.pool, "UPDATE durable_admission_runs SET terminal = %s, updated_at = %s WHERE run_id = %s RETURNING run_id",
                    (terminal, self.t, run.run_id))
         if outcome:
-            await record_skip(self.pool, UnderstandingMissV1(miss_id=run.run_id, created_at=self.t, trigger_kind=run.brief.trigger_kind,
+            await record_skip(self.pool, UnderstandingMissV1(miss_id=miss_id_for(run.run_id), created_at=self.t, trigger_kind=run.brief.trigger_kind,
                                                              trigger_ref=run.brief.trigger_ref, outcome=outcome))
 
     async def tick(self, after=MINUTE):
@@ -117,6 +118,19 @@ def test_a_failed_run_is_tried_three_times_then_left_until_something_newer():
         assert await w.tick() == "submitted" and w.sent[-1].brief.trigger_ref == "chat_turn:b"
         await w.ends("cancelled")
         assert await w.tick(HOUR) == "already_ran", "a run a person cancelled is not started again"
+    go(scenario)
+
+
+@pytest.mark.parametrize("terminal,outcome,tries", [("failed", None, 3), ("completed", "model_error", 3), ("cancelled", None, 1)])
+def test_a_message_whose_tries_are_used_up_does_not_block_an_away_run(terminal, outcome, tries):
+    async def scenario(w, pool):
+        await add_turn(pool, "a", at=w.t)
+        for _ in range(tries):
+            assert await w.tick(RETRY_AFTER) == "submitted"
+            await w.ends(terminal, outcome)
+        assert await w.tick(HOUR) in ("gave_up", "already_ran") and len(w.sent) == tries
+        await rows(pool, "INSERT INTO attention_win_offer (win_id, won_at) VALUES ('w', %s) RETURNING win_id", (w.t,))
+        assert await w.tick(6 * HOUR) == "submitted" and w.sent[-1].brief.trigger_kind == "away_winner"
     go(scenario)
 
 

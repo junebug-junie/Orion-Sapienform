@@ -203,6 +203,7 @@ SELECT event_id, generated_at, event, holder, priority, work_class, waited_ms, t
 FROM gpu_pool_events
 WHERE generated_at >= %(lo)s AND generated_at < %(hi)s
   AND priority = 'background' AND holder NOT LIKE 'http:%%'
+  AND holder NOT LIKE 'durable-runs:mind-understanding-%%'  -- shadow (Step 1a): its waits may not reach Orion's now
   AND (event = 'unavailable' OR (event = 'granted' AND waited_ms >= 500))
   AND """ + not_a_hold_child_sql() + """
 """),

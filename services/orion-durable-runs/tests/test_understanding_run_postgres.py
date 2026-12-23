@@ -95,6 +95,24 @@ def test_no_new_event_asks_no_model_and_holds_no_gpu():
     asyncio.run(with_database(scenario))
 
 
+def test_a_lost_citation_with_no_new_event_makes_a_version_of_the_parents_model():
+    async def scenario(pool, saver, store):
+        await make_tables(pool)
+        gpu, t = await InProcessPool().boot(), now_utc()
+        await add_turn(pool, "t1", at=t - 30 * MINUTE)
+        second = await add_turn(pool, "t2", at=t - 20 * MINUTE, message="Did you hear the fan?", reply="Yes, it rattles.")
+        model = Model({"claims": [{**claim(), "evidence": ["E1", "E2"]}]})
+        rt = boot(pool, saver, store, gpu, model)
+        assert await run(rt, store, "mind-understanding-1", second, t - 20 * MINUTE) == "completed"
+        await rows(pool, "DELETE FROM temporal_self_event WHERE event_id = %s RETURNING event_id", (second,))
+        assert await run(rt, store, "mind-understanding-2", "away:2026-12-23T18:00Z", now_utc()) == "completed"
+        assert len(model.calls) == 1
+        versions = await rows(pool, "SELECT * FROM understanding_version ORDER BY created_at")
+        assert [v["model_id"] for v in versions] == ["qwen-9b", "qwen-9b"] and versions[1]["parent_version_id"] == versions[0]["version_id"]
+        await rt.close()
+    asyncio.run(with_database(scenario))
+
+
 def test_a_model_that_keeps_failing_is_a_miss_with_the_reason():
     async def scenario(pool, saver, store):
         await make_tables(pool)

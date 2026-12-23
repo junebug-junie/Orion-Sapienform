@@ -747,7 +747,7 @@ def test_a_chore_offered_with_every_slot_full_waits_and_the_log_says_it_is_not_s
     assert set(posted[-1]) == {"verb", "issue", "day"}
 
 
-def _run_chore_hours(hours: int, *, stores=lambda hour: True, on_hour=lambda rt, h: None):
+def _run_chore_hours(hours: int, *, stores=lambda hour: True, on_hour=lambda rt, h: None, unread_at=None):
     """Prime's real offer step and contest, hourly from 06:00 Denver, against a stand-in for Hub's store.
     Denver midnight is hour 18. Every slot is held by a concern whose evidence stays fresh.
     Returns the runtime, the offers Hub stored (hour, day, concern_id), and each hour's chore concern id."""
@@ -779,7 +779,13 @@ def _run_chore_hours(hours: int, *, stores=lambda hour: True, on_hour=lambda rt,
         rt.state = rt.state.model_copy(update={"concerns": [
             c if c.event_ref else c.model_copy(update={"last_evidence_at": now}) for c in rt.state.concerns]})
         on_hour(rt, hour)
+        kept = dict(board)
+        if hour == unread_at:  # what Hub answers when its Redis read fails: an empty day and an error
+            board.update(offered_day=None, offered_issue=None, order_error="The saved order could not be read.")
         asyncio.run(rt._chore_offer(now))
+        if hour == unread_at and not any(h == hour for h, _d, _c in stored):
+            board.clear()
+            board.update(kept)
         rt._run_contest(now)
         chores = [c.concern_id for c in [*rt.state.concerns, *rt.state.waiting] if c.event_ref == "chore:5539"]
         seen.append(chores[0] if chores else None)
@@ -810,6 +816,12 @@ def test_a_chore_seated_after_midnight_is_still_yesterdays_offer():
     rt, stored, seen = _run_chore_hours(23, on_hour=on_hour)
     assert seen[21] == seen[0]
     assert [(h, day) for h, day, _c in stored] == [(0, "2026-12-21"), (22, "2026-12-22")]
+
+
+def test_one_unread_board_after_midnight_does_not_repeat_a_stored_chore_offer():
+    """Review of the issue #5624 fix: an unread board has no offered day, which is not the same as an unstored offer."""
+    _rt, stored, seen = _run_chore_hours(22, unread_at=19)
+    assert stored == [(0, "2026-12-21", seen[0])]
 
 
 def test_a_chore_offer_hub_never_stored_is_still_retried_after_midnight_and_only_once():

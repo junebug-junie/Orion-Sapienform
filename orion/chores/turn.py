@@ -150,9 +150,12 @@ def lived_retry_issue(board: Any, state: Any, today: str) -> Optional[int]:
     """A chore concern is open and Hub never stored its offer.
 
     An offer stored on an earlier day is stored. Sending it again after Denver
-    midnight would use up the new day too (issue #5624).
+    midnight would use up the new day too (issue #5624). An order Hub could not
+    read says nothing about what is stored, so the next check asks again.
     """
-    if not isinstance(board, dict) or board.get("offered_day") == today or board.get("refused_day") == today:
+    if not isinstance(board, dict) or board.get("order_error"):
+        return None
+    if board.get("offered_day") == today or board.get("refused_day") == today:
         return None
     held = list(getattr(state, "concerns", None) or []) + list(getattr(state, "waiting", None) or [])
     for concern in held:

@@ -30,6 +30,14 @@ def test_a_chat_turn_gets_a_full_record(monkeypatch):
     assert rec.budget_sec == 600.0 and rec.dirty_at_start == ["already-dirty.py"] and rec.shared_checkout
 
 
+def test_a_retrys_record_holds_what_she_typed_not_orions_cut_text(monkeypatch):
+    monkeypatch.setenv(h.MODE_ENV, "agent")
+    asyncio.run(bl._write_turn_end_record(_request(user_message="I am sorry.\nplease fix the typo",
+                                                   heard_message="please fix the typo")))
+    rec = h.TurnRecordV1.model_validate_json((h.state_dir() / "turn_end_review" / "c-1.json").read_text())
+    assert rec.juniper_text == "please fix the typo"
+
+
 def test_other_kinds_get_a_record_without_juniper_text(monkeypatch):
     monkeypatch.setenv(h.MODE_ENV, "agent")
     asyncio.run(bl._write_turn_end_record(_request(workflow="world_pulse_read", user_message="page text")))

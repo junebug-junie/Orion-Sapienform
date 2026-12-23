@@ -384,7 +384,9 @@ from orion.curiosity.journal import (  # moved 2026-09-06; names unchanged for c
     format_evidence,
     format_footprint,
 )
+from orion.hub.chat_turn_idempotency import EFFECT_CHAT_TURN, FACT_SAVED_TURN, chat_turn_effect_done, chat_turn_fact, release_chat_turn_effect
 from orion.hub.chat_turn_path import CHAT_PATH_UNREADABLE, begin_durable_turn
+from orion.hub.durable_chat_reply import SavedReply, attempt_run, saved_reply
 from orion.hub.runtime_activity import get_runtime_activity
 from orion.rest_mode.state import LLM_HOST
 from orion.rest_mode.store import RestReader
@@ -453,6 +455,9 @@ TEMPORAL_SELF_FACT_TIMEOUT_SEC = 1.5
 # the same run_id (a runner that restarted mid-turn asks again). One hour
 # covers the longest turn plus the runner's own RPC timeout.
 TURN_RESULT_CACHE_SEC = 3600.0
+# A chat reply Hub published is stored by orion-sql-writer a moment later. How long a retry waits for that row.
+SAVED_REPLY_WAIT_SEC = 20.0
+SAVED_REPLY_POLL_SEC = 2.0
 # How far back the spend log's scored tests feed learning yield. Matches the
 # curiosity lifecycle tables' 90-day window (curiosity_run_store.py).
 SPEND_HISTORY_DAYS = 90.0
@@ -999,6 +1004,25 @@ def salvage_urgent_draft(frame: Any) -> str:
     from orion.fcc.context_budget import is_context_overflow_text
 
     return "" if is_context_overflow_text(draft) else draft
+
+
+def _chat_turn_payload(
+    *, source: str, mode: str | None, fcc_model_label: str | None, user_id: str | None,
+    surface_context: Mapping[str, Any] | None, attachments: Sequence[Any] | None, history_source: str | None,
+    turn_origin: str | None,
+) -> dict[str, Any]:
+    """The unified-turn payload of a durable chat turn: what the page sent, as far as the turn reads it."""
+    payload: dict[str, Any] = {"mode": str(mode or "orion").strip().lower() or "orion", "source": source}
+    for key, value in (("fcc_model_label", fcc_model_label), ("user_id", user_id),
+                       ("chat_history_source", history_source), ("turn_origin", turn_origin)):
+        if value:
+            payload[key] = value
+    if surface_context:
+        payload["surface_context"] = dict(surface_context)
+    if attachments:
+        payload["attachments"] = [
+            a.model_dump(mode="json") if hasattr(a, "model_dump") else dict(a) for a in attachments]
+    return payload
 
 
 def _turn_payload(source: str, fcc_model_label: Optional[str]) -> dict:
@@ -7296,25 +7320,10 @@ class CuriosityInvestigation:
         if chat_persist:
             # Durable chat turn (docs/superpowers/specs/2026-11-25-durable-chat-turns-design.md):
             # persists as a real chat turn under chat_correlation_id instead of no_write.
-            payload: dict[str, Any] = {
-                "mode": str(chat_mode or "orion").strip().lower() or "orion",
-                "source": source,
-            }
-            if fcc_model_label:
-                payload["fcc_model_label"] = fcc_model_label
-            if chat_user_id:
-                payload["user_id"] = chat_user_id
-            if chat_surface_context:
-                payload["surface_context"] = dict(chat_surface_context)
-            if chat_attachments:
-                payload["attachments"] = [
-                    a.model_dump(mode="json") if hasattr(a, "model_dump") else dict(a)
-                    for a in chat_attachments
-                ]
-            if chat_history_source:
-                payload["chat_history_source"] = chat_history_source
-            if chat_turn_origin:
-                payload["turn_origin"] = chat_turn_origin
+            payload: dict[str, Any] = _chat_turn_payload(
+                source=source, mode=chat_mode, fcc_model_label=fcc_model_label, user_id=chat_user_id,
+                surface_context=chat_surface_context, attachments=chat_attachments,
+                history_source=chat_history_source, turn_origin=chat_turn_origin)
         else:
             payload = _turn_payload(source, fcc_model_label or self._fcc_model_label)
         if curiosity_focus is not None:
@@ -8185,6 +8194,64 @@ class CuriosityInvestigation:
             logger.warning("durable_chat_path_check_failed run=%s", request.run_id, exc_info=True)
             return CHAT_PATH_UNREADABLE
 
+    async def _already_answered(self, request: CuriosityTurnRequestV1) -> CuriosityTurnResultV1 | None:
+        """This message's reply when an earlier attempt of this run already made it, else None: run the model.
+
+        Hub can publish a reply and then lose the answer to durable-runs. The next attempt hands back that reply and
+        finishes what was left (its acts), instead of asking the model for a second reply nobody would get (issue #5664)."""
+        chat_corr, pool = str(request.chat_correlation_id), self._pool_provider()
+
+        def result(**kw: Any) -> CuriosityTurnResultV1:
+            return CuriosityTurnResultV1(run_id=request.run_id, correlation_id=request.correlation_id, **kw)
+
+        try:
+            reply = await saved_reply(pool, chat_correlation_id=chat_corr)
+            published = reply is None and await chat_turn_effect_done(
+                self._bus, effect=EFFECT_CHAT_TURN, chat_correlation_id=chat_corr)
+            give_up_at = time.monotonic() + SAVED_REPLY_WAIT_SEC
+            while published and reply is None and time.monotonic() < give_up_at:
+                await asyncio.sleep(SAVED_REPLY_POLL_SEC)
+                reply = await saved_reply(pool, chat_correlation_id=chat_corr)
+            in_history = reply is not None
+            turn_id = reply.turn_id if reply is not None else (
+                await chat_turn_fact(self._bus, fact=FACT_SAVED_TURN, chat_correlation_id=chat_corr) if published else None)
+            run = await attempt_run(pool, turn_id)
+        except Exception:  # noqa: BLE001 -- unknown: running the model could make a second reply. The run retries.
+            logger.warning("durable_chat_saved_reply_unread run=%s", request.run_id, exc_info=True)
+            return result(ok=False, error=CHAT_PATH_UNREADABLE)
+        if reply is None and run is not None and str(run.final_text or "").strip():
+            reply = SavedReply(text=str(run.final_text), turn_id=turn_id, attempt=None)
+        if reply is None:
+            if published:
+                logger.error("durable_chat_published_reply_lost corr=%s turn=%s: the model runs again", chat_corr, turn_id)
+                await release_chat_turn_effect(self._bus, effect=EFFECT_CHAT_TURN, chat_correlation_id=chat_corr)
+            return None
+        logger.info("durable_chat_saved_reply_returned corr=%s attempt_corr=%s saved_turn=%s in_history=%s",
+                    chat_corr, request.correlation_id, reply.turn_id, in_history)
+        from orion.hub.turn_orchestrator import settle_saved_reply
+
+        try:
+            await settle_saved_reply(
+                bus=self._bus, run=run, turn_id=str(reply.turn_id or chat_corr), persist_correlation_id=chat_corr,
+                in_history=in_history, session_id=request.session_id,
+                user_message=request.chat_user_message or request.prompt,
+                payload=_chat_turn_payload(
+                    source=request.source_tag, mode=request.chat_mode, fcc_model_label=request.fcc_model_label,
+                    user_id=request.chat_user_id, surface_context=request.chat_surface_context,
+                    attachments=request.chat_attachments, history_source=request.chat_history_source,
+                    turn_origin=request.chat_turn_origin),
+                utterance_origin=request.chat_utterance_origin,
+                client_meta=dict(request.chat_client_meta) if request.chat_client_meta else None,
+                turn_origin=request.chat_turn_origin,
+                # A lost reply is written again as the attempt before this one, so a later attempt may still replace it.
+                persist_attempt=reply.attempt or max(1, request.attempt - 1),
+                user_sent_at=request.chat_sent_at.isoformat() if request.chat_sent_at else None)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("durable_chat_saved_reply_settle_failed corr=%s in_history=%s", chat_corr, in_history, exc_info=True)
+            if not in_history:    # still not saved: the run must not end as answered
+                return result(ok=False, error=f"{type(exc).__name__}: {exc}"[:300])
+        return result(ok=True, text=reply.text, debug={"saved_reply": True, "saved_turn_id": reply.turn_id})
+
     async def _turn_result_for(
         self, request: CuriosityTurnRequestV1, *, hold_lock: bool
     ) -> CuriosityTurnResultV1:
@@ -8256,6 +8323,9 @@ class CuriosityInvestigation:
                                request.run_id, request.correlation_id, request.chat_correlation_id, refused)
                 return CuriosityTurnResultV1(
                     run_id=request.run_id, correlation_id=request.correlation_id, ok=False, error=refused)
+            settled = await self._already_answered(request)
+            if settled is not None:
+                return settled
         cached = self._turn_results.get(key)
         if cached is not None and now - cached[1] <= TURN_RESULT_CACHE_SEC and cached[0].ok:
             logger.info("curiosity_turn_request_served_from_cache run=%s attempt=%s", request.run_id, request.attempt)

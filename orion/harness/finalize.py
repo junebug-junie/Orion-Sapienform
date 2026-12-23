@@ -827,6 +827,7 @@ async def run_finalize_reflection(
     situation_notes: str | None = None,
     pending_offers: list[str] | None = None,
     open_promises: list[OpenPromiseRefV1] | None = None,
+    heard_message: str | None = None,
 ) -> tuple[FinalizeReflectionV1, bool, str | None]:
     if substrate_appraisal is None:
         raise ValueError("substrate_appraisal is required for harness finalize reflection")
@@ -837,7 +838,7 @@ async def run_finalize_reflection(
         thought=thought,
         substrate_appraisal=substrate_appraisal,
         repair_overlay=overlay,
-        user_message=user_message,
+        user_message=user_message if heard_message is None else heard_message,
     )
     if quick is not None:
         return quick, True, None
@@ -938,7 +939,7 @@ async def run_finalize_reflection(
             thought=thought,
             substrate_appraisal=substrate_appraisal,
             repair_overlay=overlay,
-            user_message=user_message,
+            user_message=user_message if heard_message is None else heard_message,
         )
         if degraded is not None:
             logger.warning(
@@ -1008,6 +1009,7 @@ async def maybe_run_finalize_tool_retry(
     deadline_monotonic: float | None = None,
     pending_offers: list[str] | None = None,
     open_promises: list[OpenPromiseRefV1] | None = None,
+    heard_message: str | None = None,
 ) -> tuple[FinalizeReflectionV1, list[GrammarReceiptV1], bool, str | None, str | None]:
     """One bounded tool-recall retry (loop-back beat, "finalize 5b-prime").
 
@@ -1052,10 +1054,11 @@ async def maybe_run_finalize_tool_retry(
     this loop.
     """
     receipts = list(grammar_receipts or [])
+    asked = user_message if heard_message is None else heard_message   # her words, never Orion's own cut text
     if not _finalize_tool_loop_enabled():
         return reflection, receipts, False, None, None
 
-    if reflection.world_contact_opportunity and _tool_use_declined(user_message):
+    if reflection.world_contact_opportunity and _tool_use_declined(asked):
         # Code-level backstop, not just prompt trust -- the prompt already
         # instructs 5b not to set this when the user declined, but a live
         # tool dispatch (e.g. a camera) must not depend solely on the LLM
@@ -1121,7 +1124,7 @@ async def maybe_run_finalize_tool_retry(
         plan_request = PlanExecutionRequest(
             plan=plan,
             args=PlanExecutionArgs(request_id=correlation_id, trigger_source="orion-harness-governor"),
-            context={"text": user_message, "metadata": {"correlation_id": correlation_id}},
+            context={"text": asked, "metadata": {"correlation_id": correlation_id}},
         )
         exec_result = await cortex_client(plan_request)
         summary = extract_cortex_payload_text(exec_result) or "tool executed"
@@ -1178,6 +1181,7 @@ async def maybe_run_finalize_tool_retry(
             situation_notes=situation_notes,
             pending_offers=pending_offers,
             open_promises=open_promises,
+            heard_message=heard_message,
         )
     except Exception as exc:
         logger.warning(
@@ -2055,8 +2059,12 @@ async def run_harness_finalize_chain(
     deadline_monotonic: float | None = None,
     pending_offers: list[str] | None = None,
     open_promises: list[OpenPromiseRefV1] | None = None,
+    heard_message: str | None = None,
 ) -> HarnessFinalizeChainResult:
     """Orion capability: unified-turn reflection and conditional response repair.
+
+    ``heard_message``: what Juniper typed, when ``user_message`` also carries a retry's text
+    (``HarnessRunRequestV1.heard_message``). The judge still reads ``user_message``.
 
     ``cut_short``: the motor stopped this turn mid-work and the draft is the
     turn's own recorded findings under a cut-short marker
@@ -2108,6 +2116,7 @@ async def run_harness_finalize_chain(
         # Intention ledger D1: what the judge may mark kept / accepted (judge only, never the motor).
         pending_offers=pending_offers,
         open_promises=open_promises,
+        heard_message=heard_message,
     )
 
     # Loop-back tool-recall retry (5b-prime). MAX_FINALIZE_LOOP_RETRIES bounds
@@ -2141,6 +2150,7 @@ async def run_harness_finalize_chain(
                 deadline_monotonic=deadline_monotonic,
                 pending_offers=pending_offers,
                 open_promises=open_promises,
+                heard_message=heard_message,
             )
         )
         if not attempt_retried:
@@ -2273,7 +2283,7 @@ async def run_harness_finalize_chain(
             verdict_molecule=verdict_molecule,
             verdict_molecule_id=verdict_molecule_id,
             grammar_receipts=grammar_receipts,
-            user_message=user_message,
+            user_message=user_message if heard_message is None else heard_message,
             quick_lane_skipped_5b=quick_lane_skipped_5b,
             bus=bus,
             outcome_publish_fn=outcome_publish_fn,

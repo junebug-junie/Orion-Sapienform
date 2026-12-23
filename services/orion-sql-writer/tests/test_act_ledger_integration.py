@@ -342,13 +342,15 @@ def test_resolver_zeros_are_not_counted_as_in_horizon_coverage(session):
 
 # --- "did Juniper answer" reads when her turn STARTED (follow-up to #2710) -------------
 
-def _ingress(session, *, at, corr, juniper=True):
+def _ingress(session, *, at, corr, juniper=True, message=None, sent=None):
     """The hub's seq-0 ingress hop for a unified turn, as orion-sql-writer persists it."""
     import json
 
     raw = {"session_id": "orion_journal", "user_message": "hello"}
     if juniper:
         raw["surface_context"] = {"surface": "hub_desktop", "input_modality": "typed"}
+    if message:    # a durable chat attempt: its hop names the message and when she sent it (issue #5669)
+        raw |= {"chat_correlation_id": message, "sent_at": sent.isoformat()}
     session.execute(text(
         "INSERT INTO cockpit_turn_sighting (correlation_id, seq, ts, stage, visor_line, status, summary, raw, "
         "producer, created_at) VALUES (:c, 0, :ts, 'ingress', 'ingress', 'ok', CAST('{}' AS jsonb), "
@@ -416,6 +418,45 @@ def test_no_juniper_turn_reads_zero(session):
     assert summary.closed_not_replied == 1 and summary.closed_replied == 0
     row = _row(session, act.act_id)
     assert row["outcome_value"] == 0.0 and row["outcome_note"].startswith("no juniper chat turn")
+
+
+def test_a_retry_of_a_message_is_not_juniper_writing_again(session):
+    """Its own message's second attempt, and a message sent before the act whose attempt started after it."""
+    now = datetime.now(timezone.utc)
+    t0 = now - timedelta(minutes=20)
+    act = _say_act("m-own", horizon=300.0)
+    _open_say(session, act, "m-own", t0)
+    _ingress(session, at=t0 + timedelta(seconds=30), corr="own-attempt-2", message="m-own", sent=t0 - timedelta(minutes=5))
+    # The two clocks can differ a little: her own message is told by its id, not by its time alone.
+    _ingress(session, at=t0 + timedelta(seconds=35), corr="own-attempt-3", message="m-own", sent=t0 + timedelta(seconds=1))
+    _ingress(session, at=t0 + timedelta(seconds=40), corr="old-attempt-1", message="m-old", sent=t0 - timedelta(minutes=1))
+    summary = resolve_due_acts(session, now=now)
+    assert summary.closed_not_replied == 1 and summary.closed_replied == 0
+
+
+def test_a_new_durable_message_counts_from_when_she_sent_it(session):
+    now = datetime.now(timezone.utc)
+    t0 = now - timedelta(minutes=20)
+    act = _say_act("m-first", horizon=300.0)
+    _open_say(session, act, "m-first", t0)
+    sent = t0 + timedelta(seconds=60)
+    _ingress(session, at=t0 + timedelta(seconds=200), corr="next-attempt-1", message="m-next", sent=sent)
+    assert resolve_due_acts(session, now=now).closed_replied == 1
+    assert abs((_row(session, act.act_id)["closed_at"] - sent).total_seconds()) < 0.01
+
+
+def test_a_saved_durable_message_counts_from_when_she_sent_it(session):
+    """The ingress hop is past the horizon; the saved row names the attempt, and that hop the send time."""
+    now = datetime.now(timezone.utc)
+    t0 = now - timedelta(minutes=20)
+    act = _say_act("m-first", horizon=300.0)
+    _open_say(session, act, "m-first", t0)
+    sent = t0 + timedelta(seconds=60)
+    _ingress(session, at=t0 + timedelta(seconds=400), corr="next-attempt-2", message="m-next", sent=sent)
+    _chat(session, at=t0 + timedelta(seconds=900), corr="m-next")
+    session.execute(text("UPDATE chat_history_log SET reply_turn_id = 'next-attempt-2' WHERE correlation_id = 'm-next'"))
+    assert resolve_due_acts(session, now=now).closed_replied == 1
+    assert abs((_row(session, act.act_id)["closed_at"] - sent).total_seconds()) < 0.01
 
 
 def test_logged_turn_without_an_ingress_hop_still_counts(session):

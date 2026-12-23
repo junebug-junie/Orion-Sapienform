@@ -21,6 +21,7 @@ Persistence:
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from collections import OrderedDict
@@ -37,6 +38,12 @@ EFFECT_CHAT_TURN = "chat_turn"
 EFFECT_REPLY_SAY_ACT = "reply_say_act"
 EFFECT_PROMISE_ACTS = "promise_acts"
 EFFECT_TTS = "tts"
+# Her message was counted: its ``hub.chat`` trace, and "she just spoke" in the conversation clock (issue #5669).
+EFFECT_HEARD_TRACE = "heard_trace"
+EFFECT_HEARD_TURN = "heard_turn"
+# Facts of one attempt that a later attempt, or a restarted Hub, needs again (``keep_chat_turn_fact``).
+FACT_SAVED_TURN = "saved_turn"
+FACT_CONVERSATION_PHASE = "conversation_phase"
 
 _LOCAL_BY_OWNER: WeakKeyDictionary[Any, OrderedDict[tuple[str, str], float]] = WeakKeyDictionary()
 
@@ -234,3 +241,47 @@ async def release_chat_turn_effect(
         await deleter(idempotency_redis_key(effect, cid))
     except Exception:  # noqa: BLE001 -- best-effort cleanup
         logger.debug("chat_turn_idempotency_release_failed effect=%s corr=%s", effect, cid, exc_info=True)
+
+
+_LOCAL_FACTS: WeakKeyDictionary[Any, OrderedDict[tuple[str, str], Any]] = WeakKeyDictionary()
+
+
+async def keep_chat_turn_fact(bus: Any, *, fact: str, chat_correlation_id: Any, value: Any,
+                              ttl_sec: int = DEFAULT_TTL_SEC) -> None:
+    """Keep one small JSON value for this message, for its later attempts. The newest value wins. Never raises."""
+    cid = _clean_id(chat_correlation_id)
+    if not cid or bus is None:
+        return
+    try:
+        local = _LOCAL_FACTS.setdefault(bus, OrderedDict())
+        local[(fact, cid)] = value
+        while len(local) > _LOCAL_MAX_ENTRIES:
+            local.popitem(last=False)
+    except TypeError:    # a bus that can not be weakly referenced: Redis alone keeps it
+        pass
+    setter = getattr(_redis_of(bus), "set", None)
+    if not callable(setter):
+        return
+    try:
+        await setter(idempotency_redis_key(f"fact:{fact}", cid), json.dumps(value), ex=max(1, int(ttl_sec)))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("chat_turn_fact_keep_failed fact=%s corr=%s err=%s", fact, cid, exc)
+
+
+async def chat_turn_fact(bus: Any, *, fact: str, chat_correlation_id: Any) -> Any:
+    """The kept value, or None when there is none or it can not be read."""
+    cid = _clean_id(chat_correlation_id)
+    if not cid or bus is None:
+        return None
+    getter = getattr(_redis_of(bus), "get", None)
+    if callable(getter):
+        try:
+            raw = await getter(idempotency_redis_key(f"fact:{fact}", cid))
+            if isinstance(raw, (str, bytes)):
+                return json.loads(raw)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("chat_turn_fact_read_failed fact=%s corr=%s err=%s", fact, cid, exc)
+    try:
+        return _LOCAL_FACTS.get(bus, {}).get((fact, cid))
+    except TypeError:
+        return None

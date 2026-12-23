@@ -618,7 +618,7 @@ async def handle_harness_run_request(
             recall_debug=recall_debug,
         )
     # The reply gate's pairs: none when Juniper's own message says a former name (a turn about the name).
-    reply_name_aliases = reply_aliases(name_aliases, getattr(request, "user_message", None))
+    reply_name_aliases = reply_aliases(name_aliases, _her_message(request))
     user_named_former = bool(name_aliases) and not reply_name_aliases
     with suppress(Exception):   # a fake motor without attributes: the rewrite just does not run
         motor.name_aliases = reply_name_aliases
@@ -727,6 +727,7 @@ async def handle_harness_run_request(
             ),
             repair_overlay=repair_overlay,
             user_message=request.user_message,
+            heard_message=getattr(request, "heard_message", None),
             voice_contract=request.answer_contract,
             cortex_client=cortex,
             substrate_client=_substrate_client,
@@ -964,7 +965,7 @@ async def handle_harness_run_request(
         outcome_molecule=chain.outcome_molecule,
         verdict_molecule_id=chain.verdict_molecule_id,
         grammar_event_ids=run.grammar_event_ids,
-        user_message=request.user_message,
+        user_message=_her_message(request),
         thought_event=request.thought_event,
         reflection_imperative=chain.reflection.imperative,
         channel=settings.channel_post_turn_closure,
@@ -978,6 +979,12 @@ async def handle_harness_run_request(
         closure.outcome_molecule_id,
     )
     return run
+
+
+def _her_message(request: Any) -> str:
+    """What Juniper typed. ``user_message`` also carries Orion's own cut text on a retry of a cut-short chat reply."""
+    heard = getattr(request, "heard_message", None)
+    return str((heard if heard is not None else getattr(request, "user_message", "")) or "")
 
 
 async def _write_turn_end_record(request: Any) -> None:
@@ -1005,7 +1012,7 @@ async def _write_turn_end_record(request: Any) -> None:
         dirty = await asyncio.to_thread(git_dirty_paths, cwd) if reviewed else None
         record = build_turn_record(
             correlation_id=corr, turn_kind=kind,
-            juniper_text=str(getattr(request, "user_message", "") or "") if reviewed else "",
+            juniper_text=_her_message(request) if reviewed else "",
             budget_sec=budget, cwd=cwd if reviewed else None, shared_checkout=reviewed, dirty=dirty,
             # Self-report and reading-only turns cannot call Task (their tool scope refuses it).
             agent_tool_available=not (bool(getattr(request, "reading_only", False))

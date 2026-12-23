@@ -169,6 +169,26 @@ async def test_an_old_claim_can_not_rewrite_an_old_reply(pool):
     assert await _claim(pool, "m1") == path.REFUSED_EXPIRED
 
 
+@pytest.mark.asyncio
+async def test_only_the_runs_own_reply_is_its_saved_reply(pool):
+    from orion.hub.durable_chat_reply import SavedReply, attempt_run, saved_reply
+    from test_durable_chat_turn_patch1 import _make_run
+
+    await _saved(pool, "m1", "its reply", chat_turn_run_id("m1"))
+    await _saved(pool, "m2", "a live reply")
+    await _saved(pool, "m3", "", chat_turn_run_id("m3"))
+    async with pool.acquire() as conn:
+        await conn.execute("UPDATE chat_history_log SET reply_turn_id = 'a1', reply_attempt = 2 WHERE id = 'm1'")
+        await conn.execute("ALTER TABLE harness_turn_trace ADD COLUMN IF NOT EXISTS run_artifact jsonb")
+        await conn.execute("INSERT INTO harness_turn_trace (correlation_id, run_artifact) VALUES ('a1', $1::jsonb), "
+                           "('a2', '{\"not\": \"a run\"}')", _make_run("its reply").model_dump_json())
+    assert await saved_reply(pool, chat_correlation_id="m1") == SavedReply(text="its reply", turn_id="a1", attempt=2)
+    for corr in ("m2", "m3", "m4"):
+        assert await saved_reply(pool, chat_correlation_id=corr) is None
+    assert (await attempt_run(pool, "a1")).final_text == "its reply"
+    assert await attempt_run(pool, "a2") is None and await attempt_run(pool, "a9") is None
+
+
 class _SilentOrch:
     """cortex-orch never answers. ``on_send`` is what happened to the run meanwhile."""
 

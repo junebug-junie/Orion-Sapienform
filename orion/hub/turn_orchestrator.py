@@ -1363,7 +1363,17 @@ async def _execute_unified_turn_body(
     # What Juniper said. On a durable chat retry of a cut-short reply, ``user_message`` also carries the retry note
     # and Orion's own cut text: that must never be read as her words (her tone, her word count).
     heard_message = user_message if stored_user_message is None else stored_user_message
-    if emit_observation_fn is not None:
+    # A durable chat message can take several attempts. It is heard once (issue #5669).
+    from orion.hub.chat_turn_idempotency import (
+        EFFECT_HEARD_TRACE, EFFECT_HEARD_TURN, FACT_CONVERSATION_PHASE,
+        chat_turn_effect_done, chat_turn_fact, claim_chat_turn_effect, keep_chat_turn_fact,
+    )
+
+    heard_before = bool(persist_correlation_id) and await chat_turn_effect_done(
+        bus, effect=EFFECT_HEARD_TURN, chat_correlation_id=persist_correlation_id)
+    if heard_before:
+        logger.info("chat_message_already_heard corr=%s attempt_corr=%s", persist_correlation_id, correlation_id)
+    elif emit_observation_fn is not None:
         try:
             emit_observation_fn(surface_text=heard_message, source_id=session_id or "anonymous")
         except Exception:
@@ -1379,11 +1389,12 @@ async def _execute_unified_turn_body(
     await _deliver_cockpit_frames(
         begin_cockpit_timeline(
             correlation_id,
-            ingress=_cockpit_ingress_payload(
-                user_message=user_message,
-                session_id=session_id,
-                payload=payload,
-            ),
+            ingress={
+                **_cockpit_ingress_payload(user_message=heard_message, session_id=session_id, payload=payload),
+                # An attempt has its own id and starts later than she sent: the act resolver counts messages, not attempts.
+                **({"chat_correlation_id": persist_correlation_id, "sent_at": user_sent_at}
+                   if persist_correlation_id else {}),
+            },
         ),
         bus=bus,
         cockpit_sink=cockpit_sink,
@@ -1647,6 +1658,26 @@ async def _execute_unified_turn_body(
         cockpit_sink=cockpit_sink,
     )
 
+    async def _record_heard_trace(*, disposition: str, reasons: list[str], boundary_register: bool) -> None:
+        """This message's one ``hub.chat`` trace. Published before it is marked, so a killed Hub sends it again; the
+        event ids come from the message id, so the second copy is the same rows."""
+        if persist_correlation_id and await chat_turn_effect_done(
+                bus, effect=EFFECT_HEARD_TRACE, chat_correlation_id=persist_correlation_id):
+            return
+        await _publish_unified_turn_chat_grammar(
+            bus=bus,
+            correlation_id=persist_correlation_id or correlation_id,
+            session_id=session_id,
+            user_message=heard_message,
+            repair_bundle=repair_bundle,
+            stance_disposition=disposition,
+            stance_disposition_reasons=reasons,
+            stance_boundary_register=boundary_register,
+            settings=cfg,
+        )
+        if persist_correlation_id:
+            await claim_chat_turn_effect(bus, effect=EFFECT_HEARD_TRACE, chat_correlation_id=persist_correlation_id)
+
     async def _emit_stance_cockpit(
         thought_obj: ThoughtEventV1 | None,
         *,
@@ -1683,17 +1714,8 @@ async def _execute_unified_turn_body(
 
     if thought is None:
         timeout_reason = react_result.failure_reason or "stance_react_timeout"
-        await _publish_unified_turn_chat_grammar(
-            bus=bus,
-            correlation_id=correlation_id,
-            session_id=session_id,
-            user_message=heard_message,
-            repair_bundle=repair_bundle,
-            stance_disposition="stance_timeout",
-            stance_disposition_reasons=[timeout_reason],
-            stance_boundary_register=False,
-            settings=cfg,
-        )
+        if not (persist_correlation_id and chat_retry_remains):    # the retry has a stance of its own to record
+            await _record_heard_trace(disposition="stance_timeout", reasons=[timeout_reason], boundary_register=False)
         await _emit_stance_cockpit(
             None,
             disposition="stance_timeout",
@@ -1730,17 +1752,8 @@ async def _execute_unified_turn_body(
             }
         )
     if thought.disposition in ("defer", "refuse"):
-        await _publish_unified_turn_chat_grammar(
-            bus=bus,
-            correlation_id=correlation_id,
-            session_id=session_id,
-            user_message=heard_message,
-            repair_bundle=repair_bundle,
-            stance_disposition=thought.disposition,
-            stance_disposition_reasons=thought.disposition_reasons,
-            stance_boundary_register=bool(thought.boundary_register),
-            settings=cfg,
-        )
+        await _record_heard_trace(disposition=thought.disposition, reasons=thought.disposition_reasons,
+                                  boundary_register=bool(thought.boundary_register))
         await _emit_stance_cockpit(
             thought,
             disposition=thought.disposition,
@@ -1749,17 +1762,8 @@ async def _execute_unified_turn_body(
         )
         return [_thought_deferred_frame(thought, correlation_id=correlation_id)]
 
-    await _publish_unified_turn_chat_grammar(
-        bus=bus,
-        correlation_id=correlation_id,
-        session_id=session_id,
-        user_message=heard_message,
-        repair_bundle=repair_bundle,
-        stance_disposition=thought.disposition,
-        stance_disposition_reasons=thought.disposition_reasons,
-        stance_boundary_register=bool(thought.boundary_register),
-        settings=cfg,
-    )
+    await _record_heard_trace(disposition=thought.disposition, reasons=thought.disposition_reasons,
+                              boundary_register=bool(thought.boundary_register))
     await _emit_stance_cockpit(
         thought,
         disposition=thought.disposition,
@@ -1774,8 +1778,17 @@ async def _execute_unified_turn_body(
         payload=payload,
         settings=cfg,
         correlation_id=correlation_id,
-        record_user_turn=utterance_origin == "juniper",
+        record_user_turn=utterance_origin == "juniper" and not heard_before,
     )
+    conversation_phase = situation_bundle.get("conversation_phase")
+    if heard_before:
+        # Read now, the clock would say she is mid-conversation because of this very message.
+        conversation_phase = await chat_turn_fact(
+            bus, fact=FACT_CONVERSATION_PHASE, chat_correlation_id=persist_correlation_id) or conversation_phase
+    elif persist_correlation_id:
+        await keep_chat_turn_fact(
+            bus, fact=FACT_CONVERSATION_PHASE, chat_correlation_id=persist_correlation_id, value=conversation_phase)
+        await claim_chat_turn_effect(bus, effect=EFFECT_HEARD_TURN, chat_correlation_id=persist_correlation_id)
     situation_prompt_fragment = situation_bundle.get("compact_text")
     if isinstance(situation_prompt_fragment, str) and not situation_prompt_fragment.strip():
         situation_prompt_fragment = None
@@ -1917,7 +1930,7 @@ async def _execute_unified_turn_body(
     if _promise_ledger_applies(utterance_origin, payload, cfg):
         from orion.hub.promise_ledger import promise_view_for_turn
 
-        promise_view = await promise_view_for_turn(session_id, correlation_id)
+        promise_view = await promise_view_for_turn(session_id, persist_correlation_id or correlation_id)
         _promise_turn_mark("viewed", correlation_id)
     harness_req = HarnessRunRequestV1(
         gpu_lease=payload.get("gpu_lease"),
@@ -1954,6 +1967,7 @@ async def _execute_unified_turn_body(
         utterance_origin=utterance_origin,
         workflow=turn_workflow_label(payload, reading_only=reading_only, utterance_origin=utterance_origin),
         chat_correlation_id=persist_correlation_id,
+        heard_message=stored_user_message,
         situation_prompt_fragment=situation_prompt_fragment,
         prime_block=prime_block.text if prime_block is not None else None,
         **_prime_block_counts(prime_block),
@@ -2144,7 +2158,7 @@ async def _execute_unified_turn_body(
             source_label=str(payload.get("chat_history_source") or "hub_orion"),
             fcc_model_label=resolved_model_label,
             client_meta=client_meta,
-            conversation_phase=situation_bundle.get("conversation_phase"),
+            conversation_phase=conversation_phase,
             promise_view=promise_view,
             turn_origin=turn_origin,
             persist_correlation_id=persist_correlation_id,
@@ -2187,7 +2201,7 @@ async def _execute_unified_turn_body(
         source_label=str(payload.get("chat_history_source") or "hub_orion"),
         fcc_model_label=resolved_model_label,
         client_meta=client_meta,
-        conversation_phase=situation_bundle.get("conversation_phase"),
+        conversation_phase=conversation_phase,
         promise_view=promise_view,
         turn_origin=turn_origin,
         persist_correlation_id=persist_correlation_id,
@@ -2313,8 +2327,10 @@ async def _publish_unified_turn_chat_history(
 
     from orion.hub.chat_turn_idempotency import (
         EFFECT_CHAT_TURN,
+        FACT_SAVED_TURN,
         chat_turn_effect_done,
         claim_chat_turn_effect,
+        keep_chat_turn_fact,
     )
     from scripts.chat_history import (
         build_chat_history_envelope,
@@ -2436,6 +2452,7 @@ async def _publish_unified_turn_chat_history(
         # A publish error fails the attempt: a run must not complete with an unsaved reply.
         await publish_chat_history(bus, envelopes, raise_on_error=True)
         await publish_chat_turn(bus, env_turn, raise_on_error=True)
+        await keep_chat_turn_fact(bus, fact=FACT_SAVED_TURN, chat_correlation_id=persist_id, value=correlation_id)
         await claim_chat_turn_effect(bus, effect=EFFECT_CHAT_TURN, chat_correlation_id=persist_id)
 
     # 2026-08-14: the third, raw-dict legacy publish to `chat_history_channel`
@@ -2483,6 +2500,62 @@ async def _publish_unified_turn_chat_history(
         _PROMISE_ACT_TASKS.add(task)
         task.add_done_callback(_PROMISE_ACT_TASKS.discard)
         _promise_turn_mark("logged")  # the task logs this turn's one promise_ledger line
+
+
+async def settle_saved_reply(
+    *,
+    bus: Any,
+    run: HarnessRunV1 | None,
+    turn_id: str,
+    persist_correlation_id: str,
+    in_history: bool,
+    session_id: str | None,
+    user_message: str,
+    payload: dict[str, Any],
+    utterance_origin: str | None,
+    client_meta: dict[str, Any] | None,
+    turn_origin: str | None,
+    persist_attempt: int | None,
+    user_sent_at: str | None,
+) -> None:
+    """Finish what the attempt ``turn_id`` began, without a model: its reply is the message's reply (issue #5664).
+
+    Hub can die after it published the reply and before its acts were opened, or before orion-sql-writer stored it.
+    ``run``: that attempt's own record (``harness_turn_trace``); None when it can not be read, and then only the reply
+    act is opened, because the promises are known only from it. ``in_history``: the reply is in chat_history_log.
+    Every write is the one the attempt itself makes, under the same keys, so none lands twice."""
+    from orion.hub.chat_turn_idempotency import (
+        EFFECT_CHAT_TURN, FACT_CONVERSATION_PHASE, chat_turn_fact, release_chat_turn_effect,
+    )
+    from scripts.settings import settings as hub_settings
+
+    source_label = str(payload.get("chat_history_source") or "hub_orion")
+    promise_view = None
+    if run is not None and _promise_ledger_applies(utterance_origin, payload, hub_settings):
+        from orion.hub.promise_ledger import promise_view_for_turn
+
+        promise_view = await promise_view_for_turn(session_id, persist_correlation_id)
+    if not in_history:
+        if run is None:
+            raise ValueError("a reply that is not in history needs its attempt's record")
+        # Marked as published, but it never reached the table: say it again, as the same attempt.
+        await release_chat_turn_effect(bus, effect=EFFECT_CHAT_TURN, chat_correlation_id=persist_correlation_id)
+        await _publish_unified_turn_chat_history(
+            bus=bus, correlation_id=turn_id, session_id=session_id, user_message=user_message,
+            response_text=str(run.final_text or ""), payload=payload, run=run, source_label=source_label,
+            fcc_model_label=run.fcc_served_model, client_meta=client_meta, promise_view=promise_view,
+            conversation_phase=await chat_turn_fact(
+                bus, fact=FACT_CONVERSATION_PHASE, chat_correlation_id=persist_correlation_id),
+            turn_origin=turn_origin, persist_correlation_id=persist_correlation_id, persist_attempt=persist_attempt,
+            user_sent_at=user_sent_at)
+        return
+    session = str(session_id or "anonymous")
+    await _publish_reply_say_act(bus, correlation_id=persist_correlation_id, session_id=session,
+                                 source_label=source_label, client_meta=client_meta, durable=True)
+    if promise_view is not None:
+        await _publish_promise_acts(
+            bus, correlation_id=persist_correlation_id, session_id=session, source_label=source_label,
+            client_meta=client_meta, reflection=run.reflection, promise_view=promise_view, durable=True, turn_id=turn_id)
 
 
 async def _publish_reply_say_act(

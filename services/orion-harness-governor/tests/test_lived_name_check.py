@@ -32,13 +32,14 @@ class _Chain:
 
 
 async def _run(final_text, *, aliases=ALIASES, status="ran", capsule=None, degraded=False,
-               user_message="how is the dog?"):
+               user_message="how is the dog?", heard_message=None):
     from app import bus_listener
 
     thought = make_thought(**({"grounding_capsule": capsule} if capsule is not None else {}))
     request = HarnessRunRequestV1(
         correlation_id="00000000-0000-4000-8000-0000000000c1", thought_event=thought,
         user_message=user_message, permissions=ContextExecPermissionV1(), answer_contract=AnswerContract(),
+        heard_message=heard_message,
     )
     molecule = build_draft_molecule(
         correlation_id=request.correlation_id, thought=thought, draft_text=final_text,
@@ -114,6 +115,17 @@ async def test_the_user_named_former_exemption_counts_what_it_held_back():
     assert run.final_text == "I hope Arturo Sol ate."
     assert run.lived_name_check["status"] == "user_named_former"
     assert run.lived_name_check["skipped_user_named"] == 1 and run.lived_name_check["fired"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("heard, final", [
+    ("how is the dog?", "I bet el Coco's bed is by the heater."),          # the old name is only in Orion's own cut text
+    ("Arturo Sol is no more.", "I bet Arturo Sol's bed is by the heater."),
+])
+async def test_on_a_retry_only_junipers_own_words_name_the_former_name(heard, final):
+    run, _ = await _run("I bet Arturo Sol's bed is by the heater.", heard_message=heard,
+                        user_message=f"What you found: Arturo Sol was asleep.\n--- The turn ---\n{heard}")
+    assert run.final_text == final
 
 
 @pytest.mark.asyncio

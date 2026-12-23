@@ -17,7 +17,7 @@ PR #4539 added the clean number, which leaves out hours Orion's own messages tou
 
 ## What this changes
 
-Juniper gets one notice when a message Orion sent her has no "Orion started this" mark in the saved chat, or is not saved at all. At most one a day, also across Hub restarts. If the check itself fails for 24 hours, she gets one notice about that.
+Juniper gets one notice when a message Orion sent her has no "Orion started this" mark in the saved chat, or is not saved at all. The two are separate notices, each at most once a day, also across Hub restarts. If the check itself fails for 24 hours, she gets one notice about that.
 
 ## What this does not do
 
@@ -41,6 +41,7 @@ A lost mark went from silent to a notice within about 15 minutes. Live baseline,
 
 ```text
 the workflow's three files, in its order, on a throwaway Postgres 16: 19 passed (12 are this alarm's)
+after Orion's first review: this alarm's file, 14 passed on a throwaway Postgres 16
 ```
 
 12 deliberate breaks of the alarm (a loop that dies, a stop that does not stop, a window shorter than the quiet time, a wrong notify argument and others): each one is caught.
@@ -71,6 +72,21 @@ The code review skill was not available to the reviewing subagent, so it reviewe
   - Evidence: `test_one_lost_message_is_not_told_as_a_broken_mark`.
 - Finding: orion-notify can accept a notice and lose it.
   - Not fixed. Sending again until the notice is saved would repeat it every pass while orion-sql-writer is down, which is also when messages go unsaved.
+
+## Orion's first review
+
+- Finding: one notice about unsaved messages could hide a lost mark for a day.
+  - Fix: a lost mark and a missing row are separate notices, each with its own 24 hours.
+  - Evidence: `test_a_saving_outage_does_not_hide_a_lost_mark_even_across_a_restart`.
+- Finding: sends with no correlation id shared one key, so only the first would be told. 0 of 703 live sends lack one.
+  - Fix: such a send is named by its decision id.
+  - Evidence: `test_sends_with_no_id_are_told_one_by_one_by_their_decision`.
+- Finding: the notice told Juniper not to time outreach on the forecast, but nothing does that yet.
+  - Fix: it now says the number is not safe for timing outreach until this is fixed.
+- Question: the forecast reads `chat_message`, the alarm reads `chat_history_log`. Do they agree?
+  - Checked live, 2026-12-23 11:00 UTC forecast: it had read 986 marked messages in 120 days, and `chat_history_log` holds 986. Both put the newest 5.79 h before.
+
+Six more deliberate breaks, one for each new part: each one is caught.
 
 ## Restart required
 

@@ -52,13 +52,14 @@ def db(monkeypatch):
         conn.execute(text("CREATE TABLE notify_requests (source_service varchar, context jsonb, created_at timestamp)"))
         conn.execute(text("CREATE TABLE chat_history_log (id varchar, correlation_id varchar, client_meta jsonb)"))
 
-    def send(corr, *, ago=timedelta(hours=2), meta=None, saved=True, outreach=True, reason="sent", in_json=False):
+    def send(corr, *, ago=timedelta(hours=2), meta=None, saved=True, outreach=True, reason="sent", in_json=False,
+             no_id=False):
         with engine.begin() as conn:
             conn.execute(text(
                 "INSERT INTO endogenous_outreach_decisions (decision_id, decided_at, outreach, reason, correlation_id, "
                 "result_json) VALUES (:c, :t, :o, :r, :col, CAST(:j AS jsonb))"),
-                {"c": corr, "t": NOW - ago, "o": outreach, "r": reason, "col": None if in_json else corr,
-                 "j": json.dumps({"correlation_id": corr})})
+                {"c": corr, "t": NOW - ago, "o": outreach, "r": reason, "col": None if in_json or no_id else corr,
+                 "j": json.dumps({} if no_id else {"correlation_id": corr})})
             if saved:
                 conn.execute(text("INSERT INTO chat_history_log VALUES (:c, :c, CAST(:m AS jsonb))"),
                              {"c": corr, "m": None if meta is None else json.dumps(meta)})
@@ -86,9 +87,11 @@ def test_a_sent_message_with_no_mark_reaches_juniper(db):
     db("never-saved", saved=False)
     notify = _Notify()
     assert asyncio.run(M.OutreachMarkAlarm(notify).run_once(NOW)) == 3
-    ((message, kw),) = notify.sent
-    assert "2 saved without the mark" in message and "1 not in the saved chat" in message
-    assert kw["severity"] == "warning" and sorted(kw["context"]["correlation_ids"]) == ["never-saved", "no-mark", "no-meta"]
+    (no_mark, kw), (no_row, kw2) = notify.sent
+    assert "2 messages" in no_mark and "without the mark" in no_mark and "not found in the saved chat" in no_row
+    assert kw["severity"] == "warning" and sorted(kw["context"]["correlation_ids"]) == ["no-mark", "no-meta"]
+    assert kw2["context"]["correlation_ids"] == ["never-saved"]
+    assert (kw["context"]["reason"], kw2["context"]["reason"]) == (M.NO_MARK, M.NO_ROW)
 
 
 @needs_pg
@@ -170,10 +173,36 @@ def test_a_switched_off_send_record_is_logged_once_and_told_to_nobody(monkeypatc
     assert caplog.text.count("outreach_mark_alarm_off") == 1 and notify.sent == []
 
 
-def test_one_lost_message_is_not_told_as_a_broken_mark():
-    one, many = M.notice_text([_row("a", has_row=False)]), M.notice_text([_row("a"), _row("b", has_row=False)])
-    assert "is not in the saved chat history" in one and "Do not time outreach" not in one
-    assert "2 messages" in many and "Do not time outreach" in many
+@needs_pg
+def test_a_saving_outage_does_not_hide_a_lost_mark_even_across_a_restart(db):
+    # Orion's review of PR #5807, question 5.
+    db("unsaved", saved=False)
+    first = _Notify()
+    assert asyncio.run(M.OutreachMarkAlarm(first).run_once(NOW)) == 1
+    db.save_notice(first.sent[0][1], at=NOW)
+    db("no-mark", ago=timedelta(hours=1), meta={})
+    db("unsaved-too", ago=timedelta(hours=1), saved=False)
+    again = _Notify()
+    assert asyncio.run(M.OutreachMarkAlarm(again).run_once(NOW + timedelta(hours=1))) == 1
+    ((_, kw),) = again.sent
+    assert kw["context"]["reason"] == M.NO_MARK and kw["context"]["correlation_ids"] == ["no-mark"]
+
+
+@needs_pg
+def test_sends_with_no_id_are_told_one_by_one_by_their_decision(db):
+    db("d1", saved=False, no_id=True)
+    notify = _Notify()
+    alarm = M.OutreachMarkAlarm(notify)
+    assert asyncio.run(alarm.run_once(NOW)) == 1
+    db("d2", saved=False, no_id=True)
+    assert asyncio.run(alarm.run_once(NOW + M.QUIET)) == 1
+    assert [kw["context"]["correlation_ids"] for _, kw in notify.sent] == [["decision:d1"], ["decision:d2"]]
+
+
+def test_one_message_is_not_told_as_a_number_gone_wrong():
+    one, many = M.notice_text([_row("a", has_row=False)]), M.notice_text([_row("a"), _row("b")])
+    assert "was not found in the saved chat history" in one and "not safe for timing" not in one
+    assert "2 messages" in many and "not safe for timing" in many
 
 
 def test_a_miss_found_while_quiet_is_still_in_the_window_afterwards():

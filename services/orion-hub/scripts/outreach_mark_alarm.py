@@ -18,20 +18,24 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 logger = logging.getLogger("orion-hub.outreach_mark_alarm")
 
 POLL_SEC = 300.0
 SETTLE = timedelta(minutes=10)     # longest send-to-row time in 60 days was 2 s; this also covers a sql-writer restart
 WINDOW = timedelta(days=3)         # longer than QUIET, so a miss found while quiet is still told afterwards
-QUIET = timedelta(hours=24)        # after a notice: a broken mark misses every message, and one a day is enough
+QUIET = timedelta(hours=24)        # after a notice of one kind: a broken mark misses every message, and one a day is enough
 BLIND = timedelta(hours=24)        # the check failing this long is told once; a restart starts the count again
+
+# The two faults are told apart: a row without the mark is a marking bug, no row at all is a saving outage. Each has its
+# own quiet time, so an outage cannot hide a lost mark for a day.
+NO_MARK, NO_ROW = "outreach_mark_missing", "outreach_row_missing"
 
 # Marked is read the way the forecast reads it (orion-prediction store.ORION_OUTREACH_SQL).
 UNMARKED_SENDS_SQL = """
 SELECT s.correlation_id, s.decided_at, s.source, count(l.correlation_id) > 0 AS has_row
-FROM (SELECT coalesce(correlation_id, result_json->>'correlation_id') AS correlation_id, decided_at,
+FROM (SELECT coalesce(correlation_id, result_json->>'correlation_id', 'decision:' || decision_id) AS correlation_id, decided_at,
              coalesce(result_json->>'source', 'endogenous_outreach') AS source
       FROM endogenous_outreach_decisions
       WHERE outreach AND reason = 'sent' AND decided_at >= :since AND decided_at < :until) s
@@ -44,17 +48,17 @@ ORDER BY s.decided_at
 
 # What Juniper was already told, so a Hub restart does not tell her again. created_at is UTC without a zone.
 TOLD_SQL = """
-SELECT n.created_at AT TIME ZONE 'UTC' AS told_at, coalesce(n.context->'correlation_ids', '[]'::jsonb) AS correlation_ids
+SELECT n.context->>'reason' AS reason, n.created_at AT TIME ZONE 'UTC' AS told_at,
+       coalesce(n.context->'correlation_ids', '[]'::jsonb) AS correlation_ids
 FROM notify_requests n
-WHERE n.source_service = 'orion-hub' AND n.context->>'reason' = 'outreach_mark_missing'
+WHERE n.source_service = 'orion-hub' AND n.context->>'reason' IN ('outreach_mark_missing', 'outreach_row_missing')
   AND n.created_at >= CAST(:since AS timestamptz) AT TIME ZONE 'UTC'
 """
 
 
 class Found(NamedTuple):
     rows: List[Dict[str, Any]]                  # sends with no marked row, oldest first
-    told: Set[str] = frozenset()                # correlation ids in the notices already saved
-    told_at: Optional[datetime] = None          # the newest of those notices
+    notices: Sequence[Tuple[str, datetime, List[str]]] = ()     # already saved: (kind, when, correlation ids)
 
 
 def fetch_unmarked_sends(now: datetime) -> Optional[Found]:
@@ -72,26 +76,22 @@ def fetch_unmarked_sends(now: datetime) -> Optional[Found]:
     with engine.connect() as conn:
         rows = conn.execute(text(UNMARKED_SENDS_SQL), {"since": now - WINDOW, "until": now - SETTLE}).mappings().all()
         notices = conn.execute(text(TOLD_SQL), {"since": now - WINDOW}).mappings().all() if rows else []
-    return Found([dict(r) for r in rows], {str(c) for n in notices for c in n["correlation_ids"]},
-                 max((n["told_at"] for n in notices), default=None))
+    return Found([dict(r) for r in rows],
+                 [(n["reason"], n["told_at"], [str(c) for c in n["correlation_ids"]]) for n in notices])
 
 
 def notice_text(rows: List[Dict[str, Any]]) -> str:
-    n, unsaved = len(rows), sum(1 for r in rows if not r["has_row"])
-    first = rows[0]
+    """``rows``: all of one kind, oldest first."""
+    n, first, saved = len(rows), rows[0], rows[0]["has_row"]
     at = f"{first['decided_at'].astimezone(timezone.utc):%Y-%m-%d %H:%M} UTC"
     which = f"{first['source']}, {first['correlation_id']}"
     if n == 1:
-        what = "is not in the saved chat history" if unsaved else "was saved without the mark that says Orion started it"
-        return (f"A message Orion sent you at {at} {what} ({which}). The forecast of when you are reachable counts that "
-                f"hour as you coming on your own.")
-    what = []
-    if n - unsaved:
-        what.append(f"{n - unsaved} saved without the mark that says Orion started it")
-    if unsaved:
-        what.append(f"{unsaved} not in the saved chat history at all")
-    return (f"{n} messages Orion sent you lost their mark: {' and '.join(what)}. The forecast of when you are reachable "
-            f"counts those hours as you coming on your own. Do not time outreach on it until this is fixed. "
+        what = "was saved without the mark that says Orion started it" if saved else "was not found in the saved chat history"
+        return (f"A message Orion sent you at {at} {what} ({which}). If you wrote around then, the forecast of when you are "
+                f"reachable counts it as you coming on your own.")
+    what = "were saved without the mark that says Orion started them" if saved else "were not found in the saved chat history"
+    return (f"{n} messages Orion sent you {what}. If you wrote around then, the forecast of when you are reachable counts it "
+            f"as you coming on your own, so its number is not safe for timing outreach until this is fixed. "
             f"The first was at {at} ({which}).")
 
 
@@ -101,8 +101,8 @@ class OutreachMarkAlarm:
         self._notify, self._poll_sec, self._fetch = notify, poll_sec, fetch
         # Kept beside the saved notices: when orion-sql-writer is down neither the message nor the notice about it is
         # saved, and the saved notices alone would let this repeat every pass.
-        self._told: Set[str] = set()
-        self._told_at: Optional[datetime] = None
+        self._told: Dict[str, Set[str]] = {NO_MARK: set(), NO_ROW: set()}
+        self._told_at: Dict[str, datetime] = {}
         self._blind_since: Optional[datetime] = None
         self._blind_told = self._off_logged = False
         self._task: Optional[asyncio.Task] = None
@@ -124,7 +124,7 @@ class OutreachMarkAlarm:
                 f"(outreach_mark_check_failed).", "outreach_mark_check_blind")
 
     async def run_once(self, now: Optional[datetime] = None) -> int:
-        """One pass. Returns how many missing marks Juniper was told about."""
+        """One pass. Returns how many messages Juniper was told about."""
         now = now or datetime.now(timezone.utc)
         try:
             found = await asyncio.to_thread(self._fetch, now)
@@ -137,19 +137,24 @@ class OutreachMarkAlarm:
                 logger.warning("outreach_mark_alarm_off reason=decision_log_switched_off")
                 self._off_logged = True
             return 0
-        new = [r for r in found.rows if str(r["correlation_id"]) not in self._told | found.told]
+        return (await self._tell_new(NO_MARK, [r for r in found.rows if r["has_row"]], found, now)
+                + await self._tell_new(NO_ROW, [r for r in found.rows if not r["has_row"]], found, now))
+
+    async def _tell_new(self, kind: str, rows: List[Dict[str, Any]], found: Found, now: datetime) -> int:
+        saved = [(at, ids) for k, at, ids in found.notices if k == kind]
+        told = self._told[kind].union(*(ids for _, ids in saved))
+        new = [r for r in rows if str(r["correlation_id"]) not in told]
         if not new:
             return 0
-        logger.warning("outreach_mark_missing n=%d first_corr=%s first_source=%s", len(new),
-                       new[0]["correlation_id"], new[0]["source"])
-        last = max((t for t in (self._told_at, found.told_at) if t is not None), default=None)
+        logger.warning("%s n=%d first_corr=%s first_source=%s", kind, len(new), new[0]["correlation_id"], new[0]["source"])
+        last = max([at for at, _ in saved] + [t for t in (self._told_at.get(kind),) if t is not None], default=None)
         if last is not None and now - last < QUIET:
             return 0
         ids = [str(r["correlation_id"]) for r in new]
-        if not await self._tell(notice_text(new), "outreach_mark_missing", correlation_ids=ids):
+        if not await self._tell(notice_text(new), kind, correlation_ids=ids):
             return 0
-        self._told.update(ids)
-        self._told_at = now
+        self._told[kind].update(ids)
+        self._told_at[kind] = now
         return len(new)
 
     async def _loop(self) -> None:

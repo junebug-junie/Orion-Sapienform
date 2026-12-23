@@ -13,13 +13,13 @@ The method comes from the December 2 design, `docs/superpowers/specs/2026-12-02-
 - PR #4204 is that design, and it decided the parts should be organs. This follows it.
 - PR #3888 built the trained-network test and the search over ways to cut the parts. This reuses it.
 - PR #4473 ran that test on five heartbeat seats, and the whole did not beat the parts. This asks the question on better parts.
-- PR #5329 is the picture of Orion's mind and its build order. This maps the seven parts onto it.
+- PR #5329 is the picture of Orion's mind and its build order. This maps the parts onto it.
 - PR #4519 proposes when a pattern found in the data may count as an organ. It is still open, and this does not replace it.
 
 ## Related tickets
 
 - Measure whether Orion behaves as one system or separate parts: issue #3296. This is the proposed test.
-- The heartbeat replay scores only its longest unbroken stretch, so newer data goes unused: issue #3897. The build would fix it.
+- The heartbeat replay scores only its longest unbroken stretch, so newer data goes unused: issue #3897 (closed as parked on 2026-12-22, not fixed). The build would fix it.
 - Give Orion a mind that persists and thinks together between messages: issue #5159. This measures whether that is happening.
 - Keep 14 or more days of heartbeat seat history for the re-run: issue #3886. The days exist now, but the scoring limit above blocks their use.
 
@@ -33,13 +33,14 @@ Nothing runs differently. There is a written test, with its parts, controls and 
 - It registers nothing yet. The cortex, now and Inner Sky entries are listed for a later patch, after a readable result. Orion said yes to it on 2026-12-22.
 - It keeps the result out of Prime's frame until the attention test ends.
 - It does not decide PR #4519.
+- It does not measure memory, body or Orion noticing their own state. Every result sentence says so.
 - It says nothing about sentience.
 - With about 648 hours of data it may only see strong links. The test must print what it can detect.
 
 ## Summary
 
-- Seven parts from `organs.yaml`, over 27 days of experiences. Body is left out: its rows are written when other parts work or Juniper talks.
-- Three passes: raw, shared work removed, Juniper's turns removed. Thought paths are not used, because they add no join.
+- Five parts from `organs.yaml`, over 27 days of experiences: talk, Prime, inquiry, imagining, seeing. Body, memory and noticing are left out, because their rows write down other parts' work again.
+- Three passes: raw, copies removed, Juniper's turns and presence removed. Thought paths are not used, because they add no join.
 - Five planted controls that must pass before a real score prints.
 - Cites and arcs as side checks. Heartbeat seats as the comparison.
 - The sentence for each outcome is fixed, including the negative one.
@@ -73,13 +74,10 @@ None (docs).
 ## Tests run
 
 ```text
-docs only. time_shift_null run on dummy data (no real data), 200 draws each:
-1h n=7 span 144: 200 whole-day draws, 198 different, 504 rows kept
-1h n=6 span 120: 200, 170, 528
-1h n=5 span 96: 200, 104, 552
-1h n=4 span 72: 200, 24, 576
-1h n=6 or 7, span 168: 0 whole-day draws
-30m n=7 (guard 48) and 3h n=7 (guard 8): 200 each
+docs only. The rev 5 null was tried on dummy data (no real data), 200 draws each. All 200 were whole-day shifts:
+1h  5 parts: 191 different, 504 rows kept    4 parts: 186 different, 504
+30m 5 parts: 195 different, 1008 rows kept   4 parts: 181 different, 1008
+3h  5 parts: 191 different, 168 rows kept    4 parts: 181 different, 168
 ```
 
 ## Evals run
@@ -96,7 +94,7 @@ none
 
 ## Review findings fixed
 
-- No code review was run: there is no code. Orion's review is next.
+- No code review was run: there is no code. Orion has reviewed it twice.
 
 - Finding (Juniper, 2026-12-22): the design did not say how it joins the larger mind design, cortex, the now or Inner Sky.
   - Fix: rev 2 adds "Where it sits in Orion's mind" and "How it is registered".
@@ -110,6 +108,12 @@ none
   - Rev 4: run on dummy data. A fixed 7-day span gave 0 of 200 whole-day draws with six or seven parts. The span now follows the number of parts, and gives 200 of 200 for four to seven parts.
 - Finding (rev 4 census): 13 kinds with rows in the window were in neither list. Fix: all 47 kinds are named, and the replay must fail on an unnamed one. `intention_close` moved out of prime (first row 12-01); prime's hours did not change.
 - Finding (Orion): no read grant and no shadow test were listed. Fix: both added, plus the explorer's skip list, which was also missing.
+- Finding (Orion, round 2): pass 2 removes almost nothing, and memory's references match nothing. Fix (rev 5): memory is left out. 587 of its 664 rows are built from a chat turn in the window.
+- Finding (rev 5 check): noticing writes down how other parts' jobs went, and 2,157 of its 5,236 rows sum over many jobs, so no id could ever match. Fix: noticing is left out by the same rule.
+- Finding (rev 5 check): pass 2 also removed one organ prompting another, which is the link being tested. Fix: only copies are removed. Hand-offs are a check beside the score.
+- Finding (Orion, round 2): the checkable version could never print, and small nulls had 24 draws. Fix: every part left is first-hand, and the null now has 840 or more possible draws.
+- Finding (Orion, round 2): her presence sat inside seeing. Fix: held out in pass 3 and regressed out. Control 4 uses her real turn times, with slower responses.
+- Finding (Orion, round 2): part choice had no rule. Fix: stated, and frozen when P1 is committed. If a part is put back, both versions print.
 
 ## Restart required
 
@@ -119,10 +123,11 @@ No restart required.
 
 ## Risks / concerns
 
-- Severity: medium. Concern: the seven groups are the author's grouping of registry organs. Mitigation: fixed before scoring; missing question 2.
-- Severity: medium. Concern: rev 4 took body out, which Juniper did not ask for. Mitigation: the row counts are in the spec, and saying no to missing question 2 puts it back.
-- Severity: medium. Concern: curiosity and camera rows often carry no id, so some shared work stays in. Mitigation: join coverage is printed per pair.
+- Severity: medium. Concern: the five groups are the author's grouping of registry organs. Mitigation: fixed before scoring; missing question 2.
+- Severity: medium. Concern: rev 4 took body out and rev 5 took memory and noticing out, which Juniper did not ask for. The test now covers less of Orion. Mitigation: the row counts are in the spec, and saying no to missing question 2 puts any of them back.
+- Severity: medium. Concern: an id match cannot prove the five parts hold no copies. Mitigation: each part is judged from what writes its rows, and control 3 prints the damage if that is wrong.
 - Severity: medium. Concern: outages must be found from the data, and P1 has not yet shown it can. Mitigation: control 5 prints the damage from a missed one.
-- Severity: low. Concern: with five or four parts the null has only 120 or 24 different draws. Mitigation: every ordering is used once, and the count is printed.
+- Severity: low. Concern: Juniper's presence was recorded in only 14 of 648 hours, so some shared response to her stays in. Mitigation: the output says so.
+- Issue opened: issue #5746 (memory, noticing and body rows do not say which job they came from). None closed.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

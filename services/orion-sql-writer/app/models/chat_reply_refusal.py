@@ -1,4 +1,4 @@
-from sqlalchemy import Column, DateTime, Integer, String
+from sqlalchemy import CheckConstraint, Column, DateTime, Integer, String
 from sqlalchemy.sql import func
 
 from app.db import Base
@@ -11,6 +11,9 @@ class ChatReplyRefusalSQL(Base):
     The words are not here; harness_turn_trace keeps them under ``turn_id``."""
 
     __tablename__ = "chat_reply_refusal"
+    # As in the migration, so the table is the same whichever makes it first.
+    __table_args__ = (CheckConstraint("reason in ('another_writer_saved', 'later_attempt_saved')",
+                                      name="chat_reply_refusal_reason_check"),)
 
     turn_id = Column(String, primary_key=True)
     chat_correlation_id = Column(String, nullable=False, index=True)

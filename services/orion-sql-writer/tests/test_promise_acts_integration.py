@@ -353,6 +353,31 @@ def test_the_promising_turns_own_condition_mark_does_not_count(session):
     assert promise_void_kind(_row(session, act.act_id)["outcome_note"]) == "not_due"
 
 
+@pytest.mark.parametrize("message_id,kind", [("m1", "not_due"), ("m2", None)])
+def test_no_attempt_at_the_promising_message_meets_the_promises_condition(session, message_id, kind):
+    """Issue #5655: the act carries the message id, each attempt its own. Another attempt at the same message (m1) is
+    not a later reply; a durable reply to another message (m2) is."""
+    from orion.grammar.acts import act_opened_event
+    from orion.grammar.promise_acts import promise_void_kind
+
+    _trace_table(session)
+    now = datetime.now(timezone.utc)
+    t0 = now - timedelta(hours=80)
+    act = build_promise_act(promise_ref("t2", 0), parent_act_id=None)
+    apply_grammar_trace_batch(session, [act_opened_event(act, source_service="orion-hub", source_component="t",
+                                                         correlation_id="m1", at=t0)])
+    _trace(session, "t2", at=t0 - timedelta(seconds=1), made=[_item(condition="the proposals appear")])
+    _trace(session, "t3", at=t0 + timedelta(minutes=1), conditions_met=[act.act_id])
+    session.execute(text("UPDATE harness_turn_trace SET chat_correlation_id = 'm1' WHERE correlation_id = 't2'"))
+    session.execute(text("UPDATE harness_turn_trace SET chat_correlation_id = :m WHERE correlation_id = 't3'"), {"m": message_id})
+    _chat(session, at=t0 + timedelta(hours=5), corr="c-w3")
+    session.commit()
+    resolve_due_acts(session, now=now, commit=session.commit)
+    row = _row(session, act.act_id)
+    assert promise_void_kind(row["outcome_note"]) == kind
+    assert (promise_close_kind(row["outcome_source"], row["outcome_note"]) == "expired") is (kind is None)
+
+
 def test_settle_class_read_errors_fall_back_and_are_counted():
     """An unreadable item reads as the v1 rule (None); an unreadable condition scan reads as met (graded).
     Both are counted, never silent."""

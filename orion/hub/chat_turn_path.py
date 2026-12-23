@@ -11,8 +11,8 @@ A claimed message can still end with no reply: its run died, or it was never reg
 those: ``mark_unanswered`` gives the message to live, so a late turn is refused, and stores why; ``unanswered_to_tell``
 and ``mark_told`` are how Juniper hears of it.
 
-``begin_durable_turn`` and ``take_over_for_live`` race on one row, so exactly one wins. Ordinary live chat never touches this table: a message
-with no row can not be answered by a durable run at all. So a live reply still being written is invisible here:
+``begin_durable_turn`` and ``take_over_for_live`` race on one row, so exactly one wins. Ordinary live chat never
+touches this table: a message with no row can not be answered by a durable run at all. So a live reply still being written is invisible here:
 the caller picks one path before it starts either. Database errors propagate; the caller decides.
 """
 
@@ -29,6 +29,8 @@ DURABLE_CLAIM_MAX_AGE_SEC = 6 * 24 * 3600
 # How long after its run ended (or after the claim, when no run was ever registered) a message counts as unanswered.
 # Longer than a submit's own retries (about 65 s) and than orion-sql-writer needs to save a reply Hub published.
 UNANSWERED_GRACE_SEC = 600
+# A run must end by its own deadline. This long after it, one that has not ended is stuck, or nothing is running it.
+OVERDUE_SEC = 3600
 
 REFUSED_UNKNOWN = "chat_message_unknown"
 REFUSED_LIVE = "chat_message_given_to_live"
@@ -38,8 +40,8 @@ REFUSED_EXPIRED = "chat_message_claim_expired"
 CHAT_PATH_UNREADABLE = "chat_message_path_unreadable"
 
 _CLAIM_SQL = """
-INSERT INTO chat_turn_path (chat_correlation_id, path, session_id)
-SELECT $1::text, 'durable', $2::text
+INSERT INTO chat_turn_path (chat_correlation_id, path, session_id, message)
+SELECT $1::text, 'durable', $2::text, $3::text
 WHERE NOT EXISTS (
     SELECT 1 FROM chat_history_log WHERE id = $1::text AND coalesce(response, '') <> ''
 )
@@ -69,7 +71,7 @@ RETURNING 1
 _NO_REPLY = """NOT EXISTS (SELECT 1 FROM chat_history_log h WHERE h.id = p.chat_correlation_id AND coalesce(h.response, '') <> '')
   AND NOT EXISTS (SELECT 1 FROM aitown_chat_history_log a
                   WHERE a.id = p.chat_correlation_id AND coalesce(a.response, '') <> '')"""
-# A run that has not ended is alive, however old: it may still answer. When a turn begins at the same moment, the row
+# A run that has not ended is alive until an hour past its own deadline: it may still answer. When a turn begins at the same moment, the row
 # lock puts one first: the turn finds the message given to live, or this finds first_turn_at just set and leaves it.
 _NOT_JUST_BEGUN = "(p.first_turn_at IS NULL OR p.first_turn_at < now() - make_interval(secs => $1::double precision))"
 _MARK_UNANSWERED_SQL = f"""
@@ -77,22 +79,30 @@ UPDATE chat_turn_path p
 SET path = 'live', taken_live_at = now(), unanswered_at = now(),
     unanswered_reason = CASE WHEN found.terminal IS NULL AND p.first_turn_at IS NULL THEN 'never_started'
                              WHEN found.terminal IS NULL THEN 'run_not_registered'
-                             ELSE left('run_' || found.terminal || coalesce(': ' || found.error, ''), 400) END
+                             ELSE left('run_' || found.terminal || found.error, 400) END
 FROM (
-    SELECT c.chat_correlation_id, r.terminal, e.payload -> 'detail' ->> 'error' AS error
+    SELECT c.chat_correlation_id,
+           CASE WHEN r.run_id IS NOT NULL THEN coalesce(r.terminal, 'overdue') END AS terminal,
+           -- "failed" alone would look the same whether the run gave no error or its last event was lost.
+           CASE WHEN e.payload -> 'detail' ->> 'error' <> '' THEN ': ' || (e.payload -> 'detail' ->> 'error')
+                WHEN r.terminal IS NOT NULL AND e.entry_id IS NULL THEN ': its last event is missing'
+                WHEN r.terminal = 'failed' THEN ': no error recorded'
+                ELSE '' END AS error
     FROM chat_turn_path c
     LEFT JOIN durable_admission_runs r ON r.run_id = 'chat-' || c.chat_correlation_id
     LEFT JOIN durable_resource_events e ON e.entry_id = r.run_id || ':terminal:' || r.terminal
     WHERE c.path = 'durable'
       AND CASE WHEN r.run_id IS NULL THEN c.claimed_at < now() - make_interval(secs => $1::double precision)
-               ELSE r.terminal IS NOT NULL AND r.updated_at < now() - make_interval(secs => $1::double precision) END
+               WHEN r.terminal IS NULL THEN (r.request -> 'admission' ->> 'deadline_at')::timestamptz
+                                            < now() - make_interval(secs => {OVERDUE_SEC})
+               ELSE r.updated_at < now() - make_interval(secs => $1::double precision) END
 ) found
 WHERE p.chat_correlation_id = found.chat_correlation_id AND p.path = 'durable' AND {_NOT_JUST_BEGUN} AND {_NO_REPLY}
 RETURNING p.chat_correlation_id, p.unanswered_reason
 """
 _TO_TELL_SQL = f"""
 SELECT p.chat_correlation_id, p.session_id, p.claimed_at, p.unanswered_reason,
-       r.request -> 'brief' ->> 'message' AS message
+       coalesce(r.request -> 'brief' ->> 'message', p.message) AS message
 FROM chat_turn_path p LEFT JOIN durable_admission_runs r ON r.run_id = 'chat-' || p.chat_correlation_id
 WHERE p.unanswered_at IS NOT NULL AND p.told_at IS NULL AND {_NO_REPLY}
 ORDER BY p.claimed_at LIMIT 20
@@ -108,10 +118,10 @@ def _why_refused(row: Mapping[str, Any], session_id: str) -> Optional[str]:
     return None if row["fresh"] else REFUSED_EXPIRED
 
 
-async def claim_durable(pool: Any, *, chat_correlation_id: str, session_id: str) -> Optional[str]:
+async def claim_durable(pool: Any, *, chat_correlation_id: str, session_id: str, message: str) -> Optional[str]:
     """None when a durable run may be submitted for this message (also when it is submitted again), else why not."""
     async with pool.acquire() as conn:
-        await conn.execute(_CLAIM_SQL, chat_correlation_id, session_id)
+        await conn.execute(_CLAIM_SQL, chat_correlation_id, session_id, message)
         row = await conn.fetchrow(_READ_SQL, chat_correlation_id, float(DURABLE_CLAIM_MAX_AGE_SEC),
                                   chat_turn_run_id(chat_correlation_id))
     # No row after the insert: a reply was already saved.

@@ -59,22 +59,22 @@ class _Notify:
 
 
 async def _claimed(pool, corr=M1, *, ago=OLD):
-    assert await path.claim_durable(pool, chat_correlation_id=corr, session_id="s1") is None
+    assert await path.claim_durable(pool, chat_correlation_id=corr, session_id="s1", message="where are  you?") is None
     async with pool.acquire() as conn:
         await conn.execute("UPDATE chat_turn_path SET claimed_at = now() - $1::interval WHERE chat_correlation_id = $2",
                            ago, corr)
 
 
-async def _run(pool, terminal, corr=M1, *, ago=OLD, error=None):
+async def _run(pool, terminal, corr=M1, *, ago=OLD, error=None, event=True, deadline=timedelta(hours=1)):
     """The registry row and terminal event durable-runs writes, with the request Hub really submits."""
     brief = ChatOrionTurnBriefV1(chat=CHAT_ORION_TURN_WORKFLOW, chat_correlation_id=corr, session_id="s1",
                                  message="how was  your day?", timeout_sec=600)
-    request = build_durable_chat_run_request(brief, deadline_at=datetime.now(timezone.utc) + timedelta(hours=1))
+    request = build_durable_chat_run_request(brief, deadline_at=datetime.now(timezone.utc) + deadline)
     run_id = chat_turn_run_id(corr)
     async with pool.acquire() as conn:
         await conn.execute("INSERT INTO durable_admission_runs VALUES ($1, $2, $3, now() - $4::interval)",
                            run_id, request.model_dump_json(), terminal, ago)
-        if terminal:
+        if terminal and event:
             await conn.execute("INSERT INTO durable_resource_events VALUES ($1, $2)",
                                f"{run_id}:terminal:{terminal}", json.dumps({"detail": {"error": error}}))
 
@@ -113,7 +113,8 @@ async def test_a_message_claimed_but_never_registered_is_found(pool):
     await _claimed(pool)
     notify = _Notify()
     assert await UnansweredChatLoop(pool, notify).run_once() == 1
-    assert "never_started" in notify.sent[0] and " UTC" in notify.sent[0]
+    # Her words come from the claim: no run row holds them.
+    assert "never_started" in notify.sent[0] and '"where are you?"' in notify.sent[0]
 
 
 @pytest.mark.asyncio
@@ -141,7 +142,7 @@ async def test_a_run_that_ended_without_a_saved_reply_is_found(pool, terminal):
 
 
 @pytest.mark.asyncio
-async def test_a_run_that_has_not_ended_is_left_alone_however_old(pool):
+async def test_a_run_inside_its_deadline_is_left_alone_however_old(pool):
     await _claimed(pool, ago=timedelta(days=5))
     await _run(pool, None, ago=timedelta(days=5))
     assert await path.mark_unanswered(pool) == []
@@ -195,3 +196,24 @@ async def test_the_loop_survives_a_database_that_is_down():
     await asyncio.sleep(0.1)
     await loop.stop()
     assert down.calls > 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("past,marked", ((timedelta(minutes=50), []), (timedelta(minutes=70), ["run_overdue"])))
+async def test_a_run_stuck_past_its_own_deadline_is_reported(pool, past, marked):
+    """Nothing ends it: orion-durable-runs is down, or the run is stuck."""
+    await _claimed(pool)
+    await _run(pool, None, deadline=-past)
+    assert [r["unanswered_reason"] for r in await path.mark_unanswered(pool)] == marked
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error,event,reason", (
+    ("deadline_exceeded", True, "run_failed: deadline_exceeded"),
+    (None, True, "run_failed: no error recorded"),
+    (None, False, "run_failed: its last event is missing"),
+))
+async def test_the_reason_says_when_the_error_was_lost(pool, error, event, reason):
+    await _claimed(pool)
+    await _run(pool, "failed", error=error, event=event)
+    assert [r["unanswered_reason"] for r in await path.mark_unanswered(pool)] == [reason]

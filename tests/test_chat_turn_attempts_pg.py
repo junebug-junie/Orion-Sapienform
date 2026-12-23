@@ -96,16 +96,16 @@ def test_orion_finds_every_attempt_from_the_message_id_the_refused_one_too(db):
     _attempt(sess, "t2")
     cur.execute("INSERT INTO chat_reply_refusal (turn_id, chat_correlation_id, run_id, attempt, reason) "
                 "VALUES ('t1', 'm1', 'chat-m1', 1, 'later_attempt_saved')")
-    cur.execute("INSERT INTO chat_turn_path (chat_correlation_id, path, session_id, unanswered_reason) "
-                "VALUES ('m3', 'live', 's1', 'never_started')")
+    cur.execute("INSERT INTO chat_turn_path (chat_correlation_id, path, session_id, message, unanswered_reason) "
+                "VALUES ('m3', 'live', 's1', 'where are you?', 'never_started')")
     cur.execute("SET ROLE orion_readonly; SET search_path = orion_scope, public")
     try:
         cur.execute("SELECT t.correlation_id, t.run_artifact ->> 'final_text', f.reason FROM harness_turn_trace t "
                     "LEFT JOIN chat_reply_refusal f ON f.turn_id = t.correlation_id "
                     "WHERE t.chat_correlation_id = 'm1' ORDER BY t.created_at")
         assert cur.fetchall() == [("t1", "text of t1", "later_attempt_saved"), ("t2", "text of t2", None)]
-        cur.execute("SELECT chat_correlation_id, unanswered_reason FROM chat_turn_path WHERE unanswered_reason IS NOT NULL")
-        assert cur.fetchall() == [("m3", "never_started")]
+        cur.execute("SELECT chat_correlation_id, message, unanswered_reason FROM chat_turn_path WHERE unanswered_reason IS NOT NULL")
+        assert cur.fetchall() == [("m3", "where are you?", "never_started")]
     finally:
         cur.execute("RESET ROLE; RESET search_path")
     cur.execute("SELECT has_any_column_privilege('orion_readonly', 'chat_reply_refusal', 'INSERT, UPDATE'), "
@@ -181,3 +181,33 @@ def test_an_accepted_offer_is_matched_to_the_durable_reply_that_made_it():
               "prev_correlation_id": "m1", "prev_is_juniper": True}]
     out = report.offers_summary(turns)
     assert (out["accepted"], out["accepted_no_prior"], out["accepted_unmatched"]) == (1, 0, 0)
+
+
+def test_the_refusal_table_holds_the_two_reasons_and_one_row_per_turn(db):
+    import psycopg2
+
+    from app.models.chat_reply_refusal import ChatReplyRefusalSQL
+
+    cur, _ = db
+
+    def constraints():
+        cur.execute("SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint "
+                    "WHERE conrelid = 'chat_reply_refusal'::regclass ORDER BY 1")
+        return [name for name, _ in cur.fetchall()]
+
+    insert = "INSERT INTO chat_reply_refusal (turn_id, chat_correlation_id, reason) VALUES (%s, 'm1', %s)"
+    migrated = constraints()
+    assert migrated == ["chat_reply_refusal_pkey", "chat_reply_refusal_reason_check"]
+    cur.execute(insert, ("t1", "another_writer_saved"))
+    cur.execute(insert, ("t2", "later_attempt_saved"))
+    for row, error in ((("t3", "other"), psycopg2.errors.CheckViolation), (("t1", "later_attempt_saved"), psycopg2.errors.UniqueViolation)):
+        with pytest.raises(error):
+            cur.execute(insert, row)
+    # orion-sql-writer makes a missing table from its model at boot: the same constraints.
+    from sqlalchemy import create_engine
+
+    cur.execute("DROP TABLE chat_reply_refusal")
+    engine = create_engine(PG)
+    ChatReplyRefusalSQL.__table__.create(engine)
+    engine.dispose()
+    assert constraints() == migrated

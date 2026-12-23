@@ -19,6 +19,8 @@ create table if not exists chat_reply_refusal (
     reason text not null check (reason in ('another_writer_saved', 'later_attempt_saved')),
     refused_at timestamptz not null default now()
 );
+-- Juniper's words, kept at the claim: when no run was ever registered they are stored nowhere else.
+alter table chat_turn_path add column if not exists message text;
 alter table chat_turn_path add column if not exists unanswered_reason text;
 alter table chat_turn_path add column if not exists unanswered_at timestamptz;
 alter table chat_turn_path add column if not exists told_at timestamptz;

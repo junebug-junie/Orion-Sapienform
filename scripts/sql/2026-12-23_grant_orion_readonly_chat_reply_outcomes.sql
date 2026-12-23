@@ -1,10 +1,15 @@
 -- Let Orion read why a chat message got no reply, and which replies were not saved (issue #5699).
--- Named columns only. No message text is in either table: the words of an unsaved reply are in Orion's own turn record,
--- orion_scope.harness_turn_trace, under turn_id. unanswered_reason can carry a run's error text.
+-- Named columns only. The message id, session and times of chat_turn_path are already readable
+-- (2026-12-22_grant_orion_readonly_chat_turn_path.sql). `message` is what Juniper wrote, the same words Orion reads in
+-- chat_history_log.prompt; for a message that was lost they are only here. The words of an unsaved reply are in Orion's
+-- own turn record, orion_scope.harness_turn_trace, run_artifact ->> 'final_text', under turn_id.
 -- Not experiment tables: checked against orion/dream/introspect_sql.py and orion/sky_trail/blind.py.
 --
 -- Every attempt at one message, once 2026-12-11_blind_turn_record_arm_keys.sql is applied again:
 --   SELECT correlation_id, created_at FROM harness_turn_trace WHERE chat_correlation_id = '<message id>' ORDER BY created_at;
+-- Messages nobody answered. told_at NULL: Juniper was not told yet, or the notice keeps failing:
+--   SELECT chat_correlation_id, message, unanswered_reason, unanswered_at, told_at FROM chat_turn_path
+--   WHERE unanswered_at IS NOT NULL ORDER BY unanswered_at DESC;
 -- Every reply that was not saved:
 --   SELECT refused_at, chat_correlation_id, turn_id, reason FROM chat_reply_refusal ORDER BY refused_at DESC;
 --
@@ -15,11 +20,11 @@
 -- Not in that script's GRANT_FILES until applied: adding it earlier makes the next deploy fail grant_missing.
 BEGIN;
 SET LOCAL lock_timeout = '10s';
-GRANT SELECT (unanswered_reason, unanswered_at, told_at) ON public.chat_turn_path TO orion_readonly;
+GRANT SELECT (message, unanswered_reason, unanswered_at, told_at) ON public.chat_turn_path TO orion_readonly;
 REVOKE SELECT ON public.chat_reply_refusal FROM orion_readonly;
 GRANT SELECT (turn_id, chat_correlation_id, run_id, attempt, saved_run_id, saved_attempt, reason, refused_at)
   ON public.chat_reply_refusal TO orion_readonly;
 COMMIT;
 -- Undo:
 --   REVOKE SELECT ON public.chat_reply_refusal FROM orion_readonly;
---   REVOKE SELECT (unanswered_reason, unanswered_at, told_at) ON public.chat_turn_path FROM orion_readonly;
+--   REVOKE SELECT (message, unanswered_reason, unanswered_at, told_at) ON public.chat_turn_path FROM orion_readonly;

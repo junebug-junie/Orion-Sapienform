@@ -783,6 +783,24 @@ def test_a_message_saved_long_after_its_hour_still_counts_in_the_hour_she_sent_i
     assert row["happened"] is True and row["n_in_window"] == 1
 
 
+def test_a_row_that_lands_after_the_hour_was_graded_is_noticed(caplog):
+    # Orion's review of PR #5806: settling again is a no-op, so without this the hour is silent and nobody knows.
+    o = datetime(2026, 11, 10, 3, 0, tzinfo=timezone.utc)
+    store = _Store([o + timedelta(minutes=70)])                   # in 04:00, there from the start: never late
+    rc = R.Reachable(store)
+    rc.tick(o + timedelta(minutes=2))
+    rc.tick(o + timedelta(minutes=62))
+    graded = o + 2 * R.WINDOW + R.SETTLE_GRACE + timedelta(minutes=1)
+    assert rc.tick(graded)["late_rows"] == [] and store.rows["reachable:2026-11-10T03"]["happened"] is False
+    store.msgs.append(o + timedelta(minutes=59))                  # sent at 03:59, saved only now
+    assert rc.tick(graded + timedelta(minutes=5))["late_rows"] == []          # counted once an hour
+    for hours in (1, 2):
+        assert rc.tick(graded + timedelta(hours=hours))["late_rows"] == [o.isoformat()]
+    assert caplog.text.count("reachable_late_rows") == 1
+    assert store.rows["reachable:2026-11-10T03"]["happened"] is False         # noticed, not rewritten
+    assert rc.tick(graded + R.LATE_ROW_LOOK)["late_rows"] == []
+
+
 def test_send_time_replay_moves_a_late_row_and_hides_an_unsaved_message():
     from evals.run_reachable_replay_eval import send_time_report, send_times
     o = datetime(2026, 11, 10, 3, 0, tzinfo=timezone.utc)

@@ -22,7 +22,7 @@ A saved message now carries the time it reached Hub, also when it waited behind 
 
 ## What this does not do
 
-It does not rewrite old messages or stored forecasts. Her row is still saved only when the reply ends, so an hour's forecast cannot see a message whose reply is still running. A message that never got a reply is still not saved. A durable chat turn that retries gets the start of that attempt, because its brief has no send time (issue #5805); nothing submits durable chat turns today. A reply that takes longer than 300 minutes, lane wait included, is still graded as a silent hour.
+It does not rewrite old messages or stored forecasts. Her row is still saved only when the reply ends, so an hour's forecast cannot see a message whose reply is still running. A message that never got a reply is still not saved. A durable chat turn that retries gets the start of that attempt, because its brief has no send time (issue #5805); nothing submits durable chat turns today. A reply that takes longer than 300 minutes, lane wait included, is still graded as a silent hour. Before this fix such a message counted, in the wrong hour; now it is missed. That is noticed (`late_rows`), not repaired: issue #5816.
 
 ## Summary
 
@@ -51,9 +51,14 @@ The attention alarm (`silent_tracker`): 7 silent of 20 message hours on stored t
 ## Tests run
 
 ```text
-services/orion-hub: every test file that drives a turn, the socket or the history rows: 1260 passed, 18 skipped
-services/orion-hub/tests/test_chat_send_time.py: 5 passed
-services/orion-prediction/tests/test_reachable.py: 51 passed
+On the final Hub code (8b444be50; later commits change only orion-prediction and docs):
+  CI "Hub — full tests folder": passed
+  services/orion-hub/tests/test_chat_send_time.py: 8 passed
+  services/orion-hub, every test file that names a turn, the socket or the history rows: 1706 passed, 40 skipped
+    an earlier run of the same set, beside another test run, had 4 failures in test_curiosity_gpu_lease.py;
+    they did not come back in this run or when that file ran alone. Cause not found.
+On the final orion-prediction code:
+  services/orion-prediction/tests/test_reachable.py: 52 passed
 ```
 
 Deleting the send time from the main socket lane, the older socket lane or the older HTTP lane makes that lane's test fail.
@@ -98,7 +103,14 @@ The code review skill was not available to the reviewing subagent, so it reviewe
   - Fix: one entry per turn, at its first save, in a fixed order. Live over all history: 634 entries, 634 turns.
 - Checked on `chat_message` itself, before the fix: 460 of 461 user rows in 60 days are stamped within 1 second of the reply that follows. That share should fall after the deploy.
 
-Each new code path was broken on purpose (4 breaks): each one is caught.
+Each of these code paths was broken on purpose (4 breaks): each one is caught.
+
+## Orion's third review
+
+- Finding: a row landing after the 300 minutes was lost with no sign of it, and settling again never sees it.
+  - Fix: once an hour orion-prediction counts the settled hours of the last two days again, from `chat_message`, against the stored counts. A grown hour is logged (`reachable_late_rows`) and shown on `/health` under `reachable.last_pass.late_rows`. Grades are not rewritten.
+  - Evidence: `test_a_row_that_lands_after_the_hour_was_graded_is_noticed`; four deliberate breaks, each caught.
+- Finding: the test counts here were out of date. They are now from the final code.
 
 ## Restart required
 

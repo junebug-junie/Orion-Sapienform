@@ -753,6 +753,7 @@ ISSUE_SLACK = timedelta(minutes=10)    # a forecast is issued only in the first 
 # her message can first wait behind another turn on its lane: 300 covers about two such replies. Longest seen in 60
 # days to 2026-12-23: 122 min over 446 turns, counted from the turn's first step, so without the lane wait.
 SETTLE_GRACE = timedelta(minutes=300)
+LATE_ROW_LOOK = timedelta(days=2)       # how far back settled hours are counted again, to notice a row that came later still
 VERDICT_DAYS = 60
 
 
@@ -765,6 +766,8 @@ class Reachable:
         self._silent_logged_hour: datetime | None = None
         self._silent_cache_hour: datetime | None = None
         self._silent_cache: dict | None = None
+        self._late_hour: datetime | None = None
+        self._late: list[str] = []
 
     def silent_tracker(self, now: datetime, *, fresh: bool = False, log: bool = False) -> dict:
         """Integrity count for the closed hours before ``now``.
@@ -814,6 +817,22 @@ class Reachable:
             silent.get("attention_minutes"), silent.get("silent_rate"), shown,
         )
 
+    def late_rows(self, now: datetime) -> list[str]:
+        """Settled hours of the last two days that hold more of her messages now than when they were graded: a row landed
+        after SETTLE_GRACE, so the stored grade is wrong. Counted once an hour from chat_message, logged when an hour is
+        new, and shown on /health. The grade is not rewritten."""
+        hour = hour_floor(now)
+        if self._late_hour != hour:
+            rows = self.store.reachable_rows(hour - LATE_ROW_LOOK, settled_only=True)
+            msgs = self.store.juniper_messages(hour - LATE_ROW_LOOK, now) if rows else []
+            late = [r["origin"].isoformat() for r in rows if outcome(msgs, r["origin"])[1] > r["n_in_window"]]
+            new = [o for o in late if o not in self._late]
+            if new:
+                logger.warning("reachable_late_rows n=%d origins=%s: her message was saved after the hour was graded "
+                               "(issue #5816)", len(new), ",".join(new[:6]))
+            self._late, self._late_hour = late, hour
+        return self._late
+
     def _verdict(self, now: datetime) -> dict:
         since = now - timedelta(days=VERDICT_DAYS)
         rows = self.store.reachable_rows(since, settled_only=True)
@@ -844,7 +863,8 @@ class Reachable:
         # Integrity (#3926) rides the loop that already runs every 60s. The count itself refreshes
         # once per hour and lands on last_pass, which /health already returns. No separate cron.
         silent = self.silent_tracker(now, log=True)
-        self.last_pass = {"at": now, "issued": issued, "settled": settled, "silent_tracker": silent}
+        self.last_pass = {"at": now, "issued": issued, "settled": settled, "silent_tracker": silent,
+                          "late_rows": self.late_rows(now)}
         return self.last_pass
 
     def live(self, now: datetime | None = None) -> dict:

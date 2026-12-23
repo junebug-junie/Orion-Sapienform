@@ -270,7 +270,8 @@ def run(screenshot: str | None, chat_screenshot: str | None = None) -> int:
         # More open messages than one page holds.
         def reload_many() -> None:
             page.reload()
-            page.wait_for_selector("#notificationList .om-orion-older", timeout=20000)
+            page.wait_for_selector("#notificationList .om-orion-older", state="attached", timeout=20000)
+            bell.click()
 
         def shown_ids() -> list:
             return page.eval_on_selector_all("#notificationList .om-orion-msg", "els => els.map(e => e.dataset.messageId)")
@@ -290,6 +291,7 @@ def run(screenshot: str | None, chat_screenshot: str | None = None) -> int:
         page.locator("#notificationList .om-orion-older").click()
         page.wait_for_function("() => !document.querySelector('#notificationList .om-orion-older')", timeout=5000)
         check(shown_ids() == [m["message_id"] for m in MANY], "Show older reached every open message once, in order")
+        check(page.locator("#hubPopNotifications").is_visible(), "Show older leaves the tray open")
         check(badge.inner_text().strip() == "Orion 150", "the badge drops the + at the true count")
         many["ignore_cursor"] = True
         reload_many()
@@ -305,6 +307,8 @@ def run(screenshot: str | None, chat_screenshot: str | None = None) -> int:
             **MANY[0], "message_id": "just-arrived", "body_text": "Just arrived", "created_at": "2026-10-29T00:00:00",
             "event_kind": "orion.chat.message", "notification_type": "endogenous_outreach"}})
         page.reload()
+        page.wait_for_selector("#notificationList", state="attached", timeout=20000)
+        bell.click()
         page.wait_for_function("() => document.body.innerText.includes(\"Orion's day\")", timeout=20000)
         page.wait_for_timeout(1500)
         check(not during_fetch and "just-arrived" in shown_ids(), "a message that arrives during the first load stays in the tray")

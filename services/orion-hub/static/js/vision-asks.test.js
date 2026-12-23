@@ -25,8 +25,8 @@ test('status line is plain English and counts', () => {
 
 test('the asked time is on Juniper\'s clock, so an evening card is not the next day', () => {
   const plain = (v) => asks.askedAtText(v).replace(/\s/g, ' '); // newer ICU puts U+202F before PM
-  assert.equal(plain('2026-12-17T02:48:00+00:00'), 'Dec 16, 7:48 PM'); // winter
-  assert.equal(plain('2026-07-09T05:30:00+00:00'), 'Jul 8, 11:30 PM'); // summer time
+  assert.equal(plain('2026-12-17T02:48:00+00:00'), 'Dec 16, 7:48 PM MST'); // winter
+  assert.equal(plain('2026-07-09T05:30:00+00:00'), 'Jul 8, 11:30 PM MDT'); // summer time
   assert.equal(asks.askedAtText(null), '');
   assert.equal(asks.askedAtText('not a date'), 'not a date');
 });

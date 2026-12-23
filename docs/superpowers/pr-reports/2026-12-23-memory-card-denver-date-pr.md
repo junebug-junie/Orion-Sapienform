@@ -17,7 +17,7 @@ No ticket was filed for this. It was found while writing the design in PR #5735.
 
 ## What this changes
 
-A card names the day Juniper lived. A chat at 7:47 PM on December 16 now says "on Dec 16", not "on Dec 17". The small "Asked" line under every "Orion is asking" card now shows a Denver time, such as "Dec 16, 7:48 PM", instead of a raw UTC timestamp.
+A card names the day Juniper lived. A chat at 7:47 PM on December 16 now says "on Dec 16", not "on Dec 17". The small "Asked" line under every "Orion is asking" card now shows a Denver time, such as "Dec 16, 7:48 PM MST", instead of a raw UTC timestamp.
 
 ## What this does not do
 
@@ -100,6 +100,17 @@ The reviewer worked by hand, because the code review skill was not available to 
   - Fix: updated in the three places that describe it.
 - Finding: open cards keep the old day.
   - Fix: none. Said above. Rewriting them would be a production write.
+
+## Orion's review
+
+- The Hub's "Asked" line uses Denver by name, as the rest of the Hub does. It now also prints the zone. If `MEMORY_CONFIRMATION_TZ` ever changes, the two can differ, and the label shows it.
+- The count, as `orion_readonly` on 2026-12-23 (220 asked, 94 on another UTC day):
+
+```sql
+SELECT count(*) AS asked, count(*) FILTER (WHERE (coalesce(occurred_at, created_at) AT TIME ZONE 'UTC')::date <> (coalesce(occurred_at, created_at) AT TIME ZONE 'America/Denver')::date) AS utc_day_differs FROM episode_memory WHERE confirmation_loop_id IS NOT NULL
+```
+
+  It counts the memories the old code got wrong. It cannot prove the fix, because the printed text is in `orion_ask`, which that role cannot read.
 
 ## Restart required
 

@@ -47,7 +47,7 @@
   const EVAL_LABEL_REVIEW_KIND = "eval_label_review";
   const WHY_MAX_CHARS = 1000;
 
-  // The time a card was asked, on Juniper's clock ("Dec 16, 7:48 PM"). The raw value is UTC, which
+  // The time a card was asked, on Juniper's clock ("Dec 16, 7:48 PM MST"). The raw value is UTC, which
   // put an evening card on the next day, under a question that names the right one.
   function askedAtText(value) {
     if (!value) return "";
@@ -55,6 +55,7 @@
     if (Number.isNaN(at.getTime())) return String(value);
     return at.toLocaleString("en-US", {
       timeZone: "America/Denver", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+      timeZoneName: "short", // says whose clock it is, to any viewer
     });
   }
 

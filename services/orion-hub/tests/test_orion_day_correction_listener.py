@@ -213,6 +213,16 @@ def test_without_junipers_agreement_it_is_orions_alone_for_every_reader(binding,
     assert oc.ALONE_LINE in text and oc.AGREED_LINE not in text
 
 
+def test_when_she_agrees_later_the_same_row_becomes_agreed():
+    listener, conn = _listener()
+    alone = _ask(listener, {**ARGS, "agreed_with_juniper": False}).items[0]
+    for _ in range(2):  # a retried call lands on the same row
+        agreed = _ask(listener, ARGS).items[0]
+        assert agreed.id == alone.id and agreed.extra["recorded_alone"] is False
+    [row] = conn.rows
+    assert row["chat_correlation_id"] == "chat-corr-1" and "recorded_alone" not in row["evidence"]
+
+
 def test_agreement_defaults_to_false():
     listener, conn = _listener()
     _ask(listener, {k: v for k, v in ARGS.items() if k != "agreed_with_juniper"})

@@ -68,6 +68,14 @@ ON CONFLICT (correction_id) DO NOTHING
 RETURNING correction_id
 """
 
+# Juniper agreed later to one Orion had recorded alone: that row becomes the agreed one. The second
+# test makes a retried call hit the same row again.
+AGREE_CORRECTION_SQL = """
+UPDATE orion_day_correction SET chat_correlation_id = $2, evidence = $3::jsonb
+ WHERE correction_id = $1 AND (chat_correlation_id IS NULL OR chat_correlation_id = $2)
+RETURNING correction_id
+"""
+
 TAKE_CORRECTIONS_SQL = """
 UPDATE orion_day_correction
    SET offered_at = now(), offered_run_id = $1

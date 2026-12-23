@@ -34,6 +34,7 @@ from orion.introspect.redact import safe_exception_detail
 from orion.introspect.transport import RECORD_CORRECTION_REQUEST_CHANNEL, REQUEST_KIND, RESULT_KIND, RESULT_PREFIX
 from orion.orion_day.budget import material_ref_records
 from orion.orion_day.corrections import (
+    AGREE_CORRECTION_SQL,
     INSERT_CORRECTION_SQL,
     MIGRATION,
     correction_id_for,
@@ -170,10 +171,14 @@ class OrionDayCorrectionListener:
                 "recorded_alone": True,
             })
         async with pool.acquire() as conn:
-            inserted = await conn.fetchval(
-                INSERT_CORRECTION_SQL, correction_id, letter.letter_date, args.ref, args.claim,
-                args.correction, json.dumps(evidence), list(args.prior_ids), chat_corr,
-            )
+            alone_id = correction_id_for(args.ref, args.claim, args.correction, None)
+            if agreed and await conn.fetchval(AGREE_CORRECTION_SQL, alone_id, chat_corr, json.dumps(evidence)):
+                correction_id, inserted = alone_id, None
+            else:
+                inserted = await conn.fetchval(
+                    INSERT_CORRECTION_SQL, correction_id, letter.letter_date, args.ref, args.claim,
+                    args.correction, json.dumps(evidence), list(args.prior_ids), chat_corr,
+                )
         item = IntrospectItemV1(
             id=str(correction_id),
             occurred_at=now,

@@ -376,6 +376,13 @@ class CorrectionTable:
         from orion.orion_day import corrections as oc
 
         self.statements.append(sql)
+        if sql == oc.AGREE_CORRECTION_SQL:
+            cid, chat, evidence = args
+            for r in self.rows:
+                if r["correction_id"] == cid and r["chat_correlation_id"] in (None, chat):
+                    r["chat_correlation_id"], r["evidence"] = chat, evidence
+                    return cid
+            return None
         assert sql == oc.INSERT_CORRECTION_SQL, sql[:60]
         cid, letter_date, ref, claim, correction, evidence, prior_ids, chat = args
         if any(r["correction_id"] == cid for r in self.rows):

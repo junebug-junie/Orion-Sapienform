@@ -961,6 +961,7 @@ services:
     - public.durable_admission_runs
     - public.durable_resource_events
     - public.durable_run_workflow
+    - public.energy_bill_actual
     - public.energy_cost_accrued
     - public.energy_importer_status
     - public.energy_reconcile

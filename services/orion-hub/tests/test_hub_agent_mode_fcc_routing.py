@@ -54,9 +54,9 @@ def test_active_turn_kind_is_tagged_by_client_mode_not_hardcoded_orion():
     assert 'active_turn["kind"] = "orion"' not in source
 
 
-def test_cancel_and_tts_calls_are_also_tagged_by_client_mode():
+def test_tts_calls_are_also_tagged_by_client_mode():
+    """The cancel reads active_turn["kind"], which the test above covers."""
     source = _ws_source()
-    assert "kind=client_mode," in source
     assert "lane=client_mode," in source
     # No "orion"-literal `kind=`/`lane=` remains.
     assert 'kind="orion",' not in source

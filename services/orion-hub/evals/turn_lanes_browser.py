@@ -20,6 +20,9 @@ It checks:
   7. When the socket drops, the clocks freeze and say so, and the reconnected page can send again. A voice
      message with no transcript yet has no line of its own, so the page says what may have happened to it.
   8. The HTTP path keeps its own clock.
+  6c. Sounds around the voice: a pulse repeats while a spoken reply is on its way, a slow reply is held until
+     the rest can keep up, a chime comes just before the first words and only there, and the pulse is silent
+     over the voice and after it. With TTS off there is no pulse.
   9. A Hub from before turn_closed (it does not say "turn_closed_frames" when the socket opens) still ends
      a turn on its idle frame. The page is served from the checkout, so after a pull it can be newer than Hub.
 
@@ -266,6 +269,57 @@ def run(shot: str | None = None) -> int:
         page.wait_for_timeout(2500)
         check(status() == "Processing...", f"after the speech the line is about the running turn ({status()!r})")
         close(slow, None)
+
+        # 6c, the sounds around the voice
+        page.evaluate("""() => {
+            window.__sounds = [];
+            const note = (kind, node, at) => window.__sounds.push({kind, at: Math.max(at || 0, node.context.currentTime),
+                freq: node.frequency ? Math.round(node.frequency.value) : 0});
+            const osc = AudioScheduledSourceNode.prototype.start, buf = AudioBufferSourceNode.prototype.start;
+            OscillatorNode.prototype.start = function (at) { note('note', this, at); return osc.call(this, at); };
+            AudioBufferSourceNode.prototype.start = function (at) { note('voice', this, at); return buf.call(this, at); };
+        }""")
+
+        def sounds(kind: str, *freqs: int) -> list:
+            return [s["at"] for s in page.evaluate("() => window.__sounds")
+                    if s["kind"] == kind and (not freqs or s["freq"] in freqs)]
+
+        def part(corr: str, index: int, render_ms: int) -> None:
+            frame({"state": "speaking", "correlation_id": corr, "audio_response": base64.b64encode(clip.getvalue()).decode(),
+                   "tts_meta": {"duration_sec": 0.5, "metadata": {"synthesis_ms": render_ms}},
+                   "chunk_index": index, "chunk_total": 3, "chunk_chars": [10, 10, 10]})
+
+        def read_aloud(on: bool) -> None:  # the switch sits in a closed panel
+            page.evaluate("""on => { const box = document.getElementById('textToSpeechToggle');
+                if (box.checked !== on) { box.checked = on; box.dispatchEvent(new Event('change', {bubbles: true})); } }""", on)
+
+        read_aloud(True)
+        aloud = send("Say it aloud")
+        page.wait_for_timeout(6000)
+        pulse = sounds("note", 392, 440)
+        check(len(pulse) == 6 and 0.6 < pulse[2] - pulse[0] < 0.8 and 3.5 < pulse[3] - pulse[0] < 4.5,
+              f"a pulse of three notes repeats every 4 s while Orion works {[round(t - pulse[0], 2) for t in pulse]}")
+        frame({"kind": "tts_pending", "correlation_id": "corr-aloud"})
+        close(aloud, "corr-aloud")
+        part("corr-aloud", 0, 1500)
+        page.wait_for_timeout(300)
+        check(not sounds("voice") and status() == "Getting the voice ready...",
+              f"a voice made slower than it plays is held, and the line says so ({status()!r})")
+        page.wait_for_timeout(4000)
+        check(len(sounds("note", 392, 440)) > 6, "the pulse goes on while the voice is being made")
+        part("corr-aloud", 1, 1500), part("corr-aloud", 2, 1500)
+        frame({"kind": "tts_finished", "correlation_id": "corr-aloud"})
+        page.wait_for_timeout(5000)
+        voice, chime, pulse = sounds("voice"), sounds("note", 523, 784), sounds("note", 392, 440)
+        check(len(voice) == 3 and voice[-1] - voice[0] < 1.6, f"then all three parts play without a stop {voice}")
+        check(len(chime) == 2 and bool(voice) and 0.8 < voice[0] - chime[0] < 1.4, f"one chime, about a second before the first word {chime}")
+        check(bool(chime) and max(pulse) < chime[0] + 0.8, "no pulse over the voice or after it")
+        quiet = len(pulse)
+        read_aloud(False)
+        silent = send("Just text")
+        page.wait_for_timeout(2500)
+        check(len(sounds("note", 392, 440)) == quiet, "no pulse when TTS is off")
+        close(silent, None)
 
         # 7
         send("Cut off question")

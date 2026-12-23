@@ -36,7 +36,15 @@ from orion.schemas.intention import (  # noqa: E402
 from scripts import chore_events, chore_routes  # noqa: E402
 from scripts.cortex_kickoff import ADMISSION_DISABLED, CortexKickoff  # noqa: E402
 from scripts.intention_order import IntentionDesk, build_carry_request  # noqa: E402
-from scripts.letter_chore_desk import LETTER_SQL, LATEST_SQL, RECEIPTS_SQL, RUN_EVENTS_SQL, LetterChoreDesk  # noqa: E402
+from scripts.letter_chore_desk import (  # noqa: E402
+    ENDED_REASON,
+    LATEST_SQL,
+    LETTER_SQL,
+    MOMENTS_SQL,
+    RECEIPTS_SQL,
+    RUN_EVENTS_SQL,
+    LetterChoreDesk,
+)  # noqa: E402
 
 NOW = datetime(2026, 12, 22, 18, 0, tzinfo=timezone.utc)
 DAY = "2026-12-21"
@@ -114,6 +122,8 @@ class World:
         if sql == RECEIPTS_SQL:
             assert arg == f"intention_carry:{CID}"
             return self.traces
+        if sql == MOMENTS_SQL:
+            return [{"day": r["payload"]["day"], "verdict": r["verdict"]} for r in self.rows if r["occurred_at"] >= arg]
         assert sql == RUN_EVENTS_SQL and arg == RUN
         return self.run_events
 
@@ -432,4 +442,42 @@ def test_a_run_that_did_get_a_gpu_is_not_never_ran(world):
     ordered(world)
     world.run_events = [{"event": "run.resource_granted", "detail": None}]
     got = world.client().post("/api/chores/letter/lived", json={"verb": "never_ran", "day": DAY}).json()
-    assert got == {"stored": False, "ran": True} and world.rows == []
+    assert got == {"stored": False, "ran": True}
+    # Its reply was never delivered: the letter ends unclear, once, and not as "taken" for good.
+    assert world.verdicts() == ["unclear"] and world.rows[0]["payload"]["reason"] == ENDED_REASON
+    world.client().post("/api/chores/letter/lived", json={"verb": "never_ran", "day": DAY})
+    assert world.verdicts() == ["unclear"] and lc.card_of(world.progress, DAY)["state"] == "unclear"
+
+
+def test_a_no_outlives_the_redis_string(world):
+    assert world.client().post("/api/chores/letter/lived", json={"verb": "refused", "day": DAY}).status_code == 200
+    world.redis.values.clear()
+    status = world.client().get("/api/chores/letter/status").json()
+    assert status["refused_days"] == [DAY] and lc.decide(status, letter_open=False, known_ids=[]) is None
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_a_run_ordered_late_never_gets_a_deadline_after_primes_act(world, existing):
+    act_waits_until = NOW + timedelta(hours=19)  # Prime took it on 5 h ago; Cortex was off until now
+    if existing:
+        world.run = {"status": "waiting_resource", "created_at": NOW.isoformat()}
+    result = go(world.intentions().order(order(horizon_at=act_waits_until)))
+    assert result.horizon_at == act_waits_until
+    if not existing:
+        assert world.kicked[0].admission.deadline_at == act_waits_until
+
+
+def test_what_cortex_or_a_contract_says_is_checked_for_names(world, monkeypatch, caplog):
+    world.kick = ("unconfirmed", "no route for Zebulon")
+    with caplog.at_level("WARNING"):
+        assert "ebulon" not in go(world.intentions().order(order())).detail + caplog.text
+    monkeypatch.setattr("scripts.intention_order.build_carry_request",
+                        lambda *a, **k: IntentionDeliverV1.model_validate({"route": "Zebulon"}))
+    detail = go(world.intentions().order(order())).detail
+    assert "route: literal_error" in detail and "ebulon" not in detail
+
+
+def test_a_name_at_the_cut_is_still_found(world):
+    ordered(world)
+    world.run, world.traces = completed("BLOCKED: " + "x" * (lc.REASON_CAP - 4) + " Zebulon has the key"), [trace()]
+    assert "Zeb" not in go(world.intentions().deliver(deliver_req())).detail

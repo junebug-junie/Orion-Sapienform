@@ -98,7 +98,6 @@ def test_every_part_received_whole_counts():
     [*whole()[:2], receipt(3, chars=299)],                   # cut by one character
     [*whole()[:2], receipt(3)],                              # no result_chars: an older governor, or a shared call
     [*whole()[:2], receipt(3, chars=300, day="2026-12-20")],  # another day's letter
-    [*whole()[:2], receipt(3, chars=300, errors=1)],
     [*whole()[:2], receipt(3, chars=300, kind="self_model")],
     [*whole()[:2], receipt(3, chars=300, args=f"day-letter {DAY} 3 extra")],
     [*whole()[:2], receipt(3, chars=300, args=f"--dig x day-letter {DAY} 3")],
@@ -109,6 +108,18 @@ def test_a_part_that_did_not_come_back_whole_fails_nothing_to_fix_closed(rows):
     verdict = lc.judge(lc.read_reply("NOTHING_TO_FIX: all quiet"), parts=3, read=read)
     assert verdict["kind"] == "unclear" and "2 of 3" in verdict["reason"]
     assert lc.close_from_detail(lc.delivery_detail(verdict)) == {"outcome": "not_carried", "produced": False}
+
+
+def test_a_letter_that_quotes_an_error_line_still_counts_as_read():
+    """The harness counts lines that look like an error. In a letter about bugs that line is the letter's own."""
+    assert lc.parts_read([*whole()[:2], receipt(3, chars=300, errors=1)], DAY, LENGTHS) == [1, 2, 3]
+
+
+def test_an_answer_is_sent_again_for_one_day_longer_than_an_offer():
+    first_too_late = datetime(2026, 12, 24, 8, tzinfo=timezone.utc)  # 01:00 in Denver, three days after the letter's day
+    day = "2026-12-21"
+    assert not lc.worth_storing("offered", day, first_too_late) and lc.worth_storing("refused", day, first_too_late)
+    assert not lc.worth_storing("refused", day, first_too_late + timedelta(days=1))
 
 
 def test_the_command_the_turn_is_told_to_run_is_the_one_that_counts():
@@ -144,7 +155,7 @@ def test_a_run_that_never_got_a_gpu_says_why_and_one_that_did_is_not_never_ran()
     held = {"event": "run.economy_held", "detail": {"reason": "outbid", "binding_constraint": "agent"}}
     assert "outbid" in lc.never_ran_reason([held])
     assert lc.never_ran_reason([held, {"event": "run.waiting_resource", "detail": {}}]) == "queued at the pool"
-    assert lc.never_ran_reason([]) == "queued at the pool"
+    assert lc.never_ran_reason([]) == "no record of the run"
     assert lc.never_ran_reason([held, {"event": "run.resource_granted"}]) is None
 
 

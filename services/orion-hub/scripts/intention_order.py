@@ -322,6 +322,21 @@ def warn_projects_root_mismatch() -> None:
         )
 
 
+def _within_act(order: IntentionOrderV1, src: IntentionSourceV1) -> IntentionSourceV1:
+    """The source with a deadline no later than Prime's own act can wait for, when the order names one."""
+    if order.horizon_at is None or src.horizon_at <= order.horizon_at:
+        return src
+    return src.model_copy(update={"horizon_at": order.horizon_at})
+
+
+def _contract_words(exc: ValueError) -> str:
+    """Which fields broke and how, never their values: pydantic quotes its input, and this input is a letter's task."""
+    errors = getattr(exc, "errors", None)
+    if not callable(errors):
+        return type(exc).__name__
+    return "; ".join(f"{'.'.join(map(str, e.get('loc') or ())) or '-'}: {e.get('type')}" for e in errors())[:300]
+
+
 class IntentionDesk:
     def __init__(self, *, pool_provider: Callable[[], Any], durable: Any,
                  outreach_provider: Callable[[], Any], clock: Callable[[], datetime] | None = None,
@@ -394,6 +409,7 @@ class IntentionDesk:
         src = adapter.adapt(order.event_ref, row, why=order.why, now=self._clock())
         if isinstance(src, str):
             return self._result(order, "refused", detail=src)
+        src = _within_act(order, src)
         try:
             # Before the horizon check: a re-sent order for a run that already exists must follow it (review m3).
             existing = await self.durable.get_run(order.run_id)
@@ -402,7 +418,7 @@ class IntentionDesk:
                 ordered_at = _parse_ts(existing.get("created_at")) if isinstance(existing, Mapping) else None
                 from_order = getattr(adapter, "order_horizon", None)
                 if ordered_at is not None and from_order is not None:
-                    src = src.model_copy(update={"horizon_at": from_order(ordered_at)})
+                    src = _within_act(order, src.model_copy(update={"horizon_at": from_order(ordered_at)}))
                 elif ordered_at is not None and src.source == "chore":
                     # A resend must not push the day-long deadline out. This is not order_horizon:
                     # Prime's act still uses the concern's own 24 h, and the two hours stay the timeout.
@@ -511,8 +527,9 @@ class IntentionDesk:
         try:
             request = build_carry_request(order, src)
         except ValueError as exc:
-            return self._result(order, "refused", detail=f"the order does not fit its contract: {exc}")
+            return self._result(order, "refused", detail=f"the order does not fit its contract: {_contract_words(exc)}")
         answer, said = await self._cortex_kickoff(request, label=f"letter fix {src.route_target}")
+        said = self._letter_desk.clean(said)
         if answer == "accepted":
             logger.info("intention_submitted run=%s corr=%s source=%s horizon=%s route=%s via=cortex", order.run_id,
                         order.correlation_id, src.source, src.horizon_at.isoformat(), src.route)

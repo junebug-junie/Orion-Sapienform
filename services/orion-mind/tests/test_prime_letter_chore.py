@@ -192,5 +192,24 @@ def test_the_act_outlasts_a_run_that_waits_most_of_a_day():
     assert op.act_horizon_sec >= 24 * 3600
 
 
+def test_the_order_carries_the_deadline_the_act_can_wait_for():
+    rt = make(YES, order="unavailable")
+    at(rt, 0)
+    at(rt, 5 * 60)  # Cortex still off five hours later: the same deadline, not a new day
+    assert len(rt.orders) >= 2
+    from datetime import datetime
+    assert {datetime.fromisoformat(o["horizon_at"].replace("Z", "+00:00")) for o in rt.orders} == {T0 + timedelta(hours=24)}
+
+
+def test_letting_go_of_a_run_tells_hub_how_the_letter_ended():
+    rt = make(YES)
+    rt.pages[RUN] = {"status": "running"}
+    at(rt, 0)
+    rt.state = rt.state.model_copy(update={"concerns": []})
+    asyncio.run(rt._let_go_dropped(SimpleNamespace(concerns=SimpleNamespace(
+        drop=[SimpleNamespace(concern_id=CID, why="enough")])), T0 + timedelta(minutes=3)))
+    assert verbs(rt)[-1] == "never_ran" and "refused" not in verbs(rt)
+
+
 def test_t0_is_the_day_after_the_letter():
     assert lc.in_offer_window(DAY, T0) and denver_day(T0) != DAY

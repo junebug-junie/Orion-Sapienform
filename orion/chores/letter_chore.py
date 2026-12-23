@@ -110,6 +110,11 @@ def in_offer_window(day: str, now: datetime) -> bool:
     return _day(day) is not None and first <= date.fromisoformat(day) <= last
 
 
+def worth_storing(verb: str, day: str, now: datetime) -> bool:
+    """A moment Hub did not store is sent again: an offer while it may be made, an answer for one day longer."""
+    return in_offer_window(day, now) or (verb != "offered" and in_offer_window(day, now - timedelta(days=1)))
+
+
 def decide(status: Any, *, letter_open: bool, known_ids: Iterable[str]) -> Optional[str]:
     """The letter date to offer, or None. Any answer that is not a clean read offers nothing."""
     if letter_open or not isinstance(status, dict) or status.get("error"):
@@ -299,12 +304,16 @@ def cited(text: str, shown: Iterable[str]) -> list[str]:
 
 
 def parts_read(receipts: Iterable[Any], day: str, lengths: list[int]) -> list[int]:
-    """Which parts of the letter the turn received whole, from the harness's own record of its commands."""
+    """Which parts of the letter the turn received whole, from the harness's own record of its commands.
+
+    ``result_error_lines`` is not asked: a letter about bugs can hold a line that starts with "Error:". A dig that
+    fails exits non-zero and leaves no receipt.
+    """
     from orion.dig.invocation import is_direct_dig_argv, shell_tokens
 
     found: set[int] = set()
     for row in receipts:
-        if not isinstance(row, Mapping) or row.get("kind") != "dig" or row.get("result_error_lines") != 0:
+        if not isinstance(row, Mapping) or row.get("kind") != "dig":
             continue
         chars = row.get("result_chars")
         if not isinstance(chars, int) or isinstance(chars, bool):
@@ -327,7 +336,7 @@ def read_reply(text: str, *, repo: str = DEFAULT_REPO) -> dict[str, Any]:
     for kind, pattern in (("blocked", _BLOCKED), ("nothing_to_fix", _NOTHING)):
         found = pattern.match(last)
         if found:
-            return {"kind": kind, "reason": " ".join(found.group(1).split())[:REASON_CAP]}
+            return {"kind": kind, "reason": " ".join(found.group(1).split())}  # cut only after the name check: a cut name is not found
     url = pull_url_at_end(last)
     if url and pull_in_repo(url, repo):
         return {"kind": "review", "url": url}
@@ -360,7 +369,7 @@ def close_from_detail(detail: Optional[str]) -> dict[str, Any]:
 
 def never_ran_reason(events: Iterable[Mapping[str, Any]]) -> Optional[str]:
     """Why a run that ended never got a GPU, from its events oldest first. None when it did get one."""
-    reason = "queued at the pool"
+    reason = "no record of the run"
     for row in events:
         event = row.get("event")
         if event == "run.resource_granted":
@@ -380,5 +389,5 @@ __all__ = [
     "close_from_detail", "concern_for", "concern_id_for", "decide", "delivery_detail", "dig_command", "dump_progress",
     "empty_progress", "event_id", "event_ref", "in_offer_window", "judge", "label", "letter_day", "letter_is_open",
     "never_ran_reason", "note", "now_block", "offer_window", "part_lengths", "parts_read", "payload", "placed",
-    "progress_from_raw", "read_reply", "refusal_from_answer", "unstored_offer",
+    "progress_from_raw", "read_reply", "refusal_from_answer", "unstored_offer", "worth_storing",
 ]

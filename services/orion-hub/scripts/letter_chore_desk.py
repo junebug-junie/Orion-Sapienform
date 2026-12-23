@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Mapping, Optional
 
 from orion.chores import letter_chore as lc
@@ -35,6 +35,13 @@ RECEIPTS_SQL = ("SELECT correlation_id, run_artifact->'source_fetches' AS receip
 RUN_EVENTS_SQL = ("SELECT event, payload->'detail' AS detail FROM durable_resource_events WHERE run_id = $1 "
                   "AND event IN ('run.resource_granted', 'run.economy_held', 'run.waiting_resource') "
                   "ORDER BY generated_at, entry_id")
+
+
+# The lasting record of what was offered and answered. The Redis string alone must not carry a no.
+MOMENTS_SQL = ("SELECT payload_json->>'day' AS day, verdict FROM temporal_self_event "
+               "WHERE source_kind = 'letter_chore' AND source_table = 'hub' AND occurred_at >= $1")
+MOMENTS_DAYS = lc.OFFER_DAYS + 3
+ENDED_REASON = "the run got a GPU, and its reply was never delivered"
 
 
 class LetterChoreUnavailable(RuntimeError):
@@ -108,6 +115,10 @@ class LetterChoreDesk:
             return None
         return str(row["note_md"]), str(row["carry_forward_md"] or "")
 
+    def clean(self, text: Optional[str]) -> str:
+        """Another service's words, with private names taken out, before they are logged or stored."""
+        return clean_reason(text, hashes_loader=self._hashes_loader)
+
     # --- Prime's questions ----------------------------------------------------------------------
 
     async def status(self) -> dict[str, Any]:
@@ -115,8 +126,11 @@ class LetterChoreDesk:
         try:
             found = await self._sql("fetchval", LATEST_SQL, *lc.offer_window(self._clock()))
             progress = await self._load()
+            moments = await self._sql("fetch", MOMENTS_SQL, self._clock() - timedelta(days=MOMENTS_DAYS))
         except LetterChoreUnavailable as exc:
             return {"day": None, "error": str(exc)}
+        for key, verdict in (("offered_days", "offered"), ("refused_days", "refused"), ("taken_days", "taken")):
+            progress[key] = sorted({*progress[key], *(m["day"] for m in moments if m["verdict"] == verdict and m["day"])})
         return {"day": found.isoformat() if found is not None else None, "error": None,
                 **{k: progress[k] for k in ("offered_days", "refused_days", "taken_days")},
                 "states": {day: card.get("state") for day, card in progress["letters"].items()}}
@@ -139,11 +153,17 @@ class LetterChoreDesk:
         return {"stored": True}
 
     async def _never_ran(self, day: str, card: dict[str, Any]) -> dict[str, Any]:
-        """Prime's run ended. Its own events say whether it ever got a GPU."""
+        """Prime's run ended with no delivered reply. Its own events say whether it ever got a GPU: if not, it never ran;
+        if it did, the letter ends unclear, so no letter stays "taken" for good."""
         run_id = intention_run_id(lc.concern_id_for(day))
         rows = await self._sql("fetch", RUN_EVENTS_SQL, run_id)
         reason = lc.never_ran_reason([{"event": r["event"], "detail": _loads(r["detail"])} for r in rows])
         if reason is None:
+            if card.get("state") not in lc.DELIVERED:
+                await self._event(day, "unclear", {"concern_id": lc.concern_id_for(day), "act_id": card.get("act_id"),
+                                                   "run_id": run_id, "reason": ENDED_REASON})
+                await self._note(day, verdict="unclear", reason=ENDED_REASON)
+                await self._close_now(day, card, [])
             return {"stored": False, "ran": True}
         facts = {"concern_id": lc.concern_id_for(day), "act_id": card.get("act_id"), "run_id": run_id,
                  "reason": clean_reason(reason, hashes_loader=self._hashes_loader)}
@@ -209,7 +229,7 @@ class LetterChoreDesk:
         read = lc.parts_read([x for r in rows for x in (_loads(r["receipts"]) or [])], day, lengths)
         verdict = lc.judge(lc.read_reply(text, repo=repo_name()), parts=len(lengths), read=read)
         if verdict.get("reason"):
-            verdict["reason"] = clean_reason(verdict["reason"], hashes_loader=self._hashes_loader)
+            verdict["reason"] = clean_reason(verdict["reason"], hashes_loader=self._hashes_loader)[: lc.REASON_CAP]
         facts = {"concern_id": req.concern_id, "act_id": card.get("act_id"), "run_id": req.run_id,
                  "pr_url": verdict.get("url"), "reason": verdict.get("reason"),
                  "note_md_chars": len(letter[0]), "carry_forward_chars": len(letter[1]),

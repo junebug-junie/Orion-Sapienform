@@ -1811,6 +1811,7 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
                 self.intentions = it.update_open(self.intentions, op.model_copy(update={"detached": True}))
                 logger.info("prime_intention_detached concern=%s (dropped after its turn answered it)", op.concern_id)
                 continue
+            await self._letter_never_ran(op)  # Hub writes how the letter ended
             await self._close_intention(op, now, outcome="let_go", produced=False,
                                         note=f"{INTENTION_OUTCOME_LET_GO_PREFIX} {drop.why[:200] or 'no reason given'}")
 
@@ -1838,6 +1839,7 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
             return
         if op.order_status not in ("submitted", "exists"):
             if it.past_horizon(op, now):
+                await self._letter_never_ran(op)
                 await self._close_intention(op, now, outcome="expired", produced=False,
                                             note=f"never ordered before the horizon ({op.order_detail or 'no answer'})")
             elif it.order_due(op, now):
@@ -1981,7 +1983,7 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         if not stored:
             logger.info("prime_letter_chore_lived_unstored verb=%s day=%s err=%s", verb, day, err or data)
         self._letter_lived_pending = [p for p in self._letter_lived_pending if p != (verb, day)]
-        if not stored and letter_chore.in_offer_window(day, now):
+        if not stored and letter_chore.worth_storing(verb, day, now):
             self._letter_lived_pending.append((verb, day))
 
     async def _letter_never_ran(self, op: it.PrimeIntentionOpenV1) -> tuple[bool, Optional[str]]:
@@ -2003,6 +2005,7 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         if result is None or result.status in ("unavailable", "not_ready"):
             detail = (err if result is None else (result.detail or result.status)) or "unavailable"
             if it.past_horizon(op, now):
+                await self._letter_never_ran(op)
                 await self._close_intention(op, now, outcome="not_carried", produced=False,
                                             note=f"the letter fix was not delivered before the horizon: {detail}")
                 return
@@ -2022,9 +2025,10 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
                                  correlation_id=op.correlation_id, prime_act_id=op.act_id, why=op.why or "taken on",
                                  timeout_sec=it.turn_timeout_sec(
                                      op.event_ref, float(getattr(self.s, "PRIME_INTENTION_TURN_TIMEOUT_SEC",
-                                                                 INTENTION_TURN_TIMEOUT_SEC))))
+                                                                 INTENTION_TURN_TIMEOUT_SEC))),
+                                 horizon_at=op.horizon_at if op.source == letter_chore.SOURCE else None)
         data, err = await self._post(f"{self.s.PRIME_HUB_URL.rstrip('/')}{INTENTION_ORDER_PATH}",
-                                     order.model_dump(mode="json"))
+                                     order.model_dump(mode="json", exclude_none=True))
         result: Optional[IntentionOrderResultV1] = None
         if data is not None:
             try:

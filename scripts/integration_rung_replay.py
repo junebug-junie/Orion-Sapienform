@@ -300,7 +300,8 @@ def main() -> int:
             for p, why in c["passes_not_measured"].items():
                 print(f"    not measured: {p} {why}")
             print("    not ruled out (pass 3a above with no link): "
-                  + ", ".join(f"{k} {v[ir.HEADLINE]['above']:.0%}" for k, v in c["7_slow_changes"].items()))
+                  + ", ".join(f"{k} {v[ir.HEADLINE]['above']:.0%}" for k, v in c["7_slow_changes"].items()), flush=True)
+            save(args.out, out)  # the whole run takes over an hour: a run that is stopped keeps the steps it finished
     if args.score_real:
         from scripts.integration_rung_real import score_real  # kept apart so a controls run cannot reach it
         # Saved as soon as the scores exist, and again after the side checks: a real result is never lost.

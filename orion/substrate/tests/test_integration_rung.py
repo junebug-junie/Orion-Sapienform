@@ -439,6 +439,13 @@ def test_judge_fails_on_a_pair_leak_and_carries_the_worst_outage_rate():
     assert ic.outage_reads(judged()) == 0.04
 
 
+def test_both_versions_leak_columns_cover_the_same_drivers():
+    """The main parts leave room for 0.48, so main is judged up to 0.5. The column to read beside outreach must be too."""
+    j = judged(leak=("juniper", 0.5, ir.HEADLINE), limit=0.75, sight=0.48)
+    assert j["worst_leak_up_to_the_main_limit"]["above"] == 1.0
+    assert judged(leak=("juniper", 1.5, ir.HEADLINE), limit=1.5, sight=0.48)["worst_leak_up_to_the_main_limit"]["above"] == 0.0
+
+
 def test_judge_passes_a_clean_run_and_carries_what_the_strict_pass_finds():
     j = judged()
     assert j["passed"] and not j["leaks_beyond_the_limit"] and not j["not_tested"]
@@ -827,7 +834,10 @@ def test_a_controls_run_never_looks_at_how_the_real_parts_line_up(tmp_path, monk
     monkeypatch.setattr(ic, "DRIVES", (0.5,))
     monkeypatch.setattr(rp, "pool_runner", lambda world, workers: ic.serial(world, 10))
     monkeypatch.setattr(sys, "argv", ["x", "--out", str(tmp_path), "--runs", "1", "--main-only"])
+    saves, save = [], rp.save
+    monkeypatch.setattr(rp, "save", lambda where, out: (saves.append("runtime_s" in out), save(where, out)))
     assert rp.main() == 0
+    assert saves == [False, True]  # after the step, and again at the end: a stopped run keeps what it finished
     assert "refused" not in json.loads((tmp_path / "results.json").read_text())["versions"]["main"]  # it got as far as the controls
     out = json.loads((tmp_path / "results.json").read_text())
     assert out["real_window_scored"] is False and "sentence" not in out

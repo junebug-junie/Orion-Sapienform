@@ -410,7 +410,8 @@ def judge(res: Mapping[tuple, dict], runs: int, limit: float, sight: float | Non
         return dict(zip(("above", "where"), max(got)))
 
     out["worst_judged_leak"] = worst(None)
-    out["worst_leak_up_to_the_main_limit"] = worst(sight)  # the same drivers in both versions, to read side by side
+    # The same drivers in both versions, to read side by side: the main parts' own limit, rounded up as drive_limit does.
+    out["worst_leak_up_to_the_main_limit"] = worst(next((d for d in DRIVES if d >= sight), DRIVES[-1]))
     out["failures"], out["passed"] = fails, not fails
     return out
 

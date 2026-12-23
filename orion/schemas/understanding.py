@@ -23,6 +23,12 @@ CLAIM_TEXT_MIN = 12
 CLAIM_TEXT_MAX = 280
 CITATION_LABEL_MAX = 280
 
+UNDERSTANDING_WORKFLOW = "mind.understanding"
+UNDERSTANDING_RUN_PREFIX = "mind-understanding-"
+# The graph's node order, admitted shell included (services/orion-durable-runs/app/understanding_graph.py).
+UNDERSTANDING_NODES: tuple[str, ...] = ("gather", "resource_request", "resource_wait", "synthesize", "verify_and_persist",
+                                        "schedule_grade", "finish")
+
 UnderstandingTriggerKind = Literal["chat_turn", "away_winner"]
 UnderstandingGradeStatus = Literal["not_checked_yet", "graded", "never_checked", "thrown_out"]
 UnderstandingDropReason = Literal["evidence_expired", "evidence_unreadable", "superseded", "contradicted", "resolved",
@@ -45,6 +51,19 @@ UnderstandingRefusalReason = Literal[
 
 class _Forbid(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+class UnderstandingRunBriefV1(_Forbid):
+    """One run's whole input. Everything else is read when the run gathers, so a run that waited sees what is new.
+
+    ``understanding`` is a required literal: it keeps this brief from matching another workflow's in the request union."""
+
+    understanding: Literal["mind.understanding"]
+    trigger_kind: UnderstandingTriggerKind
+    trigger_ref: str = Field(min_length=1, max_length=300)  # a temporal_self_event id, or attention_win_offer:<win_id>
+    trigger_at: AwareDatetime  # when the trigger was stored: the poller's cursor
+    llm_route: Literal["metacog_background"] = "metacog_background"
+    timeout_sec: float = Field(gt=0)
 
 
 class UnderstandingCitationV1(_Forbid):

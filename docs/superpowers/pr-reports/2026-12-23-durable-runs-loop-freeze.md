@@ -49,6 +49,15 @@ On a synthetic table of 14.3k tasks and 129k checkpoints, all of them admitted t
 | Old | 39.4 s | 5.7 s | 36.0 s |
 | New | 11.5 s | 0.05 s | 0.4 s |
 
+A harder table, asked for by Orion: 14,281 tasks and 125k checkpoints, with 1,450 finished and 25 unfinished tasks that are not admitted, and three `temporal_self` day tasks of 5,321 extra stored values each that kept moving. The new sweep ran while status reads went on:
+
+| | Took | Checkpoints read | Longest stall | Slowest status read |
+|---|---|---|---|---|
+| First sweep | 17.0 s | 14,281 | 0.23 s | 0.015 s |
+| Later sweeps | 0.4 s | 3 | 0.04 s | 0.010 s |
+
+The newest-id query named the same checkpoint as the old listing for all 14,281 tasks. It took 0.29 s, from the primary key index alone.
+
 ## Current architecture
 
 Every 120 s `DurableRunner.unfinished_threads` listed every checkpoint of every thread with its blobs and writes, decoded them on the event loop, and kept the newest per thread. `PersonalityValues._guard` scored about 5,600 options against 18 tendencies in Python on the same loop.
@@ -124,7 +133,7 @@ ORION_DEPLOY_ASK="rebuild and restart orion-durable-runs for issue #5219" bash s
 ## Risks / concerns
 
 - Severity: medium
-- Concern: the newest-id query has not run on the live table, because the read-only login cannot see it. On the synthetic copy it took 0.36 s.
+- Concern: the newest-id query has not run on the live table, because the read-only login cannot see it. On two synthetic copies it took 0.29 and 0.36 s.
 - Mitigation: `durable_run_sweep_window took_s` shows it on the first sweeps. It was 92 to 141 s before.
 - Severity: low
 - Concern: the first sweep after a restart reads one checkpoint for each of about 14k tasks, and the service waits for it before it answers.

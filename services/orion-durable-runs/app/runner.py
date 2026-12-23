@@ -312,7 +312,10 @@ class DurableRunner:
             ),
         }
         # thread_id -> what the last sweep learned from that thread's newest checkpoint (`unfinished_threads`).
-        # Checkpoints never change once written, so a head is read again only when its checkpoint_id moves.
+        # A head is read again only when its checkpoint_id moves. That rests on this: a row's content never changes
+        # under the same id. The graphs are the only writers and every new state gets a new id (the saver's upsert
+        # can touch an existing id only to write that same checkpoint again), its blobs are DO NOTHING on conflict,
+        # and app/checkpoint_prune.py only deletes. Code that UPDATEs a checkpoint in place would break the sweep.
         self._sweep_heads: dict[str, _SweepHead] = {}
         self._sweep_lock = asyncio.Lock()
         self._active: dict[str, asyncio.Task[None]] = {}

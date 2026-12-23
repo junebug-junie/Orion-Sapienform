@@ -34,6 +34,9 @@ _REBUILD_LIMIT_SEC = 200.0
 # After a kill, no new rebuild for this long. The next one would most likely be killed too, and each
 # costs a round nearly its whole wait (Orion, PR #5837 r3 Q1). Callers hear "unavailable" at once.
 _AFTER_KILL_SEC = 600.0
+# After any other failure, a short pause: callers queued behind the failed one would else each start
+# another rebuild in turn.
+_AFTER_FAILURE_SEC = 60.0
 _no_rebuild_before = 0.0
 _rebuild_lock = threading.Lock()
 _rebuild: "_Rebuild | None" = None
@@ -164,10 +167,10 @@ def _cached_live_atlas() -> Any:
     """The live atlas, reused for ``_ATLAS_TTL_SEC`` after a successful read.
 
     One rebuild at a time. A caller that arrives while one runs waits for it and gets the same
-    answer, a failure included. The next caller after a failure starts a new one, except after a
-    kill: then every caller gets None at once for ``_AFTER_KILL_SEC``.
+    answer, a failure included. After a failure every caller gets None at once for
+    ``_AFTER_FAILURE_SEC``, or ``_AFTER_KILL_SEC`` when the child was killed; then one tries again.
     """
-    global _atlas_cache, _rebuild
+    global _atlas_cache, _rebuild, _no_rebuild_before
     with _rebuild_lock:
         now = time.monotonic()
         if _atlas_cache is not None and now - _atlas_cache[0] < _ATLAS_TTL_SEC:
@@ -175,7 +178,7 @@ def _cached_live_atlas() -> Any:
             return _atlas_cache[1]
         running = _rebuild
         if running is None and now < _no_rebuild_before:
-            log.warning("body_map_rebuild_refused after_a_kill next_try_in_sec=%.0f", _no_rebuild_before - now)
+            log.warning("body_map_rebuild_refused after_a_failure next_try_in_sec=%.0f", _no_rebuild_before - now)
             return None
         if running is None:
             mine = _rebuild = _Rebuild()
@@ -190,6 +193,8 @@ def _cached_live_atlas() -> Any:
         with _rebuild_lock:
             if mine.atlas is not None:
                 _atlas_cache = (time.monotonic(), mine.atlas)
+            else:
+                _no_rebuild_before = max(_no_rebuild_before, time.monotonic() + _AFTER_FAILURE_SEC)
             _rebuild = None
         mine.done.set()
     return mine.atlas

@@ -192,8 +192,11 @@ def test_callers_at_the_same_time_share_one_rebuild(monkeypatch, answer):
     monkeypatch.setattr(bm, "_atlas_in_child", slow)
     assert _together(4) == [answer] * 4
     assert len(calls) == 1
+    assert bm._cached_live_atlas() is answer
+    assert len(calls) == 1   # a map is kept; a failure is answered at once for a short while
+    monkeypatch.setattr(bm, "_no_rebuild_before", 0.0)
     bm._cached_live_atlas()
-    assert len(calls) == (2 if answer is None else 1)   # a failure is tried again, a map is kept
+    assert len(calls) == (2 if answer is None else 1)   # and then tried again
 
 
 def test_a_rebuild_that_raises_does_not_leave_the_next_caller_waiting(monkeypatch):
@@ -205,4 +208,5 @@ def test_a_rebuild_that_raises_does_not_leave_the_next_caller_waiting(monkeypatc
         bm._cached_live_atlas()
     good = object()
     monkeypatch.setattr(bm, "_atlas_in_child", lambda: good)
+    monkeypatch.setattr(bm, "_no_rebuild_before", 0.0)
     assert _together(1) == [good]

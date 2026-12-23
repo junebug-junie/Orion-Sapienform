@@ -2857,6 +2857,48 @@ def test_her_chat_ask_does_not_wait_for_a_cold_body_map(monkeypatch):
     run("fake", monkeypatch, scenario, review_brief_enabled=True)
 
 
+def test_a_round_sent_again_still_says_why_it_has_no_map(monkeypatch):
+    """durable-runs down fails the map AND the submit. The prompt Orion finally reads is the resubmitted one."""
+    async def scenario(w):
+        w.durable.preview_exc = RuntimeError("connection refused")
+        real_submit = w.durable.submit
+
+        async def refused(_request):
+            raise RuntimeError("connection refused")
+
+        w.durable.submit = refused
+        await _open_code_diff(w)
+        w.clock.to_next_hour()
+        await w.loop.tick()
+        assert not w.durable.submits and w.durable.preview_calls == [77]
+        w.durable.submit, w.durable.preview_exc = real_submit, None
+        w.durable.replies = [FakeDurable.PENDING]
+        await w.loop.tick()
+        assert w.durable.preview_calls == [77]   # the stored row is reused
+        assert f"({srl.MAP_UNREACHABLE})" in w.durable.submits[-1]["prompt"]
+
+    run("fake", monkeypatch, scenario, review_brief_enabled=True)
+
+
+@pytest.mark.parametrize("exc, payload, said", [
+    (srl.asyncio.TimeoutError(), None, "MAP_NOT_READY"),
+    (RuntimeError("ReadTimeout: "), None, "MAP_NOT_READY"),
+    (RuntimeError("http_500"), None, "MAP_LOOKUP_FAILED"),
+    (RuntimeError("ConnectError: refused"), None, "MAP_UNREACHABLE"),
+    (None, {"error": "disabled"}, "MAP_OFF"),
+    (None, {"error": "HTTPError: 403"}, "MAP_LOOKUP_FAILED"),
+])
+def test_the_reason_for_no_map_is_the_true_one(monkeypatch, exc, payload, said):
+    async def scenario(w):
+        w.durable.preview_exc, w.durable.previews[77] = exc, payload
+        why: list = []
+        deadline = asyncio.get_running_loop().time() + 5
+        assert await w.loop._fetch_body_map_preview(77, deadline=deadline, why=why) is None
+        assert why == [getattr(srl, said)]
+
+    run("fake", monkeypatch, scenario, review_brief_enabled=True)
+
+
 def test_one_rounds_threads_share_one_wait_for_body_maps(monkeypatch):
     """The wait is for the round: with the time used up, the later threads are not asked for one by one."""
     async def scenario(w):

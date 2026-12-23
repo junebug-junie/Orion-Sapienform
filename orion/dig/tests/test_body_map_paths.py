@@ -58,6 +58,7 @@ def test_a_successful_atlas_read_is_reused(tmp_path, monkeypatch):
         return sentinel
 
     monkeypatch.setattr(bm, "_atlas_cache", None)
+    monkeypatch.setattr(bm, "_no_rebuild_before", 0.0)
     monkeypatch.setattr(bm, "_atlas_in_child", once)
     first = map_changed_paths(["services/orion-hub/app/main.py"], root=tmp_path, importers={})
     second = map_changed_paths(["services/orion-hub/app/main.py"], root=tmp_path, importers={})
@@ -75,8 +76,10 @@ def test_a_failed_atlas_read_is_not_reused(tmp_path, monkeypatch):
         return None
 
     monkeypatch.setattr(bm, "_atlas_cache", None)
+    monkeypatch.setattr(bm, "_no_rebuild_before", 0.0)
     monkeypatch.setattr(bm, "_atlas_in_child", fail)
     first = map_changed_paths(["services/orion-hub/app/main.py"], root=tmp_path, importers={})
+    monkeypatch.setattr(bm, "_no_rebuild_before", 0.0)   # the short pause after a failure is over
     second = map_changed_paths(["services/orion-hub/app/main.py"], root=tmp_path, importers={})
     assert calls["n"] == 2
     assert first.atlas_unavailable is True and second.atlas_unavailable is True
@@ -98,6 +101,7 @@ def test_a_cached_atlas_is_reread_after_its_time(tmp_path, monkeypatch):
         return _Atlas()
 
     monkeypatch.setattr(bm, "_atlas_in_child", once)
+    monkeypatch.setattr(bm, "_no_rebuild_before", 0.0)
     monkeypatch.setattr(bm, "_atlas_cache", (time.monotonic() - bm._ATLAS_TTL_SEC - 1, _Atlas()))
     mapped = map_changed_paths(["services/orion-hub/app/main.py"], root=tmp_path, importers={})
     assert calls["n"] == 1

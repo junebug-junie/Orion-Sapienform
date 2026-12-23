@@ -218,7 +218,7 @@ def body_change_fence_note(
         lines.append(
             "Hub could not read a body map for this pull request"
             + (f" ({map_error})" if map_error else "")
-            + ". This round goes without it; Hub asks again in this thread's next round. "
+            + ". This round goes without it. "
             "Write `organs: NONE`. Do not invent organ ids."
         )
     elif atlas_unavailable:

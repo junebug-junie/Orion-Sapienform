@@ -128,9 +128,10 @@ BODY_MAP_WAIT_SEC = 240.0
 # it, but durable-runs keeps building, and a round in the next half hour has it.
 BODY_MAP_WAIT_FOR_ASK_SEC = 30.0
 # Why a thread has no body map, in the words Orion's prompt carries (Orion, PR #5837 r1 Q4).
-MAP_NOT_READY = "it was still being built when Hub's wait ran out"
+MAP_NOT_READY = "it was not ready when Hub's wait ran out"
 MAP_UNREACHABLE = "durable-runs, which builds it, did not answer"
 MAP_LOOKUP_FAILED = "the lookup failed in durable-runs"
+MAP_OFF = "body maps are switched off in durable-runs"
 MAP_NO_FILES = "GitHub's file list for it came back empty"
 BUDGET_RESTORE_SEC = 86400.0
 UNPARSED_REASON = "orion_reply_unparsed"
@@ -1060,6 +1061,9 @@ class SessionRoundupLoop:
         # round-up id -> _diff_heads of the threads it took (this process only; a restart forgets it, and the round's
         # records then say the head was not recorded).
         self._round_heads: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        # (round-up id, thread id) -> why that thread has no body map, for a round submitted again: the stored row keeps
+        # no reason (this process only; after a restart the prompt says there is no map, without why).
+        self._map_why: Dict[Tuple[str, str], str] = {}
         # A durable-runs outage: when it began, and the bucket it was last logged in (_durable_seen).
         self._durable_down_since: Optional[datetime] = None
         self._durable_down_warned: Optional[datetime] = None
@@ -2026,12 +2030,13 @@ class SessionRoundupLoop:
                 pr_number, type(exc).__name__, core.one_line(str(exc), 200),
             )
             waited_out = isinstance(exc, asyncio.TimeoutError) or str(exc).startswith("ReadTimeout")
-            why.append(MAP_NOT_READY if waited_out else MAP_UNREACHABLE)
+            answered = str(exc).startswith("http_")   # DurableRunsClient: an error status, so it did answer
+            why.append(MAP_NOT_READY if waited_out else MAP_LOOKUP_FAILED if answered else MAP_UNREACHABLE)
             return None
         if not isinstance(data, dict) or data.get("error"):
             err = data.get("error") if isinstance(data, dict) else "bad_payload"
             logger.warning("session_roundup_body_map_preview_failed pr=%s err=%s", pr_number, core.one_line(err, 200))
-            why.append(MAP_LOOKUP_FAILED)
+            why.append(MAP_OFF if err == "disabled" else MAP_LOOKUP_FAILED)
             return None
         return data
 
@@ -2060,6 +2065,8 @@ class SessionRoundupLoop:
         if row is not None:
             organs = row.get("prompt_organ_ids")
             shown = list(organs) if isinstance(organs, list) else None
+            if shown is None and (roundup_id, tid) in self._map_why:
+                why.append(self._map_why[(roundup_id, tid)])
             return shown, bool(row.get("atlas_unavailable")), prior
         preview = await self._fetch_body_map_preview(pr, deadline=deadline, why=why)
         if preview is None:
@@ -2096,6 +2103,10 @@ class SessionRoundupLoop:
         except Exception as exc:  # noqa: BLE001 -- the prompt still goes out; the answer path inserts again
             logger.warning("session_roundup_review_brief_upsert_failed roundup=%s thread=%s err=%s",
                            roundup_id, tid, type(exc).__name__)
+        if why:
+            while len(self._map_why) >= 200:
+                self._map_why.pop(next(iter(self._map_why)))
+            self._map_why[(roundup_id, tid)] = why[0]
         shown_n = "failed" if organs is None else str(len(organs))
         logger.info(
             "session_roundup_body_map_preview roundup=%s pr=%s organs=%s atlas_unavailable=%s",

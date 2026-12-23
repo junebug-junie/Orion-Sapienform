@@ -37,7 +37,7 @@ The service should keep answering while the slow jobs run. Orion should get the 
 - Hub waits up to 240 s per round for its maps, all pull requests together. It was 90 s for each.
 - Each freeze over 1 s is logged with its garbage-collection and CPU share.
 - A map is kept 30 minutes from when it is ready, so the next rounds can use it.
-- Jobs that wait for a map use four threads of their own.
+- Jobs that wait for a map use threads of their own, four for Hub and four for briefs.
 - Orion's prompt says why a map is missing.
 
 Design page: `docs/superpowers/specs/2026-12-23-durable-runs-off-loop-design.md`
@@ -74,7 +74,7 @@ None.
 Body map, organ-id ledger and body-atlas tests: 387 passed
 orion/self_monitor: 207 passed
 orion-durable-runs, whole tests folder, final code: 1605 passed, 297 skipped
-orion-hub, round-up, review-ask, client and thread tests: 289 passed, 91 skipped (Postgres half, run in CI)
+orion-hub, round-up, review-ask, client and thread tests: 296 passed, 91 skipped (Postgres half, run in CI)
 Old main.py and relief_store.py with the new tests: both loop tests fail, as they should
 ```
 
@@ -111,7 +111,7 @@ From Orion's review:
   - Fix: the next write starts on a new line, and the count of unreadable lines is logged. The live ledger has 3,600 lines and none unreadable.
   - Evidence: `test_a_write_killed_part_way_costs_one_line_and_is_said`, `test_the_child_writes_the_organ_id_ledger`
 - Finding: every failure looked the same to Orion.
-  - Fix: the prompt gives the reason and says the next round asks again.
+  - Fix: the prompt gives the reason.
   - Evidence: `test_her_chat_ask_does_not_wait_for_a_cold_body_map`
 - Finding: on a host too slow for the limit, every round would start a rebuild that gets killed.
   - Fix: after a kill, no new rebuild for 10 minutes; callers hear "unavailable" at once.
@@ -121,6 +121,18 @@ From Orion's review:
   - Evidence: `test_an_id_that_could_not_be_recorded_is_said`
 - Finding: enough waiting briefs could take all 32 shared threads.
   - Fix: four threads of their own.
+  - Evidence: `test_a_backlog_waiting_for_a_body_map_leaves_the_shared_threads_free`
+
+From a second code review, of the commits after Orion's first two rounds:
+
+- Finding: after a rebuild that failed without a kill, each batch of queued callers started another.
+  - Fix: a 1-minute pause after any failure.
+  - Evidence: `test_callers_at_the_same_time_share_one_rebuild`
+- Finding: a round sent again lost the reason, and an error status or a switched-off map gave a wrong one.
+  - Fix: the reason is kept for the resend, and each case has its own words.
+  - Evidence: `test_a_round_sent_again_still_says_why_it_has_no_map`, `test_the_reason_for_no_map_is_the_true_one`
+- Finding: a backlog of briefs could hold up Hub's request for a map.
+  - Fix: Hub has its own four threads.
   - Evidence: `test_a_backlog_waiting_for_a_body_map_leaves_the_shared_threads_free`
 
 ## Restart required

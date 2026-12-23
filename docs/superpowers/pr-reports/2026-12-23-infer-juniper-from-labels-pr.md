@@ -175,5 +175,9 @@ shared files. Nothing in them changes behavior.
 
 ## Risks
 
+- Orion cannot read the labelled pictures, the face crops, the person bars or the live presence rows with their own role. They take the
+  album size and scores from `who.face`. A read grant would need its own column list.
+- Nothing alerts when the visit row stops being rewritten; the brief's diagnostics show `perception_who: no_fresh_row`.
+- The words still change now and then (14 times in about 190 minutes on the one long laptop visit).
 - A wrong "(from the face)" for someone who looks like her, at her own camera. Said with its ground, not taken back later (issue #5788).
 - Cost, measured on athena: 0.4 to 0.9 s of database work per open visit per minute, bounded at 40 faces and 200 album faces per person. Passes were at most 65 s apart in the 4 hours before; the row expires at 5 minutes.

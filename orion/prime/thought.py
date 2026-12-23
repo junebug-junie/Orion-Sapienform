@@ -368,10 +368,10 @@ _PROCESSES_ACTIONS_ACCEPT = '"action": "keep" | "set_aside" | "join" | "split" |
 _PROCESSES_SPLIT_LINE = '- join: the same thing as another thread; add "with_thread_id". split: add "item_ids", the findings that belong to another matter.'
 _PROCESSES_ACCEPT_LINE = '\n- accept: what a changed region does now is its new normal (only on findings marked "a region that changed, it can be accepted").'
 # The two ref fields are written in the template, not only in the paragraph above. Replayed on 7 real agenda wakes (2026-12-23, 35 thoughts
-# an arm): a thread answer carried directions 0 of 35 times without fields here, 18 of 35 with them.
+# an arm): a thread answer carried directions 0 of 35 times without fields here, and 10 of 21 with these two.
 # "domains" is left out on purpose. The reader still takes it, but Prime is not shown the domain of a thread's starts, and a domain list
-# takes every start outside it out of the draw until a widen. In that replay 23 of the 37 answers that gave domains cut a start of their own
-# thread, and 6 cut all of them. Narrowing by domain is the steer move's.
+# takes every start outside it out of the draw until a widen. With "domains" in the template too, 18 of 35 answers carried directions, but
+# 23 of the 37 answers that gave domains cut a start of their own thread, and 6 cut all of them. Narrowing by domain is the steer move's.
 _REPLY_DIRECTIONS = ', "prefer_refs": [], "avoid_refs": []'
 _REPLY_THREADS = '"threads": [] | [{"thread_id": "<thread_id>", "action": "keep" | "set_aside" | "join" | "split", "reason": "..."' + _REPLY_DIRECTIONS + '}],\n '
 _REPLY_THREADS_ACCEPT = ('"threads": [] | [{"thread_id": "<thread_id>", "action": "keep" | "set_aside" | "join" | "split" | "accept", "reason": "..."'

@@ -229,7 +229,7 @@ SHOWN = Shown(threads={"t1", "t2"}, items={"i1"}, refs={"want:charger", "m:1"}, 
 
 def test_the_reply_template_shows_a_thread_answers_ref_fields_and_they_are_read():
     """Replay of 7 real agenda wakes on the live model (2026-12-23): with the fields only in the paragraph, 0 of 35 thread answers carried
-    directions; with them in the reply template, 18 of 35. So the template must show them, with and without accept."""
+    directions; with the two ref fields in the reply template, 10 of 21. So the template must show them, with and without accept."""
     fields = '"reason": "...", "prefer_refs": [], "avoid_refs": []}],'
     for prompt in (system_prompt(None, processes=True), system_prompt(None, processes=True, accept_threads=True)):
         reply = prompt[prompt.index("Reply with ONE JSON object"):]

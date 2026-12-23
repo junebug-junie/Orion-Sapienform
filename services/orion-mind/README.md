@@ -213,8 +213,10 @@ explorers and sentinels found, grouped into threads that Prime can answer. orion
   says so, and a part that could not be read says that. The mode of a look is never read.
 - **Answers.** `threads` in Prime's reply: keep, set aside, join, split, accept, each read alone. A bad one becomes a line in the next frame. An
   answer may carry directions for the next look from that thread (`prefer_refs`, `avoid_refs`, `domains`). The reply template in the prompt
-  shows those three fields, because Prime did not use them while they were only described in a paragraph: replayed on 7 real agenda wakes on
-  2026-12-23, 0 of 35 thread answers carried directions without them in the template and 18 of 35 with them. Two
+  shows the two ref fields, because Prime did not use them while they were only described in a paragraph: replayed on 7 real agenda wakes on
+  2026-12-23, 0 of 35 thread answers carried directions without fields in the template and 10 of 21 with them. It does not show `domains`:
+  a domain list takes every start outside it out of the draw until a widen, Prime is not shown the domain of a start, and in that replay 23
+  of the 37 answers that gave domains cut a start of their own thread. A ref named in both lists is left out of both and told. Two
   larger moves: `commission_look` and `steer`, both verb `look` in the act ledger. No share of them is held back at random.
 - **`commission_look` runs through cortex** (`skills.exploration.commission_look.v1`). orion-mind waits up to 20 s for orion-cortex-exec, whose verb posts
   the look back to `POST /agenda/looks`. Only a look this process waits for is taken. No answer in time is not a yes and is not tried again.

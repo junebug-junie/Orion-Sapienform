@@ -40,7 +40,7 @@ Juniper can upload a bill PDF on the Orion Energy tab, check the numbers it fill
 - `orion/energy/bill_text.py` reads a bill's text. Unclear values stay blank, and charge lines are returned only when they add up to the total.
 - Hub writes the JSON file orion-energy already reads. orion-energy stays the only publisher of a bill.
 - Hub's database login gets read access to `energy_bill_actual`.
-- orion-prediction ignores the old end date of a re-issued bill, and grades settled guesses again when the bill changes (`bill_bets_regraded` in its log).
+- orion-prediction ignores the old end date of a re-issued bill, and grades settled guesses again when the bill changes. The first grading time and every replaced grade are kept.
 - Hub refuses a save while a hand-dropped bill file is still waiting to be read.
 
 ## Outcome moved
@@ -71,7 +71,7 @@ Hub (routes, static page, compose mount, settings), `orion/energy`, orion-predic
 - Removed: none
 - Renamed: none
 - Behavior changed: orion-prediction uses only the newest bill per start date for meter reads
-- Compatibility notes: no bus channel or schema changed
+- Compatibility notes: no bus channel or bus schema changed. New nullable column `prediction_bill_forecast.regrades` (`manual_migration_prediction_bill_forecast_regrades_v1.sql`, additive, applied by the post-pull step)
 
 ## Env/config changes
 
@@ -88,7 +88,7 @@ Hub (routes, static page, compose mount, settings), `orion/energy`, orion-predic
 orion/energy/tests + Hub bill routes + Hub tab wiring: 248 passed
 Hub Orion Energy browser smoke (Chromium): 3 passed
 orion-energy-bills.test.js: 5 passed
-orion-prediction tests/test_bill_forecast.py: 21 passed
+orion-prediction tests/test_bill_forecast.py: 23 passed, one of them running the real UPDATE on a disposable Postgres
 tests/test_sql_grant_scan.py: 99 passed
 ```
 
@@ -136,7 +136,7 @@ Also here: `services/orion-hub/evals/retro_play_panel.mjs` failed once in CI on 
 
 ## Restart required
 
-Each step needs Juniper's yes. The grant comes first.
+Each step needs Juniper's yes. The grant comes first. The `regrades` migration must be applied before orion-prediction starts; the deploy wrapper refuses otherwise.
 
 ```bash
 docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-22_grant_orion_hub_energy_bill_actual.sql

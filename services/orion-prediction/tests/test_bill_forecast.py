@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import os
 import re
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -209,6 +210,14 @@ def test_lifecycle_daily_bets_settle_on_the_bill_and_grade_as_one_answer():
     assert rec["forecast.energy.bill_usd"].n_graded == 1
 
 
+def test_equal_stamps_pick_the_same_bill_in_any_row_order():
+    a = EnergyBillActualV1(**_bill(date(2026, 10, 19), date(2026, 11, 17), 1.0, got=NOV1))
+    b = EnergyBillActualV1(**_bill(date(2026, 10, 19), date(2026, 11, 18), 2.0, got=NOV1))
+    for rows in ([a, b], [b, a]):
+        assert B.match_bill(date(2026, 10, 18), rows) is b
+        assert B.read_dates(rows) == [date(2026, 10, 19), date(2026, 11, 18)]
+
+
 def test_a_corrected_bill_grades_settled_bets_again_once():
     feed = _rows(SEP1, NOV1 + timedelta(days=3))
     store = B.MemoryBillStore()
@@ -229,7 +238,10 @@ def test_a_corrected_bill_grades_settled_bets_again_once():
     later = NOV1 + timedelta(days=5)
     assert bf.tick(later)["regraded"] == 1
     again = next(r for r in store.bill_bet_rows(SEP1) if r["bet_id"] == first["bet_id"])
-    assert again["bill_period_end"] == date(2026, 10, 31) and again["kwh_in_80"] is True and again["settled_at"] == later
+    assert again["bill_period_end"] == date(2026, 10, 31) and again["kwh_in_80"] is True
+    assert again["settled_at"] == first["settled_at"]                     # when it was first graded is kept
+    [entry] = again["regrades"]
+    assert entry["at"] == later.isoformat() and entry["was"]["billed_kwh"] == 5.0 and entry["was"]["kwh_in_80"] is False
     assert bf.tick(later + timedelta(hours=1))["regraded"] == 0
 
 
@@ -323,3 +335,43 @@ def test_energy_keys_match_orion_energy():
     assert s.energy_tariff_path == mine["ENERGY_TARIFF_PATH"] and s.energy_timezone == mine["ENERGY_TIMEZONE"]
     assert str(s.energy_billing_cycle_start_day) == mine["ENERGY_BILLING_CYCLE_START_DAY"]
     assert (REPO / "config/energy" / Path(s.energy_tariff_path).name).exists()
+
+
+@pytest.mark.skipif(not os.environ.get("ORION_SCOUT_TEST_DSN"), reason="ORION_SCOUT_TEST_DSN is not set")
+def test_a_corrected_bill_rewrites_the_grade_in_real_postgres():
+    """The real settle and regrade UPDATEs, on the real migrations, in a disposable database."""
+    import psycopg
+
+    from app.store import PostgresStore
+
+    dsn = os.environ["ORION_SCOUT_TEST_DSN"]
+    memory = B.MemoryBillStore(_rows(SEP1, OCT1 + timedelta(days=20)))
+    maker = B.BillForecast(memory, flat_test_tariff(), tz=UTC, cycle_start_day=1)
+    maker.replayed = True
+    maker.tick(OCT1 + timedelta(days=20, minutes=30))
+    [bet] = memory.bets.values()
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        conn.execute("DROP TABLE IF EXISTS prediction_bill_forecast")
+        for name in ("prediction_bill_forecast_v1", "prediction_bill_forecast_regrades_v1"):
+            conn.execute((REPO / f"services/orion-sql-db/manual_migration_{name}.sql").read_text())
+    store = PostgresStore(dsn)
+    try:
+        bf = B.BillForecast(store, flat_test_tariff(), tz=UTC, cycle_start_day=1)
+        assert store.insert_bill_bet(bet) == bet["bet_id"]
+        wrong = EnergyBillActualV1(**_bill(date(2026, 10, 1), date(2026, 11, 1), 5.0))
+        fixed = EnergyBillActualV1(**{**_bill(date(2026, 10, 1), date(2026, 10, 31), bet["projected_kwh"], taxes=0.1),
+                                      "retrieved_at": wrong.retrieved_at + timedelta(seconds=1)})
+        graded = NOV1 + timedelta(days=4)
+        assert bf.settle([wrong], graded) == 1 and bf.regrade([wrong], graded) == 0
+        assert bf.regrade([wrong, fixed], graded + timedelta(days=1)) == 1
+        assert bf.regrade([fixed, wrong], graded + timedelta(days=2)) == 0       # stored values compare equal again
+        with psycopg.connect(dsn) as conn:
+            row = conn.execute("SELECT settled_at, billed_kwh, kwh_in_80, bill_period_end, regrades "
+                               "FROM prediction_bill_forecast").fetchone()
+        assert row[:4] == (graded, bet["projected_kwh"], True, date(2026, 10, 31))
+        [entry] = row[4]
+        assert entry["was"]["billed_kwh"] == 5.0 and entry["was"]["bill_period_end"] == "2026-11-01"
+    finally:
+        store.pool.close()
+        with psycopg.connect(dsn, autocommit=True) as conn:
+            conn.execute("DROP TABLE IF EXISTS prediction_bill_forecast")

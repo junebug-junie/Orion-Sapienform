@@ -154,7 +154,15 @@ def test_a_changed_answer_with_the_same_stored_words_is_a_problem() -> None:
     same = {**_row(1, "stored"), "same_text": True, "version": 151, "retest_outcome": "moved"}
     got = gate.evaluate([_row(0, "stored"), same], now=T0 + timedelta(days=1))
     assert len(got["problems"]) == 1 and "v151 (moved)" in got["problems"][0]
-    assert "PROBLEM: counted as changed, but the stored words are the same" in gate.render(got)
+    assert "PROBLEM: stored as changed, but the words are the same" in gate.render(got)
+    assert (got["changed"], got["whole"]) == (1, 1)
+    # It cannot be the changed answer that passes the trial.
+    repeats = [_row(d, "reaffirmed") for d in range(2, 9)]
+    late = gate.evaluate([same, *repeats], now=T0 + timedelta(days=20))
+    assert late["met"] is False and late["waiting_for"] == ["a changed answer"]
+    # A partly blind one is named here and nowhere else.
+    blind = gate.evaluate([{**same, "unreadable": {"chat": "TimeoutError"}}], now=T0 + timedelta(days=1))
+    assert (len(blind["problems"]), blind["partly_blind"], blind["changed"]) == (1, 0, 0)
     # A repeat points at the old version, which may itself equal the one before it: not this sitting's doing.
     assert gate.evaluate([{**same, "outcome": "reaffirmed"}], now=T0 + timedelta(days=1))["problems"] == []
 

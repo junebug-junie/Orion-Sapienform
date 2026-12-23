@@ -10,9 +10,9 @@ answers are listed by missing source and do not count (Juniper, 2026-12-22). Unm
 refused sittings do not count either. This says nothing about how good an answer is.
 
 PROBLEM lines say when the trial cannot move by itself: Hub may not write the table, the newest sitting left no
-row, or there has been no whole answer for 3 days. One more says when a count is wrong: a "changed" answer whose
-stored words are the same as the version before it. NOTE lines explain without calling for a fix. There is no FAILED:
-past day 14 the trial keeps running until its counts are met (Juniper, 2026-12-22).
+row, or there has been no whole answer for 3 days. One more says when Hub stored an answer as changed although its words
+are the same as the earlier version's. Such an answer does not count. NOTE lines explain without calling for a fix.
+There is no FAILED: past day 14 the trial keeps running until its counts are met (Juniper, 2026-12-22).
 
 It reads as orion_readonly. Orion's turn container may not `docker exec`, so there it uses the read-only DSN that
 container carries (ORION_CURIOSITY_PG_DSN).
@@ -45,7 +45,9 @@ DSN_ENVS = ("ORION_READONLY_PG_DSN", "ORION_CURIOSITY_PG_DSN")
 
 # landed: Hub publishes a new version over the bus, so "stored" alone does not prove the row exists.
 # same_text: read from the stored words, not from what Hub decided. The version this sitting wrote says the same as the
-#   version before it, spacing aside. Hub repeats the old version then, so on a "stored" sitting this must be false.
+#   version Hub compared it with, spacing aside. With no such version on record: the newest one before it, by time,
+#   because Hub restarts at version 1 when it cannot read the newest number. Hub repeats the old version when the words
+#   are the same, so on a "stored" sitting this must be false.
 SITTINGS_SQL = """
 SELECT coalesce(json_agg(json_build_object(
          'run_id', s.run_id, 'started_at', s.started_at, 'unreadable', s.unreadable, 'outcome', s.outcome,
@@ -56,7 +58,9 @@ SELECT coalesce(json_agg(json_build_object(
        ) ORDER BY s.started_at)::text, '[]')
 FROM self_now_sitting s LEFT JOIN self_concept_history h ON h.entry_id = s.entry_id
 LEFT JOIN LATERAL (SELECT b.content FROM self_concept_history b
-  WHERE b.concept_id = h.concept_id AND b.version < h.version ORDER BY b.version DESC LIMIT 1) p ON true
+  WHERE b.concept_id = h.concept_id AND b.entry_id <> h.entry_id
+    AND (b.entry_id = h.prior_entry_id OR (h.prior_entry_id IS NULL AND b.created_at < h.created_at))
+  ORDER BY b.created_at DESC LIMIT 1) p ON true
 """
 
 # What the rows cannot say about themselves.
@@ -103,7 +107,8 @@ def evaluate(
         ending = str(outcome)
         if outcome == "stored" and row.get("same_text"):  # partly blind ones too: the comparison is the same
             same_text.append(f"v{row['version']} ({row['retest_outcome']})")
-        if outcome is None:
+            ending = "stored as changed with the same words"
+        elif outcome is None:
             if now - at < STILL_RUNNING:
                 running += 1
                 ending = "still running"
@@ -145,9 +150,9 @@ def evaluate(
         problems.append("Hub may not write self_now_sitting: apply "
                         "scripts/sql/2026-12-22_grant_orion_hub_self_now_sitting.sql")
     if same_text:
-        problems.append(f"counted as changed, but the stored words are the same as the version before: "
-                        f"{', '.join(same_text)}. Hub's check for an unchanged answer may be broken (moved), or it "
-                        "could not read the earlier version (unreadable, no_prior)")
+        problems.append(f"stored as changed, but the words are the same as the earlier version's: "
+                        f"{', '.join(same_text)}, not counted. Hub's check for an unchanged answer may be broken "
+                        "(moved), or it could not read the earlier version (unreadable, no_prior)")
     asked = meta.get("last_asked_at")
     if asked and newest is None:
         # The ask may be older than the table, so this alone does not prove a lost row.
@@ -176,7 +181,7 @@ def evaluate(
         "started_at": started.isoformat() if started else None,
         "days": round((now - started).total_seconds() / 86400, 1) if started else 0.0,
         "whole": changed + unchanged, "changed": changed, "unchanged": unchanged,
-        "changed_but_marked_still_stands": marked_same, "changed_but_same_text": same_text,
+        "changed_but_marked_still_stands": marked_same, "stored_with_same_text": same_text,
         "partly_blind": partly_blind, "blind_sources": dict(blind_sources.most_common()),
         "refused": dict(refused.most_common()), "running": running, "never_finished": never_finished,
         "not_landed": not_landed, "unmarked": int(meta.get("unmarked") or 0),

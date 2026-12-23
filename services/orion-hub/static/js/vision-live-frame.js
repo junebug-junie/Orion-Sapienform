@@ -9,14 +9,13 @@
   // Hub's own clock; this turns that into a visible LIVE / STALE badge and
   // dims the image once the stream stops moving.
 
-  // Dropdown value -> stream + poll cadence. Walkway publishes ~2 frames/s;
-  // carbon only every ~5s, so polling it faster would just repeat frames.
+  // Dropdown value -> stream + poll cadence. The cameras publish ~2 frames/s.
   const LIVE_FRAME_VIEWS = {
     "carbon-live": {
       streamId: "carbon",
       label: "Carbon",
-      pollMs: 5000,
-      hint: "confirm orion-vision-retina is running on carbon.",
+      pollMs: 1500,
+      hint: "the laptop may be closed, asleep, offline, or the camera paused; otherwise confirm orion-vision-retina is running on it.",
     },
     "walkway-live": {
       streamId: "walkway",
@@ -101,8 +100,7 @@
         imageClass: "",
       };
     }
-    // Two poll intervals of slack: carbon only produces a frame every ~5s
-    // and is polled every 5s, so its picture is routinely ~10s old.
+    // Two poll intervals of slack.
     const staleMs = (Number(meta.stale_after_sec) || 10) * 1000 + 2 * ((view && view.pollMs) || 0);
     const shownAgeSec = Math.max(0, (nowMs - pic.loadedAtMs) / 1000);
     if (shownAgeSec * 1000 > staleMs) {

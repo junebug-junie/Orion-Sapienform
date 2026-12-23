@@ -92,6 +92,7 @@ class FrameDispatcher:
 
             task = self.policy.build_task_request(frame, env, decision)
             tiled = self.policy.apply_tiled_detect(task, frame, decision, self.state, now=time.time())
+            self.policy.apply_crop_spacing(task, frame, self.state, now=time.time())
             corr = str(env.correlation_id)
             reply_to = f"{self.settings.CHANNEL_REPLY_PREFIX}:{corr}"
             task_env = make_host_task_envelope(
@@ -297,6 +298,10 @@ class FrameDispatcher:
                 self.state.record_activity(stream_id, labels, now=time.time())
             self.metrics.host_trigger_updates_total += 1
             logger.info("[ROUTER] host_trigger stream={} labels={}", stream_id, labels)
+        elif cleared.is_primary:
+            # Nobody found, so no crops came of it: the next look carries them again
+            # (one missed detection must not open a 10 s hole; apply_crop_spacing).
+            self.state.camera(cleared.camera_id).last_crops_ts = None
 
         await self._maybe_dispatch_caption(env, cleared, result, stream_id)
 

@@ -146,7 +146,7 @@ def _company_clause(frame: TemporalSelfFrameV1, tz_name: str) -> tuple[str, list
     arc = frame.active_by_kind.get("company")
     if arc is None or arc.status != "open":
         opened = [a for a in frame.arcs_today if a.kind == "company" and a.status == "open"]
-        arc = max(opened, key=lambda a: (a.began_at, a.arc_id), default=None)
+        arc = min(opened, key=lambda a: (a.began_at, a.arc_id), default=None)
     if arc is None:
         return None
     label = arc.subject_label.strip()
@@ -157,7 +157,9 @@ def _company_clause(frame: TemporalSelfFrameV1, tz_name: str) -> tuple[str, list
         since = "before midnight"
     else:
         since = began.astimezone(ZoneInfo(tz_name)).strftime("%H:%M")
-    return f"{who} has been here since {since} {_ref(arc)}.", [arc]
+    # The laptop travels: someone in front of it is not "here" in any room Orion knows.
+    where = "in front of the laptop" if arc.subject_ref == "carbon" else "here"
+    return f"{who} has been {where} since {since} {_ref(arc)}.", [arc]
 
 
 # The regulation step's strain causes (``orion.regulation.arousal.STRAIN_CAUSES``) in plain words.

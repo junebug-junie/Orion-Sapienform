@@ -1,132 +1,162 @@
-# Running Orion's eye on carbon
+# Orion's laptop camera (carbon)
 
-carbon's built-in webcam, feeding the normal vision pipeline.
+The webcam on Juniper's laptop, `carbon-x1`, as one of Orion's live cameras. Stream id: `carbon`.
 
-**You have to run this.** Tailnet policy refuses SSH as `athena`, so it can't be
-deployed for you — same block as circe.
+**Starting, updating or stopping anything on the laptop needs Juniper's yes.** It is her personal machine. An agent on
+athena can reach it with `ssh juniper@carbon-x1` (checked 2026-12-23; the August version of this page said SSH was refused,
+and that is no longer true). So whoever deploys can also do the laptop steps below, after her yes. Closing the lid or the
+shutter needs her hands.
 
-## What made it possible
+## What it does
 
-Capture used to publish a **local file path**, and the frame router enforces
-`require_image_path_exists`. carbon shares no filesystem with athena, so it
-physically could not feed the pipeline. Frames now carry a `sha256`: carbon
-encodes in memory, POSTs to `orion-percept-store` on athena, and publishes the
-content address. Everything downstream — router, host, window, council, census,
-blindness alerting — then treats carbon as a normal camera.
+- Sends 2 pictures a second. Orion's detector looks about every 2.5 s, and Hub's live view refreshes every 1.5 s.
+- Captions what the person in front of it is doing. The same scene is not captioned again for 5 minutes.
+- Records visits: arrived, walked off, came back, how long. Labels say "in front of the laptop", never a room, because
+  the laptop travels. It never proves she is home (`carbon` stays out of `WINDOW_SIGHTING_HOME_STREAMS`).
+- Saves face and body vectors about every 5 s while someone is there, and a crop picture at most every 10 s. They are kept
+  until someone deletes them by hand: there is no delete button and no expiry, for any camera. They live on athena, the
+  pictures in `/mnt/telemetry/orion-vision-host/crop_thumbs`, the face and body vectors in the Postgres table
+  `vision_crop_observation`. Whole pictures are not kept (see below).
+- Notices someone it does not know, and opens **no** "Who is this?" card about them (`asks: false` in
+  `config/vision_zones.yaml`).
 
-## You do not need Docker
+Known limit, if Juniper turns the name guess on (step 2 of the deploy order): one person alone at the laptop reads
+"Juniper (probably)", even if it is someone else. The office camera has
+the same limit. A good face match does not help yet: a match may overrule "probably" only above a person's `accept_at`
+in `vision_person_bar`, and on 2026-12-23 nobody had one. At the laptop nothing can correct it either (issue #5754): no card
+opens, and the motion-story page shows only the walkway and the doorbell. Leaving `carbon` out of
+`camera_priors.local.yaml` turns the guess off; then everyone there, Juniper too, reads "someone I don't know".
 
-Retina is a plain uvicorn app: the Dockerfile only pip-installs
-`requirements.txt`, copies `app/` and `orion/`, and runs uvicorn. Nothing about
-it is container-specific, the deps are light (no torch, no CUDA), and a plain
-process opens `/dev/video0` directly instead of needing device passthrough.
-
-**Nothing needs to reach carbon inbound.** Capture runs inside the app's
-`lifespan`, so the HTTP surface is only a health shell. carbon needs *outbound*
-to athena and nothing else:
-
-- `100.92.216.81:6379` — the bus
-- `100.92.216.81:8021` — the percept store
-
-## Setup (venv — recommended)
+## Pause it
 
 ```bash
-git clone <repo> ~/Orion-Sapienform && cd ~/Orion-Sapienform
-python3 -m venv .venv && . .venv/bin/activate
-pip install -r services/orion-vision-retina/requirements.txt
-
-cp services/orion-vision-retina/.env_example services/orion-vision-retina/.env
+scripts/laptop_camera_switch.sh            # off; run it again for on
+scripts/laptop_camera_switch.sh install    # adds an "Orion camera on/off" app icon, once
 ```
 
-Edit `services/orion-vision-retina/.env`:
+The switch is a file, `~/.orion-camera/paused`. While it exists the camera is let go, so a video call can use it, and it
+stays off across restarts. It needs no network and nothing from athena.
+
+The switch says OFF only after the camera program itself reports that it let go (it asks `127.0.0.1:8027`). If it says
+**NOT CONFIRMED**, treat the camera as on, and run `docker stop orion-vision-retina`.
+
+Paused, lid closed, asleep, offline, or in use by another program: the laptop sends no picture, and after 2 minutes Orion
+reads "I can't see" (a chat may reuse a description up to 5 minutes old). Never "Juniper is gone". Orion also never
+expects her at the laptop at a usual time (`rhythm: false`), so a closed laptop is not "no Juniper yet today".
+
+## Set it up
+
+The laptop needs outbound access to athena only: `100.92.216.81:6379` (the bus) and `100.92.216.81:8021` (the picture
+store). Nothing reaches the laptop inbound.
+
+In `services/orion-vision-retina/.env` on the laptop (`cp .env_example .env` if there is none):
 
 ```ini
 ORION_BUS_URL=redis://100.92.216.81:6379/0
-
 RETINA_SOURCE_TYPE=webcam
-RETINA_SOURCE=/dev/video0            # ls /dev/video* to confirm
+RETINA_SOURCE=/dev/video0
+RETINA_VIDEO_DEVICE=/dev/video0
 RETINA_CAMERA_ID=carbon-webcam
-RETINA_STREAM_ID=carbon              # keeps it separate from cam0 everywhere
-
-# The bit that makes this work from a machine with no shared disk.
+RETINA_STREAM_ID=carbon
 RETINA_FRAME_MODE=percept_store
 RETINA_PERCEPT_STORE_URL=http://100.92.216.81:8021/percepts
-
-# A laptop webcam is a close, continuous view of one person. Far slower than a
-# room camera on purpose: this is a presence sensor, not a scene sensor.
-RETINA_FPS=0.2                       # one frame per 5s
+RETINA_FPS=2.0
 JPEG_QUALITY=75
+RETINA_CLIP_ENABLED=false
+# Full paths: use the laptop's own home and repo folders.
+RETINA_PAUSE_HOST_DIR=/home/juniper/.orion-camera
+RETINA_HTTP_PORT=8027
+ORION_HOST_REPO_ROOT=/home/juniper/Orion-Sapienform
 ```
 
-Run it:
+Before the first start, on the laptop:
 
 ```bash
-cd ~/Orion-Sapienform
-set -a && . services/orion-vision-retina/.env && set +a
-PYTHONPATH=.:services/orion-vision-retina \
-  .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8022
+mkdir -p ~/.orion-camera                            # or Docker creates it owned by root and the switch cannot write to it
+systemctl --user disable --now orion-retina         # the August version ran this way and ignores the switch; "not loaded" is fine
+docker network inspect app-net >/dev/null 2>&1 || docker network create app-net
+test -f .env || touch .env                          # the command below reads a root .env too
+timedatectl show -p NTPSynchronized                 # must say yes: a clock 20 s slow drops every caption
 ```
 
-`127.0.0.1` on purpose — nothing needs to reach it.
+**Order matters when this is first deployed.** athena first, laptop last:
 
-### Keep it running across reboots
+1. Make sure no old camera program runs on the laptop. It would send black pictures, which read as "she left".
+2. **Ask Juniper first: may the laptop guess a name?** Do not pick for her (issue #5754).
+   - Yes: on athena, add `carbon` to `config/person_model/camera_priors.local.yaml` (copy the lines from the example file).
+     One person alone reads "Juniper (probably)", a child leaning in too, and nothing can correct it yet.
+   - No, or no answer yet: leave the file alone. Everyone alone at the laptop, Juniper too, reads "someone I don't know".
+     She can say yes later; that needs a rebuild of `orion-sql-writer`.
+3. Deploy `orion-sql-writer` before `orion-vision-host`. The old sql-writer would open cards about people at the laptop.
+   Then check its log for `camera_cards quiet_streams=['carbon']`. If it says `camera_cards_blocked`, no camera can open a
+   card: stop and fix that before going on.
+4. Deploy the other athena and circe services, then update and start the laptop.
+
+**Changing it later.** `config/vision_zones.yaml` (`asks`, `rhythm`) and `config/person_model/` are copied into the
+`orion-sql-writer` image, so a change there needs a rebuild of that service, not only a restart. The router reads
+`config/vision_frame_router.yaml` from the primary checkout: set `enabled: false` under `carbon` and recreate
+`orion-vision-frame-router`, no rebuild. The fastest off switch is the one on the laptop.
+
+Start it, from the repo root. **Always name the service**: a bare `up` on this file also starts the doorbell camera.
 
 ```bash
-mkdir -p ~/.config/systemd/user
-cat > ~/.config/systemd/user/orion-retina.service <<'UNIT'
-[Unit]
-Description=Orion vision retina (carbon webcam)
-After=network-online.target
-
-[Service]
-WorkingDirectory=%h/Orion-Sapienform
-EnvironmentFile=%h/Orion-Sapienform/services/orion-vision-retina/.env
-Environment=PYTHONPATH=%h/Orion-Sapienform:%h/Orion-Sapienform/services/orion-vision-retina
-ExecStart=%h/Orion-Sapienform/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8022
-Restart=on-failure
-RestartSec=10
-
-[Install]
-WantedBy=default.target
-UNIT
-
-systemctl --user daemon-reload
-systemctl --user enable --now orion-retina
-journalctl --user -u orion-retina -f
+docker compose --env-file .env --env-file services/orion-vision-retina/.env -f services/orion-vision-retina/docker-compose.yml up -d --build orion-vision-retina
 ```
 
-`Restart=on-failure` covers a sleep/resume that drops the bus connection.
+The compose file restarts it after a reboot (`restart: unless-stopped`). To stop it for good:
+`docker stop orion-vision-retina`.
 
-## Setup (Docker — only if you prefer it)
-
-Same `.env`, plus `RETINA_VIDEO_DEVICE=/dev/video0` for the device passthrough
-the compose file wires up:
+## Check it from athena
 
 ```bash
-docker compose --env-file .env --env-file services/orion-vision-retina/.env \
-  -f services/orion-vision-retina/docker-compose.yml up -d --build
+psql -h localhost -p 55432 -U postgres -d conjourney -c "SELECT stream_id, count(*) FROM vision_scene_inventory WHERE observed_at > now() - interval '10 min' GROUP BY 1;"
 ```
 
-## Verify from athena
+`carbon` should be in the list.
 
-```bash
-curl -s localhost:8021/stats          # count climbing
+At the first start, before leaving it running:
 
-psql -h localhost -p 55432 -U postgres -d conjourney -c \
- "SELECT stream_id, count(*) FROM vision_scene_inventory
-   WHERE observed_at > now()-interval '10 min' GROUP BY 1;"
-```
+1. Other cameras, once it has run for an hour. This gives rows per 10 minutes, averaged over the hour:
 
-`carbon` should appear alongside `cam0`.
+   ```bash
+   psql -h localhost -p 55432 -U postgres -d conjourney -c "SELECT stream_id, round(count(*) / 6.0, 1) AS per_10_min FROM vision_scene_inventory WHERE observed_at > now() - interval '1 hour' GROUP BY 1;"
+   ```
 
-## Turning it off
+   Before the laptop it read about 68 for `cam0`, and
+   no hour of the week before averaged under 63. If `cam0` averages under 60 for an hour, the laptop is taking its place
+   (all cameras share 3 task slots, first come first served; the laptop already leaves one of them to the others,
+   `leave_free_slots: 1`). The first week's readings go on issue #5785: the session that deploys checks after the first
+   hour, then once a day. `walkway` reads about 90, but had an
+   hour at 62 without the laptop, so it cannot be the trigger. The laptop is the one that should give way: in
+   `config/vision_frame_router.yaml`, under `carbon`, set `min_seconds_between_tasks_per_camera` in both tiers and
+   `crops_min_seconds_between` to 3.9, then recreate `orion-vision-frame-router`.
+2. Captions: tasks per hour and seconds per caption on the Qwen lane, before and after.
+3. Close the lid. Within about 2 minutes this must show a `carbon` row with `to_state` = `unknown` (the camera's name is in
+   `presence_id`):
 
-Stop the process. That is the entire off switch, it lives on the machine being
-watched, and it needs nothing from athena or Hub:
+   ```bash
+   psql -h localhost -p 55432 -U postgres -d conjourney -c "SELECT occurred_at, presence_id, from_state, to_state FROM vision_presence_transition WHERE presence_id = 'carbon' ORDER BY occurred_at DESC LIMIT 5;"
+   ```
 
-```bash
-systemctl --user stop orion-retina     # or Ctrl-C, or: docker stop orion-vision-retina
-```
+   If it is missed, "has been in front of the laptop since" can stand for up to 25 minutes.
+4. Pause it, then open a video call: the call must get the camera.
+5. Close the shutter: `eye_state` at `http://127.0.0.1:8027/health` on the laptop must say `covered`.
+6. After one normal evening, on the laptop: `docker logs orion-vision-retina 2>&1 | grep eye_brightness`. There is a line
+   every 10 minutes. `held_back_brightness` is the darkest and brightest of the pictures it dropped. With the shutter open,
+   `held_back` must be 0. If it is not, set `RETINA_COVERED_MAX_BRIGHTNESS` between the brightness of the closed shutter
+   (step 5's line) and the darkest picture of a real evening. 16 was picked by hand, not measured on this laptop. A high
+   `state_changes` means the room hovers around the limit. The limit applies to any camera run as a webcam; today that is
+   only this one.
+7. One sit-down at the desk is seen by two cameras, so it is two rows, one per camera. This lists the overlaps:
+
+   ```bash
+   psql -h localhost -p 55432 -U postgres -d conjourney -c "SELECT o.session_id AS office, l.session_id AS laptop, o.started_at, l.started_at AS laptop_started, o.reached_out_at, l.reached_out_at AS laptop_reached_out FROM vision_office_session o JOIN vision_office_session l ON o.stream_id = 'cam0' AND l.stream_id = 'carbon' AND o.started_at < coalesce(l.ended_at, now()) AND l.started_at < coalesce(o.ended_at, now()) ORDER BY o.started_at DESC LIMIT 20;"
+   ```
+
+   `laptop_reached_out` must always be empty: only the office row can become a message or a want.
+
+**Why it could not see is known only on the laptop.** Paused, covered or no picture is in `http://127.0.0.1:8027/health` and
+the container's log there. Athena stores that the camera went dark (`unknown`), never why (issue #5755).
 
 ## On-demand affect clip capture (AffectGPT, 2026-08-22)
 
@@ -206,33 +236,12 @@ curl -X POST "http://127.0.0.1:8022/capture/clip?target_stream_id=carbon" \
 # or getting it wrong returns {"ok": false, "error_code": "wrong_camera"}.
 ```
 
-## What this deliberately does not do
+## What this does not do
 
-- **Nothing is written to carbon's disk.** The upload path uses `imencode`,
-  never `imwrite`. If the store is unreachable the frame is dropped and the next
-  one attempted — no spooling. A backlog of webcam images of your own face on
-  your own laptop is a worse failure than a gap in the record. Clip capture
-  above follows the same rule: nothing survives past an always-cleaned-up
-  temp directory.
-- **Frames expire in an hour.** `orion-percept-store` sweeps on a timer. The
-  interpretation is the durable artifact; the picture is not. Clips follow
-  the same retention.
-- **No *continuous* facial affect on this presence stream.** carbon's normal
-  low-fps stream reports presence, not emotion — reading emotion off it
-  would have to clear the bar `typo_rate` failed (built, tested, then
-  deliberately not wired because it never reached a genuine rest state
-  across 111 real sessions; see `orion/schemas/affective_state.py`). The
-  on-demand AffectGPT capture above is a deliberate, explicit exception to
-  that stance, not a reversal of it — separate model, separate trigger,
-  off by default, and its own accuracy questions are tracked in
-  `services/orion-affectgpt-worker/README.md` rather than assumed solved.
-- **No object inventory on this stream.** There is no scene to remember at 40 cm,
-  and inventorying a person's desk is a different act from inventorying a room.
-
-## Screens
-
-Screen redaction is decided but **not built**: blank `screen`/`laptop` regions at
-the sensor before bytes leave the node, using boxes GroundingDINO already
-returns and currently discards. carbon is lower risk than the room camera — a
-laptop webcam faces you, not your display — but screens *behind* you are in
-frame. Worth knowing before pointing it at the room.
+- **Nothing is written to the laptop's disk.** Pictures are encoded in memory. If athena is unreachable the picture is
+  dropped, not saved for later.
+- **Whole pictures expire in an hour** on athena (`orion-percept-store`). Captions, visits, and face and body crops stay.
+- **No video or sound recording.** `RETINA_CLIP_ENABLED=false`. The section above describes that path; turning it on needs
+  Juniper's separate yes.
+- **No emotion reading.** The stream says who is there and what they are doing, not how they feel.
+- **Screens behind her are in the picture.** Blanking them is decided but not built.

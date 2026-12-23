@@ -16,6 +16,7 @@ from check_service_role_ready import Missing  # noqa: E402
 @pytest.mark.parametrize("item, sql", [
     (Missing("table", "public.t", "SELECT"), "GRANT SELECT ON public.t TO orion_hub;"),
     (Missing("table", "gpu_pool.t", "DELETE"), "GRANT DELETE ON gpu_pool.t TO orion_hub;"),
+    (Missing("column", "public.t", "UPDATE", column="used_at"), 'GRANT UPDATE ("used_at") ON public.t TO orion_hub;'),
     (Missing("schema", "orion_scope", "USAGE"), "GRANT USAGE ON SCHEMA orion_scope TO orion_hub;"),
     (Missing("sequence", "public.t_id_seq", "USAGE"), "GRANT USAGE, SELECT ON SEQUENCE public.t_id_seq TO orion_hub;"),
 ])
@@ -32,6 +33,10 @@ def test_ordinary_rights_are_granted(item, sql):
     (Missing("table", "public.t", "SELECT", present=False), "orion_hub"),
     (Missing("table", "pg_catalog.pg_authid", "SELECT"), "orion_hub"),
     (Missing("table", "public.t TO public; --", "SELECT"), "orion_hub"),
+    (Missing("column", "public.t", "UPDATE", present=False, column="gone"), "orion_hub"),
+    (Missing("column", "public.t", "SELECT", column="a"), "orion_hub"),
+    (Missing("column", "public.t", "UPDATE", column='a") ON public.t TO public; --'), "orion_hub"),
+    (Missing("column", "public.t", "UPDATE"), "orion_hub"),
     (Missing("schema", "secret", "USAGE"), "orion_hub"),
     (Missing("member", "orion_readonly", "MEMBER"), "orion_prediction"),
 ])

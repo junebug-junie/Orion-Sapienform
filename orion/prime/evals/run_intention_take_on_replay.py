@@ -68,10 +68,10 @@ def load_live(psql: str, redis_url: str) -> dict[str, Any]:
     if live is not None:
         fx["concern"] = live
     corr = turn_promise.correlation_id(fx["concern"]["event_ref"])
-    sql = ("select json_build_object('promised_at', t.created_at, 'promises_made', "
+    sql = ("select json_build_object('turn_id', t.correlation_id, 'promised_at', t.created_at, 'promises_made', "
            "t.run_artifact->'reflection'->'promises_made', 'session_id', c.session_id, 'prompt', c.prompt, "
            "'response', c.response) from harness_turn_trace t left join chat_history_log c "
-           f"on c.correlation_id = t.correlation_id where t.correlation_id = '{corr}' limit 1")
+           f"on c.correlation_id = coalesce(t.chat_correlation_id, t.correlation_id) where t.correlation_id = '{corr}' limit 1")
     out = subprocess.run([*shlex.split(psql), "-c", sql], capture_output=True, text=True, check=True).stdout.strip()
     fx["row"] = json.loads(out) if out else None
     if fx["row"] is not None:
@@ -144,7 +144,7 @@ def run(fx: dict[str, Any]) -> dict[str, Any]:
     refused = apply_answer(state, PrimeAnswerV1.model_validate({"move": {
         "kind": "take_on", "concern_id": letter.concern_id, "why": "fix the hire channel"}}),
         now=now, arc_ids=[], focus_pending=False, take_on_check=check)
-    checks["no_adapter"] = refused.move is None and "only promises" in (refused.move_refusal or "")
+    checks["no_adapter"] = refused.move is None and "nothing can carry" in (refused.move_refusal or "")
     notes["no_adapter_refusal"] = refused.move_refusal
 
     no_thread = PrimeConcernV1.model_validate({k: v for k, v in fx["no_thread_concern"].items() if k != "_note"})

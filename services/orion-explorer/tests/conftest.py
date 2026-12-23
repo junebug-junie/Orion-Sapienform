@@ -23,8 +23,9 @@ from app.coordinator import Coordinator  # noqa: E402
 from app.readers import Readers  # noqa: E402
 from app.settings import Settings  # noqa: E402
 from app.store import Store  # noqa: E402
-from orion.exploration.rules import Start  # noqa: E402
+from orion.exploration.rules import Start, pick_refusal  # noqa: E402
 from orion.exploration.trail import Opened, StoredLink  # noqa: E402
+from orion.schemas.presence import PrimePresenceV1  # noqa: E402
 
 DSN = os.environ.get("ORION_EXPLORER_TEST_DSN", "")
 MIGRATIONS = ("temporal_self_event_v1", "experience_now_v1", "experience_graph_v1", "scout_look_v1", "exploration_v1")
@@ -131,10 +132,12 @@ def play(scenario, **settings):
                                    kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row})
         await pool.open()
         try:
-            world, clock, presence = World(), Clock(), {"state": "present", "activation": "low_activity"}
+            world, clock, presence = World(), Clock(), {"state": "present", "activation": "low_activity", "body": "idle"}
 
             async def read():
-                return presence["state"], presence["activation"], "test"
+                saved = PrimePresenceV1(presence=presence["state"], activation=presence["activation"], body=presence["body"], since=NOW, as_of=NOW,
+                                        tick_sec=15, epoch="e")
+                return presence["state"], presence["activation"], "test", pick_refusal(saved, NOW)
 
             async def agenda():
                 return world.agenda["raw"], world.agenda["failed"]

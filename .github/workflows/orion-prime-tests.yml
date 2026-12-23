@@ -81,6 +81,7 @@ on:
       - "orion/schemas/introspect.py"
       - "orion/schemas/physiology_want.py"
       - "services/orion-mind/**"
+      - "orion/chores/**"   # Prime's daily chore offer (tests/test_prime_loop.py)
       - "orion/self_monitor/**"
       - "scripts/analysis/curiosity_replica_answers_readout.py"
       - "scripts/analysis/tests/test_curiosity_replica_answers_readout.py"
@@ -173,6 +174,7 @@ on:
       - "orion/schemas/introspect.py"
       - "orion/schemas/physiology_want.py"
       - "services/orion-mind/**"
+      - "orion/chores/**"   # Prime's daily chore offer (tests/test_prime_loop.py)
       - "orion/self_monitor/**"
       - "scripts/analysis/curiosity_replica_answers_readout.py"
       - "scripts/analysis/tests/test_curiosity_replica_answers_readout.py"

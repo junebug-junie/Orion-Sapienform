@@ -125,6 +125,21 @@ def test_high_stakes_memory_gets_one_card_and_low_gets_none():
     run(body)
 
 
+def test_the_stored_card_carries_the_local_day_of_the_configured_timezone():
+    """Regression (2026-12-22): a chat at 19:47 in Denver was asked about as the next day."""
+    evening = datetime(2026, 12, 17, 2, 47, tzinfo=timezone.utc)
+
+    async def body(pool):
+        denver = await _memory(pool, created=evening)
+        await c.run_tick(pool, now=evening)
+        paris = await _memory(pool, created=evening + timedelta(minutes=1))
+        await c.run_tick(pool, now=evening + timedelta(minutes=2), tz_name="Europe/Paris")
+        asked = {r["source_ref"]: r["question"] for r in await pool.fetch("SELECT source_ref, question FROM orion_ask")}
+        assert "on Dec 16," in asked[c.loop_id_for(denver)]
+        assert "on Dec 17," in asked[c.loop_id_for(paris)]
+    run(body)
+
+
 def test_cap_of_five_open_cards_and_the_queue_behind_it():
     async def body(pool):
         mids = [await _memory(pool, created=T0 + timedelta(minutes=i)) for i in range(8)]

@@ -53,6 +53,8 @@ class AitownChatHistoryLogSQL(Base):
     # columns (manual_migration_chat_turn_path_v1.sql). worker.py::_reply_verdict reads them (issue #5683).
     reply_run_id = Column(String, nullable=True)
     reply_attempt = Column(Integer, nullable=True)
+    # The attempt whose text is saved: harness_turn_trace.correlation_id (issue #5655). NULL: live chat wrote it.
+    reply_turn_id = Column(String, nullable=True)
     llm_uncertainty_source = Column(String, nullable=True)
     llm_mean_logprob = Column(Float, nullable=True)
     llm_min_logprob = Column(Float, nullable=True)

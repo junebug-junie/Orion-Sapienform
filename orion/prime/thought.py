@@ -283,12 +283,15 @@ _EVENT_REFS_JSON = '''"refs": [{"kind": "act", "id": "..."}]'''
 
 TAKE_ON_PROMPT = """
 
-Another kind of move: take a concern on. Some concerns are things you told Juniper you would do; those are marked
-"(you can take this on)". Taking one on means you will carry it out: one turn of your own runs it, and the reply goes
-back into the chat where you said it (Juniper is also told when the usual rules for messaging her allow). It is
-your choice. You may take it on now, set a time not before which it runs, keep it for later ("not yet"), or drop
+Another kind of move: take a concern on. The ones you can take on are marked "you can take this on". Some are things
+you told Juniper you would do. One whose event starts with attention_win: is something that won your attention.
+Taking one on means you will carry it out: one turn of your own runs it. For a promise, the reply goes back into the
+chat where you said it (Juniper is also told when the usual rules for messaging her allow). For something that won
+your attention, the reply is put in front of you when you write your next daily letter, and you can carry one of those
+at a time. It is your choice. You may take it on now, set a time not before which it runs, keep it for later ("not yet"), or drop
 it with why ("let go"). Taking it on is graded on whether the reply got written. A promise you have not taken on
-ends 3 days after you made it, even if you kept it. One move per thought:
+ends 3 days after you made it, even if you kept it. Something that won your attention ends 1 day after you began to
+hold it. One move per thought:
 "move": {"kind": "take_on", "concern_id": "<concern_id>", "why": "...", "not_before": null | "<ISO time UTC>"}"""
 
 
@@ -732,7 +735,7 @@ def _now_lines(inputs: FrameInputs, state: Optional[PrimeStateV1] = None) -> lis
     dropped = dropped_organ + dropped_total + cut_here
     if dropped > 0:
         # The cap the server cut this now to (TemporalNowV1.max_items, PR #5640). A server built before that field
-        # served NOW_DEFAULT_MAX_ITEMS (24), so the wording during attention winner test 2026-12-b is unchanged and
+        # served NOW_DEFAULT_MAX_ITEMS (24), so the wording during attention winner test 2026-12-c is unchanged and
         # stays true for organ-cap-only drops after the served cap moves.
         served = int(_num((inputs.orion_now or {}).get("max_items")))
         effective_cap = NOW_MAX_ITEMS if cut_here else (served if served > 0 else NOW_DEFAULT_MAX_ITEMS)

@@ -131,7 +131,8 @@ async def submit_durable_chat_turn(
         return {"accepted": False, "run_id": run_id, "attempts": 0, "error": "no_bus", "live_may_answer": True}
     chat_corr = brief.chat_correlation_id
     try:
-        refused = await claim_durable(pool, chat_correlation_id=chat_corr, session_id=brief.session_id)
+        refused = await claim_durable(pool, chat_correlation_id=chat_corr, session_id=brief.session_id,
+                                      message=brief.message)
     except Exception as exc:  # noqa: BLE001 -- nothing was sent, so live chat can not collide with this run
         logger.warning("durable_chat_claim_failed run=%s err=%s", run_id, exc, exc_info=True)
         return {"accepted": False, "run_id": run_id, "attempts": 0,

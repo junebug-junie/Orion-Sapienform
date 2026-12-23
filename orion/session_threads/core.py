@@ -737,7 +737,9 @@ def roundup_prompt(sections: Sequence[Tuple[str, str]], *, nonce: str = "", work
         f"all: read the answers and write `{NO_QUESTIONS}` (plus at most one short line), no new questions.\n"
         "- Nothing before the first heading and nothing after the last section.\n"
         "- Hub posts your questions on a thread's pull request only while it is open. A thread whose pull "
-        "request is closed or merged says so in a `[Hub]` line under its heading.\n\n"
+        "request is closed or merged says so in a `[Hub]` line under its heading.\n"
+        "- That page is public: anyone can read it. Leave out people's names and private details, and say what the "
+        "question needs instead (\"a child\", \"a visitor\"). Juniper's name is fine.\n\n"
         "Threads to answer: " + ", ".join(f"thread:{tid}" for tid in ids) + "\n"
     )
     return head + "\n" + carried_block(carried, nonce=nonce, max_chars=carry_max_chars, covers=carry_covers) + "\n\n".join(text for _, text in sections) + "\n"

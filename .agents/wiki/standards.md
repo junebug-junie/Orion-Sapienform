@@ -29,7 +29,7 @@ Do not leave dangling work when tying it off is straightforward.
 - **Prove the cause before you ship the fix.** Find when it started and read the raw evidence.
 - **Fix the symptom, not only your cause.** After the fix, check the thing that was reported.
 - **Do not work around a wall.** If a hook or gate refuses, fix the reason.
-- **Fix easy follow-ups in the same pull request.** A bullet under "Risks" is not a fix. Anything bigger gets a [ticket](tickets.md).
+- **Fix easy follow-ups in the same pull request.** A bullet under "Risks" is not a fix. Something bigger gets one line in the report, and a [ticket](tickets.md) only when it is broken live or Juniper asked.
 - **A change to the whole mesh needs every service checked**, not a sample.
 - **Retries go on durable runs** that hold a GPU lease. Do not build a side queue.
 - **New predictions go in `orion-prediction`.**

@@ -10,7 +10,9 @@ into one of four levels at its own ``now``:
   or the reader's flag off.
 
 **Unknown changes nothing.** Every reader treats it exactly like "arousal does not exist", so
-an outage in durable-runs or Redis can never stop a loop or a sleep.
+an outage in durable-runs or Redis can never stop a loop or a sleep. Two rules read the level from Prime's
+saved presence instead, and there ``unknown`` holds back optional work: ``orion/prime/presence.py`` and an
+explorer's model pick (``pick_refusal`` in ``orion/exploration/rules.py``, issue #5707).
 
 **One direction only** (spec R3, risk 10): a reader may use a level only to be *more*
 conservative -- hold optional work while ``strained``, avoid self-occupation while

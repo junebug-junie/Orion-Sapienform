@@ -12,9 +12,10 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable, Optional
 
 from orion.core.bus.bus_schemas import BaseEnvelope
+from orion.exploration.rules import pick_refusal
 from orion.prime.hunger import SURPRISE_BAR_FLOOR
 from orion.schemas.presence import (PRIME_PRESENCE_KEY, PRIME_PRESENCE_SWITCH_KEY, TEMPORAL_SURPRISE_CHANNEL, TEMPORAL_SURPRISE_KIND,
-                                    PrimePresenceSwitchV1, TemporalSurpriseV1, parse_presence, presence_now)
+                                    PrimePresenceSwitchV1, TemporalSurpriseV1, parse_presence)
 from orion.temporal_self.now import stored_payload_surprise
 
 logger = logging.getLogger("orion-durable-runs.prime_presence")
@@ -56,14 +57,14 @@ ON CONFLICT DO NOTHING
 """
 
 
-async def activation_now(redis_getter: Callable[[], Any]) -> str:
-    """Prime's activation as a reader must take it. No answer in 2 s is "unread", which is no activation at all."""
+async def pick_refusal_now(redis_getter: Callable[[], Any]) -> Optional[str]:
+    """Why Prime's saved state allows no model pick now, or None. No answer in 2 s is a no."""
     try:
         raw = await asyncio.wait_for(redis_getter().get(PRIME_PRESENCE_KEY), timeout=2.0)
     except Exception as exc:  # noqa: BLE001
-        logger.warning("prime_activation_unread: %s", type(exc).__name__)
-        return "unread"
-    return presence_now(parse_presence(raw), datetime.now(timezone.utc))[1]
+        logger.warning("prime_presence_unread: %s", type(exc).__name__)
+        return "prime: unread"
+    return pick_refusal(parse_presence(raw), datetime.now(timezone.utc))
 
 
 class PresenceRecorder:
@@ -219,4 +220,4 @@ async def record_reads(pool: Any, ids: list[str], *, read_at: datetime, due_at: 
         logger.warning("prime_surprise_read_not_stored err=%s: %s", type(exc).__name__, str(exc)[:200])
 
 
-__all__ = ["PresenceRecorder", "SurpriseNudge", "presence_now", "record_reads"]
+__all__ = ["PresenceRecorder", "SurpriseNudge", "pick_refusal_now", "record_reads"]

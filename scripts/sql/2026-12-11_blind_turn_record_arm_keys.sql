@@ -57,7 +57,7 @@ SELECT correlation_id, created_at, updated_at,
        orion_scope.strip_arm_keys(verdict_molecule) AS verdict_molecule,
        orion_scope.strip_arm_keys(outcome_molecule) AS outcome_molecule,
        orion_scope.strip_arm_keys(closure) AS closure,
-       workflow
+       workflow, chat_correlation_id
 FROM public.harness_turn_trace;
 
 GRANT SELECT ON orion_scope.cockpit_turn_sighting TO orion_readonly;

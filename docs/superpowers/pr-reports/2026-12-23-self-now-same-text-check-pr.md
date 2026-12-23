@@ -25,6 +25,7 @@ Whoever runs the script, Juniper, Orion or a coding session, sees a PROBLEM line
 - It does not change how Hub compares or stores answers, or what Orion is asked.
 - It does not count such an answer as unchanged either. It counts as neither, because Hub's record of it is wrong.
 - It ignores spacing only. Hub also ignores what lies past the 1,200 character limit, but it cuts an answer to that limit before storing it, so the stored words already are the cut ones.
+- It cannot see the opposite fault. If Hub wrongly judged new words to be the same, it would stamp the old version and not store the new words, so there is nothing to compare here. The trial would then wait for a changed answer.
 - It has not seen a real sitting yet. No sitting has a row until Hub runs PR #5695.
 
 ## Summary
@@ -81,7 +82,7 @@ None. The script counts stored facts and asks no model.
 ## Docker/build/smoke checks
 
 - Run against the live database on 2026-12-23 02:00Z: the query works, 0 sittings, exit 1 (keep going).
-- The first form of the comparison (each version with the one before it), run over all 149 live `self:definition` versions, found one identical pair: version 54 and the one before it. So it can find a real case. That one is from before the trial and is not counted.
+- The script's own query, run on the live database with all 149 `self:definition` versions standing in as sittings: it picked the right earlier version for all 149 (3 by `prior_entry_id`, the rest by time) and found one identical pair, version 54 and the one before it. The same check written in Python agrees. That version is from before the trial and is not counted.
 
 ## Review findings fixed
 
@@ -98,6 +99,16 @@ From a code review of the first commit (4 findings):
   - Evidence: unit test.
 - Finding: Hub's 1,200 character rule is not checked.
   - Not changed: Hub cuts the text before it stores it. See "What this does not do".
+
+From Orion's first review (3 questions):
+
+- Finding: the query had only been shown to run, not to pick the right earlier version on real rows.
+  - Fix: none needed. It was run over all 149 live versions, see the smoke checks.
+- Finding: two versions with the same time would make the pick random.
+  - Fix: ties are broken by `entry_id`. No two live versions share a time today.
+- Finding: only 3 of 149 versions have `prior_entry_id`, so the fallback looked like the normal path.
+  - Fix: the comment in the script now says when each applies. Hub records the earlier version on every `self.now` version after the first. The other 146 are the first one and older ones.
+- Not changed: nobody is told when a PROBLEM line appears (issue #5704, needs Juniper's yes).
 
 ## Restart required
 

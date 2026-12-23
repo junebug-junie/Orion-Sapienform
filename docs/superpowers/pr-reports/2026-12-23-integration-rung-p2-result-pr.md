@@ -61,7 +61,7 @@ The fixed sentence, chosen by code:
 - Taking out known hand-offs changed nothing. It covers little: only 2 rows were known, and 411 of 554 Prime thoughts have no stored reason for waking.
 - Parts cite each other slightly more across the weakest split than inside its groups. That test had too few pairs to reach a conclusion.
 - Hours of strain look like other hours. In quiet nights the size falls to the comparison.
-- During conversations, imagining and the other three forecast each other better than at the same hours outside them: 0.09 bits per step, 90% range 0.03 to 0.15, over 115 steps. It is one of several side checks, and nobody planned to conclude from it. It is a lead for a later test, not a finding.
+- During conversations, imagining and the other three forecast each other better than at the same hours outside them: 0.09 bits per step, 90% range 0.03 to 0.15, over 115 steps. Parts with no link at all differ this much in at most 1% of simulated windows (200 each of four kinds). Its own probability is a little too sure of itself: 0.997 or more came up in 1% to 2% of them. It is one of about eight side checks, it only looks across the weakest split, and nobody planned to conclude from it. It is a lead for a later test, not a finding.
 
 ## Current architecture
 
@@ -90,7 +90,7 @@ None.
 ## Tests run
 
 ```text
-orion/substrate/tests/test_integration_rung.py: 85 passed in 27.98s
+orion/substrate/tests/test_integration_rung.py: 85 passed
 ```
 
 ## Evals run
@@ -111,12 +111,16 @@ Not applicable: no service changed.
 
 ## Review findings fixed
 
-An independent review found these. All are fixed:
+An independent review and Orion's review found these. All are fixed:
 
 - The report said "no link seen" for the parts in general. The test only speaks about all four together. Checked again with a separate script, and corrected here, in the spec and on issue #3296.
 - The strength it can see was stated as a fact about Orion. It is a fact about the simulated parts.
 - "Saved with everything needed to check it" was not true: the shifted copies are saved only after sizes below zero become zero. New scores save them before. The recorded run cannot be filled in without scoring the window again, and that is not done.
 - The side checks were reported selectively. All are listed now.
+- (Orion) The sentence said the version with outreach was "printed beside it" when it could not be measured. It says so from now on.
+- (Orion) The new clause was not in the design's table of allowed sentences. It is now, with its date.
+- (Orion) Nothing had tested the conversation check. It has been run on simulated windows with no link now, and the numbers are above.
+- (Orion) Nothing beside the recorded result said what it leaves out. `docs/superpowers/evidence/2026-12-23-integration-rung/README.md` does now.
 - The faster code would have read another part's data for a shift out of range. No caller does that, and it is refused now. Three breaks in its cache were not caught by a test; a test covers them now.
 
 ## How many times the real run was started
@@ -146,6 +150,14 @@ No restart required.
 - Severity: medium
 - Concern: 401 of 648 hours are from before services signed their health messages. An outage then reads as silence.
 - Mitigation: short unmarked outages read as a link in at most 1 of 100 simulated windows. What they do to a real link was not tested. The grant is issue #5627.
+
+- Severity: medium
+- Concern: work on this server slows all of Orion's parts at once, and the test does not take slowness out. The real run was on 12-23, after its window ended, so it could not touch its own result. Test runs of 12-22 and 12-23 do fall in the first weekly window.
+- Mitigation: the weekly run starts after its window ends, uses 2 workers at the lowest priority for about an hour, and so touches about one hour in each later window. Not tested as a control.
+
+- Severity: low
+- Concern: inside the checkable hours, an hour in which nothing at all was published counts as "cannot be checked", not as down. A service renamed out of the list of ten would mark hours as missing, and past 25% of the window the run stops.
+- Mitigation: known limits, said here. Issue #5627 is the grant that would close most of this.
 
 - Severity: low
 - Concern: a faint link, or one that acts within the same hour, would be missed.

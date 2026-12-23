@@ -414,6 +414,8 @@ def _pin_capturing_wrapper(h: "Host") -> Path:
         "exit 0\n"
     )
     safe.chmod(0o755)
+    # The fake stands in for a tracked file; a run in a dirty checkout now stops before any service (#5256).
+    _git("update-index", "--assume-unchanged", "scripts/safe_docker_build.sh", cwd=h.repo)
     return pins
 
 

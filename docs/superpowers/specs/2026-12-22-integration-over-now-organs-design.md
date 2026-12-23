@@ -364,7 +364,7 @@ fixed to score every unbroken run (issue #3897, closed as parked on 2026-12-22, 
 | 3a and 3b are above | "These organs carry predictive links that shared jobs, Juniper's turns and the GPU queue do not explain", naming the four, with size and P(real) |
 | 3a is above, 3b is not | "These organs are linked, but the link cannot be told apart from their sharing one GPU queue" |
 | Pass 1 is above, 3a is not | "The link seen at first is not seen once [cause] is taken out". The code fills in the cause: Juniper's turns, other jobs on the GPU queue, either one, or only both together |
-| Pass 1 is not above | "No integration seen, down to the strength this test can detect", with that strength |
+| Pass 1 is not above | "No integration seen, down to the strength this test can detect", with that strength. From 2026-12-23 on also: "This is about all the parts together: a link between only some of them, even a strong one, would read the same." The first real result was recorded without it |
 
 "Above" is defined under Null. It only picks the sentence. Every sentence carries the pass 2 count: how many job ids were
 shared and how many rows came out. Every sentence also says that talk, memory, body and noticing were not measured in it, and

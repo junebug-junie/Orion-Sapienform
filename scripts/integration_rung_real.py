@@ -206,10 +206,18 @@ def score_real(out: dict, worlds: Mapping, down: np.ndarray, to_grid: Callable, 
         sum(int(n) for _, grain, n in out["count_queries"]["noticing"]["rows"] if grain == "whole route"),
         out["reach"]["metacog_observation"]["same_id_rows"])
     todo = []
+
+    def why_not(rec: Mapping) -> str | None:
+        if rec.get("refused"):
+            return rec["refused"]
+        c = rec["controls"][f"{main_hours}h"]
+        return None if c["passed"] else "controls failed: " + "; ".join(c["failures"])
+
+    second = out["versions"].get("with_outreach")
+    # The recorded run of 2026-12-23 said "printed beside it" of a version it could not measure (Orion, PR #5844).
+    beside = {} if second is None or not why_not(second) else {"beside": "The version with outreach could not be measured."}
     for version, rec in out["versions"].items():
-        why = rec.get("refused")
-        if not why and not rec["controls"][f"{main_hours}h"]["passed"]:
-            why = "controls failed: " + "; ".join(rec["controls"][f"{main_hours}h"]["failures"])
+        why = why_not(rec)
         if why:
             rec["result"] = ir.sentence(None, refused=why)
             continue
@@ -232,7 +240,7 @@ def score_real(out: dict, worlds: Mapping, down: np.ndarray, to_grid: Callable, 
                     scores, copies=rec["pass_2"], detectable=ic.detectable_text(controls),
                     strict_finds=controls["2_one_system"]["strict_pass_finds_it_when_own_jobs_fill_the_queue"],
                     outage_reads=ic.outage_reads(controls), noticing=noticing,
-                    second="" if version == "main" else SECOND)
+                    second="" if version == "main" else SECOND, **beside)
                 todo.append((version, rec, world, rows, missing, scores[ir.HEADLINE]))
     # Only the main version ever gives the sentence.
     out["sentence"] = out["versions"]["main"]["result"]

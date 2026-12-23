@@ -6761,5 +6761,34 @@
     ]
    }
   }
- ]
+ ],
+ "conversation_check": {
+  "conversations": 59,
+  "difference_in_the_real_run": 0.09255,
+  "runs": 200,
+  "parts on their own": {
+   "difference_sd": 0.0324,
+   "as_large_as_the_real_one": 0.01,
+   "its_own_90pct_range_above_zero": 0.075,
+   "p_different_at_least_0.997": 0.01
+  },
+  "half of each part's spread lasts a day": {
+   "difference_sd": 0.037,
+   "as_large_as_the_real_one": 0.0,
+   "its_own_90pct_range_above_zero": 0.085,
+   "p_different_at_least_0.997": 0.02
+  },
+  "all parts answer her turns in the same hour": {
+   "difference_sd": 0.0347,
+   "as_large_as_the_real_one": 0.005,
+   "its_own_90pct_range_above_zero": 0.04,
+   "p_different_at_least_0.997": 0.015
+  },
+  "the parts answer her turns 0 to 3 hours later": {
+   "difference_sd": 0.0375,
+   "as_large_as_the_real_one": 0.01,
+   "its_own_90pct_range_above_zero": 0.05,
+   "p_different_at_least_0.997": 0.015
+  }
+ }
 }

@@ -4681,6 +4681,40 @@ implementation, two callers.
   reruns the analysis on live Postgres, checks it against the raw rows, and
   checks the 2026-10-14 circe step comes back.
 
+### Introspect responder: `daydream_pictures`
+
+**What it does.** Orion's now line can name a painting from days ago. This lets
+Orion find it, look at the picture itself, and put it under the reply for
+Juniper (issue #5432). It answers the orion-introspect `daydream_pictures` tool
+on `orion:introspect:daydream_pictures:request`
+(`scripts/daydream_pictures_introspect_listener.py`).
+
+- **Find.** `query=` matches the caption's words (Postgres text search, a rare
+  word counts for more than a common one; not a search by meaning). No query
+  lists the newest. `since=` and `limit=` (up to 5) narrow it. Any caller may
+  list. The SQL is in `orion/introspect/daydream_pictures.py`, in a READ ONLY
+  transaction. It reads the picture's hash, date and caption from
+  `reverie_visual_chain`, and none of the private seed text beside them.
+- **Look.** `picture=<id or its first 12+ characters>` checks the file's hash,
+  copies it into the running turn's folder in Orion's sandbox and returns the
+  path. Orion opens it with the Read tool, as with an attached picture. Only a
+  turn that is running in this Hub can open one: `orion/hub/turn_pictures.py`
+  holds the running turns in memory, by correlation id. At most 4 per turn. The
+  folder is removed when the turn ends, or kept if Hub stopped waiting for it.
+- **Show.** `show_juniper=true` puts the picture on the reply's final frame and
+  in `client_meta.attachments` on the saved rows, as
+  `{"origin": "daydream", "sha256", "caption"}`. The page draws it with
+  `static/js/orion-picture.js`. It works only on a saved chat turn with
+  Juniper: not in a curiosity run, a no-write turn, or a relayed room message.
+- **What it says when it cannot.** `not found`, `not opened` or `not searched`
+  with the reason. A database failure is
+  `daydream_pictures_unavailable; answer unknown`. Never an empty list.
+- **Log lines.** `daydream_pictures_introspect_answered corr=<id> turn=<turn id>
+  mode=<open|search|recent> items=<n> shown=<bool>` and
+  `daydream_pictures_refused ... reason=<words>`.
+- **Not covered.** After a page reload the chat window does not draw old
+  replies, so it does not redraw their pictures. The saved row keeps the hash.
+
 ### Introspect responder: `record_correction`
 
 **What it does.** When a conversation about an Orion's Day letter establishes

@@ -12053,6 +12053,7 @@ document.addEventListener("DOMContentLoaded", () => {
               temporalPhase: d.temporal_phase,
               situationAffordances: d.situation_affordances,
               substrateEffectSummary: d.substrate_effect_summary || null,
+              attachments: d.attachments || null,
             });
             if (pendingDraftNode) {
               try {
@@ -12518,6 +12519,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 temporalPhase: d.temporal_phase,
                 situationAffordances: d.situation_affordances,
                 substrateEffectSummary: d.substrate_effect_summary || null,
+                attachments: d.attachments || null,
               });
               syncSocialInspectionFromRouteDebug(d.routing_debug);
             } else if (d.error) {

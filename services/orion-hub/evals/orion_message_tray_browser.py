@@ -241,6 +241,26 @@ def run(screenshot: str | None, chat_screenshot: str | None = None) -> int:
         # The exact words: the browser cannot tell a missing file from a database error, so they must not claim either.
         check(failed.inner_text() == "A quiet harbour (the picture did not load)", "a failed picture says only that it did not load")
 
+        # An ordinary reply Orion put an old picture under (the daydream_pictures tool). A draft bubble is
+        # already on the page: the final frame replaces it, and the picture must survive that.
+        reply = {"type": "final", "llm_response": "This is the one with the lamp.", "mode": "orion",
+                 "finalize_ran": True, "correlation_id": "99999999-9999-4999-8999-999999999999"}
+        before = page.locator("#conversation .om-orion-picture img").count()
+        sockets[-1].send(json.dumps({"type": "draft_preview", "correlation_id": reply["correlation_id"],
+                                     "text": "This is the one with a lamp."}))
+        page.wait_for_function("() => document.querySelector('#conversation').innerText.includes('with a lamp')", timeout=5000)
+        check(page.locator("#conversation .om-orion-picture img").count() == before, "a draft shows no picture")
+        sockets[-1].send(json.dumps({**reply, "attachments": [
+            {"origin": "daydream", "sha256": PICTURE_SHA, "caption": "A lamp on a desk"}]}))
+        page.wait_for_function(
+            "(n) => { const i = document.querySelectorAll('#conversation .om-orion-picture img');"
+            " return i.length === n + 1 && i[n].complete && i[n].naturalWidth > 0; }", arg=before, timeout=5000)
+        check("with the lamp" in page.locator("#conversation").inner_text(), "an ordinary reply drew the picture Orion chose to show")
+        sockets[-1].send(json.dumps({**reply, "correlation_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                                     "llm_response": "No picture this time."}))
+        page.wait_for_function("() => document.querySelector('#conversation').innerText.includes('No picture this time')", timeout=5000)
+        check(page.locator("#conversation .om-orion-picture img").count() == before + 1, "a reply without a picture draws none")
+
         tray_errors = [e for e in errors if "OrionMessageTray" in e or "renderNotifications" in e or "Orion" in e]
         check(not tray_errors, f"no tray page errors ({tray_errors[:2]})")
         browser.close()

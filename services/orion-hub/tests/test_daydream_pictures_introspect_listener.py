@@ -1,0 +1,348 @@
+"""Orion opens an old daydream picture in a turn and shows it to Juniper (issue #5432).
+
+The first tests run the whole path in one process: the real unified turn, the real MCP server and tool, this
+Hub responder, the real file store and staging folder, then the final frame and the saved history rows. Only
+the governor call (it runs the tool instead of a model) and the database rows are stand-ins; the SQL itself
+is tested on a real Postgres in test_daydream_pictures_pg.py.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import struct
+import zlib
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import uuid4
+
+import pytest
+
+import orion.hub.turn_orchestrator as turn_orchestrator
+import scripts.daydream_pictures_introspect_listener as dl
+from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
+from orion.core.bus.codec import OrionCodec
+from orion.hub import turn_pictures
+from orion.introspect.binding import introspect_binding_for_turn
+from orion.introspect.daydream_pictures import QUERY_WORDS_SQL, RECENT_SQL, RESOLVE_SQL, SEARCH_SQL
+from orion.introspect.tools import IntrospectTools, IntrospectUnknownError
+from orion.introspect.transport import (
+    DAYDREAM_PICTURES_REQUEST_CHANNEL,
+    REQUEST_KIND,
+    RESULT_KIND,
+    RESULT_PREFIX,
+)
+from orion.reverie.visual_storage import store_visual_artifact
+from orion.schemas.harness_finalize import HarnessRunV1
+from orion.schemas.introspect import IntrospectRequestV1, IntrospectResultV1, IntrospectToolBindingV1
+from orion.schemas.thought import HubAssociationBundleV1, StanceHarnessSliceV1, ThoughtEventV1
+
+WHEN = datetime(2026, 12, 18, 3, 0, tzinfo=timezone.utc)
+
+
+def _png(shade: int) -> bytes:
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 0, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(bytes([0, shade]))) + chunk(b"IEND", b""))
+
+
+class _Conn:
+    def __init__(self, rows, *, fail=False):
+        self.rows, self.fail, self.readonly = rows, fail, []
+
+    @asynccontextmanager
+    async def transaction(self, readonly=False):
+        self.readonly.append(readonly)
+        yield
+
+    async def fetch(self, sql, *args):
+        if self.fail:
+            raise RuntimeError("password=hunter2 host=db")
+        if sql == RESOLVE_SQL:
+            return [r for r in self.rows if r["sha"].startswith(args[0])][:2]
+        if sql == QUERY_WORDS_SQL:
+            return [{"words": 0 if args[0] == "the" else 1}]
+        assert sql in (RECENT_SQL, SEARCH_SQL)
+        return [{**r, "total": len(self.rows), "matched": ["orreri"]} for r in self.rows[: args[1]]]
+
+
+class _Pool:
+    def __init__(self, conn):
+        self.conn = conn
+
+    @asynccontextmanager
+    async def acquire(self):
+        yield self.conn
+
+
+class _Bus:
+    codec = OrionCodec()
+
+    def __init__(self):
+        self.published, self.listener = [], None
+
+    async def publish(self, channel, envelope):
+        self.published.append((channel, envelope))
+
+    async def rpc_request(self, channel, envelope, *, reply_channel, timeout_sec):
+        """The governor's side of the bus, wired straight to the Hub responder."""
+        assert channel == DAYDREAM_PICTURES_REQUEST_CHANNEL
+        await self.listener.handle(envelope)
+        out_channel, out = self.published[-1]
+        assert out_channel == reply_channel
+        return {"data": self.codec.encode(out)}
+
+
+@pytest.fixture
+def house(tmp_path, monkeypatch):
+    """A picture store with five paintings, a sandbox folder, and the responder."""
+    store = tmp_path / "store"
+    sandbox = tmp_path / "sandbox"
+    monkeypatch.setenv("HARNESS_ATTACHMENT_SANDBOX_ROOT", str(sandbox))
+    monkeypatch.delenv("HUB_ATTACHMENT_STAGING_DIR", raising=False)
+    monkeypatch.setenv("HARNESS_FCC_MCP_ENABLED", "true")
+    monkeypatch.setenv("HARNESS_FCC_INTROSPECT_ENABLED", "true")
+    pictures = [_png(i) for i in range(5)]
+    shas = [store_visual_artifact(p, base_dir=store).sha256 for p in pictures]
+    rows = [{"sha": s, "caption": f"A brass orrery, number {i}", "created_at": WHEN} for i, s in enumerate(shas)]
+    bus = _Bus()
+    conn = _Conn(rows)
+    listener = dl.DaydreamPicturesIntrospectListener(
+        pool_provider=lambda: _Pool(conn), source_ref=ServiceRef(name="orion-hub"), image_dir=str(store))
+    listener.bus, bus.listener = bus, listener
+    turn_pictures._TURNS.clear()
+    return SimpleNamespace(store=store, sandbox=sandbox, pictures=pictures, shas=shas, rows=rows, conn=conn,
+                           bus=bus, listener=listener)
+
+
+def _thought(corr: str) -> ThoughtEventV1:
+    return ThoughtEventV1(
+        event_id="t", correlation_id=corr, session_id="s", created_at=WHEN, imperative="Answer.", tone="neutral",
+        strain_refs=[], evidence_refs=[], disposition="proceed", disposition_reasons=[],
+        stance_harness_slice=StanceHarnessSliceV1(
+            task_mode="direct_response", conversation_frame="mixed", answer_strategy="direct"))
+
+
+def _run_turn(house, use_tool, *, completes=True, run_fields=None, **turn):
+    """One unified turn whose motor is ``use_tool(call)``. Returns frames, history envelopes and the folder."""
+    import scripts.chat_history as chat_history
+    import scripts.thought_client as thought_client
+
+    corr = str(uuid4())
+    folder = house.sandbox / "attachments" / corr
+    history: list = []
+
+    async def dispatch(_bus, req, **_kw):
+        tools = IntrospectTools(house.bus, introspect_binding_for_turn(req.reading_binding))
+
+        async def call(**args):
+            return await tools.invoke("daydream_pictures", args)
+
+        call.tools = tools
+        await use_tool(call)
+        return HarnessRunV1(**{**dict(
+            correlation_id=corr, final_text="Here it is.", finalize_ran=True, step_count=2,
+            compliance_verdict="completed", grounding_status="grounded"), **(run_fields or {})}) if completes else None
+
+    async def keep(_bus, envelopes, **_kw):
+        history.extend(envelopes)
+
+    kwargs = dict(reading_context="unified_chat", utterance_origin="juniper", payload={}, client_meta=None)
+    kwargs.update(turn)
+    with patch.object(turn_orchestrator, "build_hub_association_bundle", return_value=HubAssociationBundleV1(
+            correlation_id=corr, broadcast=None, broadcast_stale=True, read_source="felt_state_reader")), \
+         patch.object(thought_client.ThoughtClient, "react",
+                      AsyncMock(return_value=thought_client.ThoughtReactResult(thought=_thought(corr)))), \
+         patch.object(turn_orchestrator, "dispatch_unified_harness_run", dispatch), \
+         patch.object(chat_history, "publish_chat_history", keep), \
+         patch.object(chat_history, "publish_chat_turn", AsyncMock()):
+        frames = asyncio.run(turn_orchestrator.execute_unified_turn(
+            bus=MagicMock(publish=AsyncMock()), correlation_id=corr, session_id="s", user_message="show me the orrery",
+            emit_observation_fn=lambda **_kw: None, **kwargs))
+    assert turn_pictures.running(corr) is None, "the turn is no longer open to the tool"
+    return SimpleNamespace(frames=frames, history=history, folder=folder)
+
+
+def test_a_turn_opens_an_old_picture_and_shows_it_to_juniper(house) -> None:
+    pytest.importorskip("mcp")
+    from mcp.shared.memory import create_connected_server_and_client_session
+
+    from orion.introspect.mcp_server import build_server
+
+    sha, seen = house.shas[2], {}
+
+    async def use_tool(call):
+        async with create_connected_server_and_client_session(build_server(call.tools)) as client:
+            assert "daydream_pictures" in {t.name for t in (await client.list_tools()).tools}
+            response = await client.call_tool("daydream_pictures", {"picture": sha[:12], "show_juniper": True})
+            assert not response.isError
+            seen["item"] = json.loads(response.content[0].text)["items"][0]
+            # What Orion's Read tool opens, while the turn runs.
+            seen["bytes"] = Path(seen["item"]["extra"]["path"]).read_bytes()
+
+    stamp = {"in_reply_to": "m-1"}
+    turn = _run_turn(house, use_tool, client_meta=stamp)
+
+    assert seen["bytes"] == house.pictures[2]
+    assert seen["item"]["extra"]["picture"] == sha and seen["item"]["extra"]["shown_to_juniper"] is True
+    assert seen["item"]["extra"]["caption_by"] == "a vision host, not you"
+    shown = [{"origin": "daydream", "sha256": sha, "caption": "A brass orrery, number 2"}]
+    assert turn.frames[-1]["type"] == "final" and turn.frames[-1]["attachments"] == shown
+    # orion-sql-writer keeps the last client_meta of a turn, so every envelope must carry the picture.
+    assert [e.payload.role for e in turn.history] == ["user", "assistant"]
+    assert all(e.payload.client_meta == {"in_reply_to": "m-1", "attachments": shown} for e in turn.history)
+    assert stamp == {"in_reply_to": "m-1"}, "the caller's own stamp is not changed"
+    assert not turn.folder.exists(), "a folder only the tool wrote is still cleaned up"
+
+
+def test_the_picture_survives_a_reply_that_skipped_its_reflection(house) -> None:
+    async def use_tool(call):
+        await call(picture=house.shas[0], show_juniper=True)
+
+    turn = _run_turn(house, use_tool, run_fields={"finalize_degraded_reason": "substrate_down", "finalize_ran": False})
+    assert turn.frames[0]["type"] == "turn_degraded" and "attachments" not in turn.frames[0]
+    assert turn.frames[-1]["attachments"][0]["sha256"] == house.shas[0]
+    assert all(e.payload.client_meta["attachments"] for e in turn.history)
+
+
+def test_looking_without_showing_puts_nothing_under_the_reply(house) -> None:
+    async def use_tool(call):
+        out = await call(picture=house.shas[0])
+        assert out["items"][0]["extra"]["shown_to_juniper"] is False
+
+    turn = _run_turn(house, use_tool, client_meta={"in_reply_to": "m-1"})
+    assert "attachments" not in turn.frames[-1]
+    assert all(e.payload.client_meta == {"in_reply_to": "m-1"} for e in turn.history)
+
+
+def test_a_failed_turn_shows_no_picture(house) -> None:
+    async def use_tool(call):
+        await call(picture=house.shas[0], show_juniper=True)
+
+    turn = _run_turn(house, use_tool, run_fields={"final_text": "", "finalize_ran": False})
+    assert turn.frames[-1]["type"] == "turn_error" and "attachments" not in turn.frames[-1]
+    assert turn.history == []
+
+
+def test_a_turn_hub_stopped_waiting_for_keeps_its_files_and_loses_the_tool(house) -> None:
+    async def use_tool(call):
+        await call(picture=house.shas[0])
+
+    turn = _run_turn(house, use_tool, completes=False)
+    assert turn.frames[-1]["error"] == "harness_rpc_timeout"
+    assert len(list(turn.folder.iterdir())) == 1, "the governor may still be reading it"
+
+
+@pytest.mark.parametrize("turn, may_open", [
+    (dict(reading_context="curiosity", utterance_origin="orion"), True),
+    (dict(payload={"no_write": True}), True),
+    (dict(payload={"x_no_write": True}), True),
+    (dict(utterance_origin=None), True),  # someone else's words, relayed from a social room
+])
+def test_only_a_saved_chat_turn_with_juniper_can_show(house, turn, may_open) -> None:
+    async def use_tool(call):
+        with pytest.raises(IntrospectUnknownError, match="only a saved chat turn with Juniper"):
+            await call(picture=house.shas[0], show_juniper=True)
+        assert (await call(picture=house.shas[0]))["ok"] is may_open
+
+    out = _run_turn(house, use_tool, **turn)
+    assert "attachments" not in out.frames[-1]
+
+
+def test_one_turn_opens_at_most_four_and_a_repeat_is_free(house) -> None:
+    async def use_tool(call):
+        for sha in [*house.shas[:4], house.shas[0]]:
+            await call(picture=sha)
+        with pytest.raises(IntrospectUnknownError, match="already opened 4"):
+            await call(picture=house.shas[4])
+
+    _run_turn(house, use_tool)
+
+
+def test_a_picture_that_could_not_be_opened_does_not_use_up_a_place(house) -> None:
+    (house.store / f"{house.shas[4]}.png").write_bytes(b"not the picture")
+
+    async def use_tool(call):
+        with pytest.raises(IntrospectUnknownError, match="its hash is wrong"):
+            await call(picture=house.shas[4], show_juniper=True)
+        (house.store / f"{house.shas[4]}.png").unlink()
+        with pytest.raises(IntrospectUnknownError, match="file is missing"):
+            await call(picture=house.shas[4])
+        for sha in house.shas[:4]:
+            await call(picture=sha)
+
+    turn = _run_turn(house, use_tool)
+    assert "attachments" not in turn.frames[-1], "wrong bytes are never shown"
+
+
+def test_a_write_that_ends_after_its_turn_leaves_no_file(house, monkeypatch) -> None:
+    turn = turn_pictures.begin("late", can_show=True)
+    real = dl.stage_picture_bytes
+
+    def slow(data, **kw):
+        staged = real(data, **kw)
+        turn_pictures.end(turn)  # the reply landed while the file was being written
+        return staged
+
+    monkeypatch.setattr(dl, "stage_picture_bytes", slow)
+    result = _ask(house, {"picture": house.shas[0], "show_juniper": True}, trace="late")
+    assert not result.ok and "the turn ended first" in result.error
+    assert not (house.sandbox / "attachments" / "late").exists() and turn.shown == []
+
+
+# --- the responder on its own -------------------------------------------------
+
+def _ask(house, args, *, trace="no-such-turn", reply_to=None, operation="daydream_pictures"):
+    corr = uuid4()
+    binding = IntrospectToolBindingV1(
+        invocation_context="unified_chat", parent_run_id="r", parent_trace_id=trace, memory_allowed=True)
+    before = len(house.bus.published)
+    asyncio.run(house.listener.handle(BaseEnvelope(
+        kind=REQUEST_KIND, correlation_id=corr, source=ServiceRef(name="orion-harness-governor"),
+        reply_to=reply_to or f"{RESULT_PREFIX}{corr}",
+        payload=IntrospectRequestV1(operation=operation, binding=binding, args=args).model_dump(mode="json"))))
+    if len(house.bus.published) == before:
+        return None
+    channel, envelope = house.bus.published[-1]
+    assert channel == f"{RESULT_PREFIX}{corr}" and envelope.kind == RESULT_KIND
+    return IntrospectResultV1.model_validate(envelope.payload)
+
+
+def test_a_list_needs_no_running_turn_and_an_open_does(house) -> None:
+    listed = _ask(house, {"limit": 2})
+    assert listed.ok and listed.total_available == 5 and [i.extra["picture"] for i in listed.items] == house.shas[:2]
+    assert house.conn.readonly == [True]
+    opened = _ask(house, {"picture": house.shas[0]})
+    assert not opened.ok and "running in Hub" in opened.error
+    assert not house.sandbox.exists()
+
+
+def test_a_missing_or_shared_id_start_is_said_in_words(house) -> None:
+    turn_pictures.begin("t", can_show=True)
+    assert "not found" in _ask(house, {"picture": "f" * 12 + "0"}, trace="t").error
+    house.rows.append({**house.rows[0], "sha": house.shas[0][:12] + "f" * 52})
+    assert "more than one picture" in _ask(house, {"picture": house.shas[0][:12]}, trace="t").error
+
+
+def test_a_query_of_common_words_is_not_reported_as_no_match(house) -> None:
+    assert _ask(house, {"query": "orrery"}).items[0].extra["matched_words"] == ["orreri"]
+    result = _ask(house, {"query": "the"})
+    assert not result.ok and result.error.startswith("not searched")
+
+
+def test_a_database_failure_is_unknown_and_leaks_no_detail(house) -> None:
+    house.conn.fail = True
+    result = _ask(house, {})
+    assert not result.ok and result.error == dl.QUERY_UNAVAILABLE
+    house.listener.pool_provider = lambda: None
+    assert "answer unknown" in _ask(house, {}).error
+
+
+def test_other_reply_channels_and_operations_are_not_answered(house) -> None:
+    assert _ask(house, {}, reply_to="orion:somewhere:else") is None
+    assert "not answered here" in _ask(house, {}, operation="node_history").error
+    assert _ask(house, {"show_juniper": True}).error.startswith("invalid daydream_pictures request")

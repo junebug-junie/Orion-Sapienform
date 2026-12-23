@@ -663,6 +663,16 @@
           "source": "orion/introspect/brief.py:DREAMS"
         },
         {
+          "id": "daydream-pictures",
+          "title": "Show me one of your paintings",
+          "description": "Orion finds an old picture from their daydreams by what it shows, looks at it, and puts it under the reply for you.",
+          "message": "Please find one of your daydream pictures, look at it, and show it to me. It should show: ",
+          "hint": "(tool: `mcp__orion-introspect__daydream_pictures`)",
+          "keywords": ["picture", "painting", "daydream", "image", "show"],
+          "covers": {"mcp": ["mcp__orion-introspect__daydream_pictures"]},
+          "source": "orion/introspect/brief.py:DAYDREAM_PICTURES"
+        },
+        {
           "id": "curiosity-runs",
           "title": "What have you been curious about?",
           "description": "Orion reads back their curiosity runs (world questions, self questions, self checks) and their open self-questions.",

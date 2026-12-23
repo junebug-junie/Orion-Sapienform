@@ -44,6 +44,7 @@ image by the chat lane).
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import re
@@ -565,6 +566,54 @@ def stage_attachments(
             len(staged), correlation_id, reported_dir, write_dir,
         )
     return staged
+
+
+def stage_picture_bytes(
+    data: bytes, *, correlation_id: str, root: Path | None = None, write_root: Path | None = None,
+) -> StagedAttachment | None:
+    """Put one of Orion's own pictures into a running turn's folder. None: the turn could not read it there.
+
+    The ``daydream_pictures`` tool calls this in the middle of a turn, so nothing here names the file in the
+    prompt: the tool's answer carries the path. The caller has checked the hash.
+    """
+    from orion.reverie.visual_storage import sniff_image
+
+    sniffed = sniff_image(data)
+    write_dir = staging_write_dir_for(correlation_id, root=root, write_root=write_root)
+    if sniffed is None or write_dir is None:
+        logger.error("picture not staged corr=%s image=%s folder=%s", correlation_id, sniffed is not None, write_dir)
+        return None
+    sha, mime = hashlib.sha256(data).hexdigest(), sniffed[0]
+    target = write_dir / f"{sha}{_suffix_for(mime)}"
+    reported = staging_dir_for(correlation_id, root=root) / target.name
+    try:
+        write_dir.mkdir(parents=True, exist_ok=True)
+        if not target.exists():
+            tmp = target.with_suffix(target.suffix + f".{os.getpid()}.part")
+            tmp.write_bytes(data)
+            tmp.replace(target)
+    except OSError as exc:
+        logger.warning("failed staging picture %s corr=%s: %s", sha[:12], correlation_id, exc)
+        return None
+    if root is None and write_root is None and not _governor_sees_written_file(reported, target):
+        logger.error("governor path is not the staged file path=%s write=%s corr=%s", reported, target, correlation_id)
+        return None
+    return StagedAttachment(path=str(reported), mime=mime, sha256=sha, source=DAYDREAM)
+
+
+def discard_staged_file(
+    item: StagedAttachment, *, correlation_id: str, root: Path | None = None, write_root: Path | None = None,
+) -> None:
+    """Remove one staged file, and the turn's folder if that empties it. For a write that finished after its
+    turn ended: the rest of the folder can still be in use by a run Hub stopped waiting for."""
+    write_dir = staging_write_dir_for(correlation_id, root=root, write_root=write_root)
+    if write_dir is None:
+        return
+    try:
+        (write_dir / Path(item.path).name).unlink(missing_ok=True)
+        write_dir.rmdir()
+    except OSError as exc:
+        logger.debug("staged file left corr=%s: %s", correlation_id, exc)
 
 
 def prune_staging(

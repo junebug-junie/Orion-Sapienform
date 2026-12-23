@@ -339,3 +339,14 @@ Every POST needs the header `X-DU-Token`, `command_id`, `actor`, `authority_clas
 - Seeded test: two sessions edit one file and share a PR. The digest names both and the `same_file` flag.
 - `run_snapshot_eval.py` on athena prints `overlap_baseline.status == "ok"` (issue #4675).
 - Live smoke on athena (`orion/dev_universe/evals/handoff_live_smoke.py --yes`; it refuses without `--yes`): a throwaway worker in a scratch worktree submits a page with one `new:` tangent; the successor starts in tmux, logs `session_bound`, appears on the map in the same galaxy within 10 s, and the tangent body shows. The tangent is resolved `--killed "smoke"` and leaves the map.
+
+## Prime finds and tells one session (2026-12-23)
+
+Juniper asked for this on 2026-12-23. She had about 30 terminal windows open, and had to search them to tell one session "merged, awaiting deploy". Where this section disagrees with older text, it wins.
+
+- **She talks to one window, the Prime seat, in her own words.** Prime runs `scripts/universe tell`. No other session is read, asked or woken.
+- **Finding costs no model call.** PR number or words, then forward along the handoff chain to the newest live session. More than one match, or none, sends nothing and shows her the candidates.
+- **Typing is guarded.** Never into a dialog, never onto a draft, and Enter goes separately, because Claude Code reads an Enter that arrives with long text as part of a paste. All were seen on real sessions on 2026-12-23.
+- **A parked tangent no longer pings Prime.** It was 421 of the first 487 flags, and each ping is a full model turn. It stays in the digest.
+- **Prime passes on her exact words and adds nothing.** News of a merge is not a yes to a deploy.
+- **Not built:** Prime noticing a merge by itself.

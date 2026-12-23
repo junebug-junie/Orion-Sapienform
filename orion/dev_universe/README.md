@@ -108,11 +108,17 @@ scripts/universe tangent resolve <id> --built <PR> | --filed <issue> | --killed 
 scripts/universe blocked "<reason>"                # tells Prime this session is stuck
 scripts/universe scope "<new scope>"               # tells Prime this session changed what it is doing
 scripts/universe log message --to <session> "<text>"   # records a SendMessage you sent
+scripts/universe find "<PR number or words>"        # which live session owns that work now
+scripts/universe tell "<PR number or words>" "<text>"  # type one line to that session; "prime" is the Prime seat
 scripts/universe digest [--since N] [--mark-read]  # what changed since Prime last read
 scripts/universe prime start                       # starts the one Prime seat
 ```
 
 If the control plane is not running, every command prints one line and exits 2: `control plane not running: install with orion/dev_universe/systemd/install.sh` (a submit adds where your page is saved).
+
+**Finding and telling one session.** Juniper tells Prime "PR 5769 merged, awaiting deploy". Prime runs `tell`, and one session hears it. `find` (`control/find.py`) uses the map and no model: it takes every session that linked the PR, or whose name, folder or PR titles hold all the words, and follows each handoff chain to its newest live session. Checked 2026-12-23 on the 60 newest PRs: 56 led to one live session, 3 to two, 1 to none. `tell` sends only when there is exactly one. Otherwise it sends nothing and prints the candidates. A new PR is found after the next snapshot rebuild, usually within a minute or two.
+
+**Typing is guarded** (`type_into` in `control/server.py`), for `tell`, handoff requests and flag pings alike. A session showing a dialog is refused, because Enter would answer it. The `[from ...]` header goes in first; if a draft stands before it in the input box, the header is erased, the draft stays, and the sender is told. The one case it cannot see: a draft that ends in a line break. A parked tangent no longer wakes Prime; it waits in the digest.
 
 Who is acting: inside Claude Code the command reads `CLAUDE_CODE_SESSION_ID` and acts as that session. In a plain shell, Juniper adds `--actor juniper`. In the Prime seat it acts as Prime.
 

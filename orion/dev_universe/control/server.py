@@ -64,6 +64,11 @@ UNBOUND_SECONDS = 60.0
 # Spawns logged up to this long before the control plane started are still checked once.
 UNBOUND_LOOKBACK_SECONDS = 600.0
 MAX_MESSAGE_CHARS = 4000
+# States in which typed text goes to the input box. "waiting" means a dialog is open.
+TYPE_OK = frozenset({"idle", "busy", "shell"})
+# Flags that never wake Prime. A parked tangent waits in the digest: it was 421 of the first 487 flags, and
+# each wake is a full model turn.
+NO_PING_FLAGS = frozenset({"tangent_parked"})
 # tmux refuses a command line much over ~16 KB. A spawn's prompt, extra args and folder must
 # fit under this, encoded as UTF-8. A handoff prompt is short: it points at the page on disk.
 MAX_SPAWN_ARG_BYTES = 12_000
@@ -75,9 +80,14 @@ PRIME_ROLE = (
     "You are Claude Prime, the one supervising seat of the Claude universe. Your role: observe, propose, "
     "coordinate. Never merge, push or close a PR. Act only through scripts/universe "
     "(python3 -m orion.dev_universe.control.cli): read `scripts/universe digest` when you start, at your own "
-    "handoff, and when a line '[flag <kind>] run: scripts/universe digest' is typed to you. Talk to a worker "
-    "with Claude Code's SendMessage when you want a conversation, and record what you sent with "
-    "`scripts/universe log message`."
+    "handoff, and when a line '[flag <kind>] run: scripts/universe digest' is typed to you. "
+    "Juniper tells you news for a session, such as 'PR 5769 merged, awaiting deploy'. Pass it on with "
+    "`scripts/universe tell \"<PR number or words>\" 'Juniper says: \"<her exact words>\"'`. It finds the one "
+    "session that owns the work now and types to that session only. When it names several sessions or none, "
+    "show her those lines and ask which one; never tell them all, and do not use ListAgents to search. "
+    "Add nothing to her words: a deploy she did not ask for is not approved by news of a merge. Then tell her "
+    "in one line which session got it. When a session answers you, its line starts '[from session:<id>'. "
+    "For a longer conversation use Claude Code's SendMessage and record it with `scripts/universe log message`."
 )
 PRIME_FIRST_PROMPT = "Run scripts/universe digest and tell Juniper, in plain short sentences, what needs a manager."
 
@@ -235,21 +245,71 @@ def _pane_lock(tmux: str) -> threading.Lock:
         return _PANE_LOCKS.setdefault(tmux, threading.Lock())
 
 
-def type_into(tmux: str, text: str, *, run=resume_mod._run) -> None:
-    """Type one line into the pane, then Enter. Literal mode, so nothing in the text is a key name.
-    Text and Enter go in one tmux call, under one lock per pane, so two messages never interleave."""
+class NotDelivered(RuntimeError):
+    """The text was not sent, and the reason is one a person can act on."""
+
+
+# Claude Code draws its input box as a two-column mark and then the text, so text typed into an
+# empty box starts here. A draft pushes it to the right.
+INPUT_COLUMN = 2
+VERIFY_TRIES, VERIFY_WAIT, ENTER_WAIT = 20, 0.1, 0.5
+
+
+def _alone_in_box(screen: str, header: str) -> bool | None:
+    """True when the header just typed starts the input box, False when text stands before it, None when
+    it is not on screen. The lowest match counts: an older message above can carry the same header start.
+    The mark itself is not checked. A broadcast from root (a power cut, 2026-12-22) painted over it in
+    about 90 sessions, and Claude Code repaints only the cells that change."""
+    key = header[:30]
+    for row in reversed(screen.splitlines()):
+        at = row.rfind(key)
+        if at >= 0:
+            return at == INPUT_COLUMN
+    return None
+
+
+def type_into(tmux: str, text: str, *, run=resume_mod._run, sleep=time.sleep) -> None:
+    """Send one line to the Claude session in a pane, never on top of a draft.
+
+    The leading "[from ...]" or "[flag ...]" goes in first, without Enter. Only when it stands alone in
+    the input box do the rest and Enter follow. Otherwise it is erased, the draft stays as it was, and
+    NotDelivered says so. Literal mode, so nothing in the text is a key name. One lock per pane."""
     if not live_mod.TMUX_NAME_RE.match(tmux or ""):
         raise ValueError(f"bad tmux name {tmux!r}")
     one_line = " ".join(text.split())
-    if one_line.endswith(";"):
-        # tmux reads an argument that ends in ';' as a command separator; '\;' keeps the ';'.
-        one_line = one_line[:-1] + "\\;"
-    # "--" ends tmux's options, so text that starts with '-' is typed, not read as a flag.
-    argv = ["tmux", "-L", tmux, "send-keys", "-t", tmux, "-l", "--", one_line, ";", "send-keys", "-t", tmux, "Enter"]
+    head, sep, rest = one_line.partition("] ")
+    if not (one_line.startswith("[") and sep and rest):
+        raise ValueError("a delivered line must start with a [sender] header")
+    head += "]"
+    base = ["tmux", "-L", tmux]
+
+    def tmux_do(*argv: str) -> str:
+        proc = run([*base, *argv])
+        if proc.returncode != 0:
+            raise RuntimeError(((proc.stderr or proc.stdout or "").strip() or f"{argv[0]} failed")[:300])
+        return proc.stdout or ""
+
+    def literal(s: str) -> str:
+        # tmux reads an argument that ends in ';' as a command separator; '\\;' keeps the ';'.
+        return s[:-1] + "\\;" if s.endswith(";") else s
+
     with _pane_lock(tmux):
-        proc = run(argv)
-    if proc.returncode != 0:
-        raise RuntimeError(((proc.stderr or proc.stdout or "").strip() or "send-keys failed")[:300])
+        # "--" ends tmux's options, so text that starts with '-' is typed, not read as a flag.
+        tmux_do("send-keys", "-t", tmux, "-l", "--", head)
+        alone = None
+        for _ in range(VERIFY_TRIES):
+            sleep(VERIFY_WAIT)
+            alone = _alone_in_box(tmux_do("capture-pane", "-p", "-t", tmux), head)
+            if alone is not None:
+                break
+        if not alone:
+            tmux_do("send-keys", "-t", tmux, "-N", str(len(head)), "BSpace")
+            raise NotDelivered("there is an unsent draft in that session's input box" if alone is False else
+                               "could not see the text arrive in that session's input box")
+        tmux_do("send-keys", "-t", tmux, "-l", "--", literal(" " + rest))
+        # Long text counts as a paste, and an Enter that arrives with it becomes a line break in the box.
+        sleep(ENTER_WAIT)
+        tmux_do("send-keys", "-t", tmux, "Enter")
 
 
 def kill_tmux_server(tmux: str, *, run=resume_mod._run) -> None:
@@ -390,6 +450,13 @@ class Control:
             return seat["tmux"]
         return None
 
+    def check_can_type(self, session_id: str) -> None:
+        """Refuse while the session shows a dialog: the typed Enter would answer it."""
+        for s in self.live().get("sessions") or []:
+            if s.get("session_id") == session_id and s.get("status") not in TYPE_OK:
+                raise Refused(409, f"that session is {s.get('status')} ({s.get('waiting_for') or 'no reason given'}); "
+                                   "typing now could answer its open dialog")
+
     def sessions_view(self) -> dict:
         snap = self.snapshot_source() or {}
         live = self.live()
@@ -507,9 +574,12 @@ class Control:
         tmux = self.pane_of(session_id)
         if not tmux:
             raise Refused(409, "that session is not in a cc-* tmux pane, so it cannot receive typed text")
+        self.check_can_type(session_id)
         line = from_line(actor, command_id, text)
         try:
             self.type_text(tmux, line)
+        except NotDelivered as exc:
+            raise Refused(409, f"not delivered to {tmux}: {exc}") from None
         except (ValueError, RuntimeError) as exc:
             raise Refused(502, f"could not type into {tmux}: {exc}") from None
         self._append(kind, actor, cls, command_id, to_session=session_id, tmux=tmux, text=text[:500])
@@ -873,17 +943,20 @@ class Control:
             for f in found:
                 self._append("flag", "hook", "observe", None, **f)
                 # Move the kind to the end, so the ping names the newest kind.
-                self.pending_ping[f["flag"]] = self.pending_ping.pop(f["flag"], 0) + 1
+                if f["flag"] not in NO_PING_FLAGS:
+                    self.pending_ping[f["flag"]] = self.pending_ping.pop(f["flag"], 0) + 1
             if self.pending_ping and now - self.last_ping >= PING_SECONDS:
                 seat = self.prime()
                 if seat.get("running"):
                     kind = next(reversed(self.pending_ping))
+                    self.last_ping = now  # a refused ping waits a full interval too
                     try:
+                        if seat.get("session_id"):
+                            self.check_can_type(seat["session_id"])
                         self.type_text(seat["tmux"], ping_line(kind))
-                        self.last_ping = now
                         self.pending_ping = {}
                         self._append("prime_pinged", "hook", "observe", None, flag=kind, tmux=seat["tmux"])
-                    except (ValueError, RuntimeError) as exc:
+                    except (Refused, ValueError, RuntimeError) as exc:
                         print(f"prime ping failed: {exc}", flush=True)
             self.ticks += 1
             return found

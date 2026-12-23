@@ -9,6 +9,8 @@
     blocked "<reason>"                    tell Prime this session is blocked
     scope "<new scope>"                   tell Prime this session changed scope
     log message --to <session> "<text>"   record a message you sent with SendMessage
+    find "<PR number or words>"            which live session owns that work now (no model call)
+    tell "<PR number or words>" "<text>"  type a line to that one session; "prime" is the Prime seat
     digest [--since N] [--mark-read]      print Prime's digest (Prime's own read moves its cursor)
     prime start                           start the one Prime seat
 
@@ -37,6 +39,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from orion.dev_universe.control import find as find_mod
 from orion.dev_universe.control import flags as flags_mod
 from orion.dev_universe.control import handoff as handoff_mod
 from orion.dev_universe.control import tangents as tangents_mod
@@ -155,6 +158,47 @@ def handoff_new(state: Path, session_id: str, cwd: str) -> Path:
     return path
 
 
+def find_session(client: Client, state: Path, query: str) -> dict[str, Any]:
+    titles: dict[int, str] = {}
+    try:
+        for b in json.loads((state / "snapshot.json").read_text()).get("bodies") or []:
+            if b.get("kind") == "pr" and isinstance(b.get("number"), int):
+                titles[b["number"]] = b.get("title") or ""
+    except (OSError, ValueError, AttributeError):
+        pass  # PR titles only help a search by words
+    view = client.call("GET", "/sessions")
+    if view.get("live_status") != "ok":
+        raise CliError("the list of running sessions is unavailable right now, so nobody can be found safely")
+    return find_mod.find(view.get("sessions") or [], query, titles)
+
+
+def _shown(sessions: list[dict[str, Any]]) -> str:
+    more = len(sessions) - find_mod.MAX_SHOWN
+    return "\n".join([find_mod.render(s) for s in sessions[:find_mod.MAX_SHOWN]]
+                     + ([f"... and {more} more; use more words"] if more > 0 else []))
+
+
+def pick_one(client: Client, state: Path, query: str) -> tuple[str, str]:
+    """(session id, name to show) of the one session to tell. Anything but one is an error that lists them."""
+    if query.strip().lower() == "prime":
+        seat = client.call("GET", "/prime")
+        if not seat.get("running") or not seat.get("session_id"):
+            raise CliError("the Prime seat is not running")
+        return seat["session_id"], str(seat.get("tmux"))
+    got = find_session(client, state, query)
+    if len(got["live"]) == 1:
+        s = got["live"][0]
+        return s["session_id"], f"{s.get('tmux')} ({s.get('workstream') or s.get('title')})"
+    if got["live"]:
+        raise CliError(f"nothing sent: {len(got['live'])} live sessions match {query!r}. "
+                       "Repeat with the first name on the right line:\n" + _shown(got["live"]))
+    if got["ended"]:
+        raise CliError(f"nothing sent: every session for {query!r} has ended. To reopen one, run "
+                       "claude --resume <id> in its folder:\n"
+                       + "\n".join(f"{s['session_id']} | {s.get('cwd')}" for s in got["ended"][:find_mod.MAX_SHOWN]))
+    raise CliError(f"nothing sent: no session matches {query!r}")
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="universe", description="Claude universe control plane CLI")
     ap.add_argument("--session", help="your Claude session id (default: CLAUDE_CODE_SESSION_ID)")
@@ -178,6 +222,10 @@ def build_parser() -> argparse.ArgumentParser:
     lm = sub.add_parser("log").add_subparsers(dest="sub", required=True).add_parser("message")
     lm.add_argument("--to", required=True)
     lm.add_argument("text")
+    sub.add_parser("find").add_argument("who", nargs="+")
+    tl = sub.add_parser("tell")
+    tl.add_argument("who")
+    tl.add_argument("text")
     d = sub.add_parser("digest")
     d.add_argument("--since", type=int)
     d.add_argument("--mark-read", action="store_true", help="move Prime's cursor even when you are not Prime")
@@ -264,6 +312,13 @@ def run(argv: list[str] | None = None, *, env: dict[str, str] | None = None, cli
             _post(client, "/events", actor, "coordinate", kind="message_sent", to_session=args.to, text=args.text,
                   session_id=sid)
             print("logged: message", file=out)
+        elif args.cmd == "find":
+            got = find_session(client, state, " ".join(args.who))
+            print(_shown(got["live"]) or _shown(got["ended"]) or "no session matches", file=out)
+        elif args.cmd == "tell":
+            to, name = pick_one(client, state, args.who)
+            _post(client, f"/sessions/{urllib.parse.quote(to)}/message", actor, "coordinate", text=args.text)
+            print(f"typed into {name}. Delivered does not mean read.", file=out)
         elif args.cmd == "digest":
             q = f"?since={args.since}" if args.since is not None else ""
             d = client.call("GET", "/digest" + q)

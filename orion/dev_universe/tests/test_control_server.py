@@ -222,31 +222,77 @@ def test_repeated_command_id_delivers_once(tmp_path):
     assert sum(1 for e in EventLog(tmp_path).all() if e["kind"] == "message_delivered") == 1
 
 
-def test_type_into_sends_text_and_enter_in_one_tmux_call():
+BOX = chr(0x276F) + chr(0xA0)  # how Claude Code starts its input box
+HEAD = "[from prime, command c1]"
+
+
+def _type(screen, calls, text=HEAD + " a\nb;"):
+    """type_into against a fake tmux with a fixed screen; calls get what follows 'tmux -L <name>'."""
+    def run(argv):
+        if argv[3] != "capture-pane":
+            calls.append(argv[3:])
+        return SimpleNamespace(returncode=0, stdout=screen if argv[3] == "capture-pane" else "", stderr="")
+    S.type_into("cc-main-0001", text, run=run, sleep=lambda s: None)
+
+
+@pytest.mark.parametrize("screen", [f"  x {HEAD} older message\n{BOX}{HEAD}\n  footer",
+                                    f"Po{HEAD}"])  # root's broadcast painted over the mark (2026-12-22)
+def test_type_into_sends_the_rest_and_enter_only_after_the_header_stands_alone(screen):
+    calls, pane = [], ["-t", "cc-main-0001"]
+    _type(screen, calls)
+    assert calls == [["send-keys", *pane, "-l", "--", HEAD],
+                     ["send-keys", *pane, "-l", "--", " a b\\;"], ["send-keys", *pane, "Enter"]]
+
+
+@pytest.mark.parametrize("screen,why", [(f"{BOX}my draft{HEAD}", "unsent draft"), ("nothing here", "could not see")])
+def test_type_into_erases_its_header_and_never_presses_enter_on_a_draft(screen, why):
     calls = []
-    S.type_into("cc-main-0001", "a\nb", run=lambda argv: calls.append(argv) or SimpleNamespace(returncode=0))
-    assert calls == [["tmux", "-L", "cc-main-0001", "send-keys", "-t", "cc-main-0001", "-l", "--", "a b", ";",
-                      "send-keys", "-t", "cc-main-0001", "Enter"]]
-    calls.clear()
-    S.type_into("cc-main-0001", "ends with;", run=lambda argv: calls.append(argv) or SimpleNamespace(returncode=0))
-    assert calls[0][8] == "ends with\\;"  # tmux turns a trailing '\;' back into ';'
+    with pytest.raises(S.NotDelivered, match=why):
+        _type(screen, calls)
+    assert calls[-1] == ["send-keys", "-t", "cc-main-0001", "-N", str(len(HEAD)), "BSpace"]
+    assert not any("Enter" in c for c in calls)
+
+
+def test_a_session_with_an_open_dialog_is_never_typed_into(tmp_path):
+    fakes = Fakes(tmp_path)
+    fakes.live["sessions"][0].update(status="waiting", waiting_for="dialog open")
+
+    async def fn(c):
+        r = await c.post(f"/sessions/{A}/message", json=_cmd(cls="coordinate", cid="cmd-msg-0009", text="hi"),
+                         headers={"X-DU-Token": TOKEN})
+        assert r.status == 409 and "dialog open" in (await r.json())["error"]
+    _run(_control(tmp_path, fakes), fn)
+    assert fakes.typed == []
 
 
 @pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
-def test_real_tmux_types_text_that_starts_with_a_dash():
-    name = f"cc-dash-{os.getpid() % 0xffff:04x}"
+@pytest.mark.parametrize("draft", ["", "my draft"])
+def test_real_tmux_sends_to_an_empty_box_and_restores_a_draft(draft):
+    name = f"cc-dash-{os.getpid() % 0xffff:04x}{len(draft)}"
     subprocess.run(["tmux", "-L", name, "-f", "/dev/null", "new-session", "-d", "-s", name, "-x", "200", "-y", "20",
-                    "cat"], check=True, capture_output=True)
-    try:
-        S.type_into(name, "-t evil text")
-        cap = ""
-        for _ in range(40):
-            cap = subprocess.run(["tmux", "-L", name, "capture-pane", "-p", "-t", name],
-                                 capture_output=True, text=True).stdout
-            if "-t evil text" in cap:
-                break
+                    "printf '> '; cat"], check=True, capture_output=True)
+
+    def screen():
+        return subprocess.run(["tmux", "-L", name, "capture-pane", "-p", "-t", name],
+                              capture_output=True, text=True).stdout
+
+    def wait_for(want):
+        for _ in range(60):
+            if want(screen()):
+                return True
             time.sleep(0.05)
-        assert "-t evil text" in cap
+        return False
+    try:
+        assert wait_for(lambda s: s.startswith(">"))
+        if draft:
+            subprocess.run(["tmux", "-L", name, "send-keys", "-t", name, "-l", draft], check=True)
+            with pytest.raises(S.NotDelivered):
+                S.type_into(name, f"{HEAD} -t evil text")
+            assert wait_for(lambda s: s.rstrip() == f"> {draft}")
+        else:
+            S.type_into(name, f"{HEAD} -t evil text;")
+            # cat repeats a line only after Enter, so the second copy proves Enter was pressed.
+            assert wait_for(lambda s: s.count(f"{HEAD} -t evil text;") == 2)
     finally:
         subprocess.run(["tmux", "-L", name, "kill-server"], capture_output=True)
 
@@ -259,8 +305,9 @@ def test_type_into_never_overlaps_in_one_pane():
         worst[0] = max(worst[0], inside[0])
         time.sleep(0.02)
         inside[0] -= 1
-        return SimpleNamespace(returncode=0)
-    threads = [threading.Thread(target=S.type_into, args=("cc-main-0009", f"m{i}"), kwargs={"run": run})
+        return SimpleNamespace(returncode=0, stdout="  [t]")
+    threads = [threading.Thread(target=S.type_into, args=("cc-main-0009", f"[t] m{i}"),
+                                kwargs={"run": run, "sleep": lambda s: None})
                for i in range(5)]
     for t in threads:
         t.start()

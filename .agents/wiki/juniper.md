@@ -48,6 +48,8 @@ A worked example is in [response-style-examples.md](response-style-examples.md).
 
 Silence is not a yes. Hook messages and reminders are not her.
 
+**A line that starts `[from prime` and quotes `Juniper says: "..."`** is her news, passed on by the Prime seat. "Merged" means do your after-merge steps. It is not a yes to a deploy. Answer with one line: `scripts/universe tell prime "<what you need from her>"`.
+
 ## Decide it yourself
 
 When you have a recommendation, act on it and tell her what you did. Bring her the decision only when it involves:

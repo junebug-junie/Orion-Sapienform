@@ -62,6 +62,8 @@ durable-runs pick + presence (real Postgres)     33 passed
 scripts/check_body_economy_contract.py           OK (135 modules, all registered)
 ```
 
+After `main` was merged in on 2026-12-23 (no conflicts): `test_rules.py` 22 passed, `test_exploration_pick.py` 27 passed and 1 skipped (it needs a database), and the contract check is OK. The explorer tests on real Postgres were not run again.
+
 ## Evals run
 
 None. The share is 0, so no model is asked.
@@ -79,7 +81,9 @@ No image was built. Both Dockerfiles copy the whole `orion` directory.
 
 ## Restart required
 
-After the merge, a pull on the primary checkout rebuilds orion-explorer, orion-durable-runs and every other service that imports the changed shared files. Run the planner for the exact list. It needs Juniper's yes.
+After the merge, a pull on the primary checkout is the deploy. It needs Juniper's yes. The planner lists 7 services for this change: `orion-dream`, `orion-durable-runs`, `orion-explorer`, `orion-hub`, `orion-substrate-runtime`, `orion-thought` and `orion-mind`. Restarting Hub cuts off any chat reply in progress. There is no migration and no grant.
+
+Check after it: `/health` on `orion-explorer` shows `model_picks.not_asked`, and `/health` on `orion-durable-runs` still shows `exploration_pick` with a share of 0.
 
 ## Risks / concerns
 

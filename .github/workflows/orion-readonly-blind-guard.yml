@@ -26,6 +26,7 @@ on:
       - 'tests/test_orion_readonly_chat_turn_path_grant_sql.py'
       - 'tests/test_orion_readonly_energy_bills_grant_sql.py'
       - 'services/orion-sql-writer/app/models/energy.py'
+      - 'orion/self_monitor/collect.py'
       - 'scripts/check_orion_readonly_blind_live.py'
       - 'scripts/pg_query_target.py'
       - 'scripts/apply_orion_readonly_grant.py'
@@ -74,7 +75,7 @@ jobs:
           python-version: "3.12"
           cache: "on"
           cache-dependency-path: .github/workflows/orion-readonly-blind-guard.yml
-      - run: pip install pytest psycopg2-binary "psycopg[binary]" pydantic pyyaml
+      - run: pip install pytest psycopg2-binary "psycopg[binary]" pydantic pyyaml numpy
       - uses: ./.github/actions/save-orion-pip-cache
         if: github.event_name != 'pull_request'
         with:

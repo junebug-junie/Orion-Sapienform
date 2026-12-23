@@ -3186,10 +3186,14 @@ async def handle_chat_request(
     http_request: Optional[Request] = None,
     no_write: bool,
     client_meta: Optional[Dict[str, Any]] = None,
+    user_sent_at: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Core chat handler used by both HTTP /api/chat and (optionally) WebSocket.
     Delegate strict typed requests to orion-cortex-gateway via Bus.
+
+    ``user_sent_at``: when the request came in (ISO, UTC), for the unified turn's saved user row. None means now,
+    before the history reads below (issue #5797).
 
     ``client_meta`` (2026-09-23): threaded straight into `execute_unified_turn`
     for the unified (`mode in ("orion", "agent")`) lane only -- the same
@@ -3202,6 +3206,7 @@ async def handle_chat_request(
     Has no effect on the legacy (non-unified) chat path below -- that path
     does not call `execute_unified_turn` at all.
     """
+    user_sent_at = user_sent_at or datetime.now(timezone.utc).isoformat()
     user_messages = payload.get("messages", [])
 
     # Respect client toggle; default to True if missing
@@ -3319,6 +3324,7 @@ async def handle_chat_request(
             # A relayed external social-room message is a third party, not Juniper.
             utterance_origin=None if is_third_party_room(payload) else "juniper",
             client_meta=client_meta,
+            user_sent_at=user_sent_at,
             # Orion's sandbox reaches /api/chat from a Docker network: never her browser (issue #4932).
             caller_outside_docker=http_request is not None and not is_docker_network_caller(
                 getattr(getattr(http_request, "client", None), "host", None)),
@@ -3766,6 +3772,7 @@ async def api_chat(
     from .docker_caller_guard import refuse_docker_network_caller
     from .main import bus, cortex_client
 
+    received_at = datetime.now(timezone.utc).isoformat()
     # Direct skill dispatch (Skill Runner or a single verb) can change containers (prune, bring-up).
     # Never for a caller inside a Docker network (spec 2026-12-03 A1). Ordinary chat stays open.
     if _normalize_bool(payload.get("skill_runner_origin"), default=False) or payload.get("verbs"):
@@ -3781,7 +3788,7 @@ async def api_chat(
 
     # Core chat handling
     result = await handle_chat_request(
-        cortex_client, payload, session_id, http_request=request, no_write=no_write
+        cortex_client, payload, session_id, http_request=request, no_write=no_write, user_sent_at=received_at
     )
 
     # ─────────────────────────────────────────────
@@ -3841,6 +3848,7 @@ async def api_chat(
                         speaker=payload.get("user_id") or "user",
                         tags=[result.get("mode", "brain")],
                         client_meta=social_meta or None,
+                        timestamp=received_at,
                     )
                 )
             envelopes.append(

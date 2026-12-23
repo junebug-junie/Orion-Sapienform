@@ -90,13 +90,18 @@ def test_away_a_winner_starts_one_run_after_six_quiet_hours():
         await add_turn(pool, "a", at=w.t)
         await w.tick()
         await w.ends("completed", "nothing_changed")
-        await rows(pool, "INSERT INTO attention_win_offer (win_id, won_at) VALUES ('w1', %s) RETURNING win_id", (w.t + HOUR,))
+        await rows(pool, "INSERT INTO attention_win_offer (win_id, won_at) VALUES ('secret-win', %s) RETURNING win_id", (w.t + HOUR,))
         assert await w.tick(5 * HOUR) == "nothing_new"
         assert await w.tick(HOUR) == "submitted"
-        assert (w.sent[-1].brief.trigger_kind, w.sent[-1].brief.trigger_ref) == ("away_winner", "attention_win_offer:w1")
+        request = w.sent[-1]
+        assert request.brief.trigger_kind == "away_winner" and request.brief.trigger_ref.startswith("away:")
+        won_at = w.t - 5 * HOUR - MINUTE
+        assert "secret-win" not in request.model_dump_json() and request.brief.trigger_at != won_at, "which winner it was is blind"
         await w.ends("completed", "nothing_changed")
-        assert await w.tick(7 * HOUR) == "already_ran", "the same winner never starts a second run"
+        assert await w.tick(7 * HOUR) == "nothing_new", "the same winner never starts a second run"
         assert len(w.sent) == 2
+        await rows(pool, "INSERT INTO attention_win_offer (win_id, won_at) VALUES ('w2', %s) RETURNING win_id", (w.t - HOUR,))
+        assert await w.tick() == "submitted" and w.sent[-1].brief.trigger_ref != request.brief.trigger_ref
     go(scenario)
 
 
@@ -154,8 +159,8 @@ def test_an_unread_presence_is_not_off():
     go(scenario)
 
 
-def test_the_poller_never_reads_the_blind_arm():
+def test_the_poller_never_reads_a_winners_id_or_arm():
     from app import understanding_poll as module
 
     sql = [v for k, v in vars(module).items() if k.endswith("_SQL") and "attention_win_offer" in v]
-    assert sql and all("arm" not in s and "*" not in s for s in sql)
+    assert sql and all(w not in s for s in sql for w in ("arm", "win_id", "source", "*"))

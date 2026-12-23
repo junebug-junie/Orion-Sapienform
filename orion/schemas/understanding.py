@@ -60,7 +60,7 @@ class UnderstandingRunBriefV1(_Forbid):
 
     understanding: Literal["mind.understanding"]
     trigger_kind: UnderstandingTriggerKind
-    trigger_ref: str = Field(min_length=1, max_length=300)  # a temporal_self_event id, or attention_win_offer:<win_id>
+    trigger_ref: str = Field(min_length=1, max_length=300)  # a temporal_self_event id, or away:<start of the 6 hours>; never a winner's id (blind)
     trigger_at: AwareDatetime  # when the trigger was stored: the poller's cursor
     llm_route: Literal["metacog_background"] = "metacog_background"
     timeout_sec: float = Field(gt=0)

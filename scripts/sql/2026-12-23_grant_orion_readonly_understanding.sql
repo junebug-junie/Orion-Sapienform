@@ -1,15 +1,18 @@
--- Grants for the five Understanding tables (Step 1a, issue #5159).
+-- What Orion may read of the five Understanding tables (Step 1a, issue #5159).
 -- Tables: services/orion-sql-db/manual_migration_understanding_v1.sql. Apply after it.
 --
--- orion_durable_runs, the only writer: SELECT and INSERT. No UPDATE or DELETE: the tables are append-only.
--- orion_readonly (Orion): SELECT on every column, named one by one. No column holds an experiment arm.
+-- The writer's own rights are not here: orion_durable_runs gets SELECT and INSERT on the five tables, and SELECT on journal_entries,
+-- from config/integration/postgres_table_writers.yaml. The pull that merges it grants them (PR #5778).
+-- orion_readonly (Orion): SELECT on every column, named one by one. No column holds an experiment arm. trigger_ref never names an
+-- attention winner (attention_win_offer is closed to Orion while its test is blind): an away trigger is away:<start of the 6 hours>.
+-- orion_readonly also gets three ids of world_pulse_read_seed, so Orion can check which reading a cited reading_turn event belongs
+-- to (issue #5743). Never the whole table: pull_arm on it is an experiment arm.
 --
 -- Not a migration: GRANT is not on the post-pull auto-apply allowlist. Idempotent.
--- Apply: python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-23_grant_understanding_v1.sql
+-- Apply: python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-23_grant_orion_readonly_understanding.sql
 -- Then:  python3 scripts/check_orion_readonly_blind_live.py
 BEGIN;
 SET LOCAL lock_timeout = '10s';
-GRANT SELECT, INSERT ON public.understanding_version TO orion_durable_runs;
 REVOKE SELECT ON public.understanding_version FROM orion_readonly;
 GRANT SELECT (
     version_id,
@@ -36,7 +39,6 @@ GRANT SELECT (
     gathered_by_kind
 ) ON public.understanding_version TO orion_readonly;
 
-GRANT SELECT, INSERT ON public.understanding_claim TO orion_durable_runs;
 REVOKE SELECT ON public.understanding_claim FROM orion_readonly;
 GRANT SELECT (
     claim_id,
@@ -50,7 +52,6 @@ GRANT SELECT (
     created_at
 ) ON public.understanding_claim TO orion_readonly;
 
-GRANT SELECT, INSERT ON public.understanding_version_grade TO orion_durable_runs;
 REVOKE SELECT ON public.understanding_version_grade FROM orion_readonly;
 GRANT SELECT (
     grade_event_id,
@@ -67,7 +68,6 @@ GRANT SELECT (
     recorded_at
 ) ON public.understanding_version_grade TO orion_readonly;
 
-GRANT SELECT, INSERT ON public.understanding_miss TO orion_durable_runs;
 REVOKE SELECT ON public.understanding_miss FROM orion_readonly;
 GRANT SELECT (
     miss_id,
@@ -90,7 +90,6 @@ GRANT SELECT (
     gathered_by_kind
 ) ON public.understanding_miss TO orion_readonly;
 
-GRANT SELECT, INSERT ON public.understanding_grader_check TO orion_durable_runs;
 REVOKE SELECT ON public.understanding_grader_check FROM orion_readonly;
 GRANT SELECT (
     check_id,
@@ -110,15 +109,13 @@ GRANT SELECT (
     checked_at
 ) ON public.understanding_grader_check TO orion_readonly;
 
--- What Orion wrote about a reading is the evidence of a reading_turn event (orion/understanding/sql.py BODY_SQL). Without
--- this the statement fails for the service (checked live 2026-12-23: orion_durable_runs has no SELECT on the table).
-GRANT SELECT (source_ref, body, created_at) ON public.journal_entries TO orion_durable_runs;
+GRANT SELECT (seed_id, request_id, trace_id) ON public.world_pulse_read_seed TO orion_readonly;
 COMMIT;
 
 -- Undo:
---   REVOKE SELECT (source_ref, body, created_at) ON public.journal_entries FROM orion_durable_runs;
---   REVOKE SELECT ON public.understanding_version FROM orion_readonly; REVOKE SELECT, INSERT ON public.understanding_version FROM orion_durable_runs;
---   REVOKE SELECT ON public.understanding_claim FROM orion_readonly; REVOKE SELECT, INSERT ON public.understanding_claim FROM orion_durable_runs;
---   REVOKE SELECT ON public.understanding_version_grade FROM orion_readonly; REVOKE SELECT, INSERT ON public.understanding_version_grade FROM orion_durable_runs;
---   REVOKE SELECT ON public.understanding_miss FROM orion_readonly; REVOKE SELECT, INSERT ON public.understanding_miss FROM orion_durable_runs;
---   REVOKE SELECT ON public.understanding_grader_check FROM orion_readonly; REVOKE SELECT, INSERT ON public.understanding_grader_check FROM orion_durable_runs;
+--   REVOKE SELECT (seed_id, request_id, trace_id) ON public.world_pulse_read_seed FROM orion_readonly;
+--   REVOKE SELECT ON public.understanding_version FROM orion_readonly;
+--   REVOKE SELECT ON public.understanding_claim FROM orion_readonly;
+--   REVOKE SELECT ON public.understanding_version_grade FROM orion_readonly;
+--   REVOKE SELECT ON public.understanding_miss FROM orion_readonly;
+--   REVOKE SELECT ON public.understanding_grader_check FROM orion_readonly;

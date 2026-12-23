@@ -87,7 +87,7 @@ def test_no_new_event_asks_no_model_and_holds_no_gpu():
         await make_tables(pool)
         gpu, model = await InProcessPool().boot(), Model()
         rt = boot(pool, saver, store, gpu, model)
-        assert await run(rt, store, "mind-understanding-1", "attention_win_offer:w1", now_utc()) == "completed"
+        assert await run(rt, store, "mind-understanding-1", "away:2026-12-23T18:00Z", now_utc()) == "completed"
         assert model.calls == [] and gpu.leases(holder="durable-runs:mind-understanding-1", kind="hold") == []
         [miss] = await rows(pool, "SELECT * FROM understanding_miss")
         assert (miss["outcome"], miss["detail"]) == ("nothing_changed", "no new readable events")

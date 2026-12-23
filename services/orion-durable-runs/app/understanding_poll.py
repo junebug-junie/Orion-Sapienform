@@ -4,14 +4,16 @@ Every POLL_SEC, one decision:
 
 1. A run is on its way: nothing. It reads the world when it starts, so it covers what arrives while it waits.
 2. A message of Juniper's was stored since the last run read the world: a run for the newest one. Ten in a row are one run.
-3. No message for AWAY_AFTER, and a thought won Orion's attention since the last version: a run for the newest winner.
+3. The world was last read over AWAY_AFTER ago, and a thought won Orion's attention since: one run for this part of the day.
 4. Prime is off, or a cap is reached: no run, and one ``understanding_miss`` row per trigger says so.
 
 "The last run read the world" is ``created_at`` of the newest version or miss (orion/understanding/record.py). A failed run
 stores neither, so its trigger is still new: it is tried again after RETRY_AFTER, MAX_ATTEMPTS times in all, then left
 until a newer trigger comes. Run ids come from the trigger, so nothing runs twice.
 
-A winner is read from ``attention_win_offer`` by id and time only: that table holds a blind test's arm."""
+BLIND. ``attention_win_offer`` is closed to Orion: it says which winners a test held back. Orion reads this service's logs, its
+health, its runs and the understanding tables, so none may name a winner. Only "was there one" is read, and an away trigger
+is named after its part of the day (``away:<start>``)."""
 from __future__ import annotations
 
 import asyncio
@@ -58,7 +60,7 @@ SELECT (SELECT max(created_at) FROM understanding_version) AS version_at,
        (SELECT max(created_at) FROM understanding_miss WHERE outcome <> ALL(%(skips)s)) AS miss_at
 """
 NEWEST_WINNER_SQL = """
-SELECT win_id, won_at FROM attention_win_offer WHERE won_at > %(since)s ORDER BY won_at DESC LIMIT 1
+SELECT won_at FROM attention_win_offer WHERE won_at > %(since)s ORDER BY won_at DESC LIMIT 1
 """
 
 
@@ -85,8 +87,11 @@ async def newest_trigger(conn: Any, *, now: datetime) -> Optional[Trigger]:
         return Trigger("chat_turn", str(turns[0]["event_id"]), turns[0]["ingested_at"])
     if now - read_up_to < AWAY_AFTER:
         return None
-    wins = await _all(conn, NEWEST_WINNER_SQL, {"since": row["version_at"] or now - FIRST_WINDOW})
-    return Trigger("away_winner", f"attention_win_offer:{wins[0]['win_id']}", wins[0]["won_at"]) if wins else None
+    if not await _all(conn, NEWEST_WINNER_SQL, {"since": read_up_to}):
+        return None
+    # At least AWAY_AFTER passes between two of these, so each has a part of the day of its own.
+    start = datetime.fromtimestamp(now.timestamp() // AWAY_AFTER.total_seconds() * AWAY_AFTER.total_seconds(), timezone.utc)
+    return Trigger("away_winner", f"away:{start:%Y-%m-%dT%H:%MZ}", start)
 
 
 def run_ids(trigger_ref: str) -> list[str]:

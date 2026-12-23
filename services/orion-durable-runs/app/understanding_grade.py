@@ -191,7 +191,9 @@ class UnderstandingGrader:
         from orion.prime.state import PrimeStateV1
 
         raw = await asyncio.wait_for(self.redis_getter().get(PRIME_STATE_KEY), timeout=5.0)
-        state = PrimeStateV1.model_validate(json.loads(raw)) if raw else PrimeStateV1()
+        if not raw:
+            return {}
+        state = PrimeStateV1.model_validate(json.loads(raw))
         return {c.concern_id: [r for r in (c.event_ref, f"arc:{c.arc_id}" if c.arc_id else None) if r] for c in state.concerns}
 
     async def _grade(self, version: Mapping[str, Any]) -> Optional[str]:

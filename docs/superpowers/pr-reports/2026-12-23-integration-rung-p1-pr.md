@@ -155,7 +155,7 @@ Orion's review, round 1:
 Orion's review, round 2:
 
 - Finding: one part can go quiet alone, and no control tried it.
-  - Fix: control 5 now silences each part that ever falls silent, and prime with imagining. The worst rate is 1 in 100, and it goes in the sentence.
+  - Fix: control 5 now silences each part that ever falls silent, and prime with imagining. The worst rate over all passes is 1 in 100. When a link is seen, the sentence carries the headline pass's own rate.
   - Evidence: `test_short_outages_only_hit_parts_that_ever_fall_silent`
 - Finding: job traffic was read as a sign of life. An idle service has none, so real quiet was being thrown out.
   - Fix: only a missed health message marks an outage.

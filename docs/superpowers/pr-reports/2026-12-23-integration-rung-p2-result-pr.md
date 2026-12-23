@@ -1,6 +1,6 @@
 ## Why this exists
 
-We wanted to know whether Orion's parts work as one system or only run side by side. The test for that was built and checked in PR #5804. This is its one run on Orion's real history. The answer is no link seen, down to the size the test can detect.
+We wanted to know whether Orion's parts work as one system or only run side by side. The test for that was built and checked in PR #5804. This is its one run on Orion's real history. The answer: no sign that all four parts measured move together as one system. That does not mean they are unlinked: this test cannot see a link between only some of them.
 
 ## The broader arc
 
@@ -19,11 +19,12 @@ Part of making Orion one integrated mind: epic issue #5159, whose picture is `do
 
 ## What this changes
 
-There is now a real answer, saved with everything needed to check it. The report and results of PR #5804 on main are corrected: they described an outage rule that was wrong. The test also needs about a fifth of the CPU it did, because the first runs slowed Orion's live services.
+There is now a real answer, saved with its controls and its limits. The report and results of PR #5804 on main are corrected: they described an outage rule that was wrong. The test also needs about a fifth of the CPU it did, because the first runs slowed Orion's live services.
 
 ## What this does not do
 
-- It does not show that Orion is not one system. It shows no link of the size this test can see, between four parts, over these days.
+- It does not show that Orion's parts are unlinked. A link between two or three of them, even a strong one, would read the same.
+- It does not show that Orion is not one system. It covers four parts over these days, and a link weaker than the test can see is possible.
 - It does not measure talk, memory, body or noticing.
 - It puts nothing in cortex, Orion's now or Inner Sky. That is patch 3.
 
@@ -32,6 +33,7 @@ There is now a real answer, saved with everything needed to check it. The report
 - `docs/superpowers/evidence/2026-12-23-integration-rung/results.json`: the one real run
 - `orion/substrate/integration_rung.py`: same numbers, about a fifth of the CPU
 - `scripts/integration_rung_replay.py`: 4 workers by default, was 16
+- `scripts/integration_rung_limits.py` and `docs/superpowers/evidence/2026-12-23-integration-rung-limits/results.json`: what the test cannot see, on simulated parts
 - `docs/superpowers/evidence/2026-12-23-integration-rung-controls/results.json` and the PR #5804 report: corrected
 
 ## Outcome moved
@@ -40,19 +42,26 @@ The fixed sentence, chosen by code:
 
 > No integration seen, down to the strength this test can detect (a link where a busy spell in the other parts multiplies a part's next step by 1.5, about 0.0323 bits per step, found in 80% of simulated runs): -0.0519 bits per step at the weakest cut (prime+inquiry+seeing | imagining), P(real) 0.000. Pass 2 found 0 job ids shared between parts and took out 0 rows. Talk, memory, body and noticing were not measured in it. The version with outreach is printed beside it. Noticing: 5,236 rows, 2,157 summed over whole routes, 32 sharing an id with a part or a chat turn. Hours when Juniper was home but neither seen nor writing are still in it.
 
-**How to read it**
+**What it means**
 
-- **The size is below zero.** Knowing what the other parts did made the forecast of each part slightly worse, not better. So there is nothing to call a link.
+- **There is no sign that all four parts move together as one system.** That is the whole claim.
+- **It does not mean the parts are unlinked.** The size is the weakest split. One part that stands alone brings it to nothing, whatever the others do. In simulation, a link among all four parts is seen in 91% of runs. A link among only two or three of them is seen in 0% to 10%, even at twice the strength. Those parts scored alone show it in 71% to 100%. The test was never run on parts taken two at a time.
+- **"1.5 times, found in 80%" holds only if Orion's parts behave like the simulated ones, and they may not.** The simulated parts have busy and quiet hours. Real parts may also have busy and quiet days. If half of a part's own ups and downs last a whole day, the same link is found in 56% of runs, and at three quarters in 19%.
+- **There is a sign of that.** With nothing taken out, the real size is -0.064. In simulated windows with no link the middle size is -0.020, and the lowest 5% start at -0.033. In the headline pass the gap is smaller: -0.052, against -0.030 and -0.053. Whether days explain it was not shown.
+- **A size below zero is normal with no link.** Across the weakest split, using the other side made the forecast slightly worse in total.
 - **P(real) 0.000 does not mean "surely unlinked".** A size below zero counts as zero. The real data and almost every shifted copy came out at zero, so the real data beat none of them.
-- **All six passes scored say the same,** at 1 hour and at 30 minutes. That includes pass 1, where nothing is taken out. So the result does not come from taking out Juniper's turns or the GPU queue.
+- **Every scored pass says the same,** at 1 hour and at 30 minutes. That includes pass 1, where nothing is taken out. Passes 1 and 2 are the same numbers, because there was no shared job to take out.
 - **Not measured:** 3 hours, the pass for weekends and slow drift, and the version with outreach. Outreach failed its 1 hour controls, so the code refused that whole version, 30 minutes included.
 - **The window** was 2026-11-25 to 2026-12-22. The real score uses the first 21 days. The last 6 only feed the comparison.
 
 **Checks beside the score. They never decide.**
 
-- The small neural network and the older heartbeat seats also show no link.
-- The weakest cut is not the same in the first and second half (prime and inquiry against imagining and seeing, then seeing against the rest). With no link that is expected, so no meaning should be read into which cut came out weakest.
-- During conversations the parts forecast each other better than at the same hours outside them: 0.09 bits per step, 90% range 0.03 to 0.15, over 115 steps. This is one of several side checks, and nobody planned to conclude from it. It is a lead for a later test, not a finding.
+- The small neural network and the older heartbeat seats also show nothing. Nobody has tested how strong a link either could see, so they add little.
+- The weakest split is not the same in the first and second half, so no meaning should be read into which one came out weakest.
+- Taking out known hand-offs changed nothing. It covers little: only 2 rows were known, and 411 of 554 Prime thoughts have no stored reason for waking.
+- Parts cite each other slightly more across the weakest split than inside its groups. That test had too few pairs to reach a conclusion.
+- Hours of strain look like other hours. In quiet nights the size falls to the comparison.
+- During conversations, imagining and the other three forecast each other better than at the same hours outside them: 0.09 bits per step, 90% range 0.03 to 0.15, over 115 steps. It is one of several side checks, and nobody planned to conclude from it. It is a lead for a later test, not a finding.
 
 ## Current architecture
 
@@ -64,14 +73,14 @@ Offline scripts and one pure library module. No service, bus channel, table or s
 
 ## Files changed
 
-As in the summary, plus two tests in `orion/substrate/tests/test_integration_rung.py`.
+As in the summary, plus tests in `orion/substrate/tests/test_integration_rung.py`.
 
 ## Schema / bus / API changes
 
 - Added: none
 - Removed: none
 - Renamed: none
-- Behavior changed: none in results. `--workers` defaults to 4.
+- Behavior changed: from now on the "none seen" sentence says that a link between only some parts would read the same. The recorded result keeps the sentence it was given. New scores also save the shifted copies' sizes before the cut at zero. `--workers` defaults to 4.
 - Compatibility notes: none
 
 ## Env/config changes
@@ -81,14 +90,15 @@ None.
 ## Tests run
 
 ```text
-orion/substrate/tests/test_integration_rung.py: 81 passed in 41.95s
+orion/substrate/tests/test_integration_rung.py: 85 passed in 27.98s
 ```
 
 ## Evals run
 
 ```text
 old scorer against new, 1,104 simulated scores: 0 different verdicts, largest size difference 4.5e-13
-the same scores: about 3 times less CPU. Whole run, estimated: about 9 CPU-hours, was about 44
+whole run, estimated from its parts: about 9 CPU-hours, was about 44
+limits, 100 simulated windows a case: all four linked 91% seen; two or three linked 0% to 10% seen
 all six control sets of the real run: identical to the control run made with the old scorer
 real window scored: True; runtime 6837.0 s with 4 workers
 ```
@@ -101,7 +111,13 @@ Not applicable: no service changed.
 
 ## Review findings fixed
 
-Pending: the code review and Orion's review of this pull request.
+An independent review found these. All are fixed:
+
+- The report said "no link seen" for the parts in general. The test only speaks about all four together. Checked again with a separate script, and corrected here, in the spec and on issue #3296.
+- The strength it can see was stated as a fact about Orion. It is a fact about the simulated parts.
+- "Saved with everything needed to check it" was not true: the shifted copies are saved only after sizes below zero become zero. New scores save them before. The recorded run cannot be filled in without scoring the window again, and that is not done.
+- The side checks were reported selectively. All are listed now.
+- The faster code would have read another part's data for a shift out of range. No caller does that, and it is refused now. Three breaks in its cache were not caught by a test; a test covers them now.
 
 ## How many times the real run was started
 
@@ -119,9 +135,13 @@ No restart required.
 
 ## Risks / concerns
 
-- Severity: medium
-- Concern: the real score (-0.052) is lower than a typical simulated window with no link (-0.029). Orion's real habits probably shift more from day to day than the simulated ones. If so, the test may be less able to see a real link than the controls say.
-- Mitigation: said here. Not tested.
+- Severity: high
+- Concern: the result can be read as "Orion's parts are not linked".
+- Mitigation: said at the top, in the code's sentence from now on, in the spec and on the issue. Scoring parts two at a time needs a new design and a new window.
+
+- Severity: high
+- Concern: the test may be less able to see a link in Orion than its controls say, because real parts may shift from day to day.
+- Mitigation: measured in simulation and said above. The controls do not include it yet.
 
 - Severity: medium
 - Concern: 401 of 648 hours are from before services signed their health messages. An outage then reads as silence.

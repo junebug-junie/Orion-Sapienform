@@ -411,8 +411,11 @@ No number there means the test is blind at 3 hours. It does not mean there is no
 silence. `equilibrium_service_transitions` records them, and Orion's login may not read that table (issue #5627).
 
 **The real run (patch 2), 2026-12-23: none seen.** No integration seen, down to the strength this test can detect (a link where a busy spell in the other parts multiplies a part's next step by 1.5, about 0.0323 bits per step, found in 80% of simulated runs): -0.0519 bits per step in the headline pass.
-A size below zero means the other parts did not help the forecast. The version with outreach could not be measured. Evidence:
-`docs/superpowers/evidence/2026-12-23-integration-rung/results.json`. How to read it: `docs/superpowers/pr-reports/2026-12-23-integration-rung-p2-result-pr.md`.
+This speaks about all four parts together. A link between only two or three of them, even a strong one, reads the same: seen in 0% to 10% of
+simulated runs, against 91% when all four are linked. The strength it can see holds for the simulated parts. If Orion's parts also have
+busy and quiet days, it is lower. The version with outreach could not be measured. Evidence:
+`docs/superpowers/evidence/2026-12-23-integration-rung/results.json` and `docs/superpowers/evidence/2026-12-23-integration-rung-limits/results.json`.
+How to read it: `docs/superpowers/pr-reports/2026-12-23-integration-rung-p2-result-pr.md`.
 
 ## Where it sits in Orion's mind
 

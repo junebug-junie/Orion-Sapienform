@@ -437,6 +437,8 @@ def _sums_complete(prep: Prepared, shifts: np.ndarray, f: int) -> tuple[np.ndarr
     A draw only picks one of seven shifted copies of each part. So every product any draw can need is summed once, over
     the shifted copies, and each draw looks its own up."""
     n, offsets, _, L = prep.resid.shape
+    if shifts.min() < 0 or shifts.max() >= offsets:  # it would look up another part's copy
+        raise ValueError(f"cut_costs: a shift outside 0..{offsets - 1} days")
     z = prep.resid[:, :, f].reshape(n * offsets, L)
     u = np.concatenate([np.ones((1, L - 1)), z[:, :-1], z[:, 1:]])
     at = np.arange(n) * offsets + shifts
@@ -531,7 +533,10 @@ class Score:
 
     def to_dict(self) -> dict:
         null_size = np.sort(self.null_corrected)
+        raw = self.null_costs.min(axis=1)  # each draw's lowest cut, before a size below zero counts as zero
         return {
+            "null_lowest_cut_raw": {"mean": round(float(raw.mean()), 5), "p5": round(float(np.quantile(raw, 0.05)), 5),
+                                    "p50": round(float(np.median(raw)), 5), "p95": round(float(np.quantile(raw, 0.95)), 5)},
             "weakest_cut": self.label(), "bits_per_step": round(self.size, 5), "size_corrected": round(self.corrected, 6),
             "p_real": round(self.p_real, 4), "above": self.above,
             "null_size_corrected": {"mean": round(float(null_size.mean()), 6), "sd": round(float(null_size.std(ddof=1)), 6),
@@ -658,6 +663,9 @@ def check_parts(counts: np.ndarray, names: Sequence[str], grid: Grid) -> dict[st
 # --- Wording ------------------------------------------------------------------------------------
 
 LEFT_OUT_TEXT = "Talk, memory, body and noticing were not measured in it."
+# Added 2026-12-23, after the one real run (PR #5844): the size is the weakest cut, so one part that stands alone brings it to
+# nothing. scripts/integration_rung_limits.py: links among two or three of the four parts are seen in 0% to 10% of runs.
+PARTIAL_LINK_TEXT = "This is about all the parts together: a link between only some of them, even a strong one, would read the same."
 UNSEEN_TEXT = "Hours when Juniper was home but neither seen nor writing are still in it."
 
 
@@ -715,7 +723,8 @@ def sentence(
                 f"after, {num(a)}.")
     else:
         verdict = "none_seen"
-        text = f"No integration seen, down to the strength this test can detect ({detectable or 'not known'}): {num(a)}."
+        text = (f"No integration seen, down to the strength this test can detect ({detectable or 'not known'}): {num(a)}. "
+                + PARTIAL_LINK_TEXT)
     if a.above and b is not None:
         text += " When the parts' own jobs fill the queue, " + (
             "how often taking all waits out still finds a real link is not known." if strict_finds is None else

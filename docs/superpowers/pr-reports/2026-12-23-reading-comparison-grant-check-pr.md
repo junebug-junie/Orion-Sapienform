@@ -21,7 +21,7 @@ This finishes the reading-comparison work that came out of the causal geometry f
 
 ## What this changes
 
-The live check now reports a missing grant if Orion loses access to `orion_scope.reading_comparison`. It also reports if the view is rebuilt in any other form, for example to show article text. It runs on deploys and every two hours. It only reports: it does not stop a deploy.
+The live check now reports a missing grant if Orion loses access to `orion_scope.reading_comparison`. It also reports if the view is rebuilt in any other form, for example to show article text, or if words turn up where only labels and ids belong. It runs on deploys and every two hours. It only reports: it does not stop a deploy.
 
 ## What this does not do
 
@@ -32,11 +32,12 @@ It changes no access and no view. It does not touch the Hub's own access, which 
 - Added it to the test that removes each relation in turn and expects `grant_missing`. The test had dates in its name; it is now `test_applied_grant_files_are_checked_forward`.
 - Added a `reading_view` finding: the live view's whole definition is compared by hash with the one its file makes (Orion's review, round 1). A test on a real Postgres rebuilds the view with the same column names but the judgment's words in one of them, and the check catches it.
 - That finding prints the hash and Postgres version it saw, and a test holds the exact two-hourly line (Orion's review, round 2).
+- Added a `reading_values` finding: every label the view shows must be on the schema's list, and ids must have no spaces (Orion's review, round 3). It catches words that arrive through the table while the view stays the same, and a Postgres upgrade cannot move it. A test compares the lists with `orion/schemas/reading_resonance.py`, and the workflow now runs when that file changes.
 - The SQL file's header comment now says it is applied. No SQL statement changed.
 
 ## Outcome moved
 
-A dropped or revoked view is now reported as `grant_missing`, and a changed one as `reading_view`.
+A dropped or revoked view is now reported as `grant_missing`, a changed one as `reading_view`, and words in a label's or id's place as `reading_values`.
 
 ## Files changed
 
@@ -46,6 +47,7 @@ A dropped or revoked view is now reported as `grant_missing`, and a changed one 
 - `tests/test_orion_readonly_reading_comparison_grant_sql.py`
 - `tests/test_orion_readonly_vision_identity_and_gpu_leases_grant_sql.py` and
   `tests/test_orion_readonly_orion_day_correction_grant_sql.py` (their fake readers answer the new query)
+- `.github/workflows/orion-readonly-blind-guard.yml` (one more trigger path)
 - `docs/superpowers/pr-reports/2026-12-23-reading-comparison-grant-check-pr.md`
 
 ## Schema / bus / API changes
@@ -69,6 +71,8 @@ python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_blind_and_
 
 After round 2, with the same throwaway Postgres 15: 58 passed across the five test files that use the changed code. Changing only the pinned hash made `test_against_the_real_table` fail, as it should.
 
+After round 3: 137 passed across the 14 top-level test files that name the check, with a throwaway Postgres 15.
+
 ## Evals run
 
 None apply. This is a fixed database access check.
@@ -85,6 +89,8 @@ exit 0
 After round 2:
 ok columns=213 rows_read=231382 hidden=65 uncovered=4 retried=0 assessed=3
 exit 0
+After round 3 (the new value query takes about 0.6 s live):
+[still running] The command did not finish within its 120s timeout. It was NOT killed: it continues as background task bapjpgamd, and its output streams to /tmp/claude-1000/-mnt-scripts-Orion-Sapienform-layer2-pair-names/a09b8cbe-d2d9-45d5-bc87-926128a2c8b9/tasks/bapjpgamd.output. Read that file (cat or tail it) to check progress, and you will be notified when it exits. Do not start it again.
 ```
 
 ## Review findings fixed
@@ -98,5 +104,6 @@ No restart required.
 ## Risks / concerns
 
 - Severity: Low. The hash depends on how Postgres prints a view. Live and CI both run version 15. After a major upgrade the check may report `reading_view` until the hash is taken again, from the test's own build on the new version and never from the live view.
+- Severity: Low. A single word with no spaces in an id's place would pass `reading_values`.
 - Severity: Medium, not new. A finding is only a log line. The next Claude session is told after two same failures in a row; Juniper is never told directly (issue #4919, issue #5177).
 - Severity: Low. The post-pull check runs the copy on main, so nothing changes until this is merged and pulled.

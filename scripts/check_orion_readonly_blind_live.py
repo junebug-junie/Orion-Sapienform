@@ -50,7 +50,7 @@ Neither line is a failure.
 An orion_scope view orion_readonly cannot select does not count as showing its columns, and it fails the gate.
 Four live views are pinned by shape, not only by presence: bus_fallback_log_meta, personality_choice,
 vision_naming_answer (its columns, vision cards only, no answer_detail or image ref; PR #5586), and
-reading_comparison (its whole definition, by hash; PR #5799).
+reading_comparison (its whole definition, by hash, and as reading_values the labels and ids it shows; PR #5799).
 --line on a run that finishes (exit 0 or 1) always carries hidden=<n> uncovered=<n> retried=<n> assessed=<n>,
 on ok and on failed.
 A failed line names every finding kind (kinds=a,b), so a naming_view finding shows even when it is not first.
@@ -408,6 +408,45 @@ READING_VIEW_MD5 = "2d38f3e4d3d0f50e3e414b4a4c51434c"
 READING_VIEW_SQL = (f"SELECT CASE WHEN md5(pg_get_viewdef('{READING_VIEW}'::regclass, true)) = '{READING_VIEW_MD5}' "
                     f"THEN 'ok' ELSE 'definition: md5 ' || md5(pg_get_viewdef('{READING_VIEW}'::regclass, true)) "
                     "|| ', Postgres ' || split_part(current_setting('server_version'), ' ', 1) END")
+# The hash says how the view is written, not what is in it. If the table starts to carry words in a label's place, the
+# view's text does not move (Orion's review of PR #5799, round 3). So the values are checked too: labels are from these
+# lists, ids have no spaces. No Postgres version changes this answer. A test compares the lists with
+# orion/schemas/reading_resonance.py. Only the column's name is reported, never a value.
+READING_KINDS = ("self_prior", "lived_question", "lived_answer", "atlas_concept", "crystallization", "curiosity_finding",
+                 "dream", "open_thread")
+READING_DECISIONS = ("share", "note", "none")
+READING_RELATIONS = ("supports", "strains")
+READING_REJECTIONS = ("citation_not_in_packet", "quote_not_in_read", "empty_connection", "prompt_echo",
+                      "relation_ref_kind_mismatch", "strained_prior_not_cited", "summary_sentence_count", "unparseable")
+_ID_SHAPE = r"^\S{1,200}$"
+
+
+def _sql_list(values: tuple[str, ...]) -> str:
+    return "(" + ", ".join(f"'{v}'" for v in values) + ")"
+
+
+def _json_values_bad(column: str, kind: str, rows: str, wrong: str) -> str:
+    """True when a jsonb column is not `kind`, or holds an entry x that is wrong. The CASE keeps a wrong type from raising."""
+    empty = "{}" if kind == "object" else "[]"
+    return (f"coalesce(jsonb_typeof({column}), 'null') NOT IN ('{kind}', 'null') OR EXISTS (SELECT 1 FROM {rows}("
+            f"CASE WHEN jsonb_typeof({column}) = '{kind}' THEN {column} ELSE '{empty}'::jsonb END) x WHERE {wrong})")
+
+
+_READING_BAD = (
+    ("seed_id", f"seed_id !~ '{_ID_SHAPE}'"),
+    ("run_id", f"run_id !~ '{_ID_SHAPE}'"),
+    ("offered_by_kind", _json_values_bad("offered_by_kind", "object", "jsonb_object_keys", f"x NOT IN {_sql_list(READING_KINDS)}")),
+    ("decision", f"decision NOT IN {_sql_list(READING_DECISIONS)}"),
+    ("rejected_for", _json_values_bad("rejected_for", "array", "jsonb_array_elements_text",
+                                      f"x IS NULL OR x NOT IN {_sql_list(READING_REJECTIONS)}")),
+    ("cited_by_kind", _json_values_bad("cited_by_kind", "object", "jsonb_object_keys", f"x NOT IN {_sql_list(READING_KINDS)}")),
+    ("bears_on_prior", f"bears_on_prior NOT IN {_sql_list(READING_RELATIONS)}"),
+    ("strained_prior_id", f"strained_prior_id !~ '{_ID_SHAPE}'"),
+    ("cited_prior_ids", _json_values_bad("cited_prior_ids", "array", "jsonb_array_elements_text", f"x IS NULL OR x !~ '{_ID_SHAPE}'")),
+)
+READING_VALUES_SQL = ("SELECT coalesce('values: ' || nullif(concat_ws(', ', "
+                      + ", ".join(f"CASE WHEN bool_or({bad}) THEN '{column}' END" for column, bad in _READING_BAD)
+                      + f"), ''), 'ok') FROM {READING_VIEW} -- #reading_values")
 # Marks hidden until a stored closing time (issue #5155): (relation never readable, the view that opens, its window).
 # One entry per table and column, so a harmless column of the same name elsewhere is not caught.
 BLIND_WINDOWS = (("public.experience_shown_shuffle.shuffled", "orion_scope.experience_shown_shuffle", "now_shuffle"),)
@@ -863,7 +902,7 @@ def problems(read: Callable[[str], list[str]] = _psql, run_section: Callable[...
     # fails here is that view's finding, so a slow personality_choice read (issue #5584) no longer
     # ends the run as db_unreadable before the naming view is checked.
     for kind, view, sql in (("choice_view", CHOICE_VIEW, CHOICE_VIEW_SQL), ("naming_view", NAMING_VIEW, NAMING_VIEW_SQL),
-                            ("reading_view", READING_VIEW, READING_VIEW_SQL)):
+                            ("reading_view", READING_VIEW, READING_VIEW_SQL), ("reading_values", READING_VIEW, READING_VALUES_SQL)):
         if view not in readable:
             continue
         try:

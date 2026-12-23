@@ -92,10 +92,13 @@ def test_the_whole_process_group_dies_at_the_limit_and_on_a_cancel(tmp_path, how
         while not pids.exists():
             await asyncio.sleep(0.05)
             assert not task.done()
+        begun = time.monotonic()
         if how == "cancel":
             task.cancel()
         with pytest.raises(asyncio.TimeoutError if how == "time limit" else asyncio.CancelledError):
             await task
+        # A worker left alive holds the pipes, so the wait would last until it ends by itself, 60 s on.
+        assert time.monotonic() - begun < 40, "the run waited for a worker that was not killed"
         for _ in range(100):
             if all(gone(int(p)) for p in pids.read_text().split()):
                 return

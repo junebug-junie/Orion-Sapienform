@@ -10,8 +10,9 @@ _spec.loader.exec_module(mod)
 
 def _data(total, waiting=0, **kinds):
     data = {f"k{i}": {"issueCount": kinds.get(k.replace("-", "_"), 0)} for i, k in enumerate(mod.KIND_LABELS)}
-    nodes = [{"number": n, "title": f"t{n}"} for n in range(1, min(waiting, mod.MAX_LISTED) + 1)]
-    return {"total": {"issueCount": total}, "waiting": {"issueCount": waiting, "nodes": nodes}, **data}
+    nodes = [{"number": n, "title": f"t{n}"} for n in range(1, waiting + 1)]
+    return {"total": {"issueCount": total}, "waiting": {"issueCount": waiting, "nodes": nodes[:mod.OLDEST]},
+            "newest": {"issueCount": waiting, "nodes": nodes[::-1][:mod.NEWEST]}, **data}
 
 
 def test_empty_board_says_nothing():
@@ -33,6 +34,13 @@ def test_a_board_past_300_is_counted_in_full_and_five_are_named():
     assert "Waiting on Juniper (224)" in out
     assert out.count("\n  #") == 5
     assert "...and 219 more" in out
+    assert [line.split()[0] for line in out.splitlines() if line.startswith("  #")] == ["#1", "#2", "#3", "#223", "#224"]
+
+
+def test_a_short_list_names_each_ticket_once():
+    out = mod.summarize(_data(4, waiting=4))
+    assert out.count("\n  #") == 4
+    assert "more (gh issue list" not in out
 
 
 def test_main_asks_github_for_counts_in_this_repo(monkeypatch, capsys):
@@ -48,7 +56,7 @@ def test_main_asks_github_for_counts_in_this_repo(monkeypatch, capsys):
     monkeypatch.setattr(mod.subprocess, "run", fake_run)
     mod.main()
     query = seen["argv"][-1]
-    assert query.count(f"repo:{mod.REPO} is:issue is:open") == 2 + len(mod.KIND_LABELS)
+    assert query.count(f"repo:{mod.REPO} is:issue is:open") == 3 + len(mod.KIND_LABELS)
     assert "label:needs-juniper sort:created-asc" in query
     assert "#1 t1" in capsys.readouterr().out
 

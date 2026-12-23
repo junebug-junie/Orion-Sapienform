@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -30,14 +32,14 @@ def _issue(number=1, *, days=20, labels=("follow-up",), body="", state="OPEN", p
 class FakeGitHub:
     """Answers the script's reads from `issues` and records every write."""
 
-    def __init__(self, issues, *, page=50, labels=(*mod.SPARED_LABELS, mod.PARKED), fail_on=None):
+    def __init__(self, issues, *, page=50, labels=(*mod.SPARED_LABELS, mod.PARKED), fail_on=()):
         self.issues = sorted(issues, key=lambda i: i["updatedAt"])
         self.page, self.labels, self.fail_on, self.writes, self.lists = page, set(labels), fail_on, [], 0
 
     def __call__(self, args, stdin=None):
         if args[1] != "graphql":
             number = int(args[3].split("/issues/")[1].split("/")[0])
-            if number == self.fail_on:
+            if (args[2], number) in self.fail_on:
                 raise RuntimeError("502")
             self.writes.append((args[2], number, json.loads(stdin)))
             return "{}"
@@ -58,12 +60,14 @@ class FakeGitHub:
         return json.dumps({"data": {"repository": repo}})
 
 
-def _run(monkeypatch, github, *argv):
+def _run(monkeypatch, github, *argv, spared=()):
     class Clock(datetime):
         @classmethod
         def now(cls, tz=None):
             return NOW
 
+    if spared is not None:
+        monkeypatch.setattr(mod, "spared_numbers", lambda: set(spared))
     monkeypatch.setattr(mod, "gh", github)
     monkeypatch.setattr(mod, "datetime", Clock)
     monkeypatch.setattr(mod.time, "sleep", lambda _s: None)
@@ -142,9 +146,38 @@ def test_a_missing_label_stops_the_run(monkeypatch, capsys):
 
 
 def test_one_failure_does_not_stop_the_rest_and_shows_in_the_exit_code(monkeypatch):
-    github = FakeGitHub([_issue(5, days=30), _issue(6)], fail_on=5)
+    github = FakeGitHub([_issue(5, days=30), _issue(6)], fail_on={("PATCH", 5)})
     assert _run(monkeypatch, github) == 1
     assert {n for _, n, _ in github.writes} == {6}
+
+
+def test_a_ticket_closed_without_its_comment_is_named_in_the_log(monkeypatch, capsys):
+    github = FakeGitHub([_issue(5)], fail_on={("POST", 5)})
+    assert _run(monkeypatch, github) == 1
+    assert "issue #5: it is closed and labelled parked, but the comment saying why failed" in capsys.readouterr().out
+
+
+def _hub(monkeypatch, **board):
+    import io
+
+    full = {"order_error": None, "issues_error": None, "orion_overrode": [], "outside_ranks": {"orion": [], "juniper": []}}
+    monkeypatch.setattr(mod.urllib.request, "urlopen", lambda *_a, **_k: io.BytesIO(json.dumps({**full, **board}).encode()))
+
+
+def test_orions_rights_and_orions_ranks_are_spared(monkeypatch):
+    """The real bill of rights: issue #4775 is the work on Article 7."""
+    _hub(monkeypatch, orion_overrode=[7], outside_ranks={"orion": [8], "juniper": [9]})
+    github = FakeGitHub([_issue(n) for n in (4775, 4225, 7, 8, 9)])
+    assert _run(monkeypatch, github, spared=None) == 0
+    assert {n for _, n, _ in github.writes} == {9}
+
+
+def test_an_unreadable_chore_board_parks_nothing(monkeypatch, capsys):
+    _hub(monkeypatch, order_error="Redis is down")
+    github = FakeGitHub([_issue(5)])
+    assert _run(monkeypatch, github, spared=None) == 1
+    assert github.writes == []
+    assert "Redis is down" in capsys.readouterr().out
 
 
 def test_one_run_is_capped(monkeypatch, capsys):
@@ -152,6 +185,52 @@ def test_one_run_is_capped(monkeypatch, capsys):
     assert _run(monkeypatch, github) == 0
     assert sum(verb == "PATCH" for verb, _, _ in github.writes) == mod.MAX_PER_RUN
     assert "left_for_tomorrow=3" in capsys.readouterr().out
+
+
+CRON_INSTALLERS = (
+    "install_park_stale_tickets_cron.sh", "install_orion_review_keepup_cron.sh", "install_orion_readonly_blind_gate_cron.sh")
+
+
+def _install(tmp_path, script, read, *argv):
+    """Run the real installer against a fake crontab whose `-l` does what `read` says."""
+    table = tmp_path / "table"
+    fake = tmp_path / "crontab"
+    fake.write_text(f'#!/bin/bash\nif [ "$1" = "-l" ]; then {read}; else cat > "{table}"; fi\n'.replace("TABLE", str(table)))
+    fake.chmod(0o755)
+    repo = tmp_path / "repo"
+    (repo / "scripts").mkdir(parents=True, exist_ok=True)
+    for name in ("park_stale_tickets.py", "orion_review_keepup.py", "run_orion_readonly_blind_between_deploys.py"):
+        (repo / "scripts" / name).write_text("")
+    env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "ORION_PRIMARY_CHECKOUT": str(repo)}
+    done = subprocess.run(["bash", str(ROOT / "scripts" / script), *argv], env=env, capture_output=True, text=True)
+    return done, table
+
+
+@pytest.mark.parametrize("script", CRON_INSTALLERS)
+@pytest.mark.parametrize("argv", [(), ("--remove",)])
+def test_an_unreadable_crontab_is_never_overwritten(tmp_path, script, argv):
+    done, table = _install(tmp_path, script, 'echo "crontab: cannot open: Permission denied" >&2; exit 1', *argv)
+    assert done.returncode != 0
+    assert not table.exists()
+
+
+@pytest.mark.parametrize("script", CRON_INSTALLERS)
+def test_other_cron_lines_survive_and_a_second_install_adds_nothing(tmp_path, script):
+    (tmp_path / "table").write_text("# note\n5 * * * * other job\n")
+    for _ in range(2):
+        done, table = _install(tmp_path, script, 'cat "TABLE"')
+        assert done.returncode == 0, done.stderr
+    lines = table.read_text().splitlines()
+    assert lines[:2] == ["# note", "5 * * * * other job"] and len([line for line in lines if line]) == 3
+    done, table = _install(tmp_path, script, 'cat "TABLE"', "--remove")
+    assert [line for line in table.read_text().splitlines() if line] == ["# note", "5 * * * * other job"]
+
+
+@pytest.mark.parametrize("script", CRON_INSTALLERS)
+def test_a_user_with_no_crontab_yet_gets_one(tmp_path, script):
+    done, table = _install(tmp_path, script, 'echo "no crontab for athena" >&2; exit 1')
+    assert done.returncode == 0, done.stderr
+    assert len(table.read_text().split("\n")) >= 1 and "scripts/" in table.read_text()
 
 
 def test_the_cron_runs_the_sweep_once_a_day():

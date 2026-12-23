@@ -3,8 +3,8 @@
 as additionalContext, so what waits on Juniper is seen every session instead of
 living in one agent's memory file.
 
-Names the five `needs-juniper` issues that waited longest and counts the rest by
-kind label. GitHub does the counting, so a long board is still counted in full
+Names five `needs-juniper` issues (the three oldest, so none is forgotten, and the
+two newest, so a fresh one is seen) and counts the rest by kind label. GitHub does the counting, so a long board is still counted in full
 (issue #4249: the old list stopped at 300). Fails silently on any error (no gh,
 no network, no auth) -- never blocks session start.
 """
@@ -16,7 +16,7 @@ import sys
 
 REPO = "junebug-junie/Orion-Sapienform"  # explicit: hooks may start outside the repo dir
 KIND_LABELS = ("follow-up", "verify-live", "design", "bug")
-MAX_LISTED = 5  # Juniper sees at most five questions at a time (.agents/wiki/juniper.md)
+OLDEST, NEWEST = 3, 2  # Juniper sees at most five questions at a time (.agents/wiki/juniper.md)
 
 
 def _query() -> str:
@@ -24,9 +24,10 @@ def _query() -> str:
         return f'{alias}:search(type:ISSUE,query:"repo:{REPO} is:issue is:open{extra}"{first}){{{fields}}}'
 
     kinds = " ".join(search(f"k{i}", f" label:{kind}") for i, kind in enumerate(KIND_LABELS))
-    waiting = search("waiting", " label:needs-juniper sort:created-asc",
-                     "issueCount nodes{...on Issue{number title}}", f",first:{MAX_LISTED}")
-    return "{" + f"{search('total', '')} {kinds} {waiting}" + "}"
+    nodes = "issueCount nodes{...on Issue{number title}}"
+    oldest = search("waiting", " label:needs-juniper sort:created-asc", nodes, f",first:{OLDEST}")
+    newest = search("newest", " label:needs-juniper sort:created-desc", nodes, f",first:{NEWEST}")
+    return "{" + f"{search('total', '')} {kinds} {oldest} {newest}" + "}"
 
 
 def summarize(data: dict) -> str:
@@ -41,8 +42,8 @@ def summarize(data: dict) -> str:
     ]
     waiting = data["waiting"]["issueCount"]
     if waiting:
-        listed = data["waiting"]["nodes"]
-        lines.append(f"Waiting on Juniper ({waiting}), longest wait first:")
+        listed = list({i["number"]: i for i in data["waiting"]["nodes"] + data["newest"]["nodes"][::-1]}.values())
+        lines.append(f"Waiting on Juniper ({waiting}), the oldest three and the newest two:")
         lines += [f"  #{i['number']} {i['title']}" for i in listed]
         if waiting > len(listed):
             lines.append(f"  ...and {waiting - len(listed)} more (gh issue list -l needs-juniper -L 1000)")

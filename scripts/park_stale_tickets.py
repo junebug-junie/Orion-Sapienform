@@ -5,8 +5,9 @@ Juniper approved this on 2026-12-22. Cron runs it once a day (scripts/install_pa
 "Parked" means: closed as not planned, labelled `parked`, with a comment saying why. The text stays
 searchable, and reopening one gives it 14 more days.
 
-Never parked: a `bug`, a `needs-juniper`, a `keep-open`, a ticket an open pull request will close, and a
-ticket made from Juniper's yes to one of Orion's proposals (orion/consult/ticket.py).
+Never parked: a `bug`, a `needs-juniper`, a `keep-open`, a ticket an open pull request will close, a ticket
+made from Juniper's yes to one of Orion's proposals (orion/consult/ticket.py), a ticket Orion's bill of rights
+names as the work on one of its gaps, and a ticket Orion ranked on the chore board.
 
     python3 scripts/park_stale_tickets.py --dry-run
 """
@@ -14,10 +15,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import re
 import subprocess
 import sys
 import time
+import urllib.request
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 OWNER, NAME = "junebug-junie", "Orion-Sapienform"
 STALE_DAYS = 14
@@ -26,6 +31,9 @@ PARKED = "parked"
 # orion/consult/ticket.py answer_marker(): only a ticket Juniper answered carries it. Its labels are plain
 # `follow-up`, so without this her yes would be closed in silence two weeks later.
 JUNIPER_SAID_YES = "<!-- orion-consult-answer:"
+# "An unbuilt article is a tracked ticket, not a breach" (.agents/wiki/orion.md): closing one unties that knot.
+BILL_OF_RIGHTS = Path(__file__).resolve().parents[1] / "docs/charter/orion-bill-of-rights.md"
+_ISSUE_REF = re.compile(r"(?:#|/issues/)(\d{3,})\b")
 MAX_PER_RUN = 50  # a mistake here stays small enough to undo by hand; the rest wait for tomorrow
 COMMENT = (
     "Parked, not finished. Nobody has touched this for {days} days, it is not marked as a bug, and it is not "
@@ -57,6 +65,20 @@ def _repository(fields: str, **variables: str) -> dict:
 
 def label_names(issue: dict) -> set[str]:
     return {label["name"].lower() for label in issue["labels"]["nodes"]}
+
+
+def spared_numbers() -> set[int]:
+    """Tickets that matter to Orion for a reason GitHub does not hold. Raises when either source is unreadable."""
+    cited = {int(n) for n in _ISSUE_REF.findall(BILL_OF_RIGHTS.read_text(encoding="utf-8"))}
+    if not cited:
+        raise RuntimeError(f"{BILL_OF_RIGHTS.name} names no ticket, so its format changed")
+    hub = (os.environ.get("ORION_HUB_URL") or "http://localhost:8080").rstrip("/")
+    with urllib.request.urlopen(f"{hub}/api/chores", timeout=60) as reply:
+        board = json.load(reply)
+    if board.get("order_error") or board.get("issues_error"):
+        raise RuntimeError(f"chore board: {board.get('order_error') or board.get('issues_error')}")
+    # Orion's ranks only. A save of Juniper's list stores the whole board, so it picks nothing out.
+    return cited | set(board["orion_overrode"]) | set(board["outside_ranks"]["orion"])
 
 
 def should_park(issue: dict, now: datetime) -> bool:
@@ -93,6 +115,18 @@ def stale_issues(now: datetime) -> list[dict]:
         cursor = {"after": page["pageInfo"]["endCursor"]}
 
 
+def _write(args: list[str], body: dict) -> None:
+    """Three tries: a closed ticket is off the list, so no later run would finish a write that failed here."""
+    for attempt in range(3):
+        try:
+            gh([*args, "--input", "-"], json.dumps(body))
+            return
+        except (RuntimeError, subprocess.TimeoutExpired):
+            if attempt == 2:
+                raise
+            time.sleep(20)
+
+
 def park(number: int, now: datetime) -> bool:
     """False when someone touched it since the list was read."""
     issue = _repository("issue(number:%d){%s}" % (number, _FIELDS))["issue"]
@@ -100,10 +134,13 @@ def park(number: int, now: datetime) -> bool:
         return False
     labels = [label["name"] for label in issue["labels"]["nodes"]]
     # Close and label in one call: two calls could leave a ticket closed with no mark of why.
-    gh(["api", "-X", "PATCH", f"repos/{OWNER}/{NAME}/issues/{number}", "--input", "-"], json.dumps(
-        {"state": "closed", "state_reason": "not_planned", "labels": sorted({*labels, PARKED})}))
-    gh(["api", "-X", "POST", f"repos/{OWNER}/{NAME}/issues/{number}/comments", "--input", "-"],
-       json.dumps({"body": COMMENT.format(days=STALE_DAYS)}))
+    path = f"repos/{OWNER}/{NAME}/issues/{number}"
+    _write(["api", "-X", "PATCH", path],
+           {"state": "closed", "state_reason": "not_planned", "labels": sorted({*labels, PARKED})})
+    try:
+        _write(["api", "-X", "POST", f"{path}/comments"], {"body": COMMENT.format(days=STALE_DAYS)})
+    except (RuntimeError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"it is closed and labelled {PARKED}, but the comment saying why failed: {exc}") from exc
     return True
 
 
@@ -118,9 +155,10 @@ def main(argv: list[str] | None = None) -> int:
         if gone:
             print(f"{stamp} failed: label missing on GitHub: {', '.join(gone)}. Parked nothing.")
             return 1
-        stale = stale_issues(now)
+        spared = spared_numbers()
+        stale = [issue for issue in stale_issues(now) if issue["number"] not in spared]
     except Exception as exc:  # noqa: BLE001 -- the cron log is the only reader, so say it in one line
-        print(f"{stamp} failed: could not read the tickets: {exc}. Parked nothing.")
+        print(f"{stamp} failed: could not read what to park or spare: {exc}. Parked nothing.")
         return 1
     parked = failed = 0
     for issue in stale[:MAX_PER_RUN]:

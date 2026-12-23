@@ -12,7 +12,7 @@ PR #4539 added the clean number that leaves out hours Orion's own messages touch
 
 ## Related tickets
 
-- Chat messages carry the reply's end time, so the forecast learns the wrong hours: issue #5797. Fixes #5797 only after a live slow turn shows the send time, so this PR does not close it by itself.
+- Chat messages carry the reply's end time, so the forecast learns the wrong hours: issue #5797. It stays open until a slow live turn shows the send time, so merging this does not close it.
 - A durable chat turn that retries saves her message at the retry's start: issue #5805. It must be fixed before durable chat turns are switched on.
 - The 28-day read of the clean number: issue #4124. It should be read with corrected times beside the stored ones.
 

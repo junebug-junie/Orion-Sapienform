@@ -263,6 +263,12 @@ Fourth code review, of 4d08ea3d0, by a subagent that ran the code and tried 60,0
   - Fix: none. Orion asked for this check not to depend on the label. None of the labelled rows of the last 180 days is affected.
   - Evidence: a test case now says so.
 
+After the fourth review, 2026-12-23:
+
+- Finding: a claim that names two concerns ("C1, C2") kept the first and lost the second without a count.
+  - Fix: the first is still kept, and each lost one counts in `unread` (`unread_names` in the benchmark).
+  - Evidence: `test_a_second_concern_on_one_claim_is_counted`. 254 tests pass in the repo's own environment.
+
 ## Restart required
 
 ```text

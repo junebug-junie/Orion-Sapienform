@@ -51,7 +51,7 @@ class PromptInputs:
 class ParsedReply:
     candidates: Optional[tuple[CandidateClaim, ...]]  # None: the model said nothing changed
     drops: tuple[ModelDrop, ...] = ()
-    unread: int = 0  # entries of keep, replaces or dropped that name no claim the model was shown
+    unread: int = 0  # entries of keep, replaces or dropped that name no claim the model was shown, and concerns after the first
 
 
 _RULES = f"""You keep the standing picture of what recent events mean for Orion, a digital mind (they/them). Juniper (she/her) is the person Orion lives with. The picture is Orion's own, so it speaks as "I".
@@ -238,10 +238,6 @@ def _said_yes(value: Any) -> bool:
     return value is True or (isinstance(value, str) and value.strip().lower() in ("true", "yes"))
 
 
-def _first(value: Any) -> Optional[str]:
-    return next(iter(_handles(value)), None)
-
-
 def _claims(value: Any, shown: PromptInputs) -> tuple[list[UnderstandingClaimV1], int]:
     """(the shown claims a reply field names, how many of its entries name none or one that was never shown)."""
     found: dict[str, UnderstandingClaimV1] = {}
@@ -259,8 +255,8 @@ def parse_reply(text: str, shown: PromptInputs) -> ParsedReply:
     of the answer keys, or nothing kept, written or dropped without "nothing changed".
 
     Nothing the model wrote disappears silently: a malformed claim becomes one with no text, which verify refuses and
-    counts, an invented handle becomes an id no event has, and a name that leads to no shown claim is counted in
-    ``unread``. A drop is read however it is written ("P2" alone, or
+    counts, an invented handle becomes an id no event has, and a name that leads to no shown claim, or a second
+    concern on one claim, is counted in ``unread``. A drop is read however it is written ("P2" alone, or
     with a reason), and it wins over a "keep" of the same claim.
 
     "Nothing changed" with claims or drops beside it means: every shown claim stands, except the ones dropped or
@@ -279,7 +275,8 @@ def parse_reply(text: str, shown: PromptInputs) -> ParsedReply:
         if not isinstance(item, dict):
             fresh.append(CandidateClaim(""))
             continue
-        concern = _first(item.get("concern"))
+        concern, *more = _handles(item.get("concern")) or [None]
+        unread += sum(bool(_HANDLE.fullmatch(h)) for h in more)  # a claim holds one concern: the others are lost
         olds, missed = _claims(item.get("replaces"), shown)
         unread += missed
         fresh.append(CandidateClaim(

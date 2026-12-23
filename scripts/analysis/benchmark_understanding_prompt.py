@@ -156,7 +156,7 @@ class Run:
     refused_citations_by_kind: dict[str, int] = field(default_factory=dict)
     refused_drops: dict[str, int] = field(default_factory=dict)
     concern_restatements: int = 0
-    unread_names: int = 0  # entries of keep, replaces or dropped that name no claim the model was shown
+    unread_names: int = 0  # entries of keep, replaces or dropped that name no claim the model was shown, and concerns after the first
     kept: int = 0  # claims in the version this run stored
     left: int = 0  # claims in the picture after the run, stored or not
     picture: list[dict[str, Any]] = field(default_factory=list)

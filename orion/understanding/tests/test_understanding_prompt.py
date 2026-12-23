@@ -161,6 +161,13 @@ def test_a_later_drop_with_a_reason_beats_an_earlier_one_without():
     assert [d.reason for d in parse({"dropped": ["P1", {"claim": "P1", "reason": "resolved"}]}).drops] == ["resolved"]
 
 
+@pytest.mark.parametrize("concern, unread", [
+    ("C1", 0), (["C1", "c1"], 0), ("C1 the late fan", 0), (None, 0), ("C1, C2", 1), (["C1", "C2", "C3"], 2)])
+def test_a_second_concern_on_one_claim_is_counted(concern, unread):
+    got = parse({"claims": [{**ITEM, "concern": concern}]})
+    assert (got.candidates[0].concern_id, got.unread) == (None if concern is None else "k1", unread)
+
+
 def test_the_picture_line_says_when_its_concern_was_let_go():
     for claim in (old_claim("uc", "ev-a", concern="k_gone"), old_claim("uc", "ev-a").model_copy(update={"released_concern_id": "k_gone"})):
         got = build_prompt([shown_event("ev-a")], as_of=NOW, previous=[claim], standing={})

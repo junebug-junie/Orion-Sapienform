@@ -24,15 +24,17 @@ Nothing Juniper or Orion can see in Hub. It only affects coding tools: each pull
 
 ## What this does not do
 
-It changes no page code and needs no deploy. WebKit here is Playwright's Linux build, not Safari itself, so Safari is still not tested. The trap still cannot see these: in WebKit, a `focus()` with an allowed scroll in the same moment, before WebKit has moved; a scroll setter borrowed from another frame; `reportValidity()`; a second click on a link to the same row; a page that loads with a row's hash.
+It changes no page code and needs no deploy. WebKit here is Playwright's Linux build, not Safari itself, so Safari is still not tested. The trap still cannot see these: in WebKit, a `focus()` with an allowed scroll in the same moment, before WebKit has moved, or one that moves chat later than two frames; a scroll setter borrowed from another frame; `reportValidity()`; a second click on a link to the same row; a page that loads with a row's hash.
 
 ## Summary
 
-- `CHAT_SCROLL_BROWSER` picks chromium (default), firefox or webkit. Any other name stops the check with an error.
+- `CHAT_SCROLL_BROWSER` picks chromium (default), firefox or webkit at the command line. Any other name stops the check with an error. The pytest wrapper always runs Chromium.
 - A new CI job, `chat-scroll-other-browsers`, runs the check in Firefox and in WebKit.
 - The trap now sees a `focus()` jump in WebKit, which scrolls a moment after `focus()` returns.
 - Fixed waits in the check also wait until the browser has drawn two frames. One wait inside a double-click stays as it was.
-- The scrollbar-width condition applies in Chromium only. The other two draw scrollbars over the text, and the output says so.
+- The check has a real scrollbar with a width in all three browsers. Firefox needs a window for that, so CI runs it under `xvfb-run`.
+- Two more self-test jumps guard the code that sees a late `focus()`.
+- Playwright is pinned to 1.66.0 in both jobs. The check prints the browser and its version.
 - No list of known failures is needed: there are none.
 
 ## Outcome moved
@@ -80,19 +82,24 @@ node --test static/js/chat-scroll.test.js
 
 ```text
 python services/orion-hub/evals/consult_fold_browser.py   (mocked API and socket, nothing live)
-Final code, athena at a load of 130 to 220 on 96 cores:
-Chromium: 111 passed, 0 failed
-Firefox:  111 passed, 0 failed
-WebKit (Playwright 1.66 image, Linux build, not Safari itself): 111 passed, 0 failed
+Clean runs, 111 of 111 each time:
+GitHub runner:                      Chromium 10 of 10, Firefox 10 of 10, WebKit 10 of 10
+athena at a load of 200 to 306:     Chromium 2 of 2, Firefox 3 of 3, WebKit 5 of 5
+(after these, only a docstring and the version pin of the Chromium job changed)
+WebKit is Playwright's Linux build, not Safari itself.
 
-Faults planted in scratch copies, one per run:
-row.focus() after a harness step, WebKit         3 failed, names agent-claude-trace.js (twice, just before the last review fixes)
-two focus() calls a frame apart, WebKit          3 failed, names both (final code)
-the resize pin removed from chat-scroll.js       4 failed in WebKit and 4 in Firefox (before the frame waits)
-A failed check exits 1, which fails the CI job. No fault was pushed to GitHub to show that there.
+Planted faults:
+the resize pin removed from chat-scroll.js, on GitHub       all three jobs red, the same 4 checks in each
+row.focus() after a harness step, WebKit, athena            3 of 3 runs failed and named agent-claude-trace.js
+two focus() calls a frame apart, WebKit                     failed, names both (run before Orion's review)
+the trap's look before the next scroll removed, WebKit      2 failed: "a focus, then a scroll back: 1 of 2"
+the trap's hidden-chat guard removed, WebKit                3 failed: "a focus, then chat is hidden: 2 of 1"
 
-Before the waits followed drawn frames, at the same load: clean WebKit runs failed 1 of 111 twice, and the trap
-missed the planted focus() in 2 of 3 runs.
+Before the waits followed drawn frames, at a load of about 200: two clean WebKit runs each failed 1 of 111,
+and the trap missed the planted focus() in 2 of 3 runs.
+
+Time on GitHub: the check takes about 2 minutes, a job about 3. Of 6 WebKit jobs, 2 spent 8 and 14 minutes
+downloading system packages from Ubuntu's mirror.
 ```
 
 ## Docker/build/smoke checks
@@ -115,6 +122,15 @@ None. No service code changed.
 - Finding (rerun of the planted fault): on an overloaded machine the trap missed the jump, and a clean run failed.
   - Fix: waits follow drawn frames; the trap checks a waiting `focus()` before the next scroll.
   - Evidence: the runs above, at the same load.
+- Finding (Orion's review): the tab-switch risk could be planted.
+  - Fix: planted; it is real in all three browsers. Filed as issue #5832, not fixed here.
+  - Evidence: 5 of 5 in each browser, chat 35 to 37 px above the bottom until the next message.
+- Finding (Orion's review): two branches of the late `focus()` code had no guard in CI; the scrollbar check ran in Chromium only; `bottom_gap()` could hide a slow return to the bottom; the env key could change the pytest run; Playwright was not pinned; the job was never seen red.
+  - Fix: all six.
+  - Evidence: the runs above.
+- Finding (review of those fixes): the Chromium job was still not pinned; the docstring did not mention `xvfb-run`.
+  - Fix: both.
+  - Evidence: the diff.
 - Finding (CI, "Static repo gates"): the new job did not save the pip cache.
   - Fix: the save step is added.
   - Evidence: `tests/test_ci_pip_cache_composite.py`, 7 passed.
@@ -134,11 +150,11 @@ No restart required.
 ## Risks / concerns
 
 - Severity: low
-- Concern: if she switches Hub tabs and back before the browser has drawn once, a message that landed meanwhile can sit below the view until the next one. This comes from reading the code after a failed run on an overloaded machine; it was not reproduced by hand.
-- Mitigation: none here. The next message brings chat to the bottom again.
+- Concern: if she switches Hub tabs and back before the browser has drawn once, a message that landed meanwhile sits below the view until the next one. It needs a stalled page. Forced in all three browsers; not seen on the live Hub.
+- Mitigation: issue #5832.
 - Severity: low
-- Concern: two more browser jobs on every pull request.
-- Mitigation: they run beside the others.
+- Concern: two more browser jobs, about 3 minutes each and beside the others, on every pull request and push to main. A slow Ubuntu mirror can stretch the WebKit one to about 17.
+- Mitigation: none here.
 
 ## PR link
 

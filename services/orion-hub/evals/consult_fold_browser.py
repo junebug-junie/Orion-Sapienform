@@ -1,6 +1,6 @@
 """Real-browser smoke for folding a consult in Hub chat.
 
-Loads the real templates/index.html, app.js and consult.js in headless Chromium. Every /api/* call
+Loads the real templates/index.html, app.js and consult.js in headless Chromium, Firefox or WebKit. Every /api/* call
 is answered here, and the chat websocket is a mock, so no Hub, bus or database is touched. The
 page-load summary comes from a mocked GET /api/consults?recent_hours=48; the live consult arrives
 as consult_turn frames on the mock socket, the same rail a real consult uses.
@@ -25,6 +25,7 @@ Run (needs the `playwright` Python package and a Chromium for it; Tailwind comes
     python services/orion-hub/evals/consult_fold_browser.py
 
 Set CHAT_SCROLL_BROWSER to firefox or webkit to run it there (default chromium). CI runs all three.
+For Firefox put xvfb-run -a in front: without a screen its scrollbar has no width and that part is not tested.
 
 Exit 0 on pass, 1 on any failed check.
 """

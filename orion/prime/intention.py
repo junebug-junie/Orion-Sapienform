@@ -1,11 +1,13 @@
 """Intentions Orion takes on or lets go (Step -1, docs/superpowers/specs/2026-11-13-choice-as-expected-free-energy-design.md).
 
-Pure. CPU only. One primitive with one adapter per source; promises are the first source.
+Pure. CPU only. One primitive. Some sources have an adapter of their own (``ADAPTERS``); every other concern goes through
+the general one (``FALLBACK``, orion/prime/intention_sources/own_choice.py), so no kind of concern is refused for having no
+adapter (Juniper, 2026-12-23).
 
 The three choices, on what already exists:
 
 * **take on** -- the one new Prime move, ``{"kind": "take_on", "concern_id", "why", "not_before"?}`` (orion/prime/
-  thought.py ``TakeOnMoveV1``). Offered only on a concern whose source has an adapter (``ADAPTERS``). Prime opens a
+  thought.py ``TakeOnMoveV1``). Offered on every held concern its adapter does not refuse. Prime opens a
   ``make`` act (actor ``prime``, ``object_ref intention:<concern_id>``, ``make_act``): taking on is the graded act,
   since a turn concern places no bet of its own (orion/prime/handback.py). Prime holds the order until
   ``not_before`` itself (nothing reads ``WantWindowV1.earliest``), then orders one carry run from Hub.
@@ -24,13 +26,15 @@ act opens, for a concern the adapter already knows Hub will refuse) and one entr
 ``fetch``: Hub reads its row, because Prime imports these modules and has no right to read letters. Prime, the order route, the workflow and the
 family do not change (acceptance S-1.9). A source whose ROUTE is new also needs that route's delivery in Hub
 (``chat_thread``, ``notes_only`` for a project step or a choosing turn, ``chore_pr`` for a chore, ``letter_chore_pr`` for a
-fix from a daily letter, ``next_letter`` for an attention win). A chore does not
+fix from a daily letter, ``next_letter`` for an attention win, a promise made outside a chat with Juniper and the general
+take-on). A specific adapter always wins over the general one, and its refusal is final: ``adapter_for`` never falls
+through to ``FALLBACK`` for a ref an adapter claims. A chore does not
 define ``order_horizon``: Hub refuses an order within two hours of ``horizon_at``, so the two-hour budget is
 ``TIMEOUT_SEC`` on the order and the horizon stays about a day ahead. ``turn_timeout_sec`` sends that budget.
 
-One ``attention_win:`` take-on is open at a time, whatever its source (``open_attention_win``). Prime cannot see a win's
-source, and a carry that acts on the body could cause the next win. The second one stays held and is offered again when
-the first closes.
+One take-on of each ``ONE_AT_A_TIME`` source is open at a time (``open_same_kind``). An attention win: Prime cannot see a win's
+source, and a carry that acts on the body could cause the next win. A general take-on: any concern can be one, so without
+the limit they could fill the GPU. The second one stays held and is offered again when the first closes.
 
 State lives in its own Redis key (``INTENTIONS_KEY``), apart from ``orion:prime:state``, so an older image still
 loads Prime's state after a rollback. It never holds a promise's quote: the quote reaches only the carry turn's
@@ -48,7 +52,15 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from orion.grammar.acts import build_act
 from orion.grammar.output_used_families import act_signal_for
 from orion.prime.acts import ACTOR
-from orion.prime.intention_sources import attention_win, chore, letter_chore, project_choice, project_step, turn_promise
+from orion.prime.intention_sources import (
+    attention_win,
+    chore,
+    letter_chore,
+    own_choice,
+    project_choice,
+    project_step,
+    turn_promise,
+)
 from orion.prime.state import PrimeConcernV1, PrimeStateV1, close_concern, note_change
 from orion.schemas.grammar import ActV1
 from orion.schemas.intention import IntentionRoute, IntentionSource
@@ -61,6 +73,13 @@ ADAPTERS: dict[str, ModuleType] = {
     chore.PREFIX: chore,  # one GitHub issue, route chore_pr; the two hours are TIMEOUT_SEC, not the horizon
     letter_chore.PREFIX: letter_chore,  # one fix from a written daily letter, route letter_chore_pr
     attention_win.PREFIX: attention_win,  # what won Orion's attention, route next_letter; one open at a time
+}
+# Every concern no adapter above claims: a letter thread, a dream's concern, a funded event, one Prime wrote itself.
+FALLBACK: ModuleType = own_choice
+# source -> how a refusal names it. One open at a time each.
+ONE_AT_A_TIME: dict[str, str] = {
+    attention_win.SOURCE: "something that won my attention",
+    own_choice.SOURCE: "something I chose to follow up",
 }
 
 INTENTIONS_KEY = "orion:prime:intentions"
@@ -83,7 +102,7 @@ MAKE_BASIS = (
     "its reply on the source's route (chat_thread: a chat_history_log row in the originating session; read from "
     "Hub POST /api/intention/deliver; next_letter: an orion_letter_input row, whether or not a letter used it yet). 0 when the run failed or was cancelled, Hub refused the order, the reply "
     "could not be stored, Prime let the concern go, or the concern's horizon passed (turn promises: promise time + "
-    "72 h; project steps: 7 days after the order; a chore: 24 h from the offer; an attention win: 24 h after the order). A project step is 1 only when its "
+    "72 h; project steps: 7 days after the order; a chore: 24 h from the offer; an attention win or a general take-on: 24 h after the order). A project step is 1 only when its "
     "step row closed produced 1. A chore is 1 only when the reply names a pull request; a blocked email is 0. "
     "A fix from a daily letter is 1 when the reply names a pull request in this repo (note 'pull request ...') or says "
     "nothing needs fixing after a turn that received every part of the letter (note 'nothing to fix: ...'); blocked "
@@ -156,13 +175,16 @@ class PrimeIntentionsStateV1(BaseModel):
 # --- adapters ---------------------------------------------------------------------------------------------------
 
 
-def adapter_for(event_ref: Optional[str]) -> Optional[ModuleType]:
-    ref = event_ref or ""
-    return next((a for prefix, a in ADAPTERS.items() if ref.startswith(prefix)), None)
+def adapter_for(event_ref: Optional[str]) -> ModuleType:
+    """The adapter that claims this ref, else the general one. Case and outer spaces do not matter, so a ref written
+    slightly differently cannot reach the general one past a specific adapter's refusal."""
+    ref = (event_ref or "").strip().lower()
+    return next((a for prefix, a in ADAPTERS.items() if ref.startswith(prefix)), FALLBACK)
 
 
-def has_adapter(concern: PrimeConcernV1) -> bool:
-    return adapter_for(concern.event_ref) is not None
+def carry_ref(concern: PrimeConcernV1) -> str:
+    """The ref an order names this concern by: its event, or its own id when it has none."""
+    return concern.event_ref or f"{own_choice.CONCERN_REF_PREFIX}{concern.concern_id}"
 
 
 def source_refusal(concern: PrimeConcernV1) -> Optional[str]:
@@ -173,14 +195,20 @@ def source_refusal(concern: PrimeConcernV1) -> Optional[str]:
 
 
 def can_take_on(concern: PrimeConcernV1) -> bool:
-    """Whether the frame may mark this concern "you can take this on": an adapter that does not refuse it."""
-    return has_adapter(concern) and source_refusal(concern) is None
+    """Whether the frame may mark this concern "you can take this on": its adapter does not refuse it."""
+    return source_refusal(concern) is None
 
 
 def horizon_for(concern: PrimeConcernV1) -> Optional[datetime]:
-    """Prime's estimate of the concern's deadline (Hub's adapter answers the exact one)."""
-    a = adapter_for(concern.event_ref)
-    return a.horizon_from(concern.opened_at) if a is not None else None
+    """Prime's estimate of the concern's deadline (Hub's adapter answers the exact one). None for a general take-on: only
+    the concern's own life ends it before it is taken on."""
+    return adapter_for(concern.event_ref).horizon_from(concern.opened_at)
+
+
+def latest_for(concern: PrimeConcernV1, now: datetime) -> Optional[datetime]:
+    """What a take-on's ``not_before`` is held against: the concern's horizon, or the deadline of a run ordered now when
+    the concern has none (a general take-on may not hold its one slot waiting longer than that)."""
+    return horizon_for(concern) or order_horizon_for(concern, now)
 
 
 # The sub-agent types the hint names. The carry turn's Agent tool lists claude, Explore, general-purpose, Plan,
@@ -237,9 +265,6 @@ def take_on_refusal(concern_id: str, state: PrimeStateV1, st: PrimeIntentionsSta
         return f"I hold no concern {concern_id[:40]!r}"
     if concern.graded == "settled":
         return "that concern is already settled"
-    if not has_adapter(concern):
-        return ("nothing can carry that concern out: I can take on a promise I made in a chat with Juniper, something "
-                "that won my attention, a step or a choice in my projects, or a chore, and this is none of them")
     refused = source_refusal(concern)
     if refused is not None:
         return refused
@@ -247,9 +272,9 @@ def take_on_refusal(concern_id: str, state: PrimeStateV1, st: PrimeIntentionsSta
         return "I already took that concern on; its run is not finished"
     if any(d.concern_id == concern_id for d in st.done):
         return "I already took that concern on once (one run per concern)"
-    busy = open_attention_win(st)
-    if busy is not None and is_attention_win(concern):
-        return (f"I am already carrying something that won my attention (concern {busy.concern_id}), and I carry one at a "
+    busy = open_same_kind(st, concern)
+    if busy is not None:
+        return (f"I am already carrying {ONE_AT_A_TIME[busy.source]} (concern {busy.concern_id}), and I carry one at a "
                 "time. This one stays held until that one closes. Letting that concern go frees the slot, unless its "
                 "run is already done")
     horizon = horizon_for(concern)
@@ -295,7 +320,7 @@ def take_on(st: PrimeIntentionsStateV1, concern: PrimeConcernV1, *, why: str, th
 
     adapter = adapter_for(concern.event_ref)
     op = PrimeIntentionOpenV1(
-        concern_id=concern.concern_id, event_ref=concern.event_ref or "", source=adapter.SOURCE, why=why[:600],
+        concern_id=concern.concern_id, event_ref=carry_ref(concern), source=adapter.SOURCE, why=why[:600],
         thought_id=thought_id, act_id=act.act_id, act_horizon_sec=horizon_sec, taken_at=now, not_before=not_before,
         horizon_at=order_horizon_for(concern, not_before or now), run_id=intention_run_id(concern.concern_id),
         correlation_id=intention_correlation_id(concern.concern_id))
@@ -310,22 +335,17 @@ def open_ids(st: PrimeIntentionsStateV1) -> set[str]:
     return {o.concern_id for o in st.open}
 
 
-def is_attention_win(concern: PrimeConcernV1) -> bool:
-    return adapter_for(concern.event_ref) is attention_win
-
-
-def open_attention_win(st: PrimeIntentionsStateV1) -> Optional[PrimeIntentionOpenV1]:
-    """The one attention-win take-on that is open, or None."""
-    return next((o for o in st.open if o.source == attention_win.SOURCE), None)
+def open_same_kind(st: PrimeIntentionsStateV1, concern: PrimeConcernV1) -> Optional[PrimeIntentionOpenV1]:
+    """The open take-on that holds this concern back (``ONE_AT_A_TIME``), or None."""
+    source = adapter_for(concern.event_ref).SOURCE
+    return next((o for o in st.open if o.source == source), None) if source in ONE_AT_A_TIME else None
 
 
 def no_take_on_ids(st: PrimeIntentionsStateV1, concerns: Iterable[PrimeConcernV1]) -> set[str]:
-    """Concerns the frame must not mark "you can take this on": already taken on, open or ended, and every held
-    attention win while one is open (``take_on_refusal`` would refuse it)."""
-    out = open_ids(st) | {d.concern_id for d in st.done}
-    if open_attention_win(st) is not None:
-        out |= {c.concern_id for c in concerns if is_attention_win(c)}
-    return out
+    """Concerns the frame must not mark "you can take this on": already taken on, open or ended, and every one held back
+    by an open take-on of its own kind (``take_on_refusal`` would refuse it)."""
+    return (open_ids(st) | {d.concern_id for d in st.done}
+            | {c.concern_id for c in concerns if open_same_kind(st, c) is not None})
 
 
 def finish(st: PrimeIntentionsStateV1, op: PrimeIntentionOpenV1, *, outcome: IntentionOutcome, note: str,
@@ -375,7 +395,7 @@ def keep_taken_on(state: PrimeStateV1, st: PrimeIntentionsStateV1, now: datetime
 
 
 def age_out(state: PrimeStateV1, st: PrimeIntentionsStateV1, now: datetime) -> PrimeStateV1:
-    """"Not yet" has an end: a concern with an adapter whose horizon passed, not taken on, leaves Prime's list."""
+    """"Not yet" has an end: a concern whose adapter gives it a horizon that passed, not taken on, leaves Prime's list."""
     taken = open_ids(st)
     ended = {d.concern_id: d.outcome for d in st.done}
     kept: list[PrimeConcernV1] = []
@@ -425,9 +445,9 @@ def frame_lines(st: PrimeIntentionsStateV1, now: datetime) -> list[str]:
 
 
 __all__ = [
-    "ACT_GRACE_SEC", "ADAPTERS", "CHECK_INTERVAL_SEC", "INTENTIONS_KEY", "INTENTION_COMPONENT", "MAKE_BASIS",
+    "ACT_GRACE_SEC", "ADAPTERS", "FALLBACK", "ONE_AT_A_TIME", "CHECK_INTERVAL_SEC", "INTENTIONS_KEY", "INTENTION_COMPONENT", "MAKE_BASIS",
     "MAX_UNREAD_READS", "MIN_RUN_ROOM_SEC", "OBJECT_PREFIX", "PrimeIntentionDoneV1", "PrimeIntentionOpenV1", "PrimeIntentionsStateV1",
-    "CARRY_SUBAGENT_HINT", "CARRY_SUBAGENT_TYPES", "act_horizon_sec", "adapter_for", "age_out", "can_take_on", "carry_prompt", "find_open", "finish", "frame_lines", "has_adapter", "is_attention_win", "open_attention_win",
+    "CARRY_SUBAGENT_HINT", "CARRY_SUBAGENT_TYPES", "act_horizon_sec", "adapter_for", "age_out", "can_take_on", "carry_prompt", "carry_ref", "find_open", "finish", "frame_lines", "latest_for", "open_same_kind",
     "horizon_for", "order_horizon_for", "turn_timeout_sec", "keep_taken_on", "make_act", "no_take_on_ids", "open_ids", "order_due", "parse_not_before", "past_horizon", "run_terminal",
     "source_refusal",
     "take_on", "take_on_refusal", "update_open",

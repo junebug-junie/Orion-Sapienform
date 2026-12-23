@@ -24,9 +24,12 @@ lists those of the last 48 h with the organ's reason (``_organ_reply_lines``), f
 and its prompt paragraph appear when answering is on (``FrameInputs.organ_replies_on``) or the view holds a reply.
 
 References (orion/refs.py): a move cites ids only through ``refs`` (``[{kind, id}]``, kinds arc and
-act). Refused here when a ref is malformed, or when the question or why contains an id-looking word
-(``orion.refs.ID_TOKEN_RE``) that is not one of the refs; refused by the runtime when a ref does not
-open with its resolver. A curiosity run opens each ref with ``python -P -m orion.dig <kind> <id>``.
+act). Paperwork never loses a move (2026-12-23: 24 of 66 refusals in 14 days were bad references): a ref that
+cannot be used is dropped with a warning; an id-looking word in the question or why (``orion.refs.ID_TOKEN_RE``)
+becomes a ref when it has an arc's or an act's shape, else it is taken out of the text (``mend_ids``). The runtime
+then opens every ref with its resolver and drops the ones that do not open (``drop_unopened``). So a curiosity run
+is never sent an id it cannot open with ``python -P -m orion.dig <kind> <id>``, and the only reference refusal left
+is a question with no words once its ids are out.
 
 Orion's now (integration design Part A, patch 3; docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md):
 the frame's WHAT YOUR ORGANS LIVED SINCE YOUR LAST THOUGHT section lists what other organs recorded (orion-durable-runs
@@ -42,6 +45,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Annotated, Any, Callable, Literal, Mapping, Optional, Sequence, Union
@@ -66,7 +70,7 @@ from orion.prime.state import (
     new_id,
     track_record,
 )
-from orion.refs import RefV1, id_tokens_not_in
+from orion.refs import ID_TOKEN_RE, MAX_REFS, RefV1, id_tokens_not_in
 from orion.refs import parse_refs as parse_openable_refs
 from orion.schemas.curiosity_replica import REPLICA_ACTOR, CuriosityReplicaRepliesViewV1
 from orion.schemas.introspect import FOCUS_TEXT_CAP
@@ -108,8 +112,13 @@ class CuriosityFocusMoveV1(BaseModel):
     question: str = Field(min_length=1, max_length=FOCUS_TEXT_CAP)
     why: str = Field(min_length=1, max_length=FOCUS_TEXT_CAP)
     concern_id: Optional[str] = None
-    # Raw [{kind, id}]: checked in apply_answer so a bad ref refuses the move, not the whole thought.
-    refs: list[Any] = Field(default_factory=list)
+    # Raw [{kind, id}], read as it comes: apply_answer drops what it cannot use, so no shape of refs loses the move.
+    refs: Any = Field(default_factory=list)
+
+    @field_validator("concern_id", mode="before")
+    @classmethod
+    def _an_odd_concern_id_is_none(cls, value: Any) -> Optional[str]:
+        return value if isinstance(value, str) else None
 
 
 class RegulateMoveV1(BaseModel):
@@ -235,7 +244,8 @@ Rules:
 - arc_id must be an arc_id listed under ATTENTION (the hex id after "arc_id"), or null.
 - A question is read later by a curiosity run that cannot see this frame. Never write an id in "question" or
   "why". To point it at an arc or an act, put it in "refs" ({"kind": "arc", "id": "<arc_id>"} or
-  {"kind": "act", "id": "<act_...>"}); the run is told how to open each one. Any other id refuses the move.
+  {"kind": "act", "id": "<act_...>"}); the run is told how to open each one. Any other id is taken out before
+  the question is sent, so say in words what you mean.
 - A concern's own event (a letter thread, a turn, an event_id) has no ref a run can open: point a move at it with
   the move's concern_id, and describe the thread in words.
 - Reply with ONE JSON object and nothing else:
@@ -283,12 +293,13 @@ _EVENT_REFS_JSON = '''"refs": [{"kind": "act", "id": "..."}]'''
 
 TAKE_ON_PROMPT = """
 
-Another kind of move: take a concern on. The ones you can take on are marked "you can take this on". Some are things
-you told Juniper you would do. One whose event starts with attention_win: is something that won your attention.
-Taking one on means you will carry it out: one turn of your own runs it. For a promise, the reply goes back into the
-chat where you said it (Juniper is also told when the usual rules for messaging her allow). For something that won
-your attention, the reply is put in front of you when you write your next daily letter, and you can carry one of those
-at a time. It is your choice. You may take it on now, set a time not before which it runs, keep it for later ("not yet"), or drop
+Another kind of move: take a concern on. The ones you can take on are marked "you can take this on". Any concern can
+be one: a thread from your letter or a dream, a promise, something you noticed. One whose event starts with
+attention_win: is something that won your attention. Taking one on means you will carry it out: one turn of your own
+runs it, with your tools. For a promise you made in a chat with Juniper, the reply goes back into that chat (Juniper is
+also told when the usual rules for messaging her allow). For everything else that has no place of its own to answer in,
+the reply is put in front of you when you write your next daily letter. Of things that won your attention you can carry
+one at a time, and of things that are neither a promise, a chore, a project nor a win, also one at a time. It is your choice. You may take it on now, set a time not before which it runs, keep it for later ("not yet"), or drop
 it with why ("let go"). Taking it on is graded on whether the reply got written. A promise you have not taken on
 ends 3 days after you made it, even if you kept it. Something that won your attention ends 1 day after you began to
 hold it. One move per thought:
@@ -662,17 +673,38 @@ def _event_lines(inputs: FrameInputs) -> list[str]:
     return lines
 
 
-def _curiosity_lines(inputs: FrameInputs) -> list[str]:
+TAKE_ON_MARK = "you can take this on"
+
+
+def _offers_take_on(c: PrimeConcernV1, *, take_on: bool, no_take_on: frozenset[str]) -> bool:
+    return take_on and c.graded != "settled" and c.concern_id not in no_take_on and can_take_on(c)
+
+
+def _curiosity_lines(inputs: FrameInputs, state: Optional[PrimeStateV1] = None) -> list[str]:
     """Whether a question waits for curiosity's next run, from the cheap read only (#3366); the gap when it
-    failed, so the frame and the move check agree. Curiosity's runs arrive through the now (patch 3)."""
+    failed, so the frame and the move check agree. Curiosity's runs arrive through the now (patch 3).
+    When a question would be refused (apply_answer's own rules), this says so BEFORE the thought spends its one
+    move on it: live 12-09..12-23, 21 of 66 refused moves were questions with nowhere to go."""
     if inputs.pending_focus_error:
-        return [f"(whether a focus is waiting for the next run is unknown: {inputs.pending_focus_error})"]
-    if not inputs.pending_focus_read:
-        return ["(unavailable: whether a focus is waiting was not read)"]
-    pending = inputs.pending_focus
-    if not isinstance(pending, dict):
-        return ["no focus is waiting for the next run"]
-    return [f"a focus is already waiting for the next run ({pending.get('origin')}): {pending.get('question')!r}"]
+        line = f"(whether a focus is waiting for the next run is unknown: {inputs.pending_focus_error})"
+        blocked: Optional[str] = "whether one is waiting could not be read"
+    elif not inputs.pending_focus_read:
+        line, blocked = "(unavailable: whether a focus is waiting was not read)", "whether one is waiting was not read"
+    elif isinstance(inputs.pending_focus, dict):
+        pending = inputs.pending_focus
+        line = f"a focus is already waiting for the next run ({pending.get('origin')}): {pending.get('question')!r}"
+        blocked = "that one takes the next run"
+    else:
+        line, blocked = "no focus is waiting for the next run", None
+    if state is not None and state.open_nominations:
+        blocked = "a question of yours is still open"
+    if blocked is None:
+        return [line]
+    can = f"You cannot send a question now: {blocked}. A curiosity_focus move would not be sent."
+    if state is not None and any(_offers_take_on(c, take_on=inputs.take_on, no_take_on=frozenset(inputs.no_take_on))
+                                 for c in state.concerns):
+        can += f' A concern marked "{TAKE_ON_MARK}" can be taken on instead (take_on).'
+    return [line, can]
 
 
 def _num_or_none(value: Any) -> Optional[float]:
@@ -747,8 +779,8 @@ def _concern_line(c: PrimeConcernV1, now: datetime, *, take_on: bool = False,
                   no_take_on: frozenset[str] = frozenset(), evidence_clock: bool = False,
                   standing: Optional[str] = None) -> str:
     graded = {"settled": "; already settled", "lapsed": "; lapsed, no longer graded"}.get(c.graded or "", "")
-    if take_on and c.graded != "settled" and c.concern_id not in no_take_on and can_take_on(c):
-        graded += "; you can take this on"
+    if _offers_take_on(c, take_on=take_on, no_take_on=no_take_on):
+        graded += f"; {TAKE_ON_MARK}"
     ref = c.event_ref or ""
     about = (f"from turn {ref[len('turn:'):]}" if ref.startswith("turn:")
              else f"event {ref}" if ref else f"arc {c.arc_id or 'none'}")
@@ -861,7 +893,7 @@ def frame_sections(state: PrimeStateV1, inputs: FrameInputs) -> list[str]:
          if inputs.event_mode else "ATTENTION (Temporal Self, today):\n" + "\n".join(_attention_lines(inputs))),
         "BODY:\n" + "\n".join(_body_lines(inputs)),
         "ENERGY MONEY:\n" + "\n".join(_energy_lines(inputs)),
-        "CURIOSITY (whether a question waits for its next run):\n" + "\n".join(_curiosity_lines(inputs)),
+        "CURIOSITY (whether a question waits for its next run):\n" + "\n".join(_curiosity_lines(inputs, state)),
     ]
     if inputs.attention_schema is not None:
         sections.append(ATTENTION_SCHEMA_HEADER + "\n" + inputs.attention_schema)
@@ -1014,21 +1046,147 @@ def _split_experience(raw: list[Any]) -> tuple[list[Any], list[str], list[str]]:
     return rest, cites, problems
 
 
+_TURN_REF_ALIASES = ("harness_turn_trace:",)
+
+
+def _concern_names(concerns: Sequence[PrimeConcernV1]) -> dict[str, str]:
+    """Every exact way a ref can name a held concern -> its concern_id: its event_ref, its own id (bare or
+    ``prime_concern:<id>``), its event_ref without the prefix (``<uuid>`` for ``turn:<uuid>``), and a turn's trace
+    row (``harness_turn_trace:<uuid>``). A short form two concerns share names neither."""
+    names: dict[str, str] = {}
+    short: dict[str, set[str]] = {}
+    for c in concerns:
+        names[c.concern_id] = names[f"prime_concern:{c.concern_id}"] = c.concern_id
+        prefix, sep, tail = (c.event_ref or "").partition(":")
+        if c.event_ref:
+            names[c.event_ref] = c.concern_id
+        if sep and tail:
+            short.setdefault(tail, set()).add(c.concern_id)
+            if prefix == "turn":
+                for alias in _TURN_REF_ALIASES:
+                    short.setdefault(alias + tail, set()).add(c.concern_id)
+    for key, ids in short.items():
+        if len(ids) == 1:
+            names.setdefault(key, next(iter(ids)))
+    return names
+
+
 def _split_concern_refs(raw: list[Any], concerns: Sequence[PrimeConcernV1]) -> tuple[list[Any], list[str]]:
-    """(other items, concern_ids): a ref whose id is a held concern's event_ref (a letter thread
-    ``orion_day_letter:<date>#thread<i>``, a ``turn:`` ref, a funded event) names that concern, not something a
-    curiosity run can open. Split off whatever kind it was written as (11-16 Prime wrote one as an act, #3609)."""
-    by_event = {c.event_ref: c.concern_id for c in concerns if c.event_ref}
+    """(other items, concern_ids): a ref that names a held concern (``_concern_names``: a letter thread
+    ``orion_day_letter:<date>#thread<i>``, a ``turn:`` ref with or without its prefix, a funded event) is not something
+    a curiosity run can open. Split off whatever kind it was written as (11-16 Prime wrote one as an act, #3609)."""
+    names = _concern_names(concerns)
     rest: list[Any] = []
     named: list[str] = []
     for item in raw:
         rid = item.get("id") if isinstance(item, Mapping) else None
-        cid = by_event.get(rid.strip()) if isinstance(rid, str) else None
+        rid = rid.strip() if isinstance(rid, str) else ""
+        if rid.startswith(_TURN_REF_ALIASES):
+            rid = rid.split("#", 1)[0]
+        cid = names.get(rid)
         if cid is None:
             rest.append(item)
-        else:
+        elif cid not in named:
             named.append(cid)
     return rest, named
+
+
+def _usable_refs(raw: Any) -> tuple[list[RefV1], list[str], list[str]]:
+    """(refs a run can be sent, experience cites, what was dropped and why). Never a refusal: one bad entry costs
+    only itself."""
+    if raw is None:
+        return [], [], []
+    if isinstance(raw, Mapping):
+        raw = [raw]
+    if not isinstance(raw, list):
+        return [], [], [f"refs is not a list of {{kind, id}}: {str(raw)[:60]!r}"]
+    rest, cites, problems = _split_experience(raw)
+    refs: list[RefV1] = []
+    for item in rest:
+        got, bad = parse_openable_refs([item])
+        problems += bad
+        for ref in got:
+            if ref in refs:
+                continue
+            if len(refs) >= MAX_REFS:
+                problems.append(f"at most {MAX_REFS} refs; {ref.kind} {ref.id} left out")
+            else:
+                refs.append(ref)
+    return refs, cites, problems
+
+
+# Glued to an id and meaningless without it: "turn:", "harness_turn_trace:", "run_" before; "_x", "#promises_made[0]" after.
+_BEFORE_ID = re.compile(r"(?:[A-Za-z][\w-]*[:/#]|[A-Za-z]\w*_)+$")
+_AFTER_ID = re.compile(r"(?:_\w+)?(?:#\w+(?:\[\d+\])?)?")
+_EMPTY_PAIR = re.compile(r"\(\s*[,;:]?\s*\)|\[\s*[,;:]?\s*\]|`\s*`|\"\s*\"")
+_WORD = re.compile(r"[^\W\d_]{2,}")
+
+
+def without_ids(text: str, tokens: Sequence[str]) -> str:
+    """``text`` with each id-looking word of ``tokens`` (lower case) taken out, along with what was glued to it, brackets
+    it leaves empty, and the spaces around it. Text that holds none of them comes back unchanged."""
+    gone = set(tokens)
+    out: list[str] = []
+    at = 0
+    for m in ID_TOKEN_RE.finditer(text):
+        if m.group(1).lower() not in gone or m.start() < at:
+            continue
+        before = text[at:m.start()]
+        glued = _BEFORE_ID.search(before)
+        out.append(before[:glued.start()] if glued else before)
+        at = _AFTER_ID.match(text, m.end()).end()
+    if not at:
+        return text
+    said = "".join([*out, text[at:]])
+    while (cut := _EMPTY_PAIR.sub("", said)) != said:
+        said = cut
+    said = re.sub(r"[ \t]+([,.;:?!)\]])", r"\1", said)
+    said = re.sub(r"([(\[])[ \t]+", r"\1", said)
+    return re.sub(r"[ \t]{2,}", " ", said).strip()
+
+
+NO_WORDS_LEFT = "the question has no words left once the ids a curiosity run cannot open are taken out"
+
+
+def _strip_move_ids(move: CuriosityFocusMoveV1, tokens: Sequence[str]) -> tuple[CuriosityFocusMoveV1, Optional[str]]:
+    """(the move with ``tokens`` out of its question and why, a refusal when no question is left)."""
+    question, why = without_ids(move.question, tokens), without_ids(move.why, tokens)
+    # One word is what is left of "arc <id>?": a label, not a question. An untouched question is never judged.
+    if not question.strip() or (question != move.question and len(_WORD.findall(question)) < 2):
+        return move, NO_WORDS_LEFT
+    if not why.strip() or (why != move.why and not _WORD.search(why)):
+        why = question  # the reason was only an id; the question itself is the honest rest of it
+    return move.model_copy(update={"question": question, "why": why}), None
+
+
+def mend_ids(move: CuriosityFocusMoveV1, refs: list[RefV1], *, not_openable: frozenset[str] = frozenset()
+             ) -> tuple[CuriosityFocusMoveV1, list[RefV1], list[str], Optional[str]]:
+    """(move, refs, warnings, refusal). An id in the text that is not in ``refs`` becomes a ref when it has an arc's or
+    an act's shape (the runtime still opens it before sending); any other id is taken out of the text.
+    ``not_openable``: ids of that shape known to be something else (Prime's own concerns)."""
+    refs, strays, warnings = list(refs), [], []
+    for token in id_tokens_not_in(f"{move.question}\n{move.why}", refs):
+        ref = None if token in not_openable or len(refs) >= MAX_REFS else next(
+            (got[0] for kind in ("arc", "act") if (got := parse_openable_refs([{"kind": kind, "id": token}])[0])), None)
+        if ref is None:
+            strays.append(token)
+        else:
+            refs.append(ref)
+            warnings.append(f"{ref.kind} {ref.id} was only in the text; put in refs")
+    if not strays:
+        return move, refs, warnings, NO_WORDS_LEFT if not move.question.strip() else None
+    move, refusal = _strip_move_ids(move, strays)
+    if refusal is None:
+        warnings.append(f"took {', '.join(strays[:3])} out of the text: a curiosity run cannot open an id it reads there")
+    return move, refs, warnings, refusal
+
+
+def drop_unopened(move: CuriosityFocusMoveV1, refs: list[RefV1], unopened: Sequence[RefV1]
+                  ) -> tuple[CuriosityFocusMoveV1, list[RefV1], Optional[str]]:
+    """(move, refs, refusal) once the runtime tried to open every ref: the ones that did not open leave refs and text."""
+    gone = {r.id.lower() for r in unopened}
+    move, refusal = _strip_move_ids(move, sorted(gone))
+    return move, [r for r in refs if r.id.lower() not in gone], refusal
 
 
 def shown_cites(cites: Sequence[str], shown: Optional[Sequence[str]]) -> tuple[list[str], list[str]]:
@@ -1197,39 +1355,31 @@ def apply_answer(
         if refusal is None:
             move = move.model_copy(update={"hours": clamp_hours(move.hours), "why": move.why[:600]})
     elif move is not None:
-        # A bad experience ref in a move is a warning (never refuses the move); a bad arc/act ref refuses it.
-        concern_refs: list[str] = []
-        if isinstance(move.refs, list):
-            rest, move_cites, exp_problems = _split_experience(move.refs)
-            rest, concern_refs = _split_concern_refs(rest, concerns)
-            refs, problems = parse_openable_refs(rest)
-        else:
-            move_cites, exp_problems = [], []
-            refs, problems = parse_openable_refs(move.refs)
-        if exp_problems:
-            warnings.append("move refs: " + "; ".join(exp_problems)[:300])
+        # Paperwork never loses the move: every reference problem below is a warning.
+        raw_refs, concern_refs = move.refs, []
+        if isinstance(raw_refs, Mapping):
+            raw_refs = [raw_refs]
+        if isinstance(raw_refs, list):
+            raw_refs, concern_refs = _split_concern_refs(raw_refs, concerns)
+        refs, move_cites, ref_problems = _usable_refs(raw_refs)
+        if ref_problems:
+            warnings.append("move refs dropped: " + "; ".join(ref_problems)[:300])
         cited.extend(c for c in move_cites if c not in cited)
-        stray = id_tokens_not_in(f"{move.question}\n{move.why}", refs)
-        cited_tokens = {t.lower() for c in move_cites for t in id_tokens_not_in(c, [])}
-        if not problems and concern_refs:
+        if concern_refs:
             # A held concern's event (a letter thread, a turn, a funded event) has no openable ref: the move's
             # concern_id is how a move points at it (#3609). Unambiguous -> the move takes that concern_id.
             agrees = move.concern_id in (None, concern_refs[0]) or (
                 move.concern_id == NEW_CONCERN and concern_refs[0] in added)
-            if len(set(concern_refs)) > 1 or not agrees:
-                problems = [f"refs name the event of concern {', '.join(sorted(set(concern_refs)))}, but the move's "
-                            f"concern_id is {move.concern_id!r}; a concern's event has no openable ref, point the "
-                            "move at it with its concern_id and leave it out of refs"]
+            if len(concern_refs) > 1 or not agrees:
+                warnings.append(f"move refs name concern {', '.join(sorted(concern_refs))}; kept the move's own "
+                                f"concern_id {move.concern_id!r}")
+                concern_refs = []
             else:
                 move = move.model_copy(update={"concern_id": concern_refs[0]})
-        if problems:
-            refusal = "; ".join(problems)
-        elif stray and any(t in cited_tokens for t in stray):
-            refusal = ("the question quotes the id of an experience it cites; a curiosity run cannot open an "
-                       "experience id. Describe what happened in words (the cite is still recorded)")
-        elif stray:
-            refusal = (f"the question cites {', '.join(stray[:3])} outside refs; a curiosity run cannot open "
-                       "an id written in the text. Put arcs and acts in refs, and no other ids")
+        own_ids = frozenset(c.concern_id for c in (*concerns, *waiting, *state.concerns, *state.concern_record))
+        cited_ids = frozenset(t for c in move_cites for t in id_tokens_not_in(c, []))
+        move, refs, mended, refusal = mend_ids(move, refs, not_openable=own_ids | cited_ids)
+        warnings.extend(mended)
         if refusal is not None:
             pass
         elif state.open_nominations:

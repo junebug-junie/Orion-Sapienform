@@ -105,13 +105,13 @@ never past MAX_CONCERNS), so curiosity hears them only through Prime's own grade
 own Redis key (orion:prime:day_letter). No thought is spent on it: the tick decides.
 
 Intentions Prime takes on (Step -1 of docs/superpowers/specs/2026-11-13-choice-as-expected-free-energy-design.md,
-PRIME_INTENTION_TAKE_ON_ENABLED; orion/prime/intention.py): a third move, ``take_on``, on a concern whose source has
-an adapter (today: promises Orion made in a chat). Prime opens a ``make`` act (``object_ref intention:<concern_id>``),
+PRIME_INTENTION_TAKE_ON_ENABLED; orion/prime/intention.py): a third move, ``take_on``, on any held concern
+its adapter does not refuse. Prime opens a ``make`` act (``object_ref intention:<concern_id>``),
 holds the order until ``not_before`` itself, then orders ONE ``intention.carry`` run from Hub (POST
 /api/intention/run). The run binds in the body economy as family ``durable.intention`` (tier 1, Juniper 2026-11-13):
 the economy picks the time inside the concern's horizon. When the run is terminal, Prime asks Hub to deliver the reply
 (POST /api/intention/deliver: the originating chat thread's history, plus one outreach attempt through the normal
-gates) and closes the act: 1 = the reply was stored. Dropping the concern lets it go (the act closes 0, nothing is
+gates, for a promise made in a chat with Juniper; stored for the next daily letter for most others) and closes the act: 1 = the reply was stored. Dropping the concern lets it go (the act closes 0, nothing is
 delivered). A concern taken on does not fade while its run is open; one never taken on ages out at its horizon. Own
 Redis key (orion:prime:intentions). Flag off: no move, no frame section, nothing watched.
 
@@ -205,6 +205,7 @@ from orion.prime import day_dream as dd
 from orion.prime import day_letter as dl
 from orion.prime import hunger as hg
 from orion.prime import intention as it
+from orion.prime.intention_sources import own_choice
 from orion.prime import project_choice as project_choice
 from orion.prime import project_concerns as project_concerns
 from orion.prime import sitting as sw
@@ -270,6 +271,7 @@ from orion.prime.thought import (
     TakeOnMoveV1,
     apply_answer,
     build_frame,
+    drop_unopened,
     event_ids,
     frame_sections,
     held_now_refs,
@@ -1759,14 +1761,13 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
             if refusal is not None:
                 return refusal
             concern = next(c for c in state.concerns if c.concern_id == move.concern_id)
-            return it.parse_not_before(move.not_before, now, it.horizon_for(concern))[1]
+            return it.parse_not_before(move.not_before, now, it.latest_for(concern, now))[1]
         return check
 
     async def _take_on(self, move: TakeOnMoveV1, *, thought_id: str, now: datetime) -> None:
         concern: Optional[PrimeConcernV1] = next(
             (c for c in self.state.concerns if c.concern_id == move.concern_id), None)
-        adapter = it.adapter_for(concern.event_ref if concern else None)
-        if concern is None or adapter is None:  # checked in apply_answer; a gate wait cannot change it
+        if concern is None:  # checked in apply_answer; a gate wait cannot change it
             return
         await self._open_taken_on(concern, move.why, thought_id, move.not_before, now)
 
@@ -1774,14 +1775,11 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
                              not_before_raw: Any, now: datetime) -> bool:
         """Open the act and the intention, then order when it is due. False when the act was not recorded."""
         adapter = it.adapter_for(concern.event_ref)
-        if adapter is None:
-            return False
         if adapter.SOURCE == "project_choice" and any(
                 op.source == "project_choice" for op in self.intentions.open):
             logger.info("prime_project_choice_already_open concern=%s", concern.concern_id)
             return False
-        horizon = it.horizon_for(concern)
-        not_before, _ = it.parse_not_before(not_before_raw, now, horizon)
+        not_before, _ = it.parse_not_before(not_before_raw, now, it.latest_for(concern, now))
         # The act must outlive the run it orders: a project step's deadline counts from the order, not the concern.
         horizon = it.order_horizon_for(concern, not_before or now)
         hsec = it.act_horizon_sec(horizon, now)
@@ -2046,13 +2044,21 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         await self._close_intention(op, now, outcome="not_carried", produced=False,
                                     note=f"the letter fix was not delivered: {result.status} ({result.detail or 'no detail'})")
 
+    def _concern_words(self, op: it.PrimeIntentionOpenV1) -> Optional[str]:
+        """The concern's text, for the general take-on only. Read from Prime's state, not saved on the intention: a
+        concern stays held while its take-on is open, and the saved record holds no more words than it must."""
+        if op.source != own_choice.SOURCE:
+            return None
+        return next((c.text for c in self.state.concerns if c.concern_id == op.concern_id), None)
+
     async def _order_intention(self, op: it.PrimeIntentionOpenV1, now: datetime) -> None:
         order = IntentionOrderV1(concern_id=op.concern_id, event_ref=op.event_ref, run_id=op.run_id,
                                  correlation_id=op.correlation_id, prime_act_id=op.act_id, why=op.why or "taken on",
                                  timeout_sec=it.turn_timeout_sec(
                                      op.event_ref, float(getattr(self.s, "PRIME_INTENTION_TURN_TIMEOUT_SEC",
                                                                  INTENTION_TURN_TIMEOUT_SEC))),
-                                 horizon_at=op.horizon_at if op.source == letter_chore.SOURCE else None)
+                                 horizon_at=op.horizon_at if op.source == letter_chore.SOURCE else None,
+                                 concern_text=self._concern_words(op))
         data, err = await self._post(f"{self.s.PRIME_HUB_URL.rstrip('/')}{INTENTION_ORDER_PATH}",
                                      order.model_dump(mode="json", exclude_none=True))
         result: Optional[IntentionOrderResultV1] = None
@@ -2695,6 +2701,16 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         return data, None
 
     async def _read_pending_focus(self, inputs: FrameInputs) -> tuple[Optional[bool], Optional[str]]:
+        """``_pending_focus_once``, asked once more when the first read gave no answer (3 of 66 refused moves in 14
+        days were one failed read). Read before the frame, so the frame says when a question cannot go; Hub still
+        refuses one that lost the slot while Prime was thinking (queue_curiosity_focus answers before it writes)."""
+        pending, why = await self._pending_focus_once(inputs)
+        if pending is None:
+            inputs.pending_focus_error = None
+            pending, why = await self._pending_focus_once(inputs)
+        return pending, why
+
+    async def _pending_focus_once(self, inputs: FrameInputs) -> tuple[Optional[bool], Optional[str]]:
         """(is a focus waiting, the refusal sentence when unknown) from Hub's cheap pending-focus read, with
         the short timeout. Fills the frame's pending-focus fields. Never fails open: a timed-out, failed,
         malformed or ``available: false`` read is None (unknown), and an ask move is refused."""
@@ -2882,8 +2898,12 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         if applied.move is not None and applied.refs:
             unopened = await self._unresolved(applied.refs)
             if unopened:
-                applied.move, applied.refs = None, []
-                applied.move_refusal = f"it cites {'; '.join(unopened)}, which a curiosity run could not open"
+                # The question still goes, without the ids a run could not open (paperwork never loses a move).
+                applied.warnings.append("refs dropped, a curiosity run could not open them: " + "; ".join(e for _, e in unopened)[:300])
+                applied.move, applied.refs, applied.move_refusal = drop_unopened(
+                    applied.move, applied.refs, [ref for ref, _ in unopened])
+                if applied.move_refusal:
+                    applied.move, applied.refs = None, []
         if applied.move is not None:
             gate_refusal = await self._move_refusal(applied.move, thought_id=thought_id)
             if gate_refusal:
@@ -2943,14 +2963,14 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         except Exception as exc:  # noqa: BLE001
             logger.warning("prime_reading_save_failed thought=%s err=%s", record.thought_id, type(exc).__name__)
 
-    async def _unresolved(self, refs: list[RefV1]) -> list[str]:
-        """Each ref opened with the same resolver a curiosity run's ``orion.dig <kind> <id>`` uses."""
+    async def _unresolved(self, refs: list[RefV1]) -> list[tuple[RefV1, str]]:
+        """The refs that do not open, each with why. The same resolver a curiosity run's ``orion.dig <kind> <id>`` uses."""
         base = self.s.PRIME_DURABLE_RUNS_URL
         out = []
         for ref in refs:
             res = await asyncio.to_thread(resolve_ref, ref, base_url=base, get_json=self.get_json)
             if not res.ok:
-                out.append(res.error or f"{ref.kind} {ref.id}")
+                out.append((ref, res.error or f"{ref.kind} {ref.id}"))
         return out
 
     async def _nominate(self, move: Any, *, thought_id: str, thought_act_id: str, now: datetime,

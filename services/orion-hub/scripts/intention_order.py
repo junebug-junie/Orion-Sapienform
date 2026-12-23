@@ -5,11 +5,12 @@ Hub never decides that Orion takes something on. Prime (orion-mind) does, with i
 ``POST /api/intention/run``     IntentionOrderV1   -> IntentionOrderResultV1
 ``POST /api/intention/deliver`` IntentionDeliverV1 -> IntentionDeliverResultV1
 
-Order. Hub picks the adapter by the concern's ``event_ref`` prefix (orion/prime/intention.py ``ADAPTERS``), reads the
-source rows with it (read-only SQL), lets it build the turn's task, and submits ONE durable run: workflow
+Order. Hub picks the adapter by the concern's ``event_ref`` prefix (orion/prime/intention.py ``ADAPTERS``; none claims it:
+the general one, ``own_choice``), reads the source rows with it (read-only SQL; the general one reads none and uses the
+words on the order), lets it build the turn's task, and submits ONE durable run: workflow
 ``intention.carry``, admission on the agent lane with ``deadline_at`` = the adapter's horizon (the binding family's
 window ``latest``). Answers (always HTTP 200, 422 only for an invalid body): ``submitted``, ``exists`` (the run id is
-already in the registry), ``refused`` (no adapter, the adapter refused, too close to the horizon, or durable-runs
+already in the registry), ``refused`` (the adapter refused, too close to the horizon, or durable-runs
 answered 4xx), ``unavailable`` (no Postgres pool, a read failed, durable-runs down or 5xx: Prime sends it again).
 
 Delivery (route ``chat_thread``). Hub reads the completed run's reply (``GET /runs/{run_id}`` harness_steps) and:
@@ -38,7 +39,7 @@ none. Every 5th step is told to start with a review and leave REVIEW.json. At de
 the commits before and after: a step that changed only the plan closes produced=0 ("plan only"), and a step that
 changed work but not the plan is marked, so the next prompt says the plan is behind. A review the prompt asked for is stored only when
 its quote is in the project's why and its commits can be read; otherwise the row says why it was refused.
-``next_letter`` (an attention win) stores the reply in ``orion_letter_input`` and answers ``already_delivered``. That row is
+``next_letter`` (an attention win, a promise made outside a chat with Juniper, or a general take-on) stores the reply in ``orion_letter_input`` and answers ``already_delivered``. That row is
 the proof: the act does not wait for the letter. orion-durable-runs shows it to the next daily letter and marks which one
 used it. No chat ping. A reply that is nothing but the word PASS is not
 stored: the answer is ``failed``. ``chore_pr`` reads the carry reply: a pull request URL moves the card to
@@ -50,6 +51,8 @@ A fix picked from a daily letter (``letter_chore``, route ``letter_chore_pr``) i
 (scripts/cortex_kickoff.py), not straight at orion-durable-runs. The registry is still asked first, so a re-sent order
 follows the run that exists. Its state, its events and the check that the whole letter was read are in
 scripts/letter_chore_desk.py. No email is ever sent for one.
+
+Every accepted take-on, whatever its adapter and however it starts, ends in ``IntentionDesk._accepted``.
 """
 
 from __future__ import annotations
@@ -106,6 +109,7 @@ from orion.dig.project_plan import (
 from orion.dig.project_now import read_project_now
 from orion.prime.intention import MIN_RUN_ROOM_SEC, OBJECT_PREFIX, adapter_for, carry_prompt
 from orion.prime.intention_sources import letter_chore as letter_adapter
+from orion.prime.intention_sources import own_choice as own_choice_adapter
 from orion.prime.intention_sources import project_choice as project_choice_adapter
 from orion.prime.intention_sources import project_step as project_step_adapter
 from orion.projects.hecate_session import plan_has_next_step
@@ -417,18 +421,19 @@ class IntentionDesk:
 
     async def _order_locked(self, order: IntentionOrderV1) -> IntentionOrderResultV1:
         adapter = adapter_for(order.event_ref)
-        if adapter is None:
-            return self._result(order, "refused", detail=f"no adapter for event_ref {order.event_ref[:80]!r}")
-        pool = self._pool_provider()
-        if pool is None:
-            return self._result(order, "unavailable", detail="postgres_pool_unavailable")
-        try:
-            async with pool.acquire() as conn:
-                # A letter's row is read here, not in the adapter: Prime imports the adapters and may not read letters.
-                fetch = fetch_letter if adapter is letter_adapter else adapter.fetch
-                row = await fetch(conn, order.event_ref)
-        except Exception as exc:  # noqa: BLE001 -- DB down
-            return self._result(order, "unavailable", detail=f"store: {type(exc).__name__}: {exc}")
+        if adapter is own_choice_adapter:
+            row: Any = {"concern_text": order.concern_text}  # nothing to read: Orion looks the source up themselves
+        else:
+            pool = self._pool_provider()
+            if pool is None:
+                return self._result(order, "unavailable", detail="postgres_pool_unavailable")
+            try:
+                async with pool.acquire() as conn:
+                    # A letter's row is read here, not in the adapter: Prime imports the adapters and may not read letters.
+                    fetch = fetch_letter if adapter is letter_adapter else adapter.fetch
+                    row = await fetch(conn, order.event_ref)
+            except Exception as exc:  # noqa: BLE001 -- DB down
+                return self._result(order, "unavailable", detail=f"store: {type(exc).__name__}: {exc}")
         src = adapter.adapt(order.event_ref, row, why=order.why, now=self._clock())
         if isinstance(src, str):
             return self._result(order, "refused", detail=src)
@@ -517,7 +522,8 @@ class IntentionDesk:
                 order, src, head_before=head_before, head_before_ok=head_ok, lived=lived)
         except ValueError as exc:
             # The contract refuses it (a project's why of 17000 characters, say). The same order would fail again.
-            return self._result(order, "refused", detail=f"the order does not fit its contract: {exc}")
+            said = _contract_words(exc) if src.route == "next_letter" else exc  # that prompt quotes Orion's own words
+            return self._result(order, "refused", detail=f"the order does not fit its contract: {said}")
         try:
             status, body = await self.durable.submit(request.model_dump(mode="json"))
         except DurableUnavailable as exc:
@@ -531,12 +537,18 @@ class IntentionDesk:
             return self._result(order, "unavailable", detail=f"http_{status}: {body}")
         if status >= 400:
             return self._result(order, "refused", detail=f"http_{status}: {body}")
-        logger.info("intention_submitted run=%s corr=%s source=%s horizon=%s route=%s", order.run_id,
-                    order.correlation_id, src.source, src.horizon_at.isoformat(), src.route)
         if hecate_session_id:
             await self._attach_hecate_session_run(hecate_session_id, order.run_id)
         if src.source == "chore":
             await self._record_chore_rank(order)
+        return self._accepted(order, src, via="durable")
+
+    def _accepted(self, order: IntentionOrderV1, src: IntentionSourceV1, *, via: str) -> IntentionOrderResultV1:
+        """The ONE place a take-on is accepted: its run was just started, on either path. Called once per run by the order
+        that started it; a re-sent order answers ``exists`` and does not pass here. So when the answer to the starting
+        call was lost, the run lives and this never ran for it."""
+        logger.info("intention_submitted run=%s corr=%s source=%s horizon=%s route=%s via=%s", order.run_id,
+                    order.correlation_id, src.source, src.horizon_at.isoformat(), src.route, via)
         return self._result(order, "submitted", src=src)
 
     async def _order_letter(self, order: IntentionOrderV1, src: IntentionSourceV1) -> IntentionOrderResultV1:
@@ -554,10 +566,8 @@ class IntentionDesk:
         answer, said = await self._cortex_kickoff(request, label=f"letter fix {src.route_target}")
         said = self._letter_desk.clean(said)[:300]
         if answer == "accepted":
-            logger.info("intention_submitted run=%s corr=%s source=%s horizon=%s route=%s via=cortex", order.run_id,
-                        order.correlation_id, src.source, src.horizon_at.isoformat(), src.route)
             await self._letter_desk.taken(order, src.route_target)
-            return self._result(order, "submitted", src=src)
+            return self._accepted(order, src, via="cortex")
         disabled = answer == "disabled"
         logger.warning("letter_chore_cortex_kickoff_failed run=%s reason=%s", order.run_id,
                        "admission_disabled" if disabled else (said or "unconfirmed"))

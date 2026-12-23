@@ -77,6 +77,23 @@ def refuse_other_seat(seat: dict[str, Optional[str]]) -> None:
         raise WrongModel(f"the builder runs on {BUILDER_LANE} with {BUILDER_PROFILE}, and this seat is {seat['role']} with {seat['profile']}")
 
 
+SERVER_SAYS = ("file", "engine", "running_sha")   # of the seat: what the server itself reports
+
+
+def same_server(gold: GoldStore, run_id: str, seat: Optional[dict[str, Optional[str]]]) -> bool:
+    """Whether every answer this run has so far came from a server that reported what this one reports. The builder's hash
+    reads the settings in the repo, and a server can run with others."""
+    if seat is None:
+        return True
+    saved = [json.loads(p.read_text(encoding="utf-8"))["seat"] or {} for s in _started(gold, run_id)["stories"]
+             for n in range(1, RUNS_PER_STORY + 1) if (p := gold.run_path(run_id, s, n)).exists()]
+    return all(was.get(k) == seat.get(k) for was in saved for k in SERVER_SAYS)
+
+
+def _all_saved(gold: GoldStore, run_id: str) -> bool:
+    return all(gold.run_path(run_id, s, n).exists() for s in _started(gold, run_id)["stories"] for n in range(1, RUNS_PER_STORY + 1))
+
+
 def _model_name(name: Optional[str]) -> str:
     return str(name or "").strip().lower().rsplit("/", 1)[-1]
 
@@ -166,8 +183,14 @@ def run(inputs: InputStore, gold: GoldStore, part: Part, ask: Ask, *, seat: Opti
     allowed = permission(inputs, gold, part, sha)
     ids = list(allowed["held_out"]) if part == "held_out" else list(allowed["tuning"])
     run_id = allowed["resume"]
+    if run_id and not _all_saved(gold, run_id) and not same_server(gold, run_id, seat):   # with every answer saved, no model is asked
+        if part == "held_out":
+            raise Refused("This held-out run is half done, and the model server now reports another file, engine or settings. Put the server back and finish it first.")
+        run_id = None   # tuning may start again
     # Before anything is recorded: a run that is refused here never started. One carried on keeps the events it began with.
     tuning_run = _started(gold, run_id)["tuning_run"] if run_id else allowed.get("tuning_run")
+    if part == "held_out" and allowed["resume"] is None and not same_server(gold, tuning_run, seat):
+        raise Refused("The model server reports another file, engine or settings than in the tuning run. Run tuning again first.")
     outside = other_stories(inputs, gold, tuning_run) if part == "held_out" else None
     if run_id is None:
         run_id = f"{part}-{now():%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:6]}"

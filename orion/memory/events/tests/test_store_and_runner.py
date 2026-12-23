@@ -1048,7 +1048,8 @@ def test_the_settings_of_the_seat_are_recorded(tmp_path, builder, monkeypatch):
     (tmp_path / "repo" / "config").mkdir(parents=True)
     defaults = tmp_path / "repo" / "services/orion-llamacpp-host/strata/agent-defaults.json"
     defaults.parent.mkdir(parents=True)
-    for name in ("config/llm_profiles.yaml", "services/orion-llamacpp-host/strata/agent-defaults.json"):
+    compose = tmp_path / "repo" / build_mod.SERVER_COMPOSE
+    for name in ("config/llm_profiles.yaml", "services/orion-llamacpp-host/strata/agent-defaults.json", build_mod.SERVER_COMPOSE):
         (tmp_path / "repo" / name).write_bytes((REPO / name).read_bytes())
     monkeypatch.setattr(build_mod, "REPO", tmp_path / "repo")
     before = build_mod.builder_sha()
@@ -1062,6 +1063,11 @@ def test_the_settings_of_the_seat_are_recorded(tmp_path, builder, monkeypatch):
     assert build_mod.builder_sha() == changed                                      # a note is not a setting
     said["profiles"][runner.BUILDER_PROFILE]["strata"]["ctx_size"] = 65536
     profiles.write_text(yaml.safe_dump(said))
+    assert build_mod.builder_sha() != changed
+    changed = build_mod.builder_sha()
+    compose.write_text(compose.read_text().replace("sleep 10", "sleep 11"))
+    assert build_mod.builder_sha() == changed                                      # nor is how the container is watched
+    compose.write_text(compose.read_text().replace("--kv int8", "--kv int4"))
     assert build_mod.builder_sha() != changed
 
 
@@ -1119,3 +1125,36 @@ def test_other_settings_of_the_model_server_are_another_builder(tmp_path, monkey
     settings("newer")
     with pytest.raises(Refused, match="A changed one needs six new ones"):
         runner.run(inputs, gold, "held_out", Recorded())
+
+
+@pytest.mark.tuning_first
+def test_a_server_that_reports_other_settings_may_not_finish_or_start_a_held_out_run(tmp_path, builder):
+    """The repo can be put back while the server keeps its new settings, so the server's own word counts too."""
+    inputs, gold = ready(tmp_path)
+    calls, model = [], Recorded()
+
+    def recalled(prompt, temperature):
+        calls.append(1)
+        if len(calls) > 3:
+            raise LaneRecalled("owner waits")
+        return model(prompt, temperature)
+
+    def server(sha):
+        return {**SEAT, "file": "flash.gguf", "engine": "Strata", "running_sha": sha}
+
+    def started(part):
+        return [x["run_id"] for x in gold.ledger() if x["what"] == "started" and x["part"] == part]
+    with pytest.raises(LaneRecalled):
+        runner.run(inputs, gold, "tuning", recalled, seat=server("a"))
+    done = runner.run(inputs, gold, "tuning", Recorded(), seat=server("b"))
+    assert len(started("tuning")) == 2 and len(done["seats"]) == 1               # tuning starts again, never half of each
+    with pytest.raises(Refused, match="than in the tuning run"):
+        runner.run(inputs, gold, "held_out", Recorded(), seat=server("a"))
+    assert started("held_out") == []                                             # so it costs no try
+    calls.clear()
+    with pytest.raises(LaneRecalled):
+        runner.run(inputs, gold, "held_out", recalled, seat=server("b"))
+    with pytest.raises(Refused, match="Put the server back"):
+        runner.run(inputs, gold, "held_out", Recorded(), seat=server("a"))
+    r = runner.run(inputs, gold, "held_out", Recorded(), seat=server("b"))
+    assert len(started("held_out")) == 1 and len(r["seats"]) == 1

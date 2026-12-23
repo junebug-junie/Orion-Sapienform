@@ -485,7 +485,7 @@ def permission(inputs: InputStore, gold: GoldStore, part: Part, builder_sha: str
     open_runs = [r for r in runs if r["verdict"] is None]
     if open_runs:
         if open_runs[-1]["builder_sha"] != builder_sha:
-            raise Refused("A held-out run is half done with an earlier version of the builder. Put that version back and finish it first.")
+            raise Refused("A held-out run is half done with an earlier version of the builder. Put that version back, with its model server's settings, and finish it first.")
         return {**current, "resume": open_runs[-1]["run_id"]}
     if runs and runs[-1]["verdict"] == "VOID" and runs[-1]["set_id"] == current["set_id"] and runs[-1]["builder_sha"] == builder_sha:
         return {**current, "resume": runs[-1]["run_id"]}   # if the scorer was wrong and is mended, no model is asked again

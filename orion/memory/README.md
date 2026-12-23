@@ -39,7 +39,7 @@ The stories and the right answers are in `~/.orion/event-graph-gold`, readable b
 folder inside a git checkout, prints no story text, and gives the builder a store that cannot open a right answer.
 On the judging page every card needs a tick, either what is wrong or that nothing is. A card without one is asked again.
 One failed held-out run needs six new stories, none of them used for tuning. A second one ends the design.
-A builder that is changed after it passed also needs six new stories, and has the same two tries. Changed settings of its model server, in `config/llm_profiles.yaml` or the defaults file named there, count as a changed builder. If both fail, the builder that passed stays.
+A builder that is changed after it passed also needs six new stories, and has the same two tries. Changed settings of its model server, in `config/llm_profiles.yaml`, the defaults file named there or the line it is launched with, count as a changed builder. A held-out run is also refused when the running server reports another file, engine or settings than in the tuning run. If both fail, the builder that passed stays.
 
 | Part | What it does | Test |
 |---|---|---|

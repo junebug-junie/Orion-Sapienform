@@ -38,6 +38,7 @@ REPO = Path(__file__).resolve().parents[3]
 BUILDER_MODEL = "qwen3.8-flash-next-iq3_s"   # name and quant, as the lane answers: ``model_id`` in config/llm_profiles.yaml
 BUILDER_LANE = "agent"                       # gpu1, the only seat the distiller's own route (memory_distill) may use
 BUILDER_PROFILE = "qwen38-flash-next-iq3s-strata-1xv100-circe-agent"   # three profiles share the model name, with other defaults
+SERVER_COMPOSE = "services/orion-llamacpp-host/docker-compose.atlas-workers.yml"
 CALL_OPTIONS = {"response_format": {"type": "json_object"}, "chat_template_kwargs": {"enable_thinking": False}}
 MAX_ATTEMPTS = 3                          # per answer, as the live step will have
 CANDIDATE_RECENT = timedelta(hours=72)
@@ -94,13 +95,16 @@ class StoryBuild:
 
 
 def seat_config_sha() -> str:
-    """What this repo says the builder's seat runs with: its profile, and the server defaults that profile names. It says
-    nothing about the model's weights, the engine's version, or a server that was not restarted since."""
+    """What this repo says the builder's seat runs with: its profile, the server defaults that profile names, and the line
+    the server is launched with. It says nothing about the model's weights, the engine's version, or what a running server
+    has loaded. The runner compares what the server itself reports."""
     import yaml
 
     profile = yaml.safe_load((REPO / "config" / "llm_profiles.yaml").read_text(encoding="utf-8"))["profiles"][BUILDER_PROFILE]
     said = {k: v for k, v in profile.items() if k not in ("display_name", "notes")}
-    return hashlib.sha256(json.dumps(said, sort_keys=True).encode("utf-8") + (REPO / profile["strata"]["defaults"]).read_bytes()).hexdigest()
+    compose = yaml.safe_load((REPO / SERVER_COMPOSE).read_text(encoding="utf-8"))
+    [launch] = [line.strip() for line in compose["x-strata-engine"]["command"][0].splitlines() if "--family" in line]
+    return hashlib.sha256(json.dumps([said, launch], sort_keys=True).encode("utf-8") + (REPO / profile["strata"]["defaults"]).read_bytes()).hexdigest()
 
 
 def builder_sha() -> str:

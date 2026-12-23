@@ -37,7 +37,7 @@ Juniper can start on the ten stories after this merges, because no step waits fo
 - **The report also says** how many events each story was offered, how many other links were drawn to another story, and a hash of the model seat's settings.
 - **Before she locks,** the page lists tuning stories that share a person or a place with another story, because they could be the same event.
 - **A builder changed after a pass** needs six new stories and has two tries. If both fail, the builder that passed stays.
-- **Other settings of the model server are another builder.** The builder's hash now covers its profile in `config/llm_profiles.yaml` and the defaults file named there. So a pass does not cover changed settings, and a run is never half one and half the other. CI runs the check when either file changes.
+- **Other settings of the model server are another builder.** The builder's hash now covers its profile in `config/llm_profiles.yaml` and the defaults file named there. It also covers the line the server is launched with. So a pass does not cover changed settings. The running server's own report is compared too: a held-out run is refused if it differs from the tuning run, or from when the run began. CI runs the check when any of those files change.
 - **One addition Juniper did not choose:** the tuning stories are offered other stories' events too, each from the tuning stories before it. A wrong join then shows before it costs one of the two held-out tries.
 
 ## Outcome moved
@@ -77,7 +77,7 @@ None.
 ## Tests run
 
 ```text
-pytest orion/memory/events      293 passed, 1 skipped (needs a test database)
+pytest orion/memory/events      294 passed, 1 skipped (needs a test database)
 pytest the rest of orion/memory 3485 passed, 55 skipped (before the last two choices, which touch only events/)
 2,000 rounds of random answers  11,167 chats with outside events, 6,699 joins: the two counts never disagreed
 ```
@@ -155,7 +155,18 @@ A subagent then reviewed that commit:
 - Finding: a newer disagreement was hidden behind an older result.
   - Fix: the report shows the newest.
 
-Nobody else reviewed those last two fixes.
+A subagent then reviewed the commit with Juniper's last two answers. It found no way past the false-cause rule.
+
+- Finding: a held-out run could be finished on a server with other settings, if only the repo was put back.
+  - Fix: what the server reports is compared before any answer is asked for. The live server gave the same report six times in a row.
+  - Evidence: `test_a_server_that_reports_other_settings_may_not_finish_or_start_a_held_out_run`
+- Finding: a launch option such as the cache precision was outside the hash.
+  - Fix: the launch line is in it.
+  - Evidence: `test_the_settings_of_the_seat_are_recorded`
+- Finding: CI watched one settings file by name.
+  - Fix: it watches the folder and the compose file.
+
+Nobody else reviewed these last three fixes.
 
 ## Restart required
 
@@ -172,7 +183,7 @@ No restart required.
   - Concern: the other stories' events are chosen to be tempting. Those that share a person or place with the chat come first, but with four tuning stories there may be none.
   - Mitigation: the result says how many were offered, not how tempting they were.
 - Severity: low
-  - Concern: the settings that count are the ones in the repo. A new engine version, or a server that was not restarted, does not make another builder by itself.
+  - Concern: the settings that count are the ones in the repo. After a pass, a new engine version, or a server that runs with other settings than the repo says, does not make another builder by itself.
   - Mitigation: what the running server said is in the report, and the spec has Patch 2 compare it before the shadow period.
 - Severity: low
   - Concern: once the event tables exist, a change to the agent lane's settings for any reason fails CI until the builder has passed again on six new stories.

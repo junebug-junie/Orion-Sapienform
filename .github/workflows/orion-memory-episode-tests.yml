@@ -12,7 +12,8 @@ on:
       - "orion/schemas/memory_event.py"
       - "orion/cognition/prompts/memory_event_build.j2"
       - "config/llm_profiles.yaml"   # test_no_table_before_a_pass.py: other settings are another builder
-      - "services/orion-llamacpp-host/strata/agent-defaults.json"
+      - "services/orion-llamacpp-host/strata/*.json"
+      - "services/orion-llamacpp-host/docker-compose.atlas-workers.yml"
       - "scripts/event_graph_story_test.py"
       - "services/orion-sql-db/*.sql"   # test_no_table_before_a_pass.py reads them all
       - "orion/schemas/memory_consolidation.py"
@@ -69,7 +70,8 @@ on:
       - "orion/schemas/memory_event.py"
       - "orion/cognition/prompts/memory_event_build.j2"
       - "config/llm_profiles.yaml"   # test_no_table_before_a_pass.py: other settings are another builder
-      - "services/orion-llamacpp-host/strata/agent-defaults.json"
+      - "services/orion-llamacpp-host/strata/*.json"
+      - "services/orion-llamacpp-host/docker-compose.atlas-workers.yml"
       - "scripts/event_graph_story_test.py"
       - "services/orion-sql-db/*.sql"   # test_no_table_before_a_pass.py reads them all
       - "services/orion-memory-consolidation/**"

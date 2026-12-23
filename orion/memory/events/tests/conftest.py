@@ -16,3 +16,5 @@ def tuned_already(request, monkeypatch):
     if request.node.get_closest_marker("tuning_first") is None:
         monkeypatch.setattr(store, "clean_tuning_run", lambda ledger, sha: "switched off")
         monkeypatch.setattr(runner, "other_stories", lambda inputs, gold, tuning_run: [])
+        real = runner.same_server
+        monkeypatch.setattr(runner, "same_server", lambda gold, run_id, seat: run_id == "switched off" or real(gold, run_id, seat))

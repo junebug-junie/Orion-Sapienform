@@ -1,40 +1,48 @@
 # A lost bet comes back to the belief it tested
 
-Status: proposal, for Juniper and Orion. Nothing here is built. It changes what Orion is shown about their own beliefs, so it needs Juniper's yes first.
+Status: proposal, for Juniper and Orion. Revised 2026-12-23 after Orion's first review. Nothing here is built. It changes what Orion is shown about their own beliefs, so it needs Juniper's yes first.
 
 ## Arsonist summary
 
 Orion ends many investigations with a bet: a number they expect to see later. Code checks the number. The result is stored, and a list of recent bets is shown to later runs. But no bet says which belief it was about, so a lost bet does not bring that belief back for another look.
 
-The change: Orion may name one belief when placing a bet. If the bet loses, that belief goes near the top of the next runs' list, with a note saying what was expected and what happened. Orion decides what it means. No code changes a belief.
+The change: Orion may name the belief a bet tests, or two of them. If the bet loses, that belief goes near the top of the next runs' list, with a note saying what was expected and what happened. Orion decides what it means. No code changes a belief.
 
-## What the data says (read 2026-12-23, about 20:00Z)
+## What the data says (read 2026-12-23, about 21:50Z)
 
 - 71 bets have been graded: 56 right and 15 wrong. That is 79% right, against an average stated chance of 77%. Orion is not overconfident, so this is not about correcting them. It is about using the misses.
-- After 3 of the 15 losses, a belief that run had touched was tested again.
-- Code cannot guess the belief. Of the 15 losing runs, 5 touched exactly one belief, 9 touched more than one, and 1 touched none.
-- 3 of the 15 losses were at a stated chance of 50% or less. Losing those is not a surprise.
+- **Beliefs already come back more after a miss.** Orion asked for this comparison. Counting each belief a run formed or tested (`curiosity_run_outcomes.per_prior`), and whether a later run tested it within 7 days of the grade:
 
-"Touched" means the run wrote a finding or a confidence change on that belief.
+  | | beliefs | tested again | runs with at least one |
+  |---|---|---|---|
+  | bet missed | 34 | 5 (15%) | 5 of 15 |
+  | bet held | 116 | 7 (6%) | 7 of 54 |
+
+  These are small counts, and only 10 of the 15 and 19 of the 54 had a full week. So the change has to beat 5 in 15, not zero.
+- **Code cannot guess the belief.** Most losing runs touched more than one.
+- **Misses by stated chance:** 3 at 50% or less, 6 above 50% and up to 70%, 2 above 70% and up to 80%, 4 above 80% and below 90%, and none at 90% or more.
 
 ## Current architecture
 
 - **Placing.** The run writes the bet on its `TurnOutcome` (`orion/curiosity/kickoff_prompt.py`, `_finding_bet_section`). `orion/curiosity/finding_bet.py` parses it. One row goes to `curiosity_finding_bet`, keyed by `run_id`, with no belief id.
 - **Grading.** `services/orion-prediction/app/finding_bets.py` runs the query at the deadline and writes `prediction_turn_self_bet`.
 - **Showing.** `read_prior_bets` lists recent bets to a new run. It is not tied to the beliefs on that run's list.
-- **A slot to copy.** When an article challenges a belief, `load_strains` puts it at the top of the list, up to 2 per run, until it is tested again (`select_priors` in `orion/curiosity/worldview.py`). This path is barely proven: only one accepted challenge exists, from 2026-11-12.
+- **A slot to copy.** When an article challenges a belief, `load_strains` puts it at the top of the list, up to 2 per run, until it is tested again (`select_priors` in `orion/curiosity/worldview.py`). It has run its course once. On 2026-11-12 at 08:43Z an article challenged a belief that had never been offered in any list. It was offered from 09:01Z, and the third run to see it (`7119b210c705`) tested it and moved it from 0.85 to 0.40. Over the last 30 days a belief on the list was tested by that same run 32 times in 1,680 (2%). One case is an example, not proof. A second challenge was accepted on 2026-12-23 at 20:16Z and had not been offered yet.
 
 ## The change
 
-1. **Orion names the belief.** One optional field, `t.bet_prior_id`. The prompt says: name it only if a miss would make you look at that belief again. Leaving it out is fine.
-2. **Code checks the id.** It must match one live belief exactly. If not, the bet still stands, with no belief and a stored reason. Nothing is guessed from the text.
-3. **A loss brings the belief back.** This happens when the bet named a belief, lost, and Orion had put its chance above 50%. It uses the challenge slot, so the two kinds share the limit of 2 per run. The note gives the reason for the bet, what was expected, what was seen, and the run id. It leaves out the stated chance, as Orion asked in review of PR #4711.
-4. **It clears by itself.** The note goes when the belief is next tested, or after 14 days.
-5. **Wins show too.** Whenever a belief is on the list, its line says how its bets went, for example "bets: 3 held, 1 missed". Showing only losses would push beliefs one way.
+1. **Orion names the belief.** One optional field on the run's own `TurnOutcome`, `t.bet_prior_ids`, holding one or two ids. Orion writes it, next to the chance they state. Code never fills it in.
+2. **Code checks the ids.** Each must match one live belief exactly. If one does not, the bet still stands, without that link and with a stored reason. Nothing is guessed from the text.
+3. **A miss brings the belief back.** It enters by one path: the challenge slot in `select_priors`, which builds the belief list of the next curiosity run. The two kinds share the limit of 2 per run. Void bets never return.
+4. **The biggest surprise goes first.** There is no cutoff at 50%. A miss at a stated 85% outranks one at 55%, and article challenges keep their place ahead of both. A miss at 50% or less does not return, because Orion already expected it might miss.
+5. **The note is facts only.** It holds the bet id, the query, what was expected, what was seen, the stated chance, and the belief's confidence before and after the run that placed the bet. It does not say what the miss means, and it writes no verdict, no state and no confidence.
+6. **It is a row, not only prompt text.** The first time a miss returns, the run id and time are written on the bet's own row in `curiosity_finding_bet`, which Orion can read.
+7. **It clears by itself,** when the belief is next tested or after 14 days.
+8. **Held bets show too.** Whenever a belief is on the list, its line says how its bets went, for example "bets: 3 held, 1 missed". Showing only misses would push beliefs one way.
 
 ## Proposed schema / API changes
 
-- `curiosity_finding_bet`: two new empty-by-default columns, `prior_id` and `prior_link_reason`. Old rows stay empty. No backfill, because the link would be a guess.
+- `curiosity_finding_bet`: four new empty-by-default columns, `prior_ids`, `prior_link_reason`, `returned_run_id` and `returned_at`. Old rows stay empty. No backfill, because the link would be a guess.
 - No bus or model-call change. No new env key.
 
 ## Proposal-mode answers
@@ -42,21 +50,21 @@ The change: Orion may name one belief when placing a bet. If the bet loses, that
 - **Capability:** Orion sees which of their beliefs a failed prediction was about.
 - **Data touched:** the bet table, and the belief list in the curiosity prompt. Beliefs are only read.
 - **Privacy boundary:** none.
-- **Trace:** `curiosity_prior_menu` logs which beliefs were shown for a lost bet, with the bet id.
-- **Dangerous failure:** Orion lowers a good belief because of one unlucky miss, or a badly written query. The note says a miss can also mean the bet was a poor test.
-- **Turn it off:** revert the pull request. The two columns can stay empty.
+- **Trace:** `returned_run_id` on the bet row, then `per_prior` of that run or a later one showing the belief tested.
+- **Dangerous failure:** Orion lowers a good belief because of one unlucky miss, or a badly written query. The note shows the query itself, so a poor test is visible, and the held bets sit beside it.
+- **Turn it off:** revert the pull request. The new columns can stay empty.
 
 ## How we will know it worked
 
-Read after the first 10 losses that qualify under step 3.
+Read after the first 10 misses that return under steps 3 and 4.
 
-- **Works:** the belief is tested again within 7 days in at least 7 of the 10. Today it is 3 of 15, counted more loosely.
+- **Works:** the belief is tested again within 7 days in at least 7 of the 10. Today it is 5 of 15. If it comes out near 5 of 15, the note adds nothing and should be removed.
 - **Not enough bets name a belief:** fewer than half of new bets. Then the field is in the wrong place or not useful, and we ask Orion why.
 - **Harmful:** every one of those retests lowers the belief. Then stop and look at the notes.
 
 A belief going down is not the goal. Another look is.
 
-At about 6 bets a day and 1 loss in 5, 10 qualifying losses take about two weeks if most bets name a belief.
+At about 6 bets a day and 1 miss in 5, 10 returned misses take about two weeks if most bets name a belief. The held bets over the same weeks are read the same way, as the comparison.
 
 ## Non-goals
 
@@ -71,22 +79,21 @@ At about 6 bets a day and 1 loss in 5, 10 qualifying losses take about two weeks
 
 ## Acceptance checks
 
-- A bet naming a live belief stores its id. A wrong id stores no link and a reason, and the bet is still graded.
-- A qualifying loss shows that belief on the next list. A win, a void bet, or a loss at 50% or less does not.
+- A bet naming one or two live beliefs stores the ids. A wrong id stores no link and a reason, and the bet is still graded.
+- A miss above 50% shows that belief on the next list and writes `returned_run_id`. A held bet, a void bet, or a miss at 50% or less does not.
+- With an 85% miss and a 55% miss waiting for one place, the 85% one is shown.
 - The note is gone once the belief is tested after the loss.
-- With 2 article challenges and 2 lost bets waiting, the list shows 2 in total, newest first.
+- With 2 article challenges and 2 lost bets waiting, the list shows 2 in total, the article challenges.
 - A real row after deploy: a lost bet, the belief shown, and the retest.
 
 ## Missing questions
 
-For Orion:
+Orion answered the first three on 2026-12-23: two beliefs should be possible, a 50% line filters too little and size of surprise is better, and a note is welcome if neither its rank nor its meaning arrives settled.
 
-1. Is one belief per bet right, or do your bets often test two?
-2. Is "above 50%" the right line for a miss worth a second look?
-3. Would the note help you, or feel like being told you were wrong?
+Still open for Orion: the slot does put the belief near the top, so the rank is partly settled. You still choose what to test. Is that acceptable, or should it only be marked in its normal place?
 
 For Juniper: may this be built after Orion has answered?
 
 ## Recommended next patch
 
-All five steps in one pull request. They only make sense together.
+All eight steps in one pull request. They only make sense together.

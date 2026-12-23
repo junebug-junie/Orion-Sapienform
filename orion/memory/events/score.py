@@ -13,7 +13,8 @@ How the rows are read, where the spec leaves room. Each choice is the stricter o
 * **Nothing to divide by is never 100%.** No links drawn, or no causes in the corrected stories, fails the row.
 * **An event in a story that has none** fails the test. In the other stories, a detail she left out of every event and
   the builder put in one is counted and reported, and so is a wrong time. Neither decides anything (issue #5796).
-* **An event from another story** is offered to every chat. Joining one is a blend. Any other link to one is a wrong link.
+* **An event from another story** is offered to every chat. Joining one is a blend, and so is
+  a sentence that rests on a link of one. Any other link to one is a wrong link.
 * **A failed build fails the test.** It is not left out of the average.
 * **Worst of three**: any run of one story could have gone with any run of another. A share is the lowest total over
   every such choice. Taking each story's own lowest share is not enough: a run that drew few links would hide a larger bad one.
@@ -221,7 +222,7 @@ def judgement_items(story: StoryInputV1, built: EventGraphV1, gold: EventGraphV1
 
 
 def score_run(story: StoryInputV1, built: EventGraphV1, gold: EventGraphV1, *, failed: bool = False,
-              judgements: Mapping[str, bool] = {}, tz_name: str = DEFAULT_TZ, outside_joined: int = 0,
+              judgements: Mapping[str, bool] = {}, tz_name: str = DEFAULT_TZ, outside_joined: int = 0, outside_cited: int = 0,
               outside_linked: Mapping[str, int] = {}) -> RunScore:
     """``judgements`` maps an item key to True when a person said it is a problem. ``outside_*`` count what the build
     joined or linked to events of other stories, which are no longer in ``built``."""
@@ -277,7 +278,7 @@ def score_run(story: StoryInputV1, built: EventGraphV1, gold: EventGraphV1, *, f
     gold_time = {k.from_ref: k for k in gold.links if k.relation == "part_of"}
     return RunScore(
         failed=failed,
-        counts={"blended_events": blended(built, gold) + outside_joined, "events_in_a_story_with_none": 0 if gold.events else len(built.events),
+        counts={"blended_events": blended(built, gold) + outside_joined + outside_cited, "events_in_a_story_with_none": 0 if gold.events else len(built.events),
                 "quotes_not_in_chat": bad_quotes,
                 "wrong_names_or_pronouns": code_wrong + problem["wrong_name_or_pronoun"],
                 "inferred_as_hers_or_unlabelled_cause":
@@ -287,7 +288,7 @@ def score_run(story: StoryInputV1, built: EventGraphV1, gold: EventGraphV1, *, f
                "led_to": correct.get("led_to", Rate()), "found": Rate(len(wanted & hit), len(wanted))},
         to_judge=[i for i in items if i.key not in judgements],
         # Reported, never part of the verdict: Juniper decided so for times and left-out details (issue #5796).
-        info={"outside_events_joined": outside_joined, "left_out_details_kept": len(set(built.event_of()) & set(gold.not_in_event)), "times_that_differ": sum(
+        info={"outside_events_joined": outside_joined, "sentences_from_another_story": outside_cited, "left_out_details_kept": len(set(built.event_of()) & set(gold.not_in_event)), "times_that_differ": sum(
             1 for k in built.links if k.relation == "part_of" and k.happened_at and k.from_ref in gold_time
             and gold_time[k.from_ref].happened_at != k.happened_at), **{f"pronouns_{b}": pronouns[b] for b in PRONOUN_BASES}})
 
@@ -365,7 +366,7 @@ def verdict(stories: Sequence[StoryRuns], *, runs_needed: int = RUNS_PER_STORY,
             # Titles and account sentences over every run, by what decided their pronouns.
             "pronouns_decided_by": {b: sum(r.info.get(f"pronouns_{b}", 0) for s in stories for r in s.runs) for b in PRONOUN_BASES},
             **{f"{name}_worst": sum(max(r.info.get(name, 0) for r in s.runs) for s in stories)
-               for name in ("times_that_differ", "left_out_details_kept", "outside_events_joined")}}
+               for name in ("times_that_differ", "left_out_details_kept", "outside_events_joined", "sentences_from_another_story")}}
 
 
 def grouping_difference(blank: Mapping[str, Optional[str]], corrected: EventGraphV1) -> dict[str, Any]:

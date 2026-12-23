@@ -14,11 +14,12 @@ import pytest
 import yaml
 
 from orion.evals.leased_llm import LaneCallError, LaneRecalled
+from orion.memory.events import build as build_mod
 from orion.memory.events import runner
 from orion.memory.events import store as store_mod
 from orion.memory.events.store import DEFAULT_ROOT, GoldStore, InputStore, Refused, StoryPlan, kind_problem, lock, lock_problems, private_root
 from orion.memory.events.tests.stories import DRAFTER, FERRY, GOLD, KIND_OF, MODEL, STORIES, Recorded, answer, d, ev, graph, link
-from orion.memory.events.tests.stories_on_disk import add_held_out, clone, ready, stores
+from orion.memory.events.tests.stories_on_disk import add_held_out, clone, for_tuning, ready, stores
 from orion.schemas.memory_event import EventGraphV1
 
 REPO = Path(__file__).resolve().parents[4]
@@ -893,5 +894,51 @@ def test_a_builder_changed_after_a_pass_needs_six_new_stories(tmp_path, builder)
 
 def test_causes_she_wrote_before_the_draft_are_in_the_result(tmp_path, builder):
     inputs, gold = ready(tmp_path)
+    path = tmp_path / "blank" / "saturday.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "causes": [{"from_end": d("leak"), "relation": "led_to", "to_end": d("buckets")}]}))
     done = runner.run(inputs, gold, "held_out", Recorded())["her_first_grouping_against_her_corrections"]
-    assert [x["causes_before_the_draft"] for x in done] == [0, 0] and all("of_those_in_the_draft" in x for x in done)
+    assert sorted(x["causes_before_the_draft"] for x in done) == [0, 1] and all("of_those_in_the_draft" in x for x in done)
+
+
+@pytest.mark.tuning_first
+def test_a_sentence_that_takes_its_cause_from_another_story_fails_the_test(tmp_path, builder):
+    inputs, gold = ready(tmp_path)
+    runner.run(inputs, gold, "tuning", Recorded())
+    right = Recorded()
+
+    def borrows(prompt, temperature):
+        reply = right(prompt, temperature)
+        shown = re.search(r"    link (x\d+): \S+ led_to", prompt)
+        if "Rehearsal was called off tonight" not in prompt or not shown:
+            return reply
+        said = json.loads(reply.text)
+        said["events"][0]["account"] = [{"text": "Rehearsal was called off because it was stuck open.", "cites": ["d1"], "links": [shown[1]]}]
+        return type(reply)(json.dumps(said), reply.model)
+    r = runner.run(inputs, gold, "held_out", borrows)
+    assert r["verdict"] == "FAIL" and r["sentences_from_another_story_worst"] == 1 and r["outside_events_joined_worst"] == 0
+    assert [x["check"] for x in r["rows"] if not x["ok"]] == ["blended_events"]
+
+
+def test_which_outside_events_are_offered():
+    others = [(s, build_mod.build_story(s, Recorded()).graph) for s in (for_tuning(n)[0] for n in ("saturday", "ferry", "kiln"))]
+    chat = STORIES["kiln"].conversations[1]                              # Wendell is in it, and in one outside event
+    offered = build_mod.outside_candidates(chat, STORIES["kiln"], others, 8)
+    assert len(offered) == build_mod.OUTSIDE_OFFERED and any("Wendell" in x.statement for x in offered[0].details)
+    assert len(build_mod.outside_candidates(chat, STORIES["kiln"], others, 1)) == 1
+    assert build_mod.outside_candidates(chat, STORIES["kiln"], others, 0) == ()   # never at the cost of the story's own events
+
+
+@pytest.mark.tuning_first
+def test_a_run_carried_on_keeps_the_outside_events_it_began_with(tmp_path, builder, monkeypatch):
+    inputs, gold = ready(tmp_path)
+    first = runner.run(inputs, gold, "tuning", Recorded())["run_id"]
+
+    def recalled(prompt, temperature):
+        raise LaneRecalled("owner waits")
+    with pytest.raises(LaneRecalled):
+        runner.run(inputs, gold, "held_out", recalled)
+    runner.run(inputs, gold, "tuning", Recorded())
+    used, real = [], runner.other_stories
+    monkeypatch.setattr(runner, "other_stories", lambda i, g, run: used.append(run) or real(i, g, run))
+    runner.run(inputs, gold, "held_out", Recorded())
+    assert used == [first]

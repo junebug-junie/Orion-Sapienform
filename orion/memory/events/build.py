@@ -70,6 +70,7 @@ class ConversationBuild:
     outside_offered: int = 0   # events from other stories it was shown
     outside_joined: int = 0    # and how many of those it put something of this chat into
     outside_linked: Counter = field(default_factory=Counter)   # other links to them, by relation
+    outside_cited: int = 0     # sentences about this chat that rest on a link from, or to, another story
 
 
 @dataclass
@@ -240,7 +241,10 @@ def set_outside_apart(built: ConversationBuild, conversation: StoryConversationV
         else:
             links.append(k.model_copy(update=ends))
     kept = {k.link_id for k in links}
-    events = [e.model_copy(update={"account": [s for s in e.account if set(s.links) <= kept]}) for e in graph.events if e.event_id not in theirs]
+    own = [e for e in graph.events if e.event_id not in theirs]
+    # Such a sentence cannot stay without its link, so it is counted here: nobody would see that it was ever written.
+    built.outside_cited = sum(not set(s.links) <= kept for e in own for s in e.account)
+    events = [e.model_copy(update={"account": [s for s in e.account if set(s.links) <= kept]}) for e in own]
     events += [MemoryEventV1(event_id=new_id[e], title=statement[min(graph.members(e), key=list(statement).index)]) for e in joined]
     built.graph = EventGraphV1(events=events, links=links, not_in_event=graph.not_in_event)
 

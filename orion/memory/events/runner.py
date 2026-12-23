@@ -168,7 +168,7 @@ def run(inputs: InputStore, gold: GoldStore, part: Part, ask: Ask, *, seat: Opti
                 "conversations": [{"conversation_id": c.conversation_id, "outcome": c.outcome, "dropped": dict(c.dropped),
                                    "raw": c.raw, "models": c.models, "longest_prompt": c.longest_prompt,
                                    "longest_answer": c.longest_answer, "outside_offered": c.outside_offered,
-                                   "outside_joined": c.outside_joined, "outside_linked": dict(c.outside_linked)} for c in built.conversations]}, indent=1))
+                                   "outside_joined": c.outside_joined, "outside_linked": dict(c.outside_linked), "outside_cited": c.outside_cited} for c in built.conversations]}, indent=1))
             say(f"{story_id} run {n} of {RUNS_PER_STORY}: {'failed' if built.failed else 'done'}")
     result = score_saved(inputs, gold, run_id)
     gold.record("finished", run_id=run_id, scorer_sha=scorer_sha(), **{k: result[k] for k in TOTALS})
@@ -190,7 +190,7 @@ def other_stories(inputs: InputStore, gold: GoldStore, tuning_run: str) -> list[
 # What the record keeps of a result, and all that ``public_report`` gives away: counts, shares and model names.
 TOTALS = ("verdict", "models", "seats", "rows", "shares", "by_story", "stories", "runs_each", "judgements", "pronouns_decided_by",
           "answers_cut_off", "longest_prompt_tokens", "longest_answer_tokens", "answer_limit_tokens", "drafted_by",
-          "outside_events_offered", "outside_events_joined_worst", "times_that_differ_worst", "left_out_details_kept_worst", "her_first_grouping_against_her_corrections",
+          "outside_events_offered", "outside_events_joined_worst", "sentences_from_another_story_worst", "times_that_differ_worst", "left_out_details_kept_worst", "her_first_grouping_against_her_corrections",
           "drafts_against_her_corrections", "scorer_changed_since_the_run_began")
 
 
@@ -255,6 +255,7 @@ def score_saved(inputs: InputStore, gold: GoldStore, run_id: str) -> dict[str, A
             offered += sum(c["outside_offered"] for c in chats)
             runs.append(score_run(story, built, corrected.graph, failed=saved["failed"], judgements=judgements,
                                   outside_joined=sum(c["outside_joined"] for c in chats),
+                                  outside_cited=sum(c["outside_cited"] for c in chats),
                                   outside_linked=sum((Counter(c["outside_linked"]) for c in chats), Counter())))
             asked.update({i.key: i.kind for i in judgement_items(story, built, corrected.graph)})
             seats.add(" / ".join(str(v) for v in saved["seat"].values()) if saved["seat"] else "not recorded")

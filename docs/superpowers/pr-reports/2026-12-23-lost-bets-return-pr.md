@@ -15,7 +15,7 @@ This is part of the work under issue #3291: Orion learning from what really happ
 
 ## Related tickets
 
-Part of issue #3291. It does not close it. Not issues #4908, #4909, #4889 or #5361, which are about the bets themselves.
+Part of issue #3291. It does not close it. Not issue #4908, issue #4909, issue #4889 or issue #5361, which are about the bets themselves.
 
 ## What this changes
 

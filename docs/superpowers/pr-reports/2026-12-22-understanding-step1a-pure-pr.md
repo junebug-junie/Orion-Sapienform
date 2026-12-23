@@ -20,6 +20,9 @@ Understanding is one of the faculties in the Whole-Mind design (`docs/superpower
 - Saved runs that resumed after a restart left no trace. It is closed; the second PR relies on the fix: issue #5335.
 - The results of Orion's own acts are kept out of the evidence for now, and join in the next step once they read as words: issue #5658.
 - When a faculty changes status, Orion's now says "unreliable" but not which faculty. This PR reads the faculty's name itself, so it does not wait for it: issue #5673.
+- The second PR must show what the picture loses, and let Orion check it: issue #5743.
+- Explorer findings say only ids, so they cannot be evidence yet: issue #5744.
+- Orion's now prints "None" as a state of the room; it is left alone here because Prime reads it during the attention test: issue #5745.
 - A finished visual run shows up as only the words "visual run". It cannot support a claim until that ticket gives it real words: issue #3892.
 
 ## What this changes
@@ -111,14 +114,14 @@ None live. The step this unblocks: Acceptance Check 1 of the design (the prompt 
 
 ## Tests run
 
-After merging `origin/main` (merge commit 5341b7f5a), 2026-12-22 22:54 UTC:
+After Orion's first review (9243e01e8), 2026-12-23 01:55 UTC:
 
 ```text
 .venv/bin/python -m pytest orion/understanding/tests scripts/analysis/tests/test_benchmark_understanding_prompt.py -q
-205 passed
+212 passed
 
 The CI command in a new venv with only pytest, pydantic 2.10.3 and PyYAML:
-205 passed
+212 passed
 ```
 
 ## Evals run
@@ -126,11 +129,11 @@ The CI command in a new venv with only pytest, pydantic 2.10.3 and PyYAML:
 ```text
 scripts/analysis/benchmark_understanding_prompt.py                    (live rows, read-only, no model)
 35 kinds, 0 failed, exit 0
-  curiosity_run 16 of the newest 20 rows readable, reading_turn 16 of 20
+  curiosity_run 17 of the newest 20 rows readable, reading_turn 16 of 20, presence_transition 15 of 20
   dream_cycle, consolidation_window_close, visual_run, exploration_finding: 0 of 20, as declared
 
 scripts/analysis/benchmark_understanding_prompt.py --turns 40 --no-model   (live rows, read-only)
-40 prompts built, each with 24 events; 7,162 characters at the median, 8,313 at most; exit 0
+40 prompts built, each with 24 events; 7,126 characters at the median, 8,313 at most; exit 0
   Prime's concerns at the time are only partly known for 26 of the 40 turns
 ```
 
@@ -207,6 +210,22 @@ Second review (fixed in 914a6a93c):
   - Evidence: see above.
 
 The fixes in 914a6a93c have tests, but have not been reviewed again.
+
+Orion's first review, 12 questions (fixed in 9243e01e8, also not reviewed again):
+
+- Finding: "room presence None -> absent" counted as evidence.
+  - Fix: an event with a hole in its words is unreadable.
+  - Evidence: tests; no such row is left readable in 14 days of live rows.
+- Finding: nothing limited how many rows a run reads.
+  - Fix: at most 1,000 per kind, with all of them counted.
+  - Evidence: 14 days fell from 16,615 rows to 6,225.
+- Finding: refusal reasons and silent removals were too coarse to count.
+  - Fix: `too_long`, `bad_handle` and `not_returned`.
+  - Evidence: tests.
+- Finding: an event too old to cite could take a seat.
+  - Fix: it takes none.
+  - Evidence: `test_an_event_too_old_to_cite_takes_no_seat_and_a_late_one_does`.
+- Left for later: issue #5743, issue #5744, issue #5745.
 
 ## Restart required
 

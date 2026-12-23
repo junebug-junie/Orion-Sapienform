@@ -1622,7 +1622,9 @@ async def websocket_endpoint(websocket: WebSocket):
                             data, chat_id=trace_id, session_id=session_id, text=transcript, mode=client_mode,
                             reply_stamp=reply_stamp, sent_at=message.received_at, outside_docker=outside_docker,
                             attempt_sec=float(settings.HUB_HARNESS_GOVERNOR_RPC_MAX_WAIT_SEC))
-                    if brief is not None:
+                    # Stopped while "turn_started" was being sent: no run is made. From here to the message's
+                    # entry in durable_chat_delivery nothing is awaited, so a later Stop finds that entry.
+                    if brief is not None and not message.stopped:
                         async def _to_page(frame: Dict[str, Any], _page: TurnSocket = turn_page) -> bool:
                             return await _page.send_json(await _with_biometrics(frame, cache=biometrics_cache))
 

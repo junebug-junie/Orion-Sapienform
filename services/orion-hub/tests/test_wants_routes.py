@@ -92,8 +92,8 @@ def test_routes_are_mounted_on_the_hub_app():
 
 def test_template_mounts_the_card_after_memory_pages_and_loads_the_script():
     html = (HUB_ROOT / "templates" / "index.html").read_text()
-    assert html.index('id="peopleCard"') < html.index('id="memoryPagesCard"') < html.index('id="wantsCard"') \
-        < html.index('id="ekgDrawer"')
+    assert html.index('id="ekgDrawer"') < html.index('id="peopleCard"') < html.index('id="memoryPagesCard"') \
+        < html.index('id="wantsCard"')
     assert html.index('id="wantsStatus"') < html.index('id="wantsList"')
     assert html.count('id="wantsCard"') == 1
     assert '<script src="/static/js/wants.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>' in html

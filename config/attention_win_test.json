@@ -1,5 +1,5 @@
 {
-  "test_id": "2026-12-b",
+  "test_id": "2026-12-c",
   "open": true,
   "known_changes": {
     "2026-12-a": [
@@ -55,6 +55,11 @@
     "switch: a ripe thread wakes Prime",
     "switch: presence",
     "switch: the day letter",
-    "switch: the dream's day plan"
+    "switch: the dream's day plan",
+    "take on: attention_win",
+    "take on: chore",
+    "take on: project",
+    "take on: project_choice",
+    "take on: turn"
   ]
 }

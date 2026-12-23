@@ -74,6 +74,16 @@ def test_a_new_kind_of_move_changes_the_list(monkeypatch):
     assert set(prime_reads(ALL)) - set(before) == {"move: paint"} and len(prime_reads(ALL)) < 80
 
 
+def test_a_new_thing_to_take_on_changes_the_list(monkeypatch):
+    """An attention win became something Prime can take on (PR #5629's build). It opened no section and no move, so nothing named it."""
+    now = set(prime_reads(ALL))
+    assert "take on: attention_win" in now
+    monkeypatch.delitem(reads.ADAPTERS, "attention_win:")
+    assert now - set(prime_reads(ALL)) == {"take on: attention_win"}
+    off = prime_reads(SimpleNamespace(**{**vars(ALL), "PRIME_INTENTION_TAKE_ON_ENABLED": False}))
+    assert not [n for n in off if n.startswith("take on:")]
+
+
 def test_stage_d_would_have_been_seen():
     """2026-12-17 04:58Z: the section about Orion's processes came in while the test ran. That is the fault in issue #5334."""
     before = prime_reads(SimpleNamespace(**{**vars(ALL), "PRIME_EXPLORER_URL": "", "AGENDA_WAKES": False}))

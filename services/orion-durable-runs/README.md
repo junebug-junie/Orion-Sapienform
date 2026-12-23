@@ -739,15 +739,25 @@ Contract: `orion/schemas/orion_day.py`. Graph (`app/orion_day_graph.py`):
   (`DURABLE_RUNS_RETRY_MAX_ATTEMPTS`, backoff in `retry_wait`); past the budget the run fails with
   no row. A checkpointed letter is never regenerated. A worker that dies mid-turn has that turn
   cancelled by its checkpoint-derived id.
+- `write_letter` also reads `orion_letter_input` (Hub writes it): Orion's replies from concerns they took on that won their
+  attention. It takes unused rows stored before the letter day's end, at most 3 days back and at most 8, and shows them under
+  "What I did about concerns I took on". With no rows the prompt is unchanged. A read that fails does not cost the day its
+  letter: the rows wait for the next one, and `letter_inputs_unread` in the finish detail says so. `letter_inputs_cited`
+  there counts the replies the letter cites as `[intention:<id>]`. It is reported, not enforced.
 - The hold asks for `requirements.minimum_context_tokens` = record + frame + harness prefix + the
-  letter's completion, so a heavy day is never placed on the 65,536-token chat card.
+  letter's completion + 10,000 for Orion's own replies, so a heavy day is never placed on the 65,536-token chat card.
 - The hold is released as soon as the letter is checkpointed.
 - `persist` (no GPU): `INSERT INTO orion_day_letter ... ON CONFLICT (letter_date) DO NOTHING`
   (`app/orion_day_store.py`), then publishes the STORED row's letter as `journal.entry.write`
   (id `uuid5(letter_date)`, the row's `created_at`, `trigger_kind=orion_day_letter`; journal email
   disabled: Hub sends the styled email). `sources` carries the per-source input shares, the turn's
   `turn_correlation_id`, Prime's `prime_act_id` and the `missed_letters` the turn was told about.
-  `carry_forward_expires_at` is NULL: the curiosity carry-forward offer is retired.
+  `carry_forward_expires_at` is NULL: the curiosity carry-forward offer is retired. The same transaction sets
+  `used_by_letter_date` on exactly the `orion_letter_input` rows this letter was shown, and only when this run's row won.
+  The mark runs in a savepoint. If the database refuses it (a lost grant, a missing column), the letter is still stored, the
+  rows stay unused, and the finish detail holds the reason in `letter_inputs_mark_error` (null when the mark worked). Any
+  other failure of the mark (a dropped connection, a deadlock) takes the insert back, and `persist` retries both. When the
+  same run meets its own row again, it makes the mark again, which repairs a refused one.
 - The checkpoint keeps only a slim brief; the full brief is read from `durable_admission_runs.request`.
 - Finish detail and the status API's `orion_day` block: `persisted`, `persist_outcome` (`written` /
   `already_written` -- key on this, not on `completed`), `turn_correlation_id`, `prime_act_id`, and
@@ -1315,7 +1325,7 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
   magnitude. `surprise_nats` is written only where the source carried a real prediction's surprisal.
   Scoring runs off the event loop; a failed history read stores NULL for that window and retries next.
 - `GET /temporal-self/now?organ=<id>[&since=<iso>][&run_ref=<ref>]` -> `TemporalNowV1`: at most
-  `min(TEMPORAL_SELF_NOW_MAX_ITEMS, NOW_MAX_ITEMS)` (`NOW_MAX_ITEMS=32` since #5637; `TEMPORAL_SELF_NOW_MAX_ITEMS` defaults to `24` while attention winner test `2026-12-b` is open so Prime's frame stays identical, then flips to `32` after readers deploy and the test closes) experiences of other organs ingested since `since` (default: this organ's cursor, the cut-off of its last
+  `min(TEMPORAL_SELF_NOW_MAX_ITEMS, NOW_MAX_ITEMS)` (`NOW_MAX_ITEMS=32` since #5637; `TEMPORAL_SELF_NOW_MAX_ITEMS` defaults to `24` while attention winner test `2026-12-c` is open so Prime's frame stays identical, then flips to `32` after readers deploy and the test closes) experiences of other organs ingested since `since` (default: this organ's cursor, the cut-off of its last
   CLOSED default read, else 24 h; #3498),
   at most 2 per organ, highest salience first (NULL last, newest first on ties). Every call writes one
   `experience_shown` row. The read cuts 120 s below the clock (`ingested_at` is a commit's start time, so a
@@ -1816,9 +1826,11 @@ Design: docs/superpowers/specs/2026-12-15-attention-winner-steers-design.md. Rea
 4. **The clock** starts only after a first offer, with no coin, is funded and wakes a thought (`prime_thought_attention.woke_ref`)
    that recorded what it could read. Without that list there is no guard, so there is no clock.
    It must wake one within 30 minutes: an orion-mind without the `attention.win` rule also wakes on it, but at 90 minutes. So
-   deploy orion-mind first. If no offer wakes Prime in 24 hours the reader stops. Fix the cause, then set a new test id in `config/attention_win_test.json` and deploy.
+   deploy orion-mind first, with one exception: when the same change also starts a new test, build both images, stop orion-mind, start
+   orion-durable-runs, then start orion-mind. Otherwise a thought from the old orion-mind can start the new clock, and the new
+   orion-mind then looks like a change and stops the test. If no offer wakes Prime in 24 hours the reader stops. Fix the cause, then set a new test id in `config/attention_win_test.json` and deploy.
 5. **The end:** 166 counted wins, or 45 days that count.
-   **Or Prime changed** (issue #5334). Every thought stores what it could read: the headers of its frame, its moves, a few switches and limits
+   **Or Prime changed** (issue #5334). Every thought stores what it could read: the headers of its frame, its moves, what it can take on, a few switches and limits
    (`prime_thought_attention.prime_reads`, made by `orion/prime/reads.py`). The first thought since the clock started sets the list. The first
    later one with another list ends the test for good (`state=changed`); the log and `/health` `attention_wins.prime_reads` name what was added and removed.
    The report leaves out wins whose two hours had not passed by then. `unrecorded` there means no thought says what it could read, so
@@ -1831,7 +1843,7 @@ Design: docs/superpowers/specs/2026-12-15-attention-winner-steers-design.md. Rea
    seen after thoughts that recorded nothing counts from the first of those. The report also counts calls to Prime's model that got no answer. A pull request that changes the list fails `scripts/check_attention_test_reads.py` unless it also sets a new test id
    in `config/attention_win_test.json`, the only place it is set. A new id restarts the test on deploy: ask Juniper.
    **What Orion may see** (issue #5339): `attention_test_progress`, one row per test: its state, the counted wins rounded down to tens and moved at
-   most once a day, and whether the guard is recording. `attention_win_offer` stays closed to Orion.
+   most once a day, and whether the guard is recording. A test that a new test id cut short reads `replaced`. `attention_win_offer` stays closed to Orion.
 6. **The result** (issue #5221). Rules: `orion/attention/win_report.py`, fixed while the test ran. Command:
    `evals/attention_win_report.py`. `--dry-run` is safe at any time: it prints totals and reads no arm. `--final --out <dir>`
    refuses until the test is over and its last window has closed. It then stores each win's four descriptions
@@ -2414,5 +2426,5 @@ Design: `docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md`
 - **Canonical live arousal:** reads Redis `orion:regulation:latest` exclusively through `orion/regulation/arousal_read.py` + `orion/regulation/arousal_view.py` (no duplicate age gate, no fallback to a DB `arousal_transition` row when stale/missing/failed). Evidence ref is `arousal_transition:<since>:<level>`.
 - **Freshness audit (Orion Round 3 Q3):** stamps `arousal_age_sec` (`None` when stale/missing/failed) and `arousal_read_failures_today` (local-day count) onto every `FeelingFrameV1` and every persisted `feeling_transition` row in `temporal_self_event`.
 - **Surfaces:** Redis `orion:feeling:latest` (TTL `FEELING_REDIS_TTL_SEC`, default 360 s), `GET /feeling/state` (read-only debug; no quadrant `region` field), `/health` `temporal_self.feeling`, and durable `feeling_transition` rows in `temporal_self_event` (readable by `orion_readonly` through `orion_scope.temporal_self_event` from day one).
-- **Shadow boundary (Patch 1 non-goals):** `feeling_transition` is excluded from `GET /temporal-self/now` (`SHADOW_NOW_EXCLUDED_KINDS`) and Prime catch-up (`EXCLUDED_KINDS`), and no live join touches Attention, Understanding, or Prime until Patch 2 (after attention winner test `2026-12-b` closes and issue #5625 settles the provisional constants).
+- **Shadow boundary (Patch 1 non-goals):** `feeling_transition` is excluded from `GET /temporal-self/now` (`SHADOW_NOW_EXCLUDED_KINDS`) and Prime catch-up (`EXCLUDED_KINDS`), and no live join touches Attention, Understanding, or Prime until Patch 2 (after attention winner test `2026-12-c` closes and issue #5625 settles the provisional constants).
 - **Rollback:** `FEELING_SHADOW_ENABLED=false` and restart. Budgeted news thresholds are configurable via `FEELING_NEWS_*` keys.

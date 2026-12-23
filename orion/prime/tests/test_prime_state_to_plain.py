@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
+from typing import Literal
 
+import pytest
+from pydantic import ValidationError
+
+from orion.prime import intention as it
 from orion.prime.hunger import note_thought
 from orion.prime.state import PrimeConcernV1, PrimeNominationV1, PrimeStateV1, note_change
 from scripts import prime_state_to_plain as mod
@@ -45,3 +50,63 @@ def test_a_rollback_takes_the_presence_away_and_says_when_the_switch_is_off(monk
     monkeypatch.setattr("sys.argv", ["x", "--redis-url", "redis://nowhere", "--apply"])
     assert mod.main() == 0 and "switched off" in capsys.readouterr().err
     assert mod.PRESENCE_KEY not in kv and mod.SWITCH_KEY in kv and kept[mod.KEY + ":before_plain"] == mod.KEEP_SEC
+
+
+def _rollback(monkeypatch, kv, *flags, sleep=lambda s: None):
+    class R:
+        get = staticmethod(kv.get)
+        delete = staticmethod(lambda k: kv.pop(k, None))
+        set = staticmethod(lambda k, v, ex=None: kv.__setitem__(k, v))
+
+    import redis
+    monkeypatch.setattr(redis.Redis, "from_url", staticmethod(lambda *a, **k: R))
+    monkeypatch.setattr(mod.time, "sleep", sleep)
+    monkeypatch.setattr("sys.argv", ["x", "--redis-url", "redis://nowhere", *flags])
+    return mod.main()
+
+
+def _taken_on():
+    """A promise and an attention win, each once open and once done, as orion-mind saves them."""
+    st = it.PrimeIntentionsStateV1()
+    for cid, ref in (("a", "turn:a129b72f-e698-425a-a435-3388cd7cd759"), ("b", "attention_win:00000000-0000-0000-0000-000000000001")):
+        c = PrimeConcernV1(concern_id=cid * 16, text="t", event_ref=ref, opened_at=T0, last_evidence_at=T0)
+        source = it.adapter_for(ref).SOURCE
+        st = it.take_on(st, c, why="w", thought_id="t", act=it.make_act(c.concern_id, source=source, horizon_sec=3600),
+                        horizon_sec=3600, not_before=None, now=T0)
+        st.done.append(it.PrimeIntentionDoneV1(concern_id=cid * 16, source=source, outcome="carried", taken_at=T0, closed_at=T0,
+                                               act_id="x"))
+    return st
+
+
+def test_an_older_image_can_read_the_take_ons_once_the_attention_wins_are_out(monkeypatch, capsys):
+    """PR #5758: the image before it knows no source attention_win, starts empty, and its next save wipes every take-on."""
+    class OlderOpen(it.PrimeIntentionOpenV1):
+        source: Literal["turn_promise", "project_choice", "project_step", "chore"]
+
+    class OlderDone(it.PrimeIntentionDoneV1):
+        source: Literal["turn_promise", "project_choice", "project_step", "chore"]
+
+    class Older(it.PrimeIntentionsStateV1):
+        open: list[OlderOpen]
+        done: list[OlderDone]
+
+    st = _taken_on()
+    saved = st.model_dump_json()
+    with pytest.raises(ValidationError):
+        Older.model_validate_json(saved)
+    kv = {mod.KEY: '{"pending_changes": []}', mod.PRESENCE_KEY: "{}", it.INTENTIONS_KEY: saved}
+    before = dict(kv)
+    assert _rollback(monkeypatch, kv, "--attention-wins-only") == 0 and kv == before      # without --apply it only prints
+    assert _rollback(monkeypatch, kv, "--attention-wins-only", "--apply") == 0
+    old = Older.model_validate_json(kv[it.INTENTIONS_KEY])
+    assert [o.model_dump() for o in old.open] == [st.open[0].model_dump()] and [d.concern_id for d in old.done] == ["a" * 16]
+    assert kv[it.INTENTIONS_KEY + ":before_plain"] == saved
+    assert kv[mod.KEY] == before[mod.KEY] and mod.PRESENCE_KEY in kv   # the state and the presence stay
+
+
+def test_the_take_ons_are_left_alone_while_orion_mind_still_saves_them(monkeypatch, capsys):
+    kv = {it.INTENTIONS_KEY: _taken_on().model_dump_json()}
+    moved = kv[it.INTENTIONS_KEY] + " "
+    assert _rollback(monkeypatch, kv, "--attention-wins-only", "--apply",
+                     sleep=lambda s: kv.__setitem__(it.INTENTIONS_KEY, moved)) == 1
+    assert kv == {it.INTENTIONS_KEY: moved} and "stop orion-mind first" in capsys.readouterr().err

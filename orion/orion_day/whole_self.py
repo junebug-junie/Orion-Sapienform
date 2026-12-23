@@ -141,6 +141,8 @@ _REFUSED = (  # (a mark in the refusal, the words for it): the refusal itself is
     ("curiosity run could not open", "I pointed at something a curiosity run cannot open"),
     ("no chat thread to carry a reply back", "only a promise I made in a chat with Juniper can be taken on, and this was not one"),
     ("only promises I made in a chat", "only a promise I made in a chat with Juniper can be taken on, and this was not one"),
+    ("already carrying something that won my attention", "I was already carrying something that won my attention, and I carry one at a time"),
+    ("nothing can carry that concern out", "what I wanted to take on is not a kind of concern I can take on"),
     ("I hold no concern", "I was no longer holding what I wanted to act on"),
     ("agenda could not be read", "my agenda could not be read"), ("switched off", "that kind of move is switched off"),
     (" handles ", "what I wanted to signal does not take that signal"), ("no signal was sent", "that signal could not be sent"),

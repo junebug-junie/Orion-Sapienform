@@ -4225,7 +4225,7 @@ order and emails the result. Hub's old letter timer is retired.
   in the brief's `missed_letters` when it has no row and Prime did not list it. Orders for one
   day are serialized. Hub never submits a letter on its own. Kill switch: `HUB_ORION_DAY_ENABLED`.
 - **Intentions Prime takes on** (`scripts/intention_order.py`, choice-as-EFE Step -1, 2026-11-13): when Prime takes
-  a concern on (today: a promise Orion made in chat), it calls two routes. `POST /api/intention/run`
+  a concern on (here: a promise Orion made in chat), it calls two routes. `POST /api/intention/run`
   (`IntentionOrderV1`): the promise adapter (`orion/prime/intention_sources/turn_promise.py`) reads the exact quote
   (`harness_turn_trace`) and the one exchange (`chat_history_log`); Hub submits ONE `intention.carry` durable run with
   the promise's horizon (promise + 72 h) as its admission deadline (`HUB_CURIOSITY_DURABLE_RUNS_URL`). Answers:
@@ -4237,6 +4237,15 @@ order and emails the result. Hub's old letter timer is retired.
   guard (PASS, an ungrounded signal claim) -> nothing is written, `failed`. Answers `published` until the
   `chat_history_log` row is visible, then `already_delivered` (the only answer that closes Prime's act 1). Kill
   switch: Prime's `PRIME_INTENTION_TAKE_ON_ENABLED` (no order is sent while it is off).
+- **Something that won Orion's attention** (route `next_letter`, 2026-12-22): the adapter
+  (`orion/prime/intention_sources/attention_win.py`) reads the win from the view `attention_win_offered`, which holds
+  offered wins only; the login `orion_hub` cannot read the table behind it. On delivery Hub stores the reply once in
+  `orion_letter_input` and answers `already_delivered`. That row is the proof. It names the win (`about_ref`) and how many tools the run
+  called (`tool_calls`, over all its tries, counted from `orion_turn_step`; NULL when a 0 could not be trusted), and the letter shows the count. A reply that is nothing but the word PASS is not stored and closes 0; a report with a PASS line in
+  it, or a reply that says Orion found nothing and why, is stored. The
+  run's deadline is 24 h from the order, and a re-sent order keeps the first one. There is no chat message and no wait for
+  the letter; orion-durable-runs puts the reply in the next daily letter's turn. Before deploying Hub, apply
+  `manual_migration_orion_letter_input_v1.sql`, then `scripts/sql/2026-12-22_grant_services_attention_win_carry.sql`.
 - **The run** (orion-durable-runs) writes the letter as one unified turn (session
   `orion_day_letter`; Hub does not frame it as a curiosity run) and persists the row.
 - **Email** (`scripts/orion_day_mailer.py` decides when; `scripts/orion_day_email.py`,

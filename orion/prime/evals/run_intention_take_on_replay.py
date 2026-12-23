@@ -144,7 +144,7 @@ def run(fx: dict[str, Any]) -> dict[str, Any]:
     refused = apply_answer(state, PrimeAnswerV1.model_validate({"move": {
         "kind": "take_on", "concern_id": letter.concern_id, "why": "fix the hire channel"}}),
         now=now, arc_ids=[], focus_pending=False, take_on_check=check)
-    checks["no_adapter"] = refused.move is None and "only promises" in (refused.move_refusal or "")
+    checks["no_adapter"] = refused.move is None and "nothing can carry" in (refused.move_refusal or "")
     notes["no_adapter_refusal"] = refused.move_refusal
 
     no_thread = PrimeConcernV1.model_validate({k: v for k, v in fx["no_thread_concern"].items() if k != "_note"})

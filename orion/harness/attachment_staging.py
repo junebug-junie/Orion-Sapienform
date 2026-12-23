@@ -49,6 +49,7 @@ import logging
 import os
 import re
 import shutil
+import threading
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -589,7 +590,8 @@ def stage_picture_bytes(
     try:
         write_dir.mkdir(parents=True, exist_ok=True)
         if not target.exists():
-            tmp = target.with_suffix(target.suffix + f".{os.getpid()}.part")
+            # The thread is in the name: a read that Hub gave up on can still write while a second try does.
+            tmp = target.with_suffix(target.suffix + f".{os.getpid()}.{threading.get_ident()}.part")
             tmp.write_bytes(data)
             tmp.replace(target)
     except OSError as exc:

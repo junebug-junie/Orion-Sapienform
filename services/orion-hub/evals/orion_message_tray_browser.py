@@ -143,6 +143,11 @@ def run(screenshot: str | None, chat_screenshot: str | None = None) -> int:
             return route.fulfill(status=200, body=PICTURE, content_type="image/png")
         if path_only == f"/api/reverie/visual/image/{BROKEN_SHA}":
             return route.fulfill(status=503, body='{"detail":"reverie_visual_query_failed"}', content_type="application/json")
+        if path_only == "/api/chat" and request.method == "POST":
+            return route.fulfill(status=200, content_type="application/json", body=json.dumps({
+                "type": "final", "llm_response": "Sent without a socket.", "mode": "orion", "finalize_ran": True,
+                "correlation_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+                "attachments": [{"origin": "daydream", "sha256": PICTURE_SHA, "caption": "A lamp on a desk"}]}))
         if path_only == "/api/session":
             return route.fulfill(status=200, body=json.dumps({"session_id": "sess-current"}), content_type="application/json")
         if path_only.startswith("/api/"):
@@ -156,7 +161,8 @@ def run(screenshot: str | None, chat_screenshot: str | None = None) -> int:
         page.on("pageerror", lambda exc: errors.append(str(exc)))
         page.route("**/*", handle)
         sockets: list = []
-        page.route_web_socket("**/*", lambda ws: sockets.append(ws))
+        offline: list = []  # non-empty: every new socket is closed at once, so the page falls back to HTTP
+        page.route_web_socket("**/*", lambda ws: ws.close() if offline else sockets.append(ws))
         page.goto("http://hub.smoke/")
         page.wait_for_selector("#notificationList .om-orion-msg", timeout=20000)
 
@@ -260,6 +266,17 @@ def run(screenshot: str | None, chat_screenshot: str | None = None) -> int:
                                      "llm_response": "No picture this time."}))
         page.wait_for_function("() => document.querySelector('#conversation').innerText.includes('No picture this time')", timeout=5000)
         check(page.locator("#conversation .om-orion-picture img").count() == before + 1, "a reply without a picture draws none")
+
+        # The same over HTTP, which the page uses when its socket stays down for 15 s.
+        offline.append(True)
+        sockets[-1].close()
+        page.locator("#chatInput").fill("show me the lamp again")
+        page.locator("#chatInput").press("Enter")
+        page.wait_for_function("() => document.querySelector('#conversation').innerText.includes('Sent without a socket')", timeout=40000)
+        page.wait_for_function(
+            "(n) => { const i = document.querySelectorAll('#conversation .om-orion-picture img');"
+            " return i.length === n + 2 && i[n + 1].complete && i[n + 1].naturalWidth > 0; }", arg=before, timeout=5000)
+        check(True, "a reply that came over HTTP drew its picture")
 
         tray_errors = [e for e in errors if "OrionMessageTray" in e or "renderNotifications" in e or "Orion" in e]
         check(not tray_errors, f"no tray page errors ({tray_errors[:2]})")

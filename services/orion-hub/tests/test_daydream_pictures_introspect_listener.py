@@ -10,9 +10,10 @@ from __future__ import annotations
 import asyncio
 import json
 import struct
+import threading
 import zlib
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -298,16 +299,97 @@ def test_a_write_that_ends_after_its_turn_leaves_no_file(house, monkeypatch) -> 
     assert not (house.sandbox / "attachments" / "late").exists() and turn.shown == []
 
 
+def test_a_slow_store_is_given_up_before_the_tool_does_and_never_shows_later(house, monkeypatch) -> None:
+    """Orion was told it was not shown, so it must not turn up under the reply. The turn still ends cleanly."""
+    from orion.introspect.tools import RPC_TIMEOUT_SEC
+
+    assert dl.ANSWER_LIMIT_SEC < RPC_TIMEOUT_SEC
+    monkeypatch.setattr(dl, "ANSWER_LIMIT_SEC", 0.2)
+    gate, real = threading.Event(), dl.load_visual_artifact
+
+    def slow(sha, **kw):
+        assert gate.wait(10)
+        return real(sha, **kw)
+
+    async def use_tool(call):
+        monkeypatch.setattr(dl, "load_visual_artifact", slow)
+        with pytest.raises(IntrospectUnknownError, match="took too long"):
+            await call(picture=house.shas[0], show_juniper=True)
+        gate.set()  # the read ends while the turn is still running
+        monkeypatch.setattr(dl, "load_visual_artifact", real)
+        monkeypatch.setattr(dl, "ANSWER_LIMIT_SEC", 10.0)
+        for sha in house.shas[1:]:  # and it did not use up a place
+            await call(picture=sha)
+
+    turn = _run_turn(house, use_tool)
+    assert "attachments" not in turn.frames[-1]
+    assert not turn.folder.exists()
+
+
+def test_a_read_that_ends_after_the_limit_and_the_turn_leaves_no_file(house, monkeypatch) -> None:
+    monkeypatch.setattr(dl, "ANSWER_LIMIT_SEC", 0.2)
+    turn = turn_pictures.begin("late", can_show=True)
+    gate, real = threading.Event(), dl.load_visual_artifact
+    written = []
+
+    def slow(sha, **kw):
+        assert gate.wait(10)
+        return real(sha, **kw)
+
+    def stage(data, **kw):
+        written.append(real_stage(data, **kw))
+        return written[-1]
+
+    real_stage = dl.stage_picture_bytes
+    monkeypatch.setattr(dl, "load_visual_artifact", slow)
+    monkeypatch.setattr(dl, "stage_picture_bytes", stage)
+    publish = house.bus.publish
+
+    async def publish_then_end(channel, envelope):
+        await publish(channel, envelope)
+        turn_pictures.end(turn)
+        gate.set()  # asyncio.run waits for the thread before _ask returns
+
+    monkeypatch.setattr(house.bus, "publish", publish_then_end)
+    result = _ask(house, {"picture": house.shas[0], "show_juniper": True}, trace="late")
+    assert not result.ok and "took too long" in result.error
+    assert len(written) == 1, "the abandoned thread did write"
+    assert not (house.sandbox / "attachments" / "late").exists() and turn.shown == [] and turn.opened == []
+
+
+def test_time_spent_waiting_behind_another_request_counts(house) -> None:
+    turn = turn_pictures.begin("t", can_show=True)
+    old = datetime.now(timezone.utc) - timedelta(seconds=dl.ANSWER_LIMIT_SEC + 1)
+    result = _ask(house, {"picture": house.shas[0], "show_juniper": True}, trace="t", created_at=old)
+    assert not result.ok and "took too long" in result.error and turn.shown == []
+    assert _ask(house, {}, created_at=old).error == dl.QUERY_UNAVAILABLE
+
+
+def test_a_folder_the_governor_cannot_see_is_refused(house, tmp_path, monkeypatch) -> None:
+    """Hub's writable mount and the sandbox are not the same directory: the path would lead Orion nowhere."""
+    from orion.harness import attachment_staging
+
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.setattr(attachment_staging, "HUB_STAGING_MOUNT", str(elsewhere))
+    monkeypatch.setenv("HUB_ATTACHMENT_STAGING_DIR", str(elsewhere))
+    turn = turn_pictures.begin("t", can_show=True)
+    result = _ask(house, {"picture": house.shas[0], "show_juniper": True}, trace="t")
+    assert not result.ok and "could not put the file where this turn can read it" in result.error
+    assert turn.shown == [] and turn.opened == []
+    assert list(elsewhere.rglob("*.png")), "the write worked; only the path check refused it"
+
+
 # --- the responder on its own -------------------------------------------------
 
-def _ask(house, args, *, trace="no-such-turn", reply_to=None, operation="daydream_pictures"):
+def _ask(house, args, *, trace="no-such-turn", reply_to=None, operation="daydream_pictures", created_at=None):
     corr = uuid4()
     binding = IntrospectToolBindingV1(
         invocation_context="unified_chat", parent_run_id="r", parent_trace_id=trace, memory_allowed=True)
     before = len(house.bus.published)
     asyncio.run(house.listener.handle(BaseEnvelope(
         kind=REQUEST_KIND, correlation_id=corr, source=ServiceRef(name="orion-harness-governor"),
-        reply_to=reply_to or f"{RESULT_PREFIX}{corr}",
+        reply_to=reply_to or f"{RESULT_PREFIX}{corr}", created_at=created_at or datetime.now(timezone.utc),
         payload=IntrospectRequestV1(operation=operation, binding=binding, args=args).model_dump(mode="json"))))
     if len(house.bus.published) == before:
         return None

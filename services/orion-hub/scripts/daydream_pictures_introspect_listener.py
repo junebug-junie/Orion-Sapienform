@@ -42,6 +42,12 @@ logger = logging.getLogger("orion-hub.daydream_pictures_introspect")
 
 OPERATION = "daydream_pictures"
 QUERY_UNAVAILABLE = "daydream_pictures_unavailable; answer unknown"
+TOO_SLOW = ("not opened: the picture store took too long to answer, so nothing was opened or shown. "
+            "One more try is fine")
+# The tool gives up 15 s after it asks (orion.introspect.tools.RPC_TIMEOUT_SEC). The answer must come first, or
+# Orion is told "unknown" about a picture that then appears under the reply. Counted from when the tool asked,
+# because requests are answered one at a time and this one may have waited behind a slow one.
+ANSWER_LIMIT_SEC = 12.0
 _INVALID_CAP = 400
 
 
@@ -101,12 +107,8 @@ class DaydreamPicturesIntrospectListener:
                           "the most one turn may open")
         turn.staged = True  # before the write: the turn's cleanup must know a file may land
         try:
-            staged = await asyncio.to_thread(self._stage, sha, turn.correlation_id)
-            if not turn.active:
-                # The turn ended during the write, and its cleanup may have run already.
-                await asyncio.to_thread(discard_staged_file, staged, correlation_id=turn.correlation_id)
-                raise Refused("not opened: the turn ended first")
-        except Exception:
+            staged = await asyncio.to_thread(self._stage, sha, turn)
+        except BaseException:  # also the time limit in handle(), which cancels this wait but not the thread
             if not again:
                 turn.release(sha)  # a failed open does not use up one of the turn's places
             raise
@@ -118,7 +120,8 @@ class DaydreamPicturesIntrospectListener:
                  "If the Read does not show you the picture, say you could not see it.",
         )
 
-    def _stage(self, sha: str, correlation_id: str) -> Any:
+    def _stage(self, sha: str, turn: turn_pictures.PictureTurn) -> Any:
+        """Runs in a thread, which can outlive both the time limit and the turn."""
         try:
             data = load_visual_artifact(sha, base_dir=self.image_dir)
         except FileNotFoundError as exc:
@@ -126,9 +129,13 @@ class DaydreamPicturesIntrospectListener:
         if hashlib.sha256(data).hexdigest() != sha:
             logger.error("daydream_picture_hash_mismatch sha=%s", sha[:12])
             raise Refused("not opened: the stored file is not the picture that was painted (its hash is wrong)")
-        staged = stage_picture_bytes(data, correlation_id=correlation_id)
+        staged = stage_picture_bytes(data, correlation_id=turn.correlation_id)
         if staged is None:
             raise Refused("not opened: Hub could not put the file where this turn can read it")
+        if not turn.active:
+            # The turn ended during the read or the write, and its cleanup may have run already.
+            discard_staged_file(staged, correlation_id=turn.correlation_id)
+            raise Refused("not opened: the turn ended first")
         return staged
 
     async def handle(self, envelope: BaseEnvelope) -> None:
@@ -146,11 +153,17 @@ class DaydreamPicturesIntrospectListener:
             return
         turn_corr = request.binding.parent_trace_id
         try:
-            result = await self.answer(args, request.binding, now)
+            waited = max(0.0, (now - envelope.created_at).total_seconds())
+            result = await asyncio.wait_for(
+                self.answer(args, request.binding, now), timeout=max(0.0, ANSWER_LIMIT_SEC - waited))
         except Refused as exc:
             logger.info("daydream_pictures_refused corr=%s turn=%s picture=%s reason=%s",
                         envelope.correlation_id, turn_corr, (args.picture or "")[:12], exc)
             result = _failed(now, str(exc))
+        except asyncio.TimeoutError:
+            logger.warning("daydream_pictures_too_slow corr=%s turn=%s picture=%s waited_sec=%.1f",
+                           envelope.correlation_id, turn_corr, (args.picture or "")[:12], waited)
+            result = _failed(now, TOO_SLOW if args.picture else QUERY_UNAVAILABLE)
         except Exception as exc:
             logger.warning(
                 "introspect_failed op=daydream_pictures corr=%s category=daydream_pictures_failure "

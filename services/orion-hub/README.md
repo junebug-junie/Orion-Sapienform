@@ -4706,6 +4706,11 @@ on `orion:introspect:daydream_pictures:request`
   `{"origin": "daydream", "sha256", "caption"}`. The page draws it with
   `static/js/orion-picture.js`. It works only on a saved chat turn with
   Juniper: not in a curiosity run, a no-write turn, or a relayed room message.
+  Not on the game page, whose chat box draws only text, and not in the car, which
+  speaks the reply.
+- **Time limit.** Hub answers within 12 s of the tool's question, before the
+  tool's own 15 s limit. A picture that was not ready by then is refused in words
+  and never appears under the reply later. Log line: `daydream_pictures_too_slow`.
 - **What it says when it cannot.** `not found`, `not opened` or `not searched`
   with the reason. A database failure is
   `daydream_pictures_unavailable; answer unknown`. Never an empty list.
@@ -4714,6 +4719,9 @@ on `orion:introspect:daydream_pictures:request`
   `daydream_pictures_refused ... reason=<words>`.
 - **Not covered.** After a page reload the chat window does not draw old
   replies, so it does not redraw their pictures. The saved row keeps the hash.
+  Durable chat turns (nothing submits one yet) do not carry a shown picture:
+  `_generate` in `scripts/curiosity_investigation.py` returns only the text, and a
+  retried turn starts with no shown pictures (issue #5664).
 
 ### Introspect responder: `record_correction`
 

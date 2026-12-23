@@ -430,6 +430,21 @@ async def test_execute_unified_turn_threads_origin_into_harness_request(origin) 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("message_id", ["00000000-0000-4000-8000-000000000999", None])
+async def test_a_durable_attempt_tells_the_governor_which_message_it_answers(message_id) -> None:
+    """Issue #5655: the governor stores it on the turn record. Live chat sends nothing: its turn id is the message id."""
+    harness_client_run = AsyncMock(return_value=_harness_run())
+    patches = _hub_client_patches(thought=_thought(), harness_run=harness_client_run)
+    with patches[0], patches[1], patches[2]:
+        await execute_unified_turn(
+            bus=MagicMock(), correlation_id=_CORR_ID, session_id="sess-1", user_message="hello", payload={},
+            emit_observation_fn=lambda **_kwargs: None, utterance_origin="juniper",
+            **({"persist_correlation_id": message_id} if message_id else {}),
+        )
+    assert harness_client_run.await_args.args[0].chat_correlation_id == message_id
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("with_focus", "origin", "expected"),
     [(True, "orion", True), (False, "orion", False),

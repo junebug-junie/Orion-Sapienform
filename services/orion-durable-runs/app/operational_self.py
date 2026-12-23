@@ -57,8 +57,10 @@ SELECT event_id, kind, observed_at FROM embodied_body_event
 WHERE kind = ANY(%(kinds)s) ORDER BY observed_at DESC LIMIT 1
 """
 # "No loss was ever recorded" means little from a car that has not reported for weeks.
+# One row holds one snapshot's changes: the most urgent is ``kind``, the rest are in detail.also.
 CAR_LAST_SQL = """
-SELECT max(observed_at) AS last_at, max(observed_at) FILTER (WHERE kind = 'session_opened') AS opened_at
+SELECT max(observed_at) AS last_at, max(observed_at) FILTER (
+    WHERE kind = 'session_opened' OR detail -> 'also' @> '[{"kind": "session_opened"}]') AS opened_at
 FROM embodied_body_event
 """
 

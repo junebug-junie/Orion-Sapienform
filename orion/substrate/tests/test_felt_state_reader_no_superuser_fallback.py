@@ -135,7 +135,9 @@ def test_the_turn_record_says_which_live_self_state_the_turn_saw() -> None:
     hop = emit_motor_boot_hop("c1", prompt="hello", operational_self=motor_boot_operational_self(thought))["hop"]
     assert hop["summary"]["operational_self"] == hop["raw"]["operational_self"] == saw
     old_exec = SimpleNamespace(grounding_capsule=SimpleNamespace(provenance={}))
-    assert motor_boot_operational_self(old_exec) == motor_boot_operational_self(None) == {"reason": "no_receipt"}
+    assert motor_boot_operational_self(old_exec) == {"reason": "no_receipt"}
+    assert motor_boot_operational_self(None) == motor_boot_operational_self(SimpleNamespace(grounding_capsule=None)) == {
+        "reason": "no_capsule"}
     assert "operational_self" not in emit_motor_boot_hop("c2", prompt="hello")["hop"]["summary"]
 
 

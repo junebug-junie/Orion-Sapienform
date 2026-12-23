@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
 from orion.schemas.operational_self import OperationalSelfStateV1
 from orion.schemas.self_monitor import FacultyRecordV1, SelfMonitorStateV1
+from orion.self_monitor.cue import project_track_record_cue
 from orion.self_state import operational as op
 
 NOW = datetime(2026, 12, 23, 5, 20, tzinfo=timezone.utc)
@@ -154,10 +156,10 @@ def test_nothing_failing_is_said_only_with_how_much_cannot_be_judged():
     moves = "both counts move as tries enter and leave the 7-day window"   # so a drift does not read as a change in me
     good, blind = _record(status="reliable"), [_record(f"act.x{i}", "unknown") for i in range(2)]
     assert ("- None of the 1 things my track record can judge is marked failing or off "
-            f"(checked 05:10 UTC; 2 more cannot be judged yet, and {moves}).") in _lines(_build(monitor_rows=_monitor(good, *blind)))
+            f"(checked 05:10 UTC; 2 have no verdict yet, and {moves}).") in _lines(_build(monitor_rows=_monitor(good, *blind)))
     assert "- My track record cannot judge any of the 2 things it watches yet (checked 05:10 UTC)." in _lines(
         _build(monitor_rows=_monitor(*blind)))
-    assert f"(1 of the 1 it can judge; 2 more cannot be judged yet, and {moves}): My " in "\n".join(
+    assert f"(1 of the 1 it can judge; 2 have no verdict yet, and {moves}): My " in "\n".join(
         _lines(_build(monitor_rows=_monitor(_record(), *blind))))
 
 
@@ -189,10 +191,17 @@ def test_how_much_is_covered_is_said_beside_my_track_record_without_a_verdict():
     def said(state, now=NOW):
         return op.operational_coverage_lines({"state": state.model_dump(mode="json"), "reason": "fresh"}, now=now)
 
-    blind = [_record(f"act.x{i}", "unknown") for i in range(2)]
-    state = _build(monitor_rows=_monitor(_record(), *blind))
-    assert said(state) == ["- My track record can judge 1 of the 3 things it watches. The other 2 have no "
-                           "verdict yet, and both counts move as tries enter and leave the 7-day window."]
+    blind = [_record(f"act.x{i}", "unknown", gradeability="ungradeable:too_few") for i in range(2)]
+    never = _record("act.y", "unknown", gradeability="ungradeable:self_graded")
+    monitor = _monitor(_record(), *blind, never)
+    state = _build(monitor_rows=monitor)
+    assert said(state) == ["- My track record can judge 1 of the 4 things it watches; 2 have no verdict yet, and both counts "
+                           "move as tries enter and leave the 7-day window; 1 cannot be graded as built."]
+    # MY TRACK RECORD, from the same evaluation, counts the same ones.
+    view = SimpleNamespace(known=True, age_sec=0.0, faculties={r.faculty: r for r in (_record(), *blind, never)})
+    assert "I can't grade 1 other thing I do yet." in project_track_record_cue(view, now=NOW).text
+    assert said(_build(monitor_rows=_monitor(_record(), never))) == [
+        "- My track record can judge 1 of the 2 things it watches; 1 cannot be graded as built."]
     assert said(state, NOW + timedelta(hours=4)) == [] and said(_build()) == [] and said(_build(monitor_rows=[])) == []
     assert op.operational_coverage_lines(None, now=NOW) == []
 
@@ -204,12 +213,16 @@ def test_the_receipt_tells_off_from_not_asked_from_not_written_from_not_read(mon
 
     def reason():
         clock[0] += 31
-        return op.operational_provenance({op.OPERATIONAL_SELF_CTX_KEY: op.read_operational_payload()})["reason"]
+        return op.operational_provenance({op.OPERATIONAL_SELF_CTX_KEY: op.read_operational_payload()}, now=NOW)["reason"]
 
     assert op.operational_provenance({}) == {"reason": "not_read"}
     assert [reason() for _ in range(4)] == ["off", "absent", "fresh", "kept_after_read_failed"]   # the 4th read raises
     op.reset_operational_cache_for_tests()
     assert reason() == "read_failed"
+    # The turn was only told that the snapshot is old, so the receipt does not call it fresh.
+    old = {op.OPERATIONAL_SELF_CTX_KEY: {"state": _build().model_dump(mode="json"), "reason": "fresh"}}
+    assert op.operational_provenance(old, now=NOW + timedelta(hours=4)) == {
+        "reason": "stale", "computed_at": old[op.OPERATIONAL_SELF_CTX_KEY]["state"]["computed_at"]}
 
 
 @pytest.mark.parametrize("rows", [None, [], RuntimeError("down")])
@@ -301,7 +314,8 @@ def test_the_car_link_says_what_the_last_row_says_and_never_up_for_want_of_a_los
     never = "- Not known: my car's motor link. No loss, return or fault of it was ever recorded (absent)"
     assert f"{never}; nothing was ever recorded from the car." in _lines(_build())
     at = datetime(2026, 12, 14, 17, 23, tzinfo=timezone.utc)
-    seen, two = [{"last_at": at, "opened_at": at}], "A sleeping car and a recorder that is not running look the same here."
+    seen, two = [{"last_at": at, "opened_at": at}], (
+        "Only changes are stored, so an awake car with nothing new, a sleeping car and a recorder that is not running look the same here.")
     assert (f"{never}; it last opened 2026-12-14 17:23 UTC, 8 days ago, and the car has recorded nothing since. {two}"
             in _lines(_build(car_last_rows=seen)))
     newest = "the car's newest record of any kind is from 2026-12-14 17:23 UTC, 8 days ago"

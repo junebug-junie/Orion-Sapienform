@@ -238,9 +238,11 @@ def test_rows_to_snapshot_on_postgres_and_a_lost_key_comes_back_the_same():
             await conn.execute("INSERT INTO temporal_self_state (state_id, watermark, origin, reducer_version, state_gz) "
                                "VALUES ('orion', %s, %s, 'v1', '')", (now - timedelta(minutes=6), now))
             # As live has it: the car opened its link and reported, and no link row was ever stored.
-            await conn.execute("INSERT INTO embodied_body_event (event_id, body_id, kind, observed_at) VALUES "
-                               "('pbs-0', 'hermes', 'session_opened', %s), ('pbs-2', 'hermes', 'control_changed', %s)",
-                               (now - timedelta(days=10), now - timedelta(days=9)))
+            await conn.execute("INSERT INTO embodied_body_event (event_id, body_id, kind, detail, observed_at) VALUES "
+                               "('pbs-0', 'hermes', 'session_opened', '{}', %s), "
+                               "('pbs-3', 'hermes', 'control_changed', '{\"also\": [{\"kind\": \"session_opened\", \"to\": \"s1\"}]}', %s), "
+                               "('pbs-2', 'hermes', 'control_changed', '{}', %s)",
+                               (now - timedelta(days=12), now - timedelta(days=10), now - timedelta(days=9)))
             for i, (to, frm) in enumerate((("resting", "awake"), ("awake", "resting"), ("resting", "awake"))):
                 at = now - timedelta(hours=30 - 13 * i)
                 await conn.execute(

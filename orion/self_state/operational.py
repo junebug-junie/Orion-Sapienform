@@ -26,7 +26,7 @@ from orion.schemas.operational_self import (
     OperationalCarLinkV1, OperationalFacultyV1, OperationalHostV1, OperationalRouteV1, OperationalSelfStateV1,
     OperationalSourceV1, OperationalTransitionV1,
 )
-from orion.self_monitor.cue import NOTABLE, plain_name, ranked_notable, sentence
+from orion.self_monitor.cue import NOTABLE, STRUCTURAL_UNGRADEABLE, plain_name, ranked_notable, sentence
 from orion.self_monitor.view import DEFAULT_MAX_AGE_SEC, MAX_FUTURE_SKEW_SEC, parse_state
 
 logger = logging.getLogger("orion.self_state.operational")
@@ -127,6 +127,8 @@ def _capabilities(rows: Rows, flips: Mapping[str, int], now: datetime) -> dict[s
                                  sentence=sentence(r), flips_24h=flips.get(r.faculty, 0))
             for r in ranked_notable(state.faculties)],
         "faculties_judged": judged, "faculties_unjudged": len(state.faculties) - judged,
+        # The same count MY TRACK RECORD gives ("I can't grade N other things I do yet").
+        "faculties_ungradeable": sum(r.status == "unknown" and r.gradeability in STRUCTURAL_UNGRADEABLE for r in state.faculties),
         # "prediction_forecast: InsufficientPrivilege: ..." -> the source's name; the error stays in the row.
         # A source that failed on some of its rows is in here too.
         "record_sources_failed": sorted({str(e).split(":", 1)[0].strip() for e in state.source_errors})}
@@ -380,16 +382,21 @@ def _worth_showing(t: OperationalTransitionV1) -> bool:
     return t.kind != "faculty" or t.to_status in NOTABLE or t.from_status in NOTABLE
 
 
-# A faculty with no try left in the window leaves the record, and one with enough gets a verdict, so the counts
-# move by themselves (58 watched to 56 in one hour, 2026-12-23).
-_COUNTS_MOVE = "both counts move as tries enter and leave the 7-day window"
+def _no_verdict(state: OperationalSelfStateV1) -> str:
+    """The faculties the record says nothing about: the ones more tries would settle, and the ones they would not.
+    A faculty with no try left in the window leaves the record, and one with enough gets a verdict, so the counts
+    move by themselves (58 watched to 56 in one hour, 2026-12-23)."""
+    never = state.faculties_ungradeable
+    few = state.faculties_unjudged - never
+    parts = [f"{few} {'has' if few == 1 else 'have'} no verdict yet, and both counts move as tries enter and leave the 7-day window"] if few else []
+    return "; ".join(parts + ([f"{never} cannot be graded as built"] if never else []))
 
 
 def _faculties(state: OperationalSelfStateV1, now: datetime) -> str:
     """How the faculties stand, always with how many of them the record cannot judge."""
     said = [f.sentence for f in state.notable if f.sentence][:SHOWN_FACULTIES]
     n, judged, rest = len(state.notable), state.faculties_judged, state.faculties_unjudged
-    blind = f"{rest} more cannot be judged yet, and {_COUNTS_MOVE}" if rest else ""
+    blind = _no_verdict(state)
     if said:
         order = ", the clearest first" if n > len(said) else ""
         return f"Failing or off in my track record ({n} of the {judged} it can judge{order}{f'; {blind}' if blind else ''}): {' '.join(said)}"
@@ -428,18 +435,17 @@ def operational_faculty_lines(payload: Any, *, now: Optional[datetime] = None) -
 
 def operational_coverage_lines(payload: Any, *, now: Optional[datetime] = None) -> list[str]:
     """How much of Orion the track record can judge, for a prompt whose MY TRACK RECORD lists only what is failing.
-    It names no faculty and gives no verdict, so it cannot contradict that list. ``[]`` when it is not known."""
+    It names no faculty and gives no verdict, and counts what cannot be graded the way that list does. ``[]`` when it is not known."""
     now = _utc(now) or datetime.now(timezone.utc)
     state = _current(payload, now) if isinstance(payload, Mapping) else None
     if state is None or _why_old(state.capabilities, MAX_AGE_SEC, now) or not state.faculties_unjudged:
         return []
-    judged, rest = state.faculties_judged, state.faculties_unjudged
-    return [f"- My track record can judge {judged} of the {judged + rest} things it watches. The other {rest} have no "
-            f"verdict yet, and {_COUNTS_MOVE}."]
+    judged = state.faculties_judged
+    return [f"- My track record can judge {judged} of the {judged + state.faculties_unjudged} things it watches; {_no_verdict(state)}."]
 
 
 def _car_newest(state: OperationalSelfStateV1, now: datetime) -> str:
-    """When the car was last heard from. Only changes are stored, not its heartbeat, so a silence has two readings."""
+    """When the car was last heard from. Only changes are stored, not its heartbeat, so a silence has three readings."""
     last, opened = state.car_last_record_at, state.car_last_opened_at
     if state.car_last_read_failed:
         return "its newest record of any kind could not be read"
@@ -452,7 +458,8 @@ def _car_newest(state: OperationalSelfStateV1, now: datetime) -> str:
         said = f"it last opened {_clock(opened, now)}, {_age(opened, now)} ago, and the car has recorded nothing since"
     else:
         said = f"it last opened {_clock(opened, now)}; {newest}"
-    return f"{said}. A sleeping car and a recorder that is not running look the same here"
+    return (f"{said}. Only changes are stored, so an awake car with nothing new, a sleeping car and a recorder that is "
+            "not running look the same here")
 
 
 def operational_lines(payload: Any, *, now: Optional[datetime] = None, track_record: bool = True) -> list[str]:
@@ -537,14 +544,19 @@ def operational_lines(payload: Any, *, now: Optional[datetime] = None, track_rec
     return [head, *(f"- {line}" for line in out + unknown)]
 
 
-def operational_provenance(ctx: Mapping[str, Any]) -> dict[str, Any]:
+def operational_provenance(ctx: Mapping[str, Any], *, now: Optional[datetime] = None) -> dict[str, Any]:
     """The receipt for a turn: which snapshot it was given (its time), or why none. ``off``: the switch;
-    ``not_read``: this turn never asked; ``absent``: nothing was written in the last 24 hours."""
+    ``not_read``: this turn never asked; ``absent``: nothing was written in the last 24 hours; ``stale``: the
+    turn was only told that the snapshot is too old."""
     payload = ctx.get(OPERATIONAL_SELF_CTX_KEY)
     if not isinstance(payload, Mapping):
         return {"reason": "off" if OPERATIONAL_SELF_CTX_KEY in ctx else "not_read"}
     state = payload.get("state")
-    return {"reason": payload.get("reason"), **({"computed_at": state.get("computed_at")} if isinstance(state, Mapping) else {})}
+    if not isinstance(state, Mapping):
+        return {"reason": payload.get("reason")}
+    at, now = _utc(state.get("computed_at")), _utc(now) or datetime.now(timezone.utc)
+    old = at is not None and (now - at).total_seconds() > MAX_AGE_SEC
+    return {"reason": "stale" if old else payload.get("reason"), "computed_at": state.get("computed_at")}
 
 
 __all__ = [

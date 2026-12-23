@@ -62,8 +62,8 @@ def load(dsn: str, start: datetime) -> dict[str, list[dict]]:
                        s=(start - HOST_WINDOW).strftime("%Y-%m-%d %H:%M:%S")),
             "links": q("SELECT event_id, kind, observed_at FROM embodied_body_event WHERE kind = ANY(%(k)s) "
                        "ORDER BY observed_at", k=list(CAR_LINK_KINDS)),
-            "car": q("SELECT observed_at, max(observed_at) FILTER (WHERE kind = 'session_opened') OVER (ORDER BY observed_at) "
-                     "AS opened_at FROM embodied_body_event ORDER BY observed_at"),
+            "car": q("SELECT observed_at, max(observed_at) FILTER (WHERE kind = 'session_opened' "
+                     "OR detail -> 'also' @> '[{\"kind\": \"session_opened\"}]') OVER (ORDER BY observed_at) AS opened_at FROM embodied_body_event ORDER BY observed_at"),
         }
 
 
@@ -118,8 +118,9 @@ def main() -> int:
         unknown += state.capabilities.known and bool(state.record_sources_failed)   # sources the self-monitor itself could not read that hour
         if text.count("Not known:") != unknown:
             problems.append(f"{at:%m-%d %H}: {unknown} unknown sources, {text.count('Not known:')} said")
-        blind = f"{state.faculties_unjudged} more cannot be judged yet"
-        if state.capabilities.known and state.faculties_judged and state.faculties_unjudged and blind not in text:
+        few, never = state.faculties_unjudged - state.faculties_ungradeable, state.faculties_ungradeable
+        said = (not few or f"{few} ha" in text) and (not never or f"{never} cannot be graded as built" in text)
+        if state.capabilities.known and state.faculties_judged and not said:
             problems.append(f"{at:%m-%d %H}: the text does not say how much the track record cannot judge")
         chars.append(len(text))
         texts.append(text)

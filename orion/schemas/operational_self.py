@@ -83,6 +83,7 @@ class OperationalSelfStateV1(_Forbid):
     # How much of Orion the record can speak for: faculties with a verdict, and those with none yet.
     faculties_judged: int = 0
     faculties_unjudged: int = 0
+    faculties_ungradeable: int = 0   # of the unjudged: the ones no number of tries would settle, as built
     # Sources the self-monitor could not read, or not all of, that hour. What they grade is missing from the record.
     record_sources_failed: list[str] = Field(default_factory=list)
     hosts_source: OperationalSourceV1

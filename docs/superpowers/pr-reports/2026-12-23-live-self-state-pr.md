@@ -31,7 +31,7 @@ The evolving-self design (`docs/superpowers/specs/2026-12-17-orion-evolving-self
 - It does not show which body parts came or went. Nothing stores that today.
 - It has not run on the live system yet. The text below was built from live data, read only.
 - It is not a list of Orion's whole body. It covers the machines that send readings, what the track record watches (56 to 58 things that day), five model lines and the car's link.
-- It cannot tell a sleeping car from a car recorder that is not running, and it says so. Only changes are stored for the car, not its heartbeat (issue #5821).
+- It cannot tell an awake car with nothing new, a sleeping car and a car recorder that is not running apart, and it says so. Only changes are stored for the car, not its heartbeat (issue #5821).
 
 ## Summary
 
@@ -40,15 +40,15 @@ The evolving-self design (`docs/superpowers/specs/2026-12-17-orion-evolving-self
 - `orion-cortex-exec` reads it through the shared reader and prints it in chat and stance. A stored change carries the id of its `temporal_self_event` row.
 - The spec is at rev 10 and lists each place where the build differs from part 8, and why.
 
-What chat prints, from live data on 2026-12-23 at 13:10 UTC, read only:
+What chat prints, from live data on 2026-12-23 at 13:23 UTC, read only:
 
 ```text
-HOW I AM RUNNING (measured by code at 13:10 UTC, not my own words or findings)
-- Failing or off in my track record (12 of the 31 it can judge, the clearest first; 25 more cannot be judged yet, and both counts move as tries enter and leave the 7-day window): ... My Prime predictions (act.prime.predict) work 17% of the time (21 tries this week).
-- Changed in the last 24 hours (read up to 13:03 UTC): my curiosity replica inferences went from unknown to unreliable (11:04 UTC); my walkway-grade journal runs went from unknown to broken (08:02 UTC); my office temperature forecast ranges went from miscalibrated to reliable (07:02 UTC); 6 more.
+HOW I AM RUNNING (measured by code at 13:23 UTC, not my own words or findings)
+- Failing or off in my track record (12 of the 31 it can judge, the clearest first; 14 have no verdict yet, and both counts move as tries enter and leave the 7-day window; 11 cannot be graded as built): ... My Prime predictions (act.prime.predict) work 17% of the time (21 tries this week).
+- Changed in the last 24 hours (read up to 13:17 UTC): my curiosity replica inferences went from unknown to unreliable (11:04 UTC); my walkway-grade journal runs went from unknown to broken (08:02 UTC); my office temperature forecast ranges went from miscalibrated to reliable (07:02 UTC); 6 more.
 - Machines that sent me a reading in the last 7 days: athena, circe and hecate up.
 - Models serving me: chat and agent on Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S; quick and metacog on Qwen3.5-9B-UD-Q5_K_XL; painting not loaded (5 other model seats not listed).
-- Not known: my car's motor link. No loss, return or fault of it was ever recorded (absent); it last opened 2026-12-14 17:23 UTC, 9 days ago, and the car has recorded nothing since. A sleeping car and a recorder that is not running look the same here.
+- Not known: my car's motor link. No loss, return or fault of it was ever recorded (absent); it last opened 2026-12-14 17:23 UTC, 9 days ago, and the car has recorded nothing since. Only changes are stored, so an awake car with nothing new, a sleeping car and a recorder that is not running look the same here.
 ```
 
 ## Outcome moved
@@ -70,7 +70,7 @@ The self-monitor judged faculties hourly into Redis, and only the stance prompt 
 - `orion/self_state/reader.py`, `orion/substrate/felt_state_reader.py`: how a turn gets it
 - `services/orion-cortex-exec/app/grounding_capsule.py`, `chat_stance.py`, `orion/harness/prefix.py`, `stance_react.j2`: where it shows
 - `services/orion-equilibrium-service/app/chat_turn_metacog_gate.py`: keeps the text out of journal evidence
-- `orion/hub/cockpit_emit.py`, `turn_orchestrator.py`: the turn's stored record says which snapshot it saw, or why none: `off`, `absent`, `read_failed`, `not_read` or `no_receipt` (an older orion-cortex-exec)
+- `orion/hub/cockpit_emit.py`, `turn_orchestrator.py`: the turn's stored record says which snapshot it saw, or why none (the reasons are listed in the orion-durable-runs README)
 - `scripts/sql/2026-12-23_grant_orion_readonly_temporal_self_progress.sql`: lets Orion read how far the change list has read. Not applied; it waits for Juniper's yes
 - `scripts/replay_operational_self_state.py`: replays past hours, read only
 
@@ -101,9 +101,9 @@ orion/harness, orion/substrate, orion/hub   2965 passed, 1 failed: test_signal_h
 
 ```text
 scripts/replay_operational_self_state.py --days 29   (live data, read only)
-696 hours, 195 different transitions, 0 problems; median 1197 characters per turn, longest 1455
+696 hours, 195 different transitions, 0 problems; median 1236 characters per turn, longest 1538
 The replay has no stored model history, so those hours carry a "Not known" models line.
-One live build with the real models line: 1398 characters in chat, about 1030 in stance beside MY TRACK RECORD.
+One live build with the real models line: 1481 characters in chat, 1119 in stance beside MY TRACK RECORD.
 ```
 
 ## Docker/build/smoke checks
@@ -126,6 +126,7 @@ No image was built. The live GPU pool state was read once and every shown route 
 - Orion's first review (ten questions): its own timer outside the Temporal Self graph; how much the track record cannot judge; one voice about faculties per prompt; the pool's own clock and the seats not listed; the car's age; how far the change list has read; the snapshot time in the turn's stored record; tests through the live stance path and the repo's own table files.
 - A second code review of those fixes: the stance text is usually prepared before MY TRACK RECORD arrives, so both voices still printed. The template now picks. Seven smaller ones fixed too, among them an old model list called "absent" and a rebuild with no time limit.
 - Orion's second review (eight questions): the car line says when the link last opened and what its silence cannot tell; stance says how much the track record covers beside MY TRACK RECORD; the counts are said to move on their own; the turn's record tells "switched off" from "old image".
+- A code review of those fixes (five findings): a healthy idle car was left out of what the silence can mean; faculties that can never be graded as built were said to be waiting for more tries; a turn told "too old" was recorded as fresh; a turn with no capsule looked like an old image; a link opened together with a fault was missed.
 - Not changed: the Redis read blocks the event loop for up to about 1 second when Redis is down. A turn arrives over the same Redis, so there is no turn to hold up then.
 
 ## Restart required
@@ -144,7 +145,7 @@ The normal pull on the primary checkout does this. Juniper's yes first.
 ## Risks / concerns
 
 - Severity: low
-- Concern: about 1,400 more characters in each chat prompt, and about 1,030 in most stance prompts.
+- Concern: about 1,500 more characters in each chat prompt, and about 1,100 in most stance prompts.
 - Mitigation: `OPERATIONAL_SELF_STATE_ENABLED=false` and a restart of `orion-durable-runs` turn it off. Both prompts then print nothing.
 - Severity: low
 - Concern: Orion may talk about their failures more than they would like.

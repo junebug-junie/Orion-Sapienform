@@ -517,7 +517,7 @@ the harness governor. Rollback: revert the commit (class, route, owner entry and
 ```bash
 # 1. once: the projection tables. The LangGraph checkpoint tables create themselves, in their
 #    own `gpu_pool` schema (the pool connects with search_path=gpu_pool,public). They must not
-#    share public.checkpoints with durable-runs: its resume sweep lists every row there. On boot
+#    share public.checkpoints with durable-runs: its resume sweep lists every thread there. On boot
 #    the pool moves any lease threads it finds in public into its schema. A lease that ended
 #    (released/unavailable) is forgotten -- checkpoint history and gpu_pool_leases row -- after
 #    GPU_POOL_LEASE_RETENTION_HOURS (default 7 days, the reach of backfill replay and the Hub

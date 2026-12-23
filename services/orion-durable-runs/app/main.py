@@ -1358,8 +1358,8 @@ async def health() -> dict[str, Any]:
         # LangGraph checkpoint pruning: mode (dry_run ships), last pass's totals / deletions.
         "checkpoint_prune": (checkpoint_prune.health() if checkpoint_prune is not None
                              else {"mode": _settings.checkpoint_prune_mode}),
-        # The checkpointer's connection pool (DURABLE_RUNS_CHECKPOINT_POOL_MAX): the resume sweep's listing keeps
-        # one connection for minutes on its own saver, so a read waiting for a connection shows here
+        # The checkpointer's connection pool (DURABLE_RUNS_CHECKPOINT_POOL_MAX): a read or a
+        # checkpoint write that waits for a connection shows here
         # (requests_waiting, requests_wait_ms).
         "checkpoint_pool": _checkpoint_pool_stats(),
         # Run claims' own pool: pool_size - pool_available is the number of runs being driven right now.

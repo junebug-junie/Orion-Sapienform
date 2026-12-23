@@ -46,6 +46,7 @@ def _count_reads(saver) -> list[str]:
 
     async def counted(config):
         reads.append(config["configurable"]["thread_id"])
+        await asyncio.sleep(0)   # a real read gives way here, so two sweeps at once would both get this far
         return await real(config)
 
     saver.aget_tuple = counted
@@ -88,6 +89,37 @@ def test_a_sweep_reads_each_thread_once_and_again_only_when_it_moves(monkeypatch
         await main.adelete_thread("run-done")              # pruned: forgotten, not kept forever
         await runner.unfinished_threads()
         assert set(runner._sweep_heads) == {"run-stuck"}
+
+    asyncio.run(scenario())
+
+
+def test_finished_belongs_to_the_checkpoint_not_the_thread(monkeypatch) -> None:
+    """A sweep that lists just before a run ends marks the OLD checkpoint finished. A thread that later gets a next
+    node again must still be found: "finished" remembered per thread would skip it forever."""
+    async def scenario():
+        saver, world = InMemorySaver(), _World(fail_journal_once=True)
+        runner = _runner(monkeypatch, saver, world)
+        await _run(runner, "run-stuck")
+        stale = await runner._newest_checkpoints()
+        assert len(await runner.unfinished_threads()) == 1
+        await runner.resume_unfinished()
+        await asyncio.gather(*runner._active.values(), return_exceptions=True)
+
+        async def listed_before_it_ended():
+            return stale
+
+        with monkeypatch.context() as m:
+            m.setattr(runner, "_newest_checkpoints", listed_before_it_ended)
+            assert await runner.unfinished_threads() == []
+        assert runner._sweep_heads["run-stuck"].finished
+
+        spec = runner._spec_for("curiosity.investigate")
+        await spec.graph.aupdate_state(runner._config("run-stuck"), {"status": "running"}, as_node=spec.nodes[-2])
+        reads = _count_reads(saver)
+        a, b = await asyncio.gather(runner.unfinished_threads(), runner.unfinished_threads())
+        assert a == b and [t for t, *_ in a] == ["run-stuck"]
+        # Two callers at once: one checkpoint read for the move, then one aget_state each.
+        assert len(reads) == 3
 
     asyncio.run(scenario())
 

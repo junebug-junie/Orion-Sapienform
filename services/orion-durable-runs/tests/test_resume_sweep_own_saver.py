@@ -1,11 +1,12 @@
-"""The resume sweep lists checkpoints on its own saver, so a long listing never blocks a status read.
+"""The resume sweep reads checkpoints on its own saver, so a slow sweep never blocks a status read.
 
 Live 2026-12-02: LangGraph's AsyncPostgresSaver takes one asyncio.Lock per saver for every call and `alist`
 keeps it until the listing ends. The sweep's `alist(None)` over 84.5k checkpoints ran 3-5 min every 120 s, and
 every `GET /runs/<id>` (`aget_state`) waited behind it: Hub's 15 s reads timed out (31 short outages in 3 h),
 and a granted GPU hold was not heartbeated within its 90 s TTL and was taken back three times.
 
-The fake saver below models that lock: `alist` holds it while it yields, `aget_tuple` needs it.
+The sweep no longer lists every checkpoint (issue #5219), but its first pass still reads one per thread. The fake
+saver below models that lock: `alist` holds it while it yields, `aget_tuple` holds it for its read.
 """
 
 from __future__ import annotations
@@ -26,8 +27,8 @@ from langgraph.checkpoint.memory import InMemorySaver  # noqa: E402
 
 
 class _LockedSaver(InMemorySaver):
-    """InMemorySaver with the Postgres saver's one-lock-per-saver rule. `gate`: when set, `alist` stops
-    after its first item (still holding the lock) until the gate opens -- a listing that takes minutes."""
+    """InMemorySaver with the Postgres saver's one-lock-per-saver rule. `gate`: when set, `aget_tuple`
+    keeps the lock until the gate opens -- a slow read."""
 
     def __init__(self, *, storage_from: "_LockedSaver | None" = None, gate: asyncio.Event | None = None):
         super().__init__()
@@ -36,17 +37,19 @@ class _LockedSaver(InMemorySaver):
         self.lock = asyncio.Lock()
         self.gate = gate
         self.listed = 0
+        self.read = 0
 
     async def alist(self, config, **kwargs):
         async with self.lock:
             self.listed += 1
             async for item in super().alist(config, **kwargs):
                 yield item
-                if self.gate is not None:
-                    await self.gate.wait()
 
     async def aget_tuple(self, config):
         async with self.lock:
+            self.read += 1
+            if self.gate is not None:
+                await self.gate.wait()
             return await super().aget_tuple(config)
 
 
@@ -68,7 +71,7 @@ async def _seed(saver, thread_ids):
         await saver.aput(cfg, empty_checkpoint(), {"source": "input", "step": -1}, {})
 
 
-def test_a_status_read_finishes_while_the_sweep_is_mid_listing(monkeypatch) -> None:
+def test_a_status_read_finishes_while_the_sweep_is_mid_read(monkeypatch) -> None:
     async def scenario():
         main = _LockedSaver()
         await _seed(main, ["run-a", "run-b"])
@@ -76,7 +79,7 @@ def test_a_status_read_finishes_while_the_sweep_is_mid_listing(monkeypatch) -> N
         sweep = _LockedSaver(storage_from=main, gate=gate)
         runner = _runner(monkeypatch, main, sweep)
         listing = asyncio.create_task(runner.unfinished_threads())
-        for _ in range(50):          # let the sweep take its lock and stop mid-listing
+        for _ in range(50):          # let the sweep take its lock and stop mid-read
             await asyncio.sleep(0)
         assert sweep.lock.locked() and not listing.done()
         # The status read Hub makes (aget_state -> aget_tuple on the shared saver) does not wait for the sweep.
@@ -87,12 +90,13 @@ def test_a_status_read_finishes_while_the_sweep_is_mid_listing(monkeypatch) -> N
         return main, sweep
 
     main, sweep = asyncio.run(scenario())
-    assert sweep.listed == 1 and main.listed == 0   # the listing ran on the sweep's saver only
+    assert sweep.listed == 1 and main.listed == 0   # the listing ran on the sweep's saver only,
+    assert sweep.read == 2                           # and so did its one read per thread
 
 
-def test_on_one_shared_saver_the_same_read_waits_for_the_whole_listing(monkeypatch) -> None:
-    """The live failure, reproduced: with no sweep saver the listing holds the shared lock and the read
-    cannot finish until the listing does. Keeps the test above honest (the fake lock really blocks)."""
+def test_on_one_shared_saver_the_same_read_waits_for_the_sweep(monkeypatch) -> None:
+    """The live failure, reproduced: with no sweep saver the sweep holds the shared lock and the read
+    cannot finish until it lets go. Keeps the test above honest (the fake lock really blocks)."""
     async def scenario():
         gate = asyncio.Event()
         main = _LockedSaver(gate=gate)

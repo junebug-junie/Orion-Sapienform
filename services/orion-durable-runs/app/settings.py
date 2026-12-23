@@ -45,8 +45,8 @@ class Settings(BaseSettings):
     # continuity, it is a ghost (design doc MQ2/MQ3).
     max_age_hours: float = Field(24.0, gt=0.0, alias="DURABLE_RUNS_MAX_AGE_HOURS")
     # LangGraph checkpoint pruning (app/checkpoint_prune.py): keeps each thread's newest checkpoint,
-    # its pending writes and the blobs it names; older history is what the saver's reads and the
-    # resume sweep's alist(None) pay for. off | dry_run (log what it would delete) | apply.
+    # its pending writes and the blobs it names; older history is what the saver's reads pay
+    # for. off | dry_run (log what it would delete) | apply.
     checkpoint_prune_mode: Literal["off", "dry_run", "apply"] = Field(
         "dry_run", alias="DURABLE_RUNS_CHECKPOINT_PRUNE_MODE")
     checkpoint_prune_interval_sec: float = Field(3600.0, gt=0.0, alias="DURABLE_RUNS_CHECKPOINT_PRUNE_INTERVAL_SEC")

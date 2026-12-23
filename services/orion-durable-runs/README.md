@@ -39,17 +39,22 @@ Hub tick (scheduling, material, worldview, prompt)
 ### Checkpoint pruning (2026-11-12)
 
 The Postgres saver keeps every checkpoint, pending write and channel version forever, and every
-saver call (including the resume sweep's `alist(None)` every `DURABLE_RUNS_RESUME_SWEEP_SEC`)
-runs behind ONE lock per saver. Measured 2026-11-12: the sweep's listing read 53.8k checkpoints in
+saver call runs behind ONE lock per saver. Measured 2026-11-12, when the resume sweep still listed every
+checkpoint (`alist(None)`): the listing read 53.8k checkpoints in
 16 s warm (~4M buffer hits), 9 s of it the three `temporal_self` day threads, whose blob join
-hashes every blob the thread ever wrote (5,321 rows to return 10). While it runs, temporal_self's
-own checkpoint read waits on that lock.
+hashes every blob the thread ever wrote (5,321 rows to return 10). While it ran, temporal_self's
+own checkpoint read waited on that lock.
+
+Since issue #5219 the sweep (every `DURABLE_RUNS_RESUME_SWEEP_SEC`) lists only each thread's newest
+checkpoint id in SQL, and reads a checkpoint only when that id moved since the last sweep. The full listing
+froze the whole service for about 19 s each time.
 
 `app/checkpoint_prune.py` keeps, per `(thread_id, checkpoint_ns)`: the newest checkpoint, its
 pending writes, and the blob each channel's newest version points at. It deletes older checkpoints,
 their writes, and superseded channel versions. Nothing at or above the newest is touched, so a
-writer racing it is safe. Durable-runs never reads history (no `aget_state_history`, no
-`checkpoint_id` in a config; the sweep keeps only the newest per thread).
+writer racing it is safe. Durable-runs never reads history (no `aget_state_history`).
+The sweep reads by `checkpoint_id`, but only the newest id it has just listed; if that row is gone, the
+thread moved and the next sweep reads its new one.
 
 - In-service: `DURABLE_RUNS_CHECKPOINT_PRUNE_MODE` = `off` | `dry_run` (shipped) | `apply`, every
   `DURABLE_RUNS_CHECKPOINT_PRUNE_INTERVAL_SEC` (3600), first pass 5 min after boot, on its own

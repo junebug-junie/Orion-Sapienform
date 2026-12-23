@@ -314,6 +314,7 @@ class DurableRunner:
         # thread_id -> what the last sweep learned from that thread's newest checkpoint (`unfinished_threads`).
         # Checkpoints never change once written, so a head is read again only when its checkpoint_id moves.
         self._sweep_heads: dict[str, _SweepHead] = {}
+        self._sweep_lock = asyncio.Lock()
         self._active: dict[str, asyncio.Task[None]] = {}
         # thread_id -> node the resume picked up at; consumed by the first
         # state event after a resume so `resumed_from_node` is stamped once.
@@ -1064,14 +1065,20 @@ class DurableRunner:
         return newest
 
     async def unfinished_threads(self) -> list[tuple[str, str, datetime | None, str]]:
+        """One caller at a time: `GET /runs/unfinished` during a first sweep waits and then reads what that sweep
+        remembered, instead of reading every thread a second time."""
+        async with self._sweep_lock:
+            return await self._unfinished_threads()
+
+    async def _unfinished_threads(self) -> list[tuple[str, str, datetime | None, str]]:
         """(thread_id, next_node, checkpoint_ts, workflow) for every thread whose newest checkpoint still has a
         next node. Only threads that moved since the last call are read (``_sweep_heads``), one checkpoint each.
         `workflow` comes off the raw checkpoint, strictly BEFORE any graph-specific `aget_state` call; see the
         module docstring for why that ordering matters."""
         # MATERIALISE the listing before asking for any state: the saver serialises its cursor use behind one
         # asyncio.Lock, and a saver call made inside an open `alist` deadlocked the runner at boot (live,
-        # 2026-09-07 01:16Z). Reads here use the sweep's own saver (see __init__), so status reads and graph
-        # steps on the shared one go on.
+        # 2026-09-07 01:16Z). The listing and the checkpoint reads use the sweep's own saver (see __init__);
+        # `aget_state` is the graph's own call on the shared saver, one short read at a time.
         newest = await self._newest_checkpoints()
         for gone in self._sweep_heads.keys() - newest.keys():   # pruned since the last call
             self._sweep_heads.pop(gone, None)

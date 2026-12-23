@@ -10,7 +10,7 @@ The daily-letter self-fix chore, designed in PR #5608 (`docs/superpowers/specs/2
 
 - PR #5608 is the design.
 - PR #5769 is part 1: Prime, the slow loop between conversations, holds 7 concerns instead of 3.
-- PR #5802 is part 2: Orion can take on one fix from a daily letter. It also brings the receipts this check depends on: how much output a turn's own, whole command gave (`result_chars`). This PR extends them to a `psql` query. PR #5802 was merged into part 1's branch on 2026-12-23, so PR #5769 now carries parts 1 and 2. Neither is in main. This branch has that branch, and through it main, merged in. Its base is part 1's branch, so the diff shows part 3 only.
+- PR #5802 is part 2: Orion can take on one fix from a daily letter. It also brings the receipts this check depends on: how much output a turn's own, whole command gave (`result_chars`). This PR extends them to a `psql` query. PR #5802 was merged into part 1's branch and PR #5769 into main on 2026-12-23, and both are deployed since 17:38Z that day. The base of this PR is now main. 
 
 ## Related tickets
 
@@ -209,11 +209,9 @@ Orion's third review (5 questions), fixed on this branch:
 - Finding: the task told Orion to close a belief before Hub had judged the evidence.
   - Fix: that step is gone.
   - Evidence: `test_the_order_leaves_beliefs_alone_and_says_why_the_last_try_did_not_count`.
-- Found while merging: this adds a source Prime can take on, and main now counts those as something Prime reads (`config/attention_win_test.json`). The test id stays `2026-12-d`, which holds only while `2026-12-d` is not live yet. If PR #5769 is deployed without this, this needs a new id, and that restarts the attention winner test: Juniper's call.
+- Found while merging: this adds a source Prime can take on, and main now counts those as something Prime reads (`config/attention_win_test.json`). PR #5769 went live first, with test id `2026-12-d`, so this needs a new id. That restarts the attention winner test on deploy, which is Juniper's call. Until she decides, the CI job "Static repo gates" fails on purpose. On 2026-12-23 at 17:39Z the running test had counted 0 of 166 wins.
 
 A subagent reviewed the merge and these fixes and found no serious bug. Both small findings are fixed: no second try where no yes can count (`test_a_badly_written_yes_gets_no_second_try_where_no_yes_can_count`), and one more try when the named id is not stored, as with a typing error.
-
-Merge order: this PR into part 1's branch, then PR #5769 into main, then one deploy. In any other order the attention winner test restarts twice.
 
 ## Restart required
 

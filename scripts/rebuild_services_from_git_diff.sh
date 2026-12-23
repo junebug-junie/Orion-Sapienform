@@ -399,6 +399,31 @@ fi
 SERVICES=$(printf '%s\n' "$PLAN" | awk -F'\t' 'NF {print $1}')
 RECREATE=$(printf '%s\n' "$PLAN" | awk -F'\t' '$2 == "recreate" {print $1}')
 
+# A dirty checkout refuses every `up` of this run, one by one, and the migration step too (safe_docker_build.sh and
+# apply_post_pull_migrations.py share the rule). Ask once, before anything starts (#5256, 2026-12-16 09:54Z: one
+# empty untracked file named python3 refused 22 services, and the log said only "rc=1"). The deploy state is not
+# recorded, so the next run plans these commits again. scripts/check_rebuild_log.py reports it at session start.
+if [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ]; then
+    DIRTY=$(git -C "$REPO_ROOT" status --porcelain 2>/dev/null || true)
+    if [ -n "$DIRTY" ]; then
+        STOPPED=$(printf '%s\n' $SERVICES | paste -sd' ' -)
+        STOPPED_MIGRATIONS=""
+        if [ -z "$ONLY_SERVICES" ]; then
+            STOPPED_MIGRATIONS=$(python3 "$PY" --migrations "$@" 2>/dev/null) || STOPPED_MIGRATIONS=""
+        fi
+        if [ -n "${STOPPED// }" ] || [ -n "${STOPPED_MIGRATIONS//[$'\n\r\t ']}" ]; then
+            rebuild_log "REFUSED reason=dirty_main services=$STOPPED migrations=$(printf '%s\n' $STOPPED_MIGRATIONS | grep -c '\.sql$' || true) files=$(printf '%s\n' "$DIRTY" | head -n 10 | cut -c4- | paste -sd, -)"
+            {
+                echo "rebuild_services_from_git_diff.sh: STOPPED before the first service: this checkout is not clean, so every deploy would be refused."
+                printf '%s\n' "$DIRTY" | head -n 10 | sed 's/^/  /'
+                echo "The code is pulled; nothing was rebuilt and no migration was applied. Not rebuilt: ${STOPPED:-no service (a migration waits)}"
+                echo "Commit, move or remove those files, then run: scripts/rebuild_services_from_git_diff.sh${ONLY_SERVICES:+ --services '$STOPPED'}${ONLY_RECREATE:+ --recreate '$ONLY_RECREATE'}"
+            } >&2
+            exit 1
+        fi
+    fi
+fi
+
 # Hand-written SQL migrations changed in this pull. They never rebuild
 # anything (2026-10-15: a migration-only pull recreated orion-athena-sql-db,
 # an unclean Postgres restart under the whole fleet). Their consumers stay
@@ -876,16 +901,23 @@ run_safe_build() {
     started=$(date +%s) || started=0
     rebuild_log "START $*"
     IN_FLIGHT="$*"
+    # safe_docker_build.sh writes why it refused here; the reason goes at the end of the END line (#5256).
+    local refusal_file refusal=""
+    refusal_file=$(mktemp 2>/dev/null) || refusal_file=""
     set +e
     if [ -n "$ALLOW_SHARED" ]; then
-        ORION_ALLOW_SHARED_CHECKOUT_WRITE="$ALLOW_SHARED" "$SAFE_BUILD" "$@"
+        ORION_REFUSAL_FILE="$refusal_file" ORION_ALLOW_SHARED_CHECKOUT_WRITE="$ALLOW_SHARED" "$SAFE_BUILD" "$@"
     else
-        "$SAFE_BUILD" "$@"
+        ORION_REFUSAL_FILE="$refusal_file" "$SAFE_BUILD" "$@"
     fi
     rc=$?
     set -e
     IN_FLIGHT=""
-    rebuild_log "END rc=$rc seconds=$(($(date +%s) - started)) $*"
+    if [ -n "$refusal_file" ]; then
+        [ "$rc" -eq 0 ] || refusal=$(head -n 1 "$refusal_file" 2>/dev/null) || refusal=""
+        rm -f "$refusal_file"
+    fi
+    rebuild_log "END rc=$rc seconds=$(($(date +%s) - started)) $*${refusal:+ reason=$refusal}"
 }
 
 if [ "$DRY_RUN" != "1" ]; then

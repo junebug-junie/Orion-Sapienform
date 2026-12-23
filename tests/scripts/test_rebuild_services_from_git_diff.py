@@ -114,6 +114,7 @@ def _run(
     env_extra: dict[str, str] | None = None,
     gh_shim: bool = False,
     permission_hook: bool = False,
+    stray_file: str = "",
 ):
     fake_root = tmp_path / "repo"
     fake_scripts = fake_root / "scripts"
@@ -181,6 +182,8 @@ def _run(
             g("commit", "-qm", "ahead", cwd=other)
             g("push", "-q", "origin", "main", cwd=other)
 
+    if stray_file:
+        (fake_root / stray_file).write_text("")
     env = os.environ.copy()
     env.pop("ORION_DEPLOY_PINNED_HEAD", None)
     env["REBUILD_TEST_CAPTURE"] = str(capture)
@@ -1392,3 +1395,34 @@ def test_deploy_run_installs_the_permission_hook_where_claude_is_used(tmp_path: 
                         "PERMISSION_HOOK ok", "PERMISSION_HOOK installed"]
     assert seen[4].startswith("PERMISSION_HOOK failed reason=install_failed")
     assert (home / "settings.json").read_text() == "{not json"
+
+
+# --- A dirty checkout (issue #5256: one empty stray file refused all 22 services, one by one) ---
+
+
+def test_a_stray_file_stops_the_run_once_before_the_first_service(tmp_path: Path) -> None:
+    completed, calls = _run(tmp_path, plan="orion-a,build;orion-b,build", init_git=True, stray_file="python3",
+                            migrations=_MIG, applier=_DEFERRING_APPLIER)
+    assert completed.returncode == 1
+    assert calls == []   # no service and no migration was tried
+    assert "?? python3" in completed.stderr and "nothing was rebuilt" in completed.stderr
+    [line] = _log_lines(tmp_path)
+    assert line.endswith("REFUSED reason=dirty_main services=orion-a orion-b migrations=1 files=python3")
+    # Nothing is recorded as deployed, so the next run plans these commits again.
+    assert not (tmp_path / "post_pull_deployed_head").exists()
+
+
+def test_a_stray_file_with_nothing_to_deploy_does_not_stop_the_run(tmp_path: Path) -> None:
+    completed, _ = _run(tmp_path, plan="", init_git=True, stray_file="python3")
+    assert completed.returncode == 0
+    assert any(" NOTHING " in line for line in _log_lines(tmp_path))
+
+
+def test_the_refusal_reason_is_in_the_end_line(tmp_path: Path) -> None:
+    # The real wrapper, refusing for its own reason: orion-a's checkout is on a branch.
+    completed, _ = _run(tmp_path, plan="orion-a,build", safe_build_body=(
+        "git init -q -b topic . && exec sh '" + str(ROOT / "scripts" / "safe_docker_build.sh") + "' \"$@\"\n"),
+        env_extra={"CLAUDECODE": ""})
+    assert completed.returncode == 1
+    [end] = [line for line in _log_lines(tmp_path) if " END " in line]
+    assert end.endswith("orion-a up -d --build reason=branch_is_not_main"), end

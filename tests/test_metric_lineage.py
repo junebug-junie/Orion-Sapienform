@@ -36,6 +36,17 @@ from orion.metrics.lineage import (
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
+@pytest.fixture(scope="module")
+def repo_graph():
+    return build_graph()
+
+
+@pytest.fixture(scope="module")
+def repo_scan(repo_graph):
+    """One scan of the real repo for every test that reads it: it takes about a minute."""
+    return scan_repo(repo_graph.scan_tokens().keys())
+
+
 # ---------------------------------------------------------------- resolver
 
 
@@ -59,9 +70,11 @@ def test_every_registry_resolves_nonempty():
     """
     assert len(resolve_field_channels()) >= 38
     assert len(resolve_bus_channels()) >= 250
-    # 252 -> 240 on 2026-09-24: retiring orion-security-watcher removed its two
-    # organ signals (250 left). Floor, not census -- see docstring.
-    assert len(resolve_organ_signals()) >= 240
+    # Floor, not census -- see docstring. 208 on 2026-12-23. The 42 that left were
+    # all retired on purpose: rpc_health_cortex_exec (3, 2026-09-24) and 13 of
+    # graph_cognition's signals x 3 dimensions (39, 2026-11-16, commit 72cc4253a),
+    # which no producer ever emitted.
+    assert len(resolve_organ_signals()) >= 150
     # 13 signals + their enumerable scalar fields
     assert len(resolve_inner_state()) >= 13
 
@@ -477,17 +490,15 @@ def test_null_byte_file_is_reported_not_crashing(tmp_path):
     assert [h.path for h in result.hits] == ["orion/ok.py"]
 
 
-def test_registry_of_origin_is_excluded_from_its_own_blast_radius():
+def test_registry_of_origin_is_excluded_from_its_own_blast_radius(repo_graph, repo_scan):
     """orion/signals/registry.py declaring an organ's signal_kinds is not a
     consumer of them. Counting it reported 'blast radius: 1' for 38 of 57
     organ tokens that have no real consumer at all -- the tool's central
     claim inverted.
     """
-    graph = build_graph()
-    scan = scan_repo(graph.scan_tokens().keys())
-    sources = graph.registry_sources_for("gpu_load")
+    sources = repo_graph.registry_sources_for("gpu_load")
     assert "orion/signals/registry.py" in sources
-    consumers = scan.consumers_for("gpu_load", exclude_paths=sources)
+    consumers = repo_scan.consumers_for("gpu_load", exclude_paths=sources)
     assert all(h.path != "orion/signals/registry.py" for h in consumers)
 
 
@@ -506,7 +517,7 @@ def test_test_paths_are_tagged_not_dropped(tmp_path):
 # ------------------------------------------------------------- regression
 
 
-def test_prediction_error_blast_radius_includes_endogenous_curiosity():
+def test_prediction_error_blast_radius_includes_endogenous_curiosity(repo_scan):
     """Regression for the transport_prediction_error retirement miss.
 
     CLAUDE.md 0A records that transport_prediction_error was excluded from
@@ -515,15 +526,18 @@ def test_prediction_error_blast_radius_includes_endogenous_curiosity():
     a generic consumer nobody checked. The whole point of mechanical blast
     radius is that both files surface together, so retiring a metric by
     editing one consumer is visibly incomplete.
+
+    attention_self_model.py no longer reads the key itself: its one read left
+    with the harness_closure producer (2026-11-11, commit ba94a2b26). The
+    substrate-runtime worker reads it from the nodes and hands the self-model
+    the per-domain values, so the worker is the file that must surface.
     """
-    graph = build_graph()
-    scan = scan_repo(graph.scan_tokens().keys())
-    consumers = {h.path for h in scan.consumers_for("prediction_error")}
+    consumers = {h.path for h in repo_scan.consumers_for("prediction_error")}
     assert "orion/substrate/endogenous_curiosity.py" in consumers
-    assert "orion/substrate/attention_self_model.py" in consumers
+    assert "services/orion-substrate-runtime/app/worker.py" in consumers
 
 
-def test_cpu_pressure_generic_consumers_are_discovered():
+def test_cpu_pressure_generic_consumers_are_discovered(repo_scan):
     """cpu_pressure has NO explicit non-test key read anywhere in the repo.
 
     Every real production consumer registers it into a collection that some
@@ -532,20 +546,16 @@ def test_cpu_pressure_generic_consumers_are_discovered():
     confidence, this metric's blast radius would read as empty -- which is
     exactly how a "retired" metric keeps silently feeding a live consumer.
     """
-    graph = build_graph()
-    scan = scan_repo(graph.scan_tokens().keys())
-    consumers = {h.path for h in scan.consumers_for("cpu_pressure")}
+    consumers = {h.path for h in repo_scan.consumers_for("cpu_pressure")}
     assert "orion/field/pressure.py" in consumers
     assert "orion/field_coherence.py" in consumers
 
 
-def test_repo_scan_finds_real_consumers_across_all_surfaces():
+def test_repo_scan_finds_real_consumers_across_all_surfaces(repo_scan):
     """Lifecycle check: real registries -> real tokens -> real hits."""
-    graph = build_graph()
-    scan = scan_repo(graph.scan_tokens().keys())
-    assert scan.files_scanned > 1000
-    assert len(scan.hits) > 1000
+    assert repo_scan.files_scanned > 1000
+    assert len(repo_scan.hits) > 1000
     # a field channel, an organ signal kind, and a bus channel each land
-    assert scan.consumers_for("cpu_pressure")
-    assert scan.consumers_for("gpu_load", high_confidence_only=False)
-    assert scan.consumers_for("orion:substrate:brain_frame", high_confidence_only=False)
+    assert repo_scan.consumers_for("cpu_pressure")
+    assert repo_scan.consumers_for("gpu_load", high_confidence_only=False)
+    assert repo_scan.consumers_for("orion:substrate:brain_frame", high_confidence_only=False)

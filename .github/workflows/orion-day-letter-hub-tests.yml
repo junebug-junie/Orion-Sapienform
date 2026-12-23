@@ -8,6 +8,12 @@ on:
       - "orion/schemas/notify.py"
       - "orion/curiosity/kickoff_prompt.py"
       - "services/orion-hub/scripts/orion_day_*.py"
+      # A reply that waits for the next letter (route next_letter): Hub stores it.
+      - "services/orion-hub/scripts/intention_order.py"
+      - "services/orion-hub/tests/test_intention_order.py"
+      - "orion/prime/intention.py"
+      - "orion/prime/intention_sources/**"
+      - "orion/schemas/intention.py"
       - "services/orion-hub/scripts/curiosity_investigation.py"
       - "services/orion-hub/scripts/main.py"
       - "services/orion-hub/app/settings.py"
@@ -49,6 +55,12 @@ on:
     paths:
       - "orion/orion_day/**"
       - "services/orion-hub/scripts/orion_day_*.py"
+      # A reply that waits for the next letter (route next_letter): Hub stores it.
+      - "services/orion-hub/scripts/intention_order.py"
+      - "services/orion-hub/tests/test_intention_order.py"
+      - "orion/prime/intention.py"
+      - "orion/prime/intention_sources/**"
+      - "orion/schemas/intention.py"
       - "services/orion-hub/scripts/curiosity_investigation.py"
       - "orion/curiosity/kickoff_prompt.py"
       - "orion/introspect/**"
@@ -82,6 +94,10 @@ jobs:
             services/orion-hub/tests/test_orion_day_introspect_listener.py \
             services/orion-hub/tests/test_orion_day_correction_listener.py \
             services/orion-hub/tests/test_node_history_introspect_listener.py
+      - name: Intention desk (orders, deliveries, the reply stored for the next letter)
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python -m pytest -q -p no:cacheprovider services/orion-hub/tests/test_intention_order.py
       - name: Corrections (offer once, kickoff section, outcome, next letter)
         env:
           PYTHONPATH: ${{ github.workspace }}

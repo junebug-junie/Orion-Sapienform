@@ -13,6 +13,8 @@ The user message:
   instructions comments, constraint 7's honesty line included) plus two lines the turn needs: tools may be
   used and must say where a fact came from, and the closing threads list;
 * the days before this one that got no letter (``brief.missed_letters``), so the letter says so once;
+* what Orion did about concerns they took on (``letter_inputs``, rows of ``orion_letter_input``): shown last in the
+  record, each under its own ``[intention:<id>]`` ref, as something Orion did and never as something that happened;
 * the record of the day: ``brief.llm_view.digest_md`` (``orion/orion_day/day_input.py``), which already holds
   the closed-day block from the temporal clock (``orion/temporal_self/day_block.py``) and the temporal core.
 
@@ -26,7 +28,8 @@ concern from it.
 from __future__ import annotations
 
 import re
-from typing import NamedTuple
+from datetime import datetime
+from typing import Any, Mapping, NamedTuple, Sequence
 
 from orion.schemas.orion_day import OrionDayRunBriefV1
 
@@ -95,6 +98,57 @@ ARC_REMINDER = ('Reminder: when a sentence of your note states something from "M
                 "alone only for a whole-day count).")
 
 
+# Attention-win carries (docs/superpowers/specs/2026-12-20-carry-what-woke-me-design.md, decision D5).
+LETTER_INPUTS_HEADING = "## What I did about concerns I took on"
+LETTER_INPUT_CHARS = 4000
+# The most replies one letter is shown (the store's LIMIT). brief.py reserves context for this many.
+LETTER_INPUTS_MAX = 8
+CITE_LETTER_INPUTS = (
+    f'- The section "{LETTER_INPUTS_HEADING.removeprefix("## ")}" holds your own replies from turns you chose to run. They '
+    "are what you did and what you said you found then, not something that happened to you and not another source's word. "
+    "When a sentence uses one, copy its [intention:<id>] into the same sentence, exactly as shown.")
+
+
+# Any bracketed ref, of a kind the letter knows or not: [arc:7], [event:x], [intention:y].
+_ANY_REF = re.compile(r"\[([a-z_]+:[^\]\s]+)\]")
+
+
+def looked_line(tool_calls: Any) -> str:
+    """What the run's own record says about whether Orion looked at anything before writing the reply."""
+    if tool_calls is None:
+        return "Not known whether that run looked anything up."
+    if tool_calls == 0:
+        return "That run looked nothing up: no tool was called, so the reply is what I thought, not what I found."
+    return f"Tool calls in that run: {tool_calls}."
+
+
+def letter_input_lines(inputs: Sequence[Mapping[str, Any]]) -> str:
+    """The section, or "" with no inputs. Each reply is quoted line by line, so its own headings stay inside it.
+
+    A bracketed ref inside a reply is put in round brackets, as the chat text is (day_input.py): the letter was shown the
+    reply, not the record the reply names, so the only ref this section offers to cite is the reply's own. The cut counts
+    the quote marks too, so LETTER_INPUT_CHARS holds whatever the reply's line lengths are."""
+    if not inputs:
+        return ""
+    out = [LETTER_INPUTS_HEADING]
+    for row in inputs:
+        at = row["stored_at"]
+        when = at.strftime("%Y-%m-%d %H:%MZ") if isinstance(at, datetime) else str(at)
+        text = _ANY_REF.sub(r"(\1)", str(row["reply_text"]).strip())
+        quoted = "\n".join(f"> {line}".rstrip() for line in text.splitlines())
+        if len(quoted) > LETTER_INPUT_CHARS:
+            quoted = quoted[:LETTER_INPUT_CHARS].rstrip() + "\n> (cut here: the reply was longer)"
+        what = "something that won my attention" if row["source"] == "attention_win" else str(row["source"])
+        out.append(f"### [{row['ref']}] I took on {what}; my reply was stored {when}\n"
+                   f"{looked_line(row.get('tool_calls'))}\n{quoted}")
+    return "\n\n".join(out)
+
+
+def cited_inputs(letter: str, inputs: Sequence[Mapping[str, Any]]) -> int:
+    """How many of the replies it was shown the letter cites, each by its own [intention:<id>]."""
+    return sum(1 for ref in {str(row["ref"]) for row in inputs} if f"[{ref}]" in (letter or ""))
+
+
 def missed_lines(brief: OrionDayRunBriefV1) -> list[str]:
     if not brief.missed_letters:
         return []
@@ -103,8 +157,9 @@ def missed_lines(brief: OrionDayRunBriefV1) -> list[str]:
     return out
 
 
-def build_letter_prompt(brief: OrionDayRunBriefV1) -> str:
-    """The letter turn's user message. Same brief -> same bytes."""
+def build_letter_prompt(brief: OrionDayRunBriefV1, letter_inputs: Sequence[Mapping[str, Any]] = ()) -> str:
+    """The letter turn's user message. Same brief and inputs -> same bytes. No inputs -> the message without them."""
+    did = letter_input_lines(letter_inputs)
     digest = brief.llm_view.digest_md
     cites = "[arc:" in digest
     roundup = ROUNDUP_MARK in digest
@@ -121,13 +176,14 @@ def build_letter_prompt(brief: OrionDayRunBriefV1) -> str:
            "reveries across the day's themes, and a trimmed tail of what you read, the news, "
            "your dreams and the street outside. It is your main source for this letter."),
         "\n".join([WRITING_INSTRUCTIONS, CITE_ARCS if cites else NO_ARCS, *([CITE_ROUNDUP] if roundup else []),
-                   *([CITE_DREAM_DAY] if DREAM_DAY_MARK in digest else []), TOOLS_LINE]),
+                   *([CITE_DREAM_DAY] if DREAM_DAY_MARK in digest else []), *([CITE_LETTER_INPUTS] if did else []),
+                   TOOLS_LINE]),
         THREADS_INSTRUCTIONS,
     ]
     missed = missed_lines(brief)
     if missed:
         parts.append("\n".join(missed))
-    parts.append("THE RECORD OF THE DAY\n=====================\n" + digest)
+    parts.append("THE RECORD OF THE DAY\n=====================\n" + digest + (f"\n\n{did}" if did else ""))
     if cites:
         parts.append(ARC_REMINDER)
     return "\n\n".join(parts)
@@ -166,5 +222,5 @@ def split_letter(text: str) -> LetterParts:
     return LetterParts(note, items, "\n".join(f"- {t}" for t in items))
 
 
-__all__ = ["CITE_ROUNDUP", "ROUNDUP_MARK", "LetterParts", "MAX_THREADS", "NO_THREADS_MD", "THREADS_HEADING", "THREAD_CHARS", "WRITING_INSTRUCTIONS",
-           "build_letter_prompt", "missed_lines", "split_letter"]
+__all__ = ["CITE_LETTER_INPUTS", "cited_inputs", "CITE_ROUNDUP", "LETTER_INPUTS_HEADING", "LETTER_INPUTS_MAX", "LETTER_INPUT_CHARS", "ROUNDUP_MARK", "LetterParts", "MAX_THREADS", "NO_THREADS_MD", "THREADS_HEADING", "THREAD_CHARS", "WRITING_INSTRUCTIONS",
+           "build_letter_prompt", "letter_input_lines", "missed_lines", "split_letter"]

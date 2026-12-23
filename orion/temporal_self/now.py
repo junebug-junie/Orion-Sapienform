@@ -348,7 +348,7 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
 
 
 # Patch 1 shadow-only kinds excluded from GET /temporal-self/now until Patch 2 (after attention
-# winner test 2026-12-b closes and issue #5625 settles provisional Feeling constants). Imported by
+# winner test 2026-12-c closes and issue #5625 settles provisional Feeling constants). Imported by
 # services/orion-durable-runs/app/main.py and checked in lockstep with catchup.EXCLUDED_KINDS,
 # orion-explorer's SKIP_KINDS, and config/integration/organs.yaml by tests/test_feeling_shadow_isolation.py.
 SHADOW_NOW_EXCLUDED_KINDS: frozenset[str] = frozenset({"feeling_transition"})

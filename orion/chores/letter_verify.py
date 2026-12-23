@@ -42,6 +42,10 @@ ENDS = ("verified_fixed", "still_broken", "not_deployed", "verify_unclear", "ver
 # Curiosity is told about a confirmed fix only while it is news.
 TELL_CURIOSITY = timedelta(hours=48)
 SEND_AGAIN = timedelta(days=3)
+# A yes or an answer that Hub could not count because of how it was written. The same look, written as the task says, can
+# count, so it is offered once more. What Hub cannot see (other_machine, no_known_service) is the same the next time.
+SLIPS = frozenset({"reply_malformed", "reply_empty", "evidence_none", "evidence_no_receipt", "evidence_not_whole",
+                   "evidence_no_length", "evidence_no_table", "evidence_not_looked_up"})
 QUERY_CAP = 300  # the harness keeps 500 characters of a command (reading_receipts): psql's own, and 5 for each ' in the query
 BEFORE_DEPLOY = ("evidence_before_deploy", "the evidence is older than the containers that run the fix")
 
@@ -131,7 +135,8 @@ def state_of(rows: Iterable[Mapping[str, Any]]) -> Optional[dict[str, Any]]:
         return None
     st: dict[str, Any] = {"status": "pending", "attempt": 1, "next_offer_at": merged_at, "merged_at": merged_at,
                           "sha": done.get("merge_commit_sha") or "", "pr_url": done.get("pr_url") or "",
-                          "pr": int(done.get("pr_number") or 0), "rearms": 0, "taken_at": None, "tried_at": None, "ended_at": None, "summary": "", "evidence": "", "result_chars": None}
+                          "pr": int(done.get("pr_number") or 0), "rearms": 0, "taken_at": None, "tried_at": None, "ended_at": None, "summary": "", "evidence": "", "result_chars": None,
+                          "slipped": False, "slip": ""}
     for row in rows:
         verdict = row.get("verdict")
         if verdict not in VERDICTS:
@@ -155,7 +160,10 @@ def state_of(rows: Iterable[Mapping[str, Any]]) -> Optional[dict[str, Any]]:
                 st.update(status="pending", attempt=attempt + 1, next_offer_at=at + RETRY)
             else:
                 st.update(status="waiting_deploy", next_offer_at=None)
-            st["not_deployed_attempt"] = attempt
+            st.update(not_deployed_attempt=attempt, slip="")
+        elif (verdict == "verify_unclear" and row.get("cause") in SLIPS and not st["slipped"] and attempt < MAX_ATTEMPTS
+              and at + RETRY < merged_at + EXPIRES):
+            st.update(status="pending", attempt=attempt + 1, next_offer_at=at + RETRY, slipped=True, slip=row.get("reason") or "")
         else:
             st.update(status=verdict, ended_at=at, summary=row.get("reason") or "", evidence=row.get("evidence") or "",
                       result_chars=row.get("result_chars"))
@@ -186,7 +194,8 @@ def due(st: Mapping[str, Any], now: datetime) -> bool:
 
 def rearmed(st: Mapping[str, Any], *, deployed: bool, now: datetime) -> Optional[int]:
     """The next attempt when a deploy allows one, else None."""
-    if st["status"] != "waiting_deploy" or not deployed or st["rearms"] >= MAX_REARMS or is_over(st, now):
+    if (st["status"] != "waiting_deploy" or not deployed or st["rearms"] >= MAX_REARMS or st["attempt"] >= MAX_ATTEMPTS
+            or is_over(st, now)):
         return None
     return int(st["attempt"]) + 1
 
@@ -253,14 +262,15 @@ def end_notice(day: str, pr: int, reason: str) -> str:
 
 
 def carry_instructions(day: str, pr: int, attempt: int, *, why: str, pr_url: str, title: str, sha: str,
-                       merged_at: str) -> str:
+                       merged_at: str, slip: str = "") -> str:
     why_s = " ".join(str(why or "").split()) or "(no why)"
+    slip_s = f"The last try could not be counted: {' '.join(slip.split())}. Look again, and write the end as below.\n" if slip else ""
     return (
         f"You took this on: PR #{pr}, your fix from the daily letter of {day}, is merged. Find out whether it works on the "
         "running system.\n"
         f"Why you took it on: {why_s}\n\n"
         f"The pull request: {pr_url}\nTitle: {' '.join(title.split()) or '(not read)'}\n"
-        f"Merge commit: {sha or '(not read)'}, merged at {merged_at}. This is try {attempt}.\n\n"
+        f"Merge commit: {sha or '(not read)'}, merged at {merged_at}. This is try {attempt}.\n{slip_s}\n"
         "1. Read what the pull request changed, and what should be different in the running system because of it.\n"
         "2. Look at the running system: a row, an act, an experience or a turn made AFTER the running services got the "
         "merge, that shows the new behavior, or the old one. Code, a passing test or a merged branch is not proof. An empty result is not proof.\n"
@@ -278,12 +288,11 @@ def carry_instructions(day: str, pr: int, attempt: int, *, why: str, pr_url: str
         "psql \"$ORION_CURIOSITY_PG_DSN\" command you ran yourself in this turn. For dig and sql, repeat the arguments or "
         f"the query exactly as you ran it (under {QUERY_CAP} characters), as the only command of its Bash call: no pipe "
         "(no | head), no redirect (no 2>&1), not in the background. To see less, put a LIMIT in the query. A query must read a table (or be \\d <table>). A dig or a query with letter_chore, letter_verify, letter_fix or "
-        "day_letter in it does not count, and nor does a letter named by its id; for a fix of that code, name an act. Without that, the check ends unclear. Name an id when you can: Hub can "
+        "day_letter in it does not count, and nor does a letter named by its id; for a fix of that code, name an act. Without that, the answer is unclear. Name an id when you can: Hub can "
         "look up when that record was made, and it cannot do that for a query.\n\n"
-        "Only when it is confirmed and your EVIDENCE line names an id (act:, experience:, corr: or dig act <id>): if your own graph orion_worldview holds an open :Prior about this bug, add the evidence "
-        f"to it and close it (status 'refuted', or 'retired_unresolvable'), naming PR #{pr}. Use 'revised' only when a "
-        "related question should stay open. The connection is in $ORION_CURIOSITY_GRAPH_HOST, _PORT, _USER and _PASSWORD "
-        "(redis-cli, GRAPH.QUERY). No such prior is a normal answer."
+        "Do not close or change a :Prior about this bug in this turn, also not when you say FIXED_CONFIRMED. Hub judges the "
+        "evidence after your reply. When it counts, a curiosity run of yours is asked whether something you believed because of "
+        "the old bug needs another look, and you decide there."
     )
 
 
@@ -449,6 +458,6 @@ __all__ = [
     "ENDS", "HORIZON_SEC", "MAX_ATTEMPTS", "MAX_REARMS", "PREFIX", "ROUTE", "SOURCE", "TELL_CURIOSITY", "TIMEOUT_SEC",
     "VERDICTS", "answerable", "attempt_end", "carry_instructions", "chain_ids", "close_from_detail", "command_receipt", "concern_for", "concern_id_for", "decide", "delivery_detail", "end_correlation_id", "end_notice",
     "BEFORE_DEPLOY", "deploy_paths", "due", "event_ref", "evidence_id", "focus_question", "focus_why", "id_refusal", "is_over", "looked_up", "names_a_record", "opened_act", "own_record", "reads_nothing", "refused_command",
-    "parse_ref", "read_reply", "rearmed", "refusal_from_answer", "running_since", "start_correlation_id", "start_notice", "state_of", "SHARED", "UNSEEN", "unplaced", "unseen_services",
+    "parse_ref", "read_reply", "rearmed", "refusal_from_answer", "running_since", "start_correlation_id", "start_notice", "state_of", "SHARED", "SLIPS", "UNSEEN", "unplaced", "unseen_services",
     "workflow_of", "worth_sending",
 ]

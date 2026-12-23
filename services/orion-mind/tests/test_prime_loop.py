@@ -747,6 +747,131 @@ def test_a_chore_offered_with_every_slot_full_waits_and_the_log_says_it_is_not_s
     assert set(posted[-1]) == {"verb", "issue", "day"}
 
 
+def _run_chore_hours(hours: int, *, stores=lambda hour: True, on_hour=lambda rt, h: None, unread_at=None,
+                     keeps_id=lambda hour: True):
+    """Prime's real offer step and contest, hourly from 06:00 Denver, against a stand-in for Hub's store.
+    Denver midnight is hour 18. Every slot is held by a concern whose evidence stays fresh.
+    Returns the runtime, the offers Hub stored (hour, day, concern_id), and each hour's chore concern id."""
+    from orion.chores import turn as chore_turn
+    from orion.prime.state import MAX_CONCERNS, PrimeConcernV1
+
+    start = datetime(2026, 12, 21, 13, 0, tzinfo=timezone.utc)
+    board = {"cards": [{"number": 5539, "title": "Fix flaky gate", "column": "open"}], "prime_order": [5539],
+             "offered_day": None, "offered_issue": None, "offered_concern_id": None}
+    clock = {"hour": 0}
+    stored: list[tuple[int, str, str]] = []
+
+    def post_json(url: str, body: dict):
+        assert url == "http://hub:8080/api/chores/lived"
+        assert body["day"] == chore_turn.denver_day(start + timedelta(hours=clock["hour"]))  # Hub answers 422 otherwise
+        if not stores(clock["hour"]):
+            return {"stored": False}
+        board["offered_day"], board["offered_issue"] = body["day"], body["issue"]
+        board["offered_concern_id"] = body.get("concern_id") if keeps_id(clock["hour"]) else None
+        stored.append((clock["hour"], body["day"], body.get("concern_id")))
+        return {"stored": True}
+
+    rt = runtime(answer=MOVE, extra_pages={"http://hub:8080/api/chores": board}, post_json=post_json)
+    rt.state = rt.state.model_copy(update={"concerns": [
+        PrimeConcernV1(concern_id=f"{i:016x}", text=f"concern {i}", opened_at=start, last_evidence_at=start)
+        for i in range(MAX_CONCERNS)]})
+    seen: list = []
+    for hour in range(hours):
+        clock["hour"], now = hour, start + timedelta(hours=hour)
+        rt.state = rt.state.model_copy(update={"concerns": [
+            c if c.event_ref else c.model_copy(update={"last_evidence_at": now}) for c in rt.state.concerns]})
+        on_hour(rt, hour)
+        kept = dict(board)
+        if hour == unread_at:  # what Hub answers when its Redis read fails: an empty day and an error
+            board.update(offered_day=None, offered_issue=None, offered_concern_id=None, order_error="The saved order could not be read.")
+        asyncio.run(rt._chore_offer(now))
+        if hour == unread_at and not any(h == hour for h, _d, _c in stored):
+            board.clear()
+            board.update(kept)
+        rt._run_contest(now)
+        chores = [c.concern_id for c in [*rt.state.concerns, *rt.state.waiting] if c.event_ref == "chore:5539"]
+        seen.append(chores[0] if chores else None)
+    return rt, stored, seen
+
+
+def test_a_chore_that_waits_past_denver_midnight_uses_one_day_of_offers():
+    """Issue #5624: the second day's offer was spent on a chore that was only waiting, so two days passed with one."""
+    _rt, stored, seen = _run_chore_hours(30)
+    first = seen[0]
+    left = seen.index(next(s for s in seen if s != first))
+    assert left > 18  # it really did wait across midnight
+    assert [(day, cid) for _h, day, cid in stored if cid == first] == [("2026-12-21", first)]
+    # The day it leaves still has its offer.
+    assert [day for _h, day, _c in stored] == ["2026-12-21", "2026-12-22"]
+    assert stored[1][0] <= left + 1 and stored[1][2] != first
+
+
+def test_a_chore_seated_after_midnight_is_still_yesterdays_offer():
+    """Issue #5624: a seat restarts opened_at, so the offer's day must not be read from it."""
+    def on_hour(rt, hour):
+        if hour == 20:  # a slot frees
+            rt.state = rt.state.model_copy(update={"concerns": rt.state.concerns[1:]})
+        if hour == 22:  # a new promise pushes the chore out, as happened live on 2026-12-22
+            rt.state = rt.state.model_copy(update={
+                "concerns": [c for c in rt.state.concerns if c.event_ref != "chore:5539"]})
+
+    rt, stored, seen = _run_chore_hours(23, on_hour=on_hour)
+    assert seen[21] == seen[0]
+    assert [(h, day) for h, day, _c in stored] == [(0, "2026-12-21"), (22, "2026-12-22")]
+
+
+def test_one_unread_board_after_midnight_does_not_repeat_a_stored_chore_offer(caplog):
+    """Review of the issue #5624 fix: an unread board has no offered day, which is not the same as an unstored offer."""
+    with caplog.at_level("INFO"):
+        _rt, stored, seen = _run_chore_hours(22, unread_at=19)
+    assert stored == [(0, "2026-12-21", seen[0])]
+    assert len([r for r in caplog.records if r.getMessage().startswith("prime_chore_order_unread")]) == 1
+
+
+def test_a_chore_offer_hub_never_stored_is_still_retried_after_midnight_and_only_once():
+    """Hub stores nothing until 02:00 Denver. The retry lands once, under the new day, and is not sent again."""
+    _rt, stored, seen = _run_chore_hours(24, stores=lambda hour: hour >= 20)
+    assert seen[23] == seen[0]
+    assert stored == [(20, "2026-12-22", seen[0])]
+
+
+def test_a_chore_offered_before_the_id_was_kept_repeats_once_and_then_not_again():
+    """Orion's review of PR #5775: Hub stored the day without the id, as for a chore held when this deploys.
+    The first midnight costs one day. That retry stores the id, so the second midnight costs none."""
+    def renew(rt, hour):  # a concern lives 24 h after its last evidence; only a renewed one meets two midnights
+        now = datetime(2026, 12, 21, 13, 0, tzinfo=timezone.utc) + timedelta(hours=hour)
+        rt.state = rt.state.model_copy(update={group: [
+            c.model_copy(update={"last_evidence_at": now}) if c.event_ref else c for c in getattr(rt.state, group)]
+            for group in ("concerns", "waiting")})
+
+    _rt, stored, seen = _run_chore_hours(46, on_hour=renew, keeps_id=lambda hour: hour >= 18)
+    assert set(seen) == {seen[0]}  # one chore, held or waiting across both midnights (hours 18 and 42)
+    assert stored == [(0, "2026-12-21", seen[0]), (18, "2026-12-22", seen[0])]
+
+
+def test_prime_is_not_offered_a_second_chore_while_one_is_held_or_waiting():
+    """Orion's review of PR #5775: the offer step is the only maker of a chore concern, and it stops at an open one."""
+    from orion.prime.state import PrimeConcernV1
+
+    now = datetime(2026, 12, 21, 13, 0, tzinfo=timezone.utc)
+    held = PrimeConcernV1(concern_id="a" * 16, text="held chore", event_ref="chore:1", opened_at=now, last_evidence_at=now)
+    board = {"cards": [{"number": 2, "title": "Next", "column": "open"}], "prime_order": [2],
+             "offered_day": "2026-12-20", "offered_issue": 1, "offered_concern_id": held.concern_id}
+    for group in ("concerns", "waiting"):
+        rt = runtime(answer=MOVE, extra_pages={"http://hub:8080/api/chores": board},
+                     post_json=lambda url, body: pytest.fail(f"posted {body}"))
+        rt.state = rt.state.model_copy(update={"concerns": [], "waiting": [], group: [held]})
+        asyncio.run(rt._chore_offer(now))
+        assert [c.concern_id for c in [*rt.state.concerns, *rt.state.waiting]] == [held.concern_id]
+    # The same board with no chore open does offer, so the two checks above are not vacuous.
+    sent = []
+    rt = runtime(answer=MOVE, extra_pages={"http://hub:8080/api/chores": board},
+                 post_json=lambda url, body: sent.append(body) or {"stored": True})
+    rt.state = rt.state.model_copy(update={"concerns": [], "waiting": []})
+    asyncio.run(rt._chore_offer(now))
+    assert [body["issue"] for body in sent] == [2]
+
+
 # --- reliability (2026-11-03): seat wait, no-model tries, the starved route ----------------------
 
 NO_SEAT = (None, "empty_llm_response", {"gateway_error": {"error": "gpu_pool_unavailable", "reason": "deadline",

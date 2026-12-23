@@ -127,6 +127,26 @@ def grants_for(reg: dict[str, Any], service: str) -> dict[str, set[str]]:
     return grants
 
 
+def update_columns_for(reg: dict[str, Any], service: str) -> dict[str, tuple[str, ...]]:
+    """Table -> the only columns this service's UPDATE reaches (registry key update_columns).
+
+    A table that is not here gets UPDATE on the whole table. grants_for still lists UPDATE for it.
+    """
+    services = reg["services"]
+    out: dict[str, tuple[str, ...]] = {}
+    for table in services[service].get("tables") or []:
+        if table.get("update_columns"):
+            out[table["name"]] = tuple(table["update_columns"])
+    for other, other_entry in services.items():
+        if other == service:
+            continue
+        for table in (other_entry or {}).get("tables") or []:
+            for shared in table.get("shared_writers") or []:
+                if shared.get("service") == service and shared.get("update_columns"):
+                    out[table["name"]] = tuple(shared["update_columns"])
+    return out
+
+
 def sequences_for(grants: dict[str, set[str]]) -> list[str]:
     out = []
     for table, seq in SERIAL_BY_TABLE.items():
@@ -155,10 +175,19 @@ def render_role_sql(reg: dict[str, Any], service: str) -> str:
     sequences = sequences_for(grants)
     schemas = _schemas(grants)
     members = () if read_only else ROLE_MEMBERSHIP.get(service, ())
-    grant_lines = [
-        f"GRANT {', '.join(_ordered(privs))} ON {table} TO {role};"
-        for table, privs in sorted(grants.items())
-    ]
+    limited = update_columns_for(reg, service)
+    grant_lines = []
+    for table, privs in sorted(grants.items()):
+        columns = limited.get(table) if "UPDATE" in privs else None
+        whole = privs - {"UPDATE"} if columns else privs
+        if whole:
+            grant_lines.append(f"GRANT {', '.join(_ordered(whole))} ON {table} TO {role};")
+        if columns:
+            # A table-wide UPDATE from an older copy of this file would outlive the column grant, so it goes first.
+            # REVOKE UPDATE on a table takes the column grants with it: the order matters. The file is one transaction.
+            names = ", ".join('"' + column.replace('"', '""') + '"' for column in columns)
+            grant_lines.append(f"REVOKE UPDATE ON {table} FROM {role};")
+            grant_lines.append(f"GRANT UPDATE ({names}) ON {table} TO {role};")
     seq_lines = [f"GRANT USAGE, SELECT ON SEQUENCE {seq} TO {role};" for seq in sequences]
     schema_lines = [f"GRANT USAGE ON SCHEMA {schema} TO {role};" for schema in schemas]
     member_lines = [f"GRANT {member} TO {role};" for member in members]

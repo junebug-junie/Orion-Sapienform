@@ -96,6 +96,7 @@ def test_event_written_set_comes_from_glossary_semantics() -> None:
         "node:substrate.perception": False,  # scene change, "per-tick writer" (PE retire Patch 3)
         "node:substrate.perception_walkway": False,  # walkway camera, same per-tick writer
         "node:substrate.street": False,  # designed_sparse, "written every tick while measurable"
+        "node:substrate.room_arrival": False,  # same shape: fades itself while held, 0.0 every tick after
         # per_tick, "written once per gated forecast outcome": a 30-min state, not an event, so no
         # orienting-window fade (its ~5 min write gap would otherwise read as past the window).
         "node:prediction.room": False,

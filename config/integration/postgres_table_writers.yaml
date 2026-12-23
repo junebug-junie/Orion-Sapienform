@@ -411,6 +411,9 @@ services:
     - table: public.orion_project_choice
       at: orion/prime/intention_sources/project_choice.py:LAST_SHOWN_SQL
       why: the same reach. The physiology tick does not read the last choice. Hub reads it.
+    - table: public.attention_win_offered
+      at: orion/prime/intention_sources/attention_win.py:FETCH_SQL
+      why: the same reach. Only Hub reads the offered win, when it orders the carry.
     tables:
     - name: public.act_links
       privileges: [INSERT, UPDATE, DELETE, SELECT]
@@ -946,6 +949,7 @@ services:
     - orion_scope.vision_individual_pair_verdict
     - orion_scope.vision_naming_answer
     - public.aitown_chat_history_log
+    - public.attention_win_offered
     - public.bus_tract
     - public.cabinet_ambient_spike
     - public.causal_geometry_snapshots
@@ -1230,6 +1234,15 @@ services:
     - name: public.orion_day_correction
       privileges: [INSERT, UPDATE, SELECT]
       ref: orion/orion_day/corrections.py
+    - name: public.orion_letter_input
+      privileges: [INSERT, SELECT]
+      ref: services/orion-hub/scripts/intention_order.py
+      primary_basis: direct code write
+      shared_writers:
+      - service: orion-durable-runs
+        privileges: [UPDATE, SELECT]
+        update_columns: [used_by_letter_date]
+        ref: services/orion-durable-runs/app/orion_day_store.py
     - name: public.orion_paint_notice
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-hub/scripts/paint_routes.py
@@ -1546,6 +1559,10 @@ services:
     - public.orion_project_choice
     - public.substrate_attention_self_model
     - public.temporal_self_event
+    scan_exempt:
+    - table: public.attention_win_offered
+      at: orion/prime/intention_sources/attention_win.py:FETCH_SQL
+      why: Prime imports the adapter for its horizon and its refusal. Only Hub calls fetch, when it orders the carry.
     tables: []
   orion-pageindex:
     writer: false
@@ -1801,6 +1818,9 @@ services:
     - name: public.chat_message
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/models/chat_message.py
+    - name: public.chat_reply_refusal
+      privileges: [INSERT, SELECT]
+      ref: services/orion-sql-writer/app/models/chat_reply_refusal.py
     - name: public.chat_response_feedback
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/models/chat_response_feedback.py

@@ -50,7 +50,7 @@ FROM chat_history_log h
 LEFT JOIN LATERAL (
   SELECT s.raw->>'fcc_served_model' AS served_model
   FROM cockpit_turn_sighting s
-  WHERE s.correlation_id = h.correlation_id
+  WHERE s.correlation_id = coalesce(h.reply_turn_id, h.correlation_id)
     AND CASE WHEN s.stage = 'finalize' THEN s.raw->>'fcc_served_model' IS NOT NULL ELSE false END
   ORDER BY s.seq DESC NULLS LAST
   LIMIT 1

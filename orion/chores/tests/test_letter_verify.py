@@ -317,3 +317,38 @@ def test_the_order_names_the_forms_that_do_not_count():
 def test_only_shared_code_and_config_need_a_known_service():
     assert lv.unplaced(["scripts/x.py", "orion/bus/channels.yaml"]) and lv.unplaced(["config/x.yaml"])
     assert not lv.unplaced(["scripts/x.py", "services/orion-sql-db/x.sql", "Makefile"])
+
+
+@pytest.mark.parametrize("cause", sorted(lv.SLIPS))
+def test_an_answer_written_wrong_gets_one_more_try_and_a_second_one_ends_it(cause):
+    rows = [DONE, row("verify_unclear", 1, 1, cause=cause, reason="it said fixed, but no pipe")]
+    st = lv.state_of(rows)
+    assert (st["status"], st["attempt"], st["slip"], st["ended_at"]) == ("pending", 2, "it said fixed, but no pipe", None)
+    assert not lv.due(st, MERGED + 6 * H) and lv.due(st, MERGED + 7 * H)
+    assert lv.answerable(st, 2) and not lv.answerable(st, 1)
+    assert lv.state_of([*rows, row("verify_unclear", 2, 8, cause=cause)])["status"] == "verify_unclear"
+
+
+@pytest.mark.parametrize("cause", ["no_known_service", "other_machine", "evidence_own_record", "evidence_before_merge", "run_failed",
+                                   "reply_cut_short", None])
+def test_any_other_unclear_end_is_final(cause):
+    assert lv.SLIPS <= set(lc.CAUSES)
+    assert lv.state_of([DONE, row("verify_unclear", 1, 1, cause=cause)])["status"] == "verify_unclear"
+
+
+def test_a_slip_never_makes_a_sixth_try_or_one_past_the_fourteen_days():
+    waited = [DONE, *(row("not_deployed", k, 7 * k) for k in (1, 2, 3))]
+    slipped = [*waited, row("verify_offered", 4, 100), row("verify_unclear", 4, 101, cause="evidence_not_whole")]
+    assert (lv.state_of(slipped)["status"], lv.state_of(slipped)["attempt"]) == ("pending", 5)
+    last = lv.state_of([*slipped, row("not_deployed", 5, 110)])
+    assert last["status"] == "waiting_deploy" and lv.rearmed(last, deployed=True, now=MERGED + 120 * H) is None
+    assert lv.state_of([*waited, row("verify_unclear", 5, 101, cause="evidence_not_whole")])["status"] == "verify_unclear"
+    assert lv.state_of([DONE, row("verify_unclear", 1, 14 * 24 - 5, cause="reply_empty")])["status"] == "verify_unclear"
+
+
+def test_the_order_leaves_beliefs_alone_and_says_why_the_last_try_did_not_count():
+    def text(**kw):
+        return lv.carry_instructions(DAY, PR, 2, why="w", pr_url="u", title="t", sha="s", merged_at="m", **kw)
+
+    assert "Do not close or change a :Prior" in text() and "ORION_CURIOSITY_GRAPH" not in text()
+    assert "The last try could not be counted: no pipe." in text(slip="no pipe") and "last try" not in text()

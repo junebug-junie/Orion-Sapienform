@@ -230,7 +230,7 @@ The [impact inventory](2026-12-15-orion-rest-mode-impact-inventory.md) asks for 
 | orion-actions | daily jobs wait, spend no attempt, never "gave up" |
 | orion-thought | no painting-gap or failed-streak alarm |
 | orion-memory-consolidation | both retry loops wait |
-| orion-graph-compression | the queue waits, so no permanent stand-in summary is written |
+| orion-graph-compression | nothing since 2026-12-23: it asks no model any more (issue #4650), so its tick runs through a rest |
 | orion-embodiment | a start is refused `host_resting` (held); an intent is `denied`, like a frozen town |
 | orion-hub | node cards, GPU pool panel, lane picker, chat text, curiosity tick, every outreach door; an urgent report still alarms and emails, and gives the rest as the reason |
 

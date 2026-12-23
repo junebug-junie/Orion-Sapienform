@@ -305,7 +305,7 @@ def test_dockerfile_copies_the_organ_registry():
 
 
 def test_now_route_enforces_temporal_self_now_max_items_cap(routes, monkeypatch):
-    """Review M2: GET /temporal-self/now honors TEMPORAL_SELF_NOW_MAX_ITEMS (24 during 2026-12-b,
+    """Review M2: GET /temporal-self/now honors TEMPORAL_SELF_NOW_MAX_ITEMS (24 during 2026-12-c,
     up to NOW_MAX_ITEMS=32 when raised) and Prime's frame footer reports the actual effective cap."""
     from datetime import datetime, timezone
     import app.temporal_self_store as store_mod
@@ -350,7 +350,7 @@ def test_now_route_enforces_temporal_self_now_max_items_cap(routes, monkeypatch)
     assert "32 in all" not in frame
 
     # Orion R1 Q1: organ-cap-only drops keep exact pre-PR wording ("at most 2 per organ, 24 in all)")
-    # so Prime's live frame wording stays unchanged during attention winner test 2026-12-b.
+    # so Prime's live frame wording stays unchanged during attention winner test 2026-12-c.
     organ_only = {**body_24, "items": body_24["items"][:5], "dropped_by_organ_cap": 3, "dropped_by_total_cap": 0}
     frame_organ = build_frame(PrimeStateV1(), FrameInputs(now=now, orion_now=organ_only))
     assert "(3 more were recorded and not shown: at most 2 per organ, 24 in all)" in frame_organ

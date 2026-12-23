@@ -33,7 +33,8 @@
 # No path filters: these gates check repo-wide invariants (bus channel
 # consumers, metric lineage, hostname references, stdlib shadowing), so
 # scoping them to specific paths would let the exact cross-cutting edits they
-# exist to catch slip through. Total runtime is well under a minute.
+# exist to catch slip through. The two repo scans (metric lineage gate and its
+# tests) take most of the run: about a minute each.
 
 name: orion-static-gates
 
@@ -76,6 +77,10 @@ jobs:
       # .agents/rules.md loads on every agent turn, so it has a size limit; the wiki holds the rest.
       - name: Agent rules stay short, the wiki stays linked, the charter stays cited
         run: python -m pytest tests/test_agents_wiki.py tests/test_charter_roadmap.py -q -p no:cacheprovider
+
+      # The daily sweep closes tickets by itself, and the session start counts them.
+      - name: The ticket sweep spares what it must, the ticket count is whole
+        run: python -m pytest tests/test_park_stale_tickets.py tests/test_session_start_open_tickets.py -q -p no:cacheprovider
 
       # Issue #4932: nothing can call the body car move verb yet. The pin scans orion/, services/, config/
       # and scripts/, so it must run on every PR, wherever the first caller lands. A path-filtered
@@ -232,6 +237,19 @@ jobs:
       # than surfacing as one opaque red block.
       - name: Metric lineage gate (consumer existence, orphan ratchet)
         run: python scripts/check_metric_lineage.py --gate
+
+      # These were red on main for weeks because no job ran them (issues #5697, #5687, #5169, #3990,
+      # #3569). Each pins a list that any file in the repo can change (the metric glossary, the tables
+      # a lane writes, the callers of a helper), so they belong here and not behind a path filter.
+      - name: Repo-wide pins (metric lineage, finding-bet deny list, attention signals, claude callers)
+        run: >-
+          python -m pytest -q -p no:cacheprovider
+          tests/test_metric_lineage.py
+          orion/curiosity/tests/test_finding_bet_deny_set.py
+          orion/substrate/tests/test_signal_history.py
+          tests/test_attention_world_first_parity.py
+          tests/test_attention_event_decay.py
+          orion/fcc/tests/test_claude_spawn.py
 
       # R6 closed with a gate (2026-10-10): a metric that reaches an Orion
       # prompt must declare value_kind/rest/sparsity on its registry entry, so

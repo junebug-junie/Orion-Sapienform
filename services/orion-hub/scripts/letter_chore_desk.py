@@ -41,7 +41,7 @@ RUN_EVENTS_SQL = ("SELECT event, payload->'detail' AS detail FROM durable_resour
 # The lasting record of what was offered and answered. The Redis string alone must not carry a no.
 MOMENTS_SQL = ("SELECT payload_json->>'day' AS day, verdict, payload_json->>'pr_url' AS pr_url, "
                "payload_json->>'reason' AS reason, occurred_at, payload_json->>'merged_at' AS merged_at, "
-               "payload_json->>'merge_commit_sha' AS merge_commit_sha, payload_json->>'evidence' AS evidence, "
+               "payload_json->>'merge_commit_sha' AS merge_commit_sha, payload_json->>'evidence' AS evidence, payload_json->>'cause' AS cause, "
                "payload_json->>'act_id' AS act_id, payload_json->>'looked_at' AS looked_at, (payload_json->>'attempt')::int AS attempt, "
                "(payload_json->>'pr_number')::int AS pr_number, (payload_json->>'result_chars')::int AS result_chars FROM temporal_self_event "
                "WHERE source_kind = 'letter_chore' AND source_table = 'hub' AND occurred_at >= $1 ORDER BY occurred_at, event_id")

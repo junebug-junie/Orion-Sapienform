@@ -846,3 +846,21 @@ def test_an_act_that_is_not_stored_is_not_named_and_old_news_is_not_told(world):
 def test_docker_times_read_back():
     assert docker_time("2026-12-23T07:56:14.14734371Z").microsecond == 147343
     assert docker_time("2026-12-23T07:56:14.5+01:00").hour == 7 and docker_time("") is None
+
+
+def test_a_piped_query_is_tried_once_more_and_the_order_says_why(world):
+    running(world)
+    replied(world, FIXED)
+    receipts = json.loads(world.traces[0]["receipts"])
+    del receipts[0]["result_chars"]  # what the harness stores for a query with | head
+    world.traces[0]["receipts"] = json.dumps([*receipts, {"url": "ls", "result_chars": 3}])
+    desk = world.intentions()
+    go(desk.deliver(deliver()))
+    assert go(desk.deliver(deliver())).detail.startswith("unclear: ") and world.last()[1]["cause"] == "evidence_not_whole"
+    assert world.status()["verify"] is None and world.focus == []
+    world.now += 7 * H
+    assert world.status()["verify"] == ref(2)
+    world.run = None
+    assert go(world.intentions().order(order(2))).status == "submitted"
+    assert "The last try could not be counted: it said fixed, but the command it named ran" in world.kicked[-1].brief.prompt
+    assert verdict(world, FIXED, k=2).detail == "verified fixed: the gate holds"

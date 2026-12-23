@@ -98,7 +98,7 @@ def test_readout_counts_rows_from_the_window() -> None:
 
 
 def test_readout_sql_reads_sightings_by_key_and_checks_stage_first() -> None:
-    assert "s.correlation_id = h.correlation_id" in READOUT_SQL
+    assert "s.correlation_id = coalesce(h.reply_turn_id, h.correlation_id)" in READOUT_SQL
     assert "CASE WHEN s.stage = 'finalize'" in READOUT_SQL
     assert "h.source = 'hub_orion'" in READOUT_SQL
 

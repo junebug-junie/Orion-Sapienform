@@ -29,16 +29,6 @@ class Settings(BaseSettings):
     channel_substrate_mutation_pressure: str = Field(
         "orion:substrate:mutation:pressure", alias="CHANNEL_SUBSTRATE_MUTATION_PRESSURE"
     )
-    # Region summaries go through cortex (orion:cortex:request), not the gateway.
-    cortex_request_channel: str = Field(
-        "orion:cortex:request", alias="CORTEX_REQUEST_CHANNEL"
-    )
-    cortex_result_prefix: str = Field(
-        "orion:cortex:result", alias="CORTEX_RESULT_PREFIX"
-    )
-    # Longer than the verb step (80s) so queue time plus the model step can finish.
-    compression_llm_timeout_sec: float = Field(120.0, alias="COMPRESSION_LLM_TIMEOUT_SEC")
-    enable_llm_summaries: bool = Field(True, alias="ENABLE_LLM_SUMMARIES")
 
     # Postgres
     postgres_uri: str = Field(
@@ -72,8 +62,6 @@ class Settings(BaseSettings):
     # Worker tuning
     compression_poll_interval_sec: float = Field(300.0, alias="COMPRESSION_POLL_INTERVAL_SEC")
     compression_batch_size: int = Field(10, alias="COMPRESSION_BATCH_SIZE")
-    compression_max_tokens_per_summary: int = Field(200, alias="COMPRESSION_MAX_TOKENS_PER_SUMMARY")
-    compression_llm_budget_per_tick: int = Field(5000, alias="COMPRESSION_LLM_BUDGET_PER_TICK")
     compression_max_age_sec: int = Field(86400, alias="COMPRESSION_MAX_AGE_SEC")
     enable_compression_runtime: bool = Field(True, alias="ENABLE_COMPRESSION_RUNTIME")
     compression_policy_path: str = Field(

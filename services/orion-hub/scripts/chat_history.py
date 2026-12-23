@@ -237,6 +237,7 @@ def build_chat_history_envelope(
     reasoning_trace: Optional[MetacognitiveTraceV1 | dict] = None,
     reply_run_id: Optional[str] = None,
     reply_attempt: Optional[int] = None,
+    reply_turn_id: Optional[str] = None,
 ) -> ChatHistoryMessageEnvelope:
     """
     Construct a versioned chat history envelope with Orion's canonical bus schema.
@@ -264,6 +265,7 @@ def build_chat_history_envelope(
         "reasoning_trace": normalized_reasoning_trace,
         "reply_run_id": reply_run_id,
         "reply_attempt": reply_attempt,
+        "reply_turn_id": reply_turn_id,
     }
     if message_id:
         payload_kwargs["message_id"] = message_id
@@ -344,6 +346,7 @@ def build_chat_turn_envelope(
     turn_origin: Optional[str] = None,
     reply_run_id: Optional[str] = None,
     reply_attempt: Optional[int] = None,
+    reply_turn_id: Optional[str] = None,
 ) -> ChatHistoryTurnEnvelope:
     """Construct a turn-level chat history envelope (prompt + response).
 
@@ -399,6 +402,7 @@ def build_chat_turn_envelope(
         turn_origin=turn_origin,
         reply_run_id=reply_run_id,
         reply_attempt=reply_attempt,
+        reply_turn_id=reply_turn_id,
     )
     return ChatHistoryTurnEnvelope(
         correlation_id=correlation_id or uuid4(),

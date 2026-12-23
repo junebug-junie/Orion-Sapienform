@@ -1057,6 +1057,9 @@ async def _reply_and_artifact(
     for name in ("prime_block_dropped_lines", "prime_block_dropped_concerns", "prime_block_cut_concerns"):
         if getattr(run, name) is None:
             setattr(run, name, getattr(request, name, None))
+    # Which chat message a durable attempt answered (issue #5655), failed and refused attempts included.
+    if request is not None and run.chat_correlation_id is None:
+        run.chat_correlation_id = getattr(request, "chat_correlation_id", None)
     # Epic 1: a scoped turn is visible later by correlation_id. Unscoped turns
     # leave the keys null, which is also what an older governor stored.
     if request is not None and run.self_report_tool_scope is None:

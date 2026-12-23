@@ -22,6 +22,33 @@ Keep this table in sync with the code in the same PR.
 | "…that Juniper rejected, not true" / "…that Juniper corrected, superseded" | A memory Juniper turned down or corrected; never shown as current truth | `confirmation_state` values in `episode_memory` | report | `test_rejected_and_corrected_are_never_plain_truth`, matrix test |
 | Supersede (`episode/supersede.py`, issue #3587) | A newer memory that corrects an older one retires it: old row `superseded`/`corrected`, the correction's `supersedes_memory_id` points at it, one `superseded` event. Only after two strict local-model answers agree; never Juniper-confirmed rows or Orion's views | the distiller at write time (`episode_distill_graph.py` check on the hold, applied in `store.persist_episode`); `scripts/memory_supersede_pass.py` (dry-run / apply / undo with `--actor` and `--note` / manifest) for existing rows | every reader that filters `status='active'` (lived-memory recall, `page:juniper` fold, situation, reverie seed) | `episode/tests/test_supersede.py`, `test_supersede_pg.py`, durable-runs `test_episode_distill_graph.py` |
 
+## The event graph's story test (`events/`)
+
+Before Orion's memories are joined into events (`docs/superpowers/specs/2026-12-22-event-graph-memory-design.md`),
+the builder has to pass a test on real stories. Nothing here is live: no tables, no service, no automatic run.
+
+One command, `scripts/event_graph_story_test.py`, does all of it:
+
+1. `candidates` fetches chats to choose from, without a model.
+2. `correct` opens a private local page. Juniper chooses ten stories there, corrects them, locks them, and later judges the answers. Locking waits for her answers to choices 1 to 3 in issue #5796, and a draft of a "group first" story waits for choice 3 (`OPEN_CHOICES` in `store.py`). It is served on this machine, or with `--host tailnet` on its Tailscale address. Any other address is refused, because the page has no encryption of its own.
+3. `draft` lets a second local model (Ternary Bonsai) make a first draft of each story. It prints how long the longest answer was, so a story that is too long shows before the six are locked.
+4. `run --part tuning` or `run --part held-out` runs the builder three times on each story and prints totals. The held-out run is refused until this exact builder has finished the tuning stories without a failed build, and until choice 4 in issue #5796 is answered.
+5. `report` writes the newest result to `events/results/`, for the repo: counts, shares, model names and hashes, no story text and no ids. Orion reads the verdict there, with one line for each story, by number. `run` and `correct` name any verdict that has no file yet, and `tests/test_no_table_before_a_pass.py` fails CI if an event table is added before this exact builder has a passing result in the repo.
+
+The stories and the right answers are in `~/.orion/event-graph-gold`, readable by the owner only. The code refuses a
+folder inside a git checkout, prints no story text, and gives the builder a store that cannot open a right answer.
+On the judging page every card needs a tick, either what is wrong or that nothing is. A card without one is asked again.
+One failed held-out run needs six new stories, none of them used for tuning. A second one ends the design.
+
+| Part | What it does | Test |
+|---|---|---|
+| `checks.py` | Drops every link, sentence, name, pronoun and time the chat does not support, and counts why | `events/tests/test_checks.py` |
+| `build.py` | Asks the model, needs three equal answers for a join, a cause or a meaning, and builds chats in time order | `test_checks.py` |
+| `score.py` | The passing table of the spec. The lowest total over any choice of one run per story counts | `test_score.py` |
+| `store.py`, `runner.py` | Private files, the lock, the record of runs, the stop rule | `test_store_and_runner.py` |
+| `source.py` | Reads closed chats and their memories, read only | `test_source_pg.py` |
+| `page.py` | The local page | `test_page.py`, `events/evals/story_page_browser.py` |
+
 Not here on purpose: "I read" / "From my own code and docs" voices (the
 validator turns `orion_read`/`orion_self_knowledge` into `orion_thought`
 for chat episodes, so nothing produces them yet); reading titles, claim status

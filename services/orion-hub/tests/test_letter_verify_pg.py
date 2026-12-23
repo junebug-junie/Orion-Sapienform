@@ -103,3 +103,10 @@ def test_attempts_are_kept_apart_in_the_table(table):
     table.run = None
     assert go(table.intentions().order(order(2))).status == "submitted"
     assert [s for s in table.stored() if s[0] == "verify_taken"] == [("verify_taken", 1), ("verify_taken", 2)]
+
+
+def test_the_cause_of_a_slip_is_read_back_from_the_table(table):
+    running(table)
+    assert verdict(table, "It works, I think.").detail.startswith("unclear: ")
+    table.now += 7 * H
+    assert table.status()["verify"] == ref(2)

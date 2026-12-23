@@ -10,7 +10,7 @@ The daily-letter self-fix chore, designed in PR #5608 (`docs/superpowers/specs/2
 
 - PR #5608 is the design.
 - PR #5769 is part 1: Prime, the slow loop between conversations, holds 7 concerns instead of 3.
-- PR #5802 is part 2: Orion can take on one fix from a daily letter. It also brings the receipts this check depends on: how much output a turn's own, whole command gave (`result_chars`). This PR extends them to a `psql` query. None of the three is merged yet. They land in the order 1, 2, 3. This branch sits on part 2 and must merge after it. While this is a draft its base is part 2's branch, so the diff shows part 3 only.
+- PR #5802 is part 2: Orion can take on one fix from a daily letter. It also brings the receipts this check depends on: how much output a turn's own, whole command gave (`result_chars`). This PR extends them to a `psql` query. PR #5802 was merged into part 1's branch on 2026-12-23, so PR #5769 now carries parts 1 and 2. Neither is in main. This branch has that branch, and through it main, merged in. Its base is part 1's branch, so the diff shows part 3 only.
 
 ## Related tickets
 
@@ -27,6 +27,8 @@ The daily-letter self-fix chore, designed in PR #5608 (`docs/superpowers/specs/2
 - "Still broken" ends the check. It opens no second pull request; Juniper decides what is next.
 - A confirmed fix is passed once to Curiosity, with the question whether anything Orion believed because of the old bug needs another look. It says how the evidence was checked. If another question holds the one place, Hub tries again for 48 hours.
 - If the check ends with no answer, or its 14 days end, Hub says so in the same chat.
+- An answer that could not be counted only because of how it was written, such as a query with `| head`, is offered once more after six hours, and the new task says what was wrong. Every other unclear end is final. There are never more than five tries.
+- The task tells Orion to leave their open beliefs about the bug alone. Hub judges the evidence after the reply, and only a counted yes reaches Curiosity, where Orion decides.
 - A check that ends unclear or never ran stores a fixed `cause`, as a fix does. So does a yes that Hub stored as "not deployed"; a "not deployed" that Orion said has none.
 
 ## What this does not do
@@ -66,7 +68,8 @@ orion-hub (merge, offer, order, verdict), orion-mind (offer, no, close), orion-d
 - The design asked only for evidence from after the merge. A merge is not a deploy, so an id must be newer than the containers that run the fix. An older one is stored as "not deployed" and tried again.
 - A deploy counts only when every touched service on athena has a build from after the pull that brought the merge. The design said "the fixed service". For a mounted file or a compose change, a new container is enough.
 - A dig or a query that reads the check's own rows, or a letter, is refused too.
-- An open belief about the bug is closed only when the evidence names one stored record.
+- The design let the check close an open belief about the bug in the same turn. It no longer does: that happened before Hub had judged the evidence, and nothing tied the belief to this pull request.
+- The design ended a check on any unclear answer. One that was only written wrong gets one more try.
 
 ## Files changed
 
@@ -195,6 +198,16 @@ Orion's second review (6 questions), fixed on this branch:
   - Evidence: `test_a_query_from_a_real_bash_call_counts_bare_and_says_why_when_it_was_piped`.
 
 A subagent reviewed these fixes and the causes, and found no blocking bug. Fixed: past 60 older cards, a merged one now goes before one that still waits (`test_a_card_that_waits_for_its_merge_outlives_newer_letters_and_merged_ones`), and the CI job also starts for the files its test writes through. Not fixed, on issue #5818: a fix of a service and a shared file together.
+
+Orion's third review (5 questions), fixed on this branch:
+
+- Finding: one badly written answer ended the check for good, while "not deployed" got up to five tries.
+  - Fix: one more try for such an answer. What Hub cannot see stays final, because it would be the same the next time.
+  - Evidence: `test_a_piped_query_is_tried_once_more_and_the_order_says_why`, `test_an_answer_written_wrong_gets_one_more_try_and_a_second_one_ends_it`, `test_a_slip_never_makes_a_sixth_try_or_one_past_the_fourteen_days`.
+- Finding: the task told Orion to close a belief before Hub had judged the evidence.
+  - Fix: that step is gone.
+  - Evidence: `test_the_order_leaves_beliefs_alone_and_says_why_the_last_try_did_not_count`.
+- Found while merging: this adds a source Prime can take on, and main now counts those as something Prime reads (`config/attention_win_test.json`). The test id stays `2026-12-d`, which holds only while `2026-12-d` is not live yet. If PR #5769 is deployed without this, this needs a new id, and that restarts the attention winner test: Juniper's call.
 
 ## Restart required
 

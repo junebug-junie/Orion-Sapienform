@@ -251,7 +251,7 @@ When the shadow distiller stores a high-stakes memory, Orion asks Juniper about 
 | `MEMORY_CONFIRMATION_LOOP_ENABLED` | `true` | Kill switch: stops opening, expiring and applying |
 | `MEMORY_CONFIRMATION_TICK_SEC` | `60` | Ticker period (expire, catch up, reap, open) |
 | `MEMORY_CONFIRMATION_DAILY_CAP` | `3` | New cards per local day, on top of the 5-open cap (0 = none) |
-| `MEMORY_CONFIRMATION_TZ` | `America/Denver` | Whose midnight starts the daily cap's day |
+| `MEMORY_CONFIRMATION_TZ` | `America/Denver` | Whose midnight starts the daily cap's day, and the calendar day printed on each card |
 | `CHANNEL_ATTENTION_LOOP_OUTCOME` | `orion:attention:loop_outcome` | Outcome event channel |
 
 Needs `services/orion-sql-db/manual_migration_memory_confirmation_v1.sql` (indexes) after the episode-memory, walkway-camera and attention-loop-outcome migrations. Eval: `python services/orion-memory-consolidation/evals/run_memory_confirmation_replay_eval.py --scratch-dsn <throwaway admin DSN> [--live-dsn <read-only>]` (counts only).

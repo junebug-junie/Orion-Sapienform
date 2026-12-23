@@ -46,6 +46,9 @@ Rules (each one fails the gate):
      Exception: select_only: {why: ...} with privileges exactly [SELECT]. The role reads the table and
      must not write it. checkpoint_migrations is that case: the boot gate trusts max(v), and setup()
      is the only INSERT.
+     Optional update_columns: [col, ...] limits the entry's UPDATE to those columns. The role file then
+     says GRANT UPDATE (col, ...), and the deploy gate and the live drift check ask about those columns.
+     It needs UPDATE in privileges.
 
 Not checked: the live database (CI has none; issue #4793). Not caught by rule 8: a service that builds its
 Postgres connection in code from parts, with no DSN string in its .env_example or compose file. The seed used live pg_stat_user_tables and pg_stat_statements;
@@ -339,6 +342,13 @@ def _check_privileges(where: str, entry: dict, failures: list[str], *, writer_en
     bad = [p for p in privs if p not in PRIVILEGES]
     if bad:
         failures.append(f"{where}: unknown privilege(s) {bad}; allowed: {', '.join(PRIVILEGES)}")
+    columns = entry.get("update_columns")
+    if columns is not None:
+        if (not isinstance(columns, list) or not columns
+                or any(not isinstance(c, str) or not re.fullmatch(r"[a-z_][a-z0-9_]*", c) for c in columns)):
+            failures.append(f"{where}: update_columns must be a non-empty list of lower-case column names (rule 9)")
+        if "UPDATE" not in privs:
+            failures.append(f"{where}: update_columns limits UPDATE, and privileges {privs} hold no UPDATE (rule 9)")
     select_only = entry.get("select_only")
     if select_only is not None:
         why = str((select_only or {}).get("why") or "").strip() if isinstance(select_only, dict) else ""

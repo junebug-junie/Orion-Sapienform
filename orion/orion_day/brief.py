@@ -34,6 +34,9 @@ from orion.schemas.resource_admission import ResourceRequirementV1
 LETTER_COMPLETION_TOKENS = 13_000
 PROMPT_FRAME_TOKENS = 2_000
 HARNESS_PREFIX_TOKENS = 12_000
+# Orion's replies from concerns they took on (letter_turn.py: at most LETTER_INPUTS_MAX of LETTER_INPUT_CHARS each). The
+# run reads them after this request is sent, so room for a full section is always asked for.
+LETTER_INPUTS_TOKENS = 10_000
 
 
 def minimum_context_tokens(brief: OrionDayRunBriefV1) -> int:
@@ -42,7 +45,7 @@ def minimum_context_tokens(brief: OrionDayRunBriefV1) -> int:
     ctx_per_slot covers it): a heavy day must not be placed on the 65,536-token chat card
     (live /props 2026-09-30) when the pool spills agent work there; a light day still may."""
     return (brief.llm_view.approx_tokens + PROMPT_FRAME_TOKENS + HARNESS_PREFIX_TOKENS
-            + LETTER_COMPLETION_TOKENS)
+            + LETTER_COMPLETION_TOKENS + LETTER_INPUTS_TOKENS)
 
 
 class OrionDayEmptyError(RuntimeError):

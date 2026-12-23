@@ -180,7 +180,7 @@ class LetterVerifyDesk:
             elif st["status"] == "verified_fixed":
                 await self._tell_curiosity(day, st, mine, card)
             elif st["status"] == "waiting_deploy" and card.get("rearm_attempt") != st["attempt"] + 1:
-                if st["rearms"] < lv.MAX_REARMS:
+                if st["rearms"] < lv.MAX_REARMS and st["attempt"] < lv.MAX_ATTEMPTS:
                     waiting.append((day, st, card))
             elif st["status"] == "waiting_deploy" or lv.due(st, now):
                 attempt = st["attempt"] + (st["status"] == "waiting_deploy")
@@ -479,7 +479,7 @@ class LetterVerifyDesk:
                 raise LetterChoreUnavailable("no chat to report to yet")
             await self._desk._note(day, verify={"route_target": target, "route_attempt": attempt})
         return {"pr_url": st["pr_url"], "title": card.get("title") or "", "sha": st["sha"], "merged_at": st["merged_at"],
-                "route_target": target}
+                "slip": st["slip"], "route_target": target}
 
     async def taken(self, order: Any, *, at: Optional[datetime] = None) -> None:
         """The run is registered. A miss is logged and written again at delivery: the order stands."""

@@ -592,7 +592,7 @@ is retired, so off means no letters). Pure parts: `orion/prime/day_letter.py`; I
 
 `PRIME_INTENTION_TAKE_ON_ENABLED` (default true). Design: `docs/superpowers/specs/2026-11-13-choice-as-expected-free-energy-design.md`
 (Step -1). Pure parts: `orion/prime/intention.py` and one adapter per source in `orion/prime/intention_sources/`
-(today: `turn_promise.py`); I/O: `app/prime_loop.py` `_take_on`, `_intention_*`.
+(`turn_promise.py`, `project_step.py`, `project_choice.py`, `chore.py`, `attention_win.py`); I/O: `app/prime_loop.py` `_take_on`, `_intention_*`.
 
 Today a promise Orion makes in chat becomes a Prime concern, and nothing could carry it out. Now Prime has three
 choices about such a concern:
@@ -641,6 +641,18 @@ and that check is never offered again. A yes is one carry run that looks at the 
 chat. The act waits until the chat has the reply, then closes with Hub's words: `verified fixed: ...` (1),
 `still broken: ...` (1), `not deployed (attempt n): ...` (0), `unclear: ...` (0), `never ran: ...` (0). An answer Hub did
 not store is sent again for three days, unless this service restarts first.
+
+**Something that won Orion's attention** (`attention_win:<win id>`, 2026-12-22; design
+`docs/superpowers/specs/2026-12-20-carry-what-woke-me-design.md`). Prime can take it on like a promise, with three
+differences. Prime may hold it for 24 h, and its run has 24 h from the order. The reply goes to the next daily letter, not to a chat (route `next_letter`). Only one is
+open at a time, whatever its source: a second one stays held and unmarked until the first closes. The act closes 1 when
+Hub has stored the reply, before any letter uses it.
+
+Rolling back orion-mind past 2026-12-22 while `orion:prime:intentions` names an `attention_win` (open or done): the older
+image cannot read the record, logs `prime_intentions_load_failed` and starts empty, and its next save overwrites the whole
+record. Open take-ons of every source lose their delivery. So, with orion-mind stopped, run
+`scripts/prime_state_to_plain.py --redis-url <url> --attention-wins-only --apply` before the older image starts. It takes out only
+those entries, keeps the old value for 7 days, and refuses while the record still changes. Without `--apply` it only prints.
 
 - Record: Redis `orion:prime:intentions` (`PrimeIntentionsStateV1`; no quote text is ever stored in Prime's state).
 - Logs: `prime_intention_taken`, `prime_intention_ordered`, `prime_intention_order_unanswered`,

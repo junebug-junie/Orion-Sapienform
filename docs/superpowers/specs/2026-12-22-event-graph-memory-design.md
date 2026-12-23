@@ -145,6 +145,8 @@ If this step fails, the memories are saved as they are today, and the failure is
 
 This step uses the model call path that distill already uses, under the same GPU hold. That path is still listed `unreviewed` in `config/integration/cortex_routing.yaml`. Patch 2 must get it reviewed before it adds a call.
 
+The live call must be the call that was tested: `CALL_OPTIONS`, `TEMPERATURES` and `MAX_TOKENS` from `orion/memory/events/build.py`, on the profile named there (`BUILDER_PROFILE`). Today's distill call turns thinking off, but its `structured_output_method: json_object_only` sends no `response_format`, because the gateway reads that option only when a schema comes with it. Patch 2 passes `response_format` itself, and a test compares the two calls.
+
 ### 4. Time
 
 Each `part_of` link stores `happened_at`, how exact it is (`minute`, `hour`, `day` or `unknown`), and the words it came from. "They operated at 2am" becomes 2am Denver time on the right date. With no stated time it stays `unknown`, and no order is claimed. `occurred_at` keeps its present meaning.
@@ -383,7 +385,7 @@ Patch 3 adds a test that fails when a reader of `confirmation_state` or `resolut
    - For two of the held-out stories, Juniper groups the details before she sees any draft. If her blank grouping differs much from how she corrects drafts, the drafts are steering her, and the report says so.
    - The builder is never shown a gold graph, for tuning or held-out stories, in its prompt or its examples. A test checks that nothing in its input comes from the gold folder.
    - If no second local model is good enough to draft, a plain script lists the details and Juniper groups them. The builder's own model is never used to draft.
-2. Four are for tuning. **Six are held out:** the prompt is never tuned on them, and they are fixed before the first model run.
+2. Four are for tuning. **Six are held out:** the prompt is never tuned on them, and they are fixed before the builder's first run. (Drafts come earlier, and another model makes them.) A story used for tuning is never held out later.
 3. The held-out six include: one event across several chats, two similar events that must stay apart, one conversation with two events, one with no event, one where the cause is stated, and one where it is tempting to invent a cause.
 4. Real stories, their graphs and the raw answers stay on the host in `~/.orion/event-graph-gold/`, readable by the owner only. The repo gets the invented stories, for CI, and the total scores.
 
@@ -408,6 +410,8 @@ Finding every link matters less than inventing none, so the found rate is lower 
 **Six stories is a small test.** It can show that the builder is bad. It cannot prove that it is good. That is why a shadow period follows.
 
 **Stop rule.** If it fails, the prompt may be fixed once using the tuning stories, then it runs on six *new* held-out stories. A second failure ends this design. The four tables are never created, and the report says why.
+
+**A pass belongs to the builder that got it.** Once the tables are in the repo, CI fails after any change to the prompt, the checks, the event contracts, the model, its lane or the profile it names, until a held-out pass of the changed builder is in the repo. It does not see a change to what that profile says, or to the server's own defaults. Patch 2 therefore puts its own row contracts in another file. After a pass the runner refuses every further held-out run, so today a passed builder is frozen. What a later change needs is choice 5 in issue #5796.
 
 ### Shadow period
 
@@ -478,7 +482,7 @@ Not known yet, and measured by Patches 1 and 2: GPU time per conversation, and w
 ## Acceptance checks
 
 - [ ] Patch 0: a chat at 02:47 UTC shows the previous day's date on the card, in winter and in summer time.
-- [ ] Patch 1: the held-out stories were fixed before the first model run, and the report gives the worst of three runs.
+- [ ] Patch 1: the held-out stories were fixed before the builder's first run, and the report gives the worst of three runs.
 - [ ] Patch 1: no real story, name or quote is in the repo.
 - [ ] Patch 2: a failed build still saves every memory, and leaves a `failed` row.
 - [ ] Patch 2: running the same conversation twice adds no second event or link, even when the model groups it differently the second time. Two runs at once leave one build.

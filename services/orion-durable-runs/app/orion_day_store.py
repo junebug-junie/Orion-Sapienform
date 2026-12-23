@@ -44,11 +44,24 @@ async def read_letter_inputs(pool: Any, window_end: datetime) -> list[dict[str, 
     return [dict(r) for r in rows]
 
 
+async def _mark_inputs(conn: Any, letter_date: Any, input_ids: Sequence[str], swallow: type) -> str | None:
+    """Mark the inputs a stored letter was shown. Returns None, or why the mark was not made.
+
+    Its own transaction block: a savepoint when the caller is inside a transaction, so a refused mark is undone alone.
+    Only an error of the type "swallow" is turned into a reason. Any other error is raised."""
+    try:
+        async with conn.transaction():
+            await conn.execute(MARK_INPUTS_SQL, (letter_date, list(input_ids)))
+    except swallow as exc:
+        return f"{type(exc).__name__}: {exc}".strip()[:300]
+    return None
+
+
 async def persist_letter(pool: Any, row: dict[str, Any], input_ids: Sequence[str] = ()) -> dict[str, Any]:
     """Insert the day's letter unless one exists. Returns the STORED row's
-    ``{"run_id", "note_md", "created_at"}`` -- this run's, or the earlier run's that won.
-    ``input_ids``: the letter inputs this letter was shown, marked only when this run's row won.
-    When this run's row won, the result also holds "inputs_mark_error": None, or why the mark was refused."""
+    {"run_id", "note_md", "created_at"} -- this run's, or the earlier run's that won.
+    "input_ids": the letter inputs this letter was shown, marked only when the stored row is this run's.
+    The result then also holds "inputs_mark_error": None, or why the mark was not made."""
     import psycopg
     from psycopg.types.json import Jsonb
 
@@ -63,16 +76,20 @@ async def persist_letter(pool: Any, row: dict[str, Any], input_ids: Sequence[str
         async with conn.transaction():
             inserted = await (await conn.execute(INSERT_LETTER_SQL, params)).fetchone()
             if inserted is not None and input_ids:
-                # The inner block is a savepoint. A mark the database refuses (a lost grant, a changed column) is
-                # undone alone: the day keeps its letter, the inputs stay unused, and the caller is told why.
-                try:
-                    async with conn.transaction():
-                        await conn.execute(MARK_INPUTS_SQL, (row["letter_date"], list(input_ids)))
-                except psycopg.Error as exc:
-                    mark_error = f"{type(exc).__name__}: {exc}".strip()[:300]
+                # Only a refusal is kept as a reason (ProgrammingError: a lost grant, a missing column). It would fail
+                # the same way on every retry, and the day must not lose its letter to it. Anything else is raised
+                # and takes the insert back with it, so the caller retries both: a dropped connection (psycopg leaves
+                # this block without a COMMIT and without an error of its own), a deadlock, a cancelled statement.
+                mark_error = await _mark_inputs(conn, row["letter_date"], input_ids, psycopg.ProgrammingError)
         if inserted is not None:
             return {**dict(inserted), "inputs_mark_error": mark_error}
         existing = await (await conn.execute(SELECT_STORED_SQL, (row["letter_date"],))).fetchone()
+        if existing is not None and input_ids and str(existing["run_id"]) == str(row["run_id"]):
+            # This run's own row, met again (a crash after the commit, a journal retry). The mark changes only rows
+            # still unused, so it is safe to make again, and it repairs a mark that was refused the first time. The
+            # letter is committed, so no error here may cost it: every database error becomes the reason.
+            return {**dict(existing),
+                    "inputs_mark_error": await _mark_inputs(conn, row["letter_date"], input_ids, psycopg.Error)}
     if existing is None:
         raise RuntimeError("orion_day_letter insert conflicted but no row is readable")
     return dict(existing)

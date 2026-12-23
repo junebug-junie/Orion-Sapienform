@@ -5,8 +5,10 @@
 -- Not a migration. Not applied by merging this file. WAITS FOR JUNIPER'S YES. Apply AFTER
 -- services/orion-sql-db/manual_migration_orion_letter_input_v1.sql, once this file is the copy on origin/main:
 --   python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-22_grant_orion_readonly_orion_letter_input.sql
--- After it is live, add it to GRANT_FILES in scripts/check_orion_readonly_blind_live.py. Adding it before fails the
--- next deploy.
+-- That script refuses a file that revokes a table orion_readonly can select as a whole. It never can here unless
+-- someone granted the whole table by hand; then run this file through psql instead.
+-- The blind gate (scripts/check_orion_readonly_blind_live.py, GRANT_FILES) reads whole-table grants only. Listing
+-- this file there checks nothing, so a lost column grant is not noticed: issue #5261.
 -- Idempotent.
 BEGIN;
 SET LOCAL lock_timeout = '10s';

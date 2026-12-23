@@ -214,7 +214,8 @@ class IntentionDeliverResultV1(_Model):
     ``pinged``: it was sent live through the normal outreach gates (quiet hours, the shared daily cap, the
     economy); ``ping_reason`` is the outreach decision's reason either way. ``not_ready``: the run is not
     completed. ``failed``: the run ended without a reply, or outreach's content guards refused the reply (a PASS,
-    an ungrounded internal-signal claim): it is never written into Juniper's thread. ``unavailable``: transient."""
+    an ungrounded internal-signal claim): it is never written into Juniper's thread. On the route next_letter only a
+    reply that is nothing but the word PASS is refused. ``unavailable``: transient."""
 
     schema_version: Literal["intention.deliver_result.v1"] = "intention.deliver_result.v1"
     concern_id: str

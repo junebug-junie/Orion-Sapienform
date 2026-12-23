@@ -85,7 +85,7 @@ All of these ran on 12-22 after the second merge of main and after every fix fro
 ```text
 orion/prime + orion/orion_day                      950 passed
 services/orion-mind/tests                          664 passed
-services/orion-durable-runs/tests                  1819 passed, 3 skipped with a throwaway Postgres 15
+services/orion-durable-runs/tests                  1820 passed, 3 skipped with a throwaway Postgres 15
                                                    1536 passed, 286 skipped without one
 tests/test_attention_win_carry_grants_sql.py       5 passed on Postgres 15
 tests/test_d1_role_sql_postgres.py                 35 passed on a fresh Postgres 15 (every role file applied for real)
@@ -182,6 +182,23 @@ A second review ran by hand in a subagent on the whole diff against main. No blo
 
 Also fixed: the deploy gate said "the column is not in the table" when the whole table was missing. It now says "not in the database".
 
+## Third review, of the two fix commits
+
+A reviewer read only the fixes above, and ran the tests on its own throwaway Postgres 15. One real bug, in the fix for finding 10. The rest were small.
+
+- Finding: if the database connection dropped during the mark, the store reported the letter as stored when it had been rolled back. The run would finish as written with no letter row. The reviewer reproduced it by ending the connection mid-mark.
+  - Fix: only a refusal (a lost grant, a missing column) is kept as a reason. Any other failure of the mark is raised, takes the insert back, and the persist step retries both.
+  - Evidence: `test_a_mark_that_fails_for_any_other_reason_takes_the_letter_back_so_both_are_retried` on Postgres 15: a connection ended mid-mark, and a cancelled statement. Red when every error is kept as a reason.
+- Finding: a mark that failed once was never tried again, and a crash after the commit lost the reason.
+  - Fix: when the same run meets its own row again, it makes the mark again and reports how it went. A repaired mark clears the reason.
+  - Evidence: the last part of `test_a_mark_the_database_refuses_never_takes_the_letter_back`, and the second half of the journal-retry test.
+- Finding: a reply that says "I found nothing" and ends on a PASS line is now stored, and no test said so.
+  - Kept on purpose: the carry prompt asks Orion to say so when they found nothing. A case in `test_next_letter_keeps_a_report_that_has_a_pass_line_in_it` pins it.
+- Finding: three texts still said "a PASS reply is not stored". Fixed: only a reply that is nothing but PASS is refused.
+- Finding: the read grant's header told the reader to list the file in the blind gate. That gate does not read column grants, so listing it checks nothing. The header now says so. The gap itself is issue #5261, which is older than this branch.
+- Finding: the apply script refuses the read grant file if Orion already holds the whole table. That can only happen after a hand grant. The header now says to use psql then.
+- Left as it is: nothing reads `letter_inputs_mark_error` except the run's finish detail and a warning in the log.
+
 ## Open pull requests that touch the same files
 
 Whichever merges second has to merge main again. No two change the same lines as far as checked on 12-22.
@@ -203,7 +220,7 @@ python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-22_grant_orion
 # 2. deploy in this order: orion-hub, orion-durable-runs, orion-mind
 ```
 
-After the read grant is live, add its file to `GRANT_FILES` in `scripts/check_orion_readonly_blind_live.py`. Before that it would fail the next deploy.
+Do not add the read grant's file to `GRANT_FILES` in `scripts/check_orion_readonly_blind_live.py`. That check reads whole-table grants only, so for this column grant it would check nothing (issue #5261).
 
 ## Risks / concerns
 

@@ -280,6 +280,20 @@ def test_a_refused_mark_is_reported_and_a_journal_retry_does_not_forget_it():
         detail = finish_detail(snap.values)
         assert detail["persist_outcome"] == "written" and detail["journal_published"] is True
         assert detail["letter_inputs_mark_error"] == "InsufficientPrivilege: permission denied"
+
+        # A later pass that made the mark after all clears the reason.
+        world, calls = World(), []
+        world.inputs, world.journal_fail = [INPUT], 1
+        real = world.persist_letter
+
+        async def refused_then_repaired(row, input_ids):
+            calls.append(list(input_ids))
+            stored = await real(row, input_ids)
+            return {**stored, "inputs_mark_error": "InsufficientPrivilege: permission denied" if len(calls) == 1 else None}
+
+        world.persist_letter = refused_then_repaired
+        snap = await drive(world.graph(InMemorySaver()), world)
+        assert len(calls) == 2 and finish_detail(snap.values)["letter_inputs_mark_error"] is None
     asyncio.run(scenario())
 
 

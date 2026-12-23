@@ -743,8 +743,10 @@ Contract: `orion/schemas/orion_day.py`. Graph (`app/orion_day_graph.py`):
   `turn_correlation_id`, Prime's `prime_act_id` and the `missed_letters` the turn was told about.
   `carry_forward_expires_at` is NULL: the curiosity carry-forward offer is retired. The same transaction sets
   `used_by_letter_date` on exactly the `orion_letter_input` rows this letter was shown, and only when this run's row won.
-  The mark runs in a savepoint: if the database refuses it, the letter is still stored, the rows stay unused for the next
-  letter, and the finish detail holds the reason in `letter_inputs_mark_error` (null when the mark worked).
+  The mark runs in a savepoint. If the database refuses it (a lost grant, a missing column), the letter is still stored, the
+  rows stay unused, and the finish detail holds the reason in `letter_inputs_mark_error` (null when the mark worked). Any
+  other failure of the mark (a dropped connection, a deadlock) takes the insert back, and `persist` retries both. When the
+  same run meets its own row again, it makes the mark again, which repairs a refused one.
 - The checkpoint keeps only a slim brief; the full brief is read from `durable_admission_runs.request`.
 - Finish detail and the status API's `orion_day` block: `persisted`, `persist_outcome` (`written` /
   `already_written` -- key on this, not on `completed`), `turn_correlation_id`, `prime_act_id`, and

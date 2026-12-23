@@ -500,7 +500,9 @@ def test_next_letter_stores_nothing_without_a_finished_reply():
 def test_next_letter_keeps_a_report_that_has_a_pass_line_in_it():
     """The carry prompt never offers PASS as an answer. A line that says a check passed is part of what Orion found."""
     for text in ("Sensor self-check:\nPASS\n\nThe reading held for two hours.",
-                 "## Pass\nI compared both runs.", "I looked at both runs. The second came back clean. PASS"):
+                 "## Pass\nI compared both runs.", "I looked at both runs. The second came back clean. PASS",
+                 # The prompt asks Orion to say so when they found nothing. That is their reply, with its why.
+                 "I found nothing: the reading was back to normal before I looked.\n\nPASS"):
         d, _ = _letter_desk({**CARRIED_WIN, "harness_steps": {"carry": {"text": text}}})
         res = asyncio.run(d.deliver(_letter_req()))
         assert res.status == "already_delivered" and res.stored

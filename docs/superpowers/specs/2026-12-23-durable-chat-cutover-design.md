@@ -149,3 +149,25 @@ Built on 2026-12-23. Differences from the plan above:
   chat model. The governor runs held turns outside its queue lock.
 - The warm Claude process is keyed on that route name and the window. The first durable turn after a governor start misses it (about 4 s, as the first
   turn after a start does today) and the process is then rebuilt for held turns. A live turn in between (the car) misses once each way.
+
+## Stage F: a chat run holds no GPU (decided 2026-12-23 from the code review, not built yet)
+
+**Why.** A run-long hold can not use the gaps between another run's calls (`free_for` in `orion/gpu_pool/scheduler.py`); a live chat call can. So a
+durable message would wait for a round-up or a background run to end or be recalled (600 s of grace). The review counted about 21 of her 59 turns
+in 7 days that arrived while a run held the chat card. That breaks the "under 2 s added" acceptance. A hold also moves a Deep Thinker
+turn's judge off hecate and shuts other chat calls out of the card for the whole turn.
+
+**What.** `ResourceRequirementV1.lease_scope` gets a second value, `"call"`: the run takes no hold, and each model call asks the pool for its own lease,
+as live chat does. The run keeps its deadline, attempts, restart recovery and driver order. Only `chat.orion_turn` uses it.
+
+1. `AdmissionRuntime`: for such a run `register` asks the pool nothing and raises `hold_seq`; `lease` grants at once with a marker that is truthy but
+   not a hold ref (`_drive` reads `state["lease"]` to notice a dead worker's turn) and still calls `acts.on_grant` and `bids.on_grant`; `execute` skips every heartbeat
+   and keeps the operator-control check, the timer and the deadline; `_recover` cancels the old turn and raises `turn_fence` as for a hold.
+   A listener wait (`hold.retry_at`) still parks the run. `_gpu_lease(state)` must give None for the marker.
+2. Hub: `_turn_result_for` refuses a chat request without a hold (`chat_durable_no_gpu_hold`), because the hold proved that the request came from
+   a real run. Replace that proof: the run must be in `durable_admission_runs`, not ended, with this session and message id. `_generate` must still get the attempt's
+   `timeout_sec` and its finalize reserve, which today only come with `gpu_lease`.
+3. Deploy order: the model forbids unknown values, so orion-cortex-orch and orion-durable-runs before orion-hub submits. Hub must also accept `chat_max_attempts`
+   before durable-runs sends it. Until both are new, a refused submit falls back to live chat.
+
+**Test.** With the real scheduler: a round-up holds the chat card, a chat message comes in, and its first model call is granted in the round-up's gap.

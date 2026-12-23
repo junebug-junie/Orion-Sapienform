@@ -501,3 +501,54 @@ def test_the_live_market_gives_the_embedder_longer_than_a_bid_waits(monkeypatch)
                                                     PHYSIOLOGY_PERSONALITY_EMBED_TIMEOUT_SEC=1.0))
     market = main._build_market()
     assert market.personality._embed_timeout == 1.0 and seen["timeout"] == 30.0
+
+
+def _seven_days(street_per_day, other_per_day):
+    """Distinct texts on each of the 7 judged days."""
+    rows = []
+    for d in range(1, 8):
+        at = datetime.combine((NOW - timedelta(days=d)).date(), datetime.min.time(), tzinfo=timezone.utc) \
+            + timedelta(hours=12)
+        texts = [f"street {d}-{i}" for i in range(street_per_day)] + [f"pipeline {d}-{i}" for i in range(other_per_day)]
+        rows.append(_choice_row(d, at=at, chosen_text=texts[0], alt_texts=tuple(texts[1:])))
+    return rows
+
+
+@pytest.mark.parametrize("street,other,unread,kept", [
+    (8, 0, lambda t: t.startswith("street 1-"), True),        # one whole day unread, 14%: that day is unknown
+    (13, 7, lambda t: t.endswith("-0"), True),                # a true 65%, 10% unread spread over every day
+    (10, 10, lambda t: t.endswith("-0"), False),              # 50%: capped before, and no unread option can save it
+])
+def test_unread_options_below_the_limit_do_not_lift_a_cap_they_could_decide(street, other, unread, kept):
+    async def embed(_doc, text):
+        if unread(text):
+            raise RuntimeError("unread")
+        return _vec_for(text)
+
+    async def run():
+        v = _values(_Pool(tendencies=[_tendency_row()], choices=_seven_days(8, 0)))
+        before = await v.refresh(NOW)
+        v._vec.clear()
+        v._embed, v._pool_getter = embed, lambda: _Pool(tendencies=[_tendency_row()], choices=_seven_days(street, other))
+        for i in range(8):
+            snap = await v.refresh(NOW + timedelta(seconds=i))
+        return before, snap
+
+    before, snap = asyncio.run(run())
+    assert "t-street" in before.caps
+    assert 0 < snap.guard_embed_failed <= 0.2 * snap.shown_options and not snap.caps_kept
+    assert ("t-street" in snap.caps) is kept
+    if kept:
+        assert snap.caps["t-street"] == before.caps["t-street"]
+
+
+def test_bids_on_one_text_share_one_request():
+    async def run():
+        emb = _SlowEmbedder(0.05)
+        v = _values(_Pool(tendencies=[_tendency_row()]), embed=emb, embed_timeout_sec=5.0)
+        await v.refresh(NOW)
+        terms = await asyncio.gather(*(v.term(_care_want_id(), "street") for _ in range(6)))
+        return emb.texts, terms, v._in_flight
+
+    texts, terms, left = asyncio.run(run())
+    assert texts == ["street"] and all(t.care == pytest.approx(0.5) for t in terms) and not left

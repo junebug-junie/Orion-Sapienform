@@ -178,6 +178,7 @@ class PersonalityValues:
         self._embed_timeout = embed_timeout_sec
         self._guard_wait = guard_wait_sec
         self._fill: Optional[asyncio.Task] = None          # the one guard fill in flight
+        self._in_flight: dict[str, asyncio.Task] = {}      # text -> its one request at vector-host
         self._fill_failures: Counter[str] = Counter()      # text -> failed reads, so a bad text goes last
         self.holdback_fraction = holdback_fraction
         self.snapshot: Optional[Snapshot] = None
@@ -250,8 +251,10 @@ class PersonalityValues:
 
     async def _guard(self, snap: Snapshot, shown: Sequence[ShownChoice], now: datetime) -> None:
         """The runaway guard's 7-day shares (module docstring). An option not read yet (failed, or still waiting in
-        the fill) is still a shown option matched to nothing, so it can only lower a share, never raise it; above
-        ``GUARD_MAX_FAILED_SHARE`` of them the previous caps stand."""
+        the fill) is still a shown option matched to nothing, so it can only lower a share, never raise it. So it
+        never makes a cap; above ``GUARD_MAX_FAILED_SHARE`` of them the previous caps stand, and below it a
+        previous cap stands while the unread options could still decide it. Caps live in memory: after a
+        restart there is none until enough is read."""
         if not snap.tendencies:
             return
         # The guard judges CAP_DAYS COMPLETE UTC days ending yesterday (pv.runaway_caps), so read from the
@@ -274,23 +277,28 @@ class PersonalityValues:
             best, _cos, score = pv.best_tendency(vecs[t], snap.tendencies, with_cap=False)
             snap.match_checked += 1
             snap.match_differs += matched[t] != (best.disposition_id if best is not None and score > 0 else None)
-        entries = []
-        failed = 0
-        for s in recent:
-            d = s.occurred_at.astimezone(timezone.utc).date()
-            for t in s.texts:
-                if t not in matched:
-                    failed += 1
-                entries.append((d, matched.get(t)))
+        shown_texts = [(s.occurred_at.astimezone(timezone.utc).date(), t) for s in recent for t in s.texts]
+        entries = [(d, matched.get(t)) for d, t in shown_texts]
+        failed = sum(1 for _d, t in shown_texts if t not in matched)
         snap.shown_options = len(entries)
         snap.shown_matched = sum(1 for _d, tid in entries if tid)
         snap.guard_embed_failed = failed
         if entries and failed / len(entries) > GUARD_MAX_FAILED_SHARE:
             snap.caps_kept = True
-            logger.warning("personality_values_guard_unread failed=%d of %d shown options; previous caps kept",
-                           failed, len(entries))
+            logger.warning("personality_values_guard_unread failed=%d of %d shown options; previous caps kept (%d)",
+                           failed, len(entries), len(self.snapshot.caps) if self.snapshot is not None else 0)
             return
-        snap.caps = pv.runaway_caps(pv.daily_shown_shares(entries), now.astimezone(timezone.utc).date())
+        snap.caps = pv.runaway_caps(pv.daily_shown_shares(entries), today)
+        # A cap needs its share on EVERY day, so one unread day could lift it. A previous cap stands while the
+        # unread options could still be that tendency's own.
+        if failed and self.snapshot is not None:
+            live = {t.disposition_id for t in snap.tendencies}
+            for tid, cap in self.snapshot.caps.items():
+                if tid in snap.caps or tid not in live:
+                    continue
+                if_its = [(d, tid if t not in matched else matched[t]) for d, t in shown_texts]
+                if tid in pv.runaway_caps(pv.daily_shown_shares(if_its), today):
+                    snap.caps[tid] = cap
 
     # --- embedding -----------------------------------------------------------------------------------
 
@@ -300,6 +308,21 @@ class PersonalityValues:
             return self._vec[text]
         if self._embed is None:
             return None
+        # One request per text: a second bid, or the fill, waits on the one in flight. Shielded: a caller that
+        # gives up does not cancel it, so its vector still reaches the cache.
+        task = self._in_flight.get(text)
+        if task is None:
+            task = asyncio.create_task(self._request(text))
+            self._in_flight[text] = task
+
+            def done(t: asyncio.Task) -> None:
+                self._in_flight.pop(text, None)
+                if not t.cancelled():
+                    t.exception()       # retrieved here: every caller may have given up
+            task.add_done_callback(done)
+        return await asyncio.shield(task)
+
+    async def _request(self, text: str) -> Optional[tuple[float, ...]]:
         doc = "physiology-care-" + hashlib.sha1(text.encode("utf-8")).hexdigest()[:16]
         vec = pv.unit(await self._embed(doc, text))
         if vec is not None:
@@ -379,11 +402,9 @@ class PersonalityValues:
             return pv.CareResult(0.0, pv.REASON_NO_TENDENCY)
         try:
             wait = self._embed_timeout if wait is None else min(wait, self._embed_timeout)
-            # Shielded: a short wait gives up on THIS bid, but the embed finishes and fills the cache, so the
-            # same text's next bid has it (``EMBED_HTTP_TIMEOUT_SEC`` bounds the background call).
-            task = asyncio.ensure_future(self._embed_one(text))
-            task.add_done_callback(lambda t: t.cancelled() or t.exception())
-            vec = await asyncio.wait_for(asyncio.shield(task), wait)
+            # A short wait gives up on THIS bid, but the request finishes and fills the cache, so the same
+            # text's next bid has it (``EMBED_HTTP_TIMEOUT_SEC`` bounds it).
+            vec = await asyncio.wait_for(self._embed_one(text), wait)
         except Exception as exc:  # noqa: BLE001 -- fail-open: care 0, said on the decision and in the log
             self.counts["embed_failed"] += 1
             logger.warning("personality_values_care_embed_failed error=%s", type(exc).__name__)
@@ -401,6 +422,8 @@ class PersonalityValues:
             self._refreshing.cancel()
         if self._fill is not None and not self._fill.done():
             self._fill.cancel()
+        for t in list(self._in_flight.values()):
+            t.cancel()
         if self._close is not None:
             try:
                 await self._close()

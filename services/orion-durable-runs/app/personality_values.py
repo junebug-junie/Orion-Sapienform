@@ -32,6 +32,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Optional, Sequence
 
+import numpy as np
+
 from orion.physiology import personality_values as pv
 from orion.physiology.weights import ChoiceRecord, choice_record
 
@@ -112,6 +114,31 @@ def parse_tendency_row(r: Any) -> Optional[pv.Tendency]:
     if d is None or not r.get("disposition_id"):
         return None
     return pv.Tendency(str(r["disposition_id"]), str(r.get("label") or ""), d, w)
+
+
+def match_uncapped(vecs: Sequence[Sequence[float]], tendencies: Sequence[pv.Tendency]) -> list[Optional[str]]:
+    """``pv.best_tendency(v, tendencies, with_cap=False)`` for many vectors at once: the winner's id, or None
+    when nothing scores above 0. One matrix product per vector length instead of a Python loop per pair."""
+    out: list[Optional[str]] = [None] * len(vecs)
+    if not tendencies:
+        return out
+    by_dim: dict[int, list[int]] = {}
+    for i, v in enumerate(vecs):
+        by_dim.setdefault(len(v), []).append(i)
+    for dim, idx in by_dim.items():
+        # A tendency of another length has cosine 0, as in ``pv.best_tendency``.
+        dirs = np.array([t.direction if len(t.direction) == dim else (0.0,) * dim for t in tendencies], dtype=float)
+        m = np.array([vecs[i] for i in idx], dtype=float)
+        norms = np.linalg.norm(m, axis=1)
+        ok = np.isfinite(norms) & (norms > 0.0)
+        m[~ok] = 0.0
+        m[ok] /= norms[ok, None]
+        scores = (m @ dirs.T) * np.array([pv.strength(t.weight) for t in tendencies])
+        best = scores.argmax(axis=1)   # the first of equals, as in ``best_tendency``
+        for row, i in enumerate(idx):
+            if scores[row, best[row]] > 0.0:
+                out[i] = tendencies[int(best[row])].disposition_id
+    return out
 
 
 @dataclass
@@ -219,7 +246,7 @@ class PersonalityValues:
         # One match per distinct text, all at once: a per-option Python loop here froze the event loop for
         # 9-12 s on 5.6k shown options (issue #5219).
         read = [t for t in texts if vecs.get(t) is not None]
-        matched = dict(zip(read, pv.match_uncapped([vecs[t] for t in read], snap.tendencies)))
+        matched = dict(zip(read, match_uncapped([vecs[t] for t in read], snap.tendencies)))
         entries = []
         failed = 0
         for s in recent:

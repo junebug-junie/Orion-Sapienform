@@ -76,8 +76,8 @@ class SchemaNotHealable(RuntimeError):
     """The projection lacks something the pool will not create itself (a table, or a column not in
     BOOT_ADDITIVE_COLUMNS). The operator migration is required; the pool refuses to boot."""
 # LangGraph's checkpoint tables for lease threads live in their own schema. They used to share
-# public.checkpoints with durable-runs, whose resume sweep then listed EVERY checkpoint in that
-# table (alist(None)) every 2 minutes (it still lists every thread): at one lease per inference the pool's threads became most of
+# public.checkpoints with durable-runs, whose resume sweep lists EVERY checkpoint in that table
+# (alist(None)) every 2 minutes: at one lease per inference the pool's threads became most of
 # the table within minutes, the sweep's full scan ran 8+ s, and lease RPCs stalled behind it
 # until callers timed out and left granted leases nobody held (2026-09-25).
 CHECKPOINT_SCHEMA = "gpu_pool"

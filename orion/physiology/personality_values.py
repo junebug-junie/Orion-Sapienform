@@ -138,33 +138,6 @@ def best_tendency(vec: Sequence[float], tendencies: Sequence[Tendency], *, with_
     return best
 
 
-def match_uncapped(vecs: Sequence[Sequence[float]], tendencies: Sequence[Tendency]) -> list[Optional[str]]:
-    """``best_tendency(v, tendencies, with_cap=False)`` for many vectors at once: the winner's id, or None
-    when nothing scores above 0. One matrix product per vector length instead of a Python loop per pair."""
-    import numpy as np   # only the guard needs it; services that read this module without numpy still import
-
-    out: list[Optional[str]] = [None] * len(vecs)
-    if not tendencies:
-        return out
-    by_dim: dict[int, list[int]] = {}
-    for i, v in enumerate(vecs):
-        by_dim.setdefault(len(v), []).append(i)
-    for dim, idx in by_dim.items():
-        # A tendency of another length has cosine 0, as in ``_cos``.
-        dirs = np.array([t.direction if len(t.direction) == dim else (0.0,) * dim for t in tendencies], dtype=float)
-        m = np.array([vecs[i] for i in idx], dtype=float)
-        norms = np.linalg.norm(m, axis=1)
-        ok = np.isfinite(norms) & (norms > 0.0)
-        m[~ok] = 0.0
-        m[ok] /= norms[ok, None]
-        scores = (m @ dirs.T) * np.array([strength(t.weight) for t in tendencies])
-        best = scores.argmax(axis=1)   # the first of equals, as in ``best_tendency``
-        for row, i in enumerate(idx):
-            if scores[row, best[row]] > 0.0:
-                out[i] = tendencies[int(best[row])].disposition_id
-    return out
-
-
 def care_for(vec: Optional[Sequence[float]], tendencies: Sequence[Tendency]) -> CareResult:
     """Care for a want whose object text embeds to ``vec`` (module docstring). Never raises."""
     if vec is None:
@@ -359,7 +332,6 @@ __all__ = [
     "WEIGHT_HALF",
     "apply_caps",
     "best_tendency",
-    "match_uncapped",
     "care_for",
     "care_multiplier",
     "care_funded",

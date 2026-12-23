@@ -16,7 +16,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO_ROOT), str(SERVICE_ROOT)]
 
-from app.personality_values import PersonalityValues, parse_choice_row  # noqa: E402
+from app.personality_values import PersonalityValues, match_uncapped, parse_choice_row  # noqa: E402
 from app.physiology_market import Market  # noqa: E402
 from app.run_bids import want_object_text  # noqa: E402
 from orion.physiology import personality_values as pv  # noqa: E402
@@ -333,3 +333,25 @@ def test_a_refresh_at_live_size_does_not_freeze_the_event_loop():
     worst, snap = asyncio.run(longest_stall())
     assert snap.shown_options == 5600 and snap.guard_embed_failed == 0 and snap.shown_matched > 0
     assert worst < 2.0, f"the refresh held the event loop for {worst:.1f} s"
+
+
+def test_match_uncapped_names_the_same_winner_as_best_tendency():
+    import random
+
+    rng = random.Random(7)
+    ts = [pv.Tendency(f"t{k}", "", pv.unit([rng.gauss(0, 1) for _ in range(DIM)]), rng.uniform(0, 40), 0.1)
+          for k in range(6)]
+    ts.append(pv.Tendency("short", "", pv.unit([1.0, 1.0]), 1e6))          # another embedding length
+    ts.append(pv.Tendency("twin", "", ts[0].direction, ts[0].weight))      # a tie: the first one wins
+    vecs = [[rng.gauss(0, 1) for _ in range(DIM)] for _ in range(300)]
+    vecs += [[-x for x in ts[0].direction], [0.0] * DIM, [float("nan")] * DIM, [2.0, 1.0], list(ts[0].direction)]
+
+    def one(v):
+        best, _c, score = pv.best_tendency(v, ts, with_cap=False)
+        return best.disposition_id if best is not None and score > 0 else None
+
+    want = [one(v) for v in vecs]
+    assert match_uncapped(vecs, ts) == want
+    assert None in want and "short" in want and len(set(want)) > 5         # every branch is really compared
+    assert match_uncapped(vecs, []) == [None] * len(vecs)
+    assert match_uncapped([], ts) == []

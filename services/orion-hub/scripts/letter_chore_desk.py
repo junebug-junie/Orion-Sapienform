@@ -199,13 +199,13 @@ class LetterChoreDesk:
             ended = LET_GO_RUNNING_REASON if let_go else ENDED_REASON
             await self._event(day, "unclear", {"concern_id": lc.concern_id_for(day), "act_id": card.get("act_id"),
                                                "run_id": run_id, "reason": ended,
-                                               "cause": "let_go" if let_go else lc.ended_cause(events)})
+                                               "cause": lc.no_reply_cause(events, let_go=let_go)})
             await self._note(day, verdict="unclear", reason=ended)
             await self._close_now(day, card, [])
             return {"stored": False, "ran": True}
         facts = {"concern_id": lc.concern_id_for(day), "act_id": card.get("act_id"), "run_id": run_id,
                  "reason": LET_GO_REASON if let_go else clean_reason(reason, hashes_loader=self._hashes_loader),
-                 "cause": "let_go" if let_go else "no_record" if reason == lc.NO_RECORD else "no_gpu"}
+                 "cause": lc.no_reply_cause(events, let_go=let_go)}
         await self._event(day, "never_ran", facts)
         await self._note(day, verdict="never_ran", reason=facts["reason"])
         await self._close_now(day, card, [])
@@ -273,7 +273,7 @@ class LetterChoreDesk:
         receipts = [x for found in lists for x in found]
         ran = lc.parts_ran(receipts, day, lengths) if lists else None
         read = lc.parts_read(receipts, day, lengths)
-        verdict = lc.judge(lc.read_reply(text, repo=repo_name()), parts=len(lengths), read=read, ran=ran,
+        verdict = lc.judge(lc.with_cut_short(lc.read_reply(text, repo=repo_name()), step), parts=len(lengths), read=read, ran=ran,
                            sized=lc.has_lengths(receipts))
         if verdict["kind"] == "review":
             # Unread is asked again later, never guessed: a link alone does not show that this run opened it.

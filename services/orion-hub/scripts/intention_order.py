@@ -169,8 +169,17 @@ def _parse_ts(value: Any) -> Optional[datetime]:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 # A repeat delivery keeps the first row. The SELECT after it is the proof.
 LETTER_INPUT_INSERT_SQL = (
-    "INSERT INTO orion_letter_input (correlation_id, source, ref, about_ref, reply_text, stored_at) "
-    "VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (correlation_id) DO NOTHING")
+    "INSERT INTO orion_letter_input (correlation_id, source, ref, about_ref, tool_calls, reply_text, stored_at) "
+    "VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (correlation_id) DO NOTHING")
+# What the turn did, from its own recorded steps. Finding or listing tools is not a look at anything.
+TURN_TOOLS_SQL = """
+SELECT count(DISTINCT s.step_index) AS steps,
+       count(DISTINCT b->>'id') FILTER (WHERE b->>'type' = 'tool_use' AND b->>'name' NOT IN ('ToolSearch', 'TodoWrite')) AS tools
+  FROM orion_turn_step s
+  LEFT JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(s.step #> '{raw,message,content}') = 'array'
+                                              THEN s.step #> '{raw,message,content}' ELSE '[]'::jsonb END) b ON true
+ WHERE s.correlation_id = $1
+"""
 LETTER_INPUT_STORED_SQL = "SELECT 1 FROM orion_letter_input WHERE correlation_id = $1"
 DELIVERED_SQL = "SELECT 1 FROM chat_history_log WHERE correlation_id = $1 AND session_id = $2 LIMIT 1"
 FAILED_RUN = frozenset({"failed", "cancelled", "abandoned"})
@@ -856,13 +865,19 @@ class IntentionDesk:
         source = str(carry.get("source") or "")
         if not source:
             return self._deliver_result(req, "unavailable", detail="the run does not say which source it carried")
+        about = carry.get("quote_ref") or None
+        if source == "attention_win" and about is None:
+            # The adapter always names the win, so this is a bug. A row without it could never be joined back to its win.
+            logger.error("letter_input_no_win corr=%s run=%s", req.correlation_id, req.run_id)
+            return self._deliver_result(req, "failed", detail="the run does not say which win it was about")
         pool = self._pool_provider()
         if pool is None:
             return self._deliver_result(req, "unavailable", detail="postgres_pool_unavailable")
         try:
             async with pool.acquire() as conn:
+                tools = await self._turn_tools(conn, step)
                 await conn.execute(LETTER_INPUT_INSERT_SQL, req.correlation_id, source,
-                                   f"{OBJECT_PREFIX}{req.concern_id}", carry.get("quote_ref") or None, text, self._clock())
+                                   f"{OBJECT_PREFIX}{req.concern_id}", about, tools, text, self._clock())
                 stored = bool(await conn.fetchval(LETTER_INPUT_STORED_SQL, req.correlation_id))
         except Exception as exc:  # noqa: BLE001 -- split: code bugs fail closed; outages retry
             detail = f"letter input: {type(exc).__name__}: {exc}"
@@ -873,7 +888,22 @@ class IntentionDesk:
         if not stored:
             return self._deliver_result(req, "unavailable", detail="the letter input row is not readable")
         return self._deliver_result(req, "already_delivered", stored=True, reply_chars=len(text),
-                                    detail="stored for the next daily letter; no chat ping")
+                                    detail="tool calls in that turn: " + ("not known" if tools is None else str(tools)))
+
+    async def _turn_tools(self, conn: Any, step: Mapping[str, Any]) -> Optional[int]:
+        """How many tools the turn that wrote the reply called, or None when its record is missing or has holes: a 0 is only
+        said when every step was stored. Never costs Orion the reply."""
+        turn, debug = step.get("turn_correlation_id"), step.get("debug") or {}
+        if not turn:
+            return None
+        try:
+            row = await conn.fetchrow(TURN_TOOLS_SQL, str(turn))
+            steps, tools = int(row["steps"]), int(row["tools"])
+            expected = int(debug["harness_step_count"])
+        except Exception as exc:  # noqa: BLE001 -- the reply matters more than its count
+            logger.warning("letter_input_tools_unread turn=%s err=%s: %s", turn, type(exc).__name__, exc)
+            return None
+        return tools if 0 < expected <= steps else None
 
     def _chore_redis(self) -> Any:
         if self._chore_redis_provider is None:

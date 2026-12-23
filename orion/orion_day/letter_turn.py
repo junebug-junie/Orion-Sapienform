@@ -113,6 +113,15 @@ CITE_LETTER_INPUTS = (
 _ANY_REF = re.compile(r"\[([a-z_]+:[^\]\s]+)\]")
 
 
+def looked_line(tool_calls: Any) -> str:
+    """What the turn's own record says about whether Orion looked at anything before writing the reply."""
+    if tool_calls is None:
+        return "Not known whether that turn looked anything up."
+    if tool_calls == 0:
+        return "That turn looked nothing up: no tool was called, so the reply is what I thought, not what I found."
+    return f"Tool calls in that turn: {tool_calls}."
+
+
 def letter_input_lines(inputs: Sequence[Mapping[str, Any]]) -> str:
     """The section, or "" with no inputs. Each reply is quoted line by line, so its own headings stay inside it.
 
@@ -130,7 +139,8 @@ def letter_input_lines(inputs: Sequence[Mapping[str, Any]]) -> str:
         if len(quoted) > LETTER_INPUT_CHARS:
             quoted = quoted[:LETTER_INPUT_CHARS].rstrip() + "\n> (cut here: the reply was longer)"
         what = "something that won my attention" if row["source"] == "attention_win" else str(row["source"])
-        out.append(f"### [{row['ref']}] I took on {what}; my reply was stored {when}\n{quoted}")
+        out.append(f"### [{row['ref']}] I took on {what}; my reply was stored {when}\n"
+                   f"{looked_line(row.get('tool_calls'))}\n{quoted}")
     return "\n\n".join(out)
 
 

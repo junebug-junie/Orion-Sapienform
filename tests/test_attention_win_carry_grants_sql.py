@@ -20,7 +20,7 @@ FILES = ("services/orion-sql-db/manual_migration_attention_win_offer_v1.sql",
          "scripts/sql/2026-12-22_grant_orion_readonly_orion_letter_input.sql")
 STORE = "services/orion-durable-runs/app/orion_day_store.py"
 HUB_ORDER = "services/orion-hub/scripts/intention_order.py"
-READABLE = ["correlation_id", "source", "ref", "about_ref", "reply_text", "stored_at", "used_by_letter_date"]
+READABLE = ["correlation_id", "source", "ref", "about_ref", "tool_calls", "reply_text", "stored_at", "used_by_letter_date"]
 VIEW_COLUMNS = ["win_id", "source", "won_at", "what_happened", "evidence_ref", "salience"]
 INSERT = "INSERT INTO orion_letter_input (correlation_id, source, ref, reply_text) VALUES (%s, 'attention_win', 'intention:x', 'r')"
 
@@ -136,14 +136,35 @@ def test_the_statements_the_two_services_run_are_the_ones_their_roles_may_run(co
     stored = percent_style(sql_constant(HUB_ORDER, "LETTER_INPUT_STORED_SQL"))
     read, mark = sql_constant(STORE, "LETTER_INPUTS_SQL"), sql_constant(STORE, "MARK_INPUTS_SQL")
     at = datetime(2026, 12, 21, 12, tzinfo=timezone.utc)
-    assert as_role(conn, "orion_hub", insert, "c1", "attention_win", "intention:x", "attention_win:w1", "what I did", at) == 1
+    assert as_role(conn, "orion_hub", insert, "c1", "attention_win", "intention:x", "attention_win:w1", 3, "what I did", at) == 1
     # Orion can join their reply to the win it was about (review of PR #5758, question 3).
     assert as_role(conn, "orion_readonly", "SELECT ref, about_ref FROM orion_letter_input") == [("intention:x", "attention_win:w1")]
     assert as_role(conn, "orion_hub", stored, "c1") == [(1,)]
     rows = as_role(conn, "orion_durable_runs", read, at - timedelta(days=3), at + timedelta(hours=1), 5)
-    assert [(r[0], r[3]) for r in rows] == [("c1", "what I did")]
+    assert [(r[0], r[3], r[4]) for r in rows] == [("c1", 3, "what I did")]
     assert as_role(conn, "orion_durable_runs", mark, date(2026, 12, 21), ["c1"]) == 1
     assert as_role(conn, "orion_durable_runs", read, at - timedelta(days=3), at + timedelta(hours=1), 5) == []
     # Each statement belongs to one service: the other role is refused it.
     refused(conn, "orion_hub", mark, date(2026, 12, 22), ["c1"])
-    refused(conn, "orion_durable_runs", insert, "c2", "attention_win", "intention:x", "attention_win:w2", "r", at)
+    refused(conn, "orion_durable_runs", insert, "c2", "attention_win", "intention:x", "attention_win:w2", None, "r", at)
+
+
+def test_hub_counts_the_tools_a_turn_called_from_its_recorded_steps(conn):
+    """The step shapes are the live ones: a tool call is a block in an assistant message, and most steps have none."""
+    from psycopg.types.json import Jsonb
+
+    conn.execute("DROP TABLE IF EXISTS orion_turn_step")
+    conn.execute((REPO / "services/orion-sql-db/manual_migration_orion_record_v1.sql").read_text())
+    conn.execute("GRANT SELECT ON orion_turn_step TO orion_hub")   # as in the role file
+
+    def tool(i, name):
+        return {"type": "tool_use", "id": i, "name": name}
+    for turn, contents in (("looked", [None, "text", [{"type": "text"}, tool("a", "Bash"), tool("b", "Read")], [tool("a", "Bash")],
+                                       [{"type": "tool_result", "tool_use_id": "a"}]]),
+                           ("guessed", [None, [{"type": "text"}], [tool("c", "ToolSearch")]])):
+        for i, content in enumerate(contents):
+            step = {"raw": {"message": {"content": content}} if content is not None else {"type": "system"}}
+            conn.execute("INSERT INTO orion_turn_step (correlation_id, step_index, kind, summary, step, recorded_at) "
+                         "VALUES (%s, %s, 'k', 's', %s, now())", (turn, i, Jsonb(step)))
+    sql = percent_style(sql_constant(HUB_ORDER, "TURN_TOOLS_SQL"))
+    assert [as_role(conn, "orion_hub", sql, t) for t in ("looked", "guessed", "unknown")] == [[(5, 2)], [(3, 0)], [(0, 0)]]

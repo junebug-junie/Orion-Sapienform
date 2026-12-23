@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from scripts.intention_order import (
-    DELIVERED_SQL, LETTER_INPUT_INSERT_SQL, LETTER_INPUT_STORED_SQL, IntentionDesk, build_carry_request,
+    DELIVERED_SQL, LETTER_INPUT_INSERT_SQL, LETTER_INPUT_STORED_SQL, TURN_TOOLS_SQL, IntentionDesk, build_carry_request,
 )
 from scripts.orion_day_order import DurableUnavailable
 from orion.schemas.durable_run import DurableRunRequestV1
@@ -420,7 +420,7 @@ class LetterConn(Conn):
 
     def __init__(self, row=None, fail=None):
         super().__init__(row)
-        self.inputs, self.fail = {}, fail
+        self.inputs, self.fail, self.turn = {}, fail, {"steps": 46, "tools": 13}
 
     async def execute(self, sql, *args):
         assert sql == LETTER_INPUT_INSERT_SQL
@@ -431,6 +431,14 @@ class LetterConn(Conn):
     async def fetchval(self, sql, *args):
         assert sql == LETTER_INPUT_STORED_SQL
         return 1 if args[0] in self.inputs else None
+
+    async def fetchrow(self, sql, *args):
+        if sql != TURN_TOOLS_SQL:
+            return await super().fetchrow(sql, *args)
+        assert args == (TURN_ID,)
+        if isinstance(self.turn, Exception):
+            raise self.turn
+        return self.turn
 
 
 def _letter_desk(run, **kw):
@@ -446,7 +454,10 @@ def _letter_req():
                               correlation_id=intention_correlation_id(CID), route="next_letter")
 
 
-CARRIED_WIN = {**COMPLETED, "carry": {"source": "attention_win", "route": "next_letter", "quote_ref": f"attention_win:{WIN}"}}
+TURN_ID = "74f952f0-16b7-5481-a385-5488f98fcfe5"
+CARRIED_WIN = {**COMPLETED, "harness_steps": {"carry": {**COMPLETED["harness_steps"]["carry"], "turn_correlation_id": TURN_ID,
+                                                        "debug": {"harness_step_count": 46}}},
+               "carry": {"source": "attention_win", "route": "next_letter", "quote_ref": f"attention_win:{WIN}"}}
 
 
 def test_an_attention_win_order_submits_one_run_for_the_next_letter():
@@ -482,7 +493,7 @@ def test_next_letter_stores_the_reply_once_and_answers_with_the_row_as_proof():
         res = asyncio.run(d.deliver(_letter_req()))
         assert res.status == "already_delivered" and res.stored and res.pinged is False and res.reply_chars > 0
     corr = intention_correlation_id(CID)
-    assert d.conn.inputs == {corr: (corr, "attention_win", f"intention:{CID}", f"attention_win:{WIN}", "I browsed the PRs; two stand out.", NOW)}
+    assert d.conn.inputs == {corr: (corr, "attention_win", f"intention:{CID}", f"attention_win:{WIN}", 13, "I browsed the PRs; two stand out.", NOW)}
     assert out.offers == [] and out.recorded == []
 
 
@@ -491,6 +502,8 @@ def test_next_letter_stores_nothing_without_a_finished_reply():
                         ({**CARRIED_WIN, "harness_steps": {"carry": {"text": " "}}}, "failed"),
                         ({**CARRIED_WIN, "harness_steps": {"carry": {"text": "PASS"}}}, "failed"),
                         ({**CARRIED_WIN, "harness_steps": {"carry": {"text": "**PASS.**\n"}}}, "failed"),
+                        # A reply nobody can join to its win is an error, not a row with a hole in it.
+                        ({**CARRIED_WIN, "carry": {"source": "attention_win", "route": "next_letter"}}, "failed"),
                         ({**CARRIED_WIN, "carry": {}}, "unavailable")):
         d, _ = _letter_desk(run)
         assert asyncio.run(d.deliver(_letter_req())).status == status
@@ -506,7 +519,17 @@ def test_next_letter_keeps_a_report_that_has_a_pass_line_in_it():
         d, _ = _letter_desk({**CARRIED_WIN, "harness_steps": {"carry": {"text": text}}})
         res = asyncio.run(d.deliver(_letter_req()))
         assert res.status == "already_delivered" and res.stored
-        assert [row[4] for row in d.conn.inputs.values()] == [text]
+        assert [row[5] for row in d.conn.inputs.values()] == [text]
+
+
+def test_next_letter_says_how_much_the_turn_looked_up_and_a_zero_only_when_every_step_was_stored():
+    for turn, stored, said in (({"steps": 46, "tools": 0}, 0, "0"), ({"steps": 45, "tools": 0}, None, "not known"),
+                               ({"steps": 0, "tools": 0}, None, "not known"), (OSError("down"), None, "not known")):
+        d, _ = _letter_desk(CARRIED_WIN)
+        d.conn.turn = turn
+        res = asyncio.run(d.deliver(_letter_req()))
+        assert res.status == "already_delivered" and res.detail == f"tool calls in that turn: {said}"
+        assert [row[4] for row in d.conn.inputs.values()] == [stored]
 
 
 def test_next_letter_waits_for_a_missing_table_and_fails_on_a_refused_value():

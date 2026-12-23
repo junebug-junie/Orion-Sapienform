@@ -27,7 +27,7 @@ SELECT_STORED_SQL = "SELECT run_id, note_md, created_at FROM orion_day_letter WH
 LETTER_INPUT_LOOKBACK = timedelta(days=3)
 # The letter is about the closed day, so an input stored after that day's end belongs to the next letter.
 LETTER_INPUTS_SQL = """
-SELECT correlation_id, source, ref, reply_text, stored_at FROM orion_letter_input
+SELECT correlation_id, source, ref, tool_calls, reply_text, stored_at FROM orion_letter_input
 WHERE used_by_letter_date IS NULL AND stored_at >= %s AND stored_at < %s
 ORDER BY stored_at, correlation_id LIMIT %s
 """

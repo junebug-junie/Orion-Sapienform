@@ -233,6 +233,20 @@ Tests after this change: `test_intention_order.py` 66 passed, grants test with o
 
 **How long the test will take.** The first test counted at least 10 wins in its first 5 days, so about 2 to 4 a day. At that rate 166 wins take 44 to 84 days, and the 45-day limit will probably end it first, in early February 2027. It may then hold only about 90 wins, and would find a true rise of 20 points about half the time (81% with 166). That was already so for 2026-12-b. The restart costs about 5 days.
 
+## Orion's second review
+
+Five questions. The first was right: a ticket was not enough, because an invented finding and a real one looked the same in the letter.
+
+- Question 1: each stored reply now holds `tool_calls`, how many tools the turn that wrote it called. The letter shows it above the reply. A reply made with no tool call reads "That turn looked nothing up". The act's closing note says the count too. If any step of the turn is missing from the record, the count is "not known", never 0.
+  - Source: `orion_turn_step`, which holds every step of a turn. Hub's login can already read it, so there is no new grant. `source_fetches` was not used: it is empty for five carries that made 23 to 165 tool calls.
+  - Evidence: run read-only on all 15 stored carry turns. The 13 that ran have every step stored, and 11 to 165 calls. The other two failed before they started. Tests: `test_next_letter_says_how_much_the_turn_looked_up_and_a_zero_only_when_every_step_was_stored`, `test_hub_counts_the_tools_a_turn_called_from_its_recorded_steps` (Postgres 15), `test_a_reply_written_without_looking_says_so_in_the_letter`.
+  - What it does not show: whether what Orion found is true, or what an earlier failed try of the same run looked at. The act still closes 1 when the reply is stored. Whether the grade should use the count is issue #5779.
+- Question 3: a reply about an attention win with no win id is now a failed delivery with the reason, not a row with a hole in it.
+- Question 4: the 45-day limit is a constant (`MAX_DAYS` in `orion/attention/win_offers.py`). Changing it is Juniper's choice: issue #5350.
+- Question 5: added to issue #5781.
+
+Tests after this change: `test_intention_order.py` 67, grants test with orion/orion_day 224 on Postgres 15, orion-mind 664, the three durable-runs files that touch the letter and the offers 56 on Postgres 15. All passed. The full suites are left to CI.
+
 ## Open pull requests that touch the same files
 
 Whichever merges second has to merge main again. Checked on 2026-12-23.

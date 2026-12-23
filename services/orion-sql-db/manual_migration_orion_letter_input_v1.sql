@@ -11,6 +11,8 @@
 --               (prime_thought_attention.woke_ref, which Orion reads already). It names a win Orion took on, so it is an
 --               offered one: it says nothing about any other win.
 --   reply_text  Orion's own reply, whole.
+--   tool_calls  how many tools the turn that wrote the reply called (orion_turn_step). 0: it looked nothing up. NULL: not
+--               known, because that turn's steps were not all recorded.
 --
 -- Grants are separate files: scripts/sql/2026-12-22_grant_services_attention_win_carry.sql (the two services) and
 -- scripts/sql/2026-12-22_grant_orion_readonly_orion_letter_input.sql.
@@ -22,6 +24,7 @@ CREATE TABLE IF NOT EXISTS orion_letter_input (
     source text NOT NULL,
     ref text NOT NULL,
     about_ref text,
+    tool_calls integer CHECK (tool_calls >= 0),
     reply_text text NOT NULL CHECK (length(btrim(reply_text)) > 0),
     stored_at timestamptz NOT NULL DEFAULT now(),
     used_by_letter_date date

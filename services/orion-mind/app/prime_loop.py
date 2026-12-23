@@ -2003,7 +2003,7 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
             return
         stored = result.status == "already_delivered" and result.stored
         told = op.deliver_detail if op.deliver_status == "published" else "delivered earlier"
-        where = ("stored for my next daily letter" if op.route == "next_letter"
+        where = (f"stored for my next daily letter ({result.detail or 'no detail'})" if op.route == "next_letter"
                  else f"in the chat thread {op.route_target} ({told})")
         note = (f"carried: the reply is {where}"
                 if stored else f"the reply was not stored: {result.status} ({result.detail or 'no detail'})")

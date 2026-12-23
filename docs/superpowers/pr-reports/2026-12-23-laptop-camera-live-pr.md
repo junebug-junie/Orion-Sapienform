@@ -153,6 +153,31 @@ Not built. Nothing deployed.
 - Finding (Orion): only fake connections tested that the card queries drop laptop people.
   - Fix: a Postgres test per opener.
   - Evidence: `test_each_openers_own_sql_leaves_out_people_at_the_laptop`; removing any one of the four filters fails it
+- Finding (Orion, second review): with the laptop on the office desk, one sit-down has two open stretches, and "here since" jumped to whichever camera saw her last.
+  - Fix: the stretch that began first speaks. The two visit rows stay, one per camera; the guide has a query that lists overlaps.
+  - Evidence: `test_one_sit_down_seen_by_two_cameras_keeps_its_first_start`
+- Finding (Orion, second review): the "no cards from the laptop" rule read a missing or misspelled file as "no quiet cameras".
+  - Fix: a missing file, an unknown key or a value that is not true/false is an error. Then no camera opens a card, and the log says so. The quiet cameras are logged at start.
+  - Evidence: `test_no_camera_opens_a_card_when_the_quiet_list_cannot_be_read`, `test_a_quiet_camera_flag_that_cannot_be_read_is_an_error_not_an_empty_list`
+- Finding (Orion, second review): the brightness log never said how bright the held-back pictures were.
+  - Fix: their darkest and brightest, and how often the eye changed state, in the same 10-minute line.
+  - Evidence: `test_the_brightness_log_line_keeps_the_dimmest_picture`
+- Finding (Orion, second review): nothing stopped someone tuning crops past the 10 s gap that splits one person.
+  - Fix: a test over the real config of both services, and a comment beside the number.
+  - Evidence: `test_crops_stay_under_the_gap_that_splits_one_person_even_after_a_missed_look`
+
+## Load before the laptop
+
+There is no "before" once it runs, so here it is. All times 2026-12-23 UTC.
+
+| What | 03:51 (Orion) | 04:21 |
+|---|---|---|
+| Scene rows in 10 min, walkway / cam0 | 89 / 67 | 90 / 69 |
+| Detector tasks in 10 min, walkway / cam0 | 239 / 96 | 238 / 94 |
+| `orion-athena-vision-host` CPU | 71% | 73% |
+
+Whole hours over the 7 days before, scene rows per 10 minutes: cam0 median 67.8, lowest 63.8; walkway median 88.8, lowest 61.7.
+Trip value: cam0 under 60, averaged over an hour. The guide says what to change then.
 
 ## Restart required
 
@@ -175,6 +200,9 @@ Nothing until Juniper says yes. Then, in this order:
 - Severity: medium
 - Concern: UNVERIFIED on the laptop: that brightness 16 catches its shutter, that pausing frees the camera for a call, and that a dim evening stays above that limit.
 - Mitigation: the first-start list in `docs/operations/carbon-webcam.md`.
+- Severity: medium
+- Concern: no face match can overrule "Juniper (probably)" today. Nobody has a confident-match level yet (`accept_at` was empty for every person on 2026-12-23), and nothing at the laptop can correct a wrong name (issue #5754).
+- Mitigation: Juniper's call: keep "(probably)", or leave `carbon` out of the starting guess, and then everyone there reads "someone I don't know".
 - Severity: low
 - Concern: disk. The one-hour picture store would hold about 0.3 GB at 640x480 or 0.7 GB at 1280x720 (measured on office pictures re-encoded at the laptop's quality). It sits on athena's root disk, which has 31 GB free (84% used). Crop rows grow by at most about 55 MB in an 8-hour day, on the Postgres disk (559 GB free).
 - Mitigation: check both after the first day.

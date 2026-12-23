@@ -158,6 +158,14 @@ streams:
     # Crops on every second look, about the office's rate: person crops are
     # never pruned, and one per look would store ~11,500 a day (~110 MB) of one
     # person sitting still.
+    #
+    # Keep these three in order: seconds between looks (2.4) <= seconds between
+    # crops (4.8), and crops plus one missed look well under orion-sql-writer's
+    # VISION_INDIVIDUALS_CONTINUATION_GAP_SEC (10). Past it, one person at rest
+    # becomes many. A router test checks it. The crop PICTURE has its own limit,
+    # VISION_CROP_THUMB_MIN_INTERVAL_SEC (10, orion-vision-host): it only decides
+    # how many pictures are kept, never who is who. To look less often, set both
+    # tiers and this to 3.9.
     crops_min_seconds_between: 4.8
     baseline:
       task_type: retina_fast

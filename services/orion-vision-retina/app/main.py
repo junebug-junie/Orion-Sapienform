@@ -76,6 +76,9 @@ class RetinaService:
         self._is_webcam = self.settings.RETINA_SOURCE_TYPE.strip().lower() == "webcam"
         self._dimmest: Optional[float] = None  # since the last brightness log line
         self._covered_pictures = 0
+        self._covered_min: Optional[float] = None
+        self._covered_max: Optional[float] = None
+        self._eye_state_changes = 0
         self._brightness_logged_at = 0.0
         self._ring_publish_tasks: set[asyncio.Task] = set()
         self._self_look_task: Optional[asyncio.Task] = None
@@ -573,21 +576,28 @@ class RetinaService:
         if state != self.metrics.eye_state:
             logger.info(f"[RETINA] eye_state {self.metrics.eye_state} -> {state}")
             self.metrics.eye_state = state
+            self._eye_state_changes += 1
 
     def _note_brightness(self, level: float, *, covered: bool) -> None:
-        """One log line every 10 minutes: the dimmest picture that was sent, and how
-        many were held back as black (a closed shutter would hide the dimmest)."""
+        """One log line every 10 minutes: the dimmest picture that was sent, how many were
+        held back as black and how bright those were, and how often the eye changed state.
+        Enough to set the limit from, and to see an evening that hovers around it."""
         self.metrics.eye_brightness = round(level, 1)
         if covered:
             self._covered_pictures += 1
+            self._covered_min = level if self._covered_min is None else min(self._covered_min, level)
+            self._covered_max = level if self._covered_max is None else max(self._covered_max, level)
         else:
             self._dimmest = level if self._dimmest is None else min(self._dimmest, level)
         now = time.monotonic()
         if not self._brightness_logged_at or now - self._brightness_logged_at >= 600:
             dimmest = "none" if self._dimmest is None else f"{self._dimmest:.1f}"
+            held = "none" if self._covered_min is None else f"{self._covered_min:.1f}-{self._covered_max:.1f}"
             logger.info(f"[RETINA] eye_brightness now={level:.1f} dimmest_sent={dimmest} "
-                        f"held_back={self._covered_pictures} covered_at={self.settings.RETINA_COVERED_MAX_BRIGHTNESS:g}")
+                        f"held_back={self._covered_pictures} held_back_brightness={held} "
+                        f"state_changes={self._eye_state_changes} covered_at={self.settings.RETINA_COVERED_MAX_BRIGHTNESS:g}")
             self._dimmest, self._covered_pictures, self._brightness_logged_at = None, 0, now
+            self._covered_min, self._covered_max, self._eye_state_changes = None, None, 0
 
     async def capture_once(self) -> bool:
         self._sample_attempted = True

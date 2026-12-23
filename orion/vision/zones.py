@@ -90,12 +90,29 @@ def load_no_rhythm_streams(path: Optional[str | Path] = None) -> frozenset[str]:
     return _streams_with_false("rhythm", path)
 
 
+STREAM_KEYS = frozenset({"zones", "asks", "rhythm"})
+
+
 def _streams_with_false(key: str, path: Optional[str | Path]) -> frozenset[str]:
+    """Raises when the file is missing, a flag is not true/false, or a stream has a key nobody reads (a
+    misspelled ``asks``): these flags are promises, and "no file" must not read as "nothing was promised"."""
     p = Path(path or os.getenv("VISION_ZONES_PATH") or DEFAULT_ZONES_PATH)
-    if not p.exists():
-        return frozenset()
     raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
-    return frozenset(str(s) for s, cfg in (raw.get("streams") or {}).items() if (cfg or {}).get(key) is False)
+    streams = raw.get("streams") or {}
+    if not streams:
+        raise ValueError(f"{p}: no streams")
+    out = set()
+    for stream_id, cfg in streams.items():
+        cfg = cfg or {}
+        unknown = set(cfg) - STREAM_KEYS
+        if unknown:
+            raise ValueError(f"{p}: {stream_id} has unknown keys {sorted(map(str, unknown))}")
+        value = cfg.get(key, True)
+        if not isinstance(value, bool):
+            raise ValueError(f"{p}: {stream_id}.{key} must be true or false, got {value!r}")
+        if value is False:
+            out.add(str(stream_id))
+    return frozenset(out)
 
 
 def zone_for_box(

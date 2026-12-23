@@ -655,14 +655,14 @@ def open_office_ask(conn, row: dict, records: Sequence[Record], overlap: Mapping
     its own daily cap (``ask_daily_cap``), the shared cooldown and "no picture, no ask"."""
     from sqlalchemy import text
 
-    from app.ask_bind import no_ask_streams, open_camera_ask
+    from app.ask_bind import cards_blocked, no_ask_streams, open_camera_ask
     from app.vision_individuals import (
         _NOT_ASKED_SQL, SOURCE_KIND_INDIVIDUAL, _images, _sighting_rows, local_day_start, remaining_ask_budget,
     )
     from orion.schemas.ask import OrionAskV1
 
     who = row["_who"]
-    if int(who["unknown"]) <= 0 or cfg.ask_daily_cap <= 0 or row["stream"] in no_ask_streams():
+    if int(who["unknown"]) <= 0 or cfg.ask_daily_cap <= 0 or cards_blocked() or row["stream"] in no_ask_streams():
         return None
     tz = ZoneInfo(cfg.local_tz)
     asked = conn.execute(text(OFFICE_ASKED_TODAY_SQL), {"d": local_day_start(now, tz),

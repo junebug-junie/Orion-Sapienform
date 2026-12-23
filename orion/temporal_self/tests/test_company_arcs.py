@@ -293,6 +293,19 @@ def test_the_laptop_going_dark_leaves_the_office_arc_active():
     assert s.active["company"] == office.arc_id
 
 
+def test_one_sit_down_seen_by_two_cameras_keeps_its_first_start():
+    """The laptop sits on her office desk: opening it, or either camera losing her for a moment, must not
+    restart the "since" Orion says."""
+    rows = [row("present", at(0), "absent"), row("present", at(10), "absent", stream="carbon"),
+            row("recent", at(14), "present", stream="carbon"), row("present", at(15), "recent", stream="carbon"),
+            row("recent", at(16), "present"), row("present", at(17), "recent")]
+    for n in range(1, len(rows) + 1):
+        assert "has been here since 09:00" in _cue(rows[:n], at(18)).text, n
+    # The office camera loses her: the laptop's own stretch speaks, with its own start.
+    rows.append(row("absent", at(19), "present"))
+    assert "has been in front of the laptop since 09:10" in _cue(rows, at(20)).text
+
+
 def test_the_laptop_is_never_called_here():
     s = fold(initial_state(), events=evs([row("present", at(0), "absent", stream="carbon")]))
     cue = project_stance_cue(build_frame(s, at(3)), at(3))

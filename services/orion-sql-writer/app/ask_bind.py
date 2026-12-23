@@ -213,6 +213,17 @@ def no_ask_streams() -> frozenset[str]:
     return load_no_ask_streams()
 
 
+def cards_blocked() -> bool:
+    """True when the list of quiet cameras cannot be read: then NO camera opens a card, because nobody
+    can say which ones must not. A failed read is not cached, so every try logs it again."""
+    try:
+        no_ask_streams()
+    except Exception as exc:  # noqa: BLE001 -- any failure means the promise is unknown
+        logger.error("camera_cards_blocked: config/vision_zones.yaml unreadable, no camera opens a card: %s", exc)
+        return True
+    return False
+
+
 def _about_a_no_ask_stream(conn, ask: Any) -> bool:
     """Is anyone this card asks about (one individual, or either side of a pair) from such a camera?"""
     from sqlalchemy import text
@@ -337,7 +348,7 @@ def open_camera_ask(conn, ask: Any, *, now: datetime, bid: Optional[Callable[[An
     to an open card for the same subject)."""
     from app.vision_individuals import _insert_ask
 
-    if _about_a_no_ask_stream(conn, ask):
+    if cards_blocked() or _about_a_no_ask_stream(conn, ask):
         return None
     verdict = ask_bind(conn, ask, now=now, bid=bid, individual_kind=individual_kind)
     if not verdict.admit:
@@ -348,5 +359,5 @@ def open_camera_ask(conn, ask: Any, *, now: datetime, bid: Optional[Callable[[An
     return ask if _insert_ask(conn, ask) else None
 
 
-__all__ = ["BID_BUDGET", "FAMILY", "in_backoff", "MODE_ON", "MODE_SHADOW", "PRODUCER", "ask_bind", "held_snapshot", "mode", "open_camera_ask",
+__all__ = ["BID_BUDGET", "FAMILY", "in_backoff", "MODE_ON", "MODE_SHADOW", "PRODUCER", "ask_bind", "cards_blocked", "held_snapshot", "mode", "open_camera_ask",
            "reset_state"]

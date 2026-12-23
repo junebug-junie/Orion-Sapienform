@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import sys
 import time
 from pathlib import Path
 from uuid import uuid4
+
+import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -171,8 +174,6 @@ def test_hung_redis_clears_open_expectations() -> None:
 
 
 def test_only_named_cameras_ask_for_crop_faces() -> None:
-    import yaml
-
     raw = yaml.safe_load(CFG.read_text(encoding="utf-8"))
     sections = {**(raw.get("streams") or {}), **(raw.get("cameras") or {}), "defaults": raw.get("defaults")}
     # The walkway, (2026-10-17) the Ring doorbell, (2026-11-04) the room camera
@@ -232,6 +233,24 @@ def test_carbon_saves_crops_on_every_second_look() -> None:
     assert 22 <= looks <= 25 and 11 <= len(crops) <= 13
     # orion-sql-writer joins a box to the last one only within VISION_INDIVIDUALS_CONTINUATION_GAP_SEC (10 s).
     assert max(b - a for a, b in zip(crops, crops[1:])) < 6
+
+
+def test_crops_stay_under_the_gap_that_splits_one_person_even_after_a_missed_look() -> None:
+    """Three numbers in three services: seconds between looks, seconds between crops (both here), and
+    orion-sql-writer's continuation gap. One missed detection adds one look. Past the gap, one person at rest
+    becomes many. This fails if anyone tunes the router alone."""
+    env = (CFG.parents[1] / "services/orion-sql-writer/.env_example").read_text(encoding="utf-8")
+    (gap,) = [float(line.split("=", 1)[1]) for line in env.splitlines()
+              if line.startswith("VISION_INDIVIDUALS_CONTINUATION_GAP_SEC=")]
+    raw = yaml.safe_load(CFG.read_text(encoding="utf-8"))
+    spaced = {s: c for s, c in raw["streams"].items() if (c or {}).get("crops_min_seconds_between")}
+    assert "carbon" in spaced
+    for stream, cfg in spaced.items():
+        for tier in ("baseline", "triggered"):
+            tick = 0.5  # 2 frames a second: a floor is met on the next frame
+            look = math.ceil(cfg[tier]["min_seconds_between_tasks_per_camera"] / tick) * tick
+            crops = math.ceil(cfg["crops_min_seconds_between"] / look) * look
+            assert crops + look <= gap - 1, (stream, tier, crops, look, gap)
 
 
 def test_cameras_without_the_key_keep_crops_on_every_look() -> None:

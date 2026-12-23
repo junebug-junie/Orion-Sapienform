@@ -589,3 +589,25 @@ def test_no_card_about_anyone_seen_on_the_laptop():
         assert ab.open_camera_ask(conn, ask, now=NOW, bid=market) is None
         assert conn.inserted == [] and market.wants == []  # refused before it bids
     assert ab.open_camera_ask(FakeConn(), confirm_ask(), now=NOW, bid=market) is not None  # other cameras unchanged
+
+
+def test_no_camera_opens_a_card_when_the_quiet_list_cannot_be_read(monkeypatch, tmp_path, caplog):
+    """``asks: false`` is a promise about whoever is at the laptop: unreadable must not mean "none are quiet"."""
+    from app import vision_individuals as vi
+    from app import vision_office_sessions as vos
+
+    monkeypatch.setenv("VISION_ZONES_PATH", str(tmp_path / "gone.yaml"))
+    ab.no_ask_streams.cache_clear()
+    try:
+        market, conn = Market(funded), FakeConn()
+        with caplog.at_level("ERROR"):
+            assert ab.open_camera_ask(conn, confirm_ask(), now=NOW, bid=market) is None
+        assert conn.inserted == [] and market.wants == [] and "camera_cards_blocked" in caplog.text
+        # The openers stop before their own SQL (conn=None would raise), and do not break the cycle they run in.
+        assert vi._open_asks(None, NOW, None, vi.IndividualsConfig()) == []
+        row = {"_who": {"unknown": 1}, "stream": "cam0"}
+        assert vos.open_office_ask(None, row, [], {}, NOW, vos.OfficeSessionsConfig(), None) is None
+    finally:
+        monkeypatch.undo()
+        ab.no_ask_streams.cache_clear()
+    assert ab.no_ask_streams() == frozenset({"carbon"}), "a failed read is not remembered"

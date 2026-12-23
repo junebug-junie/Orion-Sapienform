@@ -176,10 +176,19 @@ def test_the_brightness_log_line_keeps_the_dimmest_picture(tmp_path, monkeypatch
     svc._note_brightness(90.0, covered=False)
     svc._note_brightness(20.0, covered=False)
     svc._note_brightness(3.0, covered=True)  # shutter closed for a moment
+    svc._note_brightness(14.5, covered=True)
+    svc._set_eye_state("covered")
+    svc._set_eye_state("covered")
+    svc._set_eye_state("seeing")
+    lines[:] = [x for x in lines if "eye_brightness" in x]
     assert len(lines) == 1, "one line per 10 minutes, not one per picture"
     svc._brightness_logged_at -= 601
     svc._note_brightness(70.0, covered=False)
-    assert len(lines) == 2 and "now=70.0 dimmest_sent=20.0 held_back=1 covered_at=16" in lines[1]
+    line = lines[-1]
+    assert "now=70.0 dimmest_sent=20.0 held_back=2 held_back_brightness=3.0-14.5 state_changes=2 covered_at=16" in line
+    svc._brightness_logged_at -= 601
+    svc._note_brightness(70.0, covered=False)
+    assert "held_back=0 held_back_brightness=none state_changes=0" in lines[-1], "each line covers its own 10 minutes"
 
 
 def test_a_missing_or_busy_camera_says_no_frame_and_goes_degraded(tmp_path, monkeypatch):

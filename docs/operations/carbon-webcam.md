@@ -19,8 +19,10 @@ athena can reach it with `ssh juniper@carbon-x1`.
   `config/vision_zones.yaml`).
 
 Known limit: one person alone at the laptop reads "Juniper (probably)", even if it is someone else. The office camera has
-the same limit. At the laptop nothing can correct it: no card opens, and the motion-story page shows only the walkway and
-the doorbell.
+the same limit. A good face match does not help yet: a match may overrule "probably" only above a person's `accept_at`
+in `vision_person_bar`, and on 2026-12-23 nobody had one. At the laptop nothing can correct it either (issue #5754): no card
+opens, and the motion-story page shows only the walkway and the doorbell. Leaving `carbon` out of
+`camera_priors.local.yaml` turns the guess off; then everyone there, Juniper too, reads "someone I don't know".
 
 ## Pause it
 
@@ -106,17 +108,39 @@ psql -h localhost -p 55432 -U postgres -d conjourney -c "SELECT stream_id, count
 
 At the first start, before leaving it running:
 
-1. Other cameras: detector tasks per 10 minutes and seconds between scene rows for `cam0` and `walkway`, against the
-   "before" numbers in the PR report.
+1. Other cameras: the query above, an hour after the start. Before the laptop it read about 68 for `cam0`, and
+   no hour of the week before averaged under 63. If `cam0` averages under 60 for an hour, the laptop is taking its place
+   (all cameras share 3 task slots, first come first served, and nothing ranks them). `walkway` reads about 90, but had an
+   hour at 62 without the laptop, so it cannot be the trigger. The laptop is the one that should give way: in
+   `config/vision_frame_router.yaml`, under `carbon`, set `min_seconds_between_tasks_per_camera` in both tiers and
+   `crops_min_seconds_between` to 3.9, then recreate `orion-vision-frame-router`.
 2. Captions: tasks per hour and seconds per caption on the Qwen lane, before and after.
-3. Close the lid. Within about 2 minutes `vision_presence_transition` must have a `carbon` row with `to_state = 'unknown'`.
+3. Close the lid. Within about 2 minutes this must show a `carbon` row with `to_state` = `unknown` (the camera's name is in
+   `presence_id`):
+
+   ```bash
+   psql -h localhost -p 55432 -U postgres -d conjourney -c "SELECT occurred_at, presence_id, from_state, to_state FROM vision_presence_transition WHERE presence_id = 'carbon' ORDER BY occurred_at DESC LIMIT 5;"
+   ```
+
    If it is missed, "has been in front of the laptop since" can stand for up to 25 minutes.
 4. Pause it, then open a video call: the call must get the camera.
 5. Close the shutter: `eye_state` at `http://127.0.0.1:8027/health` on the laptop must say `covered`.
 6. After one normal evening, on the laptop: `docker logs orion-vision-retina 2>&1 | grep eye_brightness`. There is a line
-   every 10 minutes. If `dimmest_sent` comes near `covered_at`, or `held_back` is above 0 while the shutter was open,
-   lower `RETINA_COVERED_MAX_BRIGHTNESS`: 16 is a starting value. The limit applies to any camera run as a webcam; today that
-   is only this one.
+   every 10 minutes. `held_back_brightness` is the darkest and brightest of the pictures it dropped. With the shutter open,
+   `held_back` must be 0. If it is not, set `RETINA_COVERED_MAX_BRIGHTNESS` between the brightness of the closed shutter
+   (step 5's line) and the darkest picture of a real evening. 16 was picked by hand, not measured on this laptop. A high
+   `state_changes` means the room hovers around the limit. The limit applies to any camera run as a webcam; today that is
+   only this one.
+7. One sit-down at the desk is seen by two cameras, so it is two rows, one per camera. This lists the overlaps:
+
+   ```bash
+   psql -h localhost -p 55432 -U postgres -d conjourney -c "SELECT o.session_id AS office, l.session_id AS laptop, o.started_at, l.started_at AS laptop_started, o.reached_out_at, l.reached_out_at AS laptop_reached_out FROM vision_office_session o JOIN vision_office_session l ON o.stream_id = 'cam0' AND l.stream_id = 'carbon' AND o.started_at < coalesce(l.ended_at, now()) AND l.started_at < coalesce(o.ended_at, now()) ORDER BY o.started_at DESC LIMIT 20;"
+   ```
+
+   `laptop_reached_out` must always be empty: only the office row can become a message or a want.
+
+**Why it could not see is known only on the laptop.** Paused, covered or no picture is in `http://127.0.0.1:8027/health` and
+the container's log there. Athena stores that the camera went dark (`unknown`), never why (issue #5755).
 
 ## On-demand affect clip capture (AffectGPT, 2026-08-22)
 

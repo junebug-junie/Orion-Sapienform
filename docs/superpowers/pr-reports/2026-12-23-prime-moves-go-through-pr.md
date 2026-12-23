@@ -77,13 +77,15 @@ No key added, removed or changed. Two comments in `services/orion-mind/.env_exam
 ## Tests run
 
 ```text
-orion/prime orion/chores orion/attention orion/orion_day orion/integration   1386 passed, 11 warnings in 33.85s
-services/orion-mind/tests                                                    722 passed, 1 skipped, 33 warnings in 26.53s
-services/orion-hub (intention_order, letter_chore_desk, chore_turn)          187 passed, 45 warnings in 5.50s
-services/orion-durable-runs/tests                                            1591 passed, 297 skipped, 14 warnings in 83.16s
-orion/harness                                                                1357 passed, 3 warnings in 51.77s
-static gates                                                                 59 run, 0 failed
+orion/prime orion/chores orion/attention orion/orion_day orion/integration orion/dig   2115 passed, 3 skipped
+services/orion-mind/tests                                                              734 passed, 1 skipped
+services/orion-hub/tests (the whole folder)                                            6679 passed, 348 skipped, 37 failed, 18 errors
+services/orion-durable-runs/tests                                                      1591 passed, 297 skipped
+orion/harness                                                                          1357 passed
+static gates                                                                           59 run, 0 failed
 ```
+
+The Hub failures and errors come from this machine: no Playwright browser, no pandas, a PDF reader and a live-only end-to-end test. The same run of the commit before (`a6926be437`) has exactly these and one more, the test CI reported. That one passes now.
 
 The orion-durable-runs and orion/harness tests need the environment `/mnt/scripts/Orion-Sapienform/.venv`. An earlier version of this report said the durable-runs tests could not load on this machine. That was wrong: they do, there. The 297 skipped durable-runs tests need a throwaway database, and none may touch the live one.
 
@@ -115,6 +117,8 @@ Code was then broken on purpose, one place at a time, in a copy. All of these we
 - short name takes an openable ref
 
 The second review round added 28 more breaks, at least one for each code fix below. All 28 were caught. The new tests were also run against the code before that round (`10f63eeec0`): 10 fail in `orion/prime` and `orion/orion_day`, 9 in orion-mind, 8 in Hub, 1 in durable-runs. Tests that pass there pin behavior that must not change.
+
+The last round (cancel gap, Orion's round 1) added 39 breaks: 38 were caught at once. One was not (an owed cancel of a promise holding back other promises). It has a test now, and is caught. Run against the code before it (`a6926be437`), the changed test files fail in 27 places in the shared code, 15 in orion-mind and 3 in Hub. Some of those fail only because a new field or name is missing there.
 
 In the first round, two breaks were not caught at first (Hub quoting the turn's text in an error, and the letter's words for the new kind). Both now have a test, and both are caught.
 

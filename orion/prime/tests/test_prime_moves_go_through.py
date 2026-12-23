@@ -370,6 +370,13 @@ def test_a_run_not_known_to_have_stopped_counts_as_open_until_its_latest_deadlin
     assert "told to stop" not in it.frame_lines(st, until)[0] and it.no_take_on_ids(st, state.concerns, until) == {first.concern_id}
 
 
+def test_an_owed_cancel_of_a_promise_holds_back_no_other_promise():
+    second = held("b" * 16, f"turn:{OTHER_TURN}", turn_who="consult")
+    st = stopping(held(ref=f"turn:{TURN}", turn_who="consult"), until=T0 + timedelta(hours=5))
+    assert it.stopping(st, T0) and it.take_on_refusal(second.concern_id, PrimeStateV1(concerns=[second]), st, T0, enabled=True) is None
+    assert "take on nothing else" not in it.frame_lines(st, T0)[0]
+
+
 def test_an_owed_cancel_outlasts_the_done_lists_size_and_stays_in_the_frame():
     until = T0 + timedelta(hours=5)
     st = stopping(held(ref=WIN.format(1)), until=until)

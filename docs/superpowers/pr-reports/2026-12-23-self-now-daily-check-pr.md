@@ -18,7 +18,7 @@ The evolving-self design (`docs/superpowers/specs/2026-12-17-orion-evolving-self
 
 ## What this changes
 
-Once a day the host runs the check. When a problem appears or goes away, or the trial meets its counts, one comment appears on issue #5679. It mentions Juniper, so GitHub tells her, and Orion can read it. While nothing changes, nothing is posted.
+Once a day the host runs the check. When a problem appears or goes away, or the trial meets its counts, one comment appears on issue #5679. It mentions Juniper, so GitHub tells her, and Orion can read it. While nothing changes, nothing is posted. The first run always comments, also without a problem, to prove that posting works.
 
 ## What this does not do
 
@@ -33,7 +33,7 @@ Once a day the host runs the check. When a problem appears or goes away, or the 
 - That comment is the only memory. There is no state file, and a failed post is tried again the next day.
 - A trial that cannot be read counts as a problem after three tries ten minutes apart. The error text stays in the host log, because the issue is public.
 - It posts as the bot account. From plain cron `gh` is Juniper's own login, and GitHub does not notify people of their own comments.
-- When issue #5679 is closed it does nothing.
+- When issue #5679 is closed as completed it does nothing. The stale-ticket sweep closes as not planned, and that does not stop it.
 - The check's JSON has a new key, `problem_kinds`, because the texts carry dates and day counts that change daily.
 
 ## Outcome moved
@@ -72,11 +72,11 @@ None.
 ## Tests run
 
 ```text
-tests/test_post_self_now_gate_changes.py + tests/test_check_self_now_gate.py: 33 passed
+tests/test_post_self_now_gate_changes.py + tests/test_check_self_now_gate.py: 34 passed
 tests/test_park_stale_tickets.py (includes the installer): 43 passed
 ```
 
-10 deliberate breaks each turned a test red. Examples: any account's comment counts as the memory, every run posts, the bot account not used, one try instead of three.
+11 deliberate breaks each turned a test red. Examples: any account's comment counts as the memory, every run posts, the bot account not used, one try instead of three.
 
 ## Evals run
 
@@ -84,9 +84,9 @@ None. It asks no model.
 
 ## Docker/build/smoke checks
 
-- Dry run on the live database and the live issue with cron's bare environment, 2026-12-23 18:48Z: "no change (problems: none), nothing posted". Correct, the trial has no problem today.
+- Dry run on the live database and the live issue with cron's bare environment, 2026-12-23 18:48Z: the trial has no problem. After the change from Orion's review it prints the start comment it would post.
 - `gh` in the same environment answers as `orion-claude-bot[bot]`.
-- UNVERIFIED: a real comment. None is due yet.
+- UNVERIFIED: a real comment. The first run after the install posts one. The same account and token already comment on this repo from coding sessions.
 
 ## Review findings fixed
 
@@ -101,6 +101,17 @@ From a code review of the first commit (3 findings):
 - Finding: a later fault of a kind already named is not announced again.
   - Not changed: it would mean a comment a day while something is broken. See "What this does not do".
 
+From Orion's first review (6 questions):
+
+- Finding: posting was the one unproven part, and nothing would prove it before a real problem.
+  - Fix: the first run always posts a start comment.
+  - Evidence: unit test.
+- Finding: a problem kind added later could be written in a form that is not read back, and be repeated daily.
+  - Fix: the mark takes any name without spaces, and a test lists the kinds from the check's source.
+- Found while answering: the stale-ticket sweep could have closed issue #5679 in a quiet trial, and this would have stopped.
+  - Fix: only "completed" stops it. The issue also has the label `keep-open` now.
+  - Evidence: unit test.
+
 ## Restart required
 
 No restart required. After the merge and pull, once, on athena:
@@ -114,6 +125,9 @@ bash /mnt/scripts/Orion-Sapienform/scripts/install_self_now_gate_cron.sh
 - Severity: low
 - Concern: a problem that comes and goes daily would give a comment each time.
 - Mitigation: the slow kinds need 3 days to appear. To stop it: the same installer with `--remove`.
+- Concern: if the cron line is lost, nobody is told. If its last comment is edited or deleted, a lasting problem is said once more.
+- Mitigation: none, accepted. The start comment proves the line ran once.
+- Tickets opened: none. Closed by this: issue #5704.
 
 ## PR link
 

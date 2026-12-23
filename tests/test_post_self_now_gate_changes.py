@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import subprocess
 from datetime import timedelta
 from pathlib import Path
@@ -37,7 +38,7 @@ class Issue:
     """Issue #5679 on GitHub: what is posted is what the next run reads back."""
 
     def __init__(self, monkeypatch):
-        self.state, self.comments, self.fail_post = "open", [], False
+        self.reason, self.comments, self.fail_post = None, [], False
         monkeypatch.setattr(mod, "gh", self.gh)
 
     def gh(self, args, stdin=None):
@@ -47,7 +48,7 @@ class Issue:
             self.add(json.loads(stdin)["body"])
             return "{}"
         if args == ["api", mod.ISSUE]:
-            return json.dumps({"state": self.state})
+            return json.dumps({"state": "closed" if self.reason else "open", "state_reason": self.reason})
         assert "--paginate" in args and "--slurp" in args
         half = len(self.comments) // 2
         return json.dumps([self.comments[:half], self.comments[half:]])
@@ -71,8 +72,15 @@ def run(monkeypatch, issue):
     return go
 
 
+def test_the_first_run_says_it_has_started(run):
+    """So the post is proven on day one, not on the day a problem needs it (Orion's review of PR #5833)."""
+    code, said = run(_trial(1))
+    assert code == 0 and len(said) == 1 and "has started. The trial has no problem today" in said[0]
+    assert run(_trial(2)) == (0, [])
+
+
 def test_a_problem_is_said_once_and_so_is_its_end(run):
-    assert run(_trial(1)) == (0, [])  # nothing wrong and nothing said before
+    run(_trial(1))
     code, said = run(_trial(3.1))
     assert code == 0 and len(said) == 1
     assert said[0].startswith("@junebug-junie 2") and "has a problem" in said[0]
@@ -111,11 +119,13 @@ def test_a_failed_post_is_tried_again(run, issue, capsys):
     assert len(run(_trial(4.1))[1]) == 1
 
 
-def test_a_dry_run_and_a_closed_issue_post_nothing(run, issue, capsys):
+def test_a_dry_run_and_a_finished_issue_post_nothing(run, issue, capsys):
     assert run(_trial(3.1), "--dry-run") == (0, [])
     assert "would post" in capsys.readouterr().out
-    issue.state = "closed"
+    issue.reason = "completed"
     assert run(_trial(3.1)) == (0, [])
+    issue.reason = "not_planned"  # the stale-ticket sweep closed it: the trial still runs
+    assert len(run(_trial(3.1))[1]) == 1
 
 
 def test_a_check_that_cannot_run_is_a_problem_after_three_tries(monkeypatch, run, capsys):
@@ -153,6 +163,9 @@ def test_every_kind_fits_the_mark():
     asked = (START + timedelta(days=8)).isoformat()
     trial = _trial(9, [same, gone], hub_can_write=False, last_asked_at=asked)
     assert len(trial["problem_kinds"]) == len(trial["problems"]) == 5
+    in_source = re.findall(r'problems\["(.*?)"\] = ', (ROOT / "scripts" / "check_self_now_gate.py").read_text())
+    assert sorted(in_source) == sorted(trial["problem_kinds"])  # a new kind must be added to this test
+    assert all(re.fullmatch(r"\w+", kind) for kind in in_source)
     text = mod.comment_text(trial, set(), "2026-12-23")
     assert set(mod.MARK.fullmatch(text).group(1).split(",")) == set(trial["problem_kinds"])
 

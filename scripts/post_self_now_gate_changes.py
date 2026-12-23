@@ -6,8 +6,11 @@ scripts/check_self_now_gate.py and compares the kinds of problem with the ones i
 kinds: no comment. So a problem that lasts is said once, and day counts and dates in its text do not repeat it.
 A trial that cannot be read is a problem too, after three tries ten minutes apart.
 
+Its first run always comments, also with no problem, so that posting is proven before a problem depends on it.
+
 The last comment is the only memory: there is no state file, and a failed post is tried again the next day. When the
-issue is closed, the verdict is written and this does nothing.
+issue is closed as completed, the verdict is written and this does nothing. The stale-ticket sweep closes as not planned;
+that does not stop it.
 
     python3 scripts/post_self_now_gate_changes.py --dry-run
 """
@@ -30,7 +33,7 @@ BOT = "orion-claude-bot[bot]"
 #: Named on purpose: a mention is what makes GitHub tell her.
 TELL = "@junebug-junie"
 #: The whole comment, from its first word to the mark: a coding session posts as the same account and may quote one.
-MARK = re.compile(re.escape(TELL) + r" .*<!-- self-now-gate:([a-z_,]*) -->\s*", re.DOTALL)
+MARK = re.compile(re.escape(TELL) + r" .*<!-- self-now-gate:(\S*) -->\s*", re.DOTALL)
 CHECK = Path(__file__).resolve().with_name("check_self_now_gate.py")
 TRIES, WAIT_S = 3, 600
 
@@ -65,9 +68,9 @@ def read_trial() -> dict[str, Any]:
                          "logs/orion-self-now-gate.log on the host"]}
 
 
-def last_said() -> set[str]:
-    """The kinds in this script's newest comment. Empty before its first one."""
-    found: set[str] = set()
+def last_said() -> Optional[set[str]]:
+    """The kinds in this script's newest comment. None before its first one."""
+    found: Optional[set[str]] = None
     pages = json.loads(gh(["api", "--paginate", "--slurp", f"{ISSUE}/comments?per_page=100"]))  # oldest first
     for comment in (c for page in pages for c in page):
         mark = MARK.fullmatch(comment["body"] or "") if (comment["user"] or {}).get("login") == BOT else None
@@ -82,15 +85,18 @@ def kinds_of(trial: dict[str, Any], before: set[str]) -> set[str]:
     return set(trial["problem_kinds"]) | ({"passed"} if trial["met"] else set())
 
 
-def comment_text(trial: dict[str, Any], before: set[str], today: str) -> str:
+def comment_text(trial: dict[str, Any], said: Optional[set[str]], today: str) -> str:
+    before = said or set()
     now = kinds_of(trial, before)
     if trial["met"]:
         head = "the 14-day `self.now` trial has met its counts. The verdict can be written here."
     elif trial["problems"]:
         head = "the 14-day `self.now` trial has a problem."
+    elif said is None:
+        head = "the daily check of the 14-day `self.now` trial has started. The trial has no problem today."
     else:
         head = "the 14-day `self.now` trial has no problem any more."
-    lines = [f"{TELL} {today}: {head}", ""]
+    lines = [f"{TELL} {today}: {head}"] + ([""] if trial["problems"] or before - now else [])
     lines += [f"- {'New' if kind not in before else 'Still there'}: {text}"
               for kind, text in zip(trial["problem_kinds"], trial["problems"])]
     lines += [f"- Gone: `{kind}`" for kind in sorted(before - now)]
@@ -107,18 +113,18 @@ def main(argv: Optional[list[str]] = None) -> int:
     dry_run = parser.parse_args(argv).dry_run
     stamp = f"{datetime.now(timezone.utc):%Y-%m-%dT%H:%M:%SZ}"
     try:
-        if json.loads(gh(["api", ISSUE]))["state"] != "open":
-            print(f"{stamp} issue #5679 is closed: nothing to do. Remove the cron line: "
+        if json.loads(gh(["api", ISSUE]))["state_reason"] == "completed":
+            print(f"{stamp} issue #5679 is completed: nothing to do. Remove the cron line: "
                   "scripts/install_self_now_gate_cron.sh --remove")
             return 0
         trial = read_trial()
-        before = last_said()
-        now = kinds_of(trial, before)
+        said = last_said()
+        now = kinds_of(trial, said or set())
         named = ",".join(sorted(now)) or "none"
-        if now == before:
+        if now == said:
             print(f"{stamp} no change (problems: {named}), nothing posted")
             return 0
-        text = comment_text(trial, before, stamp[:10])
+        text = comment_text(trial, said, stamp[:10])
         if dry_run:
             print(f"{stamp} would post:\n{text}")
             return 0

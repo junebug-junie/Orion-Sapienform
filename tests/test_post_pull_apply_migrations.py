@@ -408,6 +408,7 @@ def test_rollback_holds_nothing_but_destructive_and_refused_files_hold_later_fil
     assert len(world.called()) == 1
 
     world.calls.unlink()
+    _set_state(world, tables=["tb", "tz"])   # what it drops is still there
     x = world.add("manual_migration_c.sql", "-- DESTRUCTIVE\n-- ORION-MIGRATION-REQUIRED-BY: none retire\n"
                                             "DROP TABLE tz;")
     after_x = world.add("manual_migration_d.sql", HDR + "CREATE TABLE td (id int);")
@@ -815,6 +816,11 @@ def _hold(stuck, later, stuck_name="manual_migration_a.sql"):
     ("\\i other.sql\nCREATE TABLE ta (id int);", "CREATE TABLE tb (id int);", "meta-command"),
     ("DROP TABLE ta CASCADE;", "CREATE TABLE tb (id int);", "CASCADE"),
     ("CREATE TABLE ta (id int);", "SELECT do_something();", "this file touches cannot be read"),
+    ("INSERT INTO ta (id) SELECT do_something();", "CREATE TABLE tb (id int);", "a call to do_something()"),
+    ("INSERT INTO ta (id, n) SELECT coalesce(max(id), 0) + 1, lower('X') FROM ta;", "CREATE TABLE tb (id int);", ""),
+    ("ALTER TABLE ta ALTER COLUMN id SET DEFAULT nextval('public.s1');", "CREATE SEQUENCE IF NOT EXISTS s1;", "both use s1"),
+    ("CREATE SEQUENCE s1;", "CREATE TABLE tb (id int DEFAULT nextval('s1'::regclass));", "both use s1"),
+    ("GRANT SELECT ON ALL TABLES IN SCHEMA public TO x;", "CREATE TABLE tb (id int);", "ON ALL TABLES IN SCHEMA"),
 ])
 def test_a_stuck_file_holds_only_what_depends_on_it(stuck, later, fragment):
     why = _hold(stuck, later)
@@ -844,8 +850,9 @@ def test_index_only_file_is_retried_behind_an_ordinary_session(world):
 
 
 @pytest.mark.parametrize("text, expect", [
-    (_IX, [("ix_ta", "ta")]),
-    ("CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS u ON public.tb (id);\n" + _IX, [("u", "tb"), ("ix_ta", "ta")]),
+    (_IX, [("ix_ta", "public", "ta")]),
+    ("CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS u ON gpu_pool.tb (id);\n" + _IX,
+     [("u", "gpu_pool", "tb"), ("ix_ta", "public", "ta")]),
     ("CREATE INDEX CONCURRENTLY ix_ta ON ta (id);", []),       # a second run would fail on the name
     ("CREATE INDEX IF NOT EXISTS ix_ta ON ta (id);", []),
     (_IX + "\nCREATE TABLE tb (id int);", []),
@@ -868,12 +875,88 @@ def test_an_invalid_leftover_is_dropped_only_when_nothing_uses_it(world, row, ap
         ["DROP INDEX CONCURRENTLY IF EXISTS public.ix_ta;"] if applies else [])
 
 
+# --- the second run: its list no longer has the file that stopped the first one
+
+_NEEDS_TA = HDR + "ALTER TABLE ta ADD COLUMN note text;"
+_MIND = "-- ORION-MIGRATION-REQUIRED-BY: orion-mind\n"
+
+
+def _unapplied(world, *services):
+    return ap.unapplied_for(world.repo, list(services), connect_fn=lambda: _FakeConn(world.state), env=world.env)
+
+
+@pytest.mark.parametrize("stuck, live", [
+    ("-- DESTRUCTIVE\n-- ORION-MIGRATION-REQUIRED-BY: none by hand\nALTER TABLE told RENAME TO ta;", ["told"]),
+    (_MIND + "ALTER TABLE ta ADD COLUMN kind text;\nALTER TABLE ta ALTER COLUMN id TYPE bigint;", ["ta"]),   # refused
+    (_MIND + "ALTER TABLE ta ALTER COLUMN id TYPE bigint;", ["ta"]),   # the schema cannot show whether it ran
+    ("-- ORION-MIGRATION-REQUIRED-BY: none seed\nUPDATE ta SET id = 1;", ["ta"]),
+    (_MIND + "DO $$ BEGIN EXECUTE 'DROP TABLE x'; END $$;\nALTER TABLE told ADD COLUMN kind text;", ["ta", "told"]),
+])
+def test_a_held_file_stays_held_in_the_next_run_that_does_not_list_the_stuck_one(world, stuck, live):
+    _set_state(world, tables=live)
+    a = world.add("manual_migration_a.sql", stuck)
+    b = world.add("manual_migration_b.sql", _NEEDS_TA)
+    assert world.run([a, b]) == 1
+    assert world.called() == [], world.lines
+    # What --services 'orion-hub' lists: b alone, and it says which file it waits for.
+    [(rel, why)] = _unapplied(world, "orion-hub").items()
+    assert rel == b and "waits for manual_migration_a.sql" in why
+    for _ in range(2):
+        assert world.run([b]) == 1
+        assert world.called() == [], world.lines
+        assert "HELD, not applied -- manual_migration_a.sql landed on main earlier" in "\n".join(world.lines)
+
+
+def test_an_unapplied_file_from_an_earlier_pull_holds_without_the_log(world):
+    _set_state(world, tables=["told"])
+    world.add("manual_migration_a.sql", "-- DESTRUCTIVE\nALTER TABLE told RENAME TO ta;")
+    b = world.add("manual_migration_b.sql", _NEEDS_TA)
+    assert world.run([b]) == 1 and world.called() == []
+    # Once the rename is live, the DESTRUCTIVE file is done and holds nothing, listed or not.
+    _set_state(world, tables=["ta"])
+    assert world.run([f"{d.MIGRATION_SUBDIR}/manual_migration_a.sql", b]) == 0, world.lines
+    assert "already done (APPLIED)" in "\n".join(world.lines)
+    assert len(world.called()) == 1
+
+
+def test_an_old_file_nobody_can_check_does_not_stop_every_later_pull(world):
+    """A data file that ran long ago, and an old unapplied file with an unreadable reach."""
+    _set_state(world, tables=["ta"])
+    world.add("manual_migration_a.sql", "-- ORION-MIGRATION-REQUIRED-BY: none seed\nUPDATE ta SET id = 1;")
+    world.add("manual_migration_b.sql", "-- DESTRUCTIVE\nDELETE FROM ta;")
+    world.add("manual_migration_c.sql", _MIND + "DO $$ BEGIN PERFORM 1; END $$;\nCREATE TABLE tc (id int);")
+    later = world.add("manual_migration_d.sql", _NEEDS_TA)
+    assert world.run([later]) == 0, world.lines
+    assert len(world.called()) == 1
+
+
+def test_a_failed_file_of_another_service_is_tried_again_first(world):
+    """a is orion-mind's, and b is Hub's and needs a. Hub's own finishing run must carry both."""
+    a = world.add("manual_migration_a.sql", _MIND + "-- FAKE-LOCK-FAIL\nCREATE TABLE ta (id int);")
+    b = world.add("manual_migration_b.sql", _NEEDS_TA)
+    _set_state(world, lock_fail_first=1)
+    assert world.run([a, b]) == 1
+    listed = _unapplied(world, "orion-hub")
+    assert list(listed) == [a, b] and listed[a] == "" and "both use ta" in listed[b]
+    assert world.run(list(listed)) == 0, world.lines
+    assert _unapplied(world, "orion-hub") == {}
+
+
+def test_a_hold_behind_a_backup_is_not_remembered(tmp_path):
+    log = tmp_path / "log"
+    log.write_text("t HELD services/orion-sql-db/b.sql head=1 host=h behind=a.sql why=a backup is still running\n"
+                   "t HELD services/orion-sql-db/c.sql head=1 host=h behind=a.sql why=both use ta\n"
+                   "t HELD services/orion-sql-db/d.sql head=1 host=h behind=a.sql\n")
+    assert ap.held_before(log) == {"c.sql": {"a.sql"}, "d.sql": {"a.sql"}}
+    assert ap.held_before(tmp_path / "none") == {}
+
+
 def test_unapplied_for_names_the_files_that_keep_a_service_refused(world):
     a = world.add("manual_migration_a.sql", HDR + "CREATE TABLE ta (id int);")
     world.add("manual_migration_b.sql", "-- ORION-MIGRATION-REQUIRED-BY: orion-mind\nCREATE TABLE tb (id int);")
 
     def ask(*services):
-        return ap.unapplied_for(world.repo, list(services), connect_fn=lambda: _FakeConn(world.state))
+        return list(_unapplied(world, *services))
 
     assert ask("orion-hub") == [a]
     assert ask("orion-recall") == []

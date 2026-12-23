@@ -1319,7 +1319,7 @@ explain_failures() {
             why=$(printf '%s' "$SKIP_REASONS" | awk -v s="$svc" '$1 == s { sub(/^[^ ]+ /, ""); r = $0 } END { print r }')
         fi
         if [ -z "$why" ]; then
-            files=$(unapplied_for "$svc" | paste -sd' ' -)
+            files=$(unapplied_for --with-reason "$svc" | awk 'NR > 1 { printf "; " } { printf "%s", $0 }')
             [ -z "$files" ] || why="its database migration is not applied: $files"
         fi
         if [ -z "$why" ] && [ -f "$REPO_ROOT/scripts/check_service_role_ready.py" ] &&

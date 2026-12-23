@@ -72,6 +72,12 @@ def test_the_real_registry_never_leads_to_orion_readonly():
     (["-- GRANT SELECT ON a TO orion_readonly;\nGRANT SELECT ON b TO orion_hub;"], set()),
     (["GRANT SELECT ON a TO orion_readonly;", "REVOKE SELECT ON a FROM orion_readonly;"], set()),
     (["GRANT SELECT ON a TO orion_readonly;", "REVOKE SELECT ON a FROM orion_hub;"], {("public.a", "")}),
+    (["GRANT SELECT (x, y) ON a TO orion_readonly;", "REVOKE SELECT (x) ON a FROM orion_readonly;"], {("public.a", "y")}),
+    (["GRANT SELECT ON a TO orion_readonly;", "REVOKE SELECT (x) ON a FROM orion_readonly;"], {("public.a", "")}),
+    (["GRANT SELECT ON a, gpu_pool.b TO orion_readonly;", "REVOKE ALL ON ALL TABLES IN SCHEMA public FROM orion_readonly;"],
+     {("gpu_pool.b", "")}),
+    (["GRANT SELECT ON a TO orion_readonly;", "REVOKE INSERT, UPDATE ON a FROM orion_readonly;"], {("public.a", "")}),
+    (["GRANT SELECT ON a TO orion_readonly;", "REVOKE ALL PRIVILEGES ON a FROM orion_readonly CASCADE;"], set()),
     (["REVOKE ALL ON a FROM orion_readonly;", "GRANT SELECT (x) ON a TO orion_readonly;"], {("public.a", "x")}),
 ])
 def test_readonly_expected(files, want):

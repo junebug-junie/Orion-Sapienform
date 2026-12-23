@@ -436,14 +436,63 @@ def test_an_index_that_timed_out_is_dropped_and_retried_and_an_unrelated_file_la
     assert rc == 1, text
     assert "blocker: some-writer pid=" in text and "user=" in text and "state=idle in transaction" in text
     assert "verified: services/orion-sql-db/manual_migration_pp_b.sql is APPLIED" in text
-    assert left in ([], [(False,)]), text                 # dropped, or named as not dropped while the lock was held
-    assert ("dropped the half-built index" in text) == (left == []), text
+    assert left in ([], [(False,)]), text   # the writer may still hold the lock the drop needs; the next test proves the drop
     # With the retry it lands by itself once the writer is done.
     with _Holder(scratch.pg, "some-writer", 12, mode="ROW EXCLUSIVE"):
         rc, text = _apply(scratch, [ix], backoff_s=(3, 3))
     assert rc == 0, text
     assert "retry 1/2" in text and "dropping the half-built (INVALID) index first: public.ix_pp_keep" in text
     assert _index_state(scratch.pg) == [(True,)]
+
+
+def test_the_half_built_index_of_a_failed_file_is_dropped_only_in_its_own_schema(scratch):
+    """Duplicate rows make the unique build fail for good. The same names in another schema are not this file's."""
+    dup = "CREATE TABLE {s}.pp_probe_keep (id int); INSERT INTO {s}.pp_probe_keep VALUES (1), (1)"
+    _q(scratch.pg, "DROP SCHEMA IF EXISTS pp_other CASCADE; CREATE SCHEMA pp_other")
+    try:
+        for schema in ("public", "pp_other"):
+            _q(scratch.pg, dup.format(s=schema))
+        with pytest.raises(psycopg2.errors.UniqueViolation):
+            _q(scratch.pg, "CREATE UNIQUE INDEX CONCURRENTLY ix_pp_keep ON pp_other.pp_probe_keep (id)")
+        f = scratch.add("manual_migration_pp_a.sql", HDR +
+                        "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS ix_pp_keep ON pp_probe_keep (id);\n")
+        real, state = ap.apply_one, []
+        try:   # what the failed build left, seen just before the drop
+            ap.apply_one = lambda it, *a, **kw: (kw.get("text") and state.append(_index_state(scratch.pg)), real(it, *a, **kw))[1]
+            rc, text = _apply(scratch, [f])
+        finally:
+            ap.apply_one = real
+        assert rc == 1 and "could not create unique index" in text
+        assert state == [[(False,), (False,)]] and "dropped the half-built index public.ix_pp_keep" in text
+        assert _q(scratch.pg, "SELECT relnamespace::regnamespace::text FROM pg_class WHERE relname = 'ix_pp_keep'") == [("pp_other",)]
+    finally:
+        _q(scratch.pg, "DROP SCHEMA pp_other CASCADE")
+
+
+def test_a_held_file_is_not_applied_out_of_order_by_the_finishing_command(scratch):
+    """The real script twice: the pull, then the one command it prints."""
+    _q(scratch.pg, "CREATE TABLE pp_probe_keep (id int)")
+    a = scratch.add("manual_migration_pp_a.sql", "-- DESTRUCTIVE\n-- ORION-MIGRATION-REQUIRED-BY: none by hand\n"
+                    "ALTER TABLE pp_probe_keep RENAME TO pp_probe_c;\n")
+    b = scratch.add("manual_migration_pp_b.sql", HDR + "CREATE TABLE IF NOT EXISTS pp_probe_keep (id int, note text);\n"
+                    "ALTER TABLE pp_probe_keep ADD COLUMN IF NOT EXISTS note text;\n")
+    (scratch.repo / "scripts/safe_docker_build.sh").write_text("#!/bin/sh\nexit 1\n")   # the gate refuses Hub
+    (scratch.repo / "services/orion-hub").mkdir()
+    (scratch.repo / "services/orion-hub/docker-compose.yml").write_text("services: {}\n")
+    scratch.add("not_a_migration.txt", "x")
+    p, _ = scratch.pull([a, b])
+    assert p.returncode == 1
+    end = p.stderr[p.stderr.index("NOT DEPLOYED."):]
+    assert f"orion-hub: its database migration is not applied: {b} (waits for manual_migration_pp_a.sql: " in end
+    assert "--services 'orion-hub'" in end
+    p = subprocess.run([str(scratch.repo / "scripts/rebuild_services_from_git_diff.sh"), "--services", "orion-hub"],
+                       cwd=scratch.repo, env=scratch.env, capture_output=True, text=True, timeout=300)
+    assert "HELD, not applied -- manual_migration_pp_a.sql landed on main earlier" in p.stdout, p.stdout + p.stderr
+    assert not _has_note(scratch.pg)
+    _q(scratch.pg, "ALTER TABLE pp_probe_keep RENAME TO pp_probe_c")   # a person runs a; now b may land
+    subprocess.run([str(scratch.repo / "scripts/rebuild_services_from_git_diff.sh"), "--services", "orion-hub"],
+                   cwd=scratch.repo, env=scratch.env, capture_output=True, text=True, timeout=300)
+    assert _has_note(scratch.pg)
 
 
 ROLE, OTHER = "orion_pp_hub", "orion_pp_reader"
@@ -473,8 +522,10 @@ def hub(scratch):
     scratch.add("not_a_migration.txt", "x")
     yield scratch
     for t in ("pp_probe_a", "pp_probe_b", "pp_probe_c", "pp_probe_keep"):
-        _q(scratch.pg, f"DROP TABLE IF EXISTS {t}")
-    _q(scratch.pg, f"DROP OWNED BY {ROLE}, {OTHER}; DROP ROLE {ROLE}, {OTHER}")
+        _q(scratch.pg, f"DROP TABLE IF EXISTS {t} CASCADE")
+    for role in (ROLE, OTHER):
+        if _q(scratch.pg, f"SELECT 1 FROM pg_roles WHERE rolname = '{role}'"):
+            _q(scratch.pg, f"DROP OWNED BY {role} CASCADE; DROP ROLE {role}")
     if not had_readonly:
         _q(scratch.pg, "DROP OWNED BY orion_readonly; DROP ROLE orion_readonly")
 
@@ -524,12 +575,67 @@ def test_a_dry_run_and_a_checkout_that_is_not_main_grant_nothing(hub, capsys):
     (f"ALTER ROLE {ROLE} NOLOGIN", "switched off"),
     (f"ALTER ROLE {ROLE} CREATEROLE", "may create roles"),
     (f"ALTER ROLE {ROLE} BYPASSRLS", "bypasses row security"),
+    (f"CREATE VIEW pp_view AS SELECT * FROM pp_probe_keep; ALTER VIEW pp_view OWNER TO {ROLE}; "
+     "GRANT SELECT (id) ON pp_view TO orion_readonly", "would also widen orion_readonly, through the view pp_view"),
+    ("CREATE FUNCTION pp_fn() RETURNS bigint LANGUAGE sql SECURITY DEFINER AS 'SELECT count(*) FROM pg_class'; "
+     f"ALTER FUNCTION pp_fn() OWNER TO {ROLE}", "through the function pp_fn()"),   # EXECUTE goes to everyone by default
+    (f"DROP ROLE {ROLE}", "does not exist"),
 ])
 def test_an_unusual_login_is_left_for_a_person(hub, capsys, make_unsafe, why):
     _q(hub.pg, make_unsafe)
     assert _grant(hub) == "failed reason=needs_a_person for_a_person=orion-hub"
     assert why in capsys.readouterr().err
-    assert not _can(hub.pg, ROLE, "pp_probe_keep", "SELECT")
+    assert "DROP ROLE" in make_unsafe or not _can(hub.pg, ROLE, "pp_probe_keep", "SELECT")
+
+
+def test_a_view_that_lends_orion_readonly_nothing_does_not_stop_a_grant(hub):
+    _q(hub.pg, f"CREATE VIEW pp_view AS SELECT * FROM pp_probe_keep; ALTER VIEW pp_view OWNER TO {ROLE}")
+    assert _grant(hub).startswith("applied services=1")
+
+
+def _two_services(hub):
+    """orion-new comes first and its login does not exist; orion-hub is as in the fixture."""
+    reg = hub.repo / "config/integration/postgres_table_writers.yaml"
+    reg.write_text(_REGISTRY + "  orion-new: {current_role: orion_pp_new, dsn_env_keys: [X], reads: [public.pp_probe_keep]}\n")
+    (hub.repo / "scripts/sql/2_create_role_orion_pp_new.sql").write_text("-- by hand\n")
+    hub.add("not_a_migration.txt", "v")
+
+
+def test_a_service_without_a_login_does_not_stop_the_next_one(hub, capsys):
+    _two_services(hub)
+    said = _grant(hub, "orion-new", "orion-hub")
+    assert said == "failed reason=needs_a_person granted=4 to=orion-hub for_a_person=orion-new"
+    assert "orion_pp_new does not exist" in capsys.readouterr().err
+    assert _can(hub.pg, ROLE, "pp_probe_keep", "SELECT")
+
+
+def test_a_failed_read_of_one_service_does_not_stop_the_next_one(hub, monkeypatch, capsys):
+    _two_services(hub)
+    real = grants.role_can_login
+
+    def sick(conn, role):
+        if role == "orion_pp_new":
+            raise RuntimeError("server closed the connection")
+        return real(conn, role)
+    monkeypatch.setattr(grants, "role_can_login", sick)
+    said = _grant(hub, "orion-new", "orion-hub")
+    assert said == "failed reason=grant_failed services=orion-new granted=4 to=orion-hub"
+    assert "server closed the connection" in capsys.readouterr().err
+
+
+def test_a_grant_that_cannot_be_read_again_is_still_logged(hub, capsys):
+    real, looks = _connect(hub.pg), []
+
+    def connect():
+        looks.append(1)
+        if len(looks) == 2:
+            raise RuntimeError("too many clients")
+        return real()
+    said = grants.run(["orion-hub"], repo=hub.repo, env=hub.env, connect_fn=connect)
+    assert said == "failed reason=could_not_verify granted=0 to=orion-hub unverified=orion-hub"
+    log = Path(hub.env["ORION_APPLIED_GRANTS_LOG"]).read_text().splitlines()
+    assert len(log) == 4 and all(" UNVERIFIED orion-hub " in ln for ln in log)
+    assert "too many clients" in capsys.readouterr().err and _can(hub.pg, ROLE, "pp_probe_keep", "SELECT")
 
 
 def test_the_ordinary_rights_land_when_one_is_left_for_a_person(hub, capsys):

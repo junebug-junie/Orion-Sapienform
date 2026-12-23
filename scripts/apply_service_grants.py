@@ -17,13 +17,16 @@ WHAT IT GRANTS: only what missing_items() finds, the same list the gate refuses 
 WHAT IT LEAVES FOR A PERSON (named, with the reason; the gate still refuses the service):
   any other right (TRUNCATE), membership in a role, a table or schema that is not there, a login that
   does not exist or is switched off, a login that is superuser, may create roles or bypasses row
-  security, and a login that another role is a member of, because the grant would widen that role too.
+  security, a login that another role is a member of, because the grant would widen that role too, and a
+  login that owns a view orion_readonly may read or a SECURITY DEFINER function orion_readonly may run,
+  because those use the owner's rights and the grant would widen what Orion's read login sees.
   orion_readonly and postgres are never granted to, whatever the registry says.
 
 WHERE IT RUNS: where the migration step runs (apply_post_pull_migrations.checkout_problem and
 container_running): the clean primary main checkout in sync with origin/main, on the host with the
 database. One transaction per service, lock_timeout 10s. Then the live login is read again: a right
-counts as granted only when the database says so.
+counts as granted only when the database says so. When that second read fails, the log line says UNVERIFIED.
+A problem with one service never stops the next.
 
 The last stdout line is the verdict the rebuild script logs:
   ok ... | applied ... | failed reason=... | skipped reason=...
@@ -54,7 +57,7 @@ import yaml  # noqa: E402
 
 import apply_post_pull_migrations as migrate  # noqa: E402
 from apply_orion_readonly_grant import _sql_body  # noqa: E402
-from check_service_role_ready import Missing, missing_items, open_connection  # noqa: E402
+from check_service_role_ready import Missing, missing_items, open_connection, role_can_login  # noqa: E402
 from orion.postgres.role_ready import role_sql_files  # noqa: E402
 
 KILL_SWITCH = "ORION_POST_PULL_SERVICE_GRANTS"
@@ -72,6 +75,18 @@ SELECT r.rolcanlogin, r.rolsuper, r.rolcreaterole, r.rolbypassrls,
              WHERE a.roleid = r.oid ORDER BY 1)
 FROM pg_roles r WHERE r.rolname = %s
 """
+# What this login owns that lends its rights to orion_readonly. A security_invoker view uses the reader's own rights.
+_LENDS_SQL = """
+SELECT 'view ' || c.oid::regclass::text FROM pg_class c JOIN pg_roles o ON o.oid = c.relowner
+JOIN pg_roles ro ON ro.rolname = 'orion_readonly'
+WHERE o.rolname = %s AND c.relkind IN ('v', 'm') AND has_any_column_privilege(ro.oid, c.oid, 'SELECT')
+  AND NOT coalesce(c.reloptions && ARRAY['security_invoker=true', 'security_invoker=on', 'security_invoker=1'], false)
+UNION ALL
+SELECT 'function ' || p.oid::regprocedure::text FROM pg_proc p JOIN pg_roles o ON o.oid = p.proowner
+JOIN pg_roles ro ON ro.rolname = 'orion_readonly'
+WHERE o.rolname = %s AND p.prosecdef AND has_function_privilege(ro.oid, p.oid, 'EXECUTE')
+ORDER BY 1
+"""
 
 
 def say(line: str) -> None:
@@ -85,6 +100,8 @@ def role_problem(conn, role: str) -> str:
     with conn.cursor() as cur:
         cur.execute(_ROLE_SQL, (role,))
         row = cur.fetchone()
+        cur.execute(_LENDS_SQL, (role, role))
+        lends = [str(r[0]) for r in cur.fetchall()]
     if row is None:
         return f"{role} does not exist"
     can_login, superuser, createrole, bypass, members = row
@@ -94,6 +111,8 @@ def role_problem(conn, role: str) -> str:
         return f"{role} is superuser, may create roles, or bypasses row security"
     if members:
         return f"a grant to {role} would also widen {', '.join(members)}"
+    if lends:
+        return f"a grant to {role} would also widen orion_readonly, through the {', '.join(lends[:3])} it owns"
     return ""
 
 
@@ -115,6 +134,10 @@ def grant_statement(item: Missing, role: str) -> tuple[str, str]:
     if item.kind == "table" and item.privilege in TABLE_PRIVILEGES:
         return f"GRANT {item.privilege} ON {item.name} TO {role};", ""
     return "", f"{item.privilege} is not a right a pull may grant"
+
+
+def _said(exc: Exception) -> str:
+    return " ".join(str(exc).split())[:300] or type(exc).__name__
 
 
 def log_path(env=os.environ) -> Path:
@@ -148,17 +171,27 @@ def run(services: list[str], *, repo: Path = REPO_ROOT, env=os.environ, connect_
     left: list[str] = []
     failed: list[str] = []
     granted: dict[str, int] = {}
+    unverified: list[str] = []
     checked = 0
     for service, role in todo:
-        conn = connect_fn()
         try:
-            items, n = missing_items(conn, reg, service, role)
-            checked += n
-            if not items:
-                continue
-            problem = role_problem(conn, role)
-        finally:
-            conn.close()
+            conn = connect_fn()
+            try:
+                if role_can_login(conn, role) is None:  # Postgres raises when asked what a missing role holds
+                    left.append(service)
+                    say(f"{service}: every right is left for a person: {role} does not exist")
+                    continue
+                items, n = missing_items(conn, reg, service, role)
+                problem = role_problem(conn, role) if items else ""
+            finally:
+                conn.close()
+        except Exception as exc:  # noqa: BLE001 -- the other services still get theirs
+            failed.append(service)
+            say(f"{service}: could not read what {role} holds: {_said(exc)}")
+            continue
+        checked += n
+        if not items:
+            continue
         statements: list[tuple[Missing, str]] = []
         for item in items:
             sql, why = ("", problem) if problem else grant_statement(item, role)
@@ -175,35 +208,46 @@ def run(services: list[str], *, repo: Path = REPO_ROOT, env=os.environ, connect_
             continue
         text = "\n".join(sql for _item, sql in statements) + "\n"
         ok, said = migrate.apply_one(migrate.Item(rel=service, name=service, text=text), migrate.psql_prefix(env), env)
-        still: set[Missing] = set(items)
+        still: set[Missing] | None = set(items)
         if ok:
-            conn = connect_fn()
             try:
-                still = set(missing_items(conn, reg, service, role)[0])
-            finally:
-                conn.close()
+                conn = connect_fn()
+                try:
+                    still = set(missing_items(conn, reg, service, role)[0])
+                finally:
+                    conn.close()
+            except Exception as exc:  # noqa: BLE001 -- psql said yes: the rights are live, so they must be logged
+                still = None
+                unverified.append(service)
+                say(f"{service}: psql granted these, but the login could not be read again: {_said(exc)}")
         else:
             say(f"{service}: the grants failed, and none of them was kept: {' '.join(said.split())[:400]}")
         stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
         sha = migrate._git(repo, "rev-parse", "--short", "HEAD") or "?"
         for item, sql in statements:
-            done = item not in still
-            if done:
+            verdict = "UNVERIFIED" if still is None else "FAILED" if item in still else "GRANTED"
+            if verdict == "UNVERIFIED":
+                say(f"{service}: UNVERIFIED {item} to {role}")
+            elif verdict == "GRANTED":
                 granted[service] = granted.get(service, 0) + 1
                 say(f"{service}: granted {item} to {role}")
             else:
                 failed.append(service)
                 if ok:
                     say(f"{service}: psql ran, but {role} still lacks {item}")
-            migrate.write_log(log_path(env), f"{stamp} {'GRANTED' if done else 'FAILED'} {service} head={sha} "
+            migrate.write_log(log_path(env), f"{stamp} {verdict} {service} head={sha} "
                                              f"host={socket.gethostname()} {sql}")
     extra = ""
-    if granted:
-        extra += f" granted={sum(granted.values())} to={','.join(granted)}"
+    if granted or unverified:  # to= is who may be built again now; the gate asks the database itself
+        extra += f" granted={sum(granted.values())} to={','.join([*granted, *unverified])}"
+    if unverified:
+        extra += f" unverified={','.join(unverified)}"
     if left:
         extra += f" for_a_person={','.join(dict.fromkeys(left))}"
     if failed:
         return f"failed reason=grant_failed services={','.join(dict.fromkeys(failed))}{extra}"
+    if unverified:
+        return f"failed reason=could_not_verify{extra}"
     if left:
         return f"failed reason=needs_a_person{extra}"
     return f"{'applied' if granted else 'ok'} services={len(todo)} checked={checked}{extra}"
@@ -215,7 +259,9 @@ _NAME = r'(?:"[^"]+"|[A-Za-z_][\w$]*)'
 _GRANT_READONLY = re.compile(
     rf"^GRANT SELECT ?(?:\((?P<cols>[^)]*)\) ?)?ON (?:TABLE )?(?P<rels>{_NAME}(?:\.{_NAME})?(?: ?, ?{_NAME}(?:\.{_NAME})?)*) "
     r"TO (?P<to>.+)$", re.I)
-_REVOKE_READONLY = re.compile(r"^REVOKE .+? ON (?:TABLE )?(?P<rels>.+?) FROM (?P<who>.+)$", re.I)
+_REVOKE_READONLY = re.compile(r"^REVOKE (?P<privs>.+?) ON (?:TABLE )?(?P<rels>.+?) FROM (?P<who>.+?)(?: CASCADE| RESTRICT)?$", re.I)
+_PRIVILEGE = re.compile(r"(SELECT|ALL(?: PRIVILEGES)?)\b ?(?:\((?P<cols>[^)]*)\))?", re.I)
+_ALL_IN_SCHEMA = re.compile(r"^ALL TABLES IN SCHEMA (?P<schemas>.+)$", re.I)
 _READONLY_HELD_SQL = """
 SELECT w.rel, w.col, to_regclass(w.rel) IS NOT NULL AND CASE WHEN w.col = ''
          THEN has_table_privilege('orion_readonly', to_regclass(w.rel)::oid, 'SELECT')
@@ -247,9 +293,15 @@ def readonly_expected(files: list[tuple[str, str]]) -> dict[tuple[str, str], str
                         want[(table, col)] = rel
                 continue
             r = _REVOKE_READONLY.match(st)
-            if r and "orion_readonly" in _names(r["who"]):
-                gone = set(_relations(r["rels"]))
-                want = {key: f for key, f in want.items() if key[0] not in gone}
+            p = _PRIVILEGE.search(r["privs"]) if r else None  # REVOKE INSERT takes no read away
+            if not p or "orion_readonly" not in _names(r["who"]) or r["privs"].upper().startswith("GRANT OPTION FOR"):
+                continue
+            everywhere = _ALL_IN_SCHEMA.match(r["rels"])
+            schemas = set(_names(everywhere["schemas"])) if everywhere else set()
+            gone = set() if everywhere else set(_relations(r["rels"]))
+            cols = set(_names(p["cols"])) if p["cols"] else None  # one column's REVOKE leaves the others
+            want = {(table, col): f for (table, col), f in want.items()
+                    if not ((table in gone or table.split(".")[0] in schemas) and (cols is None or col in cols))}
     return want
 
 

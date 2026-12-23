@@ -35,22 +35,32 @@ the deploy gate runs) reads as NOT APPLIED (MISSING), and only when ALL of these
 Every other file is left alone with the reason. APPLIED files are skipped. DATA/CONDITIONAL files
 (the schema cannot show whether they ran) are never auto-applied.
 
-ORDER AND STOPS: filename order. A file that needs a human (refused, DESTRUCTIVE, or one whose live
+ORDER AND STOPS: filename order inside one run. A file that needs a human (refused, DESTRUCTIVE, or one whose live
 state cannot be verified) and a failed apply hold the later files that depend on them: a later file
 that uses a table, index or sequence the held file touches, or the other way round, or that names the
 held file. An unrelated file still runs (2026-12-23: an index that timed out held an unrelated column
 for another service, and both services stayed refused). A held file holds in the same way. A file
 whose reach cannot be read from its text holds every later file: DESTRUCTIVE, EXECUTE, a call that
 can run anything, a psql meta-command, or a statement this module does not know. So does a backup that
-outlasts the wait. Rollback, APPLIED and superseded files hold nothing.
+outlasts the wait. Rollback, APPLIED and superseded files hold nothing, and neither does a DESTRUCTIVE
+file whose drops and renames are all live.
+
+FILES THAT ARE NOT IN THIS RUN: a file also waits for a file that landed on main before it, is not
+applied, and is not in this run's list (or comes after it there). Otherwise the next run, whose list no
+longer has the stuck file, would apply the held one out of order. Such a file holds when both use the
+same table, index or sequence, when the later file names it, or when the durable log says an earlier run
+held this file behind it. The log rule is the only one for a file whose live state the schema cannot
+show: most of those ran long ago. An old unapplied file with an unreadable reach holds only by these
+rules, so it cannot stop every pull for good.
 
 INDEX-ONLY FILES: a file that is nothing but ``CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS`` can
 safely run again. So a lock timeout is retried behind any blocker, not only a backup, and an INVALID
 leftover of an interrupted build is dropped first (``DROP INDEX CONCURRENTLY``): only an index this
-file creates, on the table this file names, that is invalid right now, that no session is building,
+file creates, on the table and in the schema this file names, that is invalid right now, that no session is building,
 and that no constraint uses. After the last failed try the leftover is dropped too.
 
-CATCH-UP: ``--unapplied-for <svc> ...`` prints the files the deploy gate refuses those services for. The
+CATCH-UP: ``--unapplied-for <svc> ...`` prints the files the deploy gate refuses those services for, and the
+files those wait for that this step may apply. ``--with-reason`` adds what each one waits for. The
 rebuild script adds them to the pull's own list, so a file that failed in an earlier pull is tried
 again with the service that needs it, and ``--services`` finishes a failed pull in one command.
 
@@ -162,16 +172,16 @@ BLOCKER_SQL = (
     "JOIN pg_stat_activity b ON b.pid = bp.pid WHERE w.application_name = %s"
 )
 # Read-only. INVALID leftovers of an interrupted CONCURRENTLY build that may be dropped: not being built by any
-# session, and not behind a constraint. One row per (index name, table name) asked about.
+# session, and not behind a constraint. One row per (index, schema, table) asked about. An index is in its table's schema.
 LEFTOVER_SQL = (
     "SELECT quote_ident(n.nspname) || '.' || quote_ident(c.relname), "
     "EXISTS (SELECT 1 FROM pg_stat_progress_create_index p WHERE p.index_relid = c.oid OR p.relid = t.oid), "
     "EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conindid = c.oid) "
-    "FROM unnest(%s::text[], %s::text[]) AS w(index_name, table_name) "
-    "JOIN pg_class c ON c.relname = w.index_name AND c.relkind = 'i' "
+    "FROM unnest(%s::text[], %s::text[], %s::text[]) AS w(index_name, schema_name, table_name) "
+    "JOIN pg_namespace n ON n.nspname = w.schema_name "
+    "JOIN pg_class c ON c.relname = w.index_name AND c.relkind = 'i' AND c.relnamespace = n.oid "
     "JOIN pg_index i ON i.indexrelid = c.oid AND NOT i.indisvalid "
-    "JOIN pg_class t ON t.oid = i.indrelid AND t.relname = w.table_name "
-    "JOIN pg_namespace n ON n.oid = c.relnamespace ORDER BY 1"
+    "JOIN pg_class t ON t.oid = i.indrelid AND t.relname = w.table_name AND t.relnamespace = n.oid ORDER BY 1"
 )
 _INDEX_ONLY = re.compile(r"^create (?:unique )?index concurrently if not exists ", re.I)
 
@@ -186,7 +196,7 @@ class Item:
     manual: str = ""             # manual command to print, "" when none is safe to print
     holds: bool = False          # a human must act on this before any later file is applied
     no_txn: list[str] = field(default_factory=list)
-    indexes: list[tuple[str, str]] = field(default_factory=list)  # (index, table) of an index-only file, else []
+    indexes: list[tuple[str, str, str]] = field(default_factory=list)  # index_only(): of an index-only file, else []
     outcome: str = ""            # applied | failed | held | would-apply | unverified
 
 
@@ -220,15 +230,16 @@ def psql_prefix(env=os.environ) -> list[str]:
     return shlex.split(raw) if raw else default_psql(env)
 
 
-def index_only(text: str) -> list[tuple[str, str]]:
-    """(index, table) for each statement when the file is ONLY CREATE INDEX CONCURRENTLY IF NOT EXISTS,
+def index_only(text: str) -> list[tuple[str, str, str]]:
+    """(index, schema, table) for each statement when the file is ONLY CREATE INDEX CONCURRENTLY IF NOT EXISTS,
     else []. Such a file can run again from the top at any point."""
-    out: list[tuple[str, str]] = []
+    out: list[tuple[str, str, str]] = []
     for st in drift.split_statements(text):
         m = drift._CREATE_INDEX.match(st.text)
         if st.bodies or not m or not _INDEX_ONLY.match(st.text):
             return []
-        out.append((drift._bare(m["name"]), drift._bare(m["table"])))
+        schema = m["table"].split(".")[0].lower() if "." in m["table"] else "public"
+        out.append((drift._bare(m["name"]), schema, drift._bare(m["table"])))
     return out
 
 
@@ -240,7 +251,22 @@ _READABLE = re.compile(
     r"^(?:begin|commit|end|start transaction|create (?:unlogged )?table|create (?:unique )?index|create sequence|"
     r"alter table|alter index|alter sequence|drop table|drop index|drop sequence|insert into|update|delete from|"
     r"truncate|comment on|grant|revoke|set local lock_timeout)\b", re.I)
-_REACHES_ANYWHERE = re.compile(r"\b(?:execute|call|perform|cascade)\b", re.I)
+_REACHES_ANYWHERE = re.compile(r"\b(?:execute|call|perform|cascade|on all \w+ in schema)\b", re.I)
+# Calls that touch only what the statement names. Any other call can read or write anything.
+_PLAIN_CALLS = frozenset("""
+    coalesce nullif greatest least length lower upper trim btrim concat replace split_part substring substr left right md5
+    round floor ceil abs count sum min max avg row_number rank array_agg string_agg unnest generate_series cardinality
+    array_length gen_random_uuid clock_timestamp current_setting to_char to_timestamp to_jsonb to_json date_trunc extract
+    jsonb_build_object json_build_object jsonb_build_array jsonb_agg jsonb_typeof jsonb_array_length jsonb_array_elements
+    jsonb_array_elements_text jsonb_set make_interval nextval currval setval
+    """.split())
+_NOT_CALLS = frozenset("""
+    as from select where when then else any all some over filter by conflict set using on join lateral with returning
+    range list hash column columns add end case like is between union except intersect partition of
+    """.split())
+# A sequence is named inside a string: nextval('s'), 's'::regclass.
+_SEQUENCE_NAME = re.compile(rf"\b(?:nextval|currval|setval)\s*\(\s*'((?:{drift._ID}\.)?{drift._ID})'"
+                            rf"|'((?:{drift._ID}\.)?{drift._ID})'\s*::\s*regclass", re.I)
 _TARGET = re.compile(r"\b(?:insert into|update|delete from|truncate(?: table)?|references|comment on (?:table|column|index|"
                      rf"sequence)) (?:only )?(?P<name>{drift._ID}(?:\.{drift._ID}){{0,2}})", re.I)
 
@@ -270,11 +296,17 @@ def reach(text: str) -> Reach:
             why = why or m.group(0).upper()
         elif not _READABLE.match(st.text):
             why = why or f"a statement it cannot read ({drift._head(st.text, 3)})"
+        else:
+            calls = [c for c in drift._calls(sql) if c not in _PLAIN_CALLS and c not in _NOT_CALLS]
+            if calls:
+                why = why or f"a call to {calls[0]}()"
         t = drift._ALTER_TABLE.match(st.text)
         if t:
             objects.add(drift._bare(t["table"]))
         for hit in _TARGET.finditer(sql):
             objects.update(p.lower() for p in hit["name"].split("."))
+    for hit in _SEQUENCE_NAME.finditer(drift._strip_comments(text)):
+        objects.add(drift._bare(hit[1] or hit[2]))
     if not objects:
         why = why or "no table or index it names could be read"
     return Reach(objects - {"public"}, words, why)
@@ -287,10 +319,60 @@ def hold_reason(stuck: Item, later: Item) -> str:
         return f"what it touches cannot be read from its text: {a.unreadable}"
     if b.unreadable:
         return f"what this file touches cannot be read from its text: {b.unreadable}"
+    return _in_common(stuck, later, a, b)
+
+
+def _in_common(stuck: Item, later: Item, a: Reach, b: Reach) -> str:
     if stuck.name in later.text or Path(stuck.name).stem in later.text:
         return "this file names it"
     shared = sorted((a.objects & b.words) | (b.objects & a.words))
     return f"both use {', '.join(shared[:3])}" if shared else ""
+
+
+# ---- files that landed earlier, are not applied, and are not (yet) handled in this run
+
+DONE = ("APPLIED", "SUPERSEDED", "SKIPPED")
+BACKUP_STILL_RUNNING = "a backup is still running"
+_HELD_LINE = re.compile(r"^\S+ HELD (?P<rel>\S+) .*?\bbehind=(?P<by>\S+)(?: why=(?P<why>.*))?$")
+
+
+def held_before(path: Path) -> dict[str, set[str]]:
+    """file -> the files an earlier run held it behind, from the durable log. {} when there is no log."""
+    held: dict[str, set[str]] = {}
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return held
+    for line in lines:
+        m = _HELD_LINE.match(line)
+        if m and m["why"] != BACKUP_STILL_RUNNING:
+            held.setdefault(Path(m["rel"]).name, set()).add(m["by"])
+    return held
+
+
+def earlier_blockers(name: str, files: list[drift.MigrationFile], by_name: dict[str, drift.FileResult],
+                     held: dict[str, set[str]], handled: set[str] = frozenset()) -> list[tuple[str, str]]:
+    """(file, why) for each file ``name`` must wait for that this run has not handled. See the module docstring."""
+    me = next((f for f in files if f.name == name), None)
+    if me is None:
+        return []
+    later = Item(rel=name, name=name, text=me.text)
+    out: list[tuple[str, str]] = []
+    for f in sorted(files, key=lambda f: (f.added_at, f.name)):
+        if (f.added_at, f.name) >= (me.added_at, me.name):
+            break
+        r = by_name.get(f.name)
+        if f.name in handled or r is None or r.status in DONE:
+            continue
+        stuck = Item(rel=f.name, name=f.name, text=f.text)
+        why = _in_common(stuck, later, reach(f.text), reach(me.text)) if r.broken else ""
+        if not why and f.name in held.get(name, ()):
+            why = "an earlier run held this file behind it"
+            if not r.broken:
+                why += ", and the schema cannot show whether it has run since"
+        if why:
+            out.append((f.name, why))
+    return out
 
 
 def classify(rel: str, text: str, result: drift.FileResult | None,
@@ -303,8 +385,10 @@ def classify(rel: str, text: str, result: drift.FileResult | None,
         it.action, it.reason = "operator", "rollback file: undoes another migration; never applied on pull"
         return it
     if drift.is_destructive(text):
-        it.action, it.reason = "operator", "-- DESTRUCTIVE file: operator-approved only; read it and decide by hand"
-        it.holds = True
+        it.action = "operator"
+        it.holds = result is None or result.status not in DONE
+        it.reason = ("-- DESTRUCTIVE file: operator-approved only; read it and decide by hand" if it.holds else
+                     f"-- DESTRUCTIVE file, already done ({result.status})")
         return it
     if drift._NOT_A_MIGRATION.search(text):
         it.reason = "NOT-A-MIGRATION marker"
@@ -467,7 +551,7 @@ def leftovers(it: Item, connect_fn) -> tuple[list[str], str]:
     conn = connect_fn()
     try:
         with conn.cursor() as cur:
-            cur.execute(LEFTOVER_SQL, ([i for i, _ in it.indexes], [t for _, t in it.indexes]))
+            cur.execute(LEFTOVER_SQL, tuple([x[k] for x in it.indexes] for k in range(3)))
             rows = cur.fetchall()
     finally:
         conn.close()
@@ -653,6 +737,8 @@ def run(paths: list[str], *, repo: Path = REPO_ROOT, ref: str = "HEAD", dry_run:
         out(f"      dropped the half-built index {names}" if dropped else
             f"      could not drop the half-built index {names} ({' '.join(said.split())[:200]}); the next run drops it first")
 
+    held = held_before(lp)
+    handled: set[str] = set()    # files of this run already decided; those that are stuck are in ``stuck``
     stuck: list[Item] = []       # refused, failed or held: later files that depend on one wait for it
     backup_outlasted = ""        # a backup is still running past the wait: every later file waits
     deferred_by = ""
@@ -661,6 +747,7 @@ def run(paths: list[str], *, repo: Path = REPO_ROOT, ref: str = "HEAD", dry_run:
     out(f"{TAG}: {len(rels)} changed file(s), checked against the live database"
         + (" [dry-run: nothing is applied]" if dry_run else ""))
     for it in items:
+        handled.add(it.name)
         if it.action in ("skip", "operator"):
             out(f"  - {it.rel}: {it.reason}")  # the report printed after this names any command
             if it.holds:
@@ -682,20 +769,23 @@ def run(paths: list[str], *, repo: Path = REPO_ROOT, ref: str = "HEAD", dry_run:
             out(f"  - {it.rel}: DEFERRED behind {deferred_by} (a backup is running)")
             log("DEFERRED", it, f"behind={deferred_by}")
             continue
-        stopped_by, why = "", ""
+        stopped_by, why, first = "", "", "comes first in filename order"
         if backup_outlasted:
-            stopped_by, why = backup_outlasted, "a backup is still running"
+            stopped_by, why = backup_outlasted, BACKUP_STILL_RUNNING
         else:
             for s in stuck:
                 why = hold_reason(s, it)
                 if why:
                     stopped_by = s.name
                     break
+            earlier = [] if stopped_by else earlier_blockers(it.name, files, by_name, held, handled)
+            if earlier:
+                (stopped_by, why), first = earlier[0], "landed on main earlier"
         if stopped_by:
             rc = 1
             it.outcome = "held"
             stuck.append(it)
-            out(f"  - {it.rel}: HELD, not applied -- {stopped_by} comes first in filename order and "
+            out(f"  - {it.rel}: HELD, not applied -- {stopped_by} {first} and "
                 f"is not applied, and {why}; apply by hand afterwards: {it.manual}")
             log("HELD", it, f"behind={stopped_by} why={why}")
             continue
@@ -826,19 +916,38 @@ def consumers(repo: Path, paths: list[str]) -> list[str]:
     return sorted(names)
 
 
-def unapplied_for(repo: Path, services: list[str], ref: str = "HEAD", connect_fn=None) -> list[str]:
-    """Repo-relative migration paths the deploy gate refuses these services for right now. Read-only.
+def unapplied_for(repo: Path, services: list[str], ref: str = "HEAD", connect_fn=None, env=os.environ) -> dict[str, str]:
+    """Repo-relative migration path -> what it waits for ("" = nothing), for each file the deploy gate refuses
+    these services for right now, and each file one of those waits for that run() may apply. Read-only.
     Raises when the live state cannot be read."""
     if not any(drift.required_for(drift.load_files(repo, {}), svc) for svc in services):
-        return []
-    files, report, _live = read_report(repo, ref, connect_fn or open_connection)
+        return {}
+    files, report, live = read_report(repo, ref, connect_fn or open_connection)
     known = {f.name for f in files}
     names: set[str] = set()
     for svc in services:
         for r in drift.deploy_gate(report, drift.required_for(files, svc), svc).blocking:
             # A missing object is blamed on the last file that creates it, and that is the one to run.
             names.update({r.name, *(p.file for p in r.problems)} & known)
-    return [str(drift.MIGRATION_SUBDIR / n) for n in sorted(names)]
+    by_name = {r.name: r for r in report.files}
+    texts = {f.name: f.text for f in files}
+    held = held_before(log_path(env))
+    why: dict[str, str] = {}
+    todo = sorted(names)
+    while todo:
+        name = todo.pop()
+        rel = str(drift.MIGRATION_SUBDIR / name)
+        if rel in why:
+            continue
+        it = classify(rel, texts[name], by_name.get(name), live.tables)
+        if it.action != "apply":
+            why[rel] = f"needs a person: {it.reason}"
+            continue
+        blockers = earlier_blockers(name, files, by_name, held)
+        why[rel] = "; ".join(f"waits for {b}: {reason}" for b, reason in blockers)
+        todo += [b for b, _ in blockers
+                 if classify(b, texts[b], by_name.get(b), live.tables).action == "apply"]
+    return dict(sorted(why.items()))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -857,6 +966,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--unapplied-for", action="store_true",
                     help="the arguments are service names: print the unapplied migrations that keep them refused; "
                          "apply nothing")
+    ap.add_argument("--with-reason", action="store_true", help="with --unapplied-for: add what each file waits for")
     args = ap.parse_args(argv)
     if args.unapplied_for:
         try:
@@ -865,8 +975,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{TAG}: cannot tell which migrations {' '.join(args.paths)} still need "
                   f"({' '.join(str(exc).split())})", file=sys.stderr)
             return 2
-        for name in names:
-            print(name)
+        for name, why in names.items():
+            print(f"{name} ({why})" if why and args.with_reason else name)
         return 0
     if args.required_by:
         for name in consumers(Path(args.repo), args.paths):

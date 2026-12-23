@@ -106,10 +106,15 @@ jobs:
           python-version: "3.12"
           cache: "on"
           cache-dependency-path: .github/workflows/schedule-browser-smoke.yml
-      - name: Install Playwright and ${{ matrix.browser }}
-        run: |
-          python -m pip install playwright
-          python -m playwright install --with-deps ${{ matrix.browser }}
+      - name: Install Playwright
+        run: python -m pip install playwright
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: .github/workflows/schedule-browser-smoke.yml
+      - name: Install ${{ matrix.browser }}
+        run: python -m playwright install --with-deps ${{ matrix.browser }}
       - name: Chat scroll check in ${{ matrix.browser }}
         env:
           CHAT_SCROLL_BROWSER: ${{ matrix.browser }}

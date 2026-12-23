@@ -115,6 +115,9 @@ None. No service code changed.
 - Finding (rerun of the planted fault): on an overloaded machine the trap missed the jump, and a clean run failed.
   - Fix: waits follow drawn frames; the trap checks a waiting `focus()` before the next scroll.
   - Evidence: the runs above, at the same load.
+- Finding (CI, "Static repo gates"): the new job did not save the pip cache.
+  - Fix: the save step is added.
+  - Evidence: `tests/test_ci_pip_cache_composite.py`, 7 passed.
 - Finding (second review): a second `focus()` could hide the first one's jump or report it twice.
   - Fix: an earlier `focus()` is settled before the next one runs.
   - Evidence: the two-focus fault above.

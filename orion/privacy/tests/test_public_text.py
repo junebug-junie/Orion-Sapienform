@@ -329,9 +329,11 @@ def test_a_program_that_writes_to_a_written_out_address_elsewhere_runs_and_a_hel
 
     for ro in (False, True):
         assert held(HUB_POST, gh_read_only=ro) is None
+        assert held(f"r = urlopen('{API}')\ndata = json.load(r)", gh_read_only=ro) is None
         assert held(f"x = requests.get('{API}')\nhttpx.request('POST', f'http://hub:8080/api/{{x}}')", gh_read_only=ro) is None
         for code in (HUB_POST + f"\nrequests.post('{API}', json=b)", "requests.post(f'http://{h}/x', json={'pr': 'github'})",
-                     "requests.post('http://localhost' + rest, json={'pr': 'github'})", "requests.post('https://uploads.github.com/x', data=b)"):
+                     "requests.post('http://localhost' + rest, json={'pr': 'github'})", HUB_POST + f"\nurlopen(Request(\n  '{API}',\n  data=json.dumps(b).encode()))",
+                     HUB_POST + f"\nsubprocess.run(['curl', '-d', '@b', '{API}'])", "requests.post('https://uploads.github.com/x', data=b)"):
             msg = held(code, gh_read_only=ro)
             assert msg and "names GitHub" in msg and "such as Hub" in msg and "$program" not in msg, code
 
@@ -343,7 +345,8 @@ def test_a_program_that_writes_to_a_written_out_address_elsewhere_runs_and_a_hel
     (f"HUB=http://localhost:8080; HUB={API}; curl -X POST $HUB -d '{{}}'", True),
     (f"HUB=http://localhost:8080; for HUB in {API}; do curl -X POST $HUB -d x; done", True),
     (f"HUB=http://localhost:8080; read HUB <<< {API}; curl -X POST $HUB -d x", True),
-    (f"U={API}; curl -X POST $U -d x", True)])
+    (f"curl -s {API}; HUB=http://localhost:8080 curl -X POST $HUB/x -d hi", True),
+    (f"echo 'set HUB=http://localhost:1 or {API}'; curl -d x $HUB", True), (f"U={API}; curl -X POST $U -d x", True)])
 def test_a_curl_to_an_address_set_in_the_same_command(listed, command, refused):
     assert bool(hook.decide(_bash(command), gh_read_only=True)) is refused
     assert hook.is_github_write(command) is refused
@@ -354,11 +357,28 @@ def test_a_curl_to_an_address_set_in_the_same_command(listed, command, refused):
     ("export GIT_CONFIG_COUNT=0; git push", True), ("unset GIT_CONFIG_COUNT && git push", True), ("env -u GIT_CONFIG_COUNT git push", True),
     ("bash -c 'git push --no-verify'", True), ("env -i git push", True),
     ("git push -u origin HEAD", False), ("git commit -m 'why --no-verify and core.hooksPath are out' && git push", False),
+    ('echo "$(git push --no-verify 2>&1)"', True), ("if true; then export GIT_CONFIG_COUNT=0; git push; fi", True),
+    ("{ export GIT_CONFIG_COUNT=0; git push; }", True), ("env - git push", True), ("timeout 60 git push --no-verify", True),
+    ("GIT_CONFIG_COUNT=0; git push", True), ("GIT_CONFIG_COUNT=0 git status; git push", False),
+    ("bash <<'EOF'\ngit push --no-verify\nEOF", True), ("python3 - <<'EOF'\nx = 'git push --no-verify'\nEOF", False),
+    ("gh pr comment 5 --body 'I never use git push --no-verify'", False), ("echo 'git push --no-verify' >> notes.md", False),
+    ("git -c user.name=x commit -m 'block git push --no-verify' && git push", False), ("sed -n '/git push --no-verify/p' f", False),
+    ("pytest -k 'git push --no-verify'", False), ("git --no-pager log " + "--flag " * 3000, False),
     ("git commit --no-verify -m x; git push", False), ("echo 'git push --no-verify'", False), ("grep -n core.hooksPath f; git push", False)])
 def test_a_push_typed_to_skip_the_names_check_is_blocked(command, refused):
     assert hook.push_skips_check(command) is refused
     msg = hook.decide(_bash(command), guard_loader=_guard)
     assert bool(msg) is refused and (not refused or "turns off the check" in msg)
+
+
+def test_a_program_that_pushes_past_the_names_check_is_blocked():
+    def held(code):
+        return hook.decide({"tool_name": CTX + "execute", "tool_input": {"language": "python", "code": code}}, guard_loader=_guard)
+
+    assert held("subprocess.run(['git', 'push', '--no-verify'])") and held("os.system('git -c core.hooksPath=/dev/null push')")
+    for code in ("subprocess.run(['git', 'push'])", "open('f').read().count('git push --no-verify')",
+                 "subprocess.run(['git', 'commit', '--no-verify'])\nsubprocess.run(['git', 'push'])"):
+        assert held(code) is None, code
 
 
 def test_a_read_only_turn_judges_the_other_shell_tool_from_its_own_folder():

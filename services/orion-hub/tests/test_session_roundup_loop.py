@@ -680,6 +680,22 @@ def test_pr_comments_can_be_switched_off_and_a_failed_comment_keeps_the_turn(mod
     run(mode, monkeypatch, scenario)
 
 
+def test_a_receipt_that_cannot_be_kept_does_not_lose_the_posted_comment(monkeypatch):
+    async def scenario(w):
+        async def broken(*_a, **_k):
+            raise RuntimeError("down")
+
+        monkeypatch.setattr(srl, "set_public_receipt", broken)
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        w.clock.to_next_hour()
+        w.commenter.receipt = {"lines_left_out": 1}
+        w.durable.replies = [answer((tid, "1. q?"))]
+        assert (await w.loop.tick())["pr_comments"] == 1
+        assert (await state(w, tid))[1][-1]["pr_comment_url"]
+
+    run("fake", monkeypatch, scenario)
+
+
 @pytest.mark.parametrize("mode", BOTH)
 def test_a_message_that_arrives_while_orion_is_reading_waits_for_the_next_round(mode, monkeypatch):
     one_round(monkeypatch)

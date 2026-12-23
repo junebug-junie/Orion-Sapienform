@@ -86,8 +86,8 @@ orion-hub (round-up posts, consult tickets), orion-harness-governor (image, hook
 ## Tests run
 
 ```text
-privacy, hook, consult, mesh-edge, gh shim, round-up contract: 960 passed
-Hub (consult tickets, round-up loop, session threads): 333 passed, 75 skipped (they need Postgres; CI runs them and fails on a skip)
+privacy, hook, consult, mesh-edge, gh shim, round-up contract, notify email: 776 passed
+Hub (consult, round-up loop, session threads): 379 passed, 86 skipped (they need Postgres; CI runs them and fails on a skip)
 scripts/check_personal_terms.py: no personal terms in tracked files
 ```
 
@@ -112,7 +112,7 @@ The image itself was not rebuilt.
 
 ## Review findings fixed
 
-Five review rounds in subagents. The last four small fixes (programs that call GitHub's API, scripts written from a heredoc, curl flags in an array, two false holds) have tests but no further review. Each command that got through is now a test case in `orion/privacy/tests/test_public_text.py`.
+Six review rounds in subagents; the sixth covered the fixes from Orion's second review, and its fixes have tests but no further review. The last four small fixes (programs that call GitHub's API, scripts written from a heredoc, curl flags in an array, two false holds) have tests but no further review. Each command that got through is now a test case in `orion/privacy/tests/test_public_text.py`.
 
 - Finding: text the hook could not find was let through (joined flags, a shell inside the command, pipes, files changed by the same command).
   - Fix: `body_files()` reads every source or holds the write.

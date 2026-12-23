@@ -2651,6 +2651,14 @@ class SessionRoundupLoop:
         self._round_heads.pop(roundup_id, None)
         return {"applied": roundup_id, **counts}
 
+    async def _keep_receipt(self, pool, turn_id: str, receipt: Dict[str, Any]) -> None:
+        """Never fails the caller: what was posted, and its URL, must not be lost to a missing receipt."""
+        try:
+            if receipt:
+                await set_public_receipt(pool, turn_id, receipt)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("session_thread_receipt_not_kept turn=%s err=%s", turn_id, type(exc).__name__)
+
     async def _comment(self, pool, thread: Dict[str, Any], turn: Dict[str, Any], answer: core.ThreadAnswer) -> bool:
         """One PR comment for parsed questions, or for a no-questions answer. Never fails the round.
 
@@ -2676,11 +2684,11 @@ class SessionRoundupLoop:
             receipt: Dict[str, Any] = {}
             url = await self._commenter.post(
                 int(thread["pr_number"]), body, branch=thread.get("branch"), receipt=receipt)
-            if receipt:
-                await set_public_receipt(pool, turn["turn_id"], receipt)
+            if url:
+                await set_pr_comment_url(pool, turn["turn_id"], url)
+            await self._keep_receipt(pool, turn["turn_id"], receipt)
             if not url:
                 return False
-            await set_pr_comment_url(pool, turn["turn_id"], url)
             logger.info("session_thread_pr_comment thread=%s pr=%s kind=%s url=%s",
                         thread["thread_id"], thread["pr_number"],
                         "no_questions" if answer.no_questions else "questions", url)
@@ -2700,11 +2708,11 @@ class SessionRoundupLoop:
                                                 findings=answer.text)
             receipt: Dict[str, Any] = {}
             url = await self._commenter.open_issue(title, body, labels=["follow-up", area], receipt=receipt)
-            if receipt:
-                await set_public_receipt(pool, turn["turn_id"], receipt)
+            if url:
+                await set_post_merge_issue_url(pool, turn["turn_id"], url)
+            await self._keep_receipt(pool, turn["turn_id"], receipt)
             if not url:
                 return False
-            await set_post_merge_issue_url(pool, turn["turn_id"], url)
             logger.info("session_thread_post_merge_issue thread=%s pr=%s url=%s", thread["thread_id"],
                         thread["pr_number"], url)
             return True

@@ -336,28 +336,32 @@ def _gh_api_writes(cmd: str, m: "re.Match[str]") -> bool:
 _BARE_VARIABLE = re.compile(r"(?:^|\s)(?:\$\{?[\w@*\[\]]+\}?|\"\$\{?[\w@*\[\]]+\}?\")(?=\s|$)")
 
 
-# HUB=http://localhost:8080 -- an address written out in the same command.
-_ADDRESS_VARIABLE = re.compile(r"(?:^|(?<=[\s;&|(]))(\w+)=([\"']?)(https?://[\w.-]+(?::\d+)?(?:/[\w./-]*)?)\2(?=[\s;&|)]|$)")
+# HUB=http://localhost:8080 -- a command that only sets a variable to a written-out address.
+_ADDRESS_VARIABLE = re.compile(r"\s*(\w+)=([\"']?)(https?://[\w.-]+(?::\d+)?(?:/[\w./-]*)?)\2\s*")
 
 
-def _with_addresses(call: str, text: str) -> str:
-    """call with each variable that text sets once, to a written-out address, replaced by that address."""
-    for m in _ADDRESS_VARIABLE.finditer(text):
-        name, url = m.group(1), m.group(3)
-        if len(re.findall(rf"(?<![\w$\{{]){name}\b", text)) == 1:   # never set again, read into or looped over
-            call = re.sub(rf"\$(?:{name}\b|\{{{name}\}})", lambda _m: url, call)
-    return call
+def _addresses(text: str) -> Dict[str, str]:
+    """The variables text sets once, each in a command of its own, to a written-out address."""
+    found = [m.groups() for s in _segments(text) if not s["depth"] and s["sep"] in ("\n", ";", "&&", "")
+             and (m := _ADDRESS_VARIABLE.fullmatch(text, s["start"], s["end"]))]
+    named = re.findall(r"(?<![\w{$])\w+", text) if found else []   # set again, read into or looped over: not known
+    return {name: url for name, _q, url in found if named.count(name) == 1}
+
+
+def _with_addresses(call: str, known: Dict[str, str]) -> str:
+    return re.sub(r"\$(?:(\w+)|\{(\w+)\})", lambda m: known.get(m.group(1) or m.group(2), m.group(0)), call) if known else call
 
 
 def _curl_to_github(text: str) -> tuple:
     """([(start, end)] of the curl calls to GitHub's API in text, one of them sends something). text has no heredoc
     data and no comments (_gh_scan_text). A call ends where the shell ends it, so a body of several lines before the
     URL is one call. A URL in a variable counts when the host is anywhere in text, and so do flags in a variable, unless
-    the command itself sets the variable to an address elsewhere (_with_addresses)."""
+    the command itself sets the variable to an address elsewhere (_addresses)."""
     if not _GITHUB_API_HOST.search(text):
         return [], False
     calls = [(m.start(), _call_end(text, m.start())) for m in _CURL.finditer(text)]
-    calls = [(s, e) for s, e in calls if _GITHUB_API_HOST.search(c := _with_addresses(text[s:e], text)) or "$" in c]
+    known = _addresses(text) if calls else {}
+    calls = [(s, e) for s, e in calls if _GITHUB_API_HOST.search(c := _with_addresses(text[s:e], known)) or "$" in c]
     return calls, any(_CURL_WRITE.search(text[s:e]) or (_BARE_VARIABLE.search(text[s:e]) and _CURL_WRITE.search(re.sub("[\"']", " ", text)))
                       for s, e in calls)
 
@@ -388,7 +392,7 @@ _RO_VERBS = frozenset({"view", "list", "diff", "checks", "status", "ls"})
 _RO_ALWAYS = frozenset({"search", "status", "help", "version"})
 # Reads in groups that also write: gh auth status (without --show-token) and gh alias list (Orion, PR #4364 r2 Q3).
 _RO_PAIRS = frozenset({("auth", "status"), ("alias", "list")})
-_GIT_PUSH = re.compile(r"(?:^|[\s;&|()`$/\\'\"])git['\"]?\s+(?:-\S+\s+(?:\S+\s+)?)*['\"]?push\b", re.IGNORECASE)
+_GIT_PUSH = re.compile(r"(?:^|[\s;&|()`$/\\'\"])git['\"]?\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*['\"]?push\b", re.IGNORECASE)
 # Any other client than gh/curl talking to GitHub's API (wget, python, node, httpie): the hook cannot classify it.
 _OTHER_GITHUB_API = re.compile(r"\b(?:wget|python3?|node|deno|ruby|perl|https?|xh)\b[^\n]*(?:api|uploads)\.github\.com",
                                re.IGNORECASE)
@@ -449,18 +453,69 @@ _READER_LONG_FLAGS = {
 _READER_LONG_FLAGS["egrep"] = _READER_LONG_FLAGS["fgrep"] = _READER_LONG_FLAGS["grep"]
 
 
-# What makes git skip its pre-push hook (orion/privacy/pre_push.py). The image sets the hook through GIT_CONFIG_*.
-_PUSH_UNCHECKED = re.compile(r"--no-verif|core\.hookspath|\bGIT_CONFIG_\w+|\benv\s+(?:-i|--ignore-environment)\b", re.IGNORECASE)
-_GIT_COMMIT = re.compile(r"\s*git\s+(?:-C\s+\S+\s+)?commit\b")   # its message may talk about any of these
+# Words that may stand before the command they run.
+_BEFORE_COMMAND = frozenset({"env", "command", "exec", "nohup", "time", "timeout", "sudo", "{", "if", "then", "else", "do", "!"})
+_GIT_CONFIG_ENV = re.compile(r"GIT_CONFIG_\w+")   # the image sets the hook through these
+
+
+def _pushes_unchecked(text: str, unset: bool = False) -> bool:
+    """push_skips_check for one shell's text. unset: an earlier command already took the hook's setting away."""
+    for seg in _segments(text):
+        part = text[seg["start"]:seg["end"]]
+        if any(_pushes_unchecked(inner, unset) for inner in re.findall(r"\$\(([^()]*)\)", part)):   # inside double quotes
+            return True
+        parsed = _shell_words(part)
+        words = list(parsed[0]) if parsed else []
+        off, own = unset, False   # own: after env or timeout, whose flags and values come before the command
+        while words and (words[0] in _BEFORE_COMMAND or re.match(r"\w+=", words[0])
+                         or own and re.match(r"-|\d|GIT_CONFIG_", words[0])):
+            word = words.pop(0)
+            off = off or bool(_GIT_CONFIG_ENV.match(word)) or own and word in ("-i", "-", "--ignore-environment")
+            own = own or word in ("env", "timeout")
+        if not words:
+            unset = off and not own   # GIT_CONFIG_COUNT=0 on its own changes the shell
+            continue
+        name = os.path.basename(words[0])
+        if name in ("export", "unset", "declare", "typeset"):
+            unset = unset or any(map(_GIT_CONFIG_ENV.match, words[1:]))
+        elif name == "eval":
+            if _pushes_unchecked(" ".join(words[1:]), off):
+                return True
+        elif name in ("bash", "sh"):
+            if any(re.fullmatch(r"-\w*c", w) for w in words[1:]) and any(_pushes_unchecked(w, off) for w in words[1:]):
+                return True
+        elif name == "git":
+            at = 1
+            while at < len(words) and words[at].startswith("-"):
+                takes = words[at] in ("-c", "-C", "--git-dir", "--work-tree", "--config-env")
+                off = off or "core.hookspath" in " ".join(words[at:at + 1 + takes]).lower()
+                at += 1 + takes
+            if words[at:at + 1] == ["push"] and (off or any(w.startswith("--no-verif") for w in words[at:])):
+                return True
+    return False
 
 
 def push_skips_check(command: str) -> bool:
-    """A push typed so that git's own names check does not run. Seen only as typed: a script, or a repo's config, is not."""
-    text = _gh_scan_text(command)
-    parts = [t for s in _segments(text) if not _GIT_COMMIT.match(t := text[s["start"]:s["end"]]) and not _literal_args(t)]
-    if not any(map(_GIT_PUSH.search, parts)):
+    """A push typed so that git's own names check (orion/privacy/pre_push.py) does not run: --no-verify, -c core.hooksPath,
+    or the image's GIT_CONFIG_* taken away. Text that only mentions one is not a push. Not seen: a script file, a flag in
+    a variable, a repo's own config."""
+    if "push" not in command:
         return False
-    return any(_PUSH_UNCHECKED.search(t) and (_GIT_PUSH.search(t) or re.match(r"\s*(?:export|unset|GIT_CONFIG_\w+=)", t)) for t in parts)
+    stripped, bodies, _ = _strip_heredocs(command)
+    return any(map(_pushes_unchecked, [_unfold(stripped)] + [body for body, kind in bodies if kind == "shell"]))
+
+
+_STARTS_PROGRAM = re.compile(r"\b(?:subprocess|system|popen|exec\w*|spawn\w*)\b", re.IGNORECASE)
+
+
+def _program_push_unchecked(words: str) -> bool:
+    """The same in a program: subprocess.run(["git", "push", "--no-verify"]), quotes and brackets taken out."""
+    for line in words.split("\n"):
+        m = _GIT_PUSH.search(line)
+        if m and _STARTS_PROGRAM.search(line) and ("--no-verif" in line[m.end():] or "GIT_CONFIG_" in line
+                                                   or "core.hookspath" in line[:m.end()].lower()):
+            return True
+    return False
 
 
 def _reader_flag_allowed(reader: str, tok: str) -> bool:
@@ -1531,11 +1586,11 @@ def _commands(payload: Dict[str, Any]) -> Optional[List[str]]:
     words = re.sub(r"[\"'`,()\[\]]+", " ", code)   # subprocess.run(["gh", "pr", "comment", ...])
     runs_gh = any(_gh_words(m, words)[0] in _GH_KNOWN_GROUPS for m in _GH_CALL.finditer(words)) and is_github_write(words)
     if runs_gh or (_GITHUB_API_HOST.search(code) and re.search(r"\b(?:post|put|patch|delete)\b", code, re.IGNORECASE)) or (
-            _NAMES_GITHUB.search(code) and _HTTP_WRITE.search(code)):
+            _NAMES_GITHUB.search(code) and (_HTTP_WRITE.search(code) or _sends_with_urllib(code))) or _curl_to_github(words)[1]:
         return [PROGRAM_WRITE]
     if not _GIT_PUSH.search(words):
         return None
-    return ["git push --no-verify" if _PUSH_UNCHECKED.search(words) else "git push"]
+    return ["git push --no-verify" if _program_push_unchecked(words) else "git push"]
 
 
 PROGRAM_WRITE = "gh api -X POST $program"
@@ -1550,7 +1605,22 @@ _PROGRAM_HELD = (
     "goes somewhere else, such as Hub, write that address out in the call (requests.post(\"http://host:port/path\", ...)), or "
     "make it in a program that does not name GitHub")
 _HTTP_WRITE = re.compile(r"\.\s*(?:post|put|patch|delete)\s*\(|\bmethod[\"']?\s*[:=]\s*[\"'`](?:post|put|patch|delete)\b"
-                         r"|\brequest\s*\(\s*[\"'`](?:post|put|patch|delete)\b|\b(?:urlopen|Request)\s*\([^\n]*\bdata\s*=", re.IGNORECASE)
+                         r"|\brequest\s*\(\s*[\"'`](?:post|put|patch|delete)\b", re.IGNORECASE)
+_URLLIB_CALL = re.compile(r"\b(?:urlopen|Request)\s*\(")
+
+
+def _sends_with_urllib(code: str) -> bool:
+    """urlopen(...) or Request(...) with data= inside the call, on any of its lines."""
+    for m in _URLLIB_CALL.finditer(code):
+        depth, inside = 1, []
+        for c in code[m.end():m.end() + 2000]:
+            depth += (c == "(") - (c == ")")
+            if not depth:
+                break
+            inside.append(c)
+        if re.search(r"\bdata\s*=", "".join(inside)):
+            return True
+    return False
 
 
 def _folder(payload: Dict[str, Any]) -> Optional[str]:

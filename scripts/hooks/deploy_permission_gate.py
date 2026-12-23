@@ -420,6 +420,14 @@ def _skip_flags(words: list[str], value_flags: set[str]) -> tuple[list[str], lis
     return words[:i], words[i:]
 
 
+def _says(args: list[str], words: set[str]) -> bool:
+    """One of ``words`` (help, a dry run) is really asked for. Right after a flag with no "=" it may be that flag's
+    value, and the command then runs (``git merge -m -h topic`` merges), so it does not count. scripts/gh_shim.sh and
+    pr_draft_gate.py have the same rule (#4247). The cost: ``git pull --no-rebase --dry-run`` asks; put it first."""
+    return any(a in words and not (i and args[i - 1].startswith("-") and "=" not in args[i - 1])
+               for i, a in enumerate(args))
+
+
 def _git(args: list[str], ctx: Ctx) -> list[Finding]:
     directory: str | None = ctx.cwd
     i = 0
@@ -433,7 +441,7 @@ def _git(args: list[str], ctx: Ctx) -> list[Finding]:
     if i >= len(args) or args[i] not in {"pull", "merge"}:
         return []
     sub, rest = args[i], args[i + 1:]
-    if {"--abort", "--quit", "--help", "-h", "--dry-run"} & set(rest):
+    if _says(rest, {"--abort", "--quit", "--help", "-h", "--dry-run"}):
         return []
     if ctx.remote:
         return [Finding(f"runs git {sub}, which can rebuild services,", ctx)]
@@ -501,7 +509,9 @@ def _docker(args: list[str], ctx: Ctx, via_xargs: bool) -> list[Finding]:
 
 def _compose(args: list[str], ctx: Ctx) -> list[Finding]:
     flags, rest = _skip_flags(args, COMPOSE_VALUE_FLAGS)
-    if not rest or "--dry-run" in flags + rest or "--help" in rest:
+    # A flag's own value is not a dry run: `--profile --dry-run up` starts containers.
+    asked = [f for i, f in enumerate(flags) if not (i and flags[i - 1] in COMPOSE_VALUE_FLAGS)]
+    if not rest or "--dry-run" in asked + rest or "--help" in rest:
         return []
     if rest[0] not in COMPOSE_VERBS and not (rest[0] == "run" and {"-d", "--detach"} & set(rest)):
         return []
@@ -526,7 +536,7 @@ def _script(path: str, args: list[str], ctx: Ctx, kind: str) -> list[Finding]:
         return [Finding(f"{doing} {args[0]}", ctx, "up" if rest[0] == "up" else "", _script_top(path, ctx),
                         [f"services/{args[0]}/{file}"])]
     if name == "rebuild_services_from_git_diff.sh":
-        if {"--dry-run", "--list-only", "-h", "--help"} & set(args):
+        if _says(args, {"--dry-run", "--list-only", "-h", "--help"}):
             return []
         named = " ".join(args) if "--services" in args else ""
         return [Finding(f"rebuilds and restarts services (the post-pull deploy run{' ' + named if named else ''})",

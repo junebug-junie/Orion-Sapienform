@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import importlib.util
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
+import time
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -1436,6 +1439,32 @@ def test_a_stray_file_stops_the_run_once_before_the_first_service(tmp_path: Path
                          "finish=scripts/rebuild_services_from_git_diff.sh")
     # Nothing is recorded as deployed, so the next run plans these commits again.
     assert not (tmp_path / "post_pull_deployed_head").exists()
+
+
+def _undeployed_report(log: Path) -> list[str]:
+    spec = importlib.util.spec_from_file_location("check_rebuild_log", ROOT / "scripts" / "check_rebuild_log.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod      # dataclasses resolve their module by name
+    spec.loader.exec_module(mod)
+    return mod.undeployed_pull(log.read_text().splitlines(keepends=True), now=time.time())
+
+
+def test_the_session_report_reads_the_lines_the_real_scripts_write(tmp_path: Path) -> None:
+    """Orion's review of PR #5762, question 3: hand-written lines stay green when a writer's format drifts."""
+    _run(tmp_path / "stopped", plan="orion-a,build;orion-b,build", init_git=True, stray_file="python3",
+         migrations=_MIG, applier=_DEFERRING_APPLIER)
+    [text] = _undeployed_report(tmp_path / "stopped" / "post_pull_rebuild.log")
+    assert "not clean: python3" in text and "rebuilt: orion-a orion-b; 1 migration(s) not tried" in text
+
+    # Refused one by one, by the real wrapper; then a run that brings the service up ends the report.
+    refusing = "git init -q -b topic . && exec sh '" + str(ROOT / "scripts" / "safe_docker_build.sh") + "' \"$@\"\n"
+    log = tmp_path / "shared.log"
+    _run(tmp_path / "refused", plan="orion-a,build", safe_build_body=refusing,
+         env_extra={"CLAUDECODE": "", "ORION_REBUILD_LOG": str(log)})
+    [text] = _undeployed_report(log)
+    assert "branch_is_not_main" in text and "rebuilt: orion-a." in text
+    _run(tmp_path / "landed", plan="orion-a,build", env_extra={"ORION_REBUILD_LOG": str(log)})
+    assert _undeployed_report(log) == []
 
 
 def test_a_stray_file_with_nothing_to_deploy_does_not_stop_the_run(tmp_path: Path) -> None:

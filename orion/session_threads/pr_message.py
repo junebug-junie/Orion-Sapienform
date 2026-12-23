@@ -114,22 +114,25 @@ def build_message(*, number: int, url: str, title: str, branch: str, files: Sequ
     ``diff_attachment``), or both. None only when there is nothing to send (no spec, no diff, no code
     file, no note). ``opener``: the first sentence of the default body; ``{what}`` in it names the attachments (the
     hook's default says the PR "was opened"; Hub's backfill says why it arrives late). ``unlisted``: changed files
-    that ``files`` does not name; they count in every number given here."""
+    that ``files`` does not name; they are said beside the count, not in it."""
     number = int(number)
     specs = [s for s in specs if str(s.get("text") or "").strip()]
     code = code_paths(files)
-    total = len(code) + max(0, int(unlisted))
+    # Nobody knows what an unnamed file is: code, a design spec, a lock file. It is never counted as code.
+    unnamed = max(0, int(unlisted))
+    count = f"{len(code)} file(s)" + (f" and {unnamed} changed file(s) that could not be named (a design spec may be "
+                                      "among them)" if unnamed else "")
     note = (note or "").strip()
     if not specs and not diff and not note and not code:
         return None
     # The diff goes first: Hub keeps at most core.MAX_SPECS spec files, and the diff must never be the one cut.
-    attachments = ([{"path": f"{total} file(s)", "text": diff, "kind": "diff"}] if diff else []) + [
+    attachments = ([{"path": f"{len(code)} file(s)" + (f", {unnamed} not named" if unnamed else ""), "text": diff, "kind": "diff"}] if diff else []) + [
         {"path": str(s["path"]), "text": str(s["text"])[:WIRE_SPEC_MAX_CHARS]} for s in specs]
     parts = []
     if specs:
         parts.append(f"{len(specs)} design spec file(s)")
     if diff:
-        parts.append(f"a code diff of {total} file(s)")
+        parts.append(f"a code diff of {count}")
     what = " and ".join(parts) if parts else "no attachment"
     opener = (opener or "").strip() or f"Pull request #{number} was opened with {what}."
     body = note or (f"{opener.replace('{what}', what)} "
@@ -137,8 +140,8 @@ def build_message(*, number: int, url: str, title: str, branch: str, files: Sequ
     if code and not diff:
         # No diff (too large for GitHub, a timeout, or only generated/lock/binary files). Orion still gets a
         # thread naming the files, so the PR is reviewed and the draft gate has a thread to read.
-        listed = ", ".join(code[:50]) + (f" and {total - min(50, len(code))} more" if total > min(50, len(code)) else "")
-        body += (f"\n\nPull request #{number} changes {total} file(s) whose diff could not be attached "
+        listed = ", ".join(code[:50]) + (f" and {len(code) - 50} more" if len(code) > 50 else "")
+        body += (f"\n\nPull request #{number} changes {count}, whose diff could not be attached "
                  f"(too large, a gh timeout, or only generated, lock or binary files): {listed}. "
                  f"Read it with your tools if you need it: gh pr diff {number}.")
     return {

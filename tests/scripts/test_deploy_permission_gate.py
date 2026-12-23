@@ -165,6 +165,13 @@ DEPLOYS = [
     "git --git-dir={primary}/.git --work-tree={primary} pull",
     "cd {wt}; env -C {primary} git pull",
     "ORION_DEPLOY_ASK=\"Restarts Hub, one minute.\" tmux new-session -d 'git pull'",
+    # Help or a dry run that is only a flag's value (Orion's review of PR #5762, question 8):
+    "git merge -m -h origin/main",
+    "git merge -m --abort origin/main",
+    "git merge --file --dry-run origin/main",
+    "scripts/rebuild_services_from_git_diff.sh --base -h",
+    "scripts/rebuild_services_from_git_diff.sh --base --dry-run",
+    "docker compose --profile --dry-run up -d",
 ]
 
 HARMLESS = [
@@ -172,6 +179,13 @@ HARMLESS = [
     "git -C {wt} pull",
     "cd {wt} && git merge origin/main",
     "git merge --abort",
+    "git pull --help",
+    "git merge origin/main -h",
+    "git pull --dry-run --no-rebase",
+    "scripts/rebuild_services_from_git_diff.sh -h",
+    "scripts/rebuild_services_from_git_diff.sh --base HEAD~1 --dry-run",
+    "docker compose --dry-run up -d",
+    "docker compose up -d --dry-run",
     "git log --grep 'git pull'",
     "git commit -m 'docs: git pull deploys; docker compose up -d too'",
     "git commit -F - <<'EOF'\ndocker compose up -d\ngit pull\nEOF",

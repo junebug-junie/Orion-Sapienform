@@ -306,9 +306,11 @@ def test_a_new_pr_on_another_branch_is_never_adopted_and_is_checked_once(world, 
     assert world["gh_log"].read_text().count("state,createdAt,headRefName") == 1   # remembered: one gh call ever
 
 
-def _big_pr(world, total=143):
+def _big_pr(world, total=143, specs_at_the_end=0):
     """gh pr view lists the first 100 files and gives the real count in changedFiles."""
     files = [{"path": f"services/svc/f{i:03d}.py", "additions": 3, "deletions": 1} for i in range(total)]
+    for i in range(total - specs_at_the_end, total):
+        files[i]["path"] = f"docs/superpowers/specs/s{i:03d}.md"
     _pr(world, files=[])
     world["pr_json"].write_text(json.dumps({**json.loads(world["pr_json"].read_text()), "files": files[:100],
                                             "changedFiles": total}))
@@ -332,13 +334,15 @@ def test_a_pr_with_more_than_100_files_lists_every_one(world, hub):
 
 
 def test_a_file_list_that_stays_short_says_how_many_are_missing(world, hub):
-    files = _big_pr(world)   # and the REST call fails
+    # The REST call fails too. Three of the 43 files nobody could name are design specs: they are not code.
+    files = _big_pr(world, specs_at_the_end=3)
     proc, _ = _run(SEND_HOOK, world, hub.url, _bash("gh pr create --fill"))
     assert proc.returncode == 0
     text = _diff_text(hub)
     assert files[99]["path"] in text and files[100]["path"] not in text
     assert "... and 43 more changed file(s) not listed here" in text
-    assert "a code diff of 143 file(s)" in hub.posts()[0]["body"]
+    assert "a code diff of 100 file(s) and 43 changed file(s) that could not be named (a design spec may be among them)" \
+        in hub.posts()[0]["body"]
 
 
 def test_a_very_long_file_list_leaves_room_for_the_diff(world, hub):

@@ -380,7 +380,7 @@ def test_a_missing_migration_stays_reported_but_an_unknown_one_ages_out() -> Non
     held = MIG_REFUSED.replace("REFUSED", "HELD")
     assert len(crl.unapplied_migrations([held], lambda: {Path(MIG).name: "MISSING"}, now=month)) == 1
     [text] = crl.unapplied_migrations([held], lambda: None, now=DEC16)
-    assert "could not be read" in text
+    assert "the live check gave no answer" in text
     assert crl.unapplied_migrations([held], lambda: None, now=month) == []
 
 

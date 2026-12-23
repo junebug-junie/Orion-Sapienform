@@ -287,7 +287,7 @@ def unapplied_migrations(log_lines, live_status, *, now: float, max_age_hours: f
     live = live_status()
     out = []
     for m in open_ones:
-        status = "UNKNOWN (the live database could not be read)" if live is None else \
+        status = "UNKNOWN (the live check gave no answer)" if live is None else \
             live.get(Path(m["path"]).name, "UNKNOWN (this checkout has no such file)")
         if status in ("APPLIED", "SUPERSEDED", "SKIPPED"):
             continue
@@ -298,6 +298,12 @@ def unapplied_migrations(log_lines, live_status, *, now: float, max_age_hours: f
                    f"The live check reads it as {status}. Tell Juniper; applying it by hand is a production write and "
                    f"needs her yes. See it: python3 scripts/check_sql_migrations_applied.py --file {Path(m['path']).name}")
     return out
+
+
+def parse_live_check(text: str) -> dict[str, str]:
+    """{file name: status} from ``check_sql_migrations_applied.py --json``. tests/test_sql_migration_drift_gate.py feeds it
+    that script's real output, so a renamed key or status fails there and not at a session start."""
+    return {row["name"]: row["status"] for row in json.loads(text)}
 
 
 def live_migration_status(repo: Path = REPO_ROOT) -> dict[str, str] | None:
@@ -313,7 +319,7 @@ def live_migration_status(repo: Path = REPO_ROOT) -> dict[str, str] | None:
         proc = subprocess.run([python, str(repo / "scripts" / "check_sql_migrations_applied.py"), "--since-days", "0", "--json"],
                               cwd=repo, capture_output=True, text=True, timeout=LIVE_CHECK_TIMEOUT_S)
         # 1 = something is missing, which is an answer. 2 = it could not read the database.
-        return {row["name"]: row["status"] for row in json.loads(proc.stdout)} if proc.returncode in (0, 1) else None
+        return parse_live_check(proc.stdout) if proc.returncode in (0, 1) else None
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
         return None
 

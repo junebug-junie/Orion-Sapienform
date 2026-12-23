@@ -157,6 +157,10 @@ class Settings(BaseSettings):
     HUB_GPU_POOL_ENABLED: bool = Field(default=True, alias="HUB_GPU_POOL_ENABLED")
     HUB_GPU_POOL_RPC_TIMEOUT_SEC: float = Field(default=5.0, alias="HUB_GPU_POOL_RPC_TIMEOUT_SEC")
 
+    # Deleting saved pictures (scripts/saved_pictures_routes.py, issue #5753): how long to wait for
+    # orion-sql-writer to confirm. A person with thousands of pictures takes minutes.
+    HUB_SAVED_PICTURES_DELETE_TIMEOUT_SEC: float = Field(default=180.0, alias="HUB_SAVED_PICTURES_DELETE_TIMEOUT_SEC")
+
     # --- Runtime activity (header marquee + "what's running" modal) ---
     # Folds facts Hub already sees (curiosity durable-run transitions, harness
     # turn handoffs + steps) with the GPU pool's live state feed into

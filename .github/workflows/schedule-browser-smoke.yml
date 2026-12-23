@@ -46,6 +46,11 @@ jobs:
           set -o pipefail
           pytest -q -rs services/orion-hub/tests/test_people_panel_browser_smoke.py | tee people_smoke.out
           if grep -q "SKIPPED" people_smoke.out; then echo "people panel smoke skipped -- playwright missing" >&2; exit 1; fi
+      - name: Run saved pictures and Delete browser smoke (confirm step, honest failures, 360 px)
+        run: |
+          set -o pipefail
+          pytest -q -rs services/orion-hub/tests/test_saved_pictures_browser_smoke.py | tee saved_pictures_smoke.out
+          if grep -q "SKIPPED" saved_pictures_smoke.out; then echo "saved pictures smoke skipped -- playwright missing" >&2; exit 1; fi
       - name: Run "Walkway history" panel browser smoke (360 px)
         run: |
           set -o pipefail

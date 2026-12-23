@@ -209,7 +209,7 @@ GRANT SELECT, INSERT, UPDATE ON public.thought_decision TO orion_sql_writer;
 GRANT SELECT, INSERT, UPDATE ON public.town_sim_prediction_score TO orion_sql_writer;
 GRANT SELECT, INSERT, UPDATE ON public.town_sim_scene_resolved TO orion_sql_writer;
 GRANT SELECT, INSERT, UPDATE ON public.transport_baseline_hourly TO orion_sql_writer;
-GRANT SELECT, INSERT ON public.vision_ask_picture_verdict TO orion_sql_writer;
+GRANT SELECT, INSERT, UPDATE ON public.vision_ask_picture_verdict TO orion_sql_writer;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.vision_crop_observation TO orion_sql_writer;
 GRANT SELECT, INSERT, UPDATE ON public.vision_events TO orion_sql_writer;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.vision_handoff TO orion_sql_writer;
@@ -218,7 +218,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON public.vision_handoff_hypothesis TO orio
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.vision_handoff_street_outbox TO orion_sql_writer;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.vision_individual TO orion_sql_writer;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.vision_individual_pair_verdict TO orion_sql_writer;
-GRANT SELECT ON public.vision_individual_reanchor TO orion_sql_writer;
+GRANT SELECT, UPDATE ON public.vision_individual_reanchor TO orion_sql_writer;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.vision_individual_sighting TO orion_sql_writer;
 GRANT SELECT, INSERT, UPDATE ON public.vision_individual_split TO orion_sql_writer;
 GRANT SELECT, INSERT, UPDATE ON public.vision_individuals_cursor TO orion_sql_writer;

@@ -120,6 +120,7 @@
     prop_overlap: "on the patio prop, not saved",
     empty_box: "box too small",
     not_captured: "not saved",
+    deleted: "deleted",
   };
 
   function tallyLine(tally) {

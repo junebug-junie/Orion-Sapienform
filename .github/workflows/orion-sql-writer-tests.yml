@@ -281,6 +281,7 @@ jobs:
             services/orion-sql-writer/tests/test_vision_person_model.py \
             services/orion-sql-writer/tests/test_vision_split.py \
             services/orion-sql-writer/tests/test_vision_link_undo.py \
+            services/orion-sql-writer/tests/test_vision_saved_delete_pg.py \
             services/orion-sql-writer/tests/test_vision_osnet_shadow.py \
             services/orion-sql-writer/tests/test_vision_body_match.py \
             services/orion-sql-writer/tests/test_vision_reanchor.py \

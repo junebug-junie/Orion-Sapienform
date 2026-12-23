@@ -562,6 +562,29 @@ the individuals loop backs off with a clear error. Replay eval (read-only on liv
 sightings `VISION_SIGHTING_RETENTION_DAYS` (90); unlabeled individuals unseen
 for the sighting retention are deleted, labeled ones stay.
 
+**Deleting saved pictures (issue #5753; `app/vision_saved_delete.py`, `app/vision_saved_delete_loop.py`).**
+Hub's Delete button asks here on `orion:vision:saved_pictures:delete` for one crop, one individual or one person.
+This service takes the individuals and motion locks, works out which files no surviving row uses (files are named
+by their content), and has orion-vision-host remove them (`orion:vision:picture_files:delete`). Only when every
+file is confirmed gone does one transaction change the rows. Any "no" or no answer leaves every row, so the same
+request works again. What goes:
+
+- the `vision_crop_observation` row (body, face and OSNet vectors), its thumbnails, and the camera frames kept
+  from that moment (vision-host's `face_frames`, this service's story pictures);
+- its examples in `vision_person_exemplar` (revoked), its share of `centroid` / `face_centroid`, its refs on
+  visits, cards, picture answers, office sessions and stories, and the averages copied into
+  `vision_individual_split` and `vision_individual_reanchor`.
+
+An unnamed individual with nothing left is removed with its visits. A named one keeps its name and visit dates.
+Not covered: hourly frames (14 days), orion-bus-mirror's raw log (24 hours), Postgres backups, Juniper's own
+enrolled face (`identity_gallery`), and thumbnails of non-person crops whose row was already pruned.
+
+**Expiry for people nobody named.** `VISION_UNNAMED_PERSON_EXPIRY_DAYS=carbon=30` deletes, by the same path,
+person crops older than 30 days on that camera. Named = a label on the individual, or a live
+`vision_person_exemplar` for the crop. A camera not listed keeps its pictures: person learning trains on them
+(Juniper 2026-10-20). `VISION_CROP_RETENTION_KEEP_LABELS` still protects person crops from the 7-day prune; this
+is the one exception. Tests: `tests/test_vision_saved_delete_pg.py`.
+
 **Person learning** (`app/vision_person_model.py`, inside the individuals
 tick at most every `VISION_PERSON_MODEL_INTERVAL_SEC` (600), flag
 `VISION_PERSON_MODEL_ENABLED`, on). Orion learns who people are from Juniper's

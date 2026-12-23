@@ -1,0 +1,524 @@
+"""Deleting saved pictures of people (issue #5753): the whole path against a REAL Postgres and real files.
+
+Runs only when ``ORION_TEST_PG_URI`` points at a throwaway database -- it TRUNCATEs the walkway tables --
+with the migrations listed in .github/workflows/orion-sql-writer-tests.yml ("visual confirmation asks")
+applied. The names are made up.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import os
+import sys
+import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+SERVICE = Path(__file__).resolve().parents[1]
+REPO = SERVICE.parents[1]
+for p in (str(REPO), str(SERVICE)):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+from app import vision_saved_delete as vsd  # noqa: E402
+from app import vision_saved_delete_loop as vsl  # noqa: E402
+from app.vision_split import mean_unit  # noqa: E402
+from app.vision_story_strip import PENDING, crop_key, frame_key  # noqa: E402
+
+PG = os.getenv("ORION_TEST_PG_URI", "")
+needs_pg = pytest.mark.skipif(not PG, reason="ORION_TEST_PG_URI not set (throwaway Postgres only)")
+NOW = datetime(2026, 12, 23, 12, 0, tzinfo=timezone.utc)
+FACE_A, FACE_B, BODY_A, BODY_B = [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.6, 0.8, 0.0], [0.0, 0.6, 0.8]
+
+
+# --- pure ------------------------------------------------------------------------------------------------
+
+
+def test_expiry_setting_a_typo_never_deletes() -> None:
+    assert vsl.parse_expiry_days("carbon=30") == {"carbon": 30.0}
+    assert vsl.parse_expiry_days("carbon=30, porch = 14") == {"carbon": 30.0, "porch": 14.0}
+    assert vsl.parse_expiry_days("") == {}
+    assert vsl.parse_expiry_days("carbon, =30, porch=soon, cam0=-1, cam1=nan, cam2=0") == {}
+
+
+def test_only_the_laptop_expires_by_default() -> None:
+    from app.settings import Settings
+
+    assert Settings.model_fields["vision_unnamed_person_expiry_days"].default == "carbon=30"
+    env = (SERVICE / ".env_example").read_text()
+    assert "\nVISION_UNNAMED_PERSON_EXPIRY_DAYS=carbon=30\n" in env
+
+
+def test_scrub_keeps_positions_and_drops_averages() -> None:
+    ref = "thumb:" + "a" * 64
+    doc = {"source": {"label": "Marlow", "centroid": [1], "face_centroid": [2]}, "pictures": ["x", ref], "by": {ref: "same"}}
+    out = vsd.scrub(doc, {ref}, drop_vectors=True)
+    assert out["source"] == {"label": "Marlow", "centroid": None, "face_centroid": None}
+    assert out["pictures"] == ["x", vsd.tombstone(ref)] and out["by"] == {vsd.tombstone(ref): "same"}
+    assert "a" * 12 not in json.dumps(out)
+
+
+def test_spans_merge_per_camera() -> None:
+    t = NOW
+    s = timedelta(seconds=1)
+    assert vsd.merge_spans([("b", t, t + s), ("a", t, t + 2 * s), ("a", t + s, t + 3 * s)]) == [
+        ("a", t, t + 3 * s), ("b", t, t + s)]
+
+
+# --- a small world -----------------------------------------------------------------------------------------
+
+
+class World:
+    def __init__(self, engine, tmp: Path) -> None:
+        self.engine = engine
+        self.thumbs = tmp / "thumbs"
+        self.strips = tmp / "strips"
+        self.thumbs.mkdir()
+        (self.strips / PENDING).mkdir(parents=True)
+        self.asked: list = []
+        self.fail: str | None = None
+
+    # the file owner: really unlinks, like orion-vision-host
+    def owner(self, refs, spans):
+        self.asked.append((list(refs), list(spans)))
+        if self.fail:
+            return vsd.FilesReply(ok=False, error=self.fail)
+        for r in refs:
+            (self.thumbs / f"{r[6:]}.jpg").unlink(missing_ok=True)
+        return vsd.FilesReply(ok=True)
+
+    def pic(self, name: str) -> str:
+        h = hashlib.sha256(name.encode()).hexdigest()
+        (self.thumbs / f"{h}.jpg").write_bytes(name.encode())
+        return f"thumb:{h}"
+
+    def on_disk(self, ref: str) -> bool:
+        return (self.thumbs / f"{ref[6:]}.jpg").exists()
+
+    def x(self, sql: str, **p):
+        from sqlalchemy import text
+
+        with self.engine.begin() as conn:
+            r = conn.execute(text(sql), p)
+            return r.fetchall() if r.returns_rows else r.rowcount
+
+    def one(self, sql: str, **p):
+        rows = self.x(sql, **p)
+        return rows[0] if rows else None
+
+    def individual(self, iid, *, label=None, stream="cam0", kind="person", bodies=(), faces=(), n=None):
+        self.x("INSERT INTO vision_individual (individual_id, stream_id, kind, centroid, centroid_n, first_seen_at, "
+               "last_seen_at, sighting_count, distinct_days, label, face_centroid, face_n) VALUES (:i, :s, :k, :c, :n, "
+               ":t, :t, 1, 1, :l, :f, :fn)", i=iid, s=stream, k=kind, c=mean_unit(bodies) or [], n=n or len(bodies),
+               t=NOW, l=label, f=mean_unit(faces), fn=len(faces))
+
+    def crop(self, cid, iid, at, *, stream="cam0", label="person", body=BODY_A, face=None, thumb=None, face_thumb=None):
+        self.x("INSERT INTO vision_crop_observation (crop_id, observation_id, stream_id, observed_at, label, score, "
+               "box_xyxy, embedding, embedding_ref, thumb_ref, face_embedding, face_thumb_ref, individual_id) VALUES "
+               "(:c, :c, :s, :t, :l, 0.9, '{0,0,10,10}', :e, 'emb:' || :c, :th, :f, :ft, :i)", c=cid, s=stream, t=at,
+               l=label, e=body, th=thumb, f=face, ft=face_thumb, i=iid)
+
+    def sighting(self, sid, iid, start, end, *, stream="cam0", thumb=None, face_thumb=None, crop=None, n=1):
+        self.x("INSERT INTO vision_individual_sighting (sighting_id, individual_id, stream_id, started_at, ended_at, "
+               "observation_count, thumb_ref, face_thumb_ref, evidence_ref, embedding_ref) VALUES (:s, :i, :st, :a, :b, "
+               ":n, :t, :f, 'crop:' || :c, 'emb:' || :c)", s=sid, i=iid, st=stream, a=start, b=end, n=n, t=thumb,
+               f=face_thumb, c=crop)
+
+    def person(self, pid, name, *individuals):
+        self.x("INSERT INTO person (person_id, display_name) VALUES (:p, :n)", p=pid, n=name)
+        for i in individuals:
+            self.x("INSERT INTO person_link (link_id, person_id, source_kind, source_ref, decided_by) VALUES "
+                   "(:l, :p, 'vision_individual', :i, 'camera_name')", l=uuid.uuid4().hex, p=pid, i=i)
+
+    def exemplar(self, cid, label, *, polarity=1, source="cluster_label", revoked=None):
+        self.x("INSERT INTO vision_person_exemplar (exemplar_id, person_label, crop_id, polarity, source, revoked_at) "
+               "VALUES (:e, :l, :c, :p, :s, :r)", e=uuid.uuid4().hex, l=label, c=cid, p=polarity, s=source, r=revoked)
+
+    def ask(self, aid, ref, images, *, kind="vision_individual", status="answered", answer=None, detail=None):
+        self.x("INSERT INTO orion_ask (ask_id, question, image_ref, image_refs, status, answer, answer_detail, "
+               "source_kind, source_ref, answered_at, applied_at) VALUES (:a, 'Who is this?', :i, CAST(:j AS jsonb), :s, "
+               ":an, CAST(:d AS jsonb), :k, :r, :t, :t)", a=aid, i=images[0] if images else None, j=json.dumps(images),
+               s=status, an=answer, d=json.dumps(detail) if detail else None, k=kind, r=ref,
+               t=None if status == "open" else NOW)
+
+    def delete(self, scope, target):
+        return vsd.delete_saved(self.engine, lambda c: vsd.resolve_targets(c, scope, target), delete_files=self.owner,
+                                strip_dir=str(self.strips), now=NOW, lock_wait_sec=1.0)
+
+    def dump(self) -> str:
+        """Every row of every table that can hold a picture or an average, as text."""
+        tables = ("vision_crop_observation", "vision_individual", "vision_individual_sighting", "orion_ask",
+                  "vision_ask_picture_verdict", "vision_individual_split", "vision_individual_reanchor",
+                  "vision_office_session", "vision_motion_story")
+        return "\n".join(str(r[0]) for t in tables for r in self.x(f"SELECT to_jsonb(t)::text FROM {t} t"))
+
+
+@pytest.fixture()
+def world(tmp_path):
+    from sqlalchemy import create_engine, text
+
+    engine = create_engine(PG)
+    with engine.begin() as conn:
+        conn.execute(text(
+            "TRUNCATE orion_ask, vision_individual_pair_verdict, vision_individual_sighting, vision_individual, "
+            "vision_ask_picture_verdict, vision_crop_observation, vision_individual_split, vision_individual_reanchor, "
+            "vision_office_session, vision_motion_story, vision_person_exemplar, vision_person_attribution, "
+            "person_link, person_fact, person CASCADE"))
+    yield World(engine, tmp_path)
+    engine.dispose()
+
+
+def two_people(w: World) -> SimpleNamespace:
+    """Marlow (named, two crops a minute apart in one visit) and Tamsin (named, one crop)."""
+    t = NOW - timedelta(hours=2)
+    p = {k: w.pic(k) for k in ("a1", "a2", "fa1", "fa2", "b1", "fb1")}
+    w.individual("ind-a", label="Marlow", bodies=[BODY_A, BODY_B], faces=[FACE_A, FACE_B])
+    w.crop("a1", "ind-a", t, body=BODY_A, face=FACE_A, thumb=p["a1"], face_thumb=p["fa1"])
+    w.crop("a2", "ind-a", t + timedelta(minutes=1), body=BODY_B, face=FACE_B, thumb=p["a2"], face_thumb=p["fa2"])
+    w.sighting("s-a", "ind-a", t, t + timedelta(minutes=1), thumb=p["a2"], face_thumb=p["fa2"], crop="a2", n=2)
+    w.individual("ind-b", label="Tamsin", bodies=[BODY_B], faces=[FACE_B])
+    w.crop("b1", "ind-b", t, body=BODY_B, face=FACE_B, thumb=p["b1"], face_thumb=p["fb1"])
+    w.sighting("s-b", "ind-b", t, t, thumb=p["b1"], face_thumb=p["fb1"], crop="b1")
+    w.person("per-a", "Marlow", "ind-a")
+    w.person("per-b", "Tamsin", "ind-b")
+    for c, l in (("a1", "Marlow"), ("a2", "Marlow"), ("b1", "Tamsin")):
+        w.exemplar(c, l)
+    return SimpleNamespace(t=t, **p)
+
+
+@needs_pg
+def test_delete_one_crop_removes_files_row_and_every_trace(world) -> None:
+    p = two_people(world)
+    out = world.delete("crop", "a2")
+    assert out.ok and (out.crops_deleted, out.pictures_deleted, out.face_vectors_deleted) == (1, 2, 1)
+    assert not world.on_disk(p.a2) and not world.on_disk(p.fa2)
+    assert world.on_disk(p.a1) and world.on_disk(p.fa1)
+    assert world.x("SELECT crop_id FROM vision_crop_observation ORDER BY 1") == [("a1",), ("b1",)]
+    # The averages are those of the crop that stays; the visit shows it instead.
+    c, n, f, fn = world.one("SELECT centroid, centroid_n, face_centroid, face_n FROM vision_individual WHERE individual_id='ind-a'")
+    assert (n, fn) == (1, 1) and c == pytest.approx(BODY_A, abs=1e-5) and f == pytest.approx(FACE_A, abs=1e-5)
+    assert world.one("SELECT thumb_ref, face_thumb_ref, evidence_ref, embedding_ref FROM vision_individual_sighting "
+                     "WHERE sighting_id='s-a'") == (p.a1, p.fa1, "crop:a1", "emb:a1")
+    assert world.x("SELECT crop_id FROM vision_person_exemplar WHERE revoked_at IS NULL ORDER BY 1") == [("a1",), ("b1",)]
+    assert p.a2 not in world.dump() and p.fa2 not in world.dump()
+    # Frames are asked for by camera and moment, only around that crop.
+    ((_, spans),) = world.asked
+    at = p.t + timedelta(minutes=1)
+    assert spans == [("cam0", at - vsd.CROP_SPAN, at + vsd.CROP_SPAN)]
+
+
+@needs_pg
+def test_delete_everything_of_a_person_empties_them_and_nobody_else(world) -> None:
+    p = two_people(world)
+    # Old copies: an answered card, her picture answer, a split record, a re-anchor record, an office session.
+    world.ask("k1", "ind-a", [p.fa1, p.a1], answer="Marlow", detail={"pictures": {p.fa1: "same"}})
+    world.x("INSERT INTO vision_ask_picture_verdict (ask_id, image_ref, picture_index, individual_id, verdict, name, crop_id, "
+            "answered_at) VALUES ('k1', :r, 0, 'ind-a', 'same', 'Marlow', 'a1', now())", r=p.fa1)
+    whole = json.dumps({"source": {"individual_id": "ind-a", "centroid": BODY_A, "face_centroid": FACE_A},
+                        "sightings": [{"thumb_ref": p.a1}]})
+    world.x("INSERT INTO vision_individual_split (split_id, source_individual_id, ask_id, group_key, status, before, after) "
+            "VALUES ('sp', 'ind-a', 'k1', '', 'split', CAST(:b AS jsonb), CAST(:b AS jsonb))", b=whole)
+    cen = json.dumps({"centroid": BODY_A, "centroid_n": 2})
+    world.x("INSERT INTO vision_individual_reanchor (reanchor_id, run_id, individual_id, action, rule, crop_ids, before, after) "
+            "VALUES ('r', 'r', 'ind-a', 'undo', 'x', '[]', CAST(:c AS jsonb), CAST(:c AS jsonb))", c=cen)
+    world.x("INSERT INTO vision_office_session (session_id, stream_id, started_at, last_seen_at, image_refs) VALUES "
+            "('o', 'cam0', :t, :t, CAST(:i AS jsonb))", t=p.t, i=json.dumps([p.a2, p.b1]))
+    world.x("INSERT INTO vision_person_attribution (individual_id, person_label, channel, score, band, model_version, "
+            "decided_at) VALUES ('other', 'Marlow', 'face', 0.7, 'unsure', 'v', now())")
+
+    out = world.delete("person", "per-a")
+
+    assert out.ok and (out.crops_deleted, out.pictures_deleted, out.face_vectors_deleted) == (2, 4, 2)
+    assert (out.individuals_deleted, out.individuals_emptied) == (0, 1)
+    assert [world.on_disk(x) for x in (p.a1, p.a2, p.fa1, p.fa2, p.b1, p.fb1)] == [False] * 4 + [True] * 2
+    left = world.dump()
+    for ref in (p.a1, p.a2, p.fa1, p.fa2):
+        assert ref not in left
+    assert world.one("SELECT label, centroid, centroid_n, face_centroid, face_n FROM vision_individual "
+                     "WHERE individual_id='ind-a'") == ("Marlow", [], 0, None, 0)
+    split = world.one("SELECT before->'source', after->'source' FROM vision_individual_split")
+    assert all(s["centroid"] is None and s["face_centroid"] is None for s in split)
+    assert world.one("SELECT before->'centroid', after->'centroid' FROM vision_individual_reanchor") == ([], [])
+    assert world.one("SELECT image_refs FROM vision_office_session") == ([p.b1],)
+    # Her answer is still there, without the picture; positions on the card are kept.
+    assert world.one("SELECT verdict, crop_id, image_ref FROM vision_ask_picture_verdict") == ("same", None, vsd.tombstone(p.fa1))
+    assert world.one("SELECT image_refs, answer FROM orion_ask WHERE ask_id='k1'") == (
+        [vsd.tombstone(p.fa1), vsd.tombstone(p.a1)], "Marlow")
+    assert world.one("SELECT revoked_at IS NOT NULL FROM vision_person_attribution") == (True,)
+    # The other person is untouched.
+    assert world.one("SELECT centroid_n, face_n FROM vision_individual WHERE individual_id='ind-b'") == (1, 1)
+    assert world.x("SELECT crop_id FROM vision_person_exemplar WHERE revoked_at IS NULL") == [("b1",)]
+
+
+@needs_pg
+def test_a_file_another_crop_uses_stays_until_that_crop_goes(world) -> None:
+    p = two_people(world)
+    # Same bytes, same file: b1's body picture is a1's.
+    world.x("UPDATE vision_crop_observation SET thumb_ref = :r WHERE crop_id = 'b1'", r=p.a1)
+    world.x("UPDATE vision_individual_sighting SET thumb_ref = :r WHERE sighting_id = 's-b'", r=p.a1)
+    out = world.delete("person", "per-a")
+    assert out.ok and out.pictures_kept_shared == 1 and out.pictures_deleted == 3
+    assert world.on_disk(p.a1)
+    assert world.one("SELECT thumb_ref FROM vision_individual_sighting WHERE sighting_id='s-b'") == (p.a1,)
+    assert world.one("SELECT thumb_ref FROM vision_individual_sighting WHERE sighting_id='s-a'") == (None,)
+    out = world.delete("crop", "b1")
+    assert out.ok and out.pictures_kept_shared == 0
+    assert not world.on_disk(p.a1)
+
+
+@needs_pg
+def test_nothing_changes_in_the_database_when_the_files_are_not_confirmed(world) -> None:
+    p = two_people(world)
+    before = world.dump()
+    world.fail = "no_confirmation:TimeoutError"
+    out = world.delete("person", "per-a")
+    assert not out.ok and out.error == "picture_files_not_deleted:no_confirmation:TimeoutError"
+    assert out.crops_deleted == 0 and world.dump() == before
+    # The same request works once the file owner is back, even though some files are already gone.
+    world.fail = None
+    (world.thumbs / f"{p.a1[6:]}.jpg").unlink()
+    assert world.delete("person", "per-a").ok
+    assert world.delete("crop", "a1").error == "not_found"
+
+
+@needs_pg
+def test_a_database_failure_after_the_files_is_reported_and_can_be_retried(world, monkeypatch) -> None:
+    two_people(world)
+    real = vsd._scrub_asks
+    monkeypatch.setattr(vsd, "_scrub_asks", lambda *a: 1 / 0)
+    before = world.dump()
+    out = world.delete("person", "per-a")
+    assert not out.ok and out.error == "rows_not_deleted:ZeroDivisionError" and world.dump() == before
+    monkeypatch.setattr(vsd, "_scrub_asks", real)
+    assert world.delete("person", "per-a").ok
+
+
+@needs_pg
+def test_a_missing_grant_stops_it_before_any_file_goes(world) -> None:
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.engine import make_url
+
+    p = two_people(world)
+    role = f"t_{uuid.uuid4().hex[:8]}"
+    with world.engine.begin() as conn:
+        conn.execute(text(f"CREATE ROLE {role} LOGIN PASSWORD 'x'"))
+        conn.execute(text(f"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {role}"))
+        conn.execute(text(f"REVOKE UPDATE ON vision_ask_picture_verdict FROM {role}"))
+    limited = create_engine(make_url(PG).set(username=role, password="x"))
+    try:
+        out = vsd.delete_saved(limited, lambda c: vsd.resolve_targets(c, "crop", "a1"), delete_files=world.owner)
+        assert not out.ok and out.error == "missing_grant:vision_ask_picture_verdict"
+        assert world.asked == [] and world.on_disk(p.a1)
+    finally:
+        limited.dispose()
+        with world.engine.begin() as conn:
+            conn.execute(text(f"DROP OWNED BY {role}"))
+            conn.execute(text(f"DROP ROLE {role}"))
+
+
+@needs_pg
+def test_it_waits_for_the_reducer_and_says_busy(world) -> None:
+    from sqlalchemy import text
+
+    from app.vision_individuals import INDIVIDUALS_LOCK_KEY
+    from app.vision_motion_loop import MOTION_LOCK_KEY
+
+    p = two_people(world)
+    for key in (INDIVIDUALS_LOCK_KEY, MOTION_LOCK_KEY):
+        with world.engine.connect() as other:
+            other.execute(text("SELECT pg_advisory_lock(:k)"), {"k": key})
+            assert world.delete("crop", "a1").error == "busy"
+            other.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": key})
+    assert world.on_disk(p.a1)
+    assert world.delete("crop", "a1").ok      # and it let go of the first lock when the second was busy
+
+
+@needs_pg
+def test_story_pictures_of_the_moment_go_too(world) -> None:
+    p = two_people(world)
+    sid = "f" * 32
+    d = world.strips / sid
+    d.mkdir()
+    for n in ("crop_0.jpg", "crop_1.jpg", "frame.jpg"):
+        (d / n).write_bytes(b"x")
+    pend = world.strips / PENDING
+    (pend / f"{crop_key('a1')}.jpg").write_bytes(b"x")
+    (pend / f"{frame_key('cam0', p.t)}.jpg").write_bytes(b"x")
+    ev = [{"crop_id": "a1", "t": p.t.isoformat(), "individual_id": "ind-a", "thumb": p.a1[6:]},
+          {"crop_id": "zz", "t": (p.t + timedelta(seconds=30)).isoformat(), "individual_id": "x", "thumb": "e" * 64}]
+    strip = {"version": 1, "crops": [{"crop_id": "a1", "t": ev[0]["t"], "file": "crop_0.jpg"},
+                                     {"crop_id": "zz", "t": ev[1]["t"], "file": "crop_1.jpg"}],
+             # Filed under another crop, taken a second after a1: she is in it.
+             "frame": {"file": "frame.jpg", "t": (p.t + timedelta(seconds=1)).isoformat(), "crop_id": "zz"}}
+    world.x("INSERT INTO vision_motion_story (story_id, stream_id, crop_ids, evidence, evidence_strip) VALUES (:s, 'cam0', "
+            "'{a1,zz}', CAST(:e AS jsonb), CAST(:st AS jsonb))", s=sid, e=json.dumps(ev), st=json.dumps(strip))
+    out = world.delete("crop", "a1")
+    assert out.ok and out.story_pictures_deleted == 4
+    assert sorted(f.name for f in d.iterdir()) == ["crop_1.jpg"] and list(pend.iterdir()) == []
+    got_ev, got = world.one("SELECT evidence, evidence_strip FROM vision_motion_story")
+    assert [e["thumb"] for e in got_ev] == [None, "e" * 64]
+    assert got["crops"][0] == {"crop_id": "a1", "t": ev[0]["t"], "missing": "deleted"} and got["frame"] is None
+    assert got["crops"][1]["file"] == "crop_1.jpg"
+
+
+@needs_pg
+def test_open_cards_about_someone_deleted_are_withdrawn(world) -> None:
+    p = two_people(world)
+    q = world.pic("u1")
+    world.individual("ind-u", bodies=[BODY_A])
+    world.crop("u1", "ind-u", p.t, thumb=q)
+    world.sighting("s-u", "ind-u", p.t, p.t, thumb=q, crop="u1")
+    world.ask("who", "ind-u", [q], status="open")
+    world.ask("pair", "ind-b|ind-u", [p.fb1, q], kind="vision_same_individual", status="open")
+    world.ask("other", "ind-b", [p.fb1], status="open")
+    out = world.delete("individual", "ind-u")
+    assert out.ok and out.individuals_deleted == 1
+    assert world.one("SELECT count(*) FROM vision_individual WHERE individual_id='ind-u'") == (0,)
+    assert world.one("SELECT count(*) FROM vision_individual_sighting WHERE individual_id='ind-u'") == (0,)
+    assert dict(tuple(r) for r in world.x("SELECT ask_id, status FROM orion_ask")) == {
+        "who": "expired", "pair": "expired", "other": "open"}
+    assert q not in world.dump()
+
+
+@needs_pg
+def test_an_old_crop_with_no_group_is_found_through_the_visit(world) -> None:
+    p = two_people(world)
+    world.x("UPDATE vision_crop_observation SET individual_id = NULL WHERE crop_id = 'a2'")
+    world.x("DELETE FROM vision_person_exemplar")
+    out = world.delete("individual", "ind-a")
+    assert out.ok and out.crops_deleted == 2 and not world.on_disk(p.a2)
+
+
+@needs_pg
+def test_a_picture_she_confirmed_in_another_group_goes_with_the_person(world) -> None:
+    p = two_people(world)
+    world.individual("mixed", bodies=[BODY_A, BODY_B])
+    m1, m2 = world.pic("m1"), world.pic("m2")
+    world.crop("m1", "mixed", p.t, body=BODY_A, thumb=m1)
+    world.crop("m2", "mixed", p.t, body=BODY_B, thumb=m2)
+    world.exemplar("m1", "marlow", source="confirm_pick_yes")
+    world.exemplar("m2", "Marlow", polarity=-1, source="confirm_pick_no")
+    out = world.delete("person", "per-a")
+    assert out.ok and out.crops_deleted == 3
+    assert not world.on_disk(m1) and world.on_disk(m2)
+    c, n = world.one("SELECT centroid, centroid_n FROM vision_individual WHERE individual_id='mixed'")
+    assert n == 1 and c == pytest.approx(BODY_B, abs=1e-5)
+
+
+@needs_pg
+def test_the_count_shown_before_is_what_goes(world) -> None:
+    from orion.person_model.saved_pictures import counts_sql
+
+    two_people(world)
+    for scope, target in (("crop", "b1"), ("individual", "ind-a"), ("person", "per-b")):
+        shown = world.one(counts_sql(scope, ":id"), id=target)
+        out = world.delete(scope, target)
+        assert (shown.crops, shown.pictures, shown.face_vectors) == (
+            out.crops_deleted, out.pictures_deleted, out.face_vectors_deleted), scope
+        if scope == "crop":
+            world.x("TRUNCATE vision_crop_observation, vision_individual, vision_individual_sighting, "
+                    "vision_person_exemplar, person_link, person CASCADE")
+            two_people(world)
+
+
+# --- expiry ------------------------------------------------------------------------------------------------
+
+
+@needs_pg
+def test_only_unnamed_people_on_a_listed_camera_expire(world) -> None:
+    old, young = NOW - timedelta(days=31), NOW - timedelta(days=29)
+    pics = {}
+
+    def add(cid, iid, at, stream, label="person"):
+        pics[cid] = world.pic(cid)
+        world.crop(cid, iid, at, stream=stream, thumb=pics[cid], label=label)
+
+    world.individual("stranger", stream="carbon", bodies=[BODY_A])
+    add("stranger-old", "stranger", old, "carbon")
+    world.sighting("s1", "stranger", old, old, stream="carbon", thumb=pics["stranger-old"], crop="stranger-old")
+    world.individual("regular", stream="carbon", bodies=[BODY_A, BODY_B])
+    add("regular-old", "regular", old, "carbon")
+    add("regular-young", "regular", young, "carbon")
+    add("loose-old", None, old, "carbon")
+    world.individual("named", stream="carbon", label="Marlow", bodies=[BODY_A])
+    add("named-old", "named", old, "carbon")
+    world.individual("example", stream="carbon", bodies=[BODY_A, BODY_A])
+    add("example-old", "example", old, "carbon")
+    world.exemplar("example-old", "Marlow", source="confirm_pick_yes")
+    add("was-example", "example", old, "carbon")
+    world.exemplar("was-example", "Marlow", revoked=NOW)
+    world.individual("walker", stream="walkway", bodies=[BODY_A])
+    add("walker-old", "walker", old, "walkway")
+    add("dog-old", None, old, "carbon", label="dog")
+
+    d = vsl.SavedPicturesDeleter(engine=world.engine, bus=None, rpc_bus=None, service=None,
+                                 strip_dir=str(world.strips), files_timeout_sec=1)
+    d.delete_files = world.owner
+    assert asyncio.run(d.expire({}, now=NOW)) == [] and world.asked == []
+    (out,) = asyncio.run(d.expire({"carbon": 30.0}, now=NOW))
+    assert out.ok
+    left = {r[0] for r in world.x("SELECT crop_id FROM vision_crop_observation")}
+    assert left == {"regular-young", "named-old", "example-old", "walker-old", "dog-old"}
+    assert {c for c in pics if world.on_disk(pics[c])} == left
+    assert {r[0] for r in world.x("SELECT individual_id FROM vision_individual")} == {
+        "regular", "named", "example", "walker"}
+    assert world.one("SELECT centroid_n FROM vision_individual WHERE individual_id='regular'") == (1,)
+    assert asyncio.run(d.expire({"carbon": 30.0}, now=NOW)) == []
+
+
+# --- over the bus -------------------------------------------------------------------------------------------
+
+
+@needs_pg
+def test_request_to_reply_with_the_real_contracts(world) -> None:
+    """The listener's own code: decode, ask the file owner, delete, reply. A fake bus carries real envelopes."""
+    from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
+    from orion.core.bus.codec import OrionCodec
+    from orion.schemas import vision as v
+
+    p = two_people(world)
+    svc = ServiceRef(name="orion-sql-writer", version="t")
+    sent = []
+
+    class Bus:
+        codec = OrionCodec()
+        heard = True
+
+        async def publish(self, channel, env):
+            sent.append((channel, env))
+
+        async def rpc_request(self, channel, env, *, reply_channel, timeout_sec, require_listener):
+            assert channel == v.PICTURE_FILES_DELETE_CHANNEL and require_listener and env.reply_to == reply_channel
+            if not self.heard:
+                raise ConnectionError("no listener")
+            req = v.VisionPictureFilesDeleteV1.model_validate(env.payload)
+            world.owner(req.refs, req.face_frames)
+            res = v.VisionPictureFilesDeleteResultV1(ok=True, deleted=len(req.refs), face_frames_deleted=len(req.face_frames))
+            return {"data": self.codec.encode(BaseEnvelope(kind=v.PICTURE_FILES_DELETE_RESULT_KIND, source=svc,
+                                                           payload=res.model_dump(mode="json")))}
+
+    bus = Bus()
+    d = vsl.SavedPicturesDeleter(engine=world.engine, bus=bus, rpc_bus=bus, service=svc, strip_dir=str(world.strips),
+                                 files_timeout_sec=2)
+
+    def ask(scope, target):
+        env = BaseEnvelope(kind=v.SAVED_PICTURES_DELETE_KIND, source=svc, correlation_id=uuid.uuid4(),
+                           reply_to=v.SAVED_PICTURES_DELETE_REPLY_PREFIX + "1", payload={"scope": scope, "target_id": target})
+        asyncio.run(d.on_request({"data": bus.codec.encode(env)}))
+        channel, reply = sent.pop()
+        assert channel == v.SAVED_PICTURES_DELETE_REPLY_PREFIX + "1" and not sent
+        payload = reply.payload if isinstance(reply.payload, dict) else reply.payload.model_dump()
+        return v.VisionSavedPicturesDeleteResultV1.model_validate(payload)
+
+    bus.heard = False
+    out = ask("person", "per-a")
+    assert not out.ok and "no_confirmation" in out.error and world.on_disk(p.a1)
+    bus.heard = True
+    out = ask("person", "per-a")
+    assert out.ok and out.crops_deleted == 2 and out.face_frames_deleted == 1 and not world.on_disk(p.a1)
+    assert ask("everything", "per-a").error.startswith("failed:")

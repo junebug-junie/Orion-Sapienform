@@ -32,6 +32,8 @@ Juniper gets one private page. There she picks ten real stories from her chats, 
 - A second local model (Ternary Bonsai 27B) drafts. The builder is the distiller's model (Qwen3.8-Flash-Next). The builder is pinned to one model and quant, `qwen3.8-flash-next-iq3_s`, and the name of the model that answered is checked on every reply.
 - Real stories stay in `~/.orion/event-graph-gold/`, readable by the owner only. The code refuses a folder inside a git checkout.
 - The stop rule is code: the six are locked by hash before the builder's first run, the held-out run waits until the same builder finished the tuning stories with no failed build, one failure needs a changed builder and six new stories, and a second failure ends it.
+- Juniper's open choices about what passing means (issue #5796) are code too: locking waits for choices 1 to 3, and the held-out run waits for choice 4.
+- A pass counts only for the builder that got it. CI compares the hashes once an event table is in the repo.
 
 ## Outcome moved
 
@@ -146,6 +148,10 @@ The review was done by hand in a subagent, because the code review skill was not
   - the report says that drafts and builder come from one model family
 - A subagent reviewed those changes and found five faults in the reporting, none that changes a verdict. All are fixed, each with a test: an old report hid a new verdict, a draft hid a cut answer when a retry worked, one pronoun count had the wrong reason, the table check missed plain ways to write one, and the longest prompt left out cut answers. Nobody else reviewed these last fixes.
 
+- Orion's third review:
+  - any old pass opened the check on event tables, also for a builder changed since. Now the pass must carry this builder's hash (`test_no_table_before_a_pass.py`)
+  - nothing made the open choices in issue #5796 wait for an answer. Now the lock and the held-out run are refused while theirs are open (`test_an_open_choice_stops_the_step_that_waits_for_it`)
+
 ## Restart required
 
 ```text
@@ -171,10 +177,16 @@ No restart required.
   - Mitigation: none.
 - Severity: medium
   - Concern: a builder that puts a detail in an event when Juniper left it out is counted, and does not fail for it unless the share drops under 85%.
-  - Mitigation: reported in every result. Whether it should fail is one of three choices for Juniper, best made before she locks the stories: issue #5796.
+  - Mitigation: reported in every result. Whether it should fail is choice 1 in issue #5796. She cannot lock the stories before she answers it.
 - Severity: medium
   - Concern: the test only offers the builder earlier events from the same story. Live, it is offered events from other conversations, some of them wrong. A wrong join there is not tested before the shadow period.
-  - Mitigation: a suggested addition to the held-out run is the fourth choice in issue #5796.
+  - Mitigation: a suggested addition to the held-out run is choice 4 in issue #5796. The held-out run is refused until she answers it.
+- Severity: medium
+  - Concern: once a builder passes, it is frozen. A change to it fails CI after the tables exist, and the runner refuses another held-out run.
+  - Mitigation: what a later change needs is choice 5 in issue #5796. Nothing waits for it now.
+- Severity: low
+  - Concern: the builder's hash leaves out two files it borrows rules from, the distiller's `validate.py` and `person.py`. A change there can change what is kept, and the check on event tables does not see it.
+  - Mitigation: the scorer's hash covers both and is in every report, so it can be found afterwards. They are left out because an unrelated change to today's distiller would then block CI.
 - Severity: medium
   - Concern: the live distiller's request for JSON is never sent (issue #5809). Patch 2 uses the same call path, so it could differ from what was tested.
   - Mitigation: the spec now says that Patch 2 sends the tested options, with a test that compares the two calls.

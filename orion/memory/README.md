@@ -30,10 +30,10 @@ the builder has to pass a test on real stories. Nothing here is live: no tables,
 One command, `scripts/event_graph_story_test.py`, does all of it:
 
 1. `candidates` fetches chats to choose from, without a model.
-2. `correct` opens a private local page. Juniper chooses ten stories there, corrects them, locks them, and later judges the answers. It is served on this machine, or with `--host tailnet` on its Tailscale address. Any other address is refused, because the page has no encryption of its own.
+2. `correct` opens a private local page. Juniper chooses ten stories there, corrects them, locks them, and later judges the answers. Locking waits for her answers to choices 1 to 3 in issue #5796 (`OPEN_CHOICES` in `store.py`). It is served on this machine, or with `--host tailnet` on its Tailscale address. Any other address is refused, because the page has no encryption of its own.
 3. `draft` lets a second local model (Ternary Bonsai) make a first draft of each story. It prints how long the longest answer was, so a story that is too long shows before the six are locked.
-4. `run --part tuning` or `run --part held-out` runs the builder three times on each story and prints totals. The held-out run is refused until this exact builder has finished the tuning stories without a failed build.
-5. `report` writes the newest result to `events/results/`, for the repo: counts, shares, model names and hashes, no story text and no ids. Orion reads the verdict there, with one line for each story, by number. `run` and `correct` name any verdict that has no file yet, and `tests/test_no_table_before_a_pass.py` fails CI if an event table is added before a passing result is in the repo.
+4. `run --part tuning` or `run --part held-out` runs the builder three times on each story and prints totals. The held-out run is refused until this exact builder has finished the tuning stories without a failed build, and until choice 4 in issue #5796 is answered.
+5. `report` writes the newest result to `events/results/`, for the repo: counts, shares, model names and hashes, no story text and no ids. Orion reads the verdict there, with one line for each story, by number. `run` and `correct` name any verdict that has no file yet, and `tests/test_no_table_before_a_pass.py` fails CI if an event table is added before this exact builder has a passing result in the repo.
 
 The stories and the right answers are in `~/.orion/event-graph-gold`, readable by the owner only. The code refuses a
 folder inside a git checkout, prints no story text, and gives the builder a store that cannot open a right answer.

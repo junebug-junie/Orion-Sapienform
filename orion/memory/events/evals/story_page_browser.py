@@ -14,7 +14,7 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
-from orion.memory.events import runner
+from orion.memory.events import runner, store
 from orion.memory.events.page import Page, make_server, new_token
 from orion.memory.events.store import lock
 from orion.memory.events.tests.stories import GOLD, Recorded, d
@@ -28,6 +28,7 @@ def check(ok: bool, what: str) -> None:
 
 
 def main() -> int:
+    store.OPEN_CHOICES = {step: () for step in store.OPEN_CHOICES}   # as if Juniper had answered them
     with tempfile.TemporaryDirectory() as tmp, sync_playwright() as p:
         inputs, gold = ready(Path(tmp) / "gold", locked=False)
         page_app = Page(inputs, gold, new_token())

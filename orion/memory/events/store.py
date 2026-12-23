@@ -37,6 +37,12 @@ Kind = Literal["several_chats", "two_similar", "two_in_one_chat", "no_event", "c
 KINDS: tuple[str, ...] = get_args(Kind)
 N_TUNING, N_HELD_OUT, N_GROUP_FIRST = 4, 6, 2
 _ID = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
+# Juniper's open choices about what passing means (issue #5796), by the step that waits for them. Take one out in
+# the commit that puts her answer into the code.
+OPEN_CHOICES: dict[str, tuple[str, ...]] = {
+    "lock": ("1, an event made from details you left out", "2, wrong times", "3, causes written down before the draft"),
+    "held_out": ("4, events from other conversations",),
+}
 
 
 class Refused(RuntimeError):
@@ -384,7 +390,11 @@ def lock_problems(inputs: InputStore, gold: GoldStore) -> list[str]:
     tuned = {c for e in locks for c in e["tuning_conversations"]}
     if tuned & set(_conversations(inputs, [p.story_id for p in held])):
         problems.append("A held-out story uses a conversation the builder was tuned on.")
-    return problems
+    return problems + still_open("lock")
+
+
+def still_open(step: str) -> list[str]:
+    return [f"Your choice {c}, is still open (issue #5796)." for c in OPEN_CHOICES[step]]
 
 
 def unanswered(story: StoryInputV1, graph: EventGraphV1) -> Optional[str]:
@@ -446,6 +456,8 @@ def permission(inputs: InputStore, gold: GoldStore, part: Part, builder_sha: str
         return {**current, "resume": same[-1] if same else None}
     if any(r["verdict"] == "PASS" for r in runs):
         raise Refused("The held-out test has already passed. Running it again could only spoil that.")
+    if waiting := still_open("held_out"):
+        raise Refused(" ".join(waiting))
     refuse_if_changed(inputs, gold, current)
     open_runs = [r for r in runs if r["verdict"] is None]
     if open_runs:

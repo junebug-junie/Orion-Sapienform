@@ -811,3 +811,17 @@ def test_the_database_error_is_not_passed_on_and_a_line_separator_is_read(monkey
         stdout = "\n".join(["BEGIN", '[{"prompt": "one' + chr(0x2028) + 'two"}]', "ROLLBACK", ""])
     monkeypatch.setattr(sandbox.subprocess, "run", lambda *a, **k: Done)
     assert host_fetch()("SELECT 1")[0]["prompt"].split() == ["one", "two"]
+
+
+def test_an_open_choice_stops_the_step_that_waits_for_it(tmp_path, monkeypatch):
+    inputs, gold = ready(tmp_path / "g", locked=False)
+    monkeypatch.setattr(store_mod, "OPEN_CHOICES", {"lock": ("1, a test choice",), "held_out": ()})
+    assert lock_problems(inputs, gold) == ["Your choice 1, a test choice, is still open (issue #5796)."]
+    with pytest.raises(Refused, match="choice 1"):
+        lock(inputs, gold)
+    monkeypatch.setattr(store_mod, "OPEN_CHOICES", {"lock": (), "held_out": ("4, another",)})
+    lock(inputs, gold)
+    runner.run(inputs, gold, "tuning", Recorded())   # tuning does not wait for it
+    with pytest.raises(Refused, match="choice 4"):
+        runner.run(inputs, gold, "held_out", Recorded())
+    assert not [x for x in gold.ledger() if x["what"] == "started" and x["part"] == "held_out"]

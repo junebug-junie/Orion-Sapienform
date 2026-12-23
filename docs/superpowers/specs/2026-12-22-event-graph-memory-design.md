@@ -411,6 +411,8 @@ Finding every link matters less than inventing none, so the found rate is lower 
 
 **Stop rule.** If it fails, the prompt may be fixed once using the tuning stories, then it runs on six *new* held-out stories. A second failure ends this design. The four tables are never created, and the report says why.
 
+**A pass belongs to the builder that got it.** Once the tables are in the repo, CI fails after any change to the prompt, the checks, the event contracts, the model, its lane or its profile, until a held-out pass of the changed builder is in the repo. Patch 2 therefore puts its own row contracts in another file. After a pass the runner refuses every further held-out run, so today a passed builder is frozen. What a later change needs is choice 5 in issue #5796.
+
 ### Shadow period
 
 Fourteen days live, writing the new tables, read by nothing that talks to Juniper. Then Juniper and Orion each look at 20 events, or all of them if there are fewer. Any blended pair of events stops the rollout. It also reports GPU time per conversation, how often `failed` happened, and how many conversations got `none`.

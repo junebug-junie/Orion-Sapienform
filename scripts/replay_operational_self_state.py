@@ -62,7 +62,8 @@ def load(dsn: str, start: datetime) -> dict[str, list[dict]]:
                        s=(start - HOST_WINDOW).strftime("%Y-%m-%d %H:%M:%S")),
             "links": q("SELECT event_id, kind, observed_at FROM embodied_body_event WHERE kind = ANY(%(k)s) "
                        "ORDER BY observed_at", k=list(CAR_LINK_KINDS)),
-            "car": q("SELECT observed_at FROM embodied_body_event ORDER BY observed_at"),
+            "car": q("SELECT observed_at, max(observed_at) FILTER (WHERE kind = 'session_opened') OVER (ORDER BY observed_at) "
+                     "AS opened_at FROM embodied_body_event ORDER BY observed_at"),
         }
 
 
@@ -96,7 +97,7 @@ def main() -> int:
             watermark_rows=[{"watermark": at}],
             rest_rows=[r for r in events if r["source_kind"] == "rest_transition"],
             car_link_rows=_until(data["links"], times["links"], at)[-1:],
-            car_last_rows=[{"last_at": r["observed_at"]} for r in _until(data["car"], times["car"], at)[-1:]],
+            car_last_rows=[{"last_at": r["observed_at"], "opened_at": r["opened_at"]} for r in _until(data["car"], times["car"], at)[-1:]],
             pool_state=None)
         lines = operational_lines({"state": state.model_dump(mode="json"), "reason": "fresh"}, now=at)
         text = "\n".join(lines)

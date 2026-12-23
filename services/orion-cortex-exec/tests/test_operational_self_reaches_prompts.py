@@ -57,8 +57,9 @@ def test_no_snapshot_is_said_in_chat_and_the_switch_off_says_nothing(monkeypatch
     operational.reset_operational_cache_for_tests()
     off = build_grounding_capsule(ctx, pcr_ran=False)
     assert OPERATIONAL_SELF_CTX_KEY not in context_provenance_for_ctx(ctx)   # so no "live" hazard from it either
-    assert off.operational_self == [] and "operational_self" not in off.provenance
+    assert off.operational_self == [] and off.provenance["operational_self"] == {"reason": "off"}
     before = build_grounding_capsule({"orion_identity_summary": [DEFINITION]}, pcr_ran=False)
+    assert before.provenance["operational_self"] == {"reason": "not_read"}
     assert _format_grounding_self_block(off) == _format_grounding_self_block(before)
 
 
@@ -74,6 +75,16 @@ def test_the_stance_prompt_prints_it_beside_my_track_record():
     assert shown.index("HOW I AM RUNNING") < shown.index("MY TRACK RECORD")
     assert "athena up." in shown and 'A "Not known" line is about a record' in shown
     assert "HOW I AM RUNNING" not in render(chat_stance_inputs={"operational_lines": []})
+
+
+def test_the_stance_prompt_says_how_much_is_covered_once():
+    source, env = (REPO / "orion/cognition/prompts/stance_react.j2").read_text(), Environment()
+    empty = {name: {} for name in find_undeclared_variables(env.parse(source))}
+    inputs = {"operational_lines": operational_lines(_payload(), track_record=False),
+              "operational_faculty_lines": ["- FACULTIES"], "operational_coverage_lines": ["- COVERAGE"]}
+    for cue, there, gone in ((None, "- FACULTIES", "- COVERAGE"), ("My guesses miss.", "- COVERAGE", "- FACULTIES")):
+        text = env.from_string(source).render({**empty, "self_track_record": cue, "chat_stance_inputs": inputs})
+        assert there in text and gone not in text
 
 
 @pytest.mark.parametrize("cue", [None, "My guesses miss."])

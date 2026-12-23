@@ -93,6 +93,7 @@ class OperationalSelfStateV1(_Forbid):
     car_link_source: OperationalSourceV1
     car_link: Optional[OperationalCarLinkV1] = None
     car_last_record_at: Optional[AwareDatetime] = None   # the car's newest stored event of any kind
+    car_last_opened_at: Optional[AwareDatetime] = None   # the newest time its serial link opened (session_opened)
     car_last_read_failed: bool = False
     transitions_source: OperationalSourceV1
     recent_transitions: list[OperationalTransitionV1] = Field(default_factory=list)   # newest first

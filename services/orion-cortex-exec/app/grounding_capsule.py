@@ -377,8 +377,8 @@ def build_grounding_capsule(
             "status": self_body.status,
         }
     operational_self = operational_lines(ctx.get(OPERATIONAL_SELF_CTX_KEY))
-    if operational_self:
-        provenance["operational_self"] = operational_provenance(ctx.get(OPERATIONAL_SELF_CTX_KEY))
+    # Always, also when nothing prints: "the switch is off" and "an old image" must not look the same.
+    provenance["operational_self"] = operational_provenance(ctx)
     return GroundingCapsuleV1(
         core_pages=core_pages_for_ctx(ctx, enabled=core_pages_enabled, voice_note_enabled=voice_note_enabled),
         lived_gists=lived_gists_for_ctx(ctx),

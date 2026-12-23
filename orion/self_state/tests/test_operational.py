@@ -151,12 +151,13 @@ def test_switched_off_prints_nothing_and_an_old_caller_without_the_key_too():
 
 
 def test_nothing_failing_is_said_only_with_how_much_cannot_be_judged():
+    moves = "both counts move as tries enter and leave the 7-day window"   # so a drift does not read as a change in me
     good, blind = _record(status="reliable"), [_record(f"act.x{i}", "unknown") for i in range(2)]
     assert ("- None of the 1 things my track record can judge is marked failing or off "
-            "(checked 05:10 UTC; 2 more cannot be judged yet).") in _lines(_build(monitor_rows=_monitor(good, *blind)))
+            f"(checked 05:10 UTC; 2 more cannot be judged yet, and {moves}).") in _lines(_build(monitor_rows=_monitor(good, *blind)))
     assert "- My track record cannot judge any of the 2 things it watches yet (checked 05:10 UTC)." in _lines(
         _build(monitor_rows=_monitor(*blind)))
-    assert "(1 of the 1 it can judge; 2 more cannot be judged yet): My " in "\n".join(
+    assert f"(1 of the 1 it can judge; 2 more cannot be judged yet, and {moves}): My " in "\n".join(
         _lines(_build(monitor_rows=_monitor(_record(), *blind))))
 
 
@@ -182,6 +183,33 @@ def test_the_two_stance_parts_together_are_the_chat_form():
     for nothing in (None, {"state": None, "reason": "absent"}, {"state": op.disabled_state(NOW).model_dump(mode="json")}):
         assert op.operational_faculty_lines(nothing, now=NOW) == []
     assert op.operational_faculty_lines(payload, now=NOW + timedelta(hours=4)) == []   # the whole record is old
+
+
+def test_how_much_is_covered_is_said_beside_my_track_record_without_a_verdict():
+    def said(state, now=NOW):
+        return op.operational_coverage_lines({"state": state.model_dump(mode="json"), "reason": "fresh"}, now=now)
+
+    blind = [_record(f"act.x{i}", "unknown") for i in range(2)]
+    state = _build(monitor_rows=_monitor(_record(), *blind))
+    assert said(state) == ["- My track record can judge 1 of the 3 things it watches. The other 2 have no "
+                           "verdict yet, and both counts move as tries enter and leave the 7-day window."]
+    assert said(state, NOW + timedelta(hours=4)) == [] and said(_build()) == [] and said(_build(monitor_rows=[])) == []
+    assert op.operational_coverage_lines(None, now=NOW) == []
+
+
+def test_the_receipt_tells_off_from_not_asked_from_not_written_from_not_read(monkeypatch):
+    clock, raws = [100.0], [_build().model_dump_json(), None, op.disabled_state(NOW).model_dump_json()]
+    monkeypatch.setattr(op.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(op, "_fetch_raw", lambda: raws.pop())
+
+    def reason():
+        clock[0] += 31
+        return op.operational_provenance({op.OPERATIONAL_SELF_CTX_KEY: op.read_operational_payload()})["reason"]
+
+    assert op.operational_provenance({}) == {"reason": "not_read"}
+    assert [reason() for _ in range(4)] == ["off", "absent", "fresh", "kept_after_read_failed"]   # the 4th read raises
+    op.reset_operational_cache_for_tests()
+    assert reason() == "read_failed"
 
 
 @pytest.mark.parametrize("rows", [None, [], RuntimeError("down")])
@@ -271,17 +299,22 @@ def test_the_switch_off_puts_no_key_content_on_a_turn_also_through_a_failed_read
 
 def test_the_car_link_says_what_the_last_row_says_and_never_up_for_want_of_a_loss():
     never = "- Not known: my car's motor link. No loss, return or fault of it was ever recorded (absent)"
-    assert f"{never}." in _lines(_build())
-    seen = [{"last_at": datetime(2026, 12, 14, 17, 23, tzinfo=timezone.utc)}]
+    assert f"{never}; nothing was ever recorded from the car." in _lines(_build())
+    at = datetime(2026, 12, 14, 17, 23, tzinfo=timezone.utc)
+    seen, two = [{"last_at": at, "opened_at": at}], "A sleeping car and a recorder that is not running look the same here."
+    assert (f"{never}; it last opened 2026-12-14 17:23 UTC, 8 days ago, and the car has recorded nothing since. {two}"
+            in _lines(_build(car_last_rows=seen)))
     newest = "the car's newest record of any kind is from 2026-12-14 17:23 UTC, 8 days ago"
-    assert f"{never}; {newest}." in _lines(_build(car_last_rows=seen))
+    assert f"{never}; it was never recorded open; {newest}. {two}" in _lines(_build(car_last_rows=[{"last_at": at, "opened_at": None}]))
+    earlier = [{"last_at": at, "opened_at": at - timedelta(hours=1)}]
+    assert f"{never}; it last opened 2026-12-14 16:23 UTC; {newest}. {two}" in _lines(_build(car_last_rows=earlier))
     assert f"{never}; its newest record of any kind could not be read." in _lines(_build(car_last_rows=RuntimeError("down")))
     assert "could not be read (read_failed)" in "\n".join(_lines(_build(car_link_rows=RuntimeError("down"), car_last_rows=seen)))
     row = {"event_id": "pbs-1", "kind": "link_lost", "observed_at": datetime(2026, 12, 10, 9, 20, tzinfo=timezone.utc)}
-    state = _build(car_link_rows=[row])
+    state = _build(car_link_rows=[row], car_last_rows=seen)
     assert state.car_link.evidence_ref == "embodied_body_event:pbs-1"
     # An event stays true, so it never goes stale, but its age is always beside it.
-    assert "- My car's motor link: lost 2026-12-10 09:20 UTC, 13 days ago, by its last link record." in _lines(state)
+    assert "- My car's motor link: lost 2026-12-10 09:20 UTC, 13 days ago, by its last link record; it last opened 2026-12-14 17:23 UTC" in "\n".join(_lines(state))
 
 
 def test_an_rc_takeover_is_not_a_change_in_what_i_am_made_of():

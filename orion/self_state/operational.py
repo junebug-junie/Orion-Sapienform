@@ -218,8 +218,9 @@ def _models(pool_state: Union[Mapping[str, Any], None, Exception], now: datetime
 def _car(link_rows: Rows, last_rows: Rows) -> dict[str, Any]:
     """The newest link or fault row, however old: it is a record of an event, not a reading of now, so it is
     printed with its age and never expires."""
-    last = None if isinstance(last_rows, Exception) or not last_rows else _utc(last_rows[0].get("last_at"))
-    out: dict[str, Any] = {"car_last_record_at": last, "car_last_read_failed": isinstance(last_rows, Exception)}
+    newest = {} if isinstance(last_rows, Exception) or not last_rows else last_rows[0]
+    out: dict[str, Any] = {"car_last_record_at": _utc(newest.get("last_at")), "car_last_opened_at": _utc(newest.get("opened_at")),
+                           "car_last_read_failed": isinstance(last_rows, Exception)}
     if isinstance(link_rows, Exception):
         return {**out, "car_link_source": _unknown("read_failed")}
     if not link_rows:
@@ -305,8 +306,8 @@ def _fetch_raw() -> Any:
 
 def read_operational_payload() -> Optional[dict[str, Any]]:
     """``{"state": <snapshot>|None, "reason": ...}`` for ctx; None when the switch is off, so the turn holds
-    no key at all. Never raises. Cached for 30 s; a failed read keeps the last snapshot this process got,
-    whose own time still says how old it is. The read blocks like the reader's SQL beside it, but a turn
+    no content. Never raises. Cached for 30 s; a failed read keeps the last snapshot this process got (reason
+    ``kept_after_read_failed``), whose own time still says how old it is. The read blocks like the reader's SQL beside it, but a turn
     reaches this process over the same Redis, so one that is down brings no turn to hold up."""
     global _cache
     with _lock:
@@ -318,7 +319,8 @@ def read_operational_payload() -> Optional[dict[str, Any]]:
     except Exception as exc:  # noqa: BLE001 - an unread record is "not known"
         logger.warning("operational_self_read_failed err=%s", type(exc).__name__)
         kept = cached is not None and (cached[1] is None or cached[1]["state"])
-        payload = cached[1] if kept else {"state": None, "reason": "read_failed"}
+        payload = {"state": None, "reason": "read_failed"} if not kept else (
+            {**cached[1], "reason": "kept_after_read_failed"} if cached[1] else None)
     with _lock:
         _cache = (time.monotonic(), payload)
     return payload
@@ -378,11 +380,16 @@ def _worth_showing(t: OperationalTransitionV1) -> bool:
     return t.kind != "faculty" or t.to_status in NOTABLE or t.from_status in NOTABLE
 
 
+# A faculty with no try left in the window leaves the record, and one with enough gets a verdict, so the counts
+# move by themselves (58 watched to 56 in one hour, 2026-12-23).
+_COUNTS_MOVE = "both counts move as tries enter and leave the 7-day window"
+
+
 def _faculties(state: OperationalSelfStateV1, now: datetime) -> str:
     """How the faculties stand, always with how many of them the record cannot judge."""
     said = [f.sentence for f in state.notable if f.sentence][:SHOWN_FACULTIES]
     n, judged, rest = len(state.notable), state.faculties_judged, state.faculties_unjudged
-    blind = f"{rest} more cannot be judged yet" if rest else ""
+    blind = f"{rest} more cannot be judged yet, and {_COUNTS_MOVE}" if rest else ""
     if said:
         order = ", the clearest first" if n > len(said) else ""
         return f"Failing or off in my track record ({n} of the {judged} it can judge{order}{f'; {blind}' if blind else ''}): {' '.join(said)}"
@@ -417,6 +424,35 @@ def operational_faculty_lines(payload: Any, *, now: Optional[datetime] = None) -
     now = _utc(now) or datetime.now(timezone.utc)
     state = _current(payload, now) if isinstance(payload, Mapping) else None
     return [f"- {line}" for part in _faculty_lines(state, now) for line in part] if state is not None else []
+
+
+def operational_coverage_lines(payload: Any, *, now: Optional[datetime] = None) -> list[str]:
+    """How much of Orion the track record can judge, for a prompt whose MY TRACK RECORD lists only what is failing.
+    It names no faculty and gives no verdict, so it cannot contradict that list. ``[]`` when it is not known."""
+    now = _utc(now) or datetime.now(timezone.utc)
+    state = _current(payload, now) if isinstance(payload, Mapping) else None
+    if state is None or _why_old(state.capabilities, MAX_AGE_SEC, now) or not state.faculties_unjudged:
+        return []
+    judged, rest = state.faculties_judged, state.faculties_unjudged
+    return [f"- My track record can judge {judged} of the {judged + rest} things it watches. The other {rest} have no "
+            f"verdict yet, and {_COUNTS_MOVE}."]
+
+
+def _car_newest(state: OperationalSelfStateV1, now: datetime) -> str:
+    """When the car was last heard from. Only changes are stored, not its heartbeat, so a silence has two readings."""
+    last, opened = state.car_last_record_at, state.car_last_opened_at
+    if state.car_last_read_failed:
+        return "its newest record of any kind could not be read"
+    if last is None:
+        return "nothing was ever recorded from the car"
+    newest = f"the car's newest record of any kind is from {_clock(last, now)}, {_age(last, now)} ago"
+    if opened is None:
+        said = f"it was never recorded open; {newest}"
+    elif opened >= last:
+        said = f"it last opened {_clock(opened, now)}, {_age(opened, now)} ago, and the car has recorded nothing since"
+    else:
+        said = f"it last opened {_clock(opened, now)}; {newest}"
+    return f"{said}. A sleeping car and a recorder that is not running look the same here"
 
 
 def operational_lines(payload: Any, *, now: Optional[datetime] = None, track_record: bool = True) -> list[str]:
@@ -486,16 +522,14 @@ def operational_lines(payload: Any, *, now: Optional[datetime] = None, track_rec
             n = state.seats_not_shown
             more = f" ({n} other model seat{'' if n == 1 else 's'} not listed)" if n else ""
             out.append(f"Models serving me: {'; '.join(f'{_join(v)} {k}' for k, v in by_model.items())}{more}.")
-    last = state.car_last_record_at
-    newest = (f"the car's newest record of any kind is from {_clock(last, now)}, {_age(last, now)} ago" if last else
-              "its newest record of any kind could not be read" if state.car_last_read_failed else "")
+    newest = _car_newest(state, now)
     if state.car_link is not None:
         said = {"link_lost": "lost", "link_restored": "restored", "fault": "faulted"}[state.car_link.kind]
         out.append(f"My car's motor link: {said} {_clock(state.car_link.at, now)}, {_age(state.car_link.at, now)} ago, "
-                   f"by its last link record{f'; {newest}' if newest else ''}.")
+                   f"by its last link record; {newest}.")
     elif state.car_link_source.reason == "absent":
-        unknown.append(f"Not known: my car's motor link. No loss, return or fault of it was ever recorded (absent)"
-                       f"{f'; {newest}' if newest else ''}.")
+        unknown.append(f"Not known: my car's motor link. No loss, return or fault of it was ever recorded (absent); "
+                       f"{newest}.")
     else:
         unknown.append(_not_known("the record of my car's motor link", state.car_link_source.reason,
                                   state.car_link_source.as_of, now))
@@ -503,10 +537,12 @@ def operational_lines(payload: Any, *, now: Optional[datetime] = None, track_rec
     return [head, *(f"- {line}" for line in out + unknown)]
 
 
-def operational_provenance(payload: Any) -> dict[str, Any]:
-    """Which snapshot a turn was given: its time, or why there was none."""
+def operational_provenance(ctx: Mapping[str, Any]) -> dict[str, Any]:
+    """The receipt for a turn: which snapshot it was given (its time), or why none. ``off``: the switch;
+    ``not_read``: this turn never asked; ``absent``: nothing was written in the last 24 hours."""
+    payload = ctx.get(OPERATIONAL_SELF_CTX_KEY)
     if not isinstance(payload, Mapping):
-        return {"reason": "not_read"}
+        return {"reason": "off" if OPERATIONAL_SELF_CTX_KEY in ctx else "not_read"}
     state = payload.get("state")
     return {"reason": payload.get("reason"), **({"computed_at": state.get("computed_at")} if isinstance(state, Mapping) else {})}
 
@@ -514,5 +550,5 @@ def operational_provenance(payload: Any) -> dict[str, Any]:
 __all__ = [
     "CAR_LINK_KINDS", "HOST_WINDOW", "KEY_TTL_SEC", "LIVE_MAX_AGE_SEC", "MAX_AGE_SEC", "MAX_TRANSITIONS", "OPERATIONAL_SELF_CTX_KEY",
     "OPERATIONAL_SELF_REDIS_KEY", "TRANSITION_KINDS", "TRANSITION_WINDOW", "build_state", "disabled_state", "model_name",
-    "operational_faculty_lines", "operational_lines", "operational_provenance", "read_operational_payload", "reset_operational_cache_for_tests",
+    "operational_coverage_lines", "operational_faculty_lines", "operational_lines", "operational_provenance", "read_operational_payload", "reset_operational_cache_for_tests",
 ]

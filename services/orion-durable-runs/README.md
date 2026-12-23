@@ -1186,7 +1186,9 @@ its `temporal_self_event` id), machines, the model per route, and the last car l
 the `self_monitor` node, after the chronicle commits a faculty, rest or car row, and every 10 minutes on its
 own timer, which does not need the Temporal Self graph. When that graph stops, only the change list goes stale,
 and says so. Which snapshot a chat turn saw is in `cockpit_turn_sighting` (stage `motor_boot`,
-`summary->'operational_self'`), next to the whole prompt. The key lives 24 h, and readers call a snapshot older than 3 h old. orion-cortex-exec prints it in chat and stance
+`summary->'operational_self'`), next to the whole prompt. Its `reason` is `fresh` or `kept_after_read_failed`
+(with the snapshot's time), else `off` (the switch), `absent` (nothing written in 24 h), `read_failed`, `not_read`
+(the turn never asked) or `no_receipt` (orion-cortex-exec runs an older image). No such key at all: an older Hub. The key lives 24 h, and readers call a snapshot older than 3 h old. orion-cortex-exec prints it in chat and stance
 under HOW I AM RUNNING, beside Orion's self-definition and never inside it. A source that is missing or old
 prints a "Not known" line. `/health` shows `operational_self` (last write, last error). Replay:
 `scripts/replay_operational_self_state.py`. Kill switch: `OPERATIONAL_SELF_STATE_ENABLED=false` (one snapshot

@@ -254,12 +254,13 @@ def motor_boot_felt_state_read_failures(thought: Any) -> dict[str, str] | None:
     return {str(k): str(v) for k, v in raw.items()}
 
 
-def motor_boot_operational_self(thought: Any) -> dict[str, Any] | None:
+def motor_boot_operational_self(thought: Any) -> dict[str, Any]:
     """Which live self-state snapshot the turn was given (evolving self, Patch 6): its time, or why there was
-    none. None when the switch is off or the capsule carries no such section."""
+    none. ``no_receipt``: the capsule says nothing about it, so orion-cortex-exec runs an older image or there was no
+    capsule. A ``motor_boot`` row with no such key at all came from an older Hub."""
     provenance = getattr(getattr(thought, "grounding_capsule", None), "provenance", None)
     raw = provenance.get("operational_self") if isinstance(provenance, dict) else None
-    return dict(raw) if isinstance(raw, dict) and raw else None
+    return dict(raw) if isinstance(raw, dict) and raw else {"reason": "no_receipt"}
 
 
 def emit_motor_boot_hop(

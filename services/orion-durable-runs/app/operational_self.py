@@ -57,7 +57,10 @@ SELECT event_id, kind, observed_at FROM embodied_body_event
 WHERE kind = ANY(%(kinds)s) ORDER BY observed_at DESC LIMIT 1
 """
 # "No loss was ever recorded" means little from a car that has not reported for weeks.
-CAR_LAST_SQL = "SELECT max(observed_at) AS last_at FROM embodied_body_event"
+CAR_LAST_SQL = """
+SELECT max(observed_at) AS last_at, max(observed_at) FILTER (WHERE kind = 'session_opened') AS opened_at
+FROM embodied_body_event
+"""
 
 
 async def read_rows(pool: Any, now: datetime) -> dict[str, Any]:

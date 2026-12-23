@@ -35,7 +35,7 @@ the deploy gate runs) reads as NOT APPLIED (MISSING), and only when ALL of these
 Every other file is left alone with the reason. APPLIED files are skipped. DATA/CONDITIONAL files
 (the schema cannot show whether they ran) are never auto-applied.
 
-ORDER AND STOPS: filename order inside one run. A file that needs a human (refused, DESTRUCTIVE, or one whose live
+ORDER AND STOPS: the order the files landed on main, then filename (the checker replays them so). A file that needs a human (refused, DESTRUCTIVE, or one whose live
 state cannot be verified) and a failed apply hold the later files that depend on them: a later file
 that uses a table, index or sequence the held file touches, or the other way round, or that names the
 held file. An unrelated file still runs (2026-12-23: an index that timed out held an unrelated column
@@ -43,14 +43,15 @@ for another service, and both services stayed refused). A held file holds in the
 whose reach cannot be read from its text holds every later file: DESTRUCTIVE, EXECUTE, a call that
 can run anything, a psql meta-command, or a statement this module does not know. So does a backup that
 outlasts the wait. Rollback, APPLIED and superseded files hold nothing, and neither does a DESTRUCTIVE
-file whose drops and renames are all live.
+file whose own drops and renames are all live and that changes no data. When an applied later file made a
+dropped object again, the schema cannot show whether the drop ran.
 
 FILES THAT ARE NOT IN THIS RUN: a file also waits for a file that landed on main before it, is not
-applied, and is not in this run's list (or comes after it there). Otherwise the next run, whose list no
+applied, and is not in this run's list. Otherwise the next run, whose list no
 longer has the stuck file, would apply the held one out of order. Such a file holds when both use the
 same table, index or sequence, when the later file names it, or when the durable log says an earlier run
 held this file behind it. The log rule is the only one for a file whose live state the schema cannot
-show: most of those ran long ago. An old unapplied file with an unreadable reach holds only by these
+show: most of those ran long ago. So a held file logs one HELD line for every file it waits for. An old unapplied file with an unreadable reach holds only by these
 rules, so it cannot stop every pull for good.
 
 INDEX-ONLY FILES: a file that is nothing but ``CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS`` can
@@ -263,12 +264,15 @@ _PLAIN_CALLS = frozenset("""
 _NOT_CALLS = frozenset("""
     as from select where when then else any all some over filter by conflict set using on join lateral with returning
     range list hash column columns add end case like is between union except intersect partition of
+    exists cast array row rows if do nothing
     """.split())
 # A sequence is named inside a string: nextval('s'), 's'::regclass.
 _SEQUENCE_NAME = re.compile(rf"\b(?:nextval|currval|setval)\s*\(\s*'((?:{drift._ID}\.)?{drift._ID})'"
                             rf"|'((?:{drift._ID}\.)?{drift._ID})'\s*::\s*regclass", re.I)
 _TARGET = re.compile(r"\b(?:insert into|update|delete from|truncate(?: table)?|references|comment on (?:table|column|index|"
-                     rf"sequence)) (?:only )?(?P<name>{drift._ID}(?:\.{drift._ID}){{0,2}})", re.I)
+                     rf"sequence)) (?:only )?(?!(?:on|set|or|of|to|from|only)\b)(?P<name>{drift._ID}(?:\.{drift._ID}){{0,2}})", re.I)
+
+_GRANT_ON = re.compile(rf"^(?:grant|revoke) .*? on (?:table |sequence )?(?P<names>{drift._QID}(?: ?, ?{drift._QID})*) (?:to|from) ", re.I)
 
 
 @dataclass
@@ -303,8 +307,13 @@ def reach(text: str) -> Reach:
         t = drift._ALTER_TABLE.match(st.text)
         if t:
             objects.add(drift._bare(t["table"]))
+        g = _GRANT_ON.match(st.text)
+        if g:
+            objects.update(drift._bare(n.strip()) for n in g["names"].split(","))
         for hit in _TARGET.finditer(sql):
-            objects.update(p.lower() for p in hit["name"].split("."))
+            parts = hit["name"].lower().split(".")
+            on_column = hit.group(0).lower().startswith("comment on column")
+            objects.add(parts[-2] if on_column and len(parts) > 1 else parts[-1])
     for hit in _SEQUENCE_NAME.finditer(drift._strip_comments(text)):
         objects.add(drift._bare(hit[1] or hit[2]))
     if not objects:
@@ -333,7 +342,8 @@ def _in_common(stuck: Item, later: Item, a: Reach, b: Reach) -> str:
 
 DONE = ("APPLIED", "SUPERSEDED", "SKIPPED")
 BACKUP_STILL_RUNNING = "a backup is still running"
-_HELD_LINE = re.compile(r"^\S+ HELD (?P<rel>\S+) .*?\bbehind=(?P<by>\S+)(?: why=(?P<why>.*))?$")
+# A line without why= is from before 2026-12-23, when a stuck file held every later one. It says nothing here.
+_HELD_LINE = re.compile(r"^\S+ HELD (?P<rel>\S+) .*?\bbehind=(?P<by>\S+) why=(?P<why>.*)$")
 
 
 def held_before(path: Path) -> dict[str, set[str]]:
@@ -617,6 +627,25 @@ def container_running(env=os.environ) -> tuple[bool, str]:
     return True, ""
 
 
+def destructive_status(f: drift.MigrationFile, files: list[drift.MigrationFile], by_name: dict[str, drift.FileResult],
+                       live: drift.LiveState) -> str:
+    """APPLIED, MISSING or UNKNOWN for a DESTRUCTIVE file, from its own effects. The checker's status is not
+    enough: when a later file creates a dropped table again, the checker blames nothing on the drop."""
+    pm = drift.parse_migration(f.text)
+    after = [x for x in files if (x.added_at, x.name) > (f.added_at, f.name)
+             and by_name[x.name].status in DONE and not drift.is_rollback_file(x.name)]
+    undone_by = {(e.kind, e.name, e.op) for x in after for e in drift.parse_migration(x.text).effects}
+    unsure = not pm.effects or bool(pm.data_statements)
+    for (kind, name), e in {(e.kind, e.name): e for e in pm.effects}.items():   # the last word on each object
+        if live.has(kind, name) == (e.op == "create"):
+            continue
+        if e.conditional or (kind, name, "drop" if e.op == "create" else "create") in undone_by:
+            unsure = True
+        else:
+            return "MISSING"
+    return "UNKNOWN" if unsure else "APPLIED"
+
+
 def read_report(repo: Path, ref: str, connect_fn):
     times = drift.commit_times(repo, ref)
     files = drift.load_files(repo, times)
@@ -625,7 +654,13 @@ def read_report(repo: Path, ref: str, connect_fn):
         live = drift.load_live_state(conn)
     finally:
         conn.close()
-    return files, drift.evaluate(files, live, window_days=None), live
+    report = drift.evaluate(files, live, window_days=None)
+    by_name = {r.name: r for r in report.files}
+    status = {f.name: destructive_status(f, files, by_name, live) for f in files
+              if drift.is_destructive(f.text) and by_name[f.name].status not in ("SUPERSEDED", "SKIPPED")}
+    for name, value in status.items():
+        by_name[name].status = value
+    return files, report, live
 
 
 def run(paths: list[str], *, repo: Path = REPO_ROOT, ref: str = "HEAD", dry_run: bool = False,
@@ -655,6 +690,9 @@ def run(paths: list[str], *, repo: Path = REPO_ROOT, ref: str = "HEAD", dry_run:
         return 2
     by_name = {f.name: f for f in report.files}
     texts = {f.name: f.text for f in files}
+    landed = {f.name: f.added_at for f in files}   # rollback files are not in it; nothing depends on their place
+    never = datetime.max.replace(tzinfo=timezone.utc)
+    rels.sort(key=lambda p: (landed.get(Path(p).name, never), Path(p).name))
     items = [classify(rel, texts.get(Path(rel).name) or (repo / rel).read_text(errors="replace"),
                       by_name.get(Path(rel).name), live.tables) for rel in rels]
 
@@ -769,25 +807,18 @@ def run(paths: list[str], *, repo: Path = REPO_ROOT, ref: str = "HEAD", dry_run:
             out(f"  - {it.rel}: DEFERRED behind {deferred_by} (a backup is running)")
             log("DEFERRED", it, f"behind={deferred_by}")
             continue
-        stopped_by, why, first = "", "", "comes first in filename order"
-        if backup_outlasted:
-            stopped_by, why = backup_outlasted, BACKUP_STILL_RUNNING
-        else:
-            for s in stuck:
-                why = hold_reason(s, it)
-                if why:
-                    stopped_by = s.name
-                    break
-            earlier = [] if stopped_by else earlier_blockers(it.name, files, by_name, held, handled)
-            if earlier:
-                (stopped_by, why), first = earlier[0], "landed on main earlier"
-        if stopped_by:
+        # Every one of them, not the first: the log is all the next run knows about a file it cannot check.
+        behind = [(backup_outlasted, BACKUP_STILL_RUNNING)] if backup_outlasted else []
+        behind += [(s.name, why) for s in stuck for why in [hold_reason(s, it)] if why]
+        behind += earlier_blockers(it.name, files, by_name, held, handled)
+        if behind:
             rc = 1
             it.outcome = "held"
             stuck.append(it)
-            out(f"  - {it.rel}: HELD, not applied -- {stopped_by} {first} and "
-                f"is not applied, and {why}; apply by hand afterwards: {it.manual}")
-            log("HELD", it, f"behind={stopped_by} why={why}")
+            waits = "; ".join(f"{name} comes first and is not applied, and {why}" for name, why in behind)
+            out(f"  - {it.rel}: HELD, not applied -- {waits}; apply by hand afterwards: {it.manual}")
+            for name, why in behind:
+                log("HELD", it, f"behind={name} why={why}")
             continue
         if dry_run:
             it.outcome = "would-apply"

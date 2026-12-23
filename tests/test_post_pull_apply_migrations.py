@@ -363,7 +363,12 @@ def world(tmp_path):
     return w
 
 
-def test_applies_in_filename_order_with_lock_timeout_and_logs(world):
+def _landed(monkeypatch, minute):
+    monkeypatch.setenv("GIT_COMMITTER_DATE", f"2026-12-23T03:{minute:02d}:00Z")
+
+
+def test_files_that_landed_together_apply_in_filename_order_with_lock_timeout_and_logs(world, monkeypatch):
+    _landed(monkeypatch, 0)
     b = world.add("manual_migration_b.sql", "-- b\n" + HDR + "CREATE TABLE tb (id int);")
     a = world.add("manual_migration_a.sql", "-- a\n" + HDR + "CREATE TABLE ta (id int);")
     rc = world.run([b, a])
@@ -376,6 +381,17 @@ def test_applies_in_filename_order_with_lock_timeout_and_logs(world):
     log = world.log.read_text().splitlines()
     assert len(log) == 2 and "APPLIED services/orion-sql-db/manual_migration_a.sql" in log[0]
     assert any("verified: services/orion-sql-db/manual_migration_b.sql is APPLIED" in x for x in world.lines)
+
+
+def test_two_related_files_apply_in_the_order_they_landed_whatever_their_names(world, monkeypatch):
+    """Review, 2026-12-23: sorted by name, each held the other, and no later run could clear it."""
+    _set_state(world, tables=["ta"])
+    _landed(monkeypatch, 0)
+    z = world.add("manual_migration_z.sql", "-- z\n" + HDR + "ALTER TABLE ta ADD COLUMN one text;")
+    _landed(monkeypatch, 5)
+    a = world.add("manual_migration_a.sql", "-- a\n" + HDR + "ALTER TABLE ta ADD COLUMN two text;")
+    assert world.run([a, z]) == 0, world.lines
+    assert [c["first_line"] for c in world.called()] == ["-- z", "-- a"]
 
 
 def test_concurrent_index_file_runs_without_single_transaction(world):
@@ -820,6 +836,13 @@ def _hold(stuck, later, stuck_name="manual_migration_a.sql"):
     ("INSERT INTO ta (id, n) SELECT coalesce(max(id), 0) + 1, lower('X') FROM ta;", "CREATE TABLE tb (id int);", ""),
     ("ALTER TABLE ta ALTER COLUMN id SET DEFAULT nextval('public.s1');", "CREATE SEQUENCE IF NOT EXISTS s1;", "both use s1"),
     ("CREATE SEQUENCE s1;", "CREATE TABLE tb (id int DEFAULT nextval('s1'::regclass));", "both use s1"),
+    ("GRANT SELECT ON tc, public.ta TO x;", "ALTER TABLE ta ADD COLUMN x int;", "both use ta"),
+    ("GRANT SELECT, INSERT, UPDATE ON told TO x;", "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix ON tb (id);", ""),
+    ("INSERT INTO told (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET id = 2;", "ALTER TABLE tb ALTER COLUMN c SET DEFAULT 1;", ""),
+    ("COMMENT ON COLUMN told.created_at IS 'x';", "CREATE TABLE tb (created_at timestamptz);", ""),
+    ("COMMENT ON COLUMN gpu_pool.ta.id IS 'x';", "ALTER TABLE gpu_pool.ta ADD COLUMN x int;", "both use ta"),
+    ("UPDATE gpu_pool.ta SET id = 1;", "ALTER TABLE gpu_pool.tb ADD COLUMN x int;", ""),
+    ("INSERT INTO ta (id) SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM ta);", "CREATE TABLE tb (id int);", ""),
     ("GRANT SELECT ON ALL TABLES IN SCHEMA public TO x;", "CREATE TABLE tb (id int);", "ON ALL TABLES IN SCHEMA"),
 ])
 def test_a_stuck_file_holds_only_what_depends_on_it(stuck, later, fragment):
@@ -904,7 +927,7 @@ def test_a_held_file_stays_held_in_the_next_run_that_does_not_list_the_stuck_one
     for _ in range(2):
         assert world.run([b]) == 1
         assert world.called() == [], world.lines
-        assert "HELD, not applied -- manual_migration_a.sql landed on main earlier" in "\n".join(world.lines)
+        assert "HELD, not applied -- manual_migration_a.sql comes first" in "\n".join(world.lines)
 
 
 def test_an_unapplied_file_from_an_earlier_pull_holds_without_the_log(world):
@@ -917,6 +940,49 @@ def test_an_unapplied_file_from_an_earlier_pull_holds_without_the_log(world):
     assert world.run([f"{d.MIGRATION_SUBDIR}/manual_migration_a.sql", b]) == 0, world.lines
     assert "already done (APPLIED)" in "\n".join(world.lines)
     assert len(world.called()) == 1
+
+
+def test_every_file_a_held_file_waits_for_is_remembered(world):
+    """c waits for a and for b. A person runs a. The schema cannot show that b never ran, so the log must."""
+    _set_state(world, tables=["ta"])
+    a = world.add("manual_migration_a.sql", _MIND + "ALTER TABLE ta ADD COLUMN kind text;\nTRUNCATE ta;")
+    b = world.add("manual_migration_b.sql", "-- ORION-MIGRATION-REQUIRED-BY: none by hand\nUPDATE ta SET id = 1;")
+    c = world.add("manual_migration_c.sql", _NEEDS_TA)
+    assert world.run([a, b, c]) == 1
+    _set_state(world, columns=["ta.kind"])
+    assert world.run([c]) == 1 and world.called() == [], world.lines
+    assert "manual_migration_b.sql comes first" in "\n".join(world.lines)
+
+
+def test_a_backup_that_outlasts_the_wait_does_not_hide_the_real_blocker(world):
+    _set_state(world, tables=["ta"], backups=[PG_DUMP])
+    b = world.add("manual_migration_a.sql", "-- ORION-MIGRATION-REQUIRED-BY: none by hand\nUPDATE ta SET id = 1;")
+    x = world.add("manual_migration_b.sql", HDR + "CREATE TABLE tx (id int);")
+    c = world.add("manual_migration_c.sql", _NEEDS_TA)
+    assert _run_clocked(world, [b, x, c], _Clock(), max_wait_s=0) == 1
+    assert ap.held_before(world.log) == {"manual_migration_c.sql": {"manual_migration_a.sql"}}
+
+
+def test_a_drop_that_never_ran_is_not_called_done_when_a_later_file_makes_the_table_again(world):
+    _set_state(world, tables=["tz"])
+    a = world.add("manual_migration_a.sql", "-- DESTRUCTIVE\nDROP TABLE IF EXISTS tz;")
+    b = world.add("manual_migration_b.sql", HDR + "CREATE TABLE IF NOT EXISTS tz (id int, k text);\n"
+                  "ALTER TABLE tz ADD COLUMN IF NOT EXISTS k text;")
+    for paths in ([a, b], [b]):
+        assert world.run(paths) == 1 and world.called() == [], world.lines
+        assert "already done" not in "\n".join(world.lines)
+    # The drop ran, then b: with b applied, tz being there says nothing about the drop. It holds nothing new.
+    _set_state(world, tables=[])
+    assert world.run([a, b]) == 0, world.lines
+    later = world.add("manual_migration_c.sql", HDR + "ALTER TABLE tz ADD COLUMN IF NOT EXISTS m text;")
+    assert world.run([later]) == 0, world.lines
+
+
+def test_a_destructive_file_that_also_changes_data_is_never_called_done(world):
+    a = world.add("manual_migration_a.sql", "-- DESTRUCTIVE\nDROP TABLE IF EXISTS tz;\nDELETE FROM ta;")
+    b = world.add("manual_migration_b.sql", _NEEDS_TA)
+    _set_state(world, tables=["ta"])
+    assert world.run([a, b]) == 1 and world.called() == []
 
 
 def test_an_old_file_nobody_can_check_does_not_stop_every_later_pull(world):
@@ -947,7 +1013,7 @@ def test_a_hold_behind_a_backup_is_not_remembered(tmp_path):
     log.write_text("t HELD services/orion-sql-db/b.sql head=1 host=h behind=a.sql why=a backup is still running\n"
                    "t HELD services/orion-sql-db/c.sql head=1 host=h behind=a.sql why=both use ta\n"
                    "t HELD services/orion-sql-db/d.sql head=1 host=h behind=a.sql\n")
-    assert ap.held_before(log) == {"c.sql": {"a.sql"}, "d.sql": {"a.sql"}}
+    assert ap.held_before(log) == {"c.sql": {"a.sql"}}   # d: before the rule, every later file was held
     assert ap.held_before(tmp_path / "none") == {}
 
 

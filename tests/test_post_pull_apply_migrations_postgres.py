@@ -487,7 +487,7 @@ def test_a_held_file_is_not_applied_out_of_order_by_the_finishing_command(scratc
     assert "--services 'orion-hub'" in end
     p = subprocess.run([str(scratch.repo / "scripts/rebuild_services_from_git_diff.sh"), "--services", "orion-hub"],
                        cwd=scratch.repo, env=scratch.env, capture_output=True, text=True, timeout=300)
-    assert "HELD, not applied -- manual_migration_pp_a.sql landed on main earlier" in p.stdout, p.stdout + p.stderr
+    assert "HELD, not applied -- manual_migration_pp_a.sql comes first" in p.stdout, p.stdout + p.stderr
     assert not _has_note(scratch.pg)
     _q(scratch.pg, "ALTER TABLE pp_probe_keep RENAME TO pp_probe_c")   # a person runs a; now b may land
     subprocess.run([str(scratch.repo / "scripts/rebuild_services_from_git_diff.sh"), "--services", "orion-hub"],
@@ -576,7 +576,8 @@ def test_a_dry_run_and_a_checkout_that_is_not_main_grant_nothing(hub, capsys):
     (f"ALTER ROLE {ROLE} CREATEROLE", "may create roles"),
     (f"ALTER ROLE {ROLE} BYPASSRLS", "bypasses row security"),
     (f"CREATE VIEW pp_view AS SELECT * FROM pp_probe_keep; ALTER VIEW pp_view OWNER TO {ROLE}; "
-     "GRANT SELECT (id) ON pp_view TO orion_readonly", "would also widen orion_readonly, through the view pp_view"),
+     "CREATE VIEW pp_outer AS SELECT * FROM pp_view; GRANT SELECT ON pp_outer TO orion_readonly",   # two steps away
+     "could also widen orion_readonly, through the view pp_view"),
     ("CREATE FUNCTION pp_fn() RETURNS bigint LANGUAGE sql SECURITY DEFINER AS 'SELECT count(*) FROM pg_class'; "
      f"ALTER FUNCTION pp_fn() OWNER TO {ROLE}", "through the function pp_fn()"),   # EXECUTE goes to everyone by default
     (f"DROP ROLE {ROLE}", "does not exist"),
@@ -589,7 +590,8 @@ def test_an_unusual_login_is_left_for_a_person(hub, capsys, make_unsafe, why):
 
 
 def test_a_view_that_lends_orion_readonly_nothing_does_not_stop_a_grant(hub):
-    _q(hub.pg, f"CREATE VIEW pp_view AS SELECT * FROM pp_probe_keep; ALTER VIEW pp_view OWNER TO {ROLE}")
+    _q(hub.pg, "CREATE VIEW pp_view WITH (security_invoker = true) AS SELECT * FROM pp_probe_keep; "
+               f"ALTER VIEW pp_view OWNER TO {ROLE}")
     assert _grant(hub).startswith("applied services=1")
 
 

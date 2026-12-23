@@ -18,8 +18,8 @@ WHAT IT LEAVES FOR A PERSON (named, with the reason; the gate still refuses the 
   any other right (TRUNCATE), membership in a role, a table or schema that is not there, a login that
   does not exist or is switched off, a login that is superuser, may create roles or bypasses row
   security, a login that another role is a member of, because the grant would widen that role too, and a
-  login that owns a view orion_readonly may read or a SECURITY DEFINER function orion_readonly may run,
-  because those use the owner's rights and the grant would widen what Orion's read login sees.
+  login that owns a view or a SECURITY DEFINER function. Those use the owner's rights, so the grant could
+  widen orion_readonly through them, also by way of another view.
   orion_readonly and postgres are never granted to, whatever the registry says.
 
 WHERE IT RUNS: where the migration step runs (apply_post_pull_migrations.checkout_problem and
@@ -75,16 +75,15 @@ SELECT r.rolcanlogin, r.rolsuper, r.rolcreaterole, r.rolbypassrls,
              WHERE a.roleid = r.oid ORDER BY 1)
 FROM pg_roles r WHERE r.rolname = %s
 """
-# What this login owns that lends its rights to orion_readonly. A security_invoker view uses the reader's own rights.
+# What this login owns that lends its rights to whoever uses it. Who that is cannot be read safely: a view of
+# postgres may read this one and be open to orion_readonly. A security_invoker view lends nothing.
 _LENDS_SQL = """
 SELECT 'view ' || c.oid::regclass::text FROM pg_class c JOIN pg_roles o ON o.oid = c.relowner
-JOIN pg_roles ro ON ro.rolname = 'orion_readonly'
-WHERE o.rolname = %s AND c.relkind IN ('v', 'm') AND has_any_column_privilege(ro.oid, c.oid, 'SELECT')
+WHERE o.rolname = %s AND c.relkind IN ('v', 'm')
   AND NOT coalesce(c.reloptions && ARRAY['security_invoker=true', 'security_invoker=on', 'security_invoker=1'], false)
 UNION ALL
 SELECT 'function ' || p.oid::regprocedure::text FROM pg_proc p JOIN pg_roles o ON o.oid = p.proowner
-JOIN pg_roles ro ON ro.rolname = 'orion_readonly'
-WHERE o.rolname = %s AND p.prosecdef AND has_function_privilege(ro.oid, p.oid, 'EXECUTE')
+WHERE o.rolname = %s AND p.prosecdef
 ORDER BY 1
 """
 
@@ -112,7 +111,7 @@ def role_problem(conn, role: str) -> str:
     if members:
         return f"a grant to {role} would also widen {', '.join(members)}"
     if lends:
-        return f"a grant to {role} would also widen orion_readonly, through the {', '.join(lends[:3])} it owns"
+        return f"a grant to {role} could also widen orion_readonly, through the {', '.join(lends[:3])} it owns"
     return ""
 
 

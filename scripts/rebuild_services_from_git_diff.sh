@@ -429,7 +429,7 @@ fi
 # refused by safe_docker_build.sh's migration gate until applied, so BEFORE any
 # rebuild, scripts/apply_post_pull_migrations.py applies the ones that are
 # NOT APPLIED and safe (every statement on an additive-DDL allowlist, valid
-# REQUIRED-BY header, not rollback/DESTRUCTIVE), in filename order with
+# REQUIRED-BY header, not rollback/DESTRUCTIVE), in landing order with
 # lock_timeout=10s, only from the clean primary main checkout synced with
 # origin/main; a file that fails or needs a human holds the later files that
 # depend on it. Kill switch:

@@ -156,8 +156,9 @@ mask), and `coef_no_outreach` when the fit ran.
 Descriptive. No bar.
 
 - `arms`: settled rows by `outreach_arm`.
-- `fallback_rate`: the share that is not `excluded_train`. These are the hours a timer would have to
-  refuse. This number is the check; a few sample rows are not.
+- `fallback_rate`: the share that is not `excluded_train`: the hours with no clean number at all.
+- `timing_refused_rate`: that, plus the hours that opened with outreach already waiting. This is how
+  often a timer is told no.
 - `all`, `cold`, `natural` (not exposed), `exposed`: on the `excluded_train` rows only, the log loss
   of `p_no_outreach`, of the served `p`, and of the base rate on the same hours, plus the daily gap,
   its standard error and `prob_better` (the chance the clean arm is the better forecast).
@@ -227,6 +228,9 @@ Log loss, lower is better. What it says:
   have done had Orion never written".
 - **The reader test finds names, not behavior.** It cannot see a reader that builds the table name
   at run time, or one that takes the number from a file already on its list.
+- **A stamp that stops and comes back leaves a hole.** Outreach sent while the Hub was not stamping looks
+  like natural hours, and trains the clean arm until it is 120 days old. The row shows a stamp that is
+  still stopped, not one that has resumed. After any such outage, distrust the number until the gap ages out.
 - **A thinner arm.** Nearly half the hours leave the fit. If outreach grows, the arm gets thinner.
   `fallback_rate` and `n_train_cold_positives_kept` are where that shows.
 
@@ -234,6 +238,8 @@ Log loss, lower is better. What it says:
 
 - A timer reads `orion.prediction.outreach_timing.outreach_timing_p(row)`, or
   `current.outreach_timing_p` on `GET /reachable`. None means: do not time outreach on this hour.
+- `current.outreach_timing_p` is None until this hour's row exists. A Python reader takes the row whose
+  `origin` is the current hour.
 - The row is made at the start of the hour. A timer that acts later in the hour checks for its own and
   any other outreach sent since; the row cannot know.
 - A stamp that stopped is refused only once nothing is left in 120 days. Before that, read
@@ -244,8 +250,8 @@ Log loss, lower is better. What it says:
   cold hours that wants a minimum says so in its own pull request.
 - It never reads `p`.
 - It ships with option (c), the hold-out. The clean arm still learns from late replies, and only random
-  no-outreach hours measure how much that matters. Its file goes in `READERS` in
-  `tests/test_reachable_forecast_readers.py` with a reason that names the hold-out's test; the gate
+  no-outreach hours measure how much that matters. Its file goes in `TIMERS` in
+  `tests/test_reachable_forecast_readers.py` with the test that proves its hold-out; the gate
   fails without it.
 
 ## Not built
@@ -299,7 +305,9 @@ Log loss, lower is better. What it says:
    `test_every_way_the_outreach_arm_is_not_a_fit_is_refused_for_timing`,
    `test_timing_refuses_an_hour_that_opens_with_outreach_already_waiting`.
 7. A new reader of the forecast fails CI until it is explained. Test:
-   `tests/test_reachable_forecast_readers.py`. A timer without a hold-out fails it too.
+   `tests/test_reachable_forecast_readers.py`. So does a file that names the clean number and is
+   not listed as a timer with its hold-out's test. A file that reads `p` and gives a false reason in `READERS`
+   is not caught.
 
 These tests were seen to fail on 2026-12-22 with their claims broken in the code: a stand-in number
 stored in each no-fit case, the missing-stamp flag switched off, the number left out of

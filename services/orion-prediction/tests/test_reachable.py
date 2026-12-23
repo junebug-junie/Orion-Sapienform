@@ -552,7 +552,7 @@ def test_every_way_the_outreach_arm_is_not_a_fit_is_refused_for_timing():
     all_poked = R.forecast(msgs, origin, typed, outreach=[m - timedelta(minutes=1) for m in msgs])
     assert [f["fit"]["outreach_arm"] for f in (prior, unread, down, all_poked, unstamped)] == \
         ["prior", "unavailable", "state_fallback", "state_fallback", "no_outreach_read"]
-    # never a stand-in: "not NULL" alone is the whole rule for a reader in SQL or over HTTP
+    # never a stand-in: a number in the column always means a real fit
     assert all(f["p_no_outreach"] is None for f in (prior, unread, down, all_poked, unstamped))
     assert all_poked["fit"]["arm"] == "rules" and all_poked["fit"]["n_train_cold_positives_kept"] == 0
     assert all(R.outreach_timing_p(f) is None for f in (prior, unread, down, all_poked, unstamped, {"p": 0.5}))
@@ -600,6 +600,8 @@ def test_grade_reports_the_outreach_arm_and_its_fallback_rate():
     fitted = len(rows) - 100
     assert v["arms"] == {"state_fallback": 84, "excluded_train": fitted}
     assert abs(v["fallback_rate"] - 84 / (84 + fitted)) < 1e-9
+    waiting = sum(1 for r in rows[100:] if r["fit"]["outreach_open"])
+    assert waiting > 0 and abs(v["timing_refused_rate"] - (84 + waiting) / (84 + fitted)) < 1e-9
     assert v["all"]["n_hours"] == fitted == v["natural"]["n_hours"] + v["exposed"]["n_hours"]
     assert v["exposed"]["n_hours"] > 0 and v["cold"]["n_hours"] < fitted
     # on hours no poke touched, the arm that never learned the pokes is the better forecast
@@ -716,7 +718,7 @@ def test_tick_issues_once_per_hour_only_early_and_settles_after_grace():
     store = _Store([o - timedelta(minutes=30), o + timedelta(minutes=20)],
                    hub=[o - timedelta(hours=3), o - timedelta(minutes=40), o - timedelta(minutes=3),
                         o + timedelta(minutes=1)],
-                   hub_since=o - timedelta(days=2))
+                   hub_since=o - timedelta(days=2), outreach=[o - timedelta(days=100)])
     rc = R.Reachable(store)
     assert rc.tick(o + timedelta(minutes=2))["issued"] == "reachable:2026-11-10T03"
     assert rc.tick(o + timedelta(minutes=5))["issued"] is None              # already issued
@@ -733,7 +735,10 @@ def test_tick_issues_once_per_hour_only_early_and_settles_after_grace():
     assert row["p_no_hub"] is not None and row["fit"]["hub_window"] == R.HUB_WINDOW
     live = rc.live(o + timedelta(hours=1, minutes=12))
     cur = live["current"]                                         # outreach timing can follow the rule over HTTP
-    assert cur["outreach_timing_p"] == R.outreach_timing_p(cur) == cur["p_no_outreach"]
+    assert cur["outreach_timing_p"] == R.outreach_timing_p(cur) == cur["p_no_outreach"] > 0
+    # 05:05, no 05:00 row yet: the 04:00 one is still shown, but it is not an answer for this hour
+    late = rc.live(o + timedelta(hours=2, minutes=5))["current"]
+    assert late["origin"] == o + timedelta(hours=1) and late["outreach_timing_p"] is None
     assert live["current"]["served_p"] > 0 and live["grade"]["all"]["vs_baseline"] is None
     # Message at o-30m sits in [03:00-15m, 03:00)? No — silent check is per origin; the 03:00
     # origin's window is [02:45, 03:00). Store also has a hub minute at o-40m (outside) and at

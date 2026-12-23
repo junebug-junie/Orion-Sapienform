@@ -153,8 +153,12 @@ Live rows, the live grade and the migration: UNVERIFIED until deploy.
   - Fix: `fit.outreach_open`, and `outreach_timing_p` refuses that hour.
   - Evidence: `test_timing_refuses_an_hour_that_opens_with_outreach_already_waiting`
 - Finding (Orion): nothing made a future timer measure what is left of the loop.
-  - Fix: the static gate fails a timer whose entry does not name its hold-out's test.
+  - Fix: the static gate fails any file that names the clean number and is not listed as a timer with its hold-out's test. It cannot catch a false reason.
   - Evidence: `test_the_hold_out_check_catches_a_timer_without_one`
+
+- Finding (third review, of the fixes above): the first hold-out check missed a direct SQL read and orion-prediction's own files; `GET /reachable` could give last hour's timing number; `fallback_rate` no longer counted every refusal.
+  - Fix: the check covers the column and all files; the timing number is empty until this hour's row exists; new `timing_refused_rate`.
+  - Evidence: `test_the_hold_out_check_catches_a_timer_without_one`, `test_tick_issues_once_per_hour_only_early_and_settles_after_grace`, `test_grade_reports_the_outreach_arm_and_its_fallback_rate`
 
 ## Restart required
 

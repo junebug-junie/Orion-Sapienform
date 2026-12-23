@@ -52,22 +52,26 @@ READERS = {
 }
 
 
-# These hold the rule; every other file that names outreach_timing_p times outreach with it.
-NOT_TIMERS = ("orion/prediction/outreach_timing.py", OWNER)
-HOLD_OUT = re.compile(r"hold-out test: (\S+)")
+# file that times outreach -> the test of its hold-out (option (c)): late replies still train the clean number, so
+# only random no-outreach hours measure what is left of the loop. Never list a timer in READERS.
+TIMERS: dict[str, str] = {}
+CLEAN = re.compile(r"\b(?:outreach_timing_p|p_no_outreach)\b")
+# These make, store, serve or grade the clean number. Any other file that names it is a timer.
+MAKERS = {
+    "orion/prediction/outreach_timing.py",
+    "services/orion-prediction/app/reachable.py",
+    "services/orion-prediction/app/store.py",
+    "services/orion-prediction/evals/run_reachable_replay_eval.py",
+    "services/orion-sql-db/manual_migration_prediction_reachable_forecast_v3.sql",
+    "scripts/check_orion_readonly_blind_live.py",       # a comment on its allow-list
+}
 
 
-def timers_without_a_hold_out(root: Path, readers: dict[str, str]) -> list[str]:
-    """Late replies still train the clean number, so only random no-outreach hours measure what is left of the
-    loop. A timer's reason must name the test of its hold-out, and that file must exist."""
-    out = []
-    for f, reason in readers.items():
-        if f.startswith(NOT_TIMERS) or not re.search(r"\boutreach_timing_p\b", (root / f).read_text(encoding="utf-8")):
-            continue
-        named = HOLD_OUT.search(reason)
-        if not named or not (root / named[1]).is_file():
-            out.append(f)
-    return out
+def timer_problems(root: Path, readers: dict[str, str], timers: dict[str, str]) -> list[str]:
+    out = [f"{f} names the clean number: list it in TIMERS" for f in readers
+           if f not in MAKERS and CLEAN.search((root / f).read_text(encoding="utf-8"))]
+    return out + [f"{f}: {t!r} is not a test file" for f, t in timers.items()
+                  if not (t.endswith(".py") and _is_test(t) and (root / t).is_file())]
 
 
 def _is_test(path: str) -> bool:
@@ -93,28 +97,33 @@ def _tracked() -> list[str]:
 
 def test_every_reader_of_the_reachable_forecast_is_explained():
     found = find_readers(ROOT, _tracked())
-    new, gone = sorted(found - set(READERS)), sorted(set(READERS) - found)
+    new, gone = sorted(found - {*READERS, *TIMERS}), sorted({*READERS, *TIMERS} - found)
     assert not new, (
         f"These files look like new readers of the Juniper-reachable forecast: {new}. If one times outreach, it must "
-        f"use p_no_outreach (orion.prediction.outreach_timing.outreach_timing_p, or current.outreach_timing_p on GET "
-        f"/reachable) and never p: otherwise Orion's outreach trains its own trigger. Read {SPEC} and issue #3944, "
-        f"then add the file to READERS with a reason. 'Names something else, not this forecast' is a fine reason.")
-    assert not gone, f"No longer reads the forecast; remove from READERS: {gone}"
+        f"call orion.prediction.outreach_timing.outreach_timing_p (or read current.outreach_timing_p on GET /reachable), "
+        f"never p and never the column: otherwise Orion's outreach trains its own trigger. Read {SPEC} and issue #3944, "
+        f"then add it to TIMERS with its hold-out's test. Anything else goes in READERS with a reason that says it "
+        f"does not time outreach. 'Names something else, not this forecast' is a fine reason.")
+    assert not gone, f"No longer reads the forecast; remove from READERS or TIMERS: {gone}"
 
 
 def test_a_timer_ships_with_its_hold_out():
-    bad = timers_without_a_hold_out(ROOT, READERS)
-    assert not bad, (f"{bad} time outreach with no hold-out. Add random no-outreach hours (option (c) in {SPEC}) and "
-                     f"write 'hold-out test: <path>' in the file's READERS reason.")
+    bad = timer_problems(ROOT, READERS, TIMERS)
+    assert not bad, f"{bad}. A timer needs random no-outreach hours (option (c) in {SPEC}) and the test that proves them."
 
 
 def test_the_hold_out_check_catches_a_timer_without_one(tmp_path):
-    (tmp_path / "timer.py").write_text("p = outreach_timing_p(row)")
-    (tmp_path / "other.py").write_text("SELECT = 'prediction_reachable_forecast'")
-    (tmp_path / "test_hold.py").write_text("")
-    check = lambda why: timers_without_a_hold_out(tmp_path, {"timer.py": why, "other.py": "grades it"})  # noqa: E731
-    assert check("times outreach") == check("hold-out test: missing.py") == ["timer.py"]
-    assert check("times outreach; hold-out test: test_hold.py") == []
+    files = {"helper.py": "p = outreach_timing_p(row)", "query.sql": "SELECT p_no_outreach FROM t",
+             "services/orion-prediction/app/send.py": "outreach_timing_p(row)", "grader.py": "SELECT p FROM t",
+             "test_hold.py": "", "README.md": ""}
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    check = lambda readers, timers: [p.split()[0].rstrip(":") for p in timer_problems(tmp_path, readers, timers)]  # noqa: E731
+    names = ["helper.py", "query.sql", "services/orion-prediction/app/send.py"]
+    assert check(dict.fromkeys([*names, "grader.py"], "a reason"), {}) == names
+    assert check({}, {"helper.py": "test_hold.py"}) == []
+    assert check({}, {"a.py": "test_gone.py", "b.py": "README.md", "c.py": "helper.py"}) == ["a.py", "b.py", "c.py"]
 
 
 def test_the_scan_catches_the_ways_outreach_could_reach_for_it(tmp_path):

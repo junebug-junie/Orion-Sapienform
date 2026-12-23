@@ -617,7 +617,8 @@ def outreach_vs_served(rows: Sequence[dict]) -> dict:
     """p_no_outreach against the served p on the same settled hours, and how often the arm was a real fit.
 
     ``arms`` counts every row that names an outreach_arm; ``fallback_rate`` is the share that is not
-    excluded_train, the hours outreach timing would have to refuse. The loss comparison uses the
+    excluded_train; ``timing_refused_rate`` adds the hours that opened with a message waiting: what a timer gets
+    None for. The loss comparison uses the
     excluded_train rows only. Descriptive: no bar, and a worse loss on exposed hours is expected (the arm
     does not know about the poke). ``log_loss.baseline`` is the base rate on the same hours: the arm is worth
     reading only while it beats that. ``natural`` / ``exposed`` need mark_outreach; None without it.
@@ -645,6 +646,8 @@ def outreach_vs_served(rows: Sequence[dict]) -> dict:
         return out
 
     return {"arms": arms, "fallback_rate": 1 - arms.get(OUTREACH_FIT, 0) / len(named) if named else None,
+            "timing_refused_rate": (sum(1 for r in named if outreach_timing_p(r) is None) / len(named)
+                                    if named else None),
             "all": one(fitted), "cold": one([r for r in fitted if r["state_bucket"] >= COLD_BUCKET]),
             "natural": one([r for r in fitted if not r.get("outreach")]) if marked else None,
             "exposed": one([r for r in fitted if r.get("outreach")]) if marked else None,
@@ -832,7 +835,8 @@ class Reachable:
         v = self._verdict(now)
         if current is not None:
             current = {**current, "served_p": served_p(current, current["served"]),
-                       "outreach_timing_p": outreach_timing_p(current)}
+                       # last hour's row cannot say whether a message is open now
+                       "outreach_timing_p": outreach_timing_p(current) if current["origin"] == hour_floor(now) else None}
         # Integrity only (#3926): not a forecast input. Fresh so a GET is not stuck on the hourly cache.
         silent = self.silent_tracker(now, fresh=True, log=False)
         return {"model": MODEL, "baseline": BASELINE, "current": current, "grade": v,

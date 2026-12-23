@@ -453,7 +453,7 @@ ALLOWED_KEYS = {
     # Which model branch fit the reachable forecast (prior / state_fallback / rules), not a randomized arm:
     # services/orion-prediction/app/reachable.py:305-345.
     ("public.prediction_reachable_forecast.fit", "arm"),
-    # How p_no_outreach was made on that row (excluded_train / state_fallback / prior / unavailable), issue #3944.
+    # How p_no_outreach was made on that row (excluded_train / state_fallback / no_outreach_read / prior / unavailable), issue #3944.
     # Every hour gets the same treatment; nothing is assigned.
     ("public.prediction_reachable_forecast.fit", "outreach_arm"),
     # A finished experiment's per-block results (on/off blocks with their means). analyze_experiment refuses until

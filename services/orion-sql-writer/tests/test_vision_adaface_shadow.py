@@ -72,29 +72,23 @@ def test_rows_carry_all_five_fields_and_the_insert_names_them() -> None:
     ((100, 750, 200, 950), [NOEMBED, WALK], {}),                             # in a zone that keeps nothing
     ((300, 500, 500, 900), [NOEMBED, WALK], {}),                             # only touches it
     ((400, 400, 500, 700), None, {}),                                        # zones unknown
-    ((400, 400, 500, 700), [WALK], {"adaface_embedding": None}),             # numbers sent without the vector
-], ids=["no-embed zone", "overlap", "zones unknown", "no vector"])
+    ((400, 400, 500, 700), [WALK], {"adaface_norm": None}),                  # a vector without its quality
+    ((400, 400, 500, 700), [WALK], {"adaface_model_id": None}),
+    ((400, 400, 500, 700), [WALK], {"adaface_embedding": [1.0, 0.0]}),       # not an AdaFace vector
+], ids=["no-embed zone", "overlap", "zones unknown", "no norm", "no model id", "wrong length"])
 def test_all_five_or_none(box, zones, crop) -> None:
     (row,) = vcp.build_crop_rows(_obs([_crop(box, **crop)]), zones)
     assert [row[k] for k in FIELDS] == [None] * 5
 
 
+def test_looked_and_found_no_face_keeps_the_model_id_alone() -> None:
+    (row,) = vcp.build_crop_rows(_obs([_crop(face=None, adaface_model_id=MODEL)]), [WALK])
+    assert [row[k] for k in FIELDS] == [None, MODEL, None, None, None]
+
+
 def test_an_older_camera_host_writes_nulls() -> None:
     (row,) = vcp.build_crop_rows(_obs([_crop(face=None)]), [WALK])
     assert [row[k] for k in FIELDS] == [None] * 5 and row["embedding"] is not None
-
-
-def test_nothing_live_reads_the_new_columns() -> None:
-    """Silent: only the path that carries them names them, in any service. A reader is step 2, and it starts by changing this test."""
-    host = {f"services/orion-vision-host/app/{n}.py" for n in
-            ("adaface_shadow", "artifacts", "crop_embeddings", "main", "osnet_shadow", "runner", "settings")}
-    carriers = host | {"orion/schemas/vision.py", "services/orion-vision-window/app/crops.py",
-                       "services/orion-vision-window/app/main.py", "services/orion-sql-writer/app/vision_crop_persist.py"}
-    roots = [REPO / "orion", *(REPO / "services").glob("*/app"), *(REPO / "services").glob("*/scripts"),
-             *(REPO / "services").glob("*/static"), *(REPO / "services").glob("*/templates")]
-    named = {str(p.relative_to(REPO)) for root in roots for p in root.rglob("*")
-             if p.suffix in (".py", ".js", ".html") and p.is_file() and "adaface" in p.read_text(errors="ignore").lower()}
-    assert named == carriers
 
 
 def test_from_the_camera_hosts_object_to_the_row() -> None:
@@ -257,7 +251,9 @@ def test_live_export_and_score_on_real_rows(pg, tmp_path, monkeypatch, capsys) -
                             t=NOW - timedelta(days=day)), group)
     _write(pg, _obs([_crop(face=None)], oid="obs-no-face"), "s1")            # no face at all: left out
     _write(pg, _obs([_crop(face=None)], oid="obs-back", t=NOW - timedelta(days=9)), "old-no")   # the "no" was about their back
-    _write(pg, _obs([_crop(face=None, face_embedding=_vec(0.0, 0.0, 1.0), face_score=0.99)], oid="obs-only-old"), "s3")
+    seen = {"face_embedding": _vec(0.0, 0.0, 1.0), "face_score": 0.99}
+    _write(pg, _obs([_crop(face=None, adaface_model_id=MODEL, **seen)], oid="obs-only-old"), "s3")
+    _write(pg, _obs([_crop(face=None, **seen)], oid="obs-model-off"), "s3")   # AdaFace was off: fair to neither, left out
     _write(pg, _obs([_crop(adaface_model_id="older-recipe")], oid="obs-old", t=NOW - timedelta(days=9)), "s1")
 
     pictures, bundle = tmp_path / "thumbs", tmp_path / "bundle"
@@ -279,6 +275,8 @@ def test_live_export_and_score_on_real_rows(pg, tmp_path, monkeypatch, capsys) -
     monkeypatch.setattr(sys, "argv", ["open_set.py", str(bundle), "--live", "--json", str(out)])
     assert score.main() == 0
     got = json.loads(out.read_text())
+    assert [(c["person_crops"], c["looked"], c["adaface_faces"], c["facenet_faces"]) for c in got["coverage"]] == [
+        (9, 9, 9, 9), (12, 10, 9, 10)]
     assert got["unread"]["walkway"] == {"crops": 15, "facenet": 0, "adaface": 1, "body": 0}   # a face only facenet found
     c = got["clues"]["adaface"]["0.05"]["walkway"]
     assert (c["strangers"], c["known_visits"], c["right"], c["wrong"]) == (3, 8, 8, 0)

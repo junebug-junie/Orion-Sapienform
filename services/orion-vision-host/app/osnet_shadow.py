@@ -22,6 +22,7 @@ it. ``status()`` is what /health shows.
 
 from __future__ import annotations
 
+import gc
 import hashlib
 import threading
 import time
@@ -130,6 +131,7 @@ class ShadowModel:
         self.last_error: Optional[str] = None
         self.vectors = 0
         self.failures = 0
+        self.releases = 0
         self.vram_mb: Dict[str, float] = {}
         if not self.enabled:
             logger.info(f"[{self.tag}] shadow vector disabled ({self.switch}=false)")
@@ -167,6 +169,26 @@ class ShadowModel:
             logger.info(f"[{self.tag}] loaded {self.model_id} device={device} vram_mb={self.vram_mb.get(device)}")
             return m
 
+    def release(self, why: str) -> bool:
+        """Give the memory back (the host is refusing tasks). True when something was dropped. It loads again after
+        RETRY_AFTER_SEC, and only if ``needs_mb`` is then left. A pass in flight keeps its own reference and ends normally."""
+        if not self.needs_mb or not self._lock.acquire(blocking=False):   # held by a load: do not stall the event loop
+            return False
+        try:
+            if not self._models:
+                return False
+            for device in list(self._models):
+                self._failed_at[device] = self._clock()
+            self._models.clear()
+            self.vram_mb.clear()
+            self.releases += 1
+            self.last_error = f"released: {why}"[:300]
+        finally:
+            self._lock.release()
+        gc.collect()   # its memory becomes this process's reusable cache, which the gate counts as free
+        logger.warning(f"[{self.tag}] released its graphics memory: {why} (loads again in {RETRY_AFTER_SEC:.0f}s if there is room)")
+        return True
+
     def warm(self, device: str) -> bool:
         return self.enabled and self._model(device) is not None
 
@@ -201,6 +223,7 @@ class ShadowModel:
             "vram_mb": dict(self.vram_mb),
             "vectors": self.vectors,
             "failures": self.failures,
+            "releases": self.releases,
             "last_error": self.last_error,
         }
 

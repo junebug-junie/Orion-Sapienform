@@ -170,6 +170,7 @@ class VisionHostService:
             soft_floor_mb=settings.VISION_VRAM_SOFT_FLOOR_MB,
             hard_floor_mb=settings.VISION_VRAM_HARD_FLOOR_MB,
         )
+        self.sched.on_refusal = self.runner.adaface.release   # the silent face model goes before any detection does
         await self.sched.start()
 
         warmed = self.runner.warm_profiles()

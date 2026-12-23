@@ -106,6 +106,7 @@ def build_crop_rows(
         face_score = crop.face_score
         osnet_embedding = crop.osnet_embedding
         adaface_embedding = crop.adaface_embedding
+        adaface_model_id = crop.adaface_model_id
         zone_no_embed = zone in forbidden
         # A box placed outside the patio by its bottom-center can still hold
         # patio pixels: any overlap with a no-embed zone strips the vector and
@@ -130,7 +131,14 @@ def build_crop_rows(
             face_score = None
             osnet_embedding = None
             adaface_embedding = None
-        has_adaface = adaface_embedding is not None
+            adaface_model_id = None
+        adaface_numbers = (crop.adaface_norm, crop.adaface_face_px, crop.adaface_face_prob)
+        has_adaface = (adaface_embedding is not None and len(adaface_embedding) == ADAFACE_DIM
+                       and bool(adaface_model_id) and None not in adaface_numbers)
+        if adaface_embedding is not None and not has_adaface:
+            logger.warning("vision_crop_adaface_dropped observation_id=%s index=%s dim=%s (incomplete or wrong length)",
+                           obs.observation_id, idx, len(adaface_embedding))
+            adaface_model_id = None      # not "looked, no face": nothing is known about this crop
         rows.append({
             "crop_id": f"{obs.observation_id}:{idx}",
             "observation_id": obs.observation_id,
@@ -155,9 +163,10 @@ def build_crop_rows(
             "embedding_model_id": crop.embedding_model_id if embedding is not None else None,
             "osnet_embedding": [float(v) for v in osnet_embedding] if osnet_embedding is not None else None,
             "osnet_model_id": crop.osnet_model_id if osnet_embedding is not None else None,
-            # Shadow AdaFace vector (manual_migration_vision_adaface_v1.sql): all five or none.
+            # Shadow AdaFace vector (manual_migration_vision_adaface_v1.sql): all five or none,
+            # except the model id alone, which means the model looked and found no face.
             "adaface_embedding": [float(v) for v in adaface_embedding] if has_adaface else None,
-            "adaface_model_id": crop.adaface_model_id if has_adaface else None,
+            "adaface_model_id": adaface_model_id,
             "adaface_norm": crop.adaface_norm if has_adaface else None,
             "adaface_face_px": crop.adaface_face_px if has_adaface else None,
             "adaface_face_prob": crop.adaface_face_prob if has_adaface else None,
@@ -168,6 +177,8 @@ def build_crop_rows(
         })
     return rows
 
+
+ADAFACE_DIM = 512  # app/adaface_shadow.FEATURE_DIM in orion-vision-host
 
 _INSERT_TMPL = """
     INSERT INTO vision_crop_observation

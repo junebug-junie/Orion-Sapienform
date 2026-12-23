@@ -331,7 +331,8 @@ def run_live(a: argparse.Namespace) -> int:
         # Counts only: group ids stay on the screen.
         slim, slim_same = ({clue: {r: {cam: {k: v for k, v in c.items() if k != "top_unnamed"} for cam, c in cams.items()}
                                    for r, cams in by_rate.items()} for clue, by_rate in part.items()} for part in (out, same))
-        a.json.write_text(json.dumps({"live": True, "face_px": band, "norm_gap": gap, "unread": unread, "clues": slim,
+        a.json.write_text(json.dumps({"live": True, "face_px": band, "norm_gap": gap, "unread": unread,
+                                      "coverage": bundle.get("coverage"), "clues": slim,
                                       "clues_same_crops": slim_same}, indent=1))
     return 0
 

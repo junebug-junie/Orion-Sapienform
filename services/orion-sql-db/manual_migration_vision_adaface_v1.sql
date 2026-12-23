@@ -5,7 +5,8 @@
 -- 1. adaface_embedding: 512-d unit vector of the most confident face in the crop, from the full-size frame,
 --    straightened to 112 px. SHADOW ONLY: no matcher reads it. NULL for older rows, for crops with no face,
 --    and whenever orion-vision-host has VISION_ADAFACE_ENABLED=false or could not load AdaFace.
--- 2. adaface_model_id: the weights and the recipe. Never compare vectors or norms across two ids.
+-- 2. adaface_model_id: the weights and the recipe. Set on every crop the model LOOKED AT: with no vector it means
+--    "looked, no face". NULL means the model was off, not loaded or failed. Never compare vectors or norms across two ids.
 -- 3. adaface_norm: the length of (face + mirror image) before scaling to 1. AdaFace ties it to picture quality.
 -- 4. adaface_face_px: short side of the found face in frame pixels. 5. adaface_face_prob: the finder's confidence.
 --

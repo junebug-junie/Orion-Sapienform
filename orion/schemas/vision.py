@@ -46,8 +46,8 @@ class VisionObject(BaseModel):
     osnet_model_id: Optional[str] = None
     # Additive (2026-12-23, face teaches body step 1): shadow AdaFace vector of the most
     # confident face an extra, looser finder saw in the crop (512-d, unit), the weights and recipe that made it,
-    # its length before scaling, the face's short side in frame pixels and the finder's confidence. All five or
-    # none. Can exist where ``face_embedding`` does not. Scored offline, read by nothing live.
+    # its length before scaling, the face's short side in frame pixels and the finder's confidence. The model id
+    # alone means "looked, found no face". No model id means the model did not look. Otherwise all five or none. Can exist where ``face_embedding`` does not. Scored offline, read by nothing live.
     adaface_embedding: Optional[List[float]] = None
     adaface_model_id: Optional[str] = None
     adaface_norm: Optional[float] = None

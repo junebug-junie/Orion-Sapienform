@@ -73,8 +73,10 @@ def test_every_person_crop_with_a_face_gets_all_five_fields() -> None:
     assert faces.calls == [2]                            # one pass, person crops only
     assert person["adaface_embedding"] == HIT.vector and person["adaface_model_id"] == ada.MODEL_ID
     assert (person["adaface_norm"], person["adaface_face_px"], person["adaface_face_prob"]) == (21.1235, 33.3, 0.9877)
-    for o in (dog, no_face):
-        assert o["embedding"] is not None and all(o[k] is None for k in ADAFACE_KEYS)
+    assert dog["embedding"] is not None and all(dog[k] is None for k in ADAFACE_KEYS)
+    # Looked and found no face: the model id alone. The same crop with the model off has no id.
+    assert no_face["adaface_model_id"] == ada.MODEL_ID
+    assert all(no_face[k] is None for k in ADAFACE_KEYS if k != "adaface_model_id")
     assert stats["adaface"] == 1 and "adaface_error" not in stats
 
 
@@ -142,7 +144,51 @@ def test_spare_memory_counts_the_same_things_as_the_gate(monkeypatch) -> None:
     monkeypatch.setattr(gpu.GpuInspector, "list_gpus", lambda self: [gpu.GpuInfo(0, "T10", 16000, 2147, 13853)])
     monkeypatch.setattr(gpu, "own_reusable_cache_mb", lambda i: 512)
     assert gpu.spare_above_gate_mb("cuda:0", 1200, 800) == 659
-    assert gpu.spare_above_gate_mb("cuda:1", 1200, 800) is None and gpu.spare_above_gate_mb("cpu", 1200, 800) is None
+    assert gpu.spare_above_gate_mb("cpu", 1200, 800) is None                 # no gate there
+
+
+def test_an_unreadable_card_is_a_no(monkeypatch) -> None:
+    from app import gpu
+
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    monkeypatch.setattr(gpu.GpuInspector, "list_gpus", lambda self: [])
+    sh = ada.AdafaceShadow(enabled=True, weights_path="/x", loader=lambda p, d: object(),
+                           spare_mb=lambda device: gpu.spare_above_gate_mb(device, 1200, 800))
+    assert sh.warm("cuda:0") is False and "cannot read the graphics memory of cuda:0" in sh.last_error
+
+
+def test_it_gives_its_memory_back_before_a_detection_is_refused() -> None:
+    import asyncio
+
+    from app.scheduler import VisionScheduler
+
+    now, spare = [0.0], [1000]
+    sh = ada.AdafaceShadow(enabled=True, weights_path="/x", loader=lambda p, d: object(), clock=lambda: now[0],
+                           spare_mb=lambda device: spare[0])
+    assert sh.warm("cuda:0")
+    sched = VisionScheduler(devices=["cuda:0"], pick_metric="free_vram_mb", max_inflight=1, max_inflight_per_gpu=1,
+                            queue_when_busy=False, max_queue=1, reserve_mb=1200, soft_floor_mb=0, hard_floor_mb=800)
+    sched._pick_gpu_index = lambda: None if sh._models or spare[0] < 0 else 0   # full until the silent model lets go
+    sched.on_refusal = sh.release
+
+    async def task(pick):
+        return pick.device
+
+    assert asyncio.run(sched.submit(task)) == "cuda:0" and sched.hard_floor_refusals_total == 0
+    st = sh.status()
+    assert st["state"] == "failed" and st["releases"] == 1 and st["last_error"].startswith("released:")
+    assert sh.warm("cuda:0") is False                                        # not straight back in
+    now[0], spare[0] = 601.0, 399
+    assert sh.warm("cuda:0") is False                                        # still no room
+    now[0], spare[0] = 1300.0, 400
+    assert sh.warm("cuda:0") is True
+    sh.release("again")
+    spare[0] = -1                                                            # nothing left to give: refused as before
+    assert asyncio.run(sched.submit(task)) == "cpu" and sched.hard_floor_refusals_total == 1
+
+
+def test_the_service_connects_the_release_to_the_scheduler() -> None:
+    assert "self.sched.on_refusal = self.runner.adaface.release" in (SERVICE / "app/main.py").read_text()
 
 
 def test_the_running_host_asks_before_it_loads(vision_profiles, monkeypatch, tmp_path) -> None:

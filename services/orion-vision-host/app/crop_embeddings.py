@@ -461,7 +461,8 @@ def _attach_adaface(
     stats: Dict[str, int],
 ) -> None:
     """Shadow AdaFace vector (app/adaface_shadow.AdafaceHit) on embedded crops of a face label.
-    A failure drops every AdaFace vector of this frame and nothing else."""
+    ``adaface_model_id`` is set on every crop the model looked at, face or not, so "no face" and "the model was off"
+    are different rows. A failure drops every AdaFace field of this frame and nothing else."""
     rows = [row for row, i in enumerate(embedded) if _norm_label(objects[i].get("label")) in labels]
     for i in embedded:
         objects[i].update(dict.fromkeys(ADAFACE_KEYS))
@@ -476,10 +477,11 @@ def _attach_adaface(
         stats["adaface_error"] = 1
         return
     for row, hit in zip(rows, hits):
+        objects[embedded[row]]["adaface_model_id"] = model_id
         if hit is None:
             continue
         objects[embedded[row]].update(
-            adaface_embedding=[float(x) for x in hit.vector], adaface_model_id=model_id,
+            adaface_embedding=[float(x) for x in hit.vector],
             adaface_norm=round(float(hit.norm), 4), adaface_face_px=round(float(hit.face_px), 1),
             adaface_face_prob=round(float(hit.face_prob), 4))
         stats["adaface"] += 1

@@ -6839,12 +6839,14 @@ document.addEventListener("DOMContentLoaded", () => {
   async function fetchOrionPage(pages) {
     const t = orionTray();
     if (!t) return false;
+    // Taken before the request: a message that arrives while it runs is not in the page, and is not closed.
+    const live = notifications.slice();
     try {
       const resp = await fetch(`${API_BASE_URL}/api/chat/messages?${t.pageQuery(pages)}`);
       if (!resp.ok) return false;
       const data = await resp.json();
       if (!Array.isArray(data)) return false;
-      orionPages = t.addPage(pages, data, notifications);
+      orionPages = t.addPage(pages, data, live);
       return true;
     } catch (err) {
       console.warn('Failed to load Orion messages', err);

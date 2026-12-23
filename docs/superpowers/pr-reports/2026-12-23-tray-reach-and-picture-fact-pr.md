@@ -24,13 +24,14 @@ Fixes #5737
 - The tray loads 100 at a time. A "Show older messages from Orion" button loads the next 100, until every open message has been reached.
 - The badge says "Orion 100+" while more remain, and the true number once all are loaded.
 - An older open message that Hub still holds in memory is no longer hidden. Before, the tray took "not in the newest 100" to mean "dismissed".
-- Orion's "now" line for a message with a painting reads, for example, `chat turn by orion_outreach, sent Juniper picture abababababab`.
+- Orion's "now" line for a message with a painting reads, for example, `chat turn by orion_outreach, sent Juniper picture abababababab`. For a picture under an ordinary reply it reads `chat turn by juniper, Orion's reply showed Juniper picture abababababab`.
 
 ## What this does not do
 
 - It does not close old messages. Whether old ones should close by a rule or one button is Juniper's call.
 - It does not say that Juniper looked at a picture, only that the message carried it.
 - It does not fill in older turns. A turn with no picture recorded means "not recorded". Hub began to write the fact at its 2026-12-23 03:19Z deploy.
+- A message dismissed on another device, older than the loaded pages and still in Hub's memory, shows as open after a reload until "Show older" reaches its date. Hub's memory holds at most 200 notifications and starts empty after a restart, so this is rare.
 - Nothing here is verified on the running system.
 
 ## Summary
@@ -45,7 +46,7 @@ Fixes #5737
 
 - sql-writer: 18 passed, 6 of them new, through the real route on a throwaway Postgres (pages of 1, 2, 3 and 7 across five rows with one created_at).
 - orion-notify: 73 passed. Hub tray, pictures and outreach: 51 passed. All Hub JS: 665 passed.
-- `orion/temporal_self/tests`: 515 passed. orion-durable-runs readers, fixture and now: 30 passed, on a throwaway Postgres.
+- `orion/temporal_self/tests`: 516 passed. orion-durable-runs readers, fixture and now: 30 passed, on a throwaway Postgres.
 - Browser check (real Chromium, 150 extra open messages): all passed, including a failed page and a server that ignores the cursor.
 - CI: `orion-sql-writer-tests.yml` gains a step that runs the paging test and fails if it skips.
 - 15 static gates passed, among them definition drift, integration seam, cortex routing and env parity.
@@ -54,7 +55,14 @@ Fixes #5737
 
 ## Review findings fixed
 
-The branch author reviewed the diff against origin/main. No separate reviewer has read it yet.
+The branch author reviewed the diff first. A separate reviewer then read it on 2026-12-23 and found the first two.
+
+- Finding: an ordinary turn is one row, with Juniper's words and Orion's reply, and its speaker is `juniper`. The now line would have said "chat turn by juniper, sent Juniper picture", as if she sent it. Ordinary replies can carry pictures once issue #5432 is live.
+  - Fix: on a row Orion did not begin, the line says "Orion's reply showed Juniper picture".
+  - Evidence: `test_a_picture_under_a_reply_is_never_told_as_sent_by_juniper`, red with the old word.
+- Finding: a message that arrived while the first page was loading was missing from that page, so the tray hid it as dismissed until the next reload. This was already so on main.
+  - Fix: the live list is copied before the request.
+  - Evidence: a new step in the browser check, red without the copy.
 
 - Finding: orion-notify would send an empty `before=` when there is no cursor, sql-writer would refuse it, and every tray load would fail.
   - Fix: the cursor is sent only when it is set.

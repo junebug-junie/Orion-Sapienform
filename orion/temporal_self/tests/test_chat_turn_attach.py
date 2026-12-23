@@ -144,3 +144,17 @@ def test_the_now_label_names_what_was_sent_and_stays_silent_when_nothing_is_reco
     assert label() == "chat turn by orion_outreach"
     full = label(attach={"sha256": SHA, "state": "repost_refused"}, attachments=[_picture(c * 64) for c in "abcd"])
     assert full.endswith("d" * 12)  # four pictures fit inside the 200-character label
+
+
+def test_a_picture_under_a_reply_is_never_told_as_sent_by_juniper():
+    """An ordinary turn is one row: her words and Orion's reply. The picture belongs to the reply (issue #5432)."""
+    from orion.temporal_self.now import now_label
+
+    def label(*shas: str, **extra: object) -> str:
+        event = chat_turn(_row(has_prompt=True, attachments=[_picture(s) for s in shas], **extra))
+        return now_label("chat_turn", event.label, None, event.payload)
+
+    assert label(SHA) == f"chat turn by juniper, Orion's reply showed Juniper picture {SHA[:12]}"
+    four = label(*[c * 64 for c in "abcd"], attach={"sha256": SHA, "state": "repost_refused"})
+    assert "Orion's reply showed Juniper pictures " in four and four.endswith("d" * 12)
+    assert label() == "chat turn by juniper"

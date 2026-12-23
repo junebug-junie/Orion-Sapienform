@@ -413,13 +413,16 @@ def _attach_words(p: Mapping[str, Any]) -> str:
 
 def _shown_words(p: Mapping[str, Any]) -> str:
     """The paintings this message carried to Juniper, by short hash. Nothing when none is recorded:
-    a missing key is "not recorded" (rows before 2026-12-23), so the label never says she got none."""
+    a missing key is "not recorded" (rows before 2026-12-23), so the label never says she got none.
+    One row holds a prompt and Orion's reply to it, and the pictures are always the reply's: on a row that
+    someone else began, say so, or the line reads as if they sent it."""
     shown = p.get("shown_to_juniper")
     shas = [str(i["sha256"])[:12] for i in shown if isinstance(i, Mapping) and i.get("sha256")] \
         if isinstance(shown, (list, tuple)) else []
     if not shas:
         return ""
-    return f", sent Juniper picture{'s' if len(shas) > 1 else ''} {', '.join(shas)}"
+    verb = "sent" if str(p.get("speaker") or "").startswith("orion") else "Orion's reply showed"
+    return f", {verb} Juniper picture{'s' if len(shas) > 1 else ''} {', '.join(shas)}"
 
 
 def now_label(source_kind: str, label: Optional[str], verdict: Optional[str], payload: Mapping[str, Any]) -> str:

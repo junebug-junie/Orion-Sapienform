@@ -130,6 +130,8 @@ def run(screenshot: str | None, chat_screenshot: str | None = None) -> int:
     receipts: list = []
     failures: list = []
     index_html = render_index()
+    connected = 0
+    during_fetch: list = []  # a live event pushed while the next message page is on its way
     many = {"on": False, "fail_older": False, "ignore_cursor": False}
 
     def check(cond: bool, label: str) -> None:
@@ -160,6 +162,12 @@ def run(screenshot: str | None, chat_screenshot: str | None = None) -> int:
                                  content_type="application/json")
         if path_only == "/api/chat/messages":
             query = dict(parse_qsl(path.partition("?")[2]))
+            if during_fetch:
+                while len(sockets) <= connected:
+                    page.wait_for_timeout(50)
+                page.wait_for_timeout(200)
+                sockets[-1].send(json.dumps(during_fetch.pop()))
+                page.wait_for_timeout(300)
             if many["fail_older"] and "before" in query:
                 return route.fulfill(status=502, body="{}", content_type="application/json")
             if many["ignore_cursor"]:
@@ -282,6 +290,16 @@ def run(screenshot: str | None, chat_screenshot: str | None = None) -> int:
         check(badge.inner_text().strip() == "Orion 101+" and page.locator("#notificationList .om-orion-older").count() == 0,
               "a server that ignores the cursor stops the paging and keeps the +")
         many.update(on=False, ignore_cursor=False)
+
+        # A message that lands while page one is loading is not in the page, and must not be taken for a closed one.
+        connected = len(sockets)
+        during_fetch.append({"kind": "notification", "notification": {
+            **MANY[0], "message_id": "just-arrived", "body_text": "Just arrived", "created_at": "2026-10-29T00:00:00",
+            "event_kind": "orion.chat.message", "notification_type": "endogenous_outreach"}})
+        page.reload()
+        page.wait_for_function("() => document.body.innerText.includes(\"Orion's day\")", timeout=20000)
+        page.wait_for_timeout(1500)
+        check(not during_fetch and "just-arrived" in shown_ids(), "a message that arrives during the first load stays in the tray")
 
         # The live path: the frame Hub pushes when Orion speaks first, with no reload and no tray.
         check(page.locator("#conversation .om-orion-picture").count() == 0, "no picture in the chat before the live message")

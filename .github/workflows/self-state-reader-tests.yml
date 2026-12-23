@@ -18,6 +18,13 @@ on:
       - "services/orion-cortex-exec/tests/test_chat_stance_self_definition.py"
       - "services/orion-cortex-exec/app/substrate_felt_state_reader.py"
       - "services/orion-cortex-exec/tests/test_substrate_felt_state_reader.py"
+      - "orion/substrate/tests/test_felt_state_lived_answers.py"
+      - "services/orion-cortex-exec/app/main.py"
+      - "services/orion-cortex-exec/tests/test_cognition_trace_verb_runtime.py"
+      - "orion/schemas/telemetry/cognition_trace.py"
+      - "orion/cognition/prompts/chat_general.j2"
+      - "orion/cognition/verbs/chat_general.yaml"
+      - "services/orion-cortex-exec/tests/test_chat_general_stance_plumbing.py"
       - "orion/evals/self_sense_runner.py"
       - "orion/evals/tests/test_self_sense_definition_stamp.py"
       - "orion/schemas/self_sense.py"
@@ -53,6 +60,13 @@ on:
       - "services/orion-cortex-exec/tests/test_chat_stance_self_definition.py"
       - "services/orion-cortex-exec/app/substrate_felt_state_reader.py"
       - "services/orion-cortex-exec/tests/test_substrate_felt_state_reader.py"
+      - "orion/substrate/tests/test_felt_state_lived_answers.py"
+      - "services/orion-cortex-exec/app/main.py"
+      - "services/orion-cortex-exec/tests/test_cognition_trace_verb_runtime.py"
+      - "orion/schemas/telemetry/cognition_trace.py"
+      - "orion/cognition/prompts/chat_general.j2"
+      - "orion/cognition/verbs/chat_general.yaml"
+      - "services/orion-cortex-exec/tests/test_chat_general_stance_plumbing.py"
       - "orion/evals/self_sense_runner.py"
       - "orion/evals/tests/test_self_sense_definition_stamp.py"
       - "orion/schemas/self_sense.py"
@@ -132,7 +146,8 @@ jobs:
           set -euo pipefail
           python -m pytest -q -p no:cacheprovider orion/self_state/tests \
             orion/curiosity/tests/test_self_showing.py \
-            orion/substrate/tests/test_felt_state_self_definition_lane.py
+            orion/substrate/tests/test_felt_state_self_definition_lane.py \
+            orion/substrate/tests/test_felt_state_lived_answers.py
           # The Postgres test must have run, not skipped.
           python -m pytest -q -p no:cacheprovider -rs orion/self_state/tests/test_self_state_reader_pg.py | tee /tmp/pg.txt
           if grep -Eq "SKIPPED|ERROR" /tmp/pg.txt; then echo "the Postgres test did not run"; exit 1; fi
@@ -156,3 +171,9 @@ jobs:
           python -m pytest -q -p no:cacheprovider tests/test_grounding_capsule_self_definition_provenance.py \
             tests/test_chat_stance_self_definition.py \
             tests/test_substrate_felt_state_reader.py
+          # Its own process: the file drops app.* from sys.modules when it is imported.
+          python -m pytest -q -p no:cacheprovider tests/test_cognition_trace_verb_runtime.py
+      - name: chat_general prompt and stance wiring (cortex-exec, from the repo root)
+        env:
+          PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/services/orion-cortex-exec
+        run: python -m pytest -q -p no:cacheprovider services/orion-cortex-exec/tests/test_chat_general_stance_plumbing.py

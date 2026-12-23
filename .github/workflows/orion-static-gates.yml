@@ -229,6 +229,19 @@ jobs:
       - name: Metric lineage gate (consumer existence, orphan ratchet)
         run: python scripts/check_metric_lineage.py --gate
 
+      # These were red on main for weeks because no job ran them (issues #5697, #5687, #5169, #3990,
+      # #3569). Each pins a list that any file in the repo can change (the metric glossary, the tables
+      # a lane writes, the callers of a helper), so they belong here and not behind a path filter.
+      - name: Repo-wide pins (metric lineage, finding-bet deny list, attention signals, claude callers)
+        run: >-
+          python -m pytest -q -p no:cacheprovider
+          tests/test_metric_lineage.py
+          orion/curiosity/tests/test_finding_bet_deny_set.py
+          orion/substrate/tests/test_signal_history.py
+          tests/test_attention_world_first_parity.py
+          tests/test_attention_event_decay.py
+          orion/fcc/tests/test_claude_spawn.py
+
       # R6 closed with a gate (2026-10-10): a metric that reaches an Orion
       # prompt must declare value_kind/rest/sparsity on its registry entry, so
       # nothing (Orion included) reads "calm" as "dead". Also pins the

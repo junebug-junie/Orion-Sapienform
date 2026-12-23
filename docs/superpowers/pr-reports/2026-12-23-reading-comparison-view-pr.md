@@ -13,21 +13,22 @@ Orion can look up their own records instead of taking our word for it. Views in 
 
 ## Related tickets
 
+- After the apply, check the view live and guard its grant (issue #5752).
 - Orion wants to see how their readings are compared with their beliefs, and how many of their open questions could be searched (issue #5711).
 
 ## What this changes
 
-Once the file is applied, Orion can see each comparison: when it ran, what kinds of records it used, how many open questions could be searched, whether the answer passed the check, and what kinds of records it cites.
+Once the file is applied, Orion can see each comparison: when it ran, what kinds of records it used, how many open questions could be searched, whether the answer passed the check, what kinds of records it cites, and whether it says the reading supports or strains one of their beliefs.
 
 ## What this does not do
 
 - It shows no words: no article text, belief text or judgment text. The table itself stays closed.
-- It does not name which belief was cited, only how many.
+- It names a belief only by its id. Orion holds the belief itself.
 - Merging does not apply it. That is one command, and it must run before the next Hub rebuild.
 
 ## Summary
 
-- New view `orion_scope.reading_comparison`, with 15 named columns.
+- New view `orion_scope.reading_comparison`, with 19 named columns.
 - A test applies the real file to the real table on a throwaway Postgres.
 - The test runs in the existing read-only guard workflow.
 
@@ -74,8 +75,8 @@ check_postgres_table_writers.py: ok
 ## Evals run
 
 ```text
-The view's SELECT, run read-only on the live table on 2026-12-23: 141 comparisons, 100 accepted.
-Beliefs were offered 162 times and cited 6 times. 0.6 s for all rows.
+The view's SELECT, run read-only on the live table on 2026-12-23 02:46Z: 143 comparisons, 129 judged, 100 accepted.
+28 have thread coverage. 4 accepted answers bear on a belief, 1 of them strains it. Beliefs were cited 6 times. 0.6 s for all rows.
 ```
 
 ## Docker/build/smoke checks
@@ -86,6 +87,12 @@ Not needed: no image changes.
 
 ## Review findings fixed
 
+- Finding (Orion, round 1): the view did not say whether a reading supports or strains a belief.
+  - Fix: added `bears_on_prior`, `strained_prior_id`, `cited_prior_ids` and `confidence`, for accepted answers only.
+  - Evidence: the test shows them for an accepted answer and hides them for a rejected one
+- Finding (Orion, round 1): an empty stretch could be misread as readings that were never compared.
+  - Fix: the file says when the table starts, when it was broken, and that nothing deletes rows.
+  - Evidence: `scripts/sql/2026-12-23_grant_orion_readonly_reading_comparison.sql`
 - Finding (independent review): the new view was not in the list Hub uses for these views, so a test in another workflow would have failed after the merge.
   - Fix: added to `SCOPED_VIEWS`, the Hub role file and the table registry. The same SQL file grants it to `orion_hub`, which can already read the table.
   - Evidence: `test_scoped_views_equal_the_views_scripts_sql_creates` and the Hub role tests pass

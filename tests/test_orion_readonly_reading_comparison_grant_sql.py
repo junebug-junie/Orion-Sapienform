@@ -13,7 +13,7 @@ SQL = (REPO / "scripts/sql/2026-12-23_grant_orion_readonly_reading_comparison.sq
 BODY = "\n".join(line.split("--", 1)[0] for line in SQL.splitlines())
 COLUMNS = ["seed_id", "run_id", "created_at", "submitted_at", "completed_at", "offered_by_kind", "threads_eligible",
            "threads_not_indexed", "threads_near", "threads_dropped_stale", "concerns_without_words", "accepted", "decision",
-           "rejected_for", "cited_by_kind"]
+           "rejected_for", "cited_by_kind", "bears_on_prior", "strained_prior_id", "cited_prior_ids", "confidence"]
 
 
 def test_only_the_view_is_granted_and_the_table_stays_closed() -> None:
@@ -27,10 +27,11 @@ def test_the_view_reads_only_the_named_fields() -> None:
     assert set(re.findall(r"\br\.(\w+)", select)) == {
         "seed_id", "run_id", "created_at", "submitted_at", "completed_at", "request_json", "result_json"}
     assert set(re.findall(r"->>?'(\w+)'", select)) == {
-        "ref_kind", "eligible", "not_indexed", "near", "dropped_stale", "concerns_without_words", "accepted", "decision",
+        "ref_kind", "ref_id", "eligible", "not_indexed", "near", "dropped_stale", "concerns_without_words", "accepted", "decision",
         "reasons", "check"}
     assert set(re.findall(r"#>>? '\{([\w,]+)\}'", select)) == {
-        "brief,packet,candidates", "brief,retrieval_basis,open_threads", "judgment,citations"}
+        "brief,packet,candidates", "brief,retrieval_basis,open_threads", "judgment,citations",
+        "judgment,bears_on_prior", "judgment,strained_prior_id", "judgment,confidence"}
 
 
 def test_against_the_real_table() -> None:
@@ -50,8 +51,10 @@ def test_against_the_real_table() -> None:
                          "retrieval_basis": {"open_threads": threads}, "retained_texts": ["SECRET"]}}
     before = {"brief": {"packet": {"candidates": [doc("dream")]}, "retrieval_basis": {"mean": [1]}}}
     good = {"raw": "SECRET", "check": {"accepted": True, "decision": "note", "reasons": []},
-            "judgment": {"connection": "SECRET", "citations": [doc("self_prior"), doc("dream")]}}
-    bad = {"raw": "SECRET", "check": {"accepted": False, "decision": "none", "reasons": ["unparseable"]}, "judgment": None}
+            "judgment": {"connection": "SECRET", "citations": [{**doc("self_prior"), "ref_id": "my-belief"}, doc("dream")],
+                         "bears_on_prior": "strains", "strained_prior_id": "my-belief", "confidence": 0.65}}
+    bad = {"raw": "SECRET", "check": {"accepted": False, "decision": "none", "reasons": ["quote_not_in_read"]},
+           "judgment": good["judgment"]}  # a rejected claim about a belief must not show
     conn = psycopg2.connect(uri)
     try:
         with conn.cursor() as cur:
@@ -76,10 +79,11 @@ def test_against_the_real_table() -> None:
             assert "SECRET" not in str(rows)
             offered, coverage = {"self_prior": 2, "dream": 1}, (10, 4, 3, 1, 2)
             assert [r[5:] for r in rows] == [
-                (offered, *coverage, True, "note", [], {"self_prior": 1, "dream": 1}),
-                (offered, *coverage, False, "none", ["unparseable"], None),
-                (offered, *coverage, None, None, None, None),
-                ({"dream": 1}, *(5 * [None]), None, None, None, None)]
+                (offered, *coverage, True, "note", [], {"self_prior": 1, "dream": 1},
+                 "strains", "my-belief", ["my-belief"], 0.65),
+                (offered, *coverage, False, "none", ["quote_not_in_read"], *(5 * [None])),
+                (offered, *coverage, *(8 * [None])),
+                ({"dream": 1}, *(13 * [None]))]
     finally:
         conn.rollback()
         conn.close()

@@ -88,3 +88,7 @@ Check after it: `/health` on `orion-explorer` shows `model_picks.not_asked`, and
 ## Risks / concerns
 
 - Low. With the share at 0 no model is asked. A new orion-explorer beside an old orion-durable-runs only gets a no at rest.
+
+## PR link
+
+https://github.com/junebug-junie/Orion-Sapienform/pull/5772

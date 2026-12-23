@@ -110,3 +110,15 @@ def test_the_take_ons_are_left_alone_while_orion_mind_still_saves_them(monkeypat
     assert _rollback(monkeypatch, kv, "--attention-wins-only", "--apply",
                      sleep=lambda s: kv.__setitem__(it.INTENTIONS_KEY, moved)) == 1
     assert kv == {it.INTENTIONS_KEY: moved} and "stop orion-mind first" in capsys.readouterr().err
+
+
+def test_a_rollback_to_an_image_from_before_the_general_take_on_keeps_the_attention_wins(monkeypatch):
+    st = _taken_on()
+    c = PrimeConcernV1(concern_id="c" * 16, text="t", event_ref="dream_day:2026-12-15#new0", opened_at=T0, last_evidence_at=T0)
+    st = it.take_on(st, c, why="w", thought_id="t", act=it.make_act(c.concern_id, source="own_choice", horizon_sec=3600),
+                    horizon_sec=3600, not_before=None, now=T0)
+    for flag, left in (("--own-choices-only", {"turn_promise", "attention_win"}), ("--attention-wins-only", {"turn_promise"})):
+        kv = {mod.KEY: '{"pending_changes": []}', mod.PRESENCE_KEY: "{}", it.INTENTIONS_KEY: st.model_dump_json()}
+        assert _rollback(monkeypatch, kv, flag, "--apply") == 0
+        assert {o.source for o in it.PrimeIntentionsStateV1.model_validate_json(kv[it.INTENTIONS_KEY]).open} == left
+        assert kv[mod.KEY] == '{"pending_changes": []}' and mod.PRESENCE_KEY in kv

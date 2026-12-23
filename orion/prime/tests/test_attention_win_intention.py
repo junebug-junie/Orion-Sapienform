@@ -155,7 +155,7 @@ def test_what_prime_is_told_about_taking_on_is_true_of_a_win():
     assert "those are marked" not in said and "one turn of your own runs it, and the reply goes back into the chat" not in said
 
 
-def test_the_refusal_for_a_concern_no_adapter_carries_does_not_say_only_promises_can_be():
-    c = win("a", SAME_1).model_copy(update={"event_ref": None})
-    refusal = it.take_on_refusal(c.concern_id, PrimeStateV1(concerns=[c]), it.PrimeIntentionsStateV1(), T0, enabled=True)
-    assert "won my attention" in refusal and "only promises" not in refusal
+def test_a_win_with_no_readable_id_is_refused_and_not_carried_by_the_general_take_on():
+    c = win("a", SAME_1).model_copy(update={"event_ref": "attention_win:not-an-id"})
+    assert it.adapter_for(c.event_ref) is it.ADAPTERS["attention_win:"]
+    assert it.take_on_refusal(c.concern_id, PrimeStateV1(concerns=[c]), it.PrimeIntentionsStateV1(), T0, enabled=True) is not None

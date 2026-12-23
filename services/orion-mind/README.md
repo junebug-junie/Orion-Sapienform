@@ -591,14 +591,14 @@ is retired, so off means no letters). Pure parts: `orion/prime/day_letter.py`; I
 ### Intentions Prime takes on or lets go (2026-11-13, choice-as-EFE Step -1)
 
 `PRIME_INTENTION_TAKE_ON_ENABLED` (default true). Design: `docs/superpowers/specs/2026-11-13-choice-as-expected-free-energy-design.md`
-(Step -1). Pure parts: `orion/prime/intention.py` and one adapter per source in `orion/prime/intention_sources/`
-(`turn_promise.py`, `project_step.py`, `project_choice.py`, `chore.py`, `attention_win.py`); I/O: `app/prime_loop.py` `_take_on`, `_intention_*`.
+(Step -1). Pure parts: `orion/prime/intention.py` and the adapters in `orion/prime/intention_sources/`
+(`turn_promise.py`, `project_step.py`, `project_choice.py`, `chore.py`, `attention_win.py`, and `own_choice.py` for every
+concern the others do not claim); I/O: `app/prime_loop.py` `_take_on`, `_intention_*`.
 
-Today a promise Orion makes in chat becomes a Prime concern, and nothing could carry it out. Now Prime has three
-choices about such a concern:
+Prime has three choices about a concern it holds:
 
-1. **Take it on.** A new move, `{"kind": "take_on", "concern_id", "why", "not_before"?}`, offered only on a concern
-   whose source has an adapter (the frame marks it "you can take this on"). Prime opens a `make` act (actor
+1. **Take it on.** A new move, `{"kind": "take_on", "concern_id", "why", "not_before"?}`, offered on every
+   held concern its adapter does not refuse (the frame marks it "you can take this on"). Prime opens a `make` act (actor
    `prime`, object `intention:<concern_id>`); that act is the graded bet, since a turn concern places none. Prime
    holds the order until `not_before` itself, then POSTs `IntentionOrderV1` to Hub (`/api/intention/run`). Hub reads
    the promise (the exact quote from `harness_turn_trace`, the one exchange from `chat_history_log`), builds the
@@ -608,12 +608,12 @@ choices about such a concern:
    the economy still picks the time). Its admission deadline is the concern's horizon: promise time + 72 h.
 2. **Let it go.** The existing concern `drop` with why. With an open take-on, the act closes 0 (`let go: <why>`)
    and the reply is never delivered.
-3. **Not yet.** The existing `keep`, or no edit. A concern with an adapter that was never taken on ages out at its
-   horizon.
+3. **Not yet.** The existing `keep`, or no edit. A concern that was never taken on ages out at its adapter's
+   horizon, or at the end of its own life when the adapter gives none (`own_choice`).
 
 The carry turn runs in session `orion_intention` with `prime_concern:<id>` first in its prompt, so the turn
 hand-back settles the concern when it completes (`classify_who` -> `intention`). Loop guard: a promise made inside
-that session opens no concern (and the adapter refuses a promise made in any `orion_*` session). When the run is
+that session opens no concern, and the adapter refuses one that got through. When the run is
 terminal Prime POSTs `IntentionDeliverV1` (`/api/intention/deliver`): Hub writes the reply into the originating chat
 thread and makes one outreach attempt through the normal gates (quiet hours, the shared daily cap, the economy). A
 blocked attempt still leaves the reply in the thread. The act closes 1 when the reply is stored, else 0. A concern
@@ -640,6 +640,29 @@ says how it ended: `pull request <url>` (1), `nothing to fix: ...` (1, only when
 differences. Prime may hold it for 24 h, and its run has 24 h from the order. The reply goes to the next daily letter, not to a chat (route `next_letter`). Only one is
 open at a time, whatever its source: a second one stays held and unmarked until the first closes. The act closes 1 when
 Hub has stored the reply, before any letter uses it.
+
+**Anything else Prime holds** (source `own_choice`, 2026-12-23; Juniper: no hand-made adapter for every kind of thing). A
+letter thread, a dream's concern, a funded event, a concern Prime wrote. Prime sends the concern's words with the order
+(`IntentionOrderV1.concern_text`); nobody reads the letter or the dream for it, so there is no new grant. The turn is told
+what it holds, where it came from and why, that it may use any tool it already has, and that a refusal is not to be worked
+around. Same act, same durable run, same 24 h from the order, reply to the next daily letter. One of these is open at a time
+(`ONE_AT_A_TIME`), apart from the attention win's one. A specific adapter always wins, and its refusal is final.
+
+**A promise made outside a chat with Juniper** (a curiosity run, a consult, a daily letter, a game sitting; 2026-12-23) can be
+taken on too. Its reply goes to the next daily letter. The turn is told to check first whether it was already done. A promise
+from a carry turn stays refused (loop guard). The slot order is unchanged: a promise made to Juniper in a chat goes first.
+
+**Bad references do not cost Prime a question** (2026-12-23). A ref that cannot be used is dropped, an id the run could not
+open is taken out of the text, and the act's note says so. The question is refused only when no words are left. When a
+question cannot go (one is waiting, one of Prime's is open, or Hub's answer could not be read twice), the frame says so
+before Prime thinks.
+
+Deploy order for these: orion-durable-runs, then orion-hub, then orion-mind. orion-mind last matters most for a promise: an
+older Hub refuses that order, and a refusal spends the concern's one run. For `own_choice` an older Hub or durable-runs answers
+422 and Prime asks again.
+
+Rolling back orion-mind past 2026-12-23 while `orion:prime:intentions` names an `own_choice`: the hazard and the script are the
+ones below, with `--own-choices-only` instead of `--attention-wins-only` (which takes both kinds out).
 
 Rolling back orion-mind past 2026-12-22 while `orion:prime:intentions` names an `attention_win` (open or done): the older
 image cannot read the record, logs `prime_intentions_load_failed` and starts empty, and its next save overwrites the whole

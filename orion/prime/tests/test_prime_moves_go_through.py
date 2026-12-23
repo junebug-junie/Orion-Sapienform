@@ -1,0 +1,285 @@
+"""A move Prime makes goes through (2026-12-23). Each block is one class of the 66 refusals measured over 14 days: bad
+references (24), a question with no free slot (21), a promise made outside a chat with Juniper (16), and concerns nothing
+could carry (letter threads, dreams). Neutral examples only. The act, the order and the delivery: services/orion-mind/
+tests/test_prime_own_choice_loop.py and services/orion-hub/tests/test_intention_order.py."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from orion.prime import handback as hb
+from orion.prime import intention as it
+from orion.prime.intention_sources import own_choice, turn_promise
+from orion.prime.state import PrimeConcernV1, PrimeNominationV1, PrimeStateV1
+from orion.prime.thought import (
+    FrameInputs, NO_WORDS_LEFT, PrimeAnswerV1, apply_answer, build_frame, parse_answer, system_prompt, without_ids,
+)
+from orion.refs import RefV1
+from orion.schemas.intention import INTENTION_SESSION_ID
+
+T0 = datetime(2026, 12, 20, 9, 0, tzinfo=timezone.utc)
+ARC, ACT = "8d87adeca2ce06a5", "act_" + "a1b2c3d4" * 3
+TURN = "11111111-2222-4333-8444-555555555555"
+OTHER_TURN = "99999999-2222-4333-8444-555555555555"
+LETTER, DREAM = "orion_day_letter:2026-12-19#thread1", "dream_day:2026-12-19#new0"
+
+
+def held(cid="a" * 16, ref=None, text="the closet fan sounds different", **kw):
+    return PrimeConcernV1(concern_id=cid, text=text, event_ref=ref, opened_at=T0, last_evidence_at=T0, **kw)
+
+
+def ask(*concerns, question="Why is the closet warm?", why="it keeps rising", pending=False, state=None, **move):
+    answer, err = parse_answer({"reading": "r", "move": {"kind": "curiosity_focus", "question": question, "why": why, **move}})
+    assert err is None
+    return apply_answer(state or PrimeStateV1(concerns=list(concerns)), answer, now=T0, arc_ids=[], focus_pending=pending)
+
+
+# --- 1. paperwork never loses a move -----------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("refs", [
+    [{"kind": "run", "id": "34d7345e36e7"}], [{"kind": "arc", "id": "nope"}], [{"kind": "act"}], ["act_x"], "act_x", 7, [None],
+    [{"kind": "experience"}], {"kind": "arc", "id": "nope"},
+])
+def test_an_unusable_ref_is_dropped_with_a_warning_and_the_question_goes(refs):
+    applied = ask(refs=refs)
+    assert applied.move_refusal is None and applied.move.question == "Why is the closet warm?" and applied.refs == []
+    assert any(w.startswith("move refs dropped:") for w in applied.warnings)
+
+
+def test_good_refs_survive_a_bad_one_and_a_fifth_is_left_out():
+    more = [{"kind": "arc", "id": f"{i}" * 16} for i in range(1, 5)]
+    applied = ask(refs=[{"kind": "arc", "id": "nope"}, {"kind": "act", "id": ACT}, *more])
+    assert applied.refs[0] == RefV1(kind="act", id=ACT) and len(applied.refs) == 4 and applied.move is not None
+    assert ask(refs={"kind": "arc", "id": ARC}).refs == [RefV1(kind="arc", id=ARC)]
+    assert ask(refs=None).move is not None and ask(refs=None).warnings == []
+
+
+@pytest.mark.parametrize("written", [TURN, f"turn:{TURN}", f"harness_turn_trace:{TURN}#promises_made[0]", "b" * 16,
+                                     f"prime_concern:{'b' * 16}"])
+def test_a_ref_that_names_a_held_concern_any_exact_way_becomes_its_concern_id(written):
+    applied = ask(held(), held("b" * 16, f"turn:{TURN}"), refs=[{"kind": "act", "id": written}])
+    assert applied.move.concern_id == "b" * 16 and applied.refs == [] and applied.move_refusal is None
+
+
+def test_a_short_id_two_concerns_share_names_neither():
+    applied = ask(held(ref="project:thing"), held("b" * 16, "chore:thing"), refs=[{"kind": "act", "id": "thing"}])
+    assert applied.move is not None and applied.move.concern_id is None
+
+
+@pytest.mark.parametrize("own", ["a" * 16, None, "c" * 16])
+def test_refs_that_name_several_or_another_concern_keep_the_moves_own(own):
+    concerns = [held(ref=f"turn:{TURN}"), held("b" * 16, f"turn:{OTHER_TURN}"), held("c" * 16)]
+    both = [{"kind": "act", "id": TURN}, {"kind": "act", "id": OTHER_TURN}]
+    applied = ask(*concerns, refs=both, **({"concern_id": own} if own else {}))
+    assert applied.move_refusal is None and applied.move.concern_id == own
+    assert any("kept the move's own concern_id" in w for w in applied.warnings)
+    one = ask(*concerns, refs=both[:1], concern_id="c" * 16)
+    assert one.move.concern_id == "c" * 16 and any("kept" in w for w in one.warnings)
+
+
+def test_an_openable_id_in_the_text_moves_into_refs_and_stays_readable():
+    applied = ask(question=f"What drives arc {ARC} now?", why=f"after {ACT}")
+    assert [(r.kind, r.id) for r in applied.refs] == [("arc", ARC), ("act", ACT)]
+    assert applied.move.question == f"What drives arc {ARC} now?" and applied.move_refusal is None
+
+
+def test_a_concern_id_in_the_text_is_taken_out_and_never_sent_as_an_arc():
+    cid = "e474869546ec4641"   # the shape of an arc id: only knowing the held concerns tells them apart
+    applied = ask(held(cid), question=f"Why does {cid} keep rising ({cid}) at noon?", why="w")
+    assert applied.refs == [] and applied.move.question == "Why does keep rising at noon?"
+
+
+@pytest.mark.parametrize("text,clean", [
+    (f"What did the run ({TURN}) find about heat?", "What did the run find about heat?"),
+    (f"What did [turn:{TURN}] find, really?", "What did find, really?"),
+    (f"Did harness_turn_trace:{TURN}#promises_made[0] hold up?", "Did hold up?"),
+    (f"Is run_{TURN} done; what next?", "Is done; what next?"),
+    (f"Compare {TURN} and {OTHER_TURN} for heat", "Compare and for heat"),
+])
+def test_an_id_no_run_can_open_leaves_the_text_cleanly(text, clean):
+    applied = ask(question=text)
+    assert applied.move.question == clean and applied.refs == [] and applied.move_refusal is None
+    assert any("out of the text" in w for w in applied.warnings)
+
+
+def test_text_with_no_such_id_is_not_touched():
+    text = "Why  ()  does   arc 8d87 matter [] ?"
+    assert without_ids(text, [TURN]) == text and ask(question=text).move.question == text
+
+
+@pytest.mark.parametrize("question", [TURN, f"turn {TURN}?", f"({TURN})", "   "])
+def test_a_question_with_no_words_left_is_the_one_reference_refusal(question):
+    applied = ask(question=question)
+    assert applied.move is None and applied.move_refusal == NO_WORDS_LEFT
+
+
+def test_a_why_that_was_only_an_id_becomes_the_question():
+    applied = ask(why=TURN)
+    assert applied.move.why == "Why is the closet warm?"
+
+
+def test_the_prompt_says_a_bad_id_is_taken_out_and_no_longer_that_it_refuses():
+    for prompt in (system_prompt(None), system_prompt([])):
+        assert "refuses the move" not in prompt
+    assert "Any other id is taken out" in system_prompt(None)
+
+
+# --- 2. a promise made outside a chat with Juniper ----------------------------------------------------------------------
+
+SESSIONS = {"curiosity": "orion_curiosity", "consult": "consult-1", "letter": hb.LETTER_SESSION_ID}
+
+
+def trace(session, **kw):
+    """A row as turn_promise.fetch returns it for a turn with no chat_history_log row."""
+    return {"turn_id": TURN, "promised_at": T0, "promises_made": [{"offer": False, "quote": "I will measure the fan"}],
+            "session_id": None, "prompt": None, "response": None, "workflow": None, "final_text": "The fan is loud.",
+            "ingress_session_id": session, "ingress_source": None, "ingress_chat_source": None, "surface_context": None, **kw}
+
+
+@pytest.mark.parametrize("who", [*SESSIONS, "play"])
+def test_a_promise_made_elsewhere_is_offered_and_its_reply_waits_for_the_letter(who):
+    c = held(ref=f"turn:{TURN}", turn_who=who)
+    state = PrimeStateV1(concerns=[c])
+    assert it.take_on_refusal(c.concern_id, state, it.PrimeIntentionsStateV1(), T0, enabled=True) is None
+    assert "you can take this on" in build_frame(state, FrameInputs(now=T0, take_on=True))
+    # A line spoken in a game runs in Juniper's chat session: it must not go back into her chat.
+    r = trace(SESSIONS.get(who, "9c91d646-0000-4000-8000-000000000000"), **({"ingress_source": "retro_commentary",
+              "session_id": "9c91d646-0000-4000-8000-000000000000"} if who == "play" else {}))
+    src = turn_promise.adapt(c.event_ref, r, why="I said so")
+    assert src.route == "next_letter" and src.route_target is None and src.source == "turn_promise"
+    for words in ('"I will measure the fan"', hb.WHO_WORDS[who], "The fan is loud.", "already did it", "I said so",
+                  "my next daily letter", TURN):
+        assert words in src.prompt, words
+    assert src.prompt.endswith("I make no new promise in this reply.")
+    assert src.horizon_at == T0 + timedelta(hours=72) and src.quote_ref == f"harness_turn_trace:{TURN}#promises_made[0]"
+
+
+def test_a_chat_with_juniper_still_answers_in_her_chat():
+    session = "9c91d646-0000-4000-8000-000000000000"
+    surface = {"schema_version": "v1", "surface": "hub_desktop"}
+    for r in (trace(session, session_id=session, prompt="hi", response="ok", surface_context=surface), {
+            "promised_at": T0, "promises_made": [{"quote": "I will look"}], "session_id": session, "prompt": "p", "response": "r"}):
+        src = turn_promise.adapt(f"turn:{TURN}", r, why="w")
+        assert src.route == "chat_thread" and src.route_target == session
+
+
+@pytest.mark.parametrize("r", [trace(INTENTION_SESSION_ID), trace(None, workflow="intention_carry"),
+                               trace(None, session_id=INTENTION_SESSION_ID)])
+def test_a_carry_turns_promise_stays_refused_on_every_path(r):
+    assert "loop guard" in turn_promise.adapt(f"turn:{TURN}", r, why="w")
+    for ref in (f"turn:{TURN}", f" Turn:{TURN}", None):   # the general take-on is no way around it
+        c = held(ref=ref, turn_who="intention")
+        assert "loop guard" in it.take_on_refusal(c.concern_id, PrimeStateV1(concerns=[c]), it.PrimeIntentionsStateV1(), T0,
+                                                  enabled=True)
+
+
+def test_the_promise_read_asks_for_the_turns_own_words_and_session_and_keeps_the_saved_reply_rule():
+    class Conn:
+        async def fetchrow(self, sql, corr):
+            self.sql = sql
+            return None
+
+    conn = Conn()
+    assert asyncio.run(turn_promise.fetch(conn, f"turn:{TURN}")) is None
+    for part in ("final_text", "cockpit_turn_sighting", "stage = 'ingress'", "c.reply_turn_id = t.correlation_id"):
+        assert part in conn.sql, part
+
+
+# --- 3. the general take-on ---------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("ref", [LETTER, DREAM, "camera_story:2026-12-19-3", "a_kind_added_later:7", None])
+def test_any_concern_no_adapter_claims_can_be_taken_on(ref):
+    c = held(ref=ref)
+    state, now = PrimeStateV1(concerns=[c]), T0 + timedelta(hours=23)   # late in its life: the run's time is its own
+    assert it.adapter_for(ref) is own_choice
+    assert it.take_on_refusal(c.concern_id, state, it.PrimeIntentionsStateV1(), now, enabled=True) is None
+    assert "you can take this on" in build_frame(state, FrameInputs(now=now, take_on=True))
+    act = it.make_act(c.concern_id, source=own_choice.SOURCE, horizon_sec=3600)
+    st = it.take_on(it.PrimeIntentionsStateV1(), c, why="w", thought_id="t", act=act, horizon_sec=3600, not_before=None, now=now)
+    assert st.open[0].event_ref == (ref or f"prime_concern:{c.concern_id}") and st.open[0].source == "own_choice"
+    assert st.open[0].horizon_at == now + timedelta(hours=24)
+    assert it.age_out(state, it.PrimeIntentionsStateV1(), T0 + timedelta(days=30)) == state   # its life is not changed here
+
+
+@pytest.mark.parametrize("prefix", list(it.ADAPTERS))
+def test_a_specific_adapter_always_wins_over_the_general_one(prefix):
+    for ref in (f"{prefix}x", f"  {prefix.upper()}x"):
+        assert it.adapter_for(ref) is it.ADAPTERS[prefix] is not own_choice
+
+
+@pytest.mark.parametrize("ref", ["intention:" + "a" * 16, "durable_run:intention-" + "a" * 16, f"harness_turn_trace:{TURN}#promises_made[0]"])
+def test_the_general_one_refuses_the_other_names_of_a_carry_and_of_a_promise(ref):
+    assert own_choice.take_on_refusal(held(ref=ref)) is not None
+    assert isinstance(own_choice.adapt(ref, {"concern_text": "x"}, why="w"), str)
+
+
+def test_the_general_prompt_gives_the_words_the_source_and_the_limits():
+    src = own_choice.adapt(LETTER, {"concern_text": "a thread from my letter: the fan"}, why="it still matters", now=T0)
+    assert src.route == "next_letter" and src.horizon_at == T0 + timedelta(hours=24) and src.quote_ref == LETTER
+    for words in ("a thread from my letter: the fan", LETTER, "it still matters", "python -P -m orion.dig", "Docker door",
+                  "I do not work around it", "I do not deploy, merge, write to production, spend money or open secrets",
+                  "another tool I already have", "my next daily letter", "ids of the records"):
+        assert words in src.prompt, words
+    assert src.prompt.endswith("I make no new promise in this reply.")
+    assert "Where it came from" not in own_choice.adapt("prime_concern:x", {"concern_text": "t"}, why="w").prompt
+    assert isinstance(own_choice.adapt(LETTER, {"concern_text": None}, why="w"), str)
+
+
+def test_one_general_take_on_at_a_time_and_other_kinds_are_not_held_back():
+    first, second, promise = held(ref=LETTER), held("b" * 16, DREAM), held("c" * 16, f"turn:{TURN}", turn_who="consult")
+    win = held("d" * 16, "attention_win:00000000-0000-0000-0000-000000000001")
+    state = PrimeStateV1(concerns=[first, second, promise, win])
+    act = it.make_act(first.concern_id, source="own_choice", horizon_sec=3600)
+    st = it.take_on(it.PrimeIntentionsStateV1(), first, why="w", thought_id="t", act=act, horizon_sec=3600, not_before=None, now=T0)
+    refusal = it.take_on_refusal(second.concern_id, state, st, T0, enabled=True)
+    assert "one at a time" in refusal and first.concern_id in refusal
+    for c in (promise, win):
+        assert it.take_on_refusal(c.concern_id, state, st, T0, enabled=True) is None
+    assert it.no_take_on_ids(st, state.concerns) == {first.concern_id, second.concern_id}
+    done = it.finish(st, st.open[0], outcome="carried", note="x", now=T0)
+    assert it.take_on_refusal(second.concern_id, state, done, T0, enabled=True) is None
+
+
+def test_a_general_take_on_may_wait_but_not_past_a_days_run():
+    c = held(ref=LETTER)
+    assert it.parse_not_before("2026-12-21T06:00:00Z", T0, it.latest_for(c, T0))[1] is None
+    assert "too close" in it.parse_not_before("2026-12-25T06:00:00Z", T0, it.latest_for(c, T0))[1]
+
+
+def test_the_take_on_prompt_no_longer_says_only_some_kinds():
+    prompt = " ".join(system_prompt(None, take_on=True).split())
+    assert "Any concern can be one" in prompt and "also one at a time" in prompt
+
+
+# --- 4. a full slot is said before the thought --------------------------------------------------------------------------
+
+def nomination():
+    return PrimeNominationV1(act_id="a", thought_id="t", focus_id="f", question="q", why="w", arm="treated", opened_at=T0)
+
+
+@pytest.mark.parametrize("inputs,open_question,why", [
+    ({"pending_focus_read": True, "pending_focus": {"origin": "self", "question": "q"}}, False, "that one takes the next run"),
+    ({"pending_focus_read": True}, True, "a question of yours is still open"),
+    ({"pending_focus_error": "HTTPError"}, False, "could not be read"),
+    ({}, False, "was not read"),
+])
+def test_the_frame_says_a_question_cannot_go_and_names_the_other_way(inputs, open_question, why):
+    state = PrimeStateV1(concerns=[held(ref=LETTER)], open_nominations=[nomination()] if open_question else [])
+    frame = build_frame(state, FrameInputs(now=T0, take_on=True, **inputs))
+    line = next(x for x in frame.splitlines() if x.startswith("You cannot send a question now"))
+    assert why in line and "can be taken on instead" in line
+    off = build_frame(state, FrameInputs(now=T0, **inputs))
+    assert "You cannot send a question now" in off and "taken on instead" not in off
+    taken = build_frame(state, FrameInputs(now=T0, take_on=True, no_take_on={"a" * 16}, **inputs))
+    assert "taken on instead" not in taken
+    # The frame and the move check agree.
+    assert ask(state=state, pending=None if "pending_focus" not in inputs and not inputs.get("pending_focus_read") else
+               isinstance(inputs.get("pending_focus"), dict)).move is None
+
+
+def test_a_free_slot_says_nothing_about_a_block():
+    frame = build_frame(PrimeStateV1(concerns=[held()]), FrameInputs(now=T0, take_on=True, pending_focus_read=True))
+    assert "no focus is waiting for the next run" in frame and "cannot send a question" not in frame

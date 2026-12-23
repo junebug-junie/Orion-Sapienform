@@ -179,7 +179,8 @@ def test_an_order_for_an_existing_run_answers_exists_and_submits_nothing():
 
 
 def test_orders_are_refused_with_a_reason_or_unavailable_when_transient():
-    assert asyncio.run(desk().order(order(event_ref="orion_day_letter:2026-11-12#thread1"))).status == "refused"
+    unsaid = asyncio.run(desk().order(order(event_ref="orion_day_letter:2026-11-12#thread1")))   # no concern_text
+    assert unsaid.status == "refused" and "did not say what the concern is" in unsaid.detail
     res = asyncio.run(desk(row={**ROW, "session_id": "orion_intention"}).order(order()))
     assert res.status == "refused" and "loop guard" in res.detail
     late = IntentionDesk(pool_provider=lambda: Pool(Conn(ROW)), durable=Durable(), outreach_provider=lambda: None,
@@ -496,6 +497,54 @@ def test_next_letter_stores_the_reply_once_and_answers_with_the_row_as_proof():
     corr = intention_correlation_id(CID)
     assert d.conn.inputs == {corr: (corr, "attention_win", f"intention:{CID}", f"attention_win:{WIN}", 13, "I browsed the PRs; two stand out.", NOW)}
     assert out.offers == [] and out.recorded == []
+
+
+ELSEWHERE_ROW = {**ROW, "session_id": None, "prompt": None, "response": None, "turn_id": CORR, "workflow": None,
+                 "final_text": "I will measure the fan. It is loud today.", "ingress_session_id": "consult-1",
+                 "promises_made": [{"offer": False, "quote": "I will measure the fan"}]}
+
+
+@pytest.mark.parametrize("ref,text,row,source,said", [
+    ("orion_day_letter:2026-11-12#thread1", "a thread from my letter: the fan", None, "own_choice", "a thread from my letter: the fan"),
+    ("dream_day:2026-11-12#new0", "a dream of the fan", None, "own_choice", "a dream of the fan"),
+    (f"prime_concern:{CID}", "the fan sounds different", None, "own_choice", "the fan sounds different"),
+    (f"turn:{CORR}", None, ELSEWHERE_ROW, "turn_promise", '"I will measure the fan"'),
+])
+def test_a_take_on_with_no_chat_thread_runs_from_the_order_to_a_stored_letter_input(ref, text, row, source, said, caplog):
+    """The run Hub submits, and the row its reply becomes: what the next daily letter reads."""
+    caplog.set_level("INFO")
+    d, out = _letter_desk(None, row=row)
+    res = asyncio.run(d.order(order(event_ref=ref, concern_text=text)))
+    assert res.status == "submitted" and res.source == source and res.route == "next_letter" and res.route_target is None
+    # The general one reads nothing: no letter, no dream, no table.
+    assert [c for c in d.conn.calls if c[0] == "fetchrow"] == ([] if source == "own_choice" else [("fetchrow", (CORR,))])
+    assert len([r for r in caplog.records if r.message.startswith("intention_submitted")]) == 1
+    brief = DurableRunRequestV1.model_validate(d.durable.submitted[0]).brief
+    assert brief.source == source and brief.prompt.startswith(f"prime_concern:{CID}\n\n") and said in brief.prompt
+    done = {**CARRIED_WIN, "carry": {"source": brief.source, "route": brief.route, "quote_ref": brief.quote_ref}}
+    d2, out2 = _letter_desk(done)
+    told = asyncio.run(d2.deliver(_letter_req()))
+    assert told.status == "already_delivered" and told.stored and out2.offers == [] and out2.recorded == []
+    [stored] = d2.conn.inputs.values()
+    assert stored[1] == source and stored[2] == f"intention:{CID}" and stored[3] == brief.quote_ref
+
+
+def test_a_general_order_with_no_pool_still_runs_and_a_resend_starts_nothing():
+    no_pool = IntentionDesk(pool_provider=lambda: None, durable=Durable(), outreach_provider=lambda: None, clock=lambda: NOW)
+    asked = order(event_ref="dream_day:2026-11-12#new0", concern_text="the fan")
+    assert asyncio.run(no_pool.order(asked)).status == "submitted"
+    d, _ = _letter_desk({"status": "running", "created_at": (NOW - timedelta(hours=3)).isoformat()})
+    res = asyncio.run(d.order(asked))
+    assert res.status == "exists" and res.horizon_at == NOW + timedelta(hours=21) and d.durable.submitted == []
+
+
+def test_a_brief_that_breaks_its_contract_does_not_quote_what_orion_wrote(monkeypatch):
+    from scripts import intention_order as mod
+
+    monkeypatch.setattr(mod, "carry_prompt", lambda cid, body: body * 20)   # over the brief's 20,000 characters
+    d, _ = _letter_desk(None)
+    res = asyncio.run(d.order(order(event_ref="dream_day:2026-11-12#new0", concern_text="a private line about the fan")))
+    assert res.status == "refused" and "does not fit its contract" in res.detail and "private line" not in res.detail
 
 
 def test_next_letter_stores_nothing_without_a_finished_reply():

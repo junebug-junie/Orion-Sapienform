@@ -1,5 +1,5 @@
 {
-  "test_id": "2026-12-d",
+  "test_id": "2026-12-e",
   "open": true,
   "known_changes": {
     "2026-12-a": [
@@ -61,6 +61,7 @@
     "take on: attention_win",
     "take on: chore",
     "take on: letter_fix",
+    "take on: own_choice",
     "take on: project",
     "take on: project_choice",
     "take on: turn"

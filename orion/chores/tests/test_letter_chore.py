@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace as NS
 
@@ -234,6 +234,19 @@ def test_progress_survives_a_round_trip_and_an_ended_letter_does_not_go_back():
     p = lc.note(lc.note(p, DAY, verdict="review", pr=URL), DAY, verdict="taken")
     assert lc.card_of(p, DAY)["state"] == "review"
     assert lc.progress_from_raw("not json") == lc.empty_progress()
+
+
+def test_a_card_that_waits_for_its_merge_outlives_newer_letters_and_merged_ones():
+    def days(state, start, count):
+        return {(date(2026, 1, 1) + timedelta(days=start + k)).isoformat(): {"state": state} for k in range(count)}
+
+    def kept(letters):
+        return list(lc.progress_from_raw(json.dumps({"letters": letters}))["letters"])
+
+    old = {**days("review", 0, 1), **days("nothing_to_fix", 1, 1)}
+    assert kept({**old, **days("refused", 2, 60)}) == ["2026-01-01", *days("refused", 2, 60)]
+    crowded = kept({**old, **days("done", 2, 200)})
+    assert crowded[0] == "2026-01-01" and len(crowded) == 120 and crowded == sorted(crowded)
 
 
 def test_only_shown_experiences_can_be_cited():

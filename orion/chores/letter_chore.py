@@ -259,10 +259,11 @@ def progress_from_raw(raw: Any) -> dict[str, Any]:
             card["verify"] = kept_check
         kept[day] = card
     # A pull request may wait longer than KEEP_DAYS for its merge. Its card holds the chat and the notices of its check, and
-    # no row says those, so newer letters do not push it out.
+    # no row says those, so newer letters do not push it out. Past the limit a merged one goes before one that waits.
     days = sorted(kept)
-    waiting = [d for d in days[:-KEEP_DAYS] if kept[d].get("state") in ("review", "done")][-KEEP_DAYS:]
-    base["letters"] = {d: kept[d] for d in [*waiting, *days[-KEEP_DAYS:]]}
+    older = [d for d in days[:-KEEP_DAYS] if kept[d].get("state") in ("review", "done")]
+    waiting = sorted(older, key=lambda d: (kept[d]["state"] == "review", d))[-KEEP_DAYS:]
+    base["letters"] = {d: kept[d] for d in [*sorted(waiting), *days[-KEEP_DAYS:]]}
     return base
 
 

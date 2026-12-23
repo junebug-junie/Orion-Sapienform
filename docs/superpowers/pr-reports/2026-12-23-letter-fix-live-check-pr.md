@@ -34,7 +34,7 @@ The daily-letter self-fix chore, designed in PR #5608 (`docs/superpowers/specs/2
 - It does not deploy, restart, merge or open a pull request.
 - It does not judge how good the evidence is. A query that finds nothing still counts as one that ran; the task tells Orion it is no proof.
 - "Newer than the containers" is checked only when the evidence names one stored record. A query or another dig is not dated. In no form does Hub check that the record has anything to do with what the fix changed (issue #5818).
-- It sees only athena's containers. A yes for a service that does not run there ends as unclear. So does a yes for a fix that changed only shared files (`orion/`, `config/`) which no service is known to run.
+- It sees only athena's containers. A yes for a service that does not run there ends as unclear. So does a yes for a fix that changed only shared files (`orion/`, `config/`) which no service is known to run, even when it is a module that only scripts use from the checkout. If the same fix also changed a service's files, only that service is checked (issue #5818).
 - Its run is scored like a kept promise, in the same family `durable.intention`: 1 when the run completes, whatever the answer. The design chose that. Only its ids tell it apart from a promise.
 - If a pull request waits more than 60 days for its merge and Hub's Redis string is lost in that time, its merge is never seen.
 - If a pull request changes only comments in one service, that service is not rebuilt, so the fix reads as not deployed until something else rebuilds it.
@@ -95,10 +95,10 @@ orion-hub (merge, offer, order, verdict), orion-mind (offer, no, close), orion-d
 
 ```text
 services/orion-hub/tests, the whole folder (before the second fixes): 6629 passed, 344 skipped, 1 failed (below)
-services/orion-hub (letter check, letter fix, orders; final code): 210 passed
+services/orion-hub (letter check with a real Postgres, letter fix, orders; final code): 249 passed
 services/orion-mind/tests, the whole folder (before the second fixes, which do not touch it): 700 passed
 orion/chores orion/curiosity orion/prime orion/temporal_self (after Orion's review, before the third): 1901 passed, 31 skipped, 1 failed (below)
-orion/chores and Curiosity's focus tests (final code): 148 passed, 31 skipped
+orion/chores, the read receipts and the letter dig (final code): 220 passed
 ```
 
 Two failures, neither in code this changes: `test_energy_bill_routes::test_pdf_fills_fields_and_saves_nothing` fails on this machine and passed in CI for part 2; `test_finding_bet_deny_set::test_every_intention_lane_writer_is_denied` was failing before.
@@ -181,7 +181,7 @@ Added after Orion's third round on PR #5802, which asked for causes that keep a 
 
 Orion's second review (6 questions), fixed on this branch:
 
-- Finding: a fix that changed only shared files no rebuild plan places counted as running from the pull, so any later record confirmed it. 206 of 1956 files under `orion/` and `config/` are like that (tests and prose left out).
+- Finding: a fix that changed only shared files no rebuild plan places counted as running from the pull, so any later record confirmed it. 212 of 1954 files under `orion/` and `config/` are like that (tests and prose left out).
   - Fix: a yes for such a fix ends as unclear, cause `no_known_service`. A script or a migration still counts from the pull.
   - Evidence: `test_shared_code_no_service_is_known_to_run_is_never_confirmed`.
 - Finding: Hub keeps cards for 60 letters. A pull request that waited longer lost its card during its check, so the start notice could be posted again. The attempts were safe: they are read from rows, and all of those are from after the merge.
@@ -193,6 +193,8 @@ Orion's second review (6 questions), fixed on this branch:
 - Finding: the task said "no pipe, no redirect", and Orion's turns usually write `2>&1 | head -40`.
   - Fix: the task names both forms and suggests LIMIT.
   - Evidence: `test_a_query_from_a_real_bash_call_counts_bare_and_says_why_when_it_was_piped`.
+
+A subagent reviewed these fixes and the causes, and found no blocking bug. Fixed: past 60 older cards, a merged one now goes before one that still waits (`test_a_card_that_waits_for_its_merge_outlives_newer_letters_and_merged_ones`), and the CI job also starts for the files its test writes through. Not fixed, on issue #5818: a fix of a service and a shared file together.
 
 ## Restart required
 

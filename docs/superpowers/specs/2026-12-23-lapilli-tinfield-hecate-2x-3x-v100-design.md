@@ -7,7 +7,8 @@ Every speed below is someone else's measurement unless it says "ours". Lapilli h
 ## Arsonist summary
 
 - **Build the two-card version now, as a challenger.** It takes the `agent-deep` lane only during a test window. The vLLM deep thinker stays the default until Tinfield beats it.
-- **The third card is one changed line in Lapilli** (`"gpu": "0,1,2"`) and a real change in Orion's code. Our gateway refuses `deep.thinker.v1` on anything but two cards.
+- **The third card is one changed line in Lapilli** (`"gpu": "0,1,2"`) and a real change in Orion's code.
+- **Promoting Tinfield needs a gateway change even on two cards.** The gateway refuses `deep.thinker.v1` unless the engine is the 27B on exactly two cards. The tests do not need it: they use the operator lane.
 - **Do not copy the README command to three cards.** `--peer-exclusive` is refused with more than one helper card.
 - **Do not promise a speed-up from card three.** It should move the last quarter of the experts from RAM to GPU. It also turns off a two-card optimisation. Measure it, and give the card its own job if it does not pay.
 - **The case for Tinfield is quality, not writing speed.** The current model already writes at 104-190 tokens/s on hecate (ours). Tinfield's published figure is 103-147.
@@ -97,7 +98,14 @@ Why these values:
 
 - Add `hecate-gpu2` to `config/gpu_pool.yaml` as a card with no role. Leave `agent-deep` on two cards, because vLLM's setup must match its card count exactly.
 - Teach `stage_pool.py` to render a private three-card candidate for `lapilli`. It allows only 1, 2 or 4 cards today.
-- Change `deep_grant_ready` in `services/orion-llm-gateway/app/pool_placement.py:98`. It insists on exactly two cards and on the 27B's name. It should compare the grant with the role's configured cards and the promoted profile. **Without this, promoting three cards makes every deep thinker turn fail.**
+- The gateway check below must also accept three cards.
+
+### 4. The gateway check (promotion patch, for two cards or three)
+
+`deep_grant_ready` in `services/orion-llm-gateway/app/pool_placement.py:98` accepts a grant only when its model and profile are both named `deep.thinker.v1` and it holds exactly two cards. Lapilli reports its pack's file name, so it fails on the name at any card count.
+
+- **During the test window this is what we want.** Named deep thinker calls get a 503 (`deep_thinker_not_ready`) and never reach an unproven model. The tests use the `operator_agent_deep` lane, as the Strata runs did.
+- **At promotion it must change first.** It should compare the grant with the role's configured cards and the promoted profile. Without this, promoting Tinfield makes every deep thinker turn fail.
 
 ## The build
 
@@ -126,7 +134,7 @@ The build, downloads and conversion do not need a GPU, so vLLM can stay up. They
 ### Container
 
 - Same shape as the Strata challenger: `runtime: nvidia`, `cpuset: 20-39,60-79`, unlimited locked memory, a 120 s stop.
-- Publishes on `127.0.0.1:18021`, behind the existing lane door. The old Strata challenger took 8021 itself; do not copy that part.
+- Publishes on `127.0.0.1:18021`, behind the existing lane door. The old Strata challenger took 8021 itself; do not copy that part. `hecate-deep.sh stop` stops that door along with vLLM, so `hecate-lapilli.sh up` must start it again before the engine.
 - **Leave direct card-to-card copying off,** which is the default. It returned wrong data on the author's V100s. A later run may turn it on, but only after a byte-exact copy test passes on every pair of our cards.
 
 ## Test plan
@@ -160,8 +168,12 @@ For each run record: writing speed, time to first word at 8K, 32K, 132K and 245K
 
 **Patch 2, three cards**
 
-- `config/hecate-3x.json`, `config/gpu_pool.yaml`, `stage_pool.py`, `pool_placement.py` and its tests
+- `config/hecate-3x.json`, `config/gpu_pool.yaml`, `stage_pool.py`
 - `config/biometrics/node_catalog.yaml` (hardware line), and a check that `gpu2_*` readings arrive from hecate
+
+**Promotion patch, only if Tinfield wins**
+
+- `services/orion-llm-gateway/app/pool_placement.py` and its tests, `config/gpu_pool.yaml` (the `agent-deep` backend and cards)
 
 ## Non-goals
 
@@ -183,14 +195,14 @@ For each run record: writing speed, time to first word at 8K, 32K, 132K and 245K
 
 5. The pool shows the role `confirmed`: Tinfield pack, one slot, 262,144 context.
 6. The start log shows experts on both cards. Run B is within 15% of the published 103 and 147 tokens/s.
-7. Context 36/36, quality 12/12, the operations checks, and one JSON-schema request all pass. A real Claude Code turn with tools finishes, including how `effort: high` is handled.
+7. Context 36/36, quality 12/12, the operations checks, and one JSON-schema request all pass. A real Claude Code turn with tools finishes on the operator lane, including how `effort: high` is handled. `check_deep_protocol.py` tests vLLM's own request checks, so it says nothing about Lapilli.
 8. Rollback works: vLLM confirmed again, with one real deep thinker turn.
 
 **Three cards work**
 
 9. `nvidia-smi topo -m` is recorded and the main card is one with a full x16 link.
 10. The start log shows experts on three cards and 0 GiB in RAM.
-11. A gateway test proves `deep.thinker.v1` accepts the promoted card count and refuses any other.
+11. Only if three cards are promoted: a gateway test proves `deep.thinker.v1` accepts the promoted model and card count, and refuses any other.
 
 **Decisions** (my proposed lines; change them before the runs, not after)
 

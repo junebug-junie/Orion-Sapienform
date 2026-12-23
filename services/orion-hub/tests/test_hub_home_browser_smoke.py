@@ -46,9 +46,11 @@ def browser():
         b.close()
 
 
-def _open(browser, width: int, height: int, **more):
+def _open(browser, width: int, height: int, clock: bool = False, **more):
     api = {**API, **{f"/api/{k}": v for k, v in more.items()}}
     page = browser.new_page(viewport={"width": width, "height": height})
+    if clock:
+        page.clock.install()
     sockets: list = []
     page.route_web_socket("**/ws", lambda ws: sockets.append(ws))
     # Tailwind is the page's layout; everything else outside stays unreached.
@@ -217,6 +219,59 @@ def test_a_failed_run_keeps_the_last_headlines(browser):
     page.wait_for_function("() => document.getElementById('worldPulseStatus').textContent === 'World pulse run failed.'")
     assert page.locator("#hubTickerAll").inner_text() == "Read all 3"
     assert page.locator("#hubPulseCards article").count() == 3
+    page.close()
+
+
+def test_a_page_left_open_picks_up_the_next_run(browser):
+    pulse = json.loads(json.dumps(API["/api/world-pulse/latest"]))
+    page, _ = _open(browser, 1440, 1000, clock=True, **{"world-pulse/latest": pulse})
+    headlines = page.locator("#hubTickerTrack")
+    page.wait_for_function("() => document.getElementById('hubTickerAll').textContent === 'Read all 3'")
+    page.click("#hubTickerAll")
+    pulse["run"]["run_id"] = "r2"
+    pulse["digest"]["items"] = [{"category": "science", "title": "[Newer story]"}]
+    with page.expect_response("**/api/world-pulse/latest"):
+        page.clock.fast_forward(31 * 60 * 1000)
+    page.wait_for_timeout(200)
+    assert "[Story 0]" in headlines.inner_text(), "the stories changed under an open reader"
+    page.keyboard.press("Escape")
+    with page.expect_response("**/api/world-pulse/latest"):
+        page.clock.fast_forward(31 * 60 * 1000)
+    page.wait_for_function("() => document.getElementById('hubTickerTrack').textContent.includes('[Newer story]')")
+    # The service is away at the next look: the headlines stay.
+    page.route("**/api/world-pulse/latest", lambda r: r.fulfill(status=503, body="{}"))
+    with page.expect_response("**/api/world-pulse/latest"):
+        page.clock.fast_forward(31 * 60 * 1000)
+    page.wait_for_timeout(200)
+    assert "[Newer story]" in headlines.inner_text()
+    page.close()
+
+
+def test_every_tile_shows_the_number_of_what_its_card_loaded(browser):
+    """The numbers are read from sentences six other modules write. A reworded sentence must fail here."""
+    def rows(n, **same):
+        return [{k: v.format(i=i) if isinstance(v, str) else v for k, v in same.items()} for i in range(n)]
+
+    page, _ = _open(
+        browser, 1440, 1000,
+        chores={"ok": True, "cards": [{"number": i, "title": "[Chore]", "column": "done" if i > 4 else "open"} for i in range(1, 7)],
+                "my_order": [1, 2, 3, 4], "prime_order": [1, 2, 3, 4], "orion_overrode": [2]},
+        people={"ok": True, "people": rows(3, person_id="p{i}", name="[Person]", status="active") + rows(2, person_id="n{i}", name="[Name]", status="not_a_person")
+                + rows(2, person_id="c{i}", name="[Animal]", status="active", role="animal")},
+        **{"memory-pages": {"ok": True, "pages": rows(6, slug="s{i}", concept_id="[Page]")}},
+        projects={"ok": True, "generated_at": "2026-12-22T12:00:00+00:00", "projects":
+                  rows(3, project_id="p{i}", title="[Project]", status="active", plan={"status": "missing"}) + rows(1, project_id="e{i}", title="[Ended]", status="finished", plan={"status": "missing"})},
+        wants={"ok": True, "active": 119, "shown_cap": 8, "wants": rows(8, want_id="w{i}", words="[Want]", status="active")},
+    )
+    want = {"asks": "2", "chores": "4", "people": "5", "pages": "6", "projects": "3", "wants": "119"}
+    read = "() => Object.fromEntries([...document.querySelectorAll('[data-hub-tile]')].map(t => [t.dataset.hubTile, t.querySelector('[data-hub-tile-count]').textContent]))"
+    page.wait_for_timeout(1000)
+    assert page.evaluate(read) == want
+    # With the ended ones unfolded, counting cards would say 4: only the sentence says 3.
+    page.click('[data-hub-tile="projects"]')
+    page.locator("#projectsList").get_by_text("Ended projects (1)").click()
+    page.wait_for_selector('#projectsList [data-project-id="e0"]')
+    assert page.evaluate(read) == want
     page.close()
 
 

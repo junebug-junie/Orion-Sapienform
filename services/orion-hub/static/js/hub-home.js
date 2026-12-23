@@ -63,8 +63,8 @@
   function pulseDay(payload, now) {
     const made = new Date(String((payload && payload.digest && payload.digest.generated_at) || ""));
     if (isNaN(made)) return { text: "", old: false };
-    const hours = (now - made) / 3600000, days = Math.round(hours / 24);
-    return { text: made.toLocaleDateString("en-US", { month: "short", day: "numeric" }) + (hours > 36 ? " · " + days + " days old" : ""), old: hours > 36 };
+    const hours = (now - made) / 3600000, days = Math.floor(hours / 24);
+    return { text: made.toLocaleDateString("en-US", { month: "short", day: "numeric" }) + (hours > 36 ? " · " + days + (days === 1 ? " day old" : " days old") : ""), old: hours > 36 };
   }
 
   // payload undefined: app.js has not said yet; null: it found no run, and its status line says why.
@@ -330,7 +330,7 @@
       $("hubTickerDate").textContent = day.text;
       $("hubTickerDate").classList.toggle("is-old", day.old);
     }
-    // app.js sends this once per load. A run that is starting or has failed sends nothing, so the last stories stay.
+    // app.js sends this once per load, and when it finds a newer run later. A run that is starting or has failed sends nothing, so the last stories stay.
     function onPulse(payload) {
       pulse = payload;
       stories = pulseStories(pulse); filter = "";

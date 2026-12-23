@@ -156,7 +156,7 @@ The home tab shows things in this order:
 4. **Six tiles over one row of cards:** Orion's questions, chores, people, memory pages, projects, wants. "Open larger" gives the row the whole screen.
 5. **Orion's Vision,** with walkway stories and walkway history as two tabs of one card.
 
-`hub-home.js` fetches nothing. World Pulse comes from `app.js` (event `orion:world-pulse`). Every count is read from what the older modules (`app.js`, `vision-asks.js`, `chores.js`, `people.js`, `memory-pages.js`, `projects.js`, `wants.js`) wrote into the page, so those modules still own their lists. A count it cannot read shows as `–`, never as `0`.
+`hub-home.js` fetches nothing. World Pulse comes from `app.js` (event `orion:world-pulse`), which looks for a newer run every 30 minutes while the page is in view and the reader is closed. Every count is read from what the older modules (`app.js`, `vision-asks.js`, `chores.js`, `people.js`, `memory-pages.js`, `projects.js`, `wants.js`) wrote into the page, so those modules still own their lists. A count it cannot read shows as `–`, never as `0`.
 
 Keep element ids when you move things: the older modules find their elements by id. `tests/test_hub_home_layout.py` fails on an id used twice. `tests/test_hub_home_browser_smoke.py` drives the page in a real browser.
 

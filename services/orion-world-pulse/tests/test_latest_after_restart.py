@@ -49,5 +49,13 @@ def test_no_runs_and_an_unreadable_database_are_told_apart(monkeypatch):
     assert down.value.status_code == 503
 
 
+def test_a_stored_run_of_another_shape_is_not_called_an_outage(monkeypatch):
+    stored = {**_result("stored").model_dump(mode="json"), "a_field_the_schema_does_not_know": 1}
+    monkeypatch.setattr(runs, "load_latest_run", lambda _url: stored)
+    with pytest.raises(HTTPException) as wrong:
+        runs.world_pulse_latest()
+    assert wrong.value.status_code == 500 and "schema" in wrong.value.detail
+
+
 def test_dry_runs_and_runs_without_a_digest_are_not_the_latest():
     assert "dry_run" in source_health._LATEST_SQL and "payload_json->'digest'" in source_health._LATEST_SQL

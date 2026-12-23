@@ -9988,10 +9988,17 @@ document.addEventListener("DOMContentLoaded", () => {
     window.dispatchEvent(new CustomEvent('orion:world-pulse', { detail: data }));
   }
 
-  async function loadWorldPulseLatest() {
+  let worldPulseShownRun = null;
+  let worldPulseCheckedAt = 0;
+
+  // quiet: a page left open looks for a newer run. It changes nothing when there is none, when the
+  // service does not answer, or while the reader is open.
+  async function loadWorldPulseLatest(quiet = false) {
     if (!worldPulseStatus || !worldPulseSummary) return;
+    worldPulseCheckedAt = Date.now();
     try {
       const resp = await fetch(`${API_BASE_URL}/api/world-pulse/latest`);
+      if (quiet && !resp.ok) return;
       if (!resp.ok) {
         worldPulseStatus.textContent = resp.status === 404
           ? 'No world pulse run available.'
@@ -10002,9 +10009,12 @@ document.addEventListener("DOMContentLoaded", () => {
         return;
       }
       const data = normalizeWorldPulsePayload(await resp.json());
+      const reader = document.getElementById('hubPopPulse');
+      if (quiet && (data.run?.run_id === worldPulseShownRun || (reader && !reader.hidden))) return;
       const metrics = computeEffectiveWorldPulseMetrics(data);
       const digest = metrics.digest;
       const run = metrics.run;
+      worldPulseShownRun = data.run?.run_id || null;
       const generated = digest?.generated_at || digest?.date || run?.date || '--';
       worldPulseStatus.textContent = `Run ${run?.run_id || 'unknown'} • ${run?.status || 'unknown'} • coverage ${metrics.coverageStatus || 'unknown'}`;
       worldPulseSummary.textContent = [
@@ -10017,6 +10027,7 @@ document.addEventListener("DOMContentLoaded", () => {
       renderWorldPulseDetails(data);
       tellWorldPulse(data);
     } catch (err) {
+      if (quiet) return;
       worldPulseStatus.textContent = 'Failed to load world pulse.';
       tellWorldPulse(null);
       worldPulseSummary.textContent = '';
@@ -13195,6 +13206,9 @@ document.addEventListener("DOMContentLoaded", () => {
       await loadOrionMessages();
       await loadPendingAttention();
       await loadWorldPulseLatest();
+      setInterval(() => {
+        if (!document.hidden && Date.now() - worldPulseCheckedAt >= 30 * 60 * 1000) loadWorldPulseLatest(true);
+      }, 60 * 1000);
       if (notificationFilter) {
         notificationFilter.addEventListener('change', renderNotifications);
       }

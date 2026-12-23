@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
+from pydantic import ValidationError
 
 from app.models import RunRequest
 from app.state import RUN_RESULTS
@@ -27,12 +28,17 @@ def world_pulse_latest():
         # Nothing ran since this process started: answer from the stored runs.
         try:
             stored = load_latest_run(settings.world_pulse_source_health_db_url)
-            if stored is not None:
-                return WorldPulseRunResultV1.model_validate(stored).model_dump(mode="json")
         except Exception as exc:
             logger.warning("world_pulse_latest_stored_run_unreadable", exc_info=True)
             raise HTTPException(status_code=503, detail="Stored runs could not be read") from exc
-        raise HTTPException(status_code=404, detail="No runs")
+        if stored is None:
+            raise HTTPException(status_code=404, detail="No runs")
+        try:
+            return WorldPulseRunResultV1.model_validate(stored).model_dump(mode="json")
+        except ValidationError as exc:
+            # Our own fault, not an outage. No older run is served in its place: that would hide it.
+            logger.error("world_pulse_latest_stored_run_wrong_shape", exc_info=True)
+            raise HTTPException(status_code=500, detail="The newest stored run does not fit the current schema") from exc
     latest = sorted(RUN_RESULTS.values(), key=lambda x: x.run.started_at)[-1]
     return latest.model_dump(mode="json")
 

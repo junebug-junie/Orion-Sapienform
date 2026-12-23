@@ -58,6 +58,9 @@ test("the ticker names the day a digest was made, and says when it is old", () =
   const p = { run: {}, digest: { date: "2026-12-21", generated_at: "2026-12-22T19:00:00Z", items: [] } };
   assert.deepEqual(home.pulseDay(p, new Date("2026-12-23T19:00:00Z")), { text: "Dec 22", old: false });
   assert.deepEqual(home.pulseDay(p, new Date("2026-12-25T19:00:00Z")), { text: "Dec 22 · 3 days old", old: true });
+  // Whole days that have passed, never rounded up: 37 hours is 1 day, 60 hours is 2.
+  assert.equal(home.pulseDay(p, new Date("2026-12-24T08:00:00Z")).text, "Dec 22 · 1 day old");
+  assert.equal(home.pulseDay(p, new Date("2026-12-25T07:00:00Z")).text, "Dec 22 · 2 days old");
   assert.deepEqual(home.pulseDay(null, new Date()), { text: "", old: false });
 });
 

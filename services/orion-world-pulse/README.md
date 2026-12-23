@@ -15,7 +15,7 @@ Full list with defaults: `.env_example` and `app/settings.py`.
 
 ## After a restart
 
-`GET /api/world-pulse/latest` answers from this process's own runs. When there are none yet, it answers with the newest stored run (`world_pulse_run`, not a dry run, with a digest), read with `WORLD_PULSE_PG_DSN`. 404 means no run is stored. 503 means the database could not be read.
+`GET /api/world-pulse/latest` answers from this process's own runs. When there are none yet, it answers with the newest stored run (`world_pulse_run`, not a dry run, with a digest), read with `WORLD_PULSE_PG_DSN`. 404 means no run is stored. 503 means the database could not be read. 500 means the newest stored run does not fit the current schema; no older run is served in its place.
 
 ## arXiv source
 

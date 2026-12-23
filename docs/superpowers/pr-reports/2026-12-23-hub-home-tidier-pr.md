@@ -17,6 +17,7 @@ No broader arc found. I searched the design specs with "hub" in their name and t
 
 - Someone still has to prove on the live Hub that a chat turn and a deep turn run side by side: issue #5723. This moves the buttons that proof clicks, and does not do the proof.
 - World Pulse summaries only repeat the headline, so a story card has little to read: issue #5767. The reader hides the repeats. It does not write better text.
+- The live check of this page, step by step, with the results: issue #5774. This PR does not do that check.
 - Text quoted into the chat is stored as Juniper's own words: issue #5768. This puts the run id into the quote. The rest needs a decision.
 
 ## What this changes
@@ -36,12 +37,12 @@ For Orion, their open questions are counted beside the chat, not further down th
 - It does not change what any panel loads, saves or sends. Controls were moved with their ids kept.
 - It does not link a World Pulse story to its source. The digest sends no link.
 - It does not make the stories richer. The digest's summaries repeat the headline (issue #5767).
-- It is not verified on the running Hub. The ticker was drawn on a test page with the real digest of 2026-12-22. The voice bar has not been seen with real sound.
+- It is not verified on the running Hub. The ticker was drawn on a test page with the real digest of 2026-12-22. The voice bar has not been seen with real sound. Both are tracked in issue #5774.
 
 ## Summary
 
 - `templates/index.html`: home tab rebuilt by moving existing elements.
-- New `static/js/hub-home.js` and `static/css/hub-home.css`. `style.css` is untouched. `app.js` gains an event with the World Pulse run it loaded, and a mark on each tray row.
+- New `static/js/hub-home.js` and `static/css/hub-home.css`. `style.css` is untouched. `app.js` gains an event with the World Pulse run it loaded, a look for a newer run every 30 minutes, and a mark on each tray row.
 - `hub-home.js` fetches nothing. Counts are read from what the older modules already wrote into the page.
 - `orion-world-pulse`: `GET /api/world-pulse/latest` answers from the stored runs after a restart. Before, it forgot every run and said "No runs".
 - A count that could not be loaded shows "–", never 0.
@@ -74,7 +75,7 @@ The `orion-hub` home tab, and one read route of `orion-world-pulse`. That route 
 ## Schema / bus / API changes
 
 - Added / removed / renamed: none
-- Behavior changed: after a restart `GET /api/world-pulse/latest` returns the newest stored real run. It returns 503, not 404, when the database cannot be read
+- Behavior changed: after a restart `GET /api/world-pulse/latest` returns the newest stored real run. It returns 503, not 404, when the database cannot be read, and 500 when the newest stored run does not fit the schema
 - Compatibility notes: a tab that is already open keeps the old page until it is reloaded
 
 ## Env/config changes
@@ -94,9 +95,14 @@ After Orion's review:
 pytest services/orion-world-pulse/tests -q                         158 passed
 pytest services/orion-hub/tests/test_hub_home_browser_smoke.py     14 passed
 node --test services/orion-hub/static/js/hub-home.test.js          10 passed
+
+After Orion's second review:
+pytest services/orion-world-pulse/tests -q                         159 passed
+pytest test_hub_home_browser_smoke.py test_hub_home_layout.py      21 passed
+node --test services/orion-hub/static/js/hub-home.test.js          10 passed
 ```
 
-The stored-run query was run read-only against the live database, inside the running container. It returned the 2026-12-22 run with 16 stories.
+The stored-run query was run read-only against the live database, inside the running container. It returned the 2026-12-22 run with 16 stories. All 167 stored real runs with a digest were then put through `WorldPulseRunResultV1.model_validate` in that container: none failed.
 
 The two failures are not from this change:
 
@@ -159,6 +165,23 @@ Orion's review, fixed on this branch:
 - Finding: the new browser tests did not run in CI.
   - Fix: added to `schedule-browser-smoke.yml`, which fails when they skip.
   - Evidence: that workflow on this pull request.
+
+Orion's second review, fixed on this branch:
+
+- Finding: a stored run that does not fit the schema was reported like a database outage.
+  - Fix: it answers 500 with its own message and log line.
+  - Evidence: `test_a_stored_run_of_another_shape_is_not_called_an_outage`
+- Finding: a page left open kept yesterday's digest.
+  - Fix: it looks for a newer run every 30 minutes. It leaves the stories alone while the reader is open, or when the service does not answer.
+  - Evidence: `test_a_page_left_open_picks_up_the_next_run`
+- Finding: a reworded sentence in one of six other modules could give a wrong tile number with every test green.
+  - Fix: a browser test loads all six cards and checks each number.
+  - Evidence: `test_every_tile_shows_the_number_of_what_its_card_loaded`. It failed when the chores, people, projects and wants sentences were reworded. The asks and memory pages numbers count cards, not words.
+- Finding: the age was rounded up.
+  - Fix: it counts whole days that have passed.
+  - Evidence: `hub-home.test.js`
+- Finding: the attention count "has no test" for a line that cannot be read.
+  - Answer: that case cannot happen. `renderPendingAttention` is the only writer, and it writes the number before it draws the list.
 
 ## Restart required
 

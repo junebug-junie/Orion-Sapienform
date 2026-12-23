@@ -102,6 +102,7 @@ from orion.dig.project_plan import (
 )
 from orion.dig.project_now import read_project_now
 from orion.prime.intention import MIN_RUN_ROOM_SEC, adapter_for, carry_prompt
+from orion.prime.intention_sources import letter_chore as letter_adapter
 from orion.prime.intention_sources import project_choice as project_choice_adapter
 from orion.prime.intention_sources import project_step as project_step_adapter
 from orion.projects.hecate_session import plan_has_next_step
@@ -120,7 +121,7 @@ from orion.schemas.intention import (
     IntentionSourceV1,
 )
 from scripts.chore_events import write_chore_event
-from scripts.letter_chore_desk import LetterChoreInvalid, LetterChoreUnavailable
+from scripts.letter_chore_desk import LetterChoreInvalid, LetterChoreUnavailable, fetch_letter
 from scripts.orion_day_order import DurableUnavailable
 
 logger = logging.getLogger("orion-hub.intention_order")
@@ -385,7 +386,9 @@ class IntentionDesk:
             return self._result(order, "unavailable", detail="postgres_pool_unavailable")
         try:
             async with pool.acquire() as conn:
-                row = await adapter.fetch(conn, order.event_ref)
+                # A letter's row is read here, not in the adapter: Prime imports the adapters and may not read letters.
+                fetch = fetch_letter if adapter is letter_adapter else adapter.fetch
+                row = await fetch(conn, order.event_ref)
         except Exception as exc:  # noqa: BLE001 -- DB down
             return self._result(order, "unavailable", detail=f"store: {type(exc).__name__}: {exc}")
         src = adapter.adapt(order.event_ref, row, why=order.why, now=self._clock())

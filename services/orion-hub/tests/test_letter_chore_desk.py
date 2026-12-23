@@ -107,8 +107,8 @@ class World:
         found = self.letters.get(day.isoformat())
         if found is None:
             return None
-        both = {"note_md": found[0], "carry_forward_md": found[1]}
-        return both if sql == LETTER_SQL else {"letter_date": day, "run_id": "orion-day-x", **both}
+        assert sql == LETTER_SQL
+        return {"letter_date": day, "run_id": "orion-day-x", "note_md": found[0], "carry_forward_md": found[1]}
 
     async def fetch(self, sql, arg):
         if sql == RECEIPTS_SQL:

@@ -1,6 +1,7 @@
 """Intention adapter for one fix picked from a written daily letter (``letter_fix:<letter date>``).
 
-``fetch`` reads the one ``orion_day_letter`` row. The turn's task names every part of the letter and the dig that
+Hub reads the one ``orion_day_letter`` row (services/orion-hub/scripts/letter_chore_desk.py ``fetch_letter``), so there is
+no SQL here: Prime imports this module and has no right to read the letters table. The turn's task names every part of the letter and the dig that
 prints it; the letter itself is not copied into the prompt, only what it carried forward. ``order_horizon`` counts
 the 24 h from the order: a run in the open market may wait most of a day for a GPU, and Prime's act must outlast it.
 The two-hour budget is ``TIMEOUT_SEC``.
@@ -8,7 +9,7 @@ The two-hour budget is ``TIMEOUT_SEC``.
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional, Union
 
 from orion.chores.letter_chore import (
@@ -24,17 +25,7 @@ from orion.chores.letter_chore import (
 from orion.chores.turn import horizon_from, ordered_horizon, repo_name
 from orion.schemas.intention import IntentionSourceV1, aware
 
-LETTER_SQL = "SELECT letter_date, run_id, note_md, carry_forward_md FROM orion_day_letter WHERE letter_date = $1"
-
 order_horizon = ordered_horizon
-
-
-async def fetch(conn: Any, event_ref: str) -> Optional[dict[str, Any]]:
-    day = letter_day(event_ref)
-    if day is None:
-        return None
-    row = await conn.fetchrow(LETTER_SQL, date.fromisoformat(day))
-    return dict(row) if row is not None else None
 
 
 def adapt(event_ref: str, row: Optional[dict[str, Any]], *, why: str,
@@ -59,5 +50,5 @@ def adapt(event_ref: str, row: Optional[dict[str, Any]], *, why: str,
     )
 
 
-__all__ = ["CARRY_FORWARD_CAP", "HORIZON_SEC", "LETTER_SQL", "PREFIX", "ROUTE", "SOURCE", "TIMEOUT_SEC", "adapt", "fetch",
-           "horizon_from", "order_horizon", "ordered_horizon"]
+__all__ = ["CARRY_FORWARD_CAP", "HORIZON_SEC", "PREFIX", "ROUTE", "SOURCE", "TIMEOUT_SEC", "adapt", "horizon_from", "order_horizon",
+           "ordered_horizon"]

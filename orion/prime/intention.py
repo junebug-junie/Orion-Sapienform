@@ -20,7 +20,8 @@ open its concern is kept alive (``keep_taken_on``): Orion settled the whether; t
 Adding a source: one adapter module in orion/prime/intention_sources/ (``PREFIX``, ``SOURCE``, ``HORIZON_SEC``,
 ``horizon_from``, ``fetch``, ``adapt``; optionally ``order_horizon(ordered_at)``, when the run's deadline counts from the order, and
 ``take_on_refusal(concern)``, a pure check Prime runs before the
-act opens, for a concern the adapter already knows Hub will refuse) and one entry in ``ADAPTERS``. Prime, the order route, the workflow and the
+act opens, for a concern the adapter already knows Hub will refuse) and one entry in ``ADAPTERS``. ``letter_chore`` has no
+``fetch``: Hub reads its row, because Prime imports these modules and has no right to read letters. Prime, the order route, the workflow and the
 family do not change (acceptance S-1.9). A source whose ROUTE is new also needs that route's delivery in Hub
 (``chat_thread``, ``notes_only`` for a project step or a choosing turn, ``chore_pr`` for a chore, ``letter_chore_pr`` for a fix from a daily letter). A chore does not
 define ``order_horizon``: Hub refuses an order within two hours of ``horizon_at``, so the two-hour budget is

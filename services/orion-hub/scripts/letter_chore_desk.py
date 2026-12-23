@@ -28,7 +28,7 @@ logger = logging.getLogger("orion-hub.letter_chore")
 
 LATEST_SQL = ("SELECT max(letter_date) FROM orion_day_letter WHERE letter_date BETWEEN $1 AND $2 "
               "AND btrim(coalesce(note_md, '')) <> ''")
-LETTER_SQL = "SELECT note_md, carry_forward_md FROM orion_day_letter WHERE letter_date = $1"
+LETTER_SQL = "SELECT letter_date, run_id, note_md, carry_forward_md FROM orion_day_letter WHERE letter_date = $1"
 # Every attempt of the carry turn: a retry resumes the first one's session and need not read a part twice.
 RECEIPTS_SQL = ("SELECT correlation_id, run_artifact->'source_fetches' AS receipts FROM harness_turn_trace "
                 "WHERE workflow = $1")
@@ -43,6 +43,13 @@ class LetterChoreUnavailable(RuntimeError):
 
 class LetterChoreInvalid(ValueError):
     """The day is not a letter this moment can be about."""
+
+
+async def fetch_letter(conn: Any, ref: str) -> Optional[dict[str, Any]]:
+    """The row the order is built from (orion/prime/intention_sources/letter_chore.py ``adapt``)."""
+    day = lc.letter_day(ref)
+    row = await conn.fetchrow(LETTER_SQL, date.fromisoformat(day)) if day is not None else None
+    return dict(row) if row is not None else None
 
 
 def _loads(value: Any) -> Any:
@@ -234,4 +241,4 @@ class LetterChoreDesk:
                 logger.warning("letter_chore_now_close_unnoted day=%s", day)
 
 
-__all__ = ["LetterChoreDesk", "LetterChoreInvalid", "LetterChoreUnavailable"]
+__all__ = ["LetterChoreDesk", "LetterChoreInvalid", "LetterChoreUnavailable", "fetch_letter"]

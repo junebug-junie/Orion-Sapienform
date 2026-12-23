@@ -93,8 +93,9 @@ def test_the_replay_sql_ends_a_hold_only_at_a_terminal_event():
 
 
 def test_the_shadow_filter_is_safe_in_both_query_styles():
-    from sqlalchemy import text
+    import re
 
     sql = not_a_shadow_run_sql()
     assert sql == "left(gpu_pool_events.holder, 32) <> 'durable-runs:mind-understanding-'"
-    assert "%" not in sql and text(sql).compile().params == {}
+    # SQLAlchemy's own rule for a bind parameter in text() (TextClause._bind_params_regex); this suite runs without SQLAlchemy.
+    assert "%" not in sql and not re.search(r"(?<![:\w\x5c]):(\w+)(?!:)", sql)

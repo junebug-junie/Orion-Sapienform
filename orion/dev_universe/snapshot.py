@@ -56,7 +56,8 @@ SCHEMA = "orion.dev_universe.snapshot.v1"  # v1: repo counts moved out of prime 
 # and when a SessionRecord field is renamed, because the cache stores records by field
 # name (6: cost_usd became cost_estimate_usd).
 # 7: custom-title and ai-title records are read; Cursor transcripts join the cache.
-PARSER_VERSION = 7
+# 8: pr_touched and last_work_at.
+PARSER_VERSION = 8
 DEFAULT_PROJECTS_ROOT = Path.home() / ".claude" / "projects"
 DEFAULT_PROJECT_GLOB = "*Orion-Sapienform*"
 DEFAULT_STATE_DIR = Path.home() / ".orion" / "dev-universe"
@@ -107,6 +108,10 @@ class SessionRecord:
     worktree_roots: dict[str, str] = field(default_factory=dict)
     files: list[str] = field(default_factory=list)
     prs: list[int] = field(default_factory=list)
+    # PR number (as text, for JSON) -> when this session last linked it, compaction's rewrites left out.
+    pr_touched: dict[str, str] = field(default_factory=dict)
+    # The last assistant message. last_at also moves on idle compaction, about 55 minutes after real work.
+    last_work_at: str | None = None
     issues_filed: list[int] = field(default_factory=list)
     specs: list[str] = field(default_factory=list)
     derived_from: list[dict[str, str]] = field(default_factory=list)
@@ -230,6 +235,8 @@ def parse_session_file(path: Path) -> SessionRecord:
     pending_issue_evals: set[str] = set()
 
     prs: dict[int, None] = {}
+    pr_links: list[tuple[int, str]] = []
+    compacted_at: set[str] = set()  # to the second
     issues: dict[int, None] = {}
     with path.open("r", encoding="utf-8", errors="replace") as fh:
         for line in fh:
@@ -267,8 +274,12 @@ def parse_session_file(path: Path) -> SessionRecord:
                     continue
                 try:
                     prs[int(obj.get("prNumber"))] = None
+                    if isinstance(ts, str):
+                        pr_links.append((int(obj["prNumber"]), ts))
                 except (TypeError, ValueError):
                     pass
+            elif kind == "system" and obj.get("subtype") == "compact_boundary" and isinstance(ts, str):
+                compacted_at.add(ts[:19])
             elif kind == "custom-title":
                 if isinstance(obj.get("customTitle"), str) and obj["customTitle"].strip():
                     rec.custom_title = _clip(obj["customTitle"], 120)
@@ -327,6 +338,8 @@ def parse_session_file(path: Path) -> SessionRecord:
                                     for n in _ISSUE_URL_RE.findall(body_text):
                                         issues[int(n)] = None
             elif kind == "assistant":
+                if isinstance(ts, str):
+                    rec.last_work_at = max(rec.last_work_at or "", ts)
                 msg = obj.get("message") if isinstance(obj.get("message"), dict) else {}
                 if isinstance(msg.get("model"), str) and not msg["model"].startswith("<"):
                     rec.model = msg["model"]
@@ -348,6 +361,9 @@ def parse_session_file(path: Path) -> SessionRecord:
                         pending_issue_calls.add(item["id"])
                     work.mention(text)
     rec.prs = sorted(prs)
+    for n, at in pr_links:
+        if at[:19] not in compacted_at:  # compaction writes the session's current PR again
+            rec.pr_touched[str(n)] = max(rec.pr_touched.get(str(n), ""), at)
     rec.issues_filed = sorted(issues)
     work.finish(rec)
     return rec

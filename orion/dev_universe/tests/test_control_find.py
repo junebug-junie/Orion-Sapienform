@@ -11,22 +11,45 @@ from orion.dev_universe.control import cli
 from orion.dev_universe.control.find import find
 
 
-def _s(sid, state="idle", prs=(), frm=None, ws="", title=""):
-    return {"session_id": sid, "state": state, "prs": list(prs), "handoff_from": frm, "workstream": ws,
-            "title": title, "tmux": None if state == "ended" else f"cc-{sid}", "cwd": f"/w/{ws}"}
+T = 1_800_000_000.0
+H = 3600.0
 
 
-CHAIN = [_s("a", "ended", [5769]), _s("b", "idle", [5769], "a"), _s("c", "busy", [], "b", ws="letter"),
-         _s("x", "idle", [5700], ws="camera")]
+def _s(sid, state="idle", touched=None, frm=None, handed=None, worked=T, ws="", prs=None, title=""):
+    touched = touched or {}
+    return {"session_id": sid, "state": state, "prs": list(touched) if prs is None else prs, "handoff_from": frm,
+            "handoff_at": handed, "last_work_at": worked, "pr_touched": {str(k): v for k, v in touched.items()},
+            "workstream": ws, "title": title, "tmux": None if state == "ended" else f"cc-{sid}", "cwd": f"/w/{ws}"}
 
 
 def _ids(got):
     return [s["session_id"] for s in got["live"]], [s["session_id"] for s in got["ended"]]
 
 
-@pytest.mark.parametrize("q", ["5769", "#5769", "PR 5769", "PR #5769"])
-def test_a_pr_goes_to_the_end_of_the_handoff_chain_not_to_every_session_that_linked_it(q):
+CHAIN = [_s("a", "ended", {5769: T}), _s("b", "idle", {5769: T + H}, "a", T + 60, worked=T + H),
+         _s("c", "busy", {}, "b", T + H, ws="letter"), _s("x", "idle", {5700: T}, ws="camera")]
+
+
+@pytest.mark.parametrize("q", ["5769", "#5769", "PR 5769", "pr#5769"])
+def test_a_handoff_after_the_last_touch_moves_the_pr_to_the_successor(q):
     assert _ids(find(CHAIN, q)) == (["c"], [])
+
+
+def test_a_session_that_kept_working_after_its_handoff_keeps_the_pr_it_opened_later():
+    # PR #5842, 2026-12-23: the opener had handed off a day before, and its successor went quiet.
+    s = [_s("opener", "busy", {5842: T + 30 * H}, worked=T + 33 * H),
+         _s("next", "idle", {}, "opener", T, worked=T + 2 * H)]
+    assert _ids(find(s, "5842")) == (["opener"], [])
+
+
+def test_two_sessions_that_both_touched_it_lately_are_both_named_and_an_old_touch_is_not():
+    s = [_s("p", "idle", {1234: T}), _s("q", "idle", {1234: T + H}), _s("old", "idle", {1234: T - 9 * H})]
+    assert _ids(find(s, "1234")) == (["p", "q"], [])
+
+
+def test_without_touch_times_everyone_live_is_named_so_the_sender_asks():
+    s = [_s("p", prs=[1234]), _s("q", prs=[1234])]
+    assert _ids(find(s, "1234")) == (["p", "q"], [])
 
 
 def test_words_match_names_and_pr_titles():
@@ -35,19 +58,18 @@ def test_words_match_names_and_pr_titles():
     assert _ids(find(CHAIN, "camera letter")) == ([], [])
 
 
-def test_a_live_session_behind_an_ended_successor_still_hears():
-    assert _ids(find([_s("a", "idle", [5769]), _s("b", "ended", [], "a")], "5769")) == (["a"], [])
+def test_a_session_that_ended_or_has_no_pane_is_never_picked():
+    helper = {**_s("h", "busy", {5834: T + H}), "tmux": None}
+    assert _ids(find([_s("p", "idle", {5834: T}), helper], "5834")) == (["p"], [])
+    assert _ids(find([_s("a", "ended", {5720: T})], "5720")) == ([], ["a"])
+    assert _ids(find([_s("a", "idle", {5769: T}), _s("b", "ended", {}, "a", T)], "5769")) == (["a"], [])
 
 
-def test_two_live_branches_are_both_named_and_ended_work_names_its_last_session():
-    two = [_s("a", "ended", [5732]), _s("b", "idle", [], "a"), _s("c", "idle", [], "a")]
-    assert _ids(find(two, "5732")) == (["b", "c"], [])
-    assert _ids(find([_s("a", "ended", [5720]), _s("b", "ended", [], "a")], "5720")) == ([], ["b"])
-
-
-def test_an_exact_address_is_not_followed_and_an_empty_query_matches_nobody():
+def test_exact_addresses_short_pr_numbers_and_the_caller():
     assert _ids(find(CHAIN, "cc-b")) == (["b"], [])
     assert _ids(find(CHAIN, "  ")) == ([], []) and _ids(find(CHAIN, "576")) == ([], [])
+    assert _ids(find([_s("m57", ws="m57")], "PR 57")) == ([], [])
+    assert _ids(find(CHAIN, "camera", skip=frozenset({"x"}))) == ([], [])
 
 
 class FakeClient:
@@ -78,9 +100,9 @@ def test_tell_types_to_exactly_one_session(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("sessions,status,why", [
-    ([_s("b", "idle", [5732]), _s("c", "idle", [5732])], "ok", "2 live sessions match"),
-    ([_s("b", "ended", [5732])], "ok", "has ended"), ([], "ok", "no session matches"),
-    ([_s("b", "ended", [5732])], "unavailable", "unavailable")])
+    ([_s("b", touched={5732: T}), _s("c", touched={5732: T})], "ok", "2 live sessions match"),
+    ([_s("b", "ended", {5732: T})], "ok", "has ended"), ([], "ok", "no session matches"),
+    ([_s("b", "ended", {5732: T})], "unavailable", "unavailable")])
 def test_tell_sends_nothing_unless_there_is_one(tmp_path, monkeypatch, capsys, sessions, status, why):
     c = FakeClient(sessions, status)
     assert _tell(tmp_path, monkeypatch, c, "5732")[0] == 1
@@ -90,3 +112,10 @@ def test_tell_sends_nothing_unless_there_is_one(tmp_path, monkeypatch, capsys, s
 def test_a_session_can_answer_prime(tmp_path, monkeypatch):
     c = FakeClient([], prime={"running": True, "session_id": "p1", "tmux": "cc-prime-1"})
     assert _tell(tmp_path, monkeypatch, c, "prime")[0] == 0 and c.posts[0][0] == "/sessions/p1/message"
+
+
+def test_a_retry_repeats_and_never_doubles(monkeypatch):
+    monkeypatch.setattr(cli.time, "time", lambda: T)
+    a, b = (cli.tell_command_id("prime", "c", "merged") for _ in range(2))
+    assert a == b != cli.tell_command_id("prime", "x", "merged")
+    assert len(f"[from session:{'0' * 36}, command {a}]") <= 78

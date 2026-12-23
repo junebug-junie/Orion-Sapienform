@@ -33,6 +33,7 @@ import subprocess
 import threading
 import time
 import uuid
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable
 
@@ -249,31 +250,36 @@ class NotDelivered(RuntimeError):
     """The text was not sent, and the reason is one a person can act on."""
 
 
-# Claude Code draws its input box as a two-column mark and then the text, so text typed into an
-# empty box starts here. A draft pushes it to the right.
-INPUT_COLUMN = 2
+# How Claude Code draws its input box: this mark, then the text. Its own suggestions are dim. In shell mode
+# the mark is "!", so a box in shell mode reads as not there, and nothing is typed into a shell.
+BOX_MARK = "\N{HEAVY RIGHT-POINTING ANGLE QUOTATION MARK ORNAMENT}\N{NO-BREAK SPACE}"
+_DIM_RE = re.compile(r"\x1b\[2m.*?(?:\x1b\[(?:0|22)?m|$)")
+_SGR_RE = re.compile(r"\x1b\[[0-9;:]*m")
 VERIFY_TRIES, VERIFY_WAIT, ENTER_WAIT = 20, 0.1, 0.5
+# Compared on the box's first row, so it must fit there in an 80-column pane.
+HEAD_CHECKED = 70
 
 
-def _alone_in_box(screen: str, header: str) -> bool | None:
-    """True when the header just typed starts the input box, False when text stands before it, None when
-    it is not on screen. The lowest match counts: an older message above can carry the same header start.
-    The mark itself is not checked. A broadcast from root (a power cut, 2026-12-22) painted over it in
-    about 90 sessions, and Claude Code repaints only the cells that change."""
-    key = header[:30]
+def box_text(screen: str) -> str | None:
+    """The first row of the input box without its dim suggestion, or None when no box is on screen."""
     for row in reversed(screen.splitlines()):
-        at = row.rfind(key)
-        if at >= 0:
-            return at == INPUT_COLUMN
+        if BOX_MARK in _SGR_RE.sub("", row):
+            return _SGR_RE.sub("", _DIM_RE.sub("", row)).partition(BOX_MARK)[2].strip()
     return None
 
 
-def type_into(tmux: str, text: str, *, run=resume_mod._run, sleep=time.sleep) -> None:
-    """Send one line to the Claude session in a pane, never on top of a draft.
+def type_into(tmux: str, text: str, *, may_type: Callable[[], None] = lambda: None, run=resume_mod._run,
+              sleep=time.sleep) -> None:
+    """Send one line to the Claude session in a pane, never on top of a draft and never into a dialog.
 
-    The leading "[from ...]" or "[flag ...]" goes in first, without Enter. Only when it stands alone in
-    the input box do the rest and Enter follow. Otherwise it is erased, the draft stays as it was, and
-    NotDelivered says so. Literal mode, so nothing in the text is a key name. One lock per pane."""
+    1. The screen is redrawn, and then the input box must be empty. Without the redraw the box can be a
+       stale copy: root's power-cut broadcast scrolled and painted over about 90 of them on 2026-12-22.
+    2. The leading "[from ...]" goes in, and must be what the box now starts with. That catches a person
+       who began typing in between; the header is erased again.
+    3. The rest goes in, may_type() is asked again, and Enter is sent on its own. Long text counts as a
+       paste, and an Enter that arrives with it becomes a line break in the box.
+
+    Literal mode, so nothing in the text is a key name. One lock per pane."""
     if not live_mod.TMUX_NAME_RE.match(tmux or ""):
         raise ValueError(f"bad tmux name {tmux!r}")
     one_line = " ".join(text.split())
@@ -281,34 +287,68 @@ def type_into(tmux: str, text: str, *, run=resume_mod._run, sleep=time.sleep) ->
     if not (one_line.startswith("[") and sep and rest):
         raise ValueError("a delivered line must start with a [sender] header")
     head += "]"
-    base = ["tmux", "-L", tmux]
 
     def tmux_do(*argv: str) -> str:
-        proc = run([*base, *argv])
+        try:
+            proc = run(["tmux", "-L", tmux, *argv])
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise RuntimeError(f"tmux {argv[0]}: {type(exc).__name__}") from None
         if proc.returncode != 0:
             raise RuntimeError(((proc.stderr or proc.stdout or "").strip() or f"{argv[0]} failed")[:300])
         return proc.stdout or ""
 
-    def literal(s: str) -> str:
+    def put(s: str) -> None:
         # tmux reads an argument that ends in ';' as a command separator; '\\;' keeps the ';'.
-        return s[:-1] + "\\;" if s.endswith(";") else s
+        # "--" ends tmux's options, so text that starts with '-' is typed, not read as a flag.
+        tmux_do("send-keys", "-t", tmux, "-l", "--", s[:-1] + "\\;" if s.endswith(";") else s)
+
+    def box() -> str | None:
+        return box_text(tmux_do("capture-pane", "-p", "-e", "-t", tmux))
+
+    def redraw() -> None:
+        """Claude Code redraws everything when its window changes size: one row less, and back."""
+        rows = int(tmux_do("display-message", "-p", "-t", tmux, "#{window_height}").strip())
+        try:
+            tmux_do("resize-window", "-t", tmux, "-y", str(rows - 1))
+            sleep(ENTER_WAIT)
+        finally:
+            tmux_do("resize-window", "-t", tmux, "-y", str(rows))
+            tmux_do("set-option", "-w", "-u", "-t", tmux, "window-size")  # follow the attached window again
+        sleep(ENTER_WAIT)
+
+    def erase(n: int) -> None:
+        try:
+            tmux_do("send-keys", "-t", tmux, "-N", str(n), "BSpace")
+        except RuntimeError:
+            pass  # the first failure is the one to report
 
     with _pane_lock(tmux):
-        # "--" ends tmux's options, so text that starts with '-' is typed, not read as a flag.
-        tmux_do("send-keys", "-t", tmux, "-l", "--", head)
-        alone = None
-        for _ in range(VERIFY_TRIES):
-            sleep(VERIFY_WAIT)
-            alone = _alone_in_box(tmux_do("capture-pane", "-p", "-t", tmux), head)
-            if alone is not None:
-                break
-        if not alone:
-            tmux_do("send-keys", "-t", tmux, "-N", str(len(head)), "BSpace")
-            raise NotDelivered("there is an unsent draft in that session's input box" if alone is False else
-                               "could not see the text arrive in that session's input box")
-        tmux_do("send-keys", "-t", tmux, "-l", "--", literal(" " + rest))
-        # Long text counts as a paste, and an Enter that arrives with it becomes a line break in the box.
-        sleep(ENTER_WAIT)
+        redraw()
+        now = box()
+        if now is None:
+            raise NotDelivered("its input box is not on screen (a menu, or shell mode)")
+        if now:
+            raise NotDelivered("there is an unsent draft in its input box")
+        typed = 0
+        try:
+            typed = len(head)
+            put(head)
+            for _ in range(VERIFY_TRIES):
+                sleep(VERIFY_WAIT)
+                now = box()
+                if now and now.startswith(head[:HEAD_CHECKED]):
+                    break
+            else:
+                raise NotDelivered("someone was typing in it" if now else "the text did not arrive in its input box")
+            put(" " + rest)
+            typed += 1 + len(rest)
+            sleep(ENTER_WAIT)
+            may_type()
+            if not (box() or "").startswith(head[:HEAD_CHECKED]):
+                raise NotDelivered("its input box changed before Enter; the message may still stand in it, unsent")
+        except Exception:
+            erase(typed)
+            raise
         tmux_do("send-keys", "-t", tmux, "Enter")
 
 
@@ -451,17 +491,24 @@ class Control:
         return None
 
     def check_can_type(self, session_id: str) -> None:
-        """Refuse while the session shows a dialog: the typed Enter would answer it."""
-        for s in self.live().get("sessions") or []:
-            if s.get("session_id") == session_id and s.get("status") not in TYPE_OK:
-                raise Refused(409, f"that session is {s.get('status')} ({s.get('waiting_for') or 'no reason given'}); "
-                                   "typing now could answer its open dialog")
+        """Refuse unless the session is known to take typed text now: with a dialog open, Enter answers it."""
+        live = self.live()
+        if live.get("status") != "ok":
+            raise Refused(502, "the list of running sessions is unavailable, so an open dialog could not be ruled out")
+        s = next((x for x in live.get("sessions") or [] if x.get("session_id") == session_id), None)
+        if s is None:
+            raise Refused(409, "that session is not running")
+        if s.get("status") not in TYPE_OK:
+            raise Refused(409, f"that session is {s.get('status')} ({s.get('waiting_for') or 'no reason given'}); "
+                               "typing now could answer its open dialog")
 
     def sessions_view(self) -> dict:
         snap = self.snapshot_source() or {}
         live = self.live()
         live_by = {s.get("session_id"): s for s in live.get("sessions") or [] if s.get("session_id")}
         frm = self.handoff_from()
+        bound = self.spawn_bindings()
+        handed = {bound[h["spawn_id"]]: h.get("at") for h in self.handoffs() if h.get("spawn_id") in bound}
         out = []
         seen = set()
         for s in snap.get("sessions") or []:
@@ -473,12 +520,15 @@ class Control:
             out.append({"session_id": sid, "title": s.get("display_title") or s.get("title"),
                         "workstream": s.get("workstream"), "cwd": s.get("cwd"), "prs": s.get("prs") or [],
                         "state": (lv.get("status") or "live") if lv else "ended",
-                        "tmux": (lv.get("open") or {}).get("tmux") if lv else None, "handoff_from": frm.get(sid)})
+                        "tmux": (lv.get("open") or {}).get("tmux") if lv else None, "handoff_from": frm.get(sid),
+                        "handoff_at": handed.get(sid), "pr_touched": s.get("pr_touched") or {},
+                        "last_work_at": s.get("last_work_at")})
         for sid, lv in live_by.items():
             if sid not in seen:
                 out.append({"session_id": sid, "title": lv.get("name"), "workstream": None, "cwd": lv.get("cwd"),
                             "prs": [], "state": lv.get("status") or "live",
-                            "tmux": (lv.get("open") or {}).get("tmux"), "handoff_from": frm.get(sid)})
+                            "tmux": (lv.get("open") or {}).get("tmux"), "handoff_from": frm.get(sid),
+                            "handoff_at": handed.get(sid), "pr_touched": {}, "last_work_at": None})
         return {"live_status": live.get("status"), "sessions": out}
 
     def prime_cursor(self) -> int:
@@ -577,7 +627,7 @@ class Control:
         self.check_can_type(session_id)
         line = from_line(actor, command_id, text)
         try:
-            self.type_text(tmux, line)
+            self.type_text(tmux, line, may_type=lambda: self.check_can_type(session_id))
         except NotDelivered as exc:
             raise Refused(409, f"not delivered to {tmux}: {exc}") from None
         except (ValueError, RuntimeError) as exc:
@@ -951,9 +1001,9 @@ class Control:
                     kind = next(reversed(self.pending_ping))
                     self.last_ping = now  # a refused ping waits a full interval too
                     try:
-                        if seat.get("session_id"):
-                            self.check_can_type(seat["session_id"])
-                        self.type_text(seat["tmux"], ping_line(kind))
+                        check = partial(self.check_can_type, seat.get("session_id") or "")
+                        check()
+                        self.type_text(seat["tmux"], ping_line(kind), may_type=check)
                         self.pending_ping = {}
                         self._append("prime_pinged", "hook", "observe", None, flag=kind, tmux=seat["tmux"])
                     except (Refused, ValueError, RuntimeError) as exc:

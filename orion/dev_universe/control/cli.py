@@ -32,6 +32,7 @@ import hashlib
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -158,7 +159,17 @@ def handoff_new(state: Path, session_id: str, cwd: str) -> Path:
     return path
 
 
-def find_session(client: Client, state: Path, query: str) -> dict[str, Any]:
+REPEAT_SECONDS = 600
+
+
+def tell_command_id(actor: str, to: str, text: str) -> str:
+    """The same words to the same session within ten minutes are one command, so a retry never doubles.
+    Short, so the line's header fits on one row of the input box."""
+    slot = int(time.time() // REPEAT_SECONDS)
+    return "tell-" + hashlib.sha256("\0".join((actor, to, text, str(slot))).encode()).hexdigest()[:12]
+
+
+def find_session(client: Client, state: Path, query: str, own: str | None = None) -> dict[str, Any]:
     titles: dict[int, str] = {}
     try:
         for b in json.loads((state / "snapshot.json").read_text()).get("bodies") or []:
@@ -169,7 +180,8 @@ def find_session(client: Client, state: Path, query: str) -> dict[str, Any]:
     view = client.call("GET", "/sessions")
     if view.get("live_status") != "ok":
         raise CliError("the list of running sessions is unavailable right now, so nobody can be found safely")
-    return find_mod.find(view.get("sessions") or [], query, titles)
+    seat = client.call("GET", "/prime").get("session_id")  # Prime is told by name only
+    return find_mod.find(view.get("sessions") or [], query, titles, frozenset(x for x in (own, seat) if x))
 
 
 def _shown(sessions: list[dict[str, Any]]) -> str:
@@ -178,14 +190,14 @@ def _shown(sessions: list[dict[str, Any]]) -> str:
                      + ([f"... and {more} more; use more words"] if more > 0 else []))
 
 
-def pick_one(client: Client, state: Path, query: str) -> tuple[str, str]:
+def pick_one(client: Client, state: Path, query: str, own: str | None = None) -> tuple[str, str]:
     """(session id, name to show) of the one session to tell. Anything but one is an error that lists them."""
     if query.strip().lower() == "prime":
         seat = client.call("GET", "/prime")
         if not seat.get("running") or not seat.get("session_id"):
             raise CliError("the Prime seat is not running")
         return seat["session_id"], str(seat.get("tmux"))
-    got = find_session(client, state, query)
+    got = find_session(client, state, query, own)
     if len(got["live"]) == 1:
         s = got["live"][0]
         return s["session_id"], f"{s.get('tmux')} ({s.get('workstream') or s.get('title')})"
@@ -313,12 +325,14 @@ def run(argv: list[str] | None = None, *, env: dict[str, str] | None = None, cli
                   session_id=sid)
             print("logged: message", file=out)
         elif args.cmd == "find":
-            got = find_session(client, state, " ".join(args.who))
+            got = find_session(client, state, " ".join(args.who), sid)
             print(_shown(got["live"]) or _shown(got["ended"]) or "no session matches", file=out)
         elif args.cmd == "tell":
-            to, name = pick_one(client, state, args.who)
-            _post(client, f"/sessions/{urllib.parse.quote(to)}/message", actor, "coordinate", text=args.text)
-            print(f"typed into {name}. Delivered does not mean read.", file=out)
+            to, name = pick_one(client, state, args.who, sid)
+            r = _post(client, f"/sessions/{urllib.parse.quote(to)}/message", actor, "coordinate", text=args.text,
+                      command_id=tell_command_id(actor, to, args.text))
+            print(f"already typed into {name} a few minutes ago; not repeated" if r.get("repeat") else
+                  f"typed into {name}. Delivered does not mean read.", file=out)
         elif args.cmd == "digest":
             q = f"?since={args.since}" if args.since is not None else ""
             d = client.call("GET", "/digest" + q)

@@ -345,6 +345,11 @@ pairs are seconds apart, so they test short-term consistency and telling
 side-by-side people apart, not matching one person across visits; only the
 verdict pairs speak to that. It reports `INSUFFICIENT DATA` (exit 2) until about
 a day of crops carry both vectors. Retention follows the crop rows (7 days).
+Since 2026-12-23 (`manual_migration_vision_adaface_v1.sql`, apply before this service restarts or every crop insert fails) each row
+also stores the shadow AdaFace face vector: `adaface_embedding`, `adaface_model_id`, `adaface_norm`, `adaface_face_px`,
+`adaface_face_prob`. The model id alone means the model looked and found no face. Otherwise all five or none: an incomplete vector, or one that is
+not 512 long, is dropped with a log line (`vision_crop_adaface_dropped`). The no-embed strip clears them too. Nothing live reads them
+(`tests/test_adaface_is_silent.py` checks every service, on every pull request). They are scored by `evals/face_model_trial/` (`export.py --live`, then `open_set.py --live`).
 
 **Individuals loop** (`app/vision_individuals.py`, every
 `VISION_INDIVIDUALS_INTERVAL_SEC`, default 60 s). Reads new crops per stream

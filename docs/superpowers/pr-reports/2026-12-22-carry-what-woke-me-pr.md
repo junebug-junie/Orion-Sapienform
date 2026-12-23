@@ -80,24 +80,25 @@ None. No key was added, removed or renamed.
 
 ## Tests run
 
-All of these ran on 12-22 after the second merge of main and after every fix from both reviews.
+These ran on 2026-12-23, after the third merge of main (d512d36), except the whole Hub suite.
 
 ```text
-orion/prime + orion/orion_day                      950 passed
+orion/prime                                        733 passed
+grants test + orion/orion_day                      222 passed on Postgres 15 (tests/test_attention_win_carry_grants_sql.py)
 services/orion-mind/tests                          664 passed
-services/orion-durable-runs/tests                  1820 passed, 3 skipped with a throwaway Postgres 15
-                                                   1536 passed, 286 skipped without one
-tests/test_attention_win_carry_grants_sql.py       5 passed on Postgres 15
+services/orion-durable-runs/tests                  1852 passed, 3 skipped with a throwaway Postgres 15
 tests/test_d1_role_sql_postgres.py                 35 passed on a fresh Postgres 15 (every role file applied for real)
-grant scan, role-ready, role files (swing 1 and 2)  128 passed
+role files (swing 1 and 2)                         17 passed
 Hub test_intention_order + test_orion_day_order     80 passed
-services/orion-hub/tests (whole)                   6431 passed, 339 skipped, 1 failed when run from the Hub folder:
-                                                   test_check_async_routes_not_blocking reads paths from the repo
-                                                   root. Run from there, its file passes (12 passed).
-orion-static-gates.yml                             56 of 56 steps run passed. The watchdog step ran by hand:
-                                                   86 passed, 2 skipped. Not run: the pip install step and the
-                                                   Hub frontend node tests (the branch changes no JS).
+orion-static-gates.yml                             56 of 56 steps run passed. The watchdog step ran by hand, with
+                                                   Hub's test_check_async_routes_not_blocking: 98 passed, 2 skipped.
+                                                   Not run: the pip install step and the Hub frontend node tests
+                                                   (the branch changes no JS).
+services/orion-hub/tests (whole)                   NOT re-run after this merge. On 12-22, before it: 6431 passed,
+                                                   339 skipped, 1 failed only because of the folder it ran from.
 ```
+
+The merge had one conflict, in Hub's generated role file. It was rendered again from the merged registry and holds the lines of both sides.
 
 Each new test from the second review was checked against the old code: seven changes back to the old behavior, seven red tests.
 
@@ -201,12 +202,13 @@ A reviewer read only the fixes above, and ran the tests on its own throwaway Pos
 
 ## Open pull requests that touch the same files
 
-Whichever merges second has to merge main again. No two change the same lines as far as checked on 12-22.
+Whichever merges second has to merge main again. Checked on 2026-12-23.
 
-- PR #5695: `config/integration/postgres_table_writers.yaml`, `scripts/sql/2026-12-11_create_role_orion_hub.sql`, `services/orion-hub/README.md`.
-- PR #5703: `organs.yaml`, `postgres_table_writers.yaml`, `services/orion-durable-runs/README.md`.
-- PR #5689: `services/orion-durable-runs/README.md`, `app/admission_runtime.py`.
-- PR #5725: `services/orion-hub/README.md`.
+- PR #5748: `postgres_table_writers.yaml`, `scripts/sql/2026-12-11_create_role_orion_hub.sql`, `.github/workflows/orion-readonly-blind-guard.yml`.
+- PR #5731: `postgres_table_writers.yaml`, `scripts/sql/2026-12-11_create_role_orion_hub.sql`, `services/orion-hub/README.md`.
+- PR #5725 and PR #5747: `services/orion-hub/README.md`.
+
+The Hub role file is generated. If it conflicts, render it again from the merged registry.
 
 ## Restart required
 

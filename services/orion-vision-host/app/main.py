@@ -18,6 +18,11 @@ from orion.schemas.vision import (
     VisionTaskRequestPayload,
     VisionTaskResultPayload,
     VisionArtifactPayload,
+    PICTURE_FILES_DELETE_CHANNEL,
+    PICTURE_FILES_DELETE_REPLY_PREFIX,
+    PICTURE_FILES_DELETE_RESULT_KIND,
+    VisionPictureFilesDeleteResultV1,
+    VisionPictureFilesDeleteV1,
 )
 
 from .artifacts import build_artifact_payload
@@ -27,6 +32,7 @@ from .liveness import (
     post_attention_request,
 )
 from .models import VisionResult, VisionTask
+from .picture_files import delete_picture_files
 from .profiles import VisionProfiles
 from .runner import VisionRunner
 from .scheduler import ScheduledPick, VisionQueueFullError, VisionScheduler
@@ -111,6 +117,12 @@ def artifact_broadcast_allowed(
     return bool(stream_id) and stream_id in allowed
 
 
+def deletes_picture_files() -> bool:
+    """Only the instance that owns the thumbnail folder answers delete requests: a second one (the qwen
+    lane) could reply first, without having the files."""
+    return bool(settings.VISION_PICTURE_FILES_DELETE_ENABLED and settings.VISION_CROP_THUMB_DIR.strip())
+
+
 class VisionHostService:
     def __init__(self):
         self.bus: Optional[OrionBusAsync] = None
@@ -118,6 +130,7 @@ class VisionHostService:
         self.runner: Optional[VisionRunner] = None
         self.sched: Optional[VisionScheduler] = None
         self._consumer_task: Optional[asyncio.Task] = None
+        self._picture_files_task: Optional[asyncio.Task] = None
         self._shutdown_event = asyncio.Event()
         # Review finding (MEDIUM): the event loop keeps only a WEAK reference to
         # tasks, so a bare create_task() for the alert POST could be collected
@@ -180,18 +193,21 @@ class VisionHostService:
             self.bus = OrionBusAsync(url=settings.ORION_BUS_URL)
             await self.bus.connect()
             self._consumer_task = asyncio.create_task(self._consume_loop())
+            if deletes_picture_files():
+                self._picture_files_task = asyncio.create_task(self._picture_files_loop())
             logger.info(f"[READY] bus-first intake={settings.CHANNEL_VISIONHOST_INTAKE}")
         else:
             logger.warning("[READY] bus disabled (HTTP only)")
 
     async def stop(self):
         self._shutdown_event.set()
-        if self._consumer_task:
-            self._consumer_task.cancel()
-            try:
-                await self._consumer_task
-            except asyncio.CancelledError:
-                pass
+        for consumer in (self._consumer_task, self._picture_files_task):
+            if consumer:
+                consumer.cancel()
+                try:
+                    await consumer
+                except asyncio.CancelledError:
+                    pass
 
         if self.sched:
             await self.sched.stop()
@@ -413,6 +429,34 @@ class VisionHostService:
             "queue_depth": self.sched.queue_depth() if self.sched else 0,
             "models": models,
         }
+
+    async def _picture_files_loop(self):
+        await run_subscription(self.bus, PICTURE_FILES_DELETE_CHANNEL, self._on_picture_files_delete,
+                               stop_event=self._shutdown_event, name="vision_picture_files_delete")
+
+    async def _on_picture_files_delete(self, msg: Dict[str, Any]) -> None:
+        """Unlink the pictures orion-sql-writer names and always answer (issue #5753)."""
+        decoded = self.bus.codec.decode(msg.get("data"))
+        if not decoded.ok:
+            logger.warning(f"[PICTURE_FILES] undecodable request: {decoded.error}")
+            return
+        env = decoded.envelope
+        try:
+            req = VisionPictureFilesDeleteV1.model_validate(env.payload)
+            result = await asyncio.to_thread(
+                delete_picture_files, req, thumb_dir=settings.VISION_CROP_THUMB_DIR,
+                face_frames_dir=settings.VISION_FACE_FRAMES_DIR)
+        except Exception as exc:  # noqa: BLE001 -- the asker must hear a no, not a timeout
+            logger.exception("[PICTURE_FILES] delete failed")
+            result = VisionPictureFilesDeleteResultV1(ok=False, error=type(exc).__name__)
+        reply_to = str(env.reply_to or "")
+        if not reply_to.startswith(PICTURE_FILES_DELETE_REPLY_PREFIX):
+            logger.warning("[PICTURE_FILES] request without a usable reply channel; result not sent")
+            return
+        await self.bus.publish(reply_to, env.derive_child(
+            kind=PICTURE_FILES_DELETE_RESULT_KIND,
+            source=ServiceRef(name=settings.SERVICE_NAME, version=settings.SERVICE_VERSION),
+            payload=result))
 
     async def _consume_loop(self):
         if not self.bus:

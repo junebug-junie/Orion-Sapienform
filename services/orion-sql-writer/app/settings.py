@@ -656,6 +656,15 @@ class Settings(BaseSettings):
     # Comma list of crop labels the retention prune never deletes (labelled
     # examples for person learning). "0" or empty = prune every label.
     vision_crop_retention_keep_labels: str = Field("person", alias="VISION_CROP_RETENTION_KEEP_LABELS")
+    # Deleting saved pictures (issue #5753; app/vision_saved_delete.py). false = Hub's Delete button says it
+    # is off, and nothing expires.
+    vision_saved_pictures_delete_enabled: bool = Field(True, alias="VISION_SAVED_PICTURES_DELETE_ENABLED")
+    # How long orion-vision-host may take to confirm one batch of files (at most 500). No answer = nothing
+    # deleted from the database.
+    vision_picture_files_delete_timeout_sec: float = Field(30.0, gt=0.0, alias="VISION_PICTURE_FILES_DELETE_TIMEOUT_SEC")
+    # Saved pictures of people nobody named, by camera: "carbon=30" deletes them after 30 days. A camera
+    # that is not listed keeps them (Juniper 2026-10-20). Named = a label, or a live example for the crop.
+    vision_unnamed_person_expiry_days: str = Field("carbon=30", alias="VISION_UNNAMED_PERSON_EXPIRY_DAYS")
     vision_sighting_retention_days: float = Field(90.0, alias="VISION_SIGHTING_RETENTION_DAYS")
     # Zone head counts (the patio; config/vision_zones.yaml presence: true):
     # "present" if a non-stationary box was seen in the zone within this many

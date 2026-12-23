@@ -204,6 +204,10 @@ class Settings(BaseSettings):
     # build (Dockerfile, sha256-checked); the path only moves for a test.
     VISION_OSNET_SHADOW_ENABLED: bool = True
     VISION_OSNET_WEIGHTS_PATH: str = "/app/models/osnet/osnet_ain_x1_0.pt"
+    # AdaFace shadow face vector (app/adaface_shadow.py, 2026-12-23), stored next to the facenet one for
+    # scoring. Nothing live reads it. false stops it. A load failure costs only it (/health models.adaface_shadow).
+    VISION_ADAFACE_ENABLED: bool = True
+    VISION_ADAFACE_DIR: str = "/app/models/adaface"
 
     @property
     def enabled_profiles(self) -> List[str]:

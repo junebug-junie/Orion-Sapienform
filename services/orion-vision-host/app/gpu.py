@@ -186,6 +186,21 @@ def torch_to_nvml_index(torch_index: int) -> Optional[int]:
     return ints[torch_index]
 
 
+def spare_above_gate_mb(device: str, reserve_mb: int, hard_floor_mb: int) -> Optional[int]:
+    """MiB left on ``device`` before ``pick_best_gpu`` would refuse every task. None off CUDA, where there is no gate.
+    Raises when the card cannot be read: an optional model does not load on an unknown card.
+
+    An optional model asks this before it loads: memory it takes for good must not stop the tasks that matter."""
+    if not device.startswith("cuda"):
+        return None
+    try:
+        index = torch_to_nvml_index(int(device.partition(":")[2] or 0))
+        free = {g.index: g.free_mb for g in GpuInspector().list_gpus()}[index]
+    except Exception as exc:
+        raise RuntimeError(f"cannot read the graphics memory of {device}: {exc!r}") from exc
+    return free + own_reusable_cache_mb(index) - reserve_mb - hard_floor_mb
+
+
 def own_reusable_cache_mb(gpu_index: int) -> int:
     """MiB this process holds in PyTorch's caching allocator but is not using.
 

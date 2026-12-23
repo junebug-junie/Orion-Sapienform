@@ -13,8 +13,10 @@ model). Reads (``gh pr view``, ``gh api`` GET) pass untouched.
 The same writes are blocked when they hold a private name: a word on the repo's hashed list or the name of a
 person Orion knows (``orion/privacy/public_text.py``). Text this hook cannot read before the command runs is a refusal
 too (``body_files``). Not seen: a GitHub write inside a script file, or
-in a Python program started from Bash. ``git push`` is not judged here: git's own pre-push hook
-(``orion/privacy/pre_push.py``) sees exactly what is sent.
+in a Python program started from Bash; and one in a program given to the context-mode tool that names neither GitHub nor
+its token (the address comes from a file or an argument), or that writes in a form ``_HTTP_WRITE`` does not know. A
+program is not held for using HTTP alone: that would stop calls to Orion's own services too.
+``git push`` is not judged here: git's own pre-push hook (``orion/privacy/pre_push.py``) sees exactly what is sent.
 
 With ``--gh-read-only`` (session round-up turns, issue #4141) every GitHub write is blocked outright:
 durable-runs may re-send a round-up turn, so a write there could land twice, and Hub posts the
@@ -1489,12 +1491,17 @@ def _commands(payload: Dict[str, Any]) -> Optional[List[str]]:
         return [code]
     words = re.sub(r"[\"'`,()\[\]]+", " ", code)   # subprocess.run(["gh", "pr", "comment", ...])
     runs_gh = any(_gh_words(m, words)[0] in _GH_KNOWN_GROUPS for m in _GH_CALL.finditer(words)) and is_github_write(words)
-    if runs_gh or (_GITHUB_API_HOST.search(code) and re.search(r"\b(?:post|put|patch|delete)\b", code, re.IGNORECASE)):
+    if runs_gh or (_GITHUB_API_HOST.search(code) and re.search(r"\b(?:post|put|patch|delete)\b", code, re.IGNORECASE)) or (
+            _NAMES_GITHUB.search(code) and _HTTP_WRITE.search(code)):
         return [PROGRAM_WRITE]
     return ["git push"] if _GIT_PUSH.search(words) else None
 
 
 PROGRAM_WRITE = "gh api -X POST $program"
+# A program that puts the address together ("https://api." + "github.com") still says GitHub, or reads its token by name.
+_NAMES_GITHUB = re.compile(r"github|GH_TOKEN", re.IGNORECASE)
+_HTTP_WRITE = re.compile(r"\.\s*(?:post|put|patch|delete)\s*\(|\bmethod[\"']?\s*[:=]\s*[\"'`](?:post|put|patch|delete)\b"
+                         r"|\brequest\s*\(\s*[\"'`](?:post|put|patch|delete)\b|\b(?:urlopen|Request)\s*\([^\n]*\bdata\s*=", re.IGNORECASE)
 
 
 def _folder(payload: Dict[str, Any]) -> Optional[str]:

@@ -26,8 +26,8 @@ No broader arc found. I searched the specs folder and the issue list for privacy
 ## What this does not do
 
 - It does not catch a private fact told without a name.
-- It does not see a GitHub write made inside a script file or a Python program. A push from one is still checked.
-- Code in a push is checked against the hashed list only. Test data is full of ordinary first names.
+- It does not see a GitHub write made inside a script file or a Python program started from Bash. A program given to the context-mode tool is held when it names GitHub or its token and makes a write call; one that names neither is not seen. A push from any of them is still checked.
+- The lines of code files in a push are checked against the hashed list only. Test data is full of ordinary first names. Messages, authors, branch and file names, and Markdown and text files are checked against both.
 - A card label that does not look like a name ("Mail carrier", or a name in small letters) protects nobody. The log says how many there are.
 - `git push --no-verify` skips the push check. This stops accidents, not intent.
 - It does not check coding sessions' own posts, and it does not clean up older posts.
@@ -39,7 +39,7 @@ No broader arc found. I searched the specs folder and the issue list for privacy
 - Hub leaves names out of the comments, issues and consult tickets it posts.
 - The hook on Orion's shell commands finds every file or input a GitHub write takes its text from, reads it, and holds the write when it cannot.
 - Git's own pre-push hook, set in the image, reads what a push would publish: messages, authors, file names, added lines, branch and tag names.
-- Anything that stops a check stops the write.
+- When a write is seen and its text cannot be checked, it is held. A write the hook does not see goes out; the limits are listed above.
 
 ## Outcome moved
 
@@ -133,6 +133,15 @@ Five review rounds in subagents. The last four small fixes (programs that call G
   - Fix: a call is read to where the shell ends it, and flags in a variable count.
   - Evidence: `test_a_read_only_turn_may_read_github_with_curl_but_not_write`
 
+Orion's first review (2026-12-23):
+
+- Finding: `access.md` said less than the push check does.
+  - Fix: it now lists where the names of known people are looked for.
+  - Evidence: `names_in_push` in `orion/privacy/pre_push.py`
+- Finding: a context-mode program that puts GitHub's address together, or reads it from a variable, passed.
+  - Fix: a program that names GitHub or its token and makes a write call is held. One that names neither is a listed limit.
+  - Evidence: `test_the_other_shell_tools_own_folder_and_separate_shells`. UNVERIFIED: how often this holds one of Orion's real programs by mistake.
+
 ## Restart required
 
 Both need Juniper's own yes. orion-harness-governor needs an image rebuild; a Hub-only restart leaves Orion's own commands unchecked.
@@ -150,4 +159,4 @@ scripts/safe_docker_build.sh orion-hub up -d --build
 
 ## PR link
 
-Not opened yet. Waits for Juniper's yes.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5795

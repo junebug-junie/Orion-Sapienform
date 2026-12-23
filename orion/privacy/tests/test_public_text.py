@@ -284,6 +284,13 @@ def test_the_other_shell_tools_own_folder_and_separate_shells(listed, tmp_path):
     assert held(tmp_path, language="python", code="run(['gh', 'pr', 'comment', '5', '--body-file', 'b.md'])")
     assert held(tmp_path, language="python", code=f"requests.post('{API}', json={{'body': 'x'}})")
     assert held(tmp_path, language="python", code=f"requests.get('{API}')") is None
+    # Orion, PR #5795: the address in pieces or in a variable; the token's name says GitHub too
+    for code in ("requests.post('https://api.' + 'github.com' + path, json=b)", "httpx.request('PATCH', host + p, headers={'x': os.environ['GH_TOKEN']})",
+                 "fetch(process.env.GITHUB_API_URL + p, {method: 'POST', body})", "urlopen(Request(GITHUB + p, data=b))"):
+        assert held(tmp_path, language="python", code=code), code
+    for code in ("requests.post('http://localhost:8080/api/x', json=b)", "rows = [r for r in d if 'github' in r['url']]; print('post', rows)",
+                 "requests.get('https://api.' + 'github.com' + path)"):
+        assert held(tmp_path, language="python", code=code) is None, code
     assert held(tmp_path, language="python", code="re.sub(r'gh[pousr]_', '', x); print('gh failed: e')") is None
 
 

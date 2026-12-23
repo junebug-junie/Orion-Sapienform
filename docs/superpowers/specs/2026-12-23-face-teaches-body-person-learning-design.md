@@ -1,8 +1,8 @@
 # A face teaches the body: how Orion learns to recognize people
 
-Status: PROPOSAL, 2026-12-23. Juniper asked for this design. It changes what Orion believes about who people are,
-so it is in proposal mode (`.agents/wiki/orion.md`). Nothing here runs live. This PR adds the design and the offline
-trial behind it. Builds on `2026-10-20-walkway-person-learning-design.md` and replaces its scoring and bars.
+Status, 2026-12-23: the design is merged (PR #5766). Step 1, the silent face vector, is approved by Juniper and built, not yet
+deployed. Steps 2 and 3 are still a PROPOSAL: they change what Orion believes about who people are (`.agents/wiki/orion.md`).
+Builds on `2026-10-20-walkway-person-learning-design.md` and replaces its scoring and bars.
 
 ## Arsonist summary
 
@@ -18,8 +18,8 @@ The new method, in one line: **a face says who it is, and that name teaches Orio
 their walk for good.**
 
 1. **Follow.** One pass by a camera is one visit. All its pictures count together.
-2. **Face.** A newer face model on a straightened face. On the same visits it names about twice as many people
-   correctly, or more, for the same number of strangers let through.
+2. **Face.** A newer face model on a straightened face. With one stranger let through it names 40 of 103 known visits
+   right. Today's model names 14, and lets 6 strangers through.
 3. **Outfit of the day.** Once a face names someone, their clothes carry the name until midnight. Then it is gone.
 4. **Walk.** Short video clips of named visits teach each person's gait. Later Orion can know them from behind.
 5. **Belief.** Every visit ends as odds over: each known person, someone seen before with no name, someone new.
@@ -29,34 +29,41 @@ Build order: face first, silently, beside the live model. Nothing reaches Orion 
 
 ## What the trial showed
 
-Code: `services/orion-sql-writer/evals/face_model_trial/`. Data: 1,298 labelled visits of 25 people. All three clues could
-read 116 visits (16 people). 2 more had a face AdaFace could not read. Matches count only across days.
+Code: `services/orion-sql-writer/evals/face_model_trial/`. Data: 1,305 labelled visits of 25 people, exported again on
+2026-12-23 with the committed scripts. Every count is in `results/2026-12-23-rerun.json` beside the code. All three clues could
+read 117 visits (16 people). 2 more had a face AdaFace could not read. Matches count only across days.
 
 **Can it name people without naming strangers?** Each known person is hidden in turn and treated as a stranger. The
 bar is meant to let 5% of strangers through, and each person is scored with a bar set without them.
 
-The live system had already grouped 98 of the 1,051 true pairs, using today's face model and the body picture. Leaving those
+The live system had already grouped 103 of the 1,071 true pairs, using today's face model and the body picture. Leaving those
 pairs out is unfair to those two. Keeping them in is unfair to AdaFace. So both are shown, and the truth is between.
 
 | Clue | Named right, grouped pairs left out | Named right, all pairs | Named wrong | Strangers given a name |
 |---|---|---|---|---|
-| Face model running now (facenet) | 19 of 102 | 41 of 109 | 2 / 2 | 6 of 116 |
-| **AdaFace** | **68 of 102** | **77 of 109** | **1 / 1** | 9 of 116 |
-| Body picture (SigLIP) | 12 of 102 | 27 of 109 | 4 / 2 | 5 of 116 |
+| Face model running now (facenet) | 14 of 103 | 30 of 110 | 4 / 4 | 6 of 117 |
+| **AdaFace** | **69 of 103** | **79 of 110** | **1 / 1** | 9 of 117 |
+| Body picture (SigLIP) | 10 of 103 | 25 of 110 | 5 / 3 | 5 of 117 |
 
-With a tighter bar (1%), AdaFace names 40 of 102 or 49 of 109 right, 1 wrong, and 1 stranger. Facenet names 10 or 25, none
-wrong, and no stranger.
+With a tighter bar (1%), AdaFace names 40 of 103 or 49 of 110 right, 1 wrong, and 1 stranger. Facenet names 2 or 8, 1
+wrong, and 1 stranger.
+
+**The stop rule for step 1 passes**, pooled and on every camera: AdaFace at 1% names more people right than facenet at 5%, and no more
+strangers or wrong people.
+
+The first run (2026-12-23, PR #5766) gave facenet 19 and 41, AdaFace 68 and 77. It was exported before the script dropped pictures
+Juniper had refused, and without her answers to "Is this X?" cards. With those fixed, AdaFace barely moved and facenet got worse.
 
 **By camera.** Printed by `open_set.py`. The bar is one pooled bar. The first number leaves grouped pairs out, the second keeps them.
 
 | Camera | Clue and bar | Named right | Named wrong | Strangers given a name |
 |---|---|---|---|---|
-| Walkway | facenet, 5% | 9 / 18 of 37 | 1 / 1 | 4 of 38 |
+| Walkway | facenet, 5% | 6 / 11 of 37 | 2 / 2 | 4 of 38 |
 | Walkway | AdaFace, 5% | 26 / 26 of 37 | 1 / 1 | **7 of 38** (3 people) |
 | Walkway | AdaFace, 1% | 16 / 20 of 37 | 1 / 1 | 1 of 38 |
-| Doorbell | facenet, 5% | 7 of 52 / 17 of 59 | 0 / 0 | 1 of 64 |
-| Doorbell | AdaFace, 5% | 33 of 52 / 42 of 59 | 0 / 0 | 1 of 64 |
-| Doorbell | AdaFace, 1% | 16 of 52 / 20 of 59 | 0 / 0 | 0 of 64 |
+| Doorbell | facenet, 5% | 5 of 53 / 13 of 60 | 1 / 1 | 1 of 65 |
+| Doorbell | AdaFace, 5% | 34 of 53 / 44 of 60 | 0 / 0 | 1 of 65 |
+| Doorbell | AdaFace, 1% | 16 of 53 / 20 of 60 | 0 / 0 | 0 of 65 |
 | Office | facenet, 5% | 3 / 6 of 13 | 1 / 1 | 1 of 14 |
 | Office | AdaFace, 5% | 9 / 9 of 13 | 0 / 0 | 1 of 14 |
 | Office | AdaFace, 1% | 8 / 9 of 13 | 0 / 0 | 0 of 14 |
@@ -69,22 +76,22 @@ no more strangers, on every camera. The counts per camera are small. In the offi
 
 | Camera | Labelled | No face found by today's filter | Face found, no picture saved | AdaFace could not read it | Usable |
 |---|---|---|---|---|---|
-| Walkway | 798 | 743 | 17 | 0 | 38 |
-| Doorbell | 445 | 359 | 21 | 1 | 64 |
+| Walkway | 802 | 747 | 17 | 0 | 38 |
+| Doorbell | 448 | 361 | 21 | 1 | 65 |
 | Office | 55 | 35 | 5 | 1 | 14 |
 
 "No picture saved" is mostly by design: the host keeps at most one face picture per camera every 10 seconds. Step 1 embeds the
 face before that limit, so it does not lose these.
 
-No labelled group holds pictures from two cameras (0 of 386), because the live grouping runs one camera at a time (`_one_stream` in
+No labelled group holds pictures from two cameras (0 of 395), because the live grouping runs one camera at a time (`_one_stream` in
 `vision_individuals.py`). A person's album does span cameras.
 
 **The walkway has gone quiet.** Labelled visits there had a face 55 times in October and November and never in December
-(149 visits). The faces came from people passing close. Since late November nine in ten labelled people are under about 330 pixels
+(155 visits). The faces came from people passing close. Since late November nine in ten labelled people are under about 330 pixels
 tall in the picture, which puts most faces near or below 40 pixels. That cause is likely, not proven.
 
 **Weighting by picture quality did not help.** Averaging a visit's faces by vector length named 65 of 102 or 74 of 109, against
-68 and 77 for a plain average. Only 33 visits had more than one face picture, so this settles little. The plain average stays.
+68 and 77 for a plain average. This was measured on the first export and not repeated. Only 33 visits had more than one face picture, so this settles little. The plain average stays.
 
 **What failed.** These came from session scripts that are not committed.
 
@@ -95,11 +102,11 @@ tall in the picture, which puts most faces near or below 40 pixels. That cause i
 
 **Limits.**
 
-- Four people hold 91 of the 116 visits. Resampling whole people puts AdaFace anywhere from 36% to 79% named right
+- Four people hold 92 of the 117 visits. Resampling whole people puts AdaFace anywhere from 37% to 79% named right
   (grouped pairs left out).
 - AdaFace let through 8% of strangers, not the 5% aimed for. Averaged per person it is 12%. Some people are lookalikes.
 - **The answer key is not clean.** It is the groups Juniper named, and a group can hold a picture that joined on clothes.
-  The data was also exported before the script learned to drop pictures she had refused, and without her answers to "Is this X?" cards. Both errors hurt every clue.
+  That error hurts every clue.
 - A trial visit is one person, one group, one day. The design below uses single passes, which are shorter.
 - The strangers are people Juniper has named, and the four with most visits set most of the bar. In each fold the hidden person's own
   album is out, so nobody is matched to themselves. But this is a bar against familiar people, not passers-by.
@@ -307,10 +314,11 @@ key: `VISION_ADAFACE_ENABLED=true`. A load failure costs only this vector, and `
 `orion-vision-window`, then `orion-vision-host`. The window leaves the fields out while they are empty
 (`_OPTIONAL_CROP_KEYS` in its `main.py`), so an older writer keeps working.
 
-**What Orion can read after step 1.** The same PR carries `scripts/sql/<date>_grant_orion_readonly_face_supply.sql`: a view with
-`crop_id`, `stream_id`, `observed_at`, whether each face vector exists, `adaface_model_id`, `adaface_norm`, `adaface_face_px` and
-`adaface_face_prob`, plus read access to `vision_person_model_eval`. No vector and no picture path. It is applied only after
-Juniper says yes to that exact file.
+**What Orion can read after step 1.** The same PR carries `scripts/sql/2026-12-23_grant_orion_readonly_face_supply.sql`: read access to
+named columns of `vision_crop_observation` (`crop_id`, `stream_id`, `observed_at`, `label`, `face_score`, `adaface_model_id`,
+`adaface_norm`, `adaface_face_px`, `adaface_face_prob`), plus `vision_person_model_eval`. No vector and no picture path. This page
+first promised a view with "does each vector exist". `face_score` and `adaface_model_id` already say that: each is empty when
+its vector is. A view would also need a second grant and a registry change. It is applied only after Juniper says yes to that exact file.
 
 ### Step 2: the belief
 
@@ -384,7 +392,7 @@ them is a separate step with Juniper's yes.
 
 Step 1, about 18 files:
 
-- `services/orion-vision-host/`: new `app/adaface.py`; `app/crop_embeddings.py`; `app/artifacts.py` (copies fields one by one, so
+- `services/orion-vision-host/`: new `app/adaface_shadow.py`; `app/crop_embeddings.py`; `app/artifacts.py` (copies fields one by one, so
   a missed field is lost without an error); `app/runner.py` (also its failure cleanup and the filter that keeps vectors out of
   the detection JSON on disk); `app/settings.py`, `Dockerfile`, `docker-compose.yml`, `.env_example`, `README.md`, tests
 - `orion/schemas/vision.py`; `services/orion-vision-window/app/crops.py` and `app/main.py`
@@ -419,8 +427,10 @@ camera, with its own checks and its own silence.
 - a test shows the current writer accepts a new window's payload while the new fields are empty, and refuses it when one is filled.
   That refusal is why the writer deploys first
 - a test shows none of the five fields reaches the detection JSON on disk as a vector
-- graphics memory and time per picture are measured before and after. The vision host runs on the Tesla P4, which was 96%
-  busy with 2.7 of 7.7 GB used on 2026-12-23. If detection slows by more than 10%, it moves
+- graphics memory and time per picture are measured before and after. The vision host runs on the Tesla T10. Measured so far, on the
+  spare Tesla P4: 386 MB reserved at 8 faces, 79 to 160 ms for one person. The T10 had 2,147 MB free on 2026-12-23. Its time is
+  read from the `[VISION_TASK]` lines before and after the deploy. If detection slows by more than 10%, averaged over all pictures, it moves.
+  Pictures with one person may slow by more, and that number is reported beside it
 - before the PR is ready, export, embed and score are run again with the committed scripts, and this page's tables are replaced. The
   export uses the `orion_sql_writer` role in a read-only transaction, so Juniper says yes to that run first. It still reads the saved copies,
   because the full-size frames behind old pictures are not kept

@@ -536,6 +536,30 @@ nothing about who a crop is assigned to changes.
 - Test: `tests/test_osnet_shadow.py` (the real-weights test runs inside the
   built image; it skips where the weights are absent).
 
+### AdaFace shadow face vector (2026-12-23)
+
+A newer face model, stored next to the facenet vector so the two can be compared on real passers-by. **Shadow only:** nothing live
+reads it, and no name comes from it. Design: `docs/superpowers/specs/2026-12-23-face-teaches-body-person-learning-design.md`, step 1.
+
+- **What:** on the same person crops the facenet path sees (`want_crop_faces`), five fields, all set or all empty:
+  `adaface_embedding` (512-d, unit), `adaface_model_id`, `adaface_norm` (the length before scaling, which AdaFace ties to picture
+  quality), `adaface_face_px` (short side of the face in frame pixels) and `adaface_face_prob`.
+- **It finds its own face,** down to 20 px and with no 0.95 cut, so it can exist where `face_embedding` does not. The face is
+  straightened on five points first. No picture is saved for such a face.
+- **Model:** AdaFace IR-101 (WebFace12M), from a pinned revision of `huggingface.co/minchul/cvlface_adaface_ir101_webface12m`.
+  **Terms: non-commercial research.** The Dockerfile downloads the weights and the network code to `/app/models/adaface`
+  (`VISION_ADAFACE_DIR`). Both are sha256-checked there and again in `app/adaface_shadow.py`, which executes the network code. Never in git.
+- **Kill switch:** `VISION_ADAFACE_ENABLED` (default `true`).
+- **Failure is contained** as for OSNet: it costs these five fields only. `/health` -> `models.adaface_shadow` names the error, and
+  `adaface_shadow_failed` joins `/ready`'s `degraded_reasons` when it cannot load.
+- **Changing the recipe** (finder, points, mirror sum, full-size frame) needs a new `RECIPE` in `app/adaface_shadow.py`. It is part of the model id, and
+  vectors or lengths from two ids are never compared.
+- **Measured on the Tesla P4 (2026-12-23, busy machine), not on the T10 it will run on:** 254 MB weights, 346 MB peak, 386 MB reserved
+  at 8 faces. One person crop took 79 ms (350 px tall) to 160 ms (900 px). Time on the T10 is UNVERIFIED until the deploy.
+- **Deploy last:** migration (`manual_migration_vision_adaface_v1.sql`) -> orion-sql-writer -> orion-vision-window ->
+  orion-vision-host. A new writer without the migration fails every crop insert. An older writer refuses crops that carry the new fields.
+- Test: `tests/test_adaface_shadow.py` (the real-weights test needs the built image).
+
 ## Observability (logs-first)
 
 Each finished task emits one structured line prefix `[VISION_TASK]` with JSON containing at least: `correlation_id`, `task_type`, `ok`, `device`, `error`, `error_code`, `queue_depth_at_submit`, `scheduler_total_s`, `inference_s`, `queue_wait_est_s`.

@@ -29,6 +29,8 @@ Fixed here:
 - Two recall tests failed after vector search was removed. Fixes #3713
 - The same two recall tests, plus one that was already green and now runs in CI. Fixes #3569
 - A memory test failed in the first two hours after midnight in Denver. Fixes #5423
+- The stuck-worker test failed on slow machines. Most of the fix was already on main (commit fc229d68b); this branch removes the last race, and the test then passed 50 of 50 runs. Fixes #4728
+- The same test, filed earlier. Fixes #4198
 
 Partly done, stays open:
 
@@ -40,7 +42,6 @@ Already fixed on main before this branch (evidence under Tests run):
 - issue #3476: both felt-state tests pass. This branch adds the one CI did not run.
 - issue #5304 and issue #5280: the gateway wait test now starts its timer when the gateway asks.
 - issue #4742: the hung-refresh test no longer times out its own setup.
-- issue #4728 and issue #4198: the stuck-worker test. The "1 second apart" was not two clocks. The test itself moves the key back by 1 second, and the replacement worker then timed out at 0.2 s, so the old key stayed. Fixed on 2026-12-22 (commit fc229d68b).
 
 ## What this changes
 

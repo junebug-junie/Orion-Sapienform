@@ -80,7 +80,7 @@ node --test static/js/chat-scroll.test.js
 
 ```text
 python services/orion-hub/evals/consult_fold_browser.py   (mocked API and socket, nothing live)
-Final code, athena at a load of about 200 on 96 cores:
+Final code, athena at a load of 130 to 220 on 96 cores:
 Chromium: 111 passed, 0 failed
 Firefox:  111 passed, 0 failed
 WebKit (Playwright 1.66 image, Linux build, not Safari itself): 111 passed, 0 failed
@@ -139,4 +139,4 @@ No restart required.
 
 ## PR link
 
-Added when the pull request is open.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5827

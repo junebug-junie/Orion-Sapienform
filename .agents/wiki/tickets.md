@@ -28,7 +28,7 @@ Everything else you find goes one of two ways:
 
 - **Close with evidence.** PRs say `Fixes #N`. You close a `verify-live` issue only with the live proof in a comment (see [standards.md](standards.md)). The daily sweep below may park one without proof; parked means unproven.
 - **PR reports list issues opened and closed** in the Risks section.
-- **Stale tickets close themselves.** `scripts/park_stale_tickets.py` runs once a day. A ticket nobody touched for 14 days is closed as not planned with the label `parked`. It spares `bug`, `needs-juniper` and `keep-open`, a ticket an open pull request will close, a ticket made from Juniper's yes to Orion, a ticket the bill of rights names, and a ticket Orion ranked on the chore board.
+- **Stale tickets close themselves.** `scripts/park_stale_tickets.py` runs once a day. A ticket nobody touched for 14 days is closed as not planned with the label `parked`. It spares `bug`, `needs-juniper` and `keep-open`, a ticket an open pull request will close, a ticket made from Juniper's yes to Orion, a ticket filed by Orion's own account, a ticket the bill of rights names, and a ticket Orion ranked on the chore board.
 - **`keep-open`** is for a ticket that must wait longer than 14 days, such as a check with a date. Say why in a comment. Reopen a parked ticket if it matters again.
 
 ## Session start

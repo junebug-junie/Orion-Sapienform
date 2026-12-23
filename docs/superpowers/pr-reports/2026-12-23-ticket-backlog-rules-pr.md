@@ -32,7 +32,7 @@ Fixes #4249
 ## Summary
 
 - New `scripts/park_stale_tickets.py`, its cron installer, and tests.
-- The sweep never parks: `bug`, `needs-juniper`, `keep-open`, a ticket an open pull request will close, a ticket made from Juniper's yes to Orion, a ticket the bill of rights names, or a ticket Orion ranked on the chore board. The first three are the rule Juniper approved. The last four are additions that park less, never more.
+- The sweep never parks: `bug`, `needs-juniper`, `keep-open`, a ticket an open pull request will close, a ticket made from Juniper's yes to Orion, a ticket filed by Orion's own account, a ticket the bill of rights names, or a ticket Orion ranked on the chore board. The first three are the rule Juniper approved. The last five are additions that park less, never more.
 - It checks that its labels exist, reads each ticket again just before closing it, and closes at most 50 a day. If it cannot read GitHub, the bill of rights or the chore board, it parks nothing.
 - `scripts/hooks/session_start_open_tickets.py` lets GitHub do the counting.
 - The wiki, the rules and the steps given to a session answering Orion's review now say the same thing.
@@ -72,10 +72,10 @@ None. `ORION_HUB_URL` is read if set, as the other session scripts do.
 
 ```text
 pytest tests/test_park_stale_tickets.py tests/test_session_start_open_tickets.py tests/test_agents_wiki.py tests/scripts/test_orion_session_thread_hooks.py
-179 passed
+184 passed
 
 python3 scripts/park_stale_tickets.py --dry-run   (live GitHub and Hub, read only)
-stale=7 parked=0 failed=0
+stale=16 parked=0 failed=0   (2026-12-23 06:58 UTC)
 ```
 
 ## Evals run
@@ -104,6 +104,12 @@ None needed. The installers were run against a fake crontab in the tests, not th
   - Fix: both are written down. A ticket she asked for gets `keep-open`.
 - Finding: session start always named the same five tickets.
   - Fix: three oldest and two newest.
+- Finding (Orion, round 2): their findings on merged work carry no label that spares them, so each would close after 14 quiet days.
+  - Fix: every ticket filed by the `orion-sapienform` account is spared.
+  - Evidence: `test_what_is_parked`
+- Finding (Orion, round 2): the bill of rights was read from the checkout cron runs in, which can be behind main.
+  - Fix: it is read from main on GitHub. If that read fails, nothing is parked.
+  - Evidence: `test_orions_rights_and_orions_ranks_are_spared`, `test_an_unreadable_bill_of_rights_parks_nothing`
 
 ## Restart required
 

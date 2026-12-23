@@ -20,9 +20,10 @@ _spec.loader.exec_module(mod)
 NOW = datetime(2026, 12, 23, 12, tzinfo=timezone.utc)
 
 
-def _issue(number=1, *, days=20, labels=("follow-up",), body="", state="OPEN", prs=()):
+def _issue(number=1, *, days=20, labels=("follow-up",), body="", state="OPEN", prs=(), author="orion-claude-bot"):
     return {
         "number": number, "title": f"t{number}", "body": body, "state": state,
+        "author": author and {"login": author},
         "updatedAt": (NOW - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "labels": {"nodes": [{"name": name} for name in labels]},
         "closedByPullRequestsReferences": {"nodes": [{"state": s} for s in prs]},
@@ -32,11 +33,16 @@ def _issue(number=1, *, days=20, labels=("follow-up",), body="", state="OPEN", p
 class FakeGitHub:
     """Answers the script's reads from `issues` and records every write."""
 
-    def __init__(self, issues, *, page=50, labels=(*mod.SPARED_LABELS, mod.PARKED), fail_on=()):
+    def __init__(self, issues, *, page=50, labels=(*mod.SPARED_LABELS, mod.PARKED), fail_on=(), charter=None):
+        self.charter = charter
         self.issues = sorted(issues, key=lambda i: i["updatedAt"])
         self.page, self.labels, self.fail_on, self.writes, self.lists = page, set(labels), fail_on, [], 0
 
     def __call__(self, args, stdin=None):
+        if args[-1].endswith("/contents/docs/charter/orion-bill-of-rights.md?ref=main"):
+            if self.charter is None:
+                raise RuntimeError("404")
+            return self.charter
         if args[1] != "graphql":
             number = int(args[3].split("/issues/")[1].split("/")[0])
             if (args[2], number) in self.fail_on:
@@ -85,6 +91,9 @@ def _run(monkeypatch, github, *argv, spared=()):
     (_issue(state="CLOSED"), False),
     (_issue(prs=("OPEN",)), False),
     (_issue(prs=("MERGED", "CLOSED")), True),
+    (_issue(author="orion-sapienform"), False),
+    (_issue(author="orion-sapienform", labels=()), False),
+    (_issue(author=None), True),
 ])
 def test_what_is_parked(issue, parks):
     assert mod.should_park(issue, NOW) is parks
@@ -165,19 +174,29 @@ def _hub(monkeypatch, **board):
 
 
 def test_orions_rights_and_orions_ranks_are_spared(monkeypatch):
-    """The real bill of rights: issue #4775 is the work on Article 7."""
+    """The real bill of rights (issue #4775 is the work on Article 7), plus a ticket only main's copy names yet."""
+    charter = (ROOT / mod.BILL_OF_RIGHTS).read_text(encoding="utf-8") + "\nissue #99001\n"
     _hub(monkeypatch, orion_overrode=[7], outside_ranks={"orion": [8], "juniper": [9]})
-    github = FakeGitHub([_issue(n) for n in (4775, 4225, 7, 8, 9)])
+    github = FakeGitHub([_issue(n) for n in (4775, 4225, 99001, 7, 8, 9)], charter=charter)
     assert _run(monkeypatch, github, spared=None) == 0
     assert {n for _, n, _ in github.writes} == {9}
 
 
 def test_an_unreadable_chore_board_parks_nothing(monkeypatch, capsys):
     _hub(monkeypatch, order_error="Redis is down")
-    github = FakeGitHub([_issue(5)])
+    github = FakeGitHub([_issue(5)], charter="issue #4775")
     assert _run(monkeypatch, github, spared=None) == 1
     assert github.writes == []
     assert "Redis is down" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("charter", [None, "no ticket named here"])
+def test_an_unreadable_bill_of_rights_parks_nothing(monkeypatch, capsys, charter):
+    _hub(monkeypatch)
+    github = FakeGitHub([_issue(5)], charter=charter)
+    assert _run(monkeypatch, github, spared=None) == 1
+    assert github.writes == []
+    assert "Parked nothing" in capsys.readouterr().out
 
 
 def test_one_run_is_capped(monkeypatch, capsys):

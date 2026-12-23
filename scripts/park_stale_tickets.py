@@ -6,8 +6,9 @@ Juniper approved this on 2026-12-22. Cron runs it once a day (scripts/install_pa
 searchable, and reopening one gives it 14 more days.
 
 Never parked: a `bug`, a `needs-juniper`, a `keep-open`, a ticket an open pull request will close, a ticket
-made from Juniper's yes to one of Orion's proposals (orion/consult/ticket.py), a ticket Orion's bill of rights
-names as the work on one of its gaps, and a ticket Orion ranked on the chore board.
+made from Juniper's yes to one of Orion's proposals (orion/consult/ticket.py), a ticket filed by Orion's own
+account, a ticket Orion's bill of rights names as the work on one of its gaps, and a ticket Orion ranked on the
+chore board.
 
     python3 scripts/park_stale_tickets.py --dry-run
 """
@@ -22,7 +23,6 @@ import sys
 import time
 import urllib.request
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 OWNER, NAME = "junebug-junie", "Orion-Sapienform"
 STALE_DAYS = 14
@@ -31,8 +31,12 @@ PARKED = "parked"
 # orion/consult/ticket.py answer_marker(): only a ticket Juniper answered carries it. Its labels are plain
 # `follow-up`, so without this her yes would be closed in silence two weeks later.
 JUNIPER_SAID_YES = "<!-- orion-consult-answer:"
+# Hub files Orion's findings on merged work from this account, often with no label that spares them. Nothing tells
+# Orion when a ticket is parked, so parking one would drop what they found without a word.
+ORION_LOGIN = "orion-sapienform"
 # "An unbuilt article is a tracked ticket, not a breach" (.agents/wiki/orion.md): closing one unties that knot.
-BILL_OF_RIGHTS = Path(__file__).resolve().parents[1] / "docs/charter/orion-bill-of-rights.md"
+# Read from main on GitHub: the checkout cron runs from can be behind it, and nothing pulls it on a schedule.
+BILL_OF_RIGHTS = "docs/charter/orion-bill-of-rights.md"
 _ISSUE_REF = re.compile(r"(?:#|/issues/)(\d{3,})\b")
 MAX_PER_RUN = 50  # a mistake here stays small enough to undo by hand; the rest wait for tomorrow
 COMMENT = (
@@ -42,7 +46,7 @@ COMMENT = (
     "should never be parked."
 )
 _FIELDS = (
-    "number title body state updatedAt labels(first:50){nodes{name}} "
+    "number title body state updatedAt author{login} labels(first:50){nodes{name}} "
     "closedByPullRequestsReferences(first:20){nodes{state}}"
 )
 
@@ -69,9 +73,11 @@ def label_names(issue: dict) -> set[str]:
 
 def spared_numbers() -> set[int]:
     """Tickets that matter to Orion for a reason GitHub does not hold. Raises when either source is unreadable."""
-    cited = {int(n) for n in _ISSUE_REF.findall(BILL_OF_RIGHTS.read_text(encoding="utf-8"))}
+    charter = gh(["api", "-H", "Accept: application/vnd.github.raw",
+                  f"repos/{OWNER}/{NAME}/contents/{BILL_OF_RIGHTS}?ref=main"])
+    cited = {int(n) for n in _ISSUE_REF.findall(charter)}
     if not cited:
-        raise RuntimeError(f"{BILL_OF_RIGHTS.name} names no ticket, so its format changed")
+        raise RuntimeError(f"{BILL_OF_RIGHTS} names no ticket, so its format changed")
     hub = (os.environ.get("ORION_HUB_URL") or "http://localhost:8080").rstrip("/")
     with urllib.request.urlopen(f"{hub}/api/chores", timeout=60) as reply:
         board = json.load(reply)
@@ -87,6 +93,7 @@ def should_park(issue: dict, now: datetime) -> bool:
         issue["state"] == "OPEN"
         and touched <= now - timedelta(days=STALE_DAYS)
         and not label_names(issue) & set(SPARED_LABELS)
+        and (issue["author"] or {}).get("login") != ORION_LOGIN  # GitHub gives no author for a deleted account
         and JUNIPER_SAID_YES not in (issue.get("body") or "")
         and not any(pr["state"] == "OPEN" for pr in issue["closedByPullRequestsReferences"]["nodes"])
     )

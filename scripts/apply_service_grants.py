@@ -296,6 +296,8 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     try:
         if args.readonly_report:
+            if not migrate.container_running(os.environ)[0]:
+                return 0  # not the host with the database (circe)
             for line in readonly_report():
                 print(line)
             return 0

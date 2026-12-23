@@ -19,6 +19,8 @@ POST /api/chores/lived
      "concern_id": str, "seated": bool}
     The last two are optional and come with an offer: Prime's concern id, and whether it
     held a slot (false: it was on Prime's waiting list). They go into the row's payload.
+    The concern id is also kept with the day, so Prime can see that a chore it still
+    holds after midnight was already offered.
     Prime tells Hub the offer or the refusal happened. Hub writes the temporal
     row first, then the day on the progress string. The page does not call this.
 
@@ -582,7 +584,8 @@ async def post_lived(body: LivedBody, request: Request) -> dict[str, Any]:
     if not wrote:
         return {"stored": False}
     try:
-        await redis.set(PROGRESS_KEY, dump_progress(note_lived(progress, body.verb, body.issue, body.day)))
+        await redis.set(PROGRESS_KEY, dump_progress(note_lived(
+            progress, body.verb, body.issue, body.day, concern_id=body.concern_id)))
     except Exception as exc:  # noqa: BLE001
         logger.warning("chore_progress_unwritten err=%s", type(exc).__name__)
         return {"stored": False}

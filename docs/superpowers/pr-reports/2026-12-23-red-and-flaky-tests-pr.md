@@ -178,6 +178,8 @@ The code-review skill was called by name in a subagent, but it hung for 10 minut
 
 orion-prediction voids such a bet instead of grading it. It copies `orion/` into its image, so it needs a rebuild after merge. Until then a bet on that table would be graded; none of the 190 bet rows names it. The deploy needs Juniper's yes.
 
+After that rebuild, one check is owed. Ask the running orion-prediction container whether `self_graded_tables` names `orion_project_session` for a query on it. UNVERIFIED live until then. No real void will show it soon, because no bet names the table.
+
 orion-hub needs no rebuild for this. It lists only tables Orion's read role can read whole, and that role can read only some columns of `orion_project_session`, so Hub never offered it.
 
 ```bash

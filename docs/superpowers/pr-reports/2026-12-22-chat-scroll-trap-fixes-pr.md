@@ -20,7 +20,7 @@ Fixes #5726
 
 ## What this changes
 
-Nothing Juniper or Orion can see in Hub. It only affects coding tools: the browser check now fails when the harness card miscounts its steps, and when page code moves the chat by `focus()`, `scrollIntoViewIfNeeded()` or a hash that names a row.
+Nothing Juniper or Orion can see in Hub. It only affects coding tools: the browser check now fails when the harness card miscounts its steps, and when page code moves the chat by `focus()`, `scrollIntoViewIfNeeded()` or a hash that names a row. A text test also stops page code from using `reportValidity()` or changing the page's address to a row.
 
 ## What this does not do
 
@@ -31,13 +31,15 @@ It changes no page code and needs no deploy. It does not put PR #5693 on the run
 - The step-count check now takes the chat thread off the page for two harness steps and puts it back for one. The card must read "1 step" over row #0.
 - The scroll trap also reports a `focus()` that moves the chat, `scrollIntoViewIfNeeded()`, and a hash change that names a chat row.
 - The trap's allow-list matches `keepLineInView` only in `consult.js` and `replyToOrionMessage` only in `app.js`, by whole name.
+- A second step-count check presses the real Clear button mid-turn. The next step must start a card that reads "1 step".
+- The text test bans `reportValidity()` and address writes (`location.hash`, `location.href`, `assign`, `replace`) in every page file. The one allowed is `'chat'`, which names no row.
 - The trap is on all three pages the check opens, including the one that loads without `chat-scroll.js`.
 - A new check presses "No, because…" on a brief: the cursor goes to the reason box and chat stays put.
 - The merged report for PR #5693 is corrected where it said more than the tests proved, and gains Firefox and WebKit results.
 
 ## Outcome moved
 
-On main, the old (wrong) step count passes all 103 checks. Here it fails one. Four kinds of stray jump that main's trap lets through fail here with the file and line named.
+On main, the old (wrong) step count passes all 103 checks. Here it fails two. Four kinds of stray jump that main's trap lets through fail here with the file and line named.
 
 ## Current architecture
 
@@ -45,11 +47,12 @@ On main, the old (wrong) step count passes all 103 checks. Here it fails one. Fo
 
 ## Architecture touched
 
-That one test file. No service code, contract or config.
+Two test files. No service code, contract or config.
 
 ## Files changed
 
-- `services/orion-hub/evals/consult_fold_browser.py`: the trap, the step-count check, the reason-box check.
+- `services/orion-hub/evals/consult_fold_browser.py`: the trap, two step-count checks, the reason-box check.
+- `services/orion-hub/tests/test_session_threads_js.py`: the ban on `reportValidity()` and address writes.
 - `docs/superpowers/pr-reports/2026-12-22-chat-holds-reading-place-pr.md`: corrected claims and browser results for PR #5693.
 - `docs/superpowers/pr-reports/2026-12-22-chat-scroll-trap-fixes-pr.md`: this report.
 
@@ -79,19 +82,24 @@ pytest tests/test_consult_js.py tests/test_session_threads_js.py tests/test_agen
 
 ```text
 python services/orion-hub/evals/consult_fold_browser.py   (mocked API and socket, nothing live)
-Chromium 161: 106 passed, 0 failed
-Firefox 162:  105 passed, 1 failed
-WebKit 27.2 (Playwright 1.66 image, Linux build, not Safari itself): 105 passed, 1 failed
+Chromium 161: 108 passed, 0 failed
+Firefox 162:  107 passed, 1 failed
+WebKit 27.2 (Playwright 1.66 image, Linux build, not Safari itself): 107 passed, 1 failed
 The one failure is the same in both. It needs a scrollbar that takes width; theirs does not.
 One earlier Firefox run stopped at a page-load timeout while three browsers ran at once. Alone it finished.
 
 Faults planted in scratch copies, one per run (Chromium):
-the old step count put back                      1 failed: "3 STEPS", row "#2"
+the old step count put back                      2 failed: "3 STEPS", row "#2" (thread gone; Clear pressed)
 row.focus() after a harness step                 3 failed, names agent-claude-trace.js:202
-row.scrollIntoViewIfNeeded()                     3 failed, names agent-claude-trace.js:202   (before the second review's fixes)
-location.hash = a row's id                       3 failed, names the hash                    (before the second review's fixes)
+row.scrollIntoViewIfNeeded()                     3 failed, names agent-claude-trace.js        (run again on the final trap)
+location.hash = a row's id                       3 failed, names the hash               (run again on the final trap)
+location.hash = '#50%'                           0 failed, no page error: the trap does not throw
+replyToOrionMessage in a new retro-app.js        3 failed, names retro-app.js
 replyToOrionMessageSoon in app.js scrolls chat   3 failed, names app.js
 any focus() in chat counts (the first rule)      2 failed, names consult.js:584
+
+Faults planted for the text test (pytest), one per run, in consult.js:
+reasonBox.reportValidity() / location.hash = row.id / location.href = "#" + row.id    each fails it
 ```
 
 ## Docker/build/smoke checks
@@ -113,10 +121,16 @@ None. No service code changed.
   - Evidence: new check; the first rule put back fails it.
 - Finding (review of this branch): a hash such as `#50%` made the trap throw. The allow-list also let through `retro-app.js`.
   - Fix: the hash is read inside a try; the file names must follow a slash.
-  - Evidence: by reading; nothing sets such a hash or has such a file today.
+  - Evidence: both planted on the final trap (above).
 - Finding (review of this branch): the report graded "a current Safari" low without testing Safari.
   - Fix: Safari is medium until it is seen there.
   - Evidence: the corrected report.
+- Finding (Orion's review): nothing stopped new code from using `reportValidity()` or a row's hash; two faults were not run on the final trap; no check pressed Clear.
+  - Fix: the text test bans both; the faults were run again; a Clear check is added.
+  - Evidence: the planted faults above.
+- Finding (review of those fixes): the ban missed `+=`, `["hash"]` and `?.assign`, and would have failed a harmless variable named `location`.
+  - Fix: a tighter pattern.
+  - Evidence: nine forms it must catch and six it must leave alone, all as expected.
 
 ## Restart required
 
@@ -128,7 +142,7 @@ No restart required.
 
 - Severity: low
 - Concern: the trap sees only code the check runs, and four ways to scroll are outside it (listed above).
-- Mitigation: the text test from PR #5693 still bans direct scroll writes in the page files that name the thread.
+- Mitigation: the text test from PR #5693 still bans direct scroll writes in the page files that name the thread, and now `reportValidity()` and address writes in every page file.
 - Issues opened: issue #5726 (closed by this), issue #5727 (live proof for PR #5693, still open).
 
 ## PR link

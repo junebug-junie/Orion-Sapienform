@@ -650,6 +650,22 @@ def run() -> int:
         check(rows.count() == 1 and head.lower().endswith("1 step") and first.startswith("#0 "),
               f"two harness steps with no thread, then one with it: the card counts the row it shows ({rows.count()} row, {head!r}, {first[:12]!r})")
 
+        # She presses Clear while a turn is running. The thread stays on the page, empty; the next step starts a new card.
+        fresh()
+        for _ in range(2):
+            frame({"kind": "claude_step", "correlation_id": "wiped", "step": step})
+        rows = page.locator("#claude-live-wiped .agent-live-trace__step")
+        page.wait_for_timeout(200)
+        had = rows.count()
+        page.evaluate("() => document.getElementById('clearButton').click()")   # it sits in a dialog that is closed here
+        left = page.evaluate("() => document.getElementById('conversation').children.length")
+        frame({"kind": "claude_step", "correlation_id": "wiped", "step": step})
+        page.wait_for_timeout(200)
+        head = page.locator("#claude-live-wiped .agent-live-trace__heading").inner_text() if rows.count() else ""
+        first = rows.first.inner_text() if rows.count() else ""
+        check(had == 2 and left == 0 and rows.count() == 1 and head.lower().endswith("1 step") and first.startswith("#0 "),
+              f"Clear pressed mid-turn: the next step's card counts the row it shows ({had} rows, {left} left, then {rows.count()} row, {head!r}, {first[:12]!r})")
+
         # She opens a thread at the bottom and reads from its top. A late picture or a tab switch must not carry her to the end.
         for name in ("a late picture", "a message while another tab was open"):
             fresh()

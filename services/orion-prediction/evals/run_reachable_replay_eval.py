@@ -35,6 +35,8 @@ from app import reachable as R  # noqa: E402
 from app.store import JUNIPER_MESSAGE_SQL, PostgresStore  # noqa: E402
 
 # Save this as the --send-times file: scripts/orion_sql_read.py "<SEND_TIMES_SQL>" > FILE
+# l.created_at is when the row was saved (the database's now()), before and after the fix. It is never the send time,
+# so rows saved after the fix are in the file too, and their save time is what hides them from earlier forecasts.
 SEND_TIMES_SQL = (
     "SELECT json_agg(json_build_array(l.correlation_id, l.created_at, c.t)) FROM chat_history_log l JOIN (SELECT correlation_id, "
     "min(ts) AS t FROM cockpit_turn_sighting GROUP BY 1) c ON c.correlation_id = l.correlation_id "

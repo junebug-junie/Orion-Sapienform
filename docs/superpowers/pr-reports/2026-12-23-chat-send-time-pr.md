@@ -93,5 +93,5 @@ orion-hub and orion-prediction, together or prediction first. Hub first would gr
 ## Risks / concerns
 
 - Medium: grades mix old and new stamps until the old rows age out (120 days of training, 14 days for the attention alarm).
-- Low: `orion/substrate/causal_geometry_channels.py` reads the same time as "when she wrote". From the deploy on its readings line up with her sending, not with the reply's end, so a comparison across the deploy date mixes the two.
+- Low: `orion/substrate/causal_geometry_channels.py` reads the same time as "when she wrote". From the deploy on its readings line up with her sending, not with the reply's end, so a comparison across the deploy date mixes the two. No migration: the pairwise reading loads 21 days (7 plus a 14-day profile) and the whole-body reading 30, so they hold only send times 21 and 30 days after the deploy. Hourly whole-body rows already stored keep the old times.
 - Low: PR #5763 edits `turn_orchestrator.py` and `chat_history.py` too, so whichever merges second may conflict.

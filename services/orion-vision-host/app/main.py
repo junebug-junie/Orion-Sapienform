@@ -611,15 +611,16 @@ app = FastAPI(title="Orion Vision Host", version="0.1.0", lifespan=lifespan)
 
 def model_degraded_reasons(models: Dict[str, Any]) -> list[str]:
     """``body_embedder_fallback:<loaded id>`` per fallen-back embedder slot, and
-    ``osnet_shadow_failed`` when the shadow OSNet vector cannot load."""
+    ``osnet_shadow_failed`` / ``adaface_shadow_failed`` when a shadow vector's model cannot load."""
     out: list[str] = []
     for st in (models.get("body_embedder") or {}).values():
         if st.get("fallback"):
             reason = f"body_embedder_fallback:{st.get('loaded')}"
             if reason not in out:
                 out.append(reason)
-    if (models.get("osnet_shadow") or {}).get("state") == "failed":
-        out.append("osnet_shadow_failed")
+    for shadow in ("osnet_shadow", "adaface_shadow"):
+        if (models.get(shadow) or {}).get("state") == "failed":
+            out.append(f"{shadow}_failed")
     return out
 
 
@@ -628,7 +629,7 @@ async def health():
     return {
         # The models that actually loaded: requested vs loaded body embedder
         # (SigLIP2 falls back to SigLIP v1 under transformers 4.49.0) and the
-        # OSNet shadow vector's state, VRAM and vector count.
+        # state, VRAM and vector count of the OSNet and AdaFace shadow vectors.
         "models": service.runner.model_status() if service.runner else {},
         "ok": True,
         "service": settings.SERVICE_NAME,

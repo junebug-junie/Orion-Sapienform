@@ -9,7 +9,7 @@ observation fans out to N rows in ``vision_crop_observation`` (crop_id =
 window) is supposed to skip embeddings for boxes in a no-embed zone. This
 module does not trust that: it recomputes each box's zone from
 ``config/vision_zones.yaml`` and drops ``embedding``/``embedding_ref``,
-``thumb_ref``, the face fields and the OSNet vector if EITHER the producer-declared zone or the
+``thumb_ref``, the face fields, the OSNet vector and the AdaFace fields if EITHER the producer-declared zone or the
 recomputed zone is a no-embed zone, and it sets ``zone_no_embed`` from the
 config -- never from the zone's name. No configured zone is no-embed since
 2026-10-15 (Juniper lifted the patio rule; manual_migration_walkway_privacy_v2.sql
@@ -105,6 +105,7 @@ def build_crop_rows(
         face_thumb_ref = crop.face_thumb_ref
         face_score = crop.face_score
         osnet_embedding = crop.osnet_embedding
+        adaface_embedding = crop.adaface_embedding
         zone_no_embed = zone in forbidden
         # A box placed outside the patio by its bottom-center can still hold
         # patio pixels: any overlap with a no-embed zone strips the vector and
@@ -115,7 +116,7 @@ def build_crop_rows(
             zones, crop.box_xyxy, obs.frame_width or 0, obs.frame_height or 0)
         if zone_no_embed or fail_closed or touches:
             if any(v is not None for v in (embedding, embedding_ref, thumb_ref, face_embedding, face_thumb_ref,
-                                           osnet_embedding)):
+                                           osnet_embedding, adaface_embedding)):
                 logger.warning(
                     "vision_crop_embedding_dropped observation_id=%s index=%s zone=%s "
                     "(producer sent an embedding for a no-embed zone)",
@@ -128,6 +129,8 @@ def build_crop_rows(
             face_thumb_ref = None
             face_score = None
             osnet_embedding = None
+            adaface_embedding = None
+        has_adaface = adaface_embedding is not None
         rows.append({
             "crop_id": f"{obs.observation_id}:{idx}",
             "observation_id": obs.observation_id,
@@ -152,6 +155,12 @@ def build_crop_rows(
             "embedding_model_id": crop.embedding_model_id if embedding is not None else None,
             "osnet_embedding": [float(v) for v in osnet_embedding] if osnet_embedding is not None else None,
             "osnet_model_id": crop.osnet_model_id if osnet_embedding is not None else None,
+            # Shadow AdaFace vector (manual_migration_vision_adaface_v1.sql): all five or none.
+            "adaface_embedding": [float(v) for v in adaface_embedding] if has_adaface else None,
+            "adaface_model_id": crop.adaface_model_id if has_adaface else None,
+            "adaface_norm": crop.adaface_norm if has_adaface else None,
+            "adaface_face_px": crop.adaface_face_px if has_adaface else None,
+            "adaface_face_prob": crop.adaface_face_prob if has_adaface else None,
             # The frame the detector saw (manual_migration_vision_motion_story_edges_v1.sql):
             # the motion stories measure each box against its own camera's frame.
             "frame_width": int(obs.frame_width) if obs.frame_width else None,
@@ -165,12 +174,14 @@ _INSERT_TMPL = """
         (crop_id, observation_id, stream_id, camera_id, artifact_id, observed_at,
          label, score, box_xyxy, zone, embedding_ref, embedding, thumb_ref, zone_no_embed,
          face_embedding, face_score, face_thumb_ref,
-         embedding_model_id, osnet_embedding, osnet_model_id{cols})
+         embedding_model_id, osnet_embedding, osnet_model_id,
+         adaface_embedding, adaface_model_id, adaface_norm, adaface_face_px, adaface_face_prob{cols})
     VALUES
         (:crop_id, :observation_id, :stream_id, :camera_id, :artifact_id, :observed_at,
          :label, :score, :box_xyxy, :zone, :embedding_ref, :embedding, :thumb_ref, :zone_no_embed,
          :face_embedding, :face_score, :face_thumb_ref,
-         :embedding_model_id, :osnet_embedding, :osnet_model_id{vals})
+         :embedding_model_id, :osnet_embedding, :osnet_model_id,
+         :adaface_embedding, :adaface_model_id, :adaface_norm, :adaface_face_px, :adaface_face_prob{vals})
     ON CONFLICT (crop_id) DO NOTHING
 """
 _INSERT_SQL = _INSERT_TMPL.format(cols=", frame_width, frame_height", vals=", :frame_width, :frame_height")

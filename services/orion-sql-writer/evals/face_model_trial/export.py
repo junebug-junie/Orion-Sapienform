@@ -5,7 +5,11 @@ READ ONLY on the database. Writes <bundle>/meta.json and <bundle>/vec.npz. The b
 picture paths and face vectors of real people: keep it on the host, never commit it. People are
 stored as numbers, not names.
 
-    DSN=postgresql://... python3 evals/face_model_trial/export.py <bundle dir>
+    DSN=postgresql://... python3 evals/face_model_trial/export.py <bundle dir> [--live]
+
+--live: the crops the camera host itself gave an AdaFace vector, named or not. Then the strangers are real: groups
+in no album. ada.npz is written here too, from the database. A group is left out when it has a label, or holds an
+album picture, or holds only pictures that lost their name (refused, or under two names).
 
 Run it on athena, from services/orion-sql-writer: it needs the vision host's picture folder. Use the
 orion_sql_writer role, which can read every table below; the transaction is read only. orion_readonly cannot run
@@ -31,6 +35,14 @@ THUMBS = Path(os.environ.get("VISION_CROP_THUMB_DIR", "/mnt/telemetry/orion-visi
 COLUMNS = {"body": 5, "face": 6}
 QUERY = text("SELECT crop_id, camera_id, observed_at, individual_id, face_thumb_ref, embedding, face_embedding "
              "FROM vision_crop_observation WHERE crop_id = ANY(:ids)")
+
+# One recipe at a time: vectors and lengths from two model ids are never compared. The newest one is used.
+LIVE_MODEL = text("SELECT adaface_model_id FROM vision_crop_observation WHERE adaface_embedding IS NOT NULL "
+                  "ORDER BY observed_at DESC LIMIT 1")
+LIVE_QUERY = text("SELECT c.crop_id, c.camera_id, c.observed_at, c.individual_id, c.face_thumb_ref, c.embedding, c.face_embedding, "
+                  "c.adaface_embedding, c.adaface_norm, c.adaface_face_px, i.label "
+                  "FROM vision_crop_observation c LEFT JOIN vision_individual i USING (individual_id) "
+                  "WHERE c.adaface_embedding IS NOT NULL AND c.adaface_model_id = :model")
 
 # desired_exemplars leaves out the answers to "Is this X?" cards (confirm_no and friends), which live only here.
 CARD_ANSWERS = text("SELECT person_label, crop_id, polarity FROM vision_person_exemplar "
@@ -69,7 +81,17 @@ def face_file(ref, files: dict):
     return files.get(ref.split(":")[-1]) if ref else None
 
 
+def live_rows(rows: list, person: dict, touched: set) -> list:
+    """Album pictures, plus groups that are in no album and carry no label: the real strangers.
+    ``touched``: every picture any label speaks about, so a refused picture does not become a stranger."""
+    known_groups = {r[3] for r in rows if r[3] and (r[0] in touched or r[10])}
+    return [r for r in rows if r[0] in person or (r[3] and r[3] not in known_groups)]
+
+
 def main() -> int:
+    live = "--live" in sys.argv
+    if live:
+        sys.argv.remove("--live")
     if len(sys.argv) != 2:
         print(__doc__)
         return 2
@@ -83,18 +105,26 @@ def main() -> int:
     rows: list = []
     with create_engine(os.environ["DSN"]).connect() as conn:
         conn.execute(text("SET TRANSACTION READ ONLY"))
-        person, two_names = album_people(labels(conn, tz), pm.not_a_person_names(conn))
-        ids = list(person)
+        said = labels(conn, tz)
+        person, two_names = album_people(said, pm.not_a_person_names(conn))
+        if live:
+            model = conn.execute(LIVE_MODEL).scalar()
+            print(f"live vectors from {model}")
+            rows = live_rows(conn.execute(LIVE_QUERY, {"model": model}).fetchall(), person, {r["crop_id"] for r in said})
+        ids = [] if live else list(person)
         for i in range(0, len(ids), 1000):
             rows += conn.execute(QUERY, {"ids": ids[i:i + 1000]}).fetchall()
     if not rows:
-        print("no labelled crops")
+        print("no live AdaFace vectors yet" if live else "no labelled crops")
         return 2
     code = {name: i for i, name in enumerate(sorted(set(person.values())))}
-    meta = [{"p": code[person[r[0]]], "cam": r[1], "day": r[2].astimezone(tz).date().isoformat(), "ind": r[3],
-             "fref": bool(r[4]), "fthumb": face_file(r[4], files)} for r in rows]
+    meta = [{"p": code[person[r[0]]] if r[0] in person else -1, "cam": r[1], "day": r[2].astimezone(tz).date().isoformat(), "ind": r[3],
+             "fref": bool(r[4]), "fthumb": face_file(r[4], files),
+             **({"px": r[9]} if live else {})} for r in rows]
     np.savez(out / "vec.npz", **{k: _stack(rows, c) for k, c in COLUMNS.items()})
-    (out / "meta.json").write_text(json.dumps({"meta": meta}))
+    if live:
+        np.savez(out / "ada.npz", emb=_stack(rows, 7), qual=np.array([r[8] if r[8] is not None else np.nan for r in rows], np.float32))
+    (out / "meta.json").write_text(json.dumps({"meta": meta, "live": live}))
     found, lost = (sum(m["fref"] and (m["fthumb"] is None) is gone for m in meta) for gone in (False, True))
     print(f"{len(meta)} crops, {len(code)} people, {found} face pictures; {two_names} crops dropped for carrying two names; "
           f"{lost} face pictures named in the database but not on disk")

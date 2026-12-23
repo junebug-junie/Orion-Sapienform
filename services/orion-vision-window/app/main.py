@@ -68,7 +68,8 @@ def _person_boxes(items: List[Tuple[VisionArtifactPayload, float]]) -> List[Tupl
 # Additive VisionCropV1 keys, dropped while None so a writer whose schema
 # predates them (extra="forbid") keeps accepting every crop it can store.
 _OPTIONAL_CROP_KEYS = ("face_embedding", "face_score", "face_thumb_ref",
-                       "embedding_model_id", "osnet_embedding", "osnet_model_id")
+                       "embedding_model_id", "osnet_embedding", "osnet_model_id",
+                       "adaface_embedding", "adaface_model_id", "adaface_norm", "adaface_face_px", "adaface_face_prob")
 
 
 def _crop_payload(obs: Any) -> Dict[str, Any]:

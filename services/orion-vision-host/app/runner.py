@@ -20,7 +20,11 @@ from orion.vision.caption_echo import CAPTION_PROMPT, strip_echoed_prompt_prefix
 from .artifacts import merge_result_inputs
 from .box_thresholds import apply_box_thresholds, resolve_box_thresholds
 from .caption_sanitize import sanitize_answer, sanitize_caption
+from .adaface_shadow import MODEL_ID as ADAFACE_MODEL_ID
+from .adaface_shadow import AdafaceShadow
 from .crop_embeddings import (
+    CROP_KEYS,
+    VECTOR_KEYS,
     ThumbRateLimiter,
     ThumbStore,
     attach_crop_embeddings,
@@ -272,6 +276,11 @@ class VisionRunner:
             enabled=bool(getattr(settings, "VISION_OSNET_SHADOW_ENABLED", True)),
             weights_path=str(getattr(settings, "VISION_OSNET_WEIGHTS_PATH", "") or ""),
         )
+        # Shadow face vector (app/adaface_shadow.py), same containment.
+        self.adaface = AdafaceShadow(
+            enabled=bool(getattr(settings, "VISION_ADAFACE_ENABLED", True)),
+            weights_path=str(getattr(settings, "VISION_ADAFACE_DIR", "") or ""),
+        )
 
     def _is_enabled(self, name: str) -> bool:
         return name in self.enabled
@@ -333,6 +342,8 @@ class VisionRunner:
             # Only where crop embeddings can run (a captioner-only host such as
             # the circe Qwen lane never loads it; the crop path loads lazily).
             self.osnet.warm(device)
+        if self.adaface.enabled and self._is_enabled("embed_image"):
+            self.adaface.warm(device)
         return warmed
 
     def model_status(self) -> Dict[str, Any]:
@@ -340,13 +351,14 @@ class VisionRunner:
 
         ``body_embedder``: per embedder slot, the requested id, the loaded id,
         and whether the loader fell back (SigLIP2 -> SigLIP v1 today).
-        ``osnet_shadow``: app/osnet_shadow.py's status.
+        ``osnet_shadow``, ``adaface_shadow``: app/osnet_shadow.py ShadowModel's status.
         """
         body = {
             f"{k.profile}@{k.device}": dict(v) for k, v in sorted(
                 self.models.embedder_status.items(), key=lambda kv: (kv[0].profile, kv[0].device))
         }
-        return {"body_embedder": body, "osnet_shadow": self.osnet.status()}
+        return {"body_embedder": body, "osnet_shadow": self.osnet.status(),
+                "adaface_shadow": self.adaface.status()}
 
     def _warm_profile_backend(self, p: ProfileDef, device: str) -> None:
         dtype = self._resolve_dtype(p)
@@ -984,8 +996,7 @@ class VisionRunner:
                 # whole-frame embedding. Strip any partial vectors.
                 logger.warning(f"[CROP] crop embeddings failed, detections kept: {exc}")
                 for o in objects:
-                    for k in ("embedding", "embedding_ref", "thumb_ref", "face_embedding", "face_score",
-                              "face_thumb_ref", "embedding_model_id", "osnet_embedding", "osnet_model_id"):
+                    for k in CROP_KEYS:
                         o.pop(k, None)
                 crop_stats = {"error": 1, "error_detail": str(exc)[:200]}
 
@@ -1009,7 +1020,7 @@ class VisionRunner:
             "undersized_dropped": undersized_dropped,
             # Crop vectors ride the bus inline (VisionObject.embedding); the
             # on-disk debug copy keeps the ref only, not a second vector store.
-            "objects": [{k: v for k, v in o.items() if k not in ("embedding", "face_embedding", "osnet_embedding")}
+            "objects": [{k: v for k, v in o.items() if k not in VECTOR_KEYS}
                         for o in objects],
         }
         json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -1070,9 +1081,10 @@ class VisionRunner:
             min_score = p.params.get("crop_embedding_min_score")
         min_score = float(box_th if min_score is None else min_score)
         thumb_store = _thumb_store()
-        face_fn = None
+        face_fn = adaface_fn = None
         if request.get("want_crop_faces") is True:
             face_fn = self._crop_face_fn(p, device)
+            adaface_fn = self.adaface.face_fn(device)
         return attach_crop_embeddings(
             objects,
             img,
@@ -1090,6 +1102,8 @@ class VisionRunner:
             body_model_id=body_model_id,
             osnet_fn=osnet_fn,
             osnet_model_id=OSNET_MODEL_ID,
+            adaface_fn=adaface_fn,
+            adaface_model_id=ADAFACE_MODEL_ID,
         )
 
     def _crop_face_fn(self, p: ProfileDef, device: str):

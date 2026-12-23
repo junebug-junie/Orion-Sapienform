@@ -44,6 +44,15 @@ class VisionObject(BaseModel):
     embedding_model_id: Optional[str] = None
     osnet_embedding: Optional[List[float]] = None
     osnet_model_id: Optional[str] = None
+    # Additive (2026-12-23, face teaches body step 1): shadow AdaFace vector of the most
+    # confident face an extra, looser finder saw in the crop (512-d, unit), the weights and recipe that made it,
+    # its length before scaling, the face's short side in frame pixels and the finder's confidence. All five or
+    # none. Can exist where ``face_embedding`` does not. Scored offline, read by nothing live.
+    adaface_embedding: Optional[List[float]] = None
+    adaface_model_id: Optional[str] = None
+    adaface_norm: Optional[float] = None
+    adaface_face_px: Optional[float] = None
+    adaface_face_prob: Optional[float] = None
 
 
 # Alias for explicit requirement
@@ -580,6 +589,13 @@ class VisionCropV1(BaseModel):
     embedding_model_id: Optional[str] = None
     osnet_embedding: Optional[List[float]] = None
     osnet_model_id: Optional[str] = None
+    # Additive (2026-12-23, face teaches body step 1): see VisionObject.adaface_embedding. Same deploy
+    # order as OSNet: orion-sql-writer before orion-vision-window before orion-vision-host.
+    adaface_embedding: Optional[List[float]] = None
+    adaface_model_id: Optional[str] = None
+    adaface_norm: Optional[float] = None
+    adaface_face_px: Optional[float] = None
+    adaface_face_prob: Optional[float] = None
 
 
 class VisionCropObservationV1(BaseModel):

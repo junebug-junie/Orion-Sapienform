@@ -98,8 +98,16 @@ def load_osnet(weights_path: Path, device: str):
     return model
 
 
-class OsnetShadow:
-    """Lazy, per-device OSNet with a failure state that never raises to the caller."""
+class ShadowModel:
+    """Lazy, per-device model with a failure state that never raises to the caller.
+    OsnetShadow below and app/adaface_shadow.AdafaceShadow say which model."""
+
+    tag: str
+    model_id: str
+    default_path: str
+    switch: str           # the env key that turns it off
+    keeps: str            # what a person crop still has when this model cannot load
+    default_loader: Callable[[Path, str], Any]
 
     def __init__(
         self,
@@ -110,8 +118,8 @@ class OsnetShadow:
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.enabled = bool(enabled)
-        self.weights_path = Path(weights_path or DEFAULT_WEIGHTS_PATH)
-        self._loader = loader or load_osnet
+        self.weights_path = Path(weights_path or self.default_path)
+        self._loader = loader or self.default_loader
         self._clock = clock
         self._lock = threading.Lock()
         self._models: Dict[str, Any] = {}
@@ -121,7 +129,7 @@ class OsnetShadow:
         self.failures = 0
         self.vram_mb: Dict[str, float] = {}
         if not self.enabled:
-            logger.info("[OSNET] shadow body vector disabled (VISION_OSNET_SHADOW_ENABLED=false)")
+            logger.info(f"[{self.tag}] shadow vector disabled ({self.switch}=false)")
 
     def _model(self, device: str):
         # One lock for every device: a first load (about 0.2 s, once per
@@ -141,8 +149,7 @@ class OsnetShadow:
                 self.failures += 1
                 self.last_error = f"load: {exc}"[:300]
                 logger.error(
-                    f"[OSNET] load FAILED device={device} path={self.weights_path} err={exc}; "
-                    f"person crops keep their SigLIP vector and get no OSNet vector "
+                    f"[{self.tag}] load FAILED device={device} path={self.weights_path} err={exc}; {self.keeps} "
                     f"(retry in {RETRY_AFTER_SEC:.0f}s)")
                 return None
             self._models[device] = m
@@ -151,37 +158,24 @@ class OsnetShadow:
             after = _cuda_allocated_mb(device)
             if before is not None and after is not None:
                 self.vram_mb[device] = round(after - before, 1)
-            logger.info(f"[OSNET] loaded {MODEL_ID} device={device} vram_mb={self.vram_mb.get(device)}")
+            logger.info(f"[{self.tag}] loaded {self.model_id} device={device} vram_mb={self.vram_mb.get(device)}")
             return m
 
     def warm(self, device: str) -> bool:
         return self.enabled and self._model(device) is not None
 
-    def embed_fn(self, device: str) -> Optional[Callable[[List[Image.Image]], np.ndarray]]:
-        """The ``osnet_fn`` for attach_crop_embeddings, or None (disabled / not loadable now)."""
-        if not self.enabled:
-            return None
-        model = self._model(device)
-        if model is None:
-            return None
+    def _ready(self, device: str) -> Any:
+        return self._model(device) if self.enabled else None
 
-        def _embed(crops: List[Image.Image]) -> np.ndarray:
-            import torch
-
-            try:
-                batch = preprocess(crops).to(device)
-                with torch.inference_mode():
-                    feats = model(batch).detach().float().cpu().numpy()
-            except Exception as exc:
-                with self._lock:
-                    self.failures += 1
-                    self.last_error = f"embed: {exc}"[:300]
-                raise
+    def _counted(self, run: Callable[[], Any]) -> Any:
+        """Run one inference. A failure is recorded for /health and raised to the caller."""
+        try:
+            return run()
+        except Exception as exc:
             with self._lock:
-                self.vectors += len(crops)
-            return feats
-
-        return _embed
+                self.failures += 1
+                self.last_error = f"embed: {exc}"[:300]
+            raise
 
     def status(self) -> Dict[str, Any]:
         if not self.enabled:
@@ -195,7 +189,7 @@ class OsnetShadow:
         return {
             "enabled": self.enabled,
             "state": state,
-            "model_id": MODEL_ID,
+            "model_id": self.model_id,
             "weights_path": str(self.weights_path),
             "devices": sorted(self._models),
             "vram_mb": dict(self.vram_mb),
@@ -203,6 +197,36 @@ class OsnetShadow:
             "failures": self.failures,
             "last_error": self.last_error,
         }
+
+
+class OsnetShadow(ShadowModel):
+    tag = "OSNET"
+    model_id = MODEL_ID
+    default_path = DEFAULT_WEIGHTS_PATH
+    switch = "VISION_OSNET_SHADOW_ENABLED"
+    keeps = "person crops keep their SigLIP vector and get no OSNet vector"
+    default_loader = staticmethod(load_osnet)
+
+    def embed_fn(self, device: str) -> Optional[Callable[[List[Image.Image]], np.ndarray]]:
+        """The ``osnet_fn`` for attach_crop_embeddings, or None (disabled / not loadable now)."""
+        model = self._ready(device)
+        if model is None:
+            return None
+
+        def _embed(crops: List[Image.Image]) -> np.ndarray:
+            import torch
+
+            def run() -> np.ndarray:
+                batch = preprocess(crops).to(device)
+                with torch.inference_mode():
+                    return model(batch).detach().float().cpu().numpy()
+
+            feats = self._counted(run)
+            with self._lock:
+                self.vectors += len(crops)
+            return feats
+
+        return _embed
 
 
 def _cuda_allocated_mb(device: str) -> Optional[float]:

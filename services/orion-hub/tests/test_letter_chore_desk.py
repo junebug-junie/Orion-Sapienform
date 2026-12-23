@@ -124,8 +124,10 @@ class World:
             assert arg == f"intention_carry:{CID}"
             return self.traces
         if sql == MOMENTS_SQL:
-            return [{"day": r["payload"]["day"], "verdict": r["verdict"], "pr_url": r["payload"].get("pr_url"),
-                     "reason": r["payload"].get("reason")} for r in self.rows if r["occurred_at"] >= arg]
+            return sorted(({"day": r["payload"]["day"], "verdict": r["verdict"], "occurred_at": r["occurred_at"],
+                            **{k: r["payload"].get(k) for k in ("pr_url", "reason", "merged_at", "merge_commit_sha", "evidence",
+                                                                "act_id", "attempt", "pr_number")}}
+                           for r in self.rows if r["occurred_at"] >= arg), key=lambda r: r["occurred_at"])
         assert sql == RUN_EVENTS_SQL and arg == RUN
         return self.run_events
 
@@ -152,7 +154,7 @@ class World:
                                clock=lambda: NOW, event_writer=self.write, hashes_loader=hashes, http=self.http)
 
     def intentions(self, **kw):
-        return IntentionDesk(pool_provider=lambda: self, durable=self, outreach_provider=lambda: None, clock=lambda: NOW,
+        return IntentionDesk(pool_provider=lambda: self, durable=self, clock=lambda: NOW, outreach_provider=kw.pop("outreach_provider", lambda: None),
                              letter_desk=kw.pop("letter_desk", self.desk()), cortex_kickoff=self.kickoff,
                              notify_provider=lambda: pytest.fail("a letter fix never sends an email"), **kw)
 

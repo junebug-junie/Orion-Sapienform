@@ -47,6 +47,11 @@ A fix picked from a daily letter (``letter_chore``, route ``letter_chore_pr``) i
 (scripts/cortex_kickoff.py), not straight at orion-durable-runs. The registry is still asked first, so a re-sent order
 follows the run that exists. Its state, its events and the check that the whole letter was read are in
 scripts/letter_chore_desk.py. No email is ever sent for one.
+
+The live check of that fix once it is merged (``letter_verify``, route ``letter_verify_chat``) starts through Cortex too, at
+system priority, and reports into Juniper's chat like ``chat_thread``. Its start is told there once, under its own
+correlation id. Its verdict is worked out and stored (scripts/letter_verify_desk.py) only after the reply's
+``chat_history_log`` row exists, so a reply a content guard refused leaves no verdict from this path.
 """
 
 from __future__ import annotations
@@ -61,7 +66,7 @@ from typing import Any, Callable, Mapping, Optional
 from fastapi import APIRouter
 
 from orion.chores.board import ORION_KEY, PROGRESS_KEY, dump_order, order_from_raw
-from orion.chores import letter_chore
+from orion.chores import letter_chore, letter_verify
 from orion.chores.now_read import read_chore_now
 from orion.chores.turn import (
     apply_reply,
@@ -103,6 +108,7 @@ from orion.dig.project_plan import (
 from orion.dig.project_now import read_project_now
 from orion.prime.intention import MIN_RUN_ROOM_SEC, adapter_for, carry_prompt
 from orion.prime.intention_sources import letter_chore as letter_adapter
+from orion.prime.intention_sources import letter_verify as check_adapter
 from orion.prime.intention_sources import project_choice as project_choice_adapter
 from orion.prime.intention_sources import project_step as project_step_adapter
 from orion.projects.hecate_session import plan_has_next_step
@@ -402,8 +408,15 @@ class IntentionDesk:
         try:
             async with pool.acquire() as conn:
                 # A letter's row is read here, not in the adapter: Prime imports the adapters and may not read letters.
-                fetch = fetch_letter if adapter is letter_adapter else adapter.fetch
-                row = await fetch(conn, order.event_ref)
+                if adapter is check_adapter:
+                    row = None  # Hub's own rows, read below
+                else:
+                    row = await (fetch_letter if adapter is letter_adapter else adapter.fetch)(conn, order.event_ref)
+            if adapter is check_adapter:
+                if self._letter_desk is None or self._outreach_provider() is None:
+                    return self._result(order, "unavailable", detail="the letter check is not wired in this Hub yet")
+                row = await self._letter_desk.verify.row(
+                    order.event_ref, lambda: self._outreach_provider().juniper_session_id())
         except Exception as exc:  # noqa: BLE001 -- DB down
             return self._result(order, "unavailable", detail=f"store: {type(exc).__name__}: {exc}")
         src = adapter.adapt(order.event_ref, row, why=order.why, now=self._clock())
@@ -429,13 +442,15 @@ class IntentionDesk:
                     await self._record_chore_rank(order)
                 if src.source == letter_chore.SOURCE and self._letter_desk is not None:
                     await self._letter_desk.taken(order, src.route_target, at=ordered_at)
+                if src.source == letter_verify.SOURCE:
+                    await self._check_started(order, src, at=ordered_at)
                 return self._result(order, "exists", src=src)
         except DurableUnavailable as exc:
             return self._result(order, "unavailable", detail=f"durable_runs: {exc}")
         if self._clock() >= src.horizon_at - timedelta(seconds=MIN_RUN_ROOM_SEC):
             return self._result(order, "refused", src=src,
                                 detail=f"the concern's horizon ({src.horizon_at.isoformat()}) leaves no room for a run")
-        if src.source == letter_chore.SOURCE:
+        if src.source in letter_chore.SOURCES:
             return await self._order_letter(order, src)
         if src.source == "chore":
             read_chore_now(self._durable_runs_url, issue=int(src.route_target or 0),
@@ -517,29 +532,57 @@ class IntentionDesk:
         return self._result(order, "submitted", src=src)
 
     async def _order_letter(self, order: IntentionOrderV1, src: IntentionSourceV1) -> IntentionOrderResultV1:
-        """Start a letter fix through Cortex. Only a brief that breaks its contract is refused; the rest is asked again."""
+        """Start a letter fix, or the live check of one, through Cortex. Only a brief that breaks its contract is refused; the rest is asked again."""
         if self._letter_desk is None or self._cortex_kickoff is None:
             return self._result(order, "unavailable", detail="the letter chore is not wired in this Hub")
+        is_check = src.source == letter_verify.SOURCE
         try:
-            src = await self._letter_desk.prepare(order, src)
+            src = src if is_check else await self._letter_desk.prepare(order, src)
         except LetterChoreUnavailable as exc:
             return self._result(order, "unavailable", detail=str(exc))
         try:
             request = build_carry_request(order, src)
         except ValueError as exc:
             return self._result(order, "refused", detail=f"the order does not fit its contract: {_contract_words(exc)}")
-        answer, said = await self._cortex_kickoff(request, label=f"letter fix {src.route_target}")
+        answer, said = await self._cortex_kickoff(request, label=order.event_ref)
         said = self._letter_desk.clean(said)[:300]
         if answer == "accepted":
             logger.info("intention_submitted run=%s corr=%s source=%s horizon=%s route=%s via=cortex", order.run_id,
                         order.correlation_id, src.source, src.horizon_at.isoformat(), src.route)
-            await self._letter_desk.taken(order, src.route_target)
+            if is_check:
+                await self._check_started(order, src)
+            else:
+                await self._letter_desk.taken(order, src.route_target)
             return self._result(order, "submitted", src=src)
         disabled = answer == "disabled"
         logger.warning("letter_chore_cortex_kickoff_failed run=%s reason=%s", order.run_id,
                        "admission_disabled" if disabled else (said or "unconfirmed"))
         return self._result(order, "unavailable",
                             detail="cortex_durable_admission_disabled" if disabled else f"cortex: {said or 'unconfirmed'}")
+
+    async def _check_started(self, order: IntentionOrderV1, src: IntentionSourceV1, *,
+                             at: Optional[datetime] = None) -> None:
+        """The check is registered: store the yes, and tell Juniper once that it runs. Nothing here undoes the order."""
+        desk = self._letter_desk.verify
+        await desk.taken(order, at=at)
+        outreach = self._outreach_provider()
+        if outreach is None or not await desk.claim_start(order.event_ref):
+            return
+        day, pr, attempt = letter_verify.parse_ref(order.event_ref)
+        text = letter_verify.start_notice(day, pr, attempt)
+        # Its own correlation id: the delivery looks for the findings by the order's.
+        note = IntentionDeliverV1(concern_id=order.concern_id, run_id=order.run_id, route=src.route,
+                                  route_target=src.route_target,
+                                  correlation_id=letter_verify.start_correlation_id(pr, attempt))
+        meta = {"concern_id": order.concern_id, "run_id": order.run_id, "door_policy": INTENTION_CARRY_TAG}
+        try:
+            pinged, reason = await self._ping(outreach, note, text, meta, key=f"{order.concern_id}:start")
+            kept = pinged or (reason or "") in CONTENT_REFUSALS or await outreach.record_in_thread(
+                text=text, session_id=src.route_target, correlation_id=note.correlation_id,
+                source_tag=INTENTION_CARRY_TAG, meta=meta)
+            logger.info("letter_verify_start_notice run=%s pinged=%s reason=%s stored=%s", order.run_id, pinged, reason, bool(kept))
+        except Exception as exc:  # noqa: BLE001 -- the check runs either way, and its findings are told
+            logger.warning("letter_verify_start_untold run=%s err=%s", order.run_id, type(exc).__name__)
 
     # --- delivery ----------------------------------------------------------------------------------------------
 
@@ -824,7 +867,8 @@ class IntentionDesk:
             return await self._deliver_letter(req)
         if req.route == "notes_only":
             return await self._deliver_notes_only(req)
-        if req.route != "chat_thread" or not req.route_target:
+        is_check = req.route == letter_verify.ROUTE
+        if (req.route != "chat_thread" and not is_check) or not req.route_target:
             return self._deliver_result(req, "refused", detail=f"route {req.route} is not delivered by Hub yet")
         try:
             run = await self.durable.get_run(req.run_id)
@@ -834,13 +878,37 @@ class IntentionDesk:
             return self._deliver_result(req, "failed", detail=f"run {req.run_id} not found")
         status = str(run.get("status") or "")
         if status in FAILED_RUN:
-            return self._deliver_result(req, "failed", detail=f"the run ended {status}: {run.get('error') or '-'}")
+            # A check's note is stored for others to read, and an error text is not checked for private names.
+            why = "" if is_check else f": {run.get('error') or '-'}"
+            return self._deliver_result(req, "failed", detail=f"the run ended {status}{why}")
         if status != "completed":
             return self._deliver_result(req, "not_ready", detail=f"run {status or 'unknown'}")
         step = (run.get("harness_steps") or {}).get(INTENTION_CARRY_STEP_KEY) or {}
         text = str(step.get("text") or "").strip()
         if not text:
             return self._deliver_result(req, "failed", detail="the run completed with no reply text")
+        result = await self._put_in_thread(req, text)
+        if is_check and result.status == "already_delivered":
+            return await self._settle_check(req, run, text)
+        return result
+
+    async def _settle_check(self, req: IntentionDeliverV1, run: Mapping[str, Any], text: str) -> IntentionDeliverResultV1:
+        """The reply is in the chat. Work out and store what the check found."""
+        if self._letter_desk is None:
+            return self._deliver_result(req, "unavailable", detail="the letter check is not wired in this Hub")
+        try:
+            done = await self._letter_desk.verify.settle(req, run, text, ordered_at=_parse_ts(run.get("created_at")))
+        except LetterChoreUnavailable as exc:
+            return self._deliver_result(req, "unavailable", detail=str(exc))
+        except LetterChoreInvalid as exc:
+            return self._deliver_result(req, "failed", detail=str(exc))
+        if "not_ready" in done:
+            return self._deliver_result(req, "not_ready", detail=done["not_ready"])
+        return self._deliver_result(req, "already_delivered", stored=True, detail=done["detail"], reply_chars=len(text))
+
+    async def _put_in_thread(self, req: IntentionDeliverV1, text: str) -> IntentionDeliverResultV1:
+        """One reply into one chat: sent live when the gates allow it, else written to the history. ``already_delivered``
+        only when its row exists."""
         pool = self._pool_provider()
         if pool is None:
             return self._deliver_result(req, "unavailable", detail="postgres_pool_unavailable")
@@ -1151,10 +1219,12 @@ class IntentionDesk:
             self._published.pop(next(iter(self._published)))
         return result
 
-    async def _ping(self, outreach: Any, req: IntentionDeliverV1, text: str,
-                    meta: dict[str, Any]) -> tuple[bool, Optional[str]]:
-        """One live send through the normal gates. (sent, the outreach decision's reason)."""
-        admit, _economy = await outreach.economy_admit(door=DOOR, key=req.concern_id)
+    async def _ping(self, outreach: Any, req: IntentionDeliverV1, text: str, meta: dict[str, Any], *,
+                    key: Optional[str] = None) -> tuple[bool, Optional[str]]:
+        """One live send through the normal gates. (sent, the outreach decision's reason). ``key``: what makes this
+        message its own, when a concern sends more than its reply."""
+        key = key or req.concern_id
+        admit, _economy = await outreach.economy_admit(door=DOOR, key=key)
         if not admit:
             return False, "economy_held"
         sent = False
@@ -1163,14 +1233,14 @@ class IntentionDesk:
                 text=text, correlation_id=req.correlation_id, tag=INTENTION_CARRY_TAG, meta=meta,
                 # The pacing gates (cooldown, rest drive) are skipped like reading findings; quiet hours, recent
                 # chat, strain and the shared daily cap still hold, and a send counts on the cap.
-                skip_rate_gates=True, finding_key=f"intention:{req.concern_id}", session_id=req.route_target)
+                skip_rate_gates=True, finding_key=f"intention:{key}", session_id=req.route_target)
             sent = bool((res or {}).get("outreach"))
             return sent, str((res or {}).get("reason") or "")[:200] or None
         except Exception as exc:  # noqa: BLE001 -- the history write below still lands the reply
             logger.warning("intention_ping_failed concern=%s err=%s", req.concern_id, exc)
             return False, f"ping_error:{type(exc).__name__}"
         finally:
-            await outreach.economy_done(door=DOOR, key=req.concern_id, sent=sent)
+            await outreach.economy_done(door=DOOR, key=key, sent=sent)
 
 
 def with_project_context(order: IntentionOrderV1, src: IntentionSourceV1, lived: Optional[dict], *,
@@ -1208,12 +1278,12 @@ def build_carry_request(order: IntentionOrderV1, src: IntentionSourceV1, *,
             lived_source=lived_name),
         # The concern's horizon is the run's deadline: the binding family's window ``latest`` (hold end = it - 1800 s).
         # The agent route's own pool priority is system. An explicit background demotes the lease,
-        # and a shed that names only background can drop it. A chore keeps system. A promise, a
+        # and a shed that names only background can drop it. A chore and a check keep system. A promise, a
         # project step and a letter fix (tier 2) stay background.
         admission=ResourceRequirementV1(
             preferred_lane="agent-deep" if (src.source == "project_step" and src.needs_hecate) else "agent",
             resource="llm.route.agent-deep" if (src.source == "project_step" and src.needs_hecate) else "llm.route.agent",
-            priority="system" if src.source == "chore" else "background",
+            priority="system" if src.source in ("chore", letter_verify.SOURCE) else "background",
             deadline_at=src.horizon_at),
     )
 

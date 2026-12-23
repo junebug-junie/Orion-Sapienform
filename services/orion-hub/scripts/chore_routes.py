@@ -113,8 +113,10 @@ class LivedBody(BaseModel):
 class LetterLivedBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    verb: Literal["offered", "refused", "never_ran"]
+    # The verify_ verbs are about the live check of a merged fix, and name it with ``ref`` (letter_verify:<day>:pr<n>:a<k>).
+    verb: Literal["offered", "refused", "never_ran", "verify_offered", "verify_refused", "verify_ended"]
     day: str = Field(min_length=10, max_length=10)
+    ref: Optional[str] = Field(default=None, max_length=80)
     concern_id: Optional[str] = Field(default=None, max_length=64)
     seated: Optional[bool] = None
     let_go: bool = False
@@ -134,9 +136,12 @@ async def letter_status(request: Request) -> dict[str, Any]:
 
 @router.post("/letter/lived")
 async def letter_lived(body: LetterLivedBody, request: Request) -> dict[str, Any]:
+    desk = _letter_desk(request)
     try:
-        return await _letter_desk(request).lived(body.verb, body.day, concern_id=body.concern_id, seated=body.seated,
-                                                 let_go=body.let_go)
+        if body.verb.startswith("verify_"):
+            return await desk.verify.lived(body.verb, body.ref or "", seated=body.seated, let_go=body.let_go)
+        return await desk.lived(body.verb, body.day, concern_id=body.concern_id, seated=body.seated,
+                                let_go=body.let_go)
     except LetterChoreInvalid as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except LetterChoreUnavailable as exc:

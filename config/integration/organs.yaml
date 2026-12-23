@@ -365,7 +365,8 @@ organs:
     # A fix picked from a written daily letter (orion/chores/letter_chore.py) is this organ's too: kind letter_chore,
     # and its own family, because its run bids in the open market (tier 2). Hub reads the now into that turn's prompt
     # and closes it with the experiences the reply cites.
-    intention_sources: [chore, letter_chore]
+    # Its live check once merged (orion/chores/letter_verify.py) is source letter_verify, in Prime's own family durable.intention.
+    intention_sources: [chore, letter_chore, letter_verify]
     temporal_sources: [chore, letter_chore]
     families: [durable.letter_chore]
     reads_now: orion/chores/now_read.py

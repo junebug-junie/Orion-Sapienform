@@ -39,9 +39,12 @@ RUN_EVENTS_SQL = ("SELECT event, payload->'detail' AS detail FROM durable_resour
 
 # The lasting record of what was offered and answered. The Redis string alone must not carry a no.
 MOMENTS_SQL = ("SELECT payload_json->>'day' AS day, verdict, payload_json->>'pr_url' AS pr_url, "
-               "payload_json->>'reason' AS reason FROM temporal_self_event "
+               "payload_json->>'reason' AS reason, occurred_at, payload_json->>'merged_at' AS merged_at, "
+               "payload_json->>'merge_commit_sha' AS merge_commit_sha, payload_json->>'evidence' AS evidence, "
+               "payload_json->>'act_id' AS act_id, (payload_json->>'attempt')::int AS attempt, "
+               "(payload_json->>'pr_number')::int AS pr_number FROM temporal_self_event "
                "WHERE source_kind = 'letter_chore' AND source_table = 'hub' AND occurred_at >= $1 ORDER BY occurred_at, event_id")
-MOMENTS_DAYS = lc.OFFER_DAYS + lc.ANSWER_DAYS + 2
+MOMENTS_DAYS = lc.KEEP_DAYS  # a pull request may wait weeks for its merge, and its check up to 14 days more
 ENDED_REASON = "the run got a GPU, and its reply was never delivered"
 LET_GO_REASON = "Prime let it go before it ran"
 LET_GO_RUNNING_REASON = "Prime let it go while it ran"
@@ -69,7 +72,9 @@ def _loads(value: Any) -> Any:
 class LetterChoreDesk:
     def __init__(self, *, pool_provider: Callable[[], Any], redis_provider: Callable[[], Any], durable_runs_url: str = "",
                  clock: Optional[Callable[[], datetime]] = None, event_writer: Optional[Callable[..., bool]] = None,
-                 hashes_loader: Optional[Callable[[], set[str]]] = None, http: Any = None) -> None:
+                 hashes_loader: Optional[Callable[[], set[str]]] = None, http: Any = None, **verify: Any) -> None:
+        from scripts.letter_verify_desk import LetterVerifyDesk
+
         self._pool_provider = pool_provider
         self._redis_provider = redis_provider
         self._url = durable_runs_url
@@ -80,6 +85,8 @@ class LetterChoreDesk:
         self._lock = asyncio.Lock()
         # Held from reading how a letter stands to storing its end, so two answers cannot both end it.
         self._end_lock = asyncio.Lock()
+        # The live check of a fix once its pull request is merged.
+        self.verify = LetterVerifyDesk(self, **verify)
 
     # --- stores ---------------------------------------------------------------------------------
 
@@ -99,11 +106,16 @@ class LetterChoreDesk:
         except Exception as exc:  # noqa: BLE001 -- a down bus (or none) is not an empty history
             raise LetterChoreUnavailable(f"letter progress unread: {type(exc).__name__}") from exc
 
-    async def _known(self) -> dict[str, Any]:
+    async def moments(self) -> list[dict[str, Any]]:
+        """Every stored moment of a letter fix and of its check, oldest first."""
+        rows = await self._sql("fetch", MOMENTS_SQL, self._clock() - timedelta(days=MOMENTS_DAYS))
+        return [dict(row) for row in rows if row["day"]]
+
+    async def _known(self, rows: Optional[list[dict[str, Any]]] = None) -> dict[str, Any]:
         """The Redis string with every stored moment put back in. The string can be lost; the rows are the record."""
         progress = await self._load()
-        for row in await self._sql("fetch", MOMENTS_SQL, self._clock() - timedelta(days=MOMENTS_DAYS)):
-            if row["day"] and row["verdict"] in lc.VERDICTS:
+        for row in rows if rows is not None else await self.moments():
+            if row["verdict"] in lc.VERDICTS:
                 progress = lc.note(progress, row["day"], verdict=row["verdict"], pr=row["pr_url"], reason=row["reason"])
         return progress
 
@@ -135,13 +147,20 @@ class LetterChoreDesk:
     # --- Prime's questions ----------------------------------------------------------------------
 
     async def status(self) -> dict[str, Any]:
-        """The latest written letter of the last 48 hours, and what already happened. ``error`` means: offer nothing."""
+        """The latest written letter of the last 48 hours, what already happened, and the one live check to offer.
+        ``error`` means: offer nothing. A check that cannot be worked out never stops the offer of a fix."""
         try:
             found = await self._sql("fetchval", LATEST_SQL, *lc.offer_window(self._clock()))
-            progress = await self._known()
+            rows = await self.moments()
+            progress = await self._known(rows)
         except LetterChoreUnavailable as exc:
             return {"day": None, "error": str(exc)}
-        return {"day": found.isoformat() if found is not None else None, "error": None,
+        try:
+            check = await self.verify.status(rows, progress)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("letter_verify_status_failed err=%s: %s", type(exc).__name__, exc)
+            check = None
+        return {"day": found.isoformat() if found is not None else None, "error": None, "verify": check,
                 **{k: progress[k] for k in ("offered_days", "refused_days", "taken_days")},
                 "states": {day: card.get("state") for day, card in progress["letters"].items()}}
 
@@ -168,7 +187,7 @@ class LetterChoreDesk:
         if it did, the letter ends unclear, so no letter stays "taken" for good. A letter that already ended keeps its end."""
         if card.get("state") == "never_ran":
             return {"stored": True, "ran": False, "reason": card.get("reason") or ""}
-        if card.get("state") in lc.DELIVERED:
+        if lc.settled_kind(card) is not None:
             return {"stored": False, "ran": True}
         run_id = intention_run_id(lc.concern_id_for(day))
         rows = await self._sql("fetch", RUN_EVENTS_SQL, run_id)
@@ -232,8 +251,9 @@ class LetterChoreDesk:
         day = req.route_target
         progress = await self._known()
         card = lc.card_of(progress, day)
-        if card.get("state") in lc.DELIVERED:
-            return {"detail": lc.delivery_detail({"kind": card["state"], "url": card.get("pr"), "reason": card.get("reason")})}
+        ended = lc.settled_kind(card)
+        if ended is not None:
+            return {"detail": lc.delivery_detail({"kind": ended, "url": card.get("pr"), "reason": card.get("reason")})}
         step = (run.get("harness_steps") or {}).get(INTENTION_CARRY_STEP_KEY) or {}
         text = str(step.get("text") or "")
         letter = await self._letter(day)

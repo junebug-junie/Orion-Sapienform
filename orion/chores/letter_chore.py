@@ -188,7 +188,7 @@ _CARD_TEXT = {"act_id": 200, "run_id": 80, "correlation_id": 200, "pr": 500, "re
 
 # The check's own small facts: the chat it reports to, the attempt whose start was announced, whether Curiosity was told.
 _VERIFY_TEXT = {"title": 200, "route_target": 200, "rearm_at": 40}
-_VERIFY_COUNTS = ("start_notified_attempt", "curiosity_notified", "rearm_attempt")
+_VERIFY_COUNTS = ("route_attempt", "start_notified_attempt", "curiosity_notified", "rearm_attempt")
 
 
 def empty_progress() -> dict[str, Any]:
@@ -251,6 +251,8 @@ def note(progress: dict[str, Any], day: str, *, verdict: Optional[str] = None, *
     if key and day not in nxt[key]:
         nxt[key] = [*nxt[key], day]
     card = card_of(nxt, day)
+    if isinstance(facts.get("verify"), dict):
+        facts["verify"] = {**(card.get("verify") or {}), **facts["verify"]}
     card.update({k: v for k, v in facts.items() if v is not None})
     # A late or repeated early moment never takes an ended letter back, and nothing takes back a merge.
     if verdict and card.get("state") != "done" and not (verdict in ("offered", "taken") and VERDICTS.index(card.get("state", "offered")) > VERDICTS.index(verdict)):

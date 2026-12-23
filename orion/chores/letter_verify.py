@@ -41,6 +41,7 @@ MAX_ATTEMPTS = RETRY_ATTEMPTS + MAX_REARMS
 ENDS = ("verified_fixed", "still_broken", "not_deployed", "verify_unclear", "verify_never_ran", "verify_refused")
 # Curiosity is told about a confirmed fix only while it is news.
 TELL_CURIOSITY = timedelta(hours=48)
+SEND_AGAIN = timedelta(days=3)
 QUERY_CAP = 400  # the harness keeps 500 characters of a command (reading_receipts), and this one also holds psql's own
 
 _REF = re.compile(r"letter_verify:(\d{4}-\d{2}-\d{2}):pr([1-9]\d{0,8}):a([1-9])")
@@ -88,6 +89,11 @@ def decide(status: Any, *, letter_open: bool, known_ids: Iterable[str]) -> Optio
     ref = status.get("verify")
     parts = parse_ref(ref) if isinstance(ref, str) else None
     return ref if parts is not None and concern_id_for(*parts) not in set(known_ids) else None
+
+
+def worth_sending(first_sent: datetime, now: datetime) -> bool:
+    """A moment Hub did not store is sent again this long. It may answer that the attempt is not open, for good."""
+    return now - first_sent < SEND_AGAIN
 
 
 def refusal_from_answer(state: Any, intentions: Any, answer: Any) -> Optional[str]:
@@ -356,5 +362,5 @@ __all__ = [
     "VERDICTS", "answerable", "attempt_end", "carry_instructions", "chain_ids", "close_from_detail", "command_receipt", "concern_for", "concern_id_for", "decide", "delivery_detail",
     "deployed_since", "due", "event_ref", "evidence_id", "focus_question", "focus_why", "id_refusal", "is_over", "looked_up",
     "parse_ref", "read_reply", "rearmed", "refusal_from_answer", "start_correlation_id", "start_notice", "state_of",
-    "workflow_of",
+    "workflow_of", "worth_sending",
 ]

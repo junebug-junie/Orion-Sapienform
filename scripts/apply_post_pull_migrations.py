@@ -47,7 +47,8 @@ file whose own drops and renames are all live, once every earlier file that make
 changes data, when it drops and creates the same object, when it has a statement that does anything but
 create, drop, rename or comment, or when an applied later file made a dropped object again. So the first run that sees such
 a file done writes one DONE line in the durable log, with a hash of the file's text. From then on that text
-counts as applied, whatever later files make again.
+counts as applied, whatever later files make again. A SEEN line records that a run saw what such a file drops
+live, so that its later absence means the drop ran, and not that the file that makes the object has not.
 
 FILES THAT ARE NOT IN THIS RUN: a file also waits for a file that landed on main before it, is not
 applied, and is not in this run's list. Otherwise the next run, whose list no
@@ -352,6 +353,8 @@ _HELD_LINE = re.compile(r"^\S+ HELD (?P<rel>\S+) .*?\bbehind=(?P<by>\S+) why=(?P
 
 _DONE_LINE = re.compile(r"^\S+ DONE (?P<rel>\S+) .*?\btext=(?P<text>[0-9a-f]+)$")
 
+_SEEN_LINE = re.compile(r"^\S+ SEEN (?P<rel>\S+) .*?\btext=(?P<text>[0-9a-f]+) live=(?P<live>\S+)$")
+
 
 def held_before(path: Path) -> dict[str, set[str]]:
     """file -> the files an earlier run held it behind, from the durable log. {} when there is no log.
@@ -383,6 +386,18 @@ def done_before(path: Path) -> set[tuple[str, str]]:
     except OSError:
         return set()
     return {(Path(m["rel"]).name, m["text"]) for m in map(_DONE_LINE.match, lines) if m}
+
+
+def seen_before(path: Path) -> dict[tuple[str, str], set[str]]:
+    """(file, hash of its text) -> what that DESTRUCTIVE file drops that a run saw live, as "kind:name"."""
+    seen: dict[tuple[str, str], set[str]] = {}
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return seen
+    for m in filter(None, map(_SEEN_LINE.match, lines)):
+        seen.setdefault((Path(m["rel"]).name, m["text"]), set()).update(m["live"].split(","))
+    return seen
 
 
 def rerun_warning(name: str, files: list[drift.MigrationFile]) -> str:
@@ -679,7 +694,8 @@ def container_running(env=os.environ) -> tuple[bool, str]:
 # Statements that leave nothing behind worth checking. Not every SET: search_path and role change what a DROP hits.
 _WRAPPER = re.compile(r"^(?:begin|commit|end)(?: transaction| work)?$|^start transaction$|^comment on |"
                       r"^set (?:local |session )?(?:lock_timeout|statement_timeout|client_min_messages) ?(?:=|to) ?\S+$", re.I)
-_ECHO = re.compile(r"^[ \t]*\\echo\b", re.I)
+# No second backslash (psql runs what follows \\) and no end of a comment.
+_ECHO = re.compile(r"^[ \t]*\\echo\b(?:(?!\*/)[^\\])*$", re.I)
 
 
 def leaves_no_trace(text: str) -> bool:
@@ -705,10 +721,11 @@ def leaves_no_trace(text: str) -> bool:
 
 
 def destructive_status(f: drift.MigrationFile, files: list[drift.MigrationFile], by_name: dict[str, drift.FileResult],
-                       live: drift.LiveState) -> str:
+                       live: drift.LiveState, seen: set[str] = frozenset()) -> str:
     """APPLIED, MISSING, INVALID or UNKNOWN for a DESTRUCTIVE file, from its own effects. The checker's status is
     not enough: when a later file creates a dropped table again, the checker blames nothing on the drop.
-    ``by_name`` must already hold this verdict for every DESTRUCTIVE file that landed earlier."""
+    ``by_name`` must already hold this verdict for every DESTRUCTIVE file that landed earlier.
+    ``seen``: what this file drops that an earlier run saw live ("kind:name")."""
     pm = drift.parse_migration(f.text)
     after = [x for x in files if (x.added_at, x.name) > (f.added_at, f.name)
              and by_name[x.name].status in DONE and not drift.is_rollback_file(x.name)]
@@ -724,7 +741,9 @@ def destructive_status(f: drift.MigrationFile, files: list[drift.MigrationFile],
         else:
             return "INVALID" if invalid else "MISSING"
     # A dropped object can be absent because the earlier file that makes it has not run yet, not because this one has.
-    gone = {k for k, e in last.items() if e.op == "drop"}
+    # Not when a run saw it live: then this drop ran, and it can be what makes that earlier file look unapplied now
+    # (DROP COLUMN takes the column's index with it).
+    gone = {k for k, e in last.items() if e.op == "drop" and ":".join(k) not in seen}
     gone |= {("table", name.split(".")[0]) for kind, name in gone if kind == "column"}
     for x in files:
         r = by_name[x.name]
@@ -737,8 +756,15 @@ def destructive_status(f: drift.MigrationFile, files: list[drift.MigrationFile],
     return "UNKNOWN" if unsure else "APPLIED"
 
 
-def read_report(repo: Path, ref: str, connect_fn, done: set[tuple[str, str]] = frozenset()):
-    """``done``: done_before(). A DESTRUCTIVE file in it is APPLIED, even if its table exists again."""
+def live_targets(f: drift.MigrationFile, live: drift.LiveState) -> set[str]:
+    """What this file drops that is live right now, as "kind:name"."""
+    return {f"{e.kind}:{e.name}" for e in drift.parse_migration(f.text).effects
+            if e.op == "drop" and live.has(e.kind, e.name)}
+
+
+def read_report(repo: Path, ref: str, connect_fn, log: Path | None = None):
+    """``log``: the durable log. A DESTRUCTIVE file it calls DONE is APPLIED, even if its table exists again."""
+    done, seen = (done_before(log), seen_before(log)) if log else (set(), {})
     times = drift.commit_times(repo, ref)
     files = drift.load_files(repo, times)
     conn = connect_fn()
@@ -755,7 +781,8 @@ def read_report(repo: Path, ref: str, connect_fn, done: set[tuple[str, str]] = f
         if not drift.is_destructive(f.text) or r.status == "SKIPPED" or (
                 r.status == "SUPERSEDED" and drift._SUPERSEDED.search(f.text)):
             continue
-        r.status = "APPLIED" if (f.name, text_hash(f.text)) in done else destructive_status(f, files, by_name, live)
+        r.status = "APPLIED" if (f.name, text_hash(f.text)) in done else destructive_status(
+            f, files, by_name, live, seen.get((f.name, text_hash(f.text)), set()))
     return files, report, live
 
 
@@ -781,7 +808,7 @@ def run(paths: list[str], *, repo: Path = REPO_ROOT, ref: str = "HEAD", dry_run:
     lp = log_path(env)
     done = done_before(lp)
     try:
-        files, report, live = read_report(repo, ref, connect_fn, done)
+        files, report, live = read_report(repo, ref, connect_fn, lp)
     except Exception as exc:  # noqa: BLE001 -- any failure is UNKNOWN, never a verdict
         out(f"{TAG}: live state UNKNOWN ({' '.join(str(exc).split()) or type(exc).__name__}); "
             "applying nothing -- no answer is not 'applied'")
@@ -872,6 +899,17 @@ def run(paths: list[str], *, repo: Path = REPO_ROOT, ref: str = "HEAD", dry_run:
         out(f"      dropped the half-built index {names}" if dropped else
             f"      could not drop the half-built index {names} ({' '.join(said.split())[:200]}); the next run drops it first")
 
+    def note_live_targets() -> None:
+        known = seen_before(lp)
+        for f in files:
+            key = (f.name, text_hash(f.text))
+            if drift.is_destructive(f.text) and key not in done:
+                new = live_targets(f, live) - known.get(key, set())
+                if new:
+                    log("SEEN", Item(rel=str(drift.MIGRATION_SUBDIR / f.name), name=f.name, text=f.text),
+                        f"text={key[1]} live={','.join(sorted(new))}")
+
+    note_live_targets()
     # Before anything is applied: once a later file makes a dropped table again, nothing live shows the drop ran.
     held = held_before(lp)
     waited_for = set().union(*held.values())
@@ -1015,10 +1053,11 @@ def run(paths: list[str], *, repo: Path = REPO_ROOT, ref: str = "HEAD", dry_run:
 
     if applied:
         try:
-            _files, after, _live = read_report(repo, ref, connect_fn, done_before(lp))
+            _files, after, live = read_report(repo, ref, connect_fn, lp)
         except Exception as exc:  # noqa: BLE001
             out(f"{TAG}: could not re-read the live state after applying ({exc}); UNVERIFIED")
             return 2
+        note_live_targets()
         after_by = {f.name: f for f in after.files}
         for it in applied:
             r = after_by.get(it.name)
@@ -1059,7 +1098,7 @@ def unapplied_for(repo: Path, services: list[str], ref: str = "HEAD", connect_fn
     Raises when the live state cannot be read."""
     if not any(drift.required_for(drift.load_files(repo, {}), svc) for svc in services):
         return {}
-    files, report, live = read_report(repo, ref, connect_fn or open_connection, done_before(log_path(env)))
+    files, report, live = read_report(repo, ref, connect_fn or open_connection, log_path(env))
     known = {f.name for f in files}
     names: set[str] = set()
     for svc in services:

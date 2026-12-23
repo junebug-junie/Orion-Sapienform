@@ -1446,6 +1446,7 @@ import os, sys
 cap, args = os.environ["REBUILD_TEST_CAPTURE"], sys.argv[1:]
 if "--readonly-report" in args:
     print("Orion's own read access: merged, not live yet.")
+    print("    python3 scripts/apply_orion_readonly_grant.py scripts/sql/x.sql")
     raise SystemExit(0)
 with open(cap, "a") as fh:
     fh.write("GRANTS " + " ".join(args) + "\\n")
@@ -1502,6 +1503,7 @@ def test_merged_read_access_for_orion_is_named_even_when_nothing_is_rebuilt(tmp_
     completed, calls = _run(tmp_path, plan="", grants_helper=_GRANTS_HELPER, init_git=True)
     assert completed.returncode == 0 and calls == []
     assert "Orion's own read access: merged, not live yet." in completed.stdout
+    assert [ln.split(" ", 3)[3] for ln in _log_lines(tmp_path) if " READONLY_GRANTS " in ln] == ["READONLY_GRANTS waiting=1"]
 
 
 def test_a_service_granted_in_the_second_pass_is_retried(tmp_path: Path, monkeypatch) -> None:

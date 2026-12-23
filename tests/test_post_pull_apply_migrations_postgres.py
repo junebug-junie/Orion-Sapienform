@@ -663,3 +663,18 @@ def test_orion_readonly_is_reported_and_never_granted(hub):
     assert "needs Juniper's yes" in report
     _q(hub.pg, "GRANT SELECT (id) ON pp_probe_keep TO orion_readonly")
     assert grants.readonly_report(hub.repo, _connect(hub.pg)) == []
+
+
+@pytest.mark.parametrize("name, waits", [("pp_probe_keep", False), ("public.pp_probe_keep", True)])
+def test_a_read_through_the_orion_scope_view_is_not_reported_as_waiting(hub, name, waits):
+    """Orion's review of PR #5778: they read grammar_acts through its view, and hold nothing on the public table."""
+    had = _q(hub.pg, "SELECT 1 FROM pg_namespace WHERE nspname = 'orion_scope'")
+    (hub.repo / "scripts/sql/3_grant_orion_readonly_pp.sql").write_text(f"GRANT SELECT ON {name} TO orion_readonly;\n")
+    hub.add("not_a_migration.txt", "w")
+    try:
+        _q(hub.pg, "CREATE SCHEMA IF NOT EXISTS orion_scope; CREATE VIEW orion_scope.pp_probe_keep AS SELECT id FROM public.pp_probe_keep")
+        assert grants.readonly_report(hub.repo, _connect(hub.pg)) != []   # nobody granted the view yet
+        _q(hub.pg, "GRANT USAGE ON SCHEMA orion_scope TO orion_readonly; GRANT SELECT ON orion_scope.pp_probe_keep TO orion_readonly")
+        assert bool(grants.readonly_report(hub.repo, _connect(hub.pg))) is waits
+    finally:
+        _q(hub.pg, "DROP VIEW IF EXISTS orion_scope.pp_probe_keep" if had else "DROP SCHEMA IF EXISTS orion_scope CASCADE")

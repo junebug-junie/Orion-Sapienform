@@ -1112,6 +1112,45 @@ def test_a_drop_is_not_done_while_the_file_that_makes_its_object_has_not_run(wor
     assert "already done" not in "\n".join(world.lines)
 
 
+@pytest.mark.parametrize("make, drop, live, left", [
+    # DROP COLUMN takes its index along, so the maker looks unapplied.
+    ("CREATE TABLE ta (id int);\nALTER TABLE ta ADD COLUMN k text;\nCREATE INDEX ix_k ON ta (k);",
+     "ALTER TABLE ta DROP COLUMN k;", dict(tables=["ta"], columns=["ta.k"], indexes=["ix_k"]), dict(tables=["ta"])),
+    ("CREATE TABLE ta (id int);", "ALTER TABLE IF EXISTS ta RENAME TO ta_old;", dict(tables=["ta"]), dict(tables=["ta_old"])),
+    ("DO $$ BEGIN IF true THEN CREATE TABLE ta (id int); CREATE TABLE tb (id int); END IF; END $$;", "DROP TABLE ta;",
+     dict(tables=["ta", "tb"]), dict(tables=["tb"])),
+])
+def test_a_drop_that_makes_its_maker_look_unapplied_is_still_seen_done(world, monkeypatch, make, drop, live, left):
+    empty = dict(tables=[], columns=[], indexes=[])
+    _set_state(world, **{**empty, **live})
+    _landed(monkeypatch, 1)
+    world.add("manual_migration_x.sql", _MIND + make)
+    _landed(monkeypatch, 2)
+    a = world.add("manual_migration_a.sql", "-- DESTRUCTIVE\n" + drop)
+    _landed(monkeypatch, 3)
+    c = world.add("manual_migration_c.sql", HDR + "CREATE TABLE tc (id int);")
+    assert world.run([a, c]) == 1 and world.called() == []
+    _set_state(world, **{**empty, **left})   # a person runs a
+    assert _unapplied(world, "orion-hub") == {c: ""}
+    assert world.run([a, c]) == 0, world.lines
+    assert world.log.read_text().count(" SEEN ") == 1
+
+
+def test_a_table_this_run_made_is_seen_live_before_a_person_drops_it(world, monkeypatch):
+    _landed(monkeypatch, 1)
+    z = world.add("manual_migration_z.sql", HDR + "CREATE TABLE ta (id int);\nCREATE TABLE tb (id int);")
+    _landed(monkeypatch, 2)
+    a = world.add("manual_migration_a.sql", "-- DESTRUCTIVE\nDROP TABLE IF EXISTS ta;")
+    assert world.run([z, a]) == 1
+    assert " SEEN " in world.log.read_text() and "live=table:ta" in world.log.read_text()
+
+
+@pytest.mark.parametrize("sql", ["\\echo now \\\\ TRUNCATE tz;\nDROP TABLE IF EXISTS gone;",
+                                 "/* old:\n\\echo hi */\nTRUNCATE tz;\nDROP TABLE IF EXISTS gone;"])
+def test_an_echo_line_cannot_hide_a_statement(sql):
+    assert ap.leaves_no_trace(sql)
+
+
 def test_a_drop_of_a_renamed_table_is_not_done_before_the_rename(world):
     _set_state(world, tables=["t"])
     a = world.add("manual_migration_a.sql", "-- DESTRUCTIVE\nALTER TABLE t RENAME TO t_old;")
@@ -1168,6 +1207,15 @@ def test_a_hold_behind_a_file_that_must_not_run_twice_says_so(world, sql, why):
         said = "\n".join(world.lines)
         assert "comes first and may already have run" in said
         assert "if manual_migration_a.sql already ran, do NOT run it again" in said and why in said
+
+
+def test_one_name_in_two_schemas_counts_as_one_object(world):
+    """On purpose: it can hold a file that need not wait, never the reverse."""
+    a = world.add("manual_migration_a.sql", _MIND + "-- FAKE-LOCK-FAIL\nCREATE TABLE gpu_pool.foo (id int);")
+    b = world.add("manual_migration_b.sql", HDR + "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_foo ON public.foo (id);")
+    _set_state(world, lock_fail_first=1)
+    assert world.run([a, b]) == 1 and len(world.called()) == 1
+    assert "both use foo" in "\n".join(world.lines)
 
 
 def test_the_real_destructive_files_can_be_seen_done():

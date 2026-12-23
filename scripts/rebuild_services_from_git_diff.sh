@@ -574,12 +574,16 @@ apply_service_grants() {
 }
 apply_service_grants
 
-# Grant files for orion_readonly that are merged and not live. Printed only;
-# each needs Juniper's own yes.
+# Grant files for orion_readonly that are merged and not live. Printed, and
+# counted in the log; each needs Juniper's own yes.
 report_readonly_grants() {
     [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ] || return 0
     [ -n "$ORION_DEPLOY_PINNED_HEAD" ] && [ -f "$REPO_ROOT/scripts/apply_service_grants.py" ] || return 0
-    (cd "$REPO_ROOT" && "$CHECK_PY" scripts/apply_service_grants.py --readonly-report </dev/null) || true
+    local report
+    report=$(cd "$REPO_ROOT" && "$CHECK_PY" scripts/apply_service_grants.py --readonly-report </dev/null) || true
+    [ -n "$report" ] || return 0
+    printf '%s\n' "$report"
+    rebuild_log "READONLY_GRANTS waiting=$(printf '%s\n' "$report" | grep -c 'apply_orion_readonly_grant.py' || true)"
 }
 
 # Second pass for files the first pass deferred behind a running backup: wait

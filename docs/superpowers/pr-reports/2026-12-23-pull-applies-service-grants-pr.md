@@ -17,7 +17,7 @@ Every service now logs in to Postgres with its own limited role instead of the s
 ## Related tickets
 
 - When the pull refuses one of two services that depend on each other, the other is still replaced. A missing grant caused the case in the ticket, and that cause goes away here. The general problem stays: issue #5355.
-- Nothing checks that merged read grants for Orion are live. The pull now lists the ones merged in the last 14 days that are not live. The ticket asks for more, so it stays open: issue #4040.
+- Nothing checks that merged read grants for Orion are live. The pull now lists the ones merged in the last 60 days that are not live. The ticket asks for more, so it stays open: issue #4040.
 
 ## What this changes
 
@@ -77,13 +77,12 @@ None. The grants a pull makes are the ones `config/integration/postgres_table_wr
 ## Tests run
 
 ```text
-554 passed: applier (unit and real Postgres), grants, check_rebuild_log, rebuild script, catch-up,
-  deploy migration gate, drift gate, superuser login, wiki. Run on 8d44becc1.
-218 passed: the applier's unit tests, on the last commit. The 554 were not run again after it.
-53 passed: the role SQL and role gate suites, on a throwaway Postgres, before the last two commits.
+576 passed: applier (unit and real Postgres), grants, check_rebuild_log, rebuild script, catch-up,
+  deploy migration gate, drift gate, superuser login, wiki. Run in one go on the final code.
+53 passed: the role SQL and role gate suites, on a throwaway Postgres, before the last three commits, which do not touch what they test.
 ```
 
-Each review fix was then taken out again, one at a time: 52 ways, and each made a test fail.
+Each review fix was then taken out again, one at a time: 55 ways, and each made a test fail.
 
 ## Evals run
 
@@ -124,7 +123,7 @@ Second review, of those fixes (6 found). All fixed, each with a test:
   - Evidence: `test_a_drop_that_never_ran_is_not_called_done_when_a_later_file_makes_the_table_again`
 - Smaller: SQL keywords counted as shared tables, `EXISTS (` read as an unknown call, old log lines held files for no reason, and the view rule above missed a chain of views.
 
-Third review (3 found) and a fourth, of those fixes (5 found). All fixed, each with a test. No reviewer has checked the fourth round's fixes:
+Third review (3 found), a fourth of those fixes (5 found) and a fifth of the fourth's (2 found). All fixed, each with a test. The fifth confirmed that the fourth's five are closed. Its own two fixes were checked with its probes, not by a new reviewer:
 
 - Finding: a finished drop read as missing again once a later file made the table again, so the pull asked for a second drop. A hold behind it could also last for good.
   - Fix: the first run that sees a drop done writes a DONE line with a hash of the file's text. That ends the holds behind it.
@@ -132,9 +131,21 @@ Third review (3 found) and a fourth, of those fixes (5 found). All fixed, each w
 - Finding: a destructive file that never ran could read as done, in five shapes: it drops and creates one object, it has a statement the schema cannot show, the file that makes its object has not run yet, a later drop in the repo made the checker call it superseded, or its new index is half built.
   - Fix: each of these now reads as not done or unknown.
   - Evidence: `test_a_destructive_file_the_catalog_cannot_vouch_for_is_not_called_done`, `test_a_drop_is_not_done_while_the_file_that_makes_its_object_has_not_run`, `test_a_table_rebuild_that_never_ran_holds_what_uses_the_new_table`, `test_a_half_built_index_is_not_done`
+- Finding (fifth review): a finished drop could stay "missing" for good, because dropping a column takes its index along and that makes the file that made both look unapplied.
+  - Fix: a run logs SEEN when it finds what a drop file drops still live. If it is gone later, the drop ran.
+  - Evidence: `test_a_drop_that_makes_its_maker_look_unapplied_is_still_seen_done`
+- Finding (fifth review): a line of `\echo` could hide a TRUNCATE after it.
+  - Fix: only a plain `\echo` line counts as harmless.
+  - Evidence: `test_an_echo_line_cannot_hide_a_statement`
 - Finding: a hold message could lead a person to run a data-losing file twice.
   - Fix: it says "may already have run" when that is unknown, and "do NOT run it again" when a second run can lose data.
   - Evidence: `test_a_hold_behind_a_file_that_must_not_run_twice_says_so`
+
+From Orion's review, fixed here:
+
+- Finding: the report on Orion's own read access looked back 14 days, so it missed four merged files that are not live, and it called a table missing that Orion reads through its `orion_scope` view.
+  - Fix: it looks back 60 days, counts the view, and logs `READONLY_GRANTS waiting=<n>`.
+  - Evidence: `test_a_read_through_the_orion_scope_view_is_not_reported_as_waiting`
 
 ## Restart required
 

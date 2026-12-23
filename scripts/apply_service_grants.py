@@ -67,7 +67,7 @@ ROLE = re.compile(r"^orion_[a-z0-9_]+$")
 RELATION = re.compile(r"^(public|orion_scope|gpu_pool)\.[a-z_][a-z0-9_]*$")
 SCHEMAS = frozenset({"public", "orion_scope", "gpu_pool"})
 TABLE_PRIVILEGES = frozenset({"SELECT", "INSERT", "UPDATE", "DELETE"})
-READONLY_WINDOW_DAYS = 14
+READONLY_WINDOW_DAYS = 60
 
 _ROLE_SQL = """
 SELECT r.rolcanlogin, r.rolsuper, r.rolcreaterole, r.rolbypassrls,
@@ -261,6 +261,8 @@ _GRANT_READONLY = re.compile(
 _REVOKE_READONLY = re.compile(r"^REVOKE (?P<privs>.+?) ON (?:TABLE )?(?P<rels>.+?) FROM (?P<who>.+?)(?: CASCADE| RESTRICT)?$", re.I)
 _PRIVILEGE = re.compile(r"(SELECT|ALL(?: PRIVILEGES)?)\b ?(?:\((?P<cols>[^)]*)\))?", re.I)
 _ALL_IN_SCHEMA = re.compile(r"^ALL TABLES IN SCHEMA (?P<schemas>.+)$", re.I)
+# A name written without a schema may be a table in public or its orion_scope view, which hides columns on purpose.
+# Orion reads through whichever comes first in the login's search_path, so holding either one counts.
 _READONLY_HELD_SQL = """
 SELECT w.rel, w.col, to_regclass(w.rel) IS NOT NULL AND CASE WHEN w.col = ''
          THEN has_table_privilege('orion_readonly', to_regclass(w.rel)::oid, 'SELECT')
@@ -272,6 +274,16 @@ FROM unnest(%s::text[], %s::text[]) AS w(rel, col)
 
 def _names(text: str) -> list[str]:
     return [x.strip().replace('"', "") for x in text.split(",") if x.strip()]
+
+
+def _bare_in_grants(text: str) -> set[str]:
+    """public.x for each x a GRANT to orion_readonly names without a schema."""
+    out: set[str] = set()
+    for part in _sql_body(text).split(";"):
+        g = _GRANT_READONLY.match(" ".join(part.split()))
+        if g and "orion_readonly" in _names(g["to"]):
+            out |= {f"public.{n}" for n in _names(g["rels"]) if "." not in n}
+    return out
 
 
 def _relations(text: str) -> list[str]:
@@ -311,15 +323,19 @@ def readonly_waiting(repo: Path, conn, days: int = READONLY_WINDOW_DAYS) -> dict
     if added is None:
         raise RuntimeError("git log failed")
     rels = sorted({ln for ln in added.splitlines() if ln.endswith(".sql") and (repo / ln).is_file()})
-    want = readonly_expected([(rel, (repo / rel).read_text(encoding="utf-8", errors="replace")) for rel in rels])
+    texts = {rel: (repo / rel).read_text(encoding="utf-8", errors="replace") for rel in rels}
+    want = readonly_expected(list(texts.items()))
     if not want:
         return {}
+    bare = {rel: _bare_in_grants(text) for rel, text in texts.items()}
+    view = {(t, c): (f"orion_scope.{t.split('.', 1)[1]}", c) for (t, c), rel in want.items() if t in bare[rel]}
+    ask = [*want, *view.values()]
     with conn.cursor() as cur:
-        cur.execute(_READONLY_HELD_SQL, ([k[0] for k in want], [k[1] for k in want]))
-        rows = cur.fetchall()
+        cur.execute(_READONLY_HELD_SQL, ([k[0] for k in ask], [k[1] for k in ask]))
+        live = {(table, col): held for table, col, held in cur.fetchall()}
     waiting: dict[str, list[str]] = {}
-    for table, col, held in rows:
-        if not held:
+    for table, col in want:
+        if not live.get((table, col)) and not live.get(view.get((table, col))):
             waiting.setdefault(want[(table, col)], []).append(f"{table}.{col}" if col else table)
     return waiting
 

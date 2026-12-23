@@ -186,4 +186,4 @@ cd /mnt/scripts/Orion-Sapienform && git pull --ff-only
 
 ## PR link
 
-Not opened yet.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5762

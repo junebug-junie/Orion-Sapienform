@@ -942,3 +942,23 @@ def test_a_run_carried_on_keeps_the_outside_events_it_began_with(tmp_path, build
     monkeypatch.setattr(runner, "other_stories", lambda i, g, run: used.append(run) or real(i, g, run))
     runner.run(inputs, gold, "held_out", Recorded())
     assert used == [first]
+
+
+def test_taking_an_outside_event_apart_keeps_this_story_and_skips_what_was_only_shown():
+    other, right = for_tuning("ferry")
+    chat = STORIES["rehearsal"].conversations[0]
+    outside = build_mod.outside_candidates(chat, STORIES["rehearsal"], [(other, right)], 8)
+    shown = [k for c in outside for k in c.links]
+    assert [k.relation for k in shown] == ["led_to"]
+    joined = EventGraphV1.model_validate({
+        "events": [{"event_id": ev("ferry"), "title": "Juniper missed the ferry"}],
+        "links": [*(k.model_dump() for k in shown), link(d("hail"), "part_of", ev("ferry")), link(d("soup"), "led_to", ev("ferry"))],
+        "not_in_event": [d("off"), d("soup")]})
+    built = build_mod.ConversationBuild(chat.conversation_id, "built", joined)
+    build_mod.set_outside_apart(built, chat, outside)
+    [event] = built.graph.events
+    assert event.event_id != ev("ferry") and built.graph.members(event.event_id) == {d("hail")}
+    # The link it was only shown is not a link it drew, and its own link follows the event to its new name.
+    assert built.outside_joined == 1 and not built.outside_linked
+    assert {(k.from_ref, k.relation, k.to_ref) for k in built.graph.links} == {
+        (d("hail"), "part_of", event.event_id), (d("soup"), "led_to", event.event_id)}

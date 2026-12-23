@@ -16,18 +16,18 @@ Durable chat turns: a reply should survive a Hub or governor restart instead of 
 
 ## Related tickets
 
-- A retried durable message is saved at the retry's start. Fixes #5805
+- A retried durable message is saved at the retry's start. This does all of it except filling in the time where Hub submits the message, which is code that does not exist yet: issue #5805 stays open for that
 - A turn sent again after its reply was saved runs the model twice. Still open: issue #5656
 - What the browser, the deadline and the saved record must do before the switch. Still open: issue #5664
 - A retried message is counted twice by some readers. Still open: issue #5669
 
 ## What this changes
 
-Nothing she can see yet. When durable chat is switched on, a message that was retried shows the time she sent it.
+Nothing she can see yet. When durable chat is switched on, a retried message is saved in `chat_message` at the time she sent it.
 
 ## What this does not do
 
-It does not switch durable chat on. No Hub code submits a chat turn to durable-runs.
+It does not switch durable chat on. No Hub code submits a chat turn to durable-runs. `chat_history_log.created_at` is still the time the row was saved, as it is for live chat.
 
 ## Summary
 
@@ -39,11 +39,12 @@ It does not switch durable chat on. No Hub code submits a chat turn to durable-r
 
 ## Tests
 
-- `services/orion-hub`: test_durable_chat_turn_patch1.py, test_chat_send_time.py, test_mind_tier_by_caller.py: 66 passed.
-- `services/orion-durable-runs`: test_chat_turn_graph.py, test_harness_smoke_graph.py: 43 passed. 2 Postgres tests skipped here.
+- `services/orion-hub`: test_durable_chat_turn_patch1.py, test_chat_send_time.py, test_mind_tier_by_caller.py: pass, with one new case for a degraded reply.
+- `services/orion-durable-runs`: test_chat_turn_graph.py, test_harness_smoke_graph.py: 43 passed.
 - `services/orion-cortex-orch`: test_durable_run_dispatch.py: 19 passed.
 - Broken on purpose: Hub not passing the time fails `test_persist_as_chat_wires_chat_metadata_continuity_and_persist_id`; durable-runs sending the attempt's clock fails `test_cut_short_chat_turn_retries_and_preserves_original_user_message`.
-- The Postgres tests for the chat path are edited but were not run here; they need a throwaway database.
+- On a throwaway Postgres 16: test_chat_turn_path_pg.py and test_unanswered_chat_pg.py 35 passed, test_unanswered_chat_contract_postgres.py 2 passed.
+- Broken on purpose: a degraded reply saved without the send time fails the new case in test_chat_send_time.py.
 
 ## Evals
 
@@ -55,4 +56,15 @@ Not urgent. orion-hub, orion-cortex-orch and orion-durable-runs, before anything
 
 ## Review findings fixed
 
-REVIEW_PENDING
+- Finding: the degraded save had no send-time test (from PR #5806).
+  - Fix: a degraded case in `test_a_slow_turn_saves_her_message_at_its_send_time_and_the_reply_at_its_end`.
+  - Evidence: it fails when that call drops the time.
+- Finding: a message submitted again with another `sent_at` is refused as a conflict, and nothing said so.
+  - Fix: the submit helper's docstring says which time to use and why.
+  - Evidence: `orion/hub/durable_chat_submit.py`.
+- Finding: merging would have closed issue #5805 before Hub fills in the time.
+  - Fix: it stays open for the cutover.
+  - Evidence: Related tickets above.
+- Finding: the report did not say `chat_history_log` keeps its save time.
+  - Fix: named under "What this does not do".
+  - Evidence: that section.

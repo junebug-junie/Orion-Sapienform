@@ -47,7 +47,7 @@ New package and one script. It reads closed chats and active memories as `orion_
 
 ## Files changed
 
-This is over the 20-file guide: 26 files, three of them empty `__init__.py`. The builder, its scorer and the page are only useful together.
+This is over the 20-file guide: 27 files with this report and the spec, three of them empty `__init__.py`. The builder, its scorer and the page are only useful together.
 
 - `orion/schemas/memory_event.py`: events, links and stories, as contracts
 - `orion/cognition/prompts/memory_event_build.j2`: the builder's prompt
@@ -142,4 +142,4 @@ No restart required.
 
 ## PR link
 
-Filled in after opening.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5777

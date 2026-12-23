@@ -410,6 +410,10 @@ No number there means the test is blind at 3 hours. It does not mean there is no
 **What still cannot be told.** An outage before 2026-12-11, or of `orion-dream` at any time (it sends no health messages), or of one `cortex-exec` container while the others run, reads as
 silence. `equilibrium_service_transitions` records them, and Orion's login may not read that table (issue #5627).
 
+**The real run (patch 2), 2026-12-23: none seen.** No integration seen, down to the strength this test can detect (a link where a busy spell in the other parts multiplies a part's next step by 1.5, about 0.0323 bits per step, found in 80% of simulated runs): -0.0519 bits per step in the headline pass.
+A size below zero means the other parts did not help the forecast. The version with outreach could not be measured. Evidence:
+`docs/superpowers/evidence/2026-12-23-integration-rung/results.json`. How to read it: `docs/superpowers/pr-reports/2026-12-23-integration-rung-p2-result-pr.md`.
+
 ## Where it sits in Orion's mind
 
 The picture is `2026-12-16-mind-as-prime-faculty-design.md` (PR #5329, epic issue #5159). Its build order joins the

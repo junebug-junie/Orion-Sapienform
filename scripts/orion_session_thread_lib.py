@@ -16,6 +16,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -132,9 +133,11 @@ def worktree_for_branch(branch: str, *, repo: Path = REPO_ROOT) -> str:
 
 def pr_info(ref: str, *, cwd: str | Path = REPO_ROOT, timeout: float = 10.0, repo: str = "") -> dict[str, Any] | None:
     """``gh pr view`` for a PR number, URL or branch (``repo``: ``-R owner/name``). None when there is no
-    PR (or no gh)."""
+    PR (or no gh). ``gh pr view`` lists at most 100 files and does not say so; a longer list is read from the
+    REST API (#5322). When that fails too, ``changedFiles`` still says how many there are."""
+    started = time.monotonic()
     args = (["gh", "pr", "view"] + ([ref] if ref else []) + (["-R", repo] if repo else [])
-            + ["--json", "number,url,title,files,headRefName,headRefOid"])   # files carry path, additions, deletions
+            + ["--json", "number,url,title,files,changedFiles,headRefName,headRefOid"])   # files carry path, additions, deletions
     out = _run(args, cwd=cwd, timeout=timeout)
     if not out:
         return None
@@ -142,7 +145,30 @@ def pr_info(ref: str, *, cwd: str | Path = REPO_ROOT, timeout: float = 10.0, rep
         data = json.loads(out)
     except ValueError:
         return None
-    return data if isinstance(data, dict) and data.get("number") else None
+    if not (isinstance(data, dict) and data.get("number")):
+        return None
+    if unlisted_files(data):
+        left = timeout - (time.monotonic() - started)
+        data["files"] = _all_pr_files(data, cwd=cwd, timeout=max(1.0, left)) or data.get("files") or []
+    return data
+
+
+def unlisted_files(pr: dict[str, Any]) -> int:
+    """How many of the PR's changed files its ``files`` list does not name."""
+    return max(0, int(pr.get("changedFiles") or 0) - len(pr.get("files") or []))
+
+
+def _all_pr_files(pr: dict[str, Any], *, cwd: str | Path, timeout: float) -> list[dict[str, Any]]:
+    """Every changed file, from the REST API, in the shape of ``gh pr view --json files``. [] when it fails."""
+    m = re.match(r"https://[^/]+/([\w.-]+/[\w.-]+)/pull/", str(pr.get("url") or ""))
+    if not m:
+        return []
+    out = _run(["gh", "api", "--paginate", f"repos/{m.group(1)}/pulls/{int(pr['number'])}/files?per_page=100",
+                "--jq", ".[] | {path: .filename, additions, deletions}"], cwd=cwd, timeout=timeout)
+    try:
+        return [json.loads(line) for line in (out or "").splitlines() if line.strip()]
+    except ValueError:
+        return []
 
 
 def spec_paths(pr: dict[str, Any]) -> list[str]:
@@ -176,11 +202,11 @@ def code_paths(pr: dict[str, Any]) -> list[str]:
 
 
 def pr_diff(number: int, *, cwd: str | Path = REPO_ROOT, timeout: float = 10.0,
-            files: list[dict[str, Any]] | None = None, head_sha: str = "") -> str | None:
+            files: list[dict[str, Any]] | None = None, head_sha: str = "", unlisted: int = 0) -> str | None:
     """The PR's code diff for Orion (``_pm.diff_attachment`` over ``gh pr diff``). None when gh cannot give
     it or nothing is left."""
     out = _run(["gh", "pr", "diff", str(int(number)), "--color", "never"], cwd=cwd, timeout=timeout)
-    return _pm.diff_attachment(number, out, files or [], head_sha=head_sha)
+    return _pm.diff_attachment(number, out, files or [], head_sha=head_sha, unlisted=unlisted)
 
 
 def build_pr_message(pr: dict[str, Any], *, session_id: str, worktree: str = "", note: str = "",
@@ -198,7 +224,7 @@ def build_pr_message(pr: dict[str, Any], *, session_id: str, worktree: str = "",
     number = int(pr["number"])
     files = list(pr.get("files") or [])
     diff = pr_diff(number, cwd=worktree or repo, timeout=diff_timeout, files=files,
-                   head_sha=str(pr.get("headRefOid") or "")) if code_paths(pr) else None
+                   head_sha=str(pr.get("headRefOid") or ""), unlisted=unlisted_files(pr)) if code_paths(pr) else None
     return _pm.build_message(number=number, url=str(pr.get("url") or ""), title=str(pr.get("title") or ""),
                              branch=branch, files=files, diff=diff, specs=specs, session_id=session_id,
                              session_name=session_name(worktree), worktree=worktree, note=note)

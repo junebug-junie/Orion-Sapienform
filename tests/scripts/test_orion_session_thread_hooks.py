@@ -117,10 +117,11 @@ def world(tmp_path):
     gh = bindir / "gh"
     gh.write_text("#!/bin/sh\necho \"$@\" >> \"$GH_LOG\"\n"
                   "if [ \"$1 $2\" = \"pr diff\" ]; then [ -f \"$GH_DIFF\" ] || exit 1; cat \"$GH_DIFF\"; exit 0; fi\n"
+                  "if [ \"$1\" = api ]; then [ -f \"$GH_API_FILES\" ] || exit 1; cat \"$GH_API_FILES\"; exit 0; fi\n"
                   "[ -f \"$GH_PR_JSON\" ] || exit 1\ncat \"$GH_PR_JSON\"\n")
     gh.chmod(0o755)
     return {"repo": repo, "bindir": bindir, "pr_json": tmp_path / "pr.json", "gh_log": tmp_path / "gh.log",
-            "diff": tmp_path / "pr.diff",
+            "diff": tmp_path / "pr.diff", "api_files": tmp_path / "api_files.jsonl",
             "board": tmp_path / "board.jsonl", "log": tmp_path / "hooks.log"}
 
 
@@ -133,7 +134,7 @@ def _pr(world, files=(SPEC_PATH, "services/orion-hub/scripts/x.py")):
 def _run(script, world, hub_url, payload=None, args=(), extra_env=None, cwd=None):
     env = {**os.environ, "ORION_HUB_URL": hub_url, "ORION_AGENT_BOARD_PATH": str(world["board"]),
            "ORION_SESSION_THREADS_LOG": str(world["log"]), "GH_PR_JSON": str(world["pr_json"]),
-           "GH_LOG": str(world["gh_log"]), "GH_DIFF": str(world["diff"]), "PATH": f"{world['bindir']}:{os.environ['PATH']}",
+           "GH_LOG": str(world["gh_log"]), "GH_DIFF": str(world["diff"]), "GH_API_FILES": str(world["api_files"]), "PATH": f"{world['bindir']}:{os.environ['PATH']}",
            "ORION_PR_NOT_NEW_CACHE": str(world["log"].parent / "not_new.json")}
     env.pop("CLAUDE_CODE_SESSION_ID", None)
     env.pop("ORION_SESSION_THREADS_HOOKS", None)
@@ -303,6 +304,40 @@ def test_a_new_pr_on_another_branch_is_never_adopted_and_is_checked_once(world, 
         assert proc.returncode == 0 and proc.stdout == ""
     assert hub.posts() == []
     assert world["gh_log"].read_text().count("state,createdAt,headRefName") == 1   # remembered: one gh call ever
+
+
+def _big_pr(world, total=143):
+    """gh pr view lists the first 100 files and gives the real count in changedFiles."""
+    files = [{"path": f"services/svc/f{i:03d}.py", "additions": 3, "deletions": 1} for i in range(total)]
+    _pr(world, files=[])
+    world["pr_json"].write_text(json.dumps({**json.loads(world["pr_json"].read_text()), "files": files[:100],
+                                            "changedFiles": total}))
+    world["diff"].write_text(DIFF)
+    return files
+
+
+def _diff_text(hub):
+    return next(s["text"] for s in hub.posts()[0]["spec"] if s.get("kind") == "diff")
+
+
+def test_a_pr_with_more_than_100_files_lists_every_one(world, hub):
+    # Issue #5322: PR #5316 changed 143 files; the packet named the first 100 and did not say it was cut.
+    files = _big_pr(world)
+    world["api_files"].write_text("".join(json.dumps(f) + "\n" for f in files))
+    proc, _ = _run(SEND_HOOK, world, hub.url, _bash("gh pr create --fill"))
+    assert proc.returncode == 0
+    text = _diff_text(hub)
+    assert all(f["path"] in text for f in files) and "not listed here" not in text
+    assert "api --paginate repos/o/r/pulls/3456/files?per_page=100" in world["gh_log"].read_text()
+
+
+def test_a_file_list_that_stays_short_says_how_many_are_missing(world, hub):
+    files = _big_pr(world)   # and the REST call fails
+    proc, _ = _run(SEND_HOOK, world, hub.url, _bash("gh pr create --fill"))
+    assert proc.returncode == 0
+    text = _diff_text(hub)
+    assert files[99]["path"] in text and files[100]["path"] not in text
+    assert "... and 43 more changed file(s) not listed here" in text
 
 
 def test_only_one_pr_is_sent_per_call(world, hub):

@@ -16,6 +16,7 @@ MAX_SPEC_FILES = 5
 # Hub cuts a diff at 40,000 characters and says so; the wire cap only keeps one request small.
 WIRE_DIFF_MAX_CHARS = 200000
 WIRE_SPEC_MAX_CHARS = 200000
+LISTED_FILES_MAX = 500   # the list shares WIRE_DIFF_MAX_CHARS with the diff: a 3000-file list would leave no diff
 # Files whose diff is noise for a reviewer: generated, vendored, lock files. Listed, never shown.
 DIFF_SKIP_RE = re.compile(r"(^|/)(graphify-out|node_modules|__pycache__)/|(^|/)(package-lock\.json|poetry\.lock|"
                           r"uv\.lock|yarn\.lock)$|\.(min\.js|map|png|jpe?g|gif|ico|pdf|parquet|bin)$")
@@ -70,11 +71,12 @@ def filter_diff(diff: str) -> Tuple[str, List[str]]:
 
 
 def diff_attachment(number: int, raw_diff: Optional[str], files: Sequence[Dict[str, Any]] = (), *,
-                    head_sha: str = "") -> Optional[str]:
+                    head_sha: str = "", unlisted: int = 0) -> Optional[str]:
     """The PR's code diff for Orion: a file list, then the diff of every non-spec, non-noise file. None
     when there is no diff or nothing is left. Every code file with its +/- counts goes at the top, so a
     diff Hub cuts (it keeps the head) still names every file. ``head_sha``: the commit the diff was taken
-    at, named in the header, so a review of a branch that moved on says which code it read."""
+    at, named in the header, so a review of a branch that moved on says which code it read. ``unlisted``: how
+    many changed files the caller could not name (``files`` is short), said under the list."""
     if not raw_diff:
         return None
     diff, skipped = filter_diff(raw_diff)
@@ -85,8 +87,10 @@ def diff_attachment(number: int, raw_diff: Optional[str], files: Sequence[Dict[s
     listed = [f for f in (files or []) if isinstance(f, dict) and f.get("path") and not SPEC_GLOB_RE.match(str(f["path"]))]
     if listed:
         head += "\nFiles changed:\n" + "\n".join(
-            f"  {f['path']} (+{int(f.get('additions') or 0)} -{int(f.get('deletions') or 0)})" for f in listed[:100])
-        head += f"\n  ... and {len(listed) - 100} more" if len(listed) > 100 else ""
+            f"  {f['path']} (+{int(f.get('additions') or 0)} -{int(f.get('deletions') or 0)})" for f in listed[:LISTED_FILES_MAX])
+    more = max(0, len(listed) - LISTED_FILES_MAX) + max(0, int(unlisted))
+    if more:
+        head += f"\n  ... and {more} more changed file(s) not listed here"
     if skipped:
         head += f"; generated, lock or binary files not shown: {', '.join(skipped[:20])}"
         head += f" and {len(skipped) - 20} more" if len(skipped) > 20 else ""

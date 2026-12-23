@@ -87,51 +87,69 @@ class _StdlibHttp:
             return _StdlibResponse(int(exc.code), body)
 
 
-def read_chore_now(base_url: str, *, issue: int, citing_ref: str, http: Any = None) -> Optional[dict]:
-    """Read the now and close it with the cites ``record_use`` kept. None when it could not be read."""
+def item_id(item: Any) -> str:
+    return str(item.get("event_id") or "") if isinstance(item, Mapping) else ""
+
+
+def read_now(base_url: str, *, citing_ref: str, http: Any = None) -> Optional[dict]:
+    """``{"shown_id", "items"}``, left open for the caller to close, or None when it could not be read."""
     root = str(base_url or "").strip().rstrip("/")
-    if not root or int(issue) <= 0:
+    if not root:
         return None
     try:
-        if http is None:
-            http = _StdlibHttp()
-        resp = http.get(
+        resp = (http or _StdlibHttp()).get(
             f"{root}{NOW_ROUTE}",
             params={"organ": NOW_ORGAN, "run_ref": citing_ref},
             timeout=NOW_TIMEOUT_SEC,
         )
         if resp.status_code != 200:
-            logger.info("chore_now_unavailable issue=%s status=%s", issue, resp.status_code)
+            logger.info("chore_now_unavailable reader=%s status=%s", citing_ref, resp.status_code)
             return None
         now = resp.json() or {}
-        if not isinstance(now, Mapping):
-            now = {}
     except Exception as exc:  # noqa: BLE001 -- a missed now does not block the offer
-        logger.info("chore_now_unavailable issue=%s err=%s", issue, type(exc).__name__)
+        logger.info("chore_now_unavailable reader=%s err=%s", citing_ref, type(exc).__name__)
         return None
-    shown_id = now.get("shown_id")
-    items = now.get("items") or []
-    shown_ids = [str(item.get("event_id")) for item in items if isinstance(item, Mapping) and item.get("event_id")]
+    if not isinstance(now, Mapping):
+        now = {}
+    return {"shown_id": now.get("shown_id"), "items": list(now.get("items") or [])}
+
+
+def close_now(base_url: str, *, shown_id: Any, shown_event_ids: list[str], cites: list[str], citing_ref: str,
+              http: Any = None) -> tuple[list[str], Optional[int]]:
+    """Close one shown now with the cites ``record_use`` keeps. (kept cites, the answer's HTTP status or None)."""
     result = record_use(
         shown_id=str(shown_id or ""),
         reader_organ=NOW_ORGAN,
-        shown_event_ids=shown_ids,
-        cites=chore_cites(items) if shown_id else [],
+        shown_event_ids=shown_event_ids,
+        cites=cites,
         citing_ref=citing_ref,
         cited_at=datetime.now(timezone.utc),
     )
     kept = [row.event_id for row in result.uses]
-    status = None
-    if shown_id:
-        try:
-            posted = http.post(
-                f"{root}{USE_ROUTE}",
-                json={"shown_id": shown_id, "citing_ref": citing_ref, "cites": kept},
-                timeout=NOW_TIMEOUT_SEC,
-            )
-            status = posted.status_code
-        except Exception as exc:  # noqa: BLE001
-            logger.info("chore_now_use_failed issue=%s err=%s", issue, type(exc).__name__)
+    if not shown_id:
+        return kept, None
+    try:
+        posted = (http or _StdlibHttp()).post(
+            f"{str(base_url or '').strip().rstrip('/')}{USE_ROUTE}",
+            json={"shown_id": shown_id, "citing_ref": citing_ref, "cites": kept},
+            timeout=NOW_TIMEOUT_SEC,
+        )
+        return kept, posted.status_code
+    except Exception as exc:  # noqa: BLE001
+        logger.info("chore_now_use_failed reader=%s err=%s", citing_ref, type(exc).__name__)
+        return kept, None
+
+
+def read_chore_now(base_url: str, *, issue: int, citing_ref: str, http: Any = None) -> Optional[dict]:
+    """Read the now and close it with the cites ``record_use`` kept. None when it could not be read."""
+    if int(issue) <= 0:
+        return None
+    now = read_now(base_url, citing_ref=citing_ref, http=http)
+    if now is None:
+        return None
+    shown_id, items = now["shown_id"], now["items"]
+    kept, status = close_now(base_url, shown_id=shown_id, shown_event_ids=[item_id(i) for i in items if item_id(i)],
+                             cites=chore_cites(items) if shown_id else [], citing_ref=citing_ref, http=http)
     logger.info("chore_now_read issue=%s shown_id=%s items=%d cites=%d use_status=%s",
                 issue, shown_id, len(items), len(kept), status)
     return {"shown_id": shown_id, "items": len(items), "cites": kept, "use_status": status}

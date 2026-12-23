@@ -22,6 +22,12 @@ POST /api/chores/lived
     Prime tells Hub the offer or the refusal happened. Hub writes the temporal
     row first, then the day on the progress string. The page does not call this.
 
+GET /api/chores/letter/status, POST /api/chores/letter/lived
+    A fix picked from a written daily letter (scripts/letter_chore_desk.py). It is not a card and is not in
+    GET /api/chores. Status is the latest written letter of the last 48 hours and what already happened to it.
+    Lived takes {"verb": "offered" | "refused" | "never_ran", "day": "YYYY-MM-DD", "concern_id", "seated"}.
+    422: no such written letter. 503: nothing was stored, send it again.
+
 Juniper's list is the Redis string orion:chores:board:juniper. Orion's list is
 orion:chores:board:orion. Progress is orion:chores:board:progress. A save writes
 only Juniper's string, so it cannot replace Orion's. A down bus still returns
@@ -75,6 +81,7 @@ from orion.chores.turn import (
     unwritten_taken,
 )
 from scripts.chore_events import write_chore_event
+from scripts.letter_chore_desk import LetterChoreInvalid, LetterChoreUnavailable
 
 # A later page failed after some issues were already in hand. The first page's
 # failure keeps the full-error sentences below.
@@ -100,6 +107,37 @@ class LivedBody(BaseModel):
     day: str
     concern_id: Optional[str] = Field(default=None, max_length=64)
     seated: Optional[bool] = None
+
+
+class LetterLivedBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    verb: Literal["offered", "refused", "never_ran"]
+    day: str = Field(min_length=10, max_length=10)
+    concern_id: Optional[str] = Field(default=None, max_length=64)
+    seated: Optional[bool] = None
+
+
+def _letter_desk(request: Request) -> Any:
+    desk = getattr(request.app.state, "letter_chore_desk", None)
+    if desk is None:
+        raise HTTPException(status_code=503, detail="the letter chore is not wired in this Hub")
+    return desk
+
+
+@router.get("/letter/status")
+async def letter_status(request: Request) -> dict[str, Any]:
+    return await _letter_desk(request).status()
+
+
+@router.post("/letter/lived")
+async def letter_lived(body: LetterLivedBody, request: Request) -> dict[str, Any]:
+    try:
+        return await _letter_desk(request).lived(body.verb, body.day, concern_id=body.concern_id, seated=body.seated)
+    except LetterChoreInvalid as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except LetterChoreUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 def _token() -> str:

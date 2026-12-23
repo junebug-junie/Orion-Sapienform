@@ -626,6 +626,15 @@ and its finalize reserve (`HUB_CURIOSITY_HELD_TURN_FINALIZE_RESERVE_SEC`, 330 s 
 carried, attempt 2 needed 317 s more, ~1,757 s in all. A cut attempt is still retried on the durable run with what it
 found (`retry_cut_short`).
 
+**One fix from a daily letter** (`PRIME_LETTER_CHORE_ENABLED`, default true; `orion/chores/letter_chore.py`). Every 15 min
+Prime asks Hub (`GET /api/chores/letter/status`) for the latest letter written for one of the last two Denver days, never
+today's. Each letter is offered once, as concern `letter_fix:<date>`, and holds at most one slot. Dropping it without
+taking it on is a no: Hub stores it and the letter is not offered again. Ageing out after 24 h is not a no. A yes is one
+`intention.carry` run of at most two hours, family `durable.letter_chore` (tier 2), started through Cortex. The act's note
+says how it ended: `pull request <url>` (1), `nothing to fix: ...` (1, only when every part of the letter was read),
+`blocked: ...` (0), `unclear: ...` (0), `never ran: ...` (0: no GPU came before the deadline). Logs:
+`prime_letter_chore_offered`, `prime_letter_chore_lived_unstored`, `prime_intention_cortex_admission_disabled`.
+
 - Record: Redis `orion:prime:intentions` (`PrimeIntentionsStateV1`; no quote text is ever stored in Prime's state).
 - Logs: `prime_intention_taken`, `prime_intention_ordered`, `prime_intention_order_unanswered`,
   `prime_intention_closed`, `prime_intention_open_failed`, `prime_intention_step_failed`.

@@ -12,7 +12,7 @@ import hashlib
 import json
 import re
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 from zoneinfo import ZoneInfo
 
 from orion.chores.board import COLUMNS, ENCOURAGEMENT
@@ -139,11 +139,13 @@ def placed_concern(state: Any, issue: int) -> Optional[tuple[str, bool]]:
     return None
 
 
-def refusal_from_answer(state: Any, intentions: Any, answer: Any) -> Optional[int]:
-    """A drop of a seated chore that was not taken on. Letting go of a running turn is not a no."""
+def dropped_without_take_on(state: Any, intentions: Any, answer: Any) -> Iterator[Any]:
+    """Seated concerns this answer drops without taking them on. Letting go of a running turn is not a no, and
+    neither is tidying up a concern whose turn is already over."""
     drops = getattr(getattr(answer, "concerns", None), "drop", None) or []
     drop_ids = {getattr(drop, "concern_id", None) for drop in drops}
-    open_ids = {getattr(op, "concern_id", None) for op in (getattr(intentions, "open", None) or [])}
+    open_ids = {getattr(op, "concern_id", None) for group in ("open", "done")
+                for op in (getattr(intentions, group, None) or [])}
     move = getattr(answer, "move", None)
     taking = getattr(move, "concern_id", None) if getattr(move, "kind", None) == "take_on" else None
     for concern in getattr(state, "concerns", None) or []:
@@ -151,6 +153,12 @@ def refusal_from_answer(state: Any, intentions: Any, answer: Any) -> Optional[in
             continue
         if getattr(concern, "concern_id", None) in open_ids or getattr(concern, "concern_id", None) == taking:
             continue
+        yield concern
+
+
+def refusal_from_answer(state: Any, intentions: Any, answer: Any) -> Optional[int]:
+    """The issue of a seated chore this answer drops. That is a no."""
+    for concern in dropped_without_take_on(state, intentions, answer):
         number = issue_number(getattr(concern, "event_ref", None))
         if number is not None:
             return number
@@ -600,21 +608,24 @@ def overlay_settled(latest: dict[str, Any], before: dict[str, Any],
     return nxt
 
 
-def _last_line(text: str) -> str:
+def last_line(text: str) -> str:
     lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
     return lines[-1] if lines else ""
 
 
+def pull_url_at_end(line: str) -> Optional[str]:
+    found = _PR_URL.search(line)
+    return found.group(0) if found and line.endswith(found.group(0)) else None
+
+
 def read_carry_reply(text: str) -> dict[str, Any]:
     """Only the last non-empty line counts. A line that starts with BLOCKED is a block even when it also ends with a pull request URL."""
-    last = _last_line(text)
+    last = last_line(text)
     blocked = _BLOCKED.search(last)
     if blocked:
         return {"kind": "blocked", "reason": " ".join(blocked.group(1).split())[:300]}
-    found = _PR_URL.search(last)
-    if found and last.endswith(found.group(0)):
-        return {"kind": "pr", "url": found.group(0)}
-    return {"kind": "unclear"}
+    url = pull_url_at_end(last)
+    return {"kind": "pr", "url": url} if url else {"kind": "unclear"}
 
 
 def apply_reply(progress: dict[str, Any], issue: int, reply: dict[str, Any], *,

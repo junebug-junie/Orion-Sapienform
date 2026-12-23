@@ -22,7 +22,7 @@ Adding a source: one adapter module in orion/prime/intention_sources/ (``PREFIX`
 ``take_on_refusal(concern)``, a pure check Prime runs before the
 act opens, for a concern the adapter already knows Hub will refuse) and one entry in ``ADAPTERS``. Prime, the order route, the workflow and the
 family do not change (acceptance S-1.9). A source whose ROUTE is new also needs that route's delivery in Hub
-(``chat_thread``, ``notes_only`` for a project step or a choosing turn, ``chore_pr`` for a chore). A chore does not
+(``chat_thread``, ``notes_only`` for a project step or a choosing turn, ``chore_pr`` for a chore, ``letter_chore_pr`` for a fix from a daily letter). A chore does not
 define ``order_horizon``: Hub refuses an order within two hours of ``horizon_at``, so the two-hour budget is
 ``TIMEOUT_SEC`` on the order and the horizon stays about a day ahead. ``turn_timeout_sec`` sends that budget.
 
@@ -42,7 +42,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from orion.grammar.acts import build_act
 from orion.grammar.output_used_families import act_signal_for
 from orion.prime.acts import ACTOR
-from orion.prime.intention_sources import chore, project_choice, project_step, turn_promise
+from orion.prime.intention_sources import chore, letter_chore, project_choice, project_step, turn_promise
 from orion.prime.state import PrimeConcernV1, PrimeStateV1, close_concern, note_change
 from orion.schemas.grammar import ActV1
 from orion.schemas.intention import IntentionRoute, IntentionSource
@@ -53,6 +53,7 @@ ADAPTERS: dict[str, ModuleType] = {
     project_choice.PREFIX: project_choice,  # before any prefix that could shadow it; project: does not
     project_step.PREFIX: project_step,  # Swing B slice 2: notes_only step in the project folder
     chore.PREFIX: chore,  # one GitHub issue, route chore_pr; the two hours are TIMEOUT_SEC, not the horizon
+    letter_chore.PREFIX: letter_chore,  # one fix from a written daily letter, route letter_chore_pr
 }
 
 INTENTIONS_KEY = "orion:prime:intentions"
@@ -77,6 +78,9 @@ MAKE_BASIS = (
     "could not be stored, Prime let the concern go, or the concern's horizon passed (turn promises: promise time + "
     "72 h; project steps: 7 days after the order; a chore: 24 h from the offer). A project step is 1 only when its "
     "step row closed produced 1. A chore is 1 only when the reply names a pull request; a blocked email is 0. "
+    "A fix from a daily letter is 1 when the reply names a pull request in this repo (note 'pull request ...') or says "
+    "nothing needs fixing after a turn that received every part of the letter (note 'nothing to fix: ...'); blocked "
+    "('blocked: ...'), unclear ('unclear: ...') and a run that never got a GPU ('never ran: ...') are 0. "
     "horizon = that deadline + 3600 s"
 )
 

@@ -157,7 +157,7 @@ from datetime import datetime, timedelta
 from typing import Any, Awaitable, Callable, Optional
 from uuid import uuid4
 
-from orion.chores import turn as chore_turn
+from orion.chores import letter_chore, turn as chore_turn
 from orion.chores.now_read import read_chore_now
 from orion.core.bus.bus_schemas import BaseEnvelope
 from orion.curiosity.focus import PENDING_FOCUS_PATH
@@ -554,6 +554,9 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         # The list keeps an unstored offer and an unstored refusal. One slot would let the no drop the offer.
         self._chore_offer_checked_at: Optional[datetime] = None
         self._chore_lived_pending: list[tuple[str, int, str]] = []
+        # The same two for a fix picked from a written daily letter: (verb, letter date).
+        self._letter_offer_checked_at: Optional[datetime] = None
+        self._letter_lived_pending: list[tuple[str, str]] = []
         # concern_id -> when its bet was last refused (re-check throttle; also: never a late bet for it).
         self._bet_refused_at: dict[str, datetime] = {}
         self._last_settle: Optional[datetime] = None
@@ -1101,6 +1104,8 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
             await self._open_project_concerns(now)
         if self._intentions_on():
             await self._chore_offer(now)
+            if bool(getattr(self.s, "PRIME_LETTER_CHORE_ENABLED", False)):
+                await self._letter_chore_offer(now)
         # The concern contest (orion/prime/slots.py): after every path that opens, ends or queues a concern this tick,
         # before the concern acts are flushed, so a seated concern opens its act and a displaced one closes on this tick.
         self._run_contest(now)
@@ -1856,13 +1861,17 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         status, note = it.run_terminal(run)
         if status is None:
             if it.past_horizon(op, now):
+                _asked, never = await self._letter_never_ran(op)
                 await self._close_intention(op, now, outcome="expired", produced=False,
-                                            note=f"the carry run was still {err or note} past the horizon")
+                                            note=never or f"the carry run was still {err or note} past the horizon")
             elif run is not None:
                 self.intentions = it.update_open(self.intentions, op.model_copy(update={"run_status": note}))
             return
         if status != "completed":
-            await self._close_intention(op, now, outcome="not_carried", produced=False, note=note)
+            asked, never = await self._letter_never_ran(op)
+            if not asked and not it.past_horizon(op, now):
+                return  # Hub could not say whether it ever ran: asked again next check
+            await self._close_intention(op, now, outcome="not_carried", produced=False, note=never or note)
             return
         op = op.model_copy(update={"run_status": "completed"})
         self.intentions = it.update_open(self.intentions, op)
@@ -1932,6 +1941,82 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
             return False
         return True
 
+    # --- one fix from a written daily letter (orion/chores/letter_chore.py) ------------------------
+    async def _letter_chore_offer(self, now: datetime) -> None:
+        """At most one offer per written letter. A read that failed seats nothing. Never raises into the tick."""
+        try:
+            await self._letter_chore_offer_step(now)
+        except Exception:  # noqa: BLE001
+            logger.warning("prime_letter_chore_offer_failed", exc_info=True)
+
+    async def _letter_chore_offer_step(self, now: datetime) -> None:
+        for verb, day in list(self._letter_lived_pending):
+            await self._remember_letter_lived(verb, day, now)
+        last = self._letter_offer_checked_at
+        if last is not None and (now - last).total_seconds() < letter_chore.CHECK_SEC:
+            return
+        self._letter_offer_checked_at = now
+        status, _err = await self._read(f"{self.s.PRIME_HUB_URL.rstrip('/')}/api/chores/letter/status")
+        unstored = letter_chore.unstored_offer(status, self.state)
+        if unstored is not None:
+            await self._remember_letter_lived("offered", unstored, now)
+        # known_ids: a letter Prime answered is not offered again, even when Hub missed the answer.
+        day = letter_chore.decide(status, letter_open=letter_chore.letter_is_open(self.state, self.intentions),
+                                  known_ids=slots.known_ids(self.state))
+        if day is None:
+            return
+        concern = letter_chore.concern_for(day, now)
+        self.state, seated = slots.seat_or_wait(self.state, concern, now)
+        logger.info("prime_letter_chore_offered day=%s concern=%s seated=%s", day, concern.concern_id, seated)
+        await self._remember_letter_lived("offered", day, now)
+
+    async def _remember_letter_lived(self, verb: str, day: str, now: datetime) -> None:
+        """Tell Hub, and keep what it did not store. A no must not push out an offer that is still waiting."""
+        body: dict[str, Any] = {"verb": verb, "day": day}
+        placed = letter_chore.placed(self.state, day) if verb == "offered" else None
+        if placed is not None:
+            body["concern_id"], body["seated"] = placed
+        data, err = await self._post(f"{self.s.PRIME_HUB_URL.rstrip('/')}/api/chores/letter/lived", body)
+        stored = data is not None and data.get("stored") is True
+        if not stored:
+            logger.info("prime_letter_chore_lived_unstored verb=%s day=%s err=%s", verb, day, err or data)
+        self._letter_lived_pending = [p for p in self._letter_lived_pending if p != (verb, day)]
+        if not stored and letter_chore.in_offer_window(day, now):
+            self._letter_lived_pending.append((verb, day))
+
+    async def _letter_never_ran(self, op: it.PrimeIntentionOpenV1) -> tuple[bool, Optional[str]]:
+        """(Hub answered, the note when the run never got a GPU). Never a refusal: Prime said yes and got no turn.
+        Any other source is (True, None)."""
+        day = letter_chore.letter_day(op.event_ref)
+        if day is None:
+            return True, None
+        data, err = await self._post(f"{self.s.PRIME_HUB_URL.rstrip('/')}/api/chores/letter/lived",
+                                     {"verb": "never_ran", "day": day})
+        if data is None:
+            logger.info("prime_letter_chore_never_ran_unanswered day=%s err=%s", day, err)
+            return False, None
+        return True, (f"never ran: {data.get('reason') or 'queued at the pool'}" if data.get("stored") is True else None)
+
+    async def _close_letter_chore_delivery(self, op: it.PrimeIntentionOpenV1, now: datetime,
+                                           result: Optional[IntentionDeliverResultV1], err: Optional[str]) -> None:
+        """A pull request, or nothing to fix after the whole letter, is produced 1. Blocked and unclear are 0."""
+        if result is None or result.status in ("unavailable", "not_ready"):
+            detail = (err if result is None else (result.detail or result.status)) or "unavailable"
+            if it.past_horizon(op, now):
+                await self._close_intention(op, now, outcome="not_carried", produced=False,
+                                            note=f"the letter fix was not delivered before the horizon: {detail}")
+                return
+            self.intentions = it.update_open(self.intentions, op.model_copy(update={
+                "deliver_status": "unavailable" if result is None else result.status, "deliver_detail": detail[:500]}))
+            return
+        if result.status == "already_delivered" and result.stored:
+            closed = letter_chore.close_from_detail(result.detail)
+            await self._close_intention(op, now, outcome=closed["outcome"], produced=closed["produced"],
+                                        note=(result.detail or "unclear: no verdict")[:300], pinged=False)
+            return
+        await self._close_intention(op, now, outcome="not_carried", produced=False,
+                                    note=f"the letter fix was not delivered: {result.status} ({result.detail or 'no detail'})")
+
     async def _order_intention(self, op: it.PrimeIntentionOpenV1, now: datetime) -> None:
         order = IntentionOrderV1(concern_id=op.concern_id, event_ref=op.event_ref, run_id=op.run_id,
                                  correlation_id=op.correlation_id, prime_act_id=op.act_id, why=op.why or "taken on",
@@ -1951,6 +2036,9 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
             self.intentions = it.update_open(self.intentions, op.model_copy(update={
                 "order_status": "unavailable", "order_detail": detail[:500]}))
             logger.info("prime_intention_order_unanswered concern=%s run=%s err=%s", op.concern_id, op.run_id, detail)
+            if detail == "cortex_durable_admission_disabled":
+                # Not a refusal: a setting on orion-cortex-orch stops every such run until someone turns it on.
+                logger.warning("prime_intention_cortex_admission_disabled concern=%s run=%s", op.concern_id, op.run_id)
             return
         logger.info("prime_intention_ordered concern=%s run=%s status=%s detail=%s", op.concern_id, op.run_id,
                     result.status, result.detail or "-")
@@ -1976,6 +2064,9 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
                 err = f"unreadable answer: {str(exc)[:120]}"
         if op.source == "project_step" and (op.route or "") == "notes_only":
             await self._close_project_step_delivery(op, now, result, err)
+            return
+        if op.source == letter_chore.SOURCE:
+            await self._close_letter_chore_delivery(op, now, result, err)
             return
         if op.source == "chore" or (op.route or "") == "chore_pr":
             await self._close_chore_delivery(op, now, result, err)
@@ -2703,6 +2794,8 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         # The concern is gone after apply_answer. A drop of a seated chore that was not taken on is a no.
         chore_refusal = (chore_turn.refusal_from_answer(self.state, self.intentions, answer)
                          if self._intentions_on() else None)
+        letter_refusal = (letter_chore.refusal_from_answer(self.state, self.intentions, answer)
+                          if self._intentions_on() else None)
         # Two shown reads, one cite list: a cite must be in one of them, and is posted against the one that held it.
         now_ids, stretch_ids = reply.context.get("now_event_ids"), self._stretch_note_ids
         processes_shown = reply.context.get("shown_processes")
@@ -2739,6 +2832,8 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
             await self._let_go_dropped(answer, now)
             if chore_refusal is not None:
                 await self._remember_chore_lived("refused", chore_refusal, chore_turn.denver_day(now))
+            if letter_refusal is not None:
+                await self._remember_letter_lived("refused", letter_refusal, now)
         threads_note = await self._answer_threads(answer.threads, processes_shown, thought_id)
         if isinstance(applied.move, (CommissionLookMoveV1, SteerMoveV1)):
             # Asked again: an answer of this same thought can have closed the thread it is about.

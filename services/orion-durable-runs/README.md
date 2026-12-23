@@ -702,6 +702,9 @@ by another carry's close and never scaled by the family's mean outcome. A fresh 
 orion-sql-writer, orion-hub, orion-actions and orion-cortex-orch before this service, and orion-mind last.
 `brief.promised_at` (#3640) is additive on `extra="forbid"`: deploy THIS service before orion-hub (an older one answers
 422; Hub reports `unavailable` and Prime re-sends). Roll back orion-hub before this service.
+A carry whose brief source is `letter_chore` (one fix from a daily letter) is its own family, `durable.letter_chore`,
+tier 2 (`background`, prior weight 0.7): it bids behind board chores and promises, and its bid binds too. Its act is 1
+whenever the run completes; the verdict is in Prime's act note and in the `letter_chore` experience row.
 
 ### Admitted Orion's Day letter (`orion_day.letter`): Prime's end-of-day turn (2026-11-12)
 

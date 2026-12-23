@@ -29,6 +29,7 @@ from pydantic import ValidationError
 
 from orion.core.bus.bus_schemas import ServiceRef
 from orion.hub import chat_turn_path as path
+from orion.hub.chat_turn_idempotency import shown_pictures_of
 from orion.hub.durable_chat_reply import attempt_run, run_with_text, saved_reply
 from orion.hub.durable_chat_submit import submit_durable_chat_turn
 from orion.schemas.chat_turn_run import CHAT_ORION_TURN_STEP_KEY, CHAT_ORION_TURN_WORKFLOW, ChatOrionTurnBriefV1, chat_turn_run_id
@@ -219,13 +220,16 @@ def _final_frame(message: ChatMessage, text: str, *, turn_id: Optional[str], att
             "mode": "orion", "llm_response": text, "finalize_ran": True, **extra}
 
 
-async def show_saved(message: ChatMessage, pool: Any, text: str, *, turn_id: Optional[str], attempt: Optional[int],
+async def show_saved(message: ChatMessage, pool: Any, bus: Any, text: str, *, turn_id: Optional[str], attempt: Optional[int],
                      **extra: Any) -> None:
     """A reply that exists without an attempt running now: an earlier one saved it, or the run ended holding it."""
     async with message.deciding:
         if message.over:
             return
         frame = _final_frame(message, text, turn_id=turn_id, attempt=attempt, **extra)
+        pictures = await shown_pictures_of(bus, chat_correlation_id=message.chat_id)
+        if pictures:
+            frame["attachments"] = pictures
         shown = await message.show(pool, frame, turn_id=turn_id or message.chat_id, attempt=attempt)
         message.end(ANSWERED, *([frame] if shown else []))
 
@@ -338,7 +342,7 @@ async def rejoin(brief: ChatOrionTurnBriefV1, *, bus: Any, pool: Any, runs: Any,
                     await message.send(frame, to=page)
         if not over:
             if not sent:
-                await _show_known_reply(message, pool)
+                await _show_known_reply(message, pool, bus)
             await _wait(message, brief, bus=bus, pool=pool, runs=runs, deadline=_deadline(brief), look_now=True)
         how, frames = message.outcome.result()
         if how == GONE_LIVE:
@@ -349,7 +353,7 @@ async def rejoin(brief: ChatOrionTurnBriefV1, *, bus: Any, pool: Any, runs: Any,
         return frames
 
 
-async def _show_known_reply(message: ChatMessage, pool: Any) -> None:
+async def _show_known_reply(message: ChatMessage, pool: Any, bus: Any) -> None:
     """The reply she was sent before, else the one that is saved. The one she was sent goes first: it is what she may have read."""
     try:
         shown = await path.shown_reply(pool, chat_correlation_id=message.chat_id)
@@ -358,9 +362,9 @@ async def _show_known_reply(message: ChatMessage, pool: Any) -> None:
         logger.warning("durable_chat_known_reply_unread corr=%s", message.chat_id, exc_info=True)
         return
     if shown:
-        await show_saved(message, pool, shown["shown_text"], turn_id=shown["shown_turn_id"], attempt=shown["shown_attempt"])
+        await show_saved(message, pool, bus, shown["shown_text"], turn_id=shown["shown_turn_id"], attempt=shown["shown_attempt"])
     elif saved is not None:
-        await show_saved(message, pool, saved.text, turn_id=saved.turn_id, attempt=saved.attempt)
+        await show_saved(message, pool, bus, saved.text, turn_id=saved.turn_id, attempt=saved.attempt)
 
 
 async def stop_unjoined(brief: ChatOrionTurnBriefV1, *, bus: Any, pool: Any, runs: Any) -> None:
@@ -444,12 +448,12 @@ async def _end_with_run(message: ChatMessage, brief: ChatOrionTurnBriefV1, run: 
     except Exception:  # noqa: BLE001 -- the run's own copy is shown instead
         logger.warning("durable_chat_saved_reply_unread corr=%s", message.chat_id, exc_info=True)
     if reply is not None:
-        await show_saved(message, pool, reply.text, turn_id=reply.turn_id, attempt=reply.attempt)
+        await show_saved(message, pool, bus, reply.text, turn_id=reply.turn_id, attempt=reply.attempt)
     elif run.get("status") == "completed" and text:
         if step.get("cut_short"):
             await _save_kept_text(brief, text, turn_id=str(turn_id or message.chat_id), attempt=step.get("attempts"),
                                   bus=bus, pool=pool, reply_stamp=message.reply_stamp)
-        await show_saved(message, pool, text, turn_id=turn_id, attempt=step.get("attempts"), cut_short=bool(step.get("cut_short")))
+        await show_saved(message, pool, bus, text, turn_id=turn_id, attempt=step.get("attempts"), cut_short=bool(step.get("cut_short")))
     else:
         await _fail(message, pool, str(run.get("error") or f"durable_run_{run.get('status')}"))
 

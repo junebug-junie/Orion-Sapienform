@@ -133,7 +133,7 @@ def _thought(corr: str) -> ThoughtEventV1:
             task_mode="direct_response", conversation_frame="mixed", answer_strategy="direct"))
 
 
-def _run_turn(house, use_tool, *, completes=True, run_fields=None, **turn):
+def _run_turn(house, use_tool, *, completes=True, run_fields=None, bus=None, **turn):
     """One unified turn whose motor is ``use_tool(call)``. Returns frames, history envelopes and the folder."""
     import scripts.chat_history as chat_history
     import scripts.thought_client as thought_client
@@ -167,7 +167,7 @@ def _run_turn(house, use_tool, *, completes=True, run_fields=None, **turn):
          patch.object(chat_history, "publish_chat_history", keep), \
          patch.object(chat_history, "publish_chat_turn", AsyncMock()):
         frames = asyncio.run(turn_orchestrator.execute_unified_turn(
-            bus=MagicMock(publish=AsyncMock()), correlation_id=corr, session_id="s", user_message="show me the orrery",
+            bus=bus or MagicMock(publish=AsyncMock()), correlation_id=corr, session_id="s", user_message="show me the orrery",
             emit_observation_fn=lambda **_kw: None, **kwargs))
     assert turn_pictures.running(corr) is None, "the turn is no longer open to the tool"
     return SimpleNamespace(frames=frames, history=history, folder=folder)
@@ -244,6 +244,34 @@ def test_a_later_turn_clears_what_an_unfinished_one_left(house) -> None:
     os.utime(left, (old, old))
     _run_turn(house, use_tool)
     assert not left.exists()
+
+
+@pytest.mark.parametrize("reading_binding", [True, False])
+def test_what_an_earlier_attempt_showed_is_on_the_reply_of_a_durable_message(house, monkeypatch, reading_binding) -> None:
+    """Orion was told "shown to Juniper", so a retry must not lose it. The four places are counted per message."""
+    message = dict(bus=MagicMock(publish=AsyncMock()), persist_correlation_id=str(uuid4()), chat_retry_remains=True)
+
+    async def first(call):
+        await call(picture=house.shas[0], show_juniper=True)
+
+    async def second(call):
+        if reading_binding:
+            await call(picture=house.shas[1], show_juniper=True)
+            for sha in house.shas[2:4]:
+                await call(picture=sha)
+            with pytest.raises(IntrospectUnknownError, match="already opened 4"):
+                await call(picture=house.shas[4])
+
+    assert _run_turn(house, first, completes=False, persist_attempt=1, **message).history == []
+    if not reading_binding:    # this attempt has no picture tool
+        monkeypatch.setattr(turn_orchestrator.turn_pictures, "begin", lambda *_a, **_kw: None)
+    turn = _run_turn(house, second, persist_attempt=2, **message)
+    wanted = house.shas[:2] if reading_binding else house.shas[:1]
+    assert [p["sha256"] for p in turn.frames[-1]["attachments"]] == wanted
+    assert len(turn.history) == 2
+    assert all([p["sha256"] for p in e.payload.client_meta["attachments"]] == wanted for e in turn.history)
+    other = _run_turn(house, AsyncMock(), persist_attempt=1, **{**message, "persist_correlation_id": str(uuid4())})
+    assert "attachments" not in other.frames[-1], "another message's pictures stay its own"
 
 
 def test_a_turn_hub_stopped_waiting_for_keeps_its_files_and_loses_the_tool(house) -> None:

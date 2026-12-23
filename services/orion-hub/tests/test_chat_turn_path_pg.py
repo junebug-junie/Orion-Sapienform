@@ -11,14 +11,14 @@ from __future__ import annotations
 
 import asyncio
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
 import pytest_asyncio
 
-from orion.core.bus.bus_schemas import ServiceRef
+from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.core.bus.codec import OrionCodec
 from orion.hub import chat_turn_path as path
 from orion.hub.durable_chat_submit import submit_durable_chat_turn
@@ -202,9 +202,9 @@ class _SilentOrch:
         raise TimeoutError("no receipt")
 
 
-async def _submit(bus, pool, corr):
+async def _submit(bus, pool, corr, *, sent_at=None):
     brief = ChatOrionTurnBriefV1(chat=CHAT_ORION_TURN_WORKFLOW, chat_correlation_id=corr, session_id="s1",
-                                 message="hello", sent_at=datetime.now(timezone.utc), timeout_sec=900.0)
+                                 message="hello", sent_at=sent_at or datetime.now(timezone.utc), timeout_sec=900.0)
     return await submit_durable_chat_turn(
         bus, pool, brief, source=ServiceRef(name="hub", version="0", node="athena"),
         deadline_at=datetime(2026, 12, 23, tzinfo=timezone.utc), max_attempts=2, retry_delay_sec=0.0)
@@ -281,3 +281,61 @@ async def test_a_closed_message_gets_no_attempt_no_live_reply_and_no_notice(pool
     assert await _begin(pool, "m1") == path.REFUSED_CLOSED
     assert not await _take(pool, "m1")
     assert not await _show(pool, "m1", "a1")
+
+
+class _RegistryOrch:
+    """cortex-orch in front of the real run registry: a request the registry refuses comes back as failed."""
+
+    def __init__(self, store):
+        self.codec, self.store, self.conflicts = OrionCodec(), store, 0
+
+    async def rpc_request(self, _channel, envelope, **_kw):
+        from orion.durable_runs.registry_store import SubmissionConflict
+
+        result = {"ok": True, "status": "accepted"}
+        try:
+            await self.store.submit(envelope.payload["context"]["metadata"]["durable_run"])
+        except SubmissionConflict as exc:
+            self.conflicts += 1
+            result = {"ok": False, "status": "fail", "error": {"type": "SubmissionConflict", "message": str(exc)}}
+        return {"data": self.codec.encode(BaseEnvelope(
+            kind="cortex.orch.result", source=ServiceRef(name="orch"), correlation_id=envelope.correlation_id,
+            payload=result))}
+
+
+@pytest_asyncio.fixture
+async def registry():
+    """The real store, in its own schema of the same database."""
+    psycopg_pool = pytest.importorskip("psycopg_pool")
+    from psycopg.rows import dict_row
+
+    from orion.durable_runs.registry_store import DurableRunRegistryStore
+
+    schema = "chat_path_registry"
+    async with psycopg_pool.AsyncConnectionPool(
+            PG, min_size=1, max_size=2, open=False,
+            kwargs={"autocommit": True, "row_factory": dict_row, "options": f"-csearch_path={schema}"}) as runs:
+        async with runs.connection() as conn:
+            await conn.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
+            await conn.execute(f"CREATE SCHEMA {schema}")
+        store = DurableRunRegistryStore(runs)
+        await store.setup()
+        yield store
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("turn_began", [False, True])
+async def test_the_same_message_submitted_with_another_send_time_still_gets_one_reply(pool, registry, turn_began):
+    """The registry refuses the second request (issue #5805). Her message is not lost and is not answered twice: live
+    chat gets it when no turn of the run began, else the first run answers it, with the first send time."""
+    corr, bus, sent = str(uuid4()), _RegistryOrch(registry), datetime(2026, 12, 22, 11, 0, tzinfo=timezone.utc)
+    assert (await _submit(bus, pool, corr, sent_at=sent))["accepted"] is True
+    assert (await _submit(bus, pool, corr, sent_at=sent))["accepted"] is True    # the same time: the same request
+    if turn_began:
+        assert await _begin(pool, corr) is None
+    out = await _submit(bus, pool, corr, sent_at=sent + timedelta(minutes=5))
+    assert bus.conflicts == 2    # both tries of the third submit
+    assert (out["accepted"], out["live_may_answer"]) == (False, not turn_began)
+    assert await _begin(pool, corr) == (None if turn_began else path.REFUSED_LIVE)
+    stored = (await registry.get_run(chat_turn_run_id(corr)))["request"]["brief"]["sent_at"]
+    assert datetime.fromisoformat(stored) == sent

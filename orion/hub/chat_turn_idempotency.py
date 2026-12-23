@@ -44,6 +44,7 @@ EFFECT_HEARD_TURN = "heard_turn"
 # Facts of one attempt that a later attempt, or a restarted Hub, needs again (``keep_chat_turn_fact``).
 FACT_SAVED_TURN = "saved_turn"
 FACT_CONVERSATION_PHASE = "conversation_phase"
+FACT_SHOWN_PICTURES = "shown_pictures"
 
 _LOCAL_BY_OWNER: WeakKeyDictionary[Any, OrderedDict[tuple[str, str], float]] = WeakKeyDictionary()
 
@@ -285,3 +286,9 @@ async def chat_turn_fact(bus: Any, *, fact: str, chat_correlation_id: Any) -> An
         return _LOCAL_FACTS.get(bus, {}).get((fact, cid))
     except TypeError:
         return None
+
+
+async def shown_pictures_of(bus: Any, *, chat_correlation_id: Any) -> list[dict[str, str]]:
+    """The pictures Orion showed in any attempt at this message, in the form the final frame and the saved row carry."""
+    kept = await chat_turn_fact(bus, fact=FACT_SHOWN_PICTURES, chat_correlation_id=chat_correlation_id)
+    return [dict(p) for p in kept if isinstance(p, dict) and p.get("sha256")] if isinstance(kept, list) else []

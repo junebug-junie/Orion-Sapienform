@@ -936,6 +936,23 @@ def _with_shown_pictures(frames: list[dict[str, Any]], shown: list[dict[str, str
     return frames
 
 
+_BACKGROUND: set["asyncio.Task[Any]"] = set()
+
+
+def _spawn_background(work: Any) -> None:
+    task = asyncio.create_task(work)
+    _BACKGROUND.add(task)    # the loop itself keeps only a weak reference
+    task.add_done_callback(_BACKGROUND.discard)
+
+
+def _meta_with_pictures(client_meta: dict[str, Any] | None, shown: list[dict[str, str]]) -> dict[str, Any] | None:
+    """A copy: the caller's dict is its own reply stamp. Every envelope of the turn gets this one, because
+    orion-sql-writer keeps the last client_meta it sees, it does not merge them."""
+    if not shown:
+        return client_meta
+    return {**(client_meta or {}), "attachments": [*((client_meta or {}).get("attachments") or []), *shown]}
+
+
 def _with_withheld_mark(frames: list[dict[str, Any]], run: HarnessRunV1, *, durable: bool, retry_remains: bool) -> list[dict[str, Any]]:
     """Say on a durable chat attempt's final frame that its text is not the reply (``_durable_chat_withhold_reason``),
     so the page is never shown a text that was not saved. Live chat frames are unchanged."""
@@ -1379,7 +1396,7 @@ async def _execute_unified_turn_body(
     # A durable chat message can take several attempts. It is heard once (issue #5669).
     from orion.hub.chat_turn_idempotency import (
         EFFECT_HEARD_TRACE, EFFECT_HEARD_TURN, FACT_CONVERSATION_PHASE,
-        chat_turn_effect_done, chat_turn_fact, claim_chat_turn_effect, keep_chat_turn_fact,
+        FACT_SHOWN_PICTURES, chat_turn_effect_done, chat_turn_fact, claim_chat_turn_effect, keep_chat_turn_fact, shown_pictures_of,
     )
 
     heard_before = bool(persist_correlation_id) and await chat_turn_effect_done(
@@ -2065,8 +2082,16 @@ async def _execute_unified_turn_body(
     activity_outcome: dict[str, Any] = {"run": None, "error": "interrupted"}
     # While the run is open, Orion's daydream_pictures tool can open an old painting for this turn, and on
     # a saved chat turn of Juniper's it can also put that painting under the reply (issue #5432).
+    # A durable message's reply carries what every attempt showed: Orion was told each one is on it.
+    earlier_pictures = await shown_pictures_of(bus, chat_correlation_id=persist_correlation_id) if persist_correlation_id else []
+
+    def _keep_pictures(shown: list[dict[str, str]]) -> None:
+        # Kept when it is shown, not when the attempt ends: Hub can die in between.
+        _spawn_background(keep_chat_turn_fact(
+            bus, fact=FACT_SHOWN_PICTURES, chat_correlation_id=persist_correlation_id, value=shown))
+
     picture_turn = (
-        turn_pictures.begin(correlation_id, can_show=(
+        turn_pictures.begin(correlation_id, earlier=earlier_pictures, on_show=_keep_pictures if persist_correlation_id else None, can_show=(
             reading_context == "unified_chat" and utterance_origin == "juniper"
             and not (payload.get("no_write") or payload.get("x_no_write"))
             and _reply_can_draw_a_picture(payload, turn_origin)
@@ -2151,12 +2176,8 @@ async def _execute_unified_turn_body(
     # _success_frames/_publish_unified_turn_chat_history so the final frame,
     # the persisted chat_history_log row, AND HarnessRunRequestV1.mode
     # (consumed by orion-harness-governor's own grammar trace) all agree.
-    shown_pictures = list(picture_turn.shown) if picture_turn is not None else []
-    if shown_pictures:
-        # A copy: the caller's dict is its own reply stamp. Every envelope of the turn gets this one, because
-        # orion-sql-writer keeps the last client_meta it sees, it does not merge them.
-        client_meta = {**(client_meta or {}),
-                       "attachments": [*((client_meta or {}).get("attachments") or []), *shown_pictures]}
+    shown_pictures = list(picture_turn.shown) if picture_turn is not None else earlier_pictures
+    client_meta = _meta_with_pictures(client_meta, shown_pictures)
     if run.final_text:
         _log_prime_citations(prime_block, run.final_text, correlation_id=correlation_id)
     if run.finalize_degraded_reason and run.final_text:
@@ -2540,7 +2561,7 @@ async def settle_saved_reply(
     act is opened, because the promises are known only from it. ``in_history``: the reply is in chat_history_log.
     Every write is the one the attempt itself makes, under the same keys, so none lands twice."""
     from orion.hub.chat_turn_idempotency import (
-        EFFECT_CHAT_TURN, FACT_CONVERSATION_PHASE, chat_turn_fact, release_chat_turn_effect,
+        EFFECT_CHAT_TURN, FACT_CONVERSATION_PHASE, chat_turn_fact, release_chat_turn_effect, shown_pictures_of,
     )
     from scripts.settings import settings as hub_settings
 
@@ -2558,7 +2579,9 @@ async def settle_saved_reply(
         await _publish_unified_turn_chat_history(
             bus=bus, correlation_id=turn_id, session_id=session_id, user_message=user_message,
             response_text=str(run.final_text or ""), payload=payload, run=run, source_label=source_label,
-            fcc_model_label=run.fcc_served_model, client_meta=client_meta, promise_view=promise_view,
+            fcc_model_label=run.fcc_served_model, promise_view=promise_view,
+            client_meta=_meta_with_pictures(
+                client_meta, await shown_pictures_of(bus, chat_correlation_id=persist_correlation_id)),
             conversation_phase=await chat_turn_fact(
                 bus, fact=FACT_CONVERSATION_PHASE, chat_correlation_id=persist_correlation_id),
             turn_origin=turn_origin, persist_correlation_id=persist_correlation_id, persist_attempt=persist_attempt,

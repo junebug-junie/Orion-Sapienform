@@ -4,11 +4,14 @@
 returns. Between the two, Hub's ``daydream_pictures`` responder looks the turn up by its correlation id
 (the tool binding's ``parent_trace_id``), so a picture can only be opened for a turn that is running.
 
-It lives in memory. Hub is one process and a turn dies with it, so there is nothing to keep after a restart.
+It lives in memory. Hub is one process and a turn dies with it, so there is nothing to keep after a restart, with one
+exception: a durable chat message can take several attempts, and Orion was told a picture shown in the first one is on
+the reply. ``earlier`` and ``on_show`` carry those from attempt to attempt; the places are then counted per message.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Callable, Sequence
 
 # The tool's own limit. HUB_CHAT_ATTACHMENT_MAX_PER_TURN is a different one: it limits what a message brings in
 # (Juniper's uploads), and changing it does not change this. Nothing cuts this list later, so a picture recorded
@@ -24,6 +27,7 @@ class PictureTurn:
     staged: bool = False  # a file was, or is being, written for this turn
     opened: list[str] = field(default_factory=list)
     shown: list[dict[str, str]] = field(default_factory=list)
+    on_show: Callable[[list[dict[str, str]]], None] | None = None  # gets every picture shown so far
 
     def reserve(self, sha256: str) -> bool:
         """Take one of the turn's places before any slow work. The same picture again is free."""
@@ -41,13 +45,17 @@ class PictureTurn:
     def show(self, picture: dict[str, str]) -> None:
         if all(p["sha256"] != picture["sha256"] for p in self.shown):
             self.shown.append(dict(picture))
+            if self.on_show is not None:
+                self.on_show([dict(p) for p in self.shown])
 
 
 _TURNS: dict[str, PictureTurn] = {}
 
 
-def begin(correlation_id: str, *, can_show: bool) -> PictureTurn:
-    turn = PictureTurn(correlation_id=correlation_id, can_show=can_show)
+def begin(correlation_id: str, *, can_show: bool, earlier: Sequence[dict[str, str]] = (),
+          on_show: Callable[[list[dict[str, str]]], None] | None = None) -> PictureTurn:
+    turn = PictureTurn(correlation_id=correlation_id, can_show=can_show, on_show=on_show,
+                       opened=[p["sha256"] for p in earlier], shown=[dict(p) for p in earlier])
     _TURNS[correlation_id] = turn
     return turn
 

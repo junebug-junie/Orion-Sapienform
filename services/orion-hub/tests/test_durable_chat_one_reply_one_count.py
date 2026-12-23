@@ -67,10 +67,11 @@ def world(monkeypatch):
     import scripts.chat_history as chat_history_mod
     import scripts.curiosity_investigation as ci_mod
 
-    seen = SimpleNamespace(history=[], turns=[], acts=[], promises=[])
+    seen = SimpleNamespace(history=[], pictures=[], turns=[], acts=[], promises=[])
 
     async def _history(_bus, envs, **_kw):
         seen.history.append([str(e.payload.content) for e in envs])
+        seen.pictures.extend((e.payload.client_meta or {}).get("attachments") for e in envs)
 
     async def _turn(_bus, env, **_kw):
         seen.turns.append(env.payload)
@@ -144,10 +145,12 @@ async def test_a_published_reply_that_never_reached_the_table_is_written_again(w
     ci = world.hub(_Db(run=_attempt_1_run()))
     await idem.claim_chat_turn_effect(ci._bus, effect=idem.EFFECT_CHAT_TURN, chat_correlation_id=chat_corr)
     await idem.keep_chat_turn_fact(ci._bus, fact=idem.FACT_SAVED_TURN, chat_correlation_id=chat_corr, value="attempt-1")
+    picture = {"origin": "daydream", "sha256": "a" * 64, "caption": "An orrery"}
+    await idem.keep_chat_turn_fact(ci._bus, fact=idem.FACT_SHOWN_PICTURES, chat_correlation_id=chat_corr, value=[picture])
     result = await ci._turn_result_for(_request(chat_corr), hold_lock=False)
     assert (result.ok, result.text) == (True, SAVED)
     ci._generate.assert_not_awaited()
-    assert world.history == [["Is the camera up?", SAVED]]
+    assert world.history == [["Is the camera up?", SAVED]] and world.pictures == [[picture], [picture]]
     assert (world.turns[0].id, world.turns[0].reply_turn_id, world.turns[0].reply_attempt) == (chat_corr, "attempt-1", 1)
 
 

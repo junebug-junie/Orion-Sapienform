@@ -8276,7 +8276,7 @@ class CuriosityInvestigation:
             if not in_history:    # still not saved: the run must not end as answered
                 return result(ok=False, error=f"{type(exc).__name__}: {exc}"[:300])
         async with durable_chat_delivery.message_for(chat_corr, str(request.session_id or "")) as message:
-            await durable_chat_delivery.show_saved(message, pool, reply.text, turn_id=reply.turn_id, attempt=reply.attempt)
+            await durable_chat_delivery.show_saved(message, pool, self._bus, reply.text, turn_id=reply.turn_id, attempt=reply.attempt)
         return result(ok=True, text=reply.text, debug={"saved_reply": True, "saved_turn_id": reply.turn_id})
 
     async def _turn_result_for(

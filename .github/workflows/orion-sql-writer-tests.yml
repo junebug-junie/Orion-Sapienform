@@ -31,6 +31,7 @@ on:
       - "services/orion-hub/tests/test_chat_turn_path_pg.py"
       - "services/orion-hub/tests/test_unanswered_chat_pg.py"
       - "services/orion-hub/scripts/unanswered_chat.py"
+      - "orion/durable_runs/registry_store.py"   # test_chat_turn_path_pg.py submits to the real run registry
       - "services/orion-thought/Dockerfile"
       - "services/orion-thought/app/mind_enrichment.py"   # test_mind_run_failure_integration.py
       - "scripts/sql/2026-12-16_grant_orion_readonly_mind_run_phase.sql"   # same test reads its view
@@ -77,6 +78,7 @@ on:
       - "services/orion-hub/tests/test_chat_turn_path_pg.py"
       - "services/orion-hub/tests/test_unanswered_chat_pg.py"
       - "services/orion-hub/scripts/unanswered_chat.py"
+      - "orion/durable_runs/registry_store.py"   # test_chat_turn_path_pg.py submits to the real run registry
       - "services/orion-thought/Dockerfile"
       - "services/orion-thought/app/mind_enrichment.py"   # test_mind_run_failure_integration.py
       - "scripts/sql/2026-12-16_grant_orion_readonly_mind_run_phase.sql"   # same test reads its view
@@ -473,6 +475,7 @@ jobs:
           conn.autocommit = True
           conn.cursor().execute("CREATE DATABASE one_reply_test")
           PY
+          python -m pip install "psycopg[binary,pool]>=3.2.0,<4"   # the run registry's driver, orion-durable-runs' version
           PYTHONPATH=.:services/orion-sql-writer python -m pytest -q -rs -p no:cacheprovider \
             services/orion-sql-writer/tests/test_one_reply_per_message_pg.py | tee one_reply_pg.out
           (cd services/orion-hub && PYTHONPATH=../..:. python -m pytest -q -rs -p no:cacheprovider \

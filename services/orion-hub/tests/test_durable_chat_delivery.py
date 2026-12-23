@@ -22,6 +22,7 @@ import scripts.curiosity_investigation  # noqa: F401 -- so that _SCRIPTS below h
 import scripts.durable_chat_delivery as delivery
 import scripts.main  # noqa: F401
 import scripts.websocket_handler as wh
+from orion.hub.chat_turn_idempotency import FACT_SHOWN_PICTURES, keep_chat_turn_fact
 from orion.hub.durable_chat_reply import SavedReply
 from orion.schemas.chat_turn_run import CHAT_ORION_TURN_TAG, chat_turn_run_id
 from orion.schemas.durable_run import CuriosityTurnRequestV1
@@ -707,9 +708,12 @@ def test_a_reply_that_was_ready_while_she_was_away_is_shown_at_once(durable, mon
         else:
             world.run = {"status": "completed", "harness_steps": {"turn": {
                 "text": "It is up.", "attempts": 2, "turn_correlation_id": "attempt-2"}}}
+        picture = {"origin": "daydream", "sha256": "a" * 64, "caption": "An orrery"}
+        await keep_chat_turn_fact(world.ci._bus, fact=FACT_SHOWN_PICTURES, chat_correlation_id=M1, value=[picture])
         async with _tab(M1) as back:
             await _until(lambda: _ended(back) == [(M1, False)])
             assert [(f["llm_response"], f["attempt_correlation_id"]) for f in _finals(back)] == [("It is up.", "attempt-2")]
+            assert _finals(back)[0]["attachments"] == [picture]
             assert world.shown["shown_turn_id"] == "attempt-2" and world.live == []
     durable(scenario)
 

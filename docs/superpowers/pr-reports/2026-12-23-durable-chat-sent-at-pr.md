@@ -43,8 +43,10 @@ It does not switch durable chat on. No Hub code submits a chat turn to durable-r
 - `services/orion-durable-runs`: test_chat_turn_graph.py, test_harness_smoke_graph.py: 43 passed.
 - `services/orion-cortex-orch`: test_durable_run_dispatch.py: 19 passed.
 - Broken on purpose: Hub not passing the time fails `test_persist_as_chat_wires_chat_metadata_continuity_and_persist_id`; durable-runs sending the attempt's clock fails `test_cut_short_chat_turn_retries_and_preserves_original_user_message`.
-- On a throwaway Postgres 16: test_chat_turn_path_pg.py and test_unanswered_chat_pg.py 35 passed, test_unanswered_chat_contract_postgres.py 2 passed.
+- On a throwaway Postgres 16: test_chat_turn_path_pg.py and test_unanswered_chat_pg.py 37 passed, test_unanswered_chat_contract_postgres.py 2 passed.
 - Broken on purpose: a degraded reply saved without the send time fails the new case in test_chat_send_time.py.
+
+- Broken on purpose: a run registry that ignores `sent_at` fails `test_the_same_message_submitted_with_another_send_time_still_gets_one_reply`.
 
 ## Evals
 
@@ -62,6 +64,12 @@ Not urgent. orion-hub, orion-cortex-orch and orion-durable-runs, before anything
 - Finding: a message submitted again with another `sent_at` is refused as a conflict, and nothing said so.
   - Fix: the submit helper's docstring says which time to use and why.
   - Evidence: `orion/hub/durable_chat_submit.py`.
+- Finding (Orion): nothing tested what she gets when a message is submitted twice with two send times.
+  - Fix: `test_the_same_message_submitted_with_another_send_time_still_gets_one_reply`, on the real run registry. Before a turn began, live chat answers and the run is refused. After, only the run answers. The first send time stays.
+  - Evidence: it runs in CI, in the step that fails on a skip.
+- Finding (Orion): a reader of `chat_history_log.created_at` feeds something that is graded.
+  - Not fixed here: `orion/grammar/reply_base_rate.py`, Orion's stated chance that Juniper answers an outreach message. It reads the save time today too; a retried message would be later still. In the 14 days to 2026-12-23, 0 of 136 messages were saved more than 30 minutes after she sent them.
+  - Evidence: that module's docstring names the gap.
 - Finding: merging would have closed issue #5805 before Hub fills in the time.
   - Fix: it stays open for the cutover.
   - Evidence: Related tickets above.

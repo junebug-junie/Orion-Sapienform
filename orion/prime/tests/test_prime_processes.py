@@ -8,7 +8,7 @@ import pytest
 
 from orion.prime import agenda as ag
 from orion.prime import agenda_acts as aa
-from orion.prime.answers import DOMAINS, read_answers, read_look, read_steer
+from orion.prime.answers import read_answers, read_look, read_steer
 from orion.prime.processes import HEADER, ITEMS_SHOWN, LOOKS_SHOWN, SECTION_MAX, THREADS_SHOWN, ProcessInputs, Shown, process_lines, refs_to_open
 from orion.prime.state import PrimeStateV1
 from orion.prime.tests.test_prime_agenda import H, T0, admit, finding, item, say, thread
@@ -227,23 +227,55 @@ def test_agenda_wake_frame_and_prompt_do_not_hide_ready_threads_or_moves():
 SHOWN = Shown(threads={"t1", "t2"}, items={"i1"}, refs={"want:charger", "m:1"}, requests={"r1"}, at=T0)
 
 
-def test_the_reply_template_shows_a_thread_answers_directions_and_they_are_read():
-    """Replay of 7 real agenda wakes on the live model (2026-12-23): with the three fields only in the paragraph, 0 of 35 thread answers
-    carried directions; with them in the reply template, 18 of 35. So the template must show them, with and without accept."""
-    fields = '"reason": "...", "prefer_refs": [], "avoid_refs": [], "domains": []}],'
+def test_the_reply_template_shows_a_thread_answers_ref_fields_and_they_are_read():
+    """Replay of 7 real agenda wakes on the live model (2026-12-23): with the fields only in the paragraph, 0 of 35 thread answers carried
+    directions; with them in the reply template, 18 of 35. So the template must show them, with and without accept."""
+    fields = '"reason": "...", "prefer_refs": [], "avoid_refs": []}],'
     for prompt in (system_prompt(None, processes=True), system_prompt(None, processes=True, accept_threads=True)):
         reply = prompt[prompt.index("Reply with ONE JSON object"):]
         line = next(ln for ln in reply.splitlines() if '"threads": [] |' in ln)
         assert line.rstrip().endswith(fields), line
-    # The paragraph names every domain the code takes, and no other.
-    para = system_prompt(None, processes=True)
-    assert f'"domains" keeps it to some of: {", ".join(DOMAINS)}.' in para
-    # An answer shaped like the template is read with its directions. A ref that was not shown and a word that is no domain
-    # are left out and told; the answer itself stands.
-    raw = [{"thread_id": "t1", "action": "keep", "reason": "stays", "prefer_refs": ["m:1", "made:up"], "avoid_refs": [], "domains": ["memory", "attention"]}]
+        # Not "domains": Prime is not shown the domain of a thread's starts, and a domain list takes the starts outside it out of the draw
+        # (see the next test). In the same replay 23 of the 37 answers that gave domains cut a start of their own thread.
+        assert '"domains"' not in line
+    # An answer shaped like the template is read with its directions. A ref that was not shown is left out and told; the answer stands.
+    raw = [{"thread_id": "t1", "action": "keep", "reason": "stays", "prefer_refs": ["m:1", "made:up"], "avoid_refs": []}]
     [a], problems = read_answers(raw, SHOWN, thought_id="th", at=T0)
-    assert (a.action, a.prefer_refs, a.avoid_refs, a.domains) == ("keep", ["m:1"], [], ["memory"])
-    assert len(problems) == 2 and any("made:up" in p for p in problems) and any("attention" in p for p in problems)
+    assert (a.action, a.prefer_refs, a.avoid_refs, a.domains) == ("keep", ["m:1"], [], [])
+    assert len(problems) == 1 and "made:up" in problems[0]
+    # Copied as it stands, with empty lists, it is the plain answer and tells the explorers nothing.
+    [plain], problems = read_answers([{"thread_id": "t1", "action": "keep", "reason": "stays", "prefer_refs": [], "avoid_refs": []}], SHOWN, thought_id="th", at=T0)
+    assert not problems and not (plain.prefer_refs or plain.avoid_refs or plain.domains)
+
+
+def test_a_domain_list_on_a_keep_takes_the_threads_own_start_out_of_the_draw():
+    """Why the template does not offer "domains" on a thread answer: the limit is on the starts too, and an empty list later does not lift it."""
+    from orion.exploration.direction import Start, allowed_starts
+    a = admit(finding("a"))
+    t = thread(a, "a")
+    start = next(i.start_ref for i in a.items if i.thread_id == t.thread_id)
+    starts = [Start(ref=start, domain="intention", first_at=T0, changed_at=T0)]
+    kept, refused = ag.answer(a, [ag.AgendaAnswerV1(action="keep", thread_id=t.thread_id, reason="stays", domains=["memory"], at=T0, by="prime")],
+                              shown_threads=None, shown_items=None, now=T0)
+    assert not refused and allowed_starts(kept, starts, named_at={}) == []
+    again, refused = ag.answer(kept, [ag.AgendaAnswerV1(action="keep", thread_id=t.thread_id, reason="stays", at=T0 + timedelta(minutes=5), by="prime")],
+                               shown_threads=None, shown_items=None, now=T0 + timedelta(minutes=5))
+    assert not refused and allowed_starts(again, starts, named_at={}) == []
+    assert allowed_starts(a, starts, named_at={}) == starts
+
+
+def test_a_ref_in_both_lists_is_left_out_of_both_and_the_answer_is_still_carried_out():
+    """The agenda refuses a whole answer that prefers and avoids one thing, so a keep was lost to it. The reader now drops that ref and says so."""
+    raw = [{"thread_id": "t1", "action": "keep", "reason": "stays", "prefer_refs": ["m:1", "want:charger"], "avoid_refs": ["m:1"]}]
+    [a], problems = read_answers(raw, SHOWN, thought_id="th", at=T0)
+    assert (a.action, a.prefer_refs, a.avoid_refs) == ("keep", ["want:charger"], [])
+    assert len(problems) == 1 and "in both prefer_refs and avoid_refs" in problems[0] and "m:1" in problems[0]
+    agenda = admit(finding("a"))
+    t = thread(agenda, "a")
+    real = a.model_copy(update={"thread_id": t.thread_id, "prefer_refs": [], "avoid_refs": []})
+    assert not ag.answer(agenda, [real], shown_threads=None, shown_items=None, now=T0)[1]
+    both = real.model_copy(update={"prefer_refs": ["m:1"], "avoid_refs": ["m:1"]})
+    assert "both prefers and avoids" in ag.answer(agenda, [both], shown_threads=None, shown_items=None, now=T0)[1][0].why
 
 
 @pytest.mark.parametrize("raw", [

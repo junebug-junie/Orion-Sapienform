@@ -352,8 +352,7 @@ You may answer any of its threads, several in one thought, in the top-level "thr
 - keep: it stays with you, and still waits for more. set_aside: it no longer counts; say why.
 - join: the same thing as another thread; add "with_thread_id". split: add "item_ids", the findings that belong to another matter.
 - "item_ids" may name some of its findings; without it the answer is about all of the thread you were shown.
-- "prefer_refs" and "avoid_refs" (refs that section shows) tell the next look from there where to go first and where not to go;
-  "domains" keeps it to some of: memory, graph, body, organ, intention.
+- "prefer_refs" and "avoid_refs" (refs that section shows) tell the next look from there where to go first and where not to go.
 A thread you do not answer stays as it is. No answer is a normal answer.
 
 Two more kinds of move. At most one move a thought, so either takes the place of any other move:
@@ -368,9 +367,12 @@ _PROCESSES_ACTIONS = '"action": "keep" | "set_aside" | "join" | "split"'
 _PROCESSES_ACTIONS_ACCEPT = '"action": "keep" | "set_aside" | "join" | "split" | "accept"'
 _PROCESSES_SPLIT_LINE = '- join: the same thing as another thread; add "with_thread_id". split: add "item_ids", the findings that belong to another matter.'
 _PROCESSES_ACCEPT_LINE = '\n- accept: what a changed region does now is its new normal (only on findings marked "a region that changed, it can be accepted").'
-# The three direction fields are written in the template, not only in the paragraph above. Replayed on 7 real agenda wakes
-# (2026-12-23, 35 thoughts an arm): a thread answer carried directions 0 of 35 times without them here, 18 of 35 with them.
-_REPLY_DIRECTIONS = ', "prefer_refs": [], "avoid_refs": [], "domains": []'
+# The two ref fields are written in the template, not only in the paragraph above. Replayed on 7 real agenda wakes (2026-12-23, 35 thoughts
+# an arm): a thread answer carried directions 0 of 35 times without fields here, 18 of 35 with them.
+# "domains" is left out on purpose. The reader still takes it, but Prime is not shown the domain of a thread's starts, and a domain list
+# takes every start outside it out of the draw until a widen. In that replay 23 of the 37 answers that gave domains cut a start of their own
+# thread, and 6 cut all of them. Narrowing by domain is the steer move's.
+_REPLY_DIRECTIONS = ', "prefer_refs": [], "avoid_refs": []'
 _REPLY_THREADS = '"threads": [] | [{"thread_id": "<thread_id>", "action": "keep" | "set_aside" | "join" | "split", "reason": "..."' + _REPLY_DIRECTIONS + '}],\n '
 _REPLY_THREADS_ACCEPT = ('"threads": [] | [{"thread_id": "<thread_id>", "action": "keep" | "set_aside" | "join" | "split" | "accept", "reason": "..."'
                          + _REPLY_DIRECTIONS + '}],\n ')

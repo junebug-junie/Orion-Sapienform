@@ -96,11 +96,15 @@ def read_answers(raw: Any, shown: Shown, *, thought_id: str, at: datetime) -> tu
         if len(items) != len(_listed(x.get("item_ids"))):
             problems.append(f"{about} was not carried out: it names a finding that could not be read")
             continue
+        prefer, avoid = _refs(x.get("prefer_refs"), shown, problems, about), _refs(x.get("avoid_refs"), shown, problems, about)
+        if both := [r for r in prefer if r in avoid]:
+            # The agenda refuses a whole answer that prefers and avoids one thing. The keep or set_aside itself is still meant.
+            problems.append(f"{about}: {both[0][:80]!r} is in both prefer_refs and avoid_refs, so it was left out of both")
+            prefer, avoid = [r for r in prefer if r not in both], [r for r in avoid if r not in both]
         try:
             out.append(AgendaAnswerV1(
                 action=action, thread_id=thread, with_thread_id=_id(x.get("with_thread_id")), item_ids=items, reason=_text(x.get("reason") or x.get("why")),
-                prefer_refs=_refs(x.get("prefer_refs"), shown, problems, about), avoid_refs=_refs(x.get("avoid_refs"), shown, problems, about),
-                domains=_domains(x.get("domains"), problems, about), at=at, by="prime", thought_id=thought_id))
+                prefer_refs=prefer, avoid_refs=avoid, domains=_domains(x.get("domains"), problems, about), at=at, by="prime", thought_id=thought_id))
         except ValidationError as exc:
             problems.append(f"{about} was not carried out: {exc.errors()[0]['loc'][0]} could not be read")
     return out, problems

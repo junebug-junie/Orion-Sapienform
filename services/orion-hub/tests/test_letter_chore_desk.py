@@ -291,7 +291,7 @@ def test_disabled_admission_is_said_out_loud_and_is_never_a_refusal(world, caplo
 
 
 def test_an_order_that_breaks_its_contract_is_refused_and_not_sent(world, monkeypatch):
-    monkeypatch.setattr("scripts.intention_order.build_carry_request", lambda *a, **k: (_ for _ in ()).throw(ValueError("x")))
+    monkeypatch.setitem(IntentionDesk._order_letter.__globals__, "build_carry_request", lambda *a, **k: (_ for _ in ()).throw(ValueError("x")))
     assert go(world.intentions().order(order())).status == "refused" and world.kicked == []
 
 
@@ -475,7 +475,7 @@ def test_what_cortex_or_a_contract_says_is_checked_for_names(world, monkeypatch,
     world.kick = ("unconfirmed", "no route for Zebulon")
     with caplog.at_level("WARNING"):
         assert "ebulon" not in go(world.intentions().order(order())).detail + caplog.text
-    monkeypatch.setattr("scripts.intention_order.build_carry_request",
+    monkeypatch.setitem(IntentionDesk._order_letter.__globals__, "build_carry_request",
                         lambda *a, **k: IntentionDeliverV1.model_validate({"route": "Zebulon"}))
     detail = go(world.intentions().order(order())).detail
     assert "route: literal_error" in detail and "ebulon" not in detail

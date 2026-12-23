@@ -174,8 +174,8 @@ def test_a_letter_fix_hub_stored_is_read_by_its_own_query():
                     ("letter_chore", "letter_chore:2026-10-09:refused", {"day": "2026-10-09", "verdict": "refused"}),
                     ("letter_chore", "letter_chore:2026-10-09:won", {"day": "2026-10-09", "verdict": "won"})):  # not a verdict
                 await conn.execute(
-                    "INSERT INTO temporal_self_event (event_id, source_kind, source_table, source_ref, occurred_at, local_date, "
-                    "payload_json) VALUES (%s, %s, 'hub', %s, %s, '2026-10-10', %s)",
+                    "INSERT INTO temporal_self_event (event_id, source_kind, source_table, source_ref, occurred_at, day_id, "
+                    "label, payload_json) VALUES (%s, %s, 'hub', %s, %s, '2026-10-10', 'x', %s)",
                     (event_id, kind, event_id, T0, json.dumps(body)))
         _, events = await SourceReader(pool, TZ).read(T0, T0 + timedelta(minutes=1), ticks=False, kinds=["letter_chore"])
         assert [(e.event_id, e.verdict) for e in events if e is not None] == [("letter_chore:2026-10-09:refused", "refused")]

@@ -19,6 +19,7 @@ import pytest
 import scripts.orion_day_correction_listener as cl
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.curiosity.value import PriorState
+from orion.hub import turn_pictures
 from orion.introspect.transport import REQUEST_KIND, RESULT_KIND, RESULT_PREFIX
 from orion.orion_day import corrections as oc
 from orion.orion_day import store
@@ -36,7 +37,16 @@ ARGS = {
     "correction": "It dropped 12; 4,059 was the queue's lifetime total.",
     "evidence": ["Juniper said so in this conversation", "chat_compactor:d5f4c123"],
     "prior_ids": [fx.CORRECTION_PRIOR],
+    "agreed_with_juniper": True,
 }
+
+
+@pytest.fixture(autouse=True)
+def _junipers_turn_is_running():
+    turn_pictures._TURNS.clear()
+    turn_pictures.begin("chat-corr-1", can_show=False, from_juniper=True)
+    yield
+    turn_pictures._TURNS.clear()
 
 
 class _Conn(fx.CorrectionTable):
@@ -178,20 +188,35 @@ def test_an_oversized_graph_says_so_rather_than_unreadable():
     assert out.ok is False and out.error == cl.WORLDVIEW_TRUNCATED and conn.rows == []
 
 
-@pytest.mark.parametrize("context", ["curiosity", "prime", "reverie"])
-def test_a_turn_that_is_not_a_chat_records_it_as_orion_alone(context):
-    """No chat id, the run named in the evidence, and the next run is told Juniper did not agree."""
+@pytest.mark.parametrize("binding, args, from_juniper, where", [
+    # A curiosity run: no Juniper, whatever Orion claims.
+    ({"invocation_context": "curiosity", "parent_run_id": "run-7"}, {}, True, "curiosity run run-7"),
+    # Orion's own check in the middle of a chat with her: she has not agreed.
+    ({}, {"agreed_with_juniper": False}, True, "chat turn chat-corr-1"),
+    # A chat turn someone else wrote (a social-room guest): Orion cannot store her agreement.
+    ({}, {}, False, "chat turn chat-corr-1"),
+    # No running turn known by that id.
+    ({"parent_trace_id": "gone"}, {}, True, "chat turn gone"),
+])
+def test_without_junipers_agreement_it_is_orions_alone_for_every_reader(binding, args, from_juniper, where):
+    turn_pictures.begin("chat-corr-1", can_show=False, from_juniper=from_juniper)
     listener, conn = _listener()
-    alone = CHAT.model_copy(update={"invocation_context": context, "parent_run_id": "run-7"})
-    out = _ask(listener, ARGS, binding=alone)
+    out = _ask(listener, {**ARGS, **args}, binding=CHAT.model_copy(update=binding))
     assert out.ok and out.items[0].extra["recorded_alone"] is True
+    assert ("agreement_not_stored" in out.items[0].extra) is (args.get("agreed_with_juniper", True))
     [row] = conn.rows
     assert row["chat_correlation_id"] is None
-    assert f"recorded by Orion alone in {context} run run-7" in row["evidence"]
+    assert f"recorded by Orion alone in {where}; Juniper has not agreed to it" in row["evidence"]
     [offered] = asyncio.run(oc.take_corrections(fx.TablePool(conn), run_id="next-run"))
-    assert offered.in_chat is False
+    assert offered.agreed is False
     text = "\n".join(oc.format_corrections_section([offered]))
     assert oc.ALONE_LINE in text and oc.AGREED_LINE not in text
+
+
+def test_agreement_defaults_to_false():
+    listener, conn = _listener()
+    _ask(listener, {k: v for k, v in ARGS.items() if k != "agreed_with_juniper"})
+    assert conn.rows[0]["chat_correlation_id"] is None
 
 
 def test_a_chat_correction_is_still_shown_as_agreed():

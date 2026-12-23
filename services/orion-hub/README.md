@@ -4787,8 +4787,8 @@ on `orion:introspect:daydream_pictures:request`
 
 ### Introspect responder: `record_correction`
 
-**What it does.** When a conversation with Juniper, or Orion's own check on another
-turn, establishes that something Orion wrote in an Orion's Day letter was wrong, Orion records the correction with the
+**What it does.** When a conversation with Juniper, or Orion's own check on a
+chat or curiosity turn, establishes that something Orion wrote in an Orion's Day letter was wrong, Orion records the correction with the
 orion-introspect `record_correction` tool, and this responder saves it. It is
 the only write in the letter-reread design, and it changes no belief: Orion's
 priors live in their own graph (`orion_worldview`) and move only through
@@ -4813,10 +4813,13 @@ section 4.
   (`services/orion-sql-db/manual_migration_orion_day_correction_v1.sql`).
   `correction_id` is a uuid5 of (ref, claim, correction, chat correlation id),
   so a retried call returns the same id with `already_recorded=true` instead of
-  a second row. `chat_correlation_id` is the chat turn's correlation id
-  (`binding.parent_trace_id`), or NULL on any other turn: Orion recorded it alone.
-  Such a row also gets an evidence item naming the run, every reader says Juniper did
-  not agree to it, and it cannot count as outside evidence for a changed
+  a second row. The same words recorded alone in two runs are one row too, and it names
+  the first run. `chat_correlation_id` is the chat turn's correlation id
+  (`binding.parent_trace_id`) when Juniper agreed in it: Orion sent
+  `agreed_with_juniper=true` and the running turn is a chat message she wrote
+  (`orion/hub/turn_pictures.py`). Otherwise it is NULL: Orion recorded it alone.
+  Such a row also gets an evidence item naming the turn or run, with
+  `recorded_alone: true`. Every reader says Juniper did not agree to it, and it cannot count as outside evidence for a changed
   self-description (`orion/curiosity/self_now_cites.py`). Each evidence item is stored with
   `in_letter_records` = whether it names a record of that letter's day.
 - **Reply.** One `orion_day_correction` item, `record`, id = the
@@ -4854,7 +4857,7 @@ section 4.
     `curiosity_correction_outcome run=<id> correction_id=<id> named=<n> retested=<ids> moved=<ids|unknown>`.
   - The next Orion's Day letter gathers the day's corrections into its
     material (`corrections`), cites them as `[correction:<id>]` in the
-    writer's digest, and the email shows a "Corrections from conversations"
+    writer's digest, and the email shows a "Corrections to these letters"
     section.
 
 ### Introspect responder: `queue_curiosity_focus`

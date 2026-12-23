@@ -100,7 +100,7 @@ def test_record_correction_uses_its_channel_with_binding_and_clean_args():
     assert envelope.kind == REQUEST_KIND and reply_channel == f"{RESULT_PREFIX}{envelope.correlation_id}"
     request = IntrospectRequestV1.model_validate(envelope.payload)
     assert request.binding == BINDING
-    assert request.args == {**VALID, "ref": "2026-10-09 ¶3"}
+    assert request.args == {**VALID, "ref": "2026-10-09 ¶3", "agreed_with_juniper": False}
 
 
 def test_bad_args_never_reach_the_bus():

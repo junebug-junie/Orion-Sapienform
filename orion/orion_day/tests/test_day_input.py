@@ -336,3 +336,21 @@ def test_temporal_core_never_leaves_a_heading_over_nothing():
         for i, line in enumerate(lines):
             if line.endswith(":") and not line.startswith("- "):
                 assert i + 1 < len(lines) and lines[i + 1].startswith("- "), (cap, core.text)
+
+
+def test_a_correction_has_its_own_section_and_says_whether_juniper_agreed():
+    """A correction Orion recorded alone must not read as something said with Juniper (2026-12-23)."""
+    import json
+
+    alone = {**fx.CORRECTIONS[0], "evidence": json.dumps([
+        {"text": "recorded by Orion alone in curiosity run r1", "in_letter_records": False, "recorded_alone": True}])}
+    m = asyncio.run(gather_orion_day(fx.FakeConn(juniper_chat=[], chat=None, corrections=[alone]), fx.LETTER_DATE, now=NOW))
+    view = render_day_input(m)
+    assert "## Conversations with Juniper" not in view.digest_md
+    section = view.digest_md.split("## Corrections to my letters")[1].split("\n## ")[0]
+    assert "I recorded this alone; Juniper has not agreed to it." in section
+    assert f"correction:{fx.CORRECTION_ID}" in view.included_refs and view.source_chars["corrections"] > 0
+
+    agreed = render_day_input(_material(corrections=fx.CORRECTIONS)).digest_md
+    assert "Juniper and I established this in a conversation." in agreed
+    assert "I recorded this alone" not in agreed

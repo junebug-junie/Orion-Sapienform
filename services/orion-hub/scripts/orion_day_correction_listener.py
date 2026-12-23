@@ -1,12 +1,13 @@
 """Hub's introspect responder for the `record_correction` tool.
 
-In a conversation about an Orion's Day letter, Orion and Juniper establish that a claim was
-wrong; Orion records the correction. This responder checks it and writes one
+A claim in an Orion's Day letter turns out wrong, in a conversation with Juniper or by Orion's
+own check; Orion records the correction. This responder checks it and writes one
 ``orion_day_correction`` row -- the only write anywhere in the letter-reread design
 (docs/superpowers/specs/2026-10-11-orion-day-letter-reread-design.md, section 4).
 
 Before anything is written:
-* the request is a chat turn (a correction is agreed with Juniper, not made up in a run);
+* it is stored as agreed with Juniper only if Orion says she agreed AND the running turn is a chat
+  message she wrote; anything else is stored as recorded by Orion alone;
 * ``ref`` names a numbered note paragraph or carry item of a stored letter, found with the
   same splitters the email and the `orion_day` tool number with (letter_parts.py);
 * every ``prior_id`` exists in Orion's own graph, read with ``GRAPH.RO_QUERY``
@@ -28,6 +29,7 @@ from datetime import date, datetime, timezone
 from typing import Any, Callable
 
 from orion.core.bus.bus_schemas import BaseEnvelope
+from orion.hub import turn_pictures
 from orion.introspect.redact import safe_exception_detail
 from orion.introspect.transport import RECORD_CORRECTION_REQUEST_CHANNEL, REQUEST_KIND, RESULT_KIND, RESULT_PREFIX
 from orion.orion_day.budget import material_ref_records
@@ -117,6 +119,8 @@ class OrionDayCorrectionListener:
     async def record(self, request: IntrospectRequestV1, args: RecordCorrectionArguments, now: datetime) -> IntrospectResultV1:
         binding = request.binding
         in_chat = binding.invocation_context == "unified_chat"
+        turn = turn_pictures.running(binding.parent_trace_id) if in_chat else None
+        agreed = args.agreed_with_juniper and turn is not None and turn.from_juniper
         parsed = parse_ref(args.ref)
         if parsed is None:  # the contract's pattern already holds; kept for a hand-built request
             raise RefusedError(f"ref {args.ref!r} is not a letter part id like '2026-10-09 ¶3' or '2026-10-09 carry 5'")
@@ -152,15 +156,18 @@ class OrionDayCorrectionListener:
                     f"unknown prior_id {', '.join(missing[:5])}: no :Prior with that id in your graph (not found)"
                 )
 
-        # NULL on a turn that is not a chat: Orion recorded it alone, and every reader says so.
-        chat_corr = (binding.parent_trace_id or None) if in_chat else None
+        # The chat in which Juniper agreed. NULL: Orion recorded it alone, and every reader says so.
+        chat_corr = binding.parent_trace_id if agreed else None
         correction_id = correction_id_for(args.ref, args.claim, args.correction, chat_corr)
         evidence = evidence_records(args.evidence, material_ref_records(letter.material))
-        if not in_chat:
-            # The letter and the email print evidence, so the origin travels with the row there too.
+        if not agreed:
+            # The letter, the email and the reread tool read evidence, so the origin travels with the row.
+            where = (f"chat turn {binding.parent_trace_id}" if in_chat
+                     else f"{binding.invocation_context} run {binding.parent_run_id}")
             evidence.append({
-                "text": f"recorded by Orion alone in {binding.invocation_context} run {binding.parent_run_id}",
+                "text": f"recorded by Orion alone in {where}; Juniper has not agreed to it",
                 "in_letter_records": False,
+                "recorded_alone": True,
             })
         async with pool.acquire() as conn:
             inserted = await conn.fetchval(
@@ -184,7 +191,9 @@ class OrionDayCorrectionListener:
                 "evidence": evidence,
                 "prior_ids": list(args.prior_ids),
                 "chat_correlation_id": chat_corr,
-                "recorded_alone": not in_chat,
+                "recorded_alone": not agreed,
+                **({"agreement_not_stored": "this turn is not a chat message from Juniper"}
+                   if args.agreed_with_juniper and not agreed else {}),
                 "already_recorded": inserted is None,
                 "what_happens_next": (
                     "nothing changes now; a later curiosity run is shown this once and asked to "

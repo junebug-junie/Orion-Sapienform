@@ -20,6 +20,7 @@ MAX_OPENED_PER_TURN = 4
 class PictureTurn:
     correlation_id: str
     can_show: bool = False
+    from_juniper: bool = False  # Juniper wrote this chat message; record_correction reads it (she alone can agree)
     active: bool = True
     staged: bool = False  # a file was, or is being, written for this turn
     opened: list[str] = field(default_factory=list)
@@ -46,8 +47,8 @@ class PictureTurn:
 _TURNS: dict[str, PictureTurn] = {}
 
 
-def begin(correlation_id: str, *, can_show: bool) -> PictureTurn:
-    turn = PictureTurn(correlation_id=correlation_id, can_show=can_show)
+def begin(correlation_id: str, *, can_show: bool, from_juniper: bool = False) -> PictureTurn:
+    turn = PictureTurn(correlation_id=correlation_id, can_show=can_show, from_juniper=from_juniper)
     _TURNS[correlation_id] = turn
     return turn
 

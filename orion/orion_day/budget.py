@@ -123,6 +123,8 @@ def _correction_parts(c: OrionDayCorrectionV1) -> list:
         "I wrote:", _Body(c.claim),
         "What is actually true:", _Body(c.correction),
         f"Evidence: {evidence}.",
+        "I recorded this alone; Juniper has not agreed to it." if c.recorded_alone
+        else "Juniper and I established this in a conversation.",
         correction_outcome_text(c),
     ]
 

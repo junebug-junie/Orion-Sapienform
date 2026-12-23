@@ -19,7 +19,7 @@ Rules enforced here:
     **"a record, not prose"** (not "never made by Orion"): either Juniper's words/corrections
     (``episode_memory`` with voice ``juniper_said`` / ``worked_out_together``,
     ``episode_memory_event`` with actor ``juniper``, ``chat_juniper``, ``orion_day_correction``
-    recorded in a chat, not one Orion recorded alone) or
+    Juniper agreed to, not one Orion recorded alone) or
     a structured record of a deed, choice, or stored person fact (``grammar_acts``,
     ``personality_choice``, ``person_fact``) counts — even when Orion was the actor or extractor —
     whereas Orion's own free-form prose and self-descriptions (``chat_orion``,
@@ -73,7 +73,7 @@ CHAT_ORION_CITE_SQL = (
 SELF_CONCEPT_HISTORY_CITE_SQL = "SELECT concept_id FROM self_concept_history WHERE entry_id = $1 LIMIT 1"
 PERSONALITY_CHOICE_CITE_SQL = "SELECT 1 AS ok FROM personality_choice WHERE choice_id = $1 LIMIT 1"
 ORION_DAY_CORRECTION_CITE_SQL = (
-    "SELECT chat_correlation_id IS NOT NULL AS in_chat FROM orion_day_correction "
+    "SELECT chat_correlation_id IS NOT NULL AS agreed FROM orion_day_correction "
     "WHERE correction_id = $1::uuid LIMIT 1"
 )
 
@@ -329,7 +329,7 @@ async def verify_self_now_cites(
                 # Stored correction record (rule is "a record, not prose", issue #5528: counts even
                 # when Orion helped phrase the correction text). One Orion recorded alone has only
                 # Orion's word behind it, so it opens but cannot carry a ``moved`` version.
-                is_ind = bool(rows[0].get("in_chat"))
+                is_ind = bool(rows[0].get("agreed"))
 
             else:  # pragma: no cover -- unreachable given COUNTED_CITE_KINDS
                 _drop(item, "unknown_kind")

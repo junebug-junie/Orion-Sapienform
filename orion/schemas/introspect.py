@@ -149,7 +149,7 @@ class IntrospectToolBindingV1(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
     # "prime" (2026-10-30, Orion Prime 2A): Prime's resident loop in orion-mind, not a harness turn.
-    # Only Hub's queue_curiosity_focus responder accepts it (scripts/curiosity_focus_listener.py).
+    # Prime sends only queue_curiosity_focus with it (answered by Hub's scripts/curiosity_focus_listener.py).
     # "reverie" (2026-11-24, reveries that ask Patch 1): orion-thought's quiet-stretch reverie queues its
     # question the same way (origin self only, never replacing a pending focus, a daily cap). ADDITIVE on a
     # forbid model: deploy orion-hub before orion-thought sends it.
@@ -377,6 +377,9 @@ class RecordCorrectionArguments(BaseModel):
     correction: str = Field(min_length=1, max_length=CORRECTION_TEXT_CAP)
     evidence: list[str] = Field(min_length=1, max_length=CORRECTION_EVIDENCE_MAX)
     prior_ids: list[str] = Field(default_factory=list, max_length=CORRECTION_PRIORS_MAX)
+    # True only when Juniper agreed in this conversation. Hub also checks that the turn is hers.
+    # ADDITIVE on a forbid model: deploy orion-hub before orion-harness-governor sends it.
+    agreed_with_juniper: bool = False
 
     @field_validator("ref", mode="before")
     @classmethod

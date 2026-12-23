@@ -291,6 +291,11 @@ class OrionDayCorrectionV1(_Model):
     priors_retested: list[str] | None = None
     priors_moved: list[str] | None = None
 
+    @property
+    def recorded_alone(self) -> bool:
+        """True when Juniper has not agreed to it (the marker Hub puts in the evidence)."""
+        return any(e.get("recorded_alone") is True for e in self.evidence)
+
 
 class OrganRoundupV1(_Model):
     """The daily dig roundup for the letter's day (integration Part A.7; ``orion/dig/organs.py``, the same

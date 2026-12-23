@@ -53,7 +53,7 @@ def test_gather_self_now_merges_corrections_tracks_shown_ids_and_detects_split(t
                 "claim": "I slept all day.",
                 "correction": "I ran three sittings.",
                 "at": _t(18),
-                "in_chat": True,
+                "agreed": True,
             }]
         if "concept_id = $1" in sql and args and args[0] == "page:origin":
             return [{"entry_id": "page:origin:1", "version": 1, "created_at": _t(1), "content": "Origin text."}]
@@ -186,6 +186,6 @@ def test_a_correction_recorded_alone_never_reads_as_agreed() -> None:
     from orion.curiosity.self_now_gather import _day_correction_record
 
     row = {"correction_id": "c", "ref": "para 2", "claim": "a", "correction": "b", "at": _t(18)}
-    assert "Agreed wrong" in _day_correction_record({**row, "in_chat": True}).text
-    alone = _day_correction_record({**row, "in_chat": False}).text
+    assert "Agreed wrong" in _day_correction_record({**row, "agreed": True}).text
+    alone = _day_correction_record({**row, "agreed": False}).text
     assert "You alone recorded it as wrong" in alone and "Agreed" not in alone

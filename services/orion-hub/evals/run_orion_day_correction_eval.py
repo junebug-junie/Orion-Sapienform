@@ -64,6 +64,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901 -- one linear scen
     from orion.curiosity.study_material import StudyMaterial
     from orion.curiosity.value import PriorState
     from orion.curiosity.worldview import WorldviewSnapshot
+    from orion.hub import turn_pictures
     from orion.introspect.transport import REQUEST_KIND, RESULT_PREFIX
     from orion.orion_day import corrections as oc
     from orion.orion_day import store
@@ -112,6 +113,8 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901 -- one linear scen
     binding = IntrospectToolBindingV1(invocation_context="unified_chat", parent_run_id="chat",
                                       parent_trace_id="chat-corr-eval", memory_allowed=True)
 
+    turn_pictures.begin("chat-corr-eval", can_show=False, from_juniper=True)  # her message is being answered
+
     def record(args) -> IntrospectResultV1:
         corr = uuid4()
         asyncio.run(listener.handle(BaseEnvelope(
@@ -126,7 +129,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901 -- one linear scen
     base = {"ref": f"{day} ¶4", "claim": "I said it dropped 4,059 requests",
             "correction": "It dropped 12; 4,059 was the queue's lifetime total.",
             "evidence": ["Juniper said so in this conversation"],
-            "prior_ids": [fx.CORRECTION_PRIOR, fx.UNTOUCHED_PRIOR]}
+            "prior_ids": [fx.CORRECTION_PRIOR, fx.UNTOUCHED_PRIOR], "agreed_with_juniper": True}
     planted = record(base)
     refused_prior = record({**base, "prior_ids": ["self:never_held"]})
     refused_ref = record({**base, "ref": f"{day} ¶40"})
@@ -151,7 +154,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901 -- one linear scen
     prompt = build_kickoff_prompt(StudyMaterial(generated_at=conn.now), view=WorldviewSnapshot(),
                                   run_id=RUN_A, corrections=shown)
     for needle in (oc.CORRECTIONS_HEADER, f"Letter {day} ¶4", '"I said it dropped 4,059 requests"',
-                   "It dropped 12; 4,059 was the queue's lifetime total.", "Juniper said so in this conversation",
+                   "It dropped 12; 4,059 was the queue's lifetime total.", "Juniper said so in this conversation", oc.AGREED_LINE,
                    f'p.last_run_id = "{RUN_A}"', "A correction is evidence, not an override",
                    "No prior named: context only"):
         if needle not in prompt:

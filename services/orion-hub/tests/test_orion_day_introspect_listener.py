@@ -437,3 +437,18 @@ def test_index_once_without_a_pool_skips_and_complete_mark_carries_the_lag_margi
     _index_all(listener, chroma)
     assert listener.index_complete_as_of is not None
     assert listener.index_complete_as_of <= datetime.now(timezone.utc) - INDEX_LAG_MARGIN
+
+
+@pytest.mark.parametrize("marker, agreed", [({}, True), ({"recorded_alone": True}, False)])
+def test_a_reread_correction_says_whether_juniper_agreed(marker, agreed):
+    """Corrections are listed with the conversations, so the origin must travel with the item."""
+    from orion.orion_day.letter_parts import section_records
+    from orion.schemas.orion_day import OrionDayCorrectionV1
+    from scripts.orion_day_introspect import section_item
+
+    letter = fx.reread_letter()
+    correction = OrionDayCorrectionV1.model_validate({
+        **fx.CORRECTIONS[0], "evidence": [{"text": "why", "in_letter_records": False, **marker}]})
+    letter = letter.model_copy(update={"material": letter.material.model_copy(update={"corrections": [correction]})})
+    [(ref, record)] = [r for r in section_records(letter.material, "conversations") if r[0].startswith("correction:")]
+    assert section_item(letter, "conversations", ref, record, n_items=1).extra["agreed_with_juniper"] is agreed

@@ -215,7 +215,7 @@ ORDER BY e.created_at DESC
 # Letter claims recorded as wrong (item 4 in spec part 2). No chat id: Orion recorded it alone.
 DAY_CORRECTIONS_SQL = """
 SELECT correction_id::text AS correction_id, ref, claim, correction, created_at AS at,
-       chat_correlation_id IS NOT NULL AS in_chat
+       chat_correlation_id IS NOT NULL AS agreed
 FROM orion_day_correction
 WHERE created_at >= $1 AND created_at < $2
 ORDER BY created_at DESC
@@ -364,7 +364,7 @@ def _day_correction_record(row: Mapping[str, Any]) -> NowRecord:
     claim = str(row["claim"] or "").strip()
     corr = str(row["correction"] or "").strip()
     head = f"Letter correction ({ref})" if ref else "Letter correction"
-    how = "Agreed wrong" if row["in_chat"] else "You alone recorded it as wrong"
+    how = "Agreed wrong" if row["agreed"] else "You alone recorded it as wrong"
     text = f'{head}. {how}: "{claim}" Correction: "{corr}"'
     return NowRecord(f"orion_day_correction:{row['correction_id']}", _day(row["at"]), text)
 

@@ -1,8 +1,8 @@
 """Corrections: a letter claim that was wrong, carried to one curiosity run.
 
-Orion records one after agreeing with Juniper in a chat, or alone on another turn (since
-2026-12-23). ``chat_correlation_id`` says which: a chat turn's id, or NULL for one Orion
-recorded alone. Every reader that shows a correction says which it was, and one recorded
+Orion records one after agreeing with Juniper in a chat, or alone on a chat or curiosity turn
+(since 2026-12-23). ``chat_correlation_id`` says which: the chat turn in which she agreed, or
+NULL for one Orion recorded alone. Every reader that shows a correction says which it was, and one recorded
 alone is never shown as something Juniper agreed to.
 
 Design: docs/superpowers/specs/2026-10-11-orion-day-letter-reread-design.md, section 4. Table:
@@ -54,7 +54,8 @@ _ID_NS = uuid5(NAMESPACE_URL, "orion.orion_day.correction.v1")
 
 def correction_id_for(ref: str, claim: str, correction: str, chat_correlation_id: str | None) -> UUID:
     """Stable id: the same correction recorded twice in one conversation (a retried tool call)
-    lands on ON CONFLICT DO NOTHING, not on a second row offered to a second run."""
+    lands on ON CONFLICT DO NOTHING, not on a second row offered to a second run. With no chat
+    id, the same words recorded alone in two runs are also one row; it names the first run."""
     key = "\x1f".join((ref, claim, correction, chat_correlation_id or ""))
     return uuid5(_ID_NS, key)
 
@@ -127,7 +128,7 @@ class OfferedCorrection:
     prior_ids: tuple[str, ...] = ()
     created_at: Optional[datetime] = None
     # False: Orion recorded it alone, so Juniper has not agreed to it.
-    in_chat: bool = True
+    agreed: bool = True
     # prior_id -> the prior as the graph holds it now (None: not in the graph any more).
     # None for the whole map: the graph could not be read when the kickoff was built.
     current_priors: Optional[dict[str, Optional[Prior]]] = field(default=None, compare=False)
@@ -144,7 +145,7 @@ def _offered(row: Any) -> OfferedCorrection:
         evidence=evidence,
         prior_ids=tuple(str(p) for p in (row["prior_ids"] or ())),
         created_at=row["created_at"],
-        in_chat=bool(row["chat_correlation_id"]),
+        agreed=bool(row["chat_correlation_id"]),
     )
 
 
@@ -314,7 +315,7 @@ async def stamp_correction_outcome(
 
 CORRECTIONS_HEADER = "CORRECTIONS TO YOUR LETTERS"
 AGREED_LINE = "Recorded in a conversation with Juniper: you both established it was wrong."
-ALONE_LINE = "Recorded by you alone, not in a conversation: Juniper has not agreed to it."
+ALONE_LINE = "Recorded by you alone: Juniper has not agreed to it."
 
 
 def _evidence_line(evidence: Sequence[Mapping[str, Any]]) -> str:
@@ -351,7 +352,7 @@ def format_corrections_section(corrections: Sequence[OfferedCorrection]) -> list
             f"     You wrote: {_quote(c.claim)}",
             f"     Correction: {' '.join(c.correction.split())}",
             f"     Evidence: {_evidence_line(c.evidence)}",
-            f"     {AGREED_LINE if c.in_chat else ALONE_LINE}",
+            f"     {AGREED_LINE if c.agreed else ALONE_LINE}",
         ]
         if not c.prior_ids:
             lines.append("     No prior named: context only, nothing here to re-test.")

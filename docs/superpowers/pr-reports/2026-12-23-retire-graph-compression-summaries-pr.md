@@ -186,11 +186,11 @@ The post-pull rebuild script is broader. `rebuild_affected_services.py --base or
 - Mitigation: none here. Keeping it was part of the decision, and removing it needs a new one.
 
 - Severity: low
-- Concern: after the deploy nothing will print or store a row, because nothing queues a region. The check is the service's `/health` (port 8271: queue depth and artifact count, both 0 on 2026-12-23 04:21Z), the six keys gone from the container, and `llm_call_usage` staying at 0 for the verb.
+- Concern: no live number will change after the deploy. Nothing queues a region (issue #4623, parked), so the queue, the stored regions and the model calls are 0 before and stay 0 after. Only the container's settings change: the six keys are gone. Orion cannot read those from a turn.
 - Mitigation: the code path is covered by the test only. UNVERIFIED live until something queues a region.
 
 - Severity: low
-- Concern: the recall profiles `graph.compressions.*` and their adapter stay, with no caller. If one is ever chosen, the text Orion sees starts with `[structural]`; the `summary_kind` tag itself is not shown in the prompt.
+- Concern: the recall profiles `graph.compressions.*` and their adapter stay, with no caller. If one is ever chosen, the text Orion sees starts with `[structural]`. If the stored text cannot be read back, recall writes its own line instead: `[graph compression] ... kind=structural`.
 - Mitigation: none here. Removing them goes with removing the service.
 
 ## PR link

@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, replace
-from itertools import combinations
+from itertools import combinations, permutations
 from typing import Callable, Mapping, Sequence
 
 import numpy as np
@@ -34,15 +34,17 @@ MIN_TESTED = 0.50
 STRENGTHS = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.8, 1.0, 1.25, 1.5)
 DRIVES = (0.25, 0.5, 0.75, 1.0, 1.5)  # same scale, for a common driver
 OUTAGE_SHARE = 0.10
-# What the bus record leaves room for in this window: 14 silences of one to two hours, none longer, in the
-# five shared services (cortex-exec 8, hub 6; bus_traffic_rollup_5m, counted 2026-12-23).
+# The most the bus record leaves room for: 14 stretches of one to two hours, none longer, in which cortex-exec (8) or
+# hub (6) had no job traffic (bus_traffic_rollup_5m, counted 2026-12-23). A service with traffic was up. One without
+# may only have been idle, so the real number of outages is this or fewer.
 SHORT_OUTAGES = 14
 CORE = ("1_raw", "2_copies", ir.HEADLINE, ir.STRICT)
 SHARED = ("2_copies", ir.HEADLINE, ir.STRICT)
 LINKED = CORE + ("juniper_only", "queue_only", ir.SLOW)
 # Without these a grain has no result to give. The other passes can be "not measured" on their own.
 MUST_SEE = ("1_raw", "2_copies", ir.HEADLINE)
-# The parts whose writers (orion-mind, orion-thought) were silent on the bus in the same hours, four times.
+# The parts whose writers (orion-mind, orion-thought) had no job traffic in the same hour, four times. Three of the
+# four were idle hours, by their health messages. The fourth is from before the record can say.
 SILENT_TOGETHER = ("prime", "imagining")
 CHANGES = ("weekend", "level_change")
 CHANGE_SIZES = (0.5, 0.8)
@@ -145,7 +147,7 @@ class World:
     waited_ms: np.ndarray
     wait_owner: np.ndarray  # part name, or "everything else"
     can_fall_silent: tuple[bool, ...] | None = None  # a part that wrote in every hour had no outage; None: any can
-    sight_limit: float | None = None  # the strongest link a pass may need and still count; None: this world's drive_limit
+    sight_limit: float | None = None  # the strongest link a pass may need and still count; None: this world's second_spread
 
     def queue(self, mine: bool) -> tuple[np.ndarray, np.ndarray]:
         use = np.ones(len(self.waits), dtype=bool) if mine else ~np.isin(self.wait_owner, self.names)
@@ -153,7 +155,6 @@ class World:
 
 
 HOWS = ("same_hour", "two_hours_later", "over_twelve_hours", "one_after_another", "hours_apart")
-PAIR_HOWS = ("same_hour", "one_after_another")  # control 8: the cause reaches two parts only, together or an hour apart
 
 
 def response(times: np.ndarray, grid: ir.Grid, how: str, n: int, weights: np.ndarray | None = None) -> np.ndarray:
@@ -223,6 +224,9 @@ def one_run(world: World, spec: tuple, seed: int, n_null: int = ir.N_NULL) -> di
         drive = np.zeros((g.n, len(names)))
         drive[:, [names.index(a), names.index(b)]] = size * two
         counts = simulate(world.models, g, rng, drive=drive)
+        # The same two parts scored as if they were all there is: shows the cause is really there to be seen.
+        idx = [names.index(a), names.index(b)]
+        alone = ir.run_passes(counts[:, idx], (a, b), g, causes, n_null=n_null, seed=seed, passes=("1_raw",))["1_raw"]
     elif kind in ("outage_short", "outage_some"):
         counts = simulate(world.models, g, rng)
         down = np.zeros(g.n, dtype=bool)
@@ -238,7 +242,8 @@ def one_run(world: World, spec: tuple, seed: int, n_null: int = ir.N_NULL) -> di
     if kind in ("copies", "copies_no_ids"):
         rows = with_copies(to_rows(counts, names, g, rng), names, g, rng, keep_ids=kind == "copies")
     scores = ir.run_passes(rows, names, g, causes, missing=missing, n_null=n_null, seed=seed, passes=passes)
-    return {k: (s.above, s.size) for k, s in scores.items()}
+    out = {k: (s.above, s.size) for k, s in scores.items()}
+    return out | {"the_two_alone": (alone.above, alone.size)} if kind == "pair" else out
 
 
 def _silenceable(world: World) -> tuple[str, ...]:
@@ -295,12 +300,13 @@ def run_controls(world: World, run: Runner, *, runs: int = RUNS) -> dict:
     quiet = [(n,) for n in _silenceable(world)] + ([SILENT_TOGETHER] if set(SILENT_TOGETHER) <= set(_silenceable(world)) else [])
     specs += [("outage_some", q, CORE) for q in quiet]
     limit = drive_limit(world.models)
-    specs += [("pair", (a, b, cause, how, limit), SHARED) for a, b in combinations(world.names, 2)
-              for cause in ("juniper", "queue_others") for how in PAIR_HOWS]
+    pairs = [(*p, "same_hour") for p in combinations(world.names, 2)] + [(*p, "one_after_another") for p in permutations(world.names, 2)]
+    specs += [("pair", (a, b, cause, how, limit), SHARED) for a, b, how in pairs for cause in ("juniper", "queue_others")]
     specs += [(k, s, CORE + (ir.SLOW,)) for k in CHANGES for s in CHANGE_SIZES]
     flat = run([(spec, seed) for spec in specs for seed in range(runs)])
     chunks = {(spec[0], spec[1]): flat[i * runs:(i + 1) * runs] for i, spec in enumerate(specs)}
-    out = judge({k: _rates(v) for k, v in chunks.items()}, runs, limit, world.sight_limit)
+    out = judge({k: _rates(v) for k, v in chunks.items()}, runs, limit,
+                second_spread(world.models) if world.sight_limit is None else world.sight_limit)
     out["2_one_system"]["link_worded_as_a_shared_cause"] = {str(s): _put_down_to_a_cause(chunks["one_system", s]) for s in STRENGTHS}
     return out
 
@@ -312,8 +318,12 @@ def drive_limit(models: Sequence[PartModel]) -> float:
     part's own unexplained spread, which already contains every real driver. So: the second largest spread,
     rounded up to the next step of the ladder.
     """
-    second = sorted((m.spread for m in models), reverse=True)[1]
-    return next((d for d in DRIVES if d >= second), DRIVES[-1])
+    return next((d for d in DRIVES if d >= second_spread(models)), DRIVES[-1])
+
+
+def second_spread(models: Sequence[PartModel]) -> float:
+    """Not rounded: rounding up is strict for a leak, and would be loose for what a pass has to be able to see."""
+    return round(sorted((m.spread for m in models), reverse=True)[1], 3)
 
 
 def judge(res: Mapping[tuple, dict], runs: int, limit: float, sight: float | None = None) -> dict:
@@ -341,7 +351,7 @@ def judge(res: Mapping[tuple, dict], runs: int, limit: float, sight: float | Non
         for p in LINKED:
             hit = [s for s in sorted(ladder) if ladder[s][p]["above"] >= MIN_SEEN]
             seen[p] = {"strength": hit[0], "bits_per_step": ladder[hit[0]][p]["median_bits"]} if hit else None
-            if not hit and kind == "one_system" and p in CORE:
+            if not hit and kind == "one_system" and p in MUST_SEE:
                 fails.append(f"2 one system: {p} never reaches {MIN_SEEN:.0%} of runs, up to strength {max(ladder)}")
         one[kind] = {"what_this_test_can_see": seen, "by_strength": {str(s): v for s, v in ladder.items()}}
     at = one["one_system"]["what_this_test_can_see"][ir.HEADLINE]
@@ -389,6 +399,7 @@ def judge(res: Mapping[tuple, dict], runs: int, limit: float, sight: float | Non
     out["8_pairs"] = {f"{a[0]}+{a[1]}:{a[2]}:{a[3]}": v for (k, a), v in res.items() if k == "pair"}
     for k, v in out["8_pairs"].items():
         quiet(f"8 pair {k}", v, (ir.HEADLINE, ir.STRICT))
+    out["pairs_whose_cause_never_shows"] = [k for k, v in out["8_pairs"].items() if v["the_two_alone"]["above"] < MIN_TESTED]
     quiet("5 outage", res["outage", None], CORE)
     # Not a gate: pass 3 does not claim to stop these. The rates travel with the result.
     out["7_slow_changes"] = {f"{k}:{s}": res[k, s] for k in CHANGES for s in CHANGE_SIZES if (k, s) in res}

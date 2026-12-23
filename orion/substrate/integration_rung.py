@@ -42,8 +42,7 @@ DEPARTURES = (
     "3b takes out the other jobs' waits and all waits as separate causes",
     "a pass that also takes out weekends and slow drift is printed, and named in the sentence when the link goes with it",
     "controls 4 and 6 have two more versions, parts answering one after another and hours apart; control 7 is new (weekend, level change)",
-    "an hour in which one of five shared services left no trace on the bus is marked missing",
-    "so is an hour in which a part's own writer left none, where that writer leaves one in at least 95% of hours",
+    "an hour in which a service the parts need sent no health message for five minutes is marked missing, where the record can say",
     "control 5 also has short unmarked outages, as long as that record leaves room for, of all parts, one part and two, and the sentence carries the worst rate",
     "control 8 is new: a shared cause that reaches two parts only",
     "a pass that cannot see a link of the size the parts leave room for is not measured, and is not scored",
@@ -647,14 +646,16 @@ def sentence(
         return {"verdict": "could_not_measure", "sentence": "Could not measure.", "why": refused or "nothing was scored"}
     a, b, raw = scores[HEADLINE], scores.get(STRICT), scores["1_raw"]
     names = ", ".join(a.names)
-    num = lambda s: "not measured" if s is None else f"{s.size:.4f} bits per step at the weakest cut ({s.label()}), P(real) {s.p_real:.3f}"  # noqa: E731
+    num = lambda s: f"{s.size:.4f} bits per step at the weakest cut ({s.label()}), P(real) {s.p_real:.3f}"  # noqa: E731
     if a.above and b is not None and b.above:
         verdict = "above"
         text = (f"These organs ({names}) carry predictive links that shared jobs, Juniper's turns and the GPU queue do not "
                 f"explain: {num(a)}; with all waits taken out, {num(b)}.")
     elif a.above:
-        verdict = "above_but_queue"
-        text = (f"These organs ({names}) are linked, but the link cannot be told apart from their sharing one GPU queue: "
+        verdict = "above_but_queue" if b is not None else "above_queue_not_measured"
+        text = (f"These organs ({names}) are linked: {num(a)}. Whether that is only their sharing one GPU queue was not measured, "
+                "because the pass that takes all waits out cannot see a link of the size these parts leave room for."
+                ) if b is None else (f"These organs ({names}) are linked, but the link cannot be told apart from their sharing one GPU queue: "
                 f"{num(a)}; with all waits taken out, {num(b)}.")
     elif raw.above:
         verdict = "explained"

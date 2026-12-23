@@ -40,11 +40,14 @@ def test_recall_mode_modal_sits_on_the_per_item_tier_and_round_trips_the_control
     assert "closeRecallModeModal();\n      return;" in js
 
 
-def test_cabinet_audio_button_is_far_left_of_vision_chip_and_copy_chat() -> None:
+def test_cabinet_audio_sits_in_the_voice_bar_chip_in_status_line_copy_in_menu() -> None:
     html = _html()
-    row = html.split('id="cabinetAudioButton"', 1)[1].split('id="conversation"', 1)[0]
-    assert row.index('id="visionStatusChip"') < row.index('id="copyTranscriptButton"')
-    assert "mr-auto" in html.split('id="cabinetAudioButton"', 1)[1].split(">", 1)[0]
+    # 2026-12-22 (tidier home): sound controls share one bar on top of the thread; the vision
+    # chip moved to the status line and Copy chat to the three-dot menu.
+    bar = html.split('class="hub-voice-bar', 1)[1].split('id="conversation"', 1)[0]
+    assert 'id="cabinetAudioButton"' in bar and 'id="visualizer"' in bar
+    assert 'id="visionStatusChip"' in html.split('id="operatorToolsBar"', 1)[1].split('id="hubChatMenu"', 1)[0]
+    assert 'id="copyTranscriptButton"' in html.split('id="hubChatMenu"', 1)[1].split('id="conversation"', 1)[0]
     scripts = html.index("/static/js/cabinet-live-audio.js")
     assert scripts < html.index("/static/js/app.js")
 

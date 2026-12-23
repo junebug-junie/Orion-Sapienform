@@ -6921,6 +6921,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const item = document.createElement('div');
     item.className = 'om-orion-msg rounded-lg border border-green-800/60 bg-green-950/30 p-2';
     item.dataset.messageId = m.message_id;
+    item.dataset.trayRow = '1'; // counted by the bell (hub-home.js)
 
     const head = document.createElement('div');
     head.className = 'flex items-center justify-between gap-2';
@@ -7007,6 +7008,7 @@ document.addEventListener("DOMContentLoaded", () => {
     filtered.forEach((n) => {
       const item = document.createElement('div');
       item.className = 'bg-gray-900/60 border border-gray-700 rounded-lg p-2 space-y-2';
+      item.dataset.trayRow = '1'; // counted by the bell (hub-home.js)
 
       const header = document.createElement('div');
       header.className = 'flex items-center justify-between gap-2';
@@ -9981,22 +9983,38 @@ document.addEventListener("DOMContentLoaded", () => {
     worldPulseDetails.appendChild(debug);
   }
 
-  async function loadWorldPulseLatest() {
+  // The ticker on the home page (hub-home.js) reads the same run from this event. null: there is none to show.
+  function tellWorldPulse(data) {
+    window.dispatchEvent(new CustomEvent('orion:world-pulse', { detail: data }));
+  }
+
+  let worldPulseShownRun = null;
+  let worldPulseCheckedAt = 0;
+
+  // quiet: a page left open looks for a newer run. It changes nothing when there is none, when the
+  // service does not answer, or while the reader is open.
+  async function loadWorldPulseLatest(quiet = false) {
     if (!worldPulseStatus || !worldPulseSummary) return;
+    worldPulseCheckedAt = Date.now();
     try {
       const resp = await fetch(`${API_BASE_URL}/api/world-pulse/latest`);
+      if (quiet && !resp.ok) return;
       if (!resp.ok) {
-        worldPulseStatus.textContent = resp.status === 502
-          ? 'World Pulse service unavailable.'
-          : 'No world pulse run available.';
+        worldPulseStatus.textContent = resp.status === 404
+          ? 'No world pulse run available.'
+          : 'World Pulse service unavailable.';
+        tellWorldPulse(null);
         worldPulseSummary.textContent = '';
         if (worldPulseDetails) worldPulseDetails.innerHTML = '';
         return;
       }
       const data = normalizeWorldPulsePayload(await resp.json());
+      const reader = document.getElementById('hubPopPulse');
+      if (quiet && (data.run?.run_id === worldPulseShownRun || (reader && !reader.hidden))) return;
       const metrics = computeEffectiveWorldPulseMetrics(data);
       const digest = metrics.digest;
       const run = metrics.run;
+      worldPulseShownRun = data.run?.run_id || null;
       const generated = digest?.generated_at || digest?.date || run?.date || '--';
       worldPulseStatus.textContent = `Run ${run?.run_id || 'unknown'} • ${run?.status || 'unknown'} • coverage ${metrics.coverageStatus || 'unknown'}`;
       worldPulseSummary.textContent = [
@@ -10007,8 +10025,11 @@ document.addEventListener("DOMContentLoaded", () => {
         `Curated cards: ${(digest?.items || []).length} (cap: ${metrics.maxDigestItemsTotal ?? '--'})`,
       ].filter(Boolean).join('\n');
       renderWorldPulseDetails(data);
+      tellWorldPulse(data);
     } catch (err) {
+      if (quiet) return;
       worldPulseStatus.textContent = 'Failed to load world pulse.';
+      tellWorldPulse(null);
       worldPulseSummary.textContent = '';
       if (worldPulseDetails) worldPulseDetails.innerHTML = '';
       console.warn('Failed to load world pulse latest', err);
@@ -13185,6 +13206,9 @@ document.addEventListener("DOMContentLoaded", () => {
       await loadOrionMessages();
       await loadPendingAttention();
       await loadWorldPulseLatest();
+      setInterval(() => {
+        if (!document.hidden && Date.now() - worldPulseCheckedAt >= 30 * 60 * 1000) loadWorldPulseLatest(true);
+      }, 60 * 1000);
       if (notificationFilter) {
         notificationFilter.addEventListener('change', renderNotifications);
       }

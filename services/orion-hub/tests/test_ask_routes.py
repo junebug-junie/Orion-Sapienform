@@ -328,11 +328,11 @@ def test_template_declares_card_and_script_tag():
     assert 'id="visionAsksStatus"' in INDEX_HTML
     assert '/static/js/vision-asks.js?v={{HUB_UI_ASSET_VERSION}}' in INDEX_HTML
     assert (HUB_ROOT / "static" / "js" / "vision-asks.js").is_file()
-    # 2026-10-06: the card is the first thing on the Hub home, above the EKG (memory-episode spec
-    # section 5), no longer inside the Vision panel.
+    # 2026-12-22: the card is the first deck under the Inner Sky and the chat (tidier home, Juniper's
+    # pick). The chat header's "Orion is asking" button opens it. Still not inside the Vision panel.
     hub_panel = INDEX_HTML.index('id="hubTabPanel"')
     card = INDEX_HTML.index('id="visionAsksCard"')
-    assert hub_panel < card < INDEX_HTML.index('id="ekgCardTitle"')
+    assert hub_panel < INDEX_HTML.index('id="ekgCardTitle"') < card
     assert card < INDEX_HTML.index('id="affectCaptureResult"')
     assert "Things Orion saw and wants your help naming" not in INDEX_HTML
 

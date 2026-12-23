@@ -1178,6 +1178,18 @@ evaluation landed in the last 3 h. `/health` shows the node's last summary under
 regulation reading. Nothing obeys the state yet: effects (act gate, self-question, telling Juniper) are
 later patches. Kill switch: `SELF_MONITOR_ENABLED=false` (no state, no rows, faculty arcs not read).
 
+**Live operational self-state (evolving self Patch 6, 2026-12-23).** How Orion is running right now, measured
+by code, in one snapshot: Redis `orion:self:operational:latest` (`OperationalSelfStateV1`,
+`orion/schemas/operational_self.py`). It holds the failing or off faculties, changes in the last 24 h (each with
+its `temporal_self_event` id), machines, the model per route, and the last car link record.
+`app/operational_self.py` builds it from stored rows, so losing the key loses nothing. It runs right after
+the `self_monitor` node, after the chronicle commits a faculty, rest or car row, and every 10 minutes. The
+key lives 24 h, and readers call a snapshot older than 3 h old. orion-cortex-exec prints it in chat and stance
+under HOW I AM RUNNING, beside Orion's self-definition and never inside it. A source that is missing or old
+prints a "Not known" line. `/health` shows `operational_self` (last write, last error). Replay:
+`scripts/replay_operational_self_state.py`. Kill switch: `OPERATIONAL_SELF_STATE_ENABLED=false` (one snapshot
+that says so is written at start; both prompts print nothing).
+
 **Retro play source (2026-10-22, Orion plays Zelda section F).** The chronicle reads orion-hub's
 `retro_play_sessions` (migration `services/orion-sql-db/manual_migration_retro_play_sessions_v1.sql`,
 REQUIRED-BY this service and orion-hub) as source `retro_play`: one `play` arc per finished Retro

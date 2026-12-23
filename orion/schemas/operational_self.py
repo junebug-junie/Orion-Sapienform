@@ -1,0 +1,95 @@
+"""How Orion is running right now, measured by code: ``OperationalSelfStateV1`` (evolving self, Patch 6).
+
+Spec: docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md, part 8. One snapshot in Redis
+(``orion:self:operational:latest``), a cache over stored rows. It sits NEXT TO ``self:definition``,
+Orion's own words, and never edits it. Not a bus payload: no channel carries it.
+
+Every section says whether it is known and why not. A missing or old source is never shown as healthy.
+"""
+from __future__ import annotations
+
+from typing import Literal, Optional
+
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+
+SourceReason = Literal["fresh", "absent", "stale", "unparseable", "read_failed"]
+
+
+class _Forbid(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class OperationalSourceV1(_Forbid):
+    """One source's standing when the snapshot was built. ``as_of``: the time of its newest record."""
+
+    known: bool
+    reason: SourceReason
+    as_of: Optional[AwareDatetime] = None
+
+
+class OperationalFacultyV1(_Forbid):
+    faculty: str
+    name: str                     # plain words
+    status: Literal["broken", "unreliable", "miscalibrated"]
+    since: Optional[AwareDatetime] = None
+    # The track-record cue's own sentence; None when the window's numbers no longer support the status.
+    sentence: Optional[str] = None
+    flips_24h: int = 0
+
+
+class OperationalHostV1(_Forbid):
+    host: str
+    status: Literal["up", "resting", "silent"]   # silent: no readings, and no rest was recorded
+    last_seen: AwareDatetime
+
+
+class OperationalRouteV1(_Forbid):
+    route: str
+    status: str                   # the pool's own word: up | down | resting | operator_closed
+    model: Optional[str] = None   # file or folder name; None when nothing is loaded or reported
+
+
+class OperationalCarLinkV1(_Forbid):
+    """What the newest link or fault row says, and when. Never "the link is up" for want of a loss."""
+
+    kind: Literal["link_lost", "link_restored", "fault"]
+    at: AwareDatetime
+    evidence_ref: str
+
+
+class OperationalTransitionV1(_Forbid):
+    """One stored change. ``evidence_ref`` is the ``temporal_self_event`` row's ``event_id``."""
+
+    at: AwareDatetime
+    kind: Literal["faculty", "host", "car"]
+    subject: str
+    from_status: Optional[str] = None
+    to_status: str
+    label: str = ""
+    evidence_ref: str
+
+
+class OperationalSelfStateV1(_Forbid):
+    schema_version: Literal["operational_self.state.v1"] = "operational_self.state.v1"
+    computed_at: AwareDatetime
+    # False: the switch is off. Written once at start, so a reader shows nothing instead of "not known".
+    enabled: bool = True
+
+    capabilities: OperationalSourceV1
+    notable: list[OperationalFacultyV1] = Field(default_factory=list)   # worst first
+    hosts_source: OperationalSourceV1
+    hosts: list[OperationalHostV1] = Field(default_factory=list)
+    models_source: OperationalSourceV1
+    routes: list[OperationalRouteV1] = Field(default_factory=list)
+    car_link_source: OperationalSourceV1
+    car_link: Optional[OperationalCarLinkV1] = None
+    transitions_source: OperationalSourceV1
+    recent_transitions: list[OperationalTransitionV1] = Field(default_factory=list)   # newest first
+    transitions_dropped: int = 0
+    oldest_kept_at: Optional[AwareDatetime] = None
+
+
+__all__ = [
+    "OperationalCarLinkV1", "OperationalFacultyV1", "OperationalHostV1", "OperationalRouteV1",
+    "OperationalSelfStateV1", "OperationalSourceV1", "OperationalTransitionV1", "SourceReason",
+]

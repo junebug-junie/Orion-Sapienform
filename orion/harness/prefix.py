@@ -198,6 +198,8 @@ def _format_grounding_self_block(capsule: GroundingCapsuleV1) -> list[str]:
     pronouns = own_pronouns_line()
     if pronouns:
         lines.append(f"- {pronouns}")
+    # Measured by code, so it has its own heading and never sits among Orion's own words (Patch 6).
+    lines.extend(getattr(capsule, "operational_self", None) or [])
     page = _relationship_page(capsule)
     anchor = _core_page(capsule, CORE_PAGE_ANCHOR)
     policy = list(capsule.response_policy_summary)
@@ -458,6 +460,7 @@ def compile_harness_prefix(
         or capsule.lived_full
         or getattr(capsule, "showing_note", None)
         or getattr(capsule, "self_body", None)
+        or getattr(capsule, "operational_self", None)
     ):
         parts.extend(_format_grounding_self_block(thought.grounding_capsule))
 

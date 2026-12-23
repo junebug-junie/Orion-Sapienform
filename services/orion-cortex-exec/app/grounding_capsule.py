@@ -20,6 +20,7 @@ from orion.personality.voice_mirror import (
     voice_note_status,
 )
 from orion.schemas.thought import CorePageV1, GroundingCapsuleV1, LivedFullAnswerV1, LivedGistV1, SelfRecordV1
+from orion.self_state.operational import OPERATIONAL_SELF_CTX_KEY, operational_lines, operational_provenance
 from orion.self_state.reader import (
     SELF_BODY_CONCEPT_ID,
     SELF_BODY_CTX_KEY,
@@ -375,12 +376,16 @@ def build_grounding_capsule(
             "version": self_body.version,
             "status": self_body.status,
         }
+    operational_self = operational_lines(ctx.get(OPERATIONAL_SELF_CTX_KEY))
+    if operational_self:
+        provenance["operational_self"] = operational_provenance(ctx.get(OPERATIONAL_SELF_CTX_KEY))
     return GroundingCapsuleV1(
         core_pages=core_pages_for_ctx(ctx, enabled=core_pages_enabled, voice_note_enabled=voice_note_enabled),
         lived_gists=lived_gists_for_ctx(ctx),
         lived_full=lived_full,
         showing_note=showing_note,
         self_body=self_body,
+        operational_self=operational_self,
         identity_summary=_str_list(ctx.get("orion_identity_summary")),
         relationship_summary=_str_list(ctx.get("juniper_relationship_summary")),
         response_policy_summary=_str_list(ctx.get("response_policy_summary")),
@@ -402,6 +407,8 @@ def _rendered_provenance(ctx: Dict[str, Any], *, core_pages_enabled: bool, voice
         hidden.update(_CORE_PAGE_CTX_KEYS)
     if not voice_note_enabled:
         hidden.update((VOICE_NOTE_CTX_KEY, VOICE_NOTE_STALE_CTX_KEY))
+    if not operational_lines(ctx.get(OPERATIONAL_SELF_CTX_KEY)):   # switched off: the prompt prints nothing
+        hidden.add(OPERATIONAL_SELF_CTX_KEY)
     return {k: v for k, v in context_provenance_for_ctx(ctx).items() if k not in hidden}
 
 

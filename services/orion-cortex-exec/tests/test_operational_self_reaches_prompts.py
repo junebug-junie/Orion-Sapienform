@@ -1,0 +1,71 @@
+"""The live operational self-state in the chat prompt and the stance prompt (evolving self, Patch 6)."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from jinja2 import Environment
+from jinja2.meta import find_undeclared_variables
+
+from app.grounding_capsule import build_grounding_capsule
+from orion.harness.prefix import _format_grounding_self_block
+from orion.schemas.context_provenance import CONTEXT_PROVENANCE_REGISTRY
+from orion.schemas.thought import GroundingCapsuleV1
+from orion.self_state.operational import OPERATIONAL_SELF_CTX_KEY, build_state, disabled_state, operational_lines
+
+REPO = Path(__file__).resolve().parents[3]
+DEFINITION = "In my own words, written during my own self-inquiry (v149, 2026-12-22, 3 evidence refs): I keep receipts."
+
+
+def _payload(state=None, **kw):
+    now = datetime.now(timezone.utc)
+    state = state or build_state(
+        now=now, monitor_rows=[], transition_rows=[], rest_rows=[], car_link_rows=[], pool_state=None,
+        host_rows=[{"node": "athena", "last_seen": now - timedelta(minutes=1)}])
+    return {"state": state.model_dump(mode="json"), "reason": "fresh", **kw}
+
+
+def _ctx(payload):
+    return {"orion_identity_summary": [DEFINITION], OPERATIONAL_SELF_CTX_KEY: payload}
+
+
+def test_chat_prints_it_under_its_own_heading_and_leaves_my_own_words_alone():
+    payload = _payload()
+    capsule = build_grounding_capsule(_ctx(payload), pcr_ran=False)
+    # Over the wire, as cortex-exec -> thought -> Hub -> governor.
+    capsule = GroundingCapsuleV1.model_validate(capsule.model_dump(mode="json"))
+    assert capsule.identity_summary == [DEFINITION]
+    assert capsule.provenance["operational_self"] == {"reason": "fresh", "computed_at": payload["state"]["computed_at"]}
+    lines = _format_grounding_self_block(capsule)
+    head = next(i for i, l in enumerate(lines) if l.startswith("HOW I AM RUNNING (measured by code at "))
+    assert lines.index(f"- {DEFINITION}") < head
+    assert "- My machines: athena up." in lines[head:]
+    assert "- Not known: my self-monitor record does not exist (absent)." in lines[head:]
+
+
+def test_no_snapshot_is_said_in_chat_and_the_switch_off_says_nothing():
+    text = "\n".join(_format_grounding_self_block(build_grounding_capsule(
+        _ctx({"state": None, "reason": "absent"}), pcr_ran=False)))
+    assert "- Not known: my live self-state record does not exist (absent)." in text
+    off = build_grounding_capsule(_ctx(_payload(disabled_state(datetime.now(timezone.utc)))), pcr_ran=False)
+    assert off.operational_self == [] and "operational_self" not in off.provenance
+    before = build_grounding_capsule({"orion_identity_summary": [DEFINITION]}, pcr_ran=False)
+    assert _format_grounding_self_block(off) == _format_grounding_self_block(before)
+
+
+def test_the_stance_prompt_prints_it_beside_my_track_record():
+    source, env = (REPO / "orion/cognition/prompts/stance_react.j2").read_text(), Environment()
+    empty = {name: {} for name in find_undeclared_variables(env.parse(source))}
+
+    def render(**kw):
+        return env.from_string(source).render({**empty, **kw})
+
+    lines = operational_lines(_payload(), track_record=False)
+    shown = render(chat_stance_inputs={"operational_lines": lines}, self_track_record="My guesses miss.")
+    assert shown.index("HOW I AM RUNNING") < shown.index("MY TRACK RECORD")
+    assert "- My machines: athena up." in shown and 'A "Not known" line is about a record' in shown
+    assert "HOW I AM RUNNING" not in render(chat_stance_inputs={"operational_lines": []})
+
+
+def test_the_ctx_key_is_classified():
+    assert CONTEXT_PROVENANCE_REGISTRY[OPERATIONAL_SELF_CTX_KEY].source_kind == "live_runtime_projection"

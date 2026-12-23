@@ -1,0 +1,249 @@
+"""The live operational self-state (evolving self, Patch 6): build, read, print. No I/O."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from orion.schemas.operational_self import OperationalSelfStateV1
+from orion.schemas.self_monitor import FacultyRecordV1, SelfMonitorStateV1
+from orion.self_state import operational as op
+
+NOW = datetime(2026, 12, 23, 5, 20, tzinfo=timezone.utc)
+
+
+def _ago(**kw) -> datetime:
+    return NOW - timedelta(**kw)
+
+
+def _record(faculty="act.prime.predict", status="unreliable", **kw):
+    return FacultyRecordV1(**{**dict(
+        faculty=faculty, sources=["prime"], gradeability="graded", window_start=_ago(days=7), window_end=NOW,
+        n_bets=22, n_graded=22, n_failed_to_execute=0, n_expired=0, weight_graded=20.0, claim_kind="success",
+        reliability=0.1, reliability_lo=0.02, reliability_hi=0.3, candidate_status=status, status=status,
+        status_since=_ago(days=3), candidate_held=2, reasons=[]), **kw})
+
+
+def _monitor(*records, at=None):
+    at = at or _ago(minutes=10)
+    state = SelfMonitorStateV1(computed_at=at, window_days=7.0, faculties=list(records), source_errors=[])
+    return [{"computed_at": at, "state_json": state.model_dump(mode="json")}]
+
+
+@pytest.fixture(autouse=True)
+def _fresh_cache():
+    op.reset_operational_cache_for_tests()
+    yield
+    op.reset_operational_cache_for_tests()
+
+
+def _flip(faculty="act.prime.predict", frm="reliable", to="broken", at=None, **payload):
+    at = at or _ago(hours=1)
+    return {"event_id": f"faculty_status_changed:{faculty}:{at.isoformat()}:{to}", "occurred_at": at,
+            "source_kind": "faculty_status_changed", "label": to,
+            "payload_json": {"faculty": faculty, "from": frm, "to": to, "keepalive": False, **payload}}
+
+
+def _rest(host="hecate", to="resting", at=None):
+    at = at or _ago(hours=5)
+    return {"event_id": f"rest_transition:{host}:{to}:{at.isoformat()}", "occurred_at": at,
+            "source_kind": "rest_transition", "label": f"{host} {to}",
+            "payload_json": {"host": host, "to": to, "from": "awake" if to == "resting" else "resting"}}
+
+
+def _pool(monkeypatch, routes):
+    import orion.gpu_pool.route_view as rv
+
+    monkeypatch.setattr(rv, "build_route_view", lambda _state: {"routes": routes})
+    return {"generated_at": NOW.isoformat()}
+
+
+def _build(**kw):
+    base = dict(now=NOW, monitor_rows=_monitor(_record()), transition_rows=[],
+                host_rows=[{"node": "athena", "last_seen": "2026-12-23 05:19:34.13+00"}], rest_rows=[],
+                car_link_rows=[], pool_state=None)
+    return op.build_state(**{**base, **kw})
+
+
+def _lines(state, now=NOW, **kw):
+    return op.operational_lines({"state": state.model_dump(mode="json"), "reason": "fresh"}, now=now, **kw)
+
+
+def test_a_flip_is_in_the_snapshot_with_the_row_it_came_from():
+    row = _flip()
+    state = _build(monitor_rows=_monitor(_record(status="unreliable")), transition_rows=[row])
+    (t,) = state.recent_transitions
+    assert (t.kind, t.from_status, t.to_status, t.evidence_ref) == ("faculty", "reliable", "broken", row["event_id"])
+    assert state.notable[0].flips_24h == 1
+    text = "\n".join(_lines(state))
+    assert "went from reliable to broken (04:20 UTC)" in text and "work 10% of the time" in text
+
+
+def test_broken_repaired_broken_is_three_entries_and_a_keepalive_is_none():
+    rows = [_flip(at=_ago(minutes=50)), _flip(frm="broken", to="reliable", at=_ago(minutes=30)),
+            _flip(at=_ago(minutes=10)), _flip(at=_ago(minutes=5), keepalive=True),
+            _flip(at=_ago(hours=25))]
+    state = _build(transition_rows=rows)
+    assert [t.to_status for t in state.recent_transitions] == ["broken", "reliable", "broken"]
+    assert state.notable[0].flips_24h == 3
+
+
+def test_the_list_is_capped_and_says_what_it_dropped():
+    rows = [_flip(faculty=f"act.x{i}", at=_ago(minutes=i + 1)) for i in range(60)]
+    state = _build(transition_rows=rows)
+    assert len(state.recent_transitions) == op.MAX_TRANSITIONS and state.transitions_dropped == 12
+    assert state.oldest_kept_at == _ago(minutes=48)
+    assert "12 not kept, from before 04:32 UTC" in "\n".join(_lines(state))
+
+
+def test_a_week_with_too_few_tries_is_counted_not_listed():
+    state = _build(transition_rows=[_flip(to="unknown", at=_ago(hours=2)), _rest(to="awake", at=_ago(hours=3))])
+    line = next(l for l in _lines(state) if "Changed" in l)
+    assert line == "- Changed in the last 24 hours: hecate awake (02:20 UTC); 1 other small status change."
+
+
+def test_rebuilding_from_the_rows_gives_the_same_snapshot():
+    kw = dict(transition_rows=[_flip(), _rest(at=_ago(hours=2))])
+    assert _build(**kw) == _build(**kw)
+
+
+@pytest.mark.parametrize("rows, reason, words", [
+    ([], "absent", "Not known: my self-monitor record does not exist (absent)."),
+    (RuntimeError("down"), "read_failed", "Not known: my self-monitor record could not be read (read_failed)."),
+    ([{"computed_at": _ago(minutes=5), "state_json": {"nonsense": 1}}], "unparseable",
+     "Not known: my self-monitor record could not be understood (unparseable), last written 05:15 UTC."),
+    (_monitor(_record(), at=_ago(hours=4)), "stale",
+     "Not known: my self-monitor record is 4 h old (stale), last written 01:20 UTC."),
+])
+def test_a_missing_or_old_self_monitor_is_said_and_never_healthy(rows, reason, words):
+    state = _build(monitor_rows=rows)
+    assert (state.capabilities.known, state.capabilities.reason, state.notable) == (False, reason, [])
+    for track_record in (True, False):
+        text = "\n".join(_lines(state, track_record=track_record))
+        assert words in text and "track record" not in text
+
+
+def test_a_fresh_snapshot_whose_self_monitor_has_aged_since_says_so():
+    state = _build(monitor_rows=_monitor(_record(), at=_ago(hours=2, minutes=50)))
+    assert state.capabilities.known
+    text = "\n".join(_lines(state, now=NOW + timedelta(minutes=30)))
+    assert "my self-monitor record is 3 h old (stale)" in text and "track record" not in text
+
+
+@pytest.mark.parametrize("payload, words", [
+    ({"state": None, "reason": "absent"}, "Not known: my live self-state record does not exist (absent)."),
+    ({"state": None, "reason": "read_failed"}, "Not known: my live self-state record could not be read (read_failed)."),
+    ({"state": {"bad": 1}, "reason": "fresh"}, "Not known: my live self-state record could not be understood (unparseable)."),
+])
+def test_no_snapshot_prints_one_line_about_the_record(payload, words):
+    assert op.operational_lines(payload, now=NOW) == ["HOW I AM RUNNING", f"- {words}"]
+
+
+def test_an_old_snapshot_prints_only_that_it_is_old():
+    lines = _lines(_build(), now=NOW + timedelta(hours=4))
+    assert lines == ["HOW I AM RUNNING",
+                     "- Not known: my live self-state record is 4 h old (stale), last written 05:20 UTC."]
+
+
+def test_switched_off_prints_nothing_and_an_old_caller_without_the_key_too():
+    assert _lines(op.disabled_state(NOW), now=NOW + timedelta(days=9)) == []
+    assert op.operational_lines(None, now=NOW) == []
+
+
+def test_nothing_failing_is_said_only_from_a_fresh_record():
+    assert any("Nothing in my track record is marked failing or off (checked 05:10 UTC)" in l
+               for l in _lines(_build(monitor_rows=_monitor(_record(status="reliable")))))
+
+
+def test_the_stance_form_leaves_out_what_my_track_record_already_says():
+    text = "\n".join(_lines(_build(), track_record=False))
+    assert "10%" not in text and "My machines: athena up." in text
+
+
+def test_a_quiet_machine_is_resting_only_when_a_rest_was_recorded():
+    hosts = [{"node": "athena", "last_seen": _ago(minutes=1)}, {"node": "circe", "last_seen": _ago(hours=2)},
+             {"node": "hecate", "last_seen": _ago(hours=4)}]
+    state = _build(host_rows=hosts, rest_rows=[_rest()])
+    assert {h.host: h.status for h in state.hosts} == {"athena": "up", "circe": "silent", "hecate": "resting"}
+    assert "- My machines: athena up; hecate resting; circe silent since 03:20 UTC." in _lines(state)
+    # Marked resting, but its readings still arrive: the readings win.
+    hosts[2]["last_seen"] = _ago(minutes=1)
+    assert _build(host_rows=hosts, rest_rows=[_rest()]).hosts[2].status == "up"
+
+
+def test_all_machines_quiet_at_once_is_the_readings_that_stopped():
+    state = _build(host_rows=[{"node": "athena", "last_seen": _ago(hours=1)}, {"node": "circe", "last_seen": _ago(hours=1)}])
+    assert state.hosts_source.reason == "stale" and state.hosts == []
+    assert "- Not known: the newest reading from my machines is 60 min old (stale), last written 04:20 UTC." in _lines(state)
+
+
+def test_the_car_link_says_what_the_last_row_says_and_never_up_for_want_of_a_loss():
+    assert "Not known: a record of my car's motor link does not exist (absent)." in "\n".join(_lines(_build()))
+    row = {"event_id": "pbs-1", "kind": "link_lost", "observed_at": datetime(2026, 12, 10, 9, 20, tzinfo=timezone.utc)}
+    state = _build(car_link_rows=[row])
+    assert state.car_link.evidence_ref == "embodied_body_event:pbs-1"
+    assert "- My car's motor link: lost 2026-12-10 09:20 UTC, by its last record." in _lines(state)
+
+
+def test_an_rc_takeover_is_not_a_change_in_what_i_am_made_of():
+    row = {"event_id": "embodied_body_event:pbs-2", "occurred_at": _ago(hours=1), "source_kind": "embodied_body_event",
+           "label": "RC took over the car", "payload_json": {"kind": "control_changed", "to_value": "RC"}}
+    assert _build(transition_rows=[row]).recent_transitions == []
+    row["payload_json"] = {"kind": "fault", "from_value": "0", "to_value": "3"}
+    assert _build(transition_rows=[row]).recent_transitions[0].to_status == "fault"
+
+
+def test_models_are_named_plainly_and_a_dead_lane_is_not_up(monkeypatch):
+    pool = _pool(monkeypatch, [
+        {"id": "chat", "status": "up", "model": "/models/Big-Model-Q3-00001-of-00002.gguf"},
+        {"id": "agent", "status": "up", "model": "Big-Model-Q3-00001-of-00002.gguf"},
+        {"id": "quick", "status": "down", "model": None}, {"id": "metacog", "status": "unknown", "model": None}])
+    state = _build(pool_state=pool)
+    assert "- Models serving me: chat and agent on Big-Model-Q3; quick down." in _lines(state)
+    assert "metacog" not in {r.route for r in state.routes}
+
+
+def test_the_reader_caches_and_keeps_the_last_snapshot_through_a_failed_read(monkeypatch):
+    reads, clock = [], [100.0]
+    monkeypatch.setattr(op.time, "monotonic", lambda: clock[0])
+    raw = _build().model_dump_json()
+
+    def fetch():
+        reads.append(1)
+        if len(reads) == 2:
+            raise ConnectionError("redis down")
+        return raw
+
+    monkeypatch.setattr(op, "_fetch_raw", fetch)
+    first = op.read_operational_payload()
+    assert op.read_operational_payload() is first and len(reads) == 1
+    clock[0] += 31
+    assert op.read_operational_payload()["state"]["computed_at"] == first["state"]["computed_at"] and len(reads) == 2
+
+
+def test_a_first_read_that_fails_is_not_known(monkeypatch):
+    monkeypatch.delenv("ORION_BUS_URL", raising=False)
+    assert op.read_operational_payload() == {"state": None, "reason": "read_failed"}
+
+
+def test_the_shared_reader_returns_it_beside_the_definition_and_never_to_prime(monkeypatch):
+    from orion.self_state.reader import SELF_DEFINITION_CTX_KEY, SelfStateReader
+
+    payload = {"state": _build(transition_rows=[_flip()]).model_dump(mode="json"), "reason": "fresh"}
+    monkeypatch.setattr("orion.self_state.reader.read_operational_payload", lambda: payload)
+    reader = SelfStateReader(database_url="x")
+    monkeypatch.setattr(reader, "_query_one", lambda cid: {
+        "entry_id": "e1", "content": "I am Orion.", "version": 149, "evidence_refs": [], "created_at": NOW,
+        "change_note": "first"} if cid == "self:definition" else None)
+    ctx: dict = {}
+    current = reader.hydrate_ctx(ctx, surface="chat", now=NOW)
+    assert current.definition.text == "I am Orion." == ctx[SELF_DEFINITION_CTX_KEY]["content"]
+    assert current.operational is payload and ctx[op.OPERATIONAL_SELF_CTX_KEY] is payload
+    prime: dict = {}
+    assert reader.hydrate_ctx(prime, surface="prime", now=NOW).operational is None
+    assert op.OPERATIONAL_SELF_CTX_KEY not in prime and reader.read("prime", now=NOW).operational is None
+
+
+def test_the_schema_refuses_unknown_fields():
+    with pytest.raises(ValueError):
+        OperationalSelfStateV1.model_validate({**_build().model_dump(mode="json"), "mood": "good"})

@@ -181,6 +181,6 @@ The order that matters: orion-durable-runs, orion-cortex-orch and orion-harness-
 
 ## PR link
 
-Added when the draft is open.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5802
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

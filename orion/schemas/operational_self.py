@@ -46,8 +46,9 @@ class OperationalHostV1(_Forbid):
 
 
 class OperationalRouteV1(_Forbid):
-    route: str
-    status: str                   # the pool's own word: up | down | resting | operator_closed | unknown
+    route: str                    # a chat route, or "painting" (the pool's diffusion role)
+    # the pool's own word: up | down | resting | operator_closed | unknown; painting also: not_loaded
+    status: str
     model: Optional[str] = None   # file or folder name; None when nothing is loaded or reported
 
 
@@ -79,12 +80,19 @@ class OperationalSelfStateV1(_Forbid):
 
     capabilities: OperationalSourceV1
     notable: list[OperationalFacultyV1] = Field(default_factory=list)   # worst first
+    # How much of Orion the record can speak for: faculties with a verdict, and those with none yet.
+    faculties_judged: int = 0
+    faculties_unjudged: int = 0
+    # Sources the self-monitor itself could not read that hour. Their faculties are missing from the record.
+    record_sources_failed: list[str] = Field(default_factory=list)
     hosts_source: OperationalSourceV1
     hosts: list[OperationalHostV1] = Field(default_factory=list)
     models_source: OperationalSourceV1
-    routes: list[OperationalRouteV1] = Field(default_factory=list)
+    routes: list[OperationalRouteV1] = Field(default_factory=list)   # the shown ones
+    routes_not_shown: int = 0
     car_link_source: OperationalSourceV1
     car_link: Optional[OperationalCarLinkV1] = None
+    car_last_record_at: Optional[AwareDatetime] = None   # the car's newest stored event of any kind
     transitions_source: OperationalSourceV1
     recent_transitions: list[OperationalTransitionV1] = Field(default_factory=list)   # newest first
     transitions_dropped: int = 0

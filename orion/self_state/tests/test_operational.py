@@ -24,9 +24,9 @@ def _record(faculty="act.prime.predict", status="unreliable", **kw):
         status_since=_ago(days=3), candidate_held=2, reasons=[]), **kw})
 
 
-def _monitor(*records, at=None):
+def _monitor(*records, at=None, errors=()):
     at = at or _ago(minutes=10)
-    state = SelfMonitorStateV1(computed_at=at, window_days=7.0, faculties=list(records), source_errors=[])
+    state = SelfMonitorStateV1(computed_at=at, window_days=7.0, faculties=list(records), source_errors=list(errors))
     return [{"computed_at": at, "state_json": state.model_dump(mode="json")}]
 
 
@@ -51,18 +51,18 @@ def _rest(host="hecate", to="resting", at=None):
             "payload_json": {"host": host, "to": to, "from": "awake" if to == "resting" else "resting"}}
 
 
-def _pool(monkeypatch, routes):
+def _pool(monkeypatch, routes, at=NOW, roles=()):
     import orion.gpu_pool.route_view as rv
 
     monkeypatch.setattr(rv, "build_route_view", lambda _state: {"routes": routes})
-    return {"generated_at": NOW.isoformat()}
+    return {"generated_at": at.isoformat(), "roles": list(roles)}
 
 
 def _build(**kw):
     base = dict(now=NOW, monitor_rows=_monitor(_record()), transition_rows=[],
                 watermark_rows=[{"watermark": _ago(minutes=6)}],
                 host_rows=[{"node": "athena", "last_seen": "2026-12-23 05:19:34.13+00"}], rest_rows=[],
-                car_link_rows=[], pool_state=None)
+                car_link_rows=[], car_last_rows=[], pool_state=None)
     return op.build_state(**{**base, **kw})
 
 
@@ -100,7 +100,7 @@ def test_the_list_is_capped_and_says_what_it_dropped():
 def test_a_week_with_too_few_tries_is_counted_not_listed():
     state = _build(transition_rows=[_flip(to="unknown", at=_ago(hours=2)), _rest(to="awake", at=_ago(hours=3))])
     line = next(l for l in _lines(state) if "Changed" in l)
-    assert line == "- Changed in the last 24 hours: hecate awake (02:20 UTC); 1 other small status change."
+    assert line == "- Changed in the last 24 hours (read up to 05:14 UTC): hecate awake (02:20 UTC); 1 other small status change."
 
 
 def test_rebuilding_from_the_rows_gives_the_same_snapshot():
@@ -119,9 +119,8 @@ def test_rebuilding_from_the_rows_gives_the_same_snapshot():
 def test_a_missing_or_old_self_monitor_is_said_and_never_healthy(rows, reason, words):
     state = _build(monitor_rows=rows)
     assert (state.capabilities.known, state.capabilities.reason, state.notable) == (False, reason, [])
-    for track_record in (True, False):
-        text = "\n".join(_lines(state, track_record=track_record))
-        assert words in text and "track record" not in text
+    text = "\n".join(_lines(state))
+    assert words in text and "track record" not in text
 
 
 def test_a_fresh_snapshot_whose_self_monitor_has_aged_since_says_so():
@@ -151,14 +150,30 @@ def test_switched_off_prints_nothing_and_an_old_caller_without_the_key_too():
     assert op.operational_lines(None, now=NOW) == []
 
 
-def test_nothing_failing_is_said_only_from_a_fresh_record():
-    assert any("Nothing in my track record is marked failing or off (checked 05:10 UTC)" in l
-               for l in _lines(_build(monitor_rows=_monitor(_record(status="reliable")))))
+def test_nothing_failing_is_said_only_with_how_much_cannot_be_judged():
+    good, blind = _record(status="reliable"), [_record(f"act.x{i}", "unknown") for i in range(2)]
+    assert ("- None of the 1 things my track record can judge is marked failing or off "
+            "(checked 05:10 UTC; 2 more cannot be judged yet).") in _lines(_build(monitor_rows=_monitor(good, *blind)))
+    assert "- My track record cannot judge any of the 2 things it watches yet (checked 05:10 UTC)." in _lines(
+        _build(monitor_rows=_monitor(*blind)))
+    assert "(1 of the 1 it can judge; 2 more cannot be judged yet): My " in "\n".join(
+        _lines(_build(monitor_rows=_monitor(_record(), *blind))))
 
 
-def test_the_stance_form_leaves_out_what_my_track_record_already_says():
-    text = "\n".join(_lines(_build(), track_record=False))
-    assert "10%" not in text and "My machines: athena up." in text
+def test_a_source_the_self_monitor_could_not_read_is_named():
+    errors = ["prediction_forecast: InsufficientPrivilege: permission denied for table prediction_forecast"]
+    state = _build(monitor_rows=_monitor(_record(status="reliable"), errors=errors))
+    assert state.record_sources_failed == ["prediction_forecast"]
+    assert "- Not known: what my self-monitor grades from prediction_forecast. It could not read that this time." in _lines(state)
+
+
+@pytest.mark.parametrize("rows", [None, [], RuntimeError("down")])
+def test_beside_my_track_record_it_says_nothing_about_how_the_faculties_stand(rows):
+    """The other copy of the record may be fresh when this one is not. One prompt never says both."""
+    state = _build(**({} if rows is None else {"monitor_rows": rows}))
+    text = "\n".join(_lines(state, track_record=False))
+    assert "10%" not in text and "track record" not in text and "self-monitor" not in text
+    assert "athena up." in text
 
 
 def test_a_quiet_machine_is_resting_only_when_a_rest_was_recorded():
@@ -166,7 +181,8 @@ def test_a_quiet_machine_is_resting_only_when_a_rest_was_recorded():
              {"node": "hecate", "last_seen": _ago(hours=4)}]
     state = _build(host_rows=hosts, rest_rows=[_rest()])
     assert {h.host: h.status for h in state.hosts} == {"athena": "up", "circe": "silent", "hecate": "resting"}
-    assert "- My machines: athena up; hecate resting; circe silent since 03:20 UTC." in _lines(state)
+    assert ("- Machines that sent me a reading in the last 7 days: athena up; hecate resting; "
+            "circe silent since 03:20 UTC.") in _lines(state)
     # Marked resting, but its readings still arrive: the readings win.
     hosts[2]["last_seen"] = _ago(minutes=1)
     assert _build(host_rows=hosts, rest_rows=[_rest()]).hosts[2].status == "up"
@@ -198,13 +214,13 @@ def test_a_rest_record_that_could_not_be_read_is_not_silence():
 
 
 def test_no_changes_is_said_from_a_list_that_is_up_to_date():
-    assert "- No changes were recorded in the last 24 hours." in _lines(_build())
+    assert "- No changes were recorded in the last 24 hours (read up to 05:14 UTC)." in _lines(_build())
 
 
 def test_what_was_true_of_this_moment_is_old_after_half_an_hour(monkeypatch):
     pool = _pool(monkeypatch, [{"id": "chat", "status": "up", "model": "m.gguf"}])
     text = "\n".join(_lines(_build(pool_state=pool), now=NOW + timedelta(minutes=50)))
-    assert "My machines" not in text and "Models serving me" not in text and "No changes" not in text
+    assert "Machines that" not in text and "Models serving me" not in text and "No changes" not in text
     for record in ("the newest reading I have from my machines", "the list of models serving me", "my list of recent changes"):
         assert f"Not known: {record} is 5" in text
 
@@ -237,11 +253,17 @@ def test_the_switch_off_puts_no_key_content_on_a_turn_also_through_a_failed_read
 
 
 def test_the_car_link_says_what_the_last_row_says_and_never_up_for_want_of_a_loss():
-    assert "Not known: a record of my car's motor link does not exist (absent)." in "\n".join(_lines(_build()))
+    never = "- Not known: my car's motor link. No loss, return or fault of it was ever recorded (absent)"
+    assert f"{never}." in _lines(_build())
+    seen = [{"last_at": datetime(2026, 12, 14, 17, 23, tzinfo=timezone.utc)}]
+    newest = "the car's newest record of any kind is from 2026-12-14 17:23 UTC, 8 days ago"
+    assert f"{never}; {newest}." in _lines(_build(car_last_rows=seen))
+    assert "could not be read (read_failed)" in "\n".join(_lines(_build(car_link_rows=RuntimeError("down"), car_last_rows=seen)))
     row = {"event_id": "pbs-1", "kind": "link_lost", "observed_at": datetime(2026, 12, 10, 9, 20, tzinfo=timezone.utc)}
     state = _build(car_link_rows=[row])
     assert state.car_link.evidence_ref == "embodied_body_event:pbs-1"
-    assert "- My car's motor link: lost 2026-12-10 09:20 UTC, by its last record." in _lines(state)
+    # An event stays true, so it never goes stale, but its age is always beside it.
+    assert "- My car's motor link: lost 2026-12-10 09:20 UTC, 13 days ago, by its last link record." in _lines(state)
 
 
 def test_an_rc_takeover_is_not_a_change_in_what_i_am_made_of():
@@ -259,6 +281,7 @@ def test_models_are_named_plainly_and_a_dead_lane_is_not_up(monkeypatch):
         {"id": "quick", "status": "down", "model": None}, {"id": "metacog", "status": "unknown", "model": None}])
     state = _build(pool_state=pool)
     assert "- Models serving me: chat and agent on Big-Model-Q3; quick down; metacog not known." in _lines(state)
+    assert state.routes_not_shown == 0
     nothing = _build(pool_state=_pool(monkeypatch, [{"id": "chat", "status": "unknown"}]))
     assert "- Not known: the list of models serving me does not exist (absent)." in _lines(nothing)
 
@@ -307,3 +330,17 @@ def test_the_shared_reader_returns_it_beside_the_definition_and_never_to_prime(m
 def test_the_schema_refuses_unknown_fields():
     with pytest.raises(ValueError):
         OperationalSelfStateV1.model_validate({**_build().model_dump(mode="json"), "mood": "good"})
+
+
+def test_models_are_as_old_as_the_pool_says_and_the_line_names_what_it_leaves_out(monkeypatch):
+    routes = [{"id": "chat", "status": "up", "model": "m.gguf", "last_checked_at": _ago(minutes=1).isoformat()},
+              {"id": "agent", "status": "up", "model": "m.gguf", "last_checked_at": _ago(hours=2).isoformat()},
+              {"id": "judge", "status": "up", "model": "m.gguf"}, {"id": "operator", "status": "up", "model": "m.gguf"}]
+    roles = [{"role": "diffusion", "status": "evicted"}]
+    state = _build(pool_state=_pool(monkeypatch, routes, at=_ago(minutes=3), roles=roles))
+    assert state.models_source.as_of == _ago(minutes=3)
+    assert ("- Models serving me: chat on m; agent not known; painting not loaded (2 other lanes not listed)."
+            in _lines(state))
+    old = _build(pool_state=_pool(monkeypatch, routes, at=_ago(hours=2)))
+    assert (old.models_source.reason, old.routes) == ("stale", [])
+    assert "- Not known: the list of models serving me is 2 h old (stale), last written 03:20 UTC." in _lines(old)

@@ -6,7 +6,8 @@ Redis ``orion:self:operational:latest`` over rows that other code already stores
 
 * right after the ``self_monitor`` node has written its rows, failed evaluations included;
 * after the chronicle commits a faculty, rest or car row;
-* and at least every ``REFRESH_SEC`` on the chronicle's own tick, so a machine that goes quiet shows.
+* and every ``REFRESH_SEC`` on its own timer (``run_forever``), outside the Temporal Self graph. When that graph
+  stops, only the change list goes stale and says so; machines, models and the rest stay current.
 
 Nothing here raises into its caller. Off (``OPERATIONAL_SELF_STATE_ENABLED=false``): one snapshot that says
 so is written at start, and readers then print nothing.
@@ -15,7 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Iterable, Optional
 
 from orion.schemas.operational_self import OperationalSelfStateV1
@@ -52,6 +53,8 @@ CAR_LINK_SQL = """
 SELECT event_id, kind, observed_at FROM embodied_body_event
 WHERE kind = ANY(%(kinds)s) ORDER BY observed_at DESC LIMIT 1
 """
+# "No loss was ever recorded" means little from a car that has not reported for weeks.
+CAR_LAST_SQL = "SELECT max(observed_at) AS last_at FROM embodied_body_event"
 
 
 async def read_rows(pool: Any, now: datetime) -> dict[str, Any]:
@@ -63,6 +66,7 @@ async def read_rows(pool: Any, now: datetime) -> dict[str, Any]:
         "watermark_rows": (WATERMARK_SQL, {}),
         "rest_rows": (REST_SQL, {}),
         "car_link_rows": (CAR_LINK_SQL, {"kinds": list(CAR_LINK_KINDS)}),
+        "car_last_rows": (CAR_LAST_SQL, {}),
     }
     out: dict[str, Any] = {}
     for name, (sql, params) in reads.items():
@@ -111,16 +115,25 @@ class OperationalSelf:
             logger.warning("operational_self_write_failed reason=%s", reason, exc_info=True)
             return None
 
-    def committed(self, events: Iterable[Any], now: datetime) -> None:
-        """Called by the chronicle after each commit. Never waits and never raises into it."""
-        changed = any(e.source_kind in TRANSITION_KINDS for e in events)
-        due = self.last_written_at is None or now - self.last_written_at >= timedelta(seconds=REFRESH_SEC)
-        if not (changed or due):
-            return
+    async def run_forever(self, stop: asyncio.Event) -> None:
+        while not stop.is_set():
+            await self.refresh("tick")
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=REFRESH_SEC)
+            except asyncio.TimeoutError:
+                pass
+
+    def request(self, reason: str) -> None:
+        """Rebuild soon, in its own task: the caller never waits for the reads and never sees them fail."""
         if self._task is not None and not self._task.done():
-            self._again = self._again or changed   # a row that landed mid-read gets its own pass
+            self._again = True   # a row that landed mid-read gets its own pass
             return
-        self._task = asyncio.create_task(self._work("change" if changed else "tick"), name="operational-self")
+        self._task = asyncio.create_task(self._work(reason), name="operational-self")
+
+    def committed(self, events: Iterable[Any]) -> None:
+        """Called by the chronicle after each commit."""
+        if any(e.source_kind in TRANSITION_KINDS for e in events):
+            self.request("change")
 
     async def _work(self, reason: str) -> None:
         await self.refresh(reason)

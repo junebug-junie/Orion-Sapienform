@@ -254,6 +254,14 @@ def motor_boot_felt_state_read_failures(thought: Any) -> dict[str, str] | None:
     return {str(k): str(v) for k, v in raw.items()}
 
 
+def motor_boot_operational_self(thought: Any) -> dict[str, Any] | None:
+    """Which live self-state snapshot the turn was given (evolving self, Patch 6): its time, or why there was
+    none. None when the switch is off or the capsule carries no such section."""
+    provenance = getattr(getattr(thought, "grounding_capsule", None), "provenance", None)
+    raw = provenance.get("operational_self") if isinstance(provenance, dict) else None
+    return dict(raw) if isinstance(raw, dict) and raw else None
+
+
 def emit_motor_boot_hop(
     correlation_id: str,
     *,
@@ -263,6 +271,7 @@ def emit_motor_boot_hop(
     voice_note: str | None = None,
     lived: dict[str, Any] | None = None,
     felt_state_read_failures: dict[str, str] | None = None,
+    operational_self: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Record the motor prompt Soft HUD should show before/with harness dispatch.
 
@@ -294,6 +303,8 @@ def emit_motor_boot_hop(
         extra["voice_note_source"] = "hub_capsule"
     if isinstance(felt_state_read_failures, dict) and felt_state_read_failures:
         extra["felt_state_read_failures"] = {str(k): str(v) for k, v in felt_state_read_failures.items()}
+    if operational_self:
+        extra["operational_self"] = operational_self
     hop = hop.model_copy(
         update={
             "summary": {**hop.summary, **extra},

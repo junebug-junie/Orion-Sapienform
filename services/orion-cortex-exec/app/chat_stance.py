@@ -2835,8 +2835,10 @@ async def build_chat_stance_inputs(ctx: Dict[str, Any]) -> Dict[str, Any]:
         # one-line self:body pointer, matching the chat motor prompt.
         "showing_note": showing_lines,
         "self_body_line": self_body_line,
-        # Measured by code (Patch 6). Without the failing faculties: MY TRACK RECORD prints those here.
-        "operational_lines": operational_lines(ctx.get(OPERATIONAL_SELF_CTX_KEY), track_record=False),
+        # Measured by code (Patch 6). How the faculties stand is said once per prompt: by MY TRACK RECORD when
+        # orion-thought sent one (stance_react.j2 prints it), else here.
+        "operational_lines": operational_lines(ctx.get(OPERATIONAL_SELF_CTX_KEY),
+                                               track_record=not ctx.get("self_track_record")),
         # Orion's 7 short lived answers, the same lines WHO YOU ARE shows; stance_react.j2 renders
         # them as their own block. Never the full answer: the relevance pick runs after the stance
         # step (spec 2026-12-02, section 5, Juniper's answer to missing question 4).

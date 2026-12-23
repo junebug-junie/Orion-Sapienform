@@ -199,7 +199,10 @@ def _format_grounding_self_block(capsule: GroundingCapsuleV1) -> list[str]:
     if pronouns:
         lines.append(f"- {pronouns}")
     # Measured by code, so it has its own heading and never sits among Orion's own words (Patch 6).
-    lines.extend(getattr(capsule, "operational_self", None) or [])
+    operational = getattr(capsule, "operational_self", None) or []
+    lines.extend(operational)
+    if operational:
+        lines.append("- (If I use one of these, I use it exactly as shown and say it was measured.)")
     page = _relationship_page(capsule)
     anchor = _core_page(capsule, CORE_PAGE_ANCHOR)
     policy = list(capsule.response_policy_summary)

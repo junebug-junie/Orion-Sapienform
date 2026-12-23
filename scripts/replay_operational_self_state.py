@@ -6,7 +6,8 @@ For each hour it builds the snapshot from the rows that existed then, through th
 
 1. every transition names a stored ``temporal_self_event`` row, and says what that row says;
 2. no hour with a missing or old source prints that source as fine;
-3. how much text a chat turn would have carried.
+3. every hour's text says how many faculties the track record cannot judge;
+4. how much text a chat turn would have carried (with a "Not known" line in place of the models line).
 
 Not replayed, because nothing stores their past: which model each route served, and how far behind the
 Temporal Self fold was (taken as up to date).
@@ -61,6 +62,7 @@ def load(dsn: str, start: datetime) -> dict[str, list[dict]]:
                        s=(start - HOST_WINDOW).strftime("%Y-%m-%d %H:%M:%S")),
             "links": q("SELECT event_id, kind, observed_at FROM embodied_body_event WHERE kind = ANY(%(k)s) "
                        "ORDER BY observed_at", k=list(CAR_LINK_KINDS)),
+            "car": q("SELECT observed_at FROM embodied_body_event ORDER BY observed_at"),
         }
 
 
@@ -73,7 +75,8 @@ def main() -> int:
     start = end - timedelta(days=args.days)
     data = load(default_dsn(), start)
     times = {"monitor": [r["computed_at"] for r in data["monitor"]], "events": [r["occurred_at"] for r in data["events"]],
-             "hosts": [r["last_seen"] for r in data["hosts"]], "links": [r["observed_at"] for r in data["links"]]}
+             "hosts": [r["last_seen"] for r in data["hosts"]], "links": [r["observed_at"] for r in data["links"]],
+             "car": [r["observed_at"] for r in data["car"]]}
     stored = {r["event_id"]: r for r in data["events"]}
     problems, reasons, chars, texts, transitions = [], Counter(), [], [], set()
     at = start.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
@@ -92,7 +95,9 @@ def main() -> int:
             host_rows=[{"node": n, "last_seen": t} for n, t in seen.items()],
             watermark_rows=[{"watermark": at}],
             rest_rows=[r for r in events if r["source_kind"] == "rest_transition"],
-            car_link_rows=_until(data["links"], times["links"], at)[-1:], pool_state=None)
+            car_link_rows=_until(data["links"], times["links"], at)[-1:],
+            car_last_rows=[{"last_at": r["observed_at"]} for r in _until(data["car"], times["car"], at)[-1:]],
+            pool_state=None)
         lines = operational_lines({"state": state.model_dump(mode="json"), "reason": "fresh"}, now=at)
         text = "\n".join(lines)
         for t in state.recent_transitions:
@@ -109,8 +114,12 @@ def main() -> int:
             reasons[f"{name}:{source.reason}"] += 1
         unknown = sum(not getattr(state, n).known for n in (
             "capabilities", "transitions_source", "hosts_source", "models_source", "car_link_source"))
+        unknown += bool(state.record_sources_failed)   # sources the self-monitor itself could not read that hour
         if text.count("Not known:") != unknown:
             problems.append(f"{at:%m-%d %H}: {unknown} unknown sources, {text.count('Not known:')} said")
+        blind = f"{state.faculties_unjudged} more cannot be judged yet"
+        if state.capabilities.known and state.faculties_judged and state.faculties_unjudged and blind not in text:
+            problems.append(f"{at:%m-%d %H}: the text does not say how much the track record cannot judge")
         chars.append(len(text))
         texts.append(text)
         at += timedelta(hours=1)

@@ -105,7 +105,6 @@ logger = logging.getLogger("orion-durable-runs.temporal_self_graph")
 
 NODES = ("ingest", "regulate", "physiology", "immune", "self_monitor", "feeling", "chronicle", "done")
 IMMUNE_TRACE_CAP = 20   # finding ids kept in the checkpoint
-OPERATIONAL_REFRESH_TIMEOUT_SEC = 30.0   # five 5 s reads and a 2 s pool RPC, normally under 1 s
 
 
 class TemporalSelfGraphState(TypedDict, total=False):
@@ -204,8 +203,9 @@ class TemporalSelfDeps:
     publish_self_monitor: Optional[Callable[[SelfMonitorStateV1], Awaitable[None]]] = None
     record_self_monitor_history: Optional[Callable[[SelfMonitorStateV1], Awaitable[None]]] = None
     record_faculty_events: Optional[Callable[[list], Awaitable[bool]]] = None
-    # Evolving self, Patch 6: rebuild the live operational self-state (app/operational_self.py). None: off.
-    refresh_operational: Optional[Callable[[str], Awaitable[Any]]] = None
+    # Evolving self, Patch 6: ask for a rebuild of the live operational self-state (app/operational_self.py),
+    # which runs in its own task. None: off.
+    refresh_operational: Optional[Callable[[str], None]] = None
     self_monitor_interval_sec: float = 3600.0
     # The live read is ~1 s (patch 1's report, 11-03); each of the 5 reads has a 15 s timeout.
     self_monitor_timeout_sec: float = 120.0
@@ -532,8 +532,8 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
         # After the rows are written, a failed evaluation included: the live self-state is built from them.
         if out and deps.refresh_operational is not None:
             try:
-                await asyncio.wait_for(deps.refresh_operational("self_monitor"), timeout=OPERATIONAL_REFRESH_TIMEOUT_SEC)
-            except Exception:  # noqa: BLE001 - never worth a stalled step; the snapshot shows its age
+                deps.refresh_operational("self_monitor")
+            except Exception:  # noqa: BLE001 - never worth a failed step; the snapshot shows its age
                 logger.warning("operational_self_refresh_failed", exc_info=True)
         return out
 

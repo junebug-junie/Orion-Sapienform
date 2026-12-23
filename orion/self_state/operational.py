@@ -52,6 +52,7 @@ CAR_LINK_KINDS = ("link_lost", "link_restored", "fault")
 SHOWN_FACULTIES = 3
 SHOWN_TRANSITIONS = 3
 SHOWN_ROUTES = ("chat", "agent", "quick", "metacog")
+PAINTING_ROLE = "diffusion"   # Orion's painting model: a pool role with no chat route
 
 Rows = Union[Sequence[Mapping[str, Any]], Exception]
 _SHARD = re.compile(r"(?:-\d{5}-of-\d{5})?\.gguf$", re.IGNORECASE)
@@ -100,22 +101,29 @@ def _transition(row: Mapping[str, Any]) -> Optional[OperationalTransitionV1]:
                                    to_status=to, label=label, evidence_ref=ref)
 
 
-def _capabilities(rows: Rows, flips: Mapping[str, int], now: datetime,
-                  ) -> tuple[OperationalSourceV1, list[OperationalFacultyV1]]:
+def _capabilities(rows: Rows, flips: Mapping[str, int], now: datetime) -> dict[str, Any]:
+    """The snapshot's faculty fields. ``unknown`` is counted too: "nothing failing" is only about the
+    faculties the record can judge."""
     if isinstance(rows, Exception):
-        return _unknown("read_failed"), []
+        return {"capabilities": _unknown("read_failed")}
     if not rows:
-        return _unknown("absent"), []
+        return {"capabilities": _unknown("absent")}
     as_of = _utc(rows[0].get("computed_at"))
     state = parse_state(rows[0].get("state_json"))
     if state is None or as_of is None:
-        return _unknown("unparseable", as_of), []
+        return {"capabilities": _unknown("unparseable", as_of)}
     if (now - as_of).total_seconds() > MAX_AGE_SEC:
-        return _unknown("stale", as_of), []
-    return _fresh(as_of), [
-        OperationalFacultyV1(faculty=r.faculty, name=plain_name(r.faculty), status=r.status, since=_utc(r.status_since),
-                             sentence=sentence(r), flips_24h=flips.get(r.faculty, 0))
-        for r in ranked_notable(state.faculties)]
+        return {"capabilities": _unknown("stale", as_of)}
+    judged = sum(r.status != "unknown" for r in state.faculties)
+    return {
+        "capabilities": _fresh(as_of),
+        "notable": [
+            OperationalFacultyV1(faculty=r.faculty, name=plain_name(r.faculty), status=r.status, since=_utc(r.status_since),
+                                 sentence=sentence(r), flips_24h=flips.get(r.faculty, 0))
+            for r in ranked_notable(state.faculties)],
+        "faculties_judged": judged, "faculties_unjudged": len(state.faculties) - judged,
+        # "prediction_forecast: InsufficientPrivilege: ..." -> the source's name; the error stays in the row.
+        "record_sources_failed": sorted({str(e).split(":", 1)[0].strip() for e in state.source_errors})}
 
 
 def _hosts(rows: Rows, rest_rows: Rows, rest_current: bool, now: datetime) -> tuple[OperationalSourceV1, list[OperationalHostV1]]:
@@ -154,34 +162,64 @@ def model_name(raw: Any) -> Optional[str]:
     return _SHARD.sub("", name) or None
 
 
-def _models(pool_state: Union[Mapping[str, Any], None, Exception], now: datetime,
-            ) -> tuple[OperationalSourceV1, list[OperationalRouteV1]]:
+def _painting(pool_state: Mapping[str, Any], old: Any) -> Optional[OperationalRouteV1]:
+    from orion.gpu_pool.route_view import UP_STATUSES
+
+    role = next((r for r in pool_state.get("roles") or [] if isinstance(r, Mapping) and r.get("role") == PAINTING_ROLE), None)
+    if role is None:
+        return None
+    word = str(role.get("status") or "unknown")
+    status = "unknown" if old(role.get("checked_at")) else "up" if word in UP_STATUSES else {
+        "evicted": "not_loaded", "unloaded": "not_loaded"}.get(word, word)
+    return OperationalRouteV1(route="painting", status=status, model=model_name(role.get("model_path") or role.get("model_file")))
+
+
+def _models(pool_state: Union[Mapping[str, Any], None, Exception], now: datetime) -> dict[str, Any]:
+    """The snapshot's model fields, as old as the pool's own clock says, not as this read."""
     from orion.gpu_pool.route_view import build_route_view
 
     if pool_state is None or isinstance(pool_state, Exception):
-        return _unknown("read_failed"), []
+        return {"models_source": _unknown("read_failed")}
+    as_of = _utc(pool_state.get("generated_at"))
+
+    def old(checked_at: Any) -> bool:
+        at = _utc(checked_at)
+        return at is not None and (now - at).total_seconds() > LIVE_MAX_AGE_SEC
+
     try:
-        view = build_route_view(pool_state)
+        view = build_route_view(pool_state)["routes"]
+        routes = [OperationalRouteV1(route=str(r["id"]), status="unknown" if old(r.get("last_checked_at")) else
+                                     str(r.get("status") or "unknown"), model=model_name(r.get("model"))) for r in view]
+        painting = _painting(pool_state, old)
     except Exception:  # noqa: BLE001 - a shape this code does not know is not a healthy pool
         logger.warning("operational_self_pool_state_unparseable", exc_info=True)
-        return _unknown("unparseable"), []
-    routes = [OperationalRouteV1(route=str(r["id"]), status=str(r.get("status") or "unknown"), model=model_name(r.get("model")))
-              for r in view["routes"]]
-    known = any(r.status != "unknown" for r in routes)
-    return (_fresh(now), routes) if known else (_unknown("absent"), [])
+        return {"models_source": _unknown("unparseable")}
+    if as_of is None:
+        return {"models_source": _unknown("unparseable")}
+    if not any(r.status != "unknown" for r in routes):
+        return {"models_source": _unknown("absent")}
+    if old(as_of):
+        return {"models_source": _unknown("stale", as_of)}
+    shown = [r for r in routes if r.route in SHOWN_ROUTES]
+    return {"models_source": _fresh(as_of), "routes": shown + ([painting] if painting else []),
+            "routes_not_shown": len(routes) - len(shown)}
 
 
-def _car_link(rows: Rows) -> tuple[OperationalSourceV1, Optional[OperationalCarLinkV1]]:
-    if isinstance(rows, Exception):
-        return _unknown("read_failed"), None
-    if not rows:
-        return _unknown("absent"), None
-    row, at = rows[0], _utc(rows[0].get("observed_at"))
+def _car(link_rows: Rows, last_rows: Rows) -> dict[str, Any]:
+    """The newest link or fault row, however old: it is a record of an event, not a reading of now, so it is
+    printed with its age and never expires."""
+    last = None if isinstance(last_rows, Exception) or not last_rows else _utc(last_rows[0].get("last_at"))
+    out: dict[str, Any] = {"car_last_record_at": last}
+    if isinstance(link_rows, Exception):
+        return {**out, "car_link_source": _unknown("read_failed")}
+    if not link_rows:
+        return {**out, "car_link_source": _unknown("absent")}
+    row, at = link_rows[0], _utc(link_rows[0].get("observed_at"))
     if at is None or row.get("kind") not in CAR_LINK_KINDS or not row.get("event_id"):
-        return _unknown("unparseable", at), None
+        return {**out, "car_link_source": _unknown("unparseable", at)}
     # The Temporal Self copy's id, so the ref opens in the same place as every transition's.
-    return _fresh(at), OperationalCarLinkV1(kind=row["kind"], at=at,
-                                            evidence_ref=f"embodied_body_event:{row['event_id']}")
+    return {**out, "car_link_source": _fresh(at), "car_link": OperationalCarLinkV1(
+        kind=row["kind"], at=at, evidence_ref=f"embodied_body_event:{row['event_id']}")}
 
 
 def _change_list(transition_rows: Rows, watermark_rows: Rows, now: datetime) -> OperationalSourceV1:
@@ -196,7 +234,7 @@ def _change_list(transition_rows: Rows, watermark_rows: Rows, now: datetime) -> 
 
 
 def build_state(*, now: datetime, monitor_rows: Rows, transition_rows: Rows, watermark_rows: Rows, host_rows: Rows,
-                rest_rows: Rows, car_link_rows: Rows, pool_state: Union[Mapping[str, Any], None, Exception],
+                rest_rows: Rows, car_link_rows: Rows, car_last_rows: Rows, pool_state: Union[Mapping[str, Any], None, Exception],
                 ) -> OperationalSelfStateV1:
     """Rows -> snapshot. An input that is an exception is a source that could not be read."""
     now = _utc(now)
@@ -208,13 +246,10 @@ def build_state(*, now: datetime, monitor_rows: Rows, transition_rows: Rows, wat
                          key=lambda t: (t.at, t.evidence_ref), reverse=True)
     kept = changes[:MAX_TRANSITIONS]
     flips = Counter(t.subject for t in changes if t.kind == "faculty")
-    capabilities, notable = _capabilities(monitor_rows, flips, now)
     hosts_source, hosts = _hosts(host_rows, rest_rows, transitions_source.known, now)
-    models_source, routes = _models(pool_state, now)
-    car_link_source, car_link = _car_link(car_link_rows)
     return OperationalSelfStateV1(
-        computed_at=now, capabilities=capabilities, notable=notable, hosts_source=hosts_source, hosts=hosts,
-        models_source=models_source, routes=routes, car_link_source=car_link_source, car_link=car_link,
+        computed_at=now, hosts_source=hosts_source, hosts=hosts, **_capabilities(monitor_rows, flips, now),
+        **_models(pool_state, now), **_car(car_link_rows, car_last_rows),
         transitions_source=transitions_source, recent_transitions=kept,
         transitions_dropped=len(changes) - len(kept), oldest_kept_at=kept[-1].at if len(changes) > len(kept) else None)
 
@@ -333,11 +368,29 @@ def _worth_showing(t: OperationalTransitionV1) -> bool:
     return t.kind != "faculty" or t.to_status in NOTABLE or t.from_status in NOTABLE
 
 
+def _faculties(state: OperationalSelfStateV1, now: datetime) -> str:
+    """How the faculties stand, always with how many of them the record cannot judge."""
+    said = [f.sentence for f in state.notable if f.sentence][:SHOWN_FACULTIES]
+    n, judged, rest = len(state.notable), state.faculties_judged, state.faculties_unjudged
+    blind = f"{rest} more cannot be judged yet" if rest else ""
+    if said:
+        order = ", the clearest first" if n > len(said) else ""
+        return f"Failing or off in my track record ({n} of the {judged} it can judge{order}{f'; {blind}' if blind else ''}): {' '.join(said)}"
+    checked = f"checked {_clock(state.capabilities.as_of, now)}{f'; {blind}' if blind else ''}"
+    if n:
+        return (f"{n} of the {judged} things my track record can judge are still marked failing or off, but this "
+                f"week's numbers no longer show it ({checked}).")
+    if not judged:
+        return f"My track record cannot judge any of the {rest} things it watches yet (checked {_clock(state.capabilities.as_of, now)})."
+    return f"None of the {judged} things my track record can judge is marked failing or off ({checked})."
+
+
 def operational_lines(payload: Any, *, now: Optional[datetime] = None, track_record: bool = True) -> list[str]:
     """The snapshot as ``[heading, "- ...", ...]``; ``[]`` when there is no payload or the switch is off.
 
-    ``track_record=False``: leave out the failing faculties, for a prompt that already prints them (the
-    stance prompt's MY TRACK RECORD). Whether that record is known is still said."""
+    ``track_record=False``: say nothing about how the faculties stand, for a prompt whose MY TRACK RECORD does
+    (it reads the same evaluation from Redis). One prompt, one voice: two copies of one record, read at
+    different moments, could otherwise say "failing" and "not known" side by side."""
     if not isinstance(payload, Mapping):
         return []
     now = _utc(now) or datetime.now(timezone.utc)
@@ -357,22 +410,20 @@ def operational_lines(payload: Any, *, now: Optional[datetime] = None, track_rec
 
     out, unknown = [], []
     caps = state.capabilities
-    if why := _why_old(caps, MAX_AGE_SEC, now):
+    if track_record and (why := _why_old(caps, MAX_AGE_SEC, now)):
         unknown.append(_not_known("my self-monitor record", why, caps.as_of, now))
     elif track_record:
-        said = [f.sentence for f in state.notable if f.sentence][:SHOWN_FACULTIES]
-        n = len(state.notable)
-        if said:
-            lead = "Failing or off in my track record" + (f" ({n} in all, the clearest first)" if n > len(said) else "")
-            out.append(f"{lead}: {' '.join(said)}")
-        elif not n:
-            out.append(f"Nothing in my track record is marked failing or off (checked {_clock(caps.as_of, now)}).")
-        else:
-            out.append(f"{n} in my track record still marked failing or off, but this week's numbers no longer show it.")
+        out.append(_faculties(state, now))
+        if failed := state.record_sources_failed:
+            names = _join(failed if len(failed) <= 3 else [*failed[:3], f"{len(failed) - 3} more"])
+            unknown.append(f"Not known: what my self-monitor grades from {names}. It could not read that this time.")
+    read_to = ""
     if why := _why_old(state.transitions_source, LIVE_MAX_AGE_SEC, now):
         unknown.append(_not_known("my list of recent changes", why, state.transitions_source.as_of, now))
-    elif not state.recent_transitions:
-        out.append("No changes were recorded in the last 24 hours.")
+    else:
+        read_to = f" (read up to {_clock(state.transitions_source.as_of, now)})"
+        if not state.recent_transitions:
+            out.append(f"No changes were recorded in the last 24 hours{read_to}.")
     if state.recent_transitions:   # stored rows stay true when the list may be missing newer ones
         big = [t for t in state.recent_transitions if _worth_showing(t)]
         shown = [_changed(t, now) for t in big[:SHOWN_TRANSITIONS]]
@@ -382,7 +433,7 @@ def operational_lines(payload: Any, *, now: Optional[datetime] = None, track_rec
         text = "; ".join(shown + ([more] if rest else []))
         if state.transitions_dropped and state.oldest_kept_at:
             text += f" ({state.transitions_dropped} not kept, from before {_clock(state.oldest_kept_at, now)})"
-        out.append(f"Changed in the last 24 hours: {text}.")
+        out.append(f"Changed in the last 24 hours{read_to}: {text}.")
     if why := _why_old(state.hosts_source, LIVE_MAX_AGE_SEC, now):
         unknown.append(_not_known("the newest reading I have from my machines", why, state.hosts_source.as_of, now))
     else:
@@ -391,26 +442,32 @@ def operational_lines(payload: Any, *, now: Optional[datetime] = None, track_rec
         parts += [f"{h.host} silent since {_clock(h.last_seen, now)}" for h in state.hosts if h.status == "silent"]
         parts += [f"{h.host} not reporting since {_clock(h.last_seen, now)}, and whether it is resting is not known"
                   for h in state.hosts if h.status == "quiet"]
-        out.append(f"My machines: {'; '.join(parts)}.")
+        out.append(f"Machines that sent me a reading in the last {HOST_WINDOW.days} days: {'; '.join(parts)}.")
     if why := _why_old(state.models_source, LIVE_MAX_AGE_SEC, now):
         unknown.append(_not_known("the list of models serving me", why, state.models_source.as_of, now))
     else:
         by_model: dict[str, list[str]] = {}
         for r in state.routes:
-            if r.route in SHOWN_ROUTES:
-                on = f"on {r.model}" if r.status == "up" and r.model else (
-                    "up, model not reported" if r.status == "up" else
-                    "not known" if r.status == "unknown" else r.status.replace("_", " "))
-                by_model.setdefault(on, []).append(r.route)
+            on = f"on {r.model}" if r.status == "up" and r.model else (
+                "up, model not reported" if r.status == "up" else
+                "not known" if r.status == "unknown" else r.status.replace("_", " "))
+            by_model.setdefault(on, []).append(r.route)
         if by_model:
-            out.append(f"Models serving me: {'; '.join(f'{_join(v)} {k}' for k, v in by_model.items())}.")
+            more = f" ({state.routes_not_shown} other lanes not listed)" if state.routes_not_shown else ""
+            out.append(f"Models serving me: {'; '.join(f'{_join(v)} {k}' for k, v in by_model.items())}{more}.")
+    last = state.car_last_record_at
+    newest = f"the car's newest record of any kind is from {_clock(last, now)}, {_age(last, now)} ago" if last else ""
     if state.car_link is not None:
         said = {"link_lost": "lost", "link_restored": "restored", "fault": "faulted"}[state.car_link.kind]
-        out.append(f"My car's motor link: {said} {_clock(state.car_link.at, now)}, by its last record.")
+        out.append(f"My car's motor link: {said} {_clock(state.car_link.at, now)}, {_age(state.car_link.at, now)} ago, "
+                   f"by its last link record{f'; {newest}' if newest else ''}.")
+    elif state.car_link_source.reason == "absent":
+        unknown.append(f"Not known: my car's motor link. No loss, return or fault of it was ever recorded (absent)"
+                       f"{f'; {newest}' if newest else ''}.")
     else:
-        unknown.append(_not_known("a record of my car's motor link", state.car_link_source.reason,
+        unknown.append(_not_known("the record of my car's motor link", state.car_link_source.reason,
                                   state.car_link_source.as_of, now))
-    head = f"{heading} (measured by code at {_clock(state.computed_at, now)}, not my own words)"
+    head = f"{heading} (measured by code at {_clock(state.computed_at, now)}, not my own words or findings)"
     return [head, *(f"- {line}" for line in out + unknown)]
 
 

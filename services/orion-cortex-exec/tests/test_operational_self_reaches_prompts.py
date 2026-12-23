@@ -1,9 +1,11 @@
 """The live operational self-state in the chat prompt and the stance prompt (evolving self, Patch 6)."""
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
 from jinja2 import Environment
 from jinja2.meta import find_undeclared_variables
 
@@ -21,7 +23,7 @@ DEFINITION = "In my own words, written during my own self-inquiry (v149, 2026-12
 def _payload(state=None, **kw):
     now = datetime.now(timezone.utc)
     state = state or build_state(
-        now=now, monitor_rows=[], transition_rows=[], watermark_rows=[], rest_rows=[], car_link_rows=[], pool_state=None,
+        now=now, monitor_rows=[], transition_rows=[], watermark_rows=[], rest_rows=[], car_link_rows=[], car_last_rows=[], pool_state=None,
         host_rows=[{"node": "athena", "last_seen": now - timedelta(minutes=1)}])
     return {"state": state.model_dump(mode="json"), "reason": "fresh", **kw}
 
@@ -40,7 +42,8 @@ def test_chat_prints_it_under_its_own_heading_and_leaves_my_own_words_alone():
     lines = _format_grounding_self_block(capsule)
     head = next(i for i, l in enumerate(lines) if l.startswith("HOW I AM RUNNING (measured by code at "))
     assert lines.index(f"- {DEFINITION}") < head
-    assert "- My machines: athena up." in lines[head:]
+    assert "- Machines that sent me a reading in the last 7 days: athena up." in lines[head:]
+    assert lines[head:].index("- (If I use one of these, I use it exactly as shown and say it was measured.)") > 1
     assert "- Not known: my self-monitor record does not exist (absent)." in lines[head:]
 
 
@@ -69,8 +72,25 @@ def test_the_stance_prompt_prints_it_beside_my_track_record():
     lines = operational_lines(_payload(), track_record=False)
     shown = render(chat_stance_inputs={"operational_lines": lines}, self_track_record="My guesses miss.")
     assert shown.index("HOW I AM RUNNING") < shown.index("MY TRACK RECORD")
-    assert "- My machines: athena up." in shown and 'A "Not known" line is about a record' in shown
+    assert "athena up." in shown and 'A "Not known" line is about a record' in shown
     assert "HOW I AM RUNNING" not in render(chat_stance_inputs={"operational_lines": []})
+
+
+@pytest.mark.parametrize("cue", [None, "My guesses miss."])
+def test_the_real_stance_inputs_carry_it_and_only_one_voice_speaks_of_my_faculties(monkeypatch, cue):
+    """Through ``build_chat_stance_inputs``, the live path: orion-thought's MY TRACK RECORD when it sent one, else
+    this copy, never both (one can be fresh while the other is not)."""
+    from app import chat_stance
+
+    async def _none(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(chat_stance, "_publish_chat_stance_belief", _none)
+    ctx = {"user_message": "hello", OPERATIONAL_SELF_CTX_KEY: _payload(), **({"self_track_record": cue} if cue else {})}
+    built = asyncio.run(chat_stance.build_chat_stance_inputs(ctx))
+    text = "\n".join(built["operational_lines"])
+    assert "HOW I AM RUNNING (measured by code at " in text and "athena up." in text
+    assert ("my self-monitor record does not exist (absent)" in text) is (cue is None)
 
 
 def test_the_ctx_key_is_classified():

@@ -27,6 +27,10 @@ from orion.schemas.self_monitor import SelfMonitorStateV1  # noqa: E402
 from orion.self_state.operational import KEY_TTL_SEC, MAX_AGE_SEC, OPERATIONAL_SELF_REDIS_KEY, operational_lines  # noqa: E402
 
 NOW = datetime(2026, 12, 23, 5, 20, tzinfo=timezone.utc)
+REPO_ROOT = Path(__file__).resolve().parents[3]
+TEMPORAL_SELF_MIGRATION = REPO_ROOT / "services/orion-sql-db/manual_migration_temporal_self_v1.sql"
+BODY_MIGRATION = REPO_ROOT / "services/orion-sql-db/manual_migration_embodied_body_v1.sql"
+BIOMETRICS_MODEL = REPO_ROOT / "services/orion-sql-writer/app/models/biometrics_summary.py"
 
 
 class Redis:
@@ -54,7 +58,8 @@ def _organ(redis, monkeypatch, reads, now=lambda: NOW):
     async def read_rows(_pool, _now):
         reads.append(1)
         await asyncio.sleep(0)
-        return dict(monitor_rows=[], transition_rows=[], watermark_rows=[], host_rows=[], rest_rows=[], car_link_rows=[])
+        return dict(monitor_rows=[], transition_rows=[], watermark_rows=[], host_rows=[], rest_rows=[], car_link_rows=[],
+                    car_last_rows=[])
 
     monkeypatch.setattr(mod, "read_rows", read_rows)
     return OperationalSelf(pool=lambda: None, redis=lambda: redis, pool_state=_no_pool_state, now=now)
@@ -68,7 +73,7 @@ async def _settle(organ):
 def test_the_node_rebuilds_it_after_its_rows_are_written_and_not_on_a_skipped_step():
     w, seen = World(), []
 
-    async def refresh(reason):
+    def refresh(reason):
         seen.append((reason, len(w.history), len(w.events)))
 
     w.candidates = {"act.make.walkway_grade": "broken"}
@@ -84,26 +89,65 @@ def test_a_failed_evaluation_still_rebuilds_it_and_a_failing_rebuild_never_break
     w, seen = World(), []
     w.collect_error = RuntimeError("db down")
 
-    async def refresh(reason):
+    def refresh(reason):
         seen.append(reason)
-        raise RuntimeError("redis down")
+        raise RuntimeError("no loop")
 
     out = tick(driver(w, refresh_operational=refresh))
     assert seen == ["self_monitor"] and "self_monitor_failed" in out["warnings"]
 
 
-def test_the_chronicle_starts_one_for_a_change_and_every_ten_minutes(monkeypatch):
+def test_the_chronicle_starts_one_for_a_change_only(monkeypatch):
     async def main():
-        redis, reads, clock = Redis(), [], [NOW]
-        organ = _organ(redis, monkeypatch, reads, now=lambda: clock[0])
-        for minutes, kind, expected in ((0, "chat_turn", 1), (2, "chat_turn", 1), (4, "faculty_status_changed", 2),
-                                        (6, "rest_transition", 3), (8, "embodied_body_event", 4), (17, "chat_turn", 4),
-                                        (18, "chat_turn", 5)):
-            clock[0] = NOW + timedelta(minutes=minutes)
-            organ.committed([_event(kind)], clock[0])
+        redis, reads = Redis(), []
+        organ = _organ(redis, monkeypatch, reads)
+        for kind, expected in (("chat_turn", 0), ("faculty_status_changed", 1), ("rest_transition", 2),
+                               ("embodied_body_event", 3), ("chat_turn", 3)):
+            organ.committed([_event(kind)])
             await _settle(organ)
-            assert len(reads) == expected, (minutes, kind)
+            assert len(reads) == expected, kind
         assert redis.ttl[OPERATIONAL_SELF_REDIS_KEY] == KEY_TTL_SEC > MAX_AGE_SEC
+
+    asyncio.run(main())
+
+
+def test_its_own_timer_rebuilds_it_with_no_graph_and_through_a_failed_write(monkeypatch):
+    async def main():
+        redis, reads, stop = Redis(), [], asyncio.Event()
+        redis.fail = True
+        monkeypatch.setattr(mod, "REFRESH_SEC", 0.001)
+        organ = _organ(redis, monkeypatch, reads)
+        timer = asyncio.create_task(organ.run_forever(stop))
+        while not reads:
+            await asyncio.sleep(0.001)
+        assert not redis.values and not timer.done()
+        redis.fail = False
+        while len(reads) < 4:
+            await asyncio.sleep(0.001)
+        stop.set()
+        await asyncio.wait_for(timer, 5)
+        assert redis.state().computed_at == NOW and organ.last_error is None
+
+    asyncio.run(main())
+
+
+def test_the_service_starts_that_timer_without_the_temporal_self_graph(monkeypatch):
+    monkeypatch.setenv("POSTGRES_URI", "postgresql://test:test@127.0.0.1:1/none")   # app.main reads it at import
+    from app import main as service
+
+    async def main():
+        ran = []
+
+        async def run_forever(self, stop):
+            ran.append(stop)
+
+        monkeypatch.setattr(OperationalSelf, "run_forever", run_forever)
+        monkeypatch.setattr(service, "operational_self", None)
+        monkeypatch.setattr(service, "_operational_self_task", None)
+        monkeypatch.setattr(service._settings, "operational_self_state_enabled", True)
+        service._build_operational_self()
+        await service._operational_self_task
+        assert ran == [service._stop] and service.operational_self is not None
 
     asyncio.run(main())
 
@@ -112,9 +156,9 @@ def test_a_change_that_lands_during_a_read_gets_its_own_pass(monkeypatch):
     async def main():
         reads = []
         organ = _organ(Redis(), monkeypatch, reads)
-        organ.committed([_event()], NOW)
-        organ.committed([_event()], NOW)
-        organ.committed([_event("chat_turn")], NOW)
+        organ.committed([_event()])
+        organ.committed([_event()])
+        organ.committed([_event("chat_turn")])
         await _settle(organ)
         assert len(reads) == 2
 
@@ -161,15 +205,23 @@ def test_rows_to_snapshot_on_postgres_and_a_lost_key_comes_back_the_same():
         async with pool.connection() as conn:
             for sql in (EVENT_MIGRATION.read_text(), HISTORY_MIGRATION.read_text()):
                 await conn.execute(sql, prepare=False)
-            await conn.execute('CREATE TABLE orion_biometrics_summary (id text, node text, "timestamp" text)')
+            # The other tables as the repo's own files make them, so a renamed or retyped column fails here. The
+            # biometrics table has no migration (orion-sql-writer's model creates it): its three columns below.
+            await conn.execute(TEMPORAL_SELF_MIGRATION.read_text().split("COMMIT;")[0] + "COMMIT;", prepare=False)
+            await conn.execute(BODY_MIGRATION.read_text(), prepare=False)
+            model = BIOMETRICS_MODEL.read_text()
+            for column in ("timestamp = Column(String, nullable=False)", "node = Column(String, nullable=True)"):
+                assert column in model
+            await conn.execute('CREATE TABLE orion_biometrics_summary (id varchar PRIMARY KEY, node varchar, '
+                               '"timestamp" varchar NOT NULL)')
             for host, ago in (("athena", 1), ("hecate", 200), ("gone", 60 * 24 * 9)):
                 await conn.execute("INSERT INTO orion_biometrics_summary VALUES (%s, %s, %s)",
                                    (host, host, str(now - timedelta(minutes=ago))))
-            await conn.execute("CREATE TABLE temporal_self_state (state_id text, watermark timestamptz)")
-            await conn.execute("INSERT INTO temporal_self_state VALUES ('orion', %s)", (now - timedelta(minutes=6),))
-            await conn.execute("CREATE TABLE embodied_body_event (event_id text, kind text, observed_at timestamptz)")
-            await conn.execute("INSERT INTO embodied_body_event VALUES ('pbs-1', 'link_lost', %s), "
-                               "('pbs-2', 'control_changed', %s)", (now - timedelta(days=3), now))
+            await conn.execute("INSERT INTO temporal_self_state (state_id, watermark, origin, reducer_version, state_gz) "
+                               "VALUES ('orion', %s, %s, 'v1', '')", (now - timedelta(minutes=6), now))
+            # As live has it: the car reported, and no link row was ever stored.
+            await conn.execute("INSERT INTO embodied_body_event (event_id, body_id, kind, observed_at) "
+                               "VALUES ('pbs-2', 'hermes', 'control_changed', %s)", (now - timedelta(days=9),))
             for i, (to, frm) in enumerate((("resting", "awake"), ("awake", "resting"), ("resting", "awake"))):
                 at = now - timedelta(hours=30 - 13 * i)
                 await conn.execute(
@@ -194,7 +246,14 @@ def test_rows_to_snapshot_on_postgres_and_a_lost_key_comes_back_the_same():
         assert [t.evidence_ref for t in state.recent_transitions] == [rows[0]["event_id"], "rest:2", "rest:1"]
         assert {h.host: h.status for h in state.hosts} == {"athena": "up", "hecate": "resting"}
         assert (state.transitions_source.known, state.transitions_source.as_of) == (True, now - timedelta(minutes=6))
+        assert (state.car_link_source.reason, state.car_last_record_at) == ("absent", now - timedelta(days=9))
+        async with pool.connection() as conn:
+            await conn.execute("INSERT INTO embodied_body_event (event_id, body_id, kind, observed_at) "
+                               "VALUES ('pbs-1', 'hermes', 'link_lost', %s)", (now - timedelta(days=3),))
+        await organ.refresh("tick")
+        state = redis.state()
         assert state.car_link.evidence_ref == "embodied_body_event:pbs-1"
+        assert state.car_last_record_at == now - timedelta(days=3)
         assert (state.models_source.known, state.models_source.reason) == (False, "read_failed")
 
         redis.values.clear()

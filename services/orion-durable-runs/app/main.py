@@ -77,7 +77,7 @@ agenda_recorder: Any = None  # app.prime_agenda.AgendaRecorder: copies each chan
 _agenda_recorder_task: asyncio.Task | None = None
 surprise_nudge: Any = None  # app.prime_presence.SurpriseNudge: tells Prime a surprise was stored
 operational_self: Any = None  # app.operational_self.OperationalSelf: how Orion is running right now (Redis)
-_operational_self_off_task: asyncio.Task | None = None
+_operational_self_task: asyncio.Task | None = None
 rhythm_measure: Any = None  # app.rhythm_measure_loop.RhythmMeasureLoop while the service is enabled
 _rhythm_measure_task: asyncio.Task | None = None
 project_sessions: Any = None  # app.project_session_loop.ProjectSessionLoop while ORION_HECATE_PROJECT_SESSIONS_ENABLED
@@ -461,7 +461,6 @@ def _build_temporal_self(saver: Any):
     read_body, project_physiology, body_config, price_body, read_needs = (
         _build_physiology() if s.physiology_enabled else (None, None, None, None, None))
 
-    _build_operational_self()
     global chronicle
     chronicle = _build_chronicle() if s.temporal_self_chronicle_enabled else None
     monitor = _build_self_monitor() if s.self_monitor_enabled else {}
@@ -489,7 +488,7 @@ def _build_temporal_self(saver: Any):
         binding_max_gap_sec=3.0 * s.temporal_self_tick_sec,
         self_monitor_interval_sec=s.self_monitor_interval_sec,
         self_monitor_timeout_sec=s.self_monitor_timeout_sec,
-        refresh_operational=operational_self.refresh if operational_self is not None else None,
+        refresh_operational=operational_self.request if operational_self is not None else None,
         **monitor,
         **feeling,
     )
@@ -502,7 +501,7 @@ def _build_temporal_self(saver: Any):
 
 def _build_operational_self() -> None:
     """Evolving self, Patch 6: the live operational self-state, or the one snapshot that says it is off."""
-    global operational_self, _operational_self_off_task
+    global operational_self, _operational_self_task
     from app.operational_self import OperationalSelf
     from orion.gpu_pool.placement import fetch_pool_state
 
@@ -512,10 +511,10 @@ def _build_operational_self() -> None:
     built = OperationalSelf(pool=lambda: _checkpointer_cm, redis=lambda: rpc_bus.redis, pool_state=pool_state)
     if _settings.operational_self_state_enabled:
         operational_self = built
+        _operational_self_task = asyncio.create_task(built.run_forever(_stop), name="operational-self-timer")
     else:
         operational_self = None
-        _operational_self_off_task = asyncio.get_running_loop().create_task(
-            built.write_disabled(), name="operational-self-off")
+        _operational_self_task = asyncio.create_task(built.write_disabled(), name="operational-self-off")
 
 
 def _chronicle_committed(events, now) -> None:
@@ -523,7 +522,7 @@ def _chronicle_committed(events, now) -> None:
     if surprise_nudge is not None:
         surprise_nudge.committed(events, now)
     if operational_self is not None:
-        operational_self.committed(events, now)
+        operational_self.committed(events)
 
 
 def _build_self_monitor() -> dict:
@@ -993,11 +992,11 @@ async def lifespan(app: FastAPI):
         if _settings.situation_graph_enabled and _settings.orion_bus_enabled:
             situation = _build_situation(saver)
             await situation.start(_stop)
+        if _settings.orion_bus_enabled:
+            _build_operational_self()   # before the graph that asks it for rebuilds; its timer needs no graph
         if _settings.temporal_self_enabled and _settings.orion_bus_enabled:
             temporal_self = _build_temporal_self(saver)
             await temporal_self.start(_stop)
-        elif _settings.orion_bus_enabled and not _settings.operational_self_state_enabled:
-            _build_operational_self()   # off must be written even when nothing here would refresh it
         if _settings.personality_enabled:
             personality = _build_personality()
             await personality.start(_stop)
@@ -1282,6 +1281,8 @@ async def lifespan(app: FastAPI):
             _presence_recorder_task.cancel()
         if _agenda_recorder_task is not None:
             _agenda_recorder_task.cancel()
+        if _operational_self_task is not None:
+            _operational_self_task.cancel()
         if _core_pages_task is not None:
             _core_pages_task.cancel()
         if _cooling_act_task is not None:

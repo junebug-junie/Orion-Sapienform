@@ -153,6 +153,15 @@ def test_it_never_measures_itself(monkeypatch):
     assert as_row(run(Db(extra=naming), monkeypatch)).rows_by_part["prime"] == plain.rows_by_part["prime"] + 40
 
 
+@pytest.mark.parametrize("name,ours", [
+    ("experience:integration_measure:integration-measure-20270104", True), ("integration_measure:integration-measure-20270104", True),
+    ("integration-measure-20270104", True), ("durable_run:integration-measure-20270104", True),
+    ("experience:action_outcome:160856", False), ("concern:integration", False), ("", False),
+])
+def test_a_row_that_names_a_measure_in_any_form_is_known(name, ours):
+    assert ir.names_a_measure(ir.Row(kind="prime_thought", at=1.0, names=("experience:x:1", name))) is ours
+
+
 def test_the_fixed_window_and_a_short_controls_run_are_refused():
     read = lambda q: pytest.fail("read the database before refusing")  # noqa: E731
     with pytest.raises(ValueError, match="scored once"):
@@ -162,7 +171,7 @@ def test_the_fixed_window_and_a_short_controls_run_are_refused():
     for end in ("2026-12-22", "2026-12-01"):
         with pytest.raises(ValidationError, match="scored once"):
             IntegrationMeasureRunBriefV1(integration_measure="integration.measure", window_end=end)
-    assert IntegrationMeasureRunBriefV1(integration_measure="integration.measure", window_end="2026-12-23").window_end == date(2026, 12, 23)
+    assert IntegrationMeasureRunBriefV1(integration_measure="integration.measure", window_end="2026-12-28").window_end == date(2026, 12, 28)
 
 
 def test_a_failed_read_raises_and_is_never_a_row():

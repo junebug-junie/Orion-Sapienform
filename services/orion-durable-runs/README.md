@@ -590,16 +590,17 @@ other, once shared work, Juniper's turns and the GPU queue are taken out. Spec:
 - **Run** `integration-measure-<end day>` (`app/integration_measure_graph.py`): `measure -> store -> finish`. `measure` starts one separate
   process group at the lowest CPU priority (`app/integration_measure_child.py`, nice 19) with `INTEGRATION_MEASURE_WORKERS`=2
   workers, one thread each. It runs every control 100 times on simulated data, and scores the real rows only if all of them pass. Expect
-  about 1 CPU-hour. `INTEGRATION_MEASURE_TIME_LIMIT_SEC`=43200 ends it. It asks the GPU pool for nothing, and it has its own place
+  about 1 CPU-hour. `INTEGRATION_MEASURE_TIME_LIMIT_SEC`=43200 ends it. It asks the GPU pool for no place, and it has its own place
   among the drivers, so it never holds up a background run.
-- **When it breaks.** A failed try waits 600 s; three failures, or the time limit, become a `could_not_measure` row that says why. A
+- **When it breaks.** A failed try waits 10 minutes, then 1, 3 and 6 hours; five failures, or the time limit, become a `could_not_measure` row that says why. A
   restart measures again from the start and still writes one row (`ON CONFLICT DO NOTHING`). If the row itself cannot be stored, the run
   fails; that week is not asked for again, and `/health` and the log say so.
 - **A kind nobody has placed** (new since the parts were frozen) makes the week `could_not_measure` and names it. The fix is a dated
   revision of the lists in `orion/substrate/integration_rung.py`, never a change here.
 - **Trace.** One `integration_measure` row and one `temporal_self_event` of that kind. It shows on Inner Sky. It stays out of the now, Prime's
-  catch-up and the explorers while attention test 2026-12-d is open. Nothing else reads the number (`tests/test_integration_measure_shadow.py`).
-- **By hand.** Ask cortex for the verb with `{"window_end": "YYYY-MM-DD"}`: a day after 2026-12-22 that has begun in UTC. It returns the run id.
+  catch-up, the explorers, the daily letter and the day dream's roundup while attention test 2026-12-d is open. Nothing else reads the number (`tests/test_integration_measure_shadow.py`).
+- **By hand.** Ask cortex for the verb with `{"window_end": "YYYY-MM-DD"}`: a Monday after 2026-12-22, from 09:00 UTC that day
+  (rows still arrive after a window ends, and its run id is spent once). Without a date it takes the latest one. It returns the run id.
 - **Off.** `INTEGRATION_MEASURE_ENABLED=false`, restart. New asks are then refused at submit; a run already in the store still finishes.
 
 ### Daily reminiscence: overnight tick + `reminiscence.episode` (2026-11-07, design Patch 2)

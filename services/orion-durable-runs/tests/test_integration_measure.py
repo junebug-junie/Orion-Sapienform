@@ -188,9 +188,16 @@ def test_a_failed_try_waits_and_is_tried_again_then_the_row_says_why():
     assert ok[1].rows and ok[0]["outcome"] == "none_seen" and ok[3] == [600.0] and len(ok[2]) == 2
     out, table, tries, sleeps, _ = lifecycle([MeasureFailed("exit 1: permission denied for table x")])
     [row] = table.rows.values()
-    assert len(tries) == 3 and sleeps == [600.0, 600.0] and out["status"] == "completed"
-    assert row.outcome == "could_not_measure" and "failed 3 times" in row.why and "permission denied for table x" in row.why
+    assert len(tries) == 5 and sleeps == [600.0, 3600.0, 10800.0, 21600.0] and out["status"] == "completed"
+    assert row.outcome == "could_not_measure" and "failed 5 times" in row.why and "permission denied for table x" in row.why
     assert row.size_bits_per_step is None and row.parts_hash == "af1e21cb88478157"
+
+
+def test_a_process_that_cannot_start_is_a_failed_try_not_a_lost_week():
+    from app.integration_measure_graph import run_measure_process
+
+    with pytest.raises(MeasureFailed, match="could not start: FileNotFoundError"):
+        asyncio.run(run_measure_process(END, dsn="made-up", workers=2, time_limit_sec=5.0, command=("/no/such/program",)))
 
 
 def test_the_time_limit_is_a_reason_and_is_not_tried_again():
@@ -202,7 +209,7 @@ def test_the_time_limit_is_a_reason_and_is_not_tried_again():
 def test_a_result_that_breaks_the_contract_never_becomes_a_row_with_a_number():
     _, table, tries, _, _ = lifecycle([{**FOUND, "size_low": None}])
     [row] = table.rows.values()
-    assert len(tries) == 3 and row.outcome == "could_not_measure" and "a measured row needs its size" in row.why
+    assert len(tries) == 5 and row.outcome == "could_not_measure" and "a measured row needs its size" in row.why
 
 
 def test_a_row_that_could_not_be_stored_is_stored_later_without_measuring_again():
@@ -262,6 +269,8 @@ def test_the_request_ties_the_run_id_to_the_window_and_refuses_the_fixed_one():
             request(**over)
     with pytest.raises(ValueError, match="scored once"):
         request(date(2026, 12, 22))
+    with pytest.raises(ValueError, match="a Monday"):
+        request(date(2026, 12, 29))
     a, b = request(), request()
     drop = lambda r: {k: v for k, v in r.model_dump(mode="json").items() if k != "requested_at"}  # noqa: E731
     assert drop(a) == drop(b)  # the run store takes a repeat only when nothing but requested_at differs
@@ -284,10 +293,14 @@ def test_the_front_door_refuses_a_window_that_is_not_over_and_a_measure_that_is_
         return {}
 
     async def main():
-        for rt, end, why in ((runtime(), date(2026, 12, 29), "has not come"), (runtime(integration_measure_enabled=False), END, "switched off")):
+        for rt, end, why in ((runtime(), date(2027, 1, 4), "not settled"), (runtime(integration_measure_enabled=False), END, "switched off")):
             rt.store.submit = submit
             with pytest.raises(ValueError, match=why):
                 await rt.submit(request(end))
+        early = runtime()
+        early.store.submit, early.now = submit, lambda: datetime(2026, 12, 28, 8, 59, tzinfo=timezone.utc)
+        with pytest.raises(ValueError, match="not settled"):  # its last rows are still arriving, and its id is spent once
+            await early.submit(request())
         assert taken == []
         rt = runtime()
         rt.store.submit, rt._wake = submit, asyncio.Event()

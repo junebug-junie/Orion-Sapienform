@@ -1179,7 +1179,7 @@ class IntegrationMeasureVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
     async def execute(self, ctx: VerbContext, payload: PlanExecutionRequest) -> Tuple[SkillVerbOutput, List[VerbEffectV1]]:
         from orion.schemas.durable_run import DurableRunRequestV1
         from orion.schemas.integration_measure import (
-            INTEGRATION_MEASURE_SKILL, INTEGRATION_MEASURE_WORKFLOW, IntegrationMeasureRunBriefV1, last_utc_midnight, run_id_for,
+            INTEGRATION_MEASURE_SKILL, INTEGRATION_MEASURE_WORKFLOW, IntegrationMeasureRunBriefV1, last_window_end, run_id_for,
         )
         from orion.schemas.resource_admission import ResourceRequirementV1
 
@@ -1191,16 +1191,16 @@ class IntegrationMeasureVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
             return _skill_result_output(skill_name=INTEGRATION_MEASURE_SKILL, result={"status": status, "reason": reason, **found},
                                         ok=ok, status="success" if ok else status, error=None if ok else {"message": f"{status}:{reason}"}), []
 
-        args, today = _skill_args(payload), last_utc_midnight(datetime.now(timezone.utc))
+        args, latest = _skill_args(payload), last_window_end(datetime.now(timezone.utc))
         if set(args) - {"window_end"}:
             return said("refused", "bad_arguments: it takes window_end and nothing else")
         try:
-            brief = IntegrationMeasureRunBriefV1(integration_measure=INTEGRATION_MEASURE_WORKFLOW, window_end=args.get("window_end") or today)
+            brief = IntegrationMeasureRunBriefV1(integration_measure=INTEGRATION_MEASURE_WORKFLOW, window_end=args.get("window_end") or latest)
         except ValueError as exc:
             return said("refused", f"bad_arguments: {str(exc)[:300]}")
         found = {"run_id": run_id_for(brief.window_end), "window_end": brief.window_end.isoformat()}
-        if brief.window_end > today:
-            return said("refused", "the window is not over", **found)
+        if brief.window_end > latest:
+            return said("refused", "the window is not over, or its last rows are still arriving", **found)
         bus = ctx.meta.get("bus")
         if bus is None:
             return said("unavailable", "missing_bus", **found)

@@ -99,6 +99,10 @@ def measure(read: load.Reader, window_end: date, *, runner: Runner, runs: int = 
                          parts_used=[n for n in names if n not in bad],
                          dropped_parts=[{"part": n, "rows": by_part[n], "reason": why} for n, why in bad.items()])
     found["parts_used"] = list(names)
+    # Every read comes before the sums: a read that fails after them would cost the hour again.
+    whole_routes = sum(int(n) for _, grain, n in read(load.count_queries(window)["noticing"]) if grain == "whole route")
+    noticed = census.get("metacog_observation", {}).get("rows", 0)
+    same_id = load.reach_table(read, window).get("metacog_observation", {}).get("same_id_rows", 0)
     causes = load.causes_on(grid, turns, seen, waits, ms, owner, names)
     world = load.make_world(grid, mine, names, checks, causes, turns, waits, ms, owner)
     say(f"controls start, {runs} runs each")
@@ -119,9 +123,6 @@ def measure(read: load.Reader, window_end: date, *, runner: Runner, runs: int = 
     missing = np.repeat(load.to_grid(down, grid)[:, None], len(names), axis=1)
     scores = ir.run_passes(mine, names, grid, causes, missing=missing, seed=seed, n_null=ir.EVERY_SHIFT,
                            passes=tuple(p for p in ir.PASSES if p not in blind))
-    whole_routes = sum(int(n) for _, grain, n in read(load.count_queries(window)["noticing"]) if grain == "whole route")
-    noticed = census.get("metacog_observation", {}).get("rows", 0)
-    same_id = load.reach_table(read, window).get("metacog_observation", {}).get("same_id_rows", 0)
     said = ir.sentence(scores, copies=copies, detectable=found["detectable"], strict_finds=strict_finds, beside=BESIDE,
                        outage_reads=found["outage_reads_rate"], noticing=ir.noticing_text(noticed, whole_routes, same_id))
     main, strict = scores[ir.HEADLINE], scores.get(ir.STRICT)

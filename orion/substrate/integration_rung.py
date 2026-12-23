@@ -148,7 +148,9 @@ def census(kind_counts: Mapping[str, int]) -> dict[str, dict]:
 
 
 def names_a_measure(row: Row) -> bool:
-    return row.kind == MEASURE_KIND or any(n.split(":", 1)[0] == MEASURE_KIND for n in row.names)
+    """Any form a citation takes: the event id, ``experience:`` before it, the run id, or ``durable_run:`` before that."""
+    return row.kind == MEASURE_KIND or any(
+        piece == MEASURE_KIND or piece.startswith("integration-measure-") for n in row.names for piece in n.split(":"))
 
 
 def assign(rows: Iterable[Row], *, outreach: bool = False) -> tuple[list[Row], dict[str, int]]:

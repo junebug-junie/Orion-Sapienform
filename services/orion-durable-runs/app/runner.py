@@ -414,7 +414,7 @@ class DurableRunner:
         if not decoded.ok or decoded.envelope is None:
             raise RuntimeError(f"cortex_orch_decode_failed:{decoded.error}")
         payload = decoded.envelope.payload if isinstance(decoded.envelope.payload, dict) else {}
-        logger.info("compactor_digest_cortex_reply step=%s rpc=%s ok=%s status=%s",
+        logger.info("%s_cortex_reply step=%s rpc=%s ok=%s status=%s", reply_name.replace("-", "_"),
                     label, rpc_correlation_id, payload.get("ok"), payload.get("status"))
         return payload
 

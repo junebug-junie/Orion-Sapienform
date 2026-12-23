@@ -431,6 +431,8 @@ How to read it: `docs/superpowers/pr-reports/2026-12-23-integration-rung-p2-resu
 | The size has a 95% interval: whole days are resampled, at the cut already chosen | The spec asked for an interval and named no method. It does not carry the doubt about which cut is weakest, so it is a little too narrow. P(real) still comes from the shifts, never from this interval |
 | The event's label is the window, the size, its interval and what the test could detect. The fixed sentence is in the row and in the event's payload | An event label holds 300 characters and the fixed sentence is longer. Cutting it would drop its caveats. The code-written label is also "its words" in the now |
 | The fixed sentence ends with "The version with outreach was not run" | The sentence must not suggest that a second version agreed |
+| Only a Monday's window, and only from 09:00 UTC | A row's id is spent once, and rows still arrive up to 2.5 hours after a window ends |
+| The daily letter and the day dream's roundup leave the row out while the attention test is open | Both can reach Prime. The three guards below did not name them |
 | Orion reads the table itself, by named columns, not a view | It holds no experiment arm or shuffle mark, so there is nothing for a view to hide |
 | The open attention test is `2026-12-d`. Lines below that say `2026-12-b` mean it | `config/attention_win_test.json`, 2026-12-23 |
 

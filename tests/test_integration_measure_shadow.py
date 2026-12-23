@@ -12,6 +12,7 @@ from pathlib import Path
 
 import yaml
 
+from orion.dig import organs as roundup
 from orion.temporal_self import catchup
 from orion.temporal_self.now import SHADOW_NOW_EXCLUDED_KINDS
 
@@ -30,7 +31,8 @@ def explorer_skips() -> set[str]:
 def test_every_shadow_surface_agrees_while_the_attention_test_is_open():
     """When the test closes, take the kind off all of them in one change. This fails if one is forgotten."""
     text = json.dumps(json.loads((REPO / "config/attention_win_test.json").read_text(encoding="utf-8")))
-    surfaces = {"the now": KIND in SHADOW_NOW_EXCLUDED_KINDS, "Prime's catch-up": KIND in catchup.EXCLUDED_KINDS, "the explorers": KIND in explorer_skips()}
+    surfaces = {"the now": KIND in SHADOW_NOW_EXCLUDED_KINDS, "Prime's catch-up": KIND in catchup.EXCLUDED_KINDS, "the explorers": KIND in explorer_skips(),
+                "the letter and the day dream": KIND in roundup.EXCLUDED_KINDS}
     assert len(set(surfaces.values())) == 1, f"out of step: {surfaces}"
     assert "2026-12-d" in text  # the open test that the comments beside each surface name
     assert surfaces["the now"], "the attention test 2026-12-d is still the configured one, so the kind stays in shadow"
@@ -72,6 +74,26 @@ def test_the_event_names_window_size_and_strength_and_carries_the_numbers():
     assert sources.ADAPTERS[KIND](broken, "America/Denver") is None  # logged, and no half-true event
 
 
+def test_the_roundup_behind_the_letter_and_the_day_dream_is_the_same_with_and_without_the_row():
+    from orion.integration.organs import load_organs
+    from orion.temporal_self import sources
+    from orion.temporal_self.now import parse_organs
+
+    registry = parse_organs(yaml.safe_load((REPO / "config/integration/organs.yaml").read_text(encoding="utf-8")))
+    assert load_organs()  # the file the letter reads
+    event = sources.ADAPTERS[KIND](measure_row(), "America/Denver")
+    at = "2026-12-28 14:00:00+00"
+    other = {"event_id": "rhythm_measure:1", "source_kind": "rhythm_measure", "source_table": "x", "source_ref": "1", "label": "3 of 4 clocks",
+             "verdict": "", "salience": "", "occurred_at": at, "payload": "{}"}
+    mine = {**other, "event_id": event.event_id, "source_kind": KIND, "label": event.label}
+    plain = {"kinds": [{"source_kind": "rhythm_measure", "n": "1"}], "top": [other], "history": [], "cited": []}
+    added = {"kinds": plain["kinds"] + [{"source_kind": KIND, "n": "1"}], "top": [mine, other],
+             "history": [{"source_kind": KIND, "day": "2026-12-21", "n": "1"}], "cited": [{**mine, "citing_organ": "prime", "citing_ref": "thought:1"}]}
+    day = date(2026, 12, 28)
+    a, b = roundup.build(day, plain, registry), roundup.build(day, added, registry)
+    assert a.lines == b.lines and any("3 of 4 clocks" in line for line in a.lines)
+
+
 def test_inner_sky_opens_the_event_back_to_its_row():
     from orion.sky_trail.hops import GENERIC_OK, uncovered_kinds
     from orion.temporal_self import sources
@@ -85,7 +107,7 @@ MAY_NAME_IT = {
     "orion/cognition/skill_markers.py", "orion/cognition/skills_manifest.py", "services/orion-cortex-exec/app/actions_skill_registry.py",
     "services/orion-cortex-exec/app/verb_adapters.py",                                                    # the verb
     "orion/schemas/durable_run.py", "orion/schemas/integration_measure.py", "orion/schemas/registry.py", "orion/schemas/temporal_self.py",
-    "orion/sky_trail/hops.py", "orion/temporal_self/arcs.py", "orion/temporal_self/catchup.py", "orion/temporal_self/now.py",
+    "orion/dig/organs.py", "orion/sky_trail/hops.py", "orion/temporal_self/arcs.py", "orion/temporal_self/catchup.py", "orion/temporal_self/now.py",
     "orion/temporal_self/sources.py", "orion/understanding/evidence.py", "services/orion-explorer/app/readers.py",  # the event, and who skips it
     "orion/substrate/integration_measure.py", "orion/substrate/integration_rung.py",                    # the sums; the rung lists it as left out
     "scripts/check_orion_readonly_blind_live.py",

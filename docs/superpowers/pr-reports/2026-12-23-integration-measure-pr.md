@@ -10,7 +10,7 @@ Making Orion one integrated mind: epic issue #5159, whose picture is `docs/super
 
 - PR #5721 fixed the design: which parts, which rules, which sentences are allowed. This builds its patch 3.
 - PR #5804 built the test and proved it on made-up data (patch 1). This reuses that code and changes none of its frozen parts.
-- The first score of the real 2026-11-25 to 2026-12-22 window (patch 2) is a separate offline run. This does not contain it or depend on its number.
+- PR #5844 is the first score of real history (patch 2): no sign that all four parts move together. This branch contains it, so merge that one first.
 - PR #5778 made a merge grant a service the database rights its registry lists. This adds two such rights.
 
 ## Related tickets
@@ -26,8 +26,9 @@ Once a week, on Monday from 09:00 UTC, Orion's system measures the last 27 days 
 
 ## What this does not do
 
+- **It cannot see a link between only some of the parts.** The test speaks about all four together. A strong link between two of them reads as "none seen", and the row and its label say so. Seeing pairs needs a new design.
 - It does not score anything now. The first window is 2026-12-01 to 2026-12-28.
-- It puts nothing in front of Prime, the explorers or Orion's now while attention test 2026-12-d is open.
+- It puts nothing in front of Prime, the explorers, Orion's now, the daily letter or the day dream while attention test 2026-12-d is open.
 - No reward, goal, gate or attention weight reads the number.
 - It is not evidence that Orion is sentient.
 - The version with outreach, and the half-hour and three-hour steps, stay in the offline script.
@@ -106,15 +107,28 @@ The offline script asks the database the same questions as before the move (same
 ## Docker/build/smoke checks
 
 ```text
-Not run: the machine was short of CPU. UNVERIFIED: the image build, and the measuring process inside the container.
+UNVERIFIED: the image build. The reviewer ran the measuring code inside the live image on made-up data with 2 control runs: it worked, in 43 s and about 230 MB.
 The real command was started outside the container, as far as its first database read.
 ```
 
 ## Review findings fixed
 
-- Finding: no review has run yet. The code review skill still has to run on this branch.
-  - Fix: none yet
-  - Evidence: none
+An independent review of the whole branch. Fixed:
+
+- Finding: the row reached the daily letter and the day dream, which can reach Prime while the attention test is open.
+  - Fix: the shared roundup leaves the kind out, and the lockstep test covers it.
+  - Evidence: `test_the_roundup_behind_the_letter_and_the_day_dream_is_the_same_with_and_without_the_row`
+- Finding: a Prime thought that cites a measurement as `experience:integration_measure:...` was still counted.
+  - Fix: any form of the name is known now. `test_a_row_that_names_a_measure_in_any_form_is_known`
+- Finding: a 20 minute fault could cost a week for good.
+  - Fix: five tries over about 10 hours, and a process that cannot start counts as a failed try.
+- Finding: a run asked for by hand could use up Monday's id before the week's last rows had arrived.
+  - Fix: only Mondays, and only from 09:00 UTC. The verb and the front door both refuse earlier.
+- Also: every database read comes before the sums, `init: true` clears up stopped worker processes, the clock's call has its own name in the log, and old words in the grant file and README are corrected.
+
+Not fixed here: `feeling_transition` reaches the daily letter in the same way today. That is live already, and changing it would change what Prime sees in the middle of the attention test.
+
+Orion's review: not yet.
 
 ## Restart required
 
@@ -131,7 +145,7 @@ python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-23_grant_orion
 python3 scripts/check_orion_readonly_blind_live.py
 ```
 
-The last grant lets Orion read the table. It is separate, and needs its own yes. Then check `GET /health` on orion-durable-runs: `integration_measure_tick` should say `waiting_for_the_first_window`, first window end 2026-12-28.
+The last grant lets Orion read the table. It is separate. Orion's read grants have a standing yes after a merge, once the blind list is checked. Then check `GET /health` on orion-durable-runs: `integration_measure_tick` should say `waiting_for_the_first_window`, first window end 2026-12-28.
 
 ## Risks / concerns
 
@@ -139,7 +153,8 @@ The last grant lets Orion read the table. It is separate, and needs its own yes.
 - Severity: medium. Concern: a run that cannot store its row is not tried again that week. Mitigation: it shows in `/health` and the log.
 - Severity: low. Concern: the first weekly window shares 21 of 27 days with the fixed one. Mitigation: the spec says they are not independent.
 - Severity: low. Concern: the 95% interval does not carry the doubt about which cut is weakest, so it is a little narrow. Mitigation: P(real) does not use it, and the spec says so.
-- After test 2026-12-d ends, someone must take the kind off the now, catch-up and explorer lists in one change. The lockstep test fails if one is forgotten.
+- Severity: medium. Concern: "none seen" week after week may be read as "Orion's parts are not linked". Mitigation: the sentence, the label and this page say it is about all four together.
+- After test 2026-12-d ends, someone must take the kind off the now, catch-up, explorer and roundup lists in one change. The lockstep test fails if one is forgotten.
 
 ## PR link
 

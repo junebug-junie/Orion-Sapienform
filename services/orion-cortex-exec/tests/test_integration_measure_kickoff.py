@@ -57,12 +57,12 @@ def _clock(monkeypatch):
     monkeypatch.setattr(verb_adapters, "datetime", Clock)
 
 
-def test_it_returns_the_run_id_and_the_default_window_ends_at_the_last_utc_midnight():
+def test_it_returns_the_run_id_and_the_default_window_is_the_last_settled_monday():
     bus = Bus()
     out, said = run(bus, {})
-    assert out.ok and said["run_id"] == "integration-measure-20261230" and said["window_end"] == "2026-12-30" and said["status"] == "accepted"
+    assert out.ok and said["run_id"] == "integration-measure-20261228" and said["window_end"] == "2026-12-28" and said["status"] == "accepted"
     [sent] = bus.requests
-    assert sent.workflow == "integration.measure" and sent.brief.window_end.isoformat() == "2026-12-30"
+    assert sent.workflow == "integration.measure" and sent.brief.window_end.isoformat() == "2026-12-28"
 
 
 def test_asking_twice_sends_the_same_request():
@@ -74,7 +74,7 @@ def test_asking_twice_sends_the_same_request():
 
 
 @pytest.mark.parametrize("args,why", [
-    ({"window_end": "2026-12-22"}, "scored once"), ({"window_end": "2026-12-31"}, "not over"),
+    ({"window_end": "2026-12-22"}, "scored once"), ({"window_end": "2027-01-04"}, "not over"), ({"window_end": "2026-12-30"}, "a Monday"),
     ({"window_end": "soon"}, "bad_arguments"), ({"workers": 40}, "nothing else"),
 ])
 def test_a_window_it_may_not_measure_is_refused_before_anything_is_sent(args, why):
@@ -94,3 +94,15 @@ def test_it_is_never_offered_as_a_read_only_probe():
     for registry in (actions_skill_registry, skills_manifest):
         assert registry._family_for_skill(SKILL) == "integration_measure", registry.__name__
         assert registry._risk_for_skill(SKILL) == ("state_change", False, False), registry.__name__
+
+
+def test_a_monday_whose_last_rows_are_still_arriving_is_refused_and_not_the_default(monkeypatch):
+    class Early(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2027, 1, 4, 8, 59, tzinfo=timezone.utc)
+
+    monkeypatch.setattr(verb_adapters, "datetime", Early)
+    bus = Bus()
+    assert run(bus, {"window_end": "2027-01-04"})[1]["status"] == "refused" and bus.requests == []
+    assert run(bus, {})[1]["window_end"] == "2026-12-28"

@@ -20,6 +20,7 @@ INTEGRATION_MEASURE_NODES: tuple[str, ...] = ("measure", "store", "finish")
 FIXED_WINDOW_END = date(2026, 12, 22)
 WINDOW_DAYS = 27  # the length the controls and the null were built for
 MIN_CONTROL_RUNS = 100
+SETTLE_HOURS = 9  # rows still arrive after a window ends (up to 2.5 hours late in December 2026), and its id is spent once
 
 Outcome = Literal["above", "above_but_queue", "above_queue_not_measured", "explained", "none_seen", "could_not_measure"]
 
@@ -29,8 +30,10 @@ def run_id_for(window_end: date) -> str:
     return f"{INTEGRATION_MEASURE_RUN_PREFIX}{window_end:%Y%m%d}"
 
 
-def last_utc_midnight(now: datetime) -> date:
-    return now.astimezone(timezone.utc).date()
+def last_window_end(now: datetime, *, settle_hours: int = SETTLE_HOURS) -> date:
+    """The latest Monday whose window is over and settled at ``now``."""
+    at = now.astimezone(timezone.utc) - timedelta(hours=settle_hours)
+    return at.date() - timedelta(days=at.weekday())
 
 
 def window_bounds(window_end: date) -> tuple[datetime, datetime]:
@@ -44,13 +47,15 @@ class IntegrationMeasureRunBriefV1(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     integration_measure: Literal["integration.measure"]
-    window_end: date  # 00:00 UTC on this day
+    window_end: date  # a Monday, 00:00 UTC
 
     @field_validator("window_end")
     @classmethod
     def _after_the_fixed_window(cls, v: date) -> date:
         if v <= FIXED_WINDOW_END:
             raise ValueError(f"window_end must be after {FIXED_WINDOW_END}: the window that ends there is scored once, offline")
+        if v.weekday() != 0:
+            raise ValueError("window_end must be a Monday: one window a week, one row a week")
         return v
 
 
@@ -143,7 +148,7 @@ VERDICT_TEXT: dict[str, str] = {
     "above_but_queue": "Linked, but not told apart from sharing one GPU queue.",
     "above_queue_not_measured": "Linked; whether that is only the shared GPU queue was not measured.",
     "explained": "The link seen at first is not seen once a shared cause is taken out.",
-    "none_seen": "No integration seen, down to that strength.",
+    "none_seen": "None seen for all parts together; links between some would not show.",
 }
 
 
@@ -161,6 +166,6 @@ def measure_label(row: IntegrationMeasureV1, *, limit: int = 300) -> str:
 
 __all__ = [
     "DroppedPartV1", "FIXED_WINDOW_END", "INTEGRATION_MEASURE_NODES", "INTEGRATION_MEASURE_SKILL", "INTEGRATION_MEASURE_TABLE",
-    "INTEGRATION_MEASURE_WORKFLOW", "IntegrationMeasureRunBriefV1", "IntegrationMeasureV1", "LeftOutKindV1", "last_utc_midnight",
+    "INTEGRATION_MEASURE_WORKFLOW", "IntegrationMeasureRunBriefV1", "IntegrationMeasureV1", "LeftOutKindV1", "SETTLE_HOURS", "last_window_end",
     "measure_label", "run_id_for", "window_bounds",
 ]

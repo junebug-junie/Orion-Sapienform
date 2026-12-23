@@ -8,6 +8,7 @@ services:
       context: ../..
       dockerfile: services/orion-durable-runs/Dockerfile
     container_name: ${PROJECT}-durable-runs
+    init: true  # clears up the worker processes of an integration measure that was stopped
     restart: unless-stopped
     networks:
       - app-net

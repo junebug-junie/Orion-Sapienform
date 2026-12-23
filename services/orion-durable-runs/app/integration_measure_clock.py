@@ -11,10 +11,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from typing import Any, Awaitable, Callable
 
-from orion.schemas.integration_measure import INTEGRATION_MEASURE_SKILL, run_id_for
+from orion.schemas.integration_measure import INTEGRATION_MEASURE_SKILL, last_window_end, run_id_for
 
 logger = logging.getLogger("orion-durable-runs.integration_measure_clock")
 
@@ -24,8 +24,7 @@ RUN_SQL = "SELECT terminal FROM durable_admission_runs WHERE run_id = %s"
 
 def due_window_end(now: datetime, *, start_hour_utc: int, first: date) -> date | None:
     """The Monday whose window should have been measured by ``now``, or None before the first one."""
-    at = now.astimezone(timezone.utc) - timedelta(hours=start_hour_utc)
-    monday = at.date() - timedelta(days=at.weekday())
+    monday = last_window_end(now, settle_hours=start_hour_utc)
     return monday if monday >= first else None
 
 

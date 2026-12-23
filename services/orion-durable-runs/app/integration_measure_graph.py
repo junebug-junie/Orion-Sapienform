@@ -9,7 +9,8 @@ it. A restart loses that work and starts the step again; the result is checkpoin
 tried again without measuring again. ``store`` writes one row, or finds it there.
 
 A measurement that is not possible is a row too (could_not_measure, with why). Nothing here returns a stand-in number.
-No model and no GPU: the run asks the pool for nothing. ``finish`` gives back a hold only if one exists.
+No model and no GPU: the run asks the pool for no place. ``finish`` gives back a hold only if one exists. (An operator's cancel
+still checks with the pool, as it does for every run.)
 """
 from __future__ import annotations
 
@@ -28,8 +29,9 @@ from orion.schemas.integration_measure import IntegrationMeasureRunBriefV1, Inte
 
 logger = logging.getLogger("orion-durable-runs.integration_measure")
 
-MAX_ATTEMPTS = 3
-RETRY_AFTER_SEC = 600.0
+# A row that says "the program failed" is final, so a short fault must not use up the tries: about 10 hours in all.
+RETRY_AFTER_SEC = (600.0, 3600.0, 10800.0, 21600.0)
+MAX_ATTEMPTS = len(RETRY_AFTER_SEC) + 1
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 CHILD = (sys.executable, "-m", "app.integration_measure_child")
 
@@ -50,9 +52,12 @@ class IntegrationMeasureDeps:
 async def run_measure_process(window_end: date, *, dsn: str, workers: int, time_limit_sec: float,
                               command: tuple[str, ...] = CHILD) -> dict:
     """The child's answer. Whatever ends the wait early (the limit, a cancel, a shutdown) kills its whole process group."""
-    proc = await asyncio.create_subprocess_exec(
-        *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-        cwd=str(SERVICE_ROOT), start_new_session=True, env={**os.environ, "PYTHONUNBUFFERED": "1"})
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            cwd=str(SERVICE_ROOT), start_new_session=True, env={**os.environ, "PYTHONUNBUFFERED": "1"})
+    except OSError as exc:  # no memory or no process to be had: tried again like any other failure
+        raise MeasureFailed(f"the process could not start: {type(exc).__name__}: {exc}"[:400]) from exc
     last: list[str] = []
 
     async def follow() -> None:
@@ -112,7 +117,7 @@ async def measure_window(state: dict[str, Any], deps: IntegrationMeasureDeps) ->
         error = f"{type(exc).__name__}: {exc}"[:400]
         logger.warning("integration_measure_try_failed run=%s try=%s err=%s", state.get("run_id"), tries, error)
         if tries < MAX_ATTEMPTS:
-            await deps.sleep(RETRY_AFTER_SEC)
+            await deps.sleep(RETRY_AFTER_SEC[tries - 1])
             return {"tries": tries, "last_error": error, "status": "retrying"}
         why = f"the measuring program failed {tries} times, last with {error}"
     else:

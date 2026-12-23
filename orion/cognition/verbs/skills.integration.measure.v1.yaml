@@ -1,8 +1,8 @@
 name: skills.integration.measure.v1
 label: Skills — Measure how linked Orion's organs are
 description: >
-  Start one integration.measure run in orion-durable-runs over the 27 days that end at 00:00 UTC on window_end (default:
-  today, UTC), and return its run id. The run takes about a CPU-hour at the lowest priority, uses no model and no GPU, and
+  Start one integration.measure run in orion-durable-runs over the 27 days that end at 00:00 UTC on window_end (a Monday;
+  default: the latest one that is over, from 09:00 UTC), and return its run id. The run takes about a CPU-hour at the lowest priority, uses no model and no GPU, and
   writes one integration_measure row, or finds the one that is there. The id comes from the window end, so asking twice
   gives one run and one row. Nothing acts on the number.
 category: ExecutiveControl

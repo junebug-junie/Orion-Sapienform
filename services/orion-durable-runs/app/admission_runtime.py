@@ -71,7 +71,7 @@ from app.integration_measure_graph import (
     IntegrationMeasureDeps, build_integration_measure_graph, finish_detail as integration_measure_finish_detail, run_measure_process,
 )
 from app.integration_measure_store import store_measure
-from orion.schemas.integration_measure import INTEGRATION_MEASURE_WORKFLOW
+from orion.schemas.integration_measure import INTEGRATION_MEASURE_WORKFLOW, last_window_end
 from app.dream_carry_graph import (
     DEFAULT_CHILD_MAX_ATTEMPTS as DREAM_CARRY_DEFAULT_CHILD_MAX_ATTEMPTS,
     DEFAULT_CHILD_MIN_WINDOW_SEC as DREAM_CARRY_DEFAULT_CHILD_MIN_WINDOW_SEC,
@@ -765,9 +765,9 @@ class AdmissionRuntime:
         if request.workflow == INTEGRATION_MEASURE_WORKFLOW:
             if not getattr(self.settings, "integration_measure_enabled", False):
                 raise ValueError("integration.measure is switched off (INTEGRATION_MEASURE_ENABLED=false)")
-            if request.brief.window_end > self.now().date():
-                # Its id would be spent on a window that is not over.
-                raise ValueError(f"integration.measure is refused: the window ends {request.brief.window_end}, which has not come")
+            if request.brief.window_end > last_window_end(self.now()):
+                # Its id would be spent on a window that is not over, or whose last rows are still arriving.
+                raise ValueError(f"integration.measure is refused: the window that ends {request.brief.window_end} is not settled yet")
         payload = request.model_dump(mode="json")
         row = await self.store.submit(payload)
         self._wake.set()

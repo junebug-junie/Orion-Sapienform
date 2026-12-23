@@ -756,7 +756,7 @@ def _run_chore_hours(hours: int, *, stores=lambda hour: True, on_hour=lambda rt,
 
     start = datetime(2026, 12, 21, 13, 0, tzinfo=timezone.utc)
     board = {"cards": [{"number": 5539, "title": "Fix flaky gate", "column": "open"}], "prime_order": [5539],
-             "offered_day": None, "offered_issue": None}
+             "offered_day": None, "offered_issue": None, "offered_concern_id": None}
     clock = {"hour": 0}
     stored: list[tuple[int, str, str]] = []
 
@@ -766,6 +766,7 @@ def _run_chore_hours(hours: int, *, stores=lambda hour: True, on_hour=lambda rt,
         if not stores(clock["hour"]):
             return {"stored": False}
         board["offered_day"], board["offered_issue"] = body["day"], body["issue"]
+        board["offered_concern_id"] = body.get("concern_id")
         stored.append((clock["hour"], body["day"], body.get("concern_id")))
         return {"stored": True}
 
@@ -781,7 +782,7 @@ def _run_chore_hours(hours: int, *, stores=lambda hour: True, on_hour=lambda rt,
         on_hour(rt, hour)
         kept = dict(board)
         if hour == unread_at:  # what Hub answers when its Redis read fails: an empty day and an error
-            board.update(offered_day=None, offered_issue=None, order_error="The saved order could not be read.")
+            board.update(offered_day=None, offered_issue=None, offered_concern_id=None, order_error="The saved order could not be read.")
         asyncio.run(rt._chore_offer(now))
         if hour == unread_at and not any(h == hour for h, _d, _c in stored):
             board.clear()
@@ -818,10 +819,12 @@ def test_a_chore_seated_after_midnight_is_still_yesterdays_offer():
     assert [(h, day) for h, day, _c in stored] == [(0, "2026-12-21"), (22, "2026-12-22")]
 
 
-def test_one_unread_board_after_midnight_does_not_repeat_a_stored_chore_offer():
+def test_one_unread_board_after_midnight_does_not_repeat_a_stored_chore_offer(caplog):
     """Review of the issue #5624 fix: an unread board has no offered day, which is not the same as an unstored offer."""
-    _rt, stored, seen = _run_chore_hours(22, unread_at=19)
+    with caplog.at_level("INFO"):
+        _rt, stored, seen = _run_chore_hours(22, unread_at=19)
     assert stored == [(0, "2026-12-21", seen[0])]
+    assert len([r for r in caplog.records if r.getMessage().startswith("prime_chore_order_unread")]) == 1
 
 
 def test_a_chore_offer_hub_never_stored_is_still_retried_after_midnight_and_only_once():

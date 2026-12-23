@@ -110,18 +110,6 @@ def test_one_offer_a_day_and_the_concern_id_is_stable():
     assert len(concern.text) <= 300
 
 
-def test_a_stored_offer_is_recognized_by_the_day_in_its_concern_id():
-    cid = turn.concern_id_for(4991, TODAY, set())
-    assert turn.offer_is_stored(cid, 4991, TODAY)
-    assert turn.offer_is_stored(cid, 4991, "2026-12-19")  # first stored by a retry the day after
-    assert not turn.offer_is_stored(cid, 4991, "2026-12-17")  # Hub holds only an older offer
-    assert not turn.offer_is_stored(cid, 4, TODAY)
-    assert not turn.offer_is_stored(cid, 4991, None)
-    assert not turn.offer_is_stored(cid, 4991, "not-a-date")
-    again = turn.concern_id_for(4991, TODAY, {cid})
-    assert turn.offer_is_stored(again, 4991, TODAY)
-
-
 def test_taking_the_same_concern_on_is_not_a_refusal():
     concern = turn.concern_for(4991, "Fix the gate", TODAY, set(), NOW)
     state = SimpleNamespace(concerns=[concern])
@@ -268,6 +256,44 @@ def test_an_offered_row_names_primes_concern_and_whether_it_held_a_slot():
         "verb": "refused", "issue": 4, "day": TODAY, "concern_id": CID, "seated": True})
     assert ref_res.json() == {"stored": True}
     assert "concern_id" not in seen[1]["payload"] and "seated" not in seen[1]["payload"]
+
+
+def test_hub_keeps_the_offers_concern_id_so_prime_does_not_repeat_it_the_next_day():
+    """Issue #5624, through Hub's real routes: the stored id is what Prime compares."""
+    client, _redis = _client(FakeRedis(), writer=lambda body: True)
+    held = turn.concern_for(4, "Older", TODAY, set(), NOW)
+    state = SimpleNamespace(concerns=[held], waiting=[])
+    assert turn.lived_retry_issue(client.get("/api/chores").json(), state, TODAY) == 4  # not stored yet
+    client.post("/api/chores/lived", json={
+        "verb": "offered", "issue": 4, "day": TODAY, "concern_id": held.concern_id, "seated": True})
+    board = client.get("/api/chores").json()
+    assert board["offered_concern_id"] == held.concern_id
+    assert turn.lived_retry_issue(board, state, "2026-12-19") is None
+    # The same issue offered again is a new concern, so an offer Hub missed is still sent.
+    again = SimpleNamespace(concerns=[turn.concern_for(4, "Older", "2026-12-19", set(), NOW)], waiting=[])
+    assert turn.lived_retry_issue(board, again, "2026-12-19") == 4
+    # A no does not erase which offer was stored.
+    client.post("/api/chores/lived", json={"verb": "refused", "issue": 4, "day": TODAY})
+    assert client.get("/api/chores").json()["offered_concern_id"] == held.concern_id
+
+
+def test_an_offer_whose_day_did_not_save_leaves_one_row_that_day():
+    """Orion's review of PR #5775, Q6: the row lands before the day, and the retry reuses its event id."""
+    class DownOnce(FakeRedis):
+        down = True
+
+        async def set(self, key, value):
+            if self.down:
+                self.down = False
+                raise ConnectionError("down")
+            return await super().set(key, value)
+
+    rows = {}
+    client, _redis = _client(DownOnce(), writer=lambda body: rows.setdefault(body["event_id"], body) is not None)
+    post = {"verb": "offered", "issue": 4, "day": TODAY, "concern_id": CID, "seated": True}
+    assert client.post("/api/chores/lived", json=post).json() == {"stored": False}
+    assert client.post("/api/chores/lived", json=post).json() == {"stored": True}
+    assert list(rows) == ["chore:2026-12-18:4:offered"]
 
 
 def test_reading_the_board_writes_a_taken_row_the_order_lost():

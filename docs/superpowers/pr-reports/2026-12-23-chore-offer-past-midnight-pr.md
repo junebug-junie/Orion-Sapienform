@@ -25,13 +25,14 @@ A chore that Orion still holds, or that still waits for a slot, after midnight c
 - A yes or a no still counts for the day it is given, so a chore from yesterday that is answered today means no new offer today.
 - If Hub could not store the offer until after midnight, it is stored under the new day and uses it up. Hub only stores today.
 - It does not repair the offer already lost on 2026-12-22.
-- It is not verified on the running system. It needs a merge and an `orion-mind` restart first.
+- It is not verified on the running system. It needs a merge and a restart of `orion-hub` and `orion-mind` first.
+- A chore that is already held when this is deployed was stored without its id, so it can still use up one more day.
 
 ## Summary
 
-- Prime no longer repeats an offer that Hub stored on an earlier day (`offer_is_stored` in `orion/chores/turn.py`).
-- The offer's day is read from the concern id, a hash of the issue and the day. `opened_at` cannot be used: a seat from the waiting list restarts it (`orion/prime/slots.py`, `_seat`).
-- A board Hub could not read no longer triggers a repeat.
+- Prime no longer repeats an offer that Hub stored on an earlier day (`lived_retry_issue` in `orion/chores/turn.py`).
+- Hub now keeps the concern id of the offer next to its day, and Prime compares that id with the chore it holds. Orion suggested this in review; the first version worked the day out from the id's hash.
+- A board Hub could not read no longer triggers a repeat, and Prime logs `prime_chore_order_unread`.
 - `orion-prime-tests` now also runs when `orion/chores/**` changes.
 
 ## Outcome moved
@@ -44,19 +45,22 @@ One held chore now uses one day of offers, not two.
 
 ## Architecture touched
 
-Prime's chore offer step in `orion-mind`, through `orion/chores/turn.py`. Hub's route is unchanged.
+Prime's chore offer step in `orion-mind`, Hub's `POST /api/chores/lived` and `GET /api/chores`, and the Redis string `orion:chores:board:progress`.
 
 ## Files changed
 
 - `orion/chores/turn.py`: the fix
 - `services/orion-mind/tests/test_prime_loop.py`: four tests that run the real offer step and contest hourly across midnight
-- `services/orion-hub/tests/test_chore_turn.py`: the id check
+- `services/orion-hub/scripts/chore_routes.py`: keep the id with the day
+- `services/orion-mind/app/prime_loop.py`: log a board Hub could not read
+- `services/orion-hub/tests/test_chore_turn.py`: the id through Hub's real routes, and one row when the day did not save
 - `.github/workflows/orion-prime-tests.yml`: run on `orion/chores/**`
 - `docs/superpowers/specs/2026-12-18-orion-chores-design.md`: which day an offer counts for
 
 ## Schema / bus / API changes
 
-None.
+- Added: `offered_concern_id` in `orion:chores:board:progress` and in the `GET /api/chores` answer. No bus or registry change.
+- Compatibility notes: an old Hub drops the key and an old Prime ignores it, so either can be rolled back. With a new Prime and an old Hub, the bug stays as it was.
 
 ## Env/config changes
 
@@ -66,10 +70,9 @@ None. `python3 scripts/check_env_template_parity.py` passes.
 
 ```text
 services/orion-mind: pytest tests                          663 passed
-services/orion-hub: pytest test_chore_{turn,routes,board,now_read}.py   49 passed
+services/orion-hub: pytest test_chore_{turn,routes,board,now_read}.py   50 passed
 Before the fix: the two midnight tests fail (second stored row on 2026-12-22).
-With the retry removed: the never-stored test fails.
-With the order_error guard removed: the unread-board test fails.
+With the id comparison removed: both midnight tests and the unread-board test fail.
 ```
 
 ## Evals run
@@ -91,7 +94,7 @@ Not run. No dependency, image or compose change.
 
 ## Restart required
 
-`orion-mind` only, after the merge and with Juniper's yes.
+`orion-hub` first, then `orion-mind`, after the merge and with Juniper's yes.
 
 ## Risks / concerns
 

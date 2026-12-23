@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
@@ -117,41 +117,13 @@ def decide(board: Any, *, today: str, chore_open: bool) -> Optional[int]:
     return None
 
 
-# How many days before Hub's stored day a still-open chore can have been offered. A chore waits up to 24 hours,
-# can hold a slot for 24 more, and a yes keeps it to its own horizon.
-OFFER_LOOKBACK_DAYS = 7
-_ID_TRIES = 4
-
-
-def offer_is_stored(concern_id: str, issue: int, offered_day: Any) -> bool:
-    """Hub's stored offer day is this concern's own day, or a later retry of it.
-
-    The day is read from the id, a hash of the issue and the day it was offered.
-    The concern's opened_at cannot say: a seat from the waiting list restarts it.
-    """
-    if _day(offered_day) is None:
-        return False
-    try:
-        last = date.fromisoformat(offered_day)
-    except ValueError:
-        return False
-    for back in range(OFFER_LOOKBACK_DAYS + 1):
-        day = (last - timedelta(days=back)).isoformat()
-        known: set[str] = set()
-        for _ in range(_ID_TRIES):  # an id that was already used is hashed again
-            candidate = concern_id_for(issue, day, known)
-            if candidate == concern_id:
-                return True
-            known.add(candidate)
-    return False
-
-
 def lived_retry_issue(board: Any, state: Any, today: str) -> Optional[int]:
     """A chore concern is open and Hub never stored its offer.
 
-    An offer stored on an earlier day is stored. Sending it again after Denver
-    midnight would use up the new day too (issue #5624). An order Hub could not
-    read says nothing about what is stored, so the next check asks again.
+    Hub keeps the concern id of the last offer it stored. The same id on an earlier
+    day is the same offer, and sending it again after Denver midnight would use up
+    the new day too (issue #5624). An order Hub could not read says nothing about
+    what is stored, so the next check asks again.
     """
     if not isinstance(board, dict) or board.get("order_error"):
         return None
@@ -162,9 +134,8 @@ def lived_retry_issue(board: Any, state: Any, today: str) -> Optional[int]:
         number = issue_number(getattr(concern, "event_ref", None))
         if number is None:
             continue
-        if offer_is_stored(str(getattr(concern, "concern_id", "")), number, board.get("offered_day")):
-            return None
-        return number
+        stored = board.get("offered_concern_id")
+        return None if stored and stored == getattr(concern, "concern_id", None) else number
     return None
 
 
@@ -200,6 +171,7 @@ def empty_progress() -> dict[str, Any]:
     return {
         "offered_day": None,
         "offered_issue": None,
+        "offered_concern_id": None,
         "refused_day": None,
         "refused_issue": None,
         "taken_day": None,
@@ -292,6 +264,9 @@ def progress_from_raw(raw: Any) -> dict[str, Any]:
         base[key] = _day(data.get(key))
     for key in ("offered_issue", "refused_issue", "taken_issue"):
         base[key] = _issue(data.get(key))
+    offered_concern = data.get("offered_concern_id")
+    if isinstance(offered_concern, str) and offered_concern.strip():
+        base["offered_concern_id"] = offered_concern.strip()[:64]
     cards: dict[str, dict[str, Any]] = {}
     raw_cards = data.get("cards")
     if isinstance(raw_cards, dict):
@@ -336,13 +311,15 @@ def _copied(progress: dict[str, Any]) -> dict[str, Any]:
     return nxt
 
 
-def note_lived(progress: dict[str, Any], verb: str, issue: int, day: str) -> dict[str, Any]:
-    """Record an offer or a refusal. Neither one writes Orion's rank."""
+def note_lived(progress: dict[str, Any], verb: str, issue: int, day: str, *,
+               concern_id: Optional[str] = None) -> dict[str, Any]:
+    """Record an offer or a refusal. Neither one writes Orion's rank. An offer keeps Prime's concern id."""
     nxt = _copied(progress)
     number = int(issue)
     if verb == "offered":
         nxt["offered_day"] = day
         nxt["offered_issue"] = number
+        nxt["offered_concern_id"] = concern_id
     elif verb == "refused":
         nxt["refused_day"] = day
         nxt["refused_issue"] = number
@@ -783,6 +760,7 @@ def paint(board: dict[str, Any], progress: dict[str, Any], *, today: str) -> dic
         "prime_chose": taken,
         "offered_day": progress.get("offered_day"),
         "offered_issue": progress.get("offered_issue"),
+        "offered_concern_id": progress.get("offered_concern_id"),
         "refused_day": progress.get("refused_day"),
         "refused_issue": progress.get("refused_issue"),
         "taken_day": progress.get("taken_day"),

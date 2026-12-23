@@ -14,7 +14,7 @@ The daily-letter self-fix chore, designed in PR #5608 (`docs/superpowers/specs/2
 
 ## Related tickets
 
-- Three values in the design wait for Juniper's yes. This uses one of them, the 1600-character block Orion sees in chat: issue #5612.
+- Three values in the design waited for Juniper. She said yes to all three on 2026-12-23, and the design now says so. This uses one of them, the 1600-character block Orion sees in chat. Fixes #5612
 - Prime's record of what was within reach at a thought stays at 3 concerns while that work is graded. It now logs what it leaves out: issue #5155.
 - The attention test could not tell which version of Prime it measured; the guard built for that is what restarts the test here: issue #5334.
 
@@ -186,6 +186,6 @@ The order that matters: orion-harness-governor and orion-hub before orion-mind. 
 
 ## PR link
 
-See this pull request.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5769
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

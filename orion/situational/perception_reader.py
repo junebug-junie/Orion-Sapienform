@@ -1185,6 +1185,7 @@ def summarize_street(
         ),
         camera=camera,
         tz=tz,
+        now=now,
     )
     if caption:
         lines.append(caption)
@@ -1409,7 +1410,7 @@ def _read_individual_windows(
 # now: ..."). A stream id that already names a place or a thing is used as is;
 # cam0 is an id, not a word (2026-11-04: the office camera joined the Street
 # line, and "On the cam0 just now" is not English).
-STREET_CAMERA_WORDS = {"cam0": "office camera"}
+STREET_CAMERA_WORDS = {"cam0": "office camera", "carbon": "laptop camera"}
 
 
 def street_camera_word(stream_id: str) -> str:

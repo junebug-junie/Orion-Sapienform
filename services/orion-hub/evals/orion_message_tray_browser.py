@@ -197,6 +197,11 @@ def run(screenshot: str | None, chat_screenshot: str | None = None) -> int:
         sockets: list = []
         page.route_web_socket("**/*", lambda ws: sockets.append(ws))
         page.goto("http://hub.smoke/")
+        # The tray is a pop-up behind the bell in the top bar (2026-12-22); the badge sits on the bell.
+        bell = page.locator('[data-hub-pop-open="hubPopNotifications"]')
+        page.wait_for_selector("#notificationList .om-orion-msg", state="attached", timeout=20000)
+        check(page.locator("#orionMessagesBadge").is_visible(), "badge shows with the tray closed")
+        bell.click()
         page.wait_for_selector("#notificationList .om-orion-msg", timeout=20000)
 
         rows = page.locator("#notificationList .om-orion-msg")
@@ -227,6 +232,7 @@ def run(screenshot: str | None, chat_screenshot: str | None = None) -> int:
             page.locator("#conversation").screenshot(path=chat_screenshot)
         focused = page.evaluate("() => document.activeElement && document.activeElement.id")
         check(focused == "chatInput", "Reply focused the chat input")
+        check(not page.locator("#hubPopNotifications").is_visible(), "Reply closed the tray, so the chat is in sight")
         page.locator("#conversation .om-orion-picture img").click()
         full = page.locator("#imageLightboxImg")
         check(full.is_visible() and full.get_attribute("src").endswith(PICTURE_SHA), "click opened the picture full size")
@@ -244,6 +250,7 @@ def run(screenshot: str | None, chat_screenshot: str | None = None) -> int:
         check("opened" in kinds and "dismissed" in kinds, "Reply saved opened + dismissed receipts")
         check(badge.inner_text().strip() == "Orion 1", "badge dropped to 'Orion 1'")
 
+        bell.click()
         page.locator("#notificationList .om-orion-msg .om-orion-dismiss").first.click()
         page.wait_for_function("() => document.querySelectorAll('#notificationList .om-orion-msg').length === 0")
         page.wait_for_timeout(300)
@@ -252,7 +259,8 @@ def run(screenshot: str | None, chat_screenshot: str | None = None) -> int:
         check(not badge.is_visible(), "badge hidden at zero")
 
         page.reload()
-        page.wait_for_selector("#notificationList", timeout=20000)
+        page.wait_for_selector("#notificationList", state="attached", timeout=20000)
+        bell.click()
         page.wait_for_function("() => document.body.innerText.includes(\"Orion's day\")", timeout=20000)
         page.wait_for_timeout(500)
         check(page.locator("#notificationList .om-orion-msg").count() == 0,

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import importlib.util
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
+import time
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -133,6 +136,7 @@ def _run(
     env_extra: dict[str, str] | None = None,
     gh_shim: bool = False,
     permission_hook: bool = False,
+    stray_file: str = "",
 ):
     fake_root = tmp_path / "repo"
     fake_scripts = fake_root / "scripts"
@@ -204,6 +208,8 @@ def _run(
             g("commit", "-qm", "ahead", cwd=other)
             g("push", "-q", "origin", "main", cwd=other)
 
+    if stray_file:
+        (fake_root / stray_file).write_text("")
     env = os.environ.copy()
     env.pop("ORION_DEPLOY_PINNED_HEAD", None)
     env["REBUILD_TEST_CAPTURE"] = str(capture)
@@ -1437,6 +1443,83 @@ def test_deploy_run_installs_the_permission_hook_where_claude_is_used(tmp_path: 
                         "PERMISSION_HOOK ok", "PERMISSION_HOOK installed"]
     assert seen[4].startswith("PERMISSION_HOOK failed reason=install_failed")
     assert (home / "settings.json").read_text() == "{not json"
+
+
+# --- A dirty checkout (issue #5256: one empty stray file refused all 22 services, one by one) ---
+
+
+def test_a_stray_file_stops_the_run_once_before_the_first_service(tmp_path: Path) -> None:
+    completed, calls = _run(tmp_path, plan="orion-a,build;orion-b,build", init_git=True, stray_file="python3",
+                            migrations=_MIG, applier=_DEFERRING_APPLIER)
+    assert completed.returncode == 1
+    assert calls == []   # no service and no migration was tried
+    assert "?? python3" in completed.stderr and "nothing was rebuilt" in completed.stderr
+    [line] = _log_lines(tmp_path)
+    assert line.endswith("REFUSED reason=dirty_main services=orion-a orion-b migrations=1 files=python3 "
+                         "finish=scripts/rebuild_services_from_git_diff.sh")
+    # Nothing is recorded as deployed, so the next run plans these commits again.
+    assert not (tmp_path / "post_pull_deployed_head").exists()
+
+
+def _undeployed_report(log: Path) -> list[str]:
+    spec = importlib.util.spec_from_file_location("check_rebuild_log", ROOT / "scripts" / "check_rebuild_log.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod      # dataclasses resolve their module by name
+    spec.loader.exec_module(mod)
+    return mod.undeployed_pull(log.read_text().splitlines(keepends=True), now=time.time())
+
+
+def test_the_session_report_reads_the_lines_the_real_scripts_write(tmp_path: Path) -> None:
+    """Orion's review of PR #5762, question 3: hand-written lines stay green when a writer's format drifts."""
+    _run(tmp_path / "stopped", plan="orion-a,build;orion-b,build", init_git=True, stray_file="python3",
+         migrations=_MIG, applier=_DEFERRING_APPLIER)
+    [text] = _undeployed_report(tmp_path / "stopped" / "post_pull_rebuild.log")
+    assert "not clean: python3" in text and "rebuilt: orion-a orion-b; 1 migration(s) not tried" in text
+
+    # Refused one by one, by the real wrapper; then a run that brings the service up ends the report.
+    refusing = "git init -q -b topic . && exec sh '" + str(ROOT / "scripts" / "safe_docker_build.sh") + "' \"$@\"\n"
+    log = tmp_path / "shared.log"
+    _run(tmp_path / "refused", plan="orion-a,build", safe_build_body=refusing,
+         env_extra={"CLAUDECODE": "", "ORION_REBUILD_LOG": str(log)})
+    [text] = _undeployed_report(log)
+    assert "branch_is_not_main" in text and "rebuilt: orion-a." in text
+    _run(tmp_path / "landed", plan="orion-a,build", env_extra={"ORION_REBUILD_LOG": str(log)})
+    assert _undeployed_report(log) == []
+
+
+def test_a_stray_file_with_nothing_to_deploy_does_not_stop_the_run(tmp_path: Path) -> None:
+    completed, _ = _run(tmp_path, plan="", init_git=True, stray_file="python3")
+    assert completed.returncode == 0
+    assert any(" NOTHING " in line for line in _log_lines(tmp_path))
+
+
+def test_a_stopped_services_run_prints_the_command_that_finishes_it(tmp_path: Path) -> None:
+    completed, calls = _run(tmp_path, plan="", init_git=True, stray_file="python3", services=("orion-a", "orion-b"),
+                            extra_args=["--services", "orion-a orion-b", "--recreate", "orion-b"])
+    want = "scripts/rebuild_services_from_git_diff.sh --services 'orion-a orion-b' --recreate 'orion-b'"
+    assert completed.returncode == 1 and calls == [] and want in completed.stderr
+    assert _log_lines(tmp_path)[-1].endswith("finish=" + want)
+
+
+def test_the_refusal_reason_is_in_the_end_line(tmp_path: Path) -> None:
+    # The real wrapper, refusing for its own reason: orion-a's checkout is on a branch.
+    completed, _ = _run(tmp_path, plan="orion-a,build", safe_build_body=(
+        "git init -q -b topic . && exec sh '" + str(ROOT / "scripts" / "safe_docker_build.sh") + "' \"$@\"\n"),
+        env_extra={"CLAUDECODE": ""})
+    assert completed.returncode == 1
+    [end] = [line for line in _log_lines(tmp_path) if " END " in line]
+    assert end.endswith("orion-a up -d --build reason=branch_is_not_main"), end
+
+
+def test_one_services_refusal_reason_never_lands_on_the_next_service(tmp_path: Path) -> None:
+    """Orion's second review of PR #5762, question 4. orion-a is refused by the real wrapper; orion-b fails without a reason."""
+    completed, _ = _run(tmp_path, plan="orion-a,build;orion-b,build", safe_build_body=(
+        "git init -q -b topic . && exec sh '" + str(ROOT / "scripts" / "safe_docker_build.sh") + "' \"$@\"\n"),
+        env_extra={"CLAUDECODE": "", "FAKE_FAIL_SERVICES": "orion-b"})
+    assert completed.returncode == 1
+    first, second = [line for line in _log_lines(tmp_path) if " END " in line]
+    assert first.endswith("orion-a up -d --build reason=branch_is_not_main"), first
+    assert second.endswith("orion-b up -d --build"), second
 
 
 # --- SERVICE_GRANTS: a merge is the yes for a service login's missing rights (Juniper, 2026-12-23) ---------------

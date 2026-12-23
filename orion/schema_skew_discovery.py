@@ -187,6 +187,11 @@ DECLARED_WRITERS: dict[str, tuple[Optional[str], str]] = {
         "orion-introspect MCP (spawned by the governor's FCC turns) validates the model's power_attribution "
         "tool arguments into the bus request; orion-hub's power_attribution introspect listener validates them back",
     ),
+    "orion.schemas.introspect:DaydreamPicturesArguments": (
+        "orion-harness-governor",
+        "orion-introspect MCP (spawned by the governor's FCC turns) validates the model's daydream_pictures "
+        "tool arguments into the bus request; orion-hub's daydream_pictures introspect listener validates them back",
+    ),
     # No cross-service writer.
     "orion/attention/field_attention/policy.py": (None, "policy YAML the reader loads itself"),
     "orion.autonomy.models:CapabilityPolicyV1": (None, "capability policy YAML the reader loads itself"),

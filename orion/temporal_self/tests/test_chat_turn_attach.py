@@ -98,3 +98,63 @@ def test_a_dropped_attach_is_logged_with_its_state_word_never_the_caption(caplog
     assert "unknown state word 'off'" in text
     assert "not 64 hex (state='live')" in text
     assert "sea" not in text
+
+
+# --- shown_to_juniper (issue #5736): the paintings the message carried to her ---
+
+OTHER = "cd" * 32
+
+
+def _picture(sha: object, origin: object = "daydream") -> dict:
+    return {"origin": origin, "sha256": sha, "caption": "the sea at dusk"}
+
+
+def test_a_shown_painting_is_recorded_by_hash_and_the_caption_stays_out():
+    event = chat_turn(_row(attachments=[_picture(SHA.upper())]))
+    assert event.payload == {"source": "hub_orion", "speaker": "orion_outreach", "shown_to_juniper": [{"sha256": SHA}]}
+    assert chat_turn(_row(attachments=json.dumps([_picture(SHA)]))).payload["shown_to_juniper"] == [{"sha256": SHA}]
+
+
+def test_junipers_uploads_and_broken_hashes_never_count():
+    upload = {"sha256": OTHER, "mime": "image/png", "filename": "me.png", "kind": "image"}
+    event = chat_turn(_row(has_prompt=True, attachments=[
+        upload, _picture(OTHER, "unvouched"), _picture("the sea"), _picture(None), "x", _picture(SHA)]))
+    assert event.payload["shown_to_juniper"] == [{"sha256": SHA}]
+    for nothing in (None, [], [upload], {"origin": "daydream", "sha256": SHA}, "not json"):
+        assert "shown_to_juniper" not in chat_turn(_row(attachments=nothing)).payload
+
+
+def test_several_pictures_keep_their_order_once_each_and_stop_at_four():
+    shas = [c * 64 for c in "abcde"]
+    event = chat_turn(_row(attachments=[_picture(s) for s in [shas[1], shas[0], shas[1], *shas[2:]]]))
+    assert [p["sha256"] for p in event.payload["shown_to_juniper"]] == [shas[1], shas[0], shas[2], shas[3]]
+
+
+def test_the_now_label_names_what_was_sent_and_stays_silent_when_nothing_is_recorded():
+    from orion.temporal_self.now import now_label
+
+    def label(**extra: object) -> str:
+        event = chat_turn(_row(**extra))
+        return now_label("chat_turn", event.label, None, event.payload)
+
+    assert label(attachments=[_picture(SHA)]) == f"chat turn by orion_outreach, sent Juniper picture {SHA[:12]}"
+    both = label(attach={"sha256": SHA, "state": "live"}, attachments=[_picture(SHA), _picture(OTHER)])
+    assert both == (f"chat turn by orion_outreach, with picture {SHA[:12]} (live), "
+                    f"sent Juniper pictures {SHA[:12]}, {OTHER[:12]}")
+    assert label() == "chat turn by orion_outreach"
+    full = label(attach={"sha256": SHA, "state": "repost_refused"}, attachments=[_picture(c * 64) for c in "abcd"])
+    assert full.endswith("d" * 12)  # four pictures fit inside the 200-character label
+
+
+def test_a_picture_under_a_reply_is_never_told_as_sent_by_juniper():
+    """An ordinary turn is one row: her words and Orion's reply. The picture belongs to the reply (issue #5432)."""
+    from orion.temporal_self.now import now_label
+
+    def label(*shas: str, **extra: object) -> str:
+        event = chat_turn(_row(has_prompt=True, attachments=[_picture(s) for s in shas], **extra))
+        return now_label("chat_turn", event.label, None, event.payload)
+
+    assert label(SHA) == f"chat turn by juniper, Orion's reply showed Juniper picture {SHA[:12]}"
+    four = label(*[c * 64 for c in "abcd"], attach={"sha256": SHA, "state": "repost_refused"})
+    assert "Orion's reply showed Juniper pictures " in four and four.endswith("d" * 12)
+    assert label() == "chat turn by juniper"

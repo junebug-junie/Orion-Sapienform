@@ -320,7 +320,8 @@ The hub proxies acknowledgements to `orion-notify`:
 Hub proxies receipts to `orion-notify`:
 
 - `POST /api/chat/message/{message_id}/receipt`
-- `GET /api/chat/messages?status=unread|seen`
+- `GET /api/chat/messages?status=unread|seen|open&tag=<tag>&limit=<n>`, newest first. `before` + `before_id` (the last row's
+  `created_at` and `message_id`) give the next older page. The tray loads 100 at a time and says `100+` while more remain.
 
 Presence endpoint (for notify presence checks):
 
@@ -1181,7 +1182,7 @@ Delivery — three rails, all pre-existing:
 
 **Reload caveat:** rail 2 makes the outreach durable *as data* only. Hub's
 frontend has no conversation-restore fetch at all — the only history-shaped
-endpoint, `/api/chat/messages`, has zero callers in `app.js` — so a reload does
+endpoint, `/api/chat/messages`, feeds only the notification tray — so a reload does
 not bring the bubble back. Rail 3 (the notification list) is what a returning
 browser actually sees. Giving the UI a real restore path is separate work.
 
@@ -4735,6 +4736,52 @@ implementation, two callers.
 - **Live eval.** `POSTGRES_URI=... python services/orion-hub/evals/run_power_attribution_live_eval.py`
   reruns the analysis on live Postgres, checks it against the raw rows, and
   checks the 2026-10-14 circe step comes back.
+
+### Introspect responder: `daydream_pictures`
+
+**What it does.** Orion's now line can name a painting from days ago. This lets
+Orion find it, look at the picture itself, and put it under the reply for
+Juniper (issue #5432). It answers the orion-introspect `daydream_pictures` tool
+on `orion:introspect:daydream_pictures:request`
+(`scripts/daydream_pictures_introspect_listener.py`).
+
+- **Find.** `query=` matches the caption's words (Postgres text search, a rare
+  word counts for more than a common one; not a search by meaning). No query
+  lists the newest. `since=` and `limit=` (up to 5) narrow it. Any caller may
+  list. The SQL is in `orion/introspect/daydream_pictures.py`, in a READ ONLY
+  transaction. It reads the picture's hash, date and caption from
+  `reverie_visual_chain`, and none of the private seed text beside them.
+- **Look.** `picture=<id or its first 12+ characters>` checks the file's hash,
+  copies it into the running turn's folder in Orion's sandbox and returns the
+  path. Orion opens it with the Read tool, as with an attached picture. Only a
+  turn that is running in this Hub can open one: `orion/hub/turn_pictures.py`
+  holds the running turns in memory, by correlation id. At most 4 per turn. The
+  folder is removed when the turn ends, or kept if Hub stopped waiting for it. The
+  next completed turn with a picture removes kept folders older than 24 hours.
+- **Show.** `show_juniper=true` puts the picture on the reply's final frame and
+  in `client_meta.attachments` on the saved rows, as
+  `{"origin": "daydream", "sha256", "caption"}`. The page draws it with
+  `static/js/orion-picture.js`. It works only on a saved chat turn with
+  Juniper: not in a curiosity run, a no-write turn, or a relayed room message.
+  Only from a page listed in `_SURFACES_THAT_DRAW_PICTURES`
+  (`orion/hub/turn_orchestrator.py`), today Hub's main chat page. So not on the
+  game page, whose chat box draws only text, not in the car, which speaks the
+  reply, and not for a script that posts to `/api/chat` without naming a page.
+- **Time limit.** Hub answers within 12 s of the tool's question, before the
+  tool's own 15 s limit. A picture that was not ready by then is refused in words
+  and never appears under the reply later. A database that stops answering does not
+  hold up the next question. Log line: `daydream_pictures_too_slow`.
+- **What it says when it cannot.** `not found`, `not opened` or `not searched`
+  with the reason. A database failure is
+  `daydream_pictures_unavailable; answer unknown`. Never an empty list.
+- **Log lines.** `daydream_pictures_introspect_answered corr=<id> turn=<turn id>
+  mode=<open|search|recent> items=<n> shown=<bool>` and
+  `daydream_pictures_refused ... reason=<words>`.
+- **Not covered.** After a page reload the chat window does not draw old
+  replies, so it does not redraw their pictures. The saved row keeps the hash.
+  Durable chat turns (nothing submits one yet) do not carry a shown picture:
+  `_generate` in `scripts/curiosity_investigation.py` returns only the text, and a
+  retried turn starts with no shown pictures (issue #5664).
 
 ### Introspect responder: `record_correction`
 

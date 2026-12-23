@@ -28,6 +28,7 @@ from orion.hub.cockpit_emit import (
     publish_cockpit_frames,
     timeline_complete_frame,
 )
+from orion.hub import turn_pictures
 from orion.hub.turn_request import build_orion_turn_request
 from orion.harness.cut_short import GOVERNOR_RESTART_CUT_CODE, GOVERNOR_RESTART_CUT_TEXT, is_cut_short_code
 from orion.schemas.context_exec import ContextExecPermissionV1
@@ -37,6 +38,7 @@ from orion.situational.context import build_situation_for_ctx, hub_settings_to_r
 from orion.harness.attachment_staging import (
     harness_attachment_fields,
     prune_staging,
+    sweep_staging,
     stage_attachments,
     refs_to_stage,
 )
@@ -906,6 +908,28 @@ def _with_staged_count(frames: list[dict[str, Any]], staged: Any) -> list[dict[s
         for frame in frames:
             if isinstance(frame, dict) and frame.get("type") == "final":
                 frame["staged_attachment_count"] = len(staged)
+    return frames
+
+
+# The pages that draw a reply's pictures (static/js/orion-picture.js, called by app.js). A page that learns to
+# draw them is added here; any other surface, and a caller that names none, cannot show one.
+_SURFACES_THAT_DRAW_PICTURES = frozenset({"hub_desktop"})
+
+
+def _reply_can_draw_a_picture(payload: dict[str, Any], turn_origin: str | None) -> bool:
+    """True only for a page known to draw one, so a receipt never says "shown" where nothing was drawn. The
+    car sends no page of its own and speaks the reply, so it is refused by its origin too."""
+    surface = payload.get("surface_context")
+    name = surface.get("surface") if isinstance(surface, dict) else None
+    return isinstance(name, str) and name in _SURFACES_THAT_DRAW_PICTURES and not str(turn_origin or "").startswith("car")
+
+
+def _with_shown_pictures(frames: list[dict[str, Any]], shown: list[dict[str, str]]) -> list[dict[str, Any]]:
+    """Put the pictures Orion chose to show on the final frame, where the page draws them (orion-picture.js)."""
+    if shown:
+        for frame in frames:
+            if isinstance(frame, dict) and frame.get("type") == "final":
+                frame["attachments"] = list(shown)
     return frames
 
 
@@ -1991,6 +2015,16 @@ async def _execute_unified_turn_body(
         source=payload.get("source"),
     )
     activity_outcome: dict[str, Any] = {"run": None, "error": "interrupted"}
+    # While the run is open, Orion's daydream_pictures tool can open an old painting for this turn, and on
+    # a saved chat turn of Juniper's it can also put that painting under the reply (issue #5432).
+    picture_turn = (
+        turn_pictures.begin(correlation_id, can_show=(
+            reading_context == "unified_chat" and utterance_origin == "juniper"
+            and not (payload.get("no_write") or payload.get("x_no_write"))
+            and _reply_can_draw_a_picture(payload, turn_origin)
+            and (client_meta or {}).get("audio_origin") != "car"))
+        if reading_binding is not None else None
+    )
     try:
         run = await dispatch_unified_harness_run(
             harness_bus,
@@ -2007,6 +2041,8 @@ async def _execute_unified_turn_body(
         _harness_run_completed = run is not None
     finally:
         activity.turn_finished(correlation_id=correlation_id, **activity_outcome)
+        if picture_turn is not None:
+            turn_pictures.end(picture_turn)
         # Do NOT unregister the step queue here. Governor may still be publishing
         # trailing motor hops (and Soft HUD needs them) until run_unified_turn
         # finishes draining. Unregister + forget happen there after drain flush.
@@ -2020,8 +2056,9 @@ async def _execute_unified_turn_body(
         # Hub shutting down -- in both cases the governor's
         # claude process is still going, and deleting the directory out from
         # under it turns a not-yet-issued Read into file-not-found.
-        if staging_attempted and _harness_run_completed:
+        if (staging_attempted or (picture_turn is not None and picture_turn.staged)) and _harness_run_completed:
             await asyncio.to_thread(prune_staging, correlation_id)
+            await asyncio.to_thread(sweep_staging)  # what earlier turns that never completed left behind
 
     async def _finish_cockpit(run_obj: HarnessRunV1 | None, *, success: bool) -> None:
         if run_obj is not None and cockpit_run_holder is not None:
@@ -2066,6 +2103,12 @@ async def _execute_unified_turn_body(
     # _success_frames/_publish_unified_turn_chat_history so the final frame,
     # the persisted chat_history_log row, AND HarnessRunRequestV1.mode
     # (consumed by orion-harness-governor's own grammar trace) all agree.
+    shown_pictures = list(picture_turn.shown) if picture_turn is not None else []
+    if shown_pictures:
+        # A copy: the caller's dict is its own reply stamp. Every envelope of the turn gets this one, because
+        # orion-sql-writer keeps the last client_meta it sees, it does not merge them.
+        client_meta = {**(client_meta or {}),
+                       "attachments": [*((client_meta or {}).get("attachments") or []), *shown_pictures]}
     if run.final_text:
         _log_prime_citations(prime_block, run.final_text, correlation_id=correlation_id)
     if run.finalize_degraded_reason and run.final_text:
@@ -2094,7 +2137,7 @@ async def _execute_unified_turn_body(
             "reason": run.finalize_degraded_reason,
         }
         await _finish_cockpit(run, success=True)
-        return _with_staged_count([
+        return _with_shown_pictures(_with_staged_count([
             degraded_frame,
             *_success_frames(
                 run,
@@ -2103,7 +2146,7 @@ async def _execute_unified_turn_body(
                 mode_tag=mode_tag,
                 retain_fetch_text=reading_only,
             ),
-        ], staged_attachments if staging_attempted else None)
+        ], staged_attachments if staging_attempted else None), shown_pictures)
     if not run.finalize_ran or not run.final_text:
         _log_promise_ledger_skip(promise_view, correlation_id, "harness_error")
         await _finish_cockpit(run, success=False)
@@ -2131,13 +2174,13 @@ async def _execute_unified_turn_body(
         persist_attempt=persist_attempt,
     )
     await _finish_cockpit(run, success=True)
-    return _with_staged_count(_success_frames(
+    return _with_shown_pictures(_with_staged_count(_success_frames(
         run,
         correlation_id=correlation_id,
         fcc_model_label=resolved_model_label,
         mode_tag=mode_tag,
         retain_fetch_text=reading_only,
-    ), staged_attachments if staging_attempted else None)
+    ), staged_attachments if staging_attempted else None), shown_pictures)
 
 
 def _durable_chat_withhold_reason(run: HarnessRunV1, text: str, *, retry_remains: bool) -> str | None:

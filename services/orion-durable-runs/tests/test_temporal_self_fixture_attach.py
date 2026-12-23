@@ -97,3 +97,13 @@ def test_a_dropped_fixture_attach_is_logged_with_its_state_word_never_the_captio
     assert "unknown state word 'off'" in caplog.text
     assert "<not a word, 15 chars>" in caplog.text
     assert "private" not in caplog.text
+
+
+def test_a_fixture_row_keeps_a_shown_painting_by_hash_only():
+    rows = table_rows({"chat_turn": [{
+        "id": "1", "created_at": "2026-10-09T12:00:00", "has_prompt": False, "unsolicited": True,
+        "attachments": [{"origin": "daydream", "sha256": SHA, "caption": "a private scene"},
+                        {"sha256": "ef" * 32, "filename": "me.png"}, {"origin": "daydream", "sha256": "a private scene"}],
+    }]})
+    assert rows["chat_history_log"][0]["client_meta"] == {
+        "unsolicited": True, "attachments": [{"origin": "daydream", "sha256": SHA}]}

@@ -156,6 +156,34 @@ def _attach_record(row: Row) -> dict[str, str] | None:
     return {"sha256": sha, "state": state}
 
 
+MAX_SHOWN_PICTURES = 4
+
+
+def _shown_to_juniper(row: Row) -> list[dict[str, str]]:
+    """The hashes of Orion's own paintings this message carried to Juniper (``client_meta.attachments``).
+
+    Only ``origin: "daydream"`` with a 64-hex sha counts, in order, once each, at most
+    ``MAX_SHOWN_PICTURES``. Juniper's own uploads carry no such origin and never appear. The
+    caption stays out: a chat_turn is text-free. The row says the message carried the picture. It
+    does not say that her browser drew it, or that she looked.
+    """
+    raw = _json(row.get("attachments"))
+    out: list[dict[str, str]] = []
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict) or item.get("origin") != "daydream":
+            continue
+        sha = item.get("sha256")
+        sha = sha.strip().lower() if isinstance(sha, str) else ""
+        if not re.fullmatch(r"[0-9a-f]{64}", sha):
+            _log.warning("chat_turn shown picture dropped: sha256 is not 64 hex row=%s", row.get("id"))
+            continue
+        if {"sha256": sha} not in out:
+            out.append({"sha256": sha})
+    if len(out) > MAX_SHOWN_PICTURES:
+        _log.warning("chat_turn shown pictures cut from %d to %d row=%s", len(out), MAX_SHOWN_PICTURES, row.get("id"))
+    return out[:MAX_SHOWN_PICTURES]
+
+
 def chat_turn(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """chat_history_log. Time: created_at (naive UTC). No text copied.
 
@@ -167,6 +195,12 @@ def chat_turn(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None
     When the row carries ``attach``, the payload gains ``{"sha256", "state"}`` only. The
     caption stays out. A row with no attach (every row before daydream outreach) keeps
     the payload it has today.
+
+    ``shown_to_juniper`` is ``[{"sha256"}]``: the paintings this message carried to her. ``attach``
+    is the other fact, whether *Orion* was shown the picture on that turn. A row with no
+    ``shown_to_juniper`` means NOT RECORDED, never "she got no picture": Hub has
+    written ``client_meta.attachments`` since PR #5725 went live (2026-12-23 03:19Z). Her page drew no
+    daydream picture before that, so there is nothing to back-fill.
     """
     session = row.get("session_id") or None
     speaker = _speaker(row)
@@ -174,6 +208,9 @@ def chat_turn(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None
     attach = _attach_record(row)
     if attach is not None:
         payload["attach"] = attach
+    shown = _shown_to_juniper(row)
+    if shown:
+        payload["shown_to_juniper"] = shown
     return _event(
         kind="chat_turn", table="chat_history_log", ref=row.get("id"), at=row.get("created_at"),
         tz_name=tz_name, correlation_id=row.get("correlation_id") or None,

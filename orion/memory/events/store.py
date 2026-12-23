@@ -25,9 +25,9 @@ import re
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Literal, Optional, get_args
+from typing import Any, Iterable, Literal, Optional, Sequence, get_args
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from orion.schemas.memory_event import EventGraphV1, StoryConversationV1, StoryInputV1, StoryThingV1
 
@@ -37,13 +37,6 @@ Kind = Literal["several_chats", "two_similar", "two_in_one_chat", "no_event", "c
 KINDS: tuple[str, ...] = get_args(Kind)
 N_TUNING, N_HELD_OUT, N_GROUP_FIRST = 4, 6, 2
 _ID = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
-# Juniper's open choices about what passing means (issue #5796), by the step that waits for them. Take one out in
-# the commit that puts her answer into the code.
-OPEN_CHOICES: dict[str, tuple[str, ...]] = {
-    "first_draft": ("3, causes written down before the draft",),   # of a story she groups first: no draft can be taken back
-    "lock": ("1, an event made from details you left out", "2, wrong times"),
-    "held_out": ("4, events from other conversations",),
-}
 
 
 class Refused(RuntimeError):
@@ -70,8 +63,20 @@ class Draft(_Record):
     answers_cut_off: int = 0             # tries that hit the limit before one fitted
 
 
+class FirstCause(_Record):
+    """A cause or a meaning she saw before any draft. An end is a detail, or the name of one of her groups."""
+
+    from_end: str
+    relation: Literal["led_to", "meant"]
+    to_end: str
+
+
+FIRST_CAUSES = 6   # lines for causes and meanings on the first grouping page
+
+
 class BlankGrouping(_Record):
     groups: dict[str, Optional[str]]     # detail -> her group name, or None for "no event"
+    causes: list[FirstCause]             # empty: she looked, and saw none
     made_at: datetime
 
 
@@ -163,7 +168,13 @@ class GoldStore:
 
     def _load(self, folder: str, story_id: str, model: Any) -> Any:
         path = self._path(folder, story_id)
-        return model.model_validate_json(path.read_text(encoding="utf-8")) if path.exists() else None
+        if not path.exists():
+            return None
+        try:
+            return model.model_validate_json(path.read_text(encoding="utf-8"))
+        except ValidationError as exc:   # the field names only: the rest of the message can quote the story
+            fields = sorted({str(x["loc"][0]) if x["loc"] else "the whole file" for x in exc.errors()})
+            raise Refused(f"{folder}/{path.name} does not fit this version of the test. Wrong or missing: {', '.join(fields)}.") from None
 
     def _save(self, folder: str, story_id: str, record: BaseModel) -> None:
         write_private(self._path(folder, story_id), record.model_dump_json(indent=1))
@@ -232,15 +243,13 @@ class GoldStore:
             raise Refused("Juniper has started on this story already, so a draft would come too late.")
         if plan.group_first and self.blank(story_id) is None:
             raise Refused("Juniper groups this story by hand before any draft of it is made.")
-        if plan.group_first and (waiting := still_open("first_draft")):
-            raise Refused(" ".join(waiting))
 
-    def save_blank(self, story_id: str, groups: dict[str, Optional[str]]) -> None:
+    def save_blank(self, story_id: str, groups: dict[str, Optional[str]], causes: Sequence[FirstCause] = ()) -> None:
         if self.blank(story_id) is not None:
             raise Refused("Your first grouping of this story is saved and is kept as it was.")
         if self.draft(story_id) is not None or self.gold(story_id) is not None:
             raise Refused("There is a draft or a saved version of this story already, so a first grouping would not be a first look.")
-        self._save("blank", story_id, BlankGrouping(groups=groups, made_at=now()))
+        self._save("blank", story_id, BlankGrouping(groups=groups, causes=list(causes), made_at=now()))
 
     def save_gold(self, story_id: str, graph: EventGraphV1, *, right: bool) -> None:
         self._refuse_if_locked(story_id)
@@ -338,24 +347,41 @@ def _conversations(inputs: InputStore, ids: Iterable[str]) -> list[str]:
 
 
 def held_out_outcomes(ledger: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Each held-out run in order, with its latest verdict (None while unfinished)."""
+    """Each held-out run in order, with its latest verdict: None while unfinished, VOID while the test's own two counts of
+    it disagree. A void run is not one of the two failures."""
     runs: dict[str, dict[str, Any]] = {}
     for e in ledger:
         if e["what"] == "started" and e["part"] == "held_out":
             runs[e["run_id"]] = {**e, "verdict": None}
         elif e["what"] in ("finished", "judged") and e["run_id"] in runs:
             runs[e["run_id"]]["verdict"] = e["verdict"]
+        elif e["what"] == "counts_disagree" and e["run_id"] in runs:
+            runs[e["run_id"]]["verdict"] = "VOID"
     return list(runs.values())
+
+
+def since_the_last_pass(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A pass closes a round. A builder changed after it starts a new one, with the same two tries."""
+    passed = [i for i, r in enumerate(runs) if r["verdict"] == "PASS"]
+    return runs[passed[-1] + 1:] if passed else runs
+
+
+def _failed_twice(runs: list[dict[str, Any]]) -> Optional[str]:
+    if sum(r["verdict"] == "FAIL" for r in since_the_last_pass(runs)) < 2:
+        return None
+    if any(r["verdict"] == "PASS" for r in runs):
+        return "The changed builder failed twice, so the change ends here. Put back the builder that passed."
+    return "The builder failed twice, so this design ends here, and no table is created."
 
 
 def lock_problems(inputs: InputStore, gold: GoldStore) -> list[str]:
     """Everything that still stands between the stories and locking them, in plain words."""
     ledger = gold.ledger()
     locks = [e for e in ledger if e["what"] == "locked"]
-    fails = [r for r in held_out_outcomes(ledger) if r["verdict"] == "FAIL"]
-    if len(fails) >= 2:
-        return ["The builder failed twice, so this design ends here."]
-    if locks and not any(r["set_id"] == locks[-1]["set_id"] for r in fails):
+    runs = held_out_outcomes(ledger)
+    if ended := _failed_twice(runs):
+        return [ended]
+    if locks and not any(r["set_id"] == locks[-1]["set_id"] and r["verdict"] in ("FAIL", "PASS", "VOID") for r in runs):
         return ["Six stories are already locked."]
     used = {i for e in locks for i in e["held_out"]}
     plans = [p for p in gold.plans() if p.story_id not in used]
@@ -389,15 +415,11 @@ def lock_problems(inputs: InputStore, gold: GoldStore) -> list[str]:
         problems.append("The same conversation is in two stories.")
     earlier = {c for e in locks for c in e["held_out_conversations"]}
     if earlier & set(chats):
-        problems.append("A story uses a conversation from the held-out stories of the failed test.")
+        problems.append("A story uses a conversation from the held-out stories of an earlier test.")
     tuned = {c for e in locks for c in e["tuning_conversations"]}
     if tuned & set(_conversations(inputs, [p.story_id for p in held])):
         problems.append("A held-out story uses a conversation the builder was tuned on.")
-    return problems + still_open("first_draft", "lock")
-
-
-def still_open(*steps: str) -> list[str]:
-    return [f"Your choice {c}, is still open (issue #5796)." for step in steps for c in OPEN_CHOICES[step]]
+    return problems
 
 
 def unanswered(story: StoryInputV1, graph: EventGraphV1) -> Optional[str]:
@@ -431,49 +453,51 @@ def refuse_if_changed(inputs: InputStore, gold: GoldStore, locked: dict[str, Any
             raise Refused(f"{story_id} changed after it was locked. The result would mean nothing.")
 
 
-def tuned_cleanly(ledger: list[dict[str, Any]], builder_sha: str) -> bool:
-    """This exact builder got through the tuning stories with no failed build, the last time it tried. A held-out
-    failure is one of two there will ever be, so an answer that is too long for the model is found out here."""
+def clean_tuning_run(ledger: list[dict[str, Any]], builder_sha: str) -> Optional[str]:
+    """The last tuning run of this exact builder, if it had no failed build. A held-out failure is one of two
+    there will ever be, so an answer that is too long for the model is found out here."""
     mine = {e["run_id"] for e in ledger if e["what"] == "started" and e["part"] == "tuning" and e["builder_sha"] == builder_sha}
     last = next((e for e in reversed(ledger) if e["what"] == "finished" and e["run_id"] in mine), None)
-    return last is not None and all(r["ok"] for r in last["rows"] if r["check"] == "builds_that_failed")
+    return last["run_id"] if last and all(r["ok"] for r in last["rows"] if r["check"] == "builds_that_failed") else None
 
 
 def permission(inputs: InputStore, gold: GoldStore, part: Part, builder_sha: str) -> dict[str, Any]:
-    """The locked set to run, plus ``resume``: the unfinished run to carry on with, or None. Refused when the
-    test's rules say no. This is the stop rule: one change to the builder after a failure, on six new
-    stories, and a second failure ends the design."""
+    """The locked set to run, plus ``resume``: the unfinished run to carry on with, or None, and ``tuning_run``: where
+    a new held-out run takes its events from other stories. Refused when the test's rules say no. This is the stop
+    rule: one change to the builder after a failure, on six new stories, and a second failure ends the design. A
+    builder changed after a pass also needs six new stories."""
     ledger = gold.ledger()
     locks = [e for e in ledger if e["what"] == "locked"]
     if not locks:
         raise Refused("The six held-out stories are not locked yet. That comes before the builder's first run.")
     current = locks[-1]
     runs = held_out_outcomes(ledger)
-    fails = [r for r in runs if r["verdict"] == "FAIL"]
-    if len(fails) >= 2:
-        raise Refused("The builder failed twice on held-out stories. The design ends here, and no table is created.")
+    if ended := _failed_twice(runs):
+        raise Refused(ended)
     if part == "tuning":
         unfinished = [e for e in ledger if e["what"] == "started" and e["part"] == "tuning"
                       and not any(f["what"] == "finished" and f["run_id"] == e["run_id"] for f in ledger)]
         same = [e["run_id"] for e in unfinished if e["builder_sha"] == builder_sha]
         return {**current, "resume": same[-1] if same else None}
-    if any(r["verdict"] == "PASS" for r in runs):
-        raise Refused("The held-out test has already passed. Running it again could only spoil that.")
-    if waiting := still_open(*OPEN_CHOICES):
-        raise Refused(" ".join(waiting))
+    if any(r["verdict"] == "PASS" and r["builder_sha"] == builder_sha for r in runs):
+        raise Refused("This exact builder has already passed. Running it again could only spoil that.")
     refuse_if_changed(inputs, gold, current)
     open_runs = [r for r in runs if r["verdict"] is None]
     if open_runs:
         if open_runs[-1]["builder_sha"] != builder_sha:
-            raise Refused("A held-out run is half done with an earlier version of the builder. Put that version back and finish it first.")
+            raise Refused("A held-out run is half done with an earlier version of the builder. Put that version back, with its model server's settings, and finish it first.")
         return {**current, "resume": open_runs[-1]["run_id"]}
+    if runs and runs[-1]["verdict"] == "VOID" and runs[-1]["set_id"] == current["set_id"] and runs[-1]["builder_sha"] == builder_sha:
+        return {**current, "resume": runs[-1]["run_id"]}   # if the scorer was wrong and is mended, no model is asked again
     if any(r["verdict"] == "NEEDS_JUDGEMENT" for r in runs):
         raise Refused("The last held-out run waits for your answers on the judging page.")
-    if fails:
-        if current["set_id"] == fails[-1]["set_id"]:
-            raise Refused("The builder failed on these six stories. It needs six new ones, locked, before another run.")
-        if builder_sha == fails[-1]["builder_sha"]:
-            raise Refused("Nothing about the builder has changed since it failed. Another run would only be another try at luck.")
-    if not tuned_cleanly(ledger, builder_sha):
+    if runs and current["set_id"] == runs[-1]["set_id"]:
+        raise Refused("The builder failed on these six stories. It needs six new ones, locked, before another run." if runs[-1]["verdict"] == "FAIL"
+                      else "The run on these six stories is void, and the builder has changed since. It needs six new ones, locked." if runs[-1]["verdict"] == "VOID"
+                      else "An earlier builder passed on these six stories. A changed one needs six new ones, locked.")
+    if any(r["verdict"] == "FAIL" and r["builder_sha"] == builder_sha for r in runs):
+        raise Refused("Nothing about the builder has changed since it failed. Another run would only be another try at luck.")
+    tuning_run = clean_tuning_run(ledger, builder_sha)
+    if tuning_run is None:
         raise Refused("This version of the builder has not finished the tuning stories without a failed build. Run those first.")
-    return {**current, "resume": None}
+    return {**current, "resume": None, "tuning_run": tuning_run}

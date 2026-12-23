@@ -7,7 +7,8 @@ stored as numbers, not names.
 
     DSN=postgresql://... python3 evals/face_model_trial/export.py <bundle dir>
 
-The role in DSN must be able to read vision_crop_observation (orion_readonly has no grant on it).
+Run it on athena, from services/orion-sql-writer: it needs the vision host's picture folder. The role in
+DSN must be able to read vision_crop_observation (orion_readonly has no grant on it).
 """
 from __future__ import annotations
 
@@ -35,17 +36,33 @@ def _stack(rows: list, col: int) -> np.ndarray:
     return np.array([r[col] if r[col] is not None else [np.nan] * dim for r in rows], dtype=np.float32)
 
 
-def album_people(exemplars: list, not_people: set) -> dict:
-    """crop id -> person. As in the live album, a picture Juniper said is not X is never X."""
+def album_people(exemplars: list, not_people: set) -> tuple:
+    """(crop id -> person, how many crops carried two names). As in the live album, a picture
+    Juniper said is not X is never X. The live album can hold one crop under two names. Nobody
+    knows which is true, so the trial drops it."""
     key = lambda r: (r["person"].strip().casefold(), r["crop_id"])  # noqa: E731
     refused = {key(r) for r in exemplars if r["polarity"] == -1}
-    return {r["crop_id"]: r["person"] for r in exemplars
-            if r["polarity"] == 1 and key(r) not in refused and key(r)[0] not in not_people}
+    names: dict = {}
+    for r in exemplars:
+        if r["polarity"] == 1 and key(r) not in refused and key(r)[0] not in not_people:
+            names.setdefault(r["crop_id"], {}).setdefault(key(r)[0], r["person"].strip())
+    one = {crop: next(iter(n.values())) for crop, n in names.items() if len(n) == 1}
+    return one, len(names) - len(one)
+
+
+def face_file(ref, files: dict):
+    """The saved picture for a stored reference, or None. None is normal when there is no
+    reference: the host saves at most one face picture per camera every 10 seconds."""
+    return files.get(ref.split(":")[-1]) if ref else None
 
 
 def main() -> int:
     if len(sys.argv) != 2:
         print(__doc__)
+        return 2
+    files = {p.stem: str(p) for p in THUMBS.rglob("*") if p.is_file()}
+    if not files:
+        print(f"no pictures under {THUMBS}: set VISION_CROP_THUMB_DIR to the vision host's crop_thumbs folder")
         return 2
     out = Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
@@ -55,20 +72,24 @@ def main() -> int:
         conn.execute(text("SET TRANSACTION READ ONLY"))
         exemplars, _ = pm.desired_exemplars(conn, tz)
         not_people = pm.not_a_person_names(conn)
-        person = album_people(exemplars, not_people)
+        person, two_names = album_people(exemplars, not_people)
         ids = list(person)
         for i in range(0, len(ids), 1000):
             rows += conn.execute(QUERY, {"ids": ids[i:i + 1000]}).fetchall()
     if not rows:
         print("no labelled crops")
         return 2
-    files = {p.stem: str(p) for p in THUMBS.rglob("*") if p.is_file()}
     code = {name: i for i, name in enumerate(sorted(set(person.values())))}
     meta = [{"p": code[person[r[0]]], "cam": r[1], "day": r[2].astimezone(tz).date().isoformat(), "ind": r[3],
-             "fthumb": files.get(r[4].split(":")[-1]) if r[4] else None} for r in rows]
+             "fref": bool(r[4]), "fthumb": face_file(r[4], files)} for r in rows]
     np.savez(out / "vec.npz", **{k: _stack(rows, c) for k, c in COLUMNS.items()})
     (out / "meta.json").write_text(json.dumps({"meta": meta}))
-    print(f"{len(meta)} crops, {len(code)} people, {sum(m['fthumb'] is not None for m in meta)} face pictures")
+    found, lost = (sum(m["fref"] and (m["fthumb"] is None) is gone for m in meta) for gone in (False, True))
+    print(f"{len(meta)} crops, {len(code)} people, {found} face pictures; {two_names} crops dropped for carrying two names; "
+          f"{lost} face pictures named in the database but not on disk")
+    if lost and not found:
+        print(f"none of the named pictures are under {THUMBS}: wrong folder")
+        return 2
     return 0
 
 

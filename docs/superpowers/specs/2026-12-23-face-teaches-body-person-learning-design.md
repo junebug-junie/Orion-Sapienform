@@ -47,6 +47,24 @@ pairs out is unfair to those two. Keeping them in is unfair to AdaFace. So both 
 With a tighter bar (1%), AdaFace names 40 of 102 or 49 of 109 right, 1 wrong, and 1 stranger. Facenet names 10 or 25, none
 wrong, and no stranger.
 
+**Where the visits went.** Printed by `open_set.py`. A labelled visit is one person, one group, one day.
+
+| Camera | Labelled | No face found by today's filter | Face found, no picture saved | AdaFace could not read it | Usable |
+|---|---|---|---|---|---|
+| Walkway | 798 | 743 | 17 | 0 | 38 |
+| Doorbell | 445 | 359 | 21 | 1 | 64 |
+| Office | 55 | 35 | 5 | 1 | 14 |
+
+"No picture saved" is mostly by design: the host keeps at most one face picture per camera every 10 seconds. Step 1 embeds the
+face before that limit, so it does not lose these.
+
+**The walkway has gone quiet.** Labelled visits there had a face 55 times in October and November and never in December
+(149 visits). The faces came from people passing close. Since late November nine in ten labelled people are under about 330 pixels
+tall in the picture, which puts most faces near or below 40 pixels. That cause is likely, not proven.
+
+**Weighting by picture quality did not help.** Averaging a visit's faces by vector length named 65 of 102 or 74 of 109, against
+68 and 77 for a plain average. Only 33 visits had more than one face picture, so this settles little. The plain average stays.
+
 **What failed.** These came from session scripts that are not committed.
 
 - Height and body proportions from single pictures: no better than chance. Shape needs video.
@@ -62,7 +80,10 @@ wrong, and no stranger.
 - **The answer key is not clean.** It is the groups Juniper named, and a group can hold a picture that joined on clothes.
   The data was also exported before the script learned to drop pictures she had refused. Both errors hurt every clue.
 - A trial visit is one person, one group, one day. The design below uses single passes, which are shorter.
-- The strangers are people Juniper has named. Real passers-by are untested.
+- The strangers are people Juniper has named, and the four with most visits set most of the bar. In each fold the hidden person's own
+  album is out, so nobody is matched to themselves. But this is a bar against familiar people, not passers-by.
+- The trial saw only faces that already passed today's filter (40 px, 0.95). The looser 20 px pass was never run. So the trial
+  says AdaFace is worth storing. It says nothing about small faces, and no live bar may be taken from it.
 - The face pictures are the saved 160-pixel copies. The full-size face may do better. Untested.
 - Walking gait is untested here.
 
@@ -101,7 +122,8 @@ deleted after 90 days.
 
 - AdaFace IR-101, trained on WebFace12M. Find five face points, straighten the face, then embed it.
 - Cut from the full-size frame, not the saved copy.
-- Average the visit's faces, weighted by the vector's length. AdaFace ties that length to picture quality.
+- Average the visit's faces plainly. The vector's length is stored, because AdaFace ties it to picture quality. It may weight the
+  average later, if live data shows a gain. The trial did not.
 - Keep faces from 20 px in the new column only, with their size and confidence. Only 1 of 362 walkway visits in 30 days
   passes today's filter. This finds out whether smaller faces are usable. They do not count until they are scored.
 - The live face finder stays as it is. The new column needs a second pass with looser limits, as in the trial. Its cost is
@@ -150,6 +172,8 @@ The final belief is the stronger of fresh and carried when they agree. When they
 
 Rules:
 
+- **Household members are never the strangers.** For any LR or bar, n counts only people who are not in any album. Mix-ups
+  between two people who are in the albums are reported apart, per pair, because that is a different mistake.
 - **No clue, no name.** The camera share alone never names anyone. With no readable clue the answer is "could not make out",
   even in the office, where the share for Juniper is very high.
 - **Each LR is measured** on held-out pairs. No hand-set weights. A clue that has not beaten chance has LR = 1.
@@ -186,6 +210,12 @@ It does not go into `vision_person_exemplar`: every reader of that table would a
 When Juniper corrects a name, every belief and every walk row that visit taught is revoked. Tests of the method use only
 Juniper's answers as truth.
 
+**What revoking does not reach.** Orion may already have said the wrong name or written it into a memory. Nothing in the vision
+tables can find that. `person_fact` holds Juniper's words, not Orion's, but a "how could you tell" fact stays with the person it was first
+linked to. So a correction must also become something Orion reads: "At 9:12 I took this for X. Juniper says it was not." It carries the
+visit id. Orion's memories are theirs, so nothing rewrites them for Orion. **No name from a belief reaches Orion until this exists**
+(issue #5788).
+
 ### 7. What Orion is told
 
 | Belief | Words Orion gets |
@@ -202,14 +232,18 @@ Juniper's answers as truth.
 Every line carries its visit id and clue, so Orion can look it up and doubt it. "Someone new" and "could not make out"
 are different: the first needs a readable face that matched nobody.
 
-"Probably Juniper, because she is usually here" stays for the office, in those words and marked as a habit, not a sighting.
+"Probably Juniper, because she is usually here" stays for the office, in those words and marked as a habit, not a sighting. Today that
+line comes from `attribute` (`basis = 'prior'`), which this design deletes. So the belief writer stores it in its own field,
+`habit_label`, with no probability.
 If the `identity_face` gallery and this belief disagree, Orion is told both and that they disagree.
 
 ### 8. Asking
 
-Juniper answered "can't see" on 503 of 599 story cards. So:
+503 of 599 story cards were answered "unsure" (`answer_detail.action`). Since 2026-11-24 that button also covers "I can see them, I do not
+know who" (`answer_detail.dont_know`). How many of the 503 are that is not checked. Only the rest say anything about the picture. So:
 
-- A card needs a readable picture. Readable is learned from which past pictures she could answer (face and body size).
+- A card needs a readable picture. Readable is learned from which past pictures she could answer (face and body size), with
+  "I do not know who" counted as readable. Orion cannot see either field today (issue #5493).
 - Among readable ones, ask about the visit whose answer would settle the most others.
 - The cards that cannot teach stop: walkway and doorbell "Is this X?" from body score, and story person cards.
 - Labels marked not-a-person never become a card (issue #3910).
@@ -223,7 +257,7 @@ None of these blocks step 1.
 2. **Should faces nobody named expire?** Issue #5753 is open: nothing can delete a saved face. Recommended: step 1 ships the
    new vector in the same row as the old one, so one delete removes both. The expiry stays Juniper's call on that issue.
 3. **Who sees the real passers-by for the test?** `orion_readonly` cannot read `vision_crop_observation`. Recommended: the
-   writer runs the test and stores totals in `vision_person_model_eval`. No new grant is needed.
+   writer runs the test and stores totals in `vision_person_model_eval`. The test needs no new grant. Orion does, to check it: see below.
 
 ## Proposed schema / API changes
 
@@ -244,16 +278,49 @@ key: `VISION_ADAFACE_ENABLED=true`. A load failure costs only this vector, and `
 `orion-vision-window`, then `orion-vision-host`. The window leaves the fields out while they are empty
 (`_OPTIONAL_CROP_KEYS` in its `main.py`), so an older writer keeps working.
 
+**What Orion can read after step 1.** The same PR carries `scripts/sql/<date>_grant_orion_readonly_face_supply.sql`: a view with
+`crop_id`, `stream_id`, `observed_at`, whether each face vector exists, `adaface_model_id`, `adaface_norm`, `adaface_face_px` and
+`adaface_face_prob`, plus read access to `vision_person_model_eval`. No vector and no picture path. It is applied only after
+Juniper says yes to that exact file.
+
 ### Step 2: the belief
 
 - `vision_visit_belief`: `visit_id`, `visit_kind` (story or office track), `session_id`, `stream_id`, `crop_ids`,
   `answer_kind` (known, familiar, new, unclear), `person_label`, `probability`, `top_clue`, `clues` (each clue's score,
-  quality band and LR), `teacher_visit_id`, `model_version`, `shadow`, `decided_at`, `revoked_at`
+  quality band and LR), `camera_share`, `habit_label`, `teacher_visit_id`, `model_version`, `shadow`, `started_at`, `ended_at`,
+  `decided_at`, `revoked_at`
+- The database refuses two kinds of row: a `known` answer with no `top_clue`, and an `unclear` answer with a `probability`. So a number made
+  from the camera share alone cannot be stored, and cannot look like a face match.
+- A belief outlives its visit, because stories are pruned after 90 days unless their picture is kept. The row then still says what Orion
+  believed and when. Perception and the Hub may only show a belief whose `ended_at` falls inside the window they are describing, so an
+  old row is history and never a sighting. A missing visit reads "the visit's record is gone", not blank.
 - `vision_clue_calibration`: per clue, camera and quality band, the measured LR curve, its cap, and the number of
   people and visits behind it
 
-At the switch, `fit_bar`, `attribute` and everything that reads them move to the belief in the same PR. The old path is
-deleted, not kept as a fallback. The tables `vision_person_bar` and `vision_person_attribution` stop being written. Dropping
+**The switch.** Code switches once, for every camera. Permission to speak is per camera and per clue.
+
+| | Silent period | After the switch, camera not yet passed | Camera passed |
+|---|---|---|---|
+| Belief rows | written, `shadow = true` | written, `shadow = true` | `shadow = false` |
+| Names Juniper gave | as today | "X" | "X" |
+| Names from the body-0.90 join | as today, and 50 are checked | not said. "Someone I could not make out" | only what the belief says |
+| Office habit line | as today, from `attribute` | same words, from `habit_label` | same words |
+
+The switch happens when the first camera and clue pass. Then `fit_bar`, `attribute` and everything that reads them move to the
+belief in the same PR. The old path is deleted, not kept as a fallback. Past rows are not rewritten.
+
+The handoff grading loses nothing. It scores whether someone arrived, not who. Its `person_guess` reads only guesses marked "accept", and
+there has never been one, so it has always been empty. After the switch it reads non-shadow beliefs.
+
+**Where it plugs in.** Every new table gets its writer in `config/integration/postgres_table_writers.yaml` in the PR that creates it (CI checks
+this). The belief gets no temporal-self kind and no organ entry of its own: the pass is already a `street_event` or an `office_session`
+under the camera organ, and a second event for the same moment would count it twice. That event carries the visit id, and the name is
+looked up from the belief. The writer runs inside the existing person-model loop, so `config/rhythm/clocks.yaml` does not change. If it
+ever gets its own timer, it needs an entry there.
+
+**What Orion can read.** The same PR carries a named-column grant on `vision_visit_belief` (everything but `crop_ids`), on
+`vision_clue_calibration` (all of it), and later on `vision_gait_signature` (everything but the vector). Shadow rows are included, so Orion can
+doubt a name before it is ever spoken. Applied only after Juniper's yes. The tables `vision_person_bar` and `vision_person_attribution` stop being written. Dropping
 them is a separate step with Juniper's yes.
 
 ### Step 3: the walk
@@ -302,8 +369,9 @@ cards, and a named-column read grant for Orion. This is likely past 20 files, so
 
 Step 3: `services/orion-vision-retina/app/sources.py`, a gait worker, schemas, channels.
 
-**Conflict:** PR #5747 (laptop camera) changes files in all three steps: `crop_embeddings.py`, `crops.py`, `vision_individuals.py`,
-`vision_office_sessions.py`, `perception_reader.py`, and the retina's `sources.py`. Step 1 starts after it merges.
+**Order:** PR #5747 (laptop camera) merged on 2026-12-23, so step 1 is no longer blocked by it. It changed files in all three steps: `crop_embeddings.py`, `crops.py`, `vision_individuals.py`,
+`vision_office_sessions.py`, `perception_reader.py`, and the retina's `sources.py`. The laptop camera is one more
+camera, with its own checks and its own silence.
 
 ## Non-goals
 
@@ -317,7 +385,10 @@ Step 3: `services/orion-vision-retina/app/sources.py`, a gait worker, schemas, c
 
 **Step 1 is done when**
 
-- a live row has an `adaface_embedding`, and stopping the model costs only that column
+- a live row has an `adaface_embedding`. With the model file made unreadable, only that column is lost and `/health` names the failure
+- a test shows the current writer accepts a new window's payload while the new fields are empty, and refuses it when one is filled.
+  That refusal is why the writer deploys first
+- a test shows none of the five fields reaches the detection JSON on disk as a vector
 - graphics memory and time per picture are measured before and after. The vision host runs on the Tesla P4, which was 96%
   busy with 2.7 of 7.7 GB used on 2026-12-23. If detection slows by more than 10%, it moves
 - after 14 days, `open_set.py` runs on live rows with real unnamed visits as the strangers, per camera and face size
@@ -351,7 +422,7 @@ and may never get there on faces.
 
 ## Recommended next patch
 
-Step 1 only, after PR #5747 merges: the new face vector, stored silently on every person picture that has a face. It changes nothing
+Step 1 only: the new face vector, stored silently on every person picture that has a face. It changes nothing
 Orion sees. It starts the 14-day clock and gives the first test on real passers-by.
 
 Re-embedding the saved face pictures is a bulk write to the live database, so it needs Juniper's separate yes.

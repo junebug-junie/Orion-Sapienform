@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import math
 from pathlib import Path
 
@@ -83,7 +84,46 @@ def test_a_face_adaface_cannot_read_is_counted_not_hidden() -> None:
 def test_a_picture_juniper_refused_is_never_that_person() -> None:
     rows = [{"person": "Ann", "crop_id": "1", "polarity": 1}, {"person": "ann ", "crop_id": "1", "polarity": -1},
             {"person": "Ann", "crop_id": "2", "polarity": 1}, {"person": "Wreath", "crop_id": "3", "polarity": 1}]
-    assert _load("export").album_people(rows, {"wreath"}) == {"2": "Ann"}
+    assert _load("export").album_people(rows, {"wreath"}) == ({"2": "Ann"}, 0)
+
+
+def test_a_picture_under_two_names_is_dropped_and_counted() -> None:
+    rows = [{"person": "Ann", "crop_id": "1", "polarity": 1}, {"person": "Bea", "crop_id": "1", "polarity": 1},
+            {"person": "Ann", "crop_id": "2", "polarity": 1}, {"person": "ann ", "crop_id": "2", "polarity": 1}]
+    assert _load("export").album_people(rows, set()) == ({"2": "Ann"}, 1)
+
+
+def test_export_stops_when_the_picture_folder_is_empty(tmp_path, monkeypatch, capsys) -> None:
+    export = _load("export")
+    monkeypatch.setattr(export, "THUMBS", tmp_path)
+    monkeypatch.setattr(export.sys, "argv", ["export.py", str(tmp_path / "bundle")])
+    monkeypatch.delenv("DSN", raising=False)                                # must stop before the database
+    assert export.main() == 2
+    assert "no pictures under" in capsys.readouterr().out
+    assert not (tmp_path / "bundle").exists()
+
+
+def test_every_labelled_visit_is_counted_once_in_the_losses() -> None:
+    meta = [{"p": i, "ind": str(i), "day": "d1", "cam": "door", "fthumb": t}
+            for i, t in enumerate((None, None, "a.jpg", "b.jpg", "c.jpg"))]
+    ok, nan = [1.0, 0.0], [np.nan, np.nan]
+    row = ev.losses(meta, np.array([nan, ok, ok, ok, ok]), np.array([nan, nan, nan, ok, ok]),
+                    np.array([ok, ok, ok, nan, ok]))["door"]
+    assert row.pop("labelled") == sum(row.values()) == 5
+    assert set(row.values()) == {1}
+
+
+def test_weighting_by_length_changes_only_adaface(tmp_path) -> None:
+    (tmp_path / "meta.json").write_text(json.dumps({"meta": [
+        {"p": 0, "ind": "a", "day": "d1", "cam": "door", "fthumb": "x.jpg"}] * 2}))
+    x = np.array([[1.0, 0], [0, 1.0]])
+    np.savez(tmp_path / "vec.npz", face=x, body=x)
+    np.savez(tmp_path / "ada.npz", emb=x, qual=np.array([3.0, 1.0]))
+    plain, _ = ev.load_bundle(tmp_path)
+    heavy, _ = ev.load_bundle(tmp_path, weighted=True)
+    assert np.allclose(plain.vecs["adaface"][0], [math.sqrt(0.5)] * 2)
+    assert np.allclose(heavy.vecs["adaface"][0], np.array([3, 1]) / math.sqrt(10))
+    assert np.allclose(heavy.vecs["facenet"], plain.vecs["facenet"])
 
 
 def test_better_clue_wins_end_to_end() -> None:

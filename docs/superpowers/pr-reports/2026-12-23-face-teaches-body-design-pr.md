@@ -16,6 +16,8 @@ Orion knowing the people around them. The arc started with the walkway camera de
 ## Related tickets
 
 - A label marked "not a person" can still become a question about a passer-by. The design rules it out: issue #3910.
+- A corrected name does not reach what Orion already said or remembered. The design makes this a condition before any name is spoken: issue #5788.
+- Orion cannot see which story answers were "can't see": issue #5493.
 - Nothing can delete a saved face or picture. The design keeps the new vector in the same row so one delete removes both, and leaves expiry to Juniper: issue #5753.
 
 ## What this changes
@@ -66,7 +68,7 @@ None.
 
 ```text
 PYTHONPATH=.:services/orion-sql-writer python -m pytest -q services/orion-sql-writer/tests/test_face_model_open_set_eval.py
-8 passed
+12 passed
 ```
 
 ## Evals run
@@ -98,6 +100,23 @@ A subagent reviewed the branch by hand. The main findings:
 - Finding: the file lists missed `artifacts.py` and other places where the vector would be lost, and readers of today's guesses.
   - Fix: all named, with a host-to-row test.
 - Also fixed: the test before names go live, the uncertainty range, revocation, and the overlap with PR #5747.
+
+Orion's first review (13 questions) changed the design:
+
+- Finding: the "can't see" count also holds "I do not know who".
+  - Fix: the design says so and counts "do not know" as a readable picture. Orion cannot see that field yet: issue #5493.
+- Finding: where 1,298 visits became 116 was not shown.
+  - Fix: a per-camera table, printed by `open_set.py`. Labelled walkway visits had no face at all in December.
+- Finding: the design weighted faces by quality and the trial did not.
+  - Fix: tested. No gain (65 against 68 of 102), so the plain average stays.
+- Finding: deleting today's guesser would also have deleted the office "probably" line, and the switch was unclear.
+  - Fix: a table for the silent period, the switch and a passed camera.
+- Finding: Orion could not have checked a name.
+  - Fix: named-column read grants ship with step 1 and step 2. Each needs Juniper's yes.
+- Finding: a corrected name does not reach what Orion already said.
+  - Fix: no name is spoken until a correction reaches them: issue #5788.
+- Finding: `export.py` hid a missing picture folder and kept one of two names.
+  - Fix: it stops, or drops and counts. Two new tests.
 
 ## Restart required
 

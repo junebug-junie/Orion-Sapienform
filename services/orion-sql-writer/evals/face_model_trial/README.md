@@ -11,6 +11,10 @@ The bundle holds face vectors and picture paths of real people. Keep it on the h
 
 ## Result, 2026-12-23 (116 visits every clue could read, 16 people)
 
+`open_set.py` also prints where the labelled visits went, per camera: of 1,298, today's filter found no face in 1,137, 43 had a face
+but no saved picture (the host saves one per camera every 10 seconds), and AdaFace could not read 2. With `--weighted` (average by vector length) AdaFace
+names 65 of 102 or 74 of 109, no better than the plain average below.
+
 Bar set to let 5% of strangers through, each person scored with a bar set without them. The live system had already grouped
 98 of the 1,051 true pairs, using facenet and the body picture. Leaving them out is unfair to those two. Keeping them is unfair to AdaFace.
 

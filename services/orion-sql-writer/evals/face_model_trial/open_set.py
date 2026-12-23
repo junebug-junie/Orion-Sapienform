@@ -24,7 +24,7 @@ is Juniper's named clusters, and a cluster can hold a picture that joined on clo
 
 Input: a bundle directory from export.py + embed.py. Offline: no database, no network.
 
-    python3 evals/face_model_trial/open_set.py <bundle dir> [--json out.json]
+    python3 evals/face_model_trial/open_set.py <bundle dir> [--weighted] [--json out.json]
 """
 from __future__ import annotations
 
@@ -88,6 +88,31 @@ def build_visits(meta: Sequence[dict], facenet: np.ndarray, adaface: np.ndarray,
             vecs[clue].append(_mean_unit(x[idx]))
     return Visits(np.array(person), np.array(cluster), np.array(day), {c: np.array(v) for c, v in vecs.items()},
                   no_adaface)
+
+
+def losses(meta: Sequence[dict], facenet: np.ndarray, adaface: np.ndarray, body: np.ndarray) -> Dict[str, Dict[str, int]]:
+    """Per camera: where the labelled visits went. Each visit is counted once, at the first thing it lacks."""
+    groups: Dict[Tuple[int, Optional[str], str], List[int]] = defaultdict(list)
+    for i, m in enumerate(meta):
+        groups[(m["p"], m["ind"], m["day"])].append(i)
+    out: Dict[str, Counter] = defaultdict(Counter)
+    for ix in groups.values():
+        face = [i for i in ix if np.isfinite(facenet[i, 0])]
+        saved = [i for i in face if meta[i].get("fthumb")]
+        if not face:
+            why = "no face found by today's filter"
+        elif not saved:
+            why = "face found, no picture saved"
+        elif not any(np.isfinite(adaface[i, 0]) for i in saved):
+            why = "picture saved, AdaFace could not read it"
+        elif not any(np.isfinite(body[i, 0]) for i in ix):
+            why = "no body vector"
+        else:
+            why = "usable"
+        row = out["+".join(sorted({str(meta[i]["cam"]) for i in ix}))]
+        row["labelled"] += 1
+        row[why] += 1
+    return {cam: dict(row) for cam, row in out.items()}
 
 
 def true_pairs(v: Visits) -> Dict[str, int]:
@@ -187,18 +212,25 @@ def report(v: Visits, rounds: int = 1000, grouped: bool = False) -> dict:
     return out
 
 
-def load_bundle(d: Path) -> Visits:
+def load_bundle(d: Path, weighted: bool = False) -> Tuple[Visits, Dict[str, Dict[str, int]]]:
+    """``weighted``: average a visit's AdaFace vectors by their own length (its quality sign)."""
     meta = json.loads((d / "meta.json").read_text())["meta"]
     with np.load(d / "vec.npz") as vec, np.load(d / "ada.npz") as ada:
-        return build_visits(meta, vec["face"], ada["emb"], vec["body"])
+        facenet, body, emb = vec["face"], vec["body"], ada["emb"]
+        if weighted:
+            emb = emb * ada["qual"][:, None]
+    return build_visits(meta, facenet, emb, body), losses(meta, facenet, emb, body)
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("bundle", type=Path)
     ap.add_argument("--json", type=Path)
+    ap.add_argument("--weighted", action="store_true", help="weight AdaFace vectors by their length")
     a = ap.parse_args()
-    v = load_bundle(a.bundle)
+    v, lost = load_bundle(a.bundle, a.weighted)
+    for cam, row in sorted(lost.items()):
+        print(f"{cam}: {row}")
     if len(set(v.person.tolist())) < 3:
         print("nothing to evaluate: fewer than 3 people have a face")
         return 2
@@ -216,7 +248,7 @@ def main() -> int:
                       f"{t['strangers_named']}/{t['stranger_visits']} ({t['people_named_as_stranger']} people, "
                       f"per-person mean {t['strangers_named_per_person_mean']})")
     if a.json:
-        a.json.write_text(json.dumps(both, indent=1))
+        a.json.write_text(json.dumps({"losses": lost, "weighted": a.weighted, "reports": both}, indent=1))
     return 0
 
 

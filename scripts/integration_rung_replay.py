@@ -114,8 +114,8 @@ def load_waits() -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
     inside = at >= 0
     unplaced = Counter(g[2].split(":", 1)[0] for g, (_, ok), i in zip(got, placed, inside) if i and not ok)
     return at, ms, owner, {
-        "rows_by_part": {k: int(((owner == k) & inside).sum()) for k in sorted(set(owner))},
-        "hours_waited_by_part": {k: round(float(ms[(owner == k) & inside].sum()) / 3.6e6, 1) for k in sorted(set(owner))},
+        "rows_by_part": {str(k): int(((owner == k) & inside).sum()) for k in sorted(set(owner))},
+        "hours_waited_by_part": {str(k): round(float(ms[(owner == k) & inside].sum()) / 3.6e6, 1) for k in sorted(set(owner))},
         "holders_not_placed": dict(unplaced),
     }
 

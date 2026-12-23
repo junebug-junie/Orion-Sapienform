@@ -28,7 +28,7 @@ Step 7b of Orion's persistent presence and mesh cognition epic (issue #5159). Th
 ## What this does not do
 
 - It does not turn the picks on, and it does not show that a model picks better than code (issue #5709).
-- It is not a perfect stop. The saved state can be up to 45 s behind Prime, and the body in it can rest on a reading up to 6 minutes old. A strain, a thought or the OFF switch that has just begun may miss one pick. A thought that begins in the 30 s wait for a seat does not stop a pick either.
+- It is not a perfect stop. The saved state can be up to 45 s behind Prime. The body in it comes from a reading that is renewed about every 2 minutes, and that reads `unknown` after 6 minutes without a new one. A strain, a thought or the OFF switch that has just begun may miss one pick. A thought that begins in the 30 s wait for a seat does not stop a pick either: issue #5789.
 - The live path is UNVERIFIED. Nothing here is deployed.
 
 ## Summary
@@ -62,7 +62,7 @@ durable-runs pick + presence (real Postgres)     33 passed
 scripts/check_body_economy_contract.py           OK (135 modules, all registered)
 ```
 
-After `main` was merged in on 2026-12-23 (no conflicts): `test_rules.py` 22 passed, `test_exploration_pick.py` 27 passed and 1 skipped (it needs a database), and the contract check is OK. The explorer tests on real Postgres were not run again.
+After `main` was merged in on 2026-12-23 (twice, no conflicts): `test_rules.py` 22 passed, `test_exploration_pick.py` 27 passed and 1 skipped (it needs a database), and the contract check is OK. The explorer tests on real Postgres ran in CI after the first merge, on commit 774e7fed5: the job `explorer — rules, ledger, readers and the role on a real Postgres` passed.
 
 ## Evals run
 
@@ -78,6 +78,13 @@ No image was built. Both Dockerfiles copy the whole `orion` directory.
   - Fix: `PICK_BODIES` is typed with the body's own schema, so the check sees the module. A row for `orion/exploration/rules.py` was added and the old row corrected.
 - Finding: the saved state can lag what is true now.
   - Fix: stated in the README and above. Accepted while the share is 0.
+
+Found in Orion's first round (2026-12-23):
+
+- Finding: the README said the body reading can be 6 minutes old, which reads as the usual case.
+  - Fix: it now says what was measured live: the reading is renewed about every 2 minutes, and 6 minutes is when a reading with no successor turns into `unknown`. A fresh read in orion-durable-runs would read the same value, so none was added.
+- Finding: a thought that begins while the pick waits for a seat does not stop it, and nobody has measured whether the two meet on one card.
+  - Fix: none here. Issue #5789, to be settled before the share goes above 0.
 
 ## Restart required
 

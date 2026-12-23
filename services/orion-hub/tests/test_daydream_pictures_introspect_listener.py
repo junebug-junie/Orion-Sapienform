@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import struct
 import threading
 import time
@@ -121,6 +122,9 @@ def house(tmp_path, monkeypatch):
                            bus=bus, listener=listener)
 
 
+HUB_PAGE = {"surface_context": {"surface": "hub_desktop", "input_modality": "typed"}}  # as app.js sends it
+
+
 def _thought(corr: str) -> ThoughtEventV1:
     return ThoughtEventV1(
         event_id="t", correlation_id=corr, session_id="s", created_at=WHEN, imperative="Answer.", tone="neutral",
@@ -153,7 +157,7 @@ def _run_turn(house, use_tool, *, completes=True, run_fields=None, **turn):
     async def keep(_bus, envelopes, **_kw):
         history.extend(envelopes)
 
-    kwargs = dict(reading_context="unified_chat", utterance_origin="juniper", payload={}, client_meta=None)
+    kwargs = dict(reading_context="unified_chat", utterance_origin="juniper", payload=dict(HUB_PAGE), client_meta=None)
     kwargs.update(turn)
     with patch.object(turn_orchestrator, "build_hub_association_bundle", return_value=HubAssociationBundleV1(
             correlation_id=corr, broadcast=None, broadcast_stale=True, read_source="felt_state_reader")), \
@@ -230,6 +234,18 @@ def test_a_failed_turn_shows_no_picture(house) -> None:
     assert turn.history == []
 
 
+def test_a_later_turn_clears_what_an_unfinished_one_left(house) -> None:
+    async def use_tool(call):
+        await call(picture=house.shas[0])
+
+    left = _run_turn(house, use_tool, completes=False).folder
+    assert _run_turn(house, use_tool).folder.exists() is False and left.exists(), "a day has not passed"
+    old = left.stat().st_mtime - 25 * 3600
+    os.utime(left, (old, old))
+    _run_turn(house, use_tool)
+    assert not left.exists()
+
+
 def test_a_turn_hub_stopped_waiting_for_keeps_its_files_and_loses_the_tool(house) -> None:
     async def use_tool(call):
         await call(picture=house.shas[0])
@@ -241,10 +257,13 @@ def test_a_turn_hub_stopped_waiting_for_keeps_its_files_and_loses_the_tool(house
 
 @pytest.mark.parametrize("turn, may_open", [
     (dict(reading_context="curiosity", utterance_origin="orion"), True),
-    (dict(payload={"no_write": True}), True),
-    (dict(payload={"x_no_write": True}), True),
+    (dict(payload={**HUB_PAGE, "no_write": True}), True),
+    (dict(payload={**HUB_PAGE, "x_no_write": True}), True),
     (dict(reading_context="curiosity"), True),
     (dict(payload={"surface_context": {"surface": "retro"}}), True),  # the game page draws only text
+    (dict(payload={}), True),  # a script or a coding session posting to /api/chat: no page at all
+    (dict(payload={"surface_context": {"surface": "a_page_added_later"}}), True),
+    (dict(payload={"surface_context": "hub_desktop"}), True),
     (dict(turn_origin="car_voice"), True),  # the car speaks the reply
     (dict(client_meta={"audio_origin": "car"}), True),
     (dict(utterance_origin=None), True),  # someone else's words, relayed from a social room

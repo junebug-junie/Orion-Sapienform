@@ -4715,14 +4715,17 @@ on `orion:introspect:daydream_pictures:request`
   path. Orion opens it with the Read tool, as with an attached picture. Only a
   turn that is running in this Hub can open one: `orion/hub/turn_pictures.py`
   holds the running turns in memory, by correlation id. At most 4 per turn. The
-  folder is removed when the turn ends, or kept if Hub stopped waiting for it.
+  folder is removed when the turn ends, or kept if Hub stopped waiting for it. The
+  next completed turn with a picture removes kept folders older than 24 hours.
 - **Show.** `show_juniper=true` puts the picture on the reply's final frame and
   in `client_meta.attachments` on the saved rows, as
   `{"origin": "daydream", "sha256", "caption"}`. The page draws it with
   `static/js/orion-picture.js`. It works only on a saved chat turn with
   Juniper: not in a curiosity run, a no-write turn, or a relayed room message.
-  Not on the game page, whose chat box draws only text, and not in the car, which
-  speaks the reply.
+  Only from a page listed in `_SURFACES_THAT_DRAW_PICTURES`
+  (`orion/hub/turn_orchestrator.py`), today Hub's main chat page. So not on the
+  game page, whose chat box draws only text, not in the car, which speaks the
+  reply, and not for a script that posts to `/api/chat` without naming a page.
 - **Time limit.** Hub answers within 12 s of the tool's question, before the
   tool's own 15 s limit. A picture that was not ready by then is refused in words
   and never appears under the reply later. A database that stops answering does not

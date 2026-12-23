@@ -50,6 +50,7 @@ import os
 import re
 import shutil
 import threading
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -640,6 +641,36 @@ def prune_staging(
         logger.warning(
             "staging prune left %s in place corr=%s (permissions?)", target, correlation_id
         )
+
+
+# Far past any turn: Hub stops waiting for the governor long before this, and a folder's time is its last write.
+STAGING_MAX_AGE_SEC = 24 * 3600.0
+
+
+def sweep_staging(
+    *, max_age_sec: float = STAGING_MAX_AGE_SEC, root: Path | None = None, write_root: Path | None = None,
+) -> int:
+    """Remove the folders of turns that never completed: a timeout, a restart, a cancelled turn. prune_staging
+    leaves those alone on purpose, because the governor may still be reading. Never raises. Returns how many went."""
+    probe = staging_write_dir_for("sweep", root=root, write_root=write_root)
+    if probe is None:
+        return 0
+    swept = 0
+    try:
+        cutoff = time.time() - max_age_sec
+        for folder in list(probe.parent.iterdir()):
+            try:
+                if folder.is_symlink() or not folder.is_dir() or folder.stat().st_mtime >= cutoff:
+                    continue
+                shutil.rmtree(folder)
+                swept += 1
+            except OSError as exc:
+                logger.warning("staging sweep left %s in place: %s", folder, exc)
+    except OSError as exc:
+        logger.debug("staging sweep could not list %s: %s", probe.parent, exc)
+    if swept:
+        logger.info("staging sweep removed %s folder(s) older than %.0f h", swept, max_age_sec / 3600)
+    return swept
 
 
 def _daydream_block(items: list[tuple[str, int | None]]) -> str:

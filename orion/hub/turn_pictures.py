@@ -10,7 +10,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-# The number of images one turn may carry (HUB_CHAT_ATTACHMENT_MAX_PER_TURN's default).
+# The tool's own limit. HUB_CHAT_ATTACHMENT_MAX_PER_TURN is a different one: it limits what a message brings in
+# (Juniper's uploads), and changing it does not change this. Nothing cuts this list later, so a picture recorded
+# as shown is on the final frame. orion/temporal_self/sources.py MAX_SHOWN_PICTURES must not be lower.
 MAX_OPENED_PER_TURN = 4
 
 

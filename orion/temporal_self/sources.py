@@ -198,8 +198,9 @@ def chat_turn(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None
 
     ``shown_to_juniper`` is ``[{"sha256"}]``: the paintings this message carried to her. ``attach``
     is the other fact, whether *Orion* was shown the picture on that turn. A row with no
-    ``shown_to_juniper`` means NOT RECORDED, never "she got no picture": Hub began to write
-    ``client_meta.attachments`` at its 2026-12-23 03:19Z deploy, and nothing back-fills older rows.
+    ``shown_to_juniper`` means NOT RECORDED, never "she got no picture": Hub has
+    written ``client_meta.attachments`` since PR #5725 went live (2026-12-23 03:19Z). Her page drew no
+    daydream picture before that, so there is nothing to back-fill.
     """
     session = row.get("session_id") or None
     speaker = _speaker(row)

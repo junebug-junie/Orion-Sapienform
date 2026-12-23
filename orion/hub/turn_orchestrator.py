@@ -38,6 +38,7 @@ from orion.situational.context import build_situation_for_ctx, hub_settings_to_r
 from orion.harness.attachment_staging import (
     harness_attachment_fields,
     prune_staging,
+    sweep_staging,
     stage_attachments,
     refs_to_stage,
 )
@@ -910,11 +911,17 @@ def _with_staged_count(frames: list[dict[str, Any]], staged: Any) -> list[dict[s
     return frames
 
 
+# The pages that draw a reply's pictures (static/js/orion-picture.js, called by app.js). A page that learns to
+# draw them is added here; any other surface, and a caller that names none, cannot show one.
+_SURFACES_THAT_DRAW_PICTURES = frozenset({"hub_desktop"})
+
+
 def _reply_can_draw_a_picture(payload: dict[str, Any], turn_origin: str | None) -> bool:
-    """False for the car, which speaks the reply, and the game page, whose chat box draws only text."""
+    """True only for a page known to draw one, so a receipt never says "shown" where nothing was drawn. The
+    car sends no page of its own and speaks the reply, so it is refused by its origin too."""
     surface = payload.get("surface_context")
-    on_game_page = isinstance(surface, dict) and str(surface.get("surface") or "").strip().lower() == "retro"
-    return not on_game_page and not str(turn_origin or "").startswith("car")
+    name = surface.get("surface") if isinstance(surface, dict) else None
+    return name in _SURFACES_THAT_DRAW_PICTURES and not str(turn_origin or "").startswith("car")
 
 
 def _with_shown_pictures(frames: list[dict[str, Any]], shown: list[dict[str, str]]) -> list[dict[str, Any]]:
@@ -2050,6 +2057,7 @@ async def _execute_unified_turn_body(
         # under it turns a not-yet-issued Read into file-not-found.
         if (staging_attempted or (picture_turn is not None and picture_turn.staged)) and _harness_run_completed:
             await asyncio.to_thread(prune_staging, correlation_id)
+            await asyncio.to_thread(sweep_staging)  # what earlier turns that never completed left behind
 
     async def _finish_cockpit(run_obj: HarnessRunV1 | None, *, success: bool) -> None:
         if run_obj is not None and cockpit_run_holder is not None:

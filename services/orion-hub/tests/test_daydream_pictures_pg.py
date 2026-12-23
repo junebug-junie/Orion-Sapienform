@@ -34,6 +34,7 @@ def _rows():
         row(4, BARE, None),                              # captioning failed; prior_description names a lighthouse
         row(5, None, None, error="generation failed"),   # no picture was made
         row(6, LIGHTHOUSE, ""),                          # the same image again, without a caption
+        row(0, ORRERY, ""),                              # and one whose run without a caption came first
     ]
 
 
@@ -70,6 +71,8 @@ def test_newest_first_one_per_picture_and_failed_runs_left_out() -> None:
     assert items[0].text == "(no caption was written for this picture)" and items[0].extra["caption_by"] is None
     assert items[-1].text.startswith("The picture shows a lighthouse"), "the repeat without a caption does not win"
     assert items[-1].occurred_at == T0 + timedelta(days=1)
+    assert items[2].text.startswith("A picture of a brass orrery") and items[2].occurred_at == T0 + timedelta(days=2), \
+        "an earlier run without a caption does not win either"
     assert _find(limit=1)[:2] == ([BARE], 4)
     assert _find(since=T0 + timedelta(days=3))[0] == [BARE, HARBOUR]
 

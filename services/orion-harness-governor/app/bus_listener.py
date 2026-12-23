@@ -507,7 +507,7 @@ def _hydrated_definition_kwargs(motor: Any) -> dict[str, Any]:
 
 def _finalize_notes(request: Any) -> str | None:
     """What the finalize judge is told the motor saw: the Prime block (living Prime Part 1) first, so
-    the judge's 6,000-char notes clip can never cut it, then the Situation block. Without the Prime
+    the judge's notes clip (FINALIZE_SITUATION_NOTES_MAX_CHARS) can never cut it, then the Situation block. Without the Prime
     block a correct "I'm holding X [prime_concern:..]" would read as ungrounded to the judge."""
     parts = [p for p in (getattr(request, "prime_block", None), request.situation_prompt_fragment) if p]
     return "\n\n".join(parts) if parts else None
@@ -1054,6 +1054,9 @@ async def _reply_and_artifact(
     # copied onto the artifact so sql-writer can store it beside the stop reason (#3255).
     if workflow and run.workflow is None:
         run.workflow = workflow
+    for name in ("prime_block_dropped_lines", "prime_block_dropped_concerns", "prime_block_cut_concerns"):
+        if getattr(run, name) is None:
+            setattr(run, name, getattr(request, name, None))
     # Which chat message a durable attempt answered (issue #5655), failed and refused attempts included.
     if request is not None and run.chat_correlation_id is None:
         run.chat_correlation_id = getattr(request, "chat_correlation_id", None)

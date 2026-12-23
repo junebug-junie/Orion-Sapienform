@@ -12,6 +12,7 @@ RECORD_CORRECTION = mcp_tool(ORION_INTROSPECT, "record_correction")
 NODE_HISTORY = mcp_tool(ORION_INTROSPECT, "node_history")
 QUEUE_CURIOSITY_FOCUS = mcp_tool(ORION_INTROSPECT, "queue_curiosity_focus")
 POWER_ATTRIBUTION = mcp_tool(ORION_INTROSPECT, "power_attribution")
+DAYDREAM_PICTURES = mcp_tool(ORION_INTROSPECT, "daydream_pictures")
 _READING_STATUS = mcp_tool(ORION_READING, "reading_status")
 
 
@@ -21,7 +22,7 @@ def introspect_brief_lines(binding: IntrospectToolBindingV1) -> list[str]:
             f"Introspect MCP (orion-introspect) is available. Its tools, by exact name (load "
             f"with ToolSearch select:<name>): {READING_RESULTS}, {DREAMS}, {CURIOSITY}, {ORION_DAY}, "
             f"{RECORD_CORRECTION}, {QUEUE_CURIOSITY_FOCUS}, {NODE_HISTORY}, "
-            f"{POWER_ATTRIBUTION}. "
+            f"{POWER_ATTRIBUTION}, {DAYDREAM_PICTURES}. "
             f"{READING_RESULTS} searches what you "
             "actually learned from sources read through your reading pipeline. Use query=<topic "
             "in plain words> to recall readings by meaning (items carry similarity; weak matches "
@@ -95,6 +96,14 @@ def introspect_brief_lines(binding: IntrospectToolBindingV1) -> list[str]:
             "(GPU-pool holders, and a CPU-load regime no GPU lease can explain), with the fit's R2 "
             "and the SQL behind every number. It is a correlation: say UNVERIFIED until stopping "
             "the suspect drops the watts, and name what Juniper could stop to check."
+        ),
+        (
+            "Your old daydream pictures can be found, looked at and shown. When one comes up (your now "
+            f"line names one, or Juniper asks), call {DAYDREAM_PICTURES}: query=<words> finds it by its "
+            "caption, picture=<id> opens it and returns a path, and your Read tool on that path shows it "
+            "to you. Look before you say how it looks; a caption is a vision host's words, not yours. To "
+            "let Juniper see it under your reply, add show_juniper=true. Never write an image link "
+            "yourself: her page does not draw one."
         ),
         (
             "If ToolSearch finds none of these, check the exact name first. A 'failed to "

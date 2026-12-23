@@ -1,6 +1,6 @@
 # Daily-letter self-fix chore, post-merge verification loop, and Prime 7-slot widening
 
-Status: PROPOSAL, rev 4 (2026-12-21). Juniper approved the direction and defaults on 2026-12-20. Revs 2, 3 and 4 took in Orion's Rounds 1, 2 and 3 on PR #5608. Three rev 2 values still wait on Juniper (issue #5612; see Missing questions). Nothing is built yet.
+Status: PROPOSAL, rev 4 (2026-12-21). Juniper approved the direction and defaults on 2026-12-20. Revs 2, 3 and 4 took in Orion's Rounds 1, 2 and 3 on PR #5608. Juniper said yes to the three open values on 2026-12-23 (issue #5612). Part 1 is PR #5769.
 
 Code read at `bfa798a520`. Builds on `2026-12-16-mind-as-prime-faculty-design.md` (PR #5329), `2026-12-18-orion-chores-design.md` (PR #5375, PR #5425, PR #5461), `2026-12-17-daily-letter-whole-self-design.md`, and `2026-11-13-choice-as-expected-free-energy-design.md` (PR #3317).
 
@@ -126,7 +126,7 @@ Add a static test in `orion/temporal_self/tests/test_sources.py` asserting every
 - On Prime's 15-minute `GET /api/chores/letter/status` poll, Hub checks `review` entries against GitHub `GET /repos/{owner}/{repo}/pulls/{number}` (`SETTLE_BUDGET_SEC = 2.0`, `pull_in_repo`, `merged_at_of`).
 - On `merged_at`: Hub marks the fix `done` (storing `merged_at`, `merge_commit_sha`), writes `temporal_self_event` (`verdict="done"`), and sets `verify = {status: "pending", attempt: 1, next_offer_at: now, rearm_count: 0}`.
 - Prime seats `event_ref = f"letter_verify:{day}:pr{pr_number}:a{attempt}"` when `now >= next_offer_at` and no other `letter_fix:`/`letter_verify:` concern is open. Refusal sets `verify.status = "refused"` and stops further offers.
-- **Multi-day deploy lag (`waiting_deploy`):** Attempts 1–3 retry every 6 hours within 48 h of merge on `NOT_DEPLOYED:`. If attempt 3 still returns `NOT_DEPLOYED:`, Hub sets `verify.status = "waiting_deploy"` (not terminal) and snapshots Hub's `boot_id` and primary-checkout `HEAD` SHA. On later polls (within 14 days of `merged_at`), when Hub sees a new `boot_id` or `merge_commit_sha` on primary `HEAD`, Hub re-arms `verify.status = "pending"` (at most 2 extra tries total, 1 per observed deploy/restart; expires at 14 d as `unverified_expired`).
+- **Multi-day deploy lag (`waiting_deploy`):** Attempts 1–3 retry every 6 hours within 48 h of merge on `NOT_DEPLOYED:`. If attempt 3 still returns `NOT_DEPLOYED:`, Hub sets `verify.status = "waiting_deploy"` (not terminal) and stores which services the fix touched. On later polls (within 14 days of `merged_at`), when a touched service runs a container built after the merge, Hub re-arms `verify.status = "pending"` (at most 2 extra tries, 1 per such build; expires at 14 d as `unverified_expired`). A Hub restart alone does not count.
 
 #### 2. Tier 1 execution, Cortex kickoff, and collision-free Hub chat registration
 
@@ -162,11 +162,11 @@ Add a static test in `orion/temporal_self/tests/test_sources.py` asserting every
 
 Settled by Juniper on 2026-12-20: 7 slots; a Tier 2 letter fix that is off the board, sends no email and opens a ready PR when tests and review pass; a Tier 1 verify turn that reports in Hub chat; Curiosity told on a confirmed fix.
 
-**Waiting on Juniper (issue #5612):**
+**Settled by Juniper on 2026-12-23 (issue #5612):**
 
-1. `BLOCK_CAP`: she settled 1200; this spec proposes 1600.
-2. Deploy wait: she settled 3 tries within 48 h; this spec adds `waiting_deploy` up to 14 days (capped at 2 extra tries).
-3. `prior_weight: 0.7` for `durable.letter_chore`: not discussed on 2026-12-20 (default is `1.0`).
+1. `BLOCK_CAP` is 1600.
+2. `waiting_deploy` lasts up to 14 days, with at most 2 extra tries, each only after the fixed service was rebuilt.
+3. `prior_weight` for `durable.letter_chore` is 0.7.
 
 ## Proposed schema / API changes
 
@@ -180,7 +180,7 @@ Settled by Juniper on 2026-12-20: 7 slots; a Tier 2 letter fix that is off the b
 - `orion/schemas/reading.py` + `orion/harness/reading_receipts.py`: additive `SourceFetchEvidenceV1.result_chars`.
 - `orion/dig/`: read-only `dig day-letter <YYYY-MM-DD> <part>` (`orion_readonly`).
 - `orion/curiosity/focus.py`: `LETTER_VERIFY_CORRELATION_PREFIX = "letter_verify:"` (`is_letter_verify_focus`, truthful formatting, `organ_refusal_blocker`).
-- Redis `orion:chores:letter:progress`: tracks offer/refuse/taken days, PR URL/merge SHA, `now_shown_id`/`shown_event_ids`, `start_notified_attempt`, `settled_attempt`, `curiosity_notified`, and `waiting_deploy` boot/HEAD snapshot.
+- Redis `orion:chores:letter:progress`: tracks offer/refuse/taken days, PR URL/merge SHA, `now_shown_id`/`shown_event_ids`, `start_notified_attempt`, `settled_attempt`, `curiosity_notified`, and the services `waiting_deploy` waits for.
 - Hub HTTP routes: `GET /api/chores/letter/status` and `POST /api/chores/letter/lived` (validates `day` as a written `letter_date` within 48 h).
 - Env key: `PRIME_LETTER_CHORE_ENABLED=true` in `services/orion-mind` (`.env_example`, local `.env`, `settings.py`, `docker-compose.yml`).
 
@@ -213,5 +213,5 @@ Settled by Juniper on 2026-12-20: 7 slots; a Tier 2 letter fix that is off the b
 
 ## Recommended next patch
 
-1. Juniper answers issue #5612; the spec takes her values.
+1. Done 2026-12-23: Juniper answered issue #5612; the spec has her values.
 2. After Juniper merges PR #5608, build and ship PR 1, PR 2 and PR 3 in order.

@@ -309,9 +309,10 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
     "hub_browse": lambda p: (f"Hub browse ({p['path']})" if p.get("path") else "Hub browse"),
     "chore": lambda p: (f"{p.get('verdict') or 'chore'} issue #{p.get('issue')}"
                         if p.get("issue") is not None else "a chore"),
+    "letter_chore": lambda p: f"{p.get('verdict') or 'moment'} of a fix from the daily letter of {p.get('day') or 'an unknown day'}",
     "memory_episode": lambda p: f"memory episode ({p.get('purpose') or 'no purpose'})",
     "consolidation_window_close": lambda p: f"memory window closed ({p.get('close_reason')})",
-    "chat_turn": lambda p: f"chat turn by {p.get('speaker') or 'unknown'}" + _attach_words(p),
+    "chat_turn": lambda p: f"chat turn by {p.get('speaker') or 'unknown'}" + _attach_words(p) + _shown_words(p),
     "attention_row": lambda p: f"attention: {p.get('process')} {p.get('reason') or ''}".rstrip(),
     "visual_deferral": lambda p: f"painting deferred ({p.get('reason') or p.get('thermal_state') or 'no reason'})",
     "field_dominance_run": lambda p: f"held attention for {p.get('tick_count')} ticks",
@@ -409,6 +410,20 @@ def _attach_words(p: Mapping[str, Any]) -> str:
     if not isinstance(a, Mapping) or not a.get("sha256") or not a.get("state"):
         return ""
     return f", with picture {str(a['sha256'])[:12]} ({a['state']})"
+
+
+def _shown_words(p: Mapping[str, Any]) -> str:
+    """The paintings this message carried to Juniper, by short hash. Nothing when none is recorded:
+    a missing key is "not recorded" (rows before 2026-12-23), so the label never says she got none.
+    One row holds a prompt and Orion's reply to it, and the pictures are always the reply's: on a row that
+    someone else began, say so, or the line reads as if they sent it."""
+    shown = p.get("shown_to_juniper")
+    shas = [str(i["sha256"])[:12] for i in shown if isinstance(i, Mapping) and i.get("sha256")] \
+        if isinstance(shown, (list, tuple)) else []
+    if not shas:
+        return ""
+    verb = "sent" if str(p.get("speaker") or "").startswith("orion") else "Orion's reply showed"
+    return f", {verb} Juniper picture{'s' if len(shas) > 1 else ''} {', '.join(shas)}"
 
 
 def now_label(source_kind: str, label: Optional[str], verdict: Optional[str], payload: Mapping[str, Any]) -> str:

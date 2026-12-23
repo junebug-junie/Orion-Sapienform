@@ -1,12 +1,11 @@
 {
   "_comment": "Definition lock for scripts/check_definition_drift.py. Generated, never hand-edited. Regenerate with --update; the resulting diff IS the definition-change alert. Unlike the *_baseline.json ratchets this tracks current truth in both directions -- a definition change is an event, not a defect.",
-  "metric_count": 770,
+  "metric_count": 771,
   "_last_change": {
-    "change_count": 2,
-    "high_severity_count": 2,
+    "change_count": 1,
+    "high_severity_count": 0,
     "changes": [
-      "high   routing_changed metric://bus_channel/orion-actions/orion:cortex:request (all_producers: \u2026ns', 'orion-graph-compression', 'orion-hub', 'orion\u2026 -> \u2026ns', 'orion-hub', 'orion\u2026)",
-      "high   routing_changed metric://bus_channel/orion-cortex-orch/orion:cortex:result* (declared_consumers: \u2026ns', 'orion-graph-compression', 'orion-hub'] -> \u2026ns', 'orion-hub'])"
+      "medium added metric://bus_channel/orion-harness-governor/orion:introspect:daydream_pictures:request"
     ]
   },
   "definitions": {
@@ -2130,6 +2129,17 @@
       "registry_source": "orion/bus/channels.yaml"
     },
     "metric://bus_channel/orion-harness-governor/orion:introspect:curiosity:request": {
+      "schema_id": "IntrospectRequestV1",
+      "all_producers": [
+        "orion-harness-governor"
+      ],
+      "declared_consumers": [
+        "orion-hub"
+      ],
+      "notes": "kind=request stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-harness-governor/orion:introspect:daydream_pictures:request": {
       "schema_id": "IntrospectRequestV1",
       "all_producers": [
         "orion-harness-governor"

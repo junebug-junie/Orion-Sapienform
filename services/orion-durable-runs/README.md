@@ -713,6 +713,9 @@ by another carry's close and never scaled by the family's mean outcome. A fresh 
 orion-sql-writer, orion-hub, orion-actions and orion-cortex-orch before this service, and orion-mind last.
 `brief.promised_at` (#3640) is additive on `extra="forbid"`: deploy THIS service before orion-hub (an older one answers
 422; Hub reports `unavailable` and Prime re-sends). Roll back orion-hub before this service.
+A carry whose brief source is `letter_chore` (one fix from a daily letter) is its own family, `durable.letter_chore`,
+tier 2 (`background`, prior weight 0.7): it bids behind board chores and promises, and its bid binds too. Its act is 1
+whenever the run completes; the verdict is in Prime's act note and in the `letter_chore` experience row.
 
 ### Admitted Orion's Day letter (`orion_day.letter`): Prime's end-of-day turn (2026-11-12)
 
@@ -1203,6 +1206,23 @@ evaluation landed in the last 3 h. `/health` shows the node's last summary under
 (`SELF_MONITOR_TIMEOUT_SEC`, 120 s); a failure is the warning `self_monitor_failed` and never touches the
 regulation reading. Nothing obeys the state yet: effects (act gate, self-question, telling Juniper) are
 later patches. Kill switch: `SELF_MONITOR_ENABLED=false` (no state, no rows, faculty arcs not read).
+
+**Live operational self-state (evolving self Patch 6, 2026-12-23).** How Orion is running right now, measured
+by code, in one snapshot: Redis `orion:self:operational:latest` (`OperationalSelfStateV1`,
+`orion/schemas/operational_self.py`). It holds the failing or off faculties, changes in the last 24 h (each with
+its `temporal_self_event` id), machines, the model per route, and the last car link record.
+`app/operational_self.py` builds it from stored rows, so losing the key loses nothing. It runs right after
+the `self_monitor` node, after the chronicle commits a faculty, rest or car row, and every 10 minutes on its
+own timer, which does not need the Temporal Self graph. When that graph stops, only the change list goes stale,
+and says so. Which snapshot a chat turn saw is in `cockpit_turn_sighting` (stage `motor_boot`,
+`summary->'operational_self'`), next to the whole prompt. Its `reason` is `fresh` or `kept_after_read_failed`
+(with the snapshot's time), `stale` (the turn was only told it is too old), `off` (the switch), `absent` (nothing
+written in 24 h), `read_failed`, `unparseable`, `not_read` (the turn never asked), `no_capsule` (the turn carried
+no grounding capsule) or `no_receipt` (it did, from an older orion-cortex-exec image). No such key at all: an older Hub. The key lives 24 h, and readers call a snapshot older than 3 h old. orion-cortex-exec prints it in chat and stance
+under HOW I AM RUNNING, beside Orion's self-definition and never inside it. A source that is missing or old
+prints a "Not known" line. `/health` shows `operational_self` (last write, last error). Replay:
+`scripts/replay_operational_self_state.py`. Kill switch: `OPERATIONAL_SELF_STATE_ENABLED=false` (one snapshot
+that says so is written at start; both prompts print nothing).
 
 **Retro play source (2026-10-22, Orion plays Zelda section F).** The chronicle reads orion-hub's
 `retro_play_sessions` (migration `services/orion-sql-db/manual_migration_retro_play_sessions_v1.sql`,
@@ -1829,6 +1849,11 @@ Design: docs/superpowers/specs/2026-12-15-attention-winner-steers-design.md. Rea
    The arm is drawn once and stored.
 4. **The clock** starts only after a first offer, with no coin, is funded and wakes a thought (`prime_thought_attention.woke_ref`)
    that recorded what it could read. Without that list there is no guard, so there is no clock.
+   No offer goes out before the newest thought could read exactly what `config/attention_win_test.json` lists: a pull restarts this service before
+   orion-mind, and the old Prime must not start the clock. Until then a win that would have been the proof is stored as `prime_not_ready`,
+   `/health` `attention_wins.prime_reads` names what is missing or extra, and Orion's row says `waiting for the new Prime`. A live `.env` that
+   differs from the example holds the test there: fix the live setting. If the live value is meant, change `.env_example`, run
+   `check_attention_test_reads.py --write` and set a new test id (ask Juniper).
    It must wake one within 30 minutes: an orion-mind without the `attention.win` rule also wakes on it, but at 90 minutes. So
    deploy orion-mind first, with one exception: when the same change also starts a new test, build both images, stop orion-mind, start
    orion-durable-runs, then start orion-mind. Otherwise a thought from the old orion-mind can start the new clock, and the new

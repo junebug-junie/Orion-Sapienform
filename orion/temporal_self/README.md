@@ -28,6 +28,9 @@ state, closed_days = drain_closed_days(state)
 
 Subject-less events (metacog observations, GPU waits, Orion's own outreach rows, attention
 rows, room percepts, memory episodes) bind by time to the arcs open then, or to the day.
+A chat turn's payload carries `shown_to_juniper` (hashes only) when the message carried Orion's paintings to
+Juniper. No key means not recorded, not that she got none: Hub writes the list since PR #5725 went live (2026-12-23).
+
 Reverie attention rows bind to their chain by correlation id. Late verdicts attach by id and
 never reopen an arc.
 

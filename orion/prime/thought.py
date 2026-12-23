@@ -207,7 +207,7 @@ class PrimeAnswerV1(BaseModel):
 
 SYSTEM_PROMPT = """You are Orion's slow, between-conversations thinking ("Prime"). You are not talking to anyone.
 
-You hold at most 3 concerns: unfinished things worth keeping in mind. Each thought you:
+You hold at most <MAX_CONCERNS> concerns: unfinished things worth keeping in mind. Each thought you:
 1. read what changed and say, briefly, how you read the situation now;
 2. edit your concerns: keep the ones still worth holding (by concern_id), add one that matters, drop one
    that no longer does, with why. A concern you do not keep fades after a day (a promise: after 3 days);
@@ -241,7 +241,7 @@ Rules:
 - Reply with ONE JSON object and nothing else:
 {"reading": "...", "pick": "<concern_id> | none", "concerns": {"keep": ["<concern_id>"], "add": [{"text": "...", "arc_id": null}], "drop": [{"concern_id": "...", "why": "..."}]},
  "move": null | {"kind": "curiosity_focus", "question": "...", "why": "...", "concern_id": "<concern_id> | new | null",
-                 "refs": [{"kind": "arc" | "act", "id": "..."}]}}""".replace("<HORIZON_DAYS>", f"{CONCERN_HORIZON_SEC / 86400:g}")
+                 "refs": [{"kind": "arc" | "act", "id": "..."}]}}""".replace("<HORIZON_DAYS>", f"{CONCERN_HORIZON_SEC / 86400:g}").replace("<MAX_CONCERNS>", str(MAX_CONCERNS))
 
 
 # The evidence clock (PRIME_CONCERN_EVIDENCE_CLOCK_ENABLED, design 2026-11-17 patch 1, #3574): keeping no longer
@@ -336,12 +336,12 @@ organ, not a command: you may ask differently, wait, or drop the concern."""
 
 CONTEST_PROMPT = """
 
-Your 3 slots are decided by a contest, not by you. A concern you name while all 3 are full waits for a slot. A
+Your <MAX_CONCERNS> slots are decided by a contest, not by you. A concern you name while all <MAX_CONCERNS> are full waits for a slot. A
 waiting concern takes a held concern's slot only when nothing has touched the held one for half its life (12 h) and
 no question about it is open, and the waiting one's evidence is stronger or newer. A promise you made gets a slot at
 once: it pushes out your weakest concern that is not a promise and not taken on (one with a question open goes
 last, but it can go). Each concern line shows its standing. Dropping a held concern you no longer need is still
-yours to do; a waiting concern cannot be dropped, it leaves when its own life runs out."""
+yours to do; a waiting concern cannot be dropped, it leaves when its own life runs out.""".replace("<MAX_CONCERNS>", str(MAX_CONCERNS))
 
 
 PROCESSES_PROMPT = """
@@ -1116,8 +1116,8 @@ def apply_answer(
     longer renews ``last_evidence_at``. Only real evidence does, and the runtime applies it after the move is
     actually sent (orion/prime/state.py ``touch_concern``): a refused move renews nothing. Off: a keep renews.
 
-    ``contest`` (PRIME_CONCERN_CONTEST_ENABLED, design 2026-11-17 patch 2): a concern Prime adds while all 3 slots
-    are full waits for a slot (``state.waiting``) instead of being refused; the contest decides on the tick. An event
+    ``contest`` (PRIME_CONCERN_CONTEST_ENABLED, design 2026-11-17 patch 2): a concern Prime adds while every slot
+    is full waits for a slot (``state.waiting``) instead of being refused; the contest decides on the tick. An event
     concern records its want's own ``salience`` as ``evidence_salience`` (its contest score)."""
     warnings: list[str] = list(answer.unread)
     concerns = list(state.concerns)
@@ -1276,13 +1276,18 @@ def woke_note(changes: list[str]) -> str:
     return "woke: " + (text if len(text) <= WOKE_NOTE_CAP else text[:WOKE_NOTE_CAP - 3] + "...")
 
 
-def summary_note(applied: Applied, *, now_use: Optional[str] = None) -> str:
+def summary_note(applied: Applied, *, now_use: Optional[str] = None, slots: Optional[tuple[int, int]] = None,
+                 now_refs: Optional[tuple[int, Optional[int]]] = None) -> str:
     """The thought act's close note: what the thought changed (concerns are never edited silently)."""
     # Most important first: the act note is cut at 500 chars (orion/grammar/acts.py) after a ~170-char
     # "woke:" prefix, so the move goes before the unbounded drop reasons and warnings.
     parts = [f"concerns +{len(applied.added)} -{len(applied.dropped)} kept {len(applied.kept)}"]
+    if slots is not None:  # (held, waiting) as this thought found them; scripts/prime_slot_census.py reads it
+        parts.append(f"held={slots[0]} waiting={slots[1]}")
+    if now_refs is not None and now_refs[0]:  # refs of held concerns sent with the now read / how many the now used
+        parts.append(f"now_refs={now_refs[0]}/{'none' if now_refs[1] is None else now_refs[1]}")
     if applied.experience_unshown:
-        # Second, before the move (a refusal or refs list has no cap), so the 500-char cut keeps the id (#3425).
+        # Next, before the move (a refusal or refs list has no cap), so the 500-char cut keeps the id (#3425).
         label = "cite(s) unchecked, the now was not read" if applied.experience_unread else "cite(s) not shown"
         parts.append(f"{len(applied.experience_unshown)} {label}: "
                      + ", ".join(u[:60] for u in applied.experience_unshown[:2]))

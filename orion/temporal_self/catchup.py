@@ -42,6 +42,8 @@ EPISODE_KINDS: frozenset[str] = frozenset({
     "exploration_finding",
     # A chore moment Orion lived: offered, refused, taken, a draft pull request, a block, or a merge.
     "chore",
+    # The same for a fix picked from a daily letter.
+    "letter_chore",
 })
 SENSING_KINDS: frozenset[str] = frozenset({
     "vision_percept", "attention_row", "attention_loop_raised", "attention_loop_verdict", "body_binding",

@@ -294,7 +294,7 @@ def test_worst_case_perception_fits_the_live_7200_cap_with_every_caution(monkeyp
     assert len(on_text) <= 7200
 
 
-def test_tight_cap_shortens_facts_but_never_slices_a_caution(monkeypatch) -> None:
+def test_tight_cap_shortens_facts_but_never_slices_a_caution(monkeypatch, caplog) -> None:
     _worst_case(monkeypatch)
     _brief, frag = asyncio.run(
         build_situation_for_ctx(
@@ -303,6 +303,7 @@ def test_tight_cap_shortens_facts_but_never_slices_a_caution(monkeypatch) -> Non
     )
     text = frag["compact_text"]
     assert len(text) <= 600
+    assert "situation_cautions_dropped n=" in caplog.text  # a caution left out is never silent (PR #5769)
     # Each caution is in the prompt whole or not at all -- never a fragment.
     lines = text.split("\n- ")
     for caution in frag["caution_lines"]:

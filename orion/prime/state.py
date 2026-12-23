@@ -117,7 +117,10 @@ def project_stop_note(reviewed_on: str) -> str:
     return f" (my review of {reviewed_on} said stop; my own judgement, not checked)"
 
 
-MAX_CONCERNS = 3
+# Prime's slots: 3 until 2026-12-23, 7 since (daily-letter chore design, PR #5608). Readers of PrimeConcernsViewV1 built
+# with the old number reject a longer list, so the harness governor and Hub are deployed before orion-mind. Rolling back: trim ``concerns`` in
+# orion:prime:state and orion:prime:concerns first. orion/working_context/strength.py keeps its own 3 (issue #5155).
+MAX_CONCERNS = 7
 MAX_PENDING_CHANGES = 20
 MAX_RECENT_OUTCOMES = 10
 # How many closed concerns Prime's frame summarises as its track record ("last 20").
@@ -436,7 +439,7 @@ class PrimeStateV1(BaseModel):
     # before it (extra="forbid"): rebuild Hub before orion-mind; drop the key before rolling mind back.
     needs: PrimeNeedsStateV1 = Field(default_factory=PrimeNeedsStateV1)
     # Concerns with no slot yet (orion/prime/slots.py, the concern contest): letter threads, dream concerns and concerns
-    # Prime named while all 3 slots were full, and promises that found every slot held by a promise or by something
+    # Prime named while every slot was full, and promises that found every slot held by a promise or by something
     # Prime took on. No act is open for a waiting concern; it opens when the concern gets a slot. At most
     # ``WAITING_MAX``. Left out of the saved state while empty (same rollback rule as ``needs``).
     waiting: list[PrimeConcernV1] = Field(default_factory=list)

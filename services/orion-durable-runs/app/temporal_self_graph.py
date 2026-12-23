@@ -203,6 +203,9 @@ class TemporalSelfDeps:
     publish_self_monitor: Optional[Callable[[SelfMonitorStateV1], Awaitable[None]]] = None
     record_self_monitor_history: Optional[Callable[[SelfMonitorStateV1], Awaitable[None]]] = None
     record_faculty_events: Optional[Callable[[list], Awaitable[bool]]] = None
+    # Evolving self, Patch 6: ask for a rebuild of the live operational self-state (app/operational_self.py),
+    # which runs in its own task. None: off.
+    refresh_operational: Optional[Callable[[str], None]] = None
     self_monitor_interval_sec: float = 3600.0
     # The live read is ~1 s (patch 1's report, 11-03); each of the 5 reads has a 15 s timeout.
     self_monitor_timeout_sec: float = 120.0
@@ -525,6 +528,16 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
         return out
 
     async def self_monitor(state: TemporalSelfGraphState) -> dict:
+        out = await _self_monitor(state)
+        # After the rows are written, a failed evaluation included: the live self-state is built from them.
+        if out and deps.refresh_operational is not None:
+            try:
+                deps.refresh_operational("self_monitor")
+            except Exception:  # noqa: BLE001 - never worth a failed step; the snapshot shows its age
+                logger.warning("operational_self_refresh_failed", exc_info=True)
+        return out
+
+    async def _self_monitor(state: TemporalSelfGraphState) -> dict:
         if deps.collect_self_monitor is None:
             return {}
         now = deps.now()

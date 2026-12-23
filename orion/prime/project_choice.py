@@ -1,7 +1,7 @@
 """When the one project slot holds a project, and when it holds the choosing turn.
 
 Spec sections 1 to 3 and 6 (docs/superpowers/specs/2026-12-16-orion-project-choice-and-hecate-sessions-design.md)
-and the slot Juniper set (issue #4913): projects and the choice share 1 of Prime's 3 slots. Up to 3 projects
+and the slot Juniper set (issue #4913): projects and the choice share 1 of Prime's slots. Up to 3 projects
 can still be active. They take turns in that one slot. The one that has gone longest without holding it goes
 next. One Prime left alone counts as having held it.
 

@@ -11,7 +11,9 @@ by some other model. So the tests care about two things above all:
 
 from __future__ import annotations
 
+import os
 import struct
+import time
 import zlib
 from pathlib import Path
 
@@ -24,6 +26,7 @@ from orion.harness.attachment_staging import (
     prune_staging,
     stage_attachments,
     staging_dir_for,
+    sweep_staging,
 )
 
 
@@ -346,6 +349,30 @@ def test_prune_removes_the_turn_dir(store, sandbox):
     assert (sandbox / "attachments" / "c").exists()
     prune_staging("c", root=sandbox)
     assert not (sandbox / "attachments" / "c").exists()
+
+
+def test_sweep_takes_only_old_turn_folders(store, sandbox, tmp_path):
+    """Turns that never completed leave their folder and any half-written .part file (Orion, PR #5798 Q7)."""
+    for name in ("left", "running"):
+        stage_attachments([ref()], correlation_id=name, source_dir=store, root=sandbox)
+    folders = sandbox / "attachments"
+    (folders / "left" / "x.png.1.2.part").write_bytes(b"half")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep").write_text("x")
+    (folders / "link").symlink_to(outside)
+    (folders / "loose.txt").write_text("x")
+    old = time.time() - 25 * 3600
+    for path in (folders / "left", folders / "loose.txt", outside):
+        os.utime(path, (old, old))
+
+    assert sweep_staging(root=sandbox) == 1
+    assert sorted(p.name for p in folders.iterdir()) == ["link", "loose.txt", "running"]
+    assert (outside / "keep").exists() and (sandbox / "attachments" / "running" / f"{SHA_A}.png").exists()
+
+
+def test_sweep_of_a_missing_dir_is_silent(sandbox):
+    assert sweep_staging(root=sandbox) == 0
 
 
 def test_prune_of_a_missing_dir_is_silent(sandbox):

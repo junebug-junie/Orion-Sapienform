@@ -1,6 +1,6 @@
 """Open the one Prime concern the project family may hold.
 
-Projects and the choosing turn share one of Prime's three slots (issue #4913). Up to three projects
+Projects and the choosing turn share one of Prime's slots (issue #4913). Up to three projects
 can still be active. They take turns in that slot.
 
 Pure. The tick in ``services/orion-mind/app/prime_loop.py`` reads active ``orion_project`` rows and calls

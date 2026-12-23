@@ -10,6 +10,7 @@ from pydantic import BaseModel
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.introspect.transport import (
     CURIOSITY_REQUEST_CHANNEL,
+    DAYDREAM_PICTURES_REQUEST_CHANNEL,
     DREAM_REQUEST_CHANNEL,
     NODE_HISTORY_REQUEST_CHANNEL,
     ORION_DAY_REQUEST_CHANNEL,
@@ -22,6 +23,7 @@ from orion.introspect.transport import (
 )
 from orion.schemas.introspect import (
     CuriosityArguments,
+    DaydreamPicturesArguments,
     DreamsArguments,
     IntrospectRequestV1,
     IntrospectResultV1,
@@ -190,6 +192,25 @@ POWER_ATTRIBUTION_DESCRIPTION = (
 )
 
 
+DAYDREAM_PICTURES_DESCRIPTION = (
+    "Find, look at and show the pictures your painting organ made from your daydreams. Three uses. "
+    "(1) Find: query=<words the picture would show> searches the captions by their words (not by "
+    "meaning), best match first; no query lists the newest. since=<ISO timestamp with timezone> narrows "
+    "either; limit up to 5. Each item gives extra.picture (the id), when it was painted, and its caption. "
+    "A caption was written by a vision host, not by you: it can be wrong, and it is not what you saw. "
+    "(2) Look: picture=<id, or its first 12 or more characters, as your now line prints it> opens that "
+    "picture for this turn and returns extra.path. Use your Read tool on that path to see it before you "
+    "say anything about how it looks. "
+    "(3) Show: add show_juniper=true to picture=<id> and the picture appears under your reply to Juniper. "
+    "Do that when you want her to see it; without it she sees nothing. extra.shown_to_juniper says "
+    "whether it will be there. It works only when she is writing to you on her Hub chat page: the game "
+    "page and the car cannot draw a picture, and there you can still look at it yourself. One turn can open at most 4 pictures. "
+    "items=[] means no caption matched; other words may find it. A tool error that says not opened, not "
+    "found or not searched tells you why; any other tool error means the answer is unknown, never that "
+    "the picture does not exist."
+)
+
+
 @dataclass(frozen=True)
 class ToolSpec:
     name: str
@@ -216,6 +237,7 @@ class IntrospectTools:
             ToolSpec("queue_curiosity_focus", QUEUE_CURIOSITY_FOCUS_DESCRIPTION, QueueCuriosityFocusArguments),
             ToolSpec("node_history", NODE_HISTORY_DESCRIPTION, NodeHistoryArguments),
             ToolSpec("power_attribution", POWER_ATTRIBUTION_DESCRIPTION, PowerAttributionArguments),
+            ToolSpec("daydream_pictures", DAYDREAM_PICTURES_DESCRIPTION, DaydreamPicturesArguments),
         ]
 
     async def invoke(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -251,6 +273,14 @@ class IntrospectTools:
             result = await self._introspect_rpc(
                 POWER_ATTRIBUTION_REQUEST_CHANNEL, "power_attribution",
                 power_args.model_dump(mode="json", exclude_none=True),
+            )
+            return result.model_dump(mode="json")
+        if name == "daydream_pictures":
+            picture_args = DaydreamPicturesArguments.model_validate(arguments)
+            result = await self._introspect_rpc(
+                DAYDREAM_PICTURES_REQUEST_CHANNEL, "daydream_pictures",
+                picture_args.model_dump(mode="json", exclude_none=True),
+                refused="refused",
             )
             return result.model_dump(mode="json")
         if name == "record_correction":

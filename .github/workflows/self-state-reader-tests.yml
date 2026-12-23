@@ -45,6 +45,18 @@ on:
       - "orion/substrate/tests/test_felt_state_self_definition_lane.py"
       - "orion/hub/association.py"
       - "services/orion-mind/app/prime_loop.py"
+      - "orion/schemas/operational_self.py"
+      - "orion/schemas/context_provenance.py"
+      - "orion/self_monitor/**"
+      - "orion/harness/prefix.py"
+      - "orion/cognition/prompts/stance_react.j2"
+      - "services/orion-cortex-exec/tests/test_operational_self_reaches_prompts.py"
+      - "services/orion-cortex-exec/app/chat_stance.py"
+      - "services/orion-cortex-exec/app/stance_prepare.py"
+      - "orion/hub/cockpit_emit.py"
+      - "orion/substrate/tests/test_felt_state_reader_no_superuser_fallback.py"
+      - "scripts/sql/2026-12-23_grant_orion_readonly_temporal_self_progress.sql"
+      - "tests/test_orion_readonly_temporal_self_progress_grant_sql.py"
       - ".github/workflows/self-state-reader-tests.yml"
   push:
     branches: [main]
@@ -87,6 +99,18 @@ on:
       - "orion/substrate/tests/test_felt_state_self_definition_lane.py"
       - "orion/hub/association.py"
       - "services/orion-mind/app/prime_loop.py"
+      - "orion/schemas/operational_self.py"
+      - "orion/schemas/context_provenance.py"
+      - "orion/self_monitor/**"
+      - "orion/harness/prefix.py"
+      - "orion/cognition/prompts/stance_react.j2"
+      - "services/orion-cortex-exec/tests/test_operational_self_reaches_prompts.py"
+      - "services/orion-cortex-exec/app/chat_stance.py"
+      - "services/orion-cortex-exec/app/stance_prepare.py"
+      - "orion/hub/cockpit_emit.py"
+      - "orion/substrate/tests/test_felt_state_reader_no_superuser_fallback.py"
+      - "scripts/sql/2026-12-23_grant_orion_readonly_temporal_self_progress.sql"
+      - "tests/test_orion_readonly_temporal_self_progress_grant_sql.py"
       - ".github/workflows/self-state-reader-tests.yml"
 
 jobs:
@@ -147,7 +171,9 @@ jobs:
           python -m pytest -q -p no:cacheprovider orion/self_state/tests \
             orion/curiosity/tests/test_self_showing.py \
             orion/substrate/tests/test_felt_state_self_definition_lane.py \
-            orion/substrate/tests/test_felt_state_lived_answers.py
+            orion/substrate/tests/test_felt_state_lived_answers.py \
+            orion/substrate/tests/test_felt_state_reader_no_superuser_fallback.py \
+            tests/test_orion_readonly_temporal_self_progress_grant_sql.py
           # The Postgres test must have run, not skipped.
           python -m pytest -q -p no:cacheprovider -rs orion/self_state/tests/test_self_state_reader_pg.py | tee /tmp/pg.txt
           if grep -Eq "SKIPPED|ERROR" /tmp/pg.txt; then echo "the Postgres test did not run"; exit 1; fi
@@ -170,6 +196,7 @@ jobs:
           set -euo pipefail
           python -m pytest -q -p no:cacheprovider tests/test_grounding_capsule_self_definition_provenance.py \
             tests/test_chat_stance_self_definition.py \
+            tests/test_operational_self_reaches_prompts.py \
             tests/test_substrate_felt_state_reader.py
           # Its own process: the file drops app.* from sys.modules when it is imported.
           python -m pytest -q -p no:cacheprovider tests/test_cognition_trace_verb_runtime.py

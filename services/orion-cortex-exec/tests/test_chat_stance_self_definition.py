@@ -186,6 +186,7 @@ def test_identity_injection_prepends_the_definition_on_the_quick_path(monkeypatc
         "orion_self_definition": _DEFINITION,
         "orion_self_showing_chat": {"content": "I stay brief.", "version": 1},
         "orion_self_body": {"version": 2, "created_at": "2026-12-19T00:00:00+00:00"},
+        "orion_operational_self": {"state": None, "reason": "absent"},
     }
     executor._inject_identity_context(ctx)
     assert ctx["orion_identity_summary"][0].startswith(SELF_DEFINITION_MARKER)
@@ -200,7 +201,7 @@ def test_identity_injection_prepends_the_definition_on_the_quick_path(monkeypatc
     bare = {"orion_identity_summary": list(_AUTHORED[:3]), "juniper_relationship_summary": ["j"], "response_policy_summary": ["p"]}
     executor._inject_identity_context(bare)
     assert calls == [
-        ("orion_self_definition", "orion_self_showing_chat", "orion_self_body"),
+        ("orion_self_definition", "orion_self_showing_chat", "orion_self_body", "orion_operational_self"),
         ("orion_lived_answers",),
     ], "only the shared self-state and lived-answer lanes"
     assert bare["orion_identity_summary"] == _AUTHORED[:3]

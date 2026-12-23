@@ -15,7 +15,8 @@ publish connection).
 - `GET /attention?status=pending|acked&limit=50` — list attention requests
 - `POST /chat/message` — create a chat message notification
 - `POST /chat/message/{message_id}/receipt` — send read receipt for a chat message
-- `GET /chat/messages?status=unread|seen&limit=50` — list chat messages
+- `GET /chat/messages?status=unread|seen|open&tag=<tag>&limit=50` — list chat messages, newest first (`limit` at most 200).
+  For the next older page send the last row's `created_at` as `before` and its `message_id` as `before_id`
 - `GET /recipients` — list recipient profiles
 - `GET /recipients/{recipient_group}` — fetch recipient profile
 - `PUT /recipients/{recipient_group}` — update recipient profile (quiet hours, timezone)

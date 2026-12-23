@@ -232,6 +232,11 @@ class Settings(BaseSettings):
     self_monitor_interval_sec: float = Field(3600.0, ge=60.0, alias="SELF_MONITOR_INTERVAL_SEC")
     self_monitor_timeout_sec: float = Field(120.0, gt=0.0, alias="SELF_MONITOR_TIMEOUT_SEC")
     self_monitor_history_retention_days: int = Field(30, ge=1, alias="SELF_MONITOR_HISTORY_RETENTION_DAYS")
+    # Evolving self, Patch 6 (docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md, part 8): how
+    # Orion is running right now, built from stored rows into Redis orion:self:operational:latest
+    # (app/operational_self.py) and shown in chat and stance beside their own self-definition.
+    # Off: one snapshot saying so is written at start, and both prompts print nothing.
+    operational_self_state_enabled: bool = Field(True, alias="OPERATIONAL_SELF_STATE_ENABLED")
     # Orion plays Zelda (docs/superpowers/specs/2026-10-22-orion-plays-zelda-design.md section F): the
     # chronicle reads orion-hub's retro_play_sessions as source `retro_play`, one `play` arc per
     # finished Retro session (chat stance cue, recent arcs, Day letter count). Off: not read.

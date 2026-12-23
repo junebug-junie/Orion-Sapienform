@@ -56,6 +56,8 @@ on:
       - "scripts/sql/2026-12-16_grant_orion_readonly_exploration.sql"
       - "scripts/sql/2026-12-16_grant_orion_readonly_scouts.sql"
       - "scripts/prime_state_to_plain.py"
+      - "scripts/prime_slot_census.py"
+      - "tests/test_prime_slot_census.py"
       - "orion/curiosity/finding_bet.py"
       - "config/integration/organs.yaml"
       # The concern contest's rules (design 2026-11-17 patch 2): Prime's slots are decided by them.
@@ -149,6 +151,8 @@ on:
       - "scripts/sql/2026-12-16_grant_orion_readonly_exploration.sql"
       - "scripts/sql/2026-12-16_grant_orion_readonly_scouts.sql"
       - "scripts/prime_state_to_plain.py"
+      - "scripts/prime_slot_census.py"
+      - "tests/test_prime_slot_census.py"
       - "orion/curiosity/finding_bet.py"
       - "config/integration/organs.yaml"
       # The concern contest's rules (design 2026-11-17 patch 2): Prime's slots are decided by them.
@@ -228,6 +232,8 @@ jobs:
         run: PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider orion/prime
       - name: Work agenda contract (registry, channels, table, grants)
         run: PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_prime_agenda_contract.py
+      - name: Prime slot census (7 slots against the 3 before, counted at the same moment on both sides)
+        run: PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_prime_slot_census.py
       - name: A look Prime asks for (both ends of the cortex verb, and who may use it)
         run: PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider orion/exploration/tests/test_commission_look.py
       - name: Loop library (orion/mindloop; a second instance runs on it with its own key, family and actor)
@@ -246,7 +252,7 @@ jobs:
         run: PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider orion/dig/tests/test_refs_contract.py
       - name: Frame eval on live inputs (grounded, bounded, honest gaps, settles)
         run: PYTHONPATH=${{ github.workspace }} python orion/prime/evals/run_prime_frame_eval.py
-      - name: Prime block eval on live state (grounded refs, 600-char cap, stale renders absent)
+      - name: Prime block eval on live state (grounded refs, 1600-char cap, stale renders absent)
         run: PYTHONPATH=${{ github.workspace }} python orion/prime/evals/run_prime_block_eval.py
       - name: Hunger replay on live data (needs replace the quiet floor; budget, damping, planted never-falling need)
         run: PYTHONPATH=${{ github.workspace }} python orion/prime/evals/run_prime_hunger_replay.py

@@ -74,6 +74,12 @@ def test_a_new_kind_of_move_changes_the_list(monkeypatch):
     assert set(prime_reads(ALL)) - set(before) == {"move: paint"} and len(prime_reads(ALL)) < 80
 
 
+def test_the_number_of_slots_changes_the_list(monkeypatch):
+    before = prime_reads(ALL)
+    monkeypatch.setattr(reads, "MAX_CONCERNS", 3)
+    assert set(before) ^ set(prime_reads(ALL)) == {"MAX_CONCERNS=7", "MAX_CONCERNS=3"}
+
+
 def test_a_new_thing_to_take_on_changes_the_list(monkeypatch):
     """An attention win became something Prime can take on (PR #5629's build). It opened no section and no move, so nothing named it."""
     now = set(prime_reads(ALL))

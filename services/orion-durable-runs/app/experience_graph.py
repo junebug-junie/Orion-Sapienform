@@ -299,6 +299,9 @@ SELECT id AS ref FROM chat_history_log WHERE source = 'hub_orion' AND btrim(coal
   AND created_at > (%(lo)s::timestamptz AT TIME ZONE 'UTC') AND created_at <= (%(at)s::timestamptz AT TIME ZONE 'UTC')
 ORDER BY created_at DESC LIMIT 1
 """, lo=at - TURN_WINDOW, at=at)]
+    if len(concerns) > MAX_CONCERNS:  # Prime has 7 slots; this stays 3 while issue #5155 is being graded. Oldest seated first.
+        logger.info("working_context_concerns_truncated total=%d kept=%d dropped=%d", len(concerns), MAX_CONCERNS,
+                    len(concerns) - MAX_CONCERNS)
     held += [HolderV1(ref=c, why="concern") for c in concerns[:MAX_CONCERNS]]
     held += [HolderV1(ref=f"reverie_question:{r['ref']}", why="question") for r in await _rows(conn, """
 SELECT question_id AS ref FROM reverie_question WHERE created_at <= %(at)s AND none_reason IS NULL

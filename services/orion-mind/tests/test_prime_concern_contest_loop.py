@@ -3,6 +3,8 @@ Fake bus, model and market."""
 
 from __future__ import annotations
 
+import pytest
+
 import asyncio
 from datetime import timedelta
 from types import SimpleNamespace
@@ -28,6 +30,7 @@ def test_the_flags_ship_on():
     assert s.PRIME_CONCERN_CONTEST_ENABLED is True and s.PRIME_CONCERN_CONTEST_MARGIN == 0.1
 
 
+@pytest.mark.usefixtures("three_slots")
 def test_a_letter_with_every_slot_quiet_gets_two_threads_held_and_says_so():
     # Live 11-23 07:33Z: "5 thread(s), 0 now held as concerns, 5 without room".
     run = {"status": "completed", "orion_day": {"persist_outcome": "written", "threads": ["a", "b", "c", "d", "e"]}}
@@ -54,6 +57,7 @@ def test_a_letter_with_every_slot_quiet_gets_two_threads_held_and_says_so():
     assert {concern_act(c).act_id for c in mine[:2]} <= opened
 
 
+@pytest.mark.usefixtures("three_slots")
 def test_with_the_contest_off_the_threads_wait_and_nothing_is_displaced():
     run = {"status": "completed", "orion_day": {"persist_outcome": "written", "threads": ["a", "b"]}}
     rt = letter_rt(run=run)

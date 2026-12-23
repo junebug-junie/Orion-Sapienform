@@ -21,6 +21,7 @@ from orion.hub.cockpit_emit import (
     emit_motor_hop_from_claude_step,
     motor_boot_felt_state_read_failures,
     motor_boot_lived_summary,
+    motor_boot_operational_self,
     emit_progress_hop,
     emit_situation_hop,
     emit_slice_a_finalize_hops,
@@ -28,6 +29,7 @@ from orion.hub.cockpit_emit import (
     publish_cockpit_frames,
     timeline_complete_frame,
 )
+from orion.hub import turn_pictures
 from orion.hub.turn_request import build_orion_turn_request
 from orion.harness.cut_short import GOVERNOR_RESTART_CUT_CODE, GOVERNOR_RESTART_CUT_TEXT, is_cut_short_code
 from orion.schemas.context_exec import ContextExecPermissionV1
@@ -37,6 +39,7 @@ from orion.situational.context import build_situation_for_ctx, hub_settings_to_r
 from orion.harness.attachment_staging import (
     harness_attachment_fields,
     prune_staging,
+    sweep_staging,
     stage_attachments,
     refs_to_stage,
 )
@@ -909,6 +912,28 @@ def _with_staged_count(frames: list[dict[str, Any]], staged: Any) -> list[dict[s
     return frames
 
 
+# The pages that draw a reply's pictures (static/js/orion-picture.js, called by app.js). A page that learns to
+# draw them is added here; any other surface, and a caller that names none, cannot show one.
+_SURFACES_THAT_DRAW_PICTURES = frozenset({"hub_desktop"})
+
+
+def _reply_can_draw_a_picture(payload: dict[str, Any], turn_origin: str | None) -> bool:
+    """True only for a page known to draw one, so a receipt never says "shown" where nothing was drawn. The
+    car sends no page of its own and speaks the reply, so it is refused by its origin too."""
+    surface = payload.get("surface_context")
+    name = surface.get("surface") if isinstance(surface, dict) else None
+    return isinstance(name, str) and name in _SURFACES_THAT_DRAW_PICTURES and not str(turn_origin or "").startswith("car")
+
+
+def _with_shown_pictures(frames: list[dict[str, Any]], shown: list[dict[str, str]]) -> list[dict[str, Any]]:
+    """Put the pictures Orion chose to show on the final frame, where the page draws them (orion-picture.js)."""
+    if shown:
+        for frame in frames:
+            if isinstance(frame, dict) and frame.get("type") == "final":
+                frame["attachments"] = list(shown)
+    return frames
+
+
 def _harness_owns_model_line(payload: dict[str, Any]) -> bool:
     """A unified turn without a lease: the harness prompt already states the default of the
     route the motor actually asks for, so the situation brief's own route-default line (always
@@ -1153,6 +1178,15 @@ async def _build_prime_block(bus: Any, *, settings: Any, correlation_id: str) ->
         return None
 
 
+def _prime_block_counts(prime_block: Any) -> dict[str, int]:
+    """What the block left out, for harness_turn_trace. Empty (unknown) when Prime was not really shown."""
+    if prime_block is None or getattr(prime_block, "status", None) != "ok":
+        return {}
+    return {"prime_block_dropped_lines": prime_block.dropped_lines,
+            "prime_block_dropped_concerns": prime_block.dropped_concerns,
+            "prime_block_cut_concerns": prime_block.cut_concerns}
+
+
 def _log_prime_citations(prime_block: Any, final_text: Any, *, correlation_id: str) -> None:
     """Count the reply's Prime refs against the block it was shown (orion/prime/block.py
     check_prime_citations): one log line per turn, like temporal_self_day_citations. Never raises."""
@@ -1257,6 +1291,7 @@ async def _execute_unified_turn_body(
     stored_user_message: str | None = None,
     chat_retry_remains: bool = False,
     persist_attempt: int | None = None,
+    user_sent_at: str | None = None,
 ) -> list[dict[str, Any]]:
     """Orion capability: unified Hub chat turn.
 
@@ -1295,7 +1330,15 @@ async def _execute_unified_turn_body(
     governor to publish the draft before the finalize judge (spec L8). The
     draft reaches the client through the step relay; this function's returned
     frames still carry only the final text, which is all that is persisted.
+
+    ``user_sent_at`` (ISO, UTC): when the message reached Hub. It becomes the saved
+    user row's time; the reply row keeps the time the reply ended (issue #5797).
+    None means the start of this call.
     """
+    if user_sent_at is None:
+        user_sent_at = datetime.now(timezone.utc).isoformat()
+        if utterance_origin == "juniper":
+            logger.warning("unified_turn_send_time_missing corr=%s: her row gets the turn's start (issue #5797)", correlation_id)
     from scripts.settings import settings as hub_settings
 
     cfg = settings or hub_settings
@@ -1913,6 +1956,7 @@ async def _execute_unified_turn_body(
         chat_correlation_id=persist_correlation_id,
         situation_prompt_fragment=situation_prompt_fragment,
         prime_block=prime_block.text if prime_block is not None else None,
+        **_prime_block_counts(prime_block),
         draft_preview=bool(draft_preview),
         open_promises=list(promise_view.open_promises) if promise_view is not None else [],
         pending_offers=promise_view.offer_quotes if promise_view is not None else [],
@@ -1971,6 +2015,7 @@ async def _execute_unified_turn_body(
                 voice_note=motor_boot_voice_note,
                 lived=motor_boot_lived_summary(thought),
                 felt_state_read_failures=motor_boot_felt_state_read_failures(thought),
+                operational_self=motor_boot_operational_self(thought),
             ),
         ],
         bus=bus,
@@ -1991,6 +2036,16 @@ async def _execute_unified_turn_body(
         source=payload.get("source"),
     )
     activity_outcome: dict[str, Any] = {"run": None, "error": "interrupted"}
+    # While the run is open, Orion's daydream_pictures tool can open an old painting for this turn, and on
+    # a saved chat turn of Juniper's it can also put that painting under the reply (issue #5432).
+    picture_turn = (
+        turn_pictures.begin(correlation_id, can_show=(
+            reading_context == "unified_chat" and utterance_origin == "juniper"
+            and not (payload.get("no_write") or payload.get("x_no_write"))
+            and _reply_can_draw_a_picture(payload, turn_origin)
+            and (client_meta or {}).get("audio_origin") != "car"))
+        if reading_binding is not None else None
+    )
     try:
         run = await dispatch_unified_harness_run(
             harness_bus,
@@ -2007,6 +2062,8 @@ async def _execute_unified_turn_body(
         _harness_run_completed = run is not None
     finally:
         activity.turn_finished(correlation_id=correlation_id, **activity_outcome)
+        if picture_turn is not None:
+            turn_pictures.end(picture_turn)
         # Do NOT unregister the step queue here. Governor may still be publishing
         # trailing motor hops (and Soft HUD needs them) until run_unified_turn
         # finishes draining. Unregister + forget happen there after drain flush.
@@ -2020,8 +2077,9 @@ async def _execute_unified_turn_body(
         # Hub shutting down -- in both cases the governor's
         # claude process is still going, and deleting the directory out from
         # under it turns a not-yet-issued Read into file-not-found.
-        if staging_attempted and _harness_run_completed:
+        if (staging_attempted or (picture_turn is not None and picture_turn.staged)) and _harness_run_completed:
             await asyncio.to_thread(prune_staging, correlation_id)
+            await asyncio.to_thread(sweep_staging)  # what earlier turns that never completed left behind
 
     async def _finish_cockpit(run_obj: HarnessRunV1 | None, *, success: bool) -> None:
         if run_obj is not None and cockpit_run_holder is not None:
@@ -2066,6 +2124,12 @@ async def _execute_unified_turn_body(
     # _success_frames/_publish_unified_turn_chat_history so the final frame,
     # the persisted chat_history_log row, AND HarnessRunRequestV1.mode
     # (consumed by orion-harness-governor's own grammar trace) all agree.
+    shown_pictures = list(picture_turn.shown) if picture_turn is not None else []
+    if shown_pictures:
+        # A copy: the caller's dict is its own reply stamp. Every envelope of the turn gets this one, because
+        # orion-sql-writer keeps the last client_meta it sees, it does not merge them.
+        client_meta = {**(client_meta or {}),
+                       "attachments": [*((client_meta or {}).get("attachments") or []), *shown_pictures]}
     if run.final_text:
         _log_prime_citations(prime_block, run.final_text, correlation_id=correlation_id)
     if run.finalize_degraded_reason and run.final_text:
@@ -2087,6 +2151,7 @@ async def _execute_unified_turn_body(
             stored_user_message=stored_user_message,
             chat_retry_remains=chat_retry_remains,
             persist_attempt=persist_attempt,
+            user_sent_at=user_sent_at,
         )
         degraded_frame = {
             "type": "turn_degraded",
@@ -2094,7 +2159,7 @@ async def _execute_unified_turn_body(
             "reason": run.finalize_degraded_reason,
         }
         await _finish_cockpit(run, success=True)
-        return _with_staged_count([
+        return _with_shown_pictures(_with_staged_count([
             degraded_frame,
             *_success_frames(
                 run,
@@ -2103,7 +2168,7 @@ async def _execute_unified_turn_body(
                 mode_tag=mode_tag,
                 retain_fetch_text=reading_only,
             ),
-        ], staged_attachments if staging_attempted else None)
+        ], staged_attachments if staging_attempted else None), shown_pictures)
     if not run.finalize_ran or not run.final_text:
         _log_promise_ledger_skip(promise_view, correlation_id, "harness_error")
         await _finish_cockpit(run, success=False)
@@ -2129,15 +2194,16 @@ async def _execute_unified_turn_body(
         stored_user_message=stored_user_message,
         chat_retry_remains=chat_retry_remains,
         persist_attempt=persist_attempt,
+        user_sent_at=user_sent_at,
     )
     await _finish_cockpit(run, success=True)
-    return _with_staged_count(_success_frames(
+    return _with_shown_pictures(_with_staged_count(_success_frames(
         run,
         correlation_id=correlation_id,
         fcc_model_label=resolved_model_label,
         mode_tag=mode_tag,
         retain_fetch_text=reading_only,
-    ), staged_attachments if staging_attempted else None)
+    ), staged_attachments if staging_attempted else None), shown_pictures)
 
 
 def _durable_chat_withhold_reason(run: HarnessRunV1, text: str, *, retry_remains: bool) -> str | None:
@@ -2177,6 +2243,7 @@ async def _publish_unified_turn_chat_history(
     stored_user_message: str | None = None,
     chat_retry_remains: bool = False,
     persist_attempt: int | None = None,
+    user_sent_at: str | None = None,
 ) -> None:
     """Orion capability: unified-turn persistence after successful handoff.
 
@@ -2207,6 +2274,9 @@ async def _publish_unified_turn_chat_history(
     preamble. ``chat_retry_remains``: see ``_durable_chat_withhold_reason``.
     ``persist_attempt``: the run's attempt number. It and the run id are stamped on every envelope, so
     orion-sql-writer can refuse to replace a reply another writer saved (issue #5683).
+
+    ``user_sent_at``: the user row's time. This runs after the reply is final, so without it her message
+    was stored minutes to two hours late (issue #5797).
 
     Persists the finalized turn only after the governor returned final text:
     chat-history envelopes (so sql-writer lands chat_history_log rows) and a
@@ -2315,6 +2385,7 @@ async def _publish_unified_turn_chat_history(
                 memory_status="accepted",
                 memory_tier="ephemeral",
                 client_meta=dict(client_meta) if client_meta else None,
+                timestamp=user_sent_at,
                 **reply_writer,
             )
         )
@@ -2704,8 +2775,11 @@ async def run_unified_turn(
     utterance_origin: str | None = "juniper",
     caller_outside_docker: bool = False,
     turn_origin: str | None = None,
+    user_sent_at: str | None = None,
 ) -> list[dict[str, Any]]:
     """Execute unified turn and emit WS frames.
+
+    ``user_sent_at``: when her message came off the socket, which is before any wait for its lane.
 
     ``utterance_origin``: "juniper" for her own turn (the default). None for a speaker who is not known to be
     her: a guest typing in the game page's chat box (game company patch 3), like a relayed third-party room
@@ -2842,6 +2916,7 @@ async def run_unified_turn(
             draft_preview=draft_first,
             caller_outside_docker=caller_outside_docker,
             turn_origin=turn_origin,
+            user_sent_at=user_sent_at,
         )
     except Exception as exc:  # noqa: BLE001 -- re-raised below, after the drain flush
         # Held until the step drain has flushed, so a draft still queued is

@@ -24,7 +24,8 @@ Rules (all deterministic):
   refs are never cut. If even the refs do not fit, lower lines are dropped, in this order: tending,
   body, "asks:
   none open", concerns after the first, open asks, the last thought, the first concern. The unread line is dropped
-  last. When any line was dropped the text ends with how many (``(2 lines did not fit)``), inside the cap.
+  last. When any line was dropped the text ends with how many (``(2 lines did not fit)``; a dropped concern is named as
+  one: ``(2 more concerns held, not shown; 1 other line did not fit)``), inside the cap.
 * **Stale means absent.** Prime's last tick time (``orion:prime:concerns`` ``as_of``: Prime writes it on
   every tick, after its state) older than ``stale_after`` renders only "Prime has not ticked since <time>".
 * **Missing or unreadable** state renders one labelled absent line. Never raises into a turn.
@@ -57,7 +58,8 @@ from orion.prime.state import (
 from orion.prime.tending import TendingV1
 
 PRIME_STATE_KEY = "orion:prime:state"  # same key as services/orion-mind/app/prime_loop.py STATE_KEY
-BLOCK_CAP = 600
+# 600 while Prime had 3 slots. At 1600 seven long concerns all show, each cut to about 105 to 125 characters (issue #5612).
+BLOCK_CAP = 1600
 # Prime ticks every PRIME_TICK_SEC (15 s) and saves on every tick, also while it yields to a Juniper turn.
 # Ten minutes without a tick is forty missed ticks: Prime is down, not busy.
 DEFAULT_STALE_AFTER = timedelta(minutes=10)
@@ -87,10 +89,13 @@ class PrimeBlockV1:
     dropped_lines: int = 0
     # Personality tending lines that made it into ``text`` (after the cap).
     tending: int = 0
+    # Of the concerns Prime holds: how many are not in ``text``, and how many are but with their words cut short.
+    dropped_concerns: int = 0
+    cut_concerns: int = 0
 
     def log_fields(self) -> str:
         return (f"status={self.status} chars={len(self.text)} refs={len(self.refs)} "
-                f"dropped={self.dropped_lines} tending={self.tending} "
+                f"dropped={self.dropped_lines} concerns={self.dropped_concerns} cut={self.cut_concerns} tending={self.tending} "
                 f"ticked_at={self.ticked_at.isoformat() if self.ticked_at else '-'}")
 
 
@@ -318,19 +323,42 @@ def render_prime_block(
     if unread is not None:
         lines.append(unread)
     shown = list(tending)[:MAX_TENDING_LINES]
-    block = _compose(header, lines, shown, ticked_at, cap)
+    block = _count_concerns(_compose(header, lines, shown, ticked_at, cap), state)
     if not block.dropped_lines:
         return block
     # Say it in the text, not only in the log: the reader must not take a full block for everything Prime holds.
-    tight = _compose(header, lines, shown, ticked_at, cap - _DROPPED_ROOM)
+    tight = _count_concerns(_compose(header, lines, shown, ticked_at, cap - _DROPPED_ROOM), state)
+    footer = _footer(tight.dropped_lines)
+    if tight.dropped_concerns:
+        # Naming the concerns takes more room. In a very small block that must not cost the unread line, the last to go.
+        named = _count_concerns(_compose(header, lines, shown, ticked_at, cap - _DROPPED_CONCERNS_ROOM), state)
+        if unread is None or unread.refs[0] in named.refs or unread.refs[0] not in tight.refs:
+            tight, footer = named, _footer(named.dropped_lines, named.dropped_concerns)
     own_lost, own_lost_tight = (b.dropped_lines - (len(shown) - b.tending) for b in (block, tight))
     if own_lost == 0 and own_lost_tight > 0:
         return block  # only tending lines were dropped: saying so must not cost one of Prime's own lines
-    block, n = tight, tight.dropped_lines
-    return replace(block, text=f"{block.text}\n({n} line{'' if n == 1 else 's'} did not fit)")
+    if len(tight.text) + len(footer) > cap:
+        return block  # a cap too small for the words that say so; dropped_lines still counts them
+    return replace(tight, text=tight.text + footer)
+
+
+def _footer(lines: int, concerns: int = 0) -> str:
+    """What the block could not show. A concern left out is still held, so it is named apart from other lines."""
+    c, other = concerns, lines - concerns
+    if not c:
+        return f"\n({other} line{'' if other == 1 else 's'} did not fit)"
+    more = f"{c} more concern{'' if c == 1 else 's'} held, not shown"
+    return f"\n({more}; {other} other line{'' if other == 1 else 's'} did not fit)" if other else f"\n({more})"
 
 
 _DROPPED_ROOM = len("\n(99 lines did not fit)")
+_DROPPED_CONCERNS_ROOM = len("\n(99 more concerns held, not shown; 99 other lines did not fit)")
+
+
+def _count_concerns(block: PrimeBlockV1, state: PrimeStateV1) -> PrimeBlockV1:
+    shown = [c for c in state.concerns if f"prime_concern:{c.concern_id}" in block.refs]
+    whole = sum(f"{' '.join(c.text.split())} [prime_concern:{c.concern_id}]" in block.text for c in shown)
+    return replace(block, dropped_concerns=len(state.concerns) - len(shown), cut_concerns=len(shown) - whole)
 
 
 def _compose(header: str, lines: list[_Line], shown: list[TendingV1], ticked_at: datetime, cap: int) -> PrimeBlockV1:
@@ -359,7 +387,7 @@ def _render(header: str, lines: list[_Line], cap: int) -> tuple[str, tuple[str, 
     if len(text) > cap:  # only if one line alone outgrows the cap: never send more than promised
         # Cut back to a line boundary so no half ref is left for the model to copy.
         cut = text.rfind("\n", 0, cap)
-        text = text[:cut] if cut > 0 else text[: cap - 1] + _ELLIPSIS
+        text = text[:cut] if cut > 0 else (text[: cap - 1] + _ELLIPSIS if cap > 0 else "")
     # Refs from the lines themselves (never parsed back out of free text), and only those still in the text.
     refs = tuple(dict.fromkeys(r for ln in kept for r in ln.refs if f"[{r}]" in text))
     return text, refs, dropped

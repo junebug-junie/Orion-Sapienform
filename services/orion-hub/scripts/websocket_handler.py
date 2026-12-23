@@ -1598,6 +1598,7 @@ async def websocket_endpoint(websocket: WebSocket):
                             # Issue #5034: car_voice / typed stamped at the car
                             # claim gate; None for every browser turn.
                             turn_origin=str(data.get("turn_origin") or "").strip() or None,
+                            user_sent_at=message.received_at,
                     )
                 finally:
                     active_turn["correlation_id"] = None
@@ -1928,6 +1929,7 @@ async def websocket_endpoint(websocket: WebSocket):
                     memory_status="accepted",
                     memory_tier="ephemeral",
                     client_meta=turn_client_meta,
+                    timestamp=message.received_at,
                 )
                 _schedule_publish(publish_chat_history(bus, [user_env]), "chat.history user")
 

@@ -65,7 +65,8 @@ Prime (orion-mind) offers and orders; Hub builds the run and stores the reply; o
 
 ## Schema / bus / API changes
 
-- Added: `IntentionSource` value `own_choice`; optional `IntentionOrderV1.concern_text` (sent for `own_choice` only). Both are additive on models that refuse unknown values.
+- Added: `IntentionSource` value `own_choice`; optional `IntentionOrderV1.concern_text` (sent for `own_choice` only); optional `carry_ref` on an ended take-on in Redis `orion:prime:intentions` (written for `own_choice` only). All are additive on models that refuse unknown values.
+- `GET /runs/<id>` in orion-durable-runs: the `carry` part now also says `route_target` and `horizon_at`. `IntentionOrderV1.horizon_at` existed; it is now also sent for `own_choice` and `attention_win`.
 - Bus: none. HTTP routes: none.
 - Database: **no migration and no new grant.** `orion_hub` already has SELECT on `cockpit_turn_sighting` and `harness_turn_trace`, and SELECT and INSERT on `orion_letter_input`, in its role files. The live grants were not checked separately.
 
@@ -76,14 +77,15 @@ No key added, removed or changed. Two comments in `services/orion-mind/.env_exam
 ## Tests run
 
 ```text
-orion/prime orion/chores orion/attention orion/orion_day orion/integration   1379 passed, 11 warnings in 57.57s
-services/orion-mind/tests                                                    708 passed, 1 skipped, 33 warnings in 41.95s
-services/orion-hub (intention_order, letter_chore_desk, chore_turn)          177 passed, 45 warnings in 11.71s
-orion/harness (two files left out)                                           4 failed, 1286 passed
+orion/prime orion/chores orion/attention orion/orion_day orion/integration   1386 passed, 11 warnings in 33.85s
+services/orion-mind/tests                                                    722 passed, 1 skipped, 33 warnings in 26.53s
+services/orion-hub (intention_order, letter_chore_desk, chore_turn)          187 passed, 45 warnings in 5.50s
+services/orion-durable-runs/tests                                            1591 passed, 297 skipped, 14 warnings in 83.16s
+orion/harness                                                                1357 passed, 3 warnings in 51.77s
 static gates                                                                 59 run, 0 failed
 ```
 
-The 4 harness failures, and the two files left out, need the package `jsonschema`, which this machine's test environment does not have. The same 4 fail on the base commit. The orion-durable-runs tests were not run: they stop at import here (`FeedbackConfigSchema`, a library mismatch on this machine). CI has to show those.
+The orion-durable-runs and orion/harness tests need the environment `/mnt/scripts/Orion-Sapienform/.venv`. An earlier version of this report said the durable-runs tests could not load on this machine. That was wrong: they do, there. The 297 skipped durable-runs tests need a throwaway database, and none may touch the live one.
 
 On the base commit (`88e60570d7`) with the new tests copied in: 61 of the first 65 in `test_prime_moves_go_through.py` fail (the 4 that pass pin behavior that must not change), 16 fail in the two orion-mind files, 7 in Hub's.
 
@@ -112,7 +114,9 @@ Code was then broken on purpose, one place at a time, in a copy. All of these we
 - concern before cite
 - short name takes an openable ref
 
-Two breaks were not caught at first (Hub quoting the turn's text in an error, and the letter's words for the new kind). Both now have a test, and both are caught.
+The second review round added 28 more breaks, at least one for each code fix below. All 28 were caught. The new tests were also run against the code before that round (`10f63eeec0`): 10 fail in `orion/prime` and `orion/orion_day`, 9 in orion-mind, 8 in Hub, 1 in durable-runs. Tests that pass there pin behavior that must not change.
+
+In the first round, two breaks were not caught at first (Hub quoting the turn's text in an error, and the letter's words for the new kind). Both now have a test, and both are caught.
 
 ## Evals run
 
@@ -131,6 +135,18 @@ A subagent reviewed the diff.
 - The text now says so when a promise's words also went into a chat Juniper reads (a curiosity message to her, a game line).
 - Two outdated settings comments.
 
+A second, independent review of `88e60570d7..10f63eeec0` found seven more.
+
+- **One event could be taken on again and again.** "Once" went by the concern's id, and an event dropped and added again gets a new id. The end of a general take-on now keeps what it was about (`PrimeIntentionDoneV1.carry_ref`). The same thing is refused for 24 h after it ended, however it ended, and the refusal says when it can go again. Prime's list does not offer it in that time. The list of ended take-ons holds 30; an entry that still counts stays past that. Other sources are unchanged.
+- **A run could keep working for nobody.** Every close without a delivery now tries once to cancel, also when the order's answer was lost and after 30 failed reads. Not when the run ended, Hub refused, `not_before` still held the order, or the carry turn already answered the concern. A failed cancel is logged as a warning and does not stop the close.
+- **A lost order answer could throw away a finished reply.** Hub now looks for the run before an adapter may refuse, for every source, and answers with the run's own route and first deadline. When no run exists, the same refusals still apply. Prime finds the concern's words in its record of ended concerns.
+- **A late order could outlive its act.** `horizon_at` is now sent for a general take-on and an attention win, never later than the act can wait, also after a pause. Hub gives the run the earlier of the two times.
+- **Held words were loose in the prompt.** The concern's words and the why are now one quoted line each, and the turn is told they are notes, not instructions.
+- **The rollback order was missing.** It is under "Rolling back", with the reason.
+- **This report was wrong about the durable-runs tests.** Corrected above.
+
+What remains if the cancel itself fails: the run goes on until it finishes or reaches its deadline (at most 24 h for these two kinds), spends its share of the agent lane, and its reply is not stored. Another general take-on can start beside it, so two can run at once. The same can happen if Hub is still starting the run when the cancel arrives and finds nothing. The cancel is not tried again.
+
 Open for Juniper: a promise made in a curiosity message **to her** is answered in the letter, not in her chat. That matches how the turn is already classed. 3 such promises in 45 days.
 
 ## Restart required
@@ -143,10 +159,23 @@ Not done. The order matters:
 
 If orion-mind goes before orion-hub, an older Hub refuses a promise made outside a chat, and that spends the concern's one run. For the general take-on an older Hub or durable-runs answers 422, and Prime asks again.
 
-Rolling orion-mind back once Prime has taken on an `own_choice`: the older image cannot read `orion:prime:intentions`, starts empty, and its next save wipes every take-on. With orion-mind stopped, first run `scripts/prime_state_to_plain.py --redis-url <url> --own-choices-only --apply`.
+### Rolling back
+
+The other way round:
+
+1. Stop `orion-mind`.
+2. With it stopped, run `scripts/prime_state_to_plain.py --redis-url <url> --own-choices-only --apply`. It takes out the `own_choice` entries and the new field.
+3. Start the older `orion-mind`.
+4. `orion-hub`, then `orion-durable-runs`.
+
+Why this order: orion-mind writes `orion:prime:intentions`, and both orion-mind and orion-durable-runs (`services/orion-durable-runs/app/needs_reader.py:90`) read it strictly. An older orion-mind that finds one `own_choice` starts empty, and its next save wipes every take-on. An older orion-durable-runs reads the whole record as unread, so the body's needs no longer count what Prime took on. And a newer orion-mind facing an older Hub sends orders that Hub cannot read.
+
+An older Hub already knows `IntentionOrderV1.horizon_at` (PR #5769). A Hub from before that answers 422, and Prime asks again. orion-durable-runs never sees that key: it gets the time in the run's own deadline, as before.
 
 ## Risks / concerns
 
-- Severity: medium. The general turn is open-ended. Mitigation: one at a time, one run per concern, one hour, the body economy's price, and the existing doors.
+- Severity: medium. The general turn is open-ended. Mitigation: one at a time, one run per concern, the same thing at most once a day, one hour, the body economy's price, and the existing doors.
 - Severity: low. A letter can name a thread that came from a take-on's reply, which can be taken on again. Mitigation: at most one step per daily letter, and one open at a time.
 - Severity: low. A question can lose a word or two where an id was. The act's note names what was taken out.
+- Severity: low. A project step and a project choice also count their deadline from the order and send no `horizon_at`, so an order answered late can still outlive their act. That was so before this change and was left alone.
+- Severity: low. A concern Prime wrote with no event behind it cannot be recognised when it is written again: it gets a new id and can be taken on again. Mitigation: one at a time.

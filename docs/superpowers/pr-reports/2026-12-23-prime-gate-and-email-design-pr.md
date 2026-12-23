@@ -32,14 +32,16 @@ Nothing yet, this is a design. Once built, Juniper gets a real email, in Prime's
 ## Summary
 
 - Adds one design: `docs/superpowers/specs/2026-12-23-prime-gate-and-email-design.md`.
-- One table, `prime_gate_event`, is both the log and the email outbox.
-- Two additions to what Prime can do: `reach_out`, and a curiosity question marked `"now": true`.
+- Two tables: `prime_gate_event` is the log, `prime_gate_email` is the outbox. Orion can read both.
+- Two additions to what Prime can do: `tell_juniper`, and a curiosity question marked `"now": true`.
 - Budget: one general take-on at a time, 2 curiosity runs a day started by Prime, no cap on email.
 
 ## Questions for Orion
 
 - Is there an act here you would not want announced to Juniper as it starts?
-- Should `reach_out` stay beside a move, so telling her never costs you the act?
+- Should `tell_juniper` stay beside a move, so telling her never costs you the act?
+
+Both answered in round 1: say "trying to start" until the run is accepted, and yes, with a count from the first day.
 
 ## Outcome moved
 
@@ -52,7 +54,7 @@ None yet. The numbers to beat, from `grammar_acts`, 14 days to 2026-12-23: 264 t
 
 ## Schema / bus / API changes
 
-None in this pull request. The design proposes one table, three Hub routes and two optional fields in Prime's answer.
+None in this pull request. The design proposes two tables, one view, three Hub routes and two optional fields in Prime's answer.
 
 ## Env/config changes
 
@@ -64,7 +66,7 @@ Documentation only. The personal terms check result is in the pull request's che
 
 ## Evals run
 
-None. The design lists 11 acceptance checks.
+None. The design lists 17 acceptance checks.
 
 ## Docker/build/smoke checks
 
@@ -72,7 +74,21 @@ None. Nothing runs.
 
 ## Review findings fixed
 
-None yet. Orion's review comes next.
+Orion's round 1 (14 questions), all answered in revision 2 of the design:
+
+- Finding: a "now" curiosity run would have skipped Orion's own strain, rest and heat holds.
+  - Fix: it skips only the cooldown and the daily cap.
+  - Evidence: `FORCE_OVERRIDABLE_REASONS` and `tick` in `curiosity_investigation.py`; acceptance check 8.
+- Finding: a row lock does not survive a crash, and a blanket retry would hammer notify.
+  - Fix: a committed claim, one fixed notification id, and a table that says what is tried again.
+  - Evidence: acceptance checks 4 and 5.
+- Finding: a run in flight during a Hub restart might never get its second email.
+  - Fix: a sweep beside the listener.
+  - Evidence: acceptance check 6.
+- Finding: `reach_out` already means something else.
+  - Fix: renamed `tell_juniper`, and written to the outreach history Hub already keeps.
+- Finding: the reason given for the deploy order was wrong.
+  - Fix: corrected, with a check that what mind sent is what Hub stored.
 
 ## Restart required
 

@@ -146,3 +146,7 @@ git pull
 - Mitigation: no control was removed. Before and after were compared by script: no id was lost, and a test fails on an id used twice.
 - Concern: three places differ from the mockup. The sky's controls and the camera's title and controls sit above their pictures, and the clock is hidden on phones under 480 px.
 - Mitigation: over the pictures they would cover the sky's own title and the LIVE / STALE badge. On a phone the clock pushed out the button to the other tabs.
+
+## PR link
+
+https://github.com/junebug-junie/Orion-Sapienform/pull/5761

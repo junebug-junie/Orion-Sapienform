@@ -287,26 +287,38 @@ ALL_REFUSED = [
     _pull("2026-12-16T09:54:02Z", 2921882, "END rc=1 seconds=0 orion-mind up -d --build reason=dirty_main files=python3"),
     _pull("2026-12-16T09:54:02Z", 2921882, "DONE rebuilt=0 failed=orion-hub orion-mind"),
 ]
-STOPPED = _pull("2026-12-16T09:54:00Z", 5, "REFUSED reason=dirty_main services=orion-hub orion-mind migrations=1 files=python3")
+STOPPED = _pull("2026-12-16T09:54:00Z", 5, "REFUSED reason=dirty_main services=orion-hub orion-mind migrations=1 files=python3 "
+                "finish=scripts/rebuild_services_from_git_diff.sh")
 
 
 @pytest.mark.parametrize("lines", [ALL_REFUSED, [STOPPED]])
 def test_a_pull_that_rebuilt_nothing_is_reported_with_the_cause(lines) -> None:
     [text] = crl.undeployed_pull(lines, now=DEC16)
     assert "rebuilt 0 services" in text and "python3" in text
-    assert "Not rebuilt since: orion-hub orion-mind" in text
+    assert "No later run in the log rebuilt: orion-hub orion-mind" in text
     assert crl.undeployed_pull(lines, now=DEC16 + 80 * 3600) == []
 
 
 def test_the_report_keeps_what_is_still_not_rebuilt_and_ends_when_all_are() -> None:
     one = [_pull("2026-12-16T10:00:00Z", 6, "RUN base=default services=orion-hub recreate= "),
+           _pull("2026-12-16T10:01:00Z", 6, "END rc=0 seconds=60 orion-hub up -d --build"),
            _pull("2026-12-16T10:01:00Z", 6, "DONE rebuilt=1 failed=")]
     [text] = crl.undeployed_pull([STOPPED, *one], now=DEC16)
-    assert "Not rebuilt since: orion-mind; 1 migration(s) not tried" in text
+    assert "rebuilt: orion-mind; 1 migration(s) not tried" in text and text.endswith("scripts/rebuild_services_from_git_diff.sh")
+    # The next run could not read the database (exit_2): the migration was still not tried.
+    [text] = crl.undeployed_pull([STOPPED, *one, _pull("2026-12-16T10:05:00Z", 4, "MIGRATION_APPLY failed reason=exit_2")], now=DEC16)
+    assert "1 migration(s) not tried" in text
     rest = [_pull("2026-12-16T10:10:00Z", 7, "MIGRATION_APPLY ok"),
             _pull("2026-12-16T10:10:00Z", 7, "RUN base=default services=orion-mind recreate= "),
-            _pull("2026-12-16T10:11:00Z", 7, "DONE rebuilt=1 failed=")]
+            _pull("2026-12-16T10:11:00Z", 7, "END rc=0 seconds=60 orion-mind up -d --build")]   # then killed: no DONE
     assert crl.undeployed_pull([STOPPED, *one, *rest], now=DEC16) == []
+    # A build alone starts nothing, and a stack whose later step failed still waits.
+    built = [_pull("2026-12-16T10:10:00Z", 7, "MIGRATION_APPLY ok"),
+             _pull("2026-12-16T10:11:00Z", 7, "END rc=0 seconds=60 orion-mind build"),
+             _pull("2026-12-16T10:11:00Z", 7, "END rc=0 seconds=60 orion-hub up -d --build"),
+             _pull("2026-12-16T10:12:00Z", 7, "DONE rebuilt=0 failed=orion-hub orion-mind")]
+    [text] = crl.undeployed_pull([STOPPED, *built], now=DEC16)
+    assert text.endswith("scripts/rebuild_services_from_git_diff.sh --services 'orion-hub orion-mind'")
 
 
 def test_a_run_that_rebuilt_some_services_is_not_an_undeployed_pull() -> None:
@@ -349,6 +361,18 @@ def test_the_live_database_is_not_asked_when_every_file_landed() -> None:
 
     applied = MIG_REFUSED.replace("REFUSED", "APPLIED").replace("09:54", "10:54")
     assert crl.unapplied_migrations([MIG_REFUSED, applied, "2026-12-18T07:12:09Z hand-applied from a branch\n"], ask, now=DEC16) == []
+
+
+def test_a_migration_cut_off_while_it_waited_for_a_backup_is_reported() -> None:
+    lines = [MIG_REFUSED.replace("REFUSED", kind) for kind in ("DEFERRED", "BACKUP-WAIT")]   # then Ctrl-C
+    assert len(crl.unapplied_migrations(lines, lambda: {Path(MIG).name: "MISSING"}, now=DEC16)) == 1
+
+
+def test_a_destructive_file_left_to_a_person_is_said_then_ages_out() -> None:
+    line = MIG_REFUSED.replace("REFUSED", "NEEDS-HUMAN")
+    live = {Path(MIG).name: "MISSING"}
+    assert len(crl.unapplied_migrations([line], lambda: live, now=DEC16)) == 1
+    assert crl.unapplied_migrations([line], lambda: live, now=DEC16 + 30 * 86400) == []
 
 
 def test_a_missing_migration_stays_reported_but_an_unknown_one_ages_out() -> None:

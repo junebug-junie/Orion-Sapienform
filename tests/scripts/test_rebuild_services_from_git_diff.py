@@ -1407,7 +1407,8 @@ def test_a_stray_file_stops_the_run_once_before_the_first_service(tmp_path: Path
     assert calls == []   # no service and no migration was tried
     assert "?? python3" in completed.stderr and "nothing was rebuilt" in completed.stderr
     [line] = _log_lines(tmp_path)
-    assert line.endswith("REFUSED reason=dirty_main services=orion-a orion-b migrations=1 files=python3")
+    assert line.endswith("REFUSED reason=dirty_main services=orion-a orion-b migrations=1 files=python3 "
+                         "finish=scripts/rebuild_services_from_git_diff.sh")
     # Nothing is recorded as deployed, so the next run plans these commits again.
     assert not (tmp_path / "post_pull_deployed_head").exists()
 
@@ -1416,6 +1417,14 @@ def test_a_stray_file_with_nothing_to_deploy_does_not_stop_the_run(tmp_path: Pat
     completed, _ = _run(tmp_path, plan="", init_git=True, stray_file="python3")
     assert completed.returncode == 0
     assert any(" NOTHING " in line for line in _log_lines(tmp_path))
+
+
+def test_a_stopped_services_run_prints_the_command_that_finishes_it(tmp_path: Path) -> None:
+    completed, calls = _run(tmp_path, plan="", init_git=True, stray_file="python3", services=("orion-a", "orion-b"),
+                            extra_args=["--services", "orion-a orion-b", "--recreate", "orion-b"])
+    want = "scripts/rebuild_services_from_git_diff.sh --services 'orion-a orion-b' --recreate 'orion-b'"
+    assert completed.returncode == 1 and calls == [] and want in completed.stderr
+    assert _log_lines(tmp_path)[-1].endswith("finish=" + want)
 
 
 def test_the_refusal_reason_is_in_the_end_line(tmp_path: Path) -> None:

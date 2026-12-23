@@ -315,6 +315,7 @@ def test_a_busy_backlog_that_pushes_a_pr_out_of_the_lookback_is_reported(tmp_pat
     r = run(p.poll_once())
     # 2900: no run. 2901: one failed run, never retried this late. 2902 and 2903 may still have a note.
     assert "#2900 #2901;" in r.gap_warning and r.gap_warning.startswith("2 merged")
+    assert "repeat it after each run ends" in r.gap_warning   # the poll it names starts one run at a time
     assert r.gave_up == [2905] and r.paused == [2904]
     assert submit.requests == []
 

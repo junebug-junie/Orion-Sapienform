@@ -307,7 +307,8 @@ class FieldNotePoller:
             return None
         return (f"{len(missed)} merged PR(s) fell out of the {lookback} lookback with no note: "
                 + " ".join(f"#{n}" for n in missed[:20])
-                + f"; POST /pr-field-notes/poll?since={start.isoformat()}")
+                + f"; POST /pr-field-notes/poll?since={start.isoformat()}"
+                + (" (it starts one run at a time: repeat it after each run ends)" if len(missed) > 1 else ""))
 
     @staticmethod
     def _stopped(n: int, attempts: list[dict[str, Any]], result: PollResult) -> bool:

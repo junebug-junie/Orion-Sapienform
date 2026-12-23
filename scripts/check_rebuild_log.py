@@ -22,8 +22,7 @@ running is reported; only the deliberate skips in EXPECTED_SKIPS do not count. T
 step logs anything else.
 
 It also reports a pull that rebuilt nothing it should have (issue #5256), until a later run in this log rebuilds those
-services. At session start only, it reports a post-pull migration that was refused, held or failed, after one
-occurrence, until the live check reads it as applied (issue #5630).
+services. At session start only, it reports a post-pull migration that did not land, after one occurrence, until the live check reads it as applied (issue #5630).
 
   --mark           append a DIED line for each one, so it is reported once
                    (the rebuild script runs this at the start of every run)
@@ -50,14 +49,16 @@ CLOSED = re.compile(r"^DIED run=(?P<run>\S+)")
 STEP = re.compile(r"^(?P<step>READONLY_VIEW|CENSUS_VIEW|SANDBOX_SYNC|CONSULT_EXPORT|BLIND_GATE|GH_SHIM|PERMISSION_HOOK|MIGRATION_APPLY) (?:retry )?(?P<verdict>\S+)"
                   r"(?: reason=(?P<reason>\S+))?")
 STUCK_RUNS = 2
-REFUSED_DIRTY = re.compile(r"^REFUSED reason=dirty_main services=(?P<services>.*?) ?migrations=(?P<migrations>\d+) files=(?P<files>.*)$")
+REFUSED_DIRTY = re.compile(r"^REFUSED reason=dirty_main services=(?P<services>.*?) ?migrations=(?P<migrations>\d+) files=(?P<files>.*) "
+                           r"finish=(?P<finish>.*)$")
 DONE = re.compile(r"^DONE rebuilt=(?P<rebuilt>\d+) failed=(?P<failed>.*)$")
+END_UP = re.compile(r"^END rc=0 seconds=\S+ (?P<svc>\S+) (?:.* )?up\b")   # a GPU-pool stack's `build` starts nothing
 END_REASON = re.compile(r"^END rc=[1-9]\d* .*? reason=(?P<reason>.*)$")
+# The applier read the live database and gave each file a verdict. exit_2 = it could not (no database, main not in sync).
+MIGRATIONS_JUDGED = ("MIGRATION_APPLY ok", "MIGRATION_APPLY deferred", "MIGRATION_APPLY failed reason=exit_1")
 REPO_ROOT = Path(__file__).resolve().parents[1]
 # ~/.orion/applied_migrations.log (scripts/apply_post_pull_migrations.py): "<ts> <KIND> <path> head=.. host=.. <why>".
 MIGRATION = re.compile(r"^(?P<ts>\S+) (?P<kind>[A-Z][A-Z-]+) (?P<path>\S+\.sql) head=\S+ host=\S+ ?(?P<why>.*)$")
-# The file did not land. NEEDS-HUMAN is left out: the schema cannot show whether such a file ran, so it would never clear.
-NOT_LANDED = ("REFUSED", "FAILED", "HELD", "DEFERRED", "BACKUP-WAIT-EXCEEDED", "UNVERIFIED")
 LIVE_CHECK_TIMEOUT_S = 6   # the hook in .claude/settings.json gives this script 10 s
 BOARD_UP = re.compile(r"docker compose (?:\S+ )*?up\b")
 YES_WINDOW_S = 6 * 3600   # a yes to one git pull covers every service that pull deploys, over a long run
@@ -226,52 +227,61 @@ def stuck_steps(lines, *, runs: int = STUCK_RUNS, now: float | None = None, max_
 
 def undeployed_pull(lines, *, now: float, max_age_hours: float = 72.0) -> list[str]:
     """One text when a run rebuilt none of the services it had to, less every service a later run did rebuild."""
-    planned: dict[str, list[str]] = {}   # pid -> its RUN line's services
+    recreate: dict[str, list[str]] = {}   # pid -> its RUN line's force-recreate services
     reasons: dict[str, list[str]] = {}
+    came_up: dict[str, list[str]] = {}    # pid -> waiting services an `up` of that run brought up
     waiting: list[str] = []
-    migrations = 0   # waiting since a stopped run; the next run that reaches the migration step logs MIGRATION_APPLY
-    ts = head = why = ""
+    migrations = 0   # waiting since a stopped run, until a later run gets as far as judging them
+    ts = head = why = finish = ""
     for raw in lines:
         m = LINE.match(raw.rstrip("\n"))
         if not m:
             continue
         pid, rest = m["pid"], m["rest"]
         if run := RUN.match(rest):
-            planned[pid], reasons[pid] = run["services"].split(), []
+            recreate[pid], reasons[pid], came_up[pid] = run["recreate"].split(), [], []
         elif end := END_REASON.match(rest):
             reasons.setdefault(pid, []).append(end["reason"])
+        elif (up := END_UP.match(rest)) and up["svc"] in waiting:
+            waiting.remove(up["svc"])
+            came_up.setdefault(pid, []).append(up["svc"])
         elif refused := REFUSED_DIRTY.match(rest):
             waiting = list(dict.fromkeys(waiting + refused["services"].split()))
             migrations = max(migrations, int(refused["migrations"]))
             ts, head, why = m["ts"], m["head"], f"the checkout was not clean: {refused['files']}"
+            finish = refused["finish"]
         elif done := DONE.match(rest):
             failed = done["failed"].split()
-            rebuilt = [s for s in planned.pop(pid, []) if s not in failed]
-            waiting = [s for s in waiting if s not in rebuilt]
+            # A later step of the same stack failed after its first `up`: it still waits.
+            waiting += [s for s in came_up.pop(pid, []) if s in failed and s not in waiting]
             if done["rebuilt"] == "0" and failed:
                 waiting = list(dict.fromkeys(waiting + failed))
                 ts, head = m["ts"], m["head"]
                 why = "; ".join(dict.fromkeys(reasons.get(pid, []))) or "the log has no reason; see the END lines"
-        elif rest.startswith("MIGRATION_APPLY "):
+                again = [s for s in recreate.get(pid, []) if s in failed]
+                finish = f"scripts/rebuild_services_from_git_diff.sh --services '{' '.join(failed)}'" + (
+                    f" --recreate '{' '.join(again)}'" if again else "")
+        elif rest.startswith(MIGRATIONS_JUDGED):
             migrations = 0
     if not (waiting or migrations) or _age_hours(ts, now) > max_age_hours:
         return []
-    what = f"Not rebuilt since: {' '.join(waiting) or 'nothing'}"
+    what = f"No later run in the log rebuilt: {' '.join(waiting) or 'nothing'}"
     what += f"; {migrations} migration(s) not tried" if migrations else ""
-    return [f"A pull updated the code but rebuilt 0 services ({ts}, head {head}): {why[:300]}. {what}. The live containers "
-            f"may still run the old build. Tell Juniper. After the cause is fixed, and with her yes to the deploy: "
-            f"scripts/rebuild_services_from_git_diff.sh from the primary main checkout."]
+    return [f"A post-pull run rebuilt 0 services ({ts}, head {head}): {why[:300]}. {what}. The live containers may still "
+            f"run the old build. Tell Juniper. After the cause is fixed, and with her yes to the deploy, from the primary "
+            f"main checkout: {finish}"]
 
 
 def unapplied_migrations(log_lines, live_status, *, now: float, max_age_hours: float = 72.0) -> list[str]:
-    """One text per migration whose newest line in the apply log says it did not land, unless the live check reads it
-    as applied. ``live_status()`` -> {file name: status}, or None when the database cannot be asked; it is called only
-    when there is such a line. A file the live check cannot judge is reported for max_age_hours, not for good."""
+    """One text per migration whose newest line in the apply log is not APPLIED (refused, failed, held, or cut off while it
+    waited for a backup), unless the live check reads it as applied. ``live_status()`` -> {file name: status}, or None when the database cannot be asked; it is called only
+    when there is such a line. A file the live check cannot judge is reported for max_age_hours, not for good;
+    so is one that a person decides on (NEEDS-HUMAN: a DESTRUCTIVE file may stay unapplied on purpose)."""
     newest = {}
     for raw in log_lines:
         if m := MIGRATION.match(raw.rstrip("\n")):
             newest[m["path"]] = m
-    open_ones = [m for m in newest.values() if m["kind"] in NOT_LANDED]
+    open_ones = [m for m in newest.values() if m["kind"] != "APPLIED"]
     if not open_ones:
         return []
     live = live_status()
@@ -281,9 +291,10 @@ def unapplied_migrations(log_lines, live_status, *, now: float, max_age_hours: f
             live.get(Path(m["path"]).name, "UNKNOWN (this checkout has no such file)")
         if status in ("APPLIED", "SUPERSEDED", "SKIPPED"):
             continue
-        if status not in ("MISSING", "INVALID") and now - _when(m["ts"]) > max_age_hours * 3600:
+        lasting = status in ("MISSING", "INVALID") and m["kind"] != "NEEDS-HUMAN"
+        if not lasting and now - _when(m["ts"]) > max_age_hours * 3600:
             continue
-        out.append(f"Post-pull migration {m['path']} was {m['kind']} on {m['ts']}: {m['why'][:300] or 'no reason logged'}. "
+        out.append(f"Post-pull migration {m['path']} did not land ({m['kind']}) on {m['ts']}: {m['why'][:300] or 'no reason logged'}. "
                    f"The live check reads it as {status}. Tell Juniper; applying it by hand is a production write and "
                    f"needs her yes. See it: python3 scripts/check_sql_migrations_applied.py --file {Path(m['path']).name}")
     return out

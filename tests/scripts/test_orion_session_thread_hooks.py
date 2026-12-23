@@ -338,6 +338,17 @@ def test_a_file_list_that_stays_short_says_how_many_are_missing(world, hub):
     text = _diff_text(hub)
     assert files[99]["path"] in text and files[100]["path"] not in text
     assert "... and 43 more changed file(s) not listed here" in text
+    assert "a code diff of 143 file(s)" in hub.posts()[0]["body"]
+
+
+def test_a_very_long_file_list_leaves_room_for_the_diff(world, hub):
+    files = _big_pr(world, total=600)   # Hub keeps 40000 characters of the list and the diff together
+    world["api_files"].write_text("".join(json.dumps(f) + "\n" for f in files))
+    _run(SEND_HOOK, world, hub.url, _bash("gh pr create --fill"))
+    text = _diff_text(hub)
+    shown = sum(f["path"] in text for f in files)
+    assert 143 < shown < 600 and f"... and {600 - shown} more changed file(s)" in text
+    assert text.index("diff --git") < 11000
 
 
 def test_only_one_pr_is_sent_per_call(world, hub):
@@ -1160,6 +1171,8 @@ def test_merge_is_refused(command):
 def test_merge_help_is_not_refused():
     from datetime import datetime, timezone
     assert gate.check("gh pr merge --help", cwd="/tmp", lib=lib, now=datetime.now(timezone.utc)) is None
+    # gh gives --subject the value -h and merges: not a help request (issue #4247's twin in this hook).
+    assert gate.check("gh pr merge 5 --subject -h", cwd="/tmp", lib=lib, now=datetime.now(timezone.utc))
 
 
 def _mcp(tool, **tool_input):

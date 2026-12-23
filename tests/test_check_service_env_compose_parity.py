@@ -275,11 +275,12 @@ def test_compose_merge_tags_are_read_not_a_crash(tmp_path):
         "    environment: !override\n"
         "      - FOO=${FOO}\n"
         "      - BAZ=${OTHER_NAME:-x}\n"
-        "    env_file: !reset null\n",
+        "    env_file: !reset null\n"
+        "    command: !override \"run: x: # ${IN_COMMAND}\"\n",
         encoding="utf-8",
     )
     keys, has_env_file = parity._read_compose_env_keys(path, "orion-fake")
-    assert keys == {"FOO", "BAZ", "OTHER_NAME"}
+    assert keys == {"FOO", "BAZ", "OTHER_NAME", "IN_COMMAND"}
     assert has_env_file is False   # reset: compose gives the container no env file
 
 

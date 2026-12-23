@@ -412,12 +412,13 @@ if [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ]; then
             STOPPED_MIGRATIONS=$(python3 "$PY" --migrations "$@" 2>/dev/null) || STOPPED_MIGRATIONS=""
         fi
         if [ -n "${STOPPED// }" ] || [ -n "${STOPPED_MIGRATIONS//[$'\n\r\t ']}" ]; then
-            rebuild_log "REFUSED reason=dirty_main services=$STOPPED migrations=$(printf '%s\n' $STOPPED_MIGRATIONS | grep -c '\.sql$' || true) files=$(printf '%s\n' "$DIRTY" | head -n 10 | cut -c4- | paste -sd, -)"
+            STOPPED_FINISH="scripts/rebuild_services_from_git_diff.sh${BASE_REF:+ --base $BASE_REF}${ONLY_SERVICES:+ --services '$STOPPED'}${ONLY_RECREATE:+ --recreate '$ONLY_RECREATE'}"
+            rebuild_log "REFUSED reason=dirty_main services=$STOPPED migrations=$(printf '%s\n' $STOPPED_MIGRATIONS | grep -c '\.sql$' || true) files=$(printf '%s\n' "$DIRTY" | head -n 10 | cut -c4- | paste -sd, -) finish=$STOPPED_FINISH"
             {
                 echo "rebuild_services_from_git_diff.sh: STOPPED before the first service: this checkout is not clean, so every deploy would be refused."
                 printf '%s\n' "$DIRTY" | head -n 10 | sed 's/^/  /'
                 echo "The code is pulled; nothing was rebuilt and no migration was applied. Not rebuilt: ${STOPPED:-no service (a migration waits)}"
-                echo "Commit, move or remove those files, then run: scripts/rebuild_services_from_git_diff.sh${ONLY_SERVICES:+ --services '$STOPPED'}${ONLY_RECREATE:+ --recreate '$ONLY_RECREATE'}"
+                echo "Commit, move or remove those files, then run: $STOPPED_FINISH"
             } >&2
             exit 1
         fi

@@ -114,8 +114,8 @@ def _load_compose(text: str) -> Any:
             return loader.construct_sequence(node, deep=True)
         if isinstance(node, yaml.MappingNode):
             return loader.construct_mapping(node, deep=True)
-        # `!override "8080"` / `!override`: the value its text would have without the tag.
-        return yaml.safe_load(node.value)
+        # Plain or quoted text. This checker reads only the ${VAR} names in it, so its YAML type does not matter.
+        return loader.construct_scalar(node)
 
     Loader.add_constructor("!override", override)
     Loader.add_constructor("!reset", lambda loader, node: None)

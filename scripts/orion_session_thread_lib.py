@@ -227,7 +227,8 @@ def build_pr_message(pr: dict[str, Any], *, session_id: str, worktree: str = "",
                    head_sha=str(pr.get("headRefOid") or ""), unlisted=unlisted_files(pr)) if code_paths(pr) else None
     return _pm.build_message(number=number, url=str(pr.get("url") or ""), title=str(pr.get("title") or ""),
                              branch=branch, files=files, diff=diff, specs=specs, session_id=session_id,
-                             session_name=session_name(worktree), worktree=worktree, note=note)
+                             session_name=session_name(worktree), worktree=worktree, note=note,
+                             unlisted=unlisted_files(pr))
 
 
 # --- calls -------------------------------------------------------------------------------------

@@ -33,12 +33,12 @@ Not verified on the running system. Nothing here is deployed.
 
 - It does not move live chat to durable turns.
 - Hub does not answer an unanswered message by itself. Juniper may not want the answer any more, and an old question answered late can land in the middle of another conversation.
-- A run that has not ended counts as alive, however old it is. Its own deadline has to end it.
+- A run that has not ended counts as alive until an hour past its own deadline. If its GPU time was paused, its real deadline can be later, so it can be reported early.
 - A run that was cancelled also raises the notice. Whether a stop she pressed herself should stay quiet is for the switch to decide.
 
 ## Summary
 
-- Every minute Hub looks for claimed messages with no saved reply whose run ended over 10 minutes ago, or that never got a run. It gives the message to live chat, so a late turn is refused, stores the reason, and tells Juniper. A failed notice is sent again on the next pass.
+- Every minute Hub looks for claimed messages with no saved reply whose run ended over 10 minutes ago, is an hour past its own deadline, or never existed. It gives the message to live chat, so a late turn is refused, stores the reason, and tells Juniper. A failed notice is sent again on the next pass.
 - orion-sql-writer stores one row per refused reply: message, attempt, what was saved instead, and why. The words stay in the turn record.
 - The turn record stores which chat message an attempt answered. The saved chat row stores which attempt wrote it.
 - A promise is stored under the attempt that made it. One in an unsaved reply closes `void:reply_not_saved`, never graded, and Prime cannot take it on.
@@ -74,7 +74,7 @@ The branch touches over 50 files, about a third of them tests. The two tickets s
 
 ## Schema / bus / API changes
 
-- Added: table `chat_reply_refusal`; `chat_turn_path.unanswered_reason`, `unanswered_at`, `told_at`; `reply_turn_id` on both chat tables and both chat payloads; `chat_correlation_id` on `harness_turn_trace`, `HarnessRunRequestV1` and `HarnessRunV1`; `turn_id` in the chat turn trace response.
+- Added: table `chat_reply_refusal`; `chat_turn_path.message`, `unanswered_reason`, `unanswered_at`, `told_at`; `reply_turn_id` on both chat tables and both chat payloads; `chat_correlation_id` on `harness_turn_trace`, `HarnessRunRequestV1` and `HarnessRunV1`; `turn_id` in the chat turn trace response.
 - Removed: none.
 - Renamed: none.
 - Behavior changed: a refused reply counts as `skipped` in write health, not as a duplicate.
@@ -150,6 +150,16 @@ A second subagent reviewed those fixes and the merge with main. It ran the real 
 - Finding: a retry can be read as "Juniper replied" when an act is graded.
   - Not fixed here. It is the same problem as issue #5669, and is added there. It must be settled before the switch.
 
+Orion's first review (twelve questions) led to these changes:
+
+- A message lost before its run started was reported without its words. They are now kept at the claim.
+- "The run failed" and "the reason was lost" looked the same. The reason now says which.
+- A run stuck past its deadline was never reported. It is now.
+- The refusal table made from the model lacked the check on `reason`. It has it now.
+- New tests: the sweep against the real run store, two attempts at one message, and every refusal reason.
+
+End-to-end run on throwaway copies, with the real sweep, HTTP client and orion-notify app: the submit died after the claim, the row was marked `never_started`, a wrong token left `told_at` empty, and the next pass with the right token set it. The message bus was off, so a notice in Hub's panel is still unproven.
+
 ## Restart required
 
 Order: pull (applies both migrations), then the role file, then the services. orion-sql-writer logs in as its own database role, which needs a grant on the new table, so its deploy is refused until the role file is applied. The view and the grant let Orion read the new columns. These three are production writes and wait for Juniper's yes.
@@ -167,7 +177,7 @@ Restarts: orion-sql-writer, orion-harness-governor, orion-durable-runs, orion-th
 - Severity: medium. Concern: several readers now name a new column, and fail without it. Mitigation: the migration names the services that need it, and the deploy gate refuses them until it is applied.
 - Severity: low. Concern: a notice that times out may have arrived, so she can see it twice. Mitigation: chosen on purpose; losing it would be silence again.
 - Severity: low. Concern: a refusal row is best effort. If it cannot be written, the reply is still refused and logged.
-- Issues opened: none. Issues closed: Fixes #5699. Fixes #5655.
+- Issues opened: issue #5786 (check after the deploy). Issues closed: Fixes #5699. Fixes #5655.
 
 ## PR link
 

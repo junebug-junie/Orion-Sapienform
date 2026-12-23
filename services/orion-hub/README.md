@@ -618,10 +618,11 @@ durable run or live chat. Only Hub writes it (`orion/hub/chat_turn_path.py`).
   two chat channels; the refusal at Hub does.
 
 **A message with no reply says why (issue #5699).** Once a minute `scripts/unanswered_chat.py` looks for claimed
-messages nothing will answer: the run ended 10 minutes ago and no reply is saved, or no run was ever registered. A run
-that has not ended is left alone. The message goes to live chat, so a late turn is refused, and `chat_turn_path` gets
+messages nothing will answer: the run ended 10 minutes ago and no reply is saved, no run was ever registered, or the
+run is an hour past its own deadline and has not ended. The message goes to live chat, so a late turn is refused, and `chat_turn_path` gets
 `unanswered_at` and `unanswered_reason` (`never_started`, `run_not_registered`, `run_failed: <error>`,
-`run_cancelled`, `run_completed`).
+`run_cancelled`, `run_completed`, `run_overdue`). Her words are kept in `message` at the claim. A notice that keeps
+failing shows as `unanswered_at` set and `told_at` empty.
 Juniper gets a notice in the attention panel with her own words, and `told_at` is set once it was sent. A failed notice
 is sent again on the next pass. Hub does not answer by itself. Log line: `chat_message_unanswered`.
 

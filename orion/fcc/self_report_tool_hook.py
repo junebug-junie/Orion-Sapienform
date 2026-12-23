@@ -6,8 +6,8 @@ session round-up. Bash is allowed when ``self_report_bash_allowed`` says
 the whole line is strict self-model psql, or the line is one
 ``python -P -m orion.dig``. That checker is fail-closed. It is not the Epic
 0b receipt lex. Every other tool is allowed only when it is Bash's
-companions on the same list: ToolSearch and the self-model introspect
-tools.
+companions on the same list: ToolSearch, a path-limited Read, and every
+introspect tool except the two that write to Orion's record.
 
 ``bypassPermissions`` does not skip this hook. Exit 2 is the refusal the
 model sees. A turn that is not self-report never installs the hook, so

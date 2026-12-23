@@ -50,10 +50,10 @@ def db(monkeypatch):
         conn.execute(text("DROP TABLE IF EXISTS endogenous_outreach_decisions, chat_history_log, notify_requests"))
         conn.exec_driver_sql(DDL.read_text())
         conn.execute(text("CREATE TABLE notify_requests (source_service varchar, context jsonb, created_at timestamp)"))
-        conn.execute(text("CREATE TABLE chat_history_log (id varchar, correlation_id varchar, client_meta jsonb)"))
+        conn.execute(text("CREATE TABLE chat_history_log (id varchar, correlation_id varchar, client_meta jsonb, response text)"))
 
     def send(corr, *, ago=timedelta(hours=2), meta=None, saved=True, outreach=True, reason="sent", in_json=False,
-             no_id=False):
+             no_id=False, response="hello"):
         with engine.begin() as conn:
             conn.execute(text(
                 "INSERT INTO endogenous_outreach_decisions (decision_id, decided_at, outreach, reason, correlation_id, "
@@ -61,8 +61,8 @@ def db(monkeypatch):
                 {"c": corr, "t": NOW - ago, "o": outreach, "r": reason, "col": None if in_json or no_id else corr,
                  "j": json.dumps({} if no_id else {"correlation_id": corr})})
             if saved:
-                conn.execute(text("INSERT INTO chat_history_log VALUES (:c, :c, CAST(:m AS jsonb))"),
-                             {"c": corr, "m": None if meta is None else json.dumps(meta)})
+                conn.execute(text("INSERT INTO chat_history_log VALUES (:c, :c, CAST(:m AS jsonb), :r)"),
+                             {"c": corr, "r": response, "m": None if meta is None else json.dumps(meta)})
 
     def save_notice(kw, *, at):
         with engine.begin() as conn:
@@ -164,13 +164,24 @@ def test_a_check_that_stays_broken_is_told_once():
     assert kw["context"]["reason"] == "outreach_mark_check_blind"
 
 
-def test_a_switched_off_send_record_is_logged_once_and_told_to_nobody(monkeypatch, caplog):
+def test_a_switched_off_send_record_is_told_once_as_not_checking(monkeypatch, caplog):
     monkeypatch.setenv("HUB_ENDOGENOUS_OUTREACH_DECISION_LOG_ENABLED", "false")
     notify = _Notify()
     alarm = M.OutreachMarkAlarm(notify)
-    for hours in (0, 48):
+    for hours in (0, 24, 48):
         assert asyncio.run(alarm.run_once(NOW + timedelta(hours=hours))) == 0
-    assert caplog.text.count("outreach_mark_alarm_off") == 1 and notify.sent == []
+    ((_, kw),) = notify.sent
+    assert kw["context"]["reason"] == "outreach_mark_check_blind" and "switched off" in caplog.text
+
+
+@needs_pg
+def test_a_mark_on_her_words_or_a_new_word_for_sent_does_not_hide_a_miss(db):
+    db("mark-on-her-half", meta=MARKED, response="")          # the forecast reads the mark on Orion's words only
+    db("new-word", reason="delivered", meta={})
+    db("new-word-fine", reason="delivered", meta=MARKED)
+    notify = _Notify()
+    assert asyncio.run(M.OutreachMarkAlarm(notify).run_once(NOW)) == 2
+    assert sorted(notify.sent[0][1]["context"]["correlation_ids"]) == ["mark-on-her-half", "new-word"]
 
 
 @needs_pg

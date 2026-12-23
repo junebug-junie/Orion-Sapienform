@@ -1044,7 +1044,7 @@ notice about that. It starts from the send
 record, so a stretch where Orion chose to be quiet raises nothing. It cannot see a message whose send was never
 recorded (`record_in_thread`, the consult brief), or a notice that orion-notify accepted and then lost. It runs even
 when the outreach tick is off. It does not run without `NOTIFY_BASE_URL` (log: `outreach_mark_alarm_skipped`) or
-with `ORION_BUS_ENABLED` off (no outreach is sent then either: every door sends through the same object), and has nothing to check with the decision log off (log: `outreach_mark_alarm_off`).
+with `ORION_BUS_ENABLED` off (no outreach is sent then either: every door sends through the same object). With the decision log off it cannot check, which counts as the check failing.
 
 #### Evals
 

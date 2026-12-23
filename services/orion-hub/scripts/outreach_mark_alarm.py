@@ -5,7 +5,7 @@ touched. This module does not read that forecast; it guards the mark the forecas
 stops, those hours look like Juniper came on her own, and the number goes wrong without an error.
 
 A long time with no marked row proves nothing: Orion may have chosen to be quiet (longest real gap 5.6 days). So this
-starts from the send record instead. Each ``reason = 'sent'`` row in ``endogenous_outreach_decisions`` must have a
+starts from the send record instead. Each ``outreach = true`` row in ``endogenous_outreach_decisions`` must have a
 marked chat row with the same correlation id. No sends, no alarm. In the 60 days to 2026-12-23 all 703 had one,
 within 2 seconds, so one miss is already a fault and there is no rate to tune.
 
@@ -32,16 +32,17 @@ BLIND = timedelta(hours=24)        # the check failing this long is told once; a
 # own quiet time, so an outage cannot hide a lost mark for a day.
 NO_MARK, NO_ROW = "outreach_mark_missing", "outreach_row_missing"
 
-# Marked is read the way the forecast reads it (orion-prediction store.ORION_OUTREACH_SQL).
+# Marked is read the way the forecast reads it (orion-prediction store.ORION_OUTREACH_SQL): the mark, on Orion's own words.
+# outreach alone says it was sent: a door that names its reason something other than 'sent' is still watched.
 UNMARKED_SENDS_SQL = """
 SELECT s.correlation_id, s.decided_at, s.source, count(l.correlation_id) > 0 AS has_row
 FROM (SELECT coalesce(correlation_id, result_json->>'correlation_id', 'decision:' || decision_id) AS correlation_id, decided_at,
              coalesce(result_json->>'source', 'endogenous_outreach') AS source
       FROM endogenous_outreach_decisions
-      WHERE outreach AND reason = 'sent' AND decided_at >= :since AND decided_at < :until) s
+      WHERE outreach AND decided_at >= :since AND decided_at < :until) s
 LEFT JOIN chat_history_log l ON l.correlation_id = s.correlation_id
 GROUP BY 1, 2, 3
-HAVING coalesce(bool_or((l.client_meta->>'unsolicited') = 'true'), false) = false
+HAVING coalesce(bool_or((l.client_meta->>'unsolicited') = 'true' AND coalesce(l.response, '') <> ''), false) = false
 ORDER BY s.decided_at
 """
 
@@ -51,7 +52,7 @@ TOLD_SQL = """
 SELECT n.context->>'reason' AS reason, n.created_at AT TIME ZONE 'UTC' AS told_at,
        coalesce(n.context->'correlation_ids', '[]'::jsonb) AS correlation_ids
 FROM notify_requests n
-WHERE n.source_service = 'orion-hub' AND n.context->>'reason' IN ('outreach_mark_missing', 'outreach_row_missing')
+WHERE n.context->>'reason' IN ('outreach_mark_missing', 'outreach_row_missing')
   AND n.created_at >= CAST(:since AS timestamptz) AT TIME ZONE 'UTC'
 """
 
@@ -61,13 +62,13 @@ class Found(NamedTuple):
     notices: Sequence[Tuple[str, datetime, List[str]]] = ()     # already saved: (kind, when, correlation ids)
 
 
-def fetch_unmarked_sends(now: datetime) -> Optional[Found]:
-    """None = the send record is switched off, so there is nothing to check. Raises when it could not check."""
+def fetch_unmarked_sends(now: datetime) -> Found:
+    """Raises when it could not check, also when the send record is switched off: an alarm that sees nothing says so."""
     from scripts.endogenous_outreach_decisions import decision_log_enabled
     from scripts.pg_engine import get_engine
 
     if not decision_log_enabled():
-        return None
+        raise RuntimeError("the send record is switched off (HUB_ENDOGENOUS_OUTREACH_DECISION_LOG_ENABLED)")
     engine = get_engine()
     if engine is None:
         raise RuntimeError("no database")
@@ -97,14 +98,14 @@ def notice_text(rows: List[Dict[str, Any]]) -> str:
 
 class OutreachMarkAlarm:
     def __init__(self, notify: Any, *, poll_sec: float = POLL_SEC,
-                 fetch: Callable[[datetime], Optional[Found]] = fetch_unmarked_sends) -> None:
+                 fetch: Callable[[datetime], Found] = fetch_unmarked_sends) -> None:
         self._notify, self._poll_sec, self._fetch = notify, poll_sec, fetch
         # Kept beside the saved notices: when orion-sql-writer is down neither the message nor the notice about it is
         # saved, and the saved notices alone would let this repeat every pass.
         self._told: Dict[str, Set[str]] = {NO_MARK: set(), NO_ROW: set()}
         self._told_at: Dict[str, datetime] = {}
         self._blind_since: Optional[datetime] = None
-        self._blind_told = self._off_logged = False
+        self._blind_told = False
         self._task: Optional[asyncio.Task] = None
 
     async def _tell(self, message: str, reason: str, **context: Any) -> bool:
@@ -132,11 +133,6 @@ class OutreachMarkAlarm:
             await self._could_not_check(now)
             return 0
         self._blind_since, self._blind_told = None, False
-        if found is None:
-            if not self._off_logged:
-                logger.warning("outreach_mark_alarm_off reason=decision_log_switched_off")
-                self._off_logged = True
-            return 0
         return (await self._tell_new(NO_MARK, [r for r in found.rows if r["has_row"]], found, now)
                 + await self._tell_new(NO_ROW, [r for r in found.rows if not r["has_row"]], found, now))
 

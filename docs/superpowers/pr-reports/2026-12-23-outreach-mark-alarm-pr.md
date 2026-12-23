@@ -28,7 +28,7 @@ Juniper gets one notice when a message Orion sent her has no "Orion started this
 
 ## Summary
 
-- `outreach_mark_alarm.py` checks every 5 minutes that each `sent` row of the last 3 days, older than 10 minutes, has a chat row with `client_meta.unsolicited = true`.
+- `outreach_mark_alarm.py` checks every 5 minutes that each sent message (`outreach = true`) of the last 3 days, older than 10 minutes, has a chat row with Orion's words and `client_meta.unsolicited = true`.
 - It starts from the send record, so a stretch where Orion chose to be quiet raises nothing.
 - `EndogenousOutreach.start()` starts it even with the outreach tick off, because readings, curiosity and the office door send through the same object.
 - What she was already told is read from `notify_requests`, so a restart does not repeat it.
@@ -42,6 +42,7 @@ A lost mark went from silent to a notice within about 15 minutes. Live baseline,
 ```text
 the workflow's three files, in its order, on a throwaway Postgres 16: 19 passed (12 are this alarm's)
 after Orion's first review: this alarm's file, 14 passed on a throwaway Postgres 16
+after the second: 15 passed
 ```
 
 12 deliberate breaks of the alarm (a loop that dies, a stop that does not stop, a window shorter than the quiet time, a wrong notify argument and others): each one is caught.
@@ -87,6 +88,18 @@ The code review skill was not available to the reviewing subagent, so it reviewe
   - Checked live, 2026-12-23 11:00 UTC forecast: it had read 986 marked messages in 120 days, and `chat_history_log` holds 986. Both put the newest 5.79 h before.
 
 Six more deliberate breaks, one for each new part: each one is caught.
+
+## Orion's second review
+
+- Finding: a mark on Juniper's half of a row would have counted, though the forecast reads it on Orion's half only.
+  - Fix: the marked row must hold Orion's words. Evidence: `test_a_mark_on_her_words_or_a_new_word_for_sent_does_not_hide_a_miss`.
+- Finding: a door that names its reason something other than `sent` would go unwatched.
+  - Fix: the check reads `outreach = true` alone. Live, all 956 such rows in 120 days say `sent`. Same test.
+- Finding: with the decision log switched off, the alarm went blind and only logged it.
+  - Fix: it counts as the check failing, so she is told once after 24 hours. Evidence: `test_a_switched_off_send_record_is_told_once_as_not_checking`.
+- Finding: finding past notices leaned on the `source_service` column.
+  - Fix: it goes by the notice's own reason only.
+- Not checked: a match per message between `chat_message` and `chat_history_log`. The read-only role cannot see the needed columns: issue #5824.
 
 ## Restart required
 

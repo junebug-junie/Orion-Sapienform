@@ -55,7 +55,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
 
-from app.visit_faces import FITS, MISFIT, UNSURE, FaceRead
+from app.visit_faces import FITS, HOLD_FOR, MISFIT, NEWEST, UNSURE, FaceRead
 from orion.vision.room_visit import BASIS_WORDS, LOOK
 
 logger = logging.getLogger("sql-writer.vision_office_sessions")
@@ -651,7 +651,10 @@ def face_of_visit(conn, stream: str, lo: datetime, hi: datetime, prior: Mapping[
             faces, last_at = vf.visit_faces(conn, stream, lo, hi)
             if len(faces) >= vf.MIN_FACES and "album" not in cache:
                 cache["album"] = vf.load_face_album(conn, tz)
-            newest = vf.visit_faces(conn, stream, hi - vf.NEWEST, hi)[0] if now and len(faces) >= vf.MIN_FACES else []
+            newest: list = []
+            for span in (vf.NEWEST, vf.NEWEST_MAX) if now and len(faces) >= vf.MIN_FACES else ():
+                if len(newest) < vf.MIN_FACES:
+                    newest = vf.visit_faces(conn, stream, max(lo, hi - span), hi)[0]
     except Exception as exc:  # noqa: BLE001
         logger.warning("office_visit_face_read_failed stream=%s error=%s: %s", stream, type(exc).__name__, exc)
         return None
@@ -678,6 +681,23 @@ def _stored_who(prev: Optional[Mapping[str, Any]]) -> dict:
     return who if isinstance(who, dict) else {}
 
 
+def still_here(records: Sequence[Record], sightings: Mapping[str, Sequence[Tuple]], now: datetime,
+               *, misfit: bool) -> List[Record]:
+    """The records without a name whose person seems to have left: somebody else was sighted NEWEST later, or the
+    faces are not theirs and they were not seen in the last NEWEST. A bare name carries no hedge, so it must be
+    about whoever sits there now."""
+    ends = {iid: max(s[2] for s in rows) for iid, rows in sightings.items() if rows}
+    newest = max(ends.values(), default=now)
+
+    def left(r: Record) -> bool:
+        if not ((r.label and r.label.strip()) or (r.guess and r.band == "accept")):
+            return False
+        at = ends.get(r.individual_id)
+        return at is None or newest - at > NEWEST or (misfit and now - at > NEWEST)
+
+    return [r for r in records if not left(r)]
+
+
 def who_now(conn, span: Span, now: datetime, prior: Mapping[str, float], tz: ZoneInfo, known: Sequence[str],
             cache: Optional[dict], prev: Optional[Mapping[str, Any]]) -> dict:
     """``who_of_session`` over the last LOOK of an open visit: the records, the head count and the faces of
@@ -688,18 +708,19 @@ def who_now(conn, span: Span, now: datetime, prior: Mapping[str, float], tz: Zon
     lo = max(span.started_at - timedelta(seconds=PRE_SLACK_SEC), now - LOOK)
     last = _stored_who(prev).get("now")
     last = last if isinstance(last, dict) else {}
-    # A verdict is held only from the pass just before, not across a stop of this writer.
-    held = (last.get("face") or {}).get("verdict") == FITS and prev is not None and \
-        prev.get("updated_at") is not None and now - prev["updated_at"] <= LOOK
-    records, props, _ = _records(conn, span.stream_id, lo, now)
+    before = last.get("face") or {}
+    full_at = datetime.fromisoformat(str(before["full_at"])) if before.get("full_at") else None
+    held = before.get("verdict") == FITS and full_at is not None and now - full_at <= HOLD_FOR
+    records, props, sightings = _records(conn, span.stream_id, lo, now)
     peak, _ = _peak(conn, span.stream_id, lo, now)
     read = face_of_visit(conn, span.stream_id, lo, now, prior, tz, cache, now=True, held=held)
+    records = still_here(records, sightings, now, misfit=read is not None and read.verdict == MISFIT)
     who = who_of_session(records, peak_people=peak, props=props, prior=prior, dominance=PRIOR_DOMINANCE,
                          known_names=known, face=read.verdict if read else UNSURE)
     out = {k: who[k] for k in ("text", "unknown", "unknown_reason", "peak_people", "prior_dominant")}
     out["people"] = [{"name": p["name"], "basis": p["basis"]} for p in who["people"]]
     if read is not None:
-        out["face"] = _reading(read)
+        out["face"] = {**_reading(read), "full_at": now if read.full else full_at}
     return out
 
 

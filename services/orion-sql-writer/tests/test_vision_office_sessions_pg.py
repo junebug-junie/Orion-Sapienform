@@ -483,6 +483,39 @@ def test_a_name_covers_now_only_while_that_record_is_seen(pg) -> None:
 
 
 @needs_pg
+def test_a_held_verdict_ends_when_the_full_bar_is_not_reached_again(pg, monkeypatch) -> None:
+    """Somebody who looks like her must not keep her name: a dip is held for five minutes, not for hours."""
+    from app import visit_faces as vf
+
+    with pg.begin() as conn:
+        presence(conn, [("absent", None, -600), ("present", "absent", 0), ("present", "present", 600)])
+        two_albums(conn)
+        for i in range(90):
+            crop(conn, f"v{i}", 10 + i * 10, face(0))
+    said = {}
+    for sec in range(120, 841, 60):
+        if sec == 240:
+            monkeypatch.setattr(vf, "scores", lambda *_a, **_k: (0.58, -0.05))
+        run(pg, at(sec))
+        said[sec] = sessions(pg)[0]["who"]["now"]["face"]["verdict"]
+    assert said[180] == "fits" and said[240] == said[480] == "fits"      # full bar last reached at 180
+    assert said[540] == said[600] == said[840] == "unsure"
+
+
+@needs_pg
+def test_her_name_does_not_cover_the_next_person_in_the_chair(pg) -> None:
+    with pg.begin() as conn:
+        presence(conn, [("absent", None, -600), ("present", "absent", 0), ("present", "present", 600)])
+        two_albums(conn)
+        record(conn, "r1", [(20, 100)], label="Juniper", guess=None)
+        for i in range(10):
+            crop(conn, f"v{i}", 300 + i * 25, face(1))
+    run(pg, at(560))
+    who = sessions(pg)[0]["who"]
+    assert who["text"].startswith("Juniper") and who["now"]["text"] == "someone I don't know"
+
+
+@needs_pg
 def test_each_change_of_the_face_verdict_is_kept_and_the_closed_row_has_no_now(pg) -> None:
     with pg.begin() as conn:
         juniper_visit(conn)

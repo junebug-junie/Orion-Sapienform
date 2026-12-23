@@ -39,8 +39,8 @@ The first one holds a tension for Juniper to decide on.
 2. **How the faces decide.** Every minute, up to 40 faces are averaged and compared with the pictures Juniper labelled.
    They fit: "Juniper (from the face)". They are clearly not hers, and one person is in view: "someone I don't know". In
    between, or fewer than 3 faces, or nobody else in the album to compare with: "Juniper (probably)" stays.
-   For "now", the newest 2 minutes must look like her too, so her name does not stay on a chair she left. A verdict is held over a
-   small dip, and each change is kept in `who.face_changes`.
+   For "now", the newest 2 minutes must look like her too (5 minutes when there are too few faces), so her name does not stay on a chair
+   she left. A verdict is held over a small dip for at most 5 minutes, and each change is kept in `who.face_changes`.
 3. **Labels count at once.** The album is read live. A picture labelled or taken back counts on the next pass. A refused picture is never used
    as her. No enrollment, no second album, no new service.
 4. **The Room line** says who and why, then the newest caption: `Room (seen 5 min ago): In view now: Juniper (from the face). Someone has been in view for 30
@@ -97,7 +97,7 @@ says how often, not how right.
 ```
 camera   visits  3+ faces  8+ faces  min fits  min unsure  min misfit  changes
 cam0          9         4         0        10          17           0        0
-carbon        1         1         1       168          23           0       10
+carbon        3         1         1       151          42           0       14
 ```
 
 - **No visit by anyone else at a room camera has ever been labelled.** So there is no measured rate of wrong names there.
@@ -106,7 +106,8 @@ carbon        1         1         1       168          23           0       10
   named her in 296 of 300 tries, with the newest-minutes check in 7 of 300. In the first minute it still names her in 230 of 300.
 - 8 visits of hers are very few. The bars were chosen on this same small set.
 - One other person looks much like her to this face model. On the laptop visit her lead was near zero for long stretches. The words
-  would have switched 22 times in 190 minutes; with the hold, 10. The hold was set on that one visit.
+  would have switched 22 times in 190 minutes; now 14. The hold was set on that one visit.
+  Somebody who looks like her could keep "(from the face)" for up to 5 minutes after she leaves.
 - Most strangers show too few faces to be called a misfit. They still read "Juniper (probably)" at a room camera.
 - A misfit at the office camera can open a "Who is this?" card (at most 4 a day, as before). At the laptop it never does.
 
@@ -131,7 +132,7 @@ line keeps saying "Someone", with one warning per process and `perception_who: u
 Run on athena, with a throwaway Postgres 16:
 
 - `orion/situational`, `orion/vision`, `orion/temporal_self`: 936 passed, 41 skipped; the Room line reader on Postgres: 18 passed.
-- sql-writer visit faces, office sessions (pure and Postgres), person model: 162 passed, 2 skipped.
+- sql-writer visit faces, office sessions (pure and Postgres), person model: 165 passed, 2 skipped.
 - cortex-exec Room line, camera choice and prompt: 88 passed, 33 skipped.
 - Hub `test_endogenous_outreach.py` and `test_office_reach_out.py`: 288 passed.
 - durable-runs day frame: 5 passed. `test_temporal_self_chronicle.py`: 4 fail here with `NameError: FeedbackConfigSchema`, a package fault
@@ -154,6 +155,8 @@ Code review skill (low) plus a read of the whole diff. Found and fixed:
   - with no second person to compare with, the lead check was skipped;
   - one brief could give two answers about who is there, and the name was joined to a duration nobody checked;
   - a caption could be cut mid-word or carry a quote mark that broke its own quotes.
+- A second review of those fixes found three ways her name could still stand too long, all fixed and tested: a name Juniper gave covered the
+  next person in the chair for up to 10 minutes; "fits" survived when nobody's face was seen lately; the hold had no end.
 - cortex-exec's login could not read the visit rows. Written down in the registry, the role file and a grant file.
 
 ## Restart

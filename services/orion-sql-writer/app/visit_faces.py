@@ -44,14 +44,18 @@ MIN_FACES = 3
 MAX_FACES = 40
 # "Who is here now" also asks the newest minutes alone. Somebody who has just taken the chair is a small part
 # of a ten-minute average: without this the average can keep her name on a chair she left.
+# With under MIN_FACES faces in NEWEST the last NEWEST_MAX is asked; with too few there, nobody has seen her lately.
 NEWEST = timedelta(minutes=2)
+NEWEST_MAX = timedelta(minutes=5)
 NEWEST_AT = 0.55
 NEWEST_LEAD = -0.10
 # A verdict of "fits" is held on a slightly lower bar than it was reached on, or a lead near zero flips the
-# words from one minute to the next (22 times in 190 minutes on 2026-12-23, against 10 with the hold and the
+# words from one minute to the next (22 times in 190 minutes on 2026-12-23, against 14 with the hold and the
 # check of the newest minutes: ``run_visit_face_eval.py --rooms``).
+# Held for this long after the full bar was last reached, no longer: somebody who looks like her must not keep her name.
 HOLD_AT = 0.55
 HOLD_LEAD = -0.06
+HOLD_FOR = timedelta(minutes=5)
 # Newest album faces kept per person. The largest album had 96 in December 2026.
 ALBUM_FACES_PER_PERSON = 200
 # A person with fewer face pictures than this is not compared: the best of two pictures is luck.
@@ -78,6 +82,7 @@ class FaceRead:
     last_at: Optional[datetime] = None
     album: int = 0                   # labelled faces of that person it was compared with
     newest: Optional[float] = None   # score of the newest minutes alone (only read for "now")
+    full: bool = False               # "fits" on the full bar, not held (only read for "now")
 
 
 Album = Dict[str, Dict[int, List[Crop]]]
@@ -130,21 +135,22 @@ def read_visit(faces: Sequence[Crop], person: str, album: Album, last_at: Option
 
 def read_now(faces: Sequence[Crop], newest: Sequence[Crop], person: str, album: Album,
              last_at: Optional[datetime] = None, held: bool = False) -> FaceRead:
-    """``read_visit`` for "who is here now". ``held``: the pass before said "fits", so a small dip keeps it.
-    ``newest``: the faces of the last NEWEST minutes. When they do not look like the person, the average
-    of the longer stretch is about somebody who may have left: never "fits"."""
+    """``read_visit`` for "who is here now". ``held``: "fits" reached the full bar in the last HOLD_FOR and has
+    stood since, so a small dip keeps it. ``newest``: the newest faces alone. When they are too few, or do not
+    look like the person, the average of the longer stretch is about somebody who may have left: never "fits"."""
     read = read_visit(faces, person, album, last_at)
     if read.score is None or read.lead is None:
         return read
     verdict = read.verdict
+    full = verdict == FITS
     if held and verdict == UNSURE and read.score >= HOLD_AT and read.lead > HOLD_LEAD:
         verdict = FITS
     score = lead = None
     if len(newest) >= MIN_FACES:
         score, lead = scores(newest, person, album)
-        if verdict == FITS and score is not None and (score < NEWEST_AT or (lead is not None and lead <= NEWEST_LEAD)):
-            verdict = UNSURE
-    return replace(read, verdict=verdict, newest=score)
+    if verdict == FITS and (score is None or score < NEWEST_AT or lead is None or lead <= NEWEST_LEAD):
+        verdict = UNSURE
+    return replace(read, verdict=verdict, newest=score, full=full and verdict == FITS)
 
 
 # --------------------------------------------------------------------------- database

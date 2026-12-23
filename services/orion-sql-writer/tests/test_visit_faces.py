@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import numpy as np
@@ -15,7 +16,7 @@ for p in (str(REPO), str(SERVICE)):
         sys.path.insert(0, p)
 
 from app import visit_faces as vf  # noqa: E402
-from app.vision_office_sessions import Record, who_of_session  # noqa: E402
+from app.vision_office_sessions import Record, still_here, who_of_session  # noqa: E402
 from app.vision_person_model import Crop, unit  # noqa: E402
 
 PRIOR = {"Juniper": 0.9}
@@ -88,7 +89,9 @@ def test_somebody_who_just_took_the_chair_ends_the_name_though_the_average_still
         r = vf.read_now(look, newest, "Juniper", album(), held=held)
         assert r.verdict == vf.UNSURE and r.newest == pytest.approx(0.0)
     assert vf.read_now(look, seen(0, 6), "Juniper", album()).verdict == vf.FITS
-    assert vf.read_now(look, seen(1, vf.MIN_FACES - 1), "Juniper", album()).verdict == vf.FITS   # too few to say
+    # Nobody's face lately: whoever sits there looks away, and may not be her.
+    r = vf.read_now(look, seen(0, vf.MIN_FACES - 1), "Juniper", album(), held=True)
+    assert r.verdict == vf.UNSURE and not r.full
 
 
 @pytest.mark.parametrize("score, lead, held, want", [
@@ -97,7 +100,20 @@ def test_somebody_who_just_took_the_chair_ends_the_name_though_the_average_still
     (0.61, None, True, vf.UNSURE), (0.30, 0.05, True, vf.MISFIT)])
 def test_a_verdict_is_held_over_a_small_dip_only(monkeypatch, score, lead, held, want):
     monkeypatch.setattr(vf, "scores", lambda *_a, **_k: (score, lead))
-    assert vf.read_now(seen(0), [], "Juniper", album(), held=held).verdict == want
+    r = vf.read_now(seen(0), seen(0, 3), "Juniper", album(), held=held)
+    assert r.verdict == want and r.full == (want == vf.FITS and score >= vf.FITS_AT and lead > 0)
+
+
+def test_a_name_leaves_with_its_person():
+    now = datetime(2026, 12, 23, 20, 0, tzinfo=timezone.utc)
+    hers, other = Record("r1", label="Juniper"), Record("r2")
+    seen_at = lambda **ago: {k: [("s", now - timedelta(minutes=30), now - timedelta(minutes=m))] for k, m in ago.items()}
+    assert still_here([hers, other], seen_at(r1=1, r2=0), now, misfit=True) == [hers, other]
+    assert still_here([hers, other], seen_at(r1=9, r2=0), now, misfit=False) == [other]
+    assert still_here([hers], seen_at(r1=9), now, misfit=False) == [hers]        # nobody else came
+    assert still_here([hers], seen_at(r1=9), now, misfit=True) == []
+    matched = Record("r3", guess="Juniper", band="accept")
+    assert still_here([matched, other], seen_at(r3=9, r2=0), now, misfit=False) == [other]
 
 
 # ---------------------------------------------------------------- what "who" says

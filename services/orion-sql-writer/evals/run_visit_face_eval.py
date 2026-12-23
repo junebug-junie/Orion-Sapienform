@@ -83,7 +83,7 @@ def rooms(conn, album, person, tz, streams) -> None:
         rows = [(at, Crop(cid, vf.VISIT_CLUSTER, "", {vf.FACE: unit(v)}, stream)) for cid, at, v in conn.execute(
             text(ROOM_FACES_SQL), {"s": stream, "lo": start - timedelta(minutes=1), "hi": end, "k": list(PEOPLE_KINDS)})]
         kept = held_out(album, start.astimezone(tz).date().isoformat())
-        c, last, t = out[stream], None, start + timedelta(minutes=1)
+        c, last, full_at, t = out[stream], None, None, start + timedelta(minutes=1)
         c["visits"] += 1
         c["3+ faces"] += len(rows) >= vf.MIN_FACES
         c["8+ faces"] += len(rows) >= vf.MISFIT_MIN_FACES
@@ -91,8 +91,12 @@ def rooms(conn, album, person, tz, streams) -> None:
         c[f"visit {whole}"] += 1
         while t <= end + timedelta(minutes=1):
             now = [f for at, f in rows if t - LOOK <= at <= t]
-            read = vf.read_now(spread(now), spread([f for at, f in rows if t - vf.NEWEST <= at <= t]), person, kept,
-                               held=last == vf.FITS)
+            newest = [f for at, f in rows if t - vf.NEWEST <= at <= t]
+            if len(newest) < vf.MIN_FACES:
+                newest = [f for at, f in rows if t - vf.NEWEST_MAX <= at <= t]
+            read = vf.read_now(spread(now), spread(newest), person, kept,
+                               held=last == vf.FITS and full_at is not None and t - full_at <= vf.HOLD_FOR)
+            full_at = t if read.full else full_at
             c[f"min {read.verdict}"] += 1
             c["changes"] += last is not None and last != read.verdict
             last, t = read.verdict, t + timedelta(minutes=1)

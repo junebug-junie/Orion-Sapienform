@@ -229,6 +229,9 @@ def test_the_camera_line_says_who_in_the_visit_rows_words(monkeypatch) -> None:
     _install_fake_scripts_settings(monkeypatch, ENDOGENOUS_OUTREACH_PERCEPTION_STREAM_ID="cam0")
     _install_fake_scripts_pg_engine(monkeypatch, engine=object())
     assert _fetch_embodied_presence()["visit"].words == "Juniper (from the face)"
+    ctx = OutreachContext(curiosity_summaries=["why rivers bend"], recent_turns=[], presence=None,
+                          embodied_presence=_fetch_embodied_presence())
+    assert "In view now: Juniper (from the face). Someone has been in view for" in build_outreach_prompt(ctx)
     visits = None   # the read failed: "Someone", as before
     assert "visit" not in _fetch_embodied_presence()
 
